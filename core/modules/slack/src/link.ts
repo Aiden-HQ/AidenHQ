@@ -1,4 +1,4 @@
-import { sourceGap, z, type HostApi } from "@aidenhq/core-sdk";
+import { backoff, sourceGap, z, type HostApi } from "@aidenhq/core-sdk";
 import { deliveryFailed, deliveryStored } from "./health.ts";
 import { isObj, retryAfterMs, str } from "./map.ts";
 import { pinsScope } from "./source.ts";
@@ -101,7 +101,7 @@ export const sleeper = (signal: AbortSignal) => (ms: number) =>
 
 export async function connectLoop(ctx: HostApi, signal: AbortSignal, link: Link): Promise<void> {
   const sleep = sleeper(signal);
-  let backoff = BACKOFF_MIN_MS;
+  let failures = 0;
   let flaps = 0;
   let told = false;
   // Whether the last connection ended as Slack asked (a routine refresh) and this one followed at once: nothing was missed. Any other
@@ -110,8 +110,8 @@ export async function connectLoop(ctx: HostApi, signal: AbortSignal, link: Link)
   let endedAt = 0;
   const fail = async (err: unknown) => {
     console.error(`slack: socket mode (${link.name}) could not run (retrying)`, errText(err));
-    await sleep(err instanceof Retry ? err.afterMs : backoff);
-    backoff = Math.min(backoff * 2, BACKOFF_MAX_MS);
+    await sleep(err instanceof Retry ? err.afterMs : backoff(failures, { firstMs: BACKOFF_MIN_MS, maxMs: BACKOFF_MAX_MS }));
+    failures++;
   };
 
   while (!signal.aborted) {
@@ -198,7 +198,7 @@ export async function connectLoop(ctx: HostApi, signal: AbortSignal, link: Link)
       const type = frame.type ?? "";
       if (type === "hello") {
         hello = true;
-        backoff = BACKOFF_MIN_MS;
+        failures = 0;
         // Slack splits events among the connections of one app-level token: a second one (another instance, an old
         // process) halves what this one sees.
         if ((frame.num_connections ?? 1) > 1) console.error(`slack: ${frame.num_connections} Socket Mode connections (${link.name}) hold this app-level token: Slack splits its events between them, so some never reach this instance. Stop the other consumer.`);
@@ -286,7 +286,7 @@ export async function connectLoop(ctx: HostApi, signal: AbortSignal, link: Link)
       // A refresh Slack asked for, or a connection that lived, is replaced at once; one that dies young waits longer each time.
       flaps = 0;
       await sleep(REFRESH_MS);
-    } else if (hello) await sleep(Math.min(REFRESH_MS * 2 ** flaps++, BACKOFF_MAX_MS));
+    } else if (hello) await sleep(backoff(flaps++, { firstMs: REFRESH_MS, maxMs: BACKOFF_MAX_MS }));
     else await fail(new Error("slack: the socket closed before it said hello"));
   }
 }

@@ -41,7 +41,7 @@ setup PR (`setup_pending`) blocks a second request, and while it is unmerged its
 
 | Part | What it does |
 |---|---|
-| Subscriber (`src/subscriber.ts`) | Watches the listed repos' PRs and comments from the github module's event log, decides which head gets which combos, runs each review as a check job, files posts |
+| Subscriber (`src/events.ts`, `src/work.ts`) | Watches the listed repos' PRs and comments from the github module's event log, decides which head gets which combos, runs each review as a check job, files posts |
 | Check job `code-review` (`recipe/`) | The review run itself: credential-free box, read-only repo tools, a model token (`checks:` in `manifest.yaml`) |
 | Poster (`core/modules/code-review/src/post.ts`) | Turns findings into GitHub text; code, never the model |
 | Reviewer Manager agent (`agents/reviewer-manager/`) | Conversation only: sets up and edits config when the owner asks Aiden, starts one-off reviews, answers `aiden` questions on reviews. Holds no code tools and no delegation |
@@ -209,7 +209,7 @@ ordinary push review (incremental from the reviewed head, rechecking its finding
 the newer head gets the opening review whole; so does a head whose earlier opening review's post GitHub refused for good. A skip is a run too, acknowledged once per PR and reason, never
 silent: draft, fork, closed, stopped, superseded.
 
-Commands in a PR comment (read from the event log in `src/subscriber.ts`): a comment whose first word is `aiden` (an `@` before it is accepted, never
+Commands in a PR comment (read from the event log in `src/comments.ts`): a comment whose first word is `aiden` (an `@` before it is accepted, never
 written by us: it would ping a GitHub user). Only the first line counts, and only as a whole command from the table (prose
 that starts "aiden review is ..." is no command), never a later line, a quote, a code block or our own post; the commenter needs write access now:
 

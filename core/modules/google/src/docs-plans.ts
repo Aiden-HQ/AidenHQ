@@ -7,9 +7,10 @@ import type { Ctx } from "./tool.ts";
 // `verify.format: json` covers every op. Lookups a write needs (the tab, the revision) are GETs in the plan.
 
 const MAX_JSON = 90_000;
-const tooBig = (v: unknown) => JSON.stringify(v).length <= MAX_JSON;
-const BIG = `over ${MAX_JSON.toLocaleString("en-US")} characters in all: split it into several writes`;
-const doc = z.string().min(5).max(2000);
+export const fitsJson = (v: unknown) => JSON.stringify(v).length <= MAX_JSON;
+export const BIG = `over ${MAX_JSON.toLocaleString("en-US")} characters in all: split it into several writes`;
+/** A document, spreadsheet or deck: its URL or id. */
+export const doc = z.string().min(5).max(2000);
 const tab = z.string().max(200).optional().describe("The tab to change (id or title from docs_read); required when the document has several tabs");
 const Block = z.object({ text: z.string().max(10_000), namedStyle: z.enum(["HEADING_1", "HEADING_2", "NORMAL"]).optional(), bullet: z.boolean().optional() }).strict();
 
@@ -23,7 +24,7 @@ export const DocsChange = z.discriminatedUnion("op", [
       document: doc,
       index: z.number().int().min(1),
       revision_id: z.string().min(1).max(200).describe("The revision_id docs_read answered with the offset: the write is refused if the document changed since"),
-      blocks: z.array(Block).min(1).max(200).refine(tooBig, BIG),
+      blocks: z.array(Block).min(1).max(200).refine(fitsJson, BIG),
       tab_id: tab,
     })
     .strict(),
@@ -31,7 +32,7 @@ export const DocsChange = z.discriminatedUnion("op", [
     .object({
       op: z.literal("batch_update"),
       document: doc,
-      requests: z.array(z.record(z.string(), z.unknown())).min(1).max(100).refine(tooBig, BIG),
+      requests: z.array(z.record(z.string(), z.unknown())).min(1).max(100).refine(fitsJson, BIG),
       write_mode: z.enum(["EDIT", "SUGGEST"]).optional().describe("SUGGEST: insertions and deletions land as suggestions to accept or reject; EDIT (the Google default): apply them directly"),
       revision_id: z.string().min(1).max(200).optional().describe("The revision_id docs_read answered: the write is refused if the document changed since (requiredRevisionId), so indexes chosen from that read are not applied to different text"),
     })

@@ -2,9 +2,9 @@
 // own event (`maintainer.due`), its minute tick and its daily tick, one slice at a time, and files work only as keyed effects
 // bound to the event it runs on (with `of`, the event the work came from, so a stranger's issue keeps its authority). A read
 // that fails waits and is tried again later (doubling, never dropped); nothing it reads is the issue's words.
-import { z, type HostApi } from "@aidenhq/core-sdk";
-import { github, maintainedRepos } from "./github.ts";
-import { BUILD, DECISION, DUE, ENGINEER, issueTask, ONE_RUN, Repos, same, triage, type Effect, type Query, type Repo } from "./shared.ts";
+import { BUILD_LABEL, DECISION_LABEL, labelIs, readMaintainedRepos, z, type HostApi } from "@aidenhq/core-sdk";
+import { github } from "./github.ts";
+import { DUE, ENGINEER, issueTask, ONE_RUN, same, triage, type Effect, type Query, type Repo } from "./shared.ts";
 
 // A pass starts new items for this long, then asks for the next pass (well inside the kernel's 30 s per call).
 const PASS_MS = 8_000;
@@ -47,7 +47,7 @@ export function fixTask(position: string, repo: string, number: number, brief: s
 
 /** The latest label event of `label` (case-insensitive for the repo's own label), trusted and still on. */
 function trusted(events: z.infer<typeof LabelEvents>, label: string): boolean {
-  const latest = events.events.filter((e) => e.label === label || same(e.label, label)).at(-1);
+  const latest = events.events.filter((e) => labelIs(e.label, label)).at(-1);
   return latest?.action === "labeled" && latest.trusted;
 }
 
@@ -58,7 +58,7 @@ function trusted(events: z.infer<typeof LabelEvents>, label: string): boolean {
 export async function unapprovedBuild(ctx: HostApi, r: Repo, number: number): Promise<string | undefined> {
   const events = LabelEvents.parse(await github(ctx, "github_label_events", { repo: r.repo, number }));
   if (events.unreadable) return `${r.repo}#${number}'s label history can't be read (${events.unreadable}), so its approval can't be checked`;
-  const build = events.events.filter((e) => e.label === BUILD).at(-1);
+  const build = events.events.filter((e) => e.label === BUILD_LABEL).at(-1);
   if (build?.action !== "labeled" || build.trusted || (r.fixes && trusted(events, r.fix_label))) return undefined;
   return `${r.repo}#${number} carries agent-build that no longer holds (the issue was edited after the label, or it wasn't a trusted collaborator's): the owner relabels it to approve the text as it reads now`;
 }
@@ -75,12 +75,12 @@ async function fromLabels(q: Query, ctx: HostApi, r: Repo, number: number, event
   const out: Effect[] = [];
   for (const l of labels) {
     if (!trusted(events, l)) continue;
-    if (r.fixes && same(l, r.fix_label)) {
+    if (r.fixes && labelIs(l, r.fix_label)) {
       await q("update triage_runs set answered = true, reject_labels = '{}', closed_reject = false where repo = $1 and number = $2", [rk, number]);
       if (!(await openTask(ctx, [`maintainer-issue:${ref}`])) && !(await activeFix(ctx, r.repo, number))) out.push(issueTask(position, "maintainer-issue", ref, `Maintainer: ${ref} is labelled for a fix`, `${ref} carries the ${r.fix_label} label that passed the trust check. Follow "A labelled issue".`, of));
-    } else if (decides && l === BUILD) {
+    } else if (decides && l === BUILD_LABEL) {
       if (!(await openTask(ctx, [`maintainer-build:${ref}`])) && !(await activeFix(ctx, r.repo, number))) out.push(issueTask(position, "maintainer-build", ref, `Maintainer: build ${ref} (agent-build)`, `${ref} carries agent-build from a trusted collaborator. Follow "A build request".`, of));
-    } else if (decides && l === DECISION) {
+    } else if (decides && l === DECISION_LABEL) {
       await q("insert into decisions (repo, number) values ($1, $2) on conflict do nothing", [rk, number]);
       await q("update triage_runs set answered = true, reject_labels = '{}', closed_reject = false where repo = $1 and number = $2", [rk, number]);
     }
@@ -95,7 +95,7 @@ async function fromLabels(q: Query, ctx: HostApi, r: Repo, number: number, event
 async function backToMaintainer(ctx: HostApi, r: Repo, number: number, why: string, position: string, of: string[]): Promise<Effect[]> {
   const ref = `${r.repo}#${number}`;
   const f = IssueFixes.parse(await github(ctx, "github_issue_fixes", { repo: r.repo, number, prs: true }));
-  if (f.state !== "open" || (f.open_prs ?? []).length || !f.labels.some((l) => same(l, r.fix_label) || l === BUILD)) return [];
+  if (f.state !== "open" || (f.open_prs ?? []).length || !f.labels.some((l) => labelIs(l, r.fix_label) || l === BUILD_LABEL)) return [];
   if ((await openTask(ctx, [`maintainer-issue:${ref}`])) || (await openTask(ctx, [`maintainer-fix:${ref}`]))) return [];
   return [issueTask(position, "maintainer-issue", ref, `Maintainer: ${ref} is labelled for a fix`, `${ref} is still open: ${why}, with no open or merged pull request fixing it. Read what that work found, then follow "A labelled issue".`, of)];
 }
@@ -110,11 +110,11 @@ async function handle(q: Query, ctx: HostApi, r: Repo, it: Item, position: strin
       const label = typeof it.data.label === "string" ? it.data.label : undefined;
       // One timeline read; a timeline too long to read is no trusted label (it files nothing).
       const events = LabelEvents.parse(await github(ctx, "github_label_events", { repo: r.repo, number: it.number, ...(label ? { label } : {}) }));
-      const filed = await fromLabels(q, ctx, r, it.number, events, label ? [label] : [r.fix_label, BUILD, DECISION], position, of);
+      const filed = await fromLabels(q, ctx, r, it.number, events, label ? [label] : [r.fix_label, BUILD_LABEL, DECISION_LABEL], position, of);
       if (it.kind !== "reopen" || filed.length || r.triage === "off") return filed;
       const f = IssueFixes.parse(await github(ctx, "github_issue_fixes", { repo: r.repo, number: it.number }));
       // A trusted fix, build or decision label already has its task (or one is open); anything else is triaged again.
-      const labelled = f.labels.some((l) => ((r.fixes && same(l, r.fix_label)) || (decides && (l === BUILD || l === DECISION))) && trusted(events, l));
+      const labelled = f.labels.some((l) => ((r.fixes && labelIs(l, r.fix_label)) || (decides && (l === BUILD_LABEL || l === DECISION_LABEL))) && trusted(events, l));
       if (f.state !== "open" || labelled || (await openTask(ctx, [`maintainer-triage:${ref}`]))) return filed;
       return triage(q, r, it.number, f.author, f.member, position, true, of);
     }
@@ -159,8 +159,6 @@ async function handle(q: Query, ctx: HostApi, r: Repo, it: Item, position: strin
       return sweepIssue(q, ctx, r, it, position);
     case "quiet":
       return quiet(ctx, r, it, position);
-    case "decision_recheck":
-      return decisionRecheck(q, ctx, r, it, position);
     case "recheck_repo":
       return recheckRepo(q, ctx, r, it);
     case "recheck_issue":
@@ -181,22 +179,20 @@ async function sweepRepo(q: Query, ctx: HostApi, r: Repo, position: string, page
   const rk = r.repo.toLowerCase();
   const seen = new Map((await q("select number, updated_at, no_reply_at, quiet_at from seen where repo = $1", [rk])).rows.map((x) => [Number(x.number), { updated: String(x.updated_at), no_reply: x.no_reply_at === null ? null : String(x.no_reply_at), quiet: x.quiet_at === null ? null : String(x.quiet_at) }]));
   const decides = r.fixes || r.features;
-  const checked = new Set((await q("select number from decisions where repo = $1 and checked", [rk])).rows.map((x) => Number(x.number)));
   for (const i of inv.issues) {
-    const has = (l: string) => i.labels.some((x) => x === l || same(x, l));
+    const has = (l: string) => i.labels.some((x) => labelIs(x, l));
     const fix = r.fixes && has(r.fix_label);
-    const build = decides && i.labels.includes(BUILD);
-    const decision = decides && i.labels.includes(DECISION);
+    const build = decides && i.labels.includes(BUILD_LABEL);
+    const decision = decides && i.labels.includes(DECISION_LABEL);
     if (decision) await q("insert into decisions (repo, number) values ($1, $2) on conflict do nothing", [rk, i.number]);
-    if (decision && !checked.has(i.number)) await q("insert into pending (position, kind, repo, number) values ($1, 'decision_recheck', $2, $3) on conflict do nothing", [position, r.repo, i.number]);
     const s = seen.get(i.number);
     const changed = !s || i.updated_at > s.updated;
-    const unlabelled = r.triage !== "off" && !has(r.fix_label) && !i.labels.includes(BUILD) && !i.labels.includes(DECISION);
+    const unlabelled = r.triage !== "off" && !has(r.fix_label) && !i.labels.includes(BUILD_LABEL) && !i.labels.includes(DECISION_LABEL);
     const untriaged = unlabelled && r.triage === "new+backlog";
     // An unlabelled issue that changed may hold a reply to the Maintainer's request for details (read in its item).
     if (changed && (fix || build || decision || unlabelled)) await q("insert into pending (position, kind, repo, number, data) values ($1, 'sweep_issue', $2, $3, $4) on conflict do nothing", [position, r.repo, i.number, JSON.stringify({ author: i.author, member: i.member, fix, build, decision, untriaged })]);
     // Quiet issues: proposed once per revision of the issue; the verdict's own check (made again right before sending) decides.
-    const held = has(r.fix_label) || i.labels.includes(BUILD) || i.labels.includes(DECISION) || r.protected_labels.some((p) => has(p));
+    const held = has(r.fix_label) || i.labels.includes(BUILD_LABEL) || i.labels.includes(DECISION_LABEL) || r.protected_labels.some((p) => has(p));
     if (held) continue;
     const age = Date.now() - Date.parse(i.updated_at);
     const verdict = r.no_reply_days !== null && age >= r.no_reply_days * DAY_MS && s?.no_reply !== i.updated_at ? "no_reply" : r.inactive_issue_days !== null && age >= r.inactive_issue_days * DAY_MS && s?.quiet !== i.updated_at ? "quiet" : undefined;
@@ -207,26 +203,6 @@ async function sweepRepo(q: Query, ctx: HostApi, r: Repo, position: string, page
 }
 
 /**
- * An issue already waiting on the owner when the escalation gate began, once: if the fleet placed needs-decision (the owner's own
- * label is theirs), its judgment task asks the Maintainer to settle it again under the gate, so the owner holds only what is theirs.
- */
-async function decisionRecheck(q: Query, ctx: HostApi, r: Repo, it: Item, position: string): Promise<Effect[]> {
-  const ref = `${r.repo}#${it.number}`;
-  const rk = r.repo.toLowerCase();
-  const events = LabelEvents.parse(await github(ctx, "github_label_events", { repo: r.repo, number: it.number, label: DECISION }));
-  const placed = events.events.filter((e) => e.label === DECISION && e.action === "labeled").at(-1);
-  // `trusted` on a bot is the fleet's own App only: another App's label is nobody's to re-judge.
-  const gate = Date.parse(String((await q("select at from gate limit 1")).rows[0]?.at));
-  const byFleet = placed !== undefined && Date.parse(placed.created_at) < gate && placed.trusted && (placed.app_id != null || (placed.actor ?? "").toLowerCase().endsWith("[bot]"));
-  const held = byFleet && (await openTask(ctx, [`maintainer-decision-recheck:${ref}`]));
-  // Marked only once the task lookup has succeeded: a failed lookup retries the item, still unchecked.
-  if (!(await q("update decisions set checked = true where repo = $1 and number = $2 and not checked returning 1", [rk, it.number])).rowCount) return [];
-  if (!byFleet || held) return [];
-  const body = `${ref} waits on the owner (needs-decision), placed before the escalation gate. Settle it again once: it stays with the owner only for money, a credential, a security trade-off, or a change in one of the install's own repos that reverses a recorded owner decision you can cite. Otherwise take needs-decision off and give the verdict real with the builder's call (the better option under the design floors, said on the issue), or, on a repo that is not the install's own, give the verdict ask to that repo's maintainers on the issue itself. Where it stays with the owner, finish with no change.`;
-  return [issueTask(position, "maintainer-decision-recheck", ref, `Maintainer: recheck the decision on ${ref}`, body, [it.position])];
-}
-
-/**
  * A quiet issue proposed to the verdict tool, unless its fix is in flight (the verdict's own check also reads its open PRs) or it
  * ever carried needs-decision: the verdict refuses such an issue by design, and a refusal here would be recorded as a dead event.
  */
@@ -234,7 +210,7 @@ async function quiet(ctx: HostApi, r: Repo, it: Item, position: string): Promise
   const verdict = it.data.verdict === "no_reply" ? "no_reply" : "quiet";
   if ((await openTask(ctx, [`maintainer-fix:${r.repo}#${it.number}`])) || (await openTask(ctx, [`issue:${r.repo.toLowerCase()}#${it.number}`], ENGINEER))) return [];
   // Any labeled or unlabeled needs-decision event ever, and an unreadable timeline, mirror the verdict's own check (sweepStep).
-  const events = LabelEvents.parse(await github(ctx, "github_label_events", { repo: r.repo, number: it.number, label: DECISION }));
+  const events = LabelEvents.parse(await github(ctx, "github_label_events", { repo: r.repo, number: it.number, label: DECISION_LABEL }));
   if (events.unreadable || events.events.length > 0) return [];
   return [sweepCall(position, r, it.number, verdict, String(it.data.updated ?? ""))];
 }
@@ -255,7 +231,7 @@ async function sweepIssue(q: Query, ctx: HostApi, r: Repo, it: Item, position: s
   const out: Effect[] = [];
   if (d.fix === true || d.build === true) {
     const events = LabelEvents.parse(await github(ctx, "github_label_events", { repo: r.repo, number: it.number }));
-    out.push(...(await fromLabels(q, ctx, r, it.number, events, [...(d.fix === true ? [r.fix_label] : []), ...(d.build === true ? [BUILD] : [])], position, undefined)));
+    out.push(...(await fromLabels(q, ctx, r, it.number, events, [...(d.fix === true ? [r.fix_label] : []), ...(d.build === true ? [BUILD_LABEL] : [])], position, undefined)));
   }
   // Someone wrote since the last look on an issue waiting on a decision (a bundle with a fix label too): a collaborator's answer
   // may be among the comments (a member's answer missed as an event).
@@ -280,7 +256,7 @@ async function recheckRepo(q: Query, ctx: HostApi, r: Repo, it: Item): Promise<E
   const inv = Inventory.parse(await github(ctx, "github_maintained_issues", { repo: r.repo, page: it.number }));
   if (inv.next_page) await q("insert into pending (position, kind, repo, number, data) values ($1, 'recheck_repo', $2, $3, $4) on conflict do nothing", [it.position, r.repo, inv.next_page, JSON.stringify({ release })]);
   for (const i of inv.issues) {
-    if (i.fleet_filed && !i.labels.includes(DECISION)) await q("insert into pending (position, kind, repo, number, data) values ($1, 'recheck_issue', $2, $3, $4) on conflict do nothing", [it.position, r.repo, i.number, JSON.stringify({ release })]);
+    if (i.fleet_filed && !i.labels.includes(DECISION_LABEL)) await q("insert into pending (position, kind, repo, number, data) values ($1, 'recheck_issue', $2, $3, $4) on conflict do nothing", [it.position, r.repo, i.number, JSON.stringify({ release })]);
   }
   return [];
 }
@@ -311,7 +287,7 @@ export async function onCallOutcome(q: Query, body: unknown): Promise<Effect[]> 
 
 /** The daily tick: each maintained repo is swept and one resolved-check task is filed for the day. */
 export async function sweepAll(q: Query, ctx: HostApi, position: string): Promise<Effect[]> {
-  const repos = await maintainedRepos(ctx);
+  const repos = await readMaintainedRepos(ctx);
   for (const r of repos) await q("insert into pending (position, kind, repo, number) values ($1, 'sweep_repo', $2, 0) on conflict do nothing", [position, r.repo]);
   if (!repos.length) return [];
   const day = new Date().toISOString().slice(0, 10);
@@ -337,7 +313,7 @@ export const backOffFailed = async (q: Query, e: ItemFailed): Promise<boolean> =
 /** One slice of the owed work, oldest first; a slice that runs out of time, or leaves work ready, asks for the next pass. */
 export async function pass(q: Query, ctx: HostApi, position: string): Promise<Effect[]> {
   if (!(await q("select 1 from pending where next_at <= now() limit 1")).rowCount) return [];
-  const repos = await maintainedRepos(ctx);
+  const repos = await readMaintainedRepos(ctx);
   const start = Date.now();
   const out: Effect[] = [];
   for (;;) {

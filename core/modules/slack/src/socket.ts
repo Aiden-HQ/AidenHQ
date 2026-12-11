@@ -2,7 +2,7 @@ import { readSetting, type HostApi } from "@aidenhq/core-sdk";
 import { instanceAppId, runApps } from "./agents.ts";
 import { deliveryRetired } from "./health.ts";
 import { connectLoop, errText, IDLE_MS, NotConfigured, openAddress, RECHECK_MS, sleeper, type Link } from "./link.ts";
-import { bot, HOLD_SECONDS, learnDm, ownerOf } from "./live.ts";
+import { APP_VAULT_NAME, bot, HOLD_SECONDS, learnDm, ownerOf } from "./live.ts";
 import { isObj, objs, str } from "./map.ts";
 import { noteEvent, noteSocket } from "./pair.ts";
 import { SlackError } from "./source.ts";
@@ -15,8 +15,6 @@ import { SlackError } from "./source.ts";
 // Only one consumer per app-level token: a second one splits Slack's events between the two. The account whose listen holds the
 // claim below runs every connection: the instance bot's and each agent's own app (src/agents.ts), one stream each; every other
 // account's listen waits.
-
-const APP_VAULT_NAME = "slack_live_app_token";
 
 export const CLAIM = `insert into mod_slack.socket_holder (team, account, beat_at)
   select $1, $2, now() where exists (select 1 from mod_slack.teams where team = $1 and account = $2)

@@ -1,4 +1,4 @@
-import { z, text, isMap } from "@aidenhq/core-sdk";
+import { defineRead, z, text, isMap, type ReadTool } from "@aidenhq/core-sdk";
 import { Refused, type Graph } from "./graph.ts";
 
 // The microsoft_365 reads, ported from the legacy service (modules/microsoft/connections/microsoft-365-mcp/src/tools.ts):
@@ -108,8 +108,8 @@ const max = (dflt: number, top: number) => z.number().int().min(1).optional().tr
 const id = z.string().min(1).max(400);
 const cursor = z.string().max(6000).optional();
 
-export type Read = { description: string; input: z.ZodType; run(a: unknown, g: Graph): Promise<unknown> };
-const read = <S extends z.ZodType>(description: string, input: S, run: (a: z.infer<S>, g: Graph) => Promise<unknown>): Read => ({ description, input, run: (a, g) => run(input.parse(a), g) });
+export type Read = ReadTool<Graph>;
+const read: <S extends z.ZodType>(description: string, input: S, run: (a: z.output<S>, g: Graph) => Promise<unknown>) => Read = defineRead;
 
 const Me = z.object({ displayName: z.string().nullish(), mail: z.string().nullish(), userPrincipalName: z.string().nullish() }).loose();
 

@@ -1,6 +1,6 @@
 // The kernel's lifecycle (plan p7, Task 1): the entries the release image runs, the reopen gate, the drain on SIGTERM and the
 // AI review of an update. The updater (outside the kernel) drives these through `aidenhq <entry>`.
-export { drain, DRAIN_MS, forgetDrain, markDrain } from "./drain.ts";
+export { drain, forgetDrain, markDrain } from "./drain.ts";
 export { libraryCredential, libraryFetch, migrationsDir, runKernel, runMigrate } from "./kernel.ts";
 export { watchKernel } from "./watchdog.ts";
 export { createLifecycle, moduleMigrations, mountLifecycle, packagedSchema, probeReady, recordOpen } from "./open.ts";

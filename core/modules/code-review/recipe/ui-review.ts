@@ -11,7 +11,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { gunzipSync, gzipSync } from "node:zlib";
-import { run, stopped } from "./proc.ts";
+import { run, stopped, errText } from "./proc.ts";
 import { bound } from "./review.ts";
 import { toolEnv } from "./tools.ts";
 
@@ -133,19 +133,23 @@ function toReview(report: UiReport, o: { model: string; effort?: string | undefi
   const result = {
     version: 1, ...(o.repo !== undefined ? { repo: o.repo } : {}), ...(o.head !== undefined ? { head: o.head, base: o.head } : {}), target: "tree", engine: "ui-review", model: o.model, effort: o.effort ?? "low", pr: 0, incremental_from: null, full: true, addressed: false,
     coverage: { reviewed: captured, excluded, incomplete: gaps.join("; ").slice(0, 500) || null, counts: { eligible: listed.length, reviewed: captured.length } },
+    // as: an empty or null literal given the element type it will hold
     findings: [...ruleFindings, ...top], fixed: [] as string[],
     withheld: { important: 0, nit: improvements.length - top.length + lostRules.filter((f) => f.severity === "nit").length, pre_existing: 0 },
+    // as: an empty or null literal given the element type it will hold
     cost_usd: report.cost_usd, stale_guidance: [] as string[], guidance: [] as string[],
   };
-  return bound(result as never) as unknown as typeof result;
+  return bound(result as never) as unknown as typeof result; // as: bound reads only the fields every result shares; this result keeps its own shape
 }
 
 function listedPages(dir: string): string[] {
   try {
     const q = JSON.parse(readFileSync(join(dir, "queue.json"), "utf8")) as unknown;
+    // as: an untyped JSON value read for the fields this code uses; each is checked where it is used
     return [...new Set((Array.isArray(q) ? q as { page?: unknown | undefined }[] : []).map((i) => i.page).filter((p): p is string => typeof p === "string"))];
   } catch { return []; }
 }
+// as: parsed JSON read as its declared shape; its fields are used through defaults and checks
 const readReport = (file: string) => { try { return JSON.parse(readFileSync(file, "utf8")) as UiReport; } catch { return undefined; } };
 
 export async function review({ spec, ui, ws, env = process.env }: { spec: UiReviewSpec; ui: string; ws: string; env?: NodeJS.ProcessEnv }) {
@@ -159,7 +163,9 @@ export async function review({ spec, ui, ws, env = process.env }: { spec: UiRevi
   // run.json came from the box that ran the repo's code: a page kind outside the engine's list is dropped before a prompt names it.
   const runFile = join(dir, "run.json");
   if (existsSync(runFile)) {
+    // as: parsed JSON read as its declared shape; its fields are used through defaults and checks
     const runInfo = JSON.parse(readFileSync(runFile, "utf8")) as { pages?: { kind?: unknown | undefined }[] };
+    // as: checked by the typeof or filter on this line or above
     for (const p of Array.isArray(runInfo.pages) ? runInfo.pages : []) if (p && typeof p === "object" && !KINDS.includes(p.kind as string)) delete p.kind;
     writeFileSync(runFile, JSON.stringify(runInfo));
   }
@@ -167,6 +173,7 @@ export async function review({ spec, ui, ws, env = process.env }: { spec: UiRevi
   const modelEnv = { ...toolEnv(env, tmp), OPENROUTER_API_KEY: env.OPENROUTER_API_KEY ?? "", OPENROUTER_BASE_URL: String(env.OPENROUTER_BASE_URL ?? "") };
   // A capture's fields reach the prompts as labels (its width, theme, state): anything but the engine's own values is refused.
   const STATES = ["default", "empty", "error", "loading"];
+  // as: an untyped JSON value read for the fields this code uses; each is checked where it is used
   if (captured.captures.some((c) => typeof c.page !== "string" || !Number.isInteger(c.width) || !["light", "dark"].includes(c.theme) || !STATES.includes((c as { state?: string | undefined }).state ?? "default")))
     throw new Error("the capture's report has a capture whose page, width, theme or state is not the engine's");
   // A capture without its shots list has none (the engine reads every capture's list).
@@ -185,12 +192,13 @@ export async function review({ spec, ui, ws, env = process.env }: { spec: UiRevi
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   const specFile = process.env.AIDENHQ_SPEC, resultFile = process.env.AIDENHQ_RESULT;
   try {
+    // as: parsed JSON read as its declared shape; its fields are used through defaults and checks
     const spec = JSON.parse(readFileSync(specFile!, "utf8")) as UiReviewSpec;
     const r = await review({ spec, ui: join(specFile!, "..", "ui"), ws: process.cwd() });
     writeFileSync(resultFile!, JSON.stringify(r));
     console.error(`code-review-ui-review: ${r.findings.length} findings (${r.coverage.counts.reviewed} of ${r.coverage.counts.eligible} pages${r.coverage.incomplete ? `; incomplete: ${r.coverage.incomplete}` : ""})`);
   } catch (e) {
-    console.error(`code-review-ui-review: no result: ${String((e as Error).message ?? e).split("\n")[0]!.slice(0, 300)}`);
+    console.error(`code-review-ui-review: no result: ${errText(e).split("\n")[0]!.slice(0, 300)}`);
     process.exit(1);
   }
 }

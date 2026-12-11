@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { ACTIONS, AUTHORITIES, BUILD_LABEL, closedIssues, DECISION_LABEL, entriesOf, parseRepos, RepoInput, TRIAGE, TRUST_ROLES, VERDICT_LABELS, VERDICTS, z, type HostApi, type MaintainedRepo } from "@aidenhq/core-sdk";
+import { ACTIONS, AUTHORITIES, BUILD_LABEL, closedIssues, DECISION_LABEL, entriesOf, labelIs, parseRepos, readMaintainedRepos, RepoInput, TRIAGE, TRUST_ROLES, VERDICT_LABELS, VERDICTS, z, type HostApi, type MaintainedRepo } from "@aidenhq/core-sdk";
 import { HttpError, Refused, request, type GitHub } from "./client.ts";
 import { decisionGate, CITE_HELP } from "./decision-gate.ts";
 import { filedReport, instanceOrigin, signedClean } from "./product.ts";
@@ -22,14 +22,11 @@ const TREE_DEPTH = 20;
 const FILE_CAP = 256 * 1024;
 
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
-// The two fixed labels match exactly (the owner's word is `agent-build`, not a case variant); a repo's own label keeps GitHub's case-insensitive reading.
-const named = (x: string, label: string) => (label === BUILD_LABEL || label === DECISION_LABEL ? x === label : same(x, label));
 
 /** The maintained repos as the install lists them now. A list that doesn't parse refuses every tool with that reason. */
 export async function maintained(ctx: HostApi): Promise<MaintainedRepo[]> {
-  const got = z.object({ maintainer_repos: z.object({ value: z.unknown() }).optional() }).parse(await ctx.host("settings.read", { keys: ["maintainer_repos"] }));
   try {
-    return parseRepos(got.maintainer_repos?.value);
+    return await readMaintainedRepos(ctx);
   } catch (err) {
     throw new Refused(err instanceof Error ? err.message : String(err));
   }
@@ -94,14 +91,14 @@ export async function labelEvents(gh: GitHub, r: MaintainedRepo, number: number,
     for (const e of batch) {
       if (e.event !== "labeled" && e.event !== "unlabeled") continue;
       const label = String(e.label?.name ?? "");
-      if (!label || (o.only && !named(label, o.only))) continue;
+      if (!label || (o.only && !labelIs(label, o.only))) continue;
       const login = e.actor?.login;
       const bot = e.performed_via_github_app != null || login?.toLowerCase().endsWith("[bot]") === true;
       let trusted = false;
       if (bot) {
         // App trust applies only to an issue's label other than agent-build. For agent-build or a pull request a bot event is
         // refused without consulting the App, so a failed identity read cannot turn one of those into a refusal.
-        if (!named(label, BUILD_LABEL) && !(await isPr())) {
+        if (!labelIs(label, BUILD_LABEL) && !(await isPr())) {
           const who = await identity();
           const via = e.performed_via_github_app?.id;
           const viaApp = who !== undefined && via != null && String(via) === who.id;
@@ -140,7 +137,7 @@ async function lastEdited(gh: GitHub, r: MaintainedRepo, number: number): Promis
 }
 
 const latestLabel = (events: LabelEvent[], label: string): LabelEvent | undefined => {
-  const e = events.filter((x) => named(x.label, label)).at(-1);
+  const e = events.filter((x) => labelIs(x.label, label)).at(-1);
   return e?.action === "labeled" ? e : undefined;
 };
 
@@ -346,7 +343,7 @@ async function decisionComment(gh: GitHub, r: MaintainedRepo, number: number, co
     if (e instanceof HttpError && e.status === 404) return no(`#${number} no longer exists`);
     throw e;
   }
-  if (issue.pull_request || issue.state !== "open" || !labelNames(issue).some((l) => named(l, DECISION_LABEL))) return no(`#${number} is not an open issue labelled ${DECISION_LABEL}`);
+  if (issue.pull_request || issue.state !== "open" || !labelNames(issue).some((l) => labelIs(l, DECISION_LABEL))) return no(`#${number} is not an open issue labelled ${DECISION_LABEL}`);
   let label: LabelEvent | undefined;
   try {
     label = latestLabel(await labelEvents(gh, r, number, { only: DECISION_LABEL, isPr: async () => Boolean(issue.pull_request) }), DECISION_LABEL);
@@ -505,7 +502,7 @@ async function sweepStep(gh: GitHub, r: MaintainedRepo, issue: IssueNow, v: Issu
   const days = v === "no_reply" ? r.no_reply_days : r.inactive_issue_days;
   if (days === null) return { refused: `${v === "no_reply" ? "no_reply_days" : "inactive_issue_days"} is off on ${r.repo}` };
   const labels = labelNames(issue);
-  const held = labels.find((l) => same(l, r.fix_label) || named(l, BUILD_LABEL) || named(l, DECISION_LABEL) || r.protected_labels.some((p) => same(p, l)));
+  const held = labels.find((l) => same(l, r.fix_label) || labelIs(l, BUILD_LABEL) || labelIs(l, DECISION_LABEL) || r.protected_labels.some((p) => same(p, l)));
   if (held) return { refused: `#${issue.number} carries ${held}` };
   // A decision waits on a trusted collaborator, who may take weeks: an issue that ever carried needs-decision, whoever put it
   // there, is never swept, and one whose history can't be read to its end is never swept either.
@@ -572,9 +569,9 @@ async function verdictPlan(gh: GitHub, ctx: HostApi, r: MaintainedRepo, a: Verdi
   const base = `/repos/${r.owner}/${r.name}/issues/${a.number}`;
   await assertTrusted(gh, r, a.number);
   const labels = labelNames(issue);
-  const has = (l: string) => labels.some((x) => named(x, l));
+  const has = (l: string) => labels.some((x) => labelIs(x, l));
   const add = (l: string) => (has(l) ? [] : [request("POST", `${base}/labels`, { labels: [l] }, ["issues"])]);
-  const drop = (l: string) => (has(l) ? [request("DELETE", `${base}/labels/${encodeURIComponent(labels.find((x) => named(x, l)) ?? l)}`, undefined, ["issues"])] : []);
+  const drop = (l: string) => (has(l) ? [request("DELETE", `${base}/labels/${encodeURIComponent(labels.find((x) => labelIs(x, l)) ?? l)}`, undefined, ["issues"])] : []);
   const comment = request("POST", `${base}/comments`, { body });
   const close = (reason: "completed" | "not_planned") => request("PATCH", base, { state: "closed", state_reason: reason });
   switch (a.verdict) {
@@ -620,7 +617,7 @@ export const maintainerWrites: Record<string, Write> = {
       // An issue needs only `issues`; narrowing the route keeps an issues-only App as the actor.
       const permissions = ["issues"];
       const cur = await assertTrusted(gh, r, a.number);
-      const present = cur.labels.some((l) => named(l, which));
+      const present = cur.labels.some((l) => labelIs(l, which));
       const base = `/repos/${r.owner}/${r.name}/issues/${a.number}`;
       if (a.action === "add") {
         if (present) throw new Refused(`#${a.number} already carries ${which}`);

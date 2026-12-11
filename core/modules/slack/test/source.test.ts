@@ -7,8 +7,9 @@ import { applyEffects, commitPage, loadScope } from "../../../src/sources/index.
 import { sourcesDb } from "../../../test/fixtures/source-world.ts";
 import { checkExpected } from "../../../test/fixtures/source-suite.ts";
 import { slack } from "../../../test/fixtures/expected-slack.ts";
+import { forgetAll } from "../src/cache.ts";
 import { eventOf, isObj, tsAt, type Obj } from "../src/map.ts";
-import { APP_EVENTS, decl, fetchScope, forgetDms, RateLimited, scopes, SlackError, summonCheck, webhook, type Env, type From, type Paired, type Push } from "../src/source.ts";
+import { APP_EVENTS, decl, fetchScope, RateLimited, scopes, SlackError, summonCheck, webhook, type Env, type From, type Paired, type Push } from "../src/source.ts";
 
 const tapes = (name: string): unknown => JSON.parse(readFileSync(join(import.meta.dir, "tapes", name), "utf8"));
 const GAP = z0(tapes("gap.json"));
@@ -143,7 +144,7 @@ test("a gap sync of the tape leaves the expected rows and events", async () => {
 });
 
 test("live copy and gap copy of one message are one event", async () => {
-  forgetDms();
+  forgetAll();
   const env = homeEnv(tapeEnv());
   const gap = (await walk(env, "D1")).items.flatMap((i) => i.events ?? []).filter((e) => e.id === "D1:1701000300.000100");
   const live = await webhook(pushOf(), { type: "events_api", payload: envelope("events_api_dm") });
@@ -228,7 +229,7 @@ function pushOf(o: { owner?: Paired; read?: Push["read"]; saved?: [string, strin
 }
 
 test("a pairing code DM'd to the bot is held for its sender and never logged or forwarded", async () => {
-  forgetDms();
+  forgetAll();
   const held: { key: string; code: string; user: string; channel: string }[] = [];
   const code = "A".repeat(11) + "b-_" + "9".repeat(8);
   const dm = { type: "events_api", payload: { team_id: "T1", event: { type: "message", channel: "D7", channel_type: "im", user: "UNEW", text: ` ${code} `, ts: "1701000400.000100" } } };
@@ -253,7 +254,7 @@ test("a pairing code DM'd to the bot is held for its sender and never logged or 
 });
 
 test("http and socket envelopes map identically", async () => {
-  forgetDms();
+  forgetAll();
   for (const name of Object.keys(ENVELOPES)) {
     const a = await webhook(pushOf(), socketEnvelope(name));
     const b = await webhook(pushOf(), httpEnvelope(name));
@@ -299,7 +300,7 @@ test("pushed messages: edits update the row, deletes are tombstones, a pairing c
   expect(del.items[0]).toMatchObject({ at: ISO(NOW), table: "message", tombstone: true, row: { deleted: true, text: null }, requiredBy: ["intake"], events: [{ deleted: true, object: "C1:1701000400.000100" }] });
   const code = { ...envelope("events_api_dm"), event: { type: "message", channel: "D1", channel_type: "im", user: "UOWNER", ts: "1701000800.000100", text: "A".repeat(22) } };
   // The code is held for the pairing, never stored as a message or forwarded as text.
-  forgetDms();
+  forgetAll();
   const ask: ReturnType<Push["ask"]> = async (reader, method) => (reader === "bot" ? { ok: true, channel: { id: "D1", is_im: true, user: "UOWNER" } } : Promise.reject(new SlackError(method, "channel_not_found")));
   const held = await webhook(pushOf({ ask, owner: { user: "UOWNER", channel: "D0", bot: "UBOT" } }), { type: "events_api", payload: code });
   expect(held).toMatchObject({ account: "default", items: [{ events: [{ kind: "slack.pair" }] }] });
@@ -310,7 +311,7 @@ test("pushed messages: edits update the row, deletes are tombstones, a pairing c
 });
 
 test("a workspace without the bot gets the rule every workspace gets: what Intake needs is tagged, the rest only with bulk ingest on", async () => {
-  forgetDms();
+  forgetAll();
   const items = (await walk(tapeEnv(), "C1")).items.concat((await walk(tapeEnv(), "D1")).items);
   const events = items.flatMap((i) => i.events ?? []);
   expect(events.map((e) => `${e.id}${e.revision ? `/${e.revision}` : ""}`).sort()).toEqual(["C1:1701000060.000100", "C1:1701000400.000100", "D1:1701000100.000100/1701000120.000000", "D1:1701000200.000100", "D1:1701000300.000100", "D1:1701000350.000100"]);
@@ -524,6 +525,7 @@ const groupEnv = (type: "mpim" | "private"): Env & Tape => {
     async api(method, params = {}) {
       if (params.channel !== "G9") return env.api(method, params);
       env.calls.push(`${method} ${JSON.stringify(params)}`);
+      if (method === "conversations.members") return { ok: true, members: ["UOWNER", "UOTHER"] };
       return method === "conversations.info" ? { ok: true, channel: type === "mpim" ? { id: "G9", is_mpim: true } : { id: "G9", is_private: true, is_group: true } } : GROUP_DM;
     },
   };
@@ -544,7 +546,7 @@ test("a group DM stays a group DM: its type comes from the conversation, once, a
 });
 
 test("an MPIM mention reaches its agent with no bot entry, so the owner's account answers", async () => {
-  forgetDms();
+  forgetAll();
   const app = { agent: "ada", app_id: "A2APP", bot_user: "UADABOT" };
   const owner: Paired = { user: "UOWNER", channel: "D0", bot: "UBOT", apps: [app] };
   // The bot can describe its own DM; a group DM it is not in is not readable by it, as in Slack.
@@ -683,7 +685,7 @@ test("a served scope's history walk stays pending while no reader can serve it, 
 });
 
 test("a push to an agent's app is durable evidence its event-only conversation was served", async () => {
-  forgetDms();
+  forgetAll();
   const owner: Paired = { user: "UOWNER", channel: "D0", apps: [ADA] };
   const pushed = await webhook(pushOf({ owner }), { type: APP_EVENTS, payload: appFrame({ type: "message", channel: "D5", channel_type: "im", user: "UOWNER", ts: "1701000900.000100", text: "look at the invoice" }) });
   if (!("items" in pushed)) throw new Error("not a delivery");
@@ -701,7 +703,7 @@ test("a conversation only the bot is in is read as the bot, and the reader is ke
     api: async (m) => Promise.reject(new SlackError(m, "channel_not_found")),
     botApi: async (m, p = {}) => (asked.push(`${m} ${p.channel}`), m === "conversations.history" ? { ok: true, messages: [{ type: "message", user: "UDANA", text: "hello bot", ts: "1701000900.000100" }] } : { ok: true, channel: { id: "D5", is_im: true, user: "UDANA" } }),
   };
-  forgetDms();
+  forgetAll();
   const r = await fetchScope(env, "D5", from("D5"), { type: ["im"] });
   if (!("page" in r)) throw new Error("no page");
   expect(r.page.state?.set).toMatchObject({ reader: ["bot"] });
@@ -711,7 +713,7 @@ test("a conversation only the bot is in is read as the bot, and the reader is ke
 });
 
 test("a conversation of an agent's own app stays out of the warehouse, whichever credential reads it", async () => {
-  forgetDms();
+  forgetAll();
   const app = { agent: "ada", app_id: "A2APP", bot_user: "UADABOT" };
   const env: Env = {
     ...homeEnv(tapeEnv()),
@@ -803,7 +805,7 @@ const MENTIONS = { type: "events_api", payload: { team_id: "T1", authorizations:
 
 test("a message to the instance's bot, or naming another bot, is addressed to the bot or flagged for Intake", async () => {
   // A person's DM to our bot is addressed to its receiver.
-  forgetDms();
+  forgetAll();
   const dm = { type: "events_api", payload: { team_id: "T1", authorizations: [{ is_bot: true, user_id: "UBOT" }], event: { type: "message", channel: "D5", channel_type: "im", user: "UOTHER", text: "hello bot", ts: "1701000800.000100" } } };
   // Only the bot can see the DM: it is learned from the conversation, not from who delivered it.
   const ask: ReturnType<Push["ask"]> = async (reader, method) => (reader === "bot" ? { ok: true, channel: { id: "D5", is_im: true, user: "UOTHER" } } : Promise.reject(new SlackError(method, "channel_not_found")));
@@ -981,7 +983,7 @@ test("another bot's authorization, another workspace, a pairing code or an unpro
 });
 
 test("the instance's own stream sees an owner DM with an agent's bot as that agent's, so either stream makes the same event and neither stores it", async () => {
-  forgetDms();
+  forgetAll();
   const owner: Paired = { user: "UOWNER", channel: "D0", bot: "UBOT", apps: [ADA] };
   const ask: ReturnType<Push["ask"]> = async (reader, method) => (reader === "user" ? { ok: true, channel: { id: "D5", is_im: true, user: "UADABOT" } } : Promise.reject(new SlackError(method, "channel_not_found")));
   const dm = { team_id: "T1", type: "event_callback", authorizations: [{ is_bot: false, user_id: "UOWNER" }], event: { type: "message", channel: "D5", channel_type: "im", user: "UOWNER", ts: "1701000900.000100", text: "look at the invoice" } };
@@ -1084,7 +1086,7 @@ const pushPage = (s: Awaited<ReturnType<typeof setup>>, items: Item[]) =>
 test("a poll copy and a live copy of one message are one event in the log, in either order, with the same routing", async () => {
   for (const liveFirst of [true, false]) {
     await committed(async (s) => {
-      forgetDms();
+      forgetAll();
       const live = await webhook(pushOf(), { type: "events_api", payload: envelope("events_api_dm") });
       if (!("items" in live)) throw new Error("refused");
       if (liveFirst) await pushPage(s, live.items);
@@ -1099,7 +1101,7 @@ test("a poll copy and a live copy of one message are one event in the log, in ei
 
 test("with bulk ingest off, what Intake needs is stored and announced and chatter is neither", () =>
   committed(async (s) => {
-    forgetDms();
+    forgetAll();
     const chatter = { ok: true, messages: [{ type: "message", user: "U3", ts: "1701000100.000100", text: "lunch anyone?" }, { type: "message", user: "U3", ts: "1701000200.000100", text: "<@UOWNER> can you look?" }] };
     const env: Env = { ...homeEnv(tapeEnv()), api: async () => chatter };
     const page = await fetchScope(env, "D1", { since: ISO(LIVE_SINCE.getTime()), until: undefined }, { type: ["public"] });
@@ -1112,7 +1114,7 @@ test("with bulk ingest off, what Intake needs is stored and announced and chatte
   }));
 
 test("a channel's member count is Slack's own, asked once a day per channel, and unknown when Slack does not say", async () => {
-  forgetDms();
+  forgetAll();
   const calls: string[] = [];
   const ask: ReturnType<Push["ask"]> = async (_r, method, p) => {
     calls.push(`${method}:${p.channel}:${p.include_num_members}`);
@@ -1131,14 +1133,14 @@ test("a channel's member count is Slack's own, asked once a day per channel, and
   expect(await size("CBROKEN", "1701000902.000100")).toEqual([null, []]);
   expect(await size("CNOCOUNT", "1701000903.000100")).toEqual([null, []]);
   // Deliveries arriving together share one read.
-  forgetDms();
+  forgetAll();
   calls.length = 0;
   await Promise.all(["1701000910.000100", "1701000911.000100", "1701000912.000100"].map((ts) => size("CSMALL", ts)));
   expect(calls).toEqual(["conversations.info:CSMALL:true"]);
 });
 
 test("parties: a DM or group DM names its members, a channel message the users it mentions, as Slack gives them", async () => {
-  forgetDms();
+  forgetAll();
   const ask: ReturnType<Push["ask"]> = async (_r, method, p) =>
     method === "conversations.members" ? { ok: true, members: ["UOWNER", "UDANA", "UREMI"] } : { ok: true, channel: { id: p.channel, is_im: true, user: "UDANA" } };
   const live = async (channel: string, channel_type: string, text: string) => {
@@ -1180,7 +1182,7 @@ test("a live pin's state is committed with its event, through the push path, and
   }));
 
 test("a pairing-code-shaped message in a DM nobody can say who is in, or in a group DM, is never text", async () => {
-  forgetDms();
+  forgetAll();
   const code = "A".repeat(22);
   const live = async (channel: string, channel_type: string) => {
     const r = await webhook(pushOf(), { type: "events_api", payload: { team_id: "T1", event: { type: "message", channel, channel_type, user: "UNEW", text: code, ts: "1701000400.000100" } } });

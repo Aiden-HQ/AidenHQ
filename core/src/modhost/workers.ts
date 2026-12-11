@@ -6,6 +6,7 @@ import { join } from "node:path";
 import type { z } from "zod";
 import type { AttemptRef } from "../kinds/index.ts";
 import { SILENT, supervise, type Supervised } from "../proc/index.ts";
+import { TIER } from "./module.ts";
 import type { LoadedModule, Registry } from "./registry.ts";
 import { GIB, type Sandbox } from "./sandbox.ts";
 import { errText } from "../kinds/index.ts";
@@ -20,7 +21,7 @@ export type CallBy = { module: string; agent: string; app?: string };
  *  reach is never taken for an agent's, and an agent's never for the owner's. */
 export const OWNER_CALL = "@owner";
 // `read`: the op is a tool call authorized as a read.
-// `dbOnly`: a module's event delivery: only `HANDLER_FNS` may be called, and the first other call fails the whole invoke.
+// `dbOnly`: a module's event delivery: only a host function marked `db` may be called, and the first other call fails the whole invoke.
 type InvokeOpts = { ref?: AttemptRef; by?: CallBy; bound?: Bound; execute?: { effectKey: string }; renew?: { everyMs: number; extendMs: number; holds(): boolean }; signal?: AbortSignal; read?: boolean; dbOnly?: boolean };
 const readIn = (m: LoadedModule, op: string) => {
   const [conn = "", tool = ""] = op.startsWith("tool:") ? op.slice(5).split(".") : [];
@@ -57,6 +58,9 @@ export type HostFn = {
   args: z.ZodType;
   declared(m: LoadedModule): boolean;
   run(call: LiveCall, args: unknown): Promise<unknown>;
+  // Database work only (the kernel's own state, never a network, vendor, model or box): what a module's event delivery may call,
+  // always or for these arguments. Unset, a delivery's call is refused.
+  db?: true | ((args: unknown) => boolean);
 };
 export type Workers = {
   // Where the cutover stages a module's legacy files: a directory only that module's worker slot reads (read-only), and the
@@ -109,15 +113,6 @@ type Worker = {
 };
 
 const HUNG_WINDOW_MS = 5 * 60_000;
-// What a module's event delivery may call: the kernel's own state, never anything that reaches a network, a vendor, a model or
-// a box (those belong in the module's work pass). Exact names; a function not listed is refused, so a new one is refused here
-// until it is known to be database work.
-const DB_WORK = ["db.query", "db.tx", "settings.read", "incident.raise", "incident.resolve", "incident.open", "module.health", "points.read", "tasks.find", "writes.found", "writes.pending", "writes.echo", "agents.directory", "notices.answered", "checks.result", "apps.auto_deploying"];
-const HANDLER_FNS: ReadonlyMap<string, (args: unknown) => boolean> = new Map([
-  ...DB_WORK.map((n): [string, (args: unknown) => boolean] => [n, () => true]),
-  // Without a check id, verify hashes the recipe's files in the kernel.
-  ["checks.verify", (a) => typeof a === "object" && a !== null && "id" in a && typeof a.id === "string" && a.id.length > 0],
-]);
 const PRE_REVIEW = new Set(["hook:args", "hook:result", "hook:answer"]);
 
 // The op namespaces every worker speaks, plus those later phases register; an op outside them is refused at parse.
@@ -179,12 +174,13 @@ export function startWorkers(d: WorkersDeps): Workers {
     if (!call || call.worker !== w.key || call.gen !== w.gen || call.ended || Date.now() >= call.deadline) return { refused: "no live call with that id on this worker" };
     if (!w.modules.some((m) => m.name === call.module.name)) return { refused: "the call's module is not in this worker" };
     // Before the declaration check: a caught call the module does not even declare still fails the delivery.
-    if (call.dbOnly && !HANDLER_FNS.get(msg.fn)?.(msg.args)) {
+    const fn = d.hostFns.get(msg.fn);
+    const db = fn?.db;
+    if (call.dbOnly && !(db === true || db?.(msg.args) === true)) {
       const why = `an event handler works on the database only: ${msg.fn} belongs in the module's work pass, a subscription on its own \`${call.module.name}.due\``;
       call.violation ??= why;
       return { refused: why, code: ERR.db_only };
     }
-    const fn = d.hostFns.get(msg.fn);
     if (!fn || !fn.declared(call.module)) return { refused: `${msg.fn} is not declared by module ${call.module.name}` };
     return { call, fn };
   };
@@ -342,7 +338,7 @@ export function startWorkers(d: WorkersDeps): Workers {
     while (retiring.has(w) && [...live.values()].some((c) => c.worker === w.key)) await Bun.sleep(200);
     if (retiring.has(w)) await retire(w);
   };
-  const slotOf = (m: LoadedModule) => (m.tier === "third-party" ? `tp:${m.name}` : "official");
+  const slotOf = (m: LoadedModule) => (TIER[m.tier].ownWorker ? `tp:${m.name}` : "official");
   // A worker is ready for a module once it answers for it: a module whose code failed to load answers why, any other
   // answers that it has no handler for this op. With no module named, it is ready once it answers a ping.
   const READY_OP = "hook:ready";
@@ -358,7 +354,7 @@ export function startWorkers(d: WorkersDeps): Workers {
     // Every page the manifest declares is served by the module's `page` op, asked as the frame asks it: a page that is missing,
     // throws or answers another view is a board frame that 502s.
     for (const [id, page] of Object.entries(m?.manifest.pages ?? {})) {
-      if (id === NATIVE_APPS_PAGE && m?.name === "apps-platform") continue;
+      if (id === NATIVE_APPS_PAGE && m?.manifest.apps_host) continue;
       const res = await ask(`page:${id}`, {});
       if ("late" in res) return `its worker did not answer within ${limit / 1000} s`;
       if ("error" in res) return res.error.code === ERR.none ? `the manifest declares the page ${id}, but the module serves no page:${id}` : `page:${id} failed: ${res.error.message}`;
@@ -370,9 +366,9 @@ export function startWorkers(d: WorkersDeps): Workers {
   };
 
   const withCode = [...d.registry.modules.values()].filter((m) => m.bundle);
-  const trusted = withCode.filter((m) => m.tier !== "third-party");
-  if (trusted.length) route(spawnWorker("official", trusted));
-  for (const m of withCode.filter((x) => x.tier === "third-party")) route(spawnWorker(slotOf(m), [m]));
+  const shared = withCode.filter((m) => !TIER[m.tier].ownWorker);
+  if (shared.length) route(spawnWorker("official", shared));
+  for (const m of withCode.filter((x) => TIER[x.tier].ownWorker)) route(spawnWorker(slotOf(m), [m]));
 
   // Liveness: a ping from the kernel each half interval; an answer marks the worker alive, silence gets it killed.
   const pinger = setInterval(() => {

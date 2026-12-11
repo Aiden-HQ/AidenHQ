@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { z } from "zod";
 import type { WorkspaceId } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
+import { authOf } from "./connection.ts";
 import type { LoadedModule } from "./registry.ts";
 
 // The organisations catalogue: shared sign-in clients that an organisation (Polygon) offers its members. The product ships it
@@ -33,8 +34,8 @@ const Entry = z.object({
 /** The sign-in client secrets a module declares (an OAuth connection's client id and secret): the only secrets a catalogue may carry. */
 function clientSecrets(m: Pick<LoadedModule, "manifest">): string[] {
   return Object.values(m.manifest.connections ?? {}).flatMap((c) => {
-    const auth = c.transport.kind === "mcp" || c.transport.kind === "http" ? c.transport.auth : "none";
-    return typeof auth === "object" && "oauth" in auth ? [auth.oauth.client?.id_secret, auth.oauth.client?.secret_secret].filter((s): s is string => typeof s === "string") : [];
+    const auth = authOf(c);
+    return auth.kind === "oauth" ? [auth.oauth.client?.id_secret, auth.oauth.client?.secret_secret].filter((s): s is string => typeof s === "string") : [];
   });
 }
 

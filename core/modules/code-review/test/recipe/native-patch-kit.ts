@@ -24,7 +24,7 @@ export function codexDir() {
 
 /** A model endpoint that records each request and answers with a review (a verdict of "patch is correct"), or fails the ones in `fail`. */
 export async function endpoint(fail: number[] = [], found?: string, verdictOverride?: object, onRequest?: () => void, onPush: object[] = [], limited: (n: number) => boolean = () => false, options: { failStatus?: number; answer?: string } = {}) {
-  const requests: any[] = [];
+  const requests: Record<string, unknown>[] = [];
   const verdict = JSON.stringify(verdictOverride ?? { findings: found ? [{ title: "[P1] it breaks", body: "Failure scenario: a(1) returns 2", confidence_score: 0.9, priority: 1, code_location: { absolute_file_path: found, line_range: { start: 1, end: 1 } } }] : [], overall_correctness: found ? "patch is incorrect" : "patch is correct", overall_explanation: "ok", overall_confidence_score: 0.9 });
   const server = http.createServer((req, res) => {
     let b = ""; req.on("data", (d) => (b += d)); req.on("end", () => {
@@ -47,7 +47,8 @@ export async function endpoint(fail: number[] = [], found?: string, verdictOverr
     });
   });
   await new Promise<void>((ok) => server.listen(0, "127.0.0.1", ok));
-  return { requests, url: `http://127.0.0.1:${(server.address() as { port: number }).port}/api/v1`, close: () => server.close() };
+  const { port } = server.address() as { port: number }; // as: listen(0) on a TCP port gives an AddressInfo
+  return { requests, url: `http://127.0.0.1:${port}/api/v1`, close: () => server.close() };
 }
 
 export function repoWith(files: Record<string, (v: number) => string>) {
@@ -63,7 +64,7 @@ export function repoWith(files: Record<string, (v: number) => string>) {
 }
 export const lines = (n: number, v: number, step: number, width = 60) => Array.from({ length: n }, (_, i) => (i % step === 0 && v ? `changed ${i} ${"x".repeat(width)}` : `line ${i}`)).join("\n") + "\n";
 export const patchOf = (repo: string, base: string, p: string) => execFileSync("git", ["diff", "--no-renames", "--no-ext-diff", "--no-textconv", base, "HEAD", "--", p], { cwd: repo, encoding: "utf8" });
-export const sent = (r: any) => JSON.stringify(r.input);
+export const sent = (r: { input?: unknown }) => JSON.stringify(r.input);
 
 export async function review(repo: string, base: string, files: string[], model: Awaited<ReturnType<typeof endpoint>>, left: string[] = []) {
   const dir = codexDir();

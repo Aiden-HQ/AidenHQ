@@ -21,7 +21,7 @@ afterEach(async () => {
 const sender = (connection: string, externalId = "U1"): Actor => ({ kind: "connector", connection, externalId, attestedOwner: false });
 const post = (x: IW, connection: string, kind: string, body: Record<string, unknown>) =>
   x.tx((w) => append(w.tx, w.ws, { source: connection, sourceId: `${connection}:${String(body.id)}`, kind, actor: sender(connection, String(body.author ?? "")), body: { ...body, connection } }));
-const label = (n: number, data: Record<string, unknown>) => ({ resource: "owner@example.com", id: `a:t9:label:${n}`, object: "owner@example.com:t9", data });
+const label = (n: number) => ({ resource: "owner@example.com", id: `a:t9:label:${n}`, object: "owner@example.com:t9", thread: "t9", data: { label: "Aiden" } });
 const settledOn = (x: IW, what: string, check: () => Promise<boolean>) =>
   until(what, async () => {
     await x.core.pass();
@@ -33,7 +33,7 @@ test("the Aiden label files the owner's task in code and its removal closes it; 
   h = await intakeWorld();
   const x = h;
   const key = routeKey("gmail:label:t9");
-  await post(x, "google_workspace", "label_change", label(1, { added: ["Aiden"] }));
+  await post(x, "google_workspace", "label_added", label(1));
   await settledOn(x, "code files the labelled thread's task", async () => (await filedUnder(x, key)).length === 1);
   const [task] = await filedUnder(x, key);
   expect(task).toMatchObject({ status: "open", owner: true, labels: ["email", "todo"] });
@@ -41,7 +41,7 @@ test("the Aiden label files the owner's task in code and its removal closes it; 
   expect(await rows(x, "select 1 from intake.items where state = 'queued'")).toEqual([]);
   // The filing is settled once the core shows it.
   await settledOn(x, "the filing is settled", async () => (await rows(x, "select 1 from intake.items where filings <> '[]'")).length === 0);
-  await post(x, "google_workspace", "label_change", label(2, { removed: ["Aiden"] }));
+  await post(x, "google_workspace", "label_removed", label(2));
   await settledOn(x, "the removal closes it", async () => (await filedUnder(x, key))[0]?.status === "cancelled");
 }, 120_000);
 
@@ -120,9 +120,9 @@ test("an agent's plain marker is no filing: it neither dedupes Intake's filing n
   const key = routeKey("gmail:label:t9");
   // An agent set the same string as a plain marker on a task of its own.
   const mine = await x.tx((w) => createTask(w, { title: "Someone else's", assignee: { user: x.ownerId }, by: { kind: "system" }, authority: "external", markers: [key] }));
-  await post(x, "google_workspace", "label_change", label(1, { added: ["Aiden"] }));
+  await post(x, "google_workspace", "label_added", label(1));
   await settledOn(x, "Intake files its own task", async () => (await filedUnder(x, key)).length === 1);
-  await post(x, "google_workspace", "label_change", label(2, { removed: ["Aiden"] }));
+  await post(x, "google_workspace", "label_removed", label(2));
   await settledOn(x, "Intake's filing closes", async () => (await filedUnder(x, key))[0]?.status === "cancelled");
   expect(await x.q("select status from core.tasks where id = $1", [mine])).toEqual([{ status: "open" }]);
 }, 120_000);

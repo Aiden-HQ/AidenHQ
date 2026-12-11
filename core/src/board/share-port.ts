@@ -21,7 +21,7 @@ const said = (r: Read) => (r.kind === "refused" ? `${r.why ?? r.code ?? "refused
 
 export function sharePort(m: ModuleHost, writes: Pick<Writes, "ownerWriteOnce">): SharePort {
   // Only the official hub and GitHub module may attest to the files and the destination: another module that claimed a connection's name first never does.
-  const official = () => m.registry.ownerOf("library_hub")?.name === "library-hub" && m.registry.ownerOf("github")?.name === "github";
+  const official = () => m.registry.connection("library_hub")?.module.name === "library-hub" && m.registry.connection("github")?.module.name === "github";
   const exported = async (module: string): Promise<z.infer<typeof Export> | Refusal> => {
     if (!official()) return refuse("not_wired", "the module library and GitHub modules aren't both running");
     const got: Read = await m.readOwner({ connection: "library_hub", tool: "share_preview", args: { module, whole: true } });

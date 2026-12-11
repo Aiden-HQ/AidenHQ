@@ -1,6 +1,7 @@
 import { readSetting, type HostApi } from "@aidenhq/core-sdk";
 import { appRetired, appsConnected, appsOwed, deliveryRetired, outstanding, publish, setApps, unpublished } from "./health.ts";
 import { createHash } from "node:crypto";
+import { recall, remember } from "./cache.ts";
 import { AGENT_APPS, appApi, asApp, botCall, botIdentity } from "./live.ts";
 import { connectLoop, errText, NotConfigured, openAddress, RECHECK_MS, sleeper, type Link } from "./link.ts";
 import { isObj, str } from "./map.ts";
@@ -30,13 +31,13 @@ export async function wantedAgents(ctx: HostApi): Promise<string[]> {
 type Proof = { app_id: string; team: string; bot_user: string };
 
 // The instance's own app, from its bot (auth.test then bots.info), kept for ten minutes: an agent's app may not be it.
-let instanceApp: { id: string; until: number } | undefined;
 export async function instanceAppId(ctx: HostApi): Promise<string | undefined> {
-  if (instanceApp && instanceApp.until > Date.now()) return instanceApp.id;
+  const known = recall<string>("instance-app");
+  if (known) return known;
   const me = await botCall(ctx, "auth.test");
   const info = await botCall(ctx, "bots.info", { bot: str(me.bot_id) ?? "" }).catch((err: unknown) => (err instanceof SlackError && err.code === "missing_scope" ? undefined : Promise.reject(err)));
   const id = isObj(info?.bot) ? str(info.bot.app_id) : undefined;
-  if (id) instanceApp = { id, until: Date.now() + 10 * 60_000 };
+  if (id) remember("instance-app", id, Date.now() + 10 * 60_000);
   return id;
 }
 

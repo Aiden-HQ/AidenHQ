@@ -22,7 +22,7 @@ async function mailbox(gm: FakeGmail, fn: (s: SourceWorld, d: { names: string[] 
   }
 }
 const log = (s: SourceWorld) => s.w.q("select body->>'id' as id, kind, body from events.log where source = 'google_workspace' order by position");
-const crossings = async (s: SourceWorld) => (await log(s)).filter((e) => e.kind === "label_change").map((e) => `${e.body.thread}${e.body.data.added.length ? "+" : "-"}`);
+const crossings = async (s: SourceWorld) => (await log(s)).filter((e) => e.kind.startsWith("label_")).map((e) => `${e.body.thread}${e.kind === "label_added" ? "+" : "-"}`);
 const scope = async (s: SourceWorld) => (await s.w.q("select * from core.source_scopes where scope = 'mail'"))[0];
 const poll = async (s: SourceWorld) => s.advance(60_000);
 
@@ -34,8 +34,8 @@ test("first connect announces every labelled thread once, however many, and late
     await s.connect();
     await s.settle();
     const ev = await log(s);
-    expect(ev.filter((e) => e.kind === "label_change")).toHaveLength(1500);
-    expect(ev[0]?.body).toMatchObject({ kind: "label_change", object: `${MAIL}:${ev[0]?.body.thread}`, labels: ["Aiden"], data: { removed: [] } });
+    expect(ev.filter((e) => e.kind === "label_added")).toHaveLength(1500);
+    expect(ev[0]?.body).toMatchObject({ kind: "label_added", object: `${MAIL}:${ev[0]?.body.thread}`, labels: ["Aiden"], data: { label: "Aiden" } });
     expect(ev[0]?.id).toBe(`${MAIL}:${ev[0]?.body.thread}:label:Label_A:+:200`);
     await poll(s);
     expect((await log(s)).length).toBe(1500);
@@ -67,7 +67,7 @@ test("a thread crossing in and out is one event each time, however many of its m
     gm.addLabel("a1", "Label_A");
     await poll(s);
     expect(await crossings(s)).toEqual(["t1+", "t1-", "t1+"]);
-    const ids = (await log(s)).filter((e) => e.kind === "label_change").map((e) => e.id);
+    const ids = (await log(s)).filter((e) => e.kind.startsWith("label_")).map((e) => e.id);
     expect(new Set(ids).size).toBe(3);
   });
 }, 60_000);
@@ -209,7 +209,8 @@ test("a listing cursor saved before the upgrade (`<n>|<token>`) is read as its G
   await mailbox(gm, async (s) => {
     const page = await s.impl.fetch({ account: "acct", scope: "mail" }, { since: "2030-05-01T00:00:00Z", until: "2030-07-01T00:00:00Z", page: "12|100" }, "history", { email: MAIL }, s.ctx);
     expect(gm.seen.some((r) => r.includes("pageToken=100"))).toBe(true);
-    expect(page.next).toBeDefined();
+    // The old form is read as today's and the answer's own cursor is in today's form.
+    expect(page.next).toMatchObject({ page: expect.stringMatching(/^m\|/) });
   });
 }, 60_000);
 

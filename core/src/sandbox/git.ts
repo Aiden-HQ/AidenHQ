@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import type { TreeEntry } from "../kinds/index.ts";
+import { errText, type TreeEntry } from "../kinds/index.ts";
 import { repoParts, type CodeHost } from "./codehost.ts";
 import { repairMerge, type RepairAsk, type RepairMerge } from "./repair.ts";
 
@@ -549,12 +549,14 @@ export function gitCache(dir: string, codeHost: CodeHost): GitCache {
         if (!SHA.test(sha) || (expected !== null && !SHA.test(expected))) return { rejected: "not a commit" };
         if (Date.now() > notAfter) return { rejected: "waited too long to start" };
         // A gate that fails or answers late sends nothing: git starts only within the window.
-        const stop = gate ? await gate().catch((e: unknown) => `the last check before sending failed, so nothing was pushed: ${e instanceof Error ? e.message.slice(0, 200) : String(e)}`) : undefined;
+        const stop = gate ? await gate().catch((e: unknown) => `the last check before sending failed, so nothing was pushed: ${errText(e).slice(0, 200)}`) : undefined;
         if (stop) return { refused: stop };
         if (Date.now() > notAfter) return { rejected: "waited too long to start" };
         const ref = `refs/heads/${branch}`;
         const r = await git(repo, ["push", "--porcelain", `--force-with-lease=${ref}:${expected ?? ""}`, "--", codeHost.remote(repo), `${sha}^{commit}:${ref}`], token);
-        const said = (r.out.toString("utf8") + r.err).replaceAll(token || "\u0000", "***");
+        // The remote's own diagnostics (a ruleset's GH013 violation and the path it names) are on stderr; git's
+        // porcelain status is on stdout. Lead with stderr so the display limit cuts the status, never why it refused.
+        const said = (r.err + r.out.toString("utf8")).replaceAll(token || "\u0000", "***");
         if (r.code === 0) return "pushed";
         // Only the ref's porcelain line with an explicit refusal is definite; `[remote failure]` and the rest are not.
         const refused = said.split("\n").some((l) => {

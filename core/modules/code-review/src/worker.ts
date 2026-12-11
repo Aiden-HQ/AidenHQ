@@ -1,4 +1,5 @@
 import { defineModule, objectSchema } from "@aidenhq/core-sdk";
+import { COMBO_ENGINES } from "../recipe/engine-types.ts";
 import { audit } from "./audit.ts";
 import { oneoff, runsOf } from "./oneoff.ts";
 import { configure } from "./configure.ts";
@@ -7,10 +8,12 @@ import legacyImport from "./legacy-import.ts";
 import { overview } from "./overview.ts";
 import page from "./page.html" with { type: "text" };
 import { codeReviewAvailable, codeReviewCatalog, codeReviewCombos, codeReviewConfig, codeReviewRepoOptions, codeReviewDismiss, codeReviewFindings, codeReviewResolve, gate, reviewModels, reviewTargets } from "./tools.ts";
-import { onCheckFinished } from "./runs.ts";
-import { onHeadChanged, onPostOutcome, onPrState, onPullRequest, reviewFork } from "./subscriber.ts";
+import { onCheckFinished } from "./checks.ts";
+import { onHeadChanged, onPrState, onPullRequest } from "./events.ts";
+import { reviewFork } from "./schedule.ts";
+import { onPostOutcome } from "./work.ts";
 
-const COMBO = objectSchema({ engine: { enum: ["codex", "claude-code", "codegenie", "codex-native"] }, model: { type: "string" }, effort: { type: "string" } }, ["engine", "model", "effort"]);
+const COMBO = objectSchema({ engine: { enum: COMBO_ENGINES }, model: { type: "string" }, effort: { type: "string" } }, ["engine", "model", "effort"]);
 // The tools whose arguments an agent needs spelled out.
 const REPO = { type: "string", description: "owner/name or the repository's GitHub address; a pull request's tools also take its full address (https://github.com/owner/name/pull/12), then number may be left out" };
 const DECLARED = {

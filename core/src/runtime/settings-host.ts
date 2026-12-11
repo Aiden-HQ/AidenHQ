@@ -73,6 +73,7 @@ export function bindSettingsHostFns(host: ModuleHost, settings: Settings, ws: Wo
       return Object.fromEntries(rows.map((r) => [r.key.replace(/^setting:/, ""), { value: r.value, rev: r.rev }]));
     },
     () => true,
+    true,
   );
   host.registerHostFn(
     "settings.save",

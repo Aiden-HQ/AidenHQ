@@ -2,13 +2,14 @@
 // nothing and gates nothing; the PR number is 0 and the runs are `oneoff`, so the merge rubric never reads them.
 import type { HostApi } from "@aidenhq/core-sdk";
 import { LENSES } from "../recipe/catalog.ts";
-import { DEFAULT_MODEL, ENGINES, MODEL, RUN_EFFORTS, type RunEngine } from "./config.ts";
-import { askPass } from "./runs.ts";
+import { ENGINES, isEngineName, MODEL, type EngineName } from "../recipe/engine-types.ts";
+import { DEFAULT_MODEL } from "./config.ts";
+import { askPass } from "./delivery.ts";
 import { runId } from "./state.ts";
 import { CATALOG, modelOf, whyNot } from "./catalog.ts";
 import { isMap, repoName, REPO_EXAMPLE, text } from "@aidenhq/core-sdk";
 
-type AuditCombo = { engine: RunEngine; model: string; effort: string; mandatory: false };
+type AuditCombo = { engine: EngineName; model: string; effort: string; mandatory: false };
 const COMBO: AuditCombo = { engine: "codex", model: DEFAULT_MODEL, effort: "medium", mandatory: false };
 
 export async function audit(input: unknown, ctx: HostApi) {
@@ -30,7 +31,7 @@ export async function audit(input: unknown, ctx: HostApi) {
       if (no) throw new Error(`${id} can't run here: ${no}; nothing was queued`);
       // Only a review engine (and deepsec, which an audit runs) runs as the code-review check today; a skill, a tool, and the
       // engines that need inputs the kernel doesn't serve yet (ui-review's screens) need their own wiring.
-      const engine = o.kind === "engine" ? isEngine(o.run.engine) : undefined;
+      const engine = o.kind === "engine" && isEngineName(o.run.engine) ? o.run.engine : undefined;
       if (!engine) throw new Error(`${id} is ${o.kind === "engine" ? `the ${o.run.engine ?? ""} engine` : `a ${o.kind}`}, which a repository audit can't run yet; nothing was queued`);
       targets.push({ key: id, why: `audit:${id}`, combo: { engine, model: modelOf(o).model ?? DEFAULT_MODEL, effort: modelOf(o).effort ?? "medium", mandatory: false } });
     }
@@ -49,7 +50,7 @@ export async function audit(input: unknown, ctx: HostApi) {
     if (!MODEL.test(model)) throw new Error("combo.model is a model id (e.g. ~deepseek/deepseek-flash-latest) or a role (role:checker)");
     // Every target is checked before any run is queued, so a refused override leaves nothing half asked.
     for (const t of targets) {
-      const efforts = RUN_EFFORTS[t.combo.engine];
+      const efforts: readonly string[] = ENGINES[t.combo.engine].efforts;
       if (!efforts.includes(effort)) throw new Error(`${t.key} runs on ${t.combo.engine}, whose efforts are ${efforts.join(", ")}: combo.effort ${effort || "(empty)"} is none of them; nothing was queued`);
       t.combo = { ...t.combo, model, effort };
     }
@@ -87,7 +88,4 @@ export async function audit(input: unknown, ctx: HostApi) {
 }
 
 /** Whether a repository audit can run a catalog option today (a review engine, or deepsec): an audit refuses the whole ask when one ticked option can't. */
-export const auditRunnable = (o: { kind: string; run: { engine?: string | undefined } }): boolean => o.kind === "engine" && isEngine(o.run.engine) !== undefined;
-
-/** A catalog engine's id when the review runs it as its own combo engine, or as deepsec. */
-const isEngine = (id: string | undefined): RunEngine | undefined => (id === "deepsec" ? id : id !== undefined && Object.hasOwn(ENGINES, id) ? (id as RunEngine) : undefined); // as: hasOwn just checked it is an ENGINES key
+export const auditRunnable = (o: { kind: string; run: { engine?: string | undefined } }): boolean => o.kind === "engine" && isEngineName(o.run.engine);

@@ -75,7 +75,7 @@ export function untrustedImage(m: CoreManifest): string | null {
 }
 
 // A recorded phase means its step is in progress: run.ts writes the state before it calls the Host for that step.
-const InFlight = z.enum(["verified", "preflight", "pulled", "stopped", "dumped", "migrated", "started", "prepared", "reopening", "rollback", "restored", "reverting"]);
+const InFlight = z.enum(["verified", "preflight", "pulled", "draining", "stopped", "dumped", "migrated", "started", "prepared", "reopening", "rollback", "restored", "reverting"]);
 const Failure = z.enum(["failed", "failed_forward", "failed_hard"]);
 export const Phase = z.union([InFlight, z.literal("good"), Failure]);
 export type Phase = z.infer<typeof Phase>;
@@ -156,6 +156,8 @@ export function next(s: UpdaterState, r: StepResult): UpdaterState {
   // A failed finish (its alert could not be recorded) stays unsettled for the next start to finish.
   if (s.phase === "good") return r.ok ? { ...s, settled: true, ...(r.routeHop !== undefined ? { routeHop: r.routeHop } : {}) } : s;
   if (s.phase === "failed" || s.phase === "failed_forward" || s.phase === "failed_hard") return s;
+  // The drain never fails the update: the kernel it paused is stopped next, whatever the probe said.
+  if (s.phase === "draining") return { ...s, phase: "stopped" };
   if (!r.ok) {
     // A force run's kernel opened from its existing reopen row as soon as it started: there is nothing to roll back to.
     const to = s.force && (s.phase === "started" || s.phase === "prepared") ? "failed" : ON_FAIL[s.phase];
@@ -165,8 +167,9 @@ export function next(s: UpdaterState, r: StepResult): UpdaterState {
   }
   if (s.phase === "verified" && r.restart) return { ...s, replaced: true };
   if (s.phase === "preflight") return { ...s, phase: "pulled", dumpDue: r.dumpDue === true, coreDue: r.dumpDue === true };
-  // Module migrations are known only once the target image is here: they make the dump due too.
-  if (s.phase === "pulled") return { ...s, phase: "stopped", dumpDue: s.dumpDue || r.dumpDue === true };
+  // Module migrations are known only once the target image is here: they make the dump due too. A running release drains first,
+  // while the board still serves; a fresh install has no kernel to drain.
+  if (s.phase === "pulled") return { ...s, phase: s.from ? "draining" : "stopped", dumpDue: s.dumpDue || r.dumpDue === true };
   if (s.phase === "stopped") return { ...s, phase: s.dumpDue ? "dumped" : "migrated" };
   if (s.phase === "dumped") return { ...s, phase: "migrated", dumped: true };
   const to = FORWARD[s.phase];

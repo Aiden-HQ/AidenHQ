@@ -1,27 +1,32 @@
-import { text, clip, isMap } from "@aidenhq/core-sdk";
-// Alertmanager's active alerts, as rows of the `alerts` source and as the filing a delivered alert owes. Pure: no I/O.
-export type Alert = { fingerprint: string; starts_at: string; ends_at: string | null; status: "firing" | "suppressed"; alertname: string; severity: string; summary: string; labels: Record<string, string> };
+import { clip, isMap } from "@aidenhq/core-sdk";
+// Prometheus's firing alerts, as rows of the `alerts` source and as the filing a firing alert owes. Pure: no I/O.
+export type Alert = { fingerprint: string; starts_at: string; ends_at: string | null; status: "firing"; alertname: string; severity: string; summary: string; labels: Record<string, string> };
 
 const strings = (v: unknown): Record<string, string> => (isMap(v) ? Object.fromEntries(Object.entries(v).flatMap(([k, x]) => (typeof x === "string" ? [[k, x]] : []))) : {});
-const iso = (v: unknown): string | null => {
-  const t = typeof v === "string" ? Date.parse(v) : NaN;
-  // Alertmanager writes 0001-01-01 for "no end yet".
-  return Number.isFinite(t) && t > Date.parse("2000-01-01") ? new Date(t).toISOString() : null;
-};
 
-/** The alerts in an `/api/v2/alerts` answer; an entry with no fingerprint or start is skipped (counted), never guessed. */
-export function parseAlerts(body: unknown): { alerts: Alert[]; skipped: number } {
-  if (!Array.isArray(body)) throw new Error("alertmanager's alerts answer is not a list");
-  const alerts = body.flatMap((raw): Alert[] => {
-    if (!isMap(raw)) return [];
-    const labels = strings(raw.labels);
-    const startsAt = iso(raw.startsAt);
-    const fingerprint = text(raw.fingerprint);
-    if (!fingerprint || !startsAt) return [];
-    const state = isMap(raw.status) ? text(raw.status.state) : "active";
-    return [{ fingerprint, starts_at: startsAt, ends_at: iso(raw.endsAt), status: state === "active" ? "firing" : "suppressed", alertname: labels.alertname ?? "alert", severity: labels.severity ?? "warning", summary: strings(raw.annotations).summary ?? "", labels }];
-  });
-  return { alerts, skipped: body.length - alerts.length };
+/**
+ * The alerts in a `/api/v1/alerts` answer (its `data`): `firing` the ones that fired, `held` the fingerprint of every alert
+ * Prometheus holds (pending included). An entry whose labels are not all strings is counted in `skipped`, never guessed.
+ */
+export function parseAlerts(data: unknown): { firing: Alert[]; held: Set<string>; skipped: number } {
+  const entries = isMap(data) && Array.isArray(data.alerts) ? data.alerts : undefined;
+  if (!entries) throw new Error("prometheus's alerts answer is not a list");
+  const firing: Alert[] = [];
+  const held = new Set<string>();
+  let skipped = 0;
+  for (const raw of entries) {
+    const labels = isMap(raw) ? strings(raw.labels) : {};
+    const startsAt = isMap(raw) && typeof raw.activeAt === "string" ? Date.parse(raw.activeAt) : NaN;
+    if (!isMap(raw) || !isMap(raw.labels) || Object.keys(labels).length !== Object.keys(raw.labels).length || !Number.isFinite(startsAt)) {
+      skipped++;
+      continue;
+    }
+    const fingerprint = fingerprintOf(labels);
+    held.add(fingerprint);
+    if (raw.state !== "firing") continue;
+    firing.push({ fingerprint, starts_at: new Date(startsAt).toISOString(), ends_at: null, status: "firing", alertname: labels.alertname ?? "alert", severity: labels.severity ?? "warning", summary: strings(raw.annotations).summary ?? "", labels });
+  }
+  return { firing, held, skipped };
 }
 
 /** The incident's words: what fires, where, and the first step. */
@@ -35,8 +40,8 @@ export function taskFor(a: Alert): { title: string; body: string } {
 
 
 /**
- * Alertmanager's fingerprint of a label set (Prometheus `model.LabelSet.Fingerprint`, as `%016x`): FNV-1a 64 over the names in
- * order, each name and value followed by a 0xff byte. The identity an alert has in Alertmanager and in Prometheus alike.
+ * Prometheus's fingerprint of a label set (`model.LabelSet.Fingerprint`, as `%016x`, the one Alertmanager gave an alert): FNV-1a 64 over the names in
+ * order, each name and value followed by a 0xff byte. The identity of an alert's incident.
  */
 export function fingerprintOf(labels: Record<string, string>): string {
   const prime = 1099511628211n;

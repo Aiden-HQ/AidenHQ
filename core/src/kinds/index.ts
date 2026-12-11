@@ -28,6 +28,8 @@ export const HeldApps = z.object({
 });
 export type HeldApps = z.infer<typeof HeldApps>;
 export const HELD_APPS_MAX_AGE_MS = 2 * 60 * 60_000;
+/** The kernel's grace for its in-flight steps when it stops (its SIGTERM drain), and the updater's `draining` deadline. */
+export const DRAIN_MS = 20_000;
 export const HELD_APPS_FILE = "held-apps.json";
 
 export const WorkspaceId = z.uuid().brand<"WorkspaceId">();
@@ -75,6 +77,10 @@ export const NOTICE_CHANNELS: readonly string[] = ["slack", "channel-telegram", 
 
 /** A plain JSON object (not null, not an array). */
 export const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+const REPO = /^[\w.-]{1,100}\/[\w.-]{1,100}$/;
+/** A repository as `owner/name`: each part up to 100 letters, digits, `_`, `.` or `-`. */
+export const Repo = z.string().regex(REPO, "owner/name");
+export const isRepo = (v: string): boolean => REPO.test(v);
 /** What a caught value says: an Error's message, anything else as text. */
 export const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 

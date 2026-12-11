@@ -1,6 +1,6 @@
 // Monitoring's cutover import (phase 8 Task 7): everything under the legacy `data/modules/monitoring/` is the runtime state of
-// the three services (Prometheus's series, Alertmanager's silences and notification log, Grafana's database). The new module
-// keeps none of it: alerts are read live from Alertmanager and each firing one is raised as the fleet's incident by its
+// the three services (Prometheus's series, Alertmanager's silences and notification log (the old release's), Grafana's database). The new module
+// keeps none of it: alerts are read live from Prometheus and each firing one is raised as the fleet's incident by its
 // fingerprint, so nothing is carried and the services start from the release's own provisioning.
 import { legacyImport } from "@aidenhq/core-sdk";
 

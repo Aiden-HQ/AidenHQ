@@ -59,7 +59,7 @@ export async function statusCall(tx: Tx, entry: Entry | undefined, at: Ref & { h
   const v = verdict(await factsFor(tx, entry, at, at.head));
   const status = statusOf(v);
   if (!status) return [];
-  // The state set, kept with its head: a snapshot showing another state there marks the PR due to set it again (subscriber.ts onState).
+  // The state set, kept with its head: a snapshot showing another state there marks the PR due to set it again (events.ts onState).
   // Only for the PR's current head: a late call for an older head never replaces the record of the current one.
   await tx.query("insert into status_set (repo, number, head, state) select $1, $2, $3, $4 where exists (select 1 from prs where repo = $1 and number = $2 and head = $3) on conflict (repo, number) do update set head = excluded.head, state = excluded.state where (status_set.head, status_set.state) is distinct from (excluded.head, excluded.state)", [at.repo, at.number, at.head, status.state]);
   const out: CallEffect[] = [{ position, kind: "call", connection: "github", tool: "github_commit_status", ref: `status:${at.repo}#${at.number}`, args: { repo: at.repo, sha: at.head, context: CONTEXT, state: status.state, description: status.description } }];

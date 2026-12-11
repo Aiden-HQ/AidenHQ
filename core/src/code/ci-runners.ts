@@ -5,28 +5,28 @@ import { reportNeed, type ModuleHost } from "../modhost/index.ts";
 import { mintRunnerToken, RunnerPlan, startRunners, type LauncherClient } from "../sandbox/index.ts";
 import type { SettingsView } from "../settings/index.ts";
 import type { Store } from "../store/index.ts";
+import { providers } from "./codehost.ts";
 
 // The kernel's self-hosted CI runners bound to the module host: the plan from the module that provides `ci_runners`, the orgs
 // from the github settings, the registration token minted with the GitHub connection's own sign-in (the owner's: GitHub mints
 // org runner tokens only for an org owner with admin:org), and the owner told through the GitHub card's lines.
 const PLAN_MS = 10_000;
 const NEED_KEY = "ci-runners:";
-const Lines = z.array(z.object({ key: z.string().optional(), time: z.string().optional() }).loose()).nullable();
+const Lines = z.array(z.object({ key: z.string().optional() }).loose()).nullable();
 const text = (v: unknown) => (typeof v === "string" ? v.trim() : "");
 const list = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
-
 
 const RUNNERS = "core:runners";
 
 export function startCiRunners(d: { store: Store; host: ModuleHost; ws: WorkspaceId; incidents: IncidentPort; view: SettingsView; launcher: LauncherClient; whenOpen(): Promise<void>; productRepo(): string | undefined; api?: string }) {
   // The module that answers the plan (the official ci until another has): when it is on but did not load (a failed build or
-  // migration), no plan is read and nothing stops.
+  // migration), no plan is read and nothing stops. `core.modules` stores no manifest, so the name is remembered from the last plan.
   let provider = "ci";
   return startRunners({
     store: d.store,
     launcher: d.launcher,
     async plan() {
-      const m = [...d.host.registry.modules.values()].find((x) => x.manifest.provides?.includes("ci_runners"));
+      const m = providers(d.host, "ci_runners")[0];
       if (!m) {
         const { rows } = await d.store.pool.query("select 1 from core.modules where workspace_id = $1 and name = $2 and enabled and state <> 'loaded'", [d.ws, provider]);
         if (rows.length) throw new Error(`module ${provider} is on but not loaded`);
@@ -38,8 +38,8 @@ export function startCiRunners(d: { store: Store; host: ModuleHost; ws: Workspac
       return RunnerPlan.parse(r.value);
     },
     async orgs() {
-      // The product repo (legacy's `@product`, settings.product_repo, carried by the cutover as the owner-only github_product_repo).
-      const product = (d.productRepo() || text(d.view.get(d.ws, "github_product_repo"))).split("/")[0] ?? "";
+      // The product repo (legacy's `@product`, settings.product_repo, carried by the cutover as the owner-only github_product_repo), through `repoSettings`.
+      const product = (d.productRepo() ?? "").split("/")[0] ?? "";
       return { fleet: text(d.view.get(d.ws, "github_fleet_org")), trusted: [...list(d.view.get(d.ws, "github_orgs")), ...(product ? [product] : [])] };
     },
     mint: (org) =>
@@ -66,9 +66,7 @@ export function startCiRunners(d: { store: Store; host: ModuleHost; ws: Workspac
     async raisedOrgs() {
       const { rows } = await d.store.pool.query("select lines from core.connections where workspace_id = $1 and name = 'github'", [d.ws]);
       return (Lines.parse(rows[0]?.lines ?? null) ?? []).flatMap((l) => {
-        if (!l.key?.startsWith(NEED_KEY)) return [];
-        const at = l.time ? Date.parse(l.time) : Number.NaN;
-        return [{ org: l.key.slice(NEED_KEY.length), ...(Number.isFinite(at) ? { since: at } : {}) }];
+        return l.key?.startsWith(NEED_KEY) ? [l.key.slice(NEED_KEY.length)] : [];
       });
     },
     whenOpen: d.whenOpen,

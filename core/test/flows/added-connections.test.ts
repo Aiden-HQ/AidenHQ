@@ -142,7 +142,7 @@ test("a name another connection holds is refused and leaves nothing behind; the 
   await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'notes', 'search')", [w.ws, agent]);
   const again = await h!.restart();
   try {
-    expect(again.modules?.registry.ownerOf("notes")?.name).toBe("connections");
+    expect(again.modules?.registry.connection("notes")?.module.name).toBe("connections");
     expect(await w.q("select tool from core.tools where connection = 'notes'")).toEqual([{ tool: "search" }]);
     expect(await w.q("select tool from core.grants where connection = 'notes'")).toEqual([{ tool: "search" }]);
   } finally {
@@ -229,7 +229,7 @@ test("an owner-added OAuth server signs in through 3a's sign-in and returns to t
   expect(w.host.signin.callbackPaths()).toContain(ADDED_CALLBACK);
   expect((await call("POST", "/api/connections/added/try", { input: { kind: "mcp", url: vendor.url, auth: { mode: "oauth" } } })).body).toEqual({ ok: true, signin: true });
   expect((await call("POST", "/api/connections/added", { input: { name: "wiki", kind: "mcp", url: vendor.url, auth: { mode: "oauth", client: true }, tools: [], clientId: "client-123", clientSecret: "shh-NEVER-RETURNED" } })).body).toEqual({ revision: 1 });
-  const m = w.host.registry.ownerOf("wiki");
+  const m = w.host.registry.connection("wiki")?.module;
   expect(m?.manifest.signins).toEqual([expect.objectContaining({ id: "wiki", connection: "wiki", callback_path: ADDED_CALLBACK })]);
   expect(w.vault.vault.get("secrets/connections/wiki_client_secret")).toBe("shh-NEVER-RETURNED");
   expect((await w.q("select status from core.connections where name = 'wiki'"))[0]).toEqual({ status: "needs_connect" });
