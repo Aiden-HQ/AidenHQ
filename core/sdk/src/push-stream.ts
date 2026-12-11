@@ -39,7 +39,14 @@ export async function pushStream(
       if (end.success) return void chain.then(() => ended(end.data.closed));
       chain = chain.then(async () => {
         if (failure) return;
-        const frame = toEnvelope(raw);
+        let frame: ReturnType<typeof toEnvelope>;
+        try {
+          frame = toEnvelope(raw);
+        } catch (err) {
+          failure = err instanceof Error ? err : new Error(String(err));
+          ended("a frame could not be read");
+          return;
+        }
         if (!frame) return;
         let answer: unknown;
         try {
