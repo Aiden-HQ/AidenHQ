@@ -22,6 +22,8 @@ export type AgentCalls = {
   // A call's answer went back to the box (it cleared the release check), answered without error.
   released(caller: SandboxCaller, name: string, args: Record<string, unknown>): Promise<void>;
   call(caller: SandboxCaller & { ref: NonNullable<SandboxCaller["ref"]> }, name: string, args: Record<string, unknown>, id?: string): Promise<{ text: string; isError: boolean; images?: string[]; as?: string; ack?: boolean }>;
+  // The box got an answer the run's recorded calls do not hold (a refusal for a lost task, an answer withheld after the call ran).
+  unrecorded(caller: SandboxCaller): Promise<void>;
   // Whether the run can call `name` now, listed or not.
   offers(caller: SandboxCaller & { ref: NonNullable<SandboxCaller["ref"]> }, name: string): Promise<boolean>;
 };
@@ -58,38 +60,52 @@ export async function serveAgentMcp(caller: SandboxCaller, req: Request, o: { ca
   const listed = await o.calls.tools(who);
   // The box started before its attempt began waiting on it (an early start), or after the attempt moved on: Codex asks again.
   if (!listed) return retry();
+  const offered: AgentTool[] = listed;
   const server = new Server({ name: "aidenhq", version: "1" }, { capabilities: { tools: {} } });
   server.setRequestHandler(ListToolsRequestSchema, async () => {
     await o.calls.listed(who, listed.map((t) => t.name));
     return { tools: listed.map((t) => ({ name: t.name, description: t.description, inputSchema: { type: "object", ...t.inputSchema } })) };
   });
   server.setRequestHandler(CallToolRequestSchema, async (r, extra) => {
-    const name = r.params.name;
+    try {
+      return await answer(r.params.name, r.params.arguments ?? {}, String(extra.requestId));
+    } catch (e) {
+      // The box gets an error no record holds.
+      await o.calls.unrecorded(caller).catch((m: unknown) => console.error("agent mcp: a call's record could not be marked not whole", String(m).slice(0, 200)));
+      throw e;
+    }
+  });
+  async function answer(name: string, args: Record<string, unknown>, id: string) {
     const out = await serial(`${caller.sandbox}:${caller.gen}`, async () => {
       const now = await o.again();
-      if (!now || now.kind !== "session" || now.gen !== caller.gen || !now.ref) return { text: "error: stale_authority: this run no longer holds its task; retry shortly", isError: true, untrusted: true };
+      if (!now || now.kind !== "session" || now.gen !== caller.gen || !now.ref) {
+        await o.calls.unrecorded(caller);
+        return { text: "error: stale_authority: this run no longer holds its task; retry shortly", isError: true, untrusted: true };
+      }
       const at = { ...now, ref: now.ref };
-      return { ...(await o.calls.call(at, name, r.params.arguments ?? {}, String(extra.requestId))), untrusted: at.untrusted, at };
+      return { ...(await o.calls.call(at, name, args, id)), untrusted: at.untrusted, at };
     });
     // A result is released only while the token still resolves to the attempt that ran it, and a task marked untrusted while a
     // call ran gets nothing back from a tool an untrusted run is not offered. The core's acknowledgement of its own write always
     // is: it says what was done (a handoff that gave the task back ends this run's hold on it by design).
     const real = ("as" in out && out.as) || name;
-    const ack = "ack" in out && out.ack !== undefined ? out.ack : listed.find((t) => t.name === name)?.ack === true;
+    const ack = "ack" in out && out.ack !== undefined ? out.ack : offered.find((t) => t.name === name)?.ack === true;
     // What the box was answered (its release check below still decides): recorded first, so the check is the last word.
-    if (!out.isError && "at" in out && out.at) await o.calls.released(out.at, real, r.params.arguments ?? {});
+    if (!out.isError && "at" in out && out.at) await o.calls.released(out.at, real, args);
     if ("at" in out && out.at && !ack) {
       const after = await o.again();
       if (!after?.ref || after.gen !== out.at.gen || after.ref.attempt !== out.at.ref.attempt || after.ref.fence !== out.at.ref.fence) {
+        await o.calls.unrecorded(out.at);
         return { content: [{ type: "text", text: "error: stale_authority: this run no longer holds its task" }], isError: true };
       }
       if (!out.untrusted && after.untrusted && !(await o.calls.offers({ ...out.at, untrusted: true }, real))) {
+        await o.calls.unrecorded(out.at);
         return { content: [{ type: "text", text: `unknown tool ${real.slice(0, 80)}` }], isError: true };
       }
     }
     const images = "images" in out && out.images ? out.images.flatMap(imageBlock) : [];
-    return { content: [{ type: "text", text: out.text }, ...images], ...(out.isError ? { isError: true } : {}) };
-  });
+    return { content: [{ type: "text" as const, text: out.text }, ...images], ...(out.isError ? { isError: true } : {}) };
+  }
   const transport = new WebStandardStreamableHTTPServerTransport({ enableJsonResponse: true });
   await server.connect(transport);
   try {

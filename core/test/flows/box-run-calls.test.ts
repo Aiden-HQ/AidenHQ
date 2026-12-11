@@ -8,7 +8,7 @@ import { AgentId, DIRECT_TOOLS, SandboxId, WorkspaceId, type TaskId } from "../.
 import { REPEAT_MAX, RunState } from "../../src/loop/index.ts";
 import { PolicyRefused } from "../../src/policy/index.ts";
 import { codeHostFor, gitCache, localCodeHost, stagedRef, type CodeHost, type PublishFacts } from "../../src/sandbox/index.ts";
-import { agentReview, itemOwner } from "../../src/work/index.ts";
+import { agentReview, itemOwner, startScheduler } from "../../src/work/index.ts";
 import { sh } from "../box-world.ts";
 import { loopWorld, type LoopWorld } from "../loop-world.ts";
 import { until } from "../until.ts";
@@ -638,3 +638,70 @@ test("code.apply lands one local module's folder from a branch on the instance's
   expect(await refusedWith(await apply("a/next"))).toContain("untrusted_session");
   expect(await main()).toBe(landed);
 }, 60_000);
+
+test("every call a box made is recorded with what it was answered, a lost task marks the record not whole, and the record goes with the run's outputs", async () => {
+  w = await loopWorld({ manualBoxes: true, executor: { execute: async () => ({ outcome: "delivered", result: "ok" }) } });
+  const l = w;
+  const { ac, caller, state, item, onBox, offBox } = await waiting(l);
+  await onBox();
+  const read = await ac.call(caller(), "gh__pr_read", { q: "x" }, "r1");
+  const bad = await ac.call(caller(), "gh__pr_read", { q: 5 });
+  const none = await ac.call(caller(), "gh__nope", {});
+  await ac.call(caller(), "core__task_comment", { body: "progress" });
+  // A retried request answered from its journal is the same call: recorded once.
+  await ac.call(caller(), "gh__pr_read", { q: "x" }, "r1");
+  const rows = await l.q("select seq, gen, work_item, connection, tool, args, text, digest, is_error from core.tool_calls where sandbox = $1 order by seq", [SBX]);
+  expect(rows.map((r) => [r.seq, r.connection, r.tool, r.args, r.is_error])).toEqual([
+    [1, "gh", "pr_read", { q: "x" }, false],
+    [2, "gh", "pr_read", { q: 5 }, true],
+    [3, null, "gh__nope", {}, true],
+    [4, "core", "task_comment", { body: "progress" }, false],
+  ]);
+  // What the box was answered, word for word.
+  expect(rows.slice(0, 3).map((r) => r.text)).toEqual([read.text, bad.text, none.text]);
+  expect(rows[0]?.digest).toBe(new Bun.CryptoHasher("sha256").update(read.text).digest("hex"));
+  expect(rows.every((r) => r.work_item === item && r.gen === 1)).toBe(true);
+  // Whole: as many rows as the run counted calls, and no mark.
+  expect(await state()).toMatchObject({ calls: 4 });
+  expect((await state()).unrecorded).toBeUndefined();
+  // A call answered after the run lost its task is not a tool's answer: the record is marked not whole.
+  await offBox();
+  expect((await ac.call(caller(), "gh__pr_read", { q: "y" })).text).toContain("stale_authority");
+  expect((await state()).unrecorded).toBe(true);
+  expect(await l.q("select count(*)::int as n from core.tool_calls where sandbox = $1", [SBX])).toEqual([{ n: 4 }]);
+
+  // The record goes with the run's model outputs, 30 days after its work item ends.
+  await l.q("update core.work_items set ended_at = now() - interval '31 days', state = 'done' where id = $1", [item]);
+  const s = startScheduler(l.core.store, { engine: l.core.engine, now: () => new Date(), attests: () => false });
+  await s.retention();
+  await s.close();
+  expect(await l.q("select count(*)::int as n from core.tool_calls where sandbox = $1", [SBX])).toEqual([{ n: 0 }]);
+}, 30_000);
+
+test("a call whose record the database refuses keeps its answer and marks the record not whole; so does a retry answered anew", async () => {
+  w = await loopWorld({ manualBoxes: true, executor: { execute: async () => ({ outcome: "delivered", result: "ok" }) } });
+  const l = w;
+  const { ac, caller, state, onBox } = await waiting(l);
+  await onBox();
+  // jsonb holds no NUL: the box still gets the tool's own answer.
+  const nul = await ac.call(caller(), "gh__nope", { q: "a\u0000b" });
+  expect(nul.text).toStartWith("error: unknown_tool:");
+  expect(await state()).toMatchObject({ calls: 1, unrecorded: true });
+  expect(await l.q("select count(*)::int as n from core.tool_calls where sandbox = $1", [SBX])).toEqual([{ n: 0 }]);
+
+  // A retried request whose first answer is no longer kept runs again: its new answer is not the recorded one.
+  await l.q("update core.sandboxes set run_state = run_state - 'unrecorded' where id = $1", [SBX]);
+  await ac.call(caller(), "gh__pr_read", { q: "x" }, "r1");
+  await l.q("update core.sandbox_answers set text = null where sandbox = $1", [SBX]);
+  await ac.call(caller(), "gh__pr_read", { q: "x" }, "r1");
+  expect(await state()).toMatchObject({ calls: 2, unrecorded: true });
+  expect(await l.q("select count(*)::int as n from core.tool_calls where sandbox = $1", [SBX])).toEqual([{ n: 1 }]);
+
+  // An answer given before dispatch is journaled too: its retry reads it back, one call in the record.
+  await l.q("update core.sandboxes set run_state = run_state - 'unrecorded' where id = $1", [SBX]);
+  const schema = await ac.call(caller(), "gh__pr_read", { q: 5 }, "s1");
+  expect((await ac.call(caller(), "gh__pr_read", { q: 5 }, "s1")).text).toBe(schema.text);
+  expect(await state()).toMatchObject({ calls: 3 });
+  expect((await state()).unrecorded).toBeUndefined();
+  expect(await l.q("select count(*)::int as n from core.tool_calls where sandbox = $1", [SBX])).toEqual([{ n: 2 }]);
+}, 30_000);
