@@ -461,7 +461,7 @@ export type SettingDecl = z.infer<typeof SettingDecl>;
 
 // First path segments the kernel's own listener serves (the Board's API, its sign-in and OAuth, the owner MCP, the
 // first run, 3a's `/c/`, the health probes): a sign-in's callback or a source's webhook outside them can never shadow one of their routes.
-export const RESERVED_SEGMENTS: ReadonlySet<string> = new Set(["c", "api", "apps", "auth", "oauth2", "mcp", "v1", "live", "ready"]);
+export const RESERVED_SEGMENTS: ReadonlySet<string> = new Set(["c", "api", "apps", "auth", "oauth2", "mcp", "v1", "live", "ready", "sandbox"]);
 const Signin = z.strictObject({
   id: name,
   label: text,
@@ -545,6 +545,8 @@ const SourceEntry = z.strictObject({
       challenge: z.literal("slack-url-verification").optional(),
     })
     .refine((w) => w.path === undefined || !RESERVED_SEGMENTS.has(w.path.split("/")[1] ?? ""), { message: "a webhook under a path the kernel's own listener serves would shadow its routes: pick another path", path: ["path"] })
+    // `/hooks/<source>/:account` is every source's default route: an explicit path there could overlap another source's.
+    .refine((w) => w.path?.split("/")[1] !== "hooks", { message: "/hooks/ holds each source's default webhook route: pick another path", path: ["path"] })
     .optional(),
   // `react`: the write tool that adds the source's own acknowledgement of a summons (Slack's 👀), `<connection>.<tool>` when it is
   // another connection's of the same module. A source with no such thing

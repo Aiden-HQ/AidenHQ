@@ -891,7 +891,6 @@ export async function startCore(
     });
     if (gateDeps && appsPart) appsPart.mountAppRequests(http, { fromGate: gate.isGate, gate: gateDeps, host, work });
   }
-  if (sd && runSources && listeners && reader && http) mountWebhooks(http, { ...sd, ws: runSources.ws, secret: (module, name) => readModuleSecret(runSources.vault, module, name) });
   // Q6: one poisoned or skipped event delivered again (an agent's input, or a module handler's run). Held until the
   // reopen row exists, so nothing is delivered while the kernel is gated.
   const replaySubscription = (ws: WorkspaceId, sub: string, position: bigint, ...rest: [by: Actor, still?: (tx?: Tx) => Promise<void | Refusal>]) => (writers ? writers.consumer.replay(ws, sub, position, ...rest) : Promise.resolve(refuse("held", "the kernel is held until it reopens")));
@@ -935,6 +934,8 @@ export async function startCore(
     // The listener's reopen gate answers 503 before it is open: nothing bills spend from a held kernel, and the harness retries.
     for (const r of routes) http.route(r.method, r.pattern, r.handler, { ...(r.maxBody ? { maxBody: r.maxBody } : {}), ...(r.stream ? { stream: true } : {}) });
   }
+  // Last: every kernel route is registered, so a module's webhook path that one already holds turns that webhook off, never the boot.
+  if (sd && runSources && listeners && reader && http) mountWebhooks(http, { ...sd, ws: runSources.ws, secret: (module, name) => readModuleSecret(runSources.vault, module, name) });
   // An install that crossed before the cutover carried `owner/profile.md` gets it at this start (once; see cutover/profile-repair.ts).
   if (cutover && sb && git && deps.modules) {
     const repo = sb.publish?.instanceRepo;

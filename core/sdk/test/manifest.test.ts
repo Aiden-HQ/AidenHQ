@@ -46,9 +46,10 @@ describe("manifest", () => {
 
   test("a source's webhook path stays out of the kernel's own route namespaces", () => {
     const source = (webhook: Record<string, unknown>) => base({ connections: { demo: conn({}) }, sources: { feed: { connection: "demo", webhook: { verify: { scheme: "hmac-sha256", header: "x-sig", secret: "s" }, ...webhook } } } });
-    expect(errorsOf(source({ path: "/hooks/feed" }))).toEqual([]);
+    expect(errorsOf(source({ path: "/feed/hook" }))).toEqual([]);
     expect(errorsOf(source({}))).toEqual([]);
-    for (const path of ["/v1/hooks", "/live", "/ready", "/api/x", "/c/demo/hook", "/mcp", "/auth/x", "/apps/x", "/oauth2/x"]) expect(errorsOf(source({ path })).join()).toContain("would shadow");
+    for (const path of ["/v1/hooks", "/live", "/ready", "/api/x", "/c/demo/hook", "/mcp", "/auth/x", "/apps/x", "/oauth2/x", "/sandbox/mcp"]) expect(errorsOf(source({ path })).join()).toContain("would shadow");
+    expect(errorsOf(source({ path: "/hooks/feed/team" })).join()).toContain("default webhook route");
   });
 
   test("a setup step may carry a heading and instructions, kept as written, and no other prose key", () => {

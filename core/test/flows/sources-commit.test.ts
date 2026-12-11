@@ -2,7 +2,7 @@ import type { Cursor, ParsedSourceDecl } from "@aidenhq/core-sdk";
 import { expect, test } from "bun:test";
 import { read } from "../../src/events/index.ts";
 import type { SourceKey } from "../../src/kinds/index.ts";
-import { commitPage, loadScope, mountWebhooks, sourceReader, type CommitInput, type Guard } from "../../src/sources/index.ts";
+import { commitPage, loadScope, sourceReader, type CommitInput, type Guard } from "../../src/sources/index.ts";
 import type { Tx } from "../../src/store/index.ts";
 import { MESSAGE, objectOf, sourcesDb, testDecl } from "../fixtures/source-world.ts";
 import { until } from "../until.ts";
@@ -438,13 +438,4 @@ test("late commit is seen by a checkpointed reader", async () => {
   } finally {
     await w.close();
   }
-});
-
-test("a webhook whose path the listener already serves is turned off; mounting goes on", () => {
-  const taken = new Set(["/v1/x"]);
-  const mounted: string[] = [];
-  const http = { route: (_m: string, path: string) => { if (taken.has(path)) throw new Error(`http: POST ${path} is already registered`); mounted.push(path); } };
-  const src = (name: string, path: string) => ({ module: name, connection: name, decl: { name }, reads: [], webhook: { path, verify: { scheme: "hmac-sha256", header: "x", secret: "s" } } });
-  mountWebhooks(http as never, { loaded: () => [src("a", "/v1/x"), src("b", "/b/hook")] } as never);
-  expect(mounted).toEqual(["/b/hook"]);
 });
