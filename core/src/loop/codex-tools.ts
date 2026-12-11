@@ -4,14 +4,14 @@ import type { Tx } from "../store/index.ts";
 import { errText, inputValidator, modelToolName, type AttemptRef } from "../kinds/index.ts";
 import { ModelErrorKind } from "../models/index.ts";
 import { catalogDigest, patchedSpec, suspends, type AgentCalls, type AgentTool } from "../sandbox/index.ts";
-import { holds, PolicyRefused } from "../policy/index.ts";
-import { lockNumbering, OwnerCall, pageSpendLimit, questionRoute, subjectOf, type AttemptCtx } from "../work/index.ts";
+import { PolicyRefused } from "../policy/index.ts";
+import { lockNumbering, OwnerCall, questionRoute, subjectOf, type AttemptCtx } from "../work/index.ts";
 import { readContext } from "./context.ts";
-import { callKind, runCall } from "./dispatch.ts";
+import { callKind, pageSpendLimitFor, runCall } from "./dispatch.ts";
 import { runEnv, type EnvDeps } from "./env.ts";
 import type { ToolView } from "./render.ts";
 import { coreToolOf } from "./tools/index.ts";
-import { formMarker, refOf } from "./core-kit.ts";
+import { formMarker } from "./core-kit.ts";
 import { Questions } from "../tool-rows/index.ts";
 import { askAndWait } from "./tools/task-ops.ts";
 import { countUse, didYouMean, legacyHint, TAIL_TOOLS, tailCall, tailSignal } from "./tail.ts";
@@ -191,15 +191,16 @@ export function codexCalls(d: CodexCallsDeps): AgentCalls {
       // below (the step, replay, repeats, schema, dispatch, gates, counts) sees that tool.
       const tail = tailCall(got.tools, new Set(listedTools(got.tools).map((t) => t.name)), asked, askedArgs);
       const signalStep = `mcp:${caller.sandbox}:${caller.gen}:${id ?? randomUUID()}:${hashOf([asked, askedArgs])}`;
+      // The box's run state, read once for the call: its replay journal, its streak and its counters.
+      const before = await readState(caller.ws, caller.sandbox);
       // A retried request reads its first answer back, whatever resolves now: the named tool's (journaled under its own step), else
       // the tail tool's own (a miss).
       if (tail && id !== undefined) {
-        const state = await readState(caller.ws, caller.sandbox);
         // Only for a tool the run may still use (an untrusted run keeps the core's alone): its connection may just be down.
         const c = "call" in tail && (!caller.untrusted || UNTRUSTED_OK(tail.call)) ? tail.call : undefined;
-        const named = c && (await lookup(store.pool, caller, state, `mcp:${caller.sandbox}:${caller.gen}:${id}:${hashOf([modelToolName(c.connection, c.tool), c.args])}`)).kept;
+        const named = c && (await lookup(store.pool, caller, before, `mcp:${caller.sandbox}:${caller.gen}:${id}:${hashOf([modelToolName(c.connection, c.tool), c.args])}`)).kept;
         if (c && named) return { text: named.text, isError: named.isError, as: modelToolName(c.connection, c.tool), ack: c.view ? asMcp(c.view).ack : false };
-        const own = (await lookup(store.pool, caller, state, signalStep)).kept;
+        const own = (await lookup(store.pool, caller, before, signalStep)).kept;
         if (own) return { text: own.text, isError: own.isError };
       }
       if (tail && ("answer" in tail || !tail.call.view)) {
@@ -208,7 +209,6 @@ export function codexCalls(d: CodexCallsDeps): AgentCalls {
         const out = "answer" in tail ? tail.answer : { text: `error: unknown_tool: you have no tool ${tail.call.tool.slice(0, 80)} on ${tail.call.connection.slice(0, 80)}; core__tool_find searches your tools.${legacyHint(tail.call.tool)}${await didYouMean(store.pool, caller.ws, got.a.agent, got.tools, tail.call.tool, caller.untrusted)}`, isError: true };
         const call = hashOf([asked, askedArgs]);
         const step = id === undefined ? undefined : signalStep;
-        const before = await readState(caller.ws, caller.sandbox);
         if (before.streak?.call === call && before.streak.n >= REPEAT_MAX - 1) {
           await tally(caller, call, undefined);
           return { text: REPEATED, isError: true };
@@ -229,7 +229,6 @@ export function codexCalls(d: CodexCallsDeps): AgentCalls {
       const step = id === undefined ? `mcp:${randomUUID()}` : `mcp:${caller.sandbox}:${caller.gen}:${id}:${hashOf([name, args])}`;
       // Its first answer is replayed before the handler runs again: the handler reads newer state (the advisor's slot is
       // spent, a counter moved), and re-running it would answer with that state instead of what was already obtained.
-      const before = await readState(caller.ws, caller.sandbox);
       // Only while the tool is still offered: a run that lost it (marked untrusted) gets no answer it had before.
       const real = got.tools.find((t) => t.name === name);
       // The tool that answered, for the MCP's release checks (a tail call's is the tool it named, not core__tool_call).
@@ -243,7 +242,7 @@ export function codexCalls(d: CodexCallsDeps): AgentCalls {
         await tally(caller, call, undefined);
         return { text: REPEATED, isError: true, ...as };
       }
-      const out = await answer(got, caller, name, args, id, step);
+      const out = await answer(got, caller, before, name, args, id, step);
       // A retried request already applied (one whose answer was not kept, such as an image) is counted once.
       if (out !== STALE && !journaled?.applied) await tally(caller, call, out);
       return out === STALE ? out : { ...out, ...as };
@@ -270,7 +269,7 @@ export function codexCalls(d: CodexCallsDeps): AgentCalls {
     });
   }
 
-  async function answer(got: NonNullable<Awaited<ReturnType<typeof offered>>>, caller: Parameters<AgentCalls["call"]>[0], name: string, args: Record<string, unknown>, id: Parameters<AgentCalls["call"]>[3], step: string) {
+  async function answer(got: NonNullable<Awaited<ReturnType<typeof offered>>>, caller: Parameters<AgentCalls["call"]>[0], before: RunState, name: string, args: Record<string, unknown>, id: Parameters<AgentCalls["call"]>[3], step: string) {
     const { a, tools } = got;
     const tool = tools.find((t) => t.name === name);
     if (!tool) return { text: `error: unknown_tool: no tool named ${name.slice(0, 80)} is offered here.${await didYouMean(store.pool, caller.ws, a.agent, tools, name, caller.untrusted)}`, isError: true };
@@ -279,7 +278,6 @@ export function codexCalls(d: CodexCallsDeps): AgentCalls {
     const parsed = v.safeParse(args);
     if (!parsed.success) return { text: `error: schema: ${z.prettifyError(parsed.error).slice(0, 600)}`, isError: true };
     const { env } = await runEnv(d, a);
-    const before = await readState(caller.ws, caller.sandbox);
     env.counters.created = before.created;
     env.counters.advice = before.advice;
     // The advisor's cap is the run's: the box of a continued turn (a pause, a markup retry) counts on from the most this attempt's earlier boxes used.
@@ -296,15 +294,7 @@ export function codexCalls(d: CodexCallsDeps): AgentCalls {
       const why = errText(e);
       // A spend limit hit inside a tool call (a write's review, a billed call a tool makes) is answered here, so it never
       // ends the attempt: the owner is paged here instead.
-      if (e instanceof PolicyRefused && e.code === "spend_limit") {
-        try {
-          await store.tx(async (tx) => {
-            if (await holds(tx, refOf(a))) await pageSpendLimit(tx, a.ws, a);
-          });
-        } catch (pageError) {
-          console.error("spend-limit page failed; the call is still answered", String(pageError).slice(0, 200));
-        }
-      }
+      if (e instanceof PolicyRefused && e.code === "spend_limit") await pageSpendLimitFor(store, a);
       return e instanceof PolicyRefused && e.code === "stale_authority" ? STALE : { text: `error: failed: ${why.slice(0, 500)}`, isError: true };
     }
     const counted = await store.tx(async (tx) => {
