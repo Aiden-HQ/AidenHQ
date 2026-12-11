@@ -317,15 +317,17 @@ test("any 4xx to a write's first request is failed with the vendor's reason, exc
 
 test("a credential the vendor echoes JSON-escaped in an error body never reaches the agent", async () => {
   const { w, v, agent } = await setup();
-  const key = 'k3y/with"quote-and/slash';
+  const key = 'k3y/with"quote</x-and/slash\tand-tab';
   CREDENTIALS["expin/default"] = { authorization: `Bearer ${key}` };
   try {
-    // A PHP-style encoder escapes `/` as well as `"`; the body is not JSON the executor decodes.
-    const escaped = JSON.stringify(key).slice(1, -1).replaceAll("/", "\\/");
-    v.state.answer = () => ({ status: 401, body: `{"error":"invalid token ${escaped}"}` });
-    const { result } = await call(w, agent, { connection: "expin", tool: "pin_head", args: { head: "abc" } });
-    expect(result).toMatchObject({ kind: "failed", error: expect.stringContaining("invalid token <redacted>") });
-    expect(JSON.stringify(result)).not.toContain("k3y");
+    // The body is not JSON the executor decodes. PHP escapes every `/`; an HTML-safe encoder only `</` or `<`.
+    const json = JSON.stringify(key).slice(1, -1);
+    for (const escaped of [json.replaceAll("/", "\\/"), json.replaceAll("</", "<\\/"), json.replaceAll("<", "\\u003C")]) {
+      v.state.answer = () => ({ status: 401, body: `{"error":"invalid token ${escaped}"}` });
+      const { result } = await call(w, agent, { connection: "expin", tool: "pin_head", args: { head: "abc" } });
+      expect(result).toMatchObject({ kind: "failed", error: expect.stringContaining("invalid token <redacted>") });
+      expect(JSON.stringify(result)).not.toContain("k3y");
+    }
   } finally {
     CREDENTIALS["expin/default"] = { authorization: "Bearer http-token" };
   }
