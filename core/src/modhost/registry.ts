@@ -9,6 +9,7 @@ import type { WorkspaceId } from "../kinds/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { buildModule } from "./bundle.ts";
 import { TIER, type LoadedModule } from "./module.ts";
+import { byTrust, claimPass, contested, ownersOf } from "./claims.ts";
 import { authOf, resolveConnections, signsIn, type ResolvedConnection } from "./connection.ts";
 
 export type { LoadedModule } from "./module.ts";
@@ -219,8 +220,9 @@ class Taken extends Error {
   }
 }
 
-/** The loader's options: `all` is every module read for this load, `admitted` those already admitted (see `Load`). */
-type PublishOpts = DeclOpts & { all: ReadonlyMap<string, LoadedModule>; admitted: ReadonlyMap<string, LoadedModule>; settled: boolean };
+/** The loader's options: `all` is every module read for this load, `admitted` those already admitted (see `Load`); `rivals` the
+ *  candidates whose names compete with this revision's (default `all`). */
+type PublishOpts = DeclOpts & { all: ReadonlyMap<string, LoadedModule>; admitted: ReadonlyMap<string, LoadedModule>; settled: boolean; rivals?: ReadonlyMap<string, LoadedModule> };
 
 export async function publishModule(store: Store, ws: WorkspaceId, m: LoadedModule, o: PublishOpts): Promise<{ ok: true } | Refused> {
   try {
@@ -247,8 +249,8 @@ function publishTx(store: Store, ws: WorkspaceId, m: LoadedModule, o: PublishOpt
     // The core's own connections (settings changes, the coding tools): no module publishes tools under their names.
     const builtIn = names.find((n) => BUILT_IN_CONNECTIONS.has(n));
     if (builtIn) return { refused: `connection ${builtIn} is the core's own` };
-    const taken = await tx.query("select name, module from core.connections where workspace_id = $1 and name = any($2) and module <> $3", [ws, names, m.name]);
-    if (taken.rows[0]) return { refused: `connection ${String(taken.rows[0].name)} belongs to module ${String(taken.rows[0].module)}` };
+    const claimed = contested(m, await ownersOf(tx, ws, [m], o.admitted), { running: o.admitted, pass: o.all, rivals: (o.rivals ?? o.all).values() });
+    if (claimed) return { refused: claimed };
     await upsertModule(tx, ws, m.name, { tier: m.tier, version: m.manifest.version, digest: m.digest, why: null, services: m.manifest.services ?? {} });
     if (m.manifest.publish_scope) await tx.query("insert into core.publish_scopes (workspace_id, module, holder_tool) values ($1, $2, $3) on conflict do nothing", [ws, m.name, m.manifest.publish_scope.holder_tool]);
     // Every row this revision may report on is locked before the first status event takes the event head.
@@ -332,8 +334,6 @@ export async function refuseModule(store: Store, ws: WorkspaceId, name: string, 
 
 // The order modules publish in: a module after the ones it names (requires, a routine's or manager's agent, a grant's
 // connection, a contribution's point), names in order otherwise; a cycle falls back to name order.
-const TIER_RANK: Record<Tier, number> = { official: 0, local: 1, "third-party": 2 };
-
 export function publishOrder(mods: LoadedModule[]): LoadedModule[] {
   const owner = new Map<string, string>();
   for (const m of mods) {
@@ -358,7 +358,7 @@ export function publishOrder(mods: LoadedModule[]): LoadedModule[] {
     };
     return { required: new Set(named(false)), preferred: new Set(named(true)) };
   };
-  const left = [...mods].sort((a, b) => TIER_RANK[a.tier] - TIER_RANK[b.tier] || a.name.localeCompare(b.name));
+  const left = [...mods].sort(byTrust);
   const done = new Set<string>();
   const out: LoadedModule[] = [];
   while (left.length) {
@@ -515,31 +515,34 @@ export async function loadModules(store: Store, ws: WorkspaceId, dirs: ModuleDir
     if (why) await refuse(name, tier, why, digest);
     else if (module && !off.has(name)) read.set(name, module);
   }
-  // A connection or agent key two modules of this load declare goes to the more trusted one (official, then local,
-  // then third-party; names in order within a tier), whatever order dependencies publish them in.
-  // A name a module of this load already owns stays its own: ownership is never moved by a load.
-  const claims = new Map<string, string>();
-  const owned = await store.pool.query(
-    "select 'connection' as kind, name as n, module from core.connections where workspace_id = $1 union all select 'agent', key, module from core.agents where workspace_id = $1 and module is not null",
-    [ws],
-  );
-  // Only a name the incumbent's new revision still declares: one it drops is free for another module in the same load.
-  for (const r of owned.rows) {
-    const m = read.get(String(r.module));
-    const decl = r.kind === "connection" ? m?.manifest.connections : m?.manifest.agents;
-    if (decl && Object.hasOwn(decl, String(r.n))) claims.set(`${String(r.kind)} ${String(r.n)}`, String(r.module));
-  }
-  for (const m of [...read.values()].sort((a, b) => TIER_RANK[a.tier] - TIER_RANK[b.tier] || a.name.localeCompare(b.name))) {
-    const names = [...Object.keys(m.manifest.connections ?? {}).map((c) => `connection ${c}`), ...Object.keys(m.manifest.agents ?? {}).map((a) => `agent ${a}`)];
-    const taken = names.find((n) => claims.has(n) && claims.get(n) !== m.name);
-    if (taken) await refuse(m.name, m.tier, `${taken} belongs to module ${claims.get(taken) ?? "?"}`, m.digest);
-    else for (const n of names) claims.set(n, m.name);
-  }
-  for (const m of publishOrder([...read.values()])) {
-    const pub = await publishModule(store, ws, m, { ...o.decl, all: read, admitted: modules, settled: false });
-    const prep = "refused" in pub ? pub : o.prepare ? await o.prepare(m) : { ok: true as const };
-    if ("refused" in prep) await refuse(m.name, m.tier, prep.refused, m.digest);
-    else modules.set(m.name, m);
+  // A name two modules of this load declare goes by the one claim rule before anything publishes. A module that lost one,
+  // or was refused while one was held back, is tried once more after the rest, as a live pass does: its winner or a
+  // provider may have changed meanwhile.
+  const publishAll = async (mods: Iterable<LoadedModule>) => {
+    const failed: LoadedModule[] = [];
+    for (const m of publishOrder([...mods])) {
+      const pub = await publishModule(store, ws, m, { ...o.decl, all: read, admitted: modules, settled: false });
+      const prep = "refused" in pub ? pub : o.prepare ? await o.prepare(m) : { ok: true as const };
+      if ("refused" in prep) {
+        await refuse(m.name, m.tier, prep.refused, m.digest);
+        failed.push(m);
+      } else {
+        refused.delete(m.name);
+        modules.set(m.name, m);
+      }
+    }
+    return failed;
+  };
+  const first = await claimPass(store, ws, read, new Map(), false);
+  for (const { m } of first.lost) read.delete(m.name);
+  const failed = await publishAll(first.kept.values());
+  // A winner refused in the last try frees its names: the candidates it beat get that try again, until none is refused.
+  for (let left = first.lost.length ? [...first.lost.map(({ m }) => m), ...failed] : []; left.length; ) {
+    const last = await claimPass(store, ws, new Map(left.map((m) => [m.name, m])), modules, true);
+    for (const m of last.kept.values()) read.set(m.name, m);
+    const refusedNow = await publishAll(last.kept.values());
+    left = refusedNow.length ? last.lost.map(({ m }) => m) : [];
+    if (!left.length) for (const { m, why } of last.lost) await refuse(m.name, m.tier, why, m.digest);
   }
   // Nothing still recorded reaches a module that is off, wherever its folder is: no tools, schedules, prompts or agents.
   await store.tx(async (tx) => {
