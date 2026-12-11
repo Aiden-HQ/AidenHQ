@@ -1,24 +1,24 @@
-import type { ShellCounts } from "./tape.ts";
-import type { AidenScore, IntakeScore } from "./score.ts";
+import type { Score } from "./score.ts";
 
 // The eval report: counts, rates, coverage, model ids and prompt revs, never text. It is what leaves the Mac (the
 // instance repo's baselines), so `textFree` checks it before it is written or printed.
 
 export type Report = {
-  workload: string;
+  agent: string;
   window: { from: string; to: string; days: number };
   model: string;
   effort: string;
   prompts: Record<string, string>;
   // `--judge`: the pairwise judge in place of the checker role.
   judge?: { model: string; effort: string };
-  coverage: { eligible: number; covered: number; rate: number; /** Without the cases whose agent read something the tape never recorded. */ covered_strict: number; rate_strict: number; uncovered: Record<string, number>; unmapped: Record<string, number>; tape_miss: number; /** Replays whose attempt failed or never settled: uncovered, never judged. */ failed: number; /** Aiden: runs without a valid verdict (uncovered); Intake: items without one (scored as misses). */ unscored: number };
+  // `eligible`: the captured runs of the window; `incomplete`: those whose record is not whole (never replayed). `misses`: the cases
+  // whose replay made a call no recording answered (judged all the same; `covered_strict` leaves them out).
+  coverage: { eligible: number; incomplete: number; covered: number; rate: number; covered_strict: number; rate_strict: number; misses: number; /** Replays whose attempt failed or never settled: uncovered, never judged. */ failed: number; /** Runs without a valid verdict (uncovered). */ unscored: number };
   cost: { calls_per_case: number; usd_per_case: number; cached_share: number; fix_share: number; failed: number };
   baseline: { calls_per_case: number; usd_per_case: number; cached_share: number };
-  score: IntakeScore | AidenScore;
-  // The shell's lines and outside reads by how each was answered (tape-shell.ts), the cases with a shell miss and with a
-  // non-shell miss, and Codex's time per tool call.
-  codex: { shell: ShellCounts & { cases_missed: number }; other_miss_cases: number; tool_ms: { n: number; p50: number; p90: number }; tail: { cases: number; calls: number; finds: number; schemas: number; cases_with_tail: number }; web_search: "disabled" };
+  score: Score;
+  // Codex's time per tool call, from its session log.
+  codex: { tool_ms: { n: number; p50: number; p90: number }; web_search: "disabled" };
 };
 
 const median = (xs: readonly number[]) => {
