@@ -72,7 +72,8 @@ type CoreDeps = {
   migrations?: URL;
   // The Board on that same listener (it brings its own listen options, so not beside `http`); absent, no Board runs.
   board?: BoardOpts;
-  // Tool ports for a build without the module host; absent, no tools are wired.
+  // Tool ports in place of the module host's (a build without it, or the recorded-task eval's replay, which serves some
+  // connections from a recording); absent, the module host's, else no tools are wired.
   tools?: ToolPorts;
   // The vendor side of every write; absent, the module host's executor, else a write fails as unwired.
   executor?: Executor;
@@ -361,7 +362,7 @@ export async function startCore(
   const review = deps.review ?? loop?.review ?? escalate;
   const failedReply = deps.failedReply ?? loop?.failedReply;
   // The `core` connection (settings changes) beside the module host's tools and the vendor executor.
-  const hostTools = host?.tools ?? deps.tools;
+  const hostTools = deps.tools ?? host?.tools;
   const push =
     sb?.publish && git && launcher
       ? sb.kit.codePush({ store, git, codeHost: sb.codeHost, launcher, facts: sb.facts ?? (host ? sb.kit.moduleFacts(host, sb.codeHost, sb.kit.shipMarkersFor(store, host.registry.ws)) : sb.kit.openPrFacts(sb.codeHost)), scope: { listed: sb.scope.listed, agentsOrgs: sb.scope.agentsOrgs, ...sb.publish, ...(publish ? { securityPrs: publish.securityPrs } : {}), holderTools }, ...(host && deps.modules ? { pin: pinLocal(store, host, settings, deps.modules.ws, sb.publish.instanceRepo, (repo) => sb.codeHost.remote(repo)) } : {}), ...(appCodeApi && appTickets ? { app: { pulls: sb.kit.githubPulls({ codeHost: sb.codeHost }), starter: appCodeApi.starter, tickets: appTickets, published: host ? sb.kit.publicationRecorder(host) : async () => undefined } } : {}) })

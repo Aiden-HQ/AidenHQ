@@ -74,6 +74,7 @@ cite them) for any change under `core/` that touches them; the other areas are `
 - **[R:core.evals-on-recorded-tasks]** A change to a prompt file, a model pick or the loop's render cites an eval
   report on recorded tasks (`core/evals`, `bun run eval`): runs the core recorded (`core.tool_calls`), captured into the
   private fixture store and replayed on the owner's Mac with the capped eval key and OpenRouter ZDR. It matches or beats the
-  recorded runs on the pass rules fixed in `core/evals/score.ts`, at 80% coverage or more; the report informs and does not
+  recorded runs on the pass rules fixed in `core/evals/score.ts` (an agent whose module has an eval of its own, as Intake's
+  items do, on that module's rules in `core/evals/modules.ts`), at 80% coverage or more; the report informs and does not
   block, and is re-run as new runs are captured. Reports hold counts only; no case text enters a repo, a log or CI. See ADR
-  0020. Enforced by: `core/test/flows/evals.test.ts`.
+  0020. Enforced by: `core/test/flows/evals.test.ts`, `core/test/flows/evals-intake.test.ts`.

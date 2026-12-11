@@ -16,7 +16,8 @@ export type Report = {
   coverage: { eligible: number; incomplete: number; covered: number; rate: number; covered_strict: number; rate_strict: number; misses: number; /** Replays whose attempt failed or never settled: uncovered, never judged. */ failed: number; /** Runs without a valid verdict (uncovered). */ unscored: number };
   cost: { calls_per_case: number; usd_per_case: number; cached_share: number; fix_share: number; failed: number };
   baseline: { calls_per_case: number; usd_per_case: number; cached_share: number };
-  score: Score;
+  // A module with an eval of its own scores its agents on its own terms (`modules.ts`).
+  score: Score | (Record<string, unknown> & { verdict: string; failed: string[] });
   // Codex's time per tool call, from its session log.
   codex: { tool_ms: { n: number; p50: number; p90: number }; web_search: "disabled" };
 };

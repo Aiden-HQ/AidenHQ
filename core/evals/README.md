@@ -56,7 +56,7 @@ bun run eval --agent chief-of-staff --from 2026-12-14 --to 2026-12-16 --model ro
 ## How a case is replayed
 
 - The world holds the case's task under its number with the comments before the run, the tasks its core calls named or found
-  (with their markers), the team as it was, the agent's memory and granted tools, the owner's profile, and the install's zone
+  (with their markers and filings), the team as it was, the agent's memory and granted tools, the owner's profile, and the install's zone
   and clock. The task is the agent's before its inputs come
   (the hand-over runs unarmed and ends at once); then the work item's inputs are delivered as the core delivered them (a comment
   shown on the task again, every input with its recorded sender, authority, body and tool scope, held so one attempt takes
@@ -73,6 +73,37 @@ bun run eval --agent chief-of-staff --from 2026-12-14 --to 2026-12-16 --model ro
   effect are one when their tool and arguments match (key order, white space and an instant's form aside).
 - A case whose attempt fails (or never settles) is reported `failed`, never waited on.
 
+## A module's own eval: Intake's items
+
+An agent whose module has an eval of its own (`modules.ts`; Intake's is `intake.ts`, the only one) is captured, replayed and
+scored on that module's terms. Its report's `score` is the module's.
+
+- Capture also reads, from the install's database, every Intake item the run read or decided (its row as Intake held it, and
+  the outcome this run decided: one a later run decided is not this run's), the owner's own lines in those conversations, the
+  open tasks Intake finds for them (their conversations', chats', channels', and what their people already owe, with their
+  filings), and the owner's corrections since the run: every owner rule added after it (the page's ignore list, and the rule a
+  reassignment teaches), and every Intake task those conversations got that ended cancelled, with who cancelled it (from the
+  task's cancel event; the log keeps 14 days, so an older one is `unknown`). A correction made after a capture is in the next
+  capture only: capture the window again before scoring it.
+- The window's cases run in recorded order in one world (one database), each on the state the earlier ones left; a case
+  still running past the quiet limit stops the rest. A task found during the window is not seeded: the replay files its own, or
+  not. Intake runs for real in that world beside stand-ins (no source connection of its own: every other connection stays
+  the recording's): each case's items are seeded as claimed for the run, the agent's Intake reads and decisions go to Intake's
+  code, and its dispatcher files the tasks, notes and alerts they decide (an alert is recorded, never delivered; a label clear
+  is the module's write, answered delivered and not counted). The case ends once Intake owes nothing.
+- The window is replayed twice (the second run for noise). Each item the recorded run decided is scored: its reference is
+  today's outcome, overridden by an owner rule added later on a key it matches (the latest standing) or, for an owner task, by
+  the owner cancelling the conversation's Intake task within 48 hours of its filing (`nothing`). A new outcome counts only when
+  its effect is in the case's task state (an owner or teammate task carrying the conversation, a note's comment, the alert, a
+  wait's obligation, a close), else it is `unbacked`. An uncorrected disagreement goes to the blind judge (a tie or a win is as
+  good). The gates are fixed in `intake.ts`: accuracy at least today's, noise at most 5%, no duplicate task for a
+  conversation, every owner task the owner's, no fewer evidence closes than today, urgent recall at least today's, coverage at
+  least 80%, and at least 300 items over 2 days (`insufficient` below).
+- Not scored: an item decided `waiting` or `closed` has no item reference (`skipped`; a `closed` still counts for the
+  evidence closes), and one whose task was cancelled by an unknown hand (`uncertain`). Time runs faster in a replay: Intake's
+  one-alert-an-hour window and its 72-hour related-task window read the replay's clock, so cases hours apart may read as
+  minutes apart (a seeded task is filed as long before the replay as it was before the window).
+
 ## What leaves the Mac
 
 It prints, and writes to the store's `reports/`, one JSON report per model: counts, rates, coverage (`incomplete`: captured
@@ -84,7 +115,8 @@ be committed (the instance repo's `baselines/`).
 
 | Who | Eval | Run |
 | --- | --- | --- |
-| Any agent that runs in a box (Aiden, Intake, the crew, local-module agents) | run replay + pairwise judge | `bun run eval --agent <key>` |
+| Any agent that runs in a box (Aiden, the crew, local-module agents) | run replay + pairwise judge | `bun run eval --agent <key>` |
+| Intake | its items, scored against today's corrected outcomes (above) | `bun run eval --agent inbox-agent` |
 | Engineers (coding) | `coding/` (a throwaway VM) | `coding/README.md` |
 | Intake's addressing rule | `intake-addressing.ts` | `bun run evals/intake-addressing.ts` |
 | Code review findings, Ship | not replayed: findings need the reviewer engines in a computer box; Ship's rounds read live PR state (mergeability, the merge verdict) that no capture records | |

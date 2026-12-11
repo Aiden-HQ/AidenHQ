@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { appendFileSync, existsSync, lstatSync, renameSync, mkdirSync, realpathSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { appendFileSync, existsSync, lstatSync, renameSync, mkdirSync, mkdtempSync, realpathSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { canonicalJson } from "@aidenhq/core-sdk";
@@ -13,8 +13,9 @@ import { action, CAPTURE_DIR, changes, judgedArgs, ownComment, readCases, record
 import { baselineOf, costOf, textFree, type Report } from "./report.ts";
 import { MIN_DAYS, scoreRuns, type JudgeVerdict } from "./score.ts";
 import { moduleNames, shippedAgent, shippedPrompts } from "./schemas.ts";
-import { evalDatabases, replayCase, type Recorded, type Replay } from "./tape.ts";
+import { evalDatabases, liveRoot, replayCase, replayWindow, type Recorded, type Replay } from "./tape.ts";
 import { codexEval } from "./codex.ts";
+import { MODULE_EVALS } from "./modules.ts";
 
 // The recorded-task eval: `bun run eval --agent <key> --from YYYY-MM-DD --to YYYY-MM-DD [--model <id|role>,…] [--limit n]`. It
 // replays the runs `capture.ts` took from an install into the private fixture store, only on the owner's Mac, on OpenRouter with
@@ -266,6 +267,10 @@ async function runEval(o: EvalOptions): Promise<Report[]> {
     log,
   };
   const prompts = Object.fromEntries([...Object.entries(loadPrompts(PROMPTS_DIR)).map(([k, v]) => [k, v.rev]), ["pairwise", PAIRWISE_REV]]);
+  // An agent whose module has an eval of its own (`modules.ts`) is replayed as a window in one world, twice (the second run for
+  // noise), with its module running for real, and scored on that module's terms.
+  const own = MODULE_EVALS.get(shipped?.module ?? cases[0]?.self.module ?? "");
+  const live = own ? { ...own, root: liveRoot(modulesDir, own.module), bundleDir: mkdtempSync(join(tmpdir(), "eval-bundles-")) } : undefined;
 
   const reports = Promise.all(
     (o.models?.length ? o.models : ["default"]).map(async (named) => {
@@ -274,6 +279,25 @@ async function runEval(o: EvalOptions): Promise<Report[]> {
       try {
         const pick = models.resolve(choice);
         const model = choice === "role:default" ? undefined : pick;
+        if (own && live) {
+          const second = await evalModels(o, o.sample ? `2.sample${o.sample}` : "2");
+          try {
+            const [w1, w2] = await Promise.all([replayWindow({ ...deps, models, live, ...(model ? { model } : {}) }, cases), replayWindow({ ...deps, models: second, live, ...(model ? { model } : {}) }, cases)]);
+            // A case either replay could not finish is uncovered; one whose agent made a call no recording answered is scored all
+            // the same, and `covered_strict` leaves it out.
+            const failed = new Set([...w1.runs, ...w2.runs].filter((r) => r.failed).map((r) => r.id));
+            const missed = new Set(w1.runs.filter((r) => r.misses.length && !failed.has(r.id)).map((r) => r.id));
+            const eligible = chosen.length;
+            const covered = cases.length - failed.size;
+            const turn = judgeTurn(models, o.judge);
+            const scored = await own.score({ cases, windows: [w1, w2], judge: (j) => judge(turn, j), concurrency: o.concurrency ?? 4, coverage: eligible ? covered / eligible : 0 });
+            const coverage = { eligible, incomplete, covered, rate: eligible ? covered / eligible : 0, covered_strict: covered - missed.size, rate_strict: eligible ? (covered - missed.size) / eligible : 0, misses: missed.size, failed: failed.size, unscored: scored.unscored };
+            o.onDetail?.({ model: pick.model, runs: w1.runs, extra: { ...scored.detail, shipped: shipped ? { module: shipped.module, skills: shipped.skills, instance_rules: Boolean(o.instanceDir) } : null } });
+            return { agent: o.agent, model: pick.model, effort: pick.effort, prompts, ...(o.judge ? { judge: o.judge } : {}), baseline: baselineOf(cases), window: { from: o.from, to: o.to, days: scored.days }, coverage, cost: costOf(w1.runs), score: scored.score, codex: { tool_ms: toolMs(w1.runs), web_search: "disabled" as const } };
+          } finally {
+            second.close();
+          }
+        }
         const runs = await pool(cases, o.concurrency ?? 4, async (c: EvalCase) => {
           const done = o.replayed?.get(c.id);
           if (done) return done;
@@ -316,8 +340,6 @@ async function runEval(o: EvalOptions): Promise<Report[]> {
           },
         });
         const days = new Set(cases.filter((c) => verdicts.has(c.id)).map((c) => c.day)).size;
-        const ms = runs.flatMap((r) => r.toolMs ?? []).sort((a, b) => a - b);
-        const pct = (p: number) => ms[Math.min(ms.length - 1, Math.ceil((p / 100) * ms.length) - 1)] ?? 0;
         return {
           agent: o.agent,
           model: pick.model,
@@ -329,7 +351,7 @@ async function runEval(o: EvalOptions): Promise<Report[]> {
           coverage,
           cost: costOf(runs),
           score: scoreRuns({ cases, runs: runs.filter((r) => !r.failed), verdicts, coverage: coverage.rate, days }),
-          codex: { tool_ms: { n: ms.length, p50: pct(50), p90: pct(90) }, web_search: "disabled" as const },
+          codex: { tool_ms: toolMs(runs), web_search: "disabled" as const },
         };
       } finally {
         models.close();
@@ -340,7 +362,15 @@ async function runEval(o: EvalOptions): Promise<Report[]> {
     return await reports;
   } finally {
     deps.codex.close();
+    if (live) for (const d of [live.root, live.bundleDir]) rmSync(d, { recursive: true, force: true });
   }
+}
+
+/** Codex's time per tool call across the runs: how many, the median and the 90th percentile. */
+function toolMs(runs: readonly Replay[]) {
+  const ms = runs.flatMap((r) => r.toolMs ?? []).sort((a, b) => a - b);
+  const pct = (p: number) => ms[Math.min(ms.length - 1, Math.ceil((p / 100) * ms.length) - 1)] ?? 0;
+  return { n: ms.length, p50: pct(50), p90: pct(90) };
 }
 
 // What `--rejudge` reads of a dumped run: what the judge's texts are rebuilt from.
@@ -494,7 +524,11 @@ if (import.meta.main) {
     const at = values.dump ? dirname(resolve(values.dump)) : undefined;
     // Its verdicts hold text: a new private file outside any Git worktree, as `--dump`.
     if (!values.judge || !values.dump || !at || !existsSync(at) || existsSync(values.dump) || spawnSync("git", ["-C", at, "rev-parse", "--show-toplevel"], { stdio: "ignore" }).status === 0) throw new Error("--rejudge needs --judge and a new --dump file in an existing folder outside any Git worktree");
-    const dumps = values.rejudge.split(",").map((f) => RejudgeDump.parse(JSON.parse(readFileSync(f, "utf8"))));
+    const dumps = values.rejudge.split(",").map((f) => {
+      const raw: unknown = JSON.parse(readFileSync(f, "utf8"));
+      if (z.looseObject({ details: z.array(z.looseObject({ extra: z.looseObject({ references: z.array(z.unknown()) }) })).min(1) }).safeParse(raw).success) throw new Error(`--rejudge judges runs: ${f} holds a module's item verdicts`);
+      return RejudgeDump.parse(raw);
+    });
     const out = await rejudge({ dumps, judge: parseJudge(values.judge), key: evalKey(process.env["OPENROUTER_EVAL_KEY_FILE"]), cacheDir: join(STORE_DIR, "eval-cache"), ...(values.concurrency ? { concurrency: Number(values.concurrency) } : {}), ...(values.self ? { self: true } : {}), ...(values.pair ? { pair: true } : {}) });
     writeFileSync(values.dump, JSON.stringify({ judge: values.judge, self: values.self === true, pair: values.pair === true, dumps: values.rejudge.split(","), results: out }), { mode: 0o600, flag: "wx" });
     for (const r of out) console.log(JSON.stringify({ model: r.model, judge: values.judge, shared: r.shared, scored: r.scored, unscored: r.unscored, wins: r.wins, ties: r.ties, losses: r.losses, share: r.share, ...("flips" in r ? { decisive: r.decisive, flips: r.flips, flipped_of: r.flipped_of, vs_today: r.vs_today } : {}) }));
