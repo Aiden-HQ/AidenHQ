@@ -12,6 +12,9 @@ const F = "f".repeat(40);
 const REPO = "acme/app";
 const T = '"mod_code_review"';
 
+const cachedBases = async (h: Awaited<ReturnType<typeof fresh>>) =>
+  [...new Set((await h.db.owner.pool.query(`select key from ${T}.pass_cache where starts_with(key, $1)`, [`diff:${REPO}#7:`])).rows.map((r) => String(r.key).split(":")[3]))].sort();
+
 test("a base branch that moved after a pass cached its pages is read again from the new base", async () => {
   const h = await fresh({ code_review: { repos: [{ repo: REPO }] } }, [{ filename: "src/a.ts", additions: 1, deletions: 0 }]);
   await h.db.owner.pool.query(
@@ -28,11 +31,11 @@ test("a base branch that moved after a pass cached its pages is read again from 
   // Each diff read takes 4 s: two fit a 25 s call's 10 s of room, a third does not.
   await setSlow(h, 4_000);
   await tick(h, 25_000);
-  expect((await h.db.owner.pool.query(`select distinct base from ${T}.diff_cache`)).rows).toEqual([{ base: E }]);
+  expect(await cachedBases(h)).toEqual([E]);
   // The base advances (its tip moves) while the cached pages stay: the continuation must not mix them with the new diff.
   await setLive(h, { 7: { head: A, base: F, base_ref: "main", draft: false, fork: false, author: "dev" } });
   await tick(h, 25_000);
-  expect((await h.db.owner.pool.query(`select distinct base from ${T}.diff_cache order by base`)).rows).toEqual([{ base: E }, { base: F }]);
+  expect(await cachedBases(h)).toEqual([E, F]);
   // With its pages read against the live base, the head finishes from the cache.
   await setSlow(h, 0);
   await tick(h);

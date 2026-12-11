@@ -4,12 +4,12 @@ import { text, type HostApi, isMap, Refused, numberedRef, repoArg, repoName, rep
 import { authorKind, classify, factsOf, tooMany, TOO_MANY_FILES, type FileChange } from "../recipe/tiers.ts";
 import { auditRunnable } from "./audit.ts";
 import { CATALOG, described, detect, whyNot, type Mode } from "./catalog.ts";
-import { ENGINES, entryOf, label, readConfig, type Entry } from "./config.ts";
+import { comboEfforts, entryOf, label, readConfig, type Entry } from "./config.ts";
 import { answer, dismiss, FINDING_ID } from "./findings.ts";
 import { verdict } from "./rubric.ts";
 import { loadConfig } from "./settings.ts";
 import { announce, headOf } from "./status.ts";
-import { askPass } from "./runs.ts";
+import { askPass } from "./delivery.ts";
 import { factsFor } from "./state.ts";
 
 // `repo` is owner/name in any form people paste, or the pull request's full address (then `number` may be left out).
@@ -42,7 +42,7 @@ export async function gate(input: unknown, ctx: HostApi) {
 
 export const codeReviewConfig = async (_a: unknown, ctx: HostApi) => {
   const c = await loadConfig(ctx);
-  return { repos: c.repos.map((r) => ({ repo: r.repo, preset: r.preset, repo_class: r.repo_class, drafts: r.drafts, forks: r.forks, tiers: r.tiers })), errors: c.errors, engines: Object.fromEntries(Object.entries(ENGINES).map(([k, v]) => [k, v.efforts])) };
+  return { repos: c.repos.map((r) => ({ repo: r.repo, preset: r.preset, repo_class: r.repo_class, drafts: r.drafts, forks: r.forks, tiers: r.tiers })), errors: c.errors, engines: comboEfforts() };
 };
 
 /** The reviews the gate runs on a change, for an Engineer's self-review: the tier of the change from its merge base (renames detected) and the mandatory combos of that tier. A repo nobody lists gets the defaults. */
@@ -70,17 +70,14 @@ export async function reviewModels(ctx: HostApi): Promise<string[]> {
   return [...out];
 }
 
-export type ReviewTarget = { engine: string; model: string; harness?: string | undefined };
+export type ReviewTarget = { engine: string; model: string };
 
 /** Every combo any watched repo or tier runs, mandatory or not, the default entry's too: what the model canary probes on each engine's route (the op `review:targets`). */
 export async function reviewTargets(ctx: HostApi): Promise<ReviewTarget[]> {
   const cfg = await loadConfig(ctx);
   const entries = [...cfg.repos, ...(readConfig({ repos: [{ repo: "owner/name" }] }).repos)];
   const out = new Map<string, ReviewTarget>();
-  for (const e of entries) for (const t of Object.values(e.tiers)) for (const c of [...t.on_open, ...t.on_push]) {
-    const harness = c.engine.startsWith("skill:") ? c.harness : undefined;
-    out.set(`${c.engine}\u0000${c.model}`, { engine: c.engine, model: c.model, ...(harness ? { harness } : {}) });
-  }
+  for (const e of entries) for (const t of Object.values(e.tiers)) for (const c of [...t.on_open, ...t.on_push]) out.set(`${c.engine}\u0000${c.model}`, { engine: c.engine, model: c.model });
   return [...out.values()];
 }
 

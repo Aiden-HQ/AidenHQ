@@ -21,7 +21,7 @@ test("a setup read that runs past the reserve is not cached as an empty setup", 
   await setSetupSlow(h, 16_000);
   await tick(h, 30_000);
   expect((await h.db.owner.pool.query(`select status, check_id from ${T}.runs where id = 'cr-audit-slow'`)).rows).toEqual([{ status: "queued", check_id: null }]);
-  expect((await h.db.owner.pool.query(`select 1 from ${T}.spec_cache where run = 'cr-audit-slow' and piece = 'setup'`)).rowCount).toBe(0);
+  expect((await h.db.owner.pool.query(`select 1 from ${T}.pass_cache where key = 'spec:cr-audit-slow:setup'`)).rowCount).toBe(0);
   expect(await reads(h, "setup_pending")).toBe(1);
   // The continuation reads the setup PR again, with room, and hands its files to the run.
   await setSetupSlow(h, 0);
@@ -84,7 +84,7 @@ test("a finding reply on a later thread page is found across passes instead of r
   // The first pass reads two pages, stops at the reserve and keeps them; the reply is not found yet.
   await workPass(h, 25_000);
   expect((await h.db.owner.pool.query(`select outcome from ${T}.findings where id = 'f1'`)).rows).toEqual([{ outcome: null }]);
-  expect(Number((await h.db.owner.pool.query(`select count(*)::int as n from ${T}.thread_cache where root = $1`, [root])).rows[0]?.n)).toBe(2);
+  expect(Number((await h.db.owner.pool.query(`select count(*)::int as n from ${T}.pass_cache where starts_with(key, $1)`, [`thread:${REPO}#7:${root}:`])).rows[0]?.n)).toBe(2);
   // The continuation reads the third page from the start of the first two, not from offset zero.
   await setThreadSlow(h, 0);
   const before = await reads(h, "github_pr_threads");

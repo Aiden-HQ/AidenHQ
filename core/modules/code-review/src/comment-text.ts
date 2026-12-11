@@ -21,3 +21,9 @@ export function plain(s: string, max: number): string {
   if (amp >= 0 && /^&(?:lt|gt|amp|#\d{0,4})?$/.test(t.slice(amp, end))) end = amp;
   return `${t.slice(0, end)}…`;
 }
+
+/** `s` in a code fence longer than any backtick run inside it, so it cannot close early. */
+export const fence = (s: string, info = ""): string => {
+  const ticks = "`".repeat(Math.max(3, ...[...s.matchAll(/`+/g)].map((m) => m[0].length + 1)));
+  return `${ticks}${info}\n${s}\n${ticks}`;
+};
