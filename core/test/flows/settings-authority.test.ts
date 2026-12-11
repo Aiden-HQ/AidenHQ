@@ -814,6 +814,16 @@ test("a published input schema lists every union variant's properties", async ()
   expect(subject.oneOf.map((v) => Object.keys(v.properties).join(","))).toContain("kind,field,schedule");
 });
 
+test("a safeguard is a module that provides a write check, not any provided role", () => {
+  const safeguard = (name: string) => {
+    const p = parseManifest(Bun.YAML.parse(readFileSync(join(import.meta.dir, `../../modules/${name}/manifest.yaml`), "utf8")), "official");
+    if (!p.ok) throw new Error(p.errors.join("; "));
+    return manifestFacts(p.manifest).safeguard;
+  };
+  expect(["code-review", "github", "ship", "fleet-steward"].map(safeguard)).toEqual([true, true, true, true]);
+  expect(safeguard("ci")).toBe(false);
+});
+
 test("change_settings refuses a teammate name another agent holds, or a key, or a bad shape; a save that keeps the name is not re-checked", async () => {
   const { x } = await open();
   const agent = await agentWith(x);
@@ -852,14 +862,4 @@ test("a revision's renames are judged together: two to one name are refused, a s
   expect(await rename([["scout", "Owner"]])()).not.toMatchObject({ kind: "ok" });
   expect(await rename([["scout", "Beta"], ["writer", "Alpha"]])()).toMatchObject({ kind: "ok" });
   expect(await x.q("select key, name from core.agents where key in ('scout','writer') order by key")).toEqual([{ key: "scout", name: "Beta" }, { key: "writer", name: "Alpha" }]);
-});
-
-test("a safeguard is a module that provides a write check, not any provided role", () => {
-  const safeguard = (name: string) => {
-    const p = parseManifest(Bun.YAML.parse(readFileSync(join(import.meta.dir, `../../modules/${name}/manifest.yaml`), "utf8")), "official");
-    if (!p.ok) throw new Error(p.errors.join("; "));
-    return manifestFacts(p.manifest).safeguard;
-  };
-  expect(["code-review", "github", "ship", "fleet-steward"].map(safeguard)).toEqual([true, true, true, true]);
-  expect(safeguard("ci")).toBe(false);
 });
