@@ -22,6 +22,7 @@ import { needs } from "./reads/needs.ts";
 import { boardRead, issueRead, type BoardIn } from "./reads/tasks.ts";
 import { trace } from "./reads/trace.ts";
 import { searchTasks } from "./search.ts";
+import { familyOf, providerLabel } from "./model-names.ts";
 import { NoInput, rawRoute, route, UPLOAD_MAX, type AnyRoute } from "./route.ts";
 import { settingsRoutes } from "./settings-routes.ts";
 
@@ -921,7 +922,7 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
         if (c === "cold") return refuse("not_ready", "the model list isn't loaded yet; try again in a moment");
         // Newest first (a list with no release time last, by id); a provider's missing field is null or false, not a guess.
         const models = c.models
-          .map(({ created, context, name, tools, reasoning, ...price }) => ({ ...price, name: name ?? price.id, context: context ?? null, created: created === undefined ? null : new Date(created * 1000).toISOString(), tools: tools ?? false, reasoning: reasoning ?? false }))
+          .map(({ created, context, name, tools, reasoning, ...price }) => ({ ...price, name: name ?? price.id, provider: providerLabel(price.id), family: familyOf(price.id), context: context ?? null, created: created === undefined ? null : new Date(created * 1000).toISOString(), tools: tools ?? false, reasoning: reasoning ?? false }))
           .sort((a, b) => (b.created ?? "").localeCompare(a.created ?? "") || a.id.localeCompare(b.id));
         return { provider: c.provider, models };
       },

@@ -7,7 +7,7 @@ import { dirname, join } from "node:path";
 import { z } from "zod";
 import { refuse, type Refusal, type UserId, type WorkspaceId } from "../kinds/index.ts";
 import type { ToolResult } from "../writes/index.ts";
-import { isRefusal } from "./route.ts";
+import { isRefusal, refusalOf } from "./route.ts";
 import { ownerTool, type OwnerTool, type ToolCtx } from "./mcp.ts";
 
 const fail = (r: unknown): r is Refusal => isRefusal(r);
@@ -125,9 +125,7 @@ export function appsOwnerTools(d: AppsToolsDeps): OwnerTool[] {
   const own = async (c: ToolCtx, tool: string, args: Record<string, unknown>, write: boolean): Promise<Record<string, unknown> | Refusal> => {
     // Each write is its own action (a fresh key): a repeated stage update is a new update, never a stale replay.
     const r = await d.tool(c.ws, c.user, { tool, args, ...(write ? { key: `mcp:${tool}:${crypto.randomUUID()}` } : {}) });
-    if (r.kind === "refused") return refuse(r.code, r.why);
-    if (r.kind === "failed") return refuse("tool_failed", r.error.slice(0, 300));
-    if (r.kind === "unknown") return refuse("delivery_unknown", "the apps platform may or may not have acted: call apps to see");
+    if (r.kind !== "ok") return refusalOf(r, "the apps platform may or may not have acted: call apps to see");
     const out = Obj.safeParse(r.result);
     if (!out.success) return refuse("tool_failed", "the apps platform answered no object");
     if (out.data.ok === false) return refuse("invalid_input", String(out.data.error ?? "refused").slice(0, 500));

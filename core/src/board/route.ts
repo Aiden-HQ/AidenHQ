@@ -1,5 +1,6 @@
 import { z } from "zod";
-import type { Refusal, UserId, WorkspaceId } from "../kinds/index.ts";
+import { refuse, type Refusal, type UserId, type WorkspaceId } from "../kinds/index.ts";
+import type { ToolResult } from "../writes/index.ts";
 
 // Who may call a route, each checked its own way (Decision 12): the owner's session cookie (plus the CSRF check on
 // mutations), the owner MCP's OAuth bearer, a paired device key, or nothing (the route checks its own single-use state).
@@ -135,6 +136,10 @@ export class WithCookies {
 }
 /** The answer's body, whatever cookies it set: what a caller in process (the owner MCP) reads. */
 export const bodyOf = (out: unknown): unknown => (out instanceof WithCookies ? out.body : out);
+
+/** A write or read that did not answer ok, as the refusal its caller reads: its own refusal, `tool_failed` with the error, or `delivery_unknown` saying what may or may not have happened. */
+export const refusalOf = (r: Exclude<ToolResult, { kind: "ok" }>, unknown: string): Refusal =>
+  r.kind === "refused" ? refuse(r.code, r.why) : r.kind === "failed" ? refuse("tool_failed", r.error.slice(0, 300)) : refuse("delivery_unknown", unknown);
 
 export const isRefusal = (v: unknown): v is Refusal & Record<string, unknown> =>
   typeof v === "object" && v !== null && "kind" in v && v.kind === "refused" && "code" in v && typeof v.code === "string";

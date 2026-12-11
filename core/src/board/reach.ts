@@ -5,6 +5,7 @@
 import { z } from "zod";
 import { isMap, refuse, type WorkspaceId } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
+import { contributed } from "./contributions.ts";
 import { TeammateReach } from "./contract.ts";
 import type { PagesDeps } from "./pages.ts";
 import { NoInput, route, type AnyRoute } from "./route.ts";
@@ -21,10 +22,9 @@ type ReachDeps = Pick<PagesDeps, "store" | "pages" | "settings" | "secrets"> & {
 };
 
 async function points(store: Store, ws: WorkspaceId): Promise<(z.infer<typeof Point> & { module: string })[]> {
-  const { rows } = await store.pool.query("select contributor, entry from core.module_contributions where workspace_id = $1 and point = 'board.reach' order by contributor, id", [ws]);
-  return rows.flatMap((r) => {
+  return (await contributed(store, ws, "board.reach")).flatMap((r) => {
     const p = Point.safeParse(r.entry);
-    return p.success ? [{ ...p.data, module: String(r.contributor) }] : [];
+    return p.success ? [{ ...p.data, module: r.contributor }] : [];
   });
 }
 

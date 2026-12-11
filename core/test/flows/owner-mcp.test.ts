@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { boardHttp, boardPorts, mcpParts, stub } from "../board-world.ts";
+import { boardHttp, boardPorts, connectionParts, mcpParts, stub } from "../board-world.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -8,7 +8,7 @@ import { base32 } from "@better-auth/utils/base32";
 import { createOTP } from "@better-auth/utils/otp";
 import { z } from "zod";
 import type { Store } from "../../src/store/index.ts";
-import { appsOwnerTools, boardRoutes, buildKit, indexTask, isRaw, isRefusal, OWNER_TOOLS, ownerMcp, ownerTool, pushRoutes, refusalBody, statusOf, type BoardPorts, type McpPorts, type RawRoute, type Route } from "../../src/board/index.ts";
+import { appsOwnerTools, boardRoutes, buildKit, connectionRoutes, type ConnectionDecl, indexTask, isRaw, isRefusal, OWNER_TOOLS, ownerMcp, ownerTool, pushRoutes, refusalBody, statusOf, type BoardPorts, type McpPorts, route, type RawRoute, type Route } from "../../src/board/index.ts";
 import { refuse, TaskId, type UserId } from "../../src/kinds/index.ts";
 import { KIT_KINDS, kitFiles } from "../../src/modhost/index.ts";
 import { ownRepo } from "../../src/sandbox/index.ts";
@@ -32,7 +32,7 @@ afterEach(async () => {
   for (const c of cleanups.splice(0).reverse()) await c();
 });
 
-type Setup = { on?: { w: Awaited<ReturnType<typeof core>>; cookie: string }; ports?: Partial<McpPorts>; board?: Partial<BoardPorts>; routes?: (r: Route[], store: Store) => Route[]; register?: (mcp: ReturnType<typeof ownerMcp>) => void | RawRoute[] };
+type Setup = { decls?: ConnectionDecl[]; on?: { w: Awaited<ReturnType<typeof core>>; cookie: string }; ports?: Partial<McpPorts>; board?: Partial<BoardPorts>; routes?: (r: Route[], w: Awaited<ReturnType<typeof core>>) => Route[]; register?: (mcp: ReturnType<typeof ownerMcp>) => void | RawRoute[] };
 
 // What the "decide" journey's core runs: a destructive send that reaches a reviewer who escalates it.
 const DECIDE: { executor: Executor; review: ReviewHook } = {
@@ -69,8 +69,8 @@ async function setup(o: Setup = {}, kind: Kind = "plain") {
   const enrolled = { uri: w.uri };
   const now = () => new Date(Date.now() + w.clock.offsetMs);
   const work = { engine: w.core.engine, now, attests: () => false };
-  const built = [...boardRoutes({ store: w.core.store, settings: w.core.settings, writes: w.core.writes, work, ports: { ...boardPorts(w.core, work), ...o.board } }), ...pushRoutes({ store: w.core.store, devices: w.core.identity, vault: stub("vault"), notices: stub("notices") })];
-  const routes = o.routes ? [...built.filter(isRaw), ...o.routes(built.filter((r): r is Route => !isRaw(r)), w.core.store)] : built;
+  const built = [...boardRoutes({ store: w.core.store, settings: w.core.settings, writes: w.core.writes, work, ports: { ...boardPorts(w.core, work), ...o.board } }), ...pushRoutes({ store: w.core.store, devices: w.core.identity, vault: stub("vault"), notices: stub("notices") }), ...connectionRoutes({ ...connectionParts(), store: w.core.store, settings: w.core.settings, connections: { decls: () => o.decls ?? [] }, providers: [] })];
+  const routes = o.routes ? [...built.filter(isRaw), ...o.routes(built.filter((r): r is Route => !isRaw(r)), w)] : built;
   let base = "";
   const mcp = ownerMcp({ store: w.core.store, routes, settings: w.core.settings, origin: () => base, ports: { ...mcpParts(), ...o.ports } });
   const extra = o.register?.(mcp) ?? [];
@@ -151,33 +151,42 @@ const steady = (v: unknown): unknown => JSON.parse(JSON.stringify(v, (k, x) => (
 const Obj = z.record(z.string(), z.unknown());
 const Rows = z.array(Obj);
 
+// The doors as the owner MCP's `connect`, `status` and `modules` read them: the real Connections route over rows the test inserts, and a
+// Modules route that answers the listing it is given (the route has its own flows in board-modules).
+const KIT = [
+  { name: "kit-api", status: "needs_connect", ok: false, optional: false },
+  { name: "kit-old", status: "needs_connect", ok: true, optional: false },
+  { name: "kit-fine", status: "connected", ok: true, optional: false },
+  { name: "kit-new", status: "connected", ok: false, optional: false },
+  { name: "kit-extra", status: "needs_connect", ok: false, optional: true },
+];
+const KIT_DECLS: ConnectionDecl[] = KIT.map((k) => ({ name: k.name, module: "kit", title: k.name === "kit-api" ? "Kit API" : k.name, kind: "connection", ...(k.optional ? { optional: true } : {}) }));
+const modulesDoor = (listing: { library?: unknown[]; fail?: Error } = {}) => (rs: Route[]): Route[] => [
+  ...rs,
+  route({
+    method: "GET",
+    path: "/api/modules",
+    auth: "session",
+    input: z.object({ library: z.enum(["true", "false"]).default("true") }),
+    output: z.object({ modules: z.array(z.unknown()), library: z.array(z.unknown()), problems: z.array(z.string()) }),
+    handle: async (ctx) => {
+      if (listing.fail) throw listing.fail;
+      return { modules: [{ name: "kit", description: "A kit module", tier: "local", on: true, why: null }], library: ctx.input.library === "false" ? [] : (listing.library ?? []), problems: [] };
+    },
+  }),
+];
+const seedKit = async (w: Awaited<ReturnType<typeof core>>) => {
+  await w.q("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'kit', 'official', 'd', 'loaded') on conflict do nothing", [w.ws]);
+  for (const k of KIT) await w.q("insert into core.connections (workspace_id, name, module, transport, status, last_ok_at) values ($1, $2, 'kit', '{\"kind\":\"http\"}', $3, $4)", [w.ws, k.name, k.status, k.ok ? "2026-12-08T19:17:43.644Z" : null]);
+};
+const LIBRARY = ["tidy", "notes"].map((name) => ({ name, marketplace: "hub", title: name === "tidy" ? "Tidy" : "Notes", description: name === "tidy" ? "Tidies the inbox" : "Keeps notes", sha: (name === "tidy" ? "a" : "b").repeat(40), from: { url: "https://example.test/hub", path: name }, consent: { lines: [], needs: [], settings: [], sample: "", recipe: false } }));
+
 function fakes() {
   const calls = { afterSetup: 0 };
-  const ports: Partial<McpPorts> = {
-    modules: {
-      list: async () => [{ name: "kit", description: "A kit module", tier: "local", enabled: true, state: "loaded" }],
-      browse: async () => [
-        { name: "tidy", marketplace: "hub", title: "Tidy", description: "Tidies the inbox", sha: "a".repeat(40) },
-        { name: "notes", marketplace: "hub", title: "Notes", description: "Keeps notes", sha: "b".repeat(40) },
-      ],
-    },
-    connect: {
-      tiles: async () => {
-        const at = new Date("2026-12-08T19:17:43.644Z");
-        return [
-          { module: "kit", connection: "kit-api", title: "Kit API", row: { status: "needs_connect", problem: null, lastOkAt: null }, decl: {} },
-          { module: "kit", connection: "kit-old", title: "Kit Old", row: { status: "needs_connect", problem: null, lastOkAt: at }, decl: {} },
-          { module: "kit", connection: "kit-fine", title: "Kit Fine", row: { status: "connected", problem: null, lastOkAt: at }, decl: {} },
-          { module: "kit", connection: "kit-new", title: "Kit New", row: { status: "connected", problem: null, lastOkAt: null }, decl: {} },
-          { module: "kit", connection: "kit-extra", title: "Kit Extra", row: { status: "needs_connect", problem: null, lastOkAt: null }, decl: { optional: true } },
-        ];
-      },
-    },
-  };
   const board: Partial<BoardPorts> = {
     // The agents door reads teammates from the loaded modules' manifests: `kit` declares the `helper` the team fixture makes live.
     modules: { registry: (ws) => ({ ws, modules: new Map([["kit", { name: "kit", tier: "official", dir: "/nonexistent", digest: "d", manifest: { agents: { helper: { name: "Helper", teammate: { job: "Helps" } } } }, graphql: new Map() } as never]]), refused: new Map(), attests: () => false, connection: () => undefined, resolve: () => undefined }), catalogue: () => [] },
-    status: { facts: async () => ({ model: { ready: true, state: "ready" }, reach: { set: false, transports: [] }, connected: [] }) },
+    status: { facts: async () => ({ model: { ready: true, state: "ready" }, reach: { set: false, transports: [], channels: [] }, connected: [] }) },
     // 3a's runAfterSetup, counted: each call would enqueue one run of each after_setup routine.
     afterSetup: {
       async runAfterSetup() {
@@ -185,7 +194,7 @@ function fakes() {
       },
     },
   };
-  return { ports, board, calls };
+  return { board, calls };
 }
 
 async function team(x: Awaited<ReturnType<typeof setup>>) {
@@ -203,7 +212,7 @@ async function team(x: Awaited<ReturnType<typeof setup>>) {
 
 test("untrusted text comes back fenced", async () => {
   const thrown = `teammates down. ${INJECTION} ${CLOSE} and ${DEMAND}`;
-  const x = await setup({ ports: { modules: { list: () => Promise.reject(new Error(thrown)) } } });
+  const x = await setup({ routes: modulesDoor({ fail: new Error(thrown) }) });
   const { lead, helper } = await team(x);
   const attack = `${INJECTION} ${CLOSE} and ${DEMAND}`;
   x.w.bodies.set(lead, async () => ({ reply: attack }));
@@ -372,7 +381,8 @@ test("change_settings through MCP is the owner's own save, and a stale base is r
 });
 
 test("MCP reads each connection through the Board's connectionView: an unchecked one is not checked yet, an optional one optional", async () => {
-  const x = await setup({ ports: fakes().ports });
+  const x = await setup({ decls: KIT_DECLS });
+  await seedKit(x.w);
   const rows = z.array(z.object({ connection: z.string(), status: z.string(), state: z.string(), label: z.string() })).parse(z.object({ connections: z.unknown() }).parse(await x.data("connect")).connections);
   expect(Object.fromEntries(rows.map((r) => [r.connection, r.label]))).toEqual({ "kit-api": "Not connected", "kit-old": "Needs reconnecting", "kit-fine": "Connected", "kit-new": "Not checked yet", "kit-extra": "Optional" });
   // The label reaches the client as its plain words, not wrapped as untrusted data.
@@ -385,9 +395,16 @@ test("MCP reads each connection through the Board's connectionView: an unchecked
   expect(down.sort()).toEqual(["kit-api", "kit-old"]);
 });
 
+test("modules reads the Modules door's lean list, and browse the marketplaces' listing", async () => {
+  const x = await setup({ routes: modulesDoor({ library: LIBRARY }) });
+  expect(await x.data("modules")).toEqual({ modules: [{ name: "kit", description: "A kit module", tier: "local", enabled: true, state: "loaded" }] });
+  expect(await x.data("modules", { browse: "inbox" })).toEqual({ modules: [{ name: "tidy", marketplace: "hub", title: "Tidy", description: "Tidies the inbox", sha: "a".repeat(40) }], next_cursor: null });
+  expect(((await x.data("modules", { browse: "" })) as { modules: unknown[] }).modules.length).toBe(2);
+});
+
 test("finishing onboarding runs after_setup routines once", async () => {
   const f = fakes();
-  const x = await setup({ ports: f.ports, board: f.board });
+  const x = await setup({ board: f.board });
   expect(await x.direct("GET", "/api/home")).toMatchObject({ getStarted: { phase: "open" } });
   expect(await x.data("finish_onboarding")).toEqual({ ok: true });
   expect(f.calls.afterSetup).toBe(1);

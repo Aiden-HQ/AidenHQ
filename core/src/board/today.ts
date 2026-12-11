@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
+import { contributed } from "./contributions.ts";
 import type { TodayPort } from "./ports.ts";
 import { append } from "../events/index.ts";
 import { errText, taskIdentifier, type WorkspaceId } from "../kinds/index.ts";
@@ -54,9 +55,9 @@ export function todayPort(store: Store, m: ModuleHost, now: () => number = Date.
   let running = false;
 
   const declared = async (ws: WorkspaceId) => {
-    const { rows } = await store.pool.query("select contributor, entry from core.module_contributions where workspace_id = $1 and point = 'board.reads' and id = 'calendar_today'", [ws]);
-    const decl = ReadDecl.safeParse(rows[0]?.entry);
-    const owner = decl.success ? m.registry.modules.get(String(rows[0]?.contributor)) : undefined;
+    const [row] = await contributed(store, ws, "board.reads", "calendar_today");
+    const decl = ReadDecl.safeParse(row?.entry);
+    const owner = decl.success ? m.registry.modules.get(row?.contributor ?? "") : undefined;
     // The read is the contributing module's own, and a read tool of that connection.
     if (!decl.success || !owner?.manifest.connections?.[decl.data.connection]?.tools?.read?.includes(decl.data.tool)) return undefined;
     const c = (await store.pool.query("select status, account, connected_at from core.connections where workspace_id = $1 and name = $2 and module = $3", [ws, decl.data.connection, owner.name])).rows[0];

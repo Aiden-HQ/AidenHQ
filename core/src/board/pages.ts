@@ -12,7 +12,7 @@ import type { Store } from "../store/index.ts";
 import type { ToolResult, Writes } from "../writes/index.ts";
 import { Ok, PagesList, PageToolAnswer, PageToolInput, SecretMapInput, SecretMaps } from "./contract.ts";
 import type { McpPagesPort } from "./mcp.ts";
-import { isRaw, isRefusal, NoInput, rawRoute, route, type AnyRoute } from "./route.ts";
+import { isRaw, isRefusal, NoInput, rawRoute, refusalOf, route, type AnyRoute } from "./route.ts";
 
 const VIEW_MIME = "text/html;profile=mcp-app";
 // Copied byte for byte from services/board/src/module-views.ts: an opaque origin with no network, cookies or navigation.
@@ -189,22 +189,7 @@ export function pageRoutes(d: PagesDeps): AnyRoute[] {
     },
   });
 
-  function toolAnswer(out: ToolResult) {
-    switch (out.kind) {
-      case "ok":
-        return answer(out.result);
-      case "refused":
-        return refuse(out.code, out.why);
-      case "failed":
-        return refuse("tool_failed", out.error.slice(0, 300));
-      case "unknown":
-        return refuse("delivery_unknown", "the module may or may not have acted: the owner's task view shows the write");
-      default: {
-        const never: never = out;
-        return never;
-      }
-    }
-  }
+  const toolAnswer = (out: ToolResult) => (out.kind === "ok" ? answer(out.result) : refusalOf(out, "the module may or may not have acted: the owner's task view shows the write"));
 
   const secretValue = async (ws: WorkspaceId, keysFrom: string) => {
     const key = keysFrom.split(/[.[]/)[0] ?? "";

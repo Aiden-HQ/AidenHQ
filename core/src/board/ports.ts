@@ -15,7 +15,7 @@ import type { SummaryDeps } from "./reads/summary.ts";
 export type TodayPort = { today(ws: WorkspaceId, user: UserId): Promise<{ today?: Today; read: TodayRead } | undefined> };
 
 /** What Home's Get started card shows of connections: the model key, the reach channels and the sources that are connected. */
-export type StatusFacts = { model: { ready: boolean; state: "ready" | "quota" | "auth" }; reach: { set: boolean; transports: string[] }; connected: string[] };
+export type StatusFacts = { model: { ready: boolean; state: "ready" | "quota" | "auth" }; reach: { set: boolean; transports: string[]; /** The same channels with the title of the module that declares each. */ channels: { connection: string; title: string }[] }; connected: string[] };
 export type StatusPort = { facts(ws: WorkspaceId): Promise<StatusFacts> };
 
 /** Phase 4's source functions. `resync` is the runner's own (S7 for a scope; it calls the vendor, so never inside a
@@ -41,7 +41,7 @@ export type RegistryPort = { registry(ws: WorkspaceId): Registry | undefined; /*
 export type ModelsPort = { catalog(): { provider: string; models: CatalogModel[] } | "cold" };
 
 /** The lines modules add to a task's detail (their `board.task_lines` reads); a read that fails is left out. */
-type TaskLinesPort = { lines(ws: WorkspaceId, task: number): Promise<{ id: string; label: string; text: string; tone?: "ok" | "bad" | "warn" }[]> };
+export type TaskLinesPort = { lines(ws: WorkspaceId, task: number): Promise<{ id: string; label: string; text: string; tone?: "ok" | "bad" | "warn" }[]> };
 
 /** The update loop: the refused update the owner may retry, and Retry itself (the loop re-runs it through the review). */
 type UpdatesPort = {
