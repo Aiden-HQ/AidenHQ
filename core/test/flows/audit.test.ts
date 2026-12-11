@@ -116,6 +116,9 @@ test("one event each for a decision, a setting, a comment, accounts, connections
   // An agent's and a connector's events are in the log but never in the audit.
   await w.tx((t) => append(t.tx, t.ws, { source: "test", sourceId: `agent:${randomUUID()}`, kind: "comment.added", actor: { kind: "agent", agent, attempt: AttemptId.parse(randomUUID()) }, taskId: first, body: { comment: "agent" } }));
   await w.tx((t) => append(t.tx, t.ws, { source: "test", sourceId: `connector:${randomUUID()}`, kind: "settings.changed", actor: { kind: "connector", connection: "slack", externalId: "U1", attestedOwner: false }, body: {} }));
+  // Nothing but the ops route's own system event may read as Operator: a module cannot forge the audit trail.
+  await w.tx((t) => append(t.tx, t.ws, { source: "vendor", sourceId: `forged:${randomUUID()}`, kind: "ops.audit", actor: { kind: "connector", connection: "slack", externalId: "U1", attestedOwner: false }, body: { route: "pause" } }));
+  await w.tx((t) => append(t.tx, t.ws, { source: "test", sourceId: `system:${randomUUID()}`, kind: "ops.audit", actor: { kind: "system" }, body: { route: "pause" } }));
   // Accounts: a member added, an invitation, a reset authenticator, a password link, off and back on.
   expect(await call(routes, "POST", "/api/people", { email: "member@example.com", name: "Member", password: "correct horse battery" })).toMatchObject({ id: expect.any(String) });
   const [member] = await w.q("select id from core.users where workspace_id = $1 and email = 'member@example.com'", [w.ws]);
@@ -190,8 +193,11 @@ test("one event each for a decision, a setting, a comment, accounts, connections
   expect((await w.q("select count(*)::int as n from events.log where kind = 'settings.changed' and actor->>'kind' = 'system' and workspace_id = $1", [w.ws]))[0]?.n).toBe(1);
   expect(Number((await w.q("select count(*)::int as n from events.log where kind = 'comment.added' and actor->>'kind' = 'agent' and workspace_id = $1", [w.ws]))[0]?.n)).toBeGreaterThan(0);
   expect((await w.q("select count(*)::int as n from events.log where kind = 'settings.changed' and actor->>'kind' = 'connector' and workspace_id = $1", [w.ws]))[0]?.n).toBe(1);
-  // The board's app-role change is an audit event only, never the My apps log.
-  expect(await w.q("select * from core.app_access_log", [])).toEqual([]);
+  // The board's app sharing and role changes keep the My apps Access page's history and write one audit event each.
+  expect((await w.q("select subject, before, after from core.app_access_log order by id")).map((r) => [r.subject, r.before, r.after])).toEqual([
+    ["(default)", "blocked", "member"],
+    ["ana@example.com", null, "admin"],
+  ]);
 
   // Filters narrow the same window; the cursor pages by (at, position), newest first.
   const mine = await read({ person: String(owner) });
@@ -215,12 +221,15 @@ test("one event each for a decision, a setting, a comment, accounts, connections
 
 test("backfilled app role changes keep their own time and page behind a newer row", async () => {
   const { w, owner, routes, read } = await open();
-  // A new app-role audit event at the head, then an older Access-page log row that names the same board account.
-  await call(routes, "POST", "/api/apps/:app/roles", { email: "bo@example.com", role: "member" }, { app: "alpha" });
+  // An older Access-page log row that names a board account, as it exists before the migration runs.
   const ago = new Date(Date.now() - 3 * 86_400_000);
   await w.q("insert into core.app_access_log (workspace_id, app, subject, before, after, by, at) values ($1, 'alpha', 'ana@example.com', 'blocked', 'admin', 'O@X.test', $2)", [w.ws, ago]);
   const sql = readFileSync(new URL("../../migrations/202612110345_audit_backfill.sql", import.meta.url), "utf8");
   await w.q(sql);
+  // Running it again writes nothing new.
+  await w.q(sql);
+  // A new app-role audit event at the head, after the migration.
+  await call(routes, "POST", "/api/apps/:app/roles", { email: "bo@example.com", role: "member" }, { app: "alpha" });
   const got = await read({ person: String(owner) });
   expect(got.rows.map((r) => [r.action, r.target, r.detail, r.at])).toEqual([
     ["app.role", "alpha", "bo@example.com → member", expect.any(String)],
@@ -232,8 +241,6 @@ test("backfilled app role changes keep their own time and page behind a newer ro
   expect(first.rows[0]!.detail).toBe("bo@example.com → member");
   const next = await read({ limit: 1, after: first.rows[0]!.position });
   expect(next.rows.map((r) => r.detail)).toEqual(["ana@example.com blocked → admin"]);
-  // Running it again writes nothing new.
-  await w.q(sql);
   expect((await w.q("select count(*)::int as n from events.log where kind = 'app.role' and workspace_id = $1", [w.ws]))[0]?.n).toBe(2);
 });
 

@@ -45,8 +45,10 @@ test("the owner reads and changes an app's sharing; every write lands in the row
   await s.call("POST", "/api/apps/:app/roles", "alpha", { email: "ana@example.com", role: "viewer" });
   const after = await s.call("POST", "/api/apps/:app/roles", "alpha", { email: "bo@example.com", role: null });
   expect(after).toEqual({ app: "alpha", host: "alpha.team.example.com", aud: "aud-1", default_role: "blocked", roles: [{ email: "ana@example.com", role: "viewer" }] });
-  // The Board's own changes are audit events, never the My apps Access page's log (which keeps only its own writers).
-  expect(await s.x.q("select * from core.app_access_log where app = 'alpha'")).toEqual([]);
+  // The owner's changes on the Board stay in the Access page's history, and each also writes one audit event.
+  expect((await s.x.q("select subject, before, after, by from core.app_access_log where app = 'alpha' order by id")).map((r) => [r.subject, r.before, r.after])).toEqual([
+    ["(default)", "blocked", "viewer"], ["ana@example.com", null, "editor"], ["bo@example.com", null, "admin"], ["(default)", "viewer", "blocked"], ["ana@example.com", "editor", "viewer"], ["bo@example.com", "admin", null],
+  ]);
   expect((await s.x.q("select kind, actor, body from events.log where kind in ('app.access', 'app.role') order by position")).map((r) => [r.kind, r.actor.kind, r.body.target, r.body.detail])).toEqual([
     ["app.access", "user", "alpha", "host alpha.team.example.com · audience aud-1 · default role viewer"],
     ["app.role", "user", "alpha", "ana@example.com → editor"],

@@ -16,7 +16,7 @@ const ROLE_MEANING: Record<string, string> = {
 export const lockRole = (tx: Q, ws: WorkspaceId, app: string, subject: string) => tx.query("select pg_advisory_xact_lock(hashtextextended($1, 0))", [`app-role:${ws}:${app}:${subject}`]);
 
 /** One assignment set (`role`) or removed (null), logged; → the role before. `by` is who changed it, `asked` the admin an agent acted for. */
-export async function setRole(tx: Q, ws: WorkspaceId, app: string, email: string, role: string | null, by: string, asked?: { by: string; request?: string }, o?: { log?: boolean }): Promise<string | null> {
+export async function setRole(tx: Q, ws: WorkspaceId, app: string, email: string, role: string | null, by: string, asked?: { by: string; request?: string }): Promise<string | null> {
   await lockRole(tx, ws, app, email);
   const before = (await tx.query("select role from core.app_roles where workspace_id = $1 and app = $2 and email = $3", [ws, app, email])).rows[0]?.role;
   if (role === null) await tx.query("delete from core.app_roles where workspace_id = $1 and app = $2 and email = $3", [ws, app, email]);
@@ -27,7 +27,7 @@ export async function setRole(tx: Q, ws: WorkspaceId, app: string, email: string
       [ws, app, email, role],
     );
   const was = typeof before === "string" ? before : null;
-  if (o?.log !== false) await log(tx, ws, app, email, was, role, by, asked);
+  await log(tx, ws, app, email, was, role, by, asked);
   return was;
 }
 

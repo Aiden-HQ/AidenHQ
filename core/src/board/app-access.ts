@@ -6,7 +6,7 @@ import { recordUserAction } from "../events/index.ts";
 import { refuse, type UserId, type WorkspaceId } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
 import { AppAccess, AppAccessList, AppAccessSet, AppNameParam, AppRoleSet } from "./contract.ts";
-import { lockRole, setRole } from "../modhost/index.ts";
+import { lockRole, logRole, setRole } from "../modhost/index.ts";
 import { NoInput, route, type AnyRoute } from "./route.ts";
 import { TRUSTED_WEB } from "../updater/index.ts";
 
@@ -104,10 +104,12 @@ export function appAccessRoutes(d: AppAccessDeps): AnyRoute[] {
         }
       }
       const shared = [host !== undefined ? `host ${host ?? "none"}` : "", aud !== undefined ? `audience ${aud ?? "none"}` : "", role !== undefined ? `default role ${role}` : ""].filter(Boolean).join(" · ");
+      const by = role === undefined ? "" : await emailOf(ctx.ws, user);
       try {
         await d.store.tx(async (tx) => {
           // Serialise the default with the Access page's setDefault, which reads the value it replaces for its own log.
           if (role !== undefined) await lockRole(tx, ctx.ws, name, "(default)");
+          const was = role === undefined ? undefined : String((await tx.query("select default_role from core.app_access where workspace_id = $1 and app = $2", [ctx.ws, name])).rows[0]?.default_role ?? "blocked");
           // One statement, so two overlapping saves each change only the fields they name: an omitted field keeps the row's value, an
           // explicit null clears it, and an audience tag belongs to its host (a new host with none named drops the old one's).
           await tx.query(
@@ -118,6 +120,8 @@ export function appAccessRoutes(d: AppAccessDeps): AnyRoute[] {
                default_role = coalesce($7, core.app_access.default_role)`,
             [ctx.ws, name, host ?? null, aud ?? null, host !== undefined, aud !== undefined, role ?? null],
           );
+          // The app's Access page keeps its own history, so its attribution stays right when the Board changes a role.
+          if (role !== undefined && was !== undefined) await logRole(tx, ctx.ws, name, "(default)", was, role, by);
           await recordUserAction(tx, ctx.ws, user, { kind: "app.access", target: name, detail: shared || "Saved" });
         });
       } catch (err) {
@@ -147,7 +151,7 @@ export function appAccessRoutes(d: AppAccessDeps): AnyRoute[] {
       const { email, role: r } = ctx.input;
       const by = await emailOf(ctx.ws, user);
       await d.store.tx(async (tx) => {
-        await setRole(tx, ctx.ws, name, email, r, by, undefined, { log: false });
+        await setRole(tx, ctx.ws, name, email, r, by);
         await recordUserAction(tx, ctx.ws, user, { kind: "app.role", target: name, detail: `${email} → ${r ?? "removed"}` });
       });
       return read(ctx.ws, name);
