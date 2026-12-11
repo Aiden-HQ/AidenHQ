@@ -1,6 +1,6 @@
 protocol: 2
 version: 1.0.0
-core: ^2.1.0
+core: ^2.7.0
 name: apps-platform
 title: Apps platform
 description: Builds, runs and updates the small apps your agents make for you. Always on.
