@@ -902,13 +902,21 @@ export function createWrites(d: WriteDeps) {
   }
 
   // An owner action asked again with the same key sends at most once per asking. Its keys form a chain (`key`, `key:1`, …): the
-  // first that holds no write sent for nothing (failed, refused, cancelled) answers as it stands, so a delivered, unknown or
-  // in-flight write is never sent again; only after a write that sent nothing does the next key file a new one.
+  // first that holds no write sent for nothing (failed, refused, cancelled) answers. A delivered or unknown one answers from its
+  // row, never prepared again (a landed proposal moves the pin its request binds); only after a write that sent nothing does
+  // the next key file a new one. An unknown one waits for the owner's word or the module's proof.
   async function ownerWriteOnce(ws: WorkspaceId, w: ToolCall & { user: UserId; key: string }): Promise<ToolResult> {
     for (let n = 0; ; n++) {
       const key = n ? `${w.key}:${n}` : w.key;
-      const { rows } = await store.pool.query("select state from core.writes where workspace_id = $1 and effect_key = $2", [ws, sha256(`owner:${w.user}:${key}`)]);
-      if (!["failed", "refused", "cancelled"].includes(rows[0]?.state)) return ownerWrite(ws, { ...w, key });
+      const settled = await store.tx(async (tx) => {
+        const { rows } = await tx.query("select id, state from core.writes where workspace_id = $1 and effect_key = $2", [ws, sha256(`owner:${w.user}:${key}`)]);
+        const state = rows[0]?.state;
+        if (state !== "delivered" && state !== "unknown") return state;
+        if (!(await ownerOf(tx, ws, { user: w.user }))) return refuse("not_owner", "only the owner's own session starts this action");
+        return result(await loadWrite(tx, ws, rows[0].id));
+      });
+      if (typeof settled === "object") return settled;
+      if (settled !== "failed" && settled !== "refused" && settled !== "cancelled") return ownerWrite(ws, { ...w, key });
     }
   }
 

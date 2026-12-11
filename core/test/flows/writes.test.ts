@@ -256,6 +256,8 @@ test("an owner write asked again sends at most once per asking: never again afte
   await w.tx((x) => w.core.writes.settleUnknown(x.tx, x.ws, lost.id, "failed", "proved"));
   expect(await ask("a")).toMatchObject({ kind: "ok" });
   expect(await ask("a")).toMatchObject({ kind: "ok" });
+  // A delivered write answers from its row, even once its request would prepare differently (a landed proposal moved the pin).
+  expect(await w.core.writes.ownerWriteOnce(w.ws, { connection: "chat", tool: "send", args: { text: "hi, prepared anew" }, user: w.ownerId, key: "a" })).toMatchObject({ kind: "ok", result: { id: "m1" } });
   expect(v.calls).toHaveLength(3);
   // Two askings at once: one send.
   let open = () => {};
