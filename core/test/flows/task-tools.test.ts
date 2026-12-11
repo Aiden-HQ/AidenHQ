@@ -38,8 +38,7 @@ const numberOf = async (l: LoopWorld, id: TaskId) => Number((await l.q("select n
 const grantCore = (l: LoopWorld, agent: AgentId, ...tools: string[]) => Promise.all(tools.map((t) => l.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'core', $3)", [l.ws, agent, t])));
 
 test("task_update edits any task by number, as legacy did", async () => {
-  w = await loopWorld();
-  const l = w;
+  const l = (w = await loopWorld());
   const rhea = await l.agent("rhea");
   const other = await l.agent("other");
   const owners = await ownerTask(l, "Draft the plan");
@@ -53,8 +52,7 @@ test("task_update edits any task by number, as legacy did", async () => {
 }, 30_000);
 
 test("task_schedule places an unsorted owner task, and leaves one the owner placed unless they asked", async () => {
-  w = await loopWorld();
-  const l = w;
+  const l = (w = await loopWorld());
   const rhea = await l.agent("rhea");
   const unsorted = await ownerTask(l, "Book flights");
   const placed = await ownerTask(l, "Renew passport");
@@ -78,8 +76,7 @@ test("task_schedule places an unsorted owner task, and leaves one the owner plac
 }, 30_000);
 
 test("files: an agent attaches a deliverable to its task, lists and reads it, and never writes to another's task", async () => {
-  w = await loopWorld();
-  const l = w;
+  const l = (w = await loopWorld());
   const eng = await l.agent("eng");
   const other = await l.agent("other");
   const theirs = await agentTask(l, other);
@@ -102,8 +99,7 @@ test("files: an agent attaches a deliverable to its task, lists and reads it, an
 }, 30_000);
 
 test("task_file_read names an image without inlining its bytes, and refuses an oversized or other-typed file with legacy's words", async () => {
-  w = await loopWorld();
-  const l = w;
+  const l = (w = await loopWorld());
   const eng = await l.agent("eng");
   const task = await agentTask(l, eng);
   await l.settled(task);
@@ -153,8 +149,7 @@ test("task_file_read reads a PDF through its extracted text, and says so when th
 }, 30_000);
 
 test("task_block waits on tasks and resumes by itself once the last one closes; a cycle is refused", async () => {
-  w = await loopWorld();
-  const l = w;
+  const l = (w = await loopWorld());
   const eng = await l.agent("eng");
   const helper = await l.agent("helper");
   const a = await agentTask(l, helper, { title: "a" });
@@ -196,8 +191,7 @@ test("task_block waits on tasks and resumes by itself once the last one closes; 
 }, 30_000);
 
 test("task_handoff: an owner's task goes back to them, the agent's part waits for their reply, and an agent's task is refused", async () => {
-  w = await loopWorld();
-  const l = w;
+  const l = (w = await loopWorld());
   const rhea = await l.agent("rhea");
   const boss = await l.agent("boss");
   const owners = await ownerTask(l, "Plan the offsite");
@@ -230,8 +224,7 @@ test("task_handoff: an owner's task goes back to them, the agent's part waits fo
 }, 30_000);
 
 test("task_join makes the agent's part of an owner task once", async () => {
-  w = await loopWorld();
-  const l = w;
+  const l = (w = await loopWorld());
   const loops = await l.agent("open-loops");
   const owners = await ownerTask(l, "Waiting on Dana's numbers");
   const n = await numberOf(l, owners);
@@ -246,8 +239,7 @@ test("task_join makes the agent's part of an owner task once", async () => {
 }, 30_000);
 
 test("task_approvals lists the writes filed on a task with their decision", async () => {
-  w = await loopWorld();
-  const l = w;
+  const l = (w = await loopWorld());
   const eng = await l.agent("eng");
   const first = await run(l, eng, () => agentTask(l, eng), ["task_approvals", {}]);
   expect(first.out[0]).toContain("No writes");
@@ -263,8 +255,7 @@ test("task_approvals lists the writes filed on a task with their decision", asyn
 }, 30_000);
 
 test("granted tools: task_stale, task_recurring and task_merge work only by grant, and act on the owner's tasks", async () => {
-  w = await loopWorld();
-  const l = w;
+  const l = (w = await loopWorld());
   const rhea = await l.agent("rhea");
   const plain = await l.agent("plain");
   await grantCore(l, rhea, "task_stale", "task_recurring", "task_merge");
@@ -298,8 +289,7 @@ test("granted tools: task_stale, task_recurring and task_merge work only by gran
 }, 30_000);
 
 test("owner-only tools: a run on outside input cannot snooze, schedule or merge the owner's tasks", async () => {
-  w = await loopWorld();
-  const l = w;
+  const l = (w = await loopWorld());
   const rhea = await l.agent("rhea");
   await grantCore(l, rhea, "task_snooze", "task_recurring", "task_merge");
   const weekly = await ownerTask(l, "Weekly team update");
@@ -322,8 +312,7 @@ test("owner-only tools: a run on outside input cannot snooze, schedule or merge 
 }, 30_000);
 
 test("task_pass_on carries the owner's own words to another agent once, and refuses anything else", async () => {
-  w = await loopWorld();
-  const l = w;
+  const l = (w = await loopWorld());
   const rhea = await l.agent("rhea");
   const kai = await l.agent("kai");
   await grantCore(l, rhea, "task_pass_on");
@@ -350,8 +339,7 @@ test("task_pass_on carries the owner's own words to another agent once, and refu
 }, 90_000);
 
 test("a check-in run's own task takes one comment, its final message: task_comment there is refused, while another task or a plain routine still takes it", async () => {
-  w = await loopWorld();
-  const l = w;
+  const l = (w = await loopWorld());
   const rhea = await l.agent("rhea");
   // Due tomorrow: the schedule lends its key and module, while the owner's comment is the only thing that starts the run (a
   // due one would have the scheduler file its own task beside the test's, and the scripted box could take the other's script).
@@ -397,8 +385,7 @@ test("a check-in run's own task takes one comment, its final message: task_comme
 }, 30_000);
 
 test("the chief of staff's fleet tools: costs, catalog, running a routine on the owner's quoted words, a chat opened on their message", async () => {
-  w = await loopWorld();
-  const l = w;
+  const l = (w = await loopWorld());
   const aiden = await l.agent("chief-of-staff");
   const architect = await l.agent("architect");
   await grantCore(l, aiden, "fleet_costs", "fleet_catalog", "fleet_control", "chat_open", "fleet_status");
@@ -455,8 +442,7 @@ test("the chief of staff's fleet tools: costs, catalog, running a routine on the
 }, 60_000);
 
 test("words older than two hours never act now", async () => {
-  w = await loopWorld();
-  const l = w;
+  const l = (w = await loopWorld());
   const aiden = await l.agent("chief-of-staff");
   await l.agent("architect");
   await grantCore(l, aiden, "chat_open");
@@ -471,8 +457,7 @@ test("words older than two hours never act now", async () => {
 }, 30_000);
 
 test("the daily brief's Still open: fleet_status lists the owner's idle tasks, task_snooze snoozes one on Home and it leaves the list", async () => {
-  w = await loopWorld();
-  const l = w;
+  const l = (w = await loopWorld());
   const aiden = await l.agent("chief-of-staff");
   await grantCore(l, aiden, "fleet_status", "task_snooze");
   const idle = await ownerTask(l, "Reply to the auditor");
@@ -488,8 +473,7 @@ test("the daily brief's Still open: fleet_status lists the owner's idle tasks, t
 }, 30_000);
 
 test("Open Loops' sweep: it joins the owner's task, drafts on its part, hands the part back, and the owner's reply there wakes it", async () => {
-  w = await loopWorld();
-  const l = w;
+  const l = (w = await loopWorld());
   const loops = await l.agent("open-loops");
   const owners = await ownerTask(l, "Waiting on Dana's numbers");
   const n = await numberOf(l, owners);
@@ -554,8 +538,7 @@ test("fleet_catalog reads a module's setup for chat: its ways first, one way's s
 }, 30_000);
 
 test("task_list holds up to 200 tasks and pages with a cursor; task_get shows markers that task_search finds", async () => {
-  w = await loopWorld();
-  const l = w;
+  const l = (w = await loopWorld());
   const rhea = await l.agent("rhea");
   const nums: number[] = [];
   let marked: TaskId | undefined;

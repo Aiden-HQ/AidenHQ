@@ -1,9 +1,9 @@
 import { z } from "zod";
 import { refuse, WorkspaceId, type AttemptRef, type Refusal } from "../kinds/index.ts";
 import { afterCommit, type Store, type Tx } from "../store/index.ts";
-import { held, holds } from "./held.ts";
+import { held, holds, runOf } from "./held.ts";
 import { parseTotals, type MeterLimits, type SpendMeter, type Totals } from "./meter.ts";
-import type { PolicyInput } from "./decide.ts";
+import { staleWhy, type PolicyInput } from "./decide.ts";
 
 // `taskUsd` is the per-task cap (settings.task_usd); absent, today's default. `timezone`: the owner's IANA zone, whose
 // midnight starts a new day and month of spend; absent, UTC. `meter`: the kernel's running total (`meter.ts`); absent, each
@@ -105,7 +105,7 @@ async function totalsFor(tx: Tx, l: Limits, usd: number): Promise<Totals> {
 }
 
 // Spend for today and this month across the install, as the limits see it: the one reading the caps, the gate and the board share.
-export async function spent(tx: Tx, _ws: WorkspaceId, l: Limits): Promise<PolicyInput["spend"]> {
+export async function spent(tx: Tx, l: Limits): Promise<PolicyInput["spend"]> {
   // The gate refuses a call once this total (`spentDay` below counts running reservations too) reaches a limit: as any refusal, only on a total read again first.
   const first = await totalsOf(tx, l);
   const t = l.meter && (first.day >= l.dayUsd || first.month >= l.monthUsd) ? await l.meter.refresh(tx, l) : first;
@@ -156,6 +156,8 @@ async function reserve(store: Store, ref: AttemptRef, name: string, key: string,
   return out;
 }
 
+// SQL: a standing task (alias `t`): an agent's chat, or one a subscription feeds. Its cap counts per owner-day, not over its life.
+const STANDING = `(t.chat_agent is not null or exists (select 1 from core.subscriptions b where b.workspace_id = t.workspace_id and b.task_id = t.id))`;
 // What a task has spent toward its cap: its settled spend and running calls since `since` (a standing task's day; null for its
 // whole life), and for a whole-life cap what retention pruned and what the legacy install spent on it. `$1` is the workspace.
 const taskSpent = (task: string, since: string) => `((select coalesce(sum(${COUNTED}), 0) from core.spend s join core.attempts a on a.workspace_id = s.workspace_id and a.id = s.attempt_id
@@ -196,7 +198,7 @@ export async function openTaskSpend(tx: Tx, ws: WorkspaceId, o: { now: Date; tim
   const { rows } = await tx.query(
     `with d as (select date_trunc('day', $3::timestamptz at time zone $4) at time zone $4 as start),
      o as (
-       select t.id, case when t.chat_agent is not null or exists (select 1 from core.subscriptions b where b.workspace_id = t.workspace_id and b.task_id = t.id)
+       select t.id, case when ${STANDING}
          then d.start end as since
        from core.tasks t cross join d
        where t.workspace_id = $1 and t.status not in ('done', 'cancelled')),
@@ -386,7 +388,7 @@ export async function reserveEnvelope(tx: Tx, owner: EnvelopeOwner, step: string
   const ws = "check" in owner ? owner.ws : owner.attempt.ws;
   if (!("check" in owner)) {
     const h = await held(tx, owner.attempt);
-    if (!h || !(await holds(tx, owner.attempt)) || h.work_item !== owner.workItem) return refuse("stale_authority", "this attempt no longer holds the task");
+    if (!h || staleWhy(runOf(h, owner.attempt)) || h.work_item !== owner.workItem) return refuse("stale_authority", "this attempt no longer holds the task");
   }
   const key = "check" in owner ? `envelope:check:${owner.check}:${step}` : `envelope:${owner.workItem}:${step}`;
   await lockKey(tx, ws, key);
@@ -628,7 +630,7 @@ export async function cappedTasks(tx: Tx, ws: WorkspaceId, o: { now: Date; timez
   const { rows } = await tx.query(
     // Room for what the refused call said it needs (its refusal names it) and for at least a step: a launch asks a cent and is sized to what is left.
     `with o as (
-       select t.id, p.agent_id, l.why, case when t.chat_agent is not null or exists (select 1 from core.subscriptions b where b.workspace_id = t.workspace_id and b.task_id = t.id)
+       select t.id, p.agent_id, l.why, case when ${STANDING}
          then date_trunc('day', $2::timestamptz at time zone $3) at time zone $3 end as since
        from core.tasks t join core.pending p on p.workspace_id = t.workspace_id and p.task_id = t.id
        join lateral (select a.state, a.why from core.attempts a where a.workspace_id = t.workspace_id and a.task_id = t.id order by a.started_at desc limit 1) l

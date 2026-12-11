@@ -84,42 +84,6 @@ test("lost relaunches at most three times", () => {
   expect(last.effects).toContainEqual({ kind: "exited", result: { exit: "lost", why: "missing", checkpoint: 7 } });
 });
 
-test("a finished session whose container Docker removed is collected, not relaunched", () => {
-  const done = result();
-  for (const state of ["running", "launching"] as const) {
-    const r = run(row({ state }), [{ kind: "observed", view: undefined, result: done }]);
-    expect(r.effects.some((e) => e.kind === "relaunch" || e.kind === "ensure")).toBe(false);
-    expect(r.effects).toContainEqual({ kind: "exited", result: done });
-  }
-});
-
-test("oom is a failure, not a relaunch", () => {
-  const r = run(row(), [{ kind: "observed", view: view(1, "exited", { oom: true, exitCode: 137 }), checkpoint: 2 }]);
-  expect(r.effects.some((e) => e.kind === "relaunch")).toBe(false);
-  expect(r.effects).toContainEqual({ kind: "exited", result: { exit: "harness_failed", why: "oom", checkpoint: 2 } });
-});
-
-test("an oom names the processes the runner sampled", () => {
-  const top = ["4242 4242 3145728 node /workspace/repo/build.js", "17 17 90000 bun test"];
-  const r = run(row(), [{ kind: "observed", view: view(1, "exited", { oom: true, exitCode: 137, topProcesses: top }), checkpoint: 2 }]);
-  expect(r.effects).toContainEqual({ kind: "exited", result: { exit: "harness_failed", why: "oom", checkpoint: 2, top } });
-  expect(whyText({ why: "oom", top })).toContain("4242 4242 3145728 node /workspace/repo/build.js | 17 17 90000 bun test");
-  expect(whyText({ why: "oom" })).toBe("oom");
-  expect(whyText({ why: "no_result" })).toBe("no_result");
-});
-
-test("a runner that survived the kill keeps its result, with the sampled processes beside its words", () => {
-  const failed = result({ exit: "harness_failed", why: "the harness failed" });
-  const r = run(row(), [{ kind: "observed", view: view(1, "exited", { oom: true, hasResult: true, topProcesses: ["4242 4242 3145728 node x.js"] }), result: failed }]);
-  expect(r.effects).toContainEqual({ kind: "exited", result: { ...failed, why: expect.stringContaining("the harness failed; oom: the box was killed for memory") } });
-});
-
-test("a session result ends the session", () => {
-  const done = result();
-  const r = run(row(), [{ kind: "observed", view: view(1, "exited", { hasResult: true }), result: done }]);
-  expect(r.effects).toContainEqual({ kind: "exited", result: done });
-});
-
 test("a build and a verdict-only check finish on their first exit", () => {
   const build = { exitCode: 0, tag: "img:1", log: "" };
   const b = run(row({ kind: "build" }), [{ kind: "observed", view: view(1, "exited"), result: build }]);
@@ -129,47 +93,6 @@ test("a build and a verdict-only check finish on their first exit", () => {
   const c = run(row({ kind: "check" }), [{ kind: "observed", view: view(1, "exited"), result: check }]);
   expect(c.effects).toContainEqual({ kind: "exited", result: check });
   expect(c.effects.some((e) => e.kind === "relaunch")).toBe(false);
-});
-
-test("stop while launching never spawns afterwards", () => {
-  const r = run(row({ state: "launching" }), [{ kind: "desired", run: false, why: "stopped" }, { kind: "observed", view: undefined, checkpoint: null }]);
-  expect(r.effects.some((e) => e.kind === "ensure")).toBe(false);
-  expect(r.effects).toContainEqual({ kind: "exited", result: { exit: "stopped", checkpoint: null } });
-  expect(r.s.stopReason).toBe("stopped");
-});
-
-test("a stale generation's view counts as missing", () => {
-  const r = run(row({ state: "launching", gen: 2, relaunches: 1 }), [{ kind: "observed", view: view(1, "running") }]);
-  expect(r.effects).toEqual([{ kind: "ensure", gen: 2 }]);
-});
-
-test("queued too long ends with no computer", () => {
-  const r = run(row({ state: "launching" }), [{ kind: "queued_expired" }]);
-  expect(r.effects).toContainEqual({ kind: "exited", result: { exit: "lost", why: "no_computer", checkpoint: null } });
-});
-
-test("collected removes the containers", () => {
-  const r = run(row({ state: "exited", gen: 3 }), [{ kind: "collected" }]);
-  expect(r.s.state).toBe("collected");
-  expect(r.effects).toEqual([{ kind: "remove", gen: 3 }]);
-});
-
-test("desiredRun follows the work item", () => {
-  const now = new Date("2026-12-06T12:00:00Z");
-  const live: ItemOwner = { item: "open", live: true, assigned: true, enabled: true };
-  const session = { kind: "session" as const, stopReason: null, deadlineAt: new Date("2026-12-06T12:30:00Z") };
-  expect(desiredRun(session, live, now)).toEqual({ run: true, why: null });
-  expect(desiredRun(session, { ...live, live: false }, now)).toEqual({ run: false, why: "superseded" });
-  expect(desiredRun(session, { ...live, assigned: false, live: false }, now)).toEqual({ run: false, why: "reassigned" });
-  expect(desiredRun(session, { ...live, enabled: false }, now)).toEqual({ run: false, why: "disabled" });
-  expect(desiredRun(session, { ...live, item: "done" }, now)).toEqual({ run: false, why: "closed" });
-  expect(desiredRun(session, null, now)).toEqual({ run: false, why: "closed" });
-  expect(desiredRun({ ...session, deadlineAt: new Date("2026-12-06T11:40:00Z") }, live, now)).toEqual({ run: false, why: "deadline" });
-  expect(desiredRun({ ...session, deadlineAt: new Date("2026-12-06T11:50:00Z") }, live, now)).toEqual({ run: true, why: null });
-  expect(desiredRun({ ...session, stopReason: "stopped" }, live, now)).toEqual({ run: false, why: "stopped" });
-  // The launching attempt was retired, but a successor holds the item: `live` comes from the item, so the box keeps running.
-  expect(desiredRun(session, { item: "open", live: true, assigned: true, enabled: true }, now).run).toBe(true);
-  expect(desiredRun({ kind: "check", stopReason: null, deadlineAt: new Date("2026-12-06T11:59:00Z") }, null, now)).toEqual({ run: false, why: "deadline" });
 });
 
 test("the sandbox id survives a retry", () => {
@@ -185,18 +108,6 @@ test("computer.yaml rejects unknown keys", () => {
   const top = ComputerYaml.safeParse({ setupp: "x" });
   expect(JSON.stringify(top.error?.issues)).toContain("setupp");
   expect(declaredEvidence(ComputerYaml.parse({ evidence: { test: "bun test", app: { start: "s", url: "http://x", pages: ["/"] } } }))).toEqual(["test", "screenshots"]);
-});
-
-test("an explicit missing view on launch asks for a launch, never a relaunch", () => {
-  const r = run(row({ state: "launching" }), [{ kind: "observed", view: view(1, "missing") }]);
-  expect(r.effects).toEqual([{ kind: "ensure", gen: 1 }]);
-  const c = run(row({ kind: "check", state: "launching" }), [{ kind: "observed", view: view(1, "missing") }]);
-  expect(c.effects).toEqual([{ kind: "ensure", gen: 1 }]);
-});
-
-test("a stale generation's result is never this generation's", () => {
-  const r = run(row({ state: "stopping", gen: 2, relaunches: 1 }), [{ kind: "observed", view: view(1, "exited", { hasResult: true }), result: result() }]);
-  expect(r.effects).toContainEqual({ kind: "exited", result: { exit: "stopped", checkpoint: null } });
 });
 
 test("a session spec declares every check its computer.yaml has", () => {
@@ -223,3 +134,74 @@ test("a session spec declares every check its computer.yaml has", () => {
   expect(SessionSpec.safeParse(spec).success).toBe(false);
   expect(SessionSpec.safeParse({ ...spec, declared: ["typecheck", "test"] }).success).toBe(true);
 });
+
+// An observation that ends the box: the result it exits with, and the effects it must never ask for.
+const ends: { title: string; start?: Partial<SandboxState>; events: SandboxEvent[]; result: unknown; never?: ("relaunch" | "ensure")[]; state?: Partial<SandboxState> }[] = [
+  { title: "a finished session whose container Docker removed is collected, not relaunched (running)", start: { state: "running" }, events: [{ kind: "observed", view: undefined, result: result() }], result: result(), never: ["relaunch", "ensure"] },
+  { title: "a finished session whose container Docker removed is collected, not relaunched (launching)", start: { state: "launching" }, events: [{ kind: "observed", view: undefined, result: result() }], result: result(), never: ["relaunch", "ensure"] },
+  { title: "oom is a failure, not a relaunch", events: [{ kind: "observed", view: view(1, "exited", { oom: true, exitCode: 137 }), checkpoint: 2 }], result: { exit: "harness_failed", why: "oom", checkpoint: 2 }, never: ["relaunch"] },
+  {
+    title: "an oom names the processes the runner sampled",
+    events: [{ kind: "observed", view: view(1, "exited", { oom: true, exitCode: 137, topProcesses: ["4242 4242 3145728 node /workspace/repo/build.js", "17 17 90000 bun test"] }), checkpoint: 2 }],
+    result: { exit: "harness_failed", why: "oom", checkpoint: 2, top: ["4242 4242 3145728 node /workspace/repo/build.js", "17 17 90000 bun test"] },
+  },
+  {
+    title: "a runner that survived the kill keeps its result, with the sampled processes beside its words",
+    events: [{ kind: "observed", view: view(1, "exited", { oom: true, hasResult: true, topProcesses: ["4242 4242 3145728 node x.js"] }), result: result({ exit: "harness_failed", why: "the harness failed" }) }],
+    result: { ...result({ exit: "harness_failed", why: "the harness failed" }), why: expect.stringContaining("the harness failed; oom: the box was killed for memory") },
+  },
+  { title: "a session result ends the session", events: [{ kind: "observed", view: view(1, "exited", { hasResult: true }), result: result() }], result: result() },
+  { title: "stop while launching never spawns afterwards", start: { state: "launching" }, events: [{ kind: "desired", run: false, why: "stopped" }, { kind: "observed", view: undefined, checkpoint: null }], result: { exit: "stopped", checkpoint: null }, never: ["ensure"], state: { stopReason: "stopped" } },
+  { title: "queued too long ends with no computer", start: { state: "launching" }, events: [{ kind: "queued_expired" }], result: { exit: "lost", why: "no_computer", checkpoint: null } },
+  { title: "a stale generation's result is never this generation's", start: { state: "stopping", gen: 2, relaunches: 1 }, events: [{ kind: "observed", view: view(1, "exited", { hasResult: true }), result: result() }], result: { exit: "stopped", checkpoint: null } },
+];
+for (const e of ends) {
+  test(e.title, () => {
+    const r = run(row(e.start), e.events);
+    expect(r.effects as unknown[]).toContainEqual({ kind: "exited", result: e.result });
+    for (const kind of e.never ?? []) expect(r.effects.some((x) => x.kind === kind)).toBe(false);
+    if (e.state) expect(r.s).toMatchObject(e.state);
+  });
+}
+
+test("whyText names the sampled processes beside the reason", () => {
+  expect(whyText({ why: "oom", top: ["4242 4242 3145728 node /workspace/repo/build.js", "17 17 90000 bun test"] })).toContain("4242 4242 3145728 node /workspace/repo/build.js | 17 17 90000 bun test");
+  expect(whyText({ why: "oom" })).toBe("oom");
+  expect(whyText({ why: "no_result" })).toBe("no_result");
+});
+
+// An observation that keeps the box: exactly the effects it asks for.
+const keeps: { title: string; start: Partial<SandboxState>; events: SandboxEvent[]; effects: unknown[]; state?: SandboxState["state"] }[] = [
+  { title: "a stale generation's view counts as missing", start: { state: "launching", gen: 2, relaunches: 1 }, events: [{ kind: "observed", view: view(1, "running") }], effects: [{ kind: "ensure", gen: 2 }] },
+  { title: "an explicit missing view on launch asks for a launch, never a relaunch (session)", start: { state: "launching" }, events: [{ kind: "observed", view: view(1, "missing") }], effects: [{ kind: "ensure", gen: 1 }] },
+  { title: "an explicit missing view on launch asks for a launch, never a relaunch (check)", start: { kind: "check", state: "launching" }, events: [{ kind: "observed", view: view(1, "missing") }], effects: [{ kind: "ensure", gen: 1 }] },
+  { title: "collected removes the containers", start: { state: "exited", gen: 3 }, events: [{ kind: "collected" }], effects: [{ kind: "remove", gen: 3 }], state: "collected" },
+];
+for (const k of keeps) {
+  test(k.title, () => {
+    const r = run(row(k.start), k.events);
+    expect(r.effects as unknown[]).toEqual(k.effects);
+    if (k.state) expect(r.s.state).toBe(k.state);
+  });
+}
+
+// desiredRun follows the work item, at 12:00 on a session whose deadline is 12:30 unless the row says otherwise.
+const NOW = new Date("2026-12-06T12:00:00Z");
+const LIVE: ItemOwner = { item: "open", live: true, assigned: true, enabled: true };
+const SESSION = { kind: "session" as const, stopReason: null, deadlineAt: new Date("2026-12-06T12:30:00Z") };
+const desired: [string, Parameters<typeof desiredRun>[0], ItemOwner | null, ReturnType<typeof desiredRun>][] = [
+  // `live` comes from the item: a successor that holds it keeps the box running after the launching attempt was retired.
+  ["live", SESSION, LIVE, { run: true, why: null }],
+  ["superseded", SESSION, { ...LIVE, live: false }, { run: false, why: "superseded" }],
+  ["reassigned", SESSION, { ...LIVE, assigned: false, live: false }, { run: false, why: "reassigned" }],
+  ["disabled", SESSION, { ...LIVE, enabled: false }, { run: false, why: "disabled" }],
+  ["item done", SESSION, { ...LIVE, item: "done" }, { run: false, why: "closed" }],
+  ["no item", SESSION, null, { run: false, why: "closed" }],
+  ["deadline passed", { ...SESSION, deadlineAt: new Date("2026-12-06T11:40:00Z") }, LIVE, { run: false, why: "deadline" }],
+  ["within the deadline's grace", { ...SESSION, deadlineAt: new Date("2026-12-06T11:50:00Z") }, LIVE, { run: true, why: null }],
+  ["stopped", { ...SESSION, stopReason: "stopped" }, LIVE, { run: false, why: "stopped" }],
+  ["a check past its deadline", { kind: "check", stopReason: null, deadlineAt: new Date("2026-12-06T11:59:00Z") }, null, { run: false, why: "deadline" }],
+];
+for (const [name, sandbox, owner, want] of desired) {
+  test(`desiredRun follows the work item: ${name}`, () => expect(desiredRun(sandbox, owner, NOW)).toEqual(want));
+}

@@ -85,65 +85,65 @@ test("the Zero Wire feed gives one briefing per guid with its CVEs and its sente
 // 300-character cap; one failure is retried inside the call's budget; one cause at many targets groups as one.
 const failed = (fields: Record<string, unknown>) => Object.assign(new Error(`Command failed: grype sbom:/proc/1/fd/7/001.json -o json`), fields);
 
-test("a grype failure leads with the attempt, exit status and SBOM size, and keeps the end of grype's stderr", () => {
-  const dir = mkdtempSync(join(tmpdir(), "grype-"));
-  const file = join(dir, "001.json");
-  writeFileSync(file, "x".repeat(2048));
-  const long = `${"noise ".repeat(100)}failed to load vulnerability db: database is corrupt`;
-  const m = failureMessage(failed({ code: 1, stderr: long }), file, 2);
-  expect(m.length).toBeLessThanOrEqual(300);
-  expect(m.startsWith("attempt 2/2 · exit code 1 · SBOM 2.0 KB · stderr: …")).toBe(true);
-  expect(m.endsWith("database is corrupt")).toBe(true);
-  expect(m).not.toContain("Command failed");
-  // Killed with no stderr (the OOM case): the signal is the detail; a size that can't be read never hides the failure.
-  expect(failureMessage(failed({ code: null, signal: "SIGKILL", stderr: "" }), join(dir, "gone.json"), 1)).toBe("attempt 1/2 · signal SIGKILL · SBOM size unknown");
-  expect(failureMessage(failed({ code: 137, stderr: "" }), file, 1)).toBe("attempt 1/2 · exit code 137 · SBOM 2.0 KB");
-});
-
-test("grype is asked once more within its budget, and a retry that can't fit is said", async () => {
-  let t = 0;
-  const calls: number[] = [];
-  const flaky = async (_f: string, ms: number) => {
-    calls.push(ms);
-    t += 400;
-    if (calls.length === 1) throw failed({ code: 1, stderr: "transient" });
-    return JSON.stringify({ matches: [] });
-  };
-  expect(await grypeScan("/nope", 10_000, flaky, () => t)).toEqual({ matches: [] });
-  expect(calls).toEqual([10_000, 9_600]);
-  t = 0;
-  const always = async () => {
-    t += 400;
-    throw failed({ code: 2, stderr: "still broken" });
-  };
-  await expect(grypeScan("/nope", 10_000, always, () => t)).rejects.toThrow(/^attempt 2\/2 · exit code 2 · SBOM size unknown · stderr: still broken$/);
-  t = 0;
-  const slow = async () => {
-    t += 9_500;
-    throw failed({ code: 2, stderr: "too slow" });
-  };
-  await expect(grypeScan("/nope", 10_000, slow, () => t)).rejects.toThrow("attempt 1/2 · exit code 2 · SBOM size unknown · retry skipped: 500 ms of the call budget left · stderr: too slow");
-});
-
-test("a pass whose targets all failed names each cause once, whatever the target or grype's per-target facts", () => {
-  const at = new Date().toISOString();
-  const err = (target: string, size: string, stderr: string) => `grype on ${target}: attempt 2/2 · exit code 1 · SBOM ${size} · stderr: ${stderr}`;
-  const plan = settle(
-    {
-      finishedAt: at,
-      imagesComplete: true,
-      zerowire: [],
-      targets: [
-        { target: "image:a", error: err("image:a", "3 MB", "…db is corrupt") },
-        { target: "image:b", error: err("image:b", "9.1 GB", "…db is corrupt") },
-        { target: "host", error: "grype on host: attempt 1/2 · signal SIGKILL · SBOM 1 GB · retry skipped: 0 ms of the call budget left" },
-        { target: "repo:product", error: "no room" },
-      ],
-    },
-    [],
-    Date.parse(at),
-  );
-  expect(plan.failure).toBe("failed: no target scanned (4 targets: …db is corrupt, signal SIGKILL, no room)");
+test("a grype failure says why (attempt, exit, SBOM size, stderr tail), is retried once within the budget, and one cause at many targets reads as one", async () => {
+  {
+    const dir = mkdtempSync(join(tmpdir(), "grype-"));
+    const file = join(dir, "001.json");
+    writeFileSync(file, "x".repeat(2048));
+    const long = `${"noise ".repeat(100)}failed to load vulnerability db: database is corrupt`;
+    const m = failureMessage(failed({ code: 1, stderr: long }), file, 2);
+    expect(m.length).toBeLessThanOrEqual(300);
+    expect(m.startsWith("attempt 2/2 · exit code 1 · SBOM 2.0 KB · stderr: …")).toBe(true);
+    expect(m.endsWith("database is corrupt")).toBe(true);
+    expect(m).not.toContain("Command failed");
+    // Killed with no stderr (the OOM case): the signal is the detail; a size that can't be read never hides the failure.
+    expect(failureMessage(failed({ code: null, signal: "SIGKILL", stderr: "" }), join(dir, "gone.json"), 1)).toBe("attempt 1/2 · signal SIGKILL · SBOM size unknown");
+    expect(failureMessage(failed({ code: 137, stderr: "" }), file, 1)).toBe("attempt 1/2 · exit code 137 · SBOM 2.0 KB");
+  }
+  {
+    let t = 0;
+    const calls: number[] = [];
+    const flaky = async (_f: string, ms: number) => {
+      calls.push(ms);
+      t += 400;
+      if (calls.length === 1) throw failed({ code: 1, stderr: "transient" });
+      return JSON.stringify({ matches: [] });
+    };
+    expect(await grypeScan("/nope", 10_000, flaky, () => t)).toEqual({ matches: [] });
+    expect(calls).toEqual([10_000, 9_600]);
+    t = 0;
+    const always = async () => {
+      t += 400;
+      throw failed({ code: 2, stderr: "still broken" });
+    };
+    await expect(grypeScan("/nope", 10_000, always, () => t)).rejects.toThrow(/^attempt 2\/2 · exit code 2 · SBOM size unknown · stderr: still broken$/);
+    t = 0;
+    const slow = async () => {
+      t += 9_500;
+      throw failed({ code: 2, stderr: "too slow" });
+    };
+    await expect(grypeScan("/nope", 10_000, slow, () => t)).rejects.toThrow("attempt 1/2 · exit code 2 · SBOM size unknown · retry skipped: 500 ms of the call budget left · stderr: too slow");
+  }
+  {
+    const at = new Date().toISOString();
+    const err = (target: string, size: string, stderr: string) => `grype on ${target}: attempt 2/2 · exit code 1 · SBOM ${size} · stderr: ${stderr}`;
+    const plan = settle(
+      {
+        finishedAt: at,
+        imagesComplete: true,
+        zerowire: [],
+        targets: [
+          { target: "image:a", error: err("image:a", "3 MB", "…db is corrupt") },
+          { target: "image:b", error: err("image:b", "9.1 GB", "…db is corrupt") },
+          { target: "host", error: "grype on host: attempt 1/2 · signal SIGKILL · SBOM 1 GB · retry skipped: 0 ms of the call budget left" },
+          { target: "repo:product", error: "no room" },
+        ],
+      },
+      [],
+      Date.parse(at),
+    );
+    expect(plan.failure).toBe("failed: no target scanned (4 targets: …db is corrupt, signal SIGKILL, no room)");
+  }
 });
 
 test("a pass names its repo target from the spec and is packed as a digest-checked kept file", async () => {

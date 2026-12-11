@@ -6,7 +6,8 @@ import { until } from "../until.ts";
 import { randomUUID } from "node:crypto";
 import { append } from "../../src/events/index.ts";
 import { WorkspaceId } from "../../src/kinds/index.ts";
-import { applySchema, openTape, sourceReader, validateDecl, withTape, type SchemaDeps, type SourceCalls, type ToolRead, type Vault } from "../../src/sources/index.ts";
+import { applySchema, sourceReader, validateDecl, type SchemaDeps, type SourceCalls, type Vault } from "../../src/sources/index.ts";
+import { openTape, withTape, type ToolRead } from "./tape.ts";
 import { openStore } from "../../src/store/index.ts";
 import { dropModuleRoles, withDb } from "../harness.ts";
 

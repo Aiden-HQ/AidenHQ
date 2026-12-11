@@ -14,7 +14,9 @@ const pkgScripts = (d: string): Record<string, string> => {
 };
 
 /** The folders and files `bun test` is pointed at by `cmd` run in `d`, following `bun run <script>` into that package. A root carries the `--path-ignore-patterns` its command excludes. */
-type Root = { path: string; ignore: Bun.Glob[] };
+type Glob = { match(path: string): boolean };
+declare const Bun: { Glob: new (pattern: string) => Glob }; // this tool runs on Bun; the scripts package carries no Bun types
+type Root = { path: string; ignore: Glob[] };
 function roots(d: string, cmd: string, seen = new Set<string>()): Root[] {
   return cmd.split(/&&|;|\(|\)/).flatMap((seg) => {
     const t = seg.trim().split(/\s+/);

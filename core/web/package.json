@@ -8,7 +8,7 @@
     "dev": "vite -c vite.config.ts",
     "build": "vite build -c vite.config.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "lint": "oxlint src --deny-warnings && stylelint \"src/**/*.css\"",
+    "lint": "stylelint \"src/**/*.css\"",
     "test": "bun test --parallel=4 --timeout=30000 --preload ./test/dom.ts test/"
   },
   "dependencies": {
@@ -29,7 +29,6 @@
     "@vitejs/plugin-react": "6.3.1",
     "dompurify": "3.5.1",
     "marked": "18.4.0",
-    "oxlint": "1.96.0",
     "qrcode-generator": "2.0.4",
     "react": "19.3.1",
     "react-dom": "19.3.1",

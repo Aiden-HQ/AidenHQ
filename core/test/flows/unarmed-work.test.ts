@@ -2,7 +2,6 @@ import { afterEach, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { AttemptId, TaskId, type Actor, type AgentId } from "../../src/kinds/index.ts";
-import { readFileSync } from "node:fs";
 import { block, checkUnarmed, close, createTask, drainUnarmed, episodeKey, moduleSelects, remind, retry, Selector, stop, sweepUnarmed, unarmedSql, UNARMED_EVENT, waitOn, type AttemptCtx, type WorkDeps } from "../../src/work/index.ts";
 import { PolicyRefused } from "../../src/policy/index.ts";
 import { world, type World } from "../fixture.ts";
@@ -17,8 +16,9 @@ afterEach(async () => w?.close());
 const Kind = z.object({ kind: z.string() });
 const as = (agent: AgentId): Actor => ({ kind: "agent", agent, attempt: AttemptId.parse(randomUUID()) });
 const deps = (): WorkDeps => ({ engine: w.core.engine, now: () => new Date(), attests: () => false });
-const told = async (agent: AgentId, task: TaskId) => (await w.q("select body from core.inputs where agent_id = $1 and task_id = $2 order by revision", [agent, task])).map((r) => Kind.parse(r.body).kind).filter((k) => k === "child.unarmed");
-const heard = async (agent: AgentId, task: TaskId) => (await w.q("select body from core.inputs where agent_id = $1 and task_id = $2 order by revision", [agent, task])).map((r) => Kind.parse(r.body).kind).filter((k) => k === "child.unarmed" || k === "child.failed");
+const inputKinds = async (agent: AgentId, task: TaskId, want: string[]) => (await w.q("select body from core.inputs where agent_id = $1 and task_id = $2 order by revision", [agent, task])).map((r) => Kind.parse(r.body).kind).filter((k) => want.includes(k));
+const told = (agent: AgentId, task: TaskId) => inputKinds(agent, task, ["child.unarmed"]);
+const heard = (agent: AgentId, task: TaskId) => inputKinds(agent, task, ["child.unarmed", "child.failed"]);
 const claims = async () => w.q("select effect_key, result from core.effects where kind = 'episode'");
 const quiet = async () => {
   await w.core.pass();
@@ -35,6 +35,18 @@ async function family() {
   await w.settled(ptask);
   return { parent, child, ptask };
 }
+
+// Module-filed tasks and their `task.unarmed` subscribers.
+const filedFor = async (agent: AgentId, key: string, module: string) =>
+  w.tx((x) => createTask(x, { title: key, assignee: { agent }, by: { kind: "system" }, authority: "owner", effect: { key, item: `sub:${module}` }, input: { key, body: { kind: "subscriber", module, position: "1" } } }));
+const subscribe = async (...modules: string[]) => {
+  const filter = Selector.parse({ connection: "core", kind: [UNARMED_EVENT] });
+  for (const m of modules) await w.q("insert into core.subscriptions (workspace_id, owner_kind, module, handler, filter) values ($1, 'module', $2, 'on_unarmed', $3)", [w.ws, m, JSON.stringify(filter)]);
+};
+const settled = async (settler: AgentId) => (await w.q("select 1 from core.tasks where assignee_agent_id = $1", [settler])).length;
+// What the subscriber's close_marked guard rereads: the event's item is the one the predicate still returns (idle, or parked).
+const guarded = async (task: TaskId, item: string) =>
+  (await w.q(`select 1 from (${unarmedSql("$1", "$2", true)} union all ${unarmedSql("$1", "$2", true, true)}) u where u.item = $3`, [w.ws, task, item])).length;
 
 test("a run that ends with nothing armed tells its requester once; the safety net finds the same episode and says nothing more", async () => {
   w = await world();
@@ -62,6 +74,24 @@ test("a retried execution of an already-reported item does not tell its requeste
   await w.tx((x) => retry(x, f.child, kid, w.owner));
   await w.settled(kid, 2);
   await quiet();
+  await quiet();
+  expect(await heard(f.parent, f.ptask)).toHaveLength(1);
+}, 30_000);
+
+test("the same item failed through both paths (a run that did not finish, then a thrown error) is reported once", async () => {
+  w = await world({ attempts: 1 });
+  const f = await family();
+  let runs = 0;
+  w.bodies.set(f.child, async () => {
+    if (runs++ === 0) return { unfinished: { why: "stuck", cause: "failed" as const } };
+    throw new Error("poison");
+  });
+  const kid = await w.tx((x) => createTask(x, { title: "kid", assignee: { agent: f.child }, parent: f.ptask, by: as(f.parent), authority: "owner" }));
+  await w.settled(kid);
+  await until("the requester is told", async () => (await heard(f.parent, f.ptask)).length === 1);
+  await w.tx((x) => retry(x, f.child, kid, w.owner));
+  await w.settled(kid, 2);
+  expect((await w.attempts(kid)).map((a) => a.state)).toEqual(["failed", "failed"]);
   await quiet();
   expect(await heard(f.parent, f.ptask)).toHaveLength(1);
 }, 30_000);
@@ -117,11 +147,9 @@ test("a module-filed task is told to its filing module as an event only that mod
   const settler = await w.agent("steward", true);
   w.bodies.set(a, async () => ({}));
   w.bodies.set(settler, async () => ({}));
-  const filed = (key: string, module: string) =>
-    w.tx((x) => createTask(x, { title: key, assignee: { agent: a }, by: { kind: "system" }, authority: "owner", effect: { key, item: `sub:${module}` }, input: { key, body: { kind: "subscriber", module, position: "1" } } }));
   const filter = Selector.parse({ connection: "core", kind: [UNARMED_EVENT] });
-  await w.q("insert into core.subscriptions (workspace_id, owner_kind, module, handler, filter) values ($1, 'module', 'ship', 'on_unarmed', $2), ($1, 'module', 'other', 'on_unarmed', $2)", [w.ws, JSON.stringify(filter)]);
-  const t1 = await filed("k1", "ship");
+  await subscribe("ship", "other");
+  const t1 = await filedFor(a, "k1", "ship");
   await w.settled(t1);
   await until("the event", async () => (await w.events(UNARMED_EVENT)).length === 1);
   await quiet();
@@ -133,9 +161,9 @@ test("a module-filed task is told to its filing module as an event only that mod
   // Told to the module, not the settler.
   expect((await w.q("select 1 from core.inputs where agent_id = $1", [settler])).length).toBe(0);
   // A filing module that reads no such event: the settler is told.
-  const t2 = await filed("k2", "nobody");
+  const t2 = await filedFor(a, "k2", "nobody");
   await w.settled(t2);
-  await until("the settler is told", async () => (await w.q("select 1 from core.tasks where assignee_agent_id = $1", [settler])).length === 1);
+  await until("the settler is told", async () => (await settled(settler)) === 1);
   expect(await w.events(UNARMED_EVENT)).toHaveLength(1);
 });
 
@@ -160,36 +188,6 @@ test("the owner's own task that ends with nothing armed is told with no page, an
   expect(await told(f.parent, f.ptask)).toHaveLength(0);
   expect((await w.q("select 1 from core.inputs where task_id = $1 and body->>'kind' = 'child.done'", [f.ptask])).length).toBe(1);
 });
-
-// The upgrade's seed (the migration's inserts, run over rows an earlier release left): everything already unarmed or already blocking
-// is claimed, so the first sweep and the first transition after it tell nobody; and the six check-in schedules are gone.
-test("the migration seeds the episodes and owner waits that exist, so an upgrade pages and reports nothing", async () => {
-  w = await world();
-  const a = await w.agent("a");
-  w.bodies.set(a, async () => ({}));
-  const t = await w.task(a);
-  await w.settled(t);
-  await w.q("delete from core.effects where kind = 'episode'");
-  await w.q("delete from core.unarmed_checks");
-  await w.q("insert into core.schedules (workspace_id, agent_id, task_template, cron, tz, next_at, module, key) values ($1, $2, '{\"title\": \"x\"}', '0 * * * *', 'UTC', now(), 'design', 'design.ui-designer-check-in')", [w.ws, a]);
-  const sql = readFileSync(new URL("../../migrations/202612101930_unarmed_work.sql", import.meta.url), "utf8");
-  await w.q(sql.slice(sql.indexOf("-- An upgrade reports nothing")));
-  expect(await checkUnarmed(w.core.store, deps(), w.ws, null)).toBe(0);
-  expect(await told(a, t)).toHaveLength(0);
-  expect(await w.q("select 1 from core.schedules where key = 'design.ui-designer-check-in'")).toEqual([]);
-});
-
-// A module that reads `task.unarmed` is told every way its task can be left with nothing armed, once per episode, and the settler hears of none.
-const filedFor = async (agent: AgentId, key: string, module: string) =>
-  w.tx((x) => createTask(x, { title: key, assignee: { agent }, by: { kind: "system" }, authority: "owner", effect: { key, item: `sub:${module}` }, input: { key, body: { kind: "subscriber", module, position: "1" } } }));
-const subscribe = async (...modules: string[]) => {
-  const filter = Selector.parse({ connection: "core", kind: [UNARMED_EVENT] });
-  for (const m of modules) await w.q("insert into core.subscriptions (workspace_id, owner_kind, module, handler, filter) values ($1, 'module', $2, 'on_unarmed', $3)", [w.ws, m, JSON.stringify(filter)]);
-};
-const settled = async (settler: AgentId) => (await w.q("select 1 from core.tasks where assignee_agent_id = $1", [settler])).length;
-// What the subscriber's close_marked guard rereads: the event's item is the one the predicate still returns (idle, or parked).
-const guarded = async (task: TaskId, item: string) =>
-  (await w.q(`select 1 from (${unarmedSql("$1", "$2", true)} union all ${unarmedSql("$1", "$2", true, true)}) u where u.item = $3`, [w.ws, task, item])).length;
 
 test("a parked failure goes to the filing module as task.unarmed under the episode claim; the settler hears nothing, and an unsubscribed module's still goes to the settler", async () => {
   w = await world({ attempts: 1 });

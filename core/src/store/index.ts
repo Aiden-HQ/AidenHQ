@@ -5,7 +5,7 @@ import { z } from "zod";
 import { BASELINE_MIGRATION, WorkspaceId } from "../kinds/index.ts";
 
 export { setBySql } from "./set-by.ts";
-export { scopesEmpty, sourceEmpty, type RowsQuery } from "./source-probe.ts";
+export { RESERVED_TABLES, scopesEmpty, sourceEmpty, type RowsQuery } from "./source-probe.ts";
 export type Tx = pg.PoolClient;
 /** Every workspace of the install. */
 export const workspaces = async (store: { pool: pg.Pool }): Promise<WorkspaceId[]> => (await store.pool.query("select id from core.workspaces")).rows.map((r) => WorkspaceId.parse(r.id));

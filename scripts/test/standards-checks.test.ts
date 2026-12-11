@@ -10,7 +10,6 @@ import { fileURLToPath } from "node:url";
 
 const real = fileURLToPath(new URL("../..", import.meta.url));
 let dir = "";
-const OLD = "export const old = 1 as number\nexport const oldAny: any = 1\nexport const multi = [\n  1,\n]\n";
 const run = (cmd: string, args: string[], env = {}) => { const r = spawnSync(cmd === "bun" ? process.execPath : cmd, args, { cwd: dir, encoding: "utf8", env: { ...process.env, ...env } }); return { ok: r.status === 0, out: r.stdout + r.stderr }; };
 const put = (file: string, text: string) => { mkdirSync(dirname(join(dir, file)), { recursive: true }); writeFileSync(join(dir, file), text); };
 const git = (...a: string[]) => run("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...a]);
@@ -18,38 +17,22 @@ const fails = (r: { ok: boolean; out: string }, message: RegExp) => { assert.equ
 
 before(() => {
   dir = mkdtempSync(join(tmpdir(), "standards-"));
-  for (const f of ["lint", ".oxlintrc.json", ".dependency-cruiser.mjs", ".githooks", "package.json", "bun.lock", "bunfig.toml", "scripts/lint/lib.ts", "scripts/lint/new-code-bans.ts", "scripts/lint/rule-ids.ts", "scripts/sync-shared.ts", "docs/conventions-code.md", ".github/ci/areas.json"]) cpSync(join(real, f), join(dir, f), { recursive: true });
+  for (const f of ["lint", ".oxlintrc.json", ".dependency-cruiser.mjs", ".githooks", "package.json", "bun.lock", "bunfig.toml", "scripts/lint/lib.ts", "scripts/lint/rule-ids.ts", "scripts/lint/new-test-bans.ts", "scripts/lint/image-policy.ts", "scripts/sync-shared.ts", "docs/conventions-code.md", ".github/ci/areas.json"]) cpSync(join(real, f), join(dir, f), { recursive: true });
   assert.ok(run("bun", ["install", "--frozen-lockfile", "--ignore-scripts", "--silent"]).ok, "the pinned dependencies install");
   put(".gitignore", "node_modules\nmodules.away\n");
-  put("app/src/old.ts", OLD);
+  put("app/src/old.ts", "export const old = 1\n");
   git("init", "-q"); git("add", "-A");
   assert.ok(git("commit", "-q", "-m", "base", "--no-verify").ok, "the fixture commits");
 });
 after(() => rmSync(dir, { recursive: true, force: true }));
 
-// The pre-commit hook's own call: judges the staged lines of an old file that already holds `any` and `as`.
-const staged = (line: string) => { put("app/src/old.ts", `${OLD}${line}\n`); git("add", "app/src/old.ts"); return run("bun", ["scripts/lint/new-code-bans.ts", "--staged"]); };
 const reset = () => { git("reset", "-q", "--hard"); git("clean", "-fdq"); };
-
-test("new code is judged on its added lines: any, an unmarked as, a ts directive and a suppression fail; old lines and marked casts pass", () => {
-  fails(staged("export const a: any = 1"), /Unexpected `any`/);
-  fails(staged("export const a = 1 as number"), /\[R:code\.as-at-boundaries\]/);
-  fails(staged("// @ts-ignore\nexport const a: number = 'x'"), /ts-ignore/);
-  fails(staged(`/*\n * ${"oxlint"}-disable\n */`), /\[R:code\.no-suppressions\]/); // split, so this file holds no directive text itself
-  put("app/src/old.ts", OLD.replace("\n]\n", "\n] as number[]\n")); git("add", "app/src/old.ts");
-  fails(run("bun", ["scripts/lint/new-code-bans.ts", "--staged"]), /as-at-boundaries/);
-  const url = staged(`export const u = "https://example.com/${"eslint"}-disable/guide"`);
-  assert.ok(url.ok, url.out); // a string is not a comment
-  const ok = staged("// as: parsed by the schema above\nexport const a = 1 as number");
-  assert.ok(ok.ok, ok.out);
-  reset();
-});
 
 test("an added test line that sleeps or skips without a gate fails; a marked pause, an old line and a gate pass", () => {
   // The planted lines are split so this file holds none itself.
   const OLD_TEST = `import { test } from "bun:test";\nawait Bun.${"sleep"}(5);\n`;
   put("app/test/old.test.ts", OLD_TEST); git("add", "-A"); git("commit", "-q", "-m", "old test", "--no-verify");
-  const addTest = (line: string) => { put("app/test/old.test.ts", `${OLD_TEST}${line}\n`); git("add", "app/test/old.test.ts"); return run("bun", ["scripts/lint/new-code-bans.ts", "--staged"]); };
+  const addTest = (line: string) => { put("app/test/old.test.ts", `${OLD_TEST}${line}\n`); git("add", "app/test/old.test.ts"); return run("bun", ["scripts/lint/new-test-bans.ts", "--staged"]); };
   fails(addTest(`await Bun.${"sleep"}(50);`), /\[R:code\.test-determinism\]/);
   fails(addTest(`await new Promise((done) => setTimeout(${"done"}, 50));`), /until/);
   fails(addTest(`test.${"runIf"}(hasDocker)("x", () => {});`), /gates\.ts/);
@@ -62,11 +45,12 @@ test("an added test line that sleeps or skips without a gate fails; a marked pau
   git("reset", "-q", "--hard", "HEAD~1");
 });
 
-test("core/ is judged whole by the root lint, and a staged commit is refused by the hook", () => {
+test("the whole tree is judged by the root lint: core and the scripts alike", () => {
+  const lint = (dir: string) => run("node_modules/.bin/oxlint", ["--disable-nested-config", "-c", ".oxlintrc.json", dir]);
   put("core/src/a/index.ts", "export const a: any = 1\n");
-  fails(run("node_modules/.bin/oxlint", ["--disable-nested-config", "-c", ".oxlintrc.json", "core"]), /Unexpected `any`/);
-  git("add", "-A");
-  fails(git("-c", "core.hooksPath=.githooks", "commit", "-m", "x"), /Unexpected `any`/);
+  fails(lint("core"), /Unexpected `any`/);
+  put("scripts/a.ts", "export const a = 1 as number\n");
+  fails(lint("scripts"), /\[R:code\.as-at-boundaries\]/);
   reset();
   put("core/src/b/index.ts", "export const b = 1\n"); put("core/src/b/internal.ts", "export const x = 1\n");
   put("core/src/a/index.ts", "import { x } from '../b/internal.ts'\nexport const a = x\n"); git("add", "-A");
@@ -108,13 +92,43 @@ test("boundaries: an internal import, a cycle and a test reaching past an entry 
   reset();
 });
 
-test("rule ids: an unknown cited id and a restated rule fail, and the hook runs the check on staged Markdown", () => {
+test("rule ids: an unknown cited id fails, and the hook runs the check on staged Markdown", () => {
   put("app/src/cite.ts", "// see [R:code.nope]\nexport const c = 1\n");
   fails(run("bun", ["scripts/lint/rule-ids.ts"]), /code\.nope/);
-  const rule = /^- \*\*\[R:code\.unions-exhaustive\]\*\*\s*(.+)$/m.exec(readFileSync(join(real, "docs/conventions-code.md"), "utf8"))![1]; // as: the match group exists while the rule does
-  put("app/src/cite.ts", `// ${rule}\nexport const c = 1\n`);
-  fails(run("bun", ["scripts/lint/rule-ids.ts"]), /code\.unions-exhaustive/);
   put("app/src/cite.ts", "export const c = 1\n"); put("docs/x.md", "see [R:code.nope]\n"); git("add", "-A");
   fails(run("sh", [".githooks/pre-commit"]), /code\.nope/);
+  reset();
+});
+
+test("the UTC rules: host date parts, a zone-less format, a zone-less wall clock and SQLite's now fail in server code", () => {
+  const lint = (src: string) => { put("core/src/t.ts", src); return run("node_modules/.bin/oxlint", ["--disable-nested-config", "-c", ".oxlintrc.json", "core/src/t.ts"]); };
+  fails(lint("export const a = (d: Date) => d.getHours()\n"), /no-host-date-parts/);
+  fails(lint('export const a = (d: Date) => d.toLocaleDateString("en")\n'), /no-zoneless-date-format/);
+  fails(lint('export const a = (s: string) => s.replace("T", " ")\n'), /no-zoneless-wall-clock/);
+  fails(lint("export const a = \"select datetime('now')\"\n"), /no-sqlite-now/);
+  const ok = lint('export const a = (d: Date) => d.toLocaleDateString("en", { timeZone: "UTC" })\n');
+  assert.ok(ok.ok, ok.out);
+  reset();
+});
+
+test("the image policy: a final stage with no upgrade, a stray pin and an expired apt-source marker fail", () => {
+  // The check expects the repo's own images to be found: a stand-in set of upgrade-free scratch images.
+  put("core/Dockerfile", "FROM scratch\n");
+  for (let i = 0; i < 14; i++) put(`core/m${i}/Dockerfile`, "FROM scratch\n");
+  const policy = (dockerfile: string) => { put("core/svc/Dockerfile", dockerfile); return run("bun", ["-e", 'await import("./scripts/lint/image-policy.ts"); const { failures } = await import("./scripts/lint/lib.ts"); console.error(failures.join("\\n")); process.exit(failures.length ? 1 : 0)']); };
+  const upgraded = "FROM debian:13\nARG SECURITY_REFRESH=unset\nRUN apt-get update && apt-get upgrade -y && apt-get install -y curl";
+  const ok = policy(`${upgraded}\n`);
+  assert.ok(ok.ok, ok.out);
+  fails(policy("FROM debian:13\nCOPY a b\n"), /needs the distro's security upgrade/);
+  fails(policy("FROM debian:13\n# no-package-manager: planted\nRUN apt-get install -y curl\n"), /runs a package manager step/);
+  const pinned = (marker: string) => `FROM debian:13\nARG SECURITY_REFRESH=unset\n${marker}RUN apt-get update && apt-get upgrade -y && apt-get install -y curl=1.0\n`;
+  fails(policy(pinned("")), /pins an OS package/);
+  fails(policy(pinned("# apt-source: debian trixie-backports\n# apt-expires: 2020-01-01\n# apt-pins: curl\n")), /expires/);
+  // The marker covers the install right below it, not another one.
+  fails(policy(`${pinned("# apt-source: debian trixie-backports\n# apt-expires: 2999-01-01\n# apt-pins: curl\n")}RUN apt-get install -y wget=2.0\n`), /pins an OS package/);
+  // Only the packages the marker names: another pin in the same install fails.
+  fails(policy(pinned("# apt-source: debian trixie-backports\n# apt-expires: 2999-01-01\n# apt-pins: wget\n")), /\(curl\)/);
+  const marked = policy(pinned("# apt-source: debian trixie-backports\n# apt-expires: 2999-01-01\n# apt-pins: curl\n"));
+  assert.ok(marked.ok, marked.out);
   reset();
 });

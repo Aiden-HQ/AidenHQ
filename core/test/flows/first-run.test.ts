@@ -37,8 +37,8 @@ async function setup(o: { after?: FirstRunDeps["after"]; now?: () => Date; verif
     const signin = providerSignin({ store: db.store, credentials: { secret: (n) => vault.get(n), saveSecret: (n, v) => void vault.set(n, v) }, now: () => (o.now ?? (() => new Date()))().getTime(), log: () => undefined, keys: { openrouter: { secret: "openrouter_key", check } } });
     const r = await signin.setKey(ws, "openrouter", key);
     return "kind" in r ? r : { connected: true as const };
-  } : undefined);
-  const routes = firstRunRoutes({ store: db.store, identity, ws, vault: { put: (n, v) => (vault.set(n, v), puts.push(n)), get: (n) => vault.get(n) }, ...(o.verifyKey ? { verifyKey: o.verifyKey } : {}), ...(setKey ? { setKey } : {}), ...(o.after ? { after: o.after } : {}), ...(o.now ? { now: o.now } : {}) });
+  } : async (key: string) => (vault.set("openrouter_key", key), puts.push("openrouter_key"), { connected: true as const }));
+  const routes = firstRunRoutes({ store: db.store, identity, ws, vault: { get: (n) => vault.get(n) }, ...(o.verifyKey ? { verifyKey: o.verifyKey } : {}), setKey, ...(o.after ? { after: o.after } : {}), ...(o.now ? { now: o.now } : {}) });
   const call = async (method: string, path: string, body?: unknown) => {
     const r = routes.find((x) => x.method === method && x.path === path);
     if (!r || !isRaw(r)) throw new Error(`no route ${method} ${path}`);
@@ -85,83 +85,52 @@ test("a valid token, through the three steps, makes exactly one owner and a sess
   expect((await w.db.owner.pool.query("select 1 from core.connections where workspace_id = $1", [w.ws])).rowCount).toBe(0);
 }, 60_000);
 
-test("a valid key at finish reports OpenRouter connected, so Home's model fact is ready", async () => {
-  w = await setup({ keyCheck: async () => true });
-  await seedProviders(w.db.store, w.ws);
-  const status = connectionStatusPort(w.db.store, createSettings(w.db.store, NO_MODULES));
-  const token = await w.link();
-  const done = await w.run(token);
-  expect(done.status).toBe(200);
-  expect(w.vault.get("openrouter_key")).toBe(KEY);
-  const row = (await w.db.owner.pool.query("select status from core.connections where workspace_id = $1 and name = 'openrouter'", [w.ws])).rows[0];
-  expect(row?.status).toBe("connected");
-  expect((await status.facts(w.ws)).model.ready).toBe(true);
-  // A recovery finishes with no key typed: the connection row it already had stays as it was.
-  expect(await w.identity.resetAuthenticator(EMAIL)).toBe(true);
-  const user = (await w.owners())[0]?.id;
-  const again = await issueSetupLink(w.db.store, w.ws, { email: EMAIL, pendingUser: user });
-  const t2 = await w.totp(new URL(`http://x${again.path}`).searchParams.get("token") ?? "");
-  const recovery = await w.finish(new URL(`http://x${again.path}`).searchParams.get("token") ?? "", await code(String(t2.body.uri)), { openrouter_key: undefined });
-  expect(recovery.status).toBe(200);
-  expect((await w.db.owner.pool.query("select status from core.connections where workspace_id = $1 and name = 'openrouter'", [w.ws])).rows[0]?.status).toBe("connected");
-  expect(w.vault.get("openrouter_key")).toBe(KEY);
-}, 60_000);
-
-test("a key the installer seeded in the vault is recorded at finish with no key typed, so Home's model fact is ready", async () => {
-  w = await setup({ keyCheck: async () => true });
-  w.vault.set("openrouter_key", KEY);
+// The key step at a fresh install's finish: the provider's own check decides what is stored and reported, and whether first run ends.
+type KeyCheck = true | { kind: "auth" | "transient"; message: string };
+test.each<[string, KeyCheck, { seeded: boolean }, { status: number; code?: string; vault: string | undefined; row?: { status: string; problem: string | null }; ready?: boolean; spent: boolean }]>([
+  ["a valid key at finish reports OpenRouter connected, so Home's model fact is ready", true, { seeded: false }, { status: 200, vault: KEY, row: { status: "connected", problem: null }, ready: true, spent: true }],
+  ["a key the installer seeded in the vault is recorded at finish with no key typed, so Home's model fact is ready", true, { seeded: true }, { status: 200, vault: KEY, row: { status: "connected", problem: null }, ready: true, spent: true }],
+  ["an unreachable OpenRouter at finish keeps the key, reports problem, and still finishes", { kind: "transient", message: "OpenRouter couldn't be reached" }, { seeded: false }, { status: 200, vault: KEY, row: { status: "problem", problem: "OpenRouter couldn't be reached" }, spent: true }],
+  ["a key the provider's path refuses at finish is key_rejected, stores nothing and spends no token", { kind: "auth", message: "rejected" }, { seeded: false }, { status: 422, code: "key_rejected", vault: undefined, spent: false }],
+])("%s", async (_name, check, o, want) => {
+  w = await setup({ keyCheck: async () => check });
+  if (o.seeded) w.vault.set("openrouter_key", KEY);
   await seedProviders(w.db.store, w.ws);
   const status = connectionStatusPort(w.db.store, createSettings(w.db.store, NO_MODULES));
   expect((await status.facts(w.ws)).model.ready).toBe(false);
   const token = await w.link();
   await w.account(token);
   const t = await w.totp(token);
-  expect((await w.finish(token, await code(String(t.body.uri)), { openrouter_key: undefined })).status).toBe(200);
-  expect(w.vault.get("openrouter_key")).toBe(KEY);
-  expect((await status.facts(w.ws)).model.ready).toBe(true);
+  const done = await w.finish(token, await code(String(t.body.uri)), o.seeded ? { openrouter_key: undefined } : {});
+  expect([done.status, done.body.code]).toEqual([want.status, want.code]);
+  expect(w.vault.get("openrouter_key")).toBe(want.vault);
+  if (want.row) expect((await w.db.owner.pool.query("select status, problem from core.connections where workspace_id = $1 and name = 'openrouter'", [w.ws])).rows[0]).toEqual(want.row);
+  if (want.ready) expect((await status.facts(w.ws)).model.ready).toBe(true);
+  expect((await w.db.owner.pool.query("select consumed_at from core.setup_tokens where hash = $1", [hashToken(token)])).rows[0]?.consumed_at !== null).toBe(want.spent);
+  // A refused key leaves no session either.
+  if (!want.spent) expect([done.cookie, (await w.db.owner.pool.query("select 1 from auth.session")).rowCount]).toEqual([null, 0]);
 }, 60_000);
 
-test("an unreachable OpenRouter at finish keeps the key, reports problem, and still finishes", async () => {
-  w = await setup({ keyCheck: async () => ({ kind: "transient", message: "OpenRouter couldn't be reached" }) });
-  await seedProviders(w.db.store, w.ws);
-  const token = await w.link();
-  const done = await w.run(token);
-  expect(done.status).toBe(200);
-  expect(w.vault.get("openrouter_key")).toBe(KEY);
-  const row = (await w.db.owner.pool.query("select status, problem from core.connections where workspace_id = $1 and name = 'openrouter'", [w.ws])).rows[0];
-  expect(row?.status).toBe("problem");
-  expect(row?.problem).toBe("OpenRouter couldn't be reached");
-}, 60_000);
-
-test("a replacement key that fails while a working one is kept is refused, not reported as saved", async () => {
-  let check: true | { kind: "transient"; message: string } = true;
+test("a recovery finishes with no key typed and keeps the connection; a replacement key that fails is refused, not reported as saved", async () => {
+  let check: KeyCheck = true;
   w = await setup({ keyCheck: async () => check });
   await seedProviders(w.db.store, w.ws);
-  const token = await w.link();
-  expect((await w.run(token)).status).toBe(200);
+  expect((await w.run(await w.link())).status).toBe(200);
+  const recover = async (key: string | undefined) => {
+    expect(await w!.identity.resetAuthenticator(EMAIL)).toBe(true);
+    const l = await issueSetupLink(w!.db.store, w!.ws, { email: EMAIL, pendingUser: (await w!.owners())[0]?.id });
+    const token = new URL(`http://x${l.path}`).searchParams.get("token") ?? "";
+    const t = await w!.totp(token);
+    return w!.finish(token, await code(String(t.body.uri)), { openrouter_key: key });
+  };
+  const row = async () => (await w!.db.owner.pool.query("select status from core.connections where workspace_id = $1 and name = 'openrouter'", [w!.ws])).rows[0]?.status;
+  expect((await recover(undefined)).status).toBe(200);
+  expect([await row(), w.vault.get("openrouter_key")]).toEqual(["connected", KEY]);
+  // A replacement key the provider can't check while a working one is kept: the working key stays, and first run says the new one wasn't saved.
   check = { kind: "transient", message: "OpenRouter couldn't be reached" };
-  // A recovery link with a replacement key: the working key stays, and first run says the new one wasn't saved.
-  expect(await w.identity.resetAuthenticator(EMAIL)).toBe(true);
-  const user = (await w.owners())[0]?.id;
-  const again = await issueSetupLink(w.db.store, w.ws, { email: EMAIL, pendingUser: user });
-  const t2 = await w.totp(new URL(`http://x${again.path}`).searchParams.get("token") ?? "");
-  const r = await w.finish(new URL(`http://x${again.path}`).searchParams.get("token") ?? "", await code(String(t2.body.uri)), { openrouter_key: "another-openrouter-key" });
-  expect(r.status).toBe(422);
-  expect(r.body.code).toBe("signin_failed");
+  const r = await recover("another-openrouter-key");
+  expect([r.status, r.body.code]).toEqual([422, "signin_failed"]);
   expect(w.vault.get("openrouter_key")).toBe(KEY);
-}, 60_000);
-
-test("a key the provider's path refuses at finish is key_rejected, stores nothing and spends no token", async () => {
-  w = await setup({ keyCheck: async () => ({ kind: "auth", message: "rejected" }) });
-  await seedProviders(w.db.store, w.ws);
-  const token = await w.link();
-  await w.account(token);
-  const t = await w.totp(token);
-  const bad = await w.finish(token, await code(String(t.body.uri)));
-  expect([bad.status, bad.body.code, bad.cookie]).toEqual([422, "key_rejected", null]);
-  expect(w.vault.get("openrouter_key")).toBeUndefined();
-  expect((await w.db.owner.pool.query("select consumed_at from core.setup_tokens where hash = $1", [hashToken(token)])).rows[0]?.consumed_at).toBeNull();
-  expect((await w.db.owner.pool.query("select 1 from auth.session")).rowCount).toBe(0);
 }, 60_000);
 
 test("the token is refused after finish, after its 24 h expiry, and once an enrolled owner exists", async () => {

@@ -294,15 +294,6 @@ test("expired approval is refused at decide", async () => {
   expect(v.calls).toHaveLength(0);
 });
 
-test("decision transitions are conditional", async () => {
-  const { v, task } = await setup({ access: "destructive", review: async () => ({ decision: "escalate", reason: "deletes data" }) });
-  const dec = await decisionOf(task);
-  expect(await decide(dec.id, { digest: dec.digest, decision: "reject" })).toEqual({ id: dec.id, state: "rejected" });
-  expect(await decide(dec.id, { digest: dec.digest, decision: "approve" })).toMatchObject({ code: "not_pending" });
-  await done(task);
-  expect(v.calls).toHaveLength(0);
-});
-
 test("a decision racing a reassignment never deadlocks and never sends", async () => {
   const { v, task, agent } = await setup({ access: "destructive", review: async () => ({ decision: "escalate", reason: "deletes data" }) });
   const dec = await decisionOf(task);
@@ -324,12 +315,8 @@ test("a recent claim from another attempt of the item is left to its sender", as
   const { v, agent } = await setup({ access: "write" });
   const task = await w.task(agent, { title: "replayed" });
   await done(task);
-  const item = `work:${agent}:${task}:9`;
   const [older, newer] = [crypto.randomUUID(), crypto.randomUUID()];
-  await w.q("insert into core.work_items (workspace_id, id, agent_id, task_id, from_rev, to_rev, origin_key) values ($1, $2, $3, $4, 0, 1, $2)", [w.ws, item, agent, task]);
-  for (const [id, state] of [[older, "superseded"], [newer, "running"]])
-    await w.q("insert into core.attempts (workspace_id, id, agent_id, task_id, spawn_key, work_item, authority, state, fence) values ($1, $2, $3, $4, $2, $5, 'owner', $6, 1)", [w.ws, id, agent, task, item, state]);
-  await w.q("update core.pending set live_run = $3 where agent_id = $1 and task_id = $2", [agent, task, newer]);
+  const item = await seedItem(agent, task, [[older, "superseded"], [newer, "running"]], newer);
   const call = { connection: "chat", tool: "send", args: { text: "once" } };
   const digest = createHash("sha256").update(canonicalJson({ connection: call.connection, tool: call.tool, args: call.args })).digest("hex");
   await w.q(
@@ -337,9 +324,7 @@ test("a recent claim from another attempt of the item is left to its sender", as
     [w.ws, older, task, agent, JSON.stringify(call.args), digest, effectKey(item, "send")],
   );
   const before = v.calls.length;
-  const step = journalStep();
-  const tool = w.core.writes.toolStep({ ws: w.ws, agent, task, attempt: AttemptId.parse(newer), fence: 1, authority: "owner", item, runId: newer, origKey: item, agentName: "mailer", inputs: [], step, waitFor: async () => "expired" });
-  expect(await tool("send", call)).toMatchObject({ kind: "refused", code: "in_flight" });
+  expect(await stepTool(agent, task, newer, item)("send", call)).toMatchObject({ kind: "refused", code: "in_flight" });
   expect((await w.q("select state from core.writes where effect_key = $1", [effectKey(item, "send")]))[0].state).toBe("sending");
   expect(v.calls.length).toBe(before);
 });
@@ -347,16 +332,11 @@ test("a recent claim from another attempt of the item is left to its sender", as
 test("a retired attempt's late step dedupes to the existing write", async () => {
   const { v, agent, task } = await quiet({ access: "write", title: "zombie" });
   await done(task);
-  const item = `work:${agent}:${task}:9`;
   const [live, retired] = [crypto.randomUUID(), crypto.randomUUID()];
-  await w.q("insert into core.work_items (workspace_id, id, agent_id, task_id, from_rev, to_rev, origin_key) values ($1, $2, $3, $4, 0, 1, $2)", [w.ws, item, agent, task]);
-  for (const id of [retired, live])
-    await w.q("insert into core.attempts (workspace_id, id, agent_id, task_id, spawn_key, work_item, authority, state, fence) values ($1, $2, $3, $4, $2, $5, 'owner', 'running', 1)", [w.ws, id, agent, task, item]);
   // The live attempt owns the item's pending row; the retired process is still running, just not the one the item waits on.
-  await w.q("update core.pending set live_run = $3 where agent_id = $1 and task_id = $2", [agent, task, live]);
+  const item = await seedItem(agent, task, [[retired, "running"], [live, "running"]], live);
   const call = { connection: "chat", tool: "send", args: { text: "once" } };
-  const tool = (attempt: string) =>
-    w.core.writes.toolStep({ ws: w.ws, agent, task, attempt: AttemptId.parse(attempt), fence: 1, authority: "owner", item, runId: attempt, origKey: item, agentName: "mailer", inputs: [], step: journalStep(), waitFor: async () => "expired" });
+  const tool = (attempt: string) => stepTool(agent, task, attempt, item);
   expect(await tool(live)("send", call)).toEqual({ kind: "ok", result: { id: "m1" } });
   const [first] = await w.q("select id, state, attempt_id from core.writes where effect_key = $1", [effectKey(item, "send")]);
   // The retired attempt's late step finds the recorded write by its effect key: the same id, no second send.
@@ -388,8 +368,8 @@ test("an approval landing before the wait is registered is honoured", async () =
   const seen: string[] = [];
   const steps: string[] = [];
   const step: StepCtx["step"] = async (name, fn) => (steps.push(name), fn());
-  const tool = w.core.writes.toolStep({
-    ws: w.ws, agent, task, attempt: AttemptId.parse(attempt), fence: 1, authority: "owner", item, runId: attempt, origKey: item, agentName: "mailer", inputs: [], step,
+  const tool = stepTool(agent, task, attempt, item, {
+    step,
     async waitFor(name, o) {
       const dec = (await w.q("select * from core.decisions where id = $1", [name]))[0];
       seen.push(dec.state);
@@ -428,17 +408,20 @@ async function followed(decision: string) {
 const escalate: ReviewHook = async () => ({ decision: "escalate", reason: "deletes data" });
 
 test.each([
-  ["approve", { decision: "approve" as const }, "approved" as const],
-  ["reject", { decision: "reject" as const }, "rejected" as const],
-  ["stale reject", { decision: "reject" as const, stale: true }, "rejected" as const],
-])("the owner's %s moves the write with its decision row", async (_name, said, state) => {
-  const { task } = await setup({ access: "destructive", review: escalate });
+  ["approve", { decision: "approve" as const }, "approved" as const, 1],
+  ["reject", { decision: "reject" as const }, "rejected" as const, 0],
+  ["stale reject", { decision: "reject" as const, stale: true }, "rejected" as const, 0],
+])("the owner's %s moves the write with its decision row", async (_name, said, state, sent) => {
+  const { v, task } = await setup({ access: "destructive", review: escalate });
   const dec = await decisionOf(task);
   expect(await followed(dec.id)).toBe("pending");
   expect(await w.tx((x) => w.core.writes.decide(x.tx, x.ws, dec.id, { digest: dec.digest, by: { user: w.ownerId }, via: "board", ...said }))).toEqual({ id: dec.id, state });
+  // Decision transitions are conditional: a decided row takes no second decision.
+  expect(await decide(dec.id, { digest: dec.digest, decision: "approve" })).toMatchObject({ code: "not_pending" });
   expect(await followed(dec.id)).toBe(state);
   await done(task);
   expect(await followed(dec.id)).toBe(state);
+  expect(v.calls).toHaveLength(sent);
 });
 
 test("a decision its run expires moves the write with its decision row", async () => {
@@ -447,8 +430,7 @@ test("a decision its run expires moves the write with its decision row", async (
   const { item, attempt } = await liveAttempt(agent, task);
   let decision = "";
   // The wait reaches its deadline: the database's deadline has passed too, so the run's expiry step expires it.
-  const tool = w.core.writes.toolStep({
-    ws: w.ws, agent, task, attempt: AttemptId.parse(attempt), fence: 1, authority: "owner", item, runId: attempt, origKey: item, agentName: "mailer", inputs: [], step: journalStep(),
+  const tool = stepTool(agent, task, attempt, item, {
     async waitFor(name, o) {
       decision = name;
       expect(await followed(name)).toBe("pending");
@@ -541,20 +523,29 @@ test("a write left in intent after its run ended is refused once it has sat an h
   expect(await state(live)).toBe("intent");
 });
 
-// A running attempt that owns the task's pending row, for driving a tool step by hand.
-async function liveAttempt(agent: AgentId, task: TaskId) {
+// A work item of the task with the given attempts (id, state); `live` owns the task's pending row. For driving a tool step by hand.
+async function seedItem(agent: AgentId, task: TaskId, attempts: [string, string][], live: string) {
   const item = `work:${agent}:${task}:9`;
-  const attempt = crypto.randomUUID();
   await w.q("insert into core.work_items (workspace_id, id, agent_id, task_id, from_rev, to_rev, origin_key) values ($1, $2, $3, $4, 0, 1, $2)", [w.ws, item, agent, task]);
-  await w.q("insert into core.attempts (workspace_id, id, agent_id, task_id, spawn_key, work_item, authority, state, fence) values ($1, $2, $3, $4, $2, $5, 'owner', 'running', 1)", [w.ws, attempt, agent, task, item]);
-  await w.q("update core.pending set live_run = $3 where agent_id = $1 and task_id = $2", [agent, task, attempt]);
-  return { item, attempt };
+  for (const [id, state] of attempts)
+    await w.q("insert into core.attempts (workspace_id, id, agent_id, task_id, spawn_key, work_item, authority, state, fence) values ($1, $2, $3, $4, $2, $5, 'owner', $6, 1)", [w.ws, id, agent, task, item, state]);
+  await w.q("update core.pending set live_run = $3 where agent_id = $1 and task_id = $2", [agent, task, live]);
+  return item;
+}
+async function liveAttempt(agent: AgentId, task: TaskId) {
+  const attempt = crypto.randomUUID();
+  return { item: await seedItem(agent, task, [[attempt, "running"]], attempt), attempt };
 }
 
 const journalStep =
   () =>
   async <T>(_name: string, fn: () => Promise<T>): Promise<T> =>
     fn();
+
+// Drives a tool step by hand as `attempt` of `item`; the wait answers "expired" and the step runs unjournaled unless told otherwise.
+type ToolStepDeps = Parameters<World["core"]["writes"]["toolStep"]>[0];
+const stepTool = (agent: AgentId, task: TaskId, attempt: string, item: string, o: Partial<Pick<ToolStepDeps, "step" | "waitFor">> = {}) =>
+  w.core.writes.toolStep({ ws: w.ws, agent, task, attempt: AttemptId.parse(attempt), fence: 1, authority: "owner", item, runId: attempt, origKey: item, agentName: "mailer", inputs: [], step: journalStep(), waitFor: async () => "expired", ...o });
 
 
 // What an earlier kernel left: a task waiting on a delivery with no run, an agent's "Confirm whether" self-task, and a write

@@ -77,6 +77,46 @@ const rules = {
       }
     },
   },
+  // Server code keeps times as UTC instants and never reads the host's timezone ([R:safety.utc-times]).
+  "no-host-date-parts": restricted([
+    { selector: "CallExpression[callee.property.name=/^(getHours|setHours|getMinutes|setMinutes|getDate|setDate|getDay|getMonth|setMonth|getFullYear|setFullYear|getTimezoneOffset)$/]", message: "Use the getUTC*/setUTC* methods, or Intl.DateTimeFormat with the owner's timeZone ([R:safety.utc-times])." },
+  ]),
+  "no-zoneless-date-format": {
+    meta: { type: "problem", schema: [] },
+    create: (context) => {
+      const message = "Pass timeZone (the owner's `timezone` setting), or keep the ISO instant ([R:safety.utc-times])."
+      const text = (n) => context.sourceCode.getText(n)
+      const check = (node) => {
+        const args = node.arguments.map(text).join(",")
+        if (/\btimeZone\b/.test(args)) return
+        if (node.callee.property?.name === "toLocaleString" && !/\b(hour|minute|weekday|month|day|year|dateStyle|timeStyle)\b/.test(args)) {
+          // No date options: a Date (formatted in the host's zone) unless the receiver is a number.
+          if (!/(\bDate\b[^;]*|\w*(date|time|stamp|At|when)\w*\)?)$/i.test(text(node.callee.object))) return
+        }
+        context.report({ node, message })
+      }
+      return {
+        "CallExpression[callee.property.name=/^(toLocaleDateString|toLocaleTimeString|toLocaleString)$/]": check,
+        ":matches(CallExpression, NewExpression)[callee.object.name='Intl'][callee.property.name='DateTimeFormat']": check,
+      }
+    },
+  },
+  "no-zoneless-wall-clock": {
+    meta: { type: "problem", schema: [] },
+    create: (context) => ({
+      "CallExpression[callee.property.name='replace']"(node) {
+        const [from, to] = node.arguments
+        const isT = from?.type === "Literal" && (from.value === "T" || String(from.regex?.pattern) === "T")
+        if (!isT || to?.type !== "Literal" || to.value !== " ") return
+        if (!/UTC/.test(context.sourceCode.lines[node.loc.start.line - 1])) context.report({ node, message: "Keep the ISO instant with its Z, or say UTC on the same line ([R:safety.utc-times])." })
+      },
+    }),
+  },
+  // SQLite's `datetime('now')` is zone-less; Postgres timestamptz (CURRENT_TIMESTAMP, now()) is an instant.
+  "no-sqlite-now": restricted([
+    { selector: "Literal[value=/datetime\\(\\s*'now'/i]", message: "Store epoch ms or strftime('%Y-%m-%dT%H:%M:%fZ', 'now') ([R:safety.utc-times])." },
+    { selector: "TemplateElement[value.raw=/datetime\\(\\s*'now'/i]", message: "Store epoch ms or strftime('%Y-%m-%dT%H:%M:%fZ', 'now') ([R:safety.utc-times])." },
+  ]),
   // `as` is a claim the compiler cannot check; at a parsed boundary say so with `// as: <why>` on the line or the line above.
   "no-as-assertion": {
     meta: { type: "problem", schema: [] },

@@ -38,7 +38,7 @@ cite them) for any change under `core/` that touches them; the other areas are `
   is one value, `models` `ZDR_ROUTING` (`{ zdr: true }`): the OpenRouter provider writes it last, and the sandbox gateway,
   which passes a box's harness requests through unbuilt, overwrites any `provider` the box sent with it (adding only the
   upstreams its run learned to avoid). Enforced by: `core/test/flows/models.test.ts`, `core/test/flows/providers.test.ts`,
-  `core/test/flows/sandbox-gateway.test.ts`.
+  `core/test/flows/gateway-model.test.ts`.
 - **[R:core.stable-prefix]** A model request's prefix is byte-stable per agent: the rules and loop (or chat) prompt, the
   `first` module prompts, the handbook, the other module prompts that apply, the skills index and the tools sorted by
   name, each sorted in byte order. Everything that varies (the time, memory, the task, the thread, the inputs) follows as
@@ -59,7 +59,7 @@ cite them) for any change under `core/` that touches them; the other areas are `
   (`child.needs`). A reply (or silent note) from a child that stays open wakes no one: a later close or failure carries what
   it said before (`earlier`; `child.done` also carries the answer that closed it). Streamed text is an in-memory preview,
   never a record.
-  Enforced by: `core/test/flows/loop.test.ts`, `core/test/flows/amendments.test.ts`, `core/test/flows/work-lifecycle.test.ts`.
+  Enforced by: `core/test/flows/loop.test.ts`, `core/test/flows/amendments.test.ts`, `core/test/flows/work.test.ts`.
 - **[R:core.strict-output]** Model output is parsed strictly and never repaired. A call's arguments go through its
   tool's `input_schema`; a bad call gets a typed `error:` result, and a bad final gets one corrective user turn. After a
   tool turn, the history holds the model's own output items, then one `function_call_output` per `call_id`, in the same

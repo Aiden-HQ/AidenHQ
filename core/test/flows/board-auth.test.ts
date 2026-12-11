@@ -173,16 +173,17 @@ test("sign-out ends the session everywhere", async () => {
   expect((await b.at("/api/session", { headers: { cookie } })).status).toBe(401);
 });
 
-test("device decides only while paired", async () => {
+// A device the account holds, as a signed-in phone is issued one.
+const phone = (b: Board, user: string, ws: WorkspaceId = b.w.ws) => b.w.db.owner.tx((tx) => b.w.core.identity.issueDevice(tx, ws, UserId.parse(user), "phone"));
+const revokePhone = (b: Board, device: string) => b.w.db.owner.pool.query("update core.devices set revoked_at = now() where id = $1", [device]);
+
+test("device decides only while it stands", async () => {
   const b = await setup();
-  const code = await b.w.core.identity.pairCode({ user: b.user, workspace: b.w.ws, role: "owner" });
-  const paired = await b.w.core.identity.pairDevice(code, "phone");
-  if (!("deviceKey" in paired)) throw new Error(paired.why);
+  const paired = await phone(b, b.user);
   const decide = () => b.at(`/api/decisions/${crypto.randomUUID()}`, { method: "POST", headers: { [DEVICE_HEADER]: paired.deviceKey, "content-type": "application/json" }, body: JSON.stringify({ digest: "d", decision: "approve" }) });
   // Past the gate, with no Origin: the decision itself is unknown.
   expect((await decide()).status).toBe(404);
-  const d = await b.w.core.identity.device(paired.deviceKey);
-  await b.w.core.identity.revokeDevice(b.w.ws, d?.device ?? "");
+  await revokePhone(b, paired.device);
   expect((await decide()).status).toBe(401);
 });
 
@@ -277,8 +278,7 @@ test("a credential of another workspace opens nothing on this listener", async (
   expect((await b.at("/api/session", { headers: { cookie: signed.cookie } })).status).toBe(401);
   const authorize = await b.at("/oauth2/authorize?client_id=x", { headers: { cookie: signed.cookie } });
   expect([authorize.status, authorize.headers.get("location")?.startsWith("/#/sign-in")]).toEqual([302, true]);
-  const paired = await b.w.core.identity.pairDevice(await b.w.core.identity.pairCode({ user: user2, workspace: ws2, role: "owner" }), "phone");
-  if (!("deviceKey" in paired)) throw new Error(paired.why);
+  const paired = await phone(b, user2, ws2);
   const decide = await b.at(`/api/decisions/${crypto.randomUUID()}`, { method: "POST", headers: { [DEVICE_HEADER]: paired.deviceKey, "content-type": "application/json" }, body: JSON.stringify({ digest: "d", decision: "approve" }) });
   expect(decide.status).toBe(401);
 });
@@ -304,8 +304,15 @@ test("oidc login closes the password doors", async () => {
   expect(await (await b.at("/api/sign-in")).json()).toEqual({ login: "oidc", issuer: null });
 });
 
-test("a committed switch to OIDC closes backup codes before the view catches up", async () => {
+test("a committed switch to OIDC closes password sign-in and backup codes before the view catches up", async () => {
   const b = await setup();
+  // Committed, but the view has not reloaded yet: a password sign-in with an unspent code is refused as the session is issued.
+  await b.row("login", "oidc");
+  const refused = await b.at("/api/sign-in", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...owner, totp: await b.totp() }) });
+  expect([refused.status, (await refused.json()).code, refused.headers.getSetCookie()]).toEqual([403, "oidc_only", []]);
+  expect(await b.w.core.identity.sessions(b.user)).toEqual([]);
+  // A session from before the switch can't make backup codes.
+  await b.row("login", "accounts");
   const cookie = await b.signIn();
   await b.row("login", "oidc");
   const r = await b.post("/api/backup-codes", cookie, { password: owner.password });
@@ -434,18 +441,6 @@ test("a backup code recovers the account once", async () => {
   expect([late.status, late.headers.getSetCookie()]).toEqual([403, []]);
 });
 
-test("password sign-in rechecks the login policy as the session is issued", async () => {
-  const b = await setup();
-  // Committed, but the view has not reloaded yet.
-  await b.row("login", "oidc");
-  for (const second of [{ totp: await b.totp() }, { backupCode: "unused" }]) {
-    const r = await b.at("/api/sign-in", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email: owner.email, password: owner.password, ...second }) });
-    expect(r.status).toBeGreaterThanOrEqual(400);
-    expect(r.headers.getSetCookie()).toEqual([]);
-  }
-  expect(await b.w.core.identity.sessions(b.user)).toEqual([]);
-});
-
 test("an account of another workspace signs in only on its own listener", async () => {
   const b = await setup();
   const other = WorkspaceId.parse(crypto.randomUUID());
@@ -487,9 +482,7 @@ test("a sender-bound token is refused at the bearer-only door", async () => {
 
 test("a malformed decision id is not found, not a failure", async () => {
   const b = await setup();
-  const code = await b.w.core.identity.pairCode({ user: b.user, workspace: b.w.ws, role: "owner" });
-  const paired = await b.w.core.identity.pairDevice(code, "phone");
-  if (!("deviceKey" in paired)) throw new Error(paired.why);
+  const paired = await phone(b, b.user);
   const r = await b.at("/api/decisions/not-a-uuid", { method: "POST", headers: { [DEVICE_HEADER]: paired.deviceKey, "content-type": "application/json" }, body: JSON.stringify({ digest: "d", decision: "approve" }) });
   expect(r.status).toBe(404);
 });
@@ -617,19 +610,15 @@ test("the owner gives a member who lost their password a one-time link: it sets 
 test("the owner disables and re-enables a member, and can't disable themselves", async () => {
   const b = await setup();
   const m = await member(b);
-  // What the member holds before the disable: a session, a paired device and a pairing code not yet used.
-  const as = { user: UserId.parse(m.id), workspace: b.w.ws, role: "member" as const };
-  const paired = await b.w.core.identity.pairDevice(await b.w.core.identity.pairCode(as), "phone");
-  if (!("deviceKey" in paired)) throw new Error(paired.why);
-  const unused = await b.w.core.identity.pairCode(as);
+  // What the member holds before the disable: a session and a paired device.
+  const paired = await phone(b, m.id);
   expect(await b.w.core.identity.device(paired.deviceKey)).toBeDefined();
   expect((await b.post(`/api/people/${m.id}`, m.owned, { disabled: true })).status).toBe(200);
   expect(await b.w.core.identity.session(m.theirs)).toBeUndefined();
-  // Re-enabled, none of it comes back: the member signs in and pairs again.
+  // Re-enabled, none of it comes back: the member signs in again and pairs again.
   expect((await b.post(`/api/people/${m.id}`, m.owned, { disabled: false })).status).toBe(200);
   expect(await b.w.core.identity.session(m.theirs)).toBeUndefined();
   expect(await b.w.core.identity.device(paired.deviceKey)).toBeUndefined();
-  expect(await b.w.core.identity.pairDevice(unused, "tablet")).toMatchObject({ code: "invalid_code" });
   const owned = await b.w.core.store.pool.query("select id from core.users where role = 'owner'");
   const own = await b.post(`/api/people/${owned.rows[0].id}`, m.owned, { disabled: true });
   expect([own.status, (await own.json()).code]).toEqual([403, "forbidden"]);
@@ -648,7 +637,7 @@ test("a person the owner demoted from owner can't change anyone", async () => {
   expect(r).toMatchObject({ code: "not_owner" });
 });
 
-test("an invitation link is one person's, once, and expires", async () => {
+test("an invitation link is one person's, once, expires, and a newer one for the address replaces it", async () => {
   const b = await setup();
   const cookie = await b.signIn();
   const made = await b.post("/api/invites", cookie, { email: "Pat@Example.com" });
@@ -673,21 +662,16 @@ test("an invitation link is one person's, once, and expires", async () => {
   // Pat then enrols and signs in as any member does.
   const json = { "content-type": "application/json" };
   expect((await b.at("/api/sign-in/enroll", { method: "POST", headers: json, body: JSON.stringify({ email: "pat@example.com", password: pat.password }) })).status).toBe(200);
-});
 
-test("a new invitation for an address replaces the older link", async () => {
-  const b = await setup();
-  const cookie = await b.signIn();
+  // A new invitation for an address replaces the older link, minted in the same millisecond or not; another address's is unaffected.
   const mint = async (email: string) => decodeURIComponent(((await (await b.post("/api/invites", cookie, { email })).json()) as { link: string }).link.split("#/invite/")[1] ?? "");
   const first = await mint("sam@example.com");
   const second = await mint("Sam@Example.com");
-  // Minted in the same millisecond or not, the second is the newer.
   expect(second).not.toBe(first);
   const sam = { name: "Sam", password: "sam chose this one" };
   const stale = await b.post("/api/invites/accept", "", { ...sam, code: first });
   expect([stale.status, (await stale.json()).code]).toEqual([422, "invalid_invite"]);
   expect((await b.post("/api/invites/accept", "", { ...sam, code: second })).status).toBe(200);
-  // Another address's link is unaffected.
   const other = await mint("kit@example.com");
   await mint("sam@example.com");
   expect((await b.post("/api/invites/accept", "", { ...sam, code: other })).status).toBe(200);
@@ -758,17 +742,10 @@ test("the build id is the web entry's hashed name", () => {
   rmSync(dir, { recursive: true });
 });
 
-// What an account holds besides its sessions: a paired device and a pairing code not yet used. `paired` asks the device; `pairs`
-// spends the code (ask it last).
-async function holdings(b: Board, user: string, role: "owner" | "member") {
-  const as = { user: UserId.parse(user), workspace: b.w.ws, role };
-  const device = await b.w.core.identity.pairDevice(await b.w.core.identity.pairCode(as), "phone");
-  if (!("deviceKey" in device)) throw new Error(device.why);
-  const code = await b.w.core.identity.pairCode(as);
-  return {
-    paired: async () => (await b.w.core.identity.device(device.deviceKey)) !== undefined,
-    pairs: async () => "deviceKey" in (await b.w.core.identity.pairDevice(code, "tablet")),
-  };
+// What an account holds besides its sessions: a paired device. `paired` asks the device.
+async function holdings(b: Board, user: string) {
+  const device = await phone(b, user);
+  return { paired: async () => (await b.w.core.identity.device(device.deviceKey)) !== undefined };
 }
 
 // A member's MCP grant as rows (the /mcp door is the owner's, so a member's token can't be called): its token, refresh token and consent.
@@ -786,13 +763,13 @@ async function memberGrant(b: Board, user: string) {
     )).rows[0].n);
 }
 
-test("a password change ends the account's devices, pairing codes and MCP grants, keeps this browser, and leaves the other account's", async () => {
+test("a password change ends the account's devices and MCP grants, keeps this browser, and leaves the other account's", async () => {
   const b = await setup();
   const m = await member(b);
   const cookie = m.owned;
-  const mine = await holdings(b, b.user, "owner");
+  const mine = await holdings(b, b.user);
   const grant = await mcpGrant(b, cookie);
-  const theirs = await holdings(b, m.id, "member");
+  const theirs = await holdings(b, m.id);
   const theirGrant = await memberGrant(b, m.id);
   // Two more sessions (a code signs in once, so by backup codes); ending one is a logout of that session only.
   const codes = ((await (await b.post("/api/backup-codes", cookie, { password: owner.password })).json()) as { codes: string[] }).codes;
@@ -815,41 +792,41 @@ test("a password change ends the account's devices, pairing codes and MCP grants
   expect((await callMcp(b, grant.access)).status).toBe(401);
   expect(await grant.refreshes()).toBe(false);
   expect(await grant.asksConsent(fresh)).toBe(true);
-  expect([await mine.paired(), await mine.pairs()]).toEqual([false, false]);
+  expect(await mine.paired()).toBe(false);
   // The member's are untouched.
-  expect([await theirs.paired(), await theirGrant(), await theirs.pairs()]).toEqual([true, 3, true]);
+  expect([await theirs.paired(), await theirGrant()]).toEqual([true, 3]);
   // New backup codes take the password through the same guess limit: locked, the right one is refused in the same words.
   for (let i = 0; i < 10; i++) expect((await b.post("/api/backup-codes", fresh, { password: `wrong password ${i}` })).status).toBe(422);
   expect(await (await b.post("/api/backup-codes", fresh, { password: "a brand new password" })).json()).toMatchObject({ code: "invalid_credentials" });
 });
 
-test("a member's password reset and authenticator reset each end their devices, pairing codes and MCP grants, and leave the owner's", async () => {
+test("a member's password reset and authenticator reset each end their devices and MCP grants, and leave the owner's", async () => {
   const b = await setup();
   const m = await member(b);
-  const mine = await holdings(b, b.user, "owner");
+  const mine = await holdings(b, b.user);
   const grant = await mcpGrant(b, m.owned);
   await b.w.db.owner.tx((tx) => tx.query("insert into core.push_subscriptions (workspace_id, id, endpoint, p256dh, auth, label) values ($1, gen_random_uuid(), 'https://push.example/1', 'k', 'a', 'Phone')", [b.w.ws]));
-  let theirs = await holdings(b, m.id, "member");
+  let theirs = await holdings(b, m.id);
   let theirGrant = await memberGrant(b, m.id);
   const link = ((await (await b.post(`/api/people/${m.id}/link`, m.owned)).json()) as { link: string }).link.split("/#/reset/")[1] ?? "";
   const reset = await b.at("/api/password/reset", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ code: link, password: "a brand new password" }) });
   expect(reset.status).toBe(200);
-  expect([await theirs.paired(), await theirGrant(), await theirs.pairs()]).toEqual([false, 0, false]);
-  theirs = await holdings(b, m.id, "member");
+  expect([await theirs.paired(), await theirGrant()]).toEqual([false, 0]);
+  theirs = await holdings(b, m.id);
   theirGrant = await memberGrant(b, m.id);
   expect((await b.post(`/api/people/${m.id}/reset`, m.owned)).status).toBe(200);
-  expect([await theirs.paired(), await theirGrant(), await theirs.pairs()]).toEqual([false, 0, false]);
+  expect([await theirs.paired(), await theirGrant()]).toEqual([false, 0]);
   // The owner's device, MCP grant and carried phone stand.
-  expect([await mine.paired(), (await callMcp(b, grant.access)).status, await grant.refreshes(), await mine.pairs()]).toEqual([true, 200, true, true]);
+  expect([await mine.paired(), (await callMcp(b, grant.access)).status, await grant.refreshes()]).toEqual([true, 200, true]);
   expect((await b.w.db.owner.pool.query("select 1 from core.push_subscriptions")).rowCount).toBe(1);
 });
 
-test("`aidenhq reset` ends the owner's devices, pairing codes and MCP grants, and leaves a member's", async () => {
+test("`aidenhq reset` ends the owner's devices and MCP grants, and leaves a member's", async () => {
   const b = await setup();
   const m = await member(b);
-  const mine = await holdings(b, b.user, "owner");
+  const mine = await holdings(b, b.user);
   const grant = await mcpGrant(b, m.owned);
-  const theirs = await holdings(b, m.id, "member");
+  const theirs = await holdings(b, m.id);
   const theirGrant = await memberGrant(b, m.id);
   // A phone the legacy kernel carried over, with no device of its own: the owner's.
   await b.w.db.owner.tx((tx) => tx.query("insert into core.push_subscriptions (workspace_id, id, endpoint, p256dh, auth, label) values ($1, gen_random_uuid(), 'https://push.example/1', 'k', 'a', 'Phone')", [b.w.ws]));
@@ -864,9 +841,9 @@ test("`aidenhq reset` ends the owner's devices, pairing codes and MCP grants, an
   await until("the reset reaches this process", async () => (await b.at("/api/session", { headers: { cookie: m.owned } })).status === 401);
   expect((await callMcp(b, grant.access)).status).toBe(401);
   expect(await grant.refreshes()).toBe(false);
-  expect([await mine.paired(), await mine.pairs()]).toEqual([false, false]);
+  expect(await mine.paired()).toBe(false);
   expect((await b.w.db.owner.pool.query(`select 1 from auth.oauth_consent where "userId" = $1 union all select 1 from core.push_subscriptions`, [b.user])).rowCount).toBe(0);
-  expect([await theirs.paired(), await theirGrant(), await theirs.pairs()]).toEqual([true, 3, true]);
+  expect([await theirs.paired(), await theirGrant()]).toEqual([true, 3]);
   rmSync(dir, { recursive: true });
   rmSync(keyFile);
 });
@@ -874,25 +851,25 @@ test("`aidenhq reset` ends the owner's devices, pairing codes and MCP grants, an
 test("a password change cut off after its password write changes nothing, and repeated ends as an uninterrupted one", async () => {
   const b = await setup();
   const cookie = await b.signIn();
-  const mine = await holdings(b, b.user, "owner");
+  const mine = await holdings(b, b.user);
   const grant = await mcpGrant(b, cookie);
   // The change fails at its last revocation, after the password is written, as a crash there would leave it.
   await b.w.db.owner.tx((tx) =>
     tx.query(`create function public.cut() returns trigger language plpgsql as $$ begin raise exception 'cut'; end $$;
-      create trigger cut before delete on core.pair_codes for each row execute function public.cut()`),
+      create trigger cut before update on core.devices for each row when (old.revoked_at is null and new.revoked_at is not null) execute function public.cut()`),
   );
   const cut = await b.post("/api/password", cookie, { current: owner.password, password: "a brand new password" });
   expect(cut.status).toBeGreaterThanOrEqual(500);
   // One transaction: the old password, this session, the device and the grant all stand.
   expect(await b.w.core.identity.checkPassword(owner)).toEqual({ enrolled: true });
   expect([(await b.at("/api/session", { headers: { cookie } })).status, await mine.paired(), (await callMcp(b, grant.access)).status]).toEqual([200, true, 200]);
-  await b.w.db.owner.tx((tx) => tx.query("drop trigger cut on core.pair_codes; drop function public.cut()"));
+  await b.w.db.owner.tx((tx) => tx.query("drop trigger cut on core.devices; drop function public.cut()"));
   const again = await b.post("/api/password", cookie, { current: owner.password, password: "a brand new password" });
   expect(again.status).toBe(200);
   expect((await b.at("/api/session", { headers: { cookie: cookieOf(again) } })).status).toBe(200);
   expect(await b.w.core.identity.checkPassword({ email: owner.email, password: "a brand new password" })).toEqual({ enrolled: true });
   expect(await b.w.core.identity.checkPassword(owner)).toMatchObject({ code: "invalid_credentials" });
-  expect([await mine.paired(), (await callMcp(b, grant.access)).status, await grant.refreshes(), await mine.pairs()]).toEqual([false, 401, false, false]);
+  expect([await mine.paired(), (await callMcp(b, grant.access)).status, await grant.refreshes()]).toEqual([false, 401, false]);
 });
 
 test("a device being issued as a password change starts ends with the change", async () => {
@@ -944,7 +921,7 @@ test("a consent written after its session ended leaves no MCP grant", async () =
 test("a password change whose session is being signed out changes nothing", async () => {
   const b = await setup();
   const cookie = await b.signIn();
-  const mine = await holdings(b, b.user, "owner");
+  const mine = await holdings(b, b.user);
   // The sign-out's delete holds the session row; the change waits on it, then finds it gone.
   const held = await b.w.db.owner.pool.connect();
   try {

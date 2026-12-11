@@ -63,7 +63,7 @@ export async function fetchRetry(url: string, init: FetchInit = {}): Promise<Res
 }
 
 // Semver-ish compare: -1, 0, 1. A leading "v" is ignored; a prerelease sorts before its release.
-function cmpVersion(a: string, b: string): number {
+export function cmpVersion(a: string, b: string): number {
   const parse = (v: string) => { const [core, pre] = String(v).replace(/^v/, "").split("+")[0]!.split(/-(.+)/); return { n: core!.split(".").map((x) => parseInt(x, 10) || 0), pre }; };
   const x = parse(a), y = parse(b);
   for (let i = 0; i < Math.max(x.n.length, y.n.length); i++) if ((x.n[i] || 0) !== (y.n[i] || 0)) return (x.n[i] || 0) < (y.n[i] || 0) ? -1 : 1;

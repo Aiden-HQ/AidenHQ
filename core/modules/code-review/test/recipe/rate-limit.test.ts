@@ -1,4 +1,4 @@
-// Retrying an upstream rate limit is the model gateway's (test/flows/sandbox-gateway.test.ts); the recipe only names the real error.
+// Retrying an upstream rate limit is the model gateway's (test/flows/gateway-model.test.ts); the recipe only names the real error.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { rolloutError, stopped } from "../../recipe/proc.ts";

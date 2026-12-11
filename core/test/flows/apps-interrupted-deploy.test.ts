@@ -1,11 +1,10 @@
 import { afterEach, expect, test } from "bun:test";
 import { join } from "node:path";
-import type { AppPort, AppSpec, AppStatus } from "../../launcher/protocol.ts";
-import { keptPort } from "../fakes/app-port.ts";
+import type { AppStatus } from "../../launcher/protocol.ts";
 import { fixtures, hostWorld, type HostWorld } from "../modhost-world.ts";
 import { until } from "../until.ts";
 import { appsPart } from "../../src/apps/index.ts";
-import { appsOfficial } from "../apps-world.ts";
+import { appsImages, appsOfficial, appsPort } from "../apps-world.ts";
 
 // A deploy the kernel's restart cut off between its start and its verdict: no live claim holds it and it stays `starting`, while the
 // launcher keeps the generation it replaced. The health look files one resume, which settles it as its own call would have: routed
@@ -19,25 +18,13 @@ afterEach(async () => {
 
 test("a deploy cut off before its verdict is settled by one resume: routed once proven, else the generation it replaced serves again", async () => {
   const official = appsOfficial();
-  const now = new Map<string, AppStatus>();
-  const specs: AppSpec[] = [];
-  const port: AppPort = keptPort({
-    async start(name, gen, spec) {
-      specs.push(spec);
-      const s: AppStatus = { gen, state: "running", healthy: true, restarts: 0, exitCode: null, oom: false, address: `10.232.0.2:${spec.port}`, startedAt: new Date().toISOString() };
-      now.set(name, s);
-      return s;
-    },
-    stop: async () => undefined,
-    status: async (name) => now.get(name) ?? null,
-    logs: async () => "",
-  }, now);
+  const { port, now, starts } = appsPort();
   let built = 0;
   const a = await hostWorld({
     livenessMs: 30_000,
     dirs: { official, local: join(fixtures, "apps-run", "local") },
     parts: { apps: appsPart },
-    apps: { port, images: { state: async () => ({ state: "missing" as const }), keep: async () => undefined, commit: async (_app, sha) => sha ?? "a".repeat(40), image: async (_app, sha) => ({ image: `example.test/dash@sha256:${String(++built).repeat(64).slice(0, 64)}`, sha: sha ?? "a".repeat(40) }) } },
+    apps: { port, images: appsImages(async (_app, sha) => ({ image: `example.test/dash@sha256:${String(++built).repeat(64).slice(0, 64)}`, sha: sha ?? "a".repeat(40) })) },
   });
   h = a;
   a.vault.put("apps/dash/DASH_SALT", "salt-value");
@@ -45,8 +32,9 @@ test("a deploy cut off before its verdict is settled by one resume: routed once 
   const mod = async (sql: string, params: unknown[] = []) => (await a.db.owner.pool.query(sql.replaceAll("<m>", '"mod_apps_platform"'), params)).rows;
   const r = await a.core.writes.moduleWrite(a.ws, { module: "apps-platform", agent: "app-maintainer", authority: "external", key: "first", connection: "apps", tool: "app_deploy", args: { name: "dash" } });
   expect(r.kind).toBe("ok");
-  const [spec] = specs;
-  if (!spec) throw new Error("nothing started");
+  const [first] = starts;
+  if (!first) throw new Error("nothing started");
+  const spec = first.spec;
 
   let n = 0;
   const tick = async () => {
@@ -73,7 +61,7 @@ test("a deploy cut off before its verdict is settled by one resume: routed once 
   await tick();
   await Bun.sleep(300);
   expect(await resumes()).toHaveLength(1);
-  expect(specs).toHaveLength(2);
+  expect(starts).toHaveLength(2);
 
   // Generation 3 never answers healthy: generation 2, kept by the launcher, serves again.
   await cutOff(3);
@@ -83,7 +71,7 @@ test("a deploy cut off before its verdict is settled by one resume: routed once 
   expect(await states()).toEqual(["1 healthy", "2 healthy", "3 failed"]);
   expect(await a.q("select address, gen from core.apps where workspace_id = $1 and name = 'dash'", [a.ws])).toEqual([{ address: "10.232.0.2:8080", gen: 2 }]);
   expect(now.get("dash")).toMatchObject({ gen: 2, healthy: true });
-  expect(specs).toHaveLength(3);
+  expect(starts).toHaveLength(3);
 
   // Generation 4 was cut off after the launcher stopped generation 2 for it, before its own container existed: 2 comes back.
   await mod("insert into <m>.deploys (app, gen, image, sha, kind, state, prev_gen, at) values ('dash', 4, $1, $2, 'deploy', 'starting', 2, now() - interval '10 minutes')", [`example.test/dash@sha256:${"4".repeat(64)}`, "b".repeat(40)]);

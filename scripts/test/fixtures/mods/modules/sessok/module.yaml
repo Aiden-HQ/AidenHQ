@@ -1,9 +1,0 @@
-name: sessok
-description: a profile-session agent holding the session role, on an engine that takes live input and reaches its tools as code
-roles:
-  requests: [ kernel.session ]
-providers:
-  engine:
-    - { kind: live, bin: bin/engine, live_input: true, box: true, state: task, tools: code }
-agents:
-  s: { name: S, title: T, description: A fixture agent., profile: session, roles: [ kernel.session ], engine: live }

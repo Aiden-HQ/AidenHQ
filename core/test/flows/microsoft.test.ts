@@ -66,7 +66,7 @@ test("a search reads Graph with the connection's credential and answers the mapp
   expect(path(get!)).toBe("/v1.0/me/messages");
 }, 60_000);
 
-test("a new mail goes out in one sendMail call, signed, to exactly the given recipients", async () => {
+test("a new mail goes out in one sendMail call, signed, to exactly the given recipients; an empty cc stays an empty list", async () => {
   m = fresh();
   m.vendor.state.answer = () => ({ status: 202 });
   const sent = await send(m, { to: ["ann@example.test"], subject: "Plan", body: "See you at five." });
@@ -80,13 +80,8 @@ test("a new mail goes out in one sendMail call, signed, to exactly the given rec
   expect(body.saveToSentItems).toBe(true);
   // The mail source skips Sent Items entries carrying this header as the agent's own sends.
   expect((body.message as { internetMessageHeaders?: { name: string; value: string }[] }).internetMessageHeaders?.find((x) => x.name === "X-AidenHQ-Token")?.value).toMatch(/^[0-9a-f]{32}$/);
-}, 60_000);
-
-test("an explicitly empty cc goes out as an empty list", async () => {
-  m = fresh();
-  m.vendor.state.answer = () => ({ status: 202 });
-  const sent = await send(m, { to: ["ann@example.test"], cc: [], subject: "Plan", body: "Hi." });
-  expect((json(sent) as { message: { ccRecipients: unknown } }).message.ccRecipients).toEqual([]);
+  // An explicitly empty cc goes out as an empty list too.
+  expect((json(await send(m, { to: ["ann@example.test"], cc: [], subject: "Plan", body: "Hi." })) as { message: { ccRecipients: unknown } }).message.ccRecipients).toEqual([]);
 }, 60_000);
 
 test("a reply-all carries the call's own recipients, cc included, in one replyAll call", async () => {

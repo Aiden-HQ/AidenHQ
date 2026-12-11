@@ -15,8 +15,8 @@ cite them) for any change under `core/` that touches them; the other areas are `
   reclaims, retries and contract successors and dies with a relaunch. No vendor credential ever enters a box. A token that
   does not verify is a 401. A verified token whose session is over (an old generation, a stopped box, a record the box would
   refuse) is a terminal 410 `sandbox_ended`; one whose work item has no live run now is a 503 (the reconciler decides). A record the box would refuse also stops the current generation as a `fault`,
-  fenced by the token's id and generation. Enforced by: `core/test/flows/identity.test.ts`, `core/test/flows/sandbox-gateway.test.ts`,
-  `core/test/flows/codex-steer.test.ts`.
+  fenced by the token's id and generation. Enforced by: `core/test/flows/identity.test.ts`, `core/test/flows/gateway-box.test.ts`,
+  `core/test/flows/box-run.test.ts`.
 - **[R:core.box-no-credentials]** No vendor credential ever enters a box: repos arrive as kernel-made bundles, reads go
   through granted read tools, and writes go through write tools (`code.push`; `code.publish` for a branch an agent run
   uploaded as a bundle), where the kernel pushes what the session left. The exceptions. A box's `gh` (legacy parity): per call it is handed the code
@@ -41,7 +41,7 @@ cite them) for any change under `core/` that touches them; the other areas are `
   A CI runner (the launcher's `runner` kind) is handed one org's one-hour runner registration token, minted by the kernel as the
   owner, as a file copied into the fresh container before it starts and deleted by its entrypoint before it registers: never in
   argv, env, a label or a mount, and never to a box (legacy ci-runner parity).
-  Enforced by: `core/test/flows/sandbox-gateway.test.ts`, `core/test/flows/code-push.test.ts`, `core/test/sandbox/runner.test.ts`, `core/test/sandbox/launcher-runner.test.ts`,
+  Enforced by: `core/test/flows/gateway-box.test.ts`, `core/test/flows/code-push.test.ts`, `core/test/sandbox/runner.test.ts`, `core/test/sandbox/launcher-runner.test.ts`,
   `core/test/flows/claude-argv.test.ts`, `core/test/flows/plan-session.test.ts`, `core/test/sandbox/launcher.test.ts`,
   `core/image/claude-check.ts`, `core/modules/design/test/design.test.ts`. See ADR 0022.
 - **[R:core.repo-declares-computer]** A repo's coding environment and evidence are declared in its own
