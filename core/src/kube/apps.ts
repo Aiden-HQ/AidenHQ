@@ -7,7 +7,7 @@ import { chmodSync, mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { LABEL } from "../../launcher/protocol.ts";
 import type { AppRun, AppSpec, AppStatus } from "../../launcher/protocol.ts";
-import { podName, Problem, RuntimeFailed, type Box, type HostedApps, type LaunchInputs, type Placement } from "../../launcher/runtime.ts";
+import { podName, Problem, RuntimeFailed, type Box, type Apps, type LaunchInputs, type Placement } from "../../launcher/runtime.ts";
 import type { KubeClient, Obj } from "./client.ts";
 import { COMPONENT_LABEL, APP_LABEL, APP_PREFIX, APP_ROLE, DATA_CLAIM, DATA_ROOT, NAME_LABEL, OWNER, OWNER_LABEL, PART_LABEL, ROLE_LABEL, RUN_ANNOTATION, WANT_ANNOTATION, dnsLabel } from "./names.ts";
 import { boxImage, containerOf, keptLabels, owned, placed } from "./pods.ts";
@@ -44,7 +44,7 @@ export const appFolder = (id: string) => `apps/${dnsLabel(id)}`;
 
 const httpProbe = (url: string) => fetch(url, { redirect: "manual", signal: AbortSignal.timeout(2000) }).then((r) => (void r.body?.cancel(), r.ok), () => false);
 
-export function kubeApps(k: KubeClient, o: AppsOpts): HostedApps & { boxes(id?: string): Promise<Box[]>; deployment(name: string): Promise<Obj | undefined>; stop(name: string): Promise<void>; remove(name: string): Promise<void>; podOf(name: string): Promise<string | undefined> } {
+export function kubeApps(k: KubeClient, o: AppsOpts): Apps & { boxes(id?: string): Promise<Box[]>; deployment(name: string): Promise<Obj | undefined>; stop(name: string): Promise<void>; remove(name: string): Promise<void>; podOf(name: string): Promise<string | undefined> } {
   const root = o.dataRoot ?? DATA_ROOT;
   const probe = o.probe ?? httpProbe;
   const known = new Map<string, string>();

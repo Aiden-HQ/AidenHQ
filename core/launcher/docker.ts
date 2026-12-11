@@ -24,6 +24,9 @@ export function exec(cmd: string, args: string[], o: { timeoutMs?: number; max?:
 
 export const docker = (args: string[], o: { timeoutMs?: number; max?: number; stdin?: number } = {}) => exec("docker", args, o);
 
+// A `docker run` may pull its image first.
+export const RUN_MS = 10 * 60_000;
+
 /** An image Docker has, pulled first when it doesn't; a failed pull is `onFail`'s error, given Docker's stderr. */
 export async function ensureImage(image: string, timeoutMs: number, onFail: (stderr: string) => Error): Promise<void> {
   if ((await docker(["image", "inspect", image])).exitCode === 0) return;
