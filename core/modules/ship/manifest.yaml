@@ -58,8 +58,13 @@ settings:
 provides: [publish_facts]
 migrations: true
 # Event receipts: the log keeps 14 days, so a position is never delivered again after that.
+# A closed PR's rows go 90 days after it closed (`closed_at`, null while it is open or handed back: a hand-back is kept so a reopen can read it).
 retention:
   - { table: deliveries, time_column: at, days: 21 }
+  - { table: adoptions, time_column: closed_at, days: 90 }
+  - { table: fixes, time_column: closed_at, days: 90 }
+  - { table: repairs, time_column: closed_at, days: 90 }
+  - { table: asks, time_column: closed_at, days: 90 }
 legacy_import:
   files: [data/modules/ship/ship/state.json]
 worker: { entry: src/worker.ts }

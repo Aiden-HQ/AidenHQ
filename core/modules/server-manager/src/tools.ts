@@ -47,6 +47,10 @@ async function bounded<T>(ms: number, what: string, fn: () => Promise<T>): Promi
 /** One machine's share of what is left of the call's budget, never more than two minutes and never less than ten seconds. */
 const shareOf = (ctx: HostApi, machinesLeft: number): number => Math.max(10_000, Math.min(120_000, (ctx.call.deadline() - Date.now() - 10_000) / Math.max(1, machinesLeft)));
 
+/** What one scheduled refresh is given: its `apt-get update` bound. A due pass takes as many machines as fit what is left of the call and leaves the rest due for the next pass. */
+const REFRESH_MS = 120_000;
+const fitsRefresh = (ctx: HostApi): boolean => ctx.call.deadline() - Date.now() - 10_000 >= REFRESH_MS;
+
 /** One machine's live check, recorded as its status row. Failure is a result, never a throw. */
 async function checkOne(ctx: HostApi, m: Machine, refresh: boolean): Promise<Row> {
   const r = ok(await svc(ctx, "POST", "/check", { name: m.name, refresh }), `checking ${m.name}`);
@@ -175,18 +179,18 @@ const due = async (_input: unknown, ctx: HostApi): Promise<Row> => {
   const items: Row[] = [];
   const notes: string[] = [];
   const listed = f.machines.filter((m) => m.enabled);
-  for (const [i, m] of listed.entries()) {
+  for (const m of listed) {
     await db.markSeen(q, m.name);
     const slot = dueFor(m, now, f.timeZone, await db.slotsOf(q, m.name));
     const inWin = inWindow(m.quiet_start, m.quiet_end, now, f.timeZone);
     // A security slot already checked while the window was shut stays due, and is not checked again until the window opens.
     const waiting = slot ? await db.slotWaiting(q, slot) : false;
-    const claimed = slot && !(waiting && !inWin) ? await (waiting ? db.resumeSlot(q, slot) : db.startSlot(q, slot)) : false;
+    const claimed = slot && !(waiting && !inWin) && fitsRefresh(ctx) ? await (waiting ? db.resumeSlot(q, slot) : db.startSlot(q, slot)) : false;
     if (slot && claimed) {
       const prior = (await db.allStatus(q)).find((e) => e.machine === m.name)?.row.state;
       let r: Row;
       try {
-        r = await bounded(shareOf(ctx, listed.length - i), `the scheduled check of ${m.name}`, () => checkOne(ctx, m, true));
+        r = await bounded(REFRESH_MS, `the scheduled check of ${m.name}`, () => checkOne(ctx, m, true));
       } catch (e) {
         // One server's slow or failing refresh does not stop the fleet or strand its slot: the slot is released and tried again next tick.
         await db.releaseSlot(q, slot);

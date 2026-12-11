@@ -43,9 +43,9 @@ export async function markPinned(q: Query, machine: string): Promise<void> {
   await q(`update status set row = jsonb_set(row - 'fingerprint', '{state}', '"ok"'), checked_at = now() where machine = $1`, [machine]);
 }
 
-/** Drops the rows of machines the settings no longer list, so a removed machine is not shown. */
+/** Drops the records of machines the settings no longer list, so a removed machine is not shown and a re-added one starts fresh (its quiet start applies again). */
 export async function retireStatus(q: Query, listed: string[]): Promise<void> {
-  await q("delete from status where not (machine = any($1))", [listed]);
+  for (const table of ["status", "seen", "reboots"]) await q(`delete from ${table} where not (machine = any($1))`, [listed]);
 }
 
 export async function markSeen(q: Query, machine: string): Promise<void> {

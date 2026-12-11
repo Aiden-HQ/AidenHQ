@@ -7,7 +7,7 @@
 import { createHash } from "node:crypto";
 import { gunzipSync } from "node:zlib";
 import { isMap, text, z, type HostApi } from "@aidenhq/core-sdk";
-import { record } from "./record.ts";
+import { record, writePass } from "./record.ts";
 import { findingId, kindOf, MAX_FINDINGS, parseResult } from "./result.ts";
 import { seedState } from "./seed.ts";
 
@@ -49,7 +49,7 @@ async function targetsOf(ctx: HostApi): Promise<Target[]> {
 async function maybeStart(ctx: HostApi): Promise<void> {
   const due = async (q: Query) => (await q(`select 1 where not exists (select 1 from rounds where recorded_at is null) and not exists (select 1 from rounds where started_at > now() - interval '${EVERY_HOURS} hours')`)).rowCount > 0;
   if (!(await due(ctx.db.query))) return;
-  const failed = async (why: string) => void (await ctx.db.query("insert into passes (finished_at, written, failure, notes) values (null, 0, $1, '{}')", [why.slice(0, 500)]));
+  const failed = async (why: string) => void (await writePass(ctx.db.query, { finishedAt: null, written: 0, failure: why.slice(0, 500), notes: [] }));
   let targets: Target[];
   let heads: z.infer<typeof Heads>;
   try {
@@ -216,7 +216,7 @@ export function merge(parts: { scan: Pick<Scan, "target" | "anchor"> & { also?: 
 async function failRound(ctx: HostApi, round: number, failure: string, notes: string[]): Promise<{ round: number; written: number; failure: string; notes: number }> {
   await ctx.db.tx(async ({ query }) => {
     if ((await query("select 1 from rounds where id = $1 and recorded_at is null for update", [round])).rowCount === 0) return;
-    await query("insert into passes (finished_at, written, failure, notes) values (null, 0, $1, $2)", [failure.slice(0, 500), notes.slice(0, 100)]);
+    await writePass(query, { finishedAt: null, written: 0, failure: failure.slice(0, 500), notes });
     await query("update rounds set recorded_at = now() where id = $1", [round]);
   });
   return { round, written: 0, failure, notes: notes.length };

@@ -210,20 +210,22 @@ async function store(ctx: HostApi, repo: string, number: number, head: string, b
   // Stored last: a failure above leaves no row, so a retry still owes the check run (a stored verdict reads as already posted).
   await ctx.db.query(
     `insert into verdicts (repo, number, head, binding, mode, conclusion, reason, title, uncovered, covers, summary) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
-     on conflict (repo, number, binding) do update set mode = excluded.mode, conclusion = excluded.conclusion, reason = excluded.reason, title = excluded.title, uncovered = excluded.uncovered, covers = excluded.covers, summary = excluded.summary, at = now()`,
+     on conflict (repo, number, binding) do update set mode = excluded.mode, conclusion = excluded.conclusion, reason = excluded.reason, title = excluded.title, uncovered = excluded.uncovered, covers = excluded.covers, summary = excluded.summary, at = now(), superseded_at = null`,
     [repo, number, head, binding, set.mode, v.conclusion, v.reason, v.title, `{${v.uncovered.join(",")}}`, JSON.stringify(covers), v.summary],
   );
+  // The PR's other verdicts are replaced by this one: retention drops them after a while.
+  await ctx.db.query("update verdicts set superseded_at = now() where repo = $1 and number = $2 and binding <> $3 and superseded_at is null", [repo, number, binding]);
   return effects;
 }
 
 type Own = { number: number; binding: string; reason: string };
 /** The check run on one merge group's commit: each member PR must hold a current pass at its queued head. */
 async function groupCheck(ctx: HostApi, g: { group_sha: string; repo: string; prs: unknown }, position: string, own?: Own): Promise<CallEffect[]> {
-  const set = repoSetting((await readSetting(ctx)).value, g.repo);
+  const setting = await readSetting(ctx);
+  const set = repoSetting(setting.value, g.repo);
   if (!set?.enabled) return [];
   const members = z.array(z.object({ number: z.number(), head: z.string() })).parse(g.prs);
   const states = [];
-  const setting = await readSetting(ctx);
   for (const m of members) {
     // A member counts only while it still stands as the verdict says: live head, reviews, target and settings.
     const pr = await gh.pr(ctx, g.repo, m.number);
@@ -438,10 +440,10 @@ const DISMISS_MESSAGE = "AidenHQ's approval check can't carry this approval to t
 
 /** The dismissal made from live facts: only approvals the current failing verdict at that head still lists. */
 async function dismissNow(ctx: HostApi, repo: string, number: number, head: string, requested: number[], position: string): Promise<CallEffect[]> {
-  const set = repoSetting((await readSetting(ctx)).value, repo);
+  const setting = await readSetting(ctx);
+  const set = repoSetting(setting.value, repo);
   if (set?.enabled !== true || set.mode !== "enforce") return [];
   // The failure must still be the PR's current verdict: bound to its live head, reviews, target and settings.
-  const setting = await readSetting(ctx);
   const pr = await gh.pr(ctx, repo, number);
   if (pr.state !== "OPEN" || pr.head !== head) return [];
   const { binding } = await bindingOf(ctx, pr, repo, number, await gh.reviews(ctx, repo, number), setting.rev);

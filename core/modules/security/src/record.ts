@@ -144,6 +144,12 @@ async function zerowire(q: Query, rows: ScanResult["zerowire"]): Promise<number>
   return written;
 }
 
+/** Writes a pass; the one before it is then replaced (`superseded_at`, which retention reads), so the latest always stays. */
+export async function writePass(q: Query, p: { finishedAt: string | Date | null; written: number; failure: string | null; notes: string[] }): Promise<void> {
+  const id = (await q("insert into passes (finished_at, written, failure, notes) values ($1, $2, $3, $4) returning id", [p.finishedAt, p.written, p.failure, p.notes.slice(0, 100)])).rows[0]?.id;
+  await q("update passes set superseded_at = now() where id < $1 and superseded_at is null", [id]);
+}
+
 export type Recorded = { written: number; failure: string | null; plan: Plan };
 
 /** Settles a pass against what is held, writes it and records the pass; one transaction, so a failed write changes nothing. */
@@ -158,6 +164,6 @@ export async function record(q: Query, result: ScanResult, now: Date): Promise<R
   await expireVerdicts(q, now);
   await purgeResolved(q, now);
   const notes = [...(plan.stale ? [plan.stale] : []), ...plan.skipped.map((s) => s.why), ...plan.unverified.map((u) => `${u.target}: ${u.why}`)];
-  await q("insert into passes (finished_at, written, failure, notes) values ($1, $2, $3, $4)", [result.finishedAt, written, plan.failure, notes.slice(0, 100)]);
+  await writePass(q, { finishedAt: result.finishedAt, written, failure: plan.failure, notes });
   return { written, failure: plan.failure, plan };
 }

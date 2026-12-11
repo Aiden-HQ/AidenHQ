@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { moduleRetention } from "../../../src/modhost/index.ts";
 import { sharedWorld } from "../../../test/shared-world.ts";
 import { handled, resetShipWorld, shipWorld, type ShipWorld } from "./world.ts";
 
@@ -53,6 +54,34 @@ test("a member removing the ship label hands the PR back: its fix tasks end, a r
   // A fresh hand-off adopts it as a new generation.
   await feed(h, event("pull_request.labeled", { number: 9, label: "ship", actor: "maya" }));
   expect(await state(h)).toEqual({ state: "active", generation: 2 });
+});
+
+test("retention: a PR closed 90 days ago is gone with its rows; an open one, a handed-back one and a recently closed one stay, and a reopen clears the mark", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  await h.facts({ checks: { state: "red", failing: 1 } });
+  const pool = h.db.owner.pool;
+  const prs = [9, 10, 11, 12];
+  for (const n of prs) {
+    await feed(h, event("pull_request.labeled", { number: n, label: "ship", actor: "maya" }));
+    await pool.query("insert into mod_ship.fixes (marker, repo, number, head, generation, task) values ($1, 'acme/api', $2, 'h1', 1, $3)", [`ship:fix:${n}`, n, `t${n}`]);
+    await pool.query("insert into mod_ship.repairs (repo, number, head, generation, check_id, hash, base, base_ref, plan, phase) values ('acme/api', $1, 'h1', 1, 'c', 'h', 'b', 'main', '{}', 'done')", [n]);
+    await pool.query("insert into mod_ship.asks (repo, number, head, kind) values ('acme/api', $1, 'h1', 'rerun') on conflict do nothing", [n]);
+  }
+  // 9 closed; 10 handed back; 11 stays open; 12 closed and reopened.
+  await feed(h, event("pull_request.closed", { number: 9 }), event("pull_request.unlabeled", { number: 10, label: "ship", actor: "maya" }), event("pull_request.closed", { number: 12 }));
+  expect((await pool.query("select number from mod_ship.adoptions where closed_at is not null order by number")).rows).toEqual([{ number: 9 }, { number: 12 }]);
+  await feed(h, event("pull_request.reopened", { number: 12 }));
+  expect((await pool.query("select (select count(*)::int from mod_ship.adoptions where closed_at is not null) + (select count(*)::int from mod_ship.fixes where number = 12 and closed_at is not null) as n")).rows).toEqual([{ n: 1 }]);
+  await feed(h, event("pull_request.closed", { number: 12 }));
+  // A fix that ended long ago on a PR still open stays: a reopen of its task finds it.
+  await pool.query("update mod_ship.fixes set ended = true, ended_at = now() - interval '200 days' where number = 11");
+  const later = new Date(Date.now() + 91 * 86_400_000);
+  await moduleRetention(h.host, new Date(Date.now() + 60 * 86_400_000));
+  expect((await pool.query("select distinct number from mod_ship.adoptions order by number")).rows.map((r) => r.number)).toEqual([9, 10, 11, 12]);
+  await moduleRetention(h.host, later);
+  const left = async (t: string) => (await pool.query(`select distinct number from mod_ship.${t} order by number`)).rows.map((r) => r.number);
+  for (const t of ["adoptions", "fixes", "repairs", "asks"]) expect(await left(t)).toEqual([10, 11]);
 });
 
 test("a task's own PR is not handed back by a label removal", async () => {

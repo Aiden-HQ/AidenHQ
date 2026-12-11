@@ -170,6 +170,7 @@ async function adopt(q: Query, e: Ev, n: number, via: string, by: string | null,
   // A new hand-off tries again each code-made write a wait may have come from; the head's one re-run stays spent, and so does a
   // landed fork review (the head has been reviewed).
   await q("delete from asks where repo = $1 and number = $2 and kind <> 'rerun' and not (kind = 'fork_review' and landed)", [e.repo.toLowerCase(), n]);
+  await setClosed(q, e.repo.toLowerCase(), n, false);
 }
 
 /** A member's hand-off, judged on the PR as the code host reads it (a label or comment event says nothing of a fork, and its author
@@ -205,6 +206,11 @@ async function watch(q: Query, e: Ev, n: number, fleet: boolean): Promise<Effect
   return [];
 }
 
+/** A PR's rows become prunable 90 days after its adoption closes (`closed_at`, manifest `retention`), unless it was handed back; an adopted or reopened PR keeps them. */
+async function setClosed(q: Query, repo: string, n: number, closed: boolean): Promise<void> {
+  for (const table of ["adoptions", "fixes", "repairs", "asks"]) await q(`update ${table} set closed_at = ${closed ? "coalesce(closed_at, now())" : "null"} where repo = $1 and number = $2`, [repo, n]);
+}
+
 type CloseHow = "merged" | "closed" | "handed back";
 const CLOSE_WORDS: Record<CloseHow, string> = { merged: "merged", closed: "closed without being merged", "handed back": "handed back" };
 
@@ -212,6 +218,7 @@ const CLOSE_WORDS: Record<CloseHow, string> = { merged: "merged", closed: "close
  *  never woken to close its own. By marker, so a fix whose task Ship has not heard of yet ends too. The task that opened the
  *  PR is told what the close means (no effect closes another agent's task). */
 async function closeFixes(q: Query, e: Ev, repo: string, n: number, how: CloseHow): Promise<Effect[]> {
+  if (how !== "handed back") await setClosed(q, repo, n, true);
   await q("update adoptions set next_at = null, wait_code = null, wait_why = null, wait_key = null, wait_since = null where repo = $1 and number = $2", [repo, n]);
   const { rows } = await q("update fixes set ended = true, ended_at = now() where repo = $1 and number = $2 and not ended returning marker", [repo, n]);
   const markers = rows.map((r) => String(r.marker)).sort();
@@ -328,7 +335,10 @@ async function onPr(q: Query, rd: Reads, e: Ev, n: number, cfg: Cfg, at?: string
       break;
     case "pull_request.reopened":
       // A PR handed back stays handed back across a close and reopen: only a fresh hand-off takes it again.
-      if (row?.state === "closed" && !row.handed_back) await q("update adoptions set state = 'active' where repo = $1 and number = $2", [repo, n]);
+      if (row?.state === "closed" && !row.handed_back) {
+        await q("update adoptions set state = 'active' where repo = $1 and number = $2", [repo, n]);
+        await setClosed(q, repo, n, false);
+      }
       break;
     default:
   }
