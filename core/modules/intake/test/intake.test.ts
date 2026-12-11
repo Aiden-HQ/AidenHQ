@@ -358,7 +358,7 @@ test("the agent's outcomes: a filed task becomes the conversation's, an answered
   const items = await tool(h, "intake_items", {});
   expect(items.ok).toMatchObject({ items: [expect.objectContaining({ item: "google_workspace:i1", conversation: "gmail:t1" })], done: true });
   // An owner task is the agent's words; Intake files it, once, under the item's own key with what it came from.
-  expect(await tool(h, "intake_decide", { decisions: [{ item: "google_workspace:i1", outcome: "owner" }] })).toEqual({ error: expect.stringContaining("gives the task's title and body") });
+  expect((await tool(h, "intake_decide", { decisions: [{ item: "google_workspace:i1", outcome: "owner" }] })).ok).toMatchObject({ decided: 0, refused: [{ item: "google_workspace:i1", why: expect.stringContaining("gives the task's title and body") }] });
   expect(await tool(h, "intake_decide", { decisions: [{ item: "google_workspace:i1", outcome: "owner", kind: "needs-response", title: "Reply to Dana: sign-off", body: "Dana asks you to sign off." }] })).toEqual({ ok: { decided: 1, already: [], unknown: [] } });
   expect(await ops(h, "google_workspace:i1")).toEqual([expect.objectContaining({ op: "create", owner: true, title: "Reply to Dana: sign-off", markers: ["source:gmail:t1"], evidence: { origin: { connection: "google_workspace", account: "owner@example.com", resource: "owner@example.com", thread: "t1", message: "i1", at: T0 }, conv: "gmail:t1", key: "google_workspace|author|dana@acme.com", author: "dana@acme.com", account: "owner@example.com" } })]);
   expect((await tool(h, "intake_decide", { decisions: [{ item: "google_workspace:i1", outcome: "nothing" }, { item: "nope", outcome: "nothing" }] })).ok).toMatchObject({ decided: 0, already: ["google_workspace:i1"], unknown: ["nope"] });
@@ -403,7 +403,7 @@ test("an alert is keyed by the item's conversation: one an hour, held back unles
   const alert = (item: string, over: Record<string, unknown> = {}) => tool(h as HostWorld, "intake_decide", { decisions: [{ item, outcome: "alert", text: "Prod is down, Dana needs a call", ...over }] }, run);
   for (const n of ["a", "b", "c", "d"]) await seedItem(h, `slack:${n}`, ev(n), "slack:C1:1700.1");
   // An alert gives its text.
-  expect(await alert("slack:a", { text: " " })).toEqual({ error: expect.stringContaining("one-line text") });
+  expect((await alert("slack:a", { text: " " })).ok).toMatchObject({ decided: 0, refused: [{ item: "slack:a", why: expect.stringContaining("one-line text") }] });
   // An hour-old alert of the conversation holds a later message back, whatever key a model would have made.
   await sql(h, "insert into intake.alerts (conv, item, at) values ('slack:C1:1700.1', 'slack:first', now() - interval '10 minutes')");
   expect(await alert("slack:a")).toEqual({ ok: { decided: 1, already: [], unknown: [], quiet: ["slack:a"] } });
@@ -474,13 +474,50 @@ test("addressing facts decide where an ask of the owner can be filed: a big grou
   expect(await sql(h, "select outcome from intake.items where id = 'slack:big'")).toEqual([{ outcome: "nothing" }]);
   // The kind is typed and stored as the task's label.
   for (const i of ["named", "chan", "dm", "unsized", "small"]) expect(await ops(h, `slack:${i}`)).toEqual([expect.objectContaining({ op: "create", owner: true, labels: ["needs-response"] })]);
-  expect((await tool(h, "intake_decide", { decisions: [{ item: "slack:x", outcome: "owner", kind: "urgent", title: "t", body: "b" }] })).error).toContain("kind is needs-response or todo");
-  // A todo is the owner's own promise: someone else's message is refused as one, the owner's own is filed.
+  // A todo is the owner's own promise: an owner task's label is set from whose message it is, whatever kind is passed.
   await seedItem(h, "slack:promise", slack("C0SOME:1796675806.000100", { ...A, conversation: "direct" }, { resource: "C0SOME" }), "slack:C0SOME:1796675806.000100");
   await seedItem(h, "slack:mine", slack("C0SOME:1796675807.000100", { ...A, conversation: "channel" }, { resource: "C0SOME", from_owner: true, author: "U_OWNER" }), "slack:C0SOME:1796675807.000100");
   const todo = { kind: "todo", title: "Send the deck", body: "You promised the deck." };
-  expect((await tool(h, "intake_decide", { decisions: [{ item: "slack:promise", outcome: "owner", ...todo }, { item: "slack:mine", outcome: "owner", ...todo }] })).ok).toMatchObject({ decided: 1, refused: [{ item: "slack:promise", why: expect.stringContaining("the owner's own promise") }] });
+  expect((await tool(h, "intake_decide", { decisions: [{ item: "slack:promise", outcome: "owner", ...todo }, { item: "slack:mine", outcome: "owner", title: "Send the deck", body: "You promised the deck." }] })).ok).toMatchObject({ decided: 2 });
+  expect(await ops(h, "slack:promise")).toEqual([expect.objectContaining({ labels: ["needs-response"] })]);
   expect(await ops(h, "slack:mine")).toEqual([expect.objectContaining({ labels: ["todo"] })]);
+}, 60_000);
+
+test("a malformed decision comes back refused with why and the rest stand; a malformed call is refused, never a delivery left unknown", async () => {
+  h = await fresh();
+  const ev = (id: string, over: Record<string, unknown> = {}) => ({ connection: "slack", resource: "D4", id: `D4:${id}`, kind: "message", author: "U_DANA", parties: ["U_DANA"], at: T0, ...over });
+  for (const n of ["a", "b", "c"]) await seedItem(h, `slack:${n}`, ev(n), `slack:D4:${n}`);
+  await seedItem(h, "slack:mine", ev("mine", { author: "U_OWNER", from_owner: true }), "slack:D4:mine");
+  const r = (await tool(h, "intake_decide", { decisions: [
+    // A promise made to the owner sent as an owner task: refused, saying which outcome carries it.
+    { item: "slack:a", outcome: "owner", title: "Dana: the numbers", waiting: [{ title: "Dana: the numbers" }] },
+    { item: "slack:b", outcome: "owner", title: "Reply to Dana" },
+    { item: "slack:c", outcome: "waiting", waiting: [{ title: "Dana: the numbers by Friday" }] },
+    // The owner's own ask of Dana: Dana owes it, the one other person in the DM.
+    { item: "slack:mine", outcome: "waiting", waiting: [{ title: "Dana: the deck" }] },
+  ] })).ok;
+  expect(r).toMatchObject({ decided: 2, refused: [
+    { item: "slack:a", why: expect.stringContaining("waiting entries go with outcome waiting") },
+    { item: "slack:b", why: expect.stringContaining("title and body") },
+  ] });
+  for (const i of ["c", "mine"]) expect(await ops(h, `slack:${i}`)).toEqual([expect.objectContaining({ op: "create", labels: ["waiting-on"], evidence: expect.objectContaining({ counterparty: { address: "U_DANA" }, action: expect.stringContaining("Dana:") }) })]);
+  // The owner owes nothing they wait on.
+  await seedItem(h, "slack:self", ev("self", { author: "U_OWNER", from_owner: true }), "slack:D4:self");
+  expect((await tool(h, "intake_decide", { decisions: [{ item: "slack:self", outcome: "waiting", waiting: [{ title: "The deck", party: "U_OWNER" }] }] })).ok).toMatchObject({ decided: 0, refused: [{ item: "slack:self", why: expect.stringContaining("owes nothing") }] });
+  // A party given blank is refused, never taken for the author.
+  await seedItem(h, "slack:blank", ev("blank"), "slack:D4:blank");
+  expect((await tool(h, "intake_decide", { decisions: [{ item: "slack:blank", outcome: "waiting", waiting: [{ title: "Someone: the deck", party: " " }] }] })).ok).toMatchObject({ decided: 0, refused: [{ item: "slack:blank", why: expect.stringContaining("party, when given") }] });
+  // The owner writing again after their own promise leaves it a promise: only an ask of the owner is answered by their later word.
+  await seedItem(h, "slack:vow", ev("1796000001.000100", { author: "U_OWNER", from_owner: true, thread: "t9" }), "slack:D4:t9");
+  await seedItem(h, "slack:later", ev("1796000009.000100", { author: "U_OWNER", from_owner: true, thread: "t9" }), "slack:D4:t9");
+  const listed = (await tool(h, "intake_items", {})).ok as { items: { item: string; answered?: boolean }[] };
+  expect(listed.items.find((i) => i.item === "slack:vow")).toEqual(expect.not.objectContaining({ answered: true }));
+  expect(listed.items.some((i) => i.item === "slack:vow")).toBe(true);
+  expect((await tool(h, "intake_decide", { decisions: [{ item: "slack:vow", outcome: "owner", title: "Send Dana the deck", body: "You promised Dana the deck." }] })).ok).toMatchObject({ decided: 1 });
+  expect(await ops(h, "slack:vow")).toEqual([expect.objectContaining({ labels: ["todo"] })]);
+  // A call with no decisions at all is refused with why: the kernel reads a refusal, not a delivery it cannot see.
+  const bare = await h.host.workers.invoke("intake", "tool:intake.intake_decide", { decisions: [] }, 20_000, { bound: { connection: "intake", account: "default" }, ref: run() as never });
+  expect(bare).toMatchObject({ error: "refused", why: expect.stringContaining("decisions is required") });
 }, 60_000);
 
 test("only the owner's own later reply answers an ask: a bot's post in the thread does not", async () => {

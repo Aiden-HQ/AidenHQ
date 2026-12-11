@@ -56,6 +56,10 @@ beforeAll(() => {
       msg("C7", "public", at("2026-11-28", 90), "U6", { thread: at("2026-11-28"), text: "reply" }),
       // C5's wide channel: a task filed from its gated first message is no cover once the gate would have refused it.
       msg("C5", "public", at("2026-11-24", 90), "U6", { thread: at("2026-11-24"), text: "reply" }),
+      // D4: the owner's own promise, filed as a todo; and the owner's later chatter there, filed as nothing.
+      msg("D4", "im", at("2026-11-29"), "U4", { text: "can you send it" }),
+      msg("D4", "im", at("2026-11-29", 5), OWNER, { text: "will send it tomorrow" }),
+      msg("D4", "im", at("2026-11-29", 60), OWNER, { text: "nice weather" }),
     ]
       .concat([
         task(1, { created: D + 60, closed: D + 7200, markers: [`source:slack:C2:${ts(D)}`] }),
@@ -64,6 +68,7 @@ beforeAll(() => {
         task(5, { created: at("2026-11-27", 30), closed: null, markers: [`source:slack:pin:C6:${ts(at("2026-11-27"))}`] }),
         task(6, { labels: ["waiting-on"], created: at("2026-11-28", 30), closed: null, markers: [`source:slack:C7:${ts(at("2026-11-28"))}`] }),
         task(4, { created: at("2026-11-24", 30), closed: null, markers: [`source:slack:C5:${ts(at("2026-11-24"))}`] }),
+        task(7, { labels: ["todo"], created: at("2026-11-29", 6), closed: null, markers: [`source:slack:D4:${ts(at("2026-11-29", 5))}`] }),
       ])
       .join("\n"),
   );
@@ -93,6 +98,16 @@ test("recorded filings split into owner tasks and waiting-on tasks", () => {
   expect([dm?.today, dm?.todayOwner, dm?.todayWaiting]).toEqual([true, false, true]);
   const c2 = all.get(`C2:${ts(D)}`);
   expect([c2?.today, c2?.todayOwner, c2?.todayWaiting]).toEqual([true, true, false]);
+});
+
+test("the owner's own messages are items of their own stratum: a todo filed from one is that message's, never the asker's", () => {
+  const all = items();
+  const promise = all.get(`D4:${ts(at("2026-11-29", 5))}`);
+  expect([promise?.fromOwner, promise?.stratum, promise?.todayTodo, promise?.todayOwner, promise?.gated]).toEqual([true, "owner-filed", true, false, false]);
+  expect([all.get(`D4:${ts(at("2026-11-29", 60))}`)?.stratum, all.get(`D4:${ts(at("2026-11-29", 60))}`)?.todayTodo]).toEqual(["owner", false]);
+  // The ask before it filed nothing: the task is the owner's promise.
+  expect(all.get(`D4:${ts(at("2026-11-29"))}`)?.today).toBe(false);
+  expect(all.get(`C1:${ts(root + 600)}`)?.fromOwner).toBe(true);
 });
 
 test("a channel's size is the people seen writing: a small channel's quiet message is not gated, and the unsized gate still refuses it", () => {
@@ -149,6 +164,18 @@ test("promises score against the waiting outcome, and the old scoring keeps the 
   expect(out(row({ asked: true, fast: true, covered: true, arm: P(false, false, false, true) }), "before_fix")).toBe("fn");
 });
 
+test("the owner's promises score against a todo and the owner's asks against waiting, on the owner's rows only", () => {
+  const mine = (o: Partial<Row> & { arm?: Pred | undefined }) => row({ fromOwner: true, ...o });
+  expect(out(mine({ ownerPromised: true, arm: { ...P(false), todo: true } }), "todo")).toBe("tp");
+  expect(out(mine({ ownerPromised: true, arm: P(false) }), "todo")).toBe("fn");
+  expect(out(mine({ arm: { ...P(false), todo: true } }), "todo")).toBe("fp");
+  expect(out(mine({ ownerAsked: true, arm: P(false, true) }), "owner_waiting")).toBe("tp");
+  expect(out(mine({ arm: P(false, true) }), "owner_waiting")).toBe("fp");
+  // Each scoring reads its own rows: the owner's never count as asks or promises made to them, and the others' never as todos.
+  for (const m of ["needs_task", "waiting", "before_fix"] as const) expect(out(mine({ ownerPromised: true, arm: P(true, true) }), m)).toBeUndefined();
+  expect(out(row({ promised: true, arm: { ...P(false), todo: true } }), "todo")).toBeUndefined();
+});
+
 test("rates come weighted and unweighted, and a heavy item is listed with its bootstrap interval fixed per run", () => {
   const rows = [
     row({ id: "h", stratum: "heavy", weight: 200, asked: true, arm: P(false) }),
@@ -190,11 +217,11 @@ test("a model arm is covered only by a task whose own message that arm would hav
 });
 
 test("a policy's predictions: the gate takes only owner tasks, never waiting", () => {
-  const i = { today: true, todayOwner: true, todayWaiting: true, gated: true, gatedUnsized: true, covered: true, coveredGate: false, coveredGateUnsized: true } as Item;
+  const i = { today: true, todayOwner: true, todayWaiting: true, todayTodo: false, gated: true, gatedUnsized: true, covered: true, coveredGate: false, coveredGateUnsized: true } as Item;
   const p = predsOf(i, { today: { owner: true, waiting: true }, facts: { owner: true, waiting: false } }, (which) => which === "today");
-  expect(p["today_gate"]).toEqual({ owner: false, waiting: true, any_filing: false, covered: false });
-  expect(p["model_facts_gate"]).toEqual({ owner: false, waiting: false, any_filing: false, covered: false });
-  expect(p["model_today"]).toEqual({ owner: true, waiting: true, any_filing: true, covered: true });
+  expect(p["today_gate"]).toEqual({ owner: false, waiting: true, any_filing: false, covered: false, todo: false });
+  expect(p["model_facts_gate"]).toEqual({ owner: false, waiting: false, any_filing: false, covered: false, todo: false });
+  expect(p["model_today"]).toEqual({ owner: true, waiting: true, any_filing: true, covered: true, todo: false });
   expect(p["today_gate_unsized"]?.covered).toBe(true);
   expect(predsOf(i)["model_today"]).toBeUndefined();
 });
