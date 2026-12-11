@@ -42,9 +42,9 @@ export function boardPorts(core: Pick<World["core"], "store" | "settings" | "bil
   };
 }
 
-/** The owner MCP's ports as a world with no module host has them: no modules, no connections, no pages; the rest throws if reached. */
+/** The owner MCP's ports as a world with no module host has them: no pages; the rest throws if reached. */
 export function mcpParts(): McpPorts {
-  return { modules: stub<McpPorts["modules"]>("modules", { list: async () => [] }), connect: { tiles: async () => [] }, pages: stub<McpPorts["pages"]>("pages", { pages: () => [] }), appSessions: stub("appSessions") };
+  return { pages: stub<McpPorts["pages"]>("pages", { pages: () => [] }), appSessions: stub("appSessions") };
 }
 
 /** Connections' parts as a world with no module host has them: nothing added, the GitHub App unread; the rest throws if reached. */

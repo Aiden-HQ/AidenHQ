@@ -9,7 +9,6 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style>
 /*kit:css*/
-  .wrap { width: 100%; max-width: 1360px; display: grid; gap: 14px; }
   .sc { --ctl: 400px; --hue: #4f6bed; }
   .sc.h2 { --hue: #14a37f; } .sc.h3 { --hue: #d9822b; } .sc.h4 { --hue: #c2437a; } .sc.h5 { --hue: #8a5cf5; } .sc.h6 { --hue: #1f9bd1; } .sc.h7 { --hue: #5b6577; }
   .sc .top { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 6px 14px; padding: 14px 20px; background: color-mix(in srgb, var(--hue) 7%, var(--color-background-secondary, transparent)); border-bottom: 1px solid var(--line); box-shadow: inset 3px 0 0 var(--hue); }
@@ -19,12 +18,6 @@
   .body { padding: 0 20px 6px; }
   .srow { display: grid; grid-template-columns: 200px minmax(0, 1fr) var(--ctl); gap: 6px 24px; align-items: center; padding: 10px 0; border-top: 1px solid color-mix(in srgb, var(--line) 60%, transparent); }
   .srow:first-child { border-top: 0; }
-  .st { font-weight: 560; font-size: 13.5px; }
-  .sd { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; min-width: 0; color: var(--soft); font-size: 13px; line-height: 1.45; }
-  .sd code { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; padding: 0 4px; border-radius: 4px; background: color-mix(in srgb, var(--line) 22%, transparent); color: var(--color-text-primary, CanvasText); }
-  .ctl { width: var(--ctl); min-width: 0; }
-  .ctl .seg { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); width: 100%; padding: 3px; gap: 3px; border-radius: 8px; }
-  .ctl .seg button { height: 30px; padding: 0 6px; font-size: 13px; border-radius: 6px; overflow: hidden; text-overflow: ellipsis; }
   .ctl input[type=text], .ctl input[type=time] { height: 32px; }
   .ctl textarea { width: 100%; font: inherit; line-height: 1.45; min-height: 84px; padding: 6px 8px; border-radius: 6px; border: 1px solid var(--line); background: var(--color-background-primary, Canvas); color: inherit; resize: vertical; }
   .day { display: grid; grid-template-columns: 92px minmax(0, 1fr); gap: 8px; align-items: center; }

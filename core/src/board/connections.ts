@@ -158,14 +158,14 @@ const activeProvider = async (settings: Pick<Settings, "read">, ws: WorkspaceId)
  * connected, the sources are the connected connections, and reach is the connected ones among `reach` (the
  * owner-channel connections).
  */
-export function connectionStatusPort(store: Store, settings: Pick<Settings, "read">, o: { reach?: (ws: WorkspaceId) => string[] } = {}): StatusPort {
+export function connectionStatusPort(store: Store, settings: Pick<Settings, "read">, o: { reach?: (ws: WorkspaceId) => { connection: string; title: string }[] } = {}): StatusPort {
   return {
     async facts(ws): Promise<StatusFacts> {
       const { rows } = await store.pool.query("select name, status from core.connections where workspace_id = $1", [ws]);
       const on = rows.filter((r) => r.status === "connected").map((r) => z.string().parse(r.name));
       const model = on.includes(await activeProvider(settings, ws));
-      const transports = (o.reach?.(ws) ?? []).filter((n) => on.includes(n));
-      return { model: { ready: model, state: model ? "ready" : "auth" }, reach: { set: transports.length > 0, transports }, connected: on.filter((n) => !isProvider(n)) };
+      const channels = (o.reach?.(ws) ?? []).filter((c) => on.includes(c.connection));
+      return { model: { ready: model, state: model ? "ready" : "auth" }, reach: { set: channels.length > 0, transports: channels.map((c) => c.connection), channels }, connected: on.filter((n) => !isProvider(n)) };
     },
   };
 }
@@ -283,6 +283,8 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
       module: decl?.module ?? "",
       title: decl?.title ?? j.name,
       kind: decl?.kind ?? "connection",
+      status: j.row.status,
+      optional: decl?.optional === true,
       view: shown,
       account: j.row.account,
       // A suggestion the owner dismissed stays gone (only a line with a `key` can be dismissed).

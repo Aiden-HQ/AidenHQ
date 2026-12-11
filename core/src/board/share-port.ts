@@ -4,6 +4,7 @@ import type { SharePort } from "./modules.ts";
 import { refuse, type Refusal } from "../kinds/index.ts";
 import type { ModuleHost } from "../modhost/index.ts";
 import type { Writes } from "../writes/index.ts";
+import { refusalOf } from "./route.ts";
 
 // The Board's Share of a local module (docs/design/sharing.md), wired where the library hub and the GitHub module are named: the
 // preview is the hub's `share_preview` (the kernel reads the pinned module and scans it) and the GitHub module's `publish_tip` (where it
@@ -49,9 +50,7 @@ export function sharePort(m: ModuleHost, writes: Pick<Writes, "ownerWriteOnce">)
       // The same preview is the same write, so a second press settles on the first's outcome.
       const key = `share:${createHash("sha256").update(JSON.stringify([a.module, a.repo, a.ref, a.source, a.base, a.digest])).digest("hex")}`;
       const r = await writes.ownerWriteOnce(ws, { connection: "github", tool: "publish_module", args: { repo: a.repo, ref: a.ref, base: a.base, source: x.sha, module: a.module, files: x.files.map((f) => ({ path: f.path, text: f.text })) }, user, key });
-      if (r.kind === "refused") return refuse(r.code, r.why);
-      if (r.kind === "failed") return refuse("publish_failed", r.error.slice(0, 300));
-      if (r.kind === "unknown") return refuse("delivery_unknown", `GitHub may or may not hold the share: look at ${a.repo} before saving again`);
+      if (r.kind !== "ok") return refusalOf(r, `GitHub may or may not hold the share: look at ${a.repo} before saving again`);
       return { commit: /"oid"\s*:\s*"([0-9a-f]{40})"/.exec(JSON.stringify(r.result))?.[1] ?? null };
     },
   };
