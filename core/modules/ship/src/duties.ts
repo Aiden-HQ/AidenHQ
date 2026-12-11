@@ -95,17 +95,19 @@ async function quiet(q: Query, ctx: HostApi, position: string, cfg: Cfg, halt: H
     `select repo, number, author, draft, to_json(activity) #>> '{}' as activity, (extract(epoch from now() - activity) * 1000)::float8 as quiet_ms,
        to_json(nudged_at) #>> '{}' as nudged_at, (extract(epoch from now() - nudged_at) * 1000)::float8 as nudged_ms, nudge_head,
        (extract(epoch from now() - closing_at) * 1000)::float8 as closing_ms, (extract(epoch from now() - close_by) * 1000)::float8 as overdue_ms
-     from watched order by activity`,
+     from watched order by checked_at nulls first, activity`,
   );
   let full = false;
   let count = 0;
   const out = await each(ctx, "quiet PR", rows.map((r) => Watched.parse(r)), async (w) => {
     const out: Effect[] = [];
+    const where = [w.repo, w.number];
+    // Every row the scan reaches moves to the back of the next scan, so one this pass could not act on (or only read) never starves the rest.
+    await q("update watched set checked_at = now() where repo = $1 and number = $2", where);
     const days = effective(cfg.raw, w.repo, cfg.fleet);
     if (!days?.enabled || days.quiet_pr_days === null) return out;
     const window = days.quiet_pr_days * 86_400_000 * (w.draft ? 2 : 1);
     const pr = { repo: w.repo, number: w.number };
-    const where = [w.repo, w.number];
     // A close asked for on an earlier day that never landed (refused, or the reminder never reached GitHub): remind again.
     if (w.closing_ms !== null) {
       if (w.closing_ms < DAILY_MS) return out;
