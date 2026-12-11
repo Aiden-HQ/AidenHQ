@@ -29,7 +29,8 @@ accepted:
   # Owner approval 2026-11-20 (Alpine openssl Highs in caddy 2.11.9 and grafana 13.3): dropped 2026-11-29 once both images upgrade their Alpine packages — grafana in #2178, caddy in #2177.
   # npm 12.2.3 (core/image) and 11.21.3 (core/modules/ci/runner), installed on this node stage, bundle tar 7.5.22. Both are the newest npm releases
   # (2026-11-18) and npm main still pins tar ^7.5.22; tar 8 under npm breaks install and pack (tested), and 7.5.24 fixes one id only.
-  # Reachable: npm extracts every package tarball with it. A hostile tarball already runs its install scripts in both images, so these add little.
+  # Reachable: npm extracts every package tarball with it. Where scripts run (the box's npmrc allows them, npm 11 runs them by default) a hostile
+  # package already executes code; an install that blocks scripts is exposed to these extraction bugs, inside the sandbox.
   - { id: GHSA-25mm-r35j-6hgm, image: node:24.23.0-bookworm-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f, expires: 2026-12-19, reason: "tar 7.5.22 bundled in npm; no npm release ships a fixed tar yet" }
   - { id: GHSA-343g-5v7x-x325, image: node:24.23.0-bookworm-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f, expires: 2026-12-19, reason: "tar 7.5.22 bundled in npm; no npm release ships a fixed tar yet" }
   - { id: GHSA-3wwj-8j6r-q339, image: node:24.23.0-bookworm-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f, expires: 2026-12-19, reason: "tar 7.5.22 bundled in npm; no npm release ships a fixed tar yet" }
