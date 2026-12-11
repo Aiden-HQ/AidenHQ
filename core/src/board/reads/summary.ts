@@ -2,17 +2,14 @@ import { randomUUID } from "node:crypto";
 import { fence } from "@aidenhq/core-sdk/fence";
 import { z } from "zod";
 import type { WorkspaceId } from "../../kinds/index.ts";
-import { ModelError, modelCall, Turn, type Models, type Receipt, type TurnRequest } from "../../models/index.ts";
-import { releaseUnstarted, stampGeneration } from "../../policy/index.ts";
+import { keyedTurn, unfenced, type Models, type TurnRequest } from "../../models/index.ts";
 import type { Store } from "../../store/index.ts";
 import { ApprovalSummary, type Explanation } from "../contract.ts";
-import type { SearchPorts } from "../search.ts";
+import { SUMMARY_TIMEOUT_MS, SUMMARY_TOKENS, type SearchPorts } from "../search.ts";
 
 /** What a card's summary needs: the one model provider and the keyed spend reservation the search summaries already use. */
 export type SummaryDeps = { models: Models; billing: SearchPorts["billing"] };
 
-const SUMMARY_TOKENS = 600;
-const SUMMARY_TIMEOUT_MS = 60_000;
 const RETRY_AFTER_MS = 5 * 60_000;
 const PART_MAX = 300;
 const INPUT_MAX = 18_000;
@@ -76,9 +73,8 @@ function validSummary(s: ApprovalSummary, x: Explanation): boolean {
 
 /** The answer as a summary, or undefined when it is not one of the agreed shape. */
 function answerOf(text: string): ApprovalSummary | undefined {
-  const bare = text.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/, "$1");
   try {
-    const parsed = ApprovalSummary.safeParse(JSON.parse(bare));
+    const parsed = ApprovalSummary.safeParse(JSON.parse(unfenced(text)));
     return parsed.success ? { why: squash(parsed.data.why), what: squash(parsed.data.what), needed: squash(parsed.data.needed) } : undefined;
   } catch {
     return undefined;
@@ -106,8 +102,6 @@ function summaryRequest(models: Models, x: Explanation): TurnRequest | undefined
   return { model: pick.model, effort: pick.effort, instructions: SUMMARY_INSTRUCTIONS, input: [{ role: "user", content: fence(data, "the approval request") }], tools: [], affinity: "approval-summary", maxOutput: SUMMARY_TOKENS };
 }
 
-const zero = (model: string): Receipt => ({ model, tokens: { input: 0, cached: 0, output: 0 }, costUsd: 0 });
-
 async function write(store: Store, ws: WorkspaceId, id: string, s: ApprovalSummary, state: string, retryAfter?: string): Promise<void> {
   await store.tx((tx) => tx.query("update core.writes set summary = $3 where workspace_id = $1 and id = $2", [ws, id, JSON.stringify({ ...s, as: state, ...(retryAfter ? { retryAfter } : {}) })]));
 }
@@ -121,35 +115,16 @@ async function generate(store: Store, ws: WorkspaceId, x: Explanation, d: Summar
     await rememberFallback();
     return neutral;
   }
-  const est = d.models.estimateUsd(req, 0.05);
   const key = `approval-summary:${x.id}:${randomUUID()}`;
-  const held = await store.tx((tx) => d.billing.reserveKeyed(tx, ws, { key, component: "approval-summary", estimateUsd: est.usd }));
-  if ("kind" in held || !held.fresh) {
+  // A refusal, a key already held or a failed call shows neutral words; keyedTurn has settled the call or kept its reservation.
+  const out = await keyedTurn({ store, ...d }, ws, { key, component: "approval-summary", request: req, roomUsd: 0.05, timeoutMs: SUMMARY_TIMEOUT_MS });
+  const answer = "turn" in out && out.turn.kind === "final" ? answerOf(out.turn.text) : undefined;
+  if (!answer || !validSummary(answer, x)) {
     await rememberFallback();
     return neutral;
   }
-  let receipt: Receipt | undefined;
-  try {
-    const out = await modelCall(d.models, { ...req, maxOutput: est.maxOutput }, {
-      stamp: (id, gen) => store.tx((tx) => stampGeneration(tx, ws, id, gen)),
-      release: (id, call) => store.tx((tx) => releaseUnstarted(tx, ws, id, call)),
-    })(AbortSignal.timeout(SUMMARY_TIMEOUT_MS), key, held.id);
-    receipt = out.receipt;
-    await store.tx((tx) => d.billing.settleKeyed(tx, ws, key, out.receipt));
-    const turn = Turn.parse(out.value);
-    const answer = turn.kind === "final" ? answerOf(turn.text) : undefined;
-    if (!answer || !validSummary(answer, x)) {
-      await rememberFallback();
-      return neutral;
-    }
-    await write(store, ws, x.id, answer, state);
-    return answer;
-  } catch (e) {
-    // A call proven not to have reached the provider costs nothing; any other failure keeps its reservation for the reconciler.
-    if (e instanceof ModelError && e.unsent) await store.tx((tx) => d.billing.settleKeyed(tx, ws, key, receipt ?? zero(req.model)));
-    await rememberFallback();
-    return neutral;
-  }
+  await write(store, ws, x.id, answer, state);
+  return answer;
 }
 
 /** The write's cached summary, or one generated now and stored; two views of one write share one call. */
