@@ -38,7 +38,8 @@ export function maskSecrets(text: string): string {
     const value = m[1] ?? "";
     const start = assigned.lastIndex - value.length;
     word.lastIndex = assigned.lastIndex;
-    if (value.includes(MASK) || isReference(value)) continue;
+    // A value only partly masked (a token inside a longer password) is masked whole.
+    if (value.replace(/^(["'`])(.*)\1$/, "$2") === MASK || isReference(value)) continue;
     const q = /^["'`]/.test(value) ? value.charAt(0) : "";
     done += `${out.slice(from, start)}${q}${MASK}${q}`;
     from = assigned.lastIndex;

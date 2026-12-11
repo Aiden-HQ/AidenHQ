@@ -363,7 +363,7 @@ const VENDOR_TOKENS: RegExp[] = [
   /\bsk-(?:proj-)?[A-Za-z0-9_-]{32,}/g,
   /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{30,}/g,
   /\bgithub_pat_[A-Za-z0-9_]{50,}/g,
-  /\bxox[abprs]-[A-Za-z0-9-]{10,}/g,
+  /\bxox[abprs]-[A-Za-z0-9_-]{10,}/g,
   /\bxapp-[A-Za-z0-9-]{10,}/g,
   /\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/g,
   /\bAIza[A-Za-z0-9_-]{35}(?![A-Za-z0-9_-])/g,

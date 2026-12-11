@@ -82,3 +82,14 @@ test("every vendor token shape is masked in owner text and memory (host-metrics 
 test("memory also masks the shorter legacy shapes", () => {
   for (const token of [`ghp_${repeatTo("a1B2", 24)}`, `sk-${repeatTo("abc1", 20)}`, `github_pat_${repeatTo("ab_1", 24)}`, `ahq_${repeatTo("Ab9x", 20)}`]) expect(redact(`x ${token} y`)).toBe("x [secret] y");
 });
+
+test("a password holding a token is masked whole", () => {
+  const token = VENDOR_TOKEN_SAMPLES.find((t) => t.startsWith("ahq")) ?? "";
+  expect(maskSecrets(`password: "pre-${token}-post"`)).toBe(`password: "${MASK}"`);
+});
+
+test("a Slack token with an underscore is masked whole in owner text and memory", () => {
+  const token = `xoxb-${repeatTo("1234567890ab_", 30)}`;
+  expect(maskSecrets(`x ${token} y`)).toBe(`x ${MASK} y`);
+  expect(redact(`x ${token} y`)).toBe("x [secret] y");
+});
