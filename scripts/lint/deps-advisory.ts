@@ -4,9 +4,9 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { bestVersion, cmpVersion, fetchRetry, getJson, readExceptions, DAY } from "../../core/modules/ci/template/.github/supply-chain/best-version.ts";
+import { cmpVersion, fetchRetry, getJson, versions, DAY } from "../../core/modules/ci/template/.github/supply-chain/best-version.ts";
 import { parseBunLock } from "../../core/modules/ci/template/.github/supply-chain/npm-age.ts";
-import { scanFile, wanted } from "../../core/modules/ci/template/.github/supply-chain/pins.ts";
+import { scanFile, wanted, type Pin } from "../../core/modules/ci/template/.github/supply-chain/pins.ts";
 
 const repo = fileURLToPath(new URL("../../", import.meta.url));
 const tracked = execFileSync("git", ["ls-files", "-z"], { cwd: repo, encoding: "utf8" }).split("\0").filter(Boolean);
@@ -20,6 +20,22 @@ export function lockPackages(text: string): string[] {
 /** The module and version of each requirement in a go.mod. */
 export function goRequires(text: string): { module: string; version: string }[] {
   return [...text.matchAll(/^\s*(?:require\s+)?([\w.~/-]+\.[\w.~/-]+)\s+(v\d\S*)/gm)].map((m) => ({ module: m[1]!, version: m[2]! }));
+}
+
+const bare = (tag: string) => tag.replace(/^.*?(?=v?\d+(\.\d+)*$)/, ""); // `bun-v1.4.5` is v1.4.5
+
+/** The newest release of a pin at least 7 days old, in the pin's own tag family (a `bun-v` or `v` prefix, a `-trixie-slim` suffix). */
+async function newest(p: Pin, now: number): Promise<string | undefined> {
+  const old = (published: string) => now - Date.parse(published) >= 7 * DAY;
+  if (p.kind === "github-release") {
+    const prefix = /^(.*?)v?\d+(\.\d+)*$/.exec(p.version!)?.[1] ?? "";
+    const tag = new RegExp(`^${prefix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}v?\\d+(\\.\\d+)*$`);
+    const releases: { tag_name: string; published_at: string; prerelease: boolean; draft: boolean }[] = await getJson(`https://api.github.com/repos/${p.package}/releases?per_page=50`);
+    return releases.filter((r) => !r.prerelease && !r.draft && tag.test(r.tag_name) && old(r.published_at)).map((r) => r.tag_name).sort((a, b) => cmpVersion(bare(b), bare(a)))[0];
+  }
+  // A docker tag's family is the tag with its version swapped for a wildcard: 24.23.0-trixie-slim is `*-trixie-slim`.
+  const name = p.kind === "docker" ? `${p.package}:${p.version!.replace(/\d+(\.\d+)*/, "*")}` : p.package;
+  return (await versions(p.kind, name, { now })).filter((v) => old(v.published)).map((v) => v.version).sort((a, b) => cmpVersion(b, a))[0];
 }
 
 async function goNewest(module: string, now: number): Promise<string | undefined> {
@@ -43,13 +59,11 @@ async function main() {
     }
   }
   console.log("Pins with a newer release at least 7 days old:");
-  const exceptions = readExceptions(read(".github/supply-chain-exceptions.yaml"));
   for (const f of tracked.filter((f) => wanted(f))) {
     for (const p of scanFile(f, read(f)).pins.filter((p) => ["docker", "pypi", "npm", "github-release"].includes(p.kind) && p.version)) {
       try {
-        const name = p.kind === "docker" ? `${p.package}:${p.version!.replace(/\d+(\.\d+)*/, "*")}` : p.package; // the tag family: 24.23.0-trixie-slim is `*-trixie-slim`
-        const best = await bestVersion(p.kind, name, { now, exceptions });
-        if (best.version !== p.version && cmpVersion(best.version, p.version!) > 0) console.log(`  ${p.at}: ${p.package} ${p.version} -> ${best.version}`);
+        const best = await newest(p, now);
+        if (best && best !== p.version && cmpVersion(bare(best), bare(p.version!)) > 0) console.log(`  ${p.at}: ${p.package} ${p.version} -> ${best}`);
       } catch (e) { console.log(`  ${p.at}: ${p.package} ${p.version}: not checked (${e instanceof Error ? e.message : e})`); }
     }
   }

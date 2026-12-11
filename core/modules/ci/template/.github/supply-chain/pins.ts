@@ -69,7 +69,7 @@ const APT_SOURCE = /^\s*#\s*apt-source:\s*(.*?)\s*$/;
 function declareSource(text: string, at: string, state: State): void {
   const m = APT_SOURCE.exec(text.split("\n")[0]!);
   if (!m) return;
-  const w = m[1]!.replace(/\s+expires\s+\d{4}-\d{2}-\d{2}$/, "").split(/\s+/); // the optional expiry is the image policy's (scripts/lint/image-policy.ts)
+  const w = m[1]!.split(/\s+/);
   if ((w[0] === "debian" || w[0] === "ubuntu") && w.length === 2) state.sources.push(...distroSources(w[1]!, w[0]));
   else if (/^https?:\/\//.test(w[0]!) && w.length === 3) { state.sources.push(w.join(" ")); state.repo = true; }
   else state.apt.push(`${at}: \`# apt-source: ${m[1]}\` is neither \`<debian|ubuntu> <suite>\` nor \`<repository url> <suite> <component>\``);

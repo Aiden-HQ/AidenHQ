@@ -34,7 +34,8 @@ RUN apt-get update --error-on=any && apt-get upgrade -y --with-new-pkgs && apt-g
 # The one bounded no-pins exception ([R:safety.supply-chain]): trixie marks CVE-2026-92391 and the other curl rows no-DSA,
 # so trixie-security never ships them and only trixie-backports 8.23.0 carries the fix. libcurl3t64-gnutls is transitional
 # there and pulls libcurl4-gnutls, which needs the newer nghttp3/ngtcp2 runtime builds; all six are pinned.
-# apt-source: debian trixie-backports expires 2027-02-28
+# apt-source: debian trixie-backports
+# apt-expires: 2027-02-28
 RUN printf 'deb http://deb.debian.org/debian trixie-backports main\n' > /etc/apt/sources.list.d/trixie-backports.list \
  && apt-get update --error-on=any && apt-get install -y --no-install-recommends \
       libcurl3t64-gnutls=8.23.0-2~bpo13+1 libcurl4-gnutls=8.23.0-2~bpo13+1 \

@@ -1,7 +1,7 @@
 // One security-update policy for the images core ships ([R:safety.supply-chain]): every Dockerfile under core/ that installs OS packages
 // takes the distro's security upgrade at build time, behind the one cache hook a rebuild changes (ARG SECURITY_REFRESH: a new value misses the upgrade layer), and carries no
 // per-package version pin or floor. Two markers say the rest, so no list lives here: `# no-package-manager: <why>` on a final stage with
-// nothing to upgrade (`FROM scratch` needs none), and `# apt-source: <source> expires <YYYY-MM-DD>` above the one pin a distro's no-DSA
+// nothing to upgrade (`FROM scratch` needs none), and `# apt-source: <source>` with `# apt-expires: <YYYY-MM-DD>` above the one pin a distro's no-DSA
 // gap forces (it fails once the date passes: delete the pin). The fake images of core/test are test fixtures: never shipped, so exempt.
 import { type Dirent, readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -44,21 +44,20 @@ test("every shipped image's final stage takes the upgrade, unless it is FROM scr
   }
 });
 
-test("no Dockerfile pins an OS package or checks a version floor, except the one install under an unexpired `# apt-source: <source> expires <date>`", () => {
+test("no Dockerfile pins an OS package or checks a version floor, except the one install under `# apt-source: <source>` with an unexpired `# apt-expires: <date>`", () => {
   const today = new Date().toISOString().slice(0, 10);
   for (const f of dockerfiles) {
     const t = text(f);
     assert.ok(!/dpkg\s+--compare-versions|dpkg-query\s+-W/.test(t), `${f}: a version floor (the security upgrade replaces it)`);
-    let covered = false; // the marker covers the next instruction only
+    let source = false, expires: string | undefined; // the comments right above an instruction cover that instruction only
     for (const l of t.split("\n")) {
-      const marker = /^\s*#\s*apt-source:/.test(l);
-      if (marker) {
-        const expires = /\bexpires (\d{4}-\d{2}-\d{2})\s*$/.exec(l)?.[1];
-        assert.ok(expires !== undefined && expires >= today, `${f}: an apt-source marker needs \`expires <YYYY-MM-DD>\` in the future: the pin it allows is deleted once the distro ships the fix`);
-        covered = true;
-      } else if (!l.trimStart().startsWith("#") && l.trim()) {
+      if (/^\s*#\s*apt-source:/.test(l)) source = true;
+      else if (/^\s*#\s*apt-expires:/.test(l)) expires = /apt-expires:\s*(\d{4}-\d{2}-\d{2})\s*$/.exec(l)?.[1] ?? "";
+      else if (!l.trimStart().startsWith("#") && l.trim()) {
+        const covered = source && expires !== undefined && expires >= today;
+        assert.ok(!source || (expires !== undefined && expires >= today), `${f}: an apt-source marker needs \`# apt-expires: <YYYY-MM-DD>\` in the future above the same install: the pin it allows is deleted once the distro ships the fix`);
         assert.ok(covered || !/\b(?:apt-get\s+(?:-\S+\s+)*install|apk\s+add)\b[^&|;]*\s'?[A-Za-z0-9][A-Za-z0-9.+-]*(?:=|>=)[^\s]/.test(l), `${f}: pins an OS package outside an unexpired apt-source marker: ${l.trim().slice(0, 120)}`);
-        covered = false;
+        source = false; expires = undefined;
       }
     }
   }

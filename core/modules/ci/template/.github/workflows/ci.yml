@@ -36,7 +36,10 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/supply-chain"
           git show "$BASE_SHA:.github/supply-chain/bun.sh" > "$RUNNER_TEMP/supply-chain/bun.sh" 2>/dev/null || cp .github/supply-chain/bun.sh "$RUNNER_TEMP/supply-chain/bun.sh"
-          . "$RUNNER_TEMP/supply-chain/bun.sh" && ensureBun && dirname "$(command -v bun)" >> "$GITHUB_PATH"
+          . "$RUNNER_TEMP/supply-chain/bun.sh" && ensureBun
+          bin=$(dirname "$(command -v bun)")
+          [ -e "$bin/bunx" ] || ln -s bun "$bin/bunx"
+          echo "$bin" >> "$GITHUB_PATH"
       # Everything is pinned, and what this PR adds or bumps (lockfile entries, images, actions, global installs) is 7+ days old or a security exception in
       # .github/supply-chain-exceptions.yaml. The checks come from the base commit, so a PR can't loosen its own; the exceptions file is the head's.
       - name: Supply chain

@@ -56,7 +56,7 @@ function fastCheck(mergeBase: string) {
   }
   if (existsSync(join(root, "node_modules"))) {
     console.log("lint");
-    if (spawnSync("bun", ["run", "--silent", "lint"], { cwd: root, stdio: "inherit" }).status !== 0) failed.push("lint");
+    if (spawnSync("bun", ["run", "--silent", "lint"], { cwd: root, stdio: "inherit", env: { ...process.env, AIDENHQ_BASE: mergeBase } }).status !== 0) failed.push("lint");
   } else console.log("skipped lint: the root dependencies aren't installed");
   if (failed.length) console.error(`failed: ${failed.join(", ")}`);
   process.exitCode = failed.length ? 1 : 0;
