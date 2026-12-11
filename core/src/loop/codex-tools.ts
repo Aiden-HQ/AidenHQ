@@ -281,9 +281,12 @@ export function codexCalls(d: CodexCallsDeps): AgentCalls {
     const { env } = await runEnv(d, a);
     const before = await readState(caller.ws, caller.sandbox);
     env.counters.created = before.created;
-    // The advisor's cap is the run's: each turn's box counts on, from the most any earlier turn of this work item reached.
-    const { rows: turns } = await store.pool.query("select coalesce(max((run_state->>'advice')::int), 0) as n from core.sandboxes where workspace_id = $1 and work_item = $2", [caller.ws, caller.item]);
-    env.counters.advice = Math.max(before.advice, z.number().parse(turns[0]?.n));
+    env.counters.advice = before.advice;
+    // The advisor's cap is the run's: the box of a continued turn (a pause, a markup retry) counts on from the most this attempt's earlier boxes used.
+    if (tool.connection === "core" && tool.tool === "advisor_ask") {
+      const { rows: turns } = await store.pool.query("select coalesce(max((run_state->>'advice')::int), 0) as n from core.sandboxes where workspace_id = $1 and launched_by = $2", [caller.ws, a.attempt]);
+      env.counters.advice = Math.max(before.advice, z.number().parse(turns[0]?.n));
+    }
     // Each call is its own step: a second call is a second action, as a call to legacy's MCP was.
     let r: Awaited<ReturnType<typeof runCall>>;
     try {
