@@ -11,15 +11,19 @@ export const repo = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 /** The canonicals and their copies, relative to the checkout. */
 export const SHARED: Record<string, string[]> = {
   // The new core's check recipes run from their own folder alone (no imports across modules, no node_modules): the approval judge's
-  // and Ship's repair's copies of code review's Responses reader and provider words sit beside their recipes; the computer image's
-  // ui-review (its own build context) holds one too.
-  ...Object.fromEntries(["responses.ts", "provider.ts"].map((f) => [`core/modules/code-review/recipe/${f}`, [`core/modules/approval-carry/recipe/${f}`, `core/modules/ship/recipe/${f}`, `core/image/ui-review/${f}`]])),
+  // and Ship's repair's copies of code review's Responses reader sit beside their recipes; the computer image's ui-review (its own
+  // build context) holds one too.
+  "core/modules/code-review/recipe/responses.ts": ["core/modules/approval-carry/recipe/responses.ts", "core/modules/ship/recipe/responses.ts", "core/image/ui-review/responses.ts"],
   // The engineering rules every agent reads, in the standards skill (agents in other repositories have no product checkout). The
   // only copies of rule text outside docs/conventions-*.md; the rule-ids check skips them.
   ...Object.fromEntries(["code", "design", "core-store", "core-runtime", "core-modules", "core-sandbox"].map((p) => [`docs/conventions-${p}.md`, [`core/modules/engineering/skills/engineering-standards/references/conventions-${p}.md`]])),
   // A stored login's bounded vocabulary (spellings, unwrapping): the kernel's session check reads it by path, and the sign-in
   // job's request guard ships in the computer image (its own build context, so it holds a copy).
   "core/src/text/hidden.ts": ["core/image/ui-review/hidden.ts"],
+  // What design_evidence_put takes: the design module's store and the box's `ui-review put` read one copy.
+  "core/modules/design/src/evidence-limits.ts": ["core/image/ui-review/evidence-limits.ts"],
+  // The live-app write rule: the apps gate's test door and the ui-review guard (its own build context) read one copy.
+  "core/src/text/live-mode.ts": ["core/image/ui-review/live-mode.ts", "core/modules/apps-platform/gate/src/live-mode.ts"],
   // The app CI template installs Bun the way the product does: the same checksummed download (no copy of the pin or the sums elsewhere).
   "ops/lib/bun.sh": ["core/modules/ci/template/.github/supply-chain/bun.sh"],
 };

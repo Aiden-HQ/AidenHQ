@@ -1,12 +1,13 @@
 import { type SourceImpl } from "@aidenhq/core-sdk";
 import { expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { prune } from "../../../src/events/index.ts";
-import { readGolden } from "../../../test/fixtures/compare-mappers.ts";
-import { diffLegacy, EMPTY } from "../../../test/fixtures/golden.ts";
+import { expectedMicrosoft } from "../../../test/fixtures/expected-microsoft.ts";
+import { checkExpected } from "../../../test/fixtures/source-suite.ts";
 import { sourceWorld, tapedHttp, type SourceWorld } from "../../../test/fixtures/source-world.ts";
 import { until } from "../../../test/until.ts";
-import { microsoftSource, retryAfterMs } from "../src/source.ts";
+import { microsoftSource, retryAfterMs, SEND_HEADER } from "../src/source.ts";
 
 // The connect time of every synthetic tape: its mail is dated from here, and its recorded requests carry times from here.
 const AT = new Date("2030-06-01T00:00:00Z");
@@ -65,19 +66,21 @@ test("microsoft: a first connect maps Inbox, Sent Items and OneDrive and posts n
     expect((await scope(s, "drive")).live).toEqual({ kind: "token", token: deltaLink("d2") });
   }), 30_000);
 
-test("microsoft: same input, same events as legacy, except an agent's own send", () =>
+test("microsoft: a Sent Items copy of an agent's outlook_send is skipped, and a repeat changes nothing", () =>
   graph("graph-live", undefined, async (s) => {
+    // S2 in the tape is Sent Items mail carrying the header that outlook_send stamps.
+    const recorded = readFileSync(tape("graph-live"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l) as { key: string; res: { body: string } });
+    const s2 = JSON.parse(recorded.find((r) => r.key.includes("/me/messages/S2?"))!.res.body) as { internetMessageHeaders: { name: string }[] };
+    expect(s2.internetMessageHeaders.map((h) => h.name)).toContain(SEND_HEADER);
     await s.connect();
     await s.settle();
     // The kernel's retention may run at any moment of a pass (its first tick comes with the connect): the log's events carry the
     // kernel's clock, so the pruning of a clock that stands in 2030 leaves what this pass just stored.
     await prune(s.w.core.store, s.w.ws, new Date(s.now().getTime() - 14 * 86_400_000));
-    const legacy = readGolden(join(import.meta.dir, "tapes", "graph-live.legacy.json"));
-    // Legacy skipped an agent's send only when its own ledger knew the token; the port skips any Sent Items message that carries
-    // the send header, as Gmail's source does (the router's echo rule covers the rest). S2 carries the header and no ledger.
-    const echo = `microsoft_365:msg:${hash(MAIL, "S2")}`;
-    expect(legacy.events).toContain(echo);
-    expect(await diffLegacy(s.impl.decl, s, { ...legacy, events: legacy.events.filter((k) => k !== echo) })).toEqual(EMPTY);
+    await checkExpected(s, expectedMicrosoft);
+    const before = await s.events();
+    await s.advance(5 * 60_000);
+    expect(await s.events()).toEqual(before);
   }), 30_000);
 
 test("microsoft: a lost mail delta link restarts from now and the recovery walk announces the mail since its coverage, once", () =>

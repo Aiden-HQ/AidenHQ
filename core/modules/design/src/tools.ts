@@ -2,13 +2,14 @@
 // writes to it. design_pass_start asks for a pass: the subscriber on its `design.pass` event files the task.
 import { repoName, z, type HostApi } from "@aidenhq/core-sdk";
 import { ceiling, DEPTHS, MODES, readApps, type Mode } from "./apps.ts";
+import { PUT_FILES } from "./evidence-limits.ts";
 import { appsOf } from "./subscriber.ts";
 import { finishRun, image, noteIssue, putEvidence, runOf, runs, startRun, stopPass, sweep } from "./store.ts";
 
 const str = z.string().min(1).max(1000);
 export const Inputs = {
   design_run_start: z.object({ target: str, kind: z.enum(["review", "scan", "pass"]), model: str, app: str.optional(), run: str.optional() }),
-  design_evidence_put: z.object({ run: str, files: z.array(z.object({ name: str, data: z.string() })).min(1).max(50) }),
+  design_evidence_put: z.object({ run: str, files: z.array(z.object({ name: str, data: z.string() })).min(1).max(PUT_FILES) }),
   design_run_finish: z.object({ run: str, report: z.record(z.string(), z.unknown()) }),
   design_runs: z.object({ app: str.optional(), limit: z.number().int().min(1).max(200).optional() }),
   design_run: z.object({ run: str }),

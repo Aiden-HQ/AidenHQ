@@ -9,7 +9,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 import { AgentSessionSpec, CodeSessionSpec, type ProgressFact, SessionResult, SessionSpec } from "../../launcher/protocol.ts";
-import { BundleUnavailable, kernelInbox, kernelStream, mcpReady, runAgent, type AgentRunOpts } from "../../image/runner/agent.ts";
+import { mcpReady, runAgent, type AgentRunOpts } from "../../image/runner/agent.ts";
+import { BundleUnavailable } from "../../image/runner/clone.ts";
+import { kernelInbox, kernelStream } from "../../image/runner/kernel.ts";
 import { CODEX_MODEL_CATALOG, codex, codexArgv } from "../../image/runner/harness-codex.ts";
 import { OPENROUTER_PICKS } from "../../src/models/index.ts";
 import { loadSession, saveSession, type Harness, type HarnessOpts, type HarnessResult, type Inbox } from "../../image/runner/harness.ts";
@@ -230,6 +232,37 @@ test("the task's repos are cloned at their default branch, then fetched without 
   expect(o.calls[0]?.prompt).toBe(`(Kernel note: \`acme/demo\` is named in the task and cloned at ${join(other.ws, "acme--demo")}, not ${join(other.ws, "demo")}, which is another repository's or a file.)\n\nFULL`);
   expect(git(join(other.ws, "acme--demo"), "rev-parse", "origin/main")).toBe(git(work, "rev-parse", "HEAD"));
   expect(() => git(join(other.ws, "demo"), "rev-parse", "HEAD")).toThrow();
+});
+
+// One owner of a clone (image/runner/clone.ts): the run's start and `aidenhq clone` leave a workspace in the same state, twice over.
+test("a clone made and refreshed through the CLI and through a run holds the same refs and origin", async () => {
+  const gateway = Bun.serve({ port: 0, fetch: () => {
+    const out = join(tmp, `cli-${Math.random().toString(36).slice(2)}.bundle`);
+    git(bare, "bundle", "create", out, "HEAD", "refs/heads/main");
+    return new Response(Bun.file(out));
+  } });
+  try {
+    const viaRun = box(), viaCli = box();
+    const cli = async () => {
+      const p = Bun.spawn(["bun", join(import.meta.dir, "../../image/runner/clone.ts"), "clone", "acme/demo"], { stdout: "pipe", stderr: "pipe", env: { ...env, AIDENHQ_WORKSPACE: viaCli.ws, AIDENHQ_GATEWAY_URL: `http://127.0.0.1:${gateway.port}`, AIDENHQ_SANDBOX_TOKEN: "tok" } });
+      const [err, code] = await Promise.all([new Response(p.stderr).text(), p.exited]);
+      expect({ code, err }).toEqual({ code: 0, err: "" });
+    };
+    const refs = (ws: string) => ({ origin: git(join(ws, "demo"), "remote", "get-url", "origin"), main: git(join(ws, "demo"), "rev-parse", "refs/remotes/origin/main") });
+    for (const round of [0, 1]) {
+      if (round) {
+        writeFileSync(join(work, "VERSION"), "v2\n");
+        git(work, "commit", "-q", "-am", "moved again");
+        git(work, "push", "-q", bare, "main");
+      }
+      await agentRun(agentSpec({ repos: ["acme/demo"] }), viaRun, fakeHarness().harness);
+      await cli();
+      expect(refs(viaCli.ws)).toEqual(refs(viaRun.ws));
+      expect(refs(viaCli.ws).main).toBe(git(work, "rev-parse", "HEAD"));
+    }
+  } finally {
+    void gateway.stop(true);
+  }
 });
 
 test("a kernel that can't send a bundle now fails the run, and result.json says why", async () => {

@@ -2,7 +2,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { putBytes, PUT_MAX } from "./evidence.ts";
 import { pageOf } from "./guard.ts";
 import type { Motion } from "./types.ts";
 
@@ -75,7 +74,7 @@ export async function recordPages(cdp: string, dir: string, o: { marks?: string 
     t.clip = undefined;
     closing.push(Promise.all([drain(t.session, c), c.close()]).then(() => {
       const bytes = existsSync(c.file) ? statSync(c.file).size : 0, seconds = c.frames / FPS;
-      const fits = bytes > 0 && bytes <= CLIP_BYTES && putBytes("r-xxxxxxxxxxxx-xxxxxxxx", [{ name: "flow-00.webm", data: "A".repeat(Math.ceil(bytes / 3) * 4) }]) <= PUT_MAX;
+      const fits = bytes > 0 && bytes <= CLIP_BYTES;
       if (seconds < MIN_SECONDS || !fits) { rmSync(c.file, { force: true }); return; }
       done.push({ file: c.file.split("/").pop()!, page: c.page, ...(c.flow ? { flow: c.flow } : {}), seconds, bytes, motion: c.motion });
     }));

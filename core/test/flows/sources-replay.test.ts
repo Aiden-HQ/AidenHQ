@@ -1,19 +1,12 @@
-import type { Json } from "@aidenhq/core-sdk";
 import { expect, test } from "bun:test";
 import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
 import { z } from "zod";
-import { read } from "../../src/events/index.ts";
-import { commitPage } from "../../src/sources/index.ts";
-import { openTape, withTape } from "../fixtures/tape.ts";
-import type { Tx } from "../../src/store/index.ts";
-import { sourcesDb, testDecl } from "../fixtures/source-world.ts";
-import { until } from "../until.ts";
+import { openTape, withTape, withToolTape } from "../fixtures/tape.ts";
 import { clean, readCapture, replayCapture, syntheticCapture, type ReplayReport } from "../fixtures/captured-vendor.ts";
-import { compareMappers, counts, isEmpty, tapeFetch, type Output } from "../fixtures/compare-mappers.ts";
-import { runPorted } from "../fixtures/ported-run.ts";
+import { runSourceTape } from "../fixtures/http-tape-run.ts";
 
 const scratch = () => mkdtempSync(join(tmpdir(), "ahq-tape-"));
 
@@ -33,34 +26,23 @@ function vendor() {
 
 const Listed = z.object({ items: z.array(z.object({ id: z.string(), text: z.string(), at: z.string() })), next: z.number().nullable() });
 
-// The mapper pair the comparator is checked with: the "legacy" side reads with `fetch`, the ported side through the
-// kernel's request; both walk the same pages. `drop` and `add` break the ported side on purpose.
-async function legacyMapper(fetchFn: ReturnType<typeof tapeFetch>): Promise<Output> {
-  const rows: Record<string, Json>[] = [];
-  for (let page: number | null = 0; page !== null; ) {
-    const r = Listed.parse(await (await fetchFn(`https://vendor.test/list?page=${page}`, { headers: { authorization: "Bearer legacy-token-0123456789abcdef" } })).json());
-    rows.push(...r.items.map((i) => ({ id: i.id, text: i.text, sent_at: i.at })));
-    page = r.next;
-  }
-  return { tables: { message: { key: ["id"], rows } }, events: rows.map((r) => `demo:${String(r.id)}`) };
-}
-async function portedMapper(request: Req, o: { drop?: string; add?: string } = {}): Promise<Output> {
-  const rows: Record<string, Json>[] = [];
+// The ids a walk of the vendor's list endpoint reads, page by page through `request`.
+async function walk(request: Req): Promise<string[]> {
+  const ids: string[] = [];
   for (let page: number | null = 0; page !== null; ) {
     const res = await request(new URL(`https://vendor.test/list?page=${page}`), { method: "GET", headers: { authorization: "Bearer kernel-token-0123456789abcdef" } });
     const r = Listed.parse(JSON.parse(res.body.toString("utf8")));
-    rows.push(...r.items.filter((i) => i.id !== o.drop).map((i) => ({ id: i.id, text: i.text, sent_at: i.at })));
+    ids.push(...r.items.map((i) => i.id));
     page = r.next;
   }
-  if (o.add) rows.push({ id: o.add, text: "made up", sent_at: "2026-12-03T00:09:00Z" });
-  return { tables: { message: { key: ["id"], rows } }, events: rows.map((r) => `demo:${String(r.id)}`) };
+  return ids;
 }
 
 test("a tape replays what it recorded, keeps no credential and refuses an unrecorded request", async () => {
   const path = join(scratch(), "demo", "day.ndjson.gz");
   const v = vendor();
   const rec = openTape({ record: path });
-  const recorded = await portedMapper(withTape(v.request, rec));
+  const recorded = await walk(withTape(v.request, rec));
   rec.close();
   expect(v.seen).toHaveLength(3);
   const text = gunzipSync(readFileSync(path)).toString("utf8");
@@ -71,9 +53,10 @@ test("a tape replays what it recorded, keeps no credential and refuses an unreco
   // Replayed, no request leaves, and the answers are the recorded ones, page by page.
   const play = openTape({ replay: path });
   const silent = vendor();
-  const replayed = await portedMapper(withTape(silent.request, play));
+  const replayed = await walk(withTape(silent.request, play));
   expect(silent.seen).toHaveLength(0);
-  expect(isEmpty(compareMappers(recorded, replayed))).toBe(true);
+  expect(replayed).toEqual(recorded);
+  expect(recorded).toEqual(["m0", "m1", "m2", "m3", "m4", "m5"]);
   expect(play.unused()).toEqual([]);
   await expect(withTape(silent.request, play)(new URL("https://vendor.test/list?page=9"), { method: "GET", headers: {} })).rejects.toThrow("GET https://vendor.test/list?page=9");
 });
@@ -243,87 +226,97 @@ test("two calls under one key replay in the order they were made", async () => {
   expect((await play(u, { method: "GET", headers: {} })).body.toString()).toBe('{"n":2}');
 });
 
-test("one tape serves the legacy fetch and the kernel's request alike", async () => {
+// An MCP-backed source reads its vendor through its own connection's tools, not the kernel's HTTP request: the tool
+// read is taped beside it, in the same format and with the same masking.
+
+const TOOL_TOKEN = "cursor-0123456789abcdef";
+const TOOL_SECRET = "key-0123456789abcdef-secret";
+
+// A vendor that pages by a cursor token it hands out and answers a page's records in order.
+function toolVendor() {
+  const seen: string[] = [];
+  const read = async (_connection: string, tool: string, args: unknown) => {
+    seen.push(`${tool} ${JSON.stringify(args)}`);
+    const cursor = typeof args === "object" && args !== null && "cursor" in args ? String(args.cursor) : undefined;
+    return cursor === TOOL_TOKEN ? { kind: "ok", result: { issues: [{ id: "b" }] } } : { kind: "ok", result: { issues: [{ id: "a" }], endCursor: TOOL_TOKEN } };
+  };
+  return { seen, read };
+}
+
+const walkTools = async (read: (c: string, t: string, a: unknown) => Promise<unknown>) => {
+  const first = await read("linear", "list_issues", { limit: 50, api_key: TOOL_SECRET });
+  const next = typeof first === "object" && first !== null && "result" in first && typeof first.result === "object" && first.result !== null && "endCursor" in first.result ? first.result.endCursor : undefined;
+  return [first, await read("linear", "list_issues", { limit: 50, api_key: TOOL_SECRET, cursor: next })];
+};
+
+test("a tool read records without its credentials and replays with no vendor", async () => {
   const path = join(scratch(), "t.ndjson");
+  const live = toolVendor();
   const rec = openTape({ record: path });
-  await portedMapper(withTape(vendor().request, rec));
+  const recorded = await walkTools(withToolTape(live.read, rec));
   rec.close();
-  const legacy = await legacyMapper(tapeFetch(openTape({ replay: path })));
-  const ported = await portedMapper(withTape(vendor().request, openTape({ replay: path })));
-  expect(compareMappers(legacy, ported)).toEqual({ tables: {}, events: { missing: [], extra: [] } });
+  expect(readFileSync(path, "utf8")).not.toContain(TOOL_SECRET);
+  const replay = openTape({ replay: path });
+  const none = toolVendor();
+  const replayed = await walkTools(withToolTape(none.read, replay));
+  expect(none.seen).toEqual([]);
+  expect(JSON.stringify(replayed[1])).toBe(JSON.stringify(recorded[1]));
+  expect(replay.unused()).toEqual([]);
 });
 
-test("the mapper comparison catches an omitted row", async () => {
+test("an unrecorded read fails, naming it", async () => {
   const path = join(scratch(), "t.ndjson");
   const rec = openTape({ record: path });
-  await portedMapper(withTape(vendor().request, rec));
+  await withToolTape(toolVendor().read, rec)("linear", "list_issues", { limit: 50 });
   rec.close();
-  const legacy = await legacyMapper(tapeFetch(openTape({ replay: path })));
-  const dropped = compareMappers(legacy, await portedMapper(withTape(vendor().request, openTape({ replay: path })), { drop: "m3" }));
-  expect(dropped.tables.message?.missing).toEqual(['["m3"]']);
-  expect(dropped.events.missing).toEqual(["demo:m3"]);
-  const added = compareMappers(legacy, await portedMapper(withTape(vendor().request, openTape({ replay: path })), { add: "m9" }));
-  expect(added.tables.message?.extra).toEqual(['["m9"]']);
-  expect(added.events.extra).toEqual(["demo:m9"]);
-  // A changed vendor column is named with both values.
-  const changed = compareMappers(legacy, { ...legacy, tables: { message: { key: ["id"], rows: (legacy.tables.message?.rows ?? []).map((r) => (r.id === "m1" ? { ...r, text: "edited" } : r)) } } });
-  expect(changed.tables.message?.differing).toEqual([{ key: '["m1"]', column: "text", legacy: "hello 1", ported: "edited" }]);
-  // A second row under one key is named, even when the last one matches.
-  const rows = legacy.tables.message?.rows ?? [];
-  const doubled = compareMappers(legacy, { ...legacy, tables: { message: { key: ["id"], rows: [{ ...rows[0], text: "other" }, ...rows] } } });
-  expect(doubled.tables.message?.duplicates).toEqual(['ported:["m0"]']);
-  // A port that keys the table differently is named, even when every row still lines up.
-  const rekeyed = compareMappers(legacy, { ...legacy, tables: { message: { key: ["id", "text"], rows } } });
-  expect(rekeyed.tables.message?.key).toEqual({ legacy: ["id"], ported: ["id", "text"] });
+  await expect(withToolTape(toolVendor().read, openTape({ replay: path }))("linear", "list_projects", {})).rejects.toThrow(/tool linear\.list_projects/);
 });
 
-// Two page transactions: the second waits on the first's head lock, so its rows and events can never land behind a reader
-// that checkpointed between them. A subscription reading positions and an app reading `seq` both see every row.
-test("late commit is seen by a checkpointed reader", async () => {
-  const w = await sourcesDb();
-  try {
-    const decl = await w.apply(testDecl());
-    await w.db.store.pool.query("insert into core.source_accounts (workspace_id, source, account, live_since) values ($1, 'test', 'acct', now() - interval '1 hour')", [w.ws]);
-    const key = { source: "test", connection: "test", account: "acct", scope: "c1" };
-    const msg = (ts: string) => ({ at: new Date().toISOString(), table: "message", row: { channel_id: "c1", ts, text: `t ${ts}`, sent_at: new Date().toISOString() } });
-    const commit = (tx: Tx, ts: string) => commitPage(tx, w.ws, key, { items: [msg(ts)], done: true }, { kind: "webhook" }, { decl, attests: false, writes: () => true, now: new Date() });
-    const reader = { position: 0n, seq: 0n, seen: [] as string[], rows: [] as string[] };
-    const catchUp = async () => {
-      const r = await w.db.store.tx((tx) => read(tx, w.ws, reader.position, { limit: 100 }));
-      for (const e of r.rows) {
-        reader.position = e.position;
-        reader.seen.push(e.sourceId);
-      }
-      for (const row of (await w.db.owner.pool.query("select ts, seq from src_test.message where seq > $1 order by seq", [reader.seq])).rows) {
-        reader.seq = BigInt(String(row.seq));
-        reader.rows.push(String(row.ts));
-      }
-    };
-    const a = await w.db.store.pool.connect();
-    const b = await w.db.store.pool.connect();
-    try {
-      await a.query("begin");
-      await commit(a, "slow");
-      await b.query("begin");
-      const pid = (await b.query("select pg_backend_pid() as pid")).rows[0]?.pid;
-      const late = commit(b, "fast");
-      await until("the second page waits on the head lock", async () => (await w.db.owner.pool.query("select wait_event_type from pg_stat_activity where pid = $1", [pid])).rows[0]?.wait_event_type === "Lock");
-      await catchUp();
-      expect(reader.seen).toEqual([]);
-      await a.query("commit");
-      await late;
-      await catchUp();
-      await b.query("commit");
-      await catchUp();
-    } finally {
-      a.release();
-      b.release();
-    }
-    expect(reader.seen.map((id) => decodeURIComponent(id.split("/")[1] ?? "").split("/").at(-1))).toEqual(["slow", "fast"]);
-    expect(reader.rows).toEqual(["slow", "fast"]);
-  } finally {
-    await w.close();
-  }
+test("a credential a vendor echoes is masked in the recorded answer", async () => {
+  const path = join(scratch(), "t.ndjson");
+  const rec = openTape({ record: path });
+  const echo = async (_c: string, _t: string, args: unknown) => ({ kind: "failed", error: `bad request ${JSON.stringify(args)}` });
+  await withToolTape(echo, rec)("linear", "list_issues", { limit: 1, api_key: TOOL_SECRET });
+  rec.close();
+  expect(readFileSync(path, "utf8")).not.toContain(TOOL_SECRET);
+});
+
+// Two scopes read concurrently; the recording had `issues` finish before `changelog` read what it stored. A replay answers at once,
+// so `changelog` can ask first: replayed in order it waits for its turn, and gets the answer recorded for it, not `issues`'.
+test("an in-order replay holds a call until the calls recorded before it were asked", async () => {
+  const path = join(scratch(), "jira.tools.ndjson");
+  const rec = openTape({ record: path });
+  const live = withToolTape(async (_c, tool, args) => ({ tool, args }), rec);
+  for (const [tool, n] of [["search", 1], ["search", 2], ["changelog", 1]] as const) await live("jira", tool, { n });
+  rec.close();
+
+  const order: string[] = [];
+  const play = withToolTape(async () => {
+    throw new Error("no live read");
+  }, openTape({ replay: path, inOrder: true }));
+  const ask = async (tool: string, n: number) => void order.push(`${tool}${n}:${JSON.stringify(await play("jira", tool, { n }))}`);
+  // The later-recorded read is asked first.
+  await Promise.all([ask("changelog", 1), ask("search", 1).then(() => ask("search", 2))]);
+  expect(order.map((o) => o.split(":")[0])).toEqual(["search1", "search2", "changelog1"]);
+
+  // Without the order, the same race answers the later read first.
+  const loose = withToolTape(async () => {
+    throw new Error("no live read");
+  }, openTape({ replay: path }));
+  const got: string[] = [];
+  await Promise.all([loose("jira", "changelog", { n: 1 }).then(() => got.push("changelog")), loose("jira", "search", { n: 1 }).then(() => got.push("search"))]);
+  expect(got).toEqual(["changelog", "search"]);
+});
+
+test("an in-order replay that is never asked for an earlier line fails naming it", async () => {
+  const path = join(scratch(), "jira.tools.ndjson");
+  const rec = openTape({ record: path });
+  const live = withToolTape(async () => ({}), rec);
+  await live("jira", "search", {});
+  await live("jira", "changelog", {});
+  rec.close();
+  const play = withToolTape(async () => ({}), openTape({ replay: path, inOrder: true, waitMs: 50 }));
+  await expect(play("jira", "changelog", {})).rejects.toThrow(/waited 50 ms for tool jira\.search/);
 });
 
 // Counts and the faults injected, never a key list (the capture is private).
@@ -370,7 +363,7 @@ test.skipIf(!PRIVATE)("the private capture replays with no gaps or duplicates", 
   }
 }, 7_200_000);
 
-// The ported-run seam end to end: a fixture source module recorded against a fake vendor through the real module host,
+// The recorded-tape seam end to end: a fixture source module recorded against a fake vendor through the real module host,
 // then replayed from that tape with no vendor at all, at the same kernel clock, gives the same rows and events.
 test("a ported source replays its recorded tape through the module host", async () => {
   const path = join(scratch(), "lister.ndjson");
@@ -385,11 +378,12 @@ test("a ported source replays its recorded tape through the module host", async 
     return { status: 200, headers: { "content-type": "application/json" }, body: Buffer.from(JSON.stringify(pages[url.searchParams.get("page") ?? ""] ?? { items: [] })) };
   };
   const dir = new URL("../fixtures/modules/sources/lister", import.meta.url).pathname;
-  const recorded = await runPorted({ dir, source: "listed", account: "a", tape: { record: path }, now: T, vendor, credential: { authorization: "Bearer live-token-0123456789abcdef" } });
+  const recorded = await runSourceTape({ dir, source: "listed", account: "a", tape: { record: path }, now: T, vendor, credential: { authorization: "Bearer live-token-0123456789abcdef" } });
   expect(seen[0]).toBe(`/api/items?since=${encodeURIComponent(T.toISOString()).replace(/%20/g, "+")} Bearer live-token-0123456789abcdef`);
-  expect(counts(recorded.output)).toEqual(Object.assign({ events: 2 }, { item: 2 }));
+  expect(recorded.output.events).toHaveLength(2);
+  expect(recorded.output.tables.item?.rows).toHaveLength(2);
   expect(readFileSync(path, "utf8")).not.toContain("live-token");
-  const replayed = await runPorted({ dir, source: "listed", account: "a", tape: { replay: path }, now: T });
-  expect(compareMappers(recorded.output, replayed.output)).toEqual({ tables: {}, events: { missing: [], extra: [] } });
+  const replayed = await runSourceTape({ dir, source: "listed", account: "a", tape: { replay: path }, now: T });
+  expect(replayed.output).toEqual(recorded.output);
   expect(replayed.unused).toEqual([]);
 }, 120_000);

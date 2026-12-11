@@ -12,7 +12,7 @@ export { desiredRunners, mintRunnerToken, RunnerPlan, startRunners, type Mint, t
 export { sandboxRoutes, APP_GAP, APP_SETUP } from "./listener.ts";
 export { launcherClient, type LauncherClient } from "./client.ts";
 export { launcherJobs, type JobOutcome, type JobPort, type JobRun } from "./job.ts";
-export { CODE, CodeResult, codeSession, installCodeTools, markUntrusted, sandboxIdOf, stopSandbox, type CodeSession, type SessionHarness } from "./session.ts";
+export { CODE, CodeResult, codeSession, fromComputer, installCodeTools, markUntrusted, sandboxIdOf, stopSandbox, suspends, type CodeSession, type SessionHarness } from "./session.ts";
 export { capPackageCache, planPause, reclaimVolumes, trimClosedVolumes, sandboxRetention, startReconciler, sweepStaged } from "./reconcile.ts";
 export { checkResult, CheckSpec, KEPT_MAX, runCheck, storedKept, type CheckRequest, type CheckView } from "./check.ts";
 export { Receipt, resultHash, signReceipt, verifyReceipt, type Binding } from "./receipts.ts";

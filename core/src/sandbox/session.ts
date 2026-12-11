@@ -270,6 +270,14 @@ const CODE_TOOLS = [
   { tool: "publish_reviewed", access: "destructive", fenced: true, description: "code.publish for a branch whose push needs the AI reviewer (a default-branch push in the agents org, a change under .github/): `aidenhq publish` calls it.", schema: BOX_PUBLISH_SCHEMA },
 ] as const;
 
+/**
+ * The coding tool (`code.code_session`): granted as a read, but its call edits, commits and tests in a box across journal
+ * steps and a wait of up to hours. So the watchdog counts it as a write, and owner chat is never offered it. [R:core.no-chat-suspension]
+ */
+export const suspends = (t: { connection: string; tool: string }): boolean => t.connection === CODE && t.tool === "code_session";
+/** `code.publish`: pushes a branch an agent's own run uploaded from its computer (ADR 0024), so only a Codex run is offered it. */
+export const fromComputer = (t: { connection: string; tool: string }): boolean => t.connection === CODE && (t.tool === "publish" || t.tool === "publish_reviewed" || t.tool === "apply");
+
 /** Writes the `code` connection's tool rows for a workspace (idempotent). */
 export async function installCodeTools(tx: Tx, ws: WorkspaceId): Promise<void> {
   for (const t of CODE_TOOLS) {

@@ -54,11 +54,13 @@ const click = async (el: Element | null | undefined) => {
   await settle(3);
 };
 
+/** How often the task page asked to close. */
+let closes = 0;
 function Page({ view, toast }: { view: TasksTab | "task"; toast: (t: string, a?: { label: string; run: () => void }) => void }) {
   const t = useTasks(toast, () => {});
   if (!t.board) return null;
   // "task": the task page (#/t/<id>) on the first card.
-  return view === "task" ? createElement(TaskPage, { refId: uuid(1), t, onClose: () => {}, onSignIn: () => {}, toast, mobile: false }) : createElement(TasksPage, { t, mobile: false, toast, view });
+  return view === "task" ? createElement(TaskPage, { refId: uuid(1), t, onClose: () => closes++, onSignIn: () => {}, toast, mobile: false }) : createElement(TasksPage, { t, mobile: false, toast, view });
 }
 
 /** Mounts Tasks on a view against a stub kernel; `route` answers first (return undefined to fall through). */
@@ -418,6 +420,27 @@ describe("the task drawer", () => {
   });
   const routes = (path: string, method: string) => (method === "GET" && path === `/api/tasks/${uuid(1)}` ? answer(issue()) : undefined);
 
+  it("Escape leaves the task page open while a dialog is up, and blurs a field being typed in (contenteditable too) instead of closing", async () => {
+    closes = 0;
+    await mount("task", routes);
+    const dialog = document.createElement("dialog");
+    dialog.open = true;
+    document.body.append(dialog);
+    await key("Escape");
+    expect(closes).toBe(0);
+    dialog.remove();
+    const editable = document.createElement("div");
+    editable.contentEditable = "true";
+    editable.tabIndex = 0;
+    document.querySelector(".tp-page")!.append(editable);
+    editable.focus();
+    await key("Escape");
+    expect(closes).toBe(0);
+    expect(document.activeElement).not.toBe(editable);
+    await key("Escape");
+    expect(closes).toBe(1);
+  });
+
   it("edits the title and description on the task page with one Save, sending only what changed", async () => {
     const { sent } = await mount("task", routes);
     await click([...document.querySelectorAll<HTMLButtonElement>(".drawer-head button")].find((b) => b.textContent === "Edit"));
@@ -625,4 +648,31 @@ describe("New task", () => {
     expect(toasts.at(-1)).toBe("Added Plan the offsite to New");
     expect(document.querySelector(".new-title")).toBeNull();
   });
+});
+
+describe("Tasks › a layer over the page takes the keys", () => {
+  const layers: [string, string][] = [
+    ["a dialog", "<dialog open><button>OK</button></dialog>"],
+    ["the palette", '<div class="palette-backdrop"><div class="palette"></div></div>'],
+  ];
+  const cover = (html: string) => {
+    const d = document.createElement("div");
+    d.innerHTML = html;
+    document.body.append(d);
+    return () => d.remove();
+  };
+  const picked = () => document.querySelector("[data-row]:focus-within, .active")?.getAttribute("data-row") ?? null;
+
+  for (const [what, html] of layers)
+    it(`J, K and C do nothing on the page while ${what} is up`, async () => {
+      await mount("planning");
+      const off = cover(html);
+      for (const k of ["j", "k", "c"]) await key(k);
+      expect(picked()).toBeNull();
+      expect(document.querySelector(".new-title")).toBeNull();
+      off();
+      await key("j");
+      expect(picked()).toBe(uuid(1));
+    });
+
 });

@@ -131,3 +131,54 @@ describe("today's brief", () => {
     expect(sent.some((s) => s.path.startsWith("/api/issues/"))).toBe(false);
   });
 });
+
+describe("a layer over the board takes the keys", () => {
+  const dialog = () => {
+    const d = document.createElement("dialog");
+    d.open = true;
+    d.innerHTML = "<button>OK</button>";
+    document.body.append(d);
+    d.querySelector("button")!.focus();
+    return d;
+  };
+
+  it("Escape in a dialog over the task page leaves the task page open; then it closes the task page", async () => {
+    await mountApp("#/t/WOR-1");
+    const d = dialog();
+    await key("Escape");
+    expect(location.hash).toBe("#/t/WOR-1");
+    d.remove();
+    await key("Escape");
+    expect(location.hash).toBe("#/");
+  });
+
+  it("Escape over the task page closes the palette first, wherever focus is, then the task page", async () => {
+    await mountApp("#/t/WOR-1");
+    await key("k", { metaKey: true });
+    (document.activeElement as HTMLElement).blur();
+    await key("Escape");
+    expect(document.querySelector(".palette")).toBeNull();
+    expect(location.hash).toBe("#/t/WOR-1");
+    await key("Escape");
+    expect(location.hash).toBe("#/");
+  });
+
+  it("? does nothing while the palette or a dialog is up", async () => {
+    await mountApp("#/");
+    await key("k", { metaKey: true });
+    expect(document.querySelector(".palette")).not.toBeNull();
+    (document.activeElement as HTMLElement).blur();
+    await key("?");
+    expect(location.hash).toBe("#/");
+    await key("Escape");
+    expect(document.querySelector(".palette")).toBeNull();
+    const d = dialog();
+    await key("?");
+    expect(location.hash).toBe("#/");
+    await key("k", { metaKey: true });
+    expect(document.querySelector(".palette")).toBeNull();
+    d.remove();
+    await key("?");
+    expect(location.hash).toBe("#/help");
+  });
+});

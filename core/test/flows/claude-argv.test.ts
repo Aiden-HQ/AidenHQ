@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AgentSessionSpec, type CodeSessionSpec } from "../../launcher/protocol.ts";
 import { capScript, PKG_CACHE_VOLUME, runArgs, TRIM_SCRIPT } from "../../launcher/kinds.ts";
-import { claude, claudeAgentArgv, claudeArgv, claudeEnv, claudeStep } from "../../image/runner/harness-claude.ts";
+import { claude, claudeArgv, claudeEnv, claudeStep } from "../../image/runner/harness-claude.ts";
 import { planPause } from "../../src/sandbox/index.ts";
 import { lineSink, loadSession, redact, saveSession } from "../../image/runner/harness.ts";
 
@@ -136,28 +136,29 @@ const agentRun = (o: Partial<AgentSessionSpec> = {}): AgentSessionSpec =>
     models: ["sonnet"], skills: [], deadlineAt: new Date(Date.now() + 60_000).toISOString(), kernelUrl: "http://k:8200", plan: { budgetUsd: 5, billedUsd: 1.5 }, ...o,
   });
 
-// The CLI's argv, row by row (a later change diffs the old and new builders over these rows). `flags`: the value after a flag;
+// The CLI's argv, row by row (the one builder for code and agent sessions was diffed against the two it replaced over these rows). `flags`: the value after a flag;
 // `has`: substrings of the joined argv; `absent`: argv entries that must not appear.
 const code = { model: "m", effort: "high" } as CodeSessionSpec;
 const planCode = { model: "sonnet", effort: "medium", kernelUrl: "http://k:8200", plan: { budgetUsd: 5 } } as CodeSessionSpec;
 const home = { home: "/h", mcpConfig: "/h/mcp.json" };
+const ran = { home: "/s", mcpConfig: "/s/mcp.json", resume: null };
 const argvRows: { name: string; argv: string[]; head?: string[]; flags?: Record<string, string>; has?: string[]; absent?: string[]; tools?: string[]; toolsLack?: string }[] = [
-  { name: "the claude harness takes its prompt and steering as stream-json lines, echoed when consumed", argv: claudeArgv(code, "/s/mcp.json", "sess-1"), head: ["claude", "-p"], has: ["--input-format stream-json --output-format stream-json --replay-user-messages", "--resume sess-1"] },
+  { name: "the claude harness takes its prompt and steering as stream-json lines, echoed when consumed", argv: claudeArgv(code, { ...ran, resume: "sess-1" }), head: ["claude", "-p"], has: ["--input-format stream-json --output-format stream-json --replay-user-messages", "--resume sess-1"] },
   // The agent's skills sit in CLAUDE_CONFIG_DIR/skills, which Claude Code lists only from the `user` setting source (claude-check.ts
   // proves that against the pinned CLI); no project source, so the repo's own .claude settings are never read.
-  { name: "the claude harness reads the user setting source only, so its installed skills reach the model", argv: claudeArgv(code, "/s/mcp.json", null), flags: { "--setting-sources": "user" } },
-  { name: "a plan session is held to its budget and loads its plugin", argv: claudeArgv(planCode, "/s/mcp.json", null, "/s/plugin"), has: ["--max-budget-usd 5", "--plugin-dir /s/plugin"] },
-  { name: "a session without a plan has no budget flag", argv: claudeArgv({ ...planCode, plan: undefined } as CodeSessionSpec, "/s/mcp.json", null), absent: ["--max-budget-usd"] },
+  { name: "the claude harness reads the user setting source only, so its installed skills reach the model", argv: claudeArgv(code, ran), flags: { "--setting-sources": "user" } },
+  { name: "a plan session is held to its budget and loads its plugin", argv: claudeArgv(planCode, { ...ran, plugin: "/s/plugin" }), has: ["--max-budget-usd 5", "--plugin-dir /s/plugin"] },
+  { name: "a session without a plan has no budget flag", argv: claudeArgv({ ...planCode, plan: undefined } as CodeSessionSpec, ran), absent: ["--max-budget-usd"] },
   // The shared login folder's settings are never read: no setting source on the plan.
-  { name: "a plan session reads no setting source", argv: claudeArgv(planCode, "/s/mcp.json", null), has: ["--setting-sources  --tools"] },
+  { name: "a plan session reads no setting source", argv: claudeArgv(planCode, ran), has: ["--setting-sources  --tools"] },
   {
     name: "an agent's plan run: the handbook as the system prompt, its tools over MCP, held to its budget, resumed on its thread",
-    argv: claudeAgentArgv(agentRun(), { ...home, resume: "sess-1", plugin: "/h/plugin" }),
+    argv: claudeArgv(agentRun(), { ...home, resume: "sess-1", plugin: "/h/plugin" }),
     // Claude Code counts the budget from this process, though its reported total includes the resumed thread's.
     flags: { "--system-prompt-file": "/h/AGENTS.md", "--setting-sources": "", "--resume": "sess-1", "--plugin-dir": "/h/plugin", "--max-budget-usd": "5" },
     tools: ["Bash", "Edit", "WebSearch", "WebFetch"],
   },
-  { name: "an agent's plan run without the web has no web tools and no thread to resume", argv: claudeAgentArgv(agentRun({ web: false }), { ...home, resume: null }), flags: { "--max-budget-usd": "5" }, toolsLack: "Web", absent: ["--resume"] },
+  { name: "an agent's plan run without the web has no web tools and no thread to resume", argv: claudeArgv(agentRun({ web: false }), { ...home, resume: null }), flags: { "--max-budget-usd": "5" }, toolsLack: "Web", absent: ["--resume"] },
 ];
 for (const r of argvRows)
   test(r.name, () => {

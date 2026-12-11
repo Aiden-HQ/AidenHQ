@@ -22,10 +22,17 @@ const toolInput = (tool: z.infer<typeof Tool> | undefined) => ({
 const disabledTool = (why: string): Refused => ({ kind: "refused", code: "tool_refuses", why });
 const stale: Refused = { kind: "refused", code: "stale_authority", why: "this attempt no longer holds the task" };
 const off: Refused = { kind: "refused", code: "not_granted", why: "the owner disabled this connection" };
-// The owner's off switch on a connection holds for every grant on it.
-// The row is locked whatever its status, so a disable that races a claim waits for it or is seen.
-const disabled = async (tx: Tx, ws: WorkspaceId, connection: string) =>
-  (await tx.query("select status from core.connections where workspace_id = $1 and name = $2 for share", [ws, connection])).rows[0]?.status === "disabled";
+/**
+ * What `check` decides a tool call on besides the run, read fresh and share-locked: the owner's off switch on the connection (it holds
+ * for every grant on it; the row is locked whatever its status, so a disable that races a claim waits for it or is seen), the agent's
+ * grant and the tool's row.
+ */
+async function toolFacts(tx: Tx, ws: WorkspaceId, agent: AgentId, call: { connection: string; tool: string }): Promise<Refused | { grant: boolean; tool: z.infer<typeof Tool> | undefined }> {
+  if ((await tx.query("select status from core.connections where workspace_id = $1 and name = $2 for share", [ws, call.connection])).rows[0]?.status === "disabled") return off;
+  const grant = await tx.query("select 1 from core.grants where workspace_id = $1 and agent_id = $2 and connection = $3 and tool = $4 for share", [ws, agent, call.connection, call.tool]);
+  const tool = await tx.query("select access, signs, needs_owner, review, sends, drift from core.tools where workspace_id = $1 and connection = $2 and tool = $3 for share", [ws, call.connection, call.tool]);
+  return { grant: Boolean(grant.rowCount), tool: tool.rows[0] ? Tool.parse(tool.rows[0]) : undefined };
+}
 
 // The only caller of `check`: everything it decides on is read fresh and share-locked in the caller's transaction, so a
 // revocation either commits first and is seen, or waits until the caller's write is claimed.
@@ -37,10 +44,9 @@ export type Bound = (tx: Tx, ref: AttemptRef, call: BoundCall) => Promise<boolea
 export async function authorize(tx: Tx, ref: AttemptRef, call: BoundCall, limits: Limits, bound?: Bound): Promise<Authorized | Refused> {
   const r = await held(tx, ref);
   if (!r) return stale;
-  if (await disabled(tx, ref.ws, call.connection)) return off;
-  const grant = await tx.query("select 1 from core.grants where workspace_id = $1 and agent_id = $2 and connection = $3 and tool = $4 for share", [ref.ws, r.agent_id, call.connection, call.tool]);
-  const toolRow = await tx.query("select access, signs, needs_owner, review, sends, drift from core.tools where workspace_id = $1 and connection = $2 and tool = $3 for share", [ref.ws, call.connection, call.tool]);
-  const tool = toolRow.rows[0] ? Tool.parse(toolRow.rows[0]) : undefined;
+  const facts = await toolFacts(tx, ref.ws, r.agent_id, call);
+  if ("kind" in facts) return facts;
+  const { tool } = facts;
   // A recipe's work is held to its scope: a tool it does not name counts as ungranted, whatever the agent holds.
   const scope = await scopeOf(tx, ref.ws, r.work_item);
   const inScope = scope === null || scope.includes(`${call.connection}.${call.tool}`);
@@ -52,7 +58,7 @@ export async function authorize(tx: Tx, ref: AttemptRef, call: BoundCall, limits
     agent: r.agent_id,
     enabled: r.enabled,
     // A tool with no row is unknown to the install, so nobody holds a grant for it.
-    granted: (Boolean(grant.rowCount) || (Boolean(tool?.signs) && bound !== undefined && (await bound(tx, ref, call)))) && tool !== undefined && inScope,
+    granted: (facts.grant || (Boolean(tool?.signs) && bound !== undefined && (await bound(tx, ref, call)))) && tool !== undefined && inScope,
     tool: toolInput(tool),
     authority,
     spend: await spent(tx, limits),
@@ -70,14 +76,13 @@ export async function authorizeAgent(tx: Tx, ws: WorkspaceId, by: { module: stri
   if (!rows[0]) return { kind: "refused", code: "not_granted", why: `no agent ${by.agent} to make this module's calls` };
   if (rows[0].module !== by.module) return { kind: "refused", code: "not_granted", why: `agent ${by.agent} is not module ${by.module}'s own agent` };
   const agent = AgentId.parse(rows[0].id);
-  if (await disabled(tx, ws, call.connection)) return off;
-  const grant = await tx.query("select 1 from core.grants where workspace_id = $1 and agent_id = $2 and connection = $3 and tool = $4 for share", [ws, agent, call.connection, call.tool]);
-  const toolRow = await tx.query("select access, signs, needs_owner, review, sends, drift from core.tools where workspace_id = $1 and connection = $2 and tool = $3 for share", [ws, call.connection, call.tool]);
-  const tool = toolRow.rows[0] ? Tool.parse(toolRow.rows[0]) : undefined;
+  const facts = await toolFacts(tx, ws, agent, call);
+  if ("kind" in facts) return facts;
+  const { tool } = facts;
   const v = check({
     agent,
     enabled: rows[0].enabled === true,
-    granted: Boolean(grant.rowCount) && tool !== undefined,
+    granted: facts.grant && tool !== undefined,
     tool: toolInput(tool),
     authority,
     spend: await spent(tx, limits),

@@ -3,17 +3,14 @@ import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { parseArgs } from "node:util";
 import { boxOp } from "./box.ts";
+import { NAME, PUT_FILES, PUT_MAX } from "./evidence-limits.ts";
 
-/** The most file bytes one design_evidence_put stores, and the most a request may carry (the box op's own limit, less room). */
-export const PUT_MAX = 8 * 1024 * 1024;
+/** The most a request may carry (the box op's own limit, less room). */
 const REQUEST_MAX = 12 * 1024 * 1024 - 64 * 1024;
-/** The most files design_evidence_put takes in one call. */
-const PUT_FILES = 50;
-const NAME = /^[\w-][\w.-]{0,119}\.(png|jpg|webp|json|md|diff|webm)$/;
 const ENVELOPE = 4096;
 
 type File = { name: string; data: string };
-export const putBytes = (run: string, files: File[]) => Buffer.byteLength(JSON.stringify({ run, files })) + ENVELOPE;
+const putBytes = (run: string, files: File[]) => Buffer.byteLength(JSON.stringify({ run, files })) + ENVELOPE;
 
 /** The calls a put makes: arguments grouped so each stores at most 8 MB in 50 files within a 12 MB request, a .webm alone. A file that can't fit one call is refused before anything is sent. */
 export function batches(run: string, args: string[]): File[][] {

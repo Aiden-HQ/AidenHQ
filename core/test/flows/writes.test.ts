@@ -6,7 +6,7 @@ import { AttemptId, UserId, type AgentId, type TaskId } from "../../src/kinds/in
 import { comment, assign, createTask, type AttemptCtx } from "../../src/work/index.ts";
 import { canonicalJson } from "@aidenhq/core-sdk";
 import { createHash } from "node:crypto";
-import { type Decider, type Executor, type ReviewHook, type ToolPorts, type ToolResult } from "../../src/writes/index.ts";
+import { echoOf, type Decider, type Echo, type Executor, type ReviewHook, type ToolPorts, type ToolResult } from "../../src/writes/index.ts";
 import { PolicyRefused } from "../../src/policy/index.ts";
 import { world, type World } from "../fixture.ts";
 import { until } from "../until.ts";
@@ -78,6 +78,43 @@ test("signature appended in code", async () => {
   await done(t2);
   expect(first.results.at(-1)).toMatchObject({ kind: "refused", code: "bad_args" });
   expect(await writes(t2)).toEqual([]);
+});
+
+// N16: the vendor call runs between the `sending` claim and the result transaction, so an echo can come back first.
+test("an echo is a write's own only by its target and its text, once the write has its target", async () => {
+  const SENT = "hello there\n\nSent by mailer from [AidenHQ](https://aidenhq.ai)";
+  const echo = (target: string, text = SENT) => echoOf(w.core.store, w.ws, ["chat"], target, text);
+  const early: Echo[] = [];
+  let n = 0;
+  const first = await setup({
+    access: "write",
+    signs: "text",
+    execute: async () => {
+      n += 1;
+      if (n === 1) early.push(await echo("m1"));
+      return n === 3 ? { outcome: "unknown", why: "timed out after sending m3" } : { outcome: "delivered", result: { id: `m${n}` } };
+    },
+  });
+  await done(first.task);
+  const [a] = await writes(first.task);
+  // Before `sent` the echo is unbound: never own, and asked again it matches.
+  expect(early).toEqual([{ kind: "pending" }]);
+  expect(await echo("m1")).toEqual({ kind: "own", write: a.id, task: first.task });
+  // Edited text, or the CRLF form the vendor may keep, is told apart only by its content.
+  expect(await echo("m1", `${SENT} (edited)`)).toEqual({ kind: "none" });
+  expect(await echo("m1", `${SENT.replaceAll("\n", "\r\n")}\n`)).toEqual({ kind: "own", write: a.id, task: first.task });
+
+  // The same text sent to a second target matches each target to its own write.
+  const second = await w.task(first.agent);
+  await done(second);
+  const [b] = await writes(second);
+  expect(await echo("m2")).toEqual({ kind: "own", write: b.id, task: second });
+  expect(await echo("m1")).toEqual({ kind: "own", write: a.id, task: first.task });
+
+  // A delivery that ended unknown matches nothing, even where its answer names the target.
+  const third = await w.task(first.agent);
+  await until("an unknown write", async () => (await writes(third)).find((r) => r.state === "unknown"));
+  expect(await echo("m3")).toEqual({ kind: "none" });
 });
 
 test("reversible write files no decision", async () => {

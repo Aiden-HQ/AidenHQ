@@ -13,18 +13,18 @@ import {
   openTaskSpend,
   readTotals,
   reconcileSpend,
-  releaseChild,
   reserveEnvelope,
+  releaseUnstarted,
   reserveKeyed,
-  settleChild,
+  settle,
   settleEstimates,
-  settleKeyed,
   spendMeter,
   spent,
-  stampChild,
+  stampGeneration,
   type GenerationLookup,
   type Limits,
   type ModelAttempt,
+  type SpendRef,
   type Totals,
 } from "../../src/policy/index.ts";
 import { openStore, type Store } from "../../src/store/index.ts";
@@ -32,6 +32,11 @@ import { resumeCapped } from "../../src/work/index.ts";
 import { attemptDb, modelAttempt } from "../attempt-world.ts";
 import { world, type World } from "../fixture.ts";
 import { sharedWorld } from "../shared-world.ts";
+
+// A sandbox harness call's row, written as the gateway writes it.
+const settleChild = (store: Store, c: SpendRef, r: { costUsd?: number; tokens: object }) => store.tx((tx) => settle(tx, { ...c, child: true }, r));
+const releaseChild = (store: Store, c: SpendRef) => store.tx((tx) => releaseUnstarted(tx, { ...c, child: true }));
+const stampChild = (store: Store, c: SpendRef, gen: string) => store.tx((tx) => stampGeneration(tx, { ...c, child: true }, gen));
 
 // What counts as spend and what refuses a call: envelopes and their children, the cap windows, the running meter, the
 // sweeps that close open rows, and the model step's ledger. One world with agent `a`'s task 1 and its live attempt `run-1`.
@@ -141,6 +146,42 @@ for (const [name, taskUsd, earlier, size] of [
     expect(await chargeChild(x.db.store, { ws: x.ws, id: r.id }, 1, "m", limits)).toMatchObject({ kind: "refused", code: "task_limit" });
   });
 }
+
+// The settle, release and stamp bodies are shared by every row kind: a write names its row's kind, and the kind decides
+// which rows it may touch. Neither kind ever closes an envelope, and a child's write never lands on a call's own row.
+test("a by-id spend write never closes an envelope or a row of the other kind", async () => {
+  const x = await fresh();
+  const limits = { dayUsd: 100, monthUsd: 1000 };
+  const env = await x.envelope(5, limits);
+  const check = await x.db.store.tx((tx) => reserveEnvelope(tx, { ws: x.ws, check: "chk-1" }, "check", 2, limits));
+  if (!("id" in check)) throw new Error(check.why);
+  const kid = await x.child(env, 1, limits);
+  await row(x, "call#1", "reserved", { reserved: 1 });
+  const call = z.string().parse((await x.q("select id::text as id from core.spend where effect_key = 'call#1'"))[0]?.id);
+  const r = { costUsd: 0.5, generationId: "gen-1", tokens: {} };
+  for (const id of [env.id, check.id]) {
+    for (const child of [true, false]) {
+      const target = child ? { ws: x.ws, id, child: true as const } : { ws: x.ws, id };
+      await x.db.store.tx(async (tx) => {
+        await stampGeneration(tx, target, "gen-1");
+        await settle(tx, target, r);
+        await releaseUnstarted(tx, target);
+      });
+    }
+  }
+  // A child's write on a call's own row, and a call's write on a child, change nothing.
+  await settleChild(x.db.store, { ws: x.ws, id: call }, r);
+  await x.db.store.tx((tx) => settle(tx, kid, r));
+  const rows = new Map((await x.q("select id::text, status, generation_id from core.spend")).map((q) => [q.id, q]));
+  for (const id of [env.id, check.id, call, kid.id]) expect(rows.get(id)).toMatchObject({ status: "reserved", generation_id: null });
+  // Each kind still settles its own row.
+  await settleChild(x.db.store, kid, r);
+  await x.db.store.tx((tx) => settle(tx, { ws: x.ws, id: call }, r));
+  const after = new Map((await x.q("select id::text, status, cost_usd::float8 as cost from core.spend")).map((q) => [q.id, q]));
+  expect(after.get(kid.id)).toMatchObject({ status: "settled", cost: 0.5 });
+  expect(after.get(call)).toMatchObject({ status: "settled", cost: 0.5 });
+  expect(after.get(env.id)).toMatchObject({ status: "reserved" });
+});
 
 test("closing an envelope settles open children; a cost lookup that fails settles at the estimate and never blocks the close", async () => {
   const x = await fresh();
@@ -453,8 +494,10 @@ test("the reconcile reads what every row summed, through each way a row moves", 
   const x = await fresh();
   const l: Limits = { dayUsd: 1000, monthUsd: 10000, timezone: "Asia/Kolkata" };
   // Keyed calls: one settled at its receipt, one left reserved, one closed at its estimate.
-  for (const k of ["k1", "k2", "k3"]) await keyed(x, k, 0.4, l);
-  await x.db.store.tx((tx) => settleKeyed(tx, x.ws, "k1", { model: "m", costUsd: 0.37, tokens: {} }));
+  const k1 = await keyed(x, "k1", 0.4, l);
+  for (const k of ["k2", "k3"]) await keyed(x, k, 0.4, l);
+  if (!("id" in k1)) throw new Error(k1.why);
+  await x.db.store.tx((tx) => settle(tx, { ws: x.ws, id: k1.id }, { model: "m", costUsd: 0.37, tokens: {} }));
   await sql(x, "update core.spend set status = 'estimated', cost_usd = reserved_usd where effect_key = 'k3'");
   // A sandbox envelope with a live box: children settled, released, left unpriced and still open.
   const env = await x.db.store.tx((tx) => reserveEnvelope(tx, x.owner, "code:a", 5, l));

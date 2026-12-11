@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { AttemptId, type Actor, type AgentId, type TaskId } from "../../src/kinds/index.ts";
 import { engineUpkeep } from "../../src/engine/index.ts";
-import { assign, comment, createTask, fleetStatus, ONE_RUN, retry, startScheduler, type AttemptCtx } from "../../src/work/index.ts";
+import { assign, comment, createTask, fleetStatus, ONE_RUN, retry, startScheduler, stop, type AttemptCtx } from "../../src/work/index.ts";
 import { external, world, type World } from "../fixture.ts";
 import { until } from "../until.ts";
 
@@ -147,6 +147,54 @@ test("an unanswered question expires once, for every replay", async () => {
   await say(task, "late answer");
   await w.settled(task, 2);
   expect((await w.pending(a, task)).revision).toBe(String(BigInt(before) + 1n));
+});
+
+// A run's end clears only the task's wait on that run: one naming it, or (a Stop) a predecessor no live run can answer.
+test("a run's end releases the wait it held and nothing else", async () => {
+  w = await world();
+  const a = await w.agent("a");
+  const gate = latch();
+  const waitOn = (run: string | undefined) => JSON.stringify({ kind: "decision", ...(run ? { run } : {}), wait: `o:decision:${randomUUID()}`, decision: randomUUID() });
+  const park = (task: TaskId, run: string | undefined) => w.q("update core.tasks set status = 'waiting_owner', waiting_on = $2 where id = $1", [task, waitOn(run)]);
+  const row = async (task: TaskId) => (await w.q("select status, waiting_on is null as clear, updated_at from core.tasks where id = $1", [task]))[0];
+  w.bodies.set(a, async (ctx) => {
+    if (said(ctx).includes("fail")) {
+      await park(ctx.task, ctx.attempt);
+      throw new Error("boom");
+    }
+    if (said(ctx).includes("hold")) await gate.promise;
+    return {};
+  });
+
+  const failing = await w.task(a, { title: "fails while waiting" });
+  await say(failing, "fail");
+  await until("the failed run", async () => (await w.attempts(failing)).some((r) => r.state === "failed"));
+  expect(await row(failing)).toMatchObject({ status: "open", clear: true });
+
+  // A detached wait (no run) outlives a failed run, and the row is left untouched.
+  const detached = await w.task(a, { title: "detached wait" });
+  await w.settled(detached);
+  await park(detached, undefined);
+  let before: unknown;
+  w.bodies.set(a, async (ctx) => {
+    before = await row(ctx.task);
+    throw new Error("boom");
+  });
+  await say(detached, "again");
+  await until("the failed run", async () => (await w.attempts(detached)).some((r) => r.state === "failed"));
+  expect(await row(detached)).toEqual(before);
+  expect(before).toMatchObject({ status: "waiting_owner", clear: false });
+
+  // A Stop also ends a wait an engine replacement left naming the stopped run's predecessor.
+  w.bodies.set(a, async (ctx) => (said(ctx).includes("hold") ? await gate.promise : undefined, {}));
+  const held = await w.task(a, { title: "held" });
+  await w.settled(held);
+  await say(held, "hold");
+  await until("the held run", async () => (await w.attempts(held)).some((r) => r.state === "running"));
+  await park(held, randomUUID());
+  expect(await w.tx((x) => stop(x, held, w.owner))).toBe(true);
+  expect(await row(held)).toMatchObject({ status: "open", clear: true });
+  gate.resolve();
 });
 
 test("a retry starts with the authority a reply lowered", async () => {

@@ -9,6 +9,7 @@ import type { AttemptCtx, ModuleGate } from "../work/index.ts";
 import type { Prompts } from "./prompts.ts";
 import type { Facts, ToolView } from "./render.ts";
 import type { SkillIndex } from "../modhost/index.ts";
+import type { CORE_DECLS, CoreToolName, Questions } from "../tool-rows/index.ts";
 
 import type { IsolatedRun } from "./pdf.ts";
 // What every core tool's handler shares: its environment, its result and the task lookups by number.
@@ -41,7 +42,39 @@ export type TaskSearch = (tx: Tx, ws: string, q: string, o: { limit: number; ope
 export type LinkedSaid = { items: Map<number, LinkedFact[]>; unread: Map<number, string[]>; skipped: Map<number, string[]>; unavailable?: string | undefined };
 export type LinkedState = (tasks: LinkedTask[]) => Promise<LinkedSaid>;
 
-export type ToolEnv = {
+/** The optional ports a run's tools reach the rest of the install through; each absent where the install has none. */
+export type Ports = {
+  // Where untrusted attachments are parsed (the module host's sandbox); without it a PDF reads as having no text.
+  isolated?: IsolatedRun;
+  setupGuide?: SetupGuidePort;
+  // How `web.fetch` reaches the public web (the module host's net policy); without it no page is read.
+  fetchPage?: PageFetch;
+  // Keyword search over the install's tasks (`task_search` with `query`); absent, a search by words finds nothing to read.
+  searchTasks?: TaskSearch;
+  // The updater's view of the live deploy; absent where the install has no updater (a development run).
+  deploy?: DeployPort;
+  linkedState?: LinkedState;
+  // The push policy asked when a task is filed (security work only): the repos it names whose security fix PRs are off.
+  filing?: FilingGate;
+  // A named run's session log, masked and paged; absent where the install reads no run's computer.
+  runLog?: RunLogPort;
+  // The module host's read gate, for a read that must judge an event as delivery would (fleet_status's feed_lag).
+  fleet?: ModuleGate;
+};
+/** The ports `d` holds, and only those (an absent one stays absent). */
+export const pickPorts = (d: { [K in keyof Ports]?: Ports[K] | undefined }): Ports => ({
+  ...(d.isolated ? { isolated: d.isolated } : {}),
+  ...(d.setupGuide ? { setupGuide: d.setupGuide } : {}),
+  ...(d.fetchPage ? { fetchPage: d.fetchPage } : {}),
+  ...(d.searchTasks ? { searchTasks: d.searchTasks } : {}),
+  ...(d.deploy ? { deploy: d.deploy } : {}),
+  ...(d.linkedState ? { linkedState: d.linkedState } : {}),
+  ...(d.filing ? { filing: d.filing } : {}),
+  ...(d.runLog ? { runLog: d.runLog } : {}),
+  ...(d.fleet ? { fleet: d.fleet } : {}),
+});
+
+export type ToolEnv = Ports & {
   a: AttemptCtx;
   store: Store;
   models: Models;
@@ -55,20 +88,6 @@ export type ToolEnv = {
   standing: boolean;
   scope: string[] | null;
   taskSince?: Date;
-  isolated?: IsolatedRun;
-  setupGuide?: SetupGuidePort;
-  fetchPage?: PageFetch;
-  // Keyword search over the install's tasks (`task_search` with `query`); absent, a search by words finds nothing to read.
-  searchTasks?: TaskSearch;
-  // The updater's view of the live deploy; absent where the install has no updater (a development run).
-  deploy?: DeployPort;
-  linkedState?: LinkedState;
-  // The push policy asked when a task is filed (security work only): the repos it names whose security fix PRs are off.
-  filing?: FilingGate;
-  // A named run's session log, masked and paged; absent where the install reads no run's computer.
-  runLog?: RunLogPort;
-  // The module host's read gate, for a read that must judge an event as delivery would (fleet_status's feed_lag).
-  fleet?: ModuleGate;
   // Rebuilt in the same order on every replay, so they count what the journal holds.
   // Per run: tasks it created, and advisor answers it got (replayed calls count again, so a rerun counts the same).
   counters: { created: number; advice: number };
@@ -110,22 +129,6 @@ export async function infoById(tx: Tx, ws: string, id: string): Promise<Info | u
 export const refOf = (a: AttemptCtx): AttemptRef => ({ ws: a.ws, agent: a.agent, task: a.task, attempt: a.attempt, fence: a.fence, authority: a.authority, ...(a.box ? { box: a.box } : {}) });
 // Thrown inside a local step when the attempt lost its task: the run ends as superseded, and nothing acts.
 export const stale = () => new PolicyRefused("stale_authority", "this attempt no longer holds the task");
-export { Num } from "../tool-rows/index.ts";
-
-/** One core tool (connection `core`): how it is offered, and what the loop knows about it beyond its handler. */
-export type CoreToolDecl = {
-  access: "read" | "write";
-  fenced: boolean;
-  text: string;
-  /** Offered only to an agent whose module grants it (`core: [<tool>]`), like any connection's tool. */
-  granted?: true;
-  /** Also offered to the fleet's settler (the agent of the module providing fleet_ops). */
-  settler?: true;
-  /** A recipe run is offered it whatever its scope names: how a run reports or ends. */
-  outcome?: true;
-  /** A run's own status call: an engineer run whose only calls were these made no work. */
-  status?: true;
-};
 /** One call of a core tool: its environment, the attempt, and `name`, the step the call is journaled under. */
 export type CoreCall = {
   e: ToolEnv;
@@ -139,16 +142,14 @@ export type CoreCall = {
   /** A read journaled as the call's step, so a replay sees the same answer. */
   read<T>(fn: (tx: Tx) => Promise<T>): Promise<T>;
 };
-export type CoreTool = CoreToolDecl & { schema: z.ZodObject; run(c: CoreCall, raw: unknown): Promise<CoreResult> };
-/** A core tool whose handler gets its arguments parsed by its own schema. */
-export function coreTool<S extends z.ZodObject>(d: CoreToolDecl & { schema: S; run(c: CoreCall, p: z.infer<S>): Promise<CoreResult> }): CoreTool {
-  return { ...d, run: (c, raw) => d.run(c, d.schema.parse(raw)) };
-}
+/** A core tool's arguments, parsed by its declared schema. */
+export type Args<K extends CoreToolName> = z.infer<(typeof CORE_DECLS)[K]["schema"]>;
+export type Handler<K extends CoreToolName> = (c: CoreCall, p: Args<K>) => Promise<CoreResult>;
+/** A handler for every declared core tool: the compiler checks none is missing. */
+export type Handlers = { [K in CoreToolName]: Handler<K> };
 /** A core tool as the context offers it: its view, and who is offered it beyond a recipe's scope. */
 export type CoreToolView = { view: ToolView; granted: boolean; settler: boolean; outcome: boolean };
 
-// Choices a question offers for one tap (recommended option first); the answer may always be in the person's own words.
-export const Questions = z.array(z.object({ question: z.string().min(1).max(300), options: z.array(z.string().min(1).max(100)).min(1).max(5), multi: z.boolean().optional() })).min(1).max(4);
 /** The choices as plain text, for a question whose task carries no answer form (an owner's task handed back to them). */
 export const choicesText = (q: z.infer<typeof Questions> | undefined): string =>
   q ? q.map((x) => `\n\n**${x.question}**${x.multi ? " (pick any)" : ""}\n${x.options.map((o, i) => `- ${o}${i === 0 ? " (recommended)" : ""}`).join("\n")}`).join("") : "";

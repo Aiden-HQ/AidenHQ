@@ -1,16 +1,21 @@
 import { useEffect, useRef } from "react";
 import { Kbd } from "./Kbd";
+import { useGlobalKey } from "./keys";
 
 /** The right drawer a list row opens (Home's, Tasks') (the board's drawer look: a scrim over the page, click outside or Esc closes). Focus moves
  * in and returns to the row. `head`: who it is from and how long it has waited; `foot`: the link to the whole task. */
 export function RowDrawer({ rowId, onClose, head, foot, className, children }: { rowId: string; className?: string; onClose: () => void; head: React.ReactNode; foot?: React.ReactNode; children: React.ReactNode }) {
   const ref = useRef<HTMLElement>(null);
-  const close = useRef(onClose);
-  close.current = onClose;
   useEffect(() => {
     const opener = document.activeElement as HTMLElement | null;
     ref.current?.focus({ preventScroll: true });
-    const onKey = (e: KeyboardEvent) => {
+    return () => {
+      const row = document.querySelector<HTMLElement>(`[data-row="${CSS.escape(rowId)}"] .ui-digest-open`);
+      (row ?? (opener?.isConnected ? opener : null))?.focus({ preventScroll: true });
+    };
+  }, [rowId]);
+  useGlobalKey(
+    (e) => {
       const mine = ref.current;
       if (!mine || e.defaultPrevented) return;
       // Only the topmost layer takes the keyboard: a task drawer opened from this one covers it and owns Tab and Escape.
@@ -30,17 +35,13 @@ export function RowDrawer({ rowId, onClose, head, foot, className, children }: {
         return;
       }
       // Escape closes the topmost layer only: a task drawer opened from here is closed first.
-      if (e.key === "Escape") (e.preventDefault(), close.current());
-    };
-    document.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("keydown", onKey);
-      const row = document.querySelector<HTMLElement>(`[data-row="${CSS.escape(rowId)}"] .ui-digest-open`);
-      (row ?? (opener?.isConnected ? opener : null))?.focus({ preventScroll: true });
-    };
-  }, [rowId]);
+      if (e.key === "Escape") (e.preventDefault(), onClose());
+    },
+    true,
+    { on: "document" },
+  );
   return (
-    <div className="drawer-backdrop" onPointerDown={(e) => e.target === e.currentTarget && close.current()}>
+    <div className="drawer-backdrop" onPointerDown={(e) => e.target === e.currentTarget && onClose()}>
       <aside ref={ref} tabIndex={-1} className={`drawer home-drawer${className ? ` ${className}` : ""}`} role="dialog" aria-modal="true" aria-label="Details">
         <header className="drawer-head home-drawer-head">
           {head}

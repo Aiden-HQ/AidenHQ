@@ -251,6 +251,8 @@ export async function applyTask(w: W, task: TaskId, e: TaskEvent, actor?: Actor,
   // Children are locked before any effect takes the event head, the order a child's own transitions use.
   if (e.kind === "assign" || e.kind === "close") await expireQuestions(w, task);
   const { state, effects } = taskStep(loaded, e);
+  // A run's end on a task that was not waiting on it leaves the row untouched (its `updated_at` is the wait's age).
+  if (e.kind === "run_ended" && state === loaded) return state;
   await w.tx.query(
     // An agent's task has no owner bucket, and a task that is open again no longer reads merged.
     `update core.tasks set status = $3, waiting_on = $4, assignee_agent_id = $5, assignee_user_id = $6, updated_at = now(),
@@ -490,14 +492,11 @@ export async function stop(w: W, task: TaskId, by: Actor, why = "stopped by the 
   // A delivery the run waits on is the owner's to resolve first: stopping would hide a send whose outcome is unknown.
   if (t.waiting?.kind === "delivery") return refuse("delivery_pending", "resolve the delivery this task waits on first");
   await supersede(w, run, why);
-  // Its question to the owner goes with it (a decision's card is cancelled with the run).
-  await w.tx.query(
-    // A wait an engine replacement left naming the predecessor run is the stopped run's too: no live run can answer it.
-    `update core.tasks set waiting_on = null, status = case when status = 'waiting_owner' then 'open' else status end, updated_at = now()
-     where workspace_id = $1 and id = $2 and waiting_on->>'kind' in ('reply', 'decision') and waiting_on ? 'run'
-       and (waiting_on->>'run' = $3 or not exists (select 1 from core.attempts a where a.workspace_id = $1 and a.id = waiting_on->>'run' and a.state = 'running'))`,
-    [w.ws, task, run],
-  );
+  // Its question to the owner goes with it (a decision's card is cancelled with the run). A wait an engine replacement left
+  // naming the predecessor run is the stopped run's too: no live run can answer it.
+  const named = t.waiting?.run;
+  const dead = named !== undefined && named !== run && !(await w.tx.query("select 1 from core.attempts where workspace_id = $1 and id = $2 and state = 'running'", [w.ws, named])).rowCount;
+  if (named === run || dead) await applyTask(w, task, { kind: "run_ended", run: named });
   await applyPending(w, { agent, task }, { kind: "stopped", run, now: w.now() });
   await emit(w, "attempt.stopped", { actor: by, task, body: { agent }, sourceId: `attempt.stopped:${run}` });
   return true;

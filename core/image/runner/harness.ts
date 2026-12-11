@@ -82,6 +82,15 @@ export function lineSink(write: (s: string) => void) {
   };
 }
 
+/** A turn's liveness facts to the run: its fact sink when it has one, else each finished step as a step (or plain progress). */
+export function report(o: HarnessOpts, facts: ProgressFact[]) {
+  const step = o.step ?? o.progress;
+  for (const f of facts) {
+    if (o.fact) o.fact(f);
+    else if (f.step) step(f.line);
+  }
+}
+
 export const isHarness = (x: unknown): x is Harness => typeof x === "object" && x !== null && "run" in x && typeof x.run === "function" && "name" in x;
 
 const KILL_GRACE_MS = 10_000;

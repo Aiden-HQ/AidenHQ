@@ -1582,7 +1582,7 @@ test("two concurrent wakes with one key: exactly one reports armed", () =>
   }));
 
 // The owner's chat through a module: replies, says, files and stops. The summon path's own chat routing is in
-// sources-route and summon-reply; these cover a module's `reply`, `say` and `stop` effects.
+// summon and summon-reply; these cover a module's `reply`, `say` and `stop` effects.
 
 // The agent's task waits on the owner's answer to the question `wait`.
 const asking = async (s: S, wait = "o:reply:q") => {
@@ -1593,12 +1593,6 @@ const asking = async (s: S, wait = "o:reply:q") => {
   return { agent, task };
 };
 const comments = async (s: S, task: TaskId) => (await s.w.q("select body from core.comments where task_id = $1 and kind = 'comment' order by at", [task])).map((r) => r.body as string);
-// A run on the agent's chats that holds until the test lets it go.
-const holdRuns = (s: S, agent: AgentId) => {
-  const gate = Promise.withResolvers<void>();
-  s.w.bodies.set(agent, async () => (await gate.promise, {}));
-  return gate;
-};
 const outcomes = async (s: S, kind: string) => (await s.w.q("select source, body from events.log where kind = $1 order by position", [kind])).map((r) => ({ source: String(r.source), ...(r.body as { outcome: string; why?: string; position?: string }) }));
 
 test("a button's reply is exact: a question since answered refuses it, where typed words still land as a message", () =>
@@ -1735,143 +1729,4 @@ test("a reply to an agent's chat lands on its chat task, and names one target", 
     await drained(s, sub);
     expect(await s.w.q("select body, authority from core.comments where task_id = $1 and kind = 'comment'", [chat])).toEqual([{ body: "hello", authority: "owner" }]);
     expect(await s.refused()).toEqual([expect.stringContaining("names one task"), expect.stringContaining("names one task")]);
-  }));
-
-test("each Slack thread its own chat and the DM its own, a second message reusing its thread's chat", () =>
-  run(async (s) => {
-    const agent = await s.w.agent("aide");
-    const chat = await s.w.task(agent, { title: "Chat with aide" });
-    await channelChat(s.w.q, agent, chat);
-    const sub = await s.sub();
-    // Each owner message lands on the chat for the conversation it came by: the effect names none, so the event's own body
-    // supplies the account, channel, thread and link, as an unmigrated source's reply does.
-    s.ref.handle = async (events) => events.map((e) => ({ kind: "reply", position: e.position, agent: "aide", body: text(e) }));
-    await s.send({ id: "t1", text: "first thread", owner: true, thread: "100.1", url: "https://example.slack.com/archives/C1/p1001", account: "acct" });
-    await s.send({ id: "t2", text: "second thread", owner: true, thread: "200.2", account: "acct" });
-    await s.send({ id: "d1", text: "in the DM", owner: true, account: "acct" });
-    await s.send({ id: "t3", text: "again in the first", owner: true, thread: "100.1", account: "acct" });
-    for (let i = 0; i < 3 && BigInt((await s.subRow(sub)).position) < (await s.head()); i++) await drained(s, sub);
-    // One chat per conversation, and no fourth: the DM's own (the agent's `chat_task`) and one for each thread, naming its
-    // channel, its thread root and a link back to the thread.
-    const chats = await s.w.q("select id, conversation, conversation_channel, conversation_thread, conversation_url from core.tasks where chat_agent = $1 order by conversation nulls first", [agent]);
-    expect(chats).toMatchObject([
-      { id: chat, conversation: null },
-      { conversation: `${CONN}|acct|C1|100.1`, conversation_channel: "C1", conversation_thread: "100.1", conversation_url: expect.stringContaining("/archives/C1/p1001") },
-      { conversation: `${CONN}|acct|C1|200.2`, conversation_channel: "C1", conversation_thread: "200.2" },
-    ]);
-    expect(chats).toHaveLength(3);
-    // The second message in the first thread landed on that thread's own chat.
-    expect(await Promise.all(chats.map((c) => comments(s, TaskId.parse(c.id))))).toEqual([["in the DM"], ["first thread", "again in the first"], ["second thread"]]);
-  }));
-
-test("an owner's stop ends the live run on that agent's chat only, once, and its receipt reaches only its own module", () =>
-  run(async (s) => {
-    const agent = await s.w.agent("aide");
-    const gate = holdRuns(s, agent);
-    const chat = await s.w.task(agent, { title: "Chat with aide" });
-    await channelChat(s.w.q, agent, chat);
-    await until("the chat's run is live", async () => (await s.w.attempts(chat)).length === 1);
-    // Another module reading everything the watcher module emits, and the watcher reading its own receipts.
-    const [otherSub] = await s.subscribe("other", [{ handler: "notes", filter: { connection: "watcher", resource: "*" } }]);
-    const [sub, receiptsSub] = await s.subscribe("watcher", [{ handler: "on_chat", filter: { connection: CONN, resource: "*" } }, { handler: "receipts", filter: { connection: "watcher", resource: "*" } }]);
-    const seen: Record<string, string[]> = { notes: [], receipts: [] };
-    s.ref.handle = async (events, handler) => {
-      if (handler !== "on_chat") return (seen[handler ?? ""]?.push(...events.map((e) => e.kind)), []);
-      return events.map((e) => ({ kind: "stop", position: e.position, agent: text(e) }));
-    };
-    // Not the owner's word, and an agent with no chat: both refused, and the run goes on.
-    await s.send({ id: "t1", text: "aide" });
-    await s.send({ id: "t2", text: "nobody", owner: true });
-    await drained(s, sub!);
-    expect((await s.w.attempts(chat))[0]).toMatchObject({ state: "running" });
-    await s.send({ id: "t3", text: "aide", owner: true });
-    await drained(s, sub!);
-    expect((await s.w.attempts(chat))[0]).toMatchObject({ state: "superseded", why: "stopped by the owner" });
-    gate.resolve();
-    // With no live run left, a second stop is idle; a replay of the one that stopped stops nothing and adds no receipt.
-    await s.send({ id: "t4", text: "aide", owner: true });
-    await drained(s, sub!);
-    expect(await s.w.core.subscriptions.replay(s.w.ws, sub!, await s.position("t3"), s.w.owner)).toBeUndefined();
-    await drained(s, sub!, otherSub!, receiptsSub!);
-    const stops = await outcomes(s, "stop.outcome");
-    expect(stops.map((o) => [o.source, o.outcome])).toEqual([["watcher", "refused"], ["watcher", "refused"], ["watcher", "stopped"], ["watcher", "idle"]]);
-    expect([stops[0]?.why, stops[1]?.why]).toEqual([expect.stringContaining("does not carry the owner's authority"), expect.stringContaining("agent nobody has no chat")]);
-    expect(seen).toEqual({ notes: [], receipts: ["stop.outcome", "stop.outcome", "stop.outcome", "stop.outcome"] });
-  }));
-
-// `/stop` stops the agent's chat run; anything else is a reply to the agent's chat.
-const stopOrReply = (s: S) => (s.ref.handle = async (events) => events.map((e) => (text(e) === "/stop" ? { kind: "stop", position: e.position, agent: "aide" } : { kind: "reply", position: e.position, agent: "aide", body: text(e) })));
-
-test("a stop batched after the owner's message stops the run that message starts; a reassigned chat is not the agent's", () =>
-  run(async (s) => {
-    const agent = await s.w.agent("aide");
-    const gate = holdRuns(s, agent);
-    const sub = await s.sub();
-    stopOrReply(s);
-    // Both in one batch: the message's run starts before the stop is applied, so the stop ends it.
-    await s.send({ id: "b1", text: "start something", owner: true }, { id: "b2", text: "/stop", owner: true });
-    await drained(s, sub);
-    expect(s.handled.some((b) => ids(b).join(",") === "b1,b2")).toBe(true);
-    const chat = TaskId.parse((await s.w.q("select chat_task from core.agents where id = $1", [agent]))[0]?.chat_task);
-    expect((await outcomes(s, "stop.outcome")).map((o) => o.outcome)).toEqual(["stopped"]);
-    // Stopped before it ran: no run is live, and none runs after.
-    await s.w.core.pass();
-    expect(await s.w.pending(agent, chat)).toMatchObject({ live_run: null });
-    expect((await s.w.attempts(chat)).filter((a) => a.state === "running")).toEqual([]);
-    gate.resolve();
-    // The task moved to another agent (a chat no longer can; this is a pointer left from before): it stops nothing of the new assignee's.
-    const other = await s.w.agent("other-aide");
-    await s.w.q("update core.tasks set assignee_agent_id = $2, chat_agent = null where id = $1", [chat, other]);
-    await s.send({ id: "b3", text: "/stop", owner: true });
-    await drained(s, sub);
-    expect((await outcomes(s, "stop.outcome")).map((o) => o.why ?? o.outcome)).toEqual(["stopped", expect.stringContaining("has no chat it is assigned")]);
-  }));
-
-test("a stop in a thread with no chat of its own stops nothing, never the DM's chat", () =>
-  run(async (s) => {
-    const agent = await s.w.agent("aide");
-    // The DM's first turn runs a body that does nothing, installed before its task so the live one replaces it between settled runs.
-    s.w.bodies.set(agent, async () => ({}));
-    const dm = await s.w.task(agent, { title: "Chat with aide" });
-    await s.w.settled(dm);
-    await channelChat(s.w.q, agent, dm);
-    // A live run on the DM's chat: a stop asked in an unrelated thread (no chat of its own) must leave it running.
-    const gate = holdRuns(s, agent);
-    const sub = await s.sub();
-    stopOrReply(s);
-    // A failed check below must still release the run: a held run keeps the world from closing, and the timeout would hide the failure.
-    try {
-      await s.send({ id: "s1", text: "start", owner: true });
-      await drained(s, sub);
-      // The run the reply started is claimed on its own, after the subscription has read the reply.
-      await until("the DM's run is live", async () => (await s.w.attempts(dm)).some((a) => a.state === "running"));
-      await s.send({ id: "s2", text: "/stop", owner: true, thread: "9.9" });
-      await drained(s, sub);
-      // The stop names no run in that thread, so it is idle; the DM's run was never touched.
-      expect((await outcomes(s, "stop.outcome")).map((o) => o.outcome)).toEqual(["idle"]);
-      expect((await s.w.attempts(dm)).some((a) => a.state === "running")).toBe(true);
-    } finally {
-      gate.resolve();
-    }
-  }));
-
-test("a /stop written in a thread without a mention reaches the chat the bot mention opened, and answers as its entry", () =>
-  run(async (s) => {
-    const agent = await s.w.agent("aide");
-    // The bot mention opened thread 5.1's chat through `slack:bot`: the chat's key carries that entry.
-    const thread = { key: `${CONN}|acct|C1|5.1|slack:bot`, channel: "C1", thread: "5.1", url: "https://example.slack.com/archives/C1/p51" };
-    const chat = await s.w.tx((x) => conversationChat(x, agent, s.w.owner, thread));
-    if (!chat) throw new Error("the thread's chat was not made");
-    const gate = holdRuns(s, agent);
-    await until("the thread chat's run is live", async () => (await s.w.attempts(chat)).length === 1);
-    const sub = await s.sub();
-    stopOrReply(s);
-    // The owner's own /stop in that thread with no mention: Slack's event carries no entry, so its key has no `|slack:bot`.
-    await s.send({ id: "x1", text: "/stop", owner: true, thread: "5.1", account: "acct" });
-    await drained(s, sub);
-    expect((await s.w.attempts(chat))[0]).toMatchObject({ state: "superseded", why: "stopped by the owner" });
-    expect((await outcomes(s, "stop.outcome")).map((o) => o.outcome)).toEqual(["stopped"]);
-    // The answer goes back in the thread, as the entry the chat was opened with (the bot the owner mentioned).
-    expect((await s.w.q("select body from events.log where kind = 'notice.owner' and body->>'kind' = 'reply'"))[0]?.body).toMatchObject({ channel: "C1", thread: "5.1", entry: "slack:bot" });
-    gate.resolve();
   }));

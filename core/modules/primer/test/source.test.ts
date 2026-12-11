@@ -29,9 +29,11 @@ async function opened(s: SourceWorld, n = 1) {
   return s.streams[n - 1]!;
 }
 
-test("primer: the held stream's comments and checkpoints become one event each, after the commit", () =>
+test("primer: the held stream's comments and checkpoints become one event each, after the commit, and a replayed envelope is the live one", () =>
   primer(async (s) => {
     await s.connect();
+    // A replayed envelope is the live one, and commits before this test opens any stream.
+    expect(await s.api?.replay(s.w.ws, "primer", "acct", [{ type: "primer.event", payload: { account: "acct", frame: comment("c7") } }])).toEqual([{ committed: true }]);
     const stream = await opened(s);
     expect(stream.req.url).toBe(`${BASE}/api/events/stream?scope=me`);
     stream.send(sse(comment("c1")));
@@ -44,9 +46,9 @@ test("primer: the held stream's comments and checkpoints become one event each, 
     stream.send(sse("not json"));
     // The event type may ride on the stream's own `event:` field, with the bare payload as data.
     stream.send(sse({ document_id: "d1", comment_id: "c3", thread_id: "th3", author_id: "u_x" }, { event: "primer.comment.created", id: "7" }));
-    await until("four events", async () => (await s.events()).length === 4);
+    await until("five events", async () => (await s.events()).length === 5);
     const ev = await s.w.q("select body from events.log where source = 'primer' order by position");
-    expect((await ids(s)).sort()).toEqual(["primer-comment:c1", "primer-comment:c2", "primer-comment:c3", "primer-version:v9"]);
+    expect((await ids(s)).sort()).toEqual(["primer-comment:c1", "primer-comment:c2", "primer-comment:c3", "primer-comment:c7", "primer-version:v9"]);
     expect(ev.find((e) => e.body.id === "primer-comment:c1")?.body).toMatchObject({ kind: "primer.comment.created", resource: "d1", author: "u_someone", thread: "th1", data: { document_id: "d1", comment_id: "c1", thread_id: "th1", version_id: "v1", author_id: "u_someone" } });
     expect(ev.find((e) => e.body.id === "primer-version:v9")?.body).toMatchObject({ kind: "primer.version.published", data: { document_id: "d1", version_id: "v9", automatic: true, author_id: "u_editor" } });
   }), 30_000);
@@ -63,15 +65,6 @@ test("primer: a stream that ends is opened again with the last event id after a 
     first.send({ closed: "worker restarted" });
     const second = await opened(s, 2);
     expect(second.req.headers).toEqual({ "last-event-id": "evt-41" });
-  }), 30_000);
-
-test("primer: a replayed envelope equals the live one", () =>
-  primer(async (s) => {
-    await s.connect();
-    const env = { type: "primer.event", payload: { account: "acct", frame: comment("c7") } };
-    const r = await s.api?.replay(s.w.ws, "primer", "acct", [env]);
-    expect(r).toEqual([{ committed: true }]);
-    expect(await ids(s)).toEqual(["primer-comment:c7"]);
   }), 30_000);
 
 test("primer: a frame that cannot commit stops the listen at the last committed position, and nothing after it is pushed", () =>

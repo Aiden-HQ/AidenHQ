@@ -1,6 +1,6 @@
 // Primer's OAuth server takes callbacks only from claude.ai, loopback and one label under its reserved platform domain, so its
 // sign-in is loopback_only, lifted by primer_platform_domain (the flows that turn this into the registered redirect are in
-// test/flows/signin-more.test.ts).
+// test/flows/signin-flows.test.ts).
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 

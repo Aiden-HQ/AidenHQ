@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { ProgressFact, SessionSpec } from "../../launcher/protocol.ts";
 import { killGroup } from "./proc.ts";
-import { forgetSession, saveSession, startProcess, type Harness, type HarnessOpts, type HarnessResult } from "./harness.ts";
+import { forgetSession, report, saveSession, startProcess, type Harness, type HarnessOpts, type HarnessResult } from "./harness.ts";
 import { clip, sameOf, withArg } from "./steps.ts";
 
 // Off on OpenRouter: ChatGPT connectors, the desktop's browser and computer, OpenAI's image tool, memories, hooks and plugins
@@ -223,10 +223,7 @@ export const codex: Harness = {
         }
         if (m.method === "item/started" && WORK_ITEMS.has(m.params?.item?.type ?? "")) steps++;
         timed.read(m);
-        for (const f of facts.read(m)) {
-          if (o.fact) o.fact(f);
-          else if (f.step) step(f.line);
-        }
+        report(o, facts.read(m));
         if (m.id !== undefined && m.method) {
           proc.child.stdin?.write(`${JSON.stringify({ id: m.id, error: { code: -32601, message: "not supported" } })}\n`);
         } else if (m.id !== undefined) {

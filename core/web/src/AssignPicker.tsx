@@ -10,6 +10,7 @@ import { Person } from "./AssignTrigger";
 import { shortName } from "./own-tasks";
 import { Button, Kbd } from "./ui";
 import { Icon } from "./ui/icons";
+import { useGlobalKey } from "./ui/keys";
 
 const STOP = new Set(["the", "and", "for", "with", "that", "this", "your", "from", "into", "agent", "agents", "task", "tasks", "work", "after", "about", "when", "what", "then", "have", "will", "make", "each", "every", "other"]);
 const stem = (w: string) => (w.length > 4 ? w.replace(/(ing|es|ed|s)$/, "") : w);
@@ -139,27 +140,25 @@ export function AssignPicker({ card, anchor, board, mobile, onAssign, onClose }:
 
 /** A phone's bottom sheet: the same list, full width, one finger tall rows. Escape or a tap outside closes it. */
 function Sheet({ title, onClose, children }: { title: string; onClose: () => void; children: React.ReactNode }) {
-  const close = useRef(onClose);
-  close.current = onClose;
   const box = useRef<HTMLDivElement>(null);
   // Focus moves into the sheet and stays there (Tab wraps), and goes back to the trigger when it closes.
   useEffect(() => {
     const opener = document.activeElement as HTMLElement | null;
     box.current?.focus({ preventScroll: true });
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") return e.stopPropagation(), close.current();
+    return () => void (opener?.isConnected && opener.focus({ preventScroll: true }));
+  }, []);
+  useGlobalKey(
+    (e) => {
+      if (e.key === "Escape") return e.stopPropagation(), onClose();
       if (e.key !== "Tab" || !box.current) return;
       const f = [...box.current.querySelectorAll<HTMLElement>("button:not([disabled]), input, textarea")];
       const at = f.indexOf(document.activeElement as HTMLElement);
       const next = f[(at + (e.shiftKey ? -1 : 1) + f.length) % f.length];
       if (next && (at < 0 || at === (e.shiftKey ? 0 : f.length - 1))) (e.preventDefault(), next.focus());
-    };
-    document.addEventListener("keydown", onKey, true);
-    return () => {
-      document.removeEventListener("keydown", onKey, true);
-      if (opener?.isConnected) opener.focus({ preventScroll: true });
-    };
-  }, []);
+    },
+    true,
+    { on: "document", capture: true },
+  );
   return createPortal(
     <div className="ap-scrim" onClick={onClose}>
       <div className="ap-sheet" ref={box} tabIndex={-1} role="dialog" aria-label={title} onClick={(e) => e.stopPropagation()}>

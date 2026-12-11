@@ -17,6 +17,7 @@ import { LaterButton, MergeButton, TaskBody } from "./Tasks";
 import type { TasksState, Toast } from "./tasks-state";
 import { Button } from "./ui";
 import { Icon } from "./ui/icons";
+import { isTyping, overlayOpen, useGlobalKey } from "./ui/keys";
 import { ago, dayDate, fileSize, when } from "./util";
 
 const MAX_FILE = 25 * 1024 * 1024;
@@ -40,18 +41,18 @@ export function TaskPage({ refId, t, onClose, onSignIn, toast, mobile }: { refId
   const id = issue?.id;
   useEffect(() => void (id && tasksApi.read(id).catch(() => {})), [id]);
   const ref = useRef<HTMLElement>(null);
-  useEffect(() => {
-    ref.current?.focus({ preventScroll: true });
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || e.defaultPrevented || document.querySelector("dialog[open], .popover, .ap-scrim")) return;
+  useEffect(() => ref.current?.focus({ preventScroll: true }), []);
+  useGlobalKey(
+    (e) => {
+      if (e.key !== "Escape" || e.defaultPrevented || overlayOpen(".drawer-backdrop")) return;
       const el = e.target as HTMLElement;
-      if (el.tagName === "TEXTAREA" || el.tagName === "INPUT") return el.blur();
+      if (isTyping(el)) return el.blur();
       e.preventDefault();
       onClose();
-    };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, [onClose]);
+    },
+    true,
+    { on: "document" },
+  );
 
   const board = t.board;
   /** True once `f` succeeded: a form keeps what was typed when it failed. */
