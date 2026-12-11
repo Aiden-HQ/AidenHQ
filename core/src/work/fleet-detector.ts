@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { LoggedRow, type Logged } from "../events/index.ts";
 import { WorkspaceId } from "../kinds/index.ts";
-import type { Tx } from "../store/index.ts";
+import { cut, LIMIT, type List, type Tx } from "../store/index.ts";
 import { Selector } from "./selector.ts";
 import { moduleOwnsEvent, moduleReadable, moduleSelects, routesOf, RELEASE, type ModuleGate } from "./subscribe/deliver.ts";
 
@@ -13,8 +13,7 @@ import { moduleOwnsEvent, moduleReadable, moduleSelects, routesOf, RELEASE, type
 export const MIN = 60_000;
 export const HOUR = 60 * MIN;
 export const DAY = 24 * HOUR;
-/** The most rows a fleet list holds, and the most characters of a task title it shows. */
-export const LIMIT = 20;
+/** The most characters of a task title a fleet list shows. */
 export const TITLE = 120;
 /** The same failure on n distinct tasks within windowMs is one component's outage; at most `lookups` recent failures are read. */
 const SHARED_FAIL = { n: 3, windowMs: 30 * MIN, lookups: 30 };
@@ -43,8 +42,6 @@ const LAG_MS = 10 * MIN;
 /** The most log events one waiting count reads (legacy's scan bound), so a stale cursor cannot walk the whole log on every poll. */
 const WAITING_SCAN = 50_000;
 
-export type List<T> = { items: T[]; more: boolean };
-export const cut = <T>(all: T[]): List<T> => ({ items: all.slice(0, LIMIT), more: all.length > LIMIT });
 const age = (t: Date, now: Date) => now.getTime() - t.getTime();
 
 /** An error's text with its ids, hashes, task names and numbers folded (an HTTP status kept), so the same failure groups. */
