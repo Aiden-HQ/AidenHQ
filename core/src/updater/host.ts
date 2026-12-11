@@ -3,7 +3,7 @@
 // throws on failure; the state machine (run.ts) decides what a failure means.
 import { createHash, randomBytes } from "node:crypto";
 import { chmodSync, chownSync, closeSync, copyFileSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statfsSync, statSync, writeFileSync } from "node:fs";
-import { totalmem } from "node:os";
+import { availableParallelism, totalmem } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { z } from "zod";
 import { buildCacheCeilingGb, dataRootOf, diskBytesAt, mergeDaemon, replaceOldCap } from "./daemon.ts";
@@ -21,6 +21,9 @@ import apparmor from "./profiles/aidenhq-kernel.apparmor" with { type: "text" };
 import seccomp from "./profiles/kernel.seccomp" with { type: "text" };
 import computerNetScript from "../../launcher/computer-net.sh" with { type: "text" };
 import type { Host } from "./run.ts";
+import { writeWhole } from "./durable.ts";
+import { checkGeneration, dumpDigest, generationIn, newGeneration, publish, readRecord, sha256File, sweep } from "./dumps.ts";
+export { writeWhole };
 
 /** `timedOut` is set only when this process's own timeout killed it: a killed spawn's stderr is empty, so the flag is the only
  *  way a caller can tell a timeout from another failure. */
@@ -104,7 +107,6 @@ export const exec: Exec = async (argv, o = {}) => {
 export const masterKeyNote = (file: string) =>
   `Your secrets are stored encrypted in the database under a master key in ${file}. Save it in your password manager now (\`sudo cat ${file}\`). A backup is the database dump plus this key: without the key, a restored database's connections, sign-ins and pasted keys cannot be read, and every connection has to be made again.`;
 
-/** The pre-upgrade dump's roles, kept beside it. */
 /** The roles the database names (its owners and grantees, their memberships and settings, to the end of each chain): what a
  * dump records beside it so a restore can recreate them (see `dump`). */
 export const ROLES_SQL =
@@ -115,7 +117,6 @@ export const ROLES_SQL =
   "lateral (select m.member = n.oid or not exists (select 1 from pg_shdepend s where s.refclassid = 1260 and s.refobjid = m.member) as kept) k, " +
   "lateral (values (case when k.kept and m.member = n.oid then m.roleid when k.kept then m.member end), (case when k.kept then m.grantor end)) v(oid) where v.oid is not null) " +
   "select coalesce(json_agg(r.rolname order by r.rolname), json_build_array()) from named join pg_roles r on r.oid = named.oid";
-export const rolesOf = (p: Pick<Paths, "dumps">) => join(p.dumps, "pre-upgrade.roles.sql");
 /** The old encrypted vault's units: the core's own name, and the name earlier cores and legacy gave the same view. */
 const VAULT_UNITS = ["aidenhq-core-vault.service", "aidenhq-vault.service"] as const;
 const VAULT_UNIT = VAULT_UNITS[0];
@@ -338,8 +339,9 @@ export type DockerHostOpts = {
   /** The wait between poll attempts (default `Bun.sleep`); tests replace it so no test waits on wall time. */
   sleep?: (ms: number) => Promise<void>;
   now?(): number;
-  /** After a dump is whole: what the caller records beside it (`of`, the release it is the database of, when the caller knows). */
-  onDumped?(of?: CoreManifest): Promise<void>;
+  /** What a new dump's record says besides its digests: the release it is the database of (`of` when the caller knows) and the
+   *  master key's fingerprint. Absent, the record names `of` (or no release) and no key. */
+  recordOf?(of?: CoreManifest): Promise<{ from: CoreManifest | null; key?: string | undefined }>;
   /** After every `up`: what follows a start (the host firewall follows the ports it published). */
   afterUp?(): Promise<void>;
 } & Pick<Host, "verifyRoute" | "selfReplace" | "packages" | "drain" | "busy">;
@@ -349,6 +351,19 @@ const ident = (s: string) => {
   return s;
 };
 const POLL_MS = 250;
+// A dump folder decoded in full by `$1` pg_restore processes at once: its table of contents dealt round-robin into that many lists,
+// each restored to /dev/null (which reads and decompresses every data file the list names).
+const DECODE_SH = `set -eu
+t=$(mktemp -d)
+trap 'rm -rf "$t"' EXIT
+pg_restore -l /db > "$t/toc"
+awk -v n="$1" -v t="$t" '!/^;/ && NF { print > (t "/part." (i++ % n)) }' "$t/toc"
+pids=""
+for f in "$t"/part.*; do pg_restore -L "$f" -f /dev/null /db & pids="$pids $!"; done
+fail=0
+for p in $pids; do wait "$p" || fail=1; done
+exit "$fail"
+`;
 // The services an update's quiesce leaves running: reserved, with no database login, so none can write what the dump reads.
 const FRONT_SERVICES = new Set(["caddy", "cloudflared", "front"]);
 // A pull is retried this many times in all: a reset partway through a layer is transient, and containerd resumes what it has.
@@ -357,29 +372,6 @@ const PULL_ATTEMPTS = 3;
 const PACKAGES_BUSY_MS = 5_000;
 /** A package run that failed is retried by the idle pass after this long, so an apt outage is not hammered every minute. */
 const PACKAGES_RETRY_MS = 60 * 60_000;
-function fsyncPath(path: string) {
-  const fd = openSync(path, "r");
-  try {
-    fsyncSync(fd);
-  } finally {
-    closeSync(fd);
-  }
-}
-/** Temp file, fsync, rename, fsync of the directory: a reader sees the old file or the new one, never half. `exclusive`: a fresh
- *  temp name made exclusively, for a folder another user owns (a fixed name there could be a symlink this root process follows). */
-export function writeWhole(path: string, text: string, o: { mode?: number; exclusive?: boolean } = {}) {
-  mkdirSync(dirname(path), { recursive: true });
-  const tmp = o.exclusive ? `${path}.${randomBytes(6).toString("hex")}.tmp` : `${path}.tmp`;
-  const fd = openSync(tmp, o.exclusive ? "wx" : "w", o.mode ?? 0o644);
-  try {
-    writeFileSync(fd, text);
-    fsyncSync(fd);
-  } finally {
-    closeSync(fd);
-  }
-  renameSync(tmp, path);
-  fsyncPath(dirname(path));
-}
 
 /** The old vault's last cutover outcome, which `secrets.prom` publishes: the updater's host-metrics loop reads it, so a live
  *  check needs no host shell. */
@@ -423,9 +415,11 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
   const OPENER = `${project}-open`;
   const pgService = o.pg?.service ?? "postgres";
   const dbName = o.pg?.db ? ident(o.pg.db) : undefined;
-  const dumpFile = join(paths.dumps, "pre-upgrade.dump");
-  const partial = `${dumpFile}.partial`;
-  const rolesFile = rolesOf(paths);
+  // The dump and restore run in a one-off container of the Postgres container's own image, in its network namespace (loopback, as
+  // its health check) and with the dump's folder mounted: `pg_dump -Fd -j` writes a folder and `pg_restore -j` reads one, which
+  // `compose exec`'s pipes cannot carry. One name per dumps folder: a killed updater's leftover is removed before the next.
+  const PGTOOL = `${project}-pgtool-${createHash("sha256").update(paths.dumps).digest("hex").slice(0, 8)}`;
+  const JOBS = Math.max(1, Math.min(8, availableParallelism()));
   // The size of the filesystem Postgres's data lives on (Postgres's WAL limits follow it); unknown reads as the defaults.
   const dataFsBytes = (): number | undefined => {
     try {
@@ -447,6 +441,31 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
   const DB = dbName ? `"${dbName}"` : '"${POSTGRES_DB:-${POSTGRES_USER:-postgres}}"';
   const USER = '"${POSTGRES_USER:-postgres}"';
   const inPg = (script: string, what: string, x: Parameters<Exec>[1] = {}) => ok([...compose, "exec", "-T", pgService, "sh", "-c", script], what, x);
+  // The Postgres container, its image and its login (from its own environment), for `pgTool`.
+  const PgContainer = z.array(z.object({ Image: z.string(), Config: z.object({ Env: z.array(z.string()).nullable().optional() }).loose() }).loose()).min(1);
+  const pgTarget = async () => {
+    const id = (await ok([...compose, "ps", "-q", pgService], "finding the Postgres container")).out.trim().split("\n")[0] ?? "";
+    if (!id) throw new Error("the Postgres container is not running");
+    const [c] = PgContainer.parse(JSON.parse((await ok(["docker", "inspect", id], "inspecting the Postgres container")).out));
+    const env = new Map((c?.Config.Env ?? []).map((e) => [e.slice(0, e.indexOf("=")), e.slice(e.indexOf("=") + 1)] as const));
+    const user = env.get("POSTGRES_USER") || "postgres";
+    return { id, image: c?.Image ?? "", user, password: env.get("POSTGRES_PASSWORD") ?? "", db: dbName ?? (env.get("POSTGRES_DB") || user) };
+  };
+  const stopPgTool = async () => {
+    await run(["docker", "rm", "-f", PGTOOL]);
+  };
+  /** `script` under sh in the one-off Postgres tool container, as this process's user (its files are this updater's to fsync,
+   *  hash and delete), with `mounts` and libpq's PG* variables set to the database's login. */
+  const pgTool = async (mounts: string[], script: string, what: string, args: string[] = []) => {
+    const t = await pgTarget();
+    await stopPgTool();
+    const user = `${process.getuid?.() ?? 0}:${process.getgid?.() ?? 0}`;
+    return ok(
+      ["docker", "run", "--rm", "--name", PGTOOL, "--network", `container:${t.id}`, "--user", user, "--security-opt", "no-new-privileges", "-e", "PGHOST=127.0.0.1", "-e", "PGUSER", "-e", "PGPASSWORD", "-e", "PGDATABASE", ...mounts.flatMap((m) => ["-v", m]), "--entrypoint", "sh", t.image, "-c", script, "sh", ...args],
+      what,
+      { env: { PGUSER: t.user, PGPASSWORD: t.password, PGDATABASE: t.db } },
+    );
+  };
 
   // The kernel's profiles are loaded before any `up`: the AppArmor profile (and again by apparmor.service at boot, from
   // /etc/apparmor.d) and the seccomp file the rendered compose names.
@@ -988,9 +1007,10 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
       );
     },
 
-    // A restore an earlier (killed) attempt started may still run inside the Postgres container: its `dropdb` or `pg_restore` ends
-    // before another starts.
+    // A restore an earlier (killed) attempt started may still run: its `pg_restore` in the tool container is removed, and its
+    // `dropdb` inside the Postgres container ends, before another starts.
     async restoreEnded() {
+      await stopPgTool();
       await poll("an earlier restore to end", 30 * 60_000, async (left) => (await run([...compose, "exec", "-T", pgService, "sh", "-c", "grep -sqxE 'pg_restore|dropdb' /proc/[0-9]*/comm; [ $? -ne 0 ]"], { timeoutMs: left })).code === 0);
     },
 
@@ -1023,11 +1043,15 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
       await stopInOrder(["kernel", "launcher"].filter((s) => have.has(s)));
     },
 
-    // The one dump (zstd level 1: several times faster than the default compression and smaller): a `.partial` that must decode fully with `pg_restore` before it replaces the good one. A failure deletes the
-    // `.partial` and leaves the old dump; a `.partial` left by a killed updater is removed here at the next dump.
-    async dump(of) {
-      mkdirSync(paths.dumps, { recursive: true, mode: 0o700 });
-      rmSync(partial, { force: true });
+    // The dump, as a new generation (dumps.ts): `pg_dump -Fd -j`, compressed per table with zstd level 1, decoded in full, with its
+    // roles and record, all fsynced; only then does the pointer name it, and the one it replaced goes. A failure, or a kill at any
+    // point, leaves the pointer on the good one; a generation a killed updater left behind is removed at the next dump.
+    async dump(of, x = {}) {
+      const into = x.into ?? paths.dumps;
+      await stopPgTool();
+      sweep(into);
+      const g = newGeneration(into);
+      const gen = dirname(g.dump);
       try {
         // The roles the database names beside the dump (a database dump carries none, and its grants name the module and source
         // logins): its owners and grantees (`pg_shdepend`, the database's own CONNECT and TEMP grantees included), the roles those are
@@ -1042,30 +1066,32 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
         const dependsOn = async () => (await inPg(`psql -v ON_ERROR_STOP=1 -U ${USER} -d ${DB} -tAc '${named}'`, "reading the roles the database names")).out;
         let roles = "";
         let keep = "";
+        let sha256 = "";
         for (let attempt = 1; ; attempt++) {
           const before = await dependsOn();
-          await inPg(`pg_dump -Fc -Z zstd:1 -C -U ${USER} ${DB}`, "pg_dump", { stdoutFile: partial });
-          fsyncPath(partial);
-          if (statSync(partial).size === 0) throw new Error("pg_dump wrote nothing");
-          // One full decode: it reads the table of contents and every block of data, so a cut-short archive fails here.
-          await ok([...compose, "exec", "-T", pgService, "pg_restore", "--file=/dev/null"], "decoding the dump with pg_restore", { stdinFile: partial });
+          rmSync(g.dump, { recursive: true, force: true });
+          await pgTool([`${gen}:/gen`], 'pg_dump -Fd -j "$1" -Z zstd:1 -C -f /gen/db "$PGDATABASE"', "pg_dump", [String(JOBS)]);
+          if (!existsSync(join(g.dump, "toc.dat")) || statSync(join(g.dump, "toc.dat")).size === 0) throw new Error("pg_dump wrote nothing");
+          // One full decode, split across the jobs: every entry of the table of contents goes to one `pg_restore`, which reads and
+          // decompresses its data, so a cut-short or corrupt file fails here. The digest is read meanwhile.
+          [, sha256] = await Promise.all([pgTool([`${g.dump}:/db:ro`], DECODE_SH, "decoding the dump with pg_restore", [String(JOBS)]), dumpDigest(g.dump)]);
           // Without role comments and security labels (AidenHQ sets none): a multi-line one cannot be filtered line by line.
           const after = (await inPg(`pg_dumpall -U ${USER} --roles-only --no-comments --no-security-labels`, "reading the cluster's roles")).out;
           if (before === (await dependsOn())) { roles = after; keep = before; break; }
-          rmSync(partial, { force: true });
           if (attempt >= 3) throw new Error("the roles the database names changed while it was dumped: it is dumped again once they settle");
         }
         // As SQL a new server applies over its own: those roles only, the superuser left out, each role made only where it is missing.
-        writeWhole(`${rolesFile}.partial`, restorableRoles(roles, new Set(z.array(z.string()).parse(JSON.parse(keep)))), { mode: 0o600 });
-        renameSync(`${rolesFile}.partial`, rolesFile);
-        renameSync(partial, dumpFile);
-        fsyncPath(paths.dumps);
+        writeWhole(g.roles, restorableRoles(roles, new Set(z.array(z.string()).parse(JSON.parse(keep)))), { mode: 0o600 });
+        // The record binds the dump, its roles and the master key, so every reader checks them before it drops anything.
+        const meta = (await o.recordOf?.(of)) ?? { from: of ?? null };
+        writeWhole(g.record, `${JSON.stringify({ from: meta.from, sha256, roles: await sha256File(g.roles), key: meta.key })}\n`, { mode: 0o600 });
+        await x.add?.(gen, sha256);
+        publish(into, g);
       } catch (e) {
-        rmSync(partial, { force: true });
-        rmSync(`${rolesFile}.partial`, { force: true });
+        await stopPgTool();
+        if (generationIn(into)?.name !== g.name) rmSync(gen, { recursive: true, force: true });
         throw e;
       }
-      await o.onDumped?.(of);
     },
 
     stopServices,
@@ -1078,8 +1104,9 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
 
     // A dump from another server: its roles first (the database's grants name them), then the database as `restoreDump` restores one.
     async restoreRoles() {
-      if (!existsSync(rolesFile)) throw new Error(`there is no roles file at ${rolesFile}: a dump made before roles were kept cannot be restored on a new server`);
-      await inPg(`psql -v ON_ERROR_STOP=1 -q -U ${USER} -d postgres`, "restoring the roles", { stdinFile: rolesFile });
+      const roles = generationIn(paths.dumps)?.roles;
+      if (!roles || !existsSync(roles)) throw new Error(`there is no roles file in ${paths.dumps}: a dump made before roles were kept cannot be restored on a new server`);
+      await inPg(`psql -v ON_ERROR_STOP=1 -q -U ${USER} -d postgres`, "restoring the roles", { stdinFile: roles });
     },
 
     async moduleMigrationsChanged(from, to) {
@@ -1520,18 +1547,27 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
       }
     },
 
-    // Into an empty database, never a `--clean` restore: that would leave the migration's new objects behind. `dump` and `rolesFile`
-    // read another folder (a backup being restored) without that pair being copied over this server's own first.
-    async restoreDump(x: { roles?: boolean; dump?: string; rolesFile?: string } = {}) {
-      const source = x.dump ?? dumpFile;
-      const roles = x.rolesFile ?? rolesFile;
-      if (!existsSync(source)) throw new Error(`there is no dump at ${source} to restore`);
+    // Into an empty database, never a `--clean` restore: that would leave the migration's new objects behind. `from` reads another
+    // folder (a backup being restored) without its dump being copied over this server's own first. The dump and its roles are
+    // checked against their record before anything is dropped; only a dump of the older layout may have no record.
+    async restoreDump(x: { roles?: boolean; from?: string } = {}) {
+      // Absolute: Docker reads a relative bind source as a volume name.
+      const dir = resolve(x.from ?? paths.dumps);
+      const g = generationIn(dir);
+      if (!g) throw new Error(`there is no dump in ${dir} to restore`);
+      const rec = readRecord(g);
+      if (rec) await checkGeneration(g, rec);
+      else if (g.name) throw new Error(`the dump ${g.name} has no record: it was never whole`);
+      // The tool container reads the dump's table of contents before anything is dropped, so a mount it cannot open fails here.
+      // (It also ends a restore or dump a killed updater left running there.)
+      await pgTool([`${g.dump}:/db:ro`], "pg_restore -l /db > /dev/null", "reading the dump");
       // The roles the dump's owners and grants name, as they were (a migration since may have renamed or dropped one). A record
       // from before roles were kept has none: this cluster's own roles stand.
-      if (x.roles !== false && existsSync(roles)) await inPg(`psql -v ON_ERROR_STOP=1 -q -U ${USER} -d postgres`, "restoring the roles", { stdinFile: roles });
+      if (x.roles !== false && existsSync(g.roles)) await inPg(`psql -v ON_ERROR_STOP=1 -q -U ${USER} -d postgres`, "restoring the roles", { stdinFile: g.roles });
       await inPg(`dropdb -U ${USER} --force --if-exists ${DB}`, "dropping the database");
-      // --create from template1 (never the dropped database, even when it is named postgres) recreates the database with its archived privileges (the baseline migration revokes PUBLIC's CONNECT).
-      await inPg(`pg_restore -U ${USER} -d template1 --create --exit-on-error`, "pg_restore", { stdinFile: source });
+      // --create from template1 (never the dropped database, even when it is named postgres) recreates the database with its archived
+      // privileges (the baseline migration revokes PUBLIC's CONNECT). Either format, a folder or the older single file, in parallel.
+      await pgTool([`${g.dump}:/db:ro`], 'pg_restore -j "$1" -d template1 --create --exit-on-error /db', "pg_restore", [String(JOBS)]);
     },
 
     async migrate(image) {

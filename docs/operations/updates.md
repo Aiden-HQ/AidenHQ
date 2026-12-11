@@ -11,7 +11,7 @@ when it has migrations, moves to the new release and records each phase.
 | `sudo aidenhq-updater update <release>` | Update to a release. Does nothing when it already runs; `--force` re-runs it (after a restore). |
 | `sudo aidenhq-updater update --build <sha>` | Build a product main commit (full sha, `ci-required` green) on this server and update to it as the release `dev-<sha12>`. |
 | `sudo aidenhq-updater restore-dump` | Restore the one pre-upgrade dump, and stop the services. Then start the release it names. |
-| `sudo aidenhq-updater backup` | Dump the database now, with its roles and release record. |
+| `sudo aidenhq-updater backup` | Dump the database now, with its roles, release record and local repositories, into `/var/lib/aidenhq/dumps/backup` (an update's dump never replaces it). |
 | `sudo aidenhq-updater selftest` | Check the state file parses and print the manifest format this binary reads. |
 
 An update runs in its own systemd unit (`aidenhq-update-<time>`), so it carries on if the SSH session drops; the command
@@ -20,7 +20,9 @@ of each run prints its phase timings. `draining` (up to 20 s) lets the kernel fi
 serves; `board dark` runs from `stopped` to the first `/ready`.
 
 On an update that takes the pre-upgrade dump, Caddy, cloudflared and the front door stay up while every database writer
-stops, so a browser sees the reconnecting page, not a refused connection. A restore's quiesce stops them as well.
+stops, so a browser sees the reconnecting page, not a refused connection. A restore's quiesce stops them as well. The dump
+and its restore run in parallel, one job per core up to 8 (`pg_dump -Fd -j`, `pg_restore -j`); the dump is published only
+once it is whole (see [restore](restore.md)).
 
 A dev build ([design](../design/dev-deploy.md)) needs Docker's containerd image store and a host on a release with this
 command. Only an update forward along product main is taken. While a dev build runs, nothing automatic updates the server:
@@ -57,12 +59,14 @@ says so.
     answers now, and ends `good` when they pass.
 - `failed_hard`: the rollback itself did not finish. Follow the alert's text.
 
-Before any restore, read the dump's record: `sudo cat /var/lib/aidenhq/dumps/pre-upgrade.dump.release`. Its `from.release`
-is the release the dump belongs to, and the file has its own date. An update without migrations can leave an older dump in
+Before any restore, read the dump's record:
+`sudo sh -c 'cat /var/lib/aidenhq/dumps/$(cat /var/lib/aidenhq/dumps/current)/release.json'` (on a server whose last dump
+predates the generation layout, `/var/lib/aidenhq/dumps/pre-upgrade.dump.release`). Its `from.release` is the release the
+dump belongs to, and the file has its own date. An update without migrations can leave an older dump in
 place, so a restore may go back further than the failed update. Restore only when every write since that dump can be lost.
 
 `sudo aidenhq-updater restore-dump` replaces the database and discards every write made since the dump. It prints the
 command that starts the earlier release (`install --release` or `update <release> --force`); run that command, then
-redeploy any app box it reports as not started. `backup` writes the dumps folder again, so do not run it while you decide.
+redeploy any app box it reports as not started. `backup` writes its own folder and leaves the pre-upgrade dump alone.
 
-Keep a copy of the dumps folder and the master key off the server (see [restore](restore.md)).
+Keep a copy of the backup folder and the master key off the server (see [restore](restore.md)).

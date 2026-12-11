@@ -1,6 +1,5 @@
 // The updater on a real machine: every dependency the verbs, the install and the service loops take, bound to Docker, the vault
 // files, GitHub and the host's own tools. Tested by the fake-host install tests and, for the real thing, on a throwaway server.
-import { createHash } from "node:crypto";
 import { lookup } from "node:dns/promises";
 import { z } from "zod";
 import { chownSync, existsSync, mkdirSync, readFileSync, rmSync, statfsSync, statSync, writeFileSync } from "node:fs";
@@ -19,7 +18,7 @@ import { composeServices, createHealth, publicPing } from "./health.ts";
 import { createReboot, flagSince, installedKernel, packageLocked } from "./reboot.ts";
 import { routeWatch } from "./overdue.ts";
 import { textfileDir, writeTextfile, writeHostMetrics, type ContainerExits } from "./host-metrics.ts";
-import { CommandFailed, dockerHost, exec, readSecretsCutover, rolesOf, secretsCutoverFile, writeWhole } from "./host.ts";
+import { CommandFailed, dockerHost, exec, readSecretsCutover, secretsCutoverFile, writeWhole } from "./host.ts";
 import { launcherPreparing, releaseDigests } from "./images.ts";
 import type { InstallDeps } from "./install.ts";
 import { Refused, github, readChannel, releaseChoice, type ReleaseSource } from "./manifest.ts";
@@ -42,12 +41,7 @@ const NOT_RESTARTABLE = new Set(["kernel", "launcher"]);
 
 export const BIN = "/usr/local/lib/aidenhq/aidenhq-updater";
 const LOCAL: Exposure = { mode: "local", lan: false };
-/** sha256 hex of a file, streamed (a dump can be large). */
-export async function sha256File(path: string): Promise<string> {
-  const h = createHash("sha256");
-  for await (const chunk of Bun.file(path).stream()) h.update(chunk);
-  return h.digest("hex");
-}
+export { sha256File } from "./dumps.ts";
 const good = (r: { status: number } | { error: string }) => "status" in r && r.status === 200;
 const envValue = (file: string, key: string): string | undefined => (existsSync(file) ? new RegExp(`^${key}=(.*)$`, "m").exec(readFileSync(file, "utf8"))?.[1] : undefined);
 
@@ -146,16 +140,13 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     drain: (timeoutMs) => kernelDrain(timeoutMs),
     busy: (timeoutMs) => kernelBusy(timeoutMs),
     // The dump remembers which release it is the database of: `restore-dump` records that release, never a guess.
-    // Its roles file too (`roles`), so a dump restored on another server comes with the roles it was made with.
     // And the master key's fingerprint (`key`), so a restore refuses another install's key before it changes anything.
-    onDumped: async (of) => {
+    recordOf: async (of) => {
       const s = await store.read();
       // During an update the database is the running release's (`from`); a backup between updates is the settled one's.
       const from = of ?? (s && settled(s) ? runningOf(s) : (s?.from ?? null));
       const keyFile = masterKeyFile(paths);
-      const key = existsSync(keyFile) ? keyFingerprint(readFileSync(keyFile, "utf8")) : undefined;
-      // Whole or absent: a record cut short would make every restore refuse a dump that is whole.
-      writeWhole(join(paths.dumps, "pre-upgrade.dump.release"), `${JSON.stringify({ from, sha256: await sha256File(join(paths.dumps, "pre-upgrade.dump")), roles: await sha256File(rolesOf(paths)), key })}\n`, { mode: 0o600 });
+      return { from, key: existsSync(keyFile) ? keyFingerprint(readFileSync(keyFile, "utf8")) : undefined };
     },
     // A release can publish a port the last one did not (a module's own web service): the host firewall follows every start, not only a settings push.
     afterUp: () => syncFirewall(ops, expo.read()).catch((e: unknown) => console.error("updater: syncing the firewall after the start failed", e)),
