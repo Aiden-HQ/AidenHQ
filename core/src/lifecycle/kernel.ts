@@ -372,7 +372,17 @@ export async function runKernel(env: Env): Promise<void> {
       // once the core is open, so the first update after a move reconnects it with no owner step. Never overlaps itself.
       if (!host) return;
       let busy = false;
+      let drifting = false;
       const attest = () => {
+        // A local module whose files on the instance's main moved past its running pin is the fleet's to pin, reviewed. Its own
+        // pass: a slow instance repository never holds up the sign-in checks, nor they it.
+        const drift = core.pinDrift;
+        if (drift && !drifting) {
+          drifting = true;
+          void checkPinDrift({ store: core.store, ws, run: core.incidents, drift: (names) => drift(ws, names) })
+            .catch((err: unknown) => console.error("kernel: checking the local modules' pins failed", err))
+            .finally(() => (drifting = false));
+        }
         if (busy) return;
         busy = true;
         void (async () => {
@@ -380,9 +390,6 @@ export async function runKernel(env: Env): Promise<void> {
           await host.signin.attestAdapters().catch((err: unknown) => console.error("kernel: asking the adapters whether they are signed in failed", err));
           // A module the install added that is refused at load is the fleet's incident, whether or not the updater answers.
           await checkRefusedModules({ store: core.store, ws, run: core.incidents }).catch((err: unknown) => console.error("kernel: checking the refused modules failed", err));
-          // A local module whose folder on the instance's main moved past its running pin is the fleet's to pin, reviewed.
-          const drift = core.pinDrift;
-          if (drift) await checkPinDrift({ store: core.store, ws, run: core.incidents, drift: (names) => drift(ws, names) }).catch((err: unknown) => console.error("kernel: checking the local modules' pins failed", err));
         })().finally(() => (busy = false));
       };
       if (stopping) return;

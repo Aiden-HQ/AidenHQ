@@ -24,8 +24,9 @@ The rebuilt core: Postgres 18 and TypeScript on Bun. A standalone package with i
   (`core/src/lifecycle/module-compat.ts`). A local module runs only the commit a reviewed write pinned (`apply`, `library_change`,
   `pin_module`; the owner's own `propose_module`), and every pin moves the one way: to the instance main's commit for the module,
   the write binding the whole change from the running pin for the reviewer (`pinChange`, `src/sandbox/propose.ts`), never only
-  its own diff. A local module whose folder on main moved past its running pin (a commit made straight to main, an agent's
-  unpinned `propose_module`) is the fleet's incident until `code.pin_module` pins it, reviewed (`checkPinDrift`, the minute pass). Module API 2.1 holds event deliveries to database work in 5 s (`dbOnlyEvents`); a module whose
+  its own diff. A running local module whose files on main moved past its running pin (a commit made straight to main, an
+  agent's `propose_module`, which never pins) is the fleet's incident until `code.pin_module` pins it, reviewed (`checkPinDrift`,
+  the minute pass). Module API 2.1 holds event deliveries to database work in 5 s (`dbOnlyEvents`); a module whose
   range still admits 2.0 keeps 2.0's delivery in its own lane until module API 3. The published JSON Schema is `core/sdk/manifest.schema.json`. A module name is lowercase
   letters, digits and `-`; official names are reserved, and a local or third-party module using one refuses that name until
   it is renamed. A module's data lives in `mod_<name>` with each `-` written `_` (`mod_code_review`), with no `workspace_id`

@@ -618,9 +618,21 @@ test("a routine change to a routine the agent's own module declares lands in tha
   await git(seed, "add", "-A");
   await git(seed, "commit", "-qm", "seed design module");
   await git(seed, "push", "-q", "origin", "main");
+  // The module runs that commit, and a note committed straight to main since does not run yet: the routine edit carries it, and
+  // the reviewer reads it as part of the pin's whole change from the running pin.
+  await r.x.db.owner.pool.query("insert into core.modules (workspace_id, name, tier, digest, state, source) values ($1, 'design', 'local', 'd', 'loaded', $2)", [r.x.ws, JSON.stringify({ repo: "local/instance", path: "modules/design", sha: await main(), digest: "d" })]);
+  const pinned = await main();
+  await Bun.write(join(seed, "modules/design/NOTES.md"), "Straight to main.\n");
+  await git(seed, "add", "-A");
+  await git(seed, "commit", "-qm", "direct note");
+  await git(seed, "push", "-q", "origin", "main");
   const base = await main();
   await p.push({ name: "local", tool: "library_change", args: { changes: [{ kind: "routine_def", key: "improve_note", routine: { title: "Improve Eng", description: "Read the taste skill.", schedules: [{ schedule: "0 20 * * 1" }] } }], why: "the seeded routine's schedule moved" } });
   expect(code(p.got.get("local"))).toBe("ok");
+  const [write] = await r.x.q("select args from core.writes where connection = 'code' and tool = 'library_change'");
+  expect(write.args.from).toBe(pinned);
+  expect(write.args.change).toContain("+Straight to main.");
+  expect(write.args.change).toContain("Read the taste skill.");
   const landed = await main();
   expect(await git(r.dir, "--git-dir", inst, "rev-parse", `${landed}^`)).toBe(base);
   // The commit is the declaring module's folder only; the library is untouched.

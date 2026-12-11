@@ -32,8 +32,10 @@ const ProposeArgs = z.object({ name: z.string(), base: z.string(), files: z.reco
 export const ProposePrepared = z.object({ name: z.string(), base: z.string(), files: z.record(z.string(), z.string()), plan: z.string(), repo: z.string(), branch: z.string(), expected: z.string(), from: z.string().nullable(), change: z.string() }).strict();
 export type ProposePrepared = z.infer<typeof ProposePrepared>;
 type ProposeDeps = { store: Store; git: GitCache; codeHost: CodeHost; instanceRepo(): string | undefined };
-// The most a pin change's diff may be: a module folder on both sides, so a proposal within LIMITS is never cut.
-const CHANGE_MAX = 2 * LIMITS.total + 200_000;
+// The most a pin change's diff may be: what a reviewed push carries, within the reviewer's whole-write budget beside the files.
+const CHANGE_MAX = 150_000;
+// An agent key as the loader takes one (modhost/fetch.ts AGENT_KEY).
+const AGENT_KEY = /^[a-z0-9][a-z0-9-]{0,62}$/;
 
 /** The commit a local module runs from (its pinned source), or null when it never ran. */
 export async function runningPin(store: Store, ws: WorkspaceId, name: string): Promise<string | null> {
@@ -42,20 +44,43 @@ export async function runningPin(store: Store, ws: WorkspaceId, name: string): P
   return typeof source?.sha === "string" && SHA.test(source.sha) ? source.sha : null;
 }
 
+// The files a local pin installs at `sha` (modhost/fetch.ts fetchLocal): the module's folder and the instance rules
+// (`agents/<key>.md`) of each agent its manifest declares; and the secret names that manifest declares.
+async function pinned(git: GitCache, repo: string, name: string, sha: string): Promise<{ paths: string[]; declared: Set<string> }> {
+  const text = await git.blob(repo, sha, `modules/${name}/manifest.yaml`, 400_000).catch(() => "absent" as const);
+  let raw: unknown;
+  try {
+    raw = text === "absent" ? undefined : Bun.YAML.parse(text.toString("utf8"));
+  } catch {
+    raw = undefined;
+  }
+  const agents = isMap(raw) ? raw.agents : undefined;
+  const keys = isMap(agents) ? Object.keys(agents).filter((k) => AGENT_KEY.test(k)) : [];
+  return { paths: [`modules/${name}`, ...keys.map((k) => `agents/${k}.md`)], declared: walkManifest(raw).declared };
+}
+
 /**
- * What pinning the local module `name` at `to` changes in what runs: its folder from the running pin (null: it never ran, so
- * the empty tree) to `to`. The one measure of a pin: every pinning write binds it for the reviewer, and the drift check reads
- * it against the instance's main. `cut`: past `max` characters.
+ * What pinning the local module `name` at `to` changes in what runs: the files its pin installs, from the running pin (null: it
+ * never ran, so the empty tree) to `to`. The one measure of a pin: every pinning write binds it for the reviewer, and the drift
+ * check reads it against the instance's main. `cut`: past `max` characters; `declared`: the secret names `to`'s manifest declares.
  */
-export async function pinChange(d: { store: Store; git: GitCache }, { ws, repo, name, to, max = CHANGE_MAX }: { ws: WorkspaceId; repo: string; name: string; to: string; max?: number }): Promise<{ from: string | null; files: string[]; diff: string; cut: boolean }> {
+export async function pinChange(d: { store: Store; git: GitCache }, { ws, repo, name, to, max = CHANGE_MAX }: { ws: WorkspaceId; repo: string; name: string; to: string; max?: number }): Promise<{ from: string | null; files: string[]; diff: string; cut: boolean; declared: Set<string> }> {
   const from = await runningPin(d.store, ws, name);
   // A pin the cache lacks (main was rewritten since) is fetched by its sha.
   if (from && !(await d.git.has(repo, from))) await d.git.fetch(repo, from);
-  const { files, diff, cut } = await d.git.publishes(repo, to, [from], max, [`modules/${name}`]);
-  return { from, files, diff, cut };
+  const now = await pinned(d.git, repo, name, to);
+  const paths = new Set([...(from ? (await pinned(d.git, repo, name, from)).paths : []), ...now.paths]);
+  const { files, diff, cut } = await d.git.publishes(repo, to, [from], max, [...paths]);
+  return { from, files, diff, cut, declared: now.declared };
 }
-/** A pin change too large for its review to read whole is refused, never reviewed in part. */
-export const changeRefusal = (c: { cut: boolean }): Refusal | undefined => (c.cut ? refuse("too_large_to_review", `what this pin changes is over ${CHANGE_MAX} characters, more than its review reads whole`) : undefined);
+/** A pin change the review can't read whole, or whose added lines hold what looks like a credential (a commit made straight to
+ * main passed no proposal check), is refused, never reviewed in part or sent on. Removed lines already ran in the pinned module. */
+export function changeRefusal(c: { cut: boolean; diff: string; declared: Set<string> }): Refusal | undefined {
+  if (c.cut) return refuse("too_large_to_review", `what this pin changes is over ${CHANGE_MAX} characters, more than its review reads whole: land it in smaller reviewed changes (\`aidenhq apply\`)`);
+  const added = c.diff.split("\n").filter((l) => l.startsWith("+") && !l.startsWith("+++ ")).join("\n");
+  if (secretIn(added, { declared: c.declared })) return refuse("secret_in_change", "what this pin changes holds what looks like a credential: take it out of the instance repository with a reviewed change first. Keep secrets out of code: a module declares a secret by name and the owner sets its value on the board");
+  return undefined;
+}
 
 // The manifest fields that name a vault secret (in the SDK's grammar for one) or an OAuth endpoint, by path; `*` is any map
 // key or list item.
@@ -149,10 +174,12 @@ export function proposeModule(d: ProposeDeps) {
     const { files } = await d.git.publishes(repo, expected, [p.base], 0);
     const stray = files.find((f) => !f.startsWith(`${dir(p.name)}/`));
     if (stray) return refuse("outside_module", `${stray.slice(0, 120)} is outside ${dir(p.name)}/`);
-    // The module runs what it ran before plus everything main holds for it beyond that: the change is measured from the running pin.
+    // The module runs what it ran before plus everything main holds for it beyond that: the change is measured from the running
+    // pin. A module that never ran has no diff to show: its files are the whole change.
     const change = await pinChange(d, { ws, repo, name: p.name, to: expected });
-    const big = changeRefusal(change);
-    if (big) return big;
+    if (change.from === null) return { repo, branch, expected, from: null, change: "" };
+    const bad = changeRefusal(change);
+    if (bad) return bad;
     return { repo, branch, expected, from: change.from, change: change.diff };
   }
 

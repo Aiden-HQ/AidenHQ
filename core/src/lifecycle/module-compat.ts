@@ -21,7 +21,7 @@ type Tier = "local" | "third-party";
 /** A loaded module the install added, with the module API range its manifest declares. */
 export type AddedModule = { name: string; tier: Tier; core: string };
 /** What the instance's main holds for each named local module beyond its running pin (`pinChange`); undefined when this install has no instance repository. */
-export type PinDrift = (names: string[]) => Promise<Map<string, { from: string | null; files: string[] }> | undefined>;
+export type PinDrift = (names: string[]) => Promise<Map<string, { from: string | null; files: string[]; removed: boolean }> | undefined>;
 /** The release waiting to install, and the module API it provides (its manifest's `module_api`). */
 export type NextRelease = { release: string; api: string };
 
@@ -32,17 +32,17 @@ const majorOf = (v: string) => Number(v.replace(/^\^/, "").split(".")[0]);
 
 /**
  * Raises each wanted incident (`key`: what makes it the same problem), then resolves this pass's open ones (cause starting
- * `prefix`) that no longer hold. An open incident with the same key keeps its episode, so a repeat pass is nothing; a problem
+ * `prefix`) that no longer hold, but those `keep` names (not checked this pass). An open incident with the same key keeps its episode, so a repeat pass is nothing; a problem
  * back after its incident closed is a new episode, so a new task. One transaction each, as every producer raises.
  */
-async function reconcile(run: IncidentPort, ws: WorkspaceId, prefix: string, wanted: Map<string, Omit<IncidentRaise, "episode"> & { key: string }>, evidence: string): Promise<void> {
+async function reconcile(run: IncidentPort, ws: WorkspaceId, { prefix, keep = new Set() }: { prefix: string; keep?: Set<string> }, wanted: Map<string, Omit<IncidentRaise, "episode"> & { key: string }>, evidence: string): Promise<void> {
   const open = (await run(ws, (w) => openIncidents(w, PRODUCER))).filter((o) => o.cause.startsWith(prefix));
   const now = Date.now();
   for (const { key, ...r } of wanted.values()) {
     const had = open.find((o) => o.cause === r.cause)?.episode;
     await run(ws, (w) => raiseIncident(w, PRODUCER, { ...r, episode: had?.startsWith(`${key}-`) ? had : `${key}-${now}` }));
   }
-  for (const o of open) if (!wanted.has(o.cause)) await run(ws, (w) => resolveIncident(w, PRODUCER, { cause: o.cause, episode: o.episode, evidence }));
+  for (const o of open) if (!wanted.has(o.cause) && !keep.has(o.cause)) await run(ws, (w) => resolveIncident(w, PRODUCER, { cause: o.cause, episode: o.episode, evidence }));
 }
 
 /** The owner's news about a module only they can replace or rename: once a day at most per module and reason. */
@@ -75,36 +75,47 @@ export async function checkRefusedModules(d: { store: Store; ws: WorkspaceId; ru
       });
     }
   }
-  await reconcile(d.run, d.ws, "refused:", wanted, "the module loads now, or it was removed or turned off");
+  await reconcile(d.run, d.ws, { prefix: "refused:" }, wanted, "the module loads now, or it was removed or turned off");
 }
 
 /**
  * An incident for each enabled local module that runs (not refused: that is its own incident) while the instance's main holds
- * changes to its folder beyond its running pin, so they do not run: the fleet's to pin through the reviewed `code.pin_module`,
- * never pinned here. One task per pin (the episode is the running pin, so more commits on main add nothing), closed once the pin
- * catches up. A main that can't be read throws before anything is reconciled, so it never closes a task.
+ * changes to what its pin installs beyond its running pin, so they do not run: the fleet's to pin through the reviewed
+ * `code.pin_module`, never pinned here. One task per pin (the episode is the running pin, so more commits on main add nothing),
+ * closed once the pin catches up. A module a pinning write is landing now (sending, or delivered in the last two minutes: the
+ * owner's proposal pins just after) is not drift yet. A main that can't be read throws before anything is reconciled, and a
+ * module whose pin can't be compared keeps its task, so neither ever closes one.
  */
 export async function checkPinDrift(d: { store: Store; ws: WorkspaceId; run: IncidentPort; drift: PinDrift }): Promise<void> {
-  const { rows } = await d.store.pool.query("select name from core.modules where workspace_id = $1 and tier = 'local' and enabled and state <> 'refused' and source->>'sha' is not null order by name", [d.ws]);
+  const { rows } = await d.store.pool.query(
+    `select name from core.modules m where workspace_id = $1 and tier = 'local' and enabled and state <> 'refused' and source->>'sha' is not null
+       and not exists (select 1 from core.writes w where w.workspace_id = m.workspace_id and w.connection = 'code' and w.args->>'name' = m.name
+                        and (w.state = 'sending' or (w.state = 'delivered' and w.updated_at > now() - interval '2 minutes')))
+     order by name`,
+    [d.ws],
+  );
   const names = rows.map((r) => String(r.name));
-  const got = names.length ? await d.drift(names) : new Map<string, { from: string | null; files: string[] }>();
+  const got = names.length ? await d.drift(names) : new Map<string, { from: string | null; files: string[]; removed: boolean }>();
   if (!got) return;
   const wanted = new Map<string, Omit<IncidentRaise, "episode"> & { key: string }>();
-  for (const name of names) {
-    const c = got.get(name);
-    if (!c?.files.length) continue;
+  for (const [name, c] of got) {
+    if (!c.files.length) continue;
     const listed = c.files.slice(0, 10).join(", ") + (c.files.length > 10 ? `, and ${c.files.length - 10} more` : "");
+    const from = (c.from ?? "none").slice(0, 12);
     wanted.set(`drift:${name}`, {
       key: hash(c.from ?? "none"),
       cause: `drift:${name}`,
-      title: `The local module ${name} does not run what the instance's main holds for it`,
-      body: [
-        `The instance's main changes modules/${name}/ beyond the commit the module runs (${(c.from ?? "none").slice(0, 12)}), so these do not run: ${clip(listed, 1_000)}.`,
-        `Pin it with \`code.pin_module\` { "name": "${name}" }: the AI reviewer reads the whole change from the running pin first. If the change on main is wrong, fix or revert it with a reviewed change instead (\`aidenhq apply\` from a computer), which pins the module too.`,
-      ].join("\n\n"),
+      title: c.removed ? `The local module ${name} is gone from the instance's main but still runs` : `The local module ${name} does not run what the instance's main holds for it`,
+      body: c.removed
+        ? `The instance's main no longer has modules/${name}/, but the module still runs its pinned commit (${from}). If it was removed on purpose, it is removed from the Modules page; otherwise restore the folder on main with a reviewed change (\`aidenhq apply\` from a computer).`
+        : [
+            `The instance's main changes what the local module ${name} installs beyond the commit it runs (${from}), so these do not run: ${clip(listed, 1_000)}.`,
+            `Pin it with \`code.pin_module\` { "name": "${name}" }: the AI reviewer reads the whole change from the running pin first. If the change on main is wrong, fix or revert it with a reviewed change instead (\`aidenhq apply\` from a computer), which pins the module too.`,
+          ].join("\n\n"),
     });
   }
-  await reconcile(d.run, d.ws, "drift:", wanted, "the module runs what the instance's main holds for it now, or it was removed, refused or turned off");
+  const keep = new Set(names.filter((n) => !got.has(n)).map((n) => `drift:${n}`));
+  await reconcile(d.run, d.ws, { prefix: "drift:", keep }, wanted, "the module runs what the instance's main holds for it now, or it was removed, refused or turned off");
 }
 
 /** An incident for each loaded local module whose `core:` range misses the waiting release's new module API major; resolved once it covers it, or no such release waits. */
@@ -129,5 +140,5 @@ export async function checkNextRelease(d: { ws: WorkspaceId; run: IncidentPort; 
       ].join("\n\n"),
     });
   }
-  await reconcile(d.run, d.ws, "next-api:", wanted, "the module's range covers the waiting release's module API now, or no release that refuses it is waiting");
+  await reconcile(d.run, d.ws, { prefix: "next-api:" }, wanted, "the module's range covers the waiting release's module API now, or no release that refuses it is waiting");
 }

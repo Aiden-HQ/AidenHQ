@@ -187,7 +187,7 @@ export async function startCore(
   sources?: SourcesApi;
   subscriptions: SubscriptionsApi;
   /** What the instance's main holds for each named local module beyond its running pin (the kernel's minute drift check). */
-  pinDrift?: (ws: WorkspaceId, names: string[]) => Promise<Map<string, { from: string | null; files: string[] }> | undefined>;
+  pinDrift?: (ws: WorkspaceId, names: string[]) => Promise<Map<string, { from: string | null; files: string[]; removed: boolean }> | undefined>;
   sandbox?: { code: CodeSession; stop: CodePart["stopSandbox"]; pass(): Promise<void>; wake(): void; retain(): Promise<void>; checks: Checks; prebuild(): Promise<void> };
   pass(): Promise<void>;
   pause(): void;
@@ -991,8 +991,12 @@ export async function startCore(
             const repo = sb.publish?.instanceRepo();
             if (!repo) return undefined;
             const { head } = await git.fetch(repo);
-            const out = new Map<string, { from: string | null; files: string[] }>();
-            for (const name of names) out.set(name, await sb.kit.pinChange({ store, git }, { ws: w, repo, name, to: head, max: 0 }));
+            const out = new Map<string, { from: string | null; files: string[]; removed: boolean }>();
+            // One module's pin that can't be read (a rewritten history) is left out, so the rest are still checked.
+            for (const name of names) {
+              const c = await sb.kit.pinChange({ store, git }, { ws: w, repo, name, to: head, max: 0 }).catch((err: unknown) => console.error(`kernel: the pin of the local module ${name} could not be compared with main`, err));
+              if (c) out.set(name, { from: c.from, files: c.files, removed: !(await git.tree(repo, head, `modules/${name}`, 0)) });
+            }
             return out;
           },
         }

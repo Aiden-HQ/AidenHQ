@@ -98,6 +98,8 @@ test("a direct commit to a loaded local module is a fleet task until the Steward
 
   filed.resolve(String(task?.id));
   await until("the pin", async () => (got.r ? true : undefined), 30_000);
+  // This rig's runtime pins nothing (no module host), so the reviewed write reaches its send and fails there, saying why.
+  expect(JSON.stringify(got.r)).toContain("this install pins no local modules");
   // The reviewer read the whole change from the running pin to main: the direct commit's diff.
   const read = reviewed.find((r) => r.tool === "pin_module");
   expect(read?.args).toMatchObject({ name: "notes", sha: tip, from: base });

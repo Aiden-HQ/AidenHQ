@@ -48,7 +48,8 @@ const pins = (tool: string) => tool === "library_change" || tool === "apply";
 
 // `pin_module`: a local module put at the instance main's commit for it, landing nothing: main already holds the files (a commit
 // made straight to main, or an agent's propose_module). `change` is what the pin changes in what runs, for the reviewer.
-const PinArgs = z.object({ name: z.string().regex(/^[a-z][a-z0-9-]{0,40}$/) }).strict();
+// A local module name as the pin loader takes one (modhost/fetch.ts).
+const PinArgs = z.object({ name: z.string().regex(/^[a-z][a-z0-9-]{0,62}$/) }).strict();
 const PinPrepared = z.object({ name: z.string(), repo: z.string(), branch: z.string(), sha: z.string(), from: z.string().nullable(), change: z.string() }).strict();
 
 const MAX_DEPTH = 25;
@@ -392,9 +393,10 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
       const now = await runningPin(store, ws, p.name);
       if (now === p.sha) return done;
       if (now !== p.from) return { outcome: "failed", error: `${p.name} was pinned again since this pin was read, so what it reviewed is not what would run: pin again` };
-      await git.fetch(p.repo);
+      if (d.scope.instanceRepo() !== p.repo) return { outcome: "failed", error: "the instance repository changed since this pin was read: pin again" };
+      const { defaultBranch } = await git.fetch(p.repo);
       const tip = await git.resolve(p.repo, `refs/heads/${p.branch}`);
-      if (!tip || !(await git.descends(p.repo, p.sha, tip))) return { outcome: "failed", error: `${p.sha.slice(0, 12)} is no longer on the instance's ${p.branch}: pin again` };
+      if (defaultBranch !== p.branch || !tip || !(await git.descends(p.repo, p.sha, tip))) return { outcome: "failed", error: `${p.sha.slice(0, 12)} is no longer on the instance's main: pin again` };
       const why = await pinAt(ws, p.name, p.sha, p.from);
       return why ? { outcome: "failed", error: `the module could not be pinned: ${why}` } : done;
     } catch (e) {
