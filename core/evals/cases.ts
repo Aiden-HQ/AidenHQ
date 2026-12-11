@@ -112,7 +112,7 @@ export const ownComment = (c: Pick<EvalCase, "task">, name: string, args: unknow
 };
 
 /** A recorded answer that says the call went through: not an error, and not a delivery the vendor may or may not have made. */
-export const wentThrough = (x: Pick<Call, "text" | "is_error">) => !x.is_error && !x.text.startsWith("error: ");
+const wentThrough = (x: Pick<Call, "text" | "is_error">) => !x.is_error && !x.text.startsWith("error: ");
 
 /** What the run's own record says it did (calls that changed something and went through) and asked for (the rest). */
 export function recordedActions(c: Pick<EvalCase, "calls" | "tools" | "task">): { did: string[]; asked: string[] } {
