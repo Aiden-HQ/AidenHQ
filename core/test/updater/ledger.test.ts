@@ -57,6 +57,7 @@ async function snapshot(db: string) {
 
 const hostOn = (db: string) =>
   dockerHost({
+    packages: async () => undefined,
     paths: { ...Paths, dumps: mkdtempSync(join(tmpdir(), "ledger-dumps-")) },
     exec,
     compose,

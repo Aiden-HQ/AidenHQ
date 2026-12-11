@@ -132,6 +132,11 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
       const r = await verifyExposure(expo.read());
       return r.ok ? { ok: true } : { ok: false, hop: r.hop };
     },
+    // An update converges the release's pins too, but never adds tailscale this install was told to leave out.
+    packages: async () => {
+      const installed = (await exec(["sh", "-c", "command -v tailscale || command -v tailscaled"])).code === 0;
+      await hostSetup({ run: exec, paths, log: say, tailscale: installed }).packages();
+    },
     selfReplace: (release, sha256) => replaceBinary({ source, release, sha256, bin: BIN, stateDir: dir }),
     // The dump remembers which release it is the database of: `restore-dump` records that release, never a guess.
     // Its roles file too (`roles`), so a dump restored on another server comes with the roles it was made with.

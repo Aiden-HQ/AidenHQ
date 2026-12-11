@@ -66,6 +66,9 @@ export interface Host {
   readonly platform?: true;
   /** `sha256:<hex>` of the running updater binary. */
   selfDigest(): Promise<string>;
+  /** Converge the host's Docker, containerd, compose plugins and runsc to this release's pins (tailscale only where it is
+   * already installed). Throws on any apt failure. */
+  packages(): Promise<void>;
   /** Replace the updater binary with the release's (replaceBinary). */
   selfReplace(release: string, sha256: string): Promise<void>;
 }
@@ -158,7 +161,11 @@ async function step(host: Host, store: StateStore, s: UpdaterState): Promise<Ste
     switch (s.phase) {
       case "verified": {
         const want = s.to.updater[archKey()];
-        if ((await host.selfDigest()) === want) return { ok: true };
+        if ((await host.selfDigest()) === want) {
+          // The release's own binary carries its pins; a first install has already converged them.
+          if (s.from) await host.packages();
+          return { ok: true };
+        }
         // Nothing publishes an updater for a dev build: it runs the installed one (update-cli.ts binds it).
         if (isDev(s.to.release)) return { ok: false, why: `${s.to.release} runs the installed updater, not ${want}` };
         if (s.replaced) return { ok: false, why: `the updater replaced itself but is still not ${s.to.release}'s binary` };

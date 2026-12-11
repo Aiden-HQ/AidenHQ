@@ -37,6 +37,7 @@ const migrateWith = async (env: Record<string, string>) => {
 };
 const hostFor = (run: Exec = exec): Host & { restoreRoles(): Promise<void> } =>
   dockerHost({
+    packages: async () => undefined,
     paths: { ...Paths, dumps },
     exec: run,
     compose,

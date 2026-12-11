@@ -12,7 +12,7 @@ const host = (exec: Exec, data = Paths.data) => {
     apparmorDir: null,
     state: async () => ({ exposure: { mode: "local", lan: false }, launcher: false }),
     verifyRoute: async () => ({ ok: true }),
-
+    packages: async () => undefined,
     selfReplace: async () => undefined,
   };
   return dockerHost(o);
@@ -215,7 +215,7 @@ test("a stop loads the AppArmor profile into the running kernel before any servi
     return { code: 0, out: "", err: "" };
   };
   try {
-    const h = dockerHost({ paths: { ...Paths, data: dir }, compose: ["docker", "compose", "-p", "test", "-f", "test.yaml"], exec, apparmorDir: dir, state: async () => ({ exposure: { mode: "local", lan: false }, launcher: false }), verifyRoute: async () => ({ ok: true }), selfReplace: async () => undefined });
+    const h = dockerHost({ packages: async () => undefined, paths: { ...Paths, data: dir }, compose: ["docker", "compose", "-p", "test", "-f", "test.yaml"], exec, apparmorDir: dir, state: async () => ({ exposure: { mode: "local", lan: false }, launcher: false }), verifyRoute: async () => ({ ok: true }), selfReplace: async () => undefined });
     await h.quiesce();
     const load = calls.findIndex((c) => c[0] === "apparmor_parser" && c[1] === "-r");
     const stopKernel = calls.findIndex((c) => c.includes("stop") && c.includes("kernel"));
