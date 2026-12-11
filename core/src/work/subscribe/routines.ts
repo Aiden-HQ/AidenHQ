@@ -1,0 +1,416 @@
+// Subscription rows: event routines and their standing tasks, a module's and a routine's sync, park and resume, and the
+// checkpoint's replay window.
+import { z } from "zod";
+import { lockHead } from "../../events/index.ts";
+import { Actor, AgentId, Authority, refuse, TaskId, WorkspaceId, type Refusal } from "../../kinds/index.ts";
+import type { Store, Tx } from "../../store/index.ts";
+import { routineModel } from "../routine-model.ts";
+import { Selector } from "../selector.ts";
+import { applyPending, lockNumbering, lockQuestions, authorityFor, close, createTask, emit, enqueue, type W, type WorkDeps } from "../tasks.ts";
+import { taskTitle } from "../../text/index.ts";
+
+// An agent subscription's routine side (`ROUTINE_COLS`): its standing task, the schedule row that decides whether it may
+// run (`held`) and the slot its events batch to (`due_at`).
+export const RoutineRow = z.object({
+  id: z.string(),
+  agent_id: AgentId,
+  // An event routine's standing task, filed at its first event (null until then, and after it closes).
+  task_id: TaskId.nullable(),
+  routine: z.string().nullable(),
+  schedule_id: z.string().nullable(),
+  held: z.boolean(),
+  due_at: z.date().nullable(),
+});
+export const AgentSub = RoutineRow.extend({
+  workspace_id: WorkspaceId,
+  id: z.uuid(),
+  history: z.boolean(),
+  kinds: z.array(z.string()),
+  sources: z.array(z.string()),
+  position: z.coerce.bigint(),
+  filter: Selector.nullable(),
+  state: z.enum(["active", "behind"]),
+  tools: z.array(z.string()).nullable(),
+  // Held because the owner paused it (else its agent is off or a connection it requires is not connected).
+  paused: z.boolean(),
+});
+
+// An event routine runs only while its schedule row allows: not paused, its agent enabled, every connection it requires
+// connected (`schedules.needs` holds only required ones). Its events batch to the earliest cron slot of its lines (none: as they arrive). `s` is the subscription.
+export const ROUTINE_HELD = `exists (select 1 from core.schedules sc join core.agents a on a.workspace_id = sc.workspace_id and a.id = sc.agent_id
+  where sc.workspace_id = s.workspace_id and sc.id = s.schedule_id and (sc.paused or not a.enabled
+    or exists (select 1 from unnest(sc.needs) n where not exists (select 1 from core.connections c where c.workspace_id = sc.workspace_id and c.name = n and c.status = 'connected'))))`;
+export const ROUTINE_DUE = `(select min(x.next_at) from core.schedules sc join core.schedules x on x.workspace_id = sc.workspace_id and (x.key = sc.key or starts_with(x.key, sc.key || '#'))
+  where sc.workspace_id = s.workspace_id and sc.id = s.schedule_id and x.cron is not null and not x.paused)`;
+const ROUTINE_PAUSED = `exists (select 1 from core.schedules sc where sc.workspace_id = s.workspace_id and sc.id = s.schedule_id and sc.paused)`;
+// A recipe routine's scope is its schedule's resolved tools, read live, so a refresh that narrows them narrows delivery.
+export const ROUTINE_TOOLS = `(select case when sc.task_template ? 'tools' then array(select jsonb_array_elements_text(sc.task_template->'tools')) end
+  from core.schedules sc where sc.workspace_id = s.workspace_id and sc.id = s.schedule_id)`;
+export const ROUTINE_COLS = `s.id, s.agent_id, s.task_id, s.routine, s.schedule_id, ${ROUTINE_HELD} as held, ${ROUTINE_DUE} as due_at`;
+export const AGENT_COLS = `${ROUTINE_COLS}, s.workspace_id, s.history, s.kinds, s.sources, s.position, s.filter, s.state, ${ROUTINE_TOOLS} as tools, ${ROUTINE_PAUSED} as paused`;
+
+const Template = z.object({ title: z.string(), body: z.string().default(""), tools: z.array(z.string()).optional() });
+
+// The title and body a routine's standing task carries: `createTask` splits a title with a line break in it, or cuts a
+// long one and leads the body with the whole text (`taskTitle`), so a re-registration looks for the task as it was filed.
+const standingFiled = (t: z.infer<typeof Template>): { title: string; body: string } => {
+  const filed = taskTitle(t.title, t.body);
+  return { title: filed.title, body: filed.body ?? "" };
+};
+
+// An open standing task a re-registration of `sub` can carry on: one its predecessor filed for the same agent, title and
+// body (the title and body `createTask` stored, never rendered) and left unowned when a load dropped its subscription row
+// (a release or restart, a rename, a module turned off and on). The predecessor is demonstrable, never just a title: a
+// task a module stamped at retraction (`created_by.module`) is only adopted by that module, so another module's routine
+// of the same title and body cannot take it. Two candidates are no guess, so none is adopted; the next event files a
+// fresh task and the scheduler retires the rest.
+async function adoptStandingTask(
+  tx: Tx,
+  ws: WorkspaceId,
+  sub: { id: string; agent_id: AgentId; schedule_id: string | null },
+  title: string,
+  body: string,
+): Promise<TaskId | undefined> {
+  const { rows } = await tx.query(
+    `select t.id, (t.created_by->>'schedule' = $4::text) as mine from core.tasks t
+      where t.workspace_id = $1 and t.assignee_agent_id = $2 and t.status in ('open', 'waiting_owner')
+        and t.title = $3 and t.body = $5 and t.schedule_id is null and t.chat_agent is null
+        and t.created_by->>'kind' = 'schedule' and t.created_by->>'standing' = 'true'
+        and not exists (select 1 from core.subscriptions s where s.workspace_id = t.workspace_id and s.task_id = t.id)
+        and (t.created_by->>'module' is null
+          or t.created_by->>'module' = (select split_part(s.routine, '.', 1) from core.subscriptions s where s.workspace_id = $1 and s.id = $6))
+      order by (t.created_by->>'schedule' = $4::text) desc, t.created_at, t.id
+      limit 2
+      for update of t`,
+    [ws, sub.agent_id, title, sub.schedule_id, body, sub.id],
+  );
+  const pick = rows.length === 1 ? rows[0] : rows.length === 2 && rows[0]?.mine === true && rows[1]?.mine === false ? rows[0] : undefined;
+  const task = TaskId.optional().parse(pick?.id);
+  if (!task) return undefined;
+  await tx.query("update core.subscriptions set task_id = $3 where workspace_id = $1 and id = $2", [ws, sub.id, task]);
+  return task;
+}
+
+// An event routine's standing task: its open one, or a new one its schedule files (so a recipe's narrowing reaches it).
+// The caller holds the subscription row's lock. Its first input waits for the events it is filed for, and is due no
+// sooner than they are.
+export async function routineTask(w: W, s: { id: string; agent_id: AgentId; task_id: TaskId | null; schedule_id: string | null; due_at?: Date | null }): Promise<TaskId | undefined> {
+  if (s.task_id) {
+    const open = await w.tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and assignee_agent_id = $3 and status in ('open', 'waiting_owner') for share", [w.ws, s.task_id, s.agent_id]);
+    if (open.rowCount) return s.task_id;
+  }
+  if (!s.schedule_id) return undefined;
+  const sc = await w.tx.query("select task_template from core.schedules where workspace_id = $1 and id = $2", [w.ws, s.schedule_id]);
+  if (!sc.rowCount) return undefined;
+  const t = Template.parse(sc.rows[0]?.task_template);
+  // A row that lost its task (a load that dropped it, a rename) carries on the open task its predecessor left.
+  const filed = standingFiled(t);
+  const adopted = await adoptStandingTask(w.tx, w.ws, s, filed.title, filed.body);
+  if (adopted) return adopted;
+  // The task a move left behind is locked before the new one is made (task, then numbering and head: the order its runs take).
+  const left = TaskId.nullable().optional().parse((await w.tx.query("select handoff_from from core.subscriptions where workspace_id = $1 and id = $2", [w.ws, s.id])).rows[0]?.handoff_from);
+  if (left) await w.tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 for no key update", [w.ws, left]);
+  const task = await createTask(w, { title: t.title, body: t.body, assignee: { agent: s.agent_id }, by: { kind: "schedule", schedule: s.schedule_id, standing: true }, authority: "owner", ...(t.tools ? { tools: t.tools } : {}), ...(s.due_at ? { due: s.due_at } : {}), hold: true });
+  await routineModel(w, task, s.schedule_id);
+  // The routine moved to another agent (`handoff_from`): the standing task it left is handed over here, in the same transaction
+  // that names the new one, so a routine never has two.
+  const moved = await w.tx.query("update core.subscriptions set task_id = $3, handoff_from = null where workspace_id = $1 and id = $2 returning (select handoff_from from core.subscriptions where workspace_id = $1 and id = $2) as former", [w.ws, s.id, task]);
+  const former = TaskId.nullable().optional().parse(moved.rows[0]?.former);
+  if (former) await handOver(w, former, { agent: s.agent_id, task }, s.due_at ?? undefined);
+  return task;
+}
+
+/**
+ * A routine's former standing task, once its routine runs as another agent: what it still owed (its run's snapshot too: the
+ * run is superseded) moves to the new standing task under the same keys and the routine's due time, and the former task closes
+ * as cancelled. The caller decides when the new task's batch is due.
+ */
+async function handOver(w: W, former: TaskId, to: { agent: AgentId; task: TaskId }, due?: Date): Promise<number> {
+  const open = await w.tx.query("select assignee_agent_id from core.tasks where workspace_id = $1 and id = $2 and status in ('open', 'waiting_owner') for no key update", [w.ws, former]);
+  const holder = AgentId.nullable().optional().parse(open.rows[0]?.assignee_agent_id);
+  if (!holder) return 0;
+  const { rows } = await w.tx.query(
+    `select i.key, i.sender, i.authority, i.body, i.tools from core.inputs i join core.pending p on p.workspace_id = i.workspace_id and p.agent_id = i.agent_id and p.task_id = i.task_id
+     where i.workspace_id = $1 and i.task_id = $2 and i.agent_id = $3 and i.revision > p.acked order by i.revision`,
+    [w.ws, former, holder],
+  );
+  for (const r of rows.map((x) => z.object({ key: z.string().nullable(), sender: Actor, authority: Authority, body: z.unknown(), tools: z.array(z.string()).nullable() }).parse(x))) {
+    await enqueue(w, { agent: to.agent, task: to.task, ...(r.key ? { key: r.key } : {}), ...(r.tools ? { tools: r.tools } : {}), ...(due ? { due } : {}), hold: true, input: { sender: r.sender, authority: r.authority, body: r.body } });
+  }
+  await close(w, former, "cancelled", { kind: "system" });
+  return rows.length;
+}
+
+/**
+ * A routine whose agent changed (`handoff_from`) and that may run: the standing task left behind is handed over at once. With
+ * nothing owed it just closes; the new standing task is made by the next delivery, as any routine's first. One routine per
+ * transaction, so the former task's lock is always taken before the workspace locks.
+ */
+export async function handOverRoutine(w: W, sub: string): Promise<void> {
+  const { rows } = await w.tx.query(
+    `select ${ROUTINE_COLS}, s.handoff_from from core.subscriptions s
+     where s.workspace_id = $1 and s.id = $2 and s.owner_kind = 'agent' and s.routine is not null and s.handoff_from is not null and not ${ROUTINE_HELD}
+     for update of s skip locked`,
+    [w.ws, sub],
+  );
+  for (const r of rows.map((x) => RoutineRow.extend({ handoff_from: TaskId }).parse(x))) {
+    // Under the former task's lock and the event head, so no input reaches it between this check and its close.
+    await w.tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 for no key update", [w.ws, r.handoff_from]);
+    // Tasks waiting on its replies are locked before the head too, as a finish that closes does: the close expires those waits.
+    await lockQuestions(w, r.handoff_from);
+    await lockNumbering(w.tx, w.ws);
+    await lockHead(w.tx, w.ws);
+    const owed = await w.tx.query("select 1 from core.pending p join core.tasks t on t.workspace_id = p.workspace_id and t.id = p.task_id and t.assignee_agent_id = p.agent_id where p.workspace_id = $1 and p.task_id = $2 and p.revision > p.acked", [w.ws, r.handoff_from]);
+    if (owed.rowCount) {
+      const task = await routineTask(w, r);
+      if (task) await applyPending(w, { agent: r.agent_id, task }, { kind: "due", now: w.now() });
+      continue;
+    }
+    await w.tx.query("update core.subscriptions set handoff_from = null where workspace_id = $1 and id = $2", [w.ws, r.id]);
+    await handOver(w, r.handoff_from, { agent: r.agent_id, task: r.handoff_from });
+  }
+}
+
+export async function subscriptionDisposition(tx: Tx, ws: WorkspaceId, sub: string, d: { outcome: string; why: string; position?: bigint; sourceId?: string; detail?: Record<string, unknown> }) {
+  await tx.query("insert into core.dispositions (workspace_id, subject_kind, subject, position, source_id, outcome, why, detail) values ($1, 'subscription', $2, $3, $4, $5, $6, $7)", [
+    ws, `subscription:${sub}`, d.position?.toString() ?? null, d.sourceId ?? null, d.outcome, d.why, JSON.stringify({ subscription: sub, ...d.detail }),
+  ]);
+}
+
+// How far back a subscription that could not run is replayed once it can: older events are let go, as retention does at
+// two weeks. The checkpoint is never moved past the log's head, and never back.
+const REPLAY_DAYS = 7;
+async function replayFloor(tx: Tx, ws: WorkspaceId): Promise<bigint> {
+  const { rows } = await tx.query(
+    `select greatest(h.pruned_through, coalesce((select min(position) - 1 from events.log where workspace_id = $1 and at >= now() - make_interval(days => $2)), h.position)) as p
+     from events.heads h where h.workspace_id = $1`,
+    [ws, REPLAY_DAYS],
+  );
+  return rows[0] ? z.coerce.bigint().parse(rows[0].p) : 0n;
+}
+export const withinWindow = async (tx: Tx, ws: WorkspaceId, from: bigint, through: bigint): Promise<bigint> => {
+  const floor = await replayFloor(tx, ws);
+  return from > floor ? from : floor < through ? floor : through;
+};
+
+
+/**
+ * Remembers where a refused module's subscriptions stood (its subscriber handlers, and the event routines it declares),
+ * before the refusal retracts them, so the ones made again when the module loads resume there, under their own ids. The
+ * module's first refusal is marked too, for a subscription it did not have yet.
+ */
+export async function parkSubscriptions(tx: Tx, ws: WorkspaceId, module: string): Promise<void> {
+  await tx.query(
+    `insert into core.parked_cursors (workspace_id, key, position, sub_id)
+     select workspace_id, case when owner_kind = 'module' then 'module:' || module || ':' || handler else 'routine:' || routine end, position, id from core.subscriptions
+     where workspace_id = $1 and ((owner_kind = 'module' and module = $2) or (owner_kind = 'agent' and starts_with(routine, $2 || '.')))
+     on conflict (workspace_id, key) do update set position = excluded.position, sub_id = excluded.sub_id, parked_at = now()`,
+    [ws, module],
+  );
+  await tx.query(
+    "insert into core.parked_cursors (workspace_id, key, position) values ($1, 'mark:' || $2, coalesce((select position from events.heads where workspace_id = $1), 0)) on conflict (workspace_id, key) do nothing",
+    [ws, module],
+  );
+}
+
+/** A module turned off, or loaded with its subscriptions made again, keeps no parked checkpoint. */
+export async function dropParked(tx: Tx, ws: WorkspaceId, module: string): Promise<void> {
+  await tx.query("delete from core.parked_cursors where workspace_id = $1 and (key = 'mark:' || $2 or starts_with(key, 'module:' || $2 || ':') or starts_with(key, 'routine:' || $2 || '.'))", [ws, module]);
+}
+
+// Where a subscription made again begins, and the id it had: its parked checkpoint, else where its module was first refused,
+// within the replay window; undefined for the usual start.
+// A `history` subscription it never had starts at its retained history, not at the mark.
+async function resumeFrom(tx: Tx, ws: WorkspaceId, key: string, module: string, history: boolean): Promise<{ position: bigint; id: string | null } | undefined> {
+  const own = await tx.query("delete from core.parked_cursors where workspace_id = $1 and key = $2 returning position, sub_id", [ws, key]);
+  const row = own.rows[0] ?? (history ? undefined : (await tx.query("select position, null::uuid as sub_id from core.parked_cursors where workspace_id = $1 and key = $2", [ws, `mark:${module}`])).rows[0]);
+  if (!row) return undefined;
+  const parked = z.coerce.bigint().parse(row.position);
+  const floor = await replayFloor(tx, ws);
+  return { position: parked > floor ? parked : floor, id: z.string().nullable().parse(row.sub_id ?? null) };
+}
+
+// Retention removed events a subscription never saw: it stops and says so until the owner resyncs it (Q4). A module
+// subscription that declared `on_behind: resync` (it converges from level events) moves past the gap itself, in the same
+// transaction, the window_expired disposition kept as the record.
+export async function behind(tx: Tx, ws: WorkspaceId, sub: string, from: bigint, through: bigint) {
+  await tx.query("update core.subscriptions set state = 'behind' where workspace_id = $1 and id = $2", [ws, sub]);
+  await subscriptionDisposition(tx, ws, sub, { outcome: "window_expired", why: "retention removed events this subscription had not read", position: from, detail: { from: from.toString(), to: through.toString() } });
+  const own = await tx.query("select 1 from core.subscriptions where workspace_id = $1 and id = $2 and owner_kind = 'module' and on_behind = 'resync'", [ws, sub]);
+  if (own.rowCount) await toFloor(tx, ws, sub, from, "the subscription resynced itself past the removed events (on_behind: resync)");
+}
+
+/** A behind subscription moved to the retention watermark and active again; its window_expired disposition resolved. */
+async function toFloor(tx: Tx, ws: WorkspaceId, sub: string, from: bigint, why: string): Promise<bigint> {
+  const head = await tx.query("select coalesce((select pruned_through from events.heads where workspace_id = $1), 0) as p", [ws]);
+  const through = z.coerce.bigint().parse(head.rows[0]?.p);
+  await tx.query("update core.subscriptions set position = greatest(position, $3), state = 'active', tries = 0 where workspace_id = $1 and id = $2", [ws, sub, through.toString()]);
+  await tx.query("update core.dispositions set resolved_at = now() where workspace_id = $1 and subject = $2 and outcome = 'window_expired' and resolved_at is null", [ws, `subscription:${sub}`]);
+  await subscriptionDisposition(tx, ws, sub, { outcome: "resynced", why, detail: { from: from.toString(), to: through.toString() } });
+  return through;
+}
+
+
+/**
+ * Files one input on an event routine of the importing module's own, for a cutover import, which has no event to take
+ * authority from: the input is always external (the lowest), never what the worker names. Filed once per key whatever
+ * standing task the routine has had. Returns why it was refused (no such agent or routine of the module, or the routine may
+ * not run now), else undefined.
+ */
+export async function enqueueRoutineWork(w: W, b: { agent: string; routine: string; key: string; module: string; body: unknown }): Promise<string | undefined> {
+  const agent = await agentByKey(w, b.agent);
+  const standing = agent
+    ? await w.tx.query(`select s.id, s.agent_id, s.task_id, s.schedule_id, ${ROUTINE_HELD} as held, ${ROUTINE_DUE} as due_at from core.subscriptions s
+         join core.schedules sc on sc.workspace_id = s.workspace_id and sc.id = s.schedule_id and sc.module = $4
+         where s.workspace_id = $1 and s.agent_id = $2 and s.owner_kind = 'agent' and s.routine = $3 for update of s`, [w.ws, agent, b.routine, b.module])
+    : undefined;
+  const sub = standing?.rows[0] ? z.object({ id: z.string(), agent_id: AgentId, task_id: TaskId.nullable(), schedule_id: z.string().nullable(), held: z.boolean(), due_at: z.date().nullable() }).parse(standing.rows[0]) : undefined;
+  if (!agent || !sub) return `no event routine ${b.routine} of module ${b.module} for agent ${b.agent}`;
+  if ((await w.tx.query("select 1 from core.inputs where workspace_id = $1 and agent_id = $2 and key = $3 limit 1", [w.ws, agent, b.key])).rowCount) return undefined;
+  if (sub.held) return `routine ${b.routine} may not run now (paused, its agent off, or a connection it needs disconnected)`;
+  const task = await routineTask(w, sub);
+  if (!task) return `routine ${b.routine} has no standing task`;
+  await enqueue(w, { agent, task, key: b.key, hold: true, ...(sub.due_at ? { due: sub.due_at } : {}), input: { sender: { kind: "system" }, authority: "external", body: { kind: "subscriber", module: b.module, body: b.body } } });
+  await applyPending(w, { agent, task }, { kind: "due", now: w.now() });
+  return undefined;
+}
+
+export async function agentByKey(w: W, key: string): Promise<AgentId | undefined> {
+  const { rows } = await w.tx.query("select id from core.agents where workspace_id = $1 and key = $2 and enabled", [w.ws, key]);
+  return rows[0] ? AgentId.parse(rows[0].id) : undefined;
+}
+
+const SubRow = RoutineRow.extend({ owner_kind: z.enum(["agent", "module", "router"]), agent_id: AgentId.nullable(), position: z.coerce.bigint() });
+
+// Q5: an owner's resync moves a behind subscription to the retention watermark; an agent's gets one input naming the
+// range it missed, so it can read the warehouse for it.
+export async function resync(w: W, sub: string, by: Actor): Promise<void | Refusal> {
+  const { rows } = await w.tx.query(`select ${ROUTINE_COLS}, s.owner_kind, s.position from core.subscriptions s where s.workspace_id = $1 and s.id = $2 and s.state = 'behind' for update of s`, [w.ws, sub]);
+  if (!rows[0]) return refuse("not_behind", "the subscription is not behind");
+  const s = SubRow.parse(rows[0]);
+  const through = await toFloor(w.tx, w.ws, sub, s.position, "the owner resynced the subscription past the removed events");
+  // A routine that may not run gets no notice (it starts with news when it resumes); one that batches gets it at its slot.
+  const task = s.owner_kind === "agent" && s.agent_id && !s.held ? (s.routine ? await routineTask(w, { ...s, agent_id: s.agent_id }) : (s.task_id ?? undefined)) : undefined;
+  if (s.agent_id && task) {
+    const body = { kind: "subscription.missed", from: s.position.toString(), to: through.toString() };
+    await enqueue(w, { agent: s.agent_id, task, ...(s.due_at ? { due: s.due_at } : {}), key: `missed:${sub}:${through}`, input: { sender: by, authority: await authorityFor(w, by), body } });
+  }
+  await emit(w, "subscription.resynced", { actor: by, body: { subscription: sub, from: s.position.toString(), to: through.toString() } });
+}
+
+// A module's `subscribes:` entries become its subscription rows at enable, starting at the head so a new subscriber
+// starts with news (an entry with `history` starts at the oldest retained event, for state a module learns only from events,
+// such as the live deploy); handlers it no longer declares are removed.
+export async function syncModuleSubscriptions(tx: Tx, ws: WorkspaceId, module: string, entries: { handler: string; filter: Selector; history?: boolean; onBehind?: "resync" }[]): Promise<void> {
+  const names = entries.map((e) => e.handler);
+  await tx.query("delete from core.subscriptions where workspace_id = $1 and owner_kind = 'module' and module = $2 and not (handler = any($3))", [ws, module, names]);
+  for (const e of entries) {
+    // A subscription made again after a refusal is the refused one: its id, and where it stood.
+    const resume = await resumeFrom(tx, ws, `module:${module}:${e.handler}`, module, e.history === true);
+    await tx.query(
+      `insert into core.subscriptions (workspace_id, id, owner_kind, module, handler, filter, position, on_behind)
+       values ($1, coalesce($6::uuid, gen_random_uuid()), 'module', $2, $3, $4, coalesce($5::bigint, (select ${e.history ? "pruned_through" : "position"} from events.heads where workspace_id = $1), 0), $7)
+       on conflict (workspace_id, module, handler) where owner_kind = 'module' do update set filter = excluded.filter, on_behind = excluded.on_behind`,
+      [ws, module, e.handler, JSON.stringify(Selector.parse(e.filter)), resume?.position.toString() ?? null, resume?.id ?? null, e.onBehind ?? "stop"],
+    );
+    // A refusal its (new) selector no longer names is stale: resolve it here, so a module load clears it.
+    await tx.query(
+      `update core.dispositions d set resolved_at = now()
+       from core.subscriptions s
+       where s.workspace_id = $1 and s.owner_kind = 'module' and s.module = $2 and s.handler = $3
+         and d.workspace_id = s.workspace_id and d.subject = 'subscription:' || s.id::text
+         and d.outcome = 'refused' and d.resolved_at is null and d.detail->>'connection' <> $4`,
+      [ws, module, e.handler, Selector.parse(e.filter).connection],
+    );
+    // One already stopped behind a gap that now declares `on_behind: resync` moves past it here (polling reads only active rows).
+    const stuck = await tx.query("select id, position from core.subscriptions where workspace_id = $1 and owner_kind = 'module' and module = $2 and handler = $3 and state = 'behind' and on_behind = 'resync' for update", [ws, module, e.handler]);
+    for (const r of stuck.rows) await toFloor(tx, ws, z.string().parse(r.id), z.coerce.bigint().parse(r.position), "the subscription resynced itself past the removed events (on_behind: resync)");
+  }
+}
+
+// An event routine (any tier) is its agent's subscription, bound to its schedule row: the row decides whether it runs
+// and when, and removing the row removes it. A new one starts at the head (with `history`, at the oldest retained
+// event); a changed agent names the former standing task `handoff_from` until it is handed over (`routineTask`). A recipe's scope
+// is read from the schedule row.
+export async function syncRoutineSubscription(
+  tx: Tx,
+  ws: WorkspaceId,
+  r: { routine: string; agent: AgentId; filter: Selector; schedule: string; history?: boolean },
+): Promise<void> {
+  const resume = await resumeFrom(tx, ws, `routine:${r.routine}`, r.routine.split(".")[0] ?? "", r.history === true);
+  const start = `coalesce($7::bigint, (select ${r.history ? "pruned_through" : "position"} from events.heads where workspace_id = $1), 0)`;
+  await tx.query(
+    `insert into core.subscriptions (workspace_id, id, owner_kind, agent_id, routine, filter, schedule_id, history, position)
+     values ($1, coalesce($8::uuid, gen_random_uuid()), 'agent', $2, $3, $4, $5, $6, ${start})
+     on conflict (workspace_id, routine) where routine is not null do update set agent_id = excluded.agent_id,
+       task_id = case when core.subscriptions.agent_id = excluded.agent_id then core.subscriptions.task_id end,
+       handoff_from = case when core.subscriptions.agent_id = excluded.agent_id then core.subscriptions.handoff_from else coalesce(core.subscriptions.task_id, core.subscriptions.handoff_from) end,
+       filter = excluded.filter, schedule_id = excluded.schedule_id, history = excluded.history`,
+    [ws, r.agent, r.routine, JSON.stringify(Selector.parse(r.filter)), r.schedule, r.history === true, resume?.position.toString() ?? null, resume?.id ?? null],
+  );
+  // A refusal its (new) selector no longer names is stale: resolve it here, so a routine sync clears it too.
+  await tx.query(
+    `update core.dispositions d set resolved_at = now()
+     from core.subscriptions s
+     where s.workspace_id = $1 and s.owner_kind = 'agent' and s.routine = $2
+       and d.workspace_id = s.workspace_id and d.subject = 'subscription:' || s.id::text
+       and d.outcome = 'refused' and d.resolved_at is null and d.detail->>'connection' <> $3`,
+    [ws, r.routine, Selector.parse(r.filter).connection],
+  );
+  // A routine registered again carries on the standing task its predecessor left: its schedule row (and the subscription
+  // with it) may have been retracted while the task stayed open, and the next event would otherwise file a second.
+  const cur = z
+    .object({ id: z.string(), agent_id: AgentId, task_id: TaskId.nullable(), handoff_from: TaskId.nullable(), schedule_id: z.string().nullable() })
+    .parse((await tx.query("select id, agent_id, task_id, handoff_from, schedule_id from core.subscriptions where workspace_id = $1 and routine = $2", [ws, r.routine])).rows[0]);
+  if (cur.task_id === null && cur.handoff_from === null) {
+    const tpl = await tx.query("select task_template from core.schedules where workspace_id = $1 and id = $2", [ws, r.schedule]);
+    if (tpl.rowCount) {
+      const t = Template.parse(tpl.rows[0]?.task_template);
+      const filed = standingFiled(t);
+      await adoptStandingTask(tx, ws, cur, filed.title, filed.body);
+    }
+  }
+}
+
+// A resumed routine starts with news: its checkpoint moves to the head in the resume's own transaction, so no event
+// logged while it was paused is delivered (one that opted into history and never ran keeps its backlog).
+export async function resumeRoutineSubscriptions(tx: Tx, ws: WorkspaceId, schedule: string): Promise<void> {
+  await tx.query(
+    `update core.subscriptions set position = greatest(position, coalesce((select position from events.heads where workspace_id = $1), 0))
+     where workspace_id = $1 and schedule_id = $2 and not (history and task_id is null)`,
+    [ws, schedule],
+  );
+}
+
+// A module's event routines no longer declared keep no subscription (`keep`: the routine keys still declared).
+export async function retractRoutineSubscriptions(tx: Tx, ws: WorkspaceId, module: string, keep: string[]): Promise<void> {
+  await tx.query("delete from core.subscriptions where workspace_id = $1 and owner_kind = 'agent' and starts_with(routine, $2 || '.') and not (routine = any($3))", [ws, module, keep]);
+}
+
+// A routine's standing task no longer has a routine to run it: its event subscription is gone (the routine was retracted,
+// renamed away, or its module turned off) and no subscription has adopted the task. The scan only finds candidates. Each
+// task is locked and its shape read again before it closes, so a task a re-registration adopts meanwhile is left alone.
+// A task that still owes work (an unprocessed input or a live run) or waits on the owner is never closed: closing retires
+// that work, and nothing would deliver it again.
+const RetiredStanding = `t.status = 'open' and t.schedule_id is null and t.chat_agent is null
+  and t.assignee_agent_id is not null and t.created_by->>'kind' = 'schedule' and t.created_by->>'standing' = 'true'
+  and not exists (select 1 from core.subscriptions s where s.workspace_id = t.workspace_id
+    and (s.task_id = t.id or s.handoff_from = t.id))
+  and not exists (select 1 from core.pending p where p.workspace_id = t.workspace_id and p.task_id = t.id
+    and (p.live_run is not null or p.revision > p.acked))`;
+
+export async function closeRetiredRoutineTasks(store: Store, deps: WorkDeps): Promise<number> {
+  const found = await store.pool.query(`select t.workspace_id, t.id from core.tasks t where ${RetiredStanding} order by t.created_at limit 100`);
+  let closed = 0;
+  for (const r of found.rows.map((x) => z.object({ workspace_id: WorkspaceId, id: TaskId }).parse(x))) {
+    await store.tx(async (tx) => {
+      const w: W = { ...deps, tx, ws: r.workspace_id };
+      await tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 for no key update", [r.workspace_id, r.id]);
+      if (!(await tx.query(`select 1 from core.tasks t where t.workspace_id = $1 and t.id = $2 and ${RetiredStanding}`, [r.workspace_id, r.id])).rowCount) return;
+      await close(w, r.id, "cancelled", { kind: "system" });
+      closed++;
+    });
+  }
+  return closed;
+}
+

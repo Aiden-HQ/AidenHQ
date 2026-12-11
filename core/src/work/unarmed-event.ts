@@ -3,11 +3,11 @@ import type { Actor, AgentId, TaskId } from "../kinds/index.ts";
 import type { Logged } from "../events/index.ts";
 import { episodeKey } from "./unarmed-sql.ts";
 import { Selector } from "./selector.ts";
-import { moduleSelects } from "./subscribe.ts";
+import { moduleSelects } from "./subscribe/deliver.ts";
 import { emit, type W } from "./tasks.ts";
 import { recordEffect } from "../engine/index.ts";
 
-/** The event a module filing the task is told through (core/src/work/subscribe.ts delivers it only to that module). */
+/** The event a module filing the task is told through (core/src/work/subscribe/deliver.ts delivers it only to that module). */
 export const UNARMED_EVENT = "task.unarmed";
 
 /** Why the task has nothing armed: `idle` (its run ended with nothing left to carry it on), `parked` (its run failed and waits for input or a retry),
