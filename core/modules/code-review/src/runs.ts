@@ -15,6 +15,7 @@ import { CATALOG } from "./catalog.ts";
 import { pendingFiles, setupCall } from "./setup.ts";
 import { absorbDeepsec, deepsecInput } from "./deepsec.ts";
 import { hasRoom, NoRoom, readWithin } from "./room.ts";
+import { POST_CONFIRM_MS, RETRY_CAP_MIN, RETRY_FIRST_MIN } from "./coverage.ts";
 
 const CHECK = "code-review";
 // A run claimed but never given its check (the worker stopped between the two) is claimed again after this long.
@@ -214,6 +215,9 @@ export async function startQueued(ctx: HostApi, room: () => boolean): Promise<He
         continue;
       }
       await ctx.db.query("delete from spec_cache where run = $1", [r.id]);
+      // A check that ended before it was linked had its `check.finished` find no run: it is settled like any other.
+      const view = await readWithin(ctx, "reading the started check's state", () => ctx.host("checks.result", { id: check.id }));
+      if (isMap(view) && view.state === "exited") await ctx.db.query("insert into finished (check_id) values ($1) on conflict do nothing", [check.id]);
     } catch (e) {
       // The room ran out inside the spec: nothing was laid, so the claim goes back to the queue for the continuation pass.
       if (e instanceof NoRoom) {
@@ -227,9 +231,6 @@ export async function startQueued(ctx: HostApi, room: () => boolean): Promise<He
       continue;
     }
     heads.push(r);
-    // A check that ended before it was linked had its `check.finished` find no run: it is settled like any other.
-    const view = await ctx.host("checks.result", { id: check.id });
-    if (isMap(view) && view.state === "exited") await ctx.db.query("insert into finished (check_id) values ($1) on conflict do nothing", [check.id]);
   }
   if (hasRoom(ctx)) await reportHealth(ctx);
   return heads;
@@ -308,8 +309,7 @@ async function settleRun(ctx: HostApi, run: { id: string; repo: string; number: 
   return true;
 }
 
-/** How long a sent post waits for its outcome before the marker on the PR decides it. */
-const CONFIRM = "60 minutes";
+const CONFIRM = `${POST_CONFIRM_MS / 60_000} minutes`;
 
 /**
  * The post step: every finished PR review whose post is owed is sent (claimed at this position with its send count, so the
@@ -331,7 +331,7 @@ export async function postOwed(ctx: HostApi, position: string, room: () => boole
        and (kind = 'oneoff' or head = (select p.head from prs p where p.repo = runs.repo and p.number = runs.number))
        and not exists (select 1 from prs p where p.repo = runs.repo and p.number = runs.number and not p.open and not p.merged)
        and coalesce(post_claimed_at, ended_at, created_at) + case when post_tries < 1 then interval '0'
-         else make_interval(secs => least(3600, 300 * power(2, post_tries - 1))) end <= now()
+         else make_interval(secs => least(${RETRY_CAP_MIN * 60}, ${RETRY_FIRST_MIN * 60} * power(2, post_tries - 1))) end <= now()
      returning repo, number)
      insert into due (repo, number) select distinct r.repo, r.number from reset r join prs p on p.repo = r.repo and p.number = r.number
      on conflict (repo, number) do update set ready_at = least(due.ready_at, now())`,

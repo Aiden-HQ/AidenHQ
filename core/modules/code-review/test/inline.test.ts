@@ -159,3 +159,15 @@ test("an answer that comes before its comment landed waits for the thread while 
   expect(await rows(h, `select 1 from ${T}.thread_due`)).toEqual([]);
   expect(await storedCalls(h, `thread:${REPO}#9:`)).toEqual([]);
 });
+
+test("a SQL error while closing a finding surfaces instead of reading as an answer that closed nothing", async () => {
+  h = await fresh({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
+  await reviewed(h, [imp("f1", "src/a.ts", 3, "line")]);
+  await h.db.owner.pool.query(`alter table ${T}.thread_due rename to thread_due_gone`);
+  try {
+    await expect(deliverPr(h, [event("issue_comment.created", { pr: true, author_kind: "outside" }, { author: "dev", text: "fixed: f1 guarded the null" })])).rejects.toThrow(/thread_due/);
+  } finally {
+    await h.db.owner.pool.query(`alter table ${T}.thread_due_gone rename to thread_due`);
+  }
+  expect(await rows(h, `select outcome from ${T}.findings`)).toEqual([{ outcome: null }]);
+});

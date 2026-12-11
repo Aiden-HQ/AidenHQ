@@ -120,7 +120,8 @@ test("a refused post is posted again after its backoff, never reviewed again", a
   const [run] = await runsAt(h, A);
   await finishCheck(h, String(run?.id), { findings: [] });
   await postOutcome(h, String(run?.id), "refused", "502 the organization restricts OAuth apps");
-  expect((await gate(h, A)).reasons[0]).toMatchObject({ code: "not_posted", text: expect.stringContaining("restricts OAuth apps") });
+  // The text says what the scheduler does: the first refusal is sent again after the first backoff step (the SQL's 5 minutes).
+  expect((await gate(h, A)).reasons[0]).toMatchObject({ code: "not_posted", text: expect.stringContaining("restricts OAuth apps"), unblock: expect.stringMatching(/in about [45] min/) });
   await age(h, 61);
   await tick(h);
   await sent(h, String(run?.id), 2);
@@ -296,4 +297,15 @@ test("a fresh `aiden review` that fails on an already-posted head puts the head 
   await finishCheck(h, String((await runsAt(h, A))[2]?.id), { findings: [] });
   await postOutcome(h, String((await runsAt(h, A))[2]?.id));
   expect((await gate(h, A)).verdict).toBe("pass");
+});
+
+test("a run stored under an engine this build does not know is not current: the head is owed its review again", async () => {
+  const codex = { engine: "codex", model: "~deepseek/deepseek-flash-latest", effort: "medium", mandatory: true };
+  h = await fresh({ code_review: { repos: [{ repo: REPO, rules: [{ tier: "standard" }], by_tier: { standard: { on_open: [codex], on_push: [], push_rounds: 0 } } }] } }, [{ filename: "src/a.ts", additions: 3, deletions: 0 }]);
+  const run = await opened(h);
+  expect((await gate(h, A)).verdict).toBe("pass");
+  await rows(h, `update ${T}.runs set engine = 'gone-engine' where id = $1`, [run]);
+  await tick(h);
+  // The unknown run is no review of the head: the gate waits for one rather than reading it as a codex run.
+  expect((await judged(h, A)).reasons[0]).toMatchObject({ code: "not_started" });
 });

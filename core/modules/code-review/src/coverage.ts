@@ -12,6 +12,8 @@ export type Run = {
   status: "queued" | "running" | "done" | "failed" | "skipped"; posted: "pending" | "posted" | "refused" | null; why: string | null;
   /** Whether it gates (a mandatory combo's run); an advisory one only tells the scheduler what the PR had. */
   mandatory?: boolean;
+  /** When its post was last sent (the post's backoff counts from it). */
+  sent?: number | null;
   /** What a finished review left unread: the head still passes, said as partial coverage. */
   partial?: string | null;
   /** Whether its post was handed to GitHub (a send not yet settled may still land). */
@@ -94,5 +96,15 @@ export function need(cfg: TierCfg, runs: Run[], head: string, auto: boolean): Ne
   return { moment: "push", slots: mandatory(cfg.on_push).map((c) => slotOf("push", c, at, auto)), holds, rounds };
 }
 
-/** How long after a slot's `n`th failure (or a post's `n`th refusal) it is tried again: the first at once, then 5 minutes doubling to an hour. No cap on tries. */
-export const retryAfterMs = (n: number): number => (n <= 1 ? 0 : Math.min(60, 5 * 2 ** (n - 2)) * 60_000);
+/** The backoff steps: 5 minutes, doubling to an hour. The scheduler's SQL (`postOwed`) reads the same two numbers. */
+export const RETRY_FIRST_MIN = 5;
+export const RETRY_CAP_MIN = 60;
+
+/** How long a sent post waits for its outcome before the marker on the PR decides it. */
+export const POST_CONFIRM_MS = 60 * 60_000;
+
+/** How long after a slot's `n`th failure it is tried again: the first at once, then the backoff steps. No cap on tries. */
+export const retryAfterMs = (n: number): number => (n <= 1 ? 0 : Math.min(RETRY_CAP_MIN, RETRY_FIRST_MIN * 2 ** (n - 2)) * 60_000);
+
+/** How long after a post's `sends`th send was refused it is sent again: a post never sent goes at once, then the backoff steps from the first send. */
+export const postRetryMs = (sends: number): number => retryAfterMs(sends + 1);
