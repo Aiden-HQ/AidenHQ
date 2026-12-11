@@ -367,6 +367,31 @@ test("a signed-commits refusal says the repository requires signed commits", asy
   expect(await tip(r, `agent/${p.number}/topic`)).toBeNull();
 }, 60_000);
 
+test("a ruleset refusal keeps the specific violation in the error", async () => {
+  const r = await setup();
+  const p = await pusher(r);
+  const hook = join(r.remotes, "demo.git", "hooks", "pre-receive");
+  writeFileSync(hook, [
+    "#!/bin/sh",
+    "while read old new ref; do",
+    '  echo "error: GH013: Repository rule violations found for refs/heads/agent/topic" >&2',
+    '  echo "" >&2',
+    '  echo "- GITHUB PUSH PROTECTION" >&2',
+    '  echo "  Resolve the following violations before pushing again" >&2',
+    '  echo "" >&2',
+    '  echo "    - Push cannot contain secrets" >&2',
+    '  echo "      - commit: abcdef" >&2',
+    '  echo "        path: core/config.ts:7" >&2',
+    "  exit 1",
+    "done",
+    "",
+  ].join("\n"), { mode: 0o755 });
+  await session(r, { id: "sbx_rules", task: p.task, agent: p.agent, branch: `agent/${p.number}/topic` });
+  await p.push({ name: "p1", session: "sbx_rules" });
+  expect(p.got.get("p1")).toMatchObject({ kind: "failed", error: expect.stringMatching(/GH013: Repository rule violations found.*Push cannot contain secrets/s) });
+  expect(await tip(r, `agent/${p.number}/topic`)).toBeNull();
+}, 60_000);
+
 test("no force: a branch moved by someone else is not overwritten", async () => {
   const r = await setup();
   const p = await pusher(r);
