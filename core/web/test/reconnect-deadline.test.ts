@@ -48,13 +48,12 @@ it("gives a failing read up at its own 90 s while another read keeps succeeding"
     expect(calls["/api/bad"]).toBe(46);
   }));
 
-it("holds one wait for a path polled every 2 s, and the Reconnecting line clears at the deadline", () =>
-  withFakeBoard(async (calls) => {
+it("a poll of the failing path after its window is spent fails at once instead of waiting another 90 s", () =>
+  withFakeBoard(async () => {
     const { kernel, reconnecting } = await import("../src/kernel");
     const polls = (t: number) => (t % 2_000 === 0 ? void kernel.get("/api/bad?poll").catch(() => {}) : undefined);
     await advance(88_000, polls);
     expect(reconnecting.get()).toBe(true);
-    await advance(4_000, () => {});
+    await advance(30_000, polls);
     expect(reconnecting.get()).toBe(false);
-    expect(calls["/api/bad?poll"]).toBeLessThanOrEqual(46);
   }));

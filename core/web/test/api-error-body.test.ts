@@ -52,13 +52,26 @@ describe("kernel across a restart", () => {
     expect(f).toHaveBeenCalledTimes(1);
   });
 
-  it("gives each read its own window: a later read waits out a restart again after an earlier one gave up", async () => {
+  it("shares one window across reads of a path, so polling reads cannot hold the line up past it; another path has its own", async () => {
     Object.assign(reconnect, { everyMs: 5, forMs: 30 });
     sequence(...Array.from({ length: 50 }, () => [502, "x"] as [number, string]));
     await kernel.get("/api/a").catch(() => {});
-    const f = sequence([502, "x"], [200, "{}"]);
+    // The window is spent: a later read of the path fails at once instead of starting a fresh 30 ms wait.
+    const f = sequence([502, "x"]);
+    const t = Date.now();
+    await kernel.get("/api/a").catch(() => {});
+    expect(f).toHaveBeenCalledTimes(1);
+    expect(Date.now() - t).toBeLessThan(5);
+    // Another path has its own window.
+    const g = sequence([502, "x"], [200, "{}"]);
     await kernel.get("/api/b");
-    expect(f).toHaveBeenCalledTimes(2);
+    expect(g).toHaveBeenCalledTimes(2);
+    // A read that lands ends the path's outage: the next failure starts a fresh window.
+    sequence([200, "{}"]);
+    await kernel.get("/api/a");
+    const h = sequence([502, "x"], [200, "{}"]);
+    await kernel.get("/api/a");
+    expect(h).toHaveBeenCalledTimes(2);
   });
 
   it("never sends a write again: an unanswered one says it is unconfirmed, a held one says nothing was sent", async () => {
