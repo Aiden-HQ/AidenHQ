@@ -383,8 +383,8 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): { deployBranches(
   // The app's image built from its repository at `sha` (default: its branch's head). A build still running after `wait_s`
   // answers `building` with the commit; it carries on, and asking again joins it.
   const images = () => d.images ?? (() => { throw new HostRefused("this install builds no app images (no computers launcher): deploy a digest-pinned image"); })();
-  // What an app builds from, and whether it runs untrusted (every third-party module's app does, under gVisor, and reads its
-  // source anonymously: the install's private repositories never reach a third-party module's image).
+  // What an app builds from, and whether it runs untrusted (every third-party module's app does, under gVisor; it builds
+  // nothing and deploys digest-pinned images only).
   const sourceOf = async (name: string, decl: Decl) => {
     const { rows } = await d.store.pool.query("select m.tier from core.apps a join core.modules m on m.workspace_id = a.workspace_id and m.name = a.module where a.workspace_id = $1 and a.name = $2", [d.ws, name]);
     const repo = decl.own_repo ?? decl.repo;
