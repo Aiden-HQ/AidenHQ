@@ -64,6 +64,8 @@ test("test-write refuses a destructive path however it is percent-encoded, and o
   assert.equal(guard.refuses("test-write", "POST", "https://acme.example.com/api/%zz"), true);
   assert.equal(guard.refuses("test-write", "POST", "https://acme.example.com/api/notes"), false);
   assert.equal(guard.refuses("test-write", "GET", "https://acme.example.com/api/%64elete"), false);
+  assert.equal(guard.refuses("test-write", "POST", "https://acme.example.com/api/feedback/send"), false);
+  assert.equal(guard.refuses("test-write", "POST", "https://acme.example.com/api/feedback/1/delete"), true);
 });
 
 describe("capture", chrome, () => {
@@ -645,7 +647,7 @@ test("a supplied login is signed in by the kernel: the box writes only the sessi
     assert.equal(l.code, 0, l.text); assert.equal(l.text.trim(), "signed in (supplied) at /login");
     assert.deepEqual(JSON.parse(readFileSync(st, "utf8")), session.state);
     assert.equal(statSync(st).mode & 0o777, 0o600);
-    assert.deepEqual(JSON.parse(readFileSync(st.replace(/\.json$/, ".meta.json"), "utf8")), { rung: "supplied", ...session.login, again: { rung: "supplied", app: "acme" } });
+    assert.deepEqual(JSON.parse(readFileSync(st.replace(/\.json$/, ".meta.json"), "utf8")), { rung: "supplied", ...session.login, app: "acme" });
     l = await login("supplied", { app: "acme", out: st }, t.env); // a re-login asks again
     assert.equal(l.code, 0, l.text); assert.equal(t.calls.length, 2);
     l = await login("supplied", { app: "other", out: join(tmp(), "state.json") }, t.env);

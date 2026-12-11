@@ -5,7 +5,8 @@ import type { AddressInfo } from "node:net";
 import { createAppDoor, inCanary, parsePool, type Table } from "../src/gate.ts";
 import { signer, subOf, testSubOf } from "../src/identity.ts";
 import { kernelClient } from "../src/kernel.ts";
-import { allowedIn, CANARY_COOKIE, createTestDoor } from "../src/test-door.ts";
+import { allowedIn } from "../src/live-mode.ts";
+import { CANARY_COOKIE, createTestDoor } from "../src/test-door.ts";
 
 // The test door (legacy test-listener.ts) against a fake kernel and a real app on loopback. The canary browser is "::1" here
 // (the door's canary-peer check); anything else is a peer the door refuses.

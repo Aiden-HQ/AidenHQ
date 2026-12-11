@@ -3,6 +3,7 @@
 // A refused request fails with BlockedByClient and is recorded as { method, origin, path, page } (a socket as method "WS"). The guard also seeds every new browser context with the session's storage state so agent-opened tabs are signed in.
 import { appendFileSync } from "node:fs";
 import { hiddenMatcher } from "./hidden.ts";
+import { allowedIn, WRITE_WORDS } from "./live-mode.ts";
 import type { Blocked } from "./types.ts";
 
 
@@ -13,18 +14,14 @@ export type StorageState = {
   origins: { origin: string; localStorage: { name: string; value: string }[] }[];
 };
 
-const DESTRUCTIVE = /(delete|destroy|remove|purge|archive|cancel|refund|pay|checkout|billing|invite|send|transfer|publish|deploy)/i;
+/** Control labels a pass never clicks: the write words the rule refuses on a path, plus sign-out and the like (regex source, alternation). */
+export const RISKY_LABEL = [...WRITE_WORDS, "discard", "sign ?out", "log ?out", "reset", "purchase", "buy", "submit", "confirm"].join("|");
 
 export function refuses(mode: Mode, method: string, url: string): boolean {
   if (mode === "any") return false;
-  const m = method.toUpperCase();
-  if (mode === "read") return m !== "GET" && m !== "HEAD";
   let path = url;
   try { path = new URL(url).pathname; } catch { /* ignore: not a URL: the whole string */ }
-  // The server sees the decoded path (`/api/%64elete`); a malformed escape can't be read, so it counts as destructive.
-  let decoded = "";
-  try { decoded = decodeURIComponent(path); } catch { decoded = "delete"; }
-  return m === "DELETE" || (!["GET", "HEAD", "OPTIONS"].includes(m) && DESTRUCTIVE.test(decoded));
+  return !allowedIn(mode, method.toUpperCase(), path);
 }
 
 const where = (url: string) => { try { const u = new URL(url); return { origin: u.origin, path: u.pathname }; } catch { return { origin: "", path: url.slice(0, 200) }; } };

@@ -3,7 +3,8 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AgentSessionSpec, type ProgressFact, SessionResult } from "../../launcher/protocol.ts";
-import { kernelInbox, kernelStream, runAgent } from "../../image/runner/agent.ts";
+import { runAgent } from "../../image/runner/agent.ts";
+import { kernelInbox, kernelStream } from "../../image/runner/kernel.ts";
 import { codex } from "../../image/runner/harness-codex.ts";
 import { loadSession, type Harness, type Inbox } from "../../image/runner/harness.ts";
 import { withArg } from "../../image/runner/steps.ts";

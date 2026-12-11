@@ -5,15 +5,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AgentSessionSpec, type CodeSessionSpec } from "../../launcher/protocol.ts";
 import { capScript, PKG_CACHE_VOLUME, runArgs, TRIM_SCRIPT } from "../../launcher/kinds.ts";
-import { claude, claudeAgentArgv, claudeArgv, claudeEnv, claudeStep } from "../../image/runner/harness-claude.ts";
+import { claude, claudeArgv, claudeEnv, claudeStep } from "../../image/runner/harness-claude.ts";
 import { planPause } from "../../src/sandbox/index.ts";
 import { lineSink, loadSession, redact, saveSession } from "../../image/runner/harness.ts";
 
+const code = { home: "/s", mcpConfig: "/s/mcp.json", resume: null };
 const tmp = mkdtempSync(join(tmpdir(), "claude-harness-"));
 afterAll(() => rmSync(tmp, { recursive: true, force: true }));
 
 test("the claude harness takes its prompt and steering as stream-json lines, echoed when consumed", () => {
-  const argv = claudeArgv({ model: "m", effort: "high" } as CodeSessionSpec, "/s/mcp.json", "sess-1");
+  const argv = claudeArgv({ model: "m", effort: "high" } as CodeSessionSpec, { home: "/s", mcpConfig: "/s/mcp.json", resume: "sess-1" });
   expect(argv.slice(0, 2)).toEqual(["claude", "-p"]);
   expect(argv.join(" ")).toContain("--input-format stream-json --output-format stream-json --replay-user-messages");
   expect(argv.join(" ")).toContain("--resume sess-1");
@@ -22,7 +23,7 @@ test("the claude harness takes its prompt and steering as stream-json lines, ech
 // The agent's skills sit in CLAUDE_CONFIG_DIR/skills, which Claude Code lists only from the `user` setting source (claude-check.ts
 // proves that against the pinned CLI); no project source, so the repo's own .claude settings are never read.
 test("the claude harness reads the user setting source only, so its installed skills reach the model", () => {
-  const argv = claudeArgv({ model: "m", effort: "high" } as CodeSessionSpec, "/s/mcp.json", null);
+  const argv = claudeArgv({ model: "m", effort: "high" } as CodeSessionSpec, code);
   expect(argv[argv.indexOf("--setting-sources") + 1]).toBe("user");
 });
 
@@ -79,11 +80,11 @@ for (const l of [{ type: "system", subtype: "init", session_id: "s1" }, { type: 
 // error text come back for the kernel.
 test("a plan session runs the CLI on the mounted login, with no gateway, and reports its cost and error", async () => {
   const spec = { model: "sonnet", effort: "medium", kernelUrl: "http://k:8200", plan: { budgetUsd: 5 } } as CodeSessionSpec;
-  expect(claudeArgv(spec, "/s/mcp.json", null).join(" ")).toContain("--max-budget-usd 5");
-  expect(claudeArgv({ ...spec, plan: undefined } as CodeSessionSpec, "/s/mcp.json", null)).not.toContain("--max-budget-usd");
-  expect(claudeArgv(spec, "/s/mcp.json", null, "/s/plugin").join(" ")).toContain("--plugin-dir /s/plugin");
+  expect(claudeArgv(spec, code).join(" ")).toContain("--max-budget-usd 5");
+  expect(claudeArgv({ ...spec, plan: undefined } as CodeSessionSpec, code)).not.toContain("--max-budget-usd");
+  expect(claudeArgv(spec, { ...code, plugin: "/s/plugin" }).join(" ")).toContain("--plugin-dir /s/plugin");
   // The shared login folder's settings are never read: no setting source on the plan.
-  expect(claudeArgv(spec, "/s/mcp.json", null).join(" ")).toContain('--setting-sources  --tools');
+  expect(claudeArgv(spec, code).join(" ")).toContain('--setting-sources  --tools');
   const base = { PATH: "/bin", ANTHROPIC_API_KEY: "v", ANTHROPIC_BASE_URL: "http://x", CLAUDE_CODE_OAUTH_TOKEN: "v", OPENROUTER_API_KEY: "tok" };
   const env = claudeEnv(base, spec, "/s", "tok");
   expect(env).toMatchObject({ CLAUDE_CONFIG_DIR: "/claude-login", AIDENHQ_SANDBOX_TOKEN: "tok", CLAUDE_CODE_DISABLE_FILE_MENTIONS: "1", IS_SANDBOX: "1" });
@@ -154,7 +155,7 @@ const agentRun = (o: Partial<AgentSessionSpec> = {}): AgentSessionSpec =>
   });
 
 test("an agent's plan run is legacy engine-claude's: the handbook as the system prompt, its tools over MCP, held to its budget", () => {
-  const argv = claudeAgentArgv(agentRun(), { home: "/h", mcpConfig: "/h/mcp.json", resume: "sess-1", plugin: "/h/plugin" });
+  const argv = claudeArgv(agentRun(), { home: "/h", mcpConfig: "/h/mcp.json", resume: "sess-1", plugin: "/h/plugin" });
   const at = (flag: string) => argv[argv.indexOf(flag) + 1];
   expect(at("--system-prompt-file")).toBe("/h/AGENTS.md");
   expect(at("--setting-sources")).toBe("");
@@ -163,7 +164,7 @@ test("an agent's plan run is legacy engine-claude's: the handbook as the system 
   expect(at("--plugin-dir")).toBe("/h/plugin");
   // Claude Code counts the budget from this process, though its reported total includes the resumed thread's.
   expect(at("--max-budget-usd")).toBe("5");
-  const fresh = claudeAgentArgv(agentRun({ web: false }), { home: "/h", mcpConfig: "/h/mcp.json", resume: null });
+  const fresh = claudeArgv(agentRun({ web: false }), { home: "/h", mcpConfig: "/h/mcp.json", resume: null });
   expect(fresh[fresh.indexOf("--max-budget-usd") + 1]).toBe("5");
   expect(fresh[fresh.indexOf("--tools") + 1]).not.toContain("Web");
   expect(fresh).not.toContain("--resume");

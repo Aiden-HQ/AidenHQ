@@ -1,6 +1,7 @@
 // Motion measurements, never from video: computed transitions, running animations, :hover/:active rules, @keyframes, long animation frames, and layout shift while controls are hovered (clicked only on a local build). An animation held by fill-mode after finishing is not motion (filter by playState).
 import type { Page as PwPage } from "playwright-core";
 import type { PageUi } from "./browser.ts";
+import { RISKY_LABEL } from "./guard.ts";
 import type { Motion } from "./types.ts";
 
 const SETTLE = async () => {
@@ -52,7 +53,7 @@ const SETTLE = async () => {
 };
 
 // Clicks are opt-in: `click` is the app's origin (the guarded browser refuses what the mode doesn't allow), only while the page is on it (a redirect to a hosted sign-in ends them); write-named controls are never clicked.
-const RISKY = /delete|remove|destroy|pay|purchase|buy|submit|confirm|send|reset|sign out|log ?out|archive|cancel subscription/i;
+const RISKY = new RegExp(RISKY_LABEL, "i");
 
 export async function measureMotion(page: PwPage, opts: { click?: string } = {}): Promise<Motion> {
   const base = (await page.evaluate(SETTLE)) as Omit<Motion, "shifts">;

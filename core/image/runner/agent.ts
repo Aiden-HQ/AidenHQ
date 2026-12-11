@@ -3,13 +3,12 @@
 // the mounted login's folder); each run resets the home's instructions, config and skills (legacy engine-codex's and
 // engine-claude's `reset`), writes the handbook the kernel froze, brings the task's named repos and runs the turn. No setup,
 // services, evidence or checkpoint: the volume is the state.
-import { createHash, randomBytes } from "node:crypto";
-import { z } from "zod";
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { type AgentSessionSpec, type ProgressFact, SANDBOX_ENDED, type SessionResult, TRIM_MARKER } from "../../launcher/protocol.ts";
+import { type AgentSessionSpec, type ProgressFact, type SessionResult, TRIM_MARKER } from "../../launcher/protocol.ts";
 import { forgetSession, installSkills, loadSession, runHarness, type Harness, type HarnessResult, type Inbox } from "./harness.ts";
-import { git, run } from "./proc.ts";
+import { BundleUnavailable, syncRepo } from "./clone.ts";
 
 /** What no run leaves for a later one (legacy modules/engine-codex/module.yaml `reset`, a superset of engine-claude's). */
 const RESET = ["AGENTS.md", "AGENTS.override.md", "skills", "config.toml", "auth.json", "hooks.json", "rules", "plugins", ".agents"];
@@ -22,9 +21,6 @@ const STALE_SESSION = /no rollout found for thread id|No conversation found with
 /** The log's diagnostic lines: Codex's stdout is its JSON stream, so a phrase there is text the run read, never Codex refusing a thread. */
 const diagnostics = (log: string) => log.split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#") && !l.startsWith("{"));
 const LOG_TAIL = 64 * 1024;
-
-/** The kernel couldn't send a bundle now (unreachable, a 5xx): the run fails. Any other failure to bring a repo is a note to the run. */
-export class BundleUnavailable extends Error {}
 
 export type AgentRunOpts = {
   ws: string;
@@ -45,78 +41,6 @@ export type AgentRunOpts = {
   // The turn's streamed text, on to the kernel's live preview (`kernelStream`).
   delta?(text: string): void;
 };
-
-/** How long streamed text gathers before it goes to the kernel in one post, and the most one post carries. */
-const STREAM_MS = 250;
-const STREAM_CHARS = 16_000;
-/**
- * The kernel's live preview of this run (`POST /stream`): text gathers for a moment and goes in order, one post at a time. A post
- * that fails is dropped: the preview is never the record (the run's final words are).
- */
-export function kernelStream(url: string, token: string): { delta(text: string): void; end(): Promise<void> } {
-  let held = "";
-  let sending: Promise<void> | undefined;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const send = async () => {
-    timer = undefined;
-    if (sending || !held) return;
-    let done!: () => void;
-    sending = new Promise((ok) => (done = ok));
-    const text = held.slice(0, STREAM_CHARS);
-    held = held.slice(text.length);
-    try {
-      const res = await fetch(`${url}/stream`, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify({ text }), signal: AbortSignal.timeout(5_000) });
-      await res.body?.cancel();
-    } catch {
-      // ignore: a lost preview post is only a gap in the preview
-    } finally {
-      sending = undefined;
-      done();
-      if (held) timer ??= setTimeout(() => void send(), STREAM_MS);
-    }
-  };
-  return {
-    delta(text) {
-      held += text;
-      timer ??= setTimeout(() => void send(), STREAM_MS);
-    },
-    // What is still held goes now, before the run's result is written (the runner exits right after); a few seconds at most.
-    async end() {
-      const until = Date.now() + 3_000;
-      while ((held || sending) && Date.now() < until) {
-        clearTimeout(timer);
-        timer = undefined;
-        await (sending ?? send());
-      }
-    },
-  };
-}
-
-const Comments = z.object({ comments: z.array(z.object({ id: z.string(), text: z.string() })) });
-/** The kernel's inbox for this box (`GET /input`, held open; `POST /input/ack`), as the box's one credential reaches it. */
-export function kernelInbox(url: string, token: string): Inbox {
-  const headers = { authorization: `Bearer ${token}` };
-  return {
-    async poll(signal) {
-      const res = await fetch(`${url}/input?wait=20`, { headers, signal });
-      if (!res.ok) {
-        const said = await res.text().catch(() => "");
-        // This box's session is over: no comment can come; the poll waits out the run's stop instead of asking again.
-        if (res.status === 410 && said.includes(SANDBOX_ENDED)) {
-          await new Promise<void>((ok) => (signal.aborted ? ok() : signal.addEventListener("abort", () => ok(), { once: true })));
-          return [];
-        }
-        throw new Error(`the kernel answered ${res.status}`);
-      }
-      return Comments.parse(await res.json()).comments;
-    },
-    async read(ids) {
-      const res = await fetch(`${url}/input/ack`, { method: "POST", headers: { ...headers, "content-type": "application/json" }, body: JSON.stringify({ ids }), signal: AbortSignal.timeout(5_000) });
-      await res.body?.cancel();
-      if (!res.ok) throw new Error(`the kernel answered ${res.status}`);
-    },
-  };
-}
 
 /** Removes an entry without following a link (legacy kernel/src/sandbox.ts removeEntry); a folder installSkills left read-only goes too. */
 function removeEntry(p: string) {
@@ -163,54 +87,18 @@ function prepareHome(home: string, handbook: string, skillsFrom: string, skills:
   installSkills(home, skillsFrom, skills);
 }
 
-const ORIGINS = ["aidenhq://", "https://github.com/", "git@github.com:", "ssh://git@github.com/"];
-async function originIs(dir: string, repo: string): Promise<boolean> {
-  const r = await run(["git", "-C", dir, "config", "--get-all", "remote.origin.url"]);
-  const url = (r.stdout.split("\n")[0] ?? "").trim().toLowerCase().replace(/\/+$/, "").replace(/\.git$/, "");
-  return r.code === 0 && ORIGINS.some((p) => url === p + repo.toLowerCase());
-}
-
 /**
- * A named repo in the workspace (legacy `aidenhq clone`, services/computer/image/bin/aidenhq): its clone at /workspace/<name> (or
- * <org>--<name>) whose origin is this repo gets the default branch fetched into origin/<branch>, never touching the agent's own
- * branches or files; with none, a full clone is made beside it and renamed into place. The kernel note for the run when it lands
- * at anything but /workspace/<name> (the prompt says each repo is at <name>), or when it can't be brought at all.
+ * A named repo in the workspace (clone.ts `syncRepo`). The kernel note for the run when it lands at anything but /workspace/<name>
+ * (the prompt says each repo is at <name>), or when it can't be brought at all.
  */
-async function syncRepo(repo: string, o: AgentRunOpts): Promise<string | undefined> {
-  const [org = "", name = ""] = repo.split("/");
-  const there = [name, `${org}--${name}`].map((d) => join(o.ws, d)).filter((d) => existsSync(join(d, ".git")));
-  let have: string | undefined;
-  for (const d of there) if (!have && (await originIs(d, repo))) have = d;
-  // A folder of that name taken (another org's repo of the same name): the clone goes to <org>--<name>.
-  const dest = have ?? [name, `${org}--${name}`].map((d) => join(o.ws, d)).find((d) => !existsSync(d));
-  if (!dest) return `\`${repo}\` is named in the task but couldn't be cloned into your workspace (${join(o.ws, name)} and ${join(o.ws, `${org}--${name}`)} are taken by other repositories or files).`;
-  const misplaced = dest === join(o.ws, name) ? undefined : `\`${repo}\` is named in the task and cloned at ${dest}, not ${join(o.ws, name)}, which is another repository's or a file.`;
-  const file = join(o.out, `repo-${createHash("sha1").update(repo).digest("hex").slice(0, 8)}.bundle`);
+async function bringRepo(repo: string, o: AgentRunOpts): Promise<string | undefined> {
+  const name = repo.split("/")[1] ?? "";
   try {
-    if (have) {
-      // What origin already holds, never the agent's HEAD: a local commit is one the kernel doesn't have.
-      const known = await git(have, ["for-each-ref", "--count=1", "--format=%(objectname)", "refs/remotes/origin/"]).catch(() => "");
-      await o.bundle(repo, file, known || undefined);
-      await git(have, ["fetch", "--quiet", "--no-tags", file, "+refs/heads/*:refs/remotes/origin/*"]);
-      return misplaced;
-    }
-    await o.bundle(repo, file);
-    // origin has no transport (writes go through the kernel); set before the clone is moved into place.
-    const part = mkdtempSync(join(o.ws, `.${name}.cloning-`));
-    try {
-      await git(o.ws, ["clone", "--quiet", file, part]);
-      await git(part, ["remote", "set-url", "origin", `aidenhq://${repo}`]);
-      renameSync(part, dest);
-    } catch (e) {
-      rmSync(part, { recursive: true, force: true });
-      throw e;
-    }
-    return misplaced;
+    const { dest } = await syncRepo(repo, { ws: o.ws, out: o.out, bundle: o.bundle });
+    return dest === join(o.ws, name) ? undefined : `\`${repo}\` is named in the task and cloned at ${dest}, not ${join(o.ws, name)}, which is another repository's or a file.`;
   } catch (e) {
     if (e instanceof BundleUnavailable) throw e;
     return `\`${repo}\` is named in the task but couldn't be cloned into your workspace (${(e instanceof Error ? e.message : String(e)).slice(0, 200)}).`;
-  } finally {
-    rmSync(file, { force: true });
   }
 }
 
@@ -267,7 +155,7 @@ export async function runAgent(spec: AgentSessionSpec, o: AgentRunOpts): Promise
     }
     for (const repo of spec.repos) {
       o.progress(`bringing ${repo}`);
-      const said = await syncRepo(repo, o);
+      const said = await bringRepo(repo, o);
       if (said) notes.push(said);
     }
     // Legacy kernel/src/boxes.ts: what the kernel has to say leads the turn's prompt, the full one and the resumed one alike.

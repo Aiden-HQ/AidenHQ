@@ -2,12 +2,11 @@
 import { randomBytes } from "node:crypto";
 import type { HostApi } from "@aidenhq/core-sdk";
 import { isMap, repoArg } from "@aidenhq/core-sdk";
+import { NAME, PUT_MAX } from "./evidence-limits.ts";
 
 type Query = HostApi["db"]["query"];
 export const PASS_MS = 2 * 3_600_000;
 const RETENTION_DAYS = 30;
-const MAX_PUT_BYTES = 8 * 1024 * 1024;
-const NAME = /^[\w-][\w.-]{0,119}\.(png|jpg|webp|json|md|diff|webm)$/;
 const TYPES: Record<string, string> = { png: "image/png", jpg: "image/jpeg", webp: "image/webp", json: "application/json", md: "text/markdown", diff: "text/x-diff", webm: "video/webm" };
 const MARKER = /^aidenhq-ui:(design:([a-z][a-z0-9-]{1,30})|bug:([a-z][a-z0-9-]{1,30}):[0-9a-f]{12})$/;
 const KINDS = ["review", "scan", "pass"];
@@ -46,7 +45,7 @@ export async function putEvidence(q: Query, run: string, agent: string, files: {
     if (!NAME.test(f.name)) throw new Error(`file name ${f.name.slice(0, 60)} isn't allowed (letters, digits, . _ -, ending .png .jpg .webp .json .md .diff or .webm)`);
     return { name: f.name, bytes: Buffer.from(f.data, "base64") };
   });
-  if (decoded.reduce((n, f) => n + f.bytes.length, 0) > MAX_PUT_BYTES) throw new Error("a call takes at most 8 MB; put fewer files per call");
+  if (decoded.reduce((n, f) => n + f.bytes.length, 0) > PUT_MAX) throw new Error("a call takes at most 8 MB; put fewer files per call");
   for (const f of decoded) await q("insert into evidence (run, name, data) values ($1,$2,$3) on conflict (run, name) do update set data = excluded.data", [run, f.name, f.bytes.toString("base64")]);
   return { stored: decoded.length };
 }

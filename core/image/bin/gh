@@ -39,8 +39,10 @@ done
 repo="${named:-${found:-${GH_REPO:-}}}"
 repo="${repo#github.com/}"; repo="${repo%.git}"
 if [ -z "$repo" ]; then
-  url=$(git remote get-url origin 2>/dev/null || true)
-  repo=$(printf '%s' "$url" | sed -n 's#^https://github.com/\([^/]*/[^/]*\)$#\1#p; s#^git@github.com:\(.*\)$#\1#p; s#^aidenhq://\([^/]*/[^/]*\)$#\1#p' | sed 's#\.git$##')
+  # The origin names the repo by the one origin list (the runner's clone.ts).
+  clone=${AIDENHQ_CLONE:-/opt/aidenhq/image/runner/clone.ts}
+  [ -f "$clone" ] || clone=$(dirname "$0")/../runner/clone.ts
+  repo=$(bun "$clone" origin "$(git remote get-url origin 2>/dev/null || true)" 2>/dev/null || true)
   [ -n "$repo" ] && export GH_REPO="$repo"
 fi
 if [ -n "$repo" ] && [ -z "${GH_TOKEN:-}" ]; then
