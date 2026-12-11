@@ -223,5 +223,7 @@ test("microsoft: Retry-After is read in any header case, as seconds or an HTTP d
   expect(retryAfterMs({ "retry-after": "Fri, 31 May 2030 23:59:00 GMT" }, at)).toBe(0);
   expect(retryAfterMs({}, at)).toBeUndefined();
   expect(retryAfterMs({ "retry-after": "soon" }, at)).toBeUndefined();
+  expect(retryAfterMs({ "retry-after": "Sunday, 01-Jun-30 00:00:20 GMT" }, at)).toBe(20_000);
+  expect(retryAfterMs({ "retry-after": "Sat, 01 Xxx 2030 00:00:20 GMT" }, at)).toBeUndefined();
   expect(retryAfterMs({ "retry-after": "2099-01-01" }, at)).toBeUndefined();
 });

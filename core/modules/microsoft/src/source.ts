@@ -31,13 +31,15 @@ const scopes: ScopeDecl[] = [
   { scope: "drive", retire: "keep", historyDays: 0, everyMs: 60_000 },
 ];
 
-const HTTP_DATE = /^[A-Z][a-z]{2}, \d{2} [A-Z][a-z]{2} \d{4} \d{2}:\d{2}:\d{2} GMT$/;
+// An HTTP date starts with a day name in all three forms RFC 9110 accepts; an ISO date or other text is not one.
+const HTTP_DATE = /^[A-Za-z]{3,9},? /;
 /** Graph's `Retry-After` (any header case): delay seconds or an HTTP date; undefined when it sends neither. */
 export function retryAfterMs(headers: Record<string, string>, now: Date): number | undefined {
   const sent = Object.entries(headers).find(([k]) => k.toLowerCase() === "retry-after")?.[1]?.trim();
   if (!sent) return undefined;
   if (/^\d+$/.test(sent)) return Number(sent) * 1000;
-  return HTTP_DATE.test(sent) ? Math.max(0, Date.parse(sent) - now.getTime()) : undefined;
+  const at = HTTP_DATE.test(sent) ? Date.parse(sent) : NaN;
+  return Number.isNaN(at) ? undefined : Math.max(0, at - now.getTime());
 }
 
 class GraphError extends Error {
