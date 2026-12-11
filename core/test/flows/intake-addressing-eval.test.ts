@@ -36,6 +36,9 @@ beforeAll(() => {
       // D1: a DM; its first message filed a waiting task; a later top-level message arrives while it is open.
       msg("D1", "im", at("2026-11-23"), "U4", { text: "i will send it" }),
       msg("D1", "im", at("2026-11-23", 120), "U4", { text: "second note" }),
+      // C4 has three people writing, C5 seven: unaddressed messages there are gated only where the channel is wide.
+      ...["U5", "U6", "U7"].map((u, n) => msg("C4", "private", at("2026-11-24", n), u, { text: "quiet" })),
+      ...["U5", "U6", "U7", "U8", "U9", "U10", "U11"].map((u, n) => msg("C5", "public", at("2026-11-24", n), u, { text: "quiet" })),
     ]
       .concat([
         task(1, { created: D + 60, closed: D + 7200, markers: [`source:slack:C2:${ts(D)}`] }),
@@ -69,6 +72,14 @@ test("recorded filings split into owner tasks and waiting-on tasks", () => {
   expect([dm?.today, dm?.todayOwner, dm?.todayWaiting]).toEqual([true, false, true]);
   const c2 = all.get(`C2:${ts(D)}`);
   expect([c2?.today, c2?.todayOwner, c2?.todayWaiting]).toEqual([true, true, false]);
+});
+
+test("a channel's size is the people seen writing: a small channel's quiet message is not gated, and the unsized gate still refuses it", () => {
+  const all = items();
+  const small = all.get(`C4:${ts(at("2026-11-24"))}`);
+  expect([small?.addressing.conversation_size, small?.gated, small?.gatedUnsized]).toEqual([3, false, true]);
+  const wide = all.get(`C5:${ts(at("2026-11-24"))}`);
+  expect([wide?.addressing.conversation_size, wide?.gated, wide?.gatedUnsized]).toEqual([7, true, true]);
 });
 
 const P = (owner: boolean, waiting = false, any_filing = owner || waiting): Pred => ({ owner, waiting, any_filing });
@@ -108,7 +119,9 @@ test("rates come weighted and unweighted, and a heavy item is listed with its bo
   expect(m.recall_unweighted).toBe(0.667);
   expect(m.precision).toBe(0.667);
   expect([m.tp, m.fp, m.fn]).toEqual([2, 1, 1]);
-  expect(influential(rows, ["a"], "needs_task").map((x) => [x.stratum, x.outcome, x.weight])).toEqual([["heavy", "fn", 200]]);
+  const moved = influential(rows, ["a"], "needs_task");
+  expect(moved.filter((x) => x.metric === "recall").map((x) => [x.stratum, x.outcome, x.weight])).toEqual([["heavy", "fn", 200]]);
+  expect(moved.some((x) => x.metric === "precision")).toBe(true);
   const even = Array.from({ length: 40 }, (_, n) => row({ id: `e${String(n)}`, stratum: "even", weight: 1, asked: true, arm: P(n % 2 === 0) }));
   expect(influential(even, ["a"], "needs_task")).toHaveLength(0);
   const a = interval(rows, "a", "needs_task", 200);
@@ -117,7 +130,7 @@ test("rates come weighted and unweighted, and a heavy item is listed with its bo
 });
 
 test("a policy's predictions: the gate takes only owner tasks, never waiting", () => {
-  const i = { today: true, todayOwner: true, todayWaiting: true, gated: true } as Item;
+  const i = { today: true, todayOwner: true, todayWaiting: true, gated: true, gatedUnsized: true } as Item;
   const p = predsOf(i, { today: { owner: true, waiting: true }, facts: { owner: true, waiting: false } });
   expect(p["today_gate"]).toEqual({ owner: false, waiting: true, any_filing: false });
   expect(p["model_facts_gate"]).toEqual({ owner: false, waiting: false, any_filing: false });

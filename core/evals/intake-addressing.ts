@@ -30,7 +30,7 @@ import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { z } from "zod";
 import { fence } from "../src/loop/index.ts";
-import { addressingOf } from "../modules/slack/src/map.ts";
+import { addressingOf, conversationKind } from "../modules/slack/src/map.ts";
 import { GROUP_GATE, unaddressed, type Ev } from "../modules/intake/src/rules.ts";
 import { evalKey, evalModels, pool, STORE_DIR } from "./run.ts";
 import { textFree } from "./report.ts";
@@ -57,7 +57,7 @@ const hash = (s: string) => createHash("sha256").update(s).digest();
 const share = (s: string) => (hash(s).readUInt32BE(0) % 10_000) / 10_000;
 
 /** Every item: the message, its addressing as the product computes it, what was recorded, and its stratum. */
-export type Item = { id: string; channel: string; kind: Bucket; addressing: Addressing; gated: boolean; replied: boolean; /** The owner answered within `ANSWERED_WITHIN`. */ answeredFast: boolean; /** An owner task was open in the message's conversation when it arrived. */ covered: boolean; today: boolean; /** A recorded filing that is an owner task / one that is a `waiting-on` task. */ todayOwner: boolean; todayWaiting: boolean; stratum: string; heldOut: boolean; m: M; context: { owner: boolean; text: string }[]; reply?: string };
+export type Item = { id: string; channel: string; kind: Bucket; addressing: Addressing; /** The shipped gate refuses a needs-response task for it. */ gated: boolean; /** The same with every channel's size unknown. */ gatedUnsized: boolean; replied: boolean; /** The owner answered within `ANSWERED_WITHIN`. */ answeredFast: boolean; /** An owner task was open in the message's conversation when it arrived. */ covered: boolean; today: boolean; /** A recorded filing that is an owner task / one that is a `waiting-on` task. */ todayOwner: boolean; todayWaiting: boolean; stratum: string; heldOut: boolean; m: M; context: { owner: boolean; text: string }[]; reply?: string };
 type Bucket = "direct" | "group≤5" | "group6+" | "group?" | "channel";
 
 function load(dir: string) {
@@ -90,8 +90,9 @@ export function build(dir: string, owner: string, notHuman: Set<string>, gate = 
   const byChannel = new Map<string, M[]>();
   for (const m of msgs) byChannel.set(m.channel, [...(byChannel.get(m.channel) ?? []), m]);
   for (const l of byChannel.values()) l.sort((a, b) => a.t - b.t);
-  // A group DM's size: Slack's member list as its name spells it; where the warehouse holds no name, the people seen writing
-  // there (a lower bound, so the gate is if anything under-applied here).
+  // A group DM's or channel's size: Slack's member list as its name spells it; where the warehouse holds no count, the people
+  // seen writing there (a lower bound, so the gate is if anything under-applied here: a large channel few people write in reads
+  // as small). The product reads a channel's `num_members` from Slack, which the store does not hold.
   const seen = new Map([...byChannel].map(([ch, l]) => [ch, new Set(l.filter((m) => !m.bot && m.user).map((m) => m.user)).size]));
   const isOwner = (m: M) => m.user === owner && !m.bot && (!m.subtype || OWN_SUBTYPES.has(m.subtype));
   const human = (m: M) => !m.bot && m.user !== null && m.user !== owner && !notHuman.has(m.user) && (!m.subtype || OWN_SUBTYPES.has(m.subtype));
@@ -131,7 +132,7 @@ export function build(dir: string, owner: string, notHuman: Set<string>, gate = 
         owner,
         reply,
         parentUser: parent && parent.ts === m.root ? (parent.user ?? undefined) : undefined,
-        members: m.type === "mpim" ? (m.members ?? seen.get(channel)) : undefined,
+        members: m.type === "mpim" ? (m.members ?? seen.get(channel)) : conversationKind(m.type ?? undefined) === "channel" ? seen.get(channel) : undefined,
         earlier: thread.some((x) => x.t < m.t && isOwner(x)),
         recent: before.some((x) => isOwner(x) && x.t >= m.t - DAY),
       });
@@ -145,8 +146,11 @@ export function build(dir: string, owner: string, notHuman: Set<string>, gate = 
       const ctx = (m.thread === null && dm ? before : thread.filter((x) => x.t < m.t)).slice(-4).map((x) => ({ owner: isOwner(x), text: x.text.slice(0, 400) }));
       const kind = bucketOf(addressing);
       const gated = gateWith(ev, gate);
+      // The gate as it was before channels had a size (a channel of unknown size is wide): the strata are drawn on it, so the
+      // sample does not move with the channel-size estimate.
+      const gatedUnsized = gateWith({ ...ev, addressing: { ...addressing, conversation_size: addressing.conversation === "channel" ? null : addressing.conversation_size } }, gate);
       const item: Item = {
-        id: `${channel}:${m.ts}`, channel, kind, addressing, gated, replied: ownerReply !== undefined || thread.some((x) => x.t > m.t && isOwner(x)), answeredFast: ownerReply !== undefined && ownerReply.t - m.t <= ANSWERED_WITHIN, covered,
+        id: `${channel}:${m.ts}`, channel, kind, addressing, gated, gatedUnsized, replied: ownerReply !== undefined || thread.some((x) => x.t > m.t && isOwner(x)), answeredFast: ownerReply !== undefined && ownerReply.t - m.t <= ANSWERED_WITHIN, covered,
         today: tk.length > 0, todayOwner: tk.some((x) => !x.labels.includes("waiting-on")), todayWaiting: tk.some((x) => x.labels.includes("waiting-on")),
         stratum: "", heldOut: share(`split:${channel}`) < 0.5, m, context: ctx, ...(ownerReply ? { reply: ownerReply.text.slice(0, 600) } : {}),
       };
@@ -162,8 +166,9 @@ function gateWith(ev: Ev, size: number): boolean {
   if (size === GROUP_GATE) return unaddressed(ev) !== undefined;
   const a = ev.addressing;
   if (!a) return false;
-  const asChannel = a.conversation === "group" && a.conversation_size !== null && a.conversation_size >= size ? { ...a, conversation: "channel" as const } : a.conversation === "group" ? { ...a, conversation_size: null } : a;
-  return unaddressed({ ...ev, addressing: asChannel }) !== undefined;
+  // A conversation of known size is wide at `size` or more: shown to the shipped gate as above or below its own boundary.
+  const shown = a.conversation_size !== null && (a.conversation === "group" || a.conversation === "channel") ? { ...a, conversation_size: a.conversation_size >= size ? GROUP_GATE : 0 } : a;
+  return unaddressed({ ...ev, addressing: shown }) !== undefined;
 }
 
 // The sample: every recorded filing; every wide message the gate would refuse that the owner still answered (where the gate
@@ -172,9 +177,9 @@ function stratumOf(i: Item): string {
   const a = i.addressing;
   const addressed = a.mentions_owner === true || a.reply_to_owner === true || a.owner_in_thread === true || a.conversation === "direct" || i.kind === "group≤5";
   if (i.today) return "filed";
-  if (i.gated && i.replied) return "gated-replied";
+  if (i.gatedUnsized && i.replied) return "gated-replied";
   if (addressed) return "addressed-unfiled";
-  return i.gated ? "gated-quiet" : "other-unfiled";
+  return i.gatedUnsized ? "gated-quiet" : "other-unfiled";
 }
 const SAMPLE: Record<string, number> = { filed: Infinity, "gated-replied": 250, "addressed-unfiled": 200, "gated-quiet": 120, "other-unfiled": 80 };
 
@@ -334,19 +339,19 @@ export function interval(rows: readonly Row[], arm: string, mode: Mode, reps = B
   return { precision: band(ps), recall: band(rs) };
 }
 
-/** Every item whose removal moves an arm's weighted recall by more than `INFLUENCE`: the item's weight, never its id or text. */
-export function influential(rows: readonly Row[], arms: readonly string[], mode: Mode): { arm: string; stratum: string; kind: string; outcome: string; weight: number; delta: number }[] {
-  const out: { arm: string; stratum: string; kind: string; outcome: string; weight: number; delta: number }[] = [];
+/** Every item whose removal moves an arm's weighted recall or precision by more than `INFLUENCE`: its weight, never its id or text. */
+export function influential(rows: readonly Row[], arms: readonly string[], mode: Mode): { arm: string; metric: "recall" | "precision"; stratum: string; kind: string; outcome: string; weight: number; delta: number }[] {
+  const out: { arm: string; metric: "recall" | "precision"; stratum: string; kind: string; outcome: string; weight: number; delta: number }[] = [];
   for (const arm of arms) {
     const z = sums(rows, arm, mode);
-    const full = z.wtp + z.wfn ? z.wtp / (z.wtp + z.wfn) : 0;
+    const of = (hit: number, other: number) => (hit + other ? hit / (hit + other) : 0);
+    const [recall, precision] = [of(z.wtp, z.wfn), of(z.wtp, z.wfp)];
     for (const r of rows) {
       const o = outcomeOf(r, arm, mode)?.o;
-      if (o !== "tp" && o !== "fn") continue;
-      const tp = z.wtp - (o === "tp" ? r.weight : 0);
-      const fn = z.wfn - (o === "fn" ? r.weight : 0);
-      const delta = full - (tp + fn ? tp / (tp + fn) : 0);
-      if (Math.abs(delta) > INFLUENCE) out.push({ arm, stratum: r.stratum, kind: r.kind, outcome: o, weight: Number(r.weight.toFixed(1)), delta: Number(delta.toFixed(3)) });
+      const w = r.weight;
+      // The rate with this row taken out, against the rate over all rows.
+      const moved: [("recall" | "precision"), number][] = o === "tp" ? [["recall", recall - of(z.wtp - w, z.wfn)], ["precision", precision - of(z.wtp - w, z.wfp)]] : o === "fn" ? [["recall", recall - of(z.wtp, z.wfn - w)]] : o === "fp" ? [["precision", precision - of(z.wtp, z.wfp - w)]] : [];
+      for (const [metric, delta] of moved) if (Math.abs(delta) > INFLUENCE && o) out.push({ arm, metric, stratum: r.stratum, kind: r.kind, outcome: o, weight: Number(w.toFixed(1)), delta: Number(delta.toFixed(3)) });
     }
   }
   return out;
@@ -387,12 +392,13 @@ export function predsOf(i: Item, d?: Decided): Record<string, Pred | undefined> 
   return {
     today: { owner: i.todayOwner, waiting: i.todayWaiting, any_filing: i.today },
     today_gate: { owner: i.todayOwner && !i.gated, waiting: i.todayWaiting, any_filing: i.today && !i.gated },
+    today_gate_unsized: { owner: i.todayOwner && !i.gatedUnsized, waiting: i.todayWaiting, any_filing: i.today && !i.gatedUnsized },
     model_today: model(d?.today, false),
     model_facts: model(d?.facts, false),
     model_facts_gate: model(d?.facts, true),
   };
 }
-const ARMS = ["today", "today_gate"];
+const ARMS = ["today", "today_gate", "today_gate_unsized"];
 const MODEL_ARMS = ["model_today", "model_facts", "model_facts_gate"];
 
 const Decided = z.object({ today: z.object({ owner: z.boolean(), waiting: z.boolean() }), facts: z.object({ owner: z.boolean(), waiting: z.boolean() }) });
@@ -487,7 +493,7 @@ async function main() {
   const half = (rs: Row[]) => ({
     needs_task: table(rs, arms, "needs_task"),
     waiting: table(rs, arms, "waiting"),
-    any_filing: table(rs, arms, "before_fix"),
+    before_fix: table(rs, arms, "before_fix"),
     influence: { needs_task: influential(rs, arms, "needs_task"), waiting: influential(rs, arms, "waiting") },
   });
   // The gate's own cost, where it could cost an ask: wide, unaddressed messages labelled asked that the owner did not answer fast.
