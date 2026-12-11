@@ -1,8 +1,8 @@
 #!/usr/bin/env node
-// kernel/sdk's prepack (the `@aidenhq/sdk` package the Board web and the ui-review engine install): Node won't strip types under node_modules, so `bun pm pack` ships JavaScript. Writes kernel/sdk/dist/:
+// kernel/sdk's prepack: Node won't strip types under node_modules, so `bun pm pack` ships JavaScript. Writes kernel/sdk/dist/:
 // src/ and bin/ compiled by tsc (`.ts` imports renamed `.js`), with declarations beside them so modules typecheck against
-// it, and assets/ beside them. Needs kernel/sdk's dev dependencies (`bun install` there).
-// Published by .github/workflows/sdk-publish.yml when a merge to main changes kernel/sdk/package.json's version.
+// it, and assets/ beside them. Needs kernel/sdk's dev dependencies (`bun install` there). The third-party twin installs the local tarball
+// (fixtures/twin). Published by .github/workflows/sdk-publish.yml when a merge to main changes kernel/sdk/package.json's version.
 import { execFileSync } from "node:child_process";
 import { chmodSync, cpSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
