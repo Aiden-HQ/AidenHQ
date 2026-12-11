@@ -56,6 +56,6 @@ strict as you found it.
 
 **Every fix:**
 - Test what the fix touches: the suites its changed paths belong to, once each (a conflict: **Conflicts** says what). Never
-  the repo's whole local CI.
+  the repo's whole local CI (`node scripts/ci-local.ts` limits itself to this in a ship checkout).
 - When the task lists protected paths and the fix needs one: change nothing, say so on the task and stop.
 - Finish the task with one line: what you pushed (its sha) or why nothing was.
