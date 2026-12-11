@@ -302,10 +302,10 @@ export function decide(s: Settings, b: Book & { stopped: boolean }, f: Facts, pa
     if (f.appApproved) return wait("approval", "the App approved this head, and the branch rules still need another approving review from a person");
     if (approve === "off") return wait("approval", "waiting for a person's approving review");
     if (approve === "observe") return wait("approval", `tier \`${String(f.tier)}\`: the App would approve here (approve is observe), so a person's review is awaited`);
-    // The App opened this Bot-authored PR (a fleet task's, or the kernel's for the owner's app code): GitHub refuses a
+    // The App opened this PR (a fleet task's, or the kernel's for the owner's app code) and authored it: GitHub refuses a
     // self-approval, so hold it for a person without sending a call whose expected refusal would file a dead event.
     // A task's PR opened with the owner's token is a person's, and the App's approval of it is not refused.
-    if ((f.task !== null || f.published) && f.author.toLowerCase().endsWith("[bot]")) return wait("app_cannot_approve", "the GitHub App can't approve it (the GitHub App opened it): a person approves it");
+    if ((f.task !== null || f.published) && f.authorBot) return wait("app_cannot_approve", "the GitHub App can't approve it (the GitHub App opened it): a person approves it");
     // The App can't approve here (not installed with pull requests write): a person approves.
     if (b.refusedAsk.approve) return wait("app_cannot_approve", b.refusedAsk.approve);
     return again(b, "approve", { kind: "ask", ask: "approve" }, "approving", "the App's approval was asked for at this head");

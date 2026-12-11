@@ -1962,33 +1962,44 @@ test("an approval is asked again with a wait that doubles, never held; the App t
   expect(await waitRow(h)).toMatchObject({ state: "active", wait_code: "app_cannot_approve" });
 });
 
-test("a PR the App opened is held for a person with no approval call, so no expected refusal is filed", async () => {
-  // A fleet task's PR: the App opened it, so GitHub would refuse its own approval; the hold takes no call and asks a reviewer.
+test("a PR the App both opened and authored is held for a person with no approval call, so no expected refusal is filed", async () => {
+  const TASK = "7d1c2f9e-3b2a-4c1d-9e8f-0a1b2c3d4e5f";
+  const asks = async (number: number) => calls(await feed(h, event("pull_request.labeled", { number, label: "ship", actor: "maya" })), "pr_approve");
+  // A fleet task's PR, the App's: GitHub would refuse its own approval; the hold takes no call and asks a reviewer.
   h = await fresh();
   await h.setting("ship", ship);
-  await h.facts({ needsApproval: true, tier: "trivial", head: "h7", author: "aidenhq-alpha[bot]", task: "7d1c2f9e-3b2a-4c1d-9e8f-0a1b2c3d4e5f" });
+  await h.facts({ needsApproval: true, tier: "trivial", head: "h7", task: TASK, authorBot: true });
   const fleet = await feed(h, event("pull_request.labeled", { number: 47, label: "ship", actor: "maya" }));
   expect(calls(fleet, "pr_approve")).toEqual([]);
   expect(calls(fleet, "pr_request_review")).toEqual([{ repo: REPO, number: 47, head: "h7" }]);
+  // A round at the same head sends no approval call, and asks no second review.
+  const again = await feed(h, event("status", { head: "h7", prs: [47] }));
+  expect(calls(again, "pr_approve")).toEqual([]);
+  expect(calls(again, "pr_request_review")).toEqual([]);
   expect(await waitRow(h, 47)).toMatchObject({ state: "active", wait_code: "app_cannot_approve" });
   // The kernel opened it for the owner's app code: the same hold, with no approval call.
   h = await fresh();
   await h.setting("ship", ship);
-  await h.facts({ needsApproval: true, tier: "trivial", head: "h8", author: "aidenhq-alpha[bot]", published: true });
-  const published = await feed(h, event("pull_request.labeled", { number: 48, label: "ship", actor: "maya" }));
-  expect(calls(published, "pr_approve")).toEqual([]);
-  expect(calls(published, "pr_request_review")).toEqual([{ repo: REPO, number: 48, head: "h8" }]);
+  await h.facts({ needsApproval: true, tier: "trivial", head: "h8", published: true, authorBot: true });
+  const own = await feed(h, event("pull_request.labeled", { number: 48, label: "ship", actor: "maya" }));
+  expect(calls(own, "pr_approve")).toEqual([]);
+  expect(calls(own, "pr_request_review")).toEqual([{ repo: REPO, number: 48, head: "h8" }]);
   expect(await waitRow(h, 48)).toMatchObject({ state: "active", wait_code: "app_cannot_approve" });
+  // A task's PR opened with the owner's token is a person's: the App's approval of it is not refused, so it asks.
+  h = await fresh();
+  await h.setting("ship", ship);
+  await h.facts({ needsApproval: true, tier: "trivial", head: "h9", task: TASK });
+  expect(await asks(49)).toEqual([expect.objectContaining({ repo: REPO, number: 49, head: "h9" })]);
+  // A bot's PR with no task or publication record is not the App's own either.
+  h = await fresh();
+  await h.setting("ship", ship);
+  await h.facts({ needsApproval: true, tier: "trivial", head: "h10", authorBot: true });
+  expect(await asks(50)).toEqual([expect.objectContaining({ repo: REPO, number: 50, head: "h10" })]);
   // A PR the App didn't open still asks its approval.
   h = await fresh();
   await h.setting("ship", ship);
-  await h.facts({ needsApproval: true, tier: "trivial", head: "h9" });
-  expect(calls(await feed(h, event("pull_request.labeled", { number: 49, label: "ship", actor: "maya" })), "pr_approve")).toEqual([expect.objectContaining({ repo: REPO, number: 49, head: "h9" })]);
-  // A task's PR GitHub has under a person's login (opened with the owner's token): the App can approve it, so it asks.
-  h = await fresh();
-  await h.setting("ship", ship);
-  await h.facts({ needsApproval: true, tier: "trivial", head: "h10", task: "7d1c2f9e-3b2a-4c1d-9e8f-0a1b2c3d4e5f" });
-  expect(calls(await feed(h, event("pull_request.labeled", { number: 50, label: "ship", actor: "maya" })), "pr_approve")).toEqual([expect.objectContaining({ repo: REPO, number: 50, head: "h10" })]);
+  await h.facts({ needsApproval: true, tier: "trivial", head: "h11" });
+  expect(await asks(51)).toEqual([expect.objectContaining({ repo: REPO, number: 51, head: "h11" })]);
 });
 
 test("the App's approve setting is checked, defaults per preset, and raising it is the owner's", async () => {
