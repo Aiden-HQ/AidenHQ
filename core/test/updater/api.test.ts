@@ -73,7 +73,7 @@ test("a restart recreates a service this host can restart, under the lock", asyn
 
 // A recreated container: the compose-declared network at once, an app network back on the launcher's sweep a few seconds later,
 // and a module network only when the updater joins it again. The clock moves only by the restart's own sleeps.
-function recreate(holds: string[], o: { join?: "joins" | "fails" } = {}) {
+function recreate(holds: string[], o: { join?: "joins" | "fails" | "hangs" } = {}) {
   let clock = 0;
   let polls = 0;
   let net = new Set(holds);
@@ -91,10 +91,11 @@ function recreate(holds: string[], o: { join?: "joins" | "fails" } = {}) {
   };
   const restart = serviceRestart({
     exec, compose: ["docker", "compose"], deadlineMs: 60_000, now: () => clock,
-    // The recreate's own cut-off timer never fires here; a poll's 1 s wait moves the clock.
-    sleep: (ms) => (ms > 60_000 ? new Promise(() => {}) : Promise.resolve(void (clock += ms))),
+    // Only a poll's 1 s wait moves the clock; the deadline's own timers fire only for a join that hangs.
+    sleep: (ms) => (ms === 1_000 ? Promise.resolve(void (clock += ms)) : ms === 60_000 && o.join === "hangs" ? Promise.resolve() : new Promise(() => {})),
     joinModuleNetworks: async () => {
       joined++;
+      if (o.join === "hangs") return new Promise<void>(() => {});
       if (o.join === "fails") throw new Error("docker network connect: daemon busy");
       for (const n of holds) if (n.startsWith("aidenhq-mod-")) net.add(n);
     },
@@ -112,6 +113,8 @@ test("a kernel restart with a placed module network returns once the kernel is b
   const failing = recreate(["aidenhq_internal", "aidenhq-mod-voice-whisper"], { join: "fails" });
   await failing.restart("kernel");
   expect(failing.clock()).toBeLessThan(10_000);
+  // A Docker that stops answering mid-join: the deadline says unknown, never restarted.
+  await expect(recreate(["aidenhq_internal", "aidenhq-mod-voice-whisper"], { join: "hangs" }).restart("kernel")).rejects.toThrow("to join its module networks");
   // An app network the launcher never rejoins is still the restart's to wait for, until the deadline says unknown.
   const stuck = recreate(["aidenhq_internal", "aidenhq-sbx-gone"]);
   await expect(stuck.restart("kernel")).rejects.toBeInstanceOf(RestartUnknown);

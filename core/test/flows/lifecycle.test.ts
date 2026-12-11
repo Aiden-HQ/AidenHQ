@@ -92,7 +92,7 @@ test("an open kernel whose database does not answer is not ready; a held one ans
   let dead = false;
   let asked = 0;
   // The kernel's pool, cut off on demand: a query then never settles, as on a wedged pool.
-  const pool = new Proxy(d.store.pool, { get: (t, k) => (k === "query" ? (...a: Parameters<typeof t.query>) => (dead && a[0] === "select 1" ? (asked++, new Promise(() => {})) : t.query(...a)) : Reflect.get(t, k)) });
+  const pool = new Proxy(d.store.pool, { get: (t, k) => (k === "query" ? (...a: Parameters<typeof t.query>) => (dead && JSON.stringify(a[0]).includes('"select 1"') ? (asked++, new Promise(() => {})) : t.query(...a)) : Reflect.get(t, k)) });
   const lc = createLifecycle({ ...d.store, pool }, "r1", { backstopMs: 50 });
   stops.push(() => lc.close());
   const http = startHttp({ port: 0 });

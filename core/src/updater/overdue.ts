@@ -60,8 +60,10 @@ export async function checkPhases(store: StateStore, now: number): Promise<void>
 const ROUTE_EVERY_MS = 15 * MIN;
 /** The board's route, wherever it is checked: settle raises it when an update's check fails, the watch below when two in a row do. */
 export const ROUTE_CAUSE = "route:down";
-/** The cause an older updater's settle raised: an episode it left open resolves with the route's. */
+/** The cause an older updater's settle raised: an episode it left open counts as the route's, and resolves with it. */
 const OLD_ROUTE_CAUSE = "update:route";
+/** Whether a route incident is open, under either cause. */
+export const routeOpen = (open: Map<string, string>): boolean => open.has(ROUTE_CAUSE) || open.has(OLD_ROUTE_CAUSE);
 
 /** The board's public route, verified every 15 minutes outside an update (which checks it itself): two failures in a row raise one
  *  incident naming the failing hop, and the first verified answer resolves it. A failing certificate renewal, DNS change, revoked
@@ -75,6 +77,9 @@ export function routeWatch(store: StateStore, verify: () => Promise<{ ok: true }
     if (s && !settled(s)) return;
     lastAt = now;
     const r = await verify().catch((e: unknown) => ({ ok: false as const, hop: String(e) }));
+    // An update that started during the look took the board down on purpose: the look counts for nothing.
+    const after = await store.read();
+    if (after && (!settled(after) || after.attempt !== s?.attempt)) return;
     const open = openEpisodes(await store.alerts());
     if (r.ok) {
       failedAt = null;
@@ -88,7 +93,7 @@ export function routeWatch(store: StateStore, verify: () => Promise<{ ok: true }
       failedAt = now;
       return;
     }
-    if (open.has(ROUTE_CAUSE) || open.has(OLD_ROUTE_CAUSE)) return;
+    if (routeOpen(open)) return;
     const episode = String(failedAt);
     await store.alert(`${ROUTE_CAUSE}:${episode}`, `The board's route has failed twice in a row (${r.hop}). The board keeps its configured address; the route is checked again every 15 minutes until it answers.`, "alert", { cause: ROUTE_CAUSE, episode });
   };

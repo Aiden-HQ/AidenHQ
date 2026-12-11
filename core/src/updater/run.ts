@@ -6,7 +6,7 @@ import { closeSync, fsyncSync, openSync, readFileSync, rmSync, writeFileSync } f
 import { dirname } from "node:path";
 import { NIGHT_RETRIES, type CoreManifest, type Phase, type Retry, type StepResult, type UpdaterState, compareCore, coreDue, dumpDue, nightFiling, next, phaseSeconds, preflight, pullOnlyFailure, resumeAction, runningOf, settled } from "./decide.ts";
 import { Refused, type ReleaseSource } from "./manifest.ts";
-import { ROUTE_CAUSE } from "./overdue.ts";
+import { ROUTE_CAUSE, routeOpen } from "./overdue.ts";
 import { Busy, type StateStore, nodeFs, openEpisodes, withLock } from "./state.ts";
 
 /** What the updater does to the host. Each method throws on failure; the step's result carries the message. */
@@ -117,7 +117,7 @@ async function settle(host: Host, store: StateStore, s: UpdaterState): Promise<s
     hop = `the route check failed: ${why(e)}`;
   }
   // The board's route cause, whoever raised it (overdue.ts `routeWatch`): one open episode at a time, resolved by the next verified check.
-  if (hop && !openEpisodes(await store.alerts()).has(ROUTE_CAUSE)) await store.alert(`${ROUTE_CAUSE}:${s.attempt}`, `${r} is installed and serving, but its route failed (${hop}). The board keeps its configured address; the route is checked again every 15 minutes until it answers.`, "alert", { cause: ROUTE_CAUSE, episode: s.attempt });
+  if (hop && !routeOpen(openEpisodes(await store.alerts()))) await store.alert(`${ROUTE_CAUSE}:${s.attempt}`, `${r} is installed and serving, but its route failed (${hop}). The board keeps its configured address; the route is checked again every 15 minutes until it answers.`, "alert", { cause: ROUTE_CAUSE, episode: s.attempt });
   let tidied: string | null = null;
   try {
     tidied = await host.tidySecrets(() => host.dump(s.to));

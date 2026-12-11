@@ -101,7 +101,11 @@ export function serviceRestart(d: { exec: Exec; compose: string[]; joinModuleNet
       // Readiness gets its own window: a slow recreate must not leave it less than the launcher's sweep needs.
       const ready = now();
       // A recreated kernel starts without its module networks: they are joined here, as after any `up`.
-      if (service === "kernel") await d.joinModuleNetworks().catch((e: unknown) => console.error("updater: joining the kernel to the module networks failed", e));
+      // A failed join is logged (the health loop's minute sweep joins again); one cut off by the deadline may still be running.
+      if (service === "kernel") {
+        const join = d.joinModuleNetworks().then(() => true, (e: unknown) => (console.error("updater: joining the kernel to the module networks failed", e), true));
+        if (!(await Promise.race([join, sleep(deadline).then(() => false)]))) throw new RestartUnknown(`restarting kernel took over ${deadline / 60_000} minutes to join its module networks: it may have restarted`);
+      }
       await rejoin(service, before.filter((network) => !MODULE_NETWORK.test(network)), ready);
       // The kernel writes its result to Postgres as soon as this returns: a postgres recreate must accept connections first.
       if (service === "postgres") {
@@ -140,7 +144,13 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
   const cfg = configStore(dir);
   const kept = keptStore(dir);
   const compose = ["docker", "compose", "-p", PROJECT, "-f", join(paths.opt, "compose.yaml")];
-  const probe = () => hostProbe(exec, (k => (k ? { probeKey: k } : {}))(envValue(join(paths.opt, "kernel.env"), "AIDENHQ_PROBE_KEY")));
+  // The host facts a route check reads (`ss`, `tailscale`, `ufw`) are bounded: a hung one fails the check, never holds the health tick.
+  const probe = () => hostProbe(async (argv) => {
+    const r = await exec(argv, { timeoutMs: 30_000 });
+    // Unknown, never a fact: a `ufw status` cut off must not read as no firewall.
+    if (r.timedOut) throw new Error(`${argv.join(" ")} did not answer within 30 s`);
+    return r;
+  }, (k => (k ? { probeKey: k } : {}))(envValue(join(paths.opt, "kernel.env"), "AIDENHQ_PROBE_KEY")));
   const shipsGate = () => {
     try {
       return Boolean(CoreManifest.parse(JSON.parse(readFileSync(join(paths.opt, "manifest.json"), "utf8"))).images.gate);

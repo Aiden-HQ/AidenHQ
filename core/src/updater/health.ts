@@ -181,6 +181,7 @@ export function createHealth(d: HealthDeps) {
           disk = await d.disk();
           sample.free = disk.free;
           sample.total = disk.total ?? 0;
+          if (!diskAlerting(diskSamples, t)) diskAlertSince = null;
         }
         const low = disk.free < disk.reserve;
         // Measured whenever the disk is crowded, so the fleet's operator reads where it goes (`usedBy`, the fleet read) whatever raised the alarm.

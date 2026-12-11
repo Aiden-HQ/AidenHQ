@@ -104,6 +104,19 @@ test("during an update the route is the update's to check: no look, and no failu
   expect(await w.ids()).toEqual([]);
 });
 
+test("a look an update started during counts for nothing", async () => {
+  const w = setup(state("good", { settled: true }));
+  let looks = 0;
+  const watch = routeWatch(w.store, async () => {
+    // The second look overlaps an update that takes the board down and settles again on a new attempt.
+    if (++looks === 2) w.fs.files.set(`${DIR}/state.json`, JSON.stringify(state("good", { settled: true, attempt: "B2" })));
+    return { ok: false, hop: "public: 203.0.113.7:443 not reachable from this host" };
+  });
+  await watch(T0);
+  await watch(T0 + 15 * 60_000);
+  expect(await w.store.alerts()).toEqual([]);
+});
+
 test("an update's route incident is the same cause: the watch raises no second one, and resolves an older updater's too", async () => {
   const w = watching(() => ({ ok: false, hop: "public: no certificate" }));
   await w.store.alert("route:down:A1", "route failed", "alert", { cause: "route:down", episode: "A1" });

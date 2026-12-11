@@ -78,8 +78,11 @@ export function createLifecycle(store: Store, release: string, o: { backstopMs?:
     },
     async dbAnswers() {
       if (answered && Date.now() - answered.at < DB_CACHE_MS) return answered.ok;
-      asking ??= store.pool.query("select 1").then(() => true, () => false).finally(() => (asking = undefined));
-      const ok = await Promise.race([asking, sleep(DB_TIMEOUT_MS, false, { ref: false })]);
+      // pg's `query_timeout` (missing from its types) fails a query stuck on its connection, and the pool then drops that connection;
+      // the race covers a pool that hands out none.
+      const probe = { text: "select 1", query_timeout: DB_TIMEOUT_MS };
+      asking ??= store.pool.query(probe).then(() => true, () => false).finally(() => (asking = undefined));
+      const ok: boolean = await Promise.race([asking, sleep(DB_TIMEOUT_MS, false, { ref: false })]);
       answered = { at: Date.now(), ok };
       return ok;
     },
