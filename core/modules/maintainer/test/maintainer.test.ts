@@ -37,6 +37,93 @@ async function task(x: HostWorld, marker: string, o: { agent?: string; status?: 
   return id;
 }
 
+test("an open task, a legacy task's plain marker included, files nothing more on a relabel or a reopen; a reopened issue with no trusted fix label is triaged again", async () => {
+  h = await fresh();
+  await task(h, "maintainer-issue:acme/api#9");
+  await deliver(h, [ev("issues.unlabeled", { number: 9, label: "agent-fix" }), ev("issues.labeled", { number: 9, label: "agent-fix" }), ev("issues.closed", { number: 9, state_reason: "completed" }), ev("issues.reopened", { number: 9 })]);
+  // The reopen reads the labels once and finds the build label trusted too: that is its own task; no second fix task.
+  expect(tasks(await work(h)).map((t) => t.key)).toEqual(["maintainer-build:acme/api#9"]);
+  const reopen = ev("issues.reopened", { number: 7 }, { resource: "acme/web" });
+  await deliver(h, [reopen]);
+  expect(tasks(await work(h))).toEqual([expect.objectContaining({ key: "maintainer-triage:acme/web#7", of: [reopen.position] })]);
+});
+
+test("a brief files one Engineer task; a fix already in flight (an open task or an open PR) is answered instead", async () => {
+  h = await fresh();
+  const brief = async (number: number) => {
+    const r = await h.host.workers.invoke("maintainer", "tool:maintainer.maintainer_brief_fix", { repo: "acme/api", number, brief: "The cache key drops the tenant at src/cache.ts:40; key it by tenant and id." }, 20_000, { bound: { connection: "maintainer", account: "default" } });
+    if (!("ok" in r)) throw new Error(r.why);
+    return r.value as { filed: boolean; open_prs?: string[] };
+  };
+  expect(await brief(7)).toMatchObject({ filed: true });
+  const queued = await h.q("select position::text, body from events.log where kind = 'maintainer.brief'");
+  expect(queued).toHaveLength(1);
+  const event = { position: String(queued[0].position), source: "maintainer", kind: "maintainer.brief", actor: { kind: "connector", connection: "maintainer" }, body: queued[0].body };
+  expect(await invoke(h, "on_own", [event])).toEqual([expect.objectContaining({ kind: "emit", event: "maintainer.due" })]);
+  expect(tasks(await work(h))).toEqual([expect.objectContaining({ agent: "engineer", key: "maintainer-fix:acme/api#7", of: [event.position], body: expect.stringContaining("Fixes acme/api#7") })]);
+  // The task the kernel filed is the fix in flight: a second brief files nothing. So is an open PR from the repo.
+  await task(h, "maintainer-fix:acme/api#7", { agent: "engineer" });
+  expect(await brief(7)).toMatchObject({ filed: false });
+  expect(await brief(107)).toMatchObject({ filed: false, open_prs: ["acme/api#500"] });
+  // A fix task that ended no longer counts: a new brief is filed.
+  await h.q("update core.tasks set status = 'cancelled' where title = 'maintainer-fix:acme/api#7'");
+  expect(await brief(7)).toMatchObject({ filed: true });
+});
+
+test("a bundle's brief asks for Refs, and an agent-build that no longer holds is refused at the tool and again as the pass files it", async () => {
+  h = await fresh();
+  const r = await h.host.workers.invoke("maintainer", "tool:maintainer.maintainer_brief_fix", { repo: "acme/api", number: 11, refs: true, brief: "The bug part only: the retry loop at src/retry.ts:12 never backs off." }, 20_000, { bound: { connection: "maintainer", account: "default" } });
+  if (!("ok" in r)) throw new Error(r.why);
+  const queued = await h.q("select position::text, body from events.log where kind = 'maintainer.brief' and body->'data'->>'number' = '11'");
+  await invoke(h, "on_own", [{ position: String(queued[0].position), source: "maintainer", kind: "maintainer.brief", actor: { kind: "connector", connection: "maintainer" }, body: queued[0].body }]);
+  expect(tasks(await work(h))).toEqual([expect.objectContaining({ key: "maintainer-fix:acme/api#11", markers: ["maintainer-refs:acme/api#11"], body: expect.stringContaining("Refs acme/api#11") })]);
+  // The agent-build case:
+  // Even issues' labels are untrusted in the stand-in: agent-build is on, but not the owner's (or the issue was edited after it).
+  const refused = await h.host.workers.invoke("maintainer", "tool:maintainer.maintainer_brief_fix", { repo: "acme/api", number: 8, brief: "Build the export button the issue asks for at web/export.tsx:12." }, 20_000, { bound: { connection: "maintainer", account: "default" } });
+  expect("ok" in refused ? "" : refused.why).toContain("agent-build that no longer holds");
+  const ask = own("maintainer.brief", { data: { repo: "acme/api", number: 8, brief: "Build the export button the issue asks for." } });
+  expect(await invoke(h, "on_own", [ask])).toEqual([expect.objectContaining({ kind: "emit", event: "maintainer.due" })]);
+  expect(tasks(await work(h))).toEqual([]);
+  expect(await rows(h, "select 1 from mod_maintainer.pending")).toEqual([]);
+});
+
+test("a merged PR closes the loop on the issues it fixes that the Maintainer briefed (the fix task ends, the citation is posted); a Refs-only merge counts only for an open refs brief", async () => {
+  h = await fresh();
+  await deliver(h, [ev("pull_request.closed", { number: 1003, merged: true })]);
+  // Issue 3 had no fix of the Maintainer's: nothing.
+  expect(await work(h)).toEqual([]);
+  await task(h, "maintainer-fix:acme/api#5", { agent: "engineer" });
+  await deliver(h, [ev("pull_request.closed", { number: 1005, merged: true })]);
+  const out = await work(h);
+  expect(out).toEqual([
+    expect.objectContaining({ kind: "close_keyed", key: "maintainer-fix:acme/api#5", as: "done" }),
+    expect.objectContaining({ kind: "call", tool: "github_issue_verdict", args: { repo: "acme/api", number: 5, verdict: "merged", pr: "acme/api#1005", merge_sha: "c".repeat(40) } }),
+  ]);
+  // An old fix task, cancelled, and an unrelated merge that mentions the issue: no citation, no task closed.
+  await task(h, "maintainer-fix:acme/api#45", { agent: "engineer", status: "cancelled" });
+  await deliver(h, [ev("pull_request.closed", { number: 3045, merged: true })]);
+  expect(await work(h)).toEqual([]);
+  // The bundle's brief in flight (its refs marker) is closed by its merge and cited.
+  await task(h, "maintainer-fix:acme/api#47", { agent: "engineer" });
+  await task(h, "maintainer-refs:acme/api#47", { agent: "engineer" });
+  await deliver(h, [ev("pull_request.closed", { number: 3047, merged: true })]);
+  expect(await work(h)).toEqual([
+    expect.objectContaining({ kind: "close_keyed", key: "maintainer-fix:acme/api#47" }),
+    expect.objectContaining({ kind: "call", args: expect.objectContaining({ number: 47, verdict: "merged" }) }),
+  ]);
+});
+
+test("a fixing PR closed unmerged sends its issue back to the Maintainer, and a PR the Maintainer briefed no fix for still settles", async () => {
+  h = await fresh();
+  await task(h, "maintainer-fix:acme/api#9", { agent: "engineer", status: "done" });
+  const closed = ev("pull_request.closed", { number: 2009, merged: false });
+  await deliver(h, [closed]);
+  expect(tasks(await work(h))).toEqual([expect.objectContaining({ key: "maintainer-issue:acme/api#9", of: [closed.position], body: expect.stringContaining("closed unmerged") })]);
+  const unfiled = ev("pull_request.closed", { number: 2041, merged: false });
+  await deliver(h, [unfiled, ev("pull_request.closed", { number: 1043, merged: true })]);
+  expect(tasks(await work(h))).toEqual([expect.objectContaining({ key: "maintainer-issue:acme/api#41", of: [unfiled.position], body: expect.stringContaining("closed unmerged") })]);
+});
+
 test("a label event is only recorded; the work pass reads its trust once and files one keyed one-run task carrying the event's authority", async () => {
   h = await fresh();
   const trusted = ev("issues.labeled", { number: 7, label: "agent-fix" });
@@ -49,21 +136,6 @@ test("a label event is only recorded; the work pass reads its trust once and fil
   // The same position again returns the same effect and records nothing new.
   expect(await deliver(h, [trusted])).toHaveLength(1);
   expect(await rows(h, "select 1 from mod_maintainer.pending")).toEqual([]);
-});
-
-test("an issue with an open task, a legacy task's plain marker included, files nothing more on a relabel or a reopen", async () => {
-  h = await fresh();
-  await task(h, "maintainer-issue:acme/api#9");
-  await deliver(h, [ev("issues.unlabeled", { number: 9, label: "agent-fix" }), ev("issues.labeled", { number: 9, label: "agent-fix" }), ev("issues.closed", { number: 9, state_reason: "completed" }), ev("issues.reopened", { number: 9 })]);
-  // The reopen reads the labels once and finds the build label trusted too: that is its own task; no second fix task.
-  expect(tasks(await work(h)).map((t) => t.key)).toEqual(["maintainer-build:acme/api#9"]);
-});
-
-test("a reopened issue with no trusted fix label is triaged again, so a recurrence has an owner", async () => {
-  h = await fresh();
-  const reopen = ev("issues.reopened", { number: 7 }, { resource: "acme/web" });
-  await deliver(h, [reopen]);
-  expect(tasks(await work(h))).toEqual([expect.objectContaining({ key: "maintainer-triage:acme/web#7", of: [reopen.position] })]);
 });
 
 test("a poison event is bounded: an unreadable timeline files nothing and is done, a failing read waits with backoff, and the rest is handled", async () => {
@@ -132,55 +204,6 @@ test("an opened PR that says it closes an issue tells the tasks the Maintainer k
   expect(await deliver(h, [ev("pull_request.opened", { number: 42, fork: true, author_kind: "owner" }, { text: "Fixes #7" }), ev("pull_request.opened", { number: 43, author_kind: "outside" }, { text: "Fixes #7" })])).toEqual([]);
 });
 
-test("a brief files one Engineer task; a fix already in flight (an open task or an open PR) is answered instead", async () => {
-  h = await fresh();
-  const brief = async (number: number) => {
-    const r = await h.host.workers.invoke("maintainer", "tool:maintainer.maintainer_brief_fix", { repo: "acme/api", number, brief: "The cache key drops the tenant at src/cache.ts:40; key it by tenant and id." }, 20_000, { bound: { connection: "maintainer", account: "default" } });
-    if (!("ok" in r)) throw new Error(r.why);
-    return r.value as { filed: boolean; open_prs?: string[] };
-  };
-  expect(await brief(7)).toMatchObject({ filed: true });
-  const queued = await h.q("select position::text, body from events.log where kind = 'maintainer.brief'");
-  expect(queued).toHaveLength(1);
-  const event = { position: String(queued[0].position), source: "maintainer", kind: "maintainer.brief", actor: { kind: "connector", connection: "maintainer" }, body: queued[0].body };
-  expect(await invoke(h, "on_own", [event])).toEqual([expect.objectContaining({ kind: "emit", event: "maintainer.due" })]);
-  expect(tasks(await work(h))).toEqual([expect.objectContaining({ agent: "engineer", key: "maintainer-fix:acme/api#7", of: [event.position], body: expect.stringContaining("Fixes acme/api#7") })]);
-  // The task the kernel filed is the fix in flight: a second brief files nothing. So is an open PR from the repo.
-  await task(h, "maintainer-fix:acme/api#7", { agent: "engineer" });
-  expect(await brief(7)).toMatchObject({ filed: false });
-  expect(await brief(107)).toMatchObject({ filed: false, open_prs: ["acme/api#500"] });
-  // A fix task that ended no longer counts: a new brief is filed.
-  await h.q("update core.tasks set status = 'cancelled' where title = 'maintainer-fix:acme/api#7'");
-  expect(await brief(7)).toMatchObject({ filed: true });
-});
-
-test("a merged PR closes the loop on the issues it fixes that the Maintainer briefed: the fix task ends and the citation is posted", async () => {
-  h = await fresh();
-  await deliver(h, [ev("pull_request.closed", { number: 1003, merged: true })]);
-  // Issue 3 had no fix of the Maintainer's: nothing.
-  expect(await work(h)).toEqual([]);
-  await task(h, "maintainer-fix:acme/api#5", { agent: "engineer" });
-  await deliver(h, [ev("pull_request.closed", { number: 1005, merged: true })]);
-  const out = await work(h);
-  expect(out).toEqual([
-    expect.objectContaining({ kind: "close_keyed", key: "maintainer-fix:acme/api#5", as: "done" }),
-    expect.objectContaining({ kind: "call", tool: "github_issue_verdict", args: { repo: "acme/api", number: 5, verdict: "merged", pr: "acme/api#1005", merge_sha: "c".repeat(40) } }),
-  ]);
-});
-
-test("a fixing PR closed unmerged sends its issue back to the Maintainer; a bundle's brief asks for Refs", async () => {
-  h = await fresh();
-  await task(h, "maintainer-fix:acme/api#9", { agent: "engineer", status: "done" });
-  const closed = ev("pull_request.closed", { number: 2009, merged: false });
-  await deliver(h, [closed]);
-  expect(tasks(await work(h))).toEqual([expect.objectContaining({ key: "maintainer-issue:acme/api#9", of: [closed.position], body: expect.stringContaining("closed unmerged") })]);
-  const r = await h.host.workers.invoke("maintainer", "tool:maintainer.maintainer_brief_fix", { repo: "acme/api", number: 11, refs: true, brief: "The bug part only: the retry loop at src/retry.ts:12 never backs off." }, 20_000, { bound: { connection: "maintainer", account: "default" } });
-  if (!("ok" in r)) throw new Error(r.why);
-  const queued = await h.q("select position::text, body from events.log where kind = 'maintainer.brief' and body->'data'->>'number' = '11'");
-  await invoke(h, "on_own", [{ position: String(queued[0].position), source: "maintainer", kind: "maintainer.brief", actor: { kind: "connector", connection: "maintainer" }, body: queued[0].body }]);
-  expect(tasks(await work(h))).toEqual([expect.objectContaining({ key: "maintainer-fix:acme/api#11", markers: ["maintainer-refs:acme/api#11"], body: expect.stringContaining("Refs acme/api#11") })]);
-});
-
 test("a decision answer that arrives with the label, before its trust read, is still read", async () => {
   h = await fresh();
   const answer = ev("issue_comment.created", { number: 19, author_kind: "owner" }, { id: "comment:50" });
@@ -243,40 +266,6 @@ test("a release that went good rechecks each open fleet-filed issue once per rel
   expect(tasks(await work(h)).map((t) => t.key)).toEqual(["maintainer-recheck:acme/api#21@core-1.3.0"]);
 });
 
-test("a brief on an agent-build that no longer holds is refused, at the tool and again as the pass files it", async () => {
-  h = await fresh();
-  // Even issues' labels are untrusted in the stand-in: agent-build is on, but not the owner's (or the issue was edited after it).
-  const r = await h.host.workers.invoke("maintainer", "tool:maintainer.maintainer_brief_fix", { repo: "acme/api", number: 8, brief: "Build the export button the issue asks for at web/export.tsx:12." }, 20_000, { bound: { connection: "maintainer", account: "default" } });
-  expect("ok" in r ? "" : r.why).toContain("agent-build that no longer holds");
-  const queued = own("maintainer.brief", { data: { repo: "acme/api", number: 8, brief: "Build the export button the issue asks for." } });
-  expect(await invoke(h, "on_own", [queued])).toEqual([expect.objectContaining({ kind: "emit", event: "maintainer.due" })]);
-  expect(tasks(await work(h))).toEqual([]);
-  expect(await rows(h, "select 1 from mod_maintainer.pending")).toEqual([]);
-});
-
-test("a PR the Maintainer briefed no fix for still settles: closed unmerged it sends a labelled issue back, a merge that closed the issue needs nothing", async () => {
-  h = await fresh();
-  const closed = ev("pull_request.closed", { number: 2041, merged: false });
-  await deliver(h, [closed, ev("pull_request.closed", { number: 1043, merged: true })]);
-  expect(tasks(await work(h))).toEqual([expect.objectContaining({ key: "maintainer-issue:acme/api#41", of: [closed.position], body: expect.stringContaining("closed unmerged") })]);
-});
-
-test("a merged PR that only says Refs counts as the fix of an open refs brief, never of an old ended fix task", async () => {
-  h = await fresh();
-  // An old fix task, cancelled, and an unrelated merge that mentions the issue: no citation, no task closed.
-  await task(h, "maintainer-fix:acme/api#45", { agent: "engineer", status: "cancelled" });
-  await deliver(h, [ev("pull_request.closed", { number: 3045, merged: true })]);
-  expect(await work(h)).toEqual([]);
-  // The bundle's brief in flight (its refs marker) is closed by its merge and cited.
-  await task(h, "maintainer-fix:acme/api#47", { agent: "engineer" });
-  await task(h, "maintainer-refs:acme/api#47", { agent: "engineer" });
-  await deliver(h, [ev("pull_request.closed", { number: 3047, merged: true })]);
-  expect(await work(h)).toEqual([
-    expect.objectContaining({ kind: "close_keyed", key: "maintainer-fix:acme/api#47" }),
-    expect.objectContaining({ kind: "call", args: expect.objectContaining({ number: 47, verdict: "merged" }) }),
-  ]);
-});
-
 test("a pass answers within the kernel's effect limit: past its share it asks for the next pass, and the rest follows", async () => {
   h = await fresh();
   // Six hundred quiet proposals owed at once: one pass returns at most its share, then the next pass the rest.
@@ -293,14 +282,6 @@ test("a pass answers within the kernel's effect limit: past its share it asks fo
     more = next.some((e) => e.kind === "emit" && "event" in e && e.event === "maintainer.due");
   }
   expect(calls).toBe(600);
-});
-
-test("the cap counts only rejected runs and the unanswered ceiling, and never members", () => {
-  const run = (over: Partial<Parameters<typeof admit>[0][number]> = {}) => ({ author: "a", reject_labels: [], closed_reject: false, answered: false, ...over });
-  expect(admit([run({ closed_reject: true }), run({ reject_labels: ["invalid"] })], "a", false, 2).ok).toBe(false);
-  expect(admit([run({ closed_reject: true }), run({ answered: true })], "a", false, 2).ok).toBe(true);
-  expect(admit(Array.from({ length: 20 }, () => run()), "a", false, 5).ok).toBe(false);
-  expect(admit(Array.from({ length: 30 }, () => run({ closed_reject: true })), "a", true, 5).ok).toBe(true);
 });
 
 test("a repo is added, edited and removed as one typed settings change", () => {
@@ -352,3 +333,17 @@ test("the github and core handlers read the maintained repos from the setting an
   expect(await rows(h, "select 1 from mod_maintainer.pending where kind = 'recheck_repo' and number = 1")).toHaveLength(2);
   expect(existsSync(REPOS_CALLS)).toBe(false);
 });
+test("the cap counts only rejected runs and the unanswered ceiling, and never members", () => {
+  const run = (over: Partial<Parameters<typeof admit>[0][number]> = {}) => ({ author: "a", reject_labels: [], closed_reject: false, answered: false, ...over });
+  const many = (n: number, over = {}) => Array.from({ length: n }, () => run(over));
+  const rows: [string, Parameters<typeof admit>[0], boolean, number, boolean][] = [
+    ["two rejected runs reach a cap of two", [run({ closed_reject: true }), run({ reject_labels: ["invalid"] })], false, 2, false],
+    ["an answered run is not a rejection", [run({ closed_reject: true }), run({ answered: true })], false, 2, true],
+    ["one rejected run is under the cap", [run({ closed_reject: true })], false, 2, true],
+    ["twenty unanswered runs hit the ceiling", many(20), false, 5, false],
+    ["nineteen unanswered runs do not", many(19), false, 5, true],
+    ["a member is never capped", many(30, { closed_reject: true }), true, 5, true],
+  ];
+  for (const [name, runs, member, cap, ok] of rows) expect([name, admit(runs, "a", member, cap).ok]).toEqual([name, ok]);
+});
+
