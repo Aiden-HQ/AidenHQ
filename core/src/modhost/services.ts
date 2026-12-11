@@ -2,7 +2,7 @@ import { CONNECTED_KEY, SERVICE_OWNER_SETTINGS } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import { errText, ModuleServiceSpec, serviceName, type WorkspaceId } from "../kinds/index.ts";
 import type { Tx } from "../store/index.ts";
-import { entryField, entryKeys } from "./secret-maps.ts";
+import { entryField, entryKeys, readModuleSecret } from "./module-secrets.ts";
 import { HostRefused, type HostFn, type LiveCall } from "./workers.ts";
 
 // A module's own foreign-runtime containers (phase 3b Task 10; decisions.md 2026-12-06). The kernel only derives what
@@ -121,7 +121,7 @@ async function readCapped(res: Response, max: number): Promise<Buffer> {
 function secretBody(module: LiveCall["module"], service: string, b: { secret: string; field: string }, vault: { get(name: string): string | undefined }): string {
   const decl = module.manifest.secrets && Object.hasOwn(module.manifest.secrets, b.secret) ? module.manifest.secrets[b.secret] : undefined;
   if (decl?.service !== service) throw new HostRefused(`secret ${b.secret} is not declared for service ${service}: a module sends a service only a secret it names there`);
-  const raw = vault.get(`secrets/${module.name}/${b.secret}`);
+  const raw = readModuleSecret(vault, module.name, b.secret);
   return JSON.stringify(Object.fromEntries(entryKeys(raw, b.field).map((k) => [k, entryField(raw, k, b.field)])));
 }
 

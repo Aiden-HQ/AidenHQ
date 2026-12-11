@@ -67,7 +67,7 @@ async function setup() {
     read: async (_c, tool) => ({ kind: "ok", result: { tool, repos: ["a/b"] } }),
   };
   const first = firstRunRoutes({ store: x.core.store, identity: x.core.identity, ws: x.ws, vault: { get: () => undefined }, setKey: async () => ({ connected: true as const }) });
-  const routes = pageRoutes({ store: x.core.store, pages: port, settings: x.s, modules: () => x.facts, writes: x.core.writes, secrets: { keys: async () => [], put: async () => ({ ok: true }) } });
+  const routes = pageRoutes({ store: x.core.store, pages: port, settings: x.s, modules: () => x.facts, writes: x.core.writes, secrets: { keys: async () => [], putEntry: async () => ({ ok: true }) } });
   const http = boardHttp({
     store: x.core.store,
     identity: x.core.identity,

@@ -301,17 +301,17 @@ setup_flows:
 
   // An organisation's shared value goes over the owner's own and gives it back; a refused share writes nothing.
   const own = () => h.vault.vault.get("secrets/kit/kit_client_id");
-  expect(await h.host.shareSecrets([{ module: "kit", secret: "kit_client_id", value: "org-a" }, { module: "kit", secret: "undeclared", value: "x" }], [])).toMatchObject({ code: "not_found" });
+  expect(await h.host.secrets.shareSet([{ module: "kit", secret: "kit_client_id", value: "org-a" }, { module: "kit", secret: "undeclared", value: "x" }], [])).toMatchObject({ code: "not_found" });
   expect(own()).toBe("client-pasted-NEVER-RETURNED");
-  expect(await h.host.shareSecrets([{ module: "kit", secret: "kit_client_id", value: "org-a" }], [])).toEqual({ ok: true });
+  expect(await h.host.secrets.shareSet([{ module: "kit", secret: "kit_client_id", value: "org-a" }], [])).toEqual({ ok: true });
   expect(own()).toBe("org-a");
-  expect(await h.host.shareSecrets([{ module: "kit", secret: "kit_client_id", value: "org-b" }], [])).toEqual({ ok: true });
-  expect(await h.host.shareSecrets([], [{ module: "kit", secret: "kit_client_id" }])).toEqual({ ok: true });
+  expect(await h.host.secrets.shareSet([{ module: "kit", secret: "kit_client_id", value: "org-b" }], [])).toEqual({ ok: true });
+  expect(await h.host.secrets.shareSet([], [{ module: "kit", secret: "kit_client_id" }])).toEqual({ ok: true });
   expect(own()).toBe("client-pasted-NEVER-RETURNED");
   // A value the owner pastes while an organisation is chosen is theirs, and stays on the way back.
-  await h.host.shareSecrets([{ module: "kit", secret: "kit_client_id", value: "org-a" }], []);
+  await h.host.secrets.shareSet([{ module: "kit", secret: "kit_client_id", value: "org-a" }], []);
   expect((await post("/api/secrets", { module: "kit", secret: "kit_client_id", value: "mine-later" })).status).toBe(200);
-  await h.host.shareSecrets([], [{ module: "kit", secret: "kit_client_id" }]);
+  await h.host.secrets.shareSet([], [{ module: "kit", secret: "kit_client_id" }]);
   expect(own()).toBe("mine-later");
   // An action's `forget` clears secrets through the module's check, as /api/secrets does: the one its validate refuses stays, the other goes.
   expect((await post("/api/secrets", { module: "kit", secret: "kit_bot_token", value: "bot-token-again-123" })).status).toBe(200);

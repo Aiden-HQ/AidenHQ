@@ -75,7 +75,7 @@ async function setup(decls: ConnectionDecl[] = [glean, jira], o: { provider?: (w
   });
   const routes = connectionRoutes({
     store: w.core.store,
-    settings: { read: (ws, s) => w.core.settings.read(ws, s), checkSecret: async (_ws, s) => (s.value === "refused" ? { kind: "refused", code: "invalid", why: `${s.name} is not a client id` } : undefined), ownerSave: (...a) => w.core.settings.ownerSave(...a) },
+    settings: { read: (ws, s) => w.core.settings.read(ws, s), ownerSave: (...a) => w.core.settings.ownerSave(...a) },
     signin: signin.port,
     connections: { decls: () => decls, organisations: () => orgs },
     providers: [

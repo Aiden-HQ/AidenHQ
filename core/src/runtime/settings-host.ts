@@ -50,7 +50,7 @@ export function registrySettingsPorts(ws: WorkspaceId, host: () => ModuleHost | 
     modules: (w) => (w === ws ? facts() : []),
     ceilingOf,
     organisations: (w) => (w === ws ? (host()?.organisations() ?? []) : []),
-    shareSecrets: async (set, unset) => host()?.shareSecrets(set, unset) ?? { kind: "refused", code: "not_wired", why: "no module host runs in this build" },
+    shareSecrets: async (set, unset) => host()?.secrets.shareSet(set, unset) ?? { kind: "refused", code: "not_wired", why: "no module host runs in this build" },
     validate: async (w, module, input) => {
       const h = host();
       if (!h || w !== ws) return { ok: true };

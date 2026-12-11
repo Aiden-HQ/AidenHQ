@@ -272,7 +272,7 @@ test("an install rides along an https sign-in of the module's own app and saves 
   expect((await s.land(other.back)).status).toBe(200);
   expect(s.w.vault.vault.get("secrets/sgnvendor/bot_token")).toBe(BOT);
   // The shape is checked on a value, never on clearing one.
-  expect(await s.w.host.saveSecret("sgnvendor", "bot_token", "")).toEqual({ ok: true });
+  expect(await s.w.host.secrets.ownerSave("sgnvendor", "bot_token", "")).toEqual({ ok: true });
   expect(s.w.vault.vault.get("secrets/sgnvendor/bot_token")).toBeUndefined();
 });
 

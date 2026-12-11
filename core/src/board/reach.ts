@@ -55,7 +55,7 @@ export function reachRoutes(d: ReachDeps): AnyRoute[] {
               return address.length ? { ...row, state: "on", detail: address.join(", "), address } : { ...row, state: "off", detail: "No address yet" };
             }
             // A dedicated app works once its tokens are stored; a read that fails is no answer, never a yes.
-            const keys = p.secret_map ? await d.secrets.keys(ctx.ws, p.module, p.secret_map).catch(() => null) : [agent];
+            const keys = !p.secret_map ? [agent] : d.secrets ? await d.secrets.keys(ctx.ws, p.module, p.secret_map).catch(() => null) : [];
             if (!keys) return { ...row, state: "needs", detail: "Can't check its app tokens right now" };
             if (!keys.includes(agent)) return { ...row, state: "needs", detail: "Waiting for its app tokens" };
             // The module's own word on whether the tokens work (a broken pair, a rotated token), where it gives one.
