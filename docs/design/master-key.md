@@ -112,14 +112,14 @@ Wrap = { v: 1, kind: "server" | "password" | "recovery",
 
 ### Where wraps live
 
-A table `core.key_wraps`, primary key `(kind, state)`. There is one data key and one owner per install, so it has no
-workspace column.
+A table `core.key_wraps`, primary key `(workspace_id, kind, state)`: one data key and one owner per workspace (an install
+is one workspace), scoped as every core table is ([R:core.workspace-scoped]).
 
 | column | meaning |
 | --- | --- |
 | `kind` | `server`, `password` or `recovery` |
 | `state` | `current`; or `pending`, for a recovery code shown but not yet confirmed |
-| `user_id` | the owner, `on delete cascade`; null for `server`, and only for `server` (a check constraint), so removing a first-run owner never takes the server wrap |
+| `user_id` | the owner (with `workspace_id`, a foreign key to `core.users`), `on delete cascade`; null for `server`, and only for `server` (a check constraint), so removing a first-run owner never takes the server wrap |
 | `wrap` | the Wrap JSON; null on a `pending` row |
 | `pending_digest` | on a `pending` row only: sha256 of the shown code's 20 decoded bytes |
 | `bound_to` | for a password wrap: sha256 of the `auth.account` credential hash it was made for; null otherwise |
@@ -184,8 +184,8 @@ so a failure there publishes nothing and keeps the last good backup:
 2. **Export or enrol, before the dump.** The updater runs a one-shot of the kernel image, `aidenhq key-wraps --out <file>`,
    through the private channel `secret get` uses (a root-only file the kernel writes, never stdout or argv). It exports
    every valid password and recovery wrap (never the server wrap, which only this server's key opens) and a change stamp
-   (the `login` setting's revision, the credential's `updatedAt`, each wrap's `made_at`), read in one `repeatable read`
-   transaction.
+   (the `login` setting's value and revision, the owner row's `updated_at`, which an authenticator reset and its
+   re-enrolment move, the credential's `updatedAt`, each wrap's `made_at`), read in one `repeatable read` transaction.
    - **A password owner with no valid wrap.** The updater reads the password with echo off on its terminal, or with
      `--password-stdin` reads stdin raw to EOF (bounded at 4 bytes per character of Better Auth's maximum, decoded as UTF-8,
      then checked against that maximum in characters). It pipes the password from memory into the one-shot's stdin, never a

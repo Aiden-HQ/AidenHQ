@@ -32,6 +32,17 @@ const serverWrapRow = async () => Wrap.parse((await db.owner.pool.query("select 
 const passwordWrap = async () => (await db.owner.pool.query("select wrap, bound_to from core.key_wraps where kind = 'password'")).rows[0] as { wrap: unknown; bound_to: string } | undefined;
 const codeFrom = (uri: string) => createOTP(base32.decode(new URL(uri).searchParams.get("secret") ?? "")).totp();
 
+/** The database as plain SQL, from the pg_dump inside the container that serves the test database (no dump tool needed here). */
+async function plainDump(url: string): Promise<string> {
+  const u = new URL(url);
+  const ps = Bun.spawnSync(["docker", "ps", "--filter", `publish=${u.port || "5432"}`, "--format", "{{.Names}}"]);
+  const container = ps.stdout.toString().trim().split("\n")[0];
+  if (!container) throw new Error(`no container publishes port ${u.port}`);
+  const r = Bun.spawnSync(["docker", "exec", container, "pg_dump", "-U", u.username || "postgres", "-d", u.pathname.slice(1), "--data-only"], { maxBuffer: 256 << 20 });
+  if (r.exitCode !== 0) throw new Error(r.stderr.toString());
+  return r.stdout.toString();
+}
+
 /** A secret sealed as a vault before the data key sealed it: directly under the server key, version 1. */
 async function sealV1(server: Buffer, name: string, value: string) {
   const { createCipheriv, randomBytes } = await import("node:crypto");
@@ -169,7 +180,7 @@ test("a restored database opens on a clean server only once its data key is wrap
   const clean = keyOf();
   await expect(openVault({ store: db.store, ws, key: clean, dir: dir() })).rejects.toThrow("does not open this install's data key");
   // Another data key does not open the rows: refused, the old wrap stays.
-  await expect(rewrapServer(db.store.pool, clean, keyOf())).rejects.toThrow("does not decrypt");
+  await expect(rewrapServer(db.store.pool, ws, clean, keyOf())).rejects.toThrow("does not decrypt");
   const keyFile = join(mkdtempSync(join(tmpdir(), "ahq-mk-key-")), "master.key");
   writeFileSync(keyFile, `${clean.toString("base64")}\n`);
   await runServerRewrap({ DATABASE_URL: db.url, AIDENHQ_MASTER_KEY_FILE: keyFile }, JSON.stringify(serverWrap(clean, data)));
@@ -275,13 +286,23 @@ test("a backup's export: it waits for first run, enrols an unwrapped owner from 
   expect(opened && openServerWrap(clean, opened)).toEqual(data);
   expect(await runOpenWraps(cleanEnv, { file: text, dump: "d".repeat(64), secret: owner.password })).toBeUndefined();
   expect(await runOpenWraps(cleanEnv, { file: text, dump, secret: "not the password" })).toBeUndefined();
-  // Neither key in what the export hands out.
-  const out = JSON.stringify(second);
-  for (const k of [server, data ?? Buffer.alloc(0)]) expect(out).not.toContain(k.toString("base64"));
-  // A password change moves the stamp, so a backup that straddles it is refused.
-  await db.owner.pool.query(`update auth.account set "updatedAt" = now() + interval '1 second' where "userId" = $1`, [user]);
-  const third = await runKeyWraps(env, {});
-  expect("stamp" in third && third.stamp).not.toBe(enrolledNow.stamp);
+  // Neither key, raw, base64 or hex (a bytea's dump form), in what the export hands out or in the decoded dump of the database.
+  const out = JSON.stringify(second) + (await plainDump(db.url));
+  expect(out).toContain("key_wraps");
+  for (const k of [server, data ?? Buffer.alloc(0)]) for (const form of [k.toString("base64"), k.toString("hex"), k.toString("latin1")]) expect(out).not.toContain(form);
+  // A password change, a sign-in setting switched and switched back, or an authenticator reset and re-enrolment each move the
+  // stamp, so a backup that straddles one is refused.
+  const stampAfter = async (change: () => Promise<unknown>) => {
+    await change();
+    const now = await runKeyWraps(env, {});
+    return "stamp" in now ? now.stamp : now.need;
+  };
+  const moved = [
+    await stampAfter(() => db.owner.pool.query(`update auth.account set "updatedAt" = now() + interval '1 second' where "userId" = $1`, [user])),
+    await stampAfter(() => db.owner.pool.query(`insert into core.subject_revs (workspace_id, subject_key, rev) values ($1, 'setting:login', 2)`, [ws])),
+    await stampAfter(() => db.owner.pool.query("update core.users set updated_at = now() + interval '2 seconds' where id = $1", [user])),
+  ];
+  expect(new Set([enrolledNow.stamp, ...moved]).size).toBe(4);
   // An identity-provider owner with no recovery code is sent to the board.
   await db.owner.pool.query(`insert into core.settings (workspace_id, key, value) values ($1, 'login', '"oidc"')`, [ws]);
   expect(await runKeyWraps(env, {})).toEqual({ need: "recovery" });

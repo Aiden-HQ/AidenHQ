@@ -153,47 +153,46 @@ async function keyTx<T>(pool: pg.Pool, fn: (c: pg.PoolClient) => Promise<T>): Pr
 }
 
 /** Every row still sealed under the server key re-sealed under the data key, in place, in the caller's transaction. */
-async function resealOld(c: pg.PoolClient, keys: Keys) {
-  const old = (await c.query<Row & { workspace_id: string }>("select workspace_id, name, key_version, box from core.secrets where key_version = $1 for update", [SERVER_VERSION])).rows;
-  for (const r of old)
-    await c.query("update core.secrets set key_version = $3, box = $4 where workspace_id = $1 and name = $2", [r.workspace_id, r.name, KEY_VERSION, seal(keys, r.workspace_id, r.name, unseal(keys, r.workspace_id, r))]);
+async function resealOld(c: pg.PoolClient, ws: string, keys: Keys) {
+  const old = (await c.query<Row>("select name, key_version, box from core.secrets where workspace_id = $1 and key_version = $2 for update", [ws, SERVER_VERSION])).rows;
+  for (const r of old) await c.query("update core.secrets set key_version = $3, box = $4 where workspace_id = $1 and name = $2", [ws, r.name, KEY_VERSION, seal(keys, ws, r.name, unseal(keys, ws, r))]);
 }
 
 /** The install's data key, opened from its server wrap. An install with no server wrap and nothing sealed under a data key (one from
  *  before it, or a new one) gets one now, in the transaction that moves its rows onto it, so a crash leaves it as it was. */
-async function dataKeyOf(pool: pg.Pool, server: Buffer): Promise<Buffer | undefined> {
+async function dataKeyOf(pool: pg.Pool, ws: string, server: Buffer): Promise<Buffer | undefined> {
   // A newer image opening a database it will hand back to an older kernel (Kubernetes' rollback provisions with its own image):
   // nothing moves until the migration has made the table.
   if ((await pool.query("select to_regclass('core.key_wraps') is null as old")).rows[0]?.old) return undefined;
   return keyTx(pool, async (c) => {
-    const held: unknown = (await c.query("select wrap from core.key_wraps where kind = 'server' and state = 'current'")).rows[0]?.wrap;
+    const held: unknown = (await c.query("select wrap from core.key_wraps where workspace_id = $1 and kind = 'server' and state = 'current'", [ws])).rows[0]?.wrap;
     let data: Buffer | undefined;
     if (held !== undefined) {
       data = openServerWrap(server, Wrap.parse(held));
       if (!data) throw new Error("the master key does not open this install's data key: is it the key this install was made with?");
     } else {
-      const sealed = await c.query("select 1 from core.secrets where key_version = $1 union all select 1 from core.key_wraps limit 1", [KEY_VERSION]);
+      const sealed = await c.query("select 1 from core.secrets where workspace_id = $1 and key_version = $2 union all select 1 from core.key_wraps where workspace_id = $1 limit 1", [ws, KEY_VERSION]);
       if (sealed.rowCount) throw new Error("this install's secrets are sealed under a data key it holds no server wrap for: restore the backup again, or put back the master key it was made with");
       data = randomBytes(32);
-      await c.query("insert into core.key_wraps (kind, state, wrap) values ('server', 'current', $1)", [JSON.stringify(serverWrap(server, data))]);
+      await c.query("insert into core.key_wraps (workspace_id, kind, state, wrap) values ($1, 'server', 'current', $2)", [ws, JSON.stringify(serverWrap(server, data))]);
     }
-    await resealOld(c, { server, data });
+    await resealOld(c, ws, { server, data });
     return data;
   });
 }
 
 /** A restored database's data key wrapped again under this server's key (`aidenhq key-wraps --server`), once every row opens with
  *  it. A row still sealed under the old server's own key cannot be read here, so it refuses. */
-export async function rewrapServer(pool: pg.Pool, server: Buffer, data: Buffer): Promise<void> {
+export async function rewrapServer(pool: pg.Pool, ws: string, server: Buffer, data: Buffer): Promise<void> {
   await keyTx(pool, async (c) => {
-    for (const r of (await c.query<Row & { workspace_id: string }>("select workspace_id, name, key_version, box from core.secrets")).rows) {
+    for (const r of (await c.query<Row>("select name, key_version, box from core.secrets where workspace_id = $1", [ws])).rows) {
       if (r.key_version !== KEY_VERSION) throw new Error(`secret ${r.name} is sealed under the old server's own key, which this server does not hold`);
-      unseal({ server, data }, r.workspace_id, r);
+      unseal({ server, data }, ws, r);
     }
     await c.query(
-      `insert into core.key_wraps (kind, state, wrap) values ('server', 'current', $1)
-       on conflict (kind, state) do update set wrap = excluded.wrap, made_at = now()`,
-      [JSON.stringify(serverWrap(server, data))],
+      `insert into core.key_wraps (workspace_id, kind, state, wrap) values ($1, 'server', 'current', $2)
+       on conflict (workspace_id, kind, state) do update set wrap = excluded.wrap, made_at = now()`,
+      [ws, JSON.stringify(serverWrap(server, data))],
     );
   });
 }
@@ -202,7 +201,7 @@ export async function rewrapServer(pool: pg.Pool, server: Buffer, data: Buffer):
 export async function openVault(o: { store: Pick<Store, "pool" | "listen">; ws: WorkspaceId; key: Buffer; dir: string; listen?: boolean; log?(line: string): void }): Promise<DbVault> {
   const log = o.log ?? ((l: string) => console.error(l));
   const pool = o.store.pool;
-  const data = await dataKeyOf(pool, o.key);
+  const data = await dataKeyOf(pool, o.ws, o.key);
   const keys: Keys = data ? { server: o.key, data } : { server: o.key };
   // Writes go through a connection of their own: a caller awaiting a write inside its transaction holds a pooled connection,
   // so writes drawing on the same pool could wait on each other until it ran dry.

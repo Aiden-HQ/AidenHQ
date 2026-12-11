@@ -142,22 +142,22 @@ export function createIdentity(store: Store, secret: (name: string) => string, h
   };
 
   // The owner's password wrap, bound to the credential hash it was made for, in the transaction that writes or holds that hash.
-  const putWrap = (tx: Tx, user: UserId, hash: string, wrap: unknown) =>
+  const putWrap = (tx: Tx, ws: WorkspaceId, user: UserId, hash: string, wrap: unknown) =>
     tx.query(
-      `insert into core.key_wraps (kind, state, user_id, wrap, bound_to) values ('password', 'current', $1, $2, $3)
-       on conflict (kind, state) do update set user_id = excluded.user_id, wrap = excluded.wrap, bound_to = excluded.bound_to, made_at = now()`,
-      [user, JSON.stringify(wrap), sha256(hash)],
+      `insert into core.key_wraps (workspace_id, kind, state, user_id, wrap, bound_to) values ($1, 'password', 'current', $2, $3, $4)
+       on conflict (workspace_id, kind, state) do update set user_id = excluded.user_id, wrap = excluded.wrap, bound_to = excluded.bound_to, made_at = now()`,
+      [ws, user, JSON.stringify(wrap), sha256(hash)],
     );
   // A password just accepted: a legacy argon2id hash (an owner imported from the legacy kernel) becomes Better Auth's own, so one
   // format remains and a failed sign-in's cost no longer differs by account; and the owner's password wrap is made when it is
   // missing or bound to another hash. Both are written against the hash checked here, only while it is still the stored one: a
   // password another process changed meanwhile stands. Answers whether the owner now holds a wrap bound to the stored hash.
-  const settleCredential = async (user: UserId, pw: string, owner: boolean): Promise<boolean> => {
+  const settleCredential = async (ws: WorkspaceId, user: UserId, pw: string, owner: boolean): Promise<boolean> => {
     const wraps = owner && wrapKey !== undefined;
     const { rows } = await store.pool.query(
-      `select a.password, (select bound_to from core.key_wraps where kind = 'password' and state = 'current' and user_id = a."userId") as bound
+      `select a.password, (select bound_to from core.key_wraps where workspace_id = $2 and kind = 'password' and state = 'current' and user_id = a."userId") as bound
        from auth.account a where a."userId" = $1 and a."providerId" = 'credential'`,
-      [user],
+      [user, ws],
     );
     const old: unknown = rows[0]?.password;
     if (typeof old !== "string") return false;
@@ -172,7 +172,7 @@ export function createIdentity(store: Store, secret: (name: string) => string, h
       const still = await tx.query(`select 1 from auth.account where "userId" = $1 and "providerId" = 'credential' and password = $2 for update`, [user, old]);
       if (!still.rowCount) return false;
       if (legacy) await tx.query(`update auth.account set password = $2, "updatedAt" = now() where "userId" = $1 and "providerId" = 'credential'`, [user, hash]);
-      if (wrap !== undefined) await putWrap(tx, user, hash, wrap);
+      if (wrap !== undefined) await putWrap(tx, ws, user, hash, wrap);
       return wrap !== undefined;
     });
   };
@@ -217,7 +217,7 @@ export function createIdentity(store: Store, secret: (name: string) => string, h
       return no;
     }
     fails.delete(key);
-    await settleCredential(row.user, b.password, row.role === "owner");
+    await settleCredential(row.workspace, row.user, b.password, row.role === "owner");
     return { cookie };
   };
 
@@ -320,7 +320,7 @@ export function createIdentity(store: Store, secret: (name: string) => string, h
           const { rows } = await tx.query("insert into core.users (workspace_id, email, name, role) values ($1, $2, $3, $4) returning id", [ws, b.email.toLowerCase(), b.name, role]);
           const id = UserId.parse(rows[0]?.id);
           await tx.query(`insert into auth.account ("accountId", "providerId", "userId", password, "updatedAt") values ($1::text, 'credential', $1::uuid, $2, now())`, [id, hash]);
-          if (wrap !== undefined) await putWrap(tx, id, hash, wrap);
+          if (wrap !== undefined) await putWrap(tx, ws, id, hash, wrap);
           await after?.(tx, id);
           return id;
         });
@@ -343,9 +343,9 @@ export function createIdentity(store: Store, secret: (name: string) => string, h
 
     /** A portable backup's enrolment (`aidenhq key-wraps`): the owner's password, checked against the stored hash, wraps the data key
      *  when no wrap is bound to that hash. True when one now is. No session, and no sign-in lockout to count against: the verb is root's. */
-    enrolOwner: async (pw: string): Promise<boolean> => {
-      const { rows } = await store.pool.query("select id from core.users where role = 'owner' and disabled_at is null");
-      return rows[0] ? settleCredential(UserId.parse(rows[0].id), pw, true) : false;
+    enrolOwner: async (ws: WorkspaceId, pw: string): Promise<boolean> => {
+      const { rows } = await store.pool.query("select id from core.users where workspace_id = $1 and role = 'owner' and disabled_at is null", [ws]);
+      return rows[0] ? settleCredential(ws, UserId.parse(rows[0].id), pw, true) : false;
     },
 
     // An account's lost authenticator: its sessions end, its authenticator and backup codes go, and the sign-in lockout lifts. It
@@ -563,7 +563,7 @@ export function createIdentity(store: Store, secret: (name: string) => string, h
             if (!(await tx.query(`select 1 from auth.session where id = $1 and "expiresAt" > now() for update`, [s.session.id])).rowCount) return false;
             const set = await tx.query(`update auth.account set password = $2, "updatedAt" = now() where "userId" = $1 and "providerId" = 'credential' and password = $3`, [user, hash, old]);
             if (!set.rowCount) return false;
-            if (wrap !== undefined) await putWrap(tx, user, hash, wrap);
+            if (wrap !== undefined) await putWrap(tx, ws, user, hash, wrap);
             await tx.query(`delete from auth.session where "userId" = $1 and id <> $2`, [user, fresh]);
             await revokeIn(tx, ws, user);
             return true;
