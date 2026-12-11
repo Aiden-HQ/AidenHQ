@@ -1,15 +1,13 @@
 import { LINK_MAX, type LinkedFact, type LinkedTask } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import type { Tx } from "../store/index.ts";
-import { fleetStatus } from "./fleet.ts";
+import { DAY, HOUR } from "./fleet-detector.ts";
+import { fleetStatus, STEWARD_SKIPS } from "./fleet.ts";
 import type { ModuleGate } from "./subscribe.ts";
 
 // The settler's own reads beyond `fleet_status`, ported from the legacy Fleet Steward (its kernel's `ownerCards`, the Coach's
 // `coach_due` / `coach_record`, and `owner_tasks_recheck`). Code decides who is due and what to recheck; judging stays with the agent.
 
-const MIN = 60_000;
-const HOUR = 60 * MIN;
-const DAY = 24 * HOUR;
 
 // ---- The cards that reached the owner (legacy kernel work.ts `ownerCards`).
 
@@ -277,7 +275,7 @@ async function ownerRecheckDue(tx: Tx, ws: string, now: Date): Promise<number> {
 export async function ownerRecheck(tx: Tx, ws: string, now: Date): Promise<RecheckSlice> {
   const params = [ws, new Date(now.getTime() - RECHECK.untouchedMs), NOT_ASKS, now];
   const { rows } = await tx.query(
-    `select t.id, t.number, t.title, t.body, t.status, t.updated_at, t.created_at, t.created_by->>'kind' as by_kind,
+    `select t.id, t.number, t.title, t.body, t.status, t.updated_at, t.created_at, t.created_by->>'kind' as by_kind, count(*) over () as due,
             (select max(l.at) from events.log l where l.workspace_id = t.workspace_id and l.task_id = t.id and l.kind = 'task.reopened') as reopened_at
      from core.tasks t join core.users u on u.workspace_id = t.workspace_id and u.id = t.assignee_user_id
      left join core.owner_rechecks c on c.workspace_id = t.workspace_id and c.task_id = t.id
@@ -285,7 +283,7 @@ export async function ownerRecheck(tx: Tx, ws: string, now: Date): Promise<Reche
      order by c.checked_at nulls first, t.updated_at limit ${RECHECK.batch}`,
     params,
   );
-  const due = Number((await tx.query(`select count(*) as n from core.tasks t join core.users u on u.workspace_id = t.workspace_id and u.id = t.assignee_user_id where ${ELIGIBLE}`, params)).rows[0]?.n ?? 0);
+  const due = Number(rows[0]?.due ?? 0);
   const picked = rows.map((r) => Recheck.parse(r));
   // Closed tasks leave the record; the picked ones are stamped now, so the next run takes the next slice.
   await tx.query("delete from core.owner_rechecks c using core.tasks t where c.workspace_id = $1 and t.workspace_id = c.workspace_id and t.id = c.task_id and t.status in ('done', 'cancelled')", [ws]);
@@ -407,7 +405,7 @@ export async function unstampRecheck(tx: Tx, ws: string, numbers: number[], stam
  */
 export async function fleetDue(tx: Tx, ws: string, now: Date, o: { gate?: ModuleGate } = {}): Promise<{ lists: string[]; owner_due: number }> {
   const status = await fleetStatus(tx, ws, now, 0, o);
-  const lists = Object.entries(status).flatMap(([name, v]) => (name !== "unarmed" && name !== "owner_stale" && typeof v === "object" && v !== null && "items" in v && Array.isArray(v.items) && v.items.length ? [name] : []));
+  const lists = Object.entries(status).flatMap(([name, v]) => (!STEWARD_SKIPS.has(name as keyof typeof status) && typeof v === "object" && v !== null && "items" in v && Array.isArray(v.items) && v.items.length ? [name] : []));
   // A tracked incident still open is looked at too: the run that sees it recovered is what clears it.
   const open = await tx.query("select 1 from core.effects fx join core.tasks t on t.workspace_id = fx.workspace_id and t.id::text = substr(fx.effect_key, 15) where fx.workspace_id = $1 and fx.effect_key like 'incident-task:%' and t.status in ('open', 'waiting_owner') limit 1", [ws]);
   if (open.rowCount) lists.push("incidents");

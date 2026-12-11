@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { Actor, AgentId, refuse, TaskId, type Refusal, type WorkspaceId } from "../kinds/index.ts";
-import { checkOwnerCall, fleetWork, type OwnerCall } from "./owner-call.ts";
+import { checkOwnerCall, fleetWork, notOwners, type OwnerCall } from "./owner-call.ts";
 import type { Requester } from "./decide.ts";
 import type { Tx } from "../store/index.ts";
 
@@ -69,6 +69,6 @@ export async function questionRoute(w: { tx: Tx; ws: WorkspaceId }, task: TaskId
     [w.ws, task],
   )).rows[0]?.applies);
   const r = await requesterOf(w, task, { told: true, ownerCall: false, ...(marked ? { ownerDecision: true } : {}) });
-  if (r.kind === "owner" && r.fleet) return refuse("not_owner_only", "the owner hears from the fleet only what they alone can do (`owner` names it); decide this yourself from the owner's decisions (owner_profile) and act, or hand it to the agent that can");
+  if (r.kind === "owner" && r.fleet) return notOwners();
   return marked ? { ownerCall: false, ownerDecision: true } : { ownerCall: false };
 }

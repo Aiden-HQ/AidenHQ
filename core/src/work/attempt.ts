@@ -99,8 +99,6 @@ export type AttemptBody = (a: AttemptCtx) => Promise<{ reply?: string; note?: st
  */
 export type Unfinished = { why: string; cause: "interrupted" | "provider" | "failed"; resumeAt?: Date; disposition?: "resume" | "park" };
 const recoveryOf = (u: Unfinished): Recovery => (u.cause === "interrupted" || (u.cause === "provider" && u.disposition === "resume") ? { kind: "resume", ...(u.resumeAt ? { at: u.resumeAt } : {}) } : { kind: "park" });
-/** The one report key of a parked item (its unresolved episode): its requester hears once, whatever wakes, input and restarts follow. */
-export { episodeKey };
 type AttemptDeps = WorkDeps & {
   store: Store;
   mint(attempt: AttemptId, fence: number): string;
@@ -355,8 +353,7 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
           tx(async (w): Promise<Outcome> => {
             await lockTask(w.tx, ref);
             if (out.close) await lockQuestions(w, i.task);
-            // A report may file the settler's task: the numbering lock comes before the event head, as createTask takes them.
-            // A settlement may file a task (an incident): the numbering lock goes before the head, as every filing takes them.
+            // A report or a settlement may file a task (the settler's, an incident): the numbering lock goes before the event head, as every filing takes them.
             if (out.unfinished || out.settle) await lockNumbering(w.tx, w.ws);
             // A requested close wins over not finishing only while no input arrived that this run did not read.
             // Read under the pending row's lock (after the head, the usual order), so input enqueued after it waits for this finish.

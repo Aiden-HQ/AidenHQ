@@ -10,11 +10,12 @@ import { moduleOwnsEvent, moduleReadable, moduleSelects, routesOf, RELEASE, type
 // and each row its `since`, the time its condition began (legacy's incident `at`). The rest of legacy's rules are lists in
 // fleet.ts or other parts of the core own them (the tool audit records which).
 
-const MIN = 60_000;
-const HOUR = 60 * MIN;
-const DAY = 24 * HOUR;
-const LIMIT = 20;
-const TITLE = 120;
+export const MIN = 60_000;
+export const HOUR = 60 * MIN;
+export const DAY = 24 * HOUR;
+/** The most rows a fleet list holds, and the most characters of a task title it shows. */
+export const LIMIT = 20;
+export const TITLE = 120;
 /** The same failure on n distinct tasks within windowMs is one component's outage; at most `lookups` recent failures are read. */
 const SHARED_FAIL = { n: 3, windowMs: 30 * MIN, lookups: 30 };
 /** The same ending on one task, n times within spanMs, the newest within freshMs (a loop still going). */
@@ -42,8 +43,8 @@ const LAG_MS = 10 * MIN;
 /** The most log events one waiting count reads (legacy's scan bound), so a stale cursor cannot walk the whole log on every poll. */
 const WAITING_SCAN = 50_000;
 
-type List<T> = { items: T[]; more: boolean };
-const cut = <T>(all: T[]): List<T> => ({ items: all.slice(0, LIMIT), more: all.length > LIMIT });
+export type List<T> = { items: T[]; more: boolean };
+export const cut = <T>(all: T[]): List<T> => ({ items: all.slice(0, LIMIT), more: all.length > LIMIT });
 const age = (t: Date, now: Date) => now.getTime() - t.getTime();
 
 /** An error's text with its ids, hashes, task names and numbers folded (an HTTP status kept), so the same failure groups. */
@@ -52,6 +53,8 @@ export const normalizeError = (e: string): string =>
 
 const Ended = z.object({ number: z.coerce.number(), agent: z.string(), why: z.string().nullable(), ended_at: z.date() });
 const Started = z.object({ number: z.coerce.number(), agent: z.string(), started_at: z.date() });
+
+type FeedLag = { subscription: string; reader: string; connection: string; position: string; waiting: number; state: "active" | "behind"; scan?: "cut"; since: Date };
 
 export type DetectorLists = {
   shared_failures: List<{ why: string; tasks: number[]; count: number; since: Date }>;
@@ -63,7 +66,7 @@ export type DetectorLists = {
   duplicate_tasks: List<{ agent: string; title: string; tasks: number[] }>;
   blocked_cycles: List<{ tasks: number[] }>;
   unanswered_chats: List<{ task: number; agent: string; since: Date }>;
-  feed_lag: List<{ subscription: string; reader: string; connection: string; position: string; waiting: number; state: "active" | "behind"; scan?: "cut"; since: Date }>;
+  feed_lag: List<FeedLag>;
   stale_worklist: List<{ module: string; table: string; oldest: Date; owed: number; failing: number }>;
   spend_spike: List<{ day: string; usd: number; average_usd: number; days: number; top_agents: { agent: string; usd: number }[] }>;
   dead_events: List<{ subject: string; reader: string | null; outcome: string; count: number; why: string; since: Date }>;
@@ -204,8 +207,8 @@ async function moduleReaders(tx: Tx, ws: string, gate: ModuleGate = {}, only?: s
  * The legacy `feedLag` rule: an active subscription with events waiting over ten minutes, and a subscription retention
  * overtook (it stopped until resynced), oldest first; `since` is the oldest waiting event, or when the gap was filed.
  */
-function feedLag(readers: ModuleReader[], t: number): { subscription: string; reader: string; connection: string; position: string; waiting: number; state: "active" | "behind"; scan?: "cut"; since: Date }[] {
-  const out: { subscription: string; reader: string; connection: string; position: string; waiting: number; state: "active" | "behind"; scan?: "cut"; since: Date }[] = [];
+function feedLag(readers: ModuleReader[], t: number): FeedLag[] {
+  const out: FeedLag[] = [];
   for (const r of readers) {
     if (r.state === "behind") out.push({ subscription: r.subscription, reader: r.reader, connection: r.connection, position: r.position, waiting: r.waiting, state: r.state, since: r.behindSince ?? r.oldest ?? new Date(t) });
     else {

@@ -1,5 +1,6 @@
 // The audit log: every person's action on the board, read from the one append-only event log. An operator's own actions
 // (`ops.audit`, no board account behind them) read as Operator; a member's or an agent's events are never shown.
+import { clip } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import { LOG_DAYS } from "../events/index.ts";
 import { refuse } from "../kinds/index.ts";
@@ -33,7 +34,7 @@ const texts = (body: Record<string, unknown>, key: string): string[] => {
   const p = z.array(z.string()).safeParse(body[key]);
   return p.success ? p.data : [];
 };
-const clip = (s: string, n = 200) => (s.length <= n ? s : `${s.slice(0, n - 1)}…`);
+const brief = (s: string) => clip(s, 200);
 const taskLabel = (row: Row): string | undefined => (row.task_number === null || row.task_title === null ? undefined : `T-${row.task_number} · ${row.task_title}`);
 const actionName = (s: string) => s.replace(/^setting:/, "").replace(/^agent:/, "agent ").replace(/^grant:/, "grant ");
 
@@ -42,19 +43,19 @@ function targetOf(row: Row): { target: string; detail: string } {
   const body = bodyOf(row.body);
   const target = text(body, "target");
   const detail = text(body, "detail");
-  if (target !== undefined || detail !== undefined) return { target: clip(target ?? ""), detail: clip(detail ?? "") };
+  if (target !== undefined || detail !== undefined) return { target: brief(target ?? ""), detail: brief(detail ?? "") };
   switch (row.kind) {
     case "decision.made": {
       const decision = text(body, "decision");
       const via = text(body, "via");
       const said = decision === "approve" ? "Approved" : decision === "reject" ? "Rejected" : decision ?? "";
-      return { target: taskLabel(row) ?? "Decision", detail: clip([said, via ? `via ${via}` : ""].filter(Boolean).join(" ")) };
+      return { target: taskLabel(row) ?? "Decision", detail: brief([said, via ? `via ${via}` : ""].filter(Boolean).join(" ")) };
     }
     case "settings.changed": {
       const subjects = texts(body, "subjects").map(actionName);
       const shown = subjects.slice(0, 3).join(", ");
       const more = subjects.length > 3 ? ` +${subjects.length - 3} more` : "";
-      return { target: clip(shown ? `${shown}${more}` : "Settings"), detail: "Saved" };
+      return { target: brief(shown ? `${shown}${more}` : "Settings"), detail: "Saved" };
     }
     case "comment.added":
       return { target: taskLabel(row) ?? "Task", detail: "Comment" };
@@ -63,12 +64,12 @@ function targetOf(row: Row): { target: string; detail: string } {
     case "ops.audit": {
       const agent = text(body, "agent");
       const result = text(body, "result");
-      return { target: clip(text(body, "route") ?? "Operator"), detail: clip([agent, result].filter(Boolean).join(" · ") || "Operator action") };
+      return { target: brief(text(body, "route") ?? "Operator"), detail: brief([agent, result].filter(Boolean).join(" · ") || "Operator action") };
     }
     case "connection.status": {
       const ingest = body["bulkIngest"];
       const detail = typeof ingest === "boolean" ? (ingest ? "Bulk ingest on" : "Bulk ingest off") : "Set aside";
-      return { target: clip(text(body, "connection") ?? "Connection"), detail };
+      return { target: brief(text(body, "connection") ?? "Connection"), detail };
     }
     default:
       return { target: taskLabel(row) ?? "", detail: "" };

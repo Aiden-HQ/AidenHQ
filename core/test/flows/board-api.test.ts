@@ -6,7 +6,8 @@ import { AgentPage, connectionRoutes, indexTask, InputError, isRaw, isRefusal, l
 import { append, prune, recordNotice } from "../../src/events/index.ts";
 import type { Registry } from "../../src/modhost/index.ts";
 import { AgentId, AttemptId, TaskId, UserId, WriteId } from "../../src/kinds/index.ts";
-import { close, comment, createTask, drainUnarmed, type AttemptCtx } from "../../src/work/index.ts";
+import { close, comment, createTask, type AttemptCtx } from "../../src/work/index.ts";
+import { drainUnarmed } from "../../src/work/unarmed.ts";
 import type { Models } from "../../src/models/index.ts";
 import type { Executor, ReviewHook } from "../../src/writes/index.ts";
 import { boardWorld, type BoardWorld } from "../board-fixture.ts";

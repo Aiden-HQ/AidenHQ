@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { AgentId, TaskId, WorkspaceId } from "../kinds/index.ts";
 import { cappedTasks, TASK_USD, type LimitsOf } from "../policy/index.ts";
-import type { Store } from "../store/index.ts";
+import { workspaces, type Store } from "../store/index.ts";
 import { retry, type WorkDeps } from "./tasks.ts";
 
 /**
@@ -10,8 +10,7 @@ import { retry, type WorkDeps } from "./tasks.ts";
  */
 export async function resumeCapped(store: Store, deps: WorkDeps, limits: LimitsOf): Promise<number> {
   let resumed = 0;
-  const ids = await store.pool.query("select id from core.workspaces");
-  for (const ws of ids.rows.map((r) => WorkspaceId.parse(z.object({ id: z.string() }).parse(r).id))) {
+  for (const ws of await workspaces(store)) {
     const found = await store.tx(async (tx) => {
       const l = await limits(tx, ws);
       return cappedTasks(tx, ws, { now: deps.now(), timezone: l.timezone ?? "UTC", cap: l.taskUsd ?? TASK_USD });

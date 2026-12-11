@@ -3,7 +3,7 @@ import { conversationKey } from "../conversation/index.ts";
 import { handler, isEngineControl, type Engine, type StepCtx } from "../engine/index.ts";
 import { append, read, type Logged } from "../events/index.ts";
 import { AgentId, TaskId, WorkspaceId, type Actor } from "../kinds/index.ts";
-import type { Store, Tx } from "../store/index.ts";
+import { workspaces, type Store, type Tx } from "../store/index.ts";
 import { authorityFor, comment, conversationChat, createTask, eventConversation, type Conversation, type ReplyTarget, type W, type WorkDeps } from "../work/index.ts";
 import { echoSigned, type ToolResult } from "../writes/index.ts";
 import { matchSummons, route, type OpenClaim, type Route, type Teammate } from "./decide.ts";
@@ -430,8 +430,7 @@ export function startRouter(d: RouterDeps, o: { backstopMs?: number } = {}) {
       return rows.length === 1;
     });
   const pass = async () => {
-    const { rows } = await d.store.pool.query("select id from core.workspaces");
-    for (const ws of rows.map((r) => WorkspaceId.parse(r.id))) {
+    for (const ws of await workspaces(d.store)) {
       await d.store.pool.query("insert into core.subscriptions (workspace_id, owner_kind) values ($1, 'router') on conflict (workspace_id) where owner_kind = 'router' do nothing", [ws]);
       while (await passWs(ws));
     }
