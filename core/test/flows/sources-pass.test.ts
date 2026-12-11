@@ -1324,7 +1324,11 @@ test("two accounts on one scope keep their own cursors and uncovered ranges", ()
     for (const account of ["a/b", "a"]) expect(await s.api.connect(s.w.ws, "test", account)).toBeUndefined();
     const status = () => s.w.q("select account, scope, state, cursor, covered_to from src_meta.scopes where source = 'test' order by account, scope");
     const polled = () => s.w.q("select 1 from core.source_scopes where source = 'test' and state = 'live' and covered_to is not null and live_run is null");
-    await until("both accounts polled", async () => (await polled()).length === 4);
+    // Each try starts whatever first poll is due, never waiting on the scheduler's own tick.
+    await until("both accounts polled", async () => {
+      await s.api.due();
+      return (await polled()).length === 4;
+    });
     // One row per account and scope: neither account overwrote the other's cursor.
     expect((await status()).map((r) => [r.account, r.scope, r.cursor?.kind])).toEqual([["a", "b/c1", "time"], ["a", "c1", "time"], ["a/b", "b/c1", "time"], ["a/b", "c1", "time"]]);
     // An uncovered range recorded for account `a/b` scope `c1` is never account `a` scope `b/c1`'s to resync.
