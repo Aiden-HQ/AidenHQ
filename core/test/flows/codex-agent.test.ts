@@ -6,9 +6,11 @@ import { execFileSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { z } from "zod";
 import { AgentSessionSpec, CodeSessionSpec, SessionResult, SessionSpec } from "../../launcher/protocol.ts";
 import { BundleUnavailable, mcpReady, runAgent, type AgentRunOpts } from "../../image/runner/agent.ts";
-import { codexArgv } from "../../image/runner/harness-codex.ts";
+import { CODEX_MODEL_CATALOG, codexArgv } from "../../image/runner/harness-codex.ts";
+import { OPENROUTER_PICKS } from "../../src/models/index.ts";
 import { loadSession, saveSession, type Harness, type HarnessOpts, type HarnessResult } from "../../image/runner/harness.ts";
 
 const tmp = mkdtempSync(join(tmpdir(), "codex-agent-"));
@@ -55,6 +57,20 @@ test("an agent run's codex searches the web as its agent may and waits on its to
   const coding = flags(CodeSessionSpec.parse(code));
   expect(coding).toContain('web_search="disabled"');
   expect(coding.some((f) => f.includes("timeout_sec") || f.includes("approval_mode"))).toBe(false);
+});
+
+test("the codex catalog names the OpenRouter default alias and its argv points at it", () => {
+  const flags = codexArgv(agentSpec()).filter((_, i, a) => a[i - 1] === "-c");
+  expect(flags).toContain(`model_catalog_json=${JSON.stringify(CODEX_MODEL_CATALOG)}`);
+  const Catalog = z.object({ models: z.array(z.object({
+    slug: z.string(), display_name: z.string(), shell_type: z.literal("unified_exec"), visibility: z.literal("list"),
+    supported_in_api: z.boolean(), priority: z.number(), support_verbosity: z.boolean(), apply_patch_tool_type: z.literal("freeform"),
+    supported_reasoning_levels: z.array(z.object({ effort: z.string() })), truncation_policy: z.object({ mode: z.literal("tokens"), limit: z.number() }),
+    experimental_supported_tools: z.array(z.string()), base_instructions: z.string().min(1),
+  })) });
+  const catalog = Catalog.parse(JSON.parse(readFileSync(join(import.meta.dirname, "../../image/codex-model-catalog.json"), "utf8")));
+  const entry = catalog.models.find((m) => m.slug === OPENROUTER_PICKS.default.model);
+  expect(entry?.supported_reasoning_levels.map((l) => l.effort)).toContain("high");
 });
 
 // A repo the stand-in kernel serves as the listener does: its HEAD and default branch.

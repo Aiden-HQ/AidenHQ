@@ -132,6 +132,10 @@ RUN npm i -g --allow-scripts=pnpm pnpm@12.25.0 typescript@7.1.0-beta \
 RUN npm i -g @openai/codex@0.166.0 && npm cache clean --force \
  && ln -s "$(find "$(npm root -g)/@openai/codex" -path '*/vendor/*/bin/codex' -type f | head -n1)" /usr/local/bin/apply_patch \
  && cd /tmp && printf 'a\n' > p.txt && printf '*** Begin Patch\n*** Update File: p.txt\n@@\n-a\n+b\n*** End Patch\n' | apply_patch >/dev/null && grep -qx b p.txt && rm p.txt
+# The OpenRouter default alias's metadata, so Codex does not fall back for it; the same binary parses it at build time.
+COPY core/image/codex-model-catalog.json /opt/aidenhq/codex-model-catalog.json
+RUN codex debug models -c 'model_catalog_json="/opt/aidenhq/codex-model-catalog.json"' >/tmp/catalog.json \
+ && jq -e --arg slug '~deepseek/deepseek-flash-latest' '.models[] | select(.slug == $slug)' /tmp/catalog.json >/dev/null
 # deepsec 2.3.16 (2026-11-19, the `latest` tag; the code review module's deepsec engine, core/modules/code-review/recipe/deepsec.ts): npm's tarball, install scripts off. It pins pi-coding-agent 1.5.0, which pins
 # cross-spawn 7.0.6 (critical GHSA-ghv9-86vm-4v8m, highs GHSA-m6qr-m48x-3xhh/GHSA-w3gc-668g-rf8f) and minimatch 11.0.3 (high
 # GHSA-cf2h-pxjq-68xw), so checked-in lockfiles replace those copies: deepsec-deps/ (cross-spawn 7.1.1, minimatch 11.0.9

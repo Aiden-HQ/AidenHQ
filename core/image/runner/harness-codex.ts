@@ -9,6 +9,8 @@ import { clip, sameOf, withArg } from "./steps.ts";
 const OFF = ["apps", "browser_use", "browser_use_external", "in_app_browser", "computer_use", "image_generation", "memories", "hooks", "plugins", "remote_plugin", "recommended_plugins", "plugin_discovery_prefetch", "tool_suggest"];
 // Legacy's longest per-connection tool timeout below the apps platform's (scripts/computers.ts: 300 default, 600 apps).
 const AGENT_TOOL_TIMEOUT_SEC = 600;
+/** The catalog shipped in the image: without it Codex uses fallback metadata for every OpenRouter alias. */
+export const CODEX_MODEL_CATALOG = "/opt/aidenhq/codex-model-catalog.json";
 
 export function codexArgv(spec: SessionSpec): string[] {
   const p = "model_providers.aidenhq";
@@ -20,7 +22,7 @@ export function codexArgv(spec: SessionSpec): string[] {
   const web = agent && spec.web ? "live" : "disabled";
   const mcp = agent ? [...c("mcp_servers.aidenhq.startup_timeout_sec=20"), ...c(`mcp_servers.aidenhq.tool_timeout_sec=${AGENT_TOOL_TIMEOUT_SEC}`), ...c('mcp_servers.aidenhq.default_tools_approval_mode="approve"')] : [];
   return ["codex", "app-server", ...c('sandbox_mode="danger-full-access"'), ...c('approval_policy="never"'), ...(spec.effort ? c(`model_reasoning_effort="${spec.effort}"`) : []),
-    ...c(`web_search="${web}"`), ...c('model_provider="aidenhq"'), ...c(`${p}.name="AidenHQ"`), ...c(`${p}.base_url=${JSON.stringify(`${spec.kernelUrl}/api/v1`)}`),
+    ...c(`web_search="${web}"`), ...c('model_provider="aidenhq"'), ...c(`model_catalog_json=${JSON.stringify(CODEX_MODEL_CATALOG)}`), ...c(`${p}.name="AidenHQ"`), ...c(`${p}.base_url=${JSON.stringify(`${spec.kernelUrl}/api/v1`)}`),
     ...c(`${p}.env_key="AIDENHQ_SANDBOX_TOKEN"`), ...c(`${p}.wire_api="responses"`), ...c(`${p}.stream_max_retries=${NO_RETRIES}`), ...c(`${p}.request_max_retries=${NO_RETRIES}`),
     ...c(`mcp_servers.aidenhq.url=${JSON.stringify(`${spec.kernelUrl}/mcp`)}`), ...c('mcp_servers.aidenhq.bearer_token_env_var="AIDENHQ_SANDBOX_TOKEN"'), ...mcp,
     ...c("shell_environment_policy.ignore_default_excludes=true"), ...OFF.flatMap((f) => c(`features.${f}=false`)), ...c("skills.bundled.enabled=false")];
