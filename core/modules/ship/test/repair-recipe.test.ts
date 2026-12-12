@@ -154,6 +154,8 @@ test("ship-repair: a small text conflict is resolved by one model call per file;
   // A resolution that drops a line either side added is the Engineer's, however well it parses (#4601 lost main's side this way).
   assert.deepEqual((await run(one, JSON.stringify({ hunks: [{ n: 1, text: "export const fromPr = 3;\n" }] }))).result, { leftovers: ["src/calc.ts"], why: "`src/calc.ts`: its resolution of conflict 1 dropped a line the THEIRS side changed" });
   assert.deepEqual((await run(one, JSON.stringify({ hunks: [{ n: 1, text: "export const fromMain = 4;\n" }] }))).result, { leftovers: ["src/calc.ts"], why: "`src/calc.ts`: its resolution of conflict 1 dropped a line the OURS side changed" });
+  // Indentation is part of a line: the same words moved to another level are not the side's line.
+  assert.deepEqual((await run(one, JSON.stringify({ hunks: [{ n: 1, text: "  export const fromPr = 3;\nexport const fromMain = 4;\n" }] }))).result, { leftovers: ["src/calc.ts"], why: "`src/calc.ts`: its resolution of conflict 1 dropped a line the OURS side changed" });
   assert.deepEqual((await run(one, "no json here")).result, { leftovers: ["src/calc.ts"], why: "`src/calc.ts`: its answer isn't JSON" });
   // A failed model call is the Engineer's.
   const out = mkdtempSync(join(root, "out-"));
