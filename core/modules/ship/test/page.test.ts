@@ -157,7 +157,8 @@ browserTest("a limit is edited, warns when it loosens a guard, and goes back to 
   await page.getByRole("button", { name: `Reset Rounds per pull request (${REPO})` }).click();
   await until("the reset is proposed", async () => (JSON.stringify(proposals.at(-1) ?? null).includes("reset") ? true : undefined));
   expect(proposals.at(-1)).toEqual({ edits: { repos: { [REPO]: { reset: ["caps.rounds"] } } } });
-  expect(await page.locator(`[data-f="${REPO}|caps.rounds"]`).inputValue()).toBe("30");
+  // The field shows the preset once the page re-renders from the reset, not at the moment the proposal is sent.
+  await until("the field shows the preset again", async () => (await page.locator(`[data-f="${REPO}|caps.rounds"]`).inputValue()) === "30");
   expect(await page.locator("body").innerText()).not.toContain("Loosens this guard");
   await host.close();
 });
