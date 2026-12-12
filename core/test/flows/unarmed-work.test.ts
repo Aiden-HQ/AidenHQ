@@ -112,6 +112,18 @@ test("a standing task (a self-filed log) whose newest run is done is not unarmed
   expect(await checkUnarmed(w.core.store, deps(), w.ws, plain)).toBe(1);
 });
 
+test("a routine's schedule standing mark does not exempt its orphaned feed task from the unarmed detector", async () => {
+  w = await world();
+  const a = await w.agent("a");
+  w.bodies.set(a, async () => ({}));
+  const feed = await w.tx((x) => createTask(x, { title: "feed", body: "run", assignee: { agent: a }, by: { kind: "schedule", schedule: "s1", standing: true }, authority: "owner" }));
+  await w.settled(feed);
+  expect((await w.q("select created_by->>'standing' as standing from core.tasks where id = $1", [feed]))[0]?.standing).toBe("true");
+  const found = async (task: TaskId) => (await w.q(`select 1 from (${unarmedSql("$1", "$2", false)}) u`, [w.ws, task])).length;
+  // No subscription row: its routine is gone, so the former feed task is ordinary work with nothing armed.
+  expect(await found(feed)).toBe(1);
+});
+
 test("a standing child (a log) does not hold its parent unarmed; an ordinary open child does", async () => {
   w = await world();
   const f = await family();

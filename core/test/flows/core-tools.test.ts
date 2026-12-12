@@ -945,6 +945,24 @@ test("task_create's `standing` marks only the caller's own task; another agent's
   expect(out.filter((o) => o.startsWith("error: standing_not_self:")).length).toBe(2);
 });
 
+test("a standing task filed from a chat gets no stalled-work check; an ordinary one still does", async () => {
+  w = await fresh();
+  const { agent, chat } = await chatAgent(w, "logger");
+  w.replyAs(agent, { events: calls(
+    call("c1", "core__task_create", { title: "Red team log", body: "log", assignee: "me", marker: "red-team:log", standing: true }),
+    call("c2", "core__task_create", { title: "one-off", body: "do it", assignee: "me" }),
+  ) }, { events: answer("NO_REPLY") });
+  await say(w, chat, "file them");
+  await w.settled(chat, 2);
+  const kids = await w.q("select id, title, created_by->>'standing' as standing from core.tasks where parent_id = $1 order by number", [chat]);
+  const log = kids.find((k) => k.title === "Red team log");
+  const once = kids.find((k) => k.title === "one-off");
+  expect(log?.standing).toBe("true");
+  const checked = async (id: unknown) => w!.q("select 1 from core.task_markers where marker = $1", [`check:${String(id)}`]);
+  expect(await checked(log?.id)).toHaveLength(0);
+  expect(await checked(once?.id)).toHaveLength(1);
+});
+
 test("task_create takes an assignee by key or display name, goes to the owner without one, and refuses an unclear name", async () => {
   w = await fresh();
   const agent = await w.agent("filer");

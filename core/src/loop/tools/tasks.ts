@@ -116,8 +116,9 @@ export const TASK_HANDLERS = {
     }
     e.counters.created++;
     const n = await numberOf(store, ws, id);
-    // Work filed from the chat gets a check of its own half an hour later; owner messages never run it early.
-    if (e.chat) await a.remind(`${name}:check`, { due: new Date(e.now().getTime() + CHECK_AFTER_MS), note: `check task #${n}`, body: checkBody(n), check: id });
+    // Work filed from the chat gets a check of its own half an hour later; owner messages never run it early. A standing
+    // task is intentional idle, so it gets none: a check would report it as still open, which is what it is.
+    if (e.chat && p.standing !== true) await a.remind(`${name}:check`, { due: new Date(e.now().getTime() + CHECK_AFTER_MS), note: `check task #${n}`, body: checkBody(n), check: id });
     return ok(`created task #${n}`);
   },
   task_comment: async ({ a, store, ws, name }, p) => {

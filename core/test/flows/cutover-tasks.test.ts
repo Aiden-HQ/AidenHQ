@@ -50,15 +50,15 @@ async function setup(stores: string[] = []): Promise<Setup> {
   return open;
 }
 
-type IssueRow = { n: number; status: string; company?: string; parent?: string; project?: string; agent?: string; user?: string; byUser?: boolean; description?: string };
+type IssueRow = { n: number; status: string; company?: string; parent?: string; project?: string; agent?: string; user?: string; byUser?: boolean; byAgent?: string; description?: string };
 async function issue(s: Setup, i: IssueRow): Promise<string> {
   const id = randomUUID();
   await s.w.db.owner.tx(async (tx) => {
     const project = i.project ? (await tx.query("insert into cutover_pc.projects (id, company_id, name) values (gen_random_uuid(), $1, $2) returning id", [s.pc.work, i.project])).rows[0].id : null;
     await tx.query(
-      `insert into cutover_pc.issues (id, company_id, issue_number, identifier, title, description, status, parent_id, project_id, assignee_agent_id, assignee_user_id, created_by_user_id, created_at, updated_at)
-       values ($1, $2, $3, $4, $5, $12, $6, $7, $8, $9, $10, $11, now() - interval '2 days', now() - interval '1 day')`,
-      [id, i.company ?? s.pc.work, i.n, `${i.company === s.pc.bak ? "BAK" : "WOR"}-${i.n}`, `task ${i.n}`, i.status, i.parent ?? null, project, i.agent ?? null, i.user ?? null, i.byUser ? s.pc.user : null, i.description ?? "body"],
+      `insert into cutover_pc.issues (id, company_id, issue_number, identifier, title, description, status, parent_id, project_id, assignee_agent_id, assignee_user_id, created_by_user_id, created_by_agent_id, created_at, updated_at)
+       values ($1, $2, $3, $4, $5, $12, $6, $7, $8, $9, $10, $11, $13, now() - interval '2 days', now() - interval '1 day')`,
+      [id, i.company ?? s.pc.work, i.n, `${i.company === s.pc.bak ? "BAK" : "WOR"}-${i.n}`, `task ${i.n}`, i.status, i.parent ?? null, project, i.agent ?? null, i.user ?? null, i.byUser ? s.pc.user : null, i.description ?? "body", i.byAgent ?? null],
     );
   });
   return id;
@@ -155,6 +155,20 @@ describe("cutover tasks", () => {
     await run(s);
     const task = await taskByNumber(s, 11);
     expect((await s.w.q("select marker from core.task_markers where task_id = $1 order by marker", [task.id])).map((r) => r.marker)).toEqual(["source:slack:C1:1.0", "source:slack:pin:C1:1.0"]);
+  });
+
+  test("a legacy self-filed log is imported standing; another agent's or a closed one is not", async () => {
+    const s = await setup();
+    // Open, filed by and assigned to the engineer: the maker's own long-lived log.
+    await issue(s, { n: 12, status: "todo", agent: s.pc.eng, byAgent: s.pc.eng, description: "Red team log\n\n<!-- source:red-team:log -->" });
+    // Open, but filed by the chief for the engineer: not the engineer's own to keep open.
+    await issue(s, { n: 13, status: "todo", agent: s.pc.eng, byAgent: s.pc.chief, description: "log\n\n<!-- source:red-team:log -->" });
+    // Closed history needs no standing.
+    await issue(s, { n: 14, status: "done", agent: s.pc.eng, byAgent: s.pc.eng, description: "log\n\n<!-- source:fleet-steward:log -->" });
+    await run(s);
+    expect((await taskByNumber(s, 12)).created_by).toMatchObject({ kind: "agent", standing: true });
+    expect((await taskByNumber(s, 13)).created_by.standing).toBeUndefined();
+    expect((await taskByNumber(s, 14)).created_by.standing).toBeUndefined();
   });
 
   test("import is idempotent", async () => {

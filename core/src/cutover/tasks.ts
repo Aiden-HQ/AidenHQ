@@ -129,6 +129,8 @@ const MEETING_ACTION = /<!-- (?:merged-)?source:meeting:(\S+?):action:([0-9a-f]+
 const APP_TASK = /<!-- source:app-task:(\S+?) -->/g;
 /** Every legacy filing key (task_create's `marker`, stored `<!-- source:<key> -->`): core's task_create finds it by `source:<key>`. */
 const SOURCE = /<!-- (?:merged-)?source:(\S+?) -->/g;
+/** A self-filed log's marker after `filingKey`; the migration `202612121800_self_filed_log_standing.sql` marks the same logs. */
+const LOG_MARKERS = new Set(["source:red-team:log", "source:fleet-steward:log"]);
 
 /** Paperclip issues with their threads and attachments → `core.tasks` through `work.importHistory`, numbers kept. */
 async function importTasks(ctx: StepCtx): Promise<Counts> {
@@ -270,6 +272,12 @@ async function importTasks(ctx: StepCtx): Promise<Counts> {
     const found = status === "open" ? openOwnerWait(issue.id, factsByTask.get(issue.id) ?? []) : undefined;
     // The frozen thread may hold an owner reply the kernel had not yet recorded as a fact: that reply answers the wait.
     const wait = found && !comments.some((c) => c.authority === "owner" && c.by.kind === "user" && c.at > found.at) ? found : undefined;
+    // Every legacy filing key (`<!-- source:<key> -->`), also the markers below: one read of the description.
+    const sourceMarkers = [...(issue.description ?? "").matchAll(SOURCE)].map((m) => filingKey(m[1] ?? ""));
+    // A legacy self-filed log is its agent's standing task: it stays open between runs. The release's migration ran before
+    // this import, so mark it here, and only while its agent still holds it (a reassigned one is no longer the maker's).
+    const selfLog = status === "open" && "agent" in assignee && filer.by.kind === "agent" && filer.by.agent === assignee.agent && sourceMarkers.some((m) => LOG_MARKERS.has(m));
+    const createdBy = selfLog && filer.by.kind === "agent" ? { ...filer.by, standing: true } : filer.by;
     const base = {
       number: issue.issue_number,
       title: issue.title,
@@ -277,7 +285,7 @@ async function importTasks(ctx: StepCtx): Promise<Counts> {
       ...(parent ? { parent: TaskId.parse(parent) } : {}),
       ...(issue.project ? { project: issue.project } : {}),
       assignee,
-      createdBy: filer.by,
+      createdBy,
       createdAuthority: filer.authority,
       createdAt: issue.created_at,
       updatedAt: issue.updated_at,
@@ -292,8 +300,8 @@ async function importTasks(ctx: StepCtx): Promise<Counts> {
       await tx.query("insert into core.task_markers (workspace_id, marker, task_id, filer, role) values ($1, $2, $3, 'meetings', 'owner') on conflict do nothing", [ws, `meeting:${m[1]}:${m[2]}`, task]);
     for (const m of (issue.description ?? "").matchAll(APP_TASK))
       await tx.query("insert into core.task_markers (workspace_id, marker, task_id) values ($1, $2, $3) on conflict do nothing", [ws, `app-task:${m[1]}`, task]);
-    for (const m of (issue.description ?? "").matchAll(SOURCE))
-      await tx.query("insert into core.task_markers (workspace_id, marker, task_id) values ($1, $2, $3) on conflict do nothing", [ws, filingKey(m[1] ?? ""), task]);
+    for (const marker of sourceMarkers)
+      await tx.query("insert into core.task_markers (workspace_id, marker, task_id) values ($1, $2, $3) on conflict do nothing", [ws, marker, task]);
     // This runs once per task, inside the task's own idmap upsert, so its comments and attachments are new here too.
     await mapAll(tx, ws, KIND.comment, legacy, refs);
     await mapAll(tx, ws, KIND.attachment, files.map((a) => a.id), refs);
