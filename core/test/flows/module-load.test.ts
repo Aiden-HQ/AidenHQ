@@ -233,4 +233,4 @@ test("a module's tools are written as declared, again unchanged by the next star
   const again = await w.restart();
   extra.push(again);
   expect(await rows()).toEqual(first);
-}, 60_000);
+});
