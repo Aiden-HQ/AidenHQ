@@ -65,7 +65,9 @@ export function configOf(ctx: HostApi): Config {
   };
   const noEmail = async (after: string) => z.array(z.object({ user_id: z.string(), handle: z.string() })).parse(await readOwn(ctx, "no_email", [after]));
   const jobsRead = async (repo: string, runIds: string[]) => z.array(z.object({ run_id: z.string(), jobs_attempt: z.number() })).parse(await readOwn(ctx, "jobs_read", [repo, runIds]));
+  const activity = async () => z.array(z.object({ repo: z.string(), baselined: z.boolean(), last_at: z.coerce.date().nullable().transform((d) => d?.toISOString() ?? null) })).parse(await readOwn(ctx, "activity", []));
   return {
+    activity,
     noEmail,
     jobsRead,
     watchedOrgs: async () => [await fleetOrg(), ...(await shipFleet()).orgs].filter(Boolean),

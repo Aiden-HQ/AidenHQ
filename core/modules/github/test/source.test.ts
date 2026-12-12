@@ -9,7 +9,7 @@ import { sourceSuite, type SourceSuite } from "../../../test/fixtures/source-sui
 import { until } from "../../../test/until.ts";
 import { authNeed, forbiddenNeed, orgLevelForbidden } from "../src/api.ts";
 import { DECL } from "../src/decl.ts";
-import { githubSource } from "../src/source.ts";
+import { cadenceOf, githubSource } from "../src/source.ts";
 import { config, fakeGithub, type FakeGithub } from "./fake-github.ts";
 import { boardPart } from "../../../src/board/index.ts";
 
@@ -19,14 +19,14 @@ const HOST = ["baseline", "first_seen_at", "ingested_at", "seq", "tsv"];
 const tape = (name: string) => JSON.parse(readFileSync(new URL(`./tapes/${name}`, import.meta.url), "utf8"));
 const iso = (ms: number) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
 
-type Opts = { bulk?: boolean; features?: string[]; orgs?: string[]; coverage?: string[]; repos?: string[]; fleet?: string; page?: number; window?: number; searchPage?: number; searchPages?: number; origin?: string };
+type Opts = { bulk?: boolean; features?: string[]; orgs?: string[]; coverage?: string[]; repos?: string[]; fleet?: string; page?: number; window?: number; searchPage?: number; searchPages?: number; origin?: string; activity?: () => Promise<{ repo: string; baselined: boolean; last_at: string | null }[]> };
 async function setup(o: Opts = {}) {
   const gh = fakeGithub();
   const ref: { offsetMs: number } = { offsetMs: 0 };
   const now = () => Date.now() + ref.offsetMs;
   // The declared reads run on the source's own schema login, as `sources.read` runs them (bound once the world is up).
-  const reads: { jobs?: (repo: string, ids: string[]) => Promise<{ run_id: string; jobs_attempt: number }[]> } = {};
-  const source = githubSource({ http: gh.http, now, config: { ...config({ orgs: o.orgs ?? [], coverage: o.coverage ?? [], repos: o.repos ?? [], ...(o.fleet ? { fleet: o.fleet } : {}) }), jobsRead: (repo, ids) => (reads.jobs ? reads.jobs(repo, ids) : Promise.resolve([])) } }, { page: o.page ?? 25, window: o.window ?? 1000, searchPage: o.searchPage ?? 100, searchPages: o.searchPages ?? 10 });
+  const reads: { jobs?: (repo: string, ids: string[]) => Promise<{ run_id: string; jobs_attempt: number }[]>; activity?: () => Promise<{ repo: string; baselined: boolean; last_at: string | null }[]> } = {};
+  const source = githubSource({ http: gh.http, now, config: { ...config({ orgs: o.orgs ?? [], coverage: o.coverage ?? [], repos: o.repos ?? [], ...(o.fleet ? { fleet: o.fleet } : {}) }), jobsRead: (repo, ids) => (reads.jobs ? reads.jobs(repo, ids) : Promise.resolve([])), ...(o.activity ? { activity: o.activity } : {}) } }, { page: o.page ?? 25, window: o.window ?? 1000, searchPage: o.searchPage ?? 100, searchPages: o.searchPages ?? 10 });
   const calls: SourceCalls = {
     scopes: (_s, account) => source.scopes(account),
     start: (_s, _a, scope, since) => source.start(scope, since),
@@ -59,6 +59,11 @@ async function setup(o: Opts = {}) {
     if ("refused" in r) throw new Error(r.refused);
     // As the worker receives the rows (over the wire, uncoerced), so the assertion holds the types source-op.ts parses.
     return JSON.parse(JSON.stringify(r.rows)) as { run_id: string; jobs_attempt: number }[];
+  };
+  reads.activity = async () => {
+    const r = await reader.read(w.ws, { module: "github" }, validateDecl(source.decl), "activity", [], 30_000);
+    if ("refused" in r) throw new Error(r.refused);
+    return z.array(z.object({ repo: z.string(), baselined: z.boolean(), last_at: z.string().nullable() })).parse(JSON.parse(JSON.stringify(r.rows)));
   };
   const api = w.core.sources;
   if (!api) throw new Error("the sources runner is not wired");
@@ -297,6 +302,44 @@ test("a repo named in the warehouse coverage is read even when it is a fork or a
     s.gh.set("/repos/o/old", { full_name: "o/old", archived: true, default_branch: "main" });
     s.gh.set("/repos/o/off", { full_name: "o/off", disabled: true, default_branch: "main" });
     expect((await s.source.scopes("acct")).map((x) => x.scope)).toEqual(["velocity:o/forked", "velocity:o/old"]);
+  }));
+
+test("cadenceOf: an eighth of the silence, 15 minutes to a day; no cadence of its own until the baseline is in", () => {
+  const H = 3_600_000;
+  const at = (hoursAgo: number | null) => ({ baselined: true, last_at: hoursAgo === null ? null : new Date(T - hoursAgo * H).toISOString() });
+  expect([0, 1, 2].map((h) => cadenceOf(at(h), 15 * MIN, T))).toEqual([15 * MIN, 15 * MIN, 15 * MIN]);
+  expect(cadenceOf(at(24), 15 * MIN, T)).toBe(3 * H);
+  expect(cadenceOf(at(7 * 24), 15 * MIN, T)).toBe(21 * H);
+  expect(cadenceOf(at(30 * 24), 15 * MIN, T)).toBe(24 * H);
+  expect(cadenceOf(at(null), 15 * MIN, T)).toBe(24 * H);
+  expect(cadenceOf({ baselined: false, last_at: null }, 15 * MIN, T)).toBeUndefined();
+  expect(cadenceOf(undefined, 15 * MIN, T)).toBeUndefined();
+});
+
+test("a quiet repo is declared at a slow cadence and the active one at the source's; a failed activity read leaves every repo at the source's", async () => {
+  const rows = [{ repo: "o/quiet", baselined: true, last_at: new Date(T - 20 * 86_400_000).toISOString() }, { repo: "o/busy", baselined: true, last_at: new Date(T - 600_000).toISOString() }];
+  const gone = { current: false };
+  await run({ coverage: ["o/quiet", "o/busy", "o/new"], activity: async () => { if (gone.current) throw new Error("down"); return rows; } }, async (s) => {
+    for (const r of ["quiet", "busy", "new"]) s.gh.set(`/repos/o/${r}`, { full_name: `o/${r}`, default_branch: "main" });
+    const every = async () => Object.fromEntries((await s.source.scopes("acct")).map((x) => [x.scope, x.everyMs]));
+    expect(await every()).toEqual({ "velocity:o/quiet": 24 * 3_600_000, "velocity:o/busy": 15 * MIN, "velocity:o/new": undefined });
+    gone.current = true;
+    expect(Object.values(await every())).toEqual([undefined, undefined, undefined]);
+  });
+});
+
+test("the declared activity read answers each repo's newest activity from what the warehouse holds, and not-baselined ones as such", () =>
+  run({ coverage: ["o/r"] }, async (s) => {
+    s.gh.set("/repos/o/r", { full_name: "o/r", default_branch: "main" });
+    servePrs(s, () => tape("velocity.input.json").nodes);
+    await s.connect();
+    await s.idle("velocity:o/r");
+    const got = (await s.reads.activity?.()) ?? [];
+    const prs = await s.w.q("select max(source_updated_at) as t from src_github.pr_stat");
+    expect(got).toHaveLength(1);
+    expect(got[0]?.repo).toBe("o/r");
+    expect(got[0]?.baselined).toBe(true);
+    expect(Date.parse(got[0]?.last_at ?? "")).toBeGreaterThanOrEqual(new Date(String(prs[0]?.t)).getTime());
   }));
 
 test("org: a board whose items can't be read marks nothing removed", () =>
