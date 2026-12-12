@@ -5,7 +5,8 @@ import type { Store, Tx } from "../store/index.ts";
 import type { Writes } from "../writes/index.ts";
 import type { WorkDeps } from "../work/index.ts";
 import type { CatalogModel } from "../models/index.ts";
-import type { Churn, PrivacyState, Today, TodayRead, UpdateStatus, WhyHit } from "./contract.ts";
+import type { BoardHealthPost, Churn, PrivacyState, Today, TodayRead, UpdateStatus, WhyHit } from "./contract.ts";
+import type { Report } from "../kinds/telemetry.ts";
 import type { SearchPorts } from "../search/index.ts";
 import type { SummaryDeps } from "./reads/summary.ts";
 
@@ -47,6 +48,12 @@ export type TaskLinesPort = { lines(ws: WorkspaceId, task: number): Promise<{ id
 export type FlowChurnPort = { churn(ws: WorkspaceId): Promise<Churn | null> };
 
 /** The update loop: the refused update the owner may retry, and Retry itself (the loop re-runs it through the review). */
+/** Product telemetry's Board-facing parts (lifecycle/telemetry-board.ts, telemetry-report.ts); absent before the kernel opened. */
+export type TelemetryPorts = {
+  boardHealth?(p: BoardHealthPost): Promise<void>;
+  prepareReport?(note: string): Promise<{ id: string; report: Report } | Refusal>;
+  sendReport?(id: string): Promise<{ ok: true } | Refusal>;
+};
 type UpdatesPort = {
   refused(): Promise<{ release: string; manifestSha256: string; reason: string; at: string } | undefined>;
   retry(manifestSha256: string): Promise<string>;
@@ -56,7 +63,7 @@ type UpdatesPort = {
   updateNow(): Promise<string>;
   /** Settings › Privacy: product telemetry on or why not, its last send and the kernel's next batch. */
   privacy?(): Promise<PrivacyState>;
-};
+} & TelemetryPorts;
 /** The loaded modules' skills, for the every-agent list on Settings. */
 type SkillsPort = { list(ws: WorkspaceId): { id: string; summary: string }[] };
 /**

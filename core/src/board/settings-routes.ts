@@ -130,6 +130,20 @@ export function settingsRoutes(d: BoardDeps): Route[] {
       const privacy = d.ports.updates?.privacy;
       return privacy ? privacy() : { on: false, off_reason: "no_updater" as const, last: null, preview: null };
     }),
+    // Report a problem: the kernel builds the bundle and holds it; Send sends that held bundle, never one the browser returns.
+    on("POST /api/settings/telemetry/report/preview", async (ctx) => {
+      const prepare = d.ports.updates?.prepareReport;
+      return prepare ? prepare(ctx.input.note) : refuse("not_wired", "Reports need the server's updater, which this install doesn't run.");
+    }),
+    on("POST /api/settings/telemetry/report", async (ctx) => {
+      const send = d.ports.updates?.sendReport;
+      return send ? send(ctx.input.id) : refuse("not_wired", "Reports need the server's updater, which this install doesn't run.");
+    }),
+    // A Board tab's action timings and live-stream health (lifecycle/telemetry-board.ts counts them only while telemetry is on).
+    on("POST /api/telemetry/board-health", async (ctx) => {
+      await d.ports.updates?.boardHealth?.(ctx.input);
+      return { ok: true as const };
+    }),
     // Update now: the loop checks at once and takes the newest approved release whatever the hour or the auto_update setting.
     on("POST /api/settings/updates/now", async (ctx) => {
       const port = d.ports.updates;

@@ -3,7 +3,7 @@
 // port keeps component props. Ids are strings on the wire.
 import { z } from "zod";
 import { MODULE_NAME } from "../../sdk/src/manifest.ts";
-import { Batch } from "../kinds/telemetry.ts";
+import { Batch, BoardAction, NOTE_MAX, Report } from "../kinds/telemetry.ts";
 
 
 // The refusal as the web and the owner MCP see it: code, why, and a SaveRefusal's subject, value and rev.
@@ -851,6 +851,23 @@ export const PrivacyState = z.object({
   preview: Batch.nullable(),
 });
 export type PrivacyState = z.infer<typeof PrivacyState>;
+/** The Board actions product telemetry times (the contract's catalogue). */
+export type BoardActionName = z.infer<typeof BoardAction>;
+/**
+ * A Board tab's counts since its last post (at most one a minute): per catalogued action, outcome counts and latency buckets, and the
+ * live stream's visible and fallback seconds. Names are plain strings here: the kernel maps one outside the catalogue to `other`.
+ */
+const BoardHealthInput = z.strictObject({
+  age_s: z.number(),
+  actions: z.array(z.strictObject({ action: z.string().max(40), outcomes: z.record(z.string().max(20), z.number()), ms: z.array(z.number()).max(20) })).max(40),
+  live: z.strictObject({ visible_s: z.number(), polling_s: z.number(), resets: z.number(), drops: z.number() }),
+});
+export type BoardHealthPost = z.infer<typeof BoardHealthInput>;
+/** Report a problem: the owner's optional note; the kernel builds the rest. */
+const ReportPreviewInput = z.strictObject({ note: z.string().max(NOTE_MAX) });
+/** The report exactly as Send would send it, held by the kernel under `id`. */
+const PreparedReport = z.object({ id: z.string(), report: Report });
+const ReportSendInput = z.strictObject({ id: z.string().regex(/^[0-9a-f]{32}$/) });
 /** Every skill the loaded modules offer. */
 const SkillList = z.object({ skills: z.array(z.object({ id: z.string(), summary: z.string() })) });
 /**
@@ -1498,6 +1515,11 @@ export const ROUTES = {
   // Product telemetry's count of the Board's own errors (lifecycle/telemetry-health.ts re-checks every field against the contract).
   "POST /api/telemetry/board-error": { auth: "session", input: BoardErrorInput, output: Ok, boardOnly: true },
   "GET /api/settings/telemetry": { auth: "session", input: NoInput, output: PrivacyState },
+  // Report a problem: the bundle built and held for review, then that held bundle sent.
+  "POST /api/settings/telemetry/report/preview": { auth: "session", input: ReportPreviewInput, output: PreparedReport, boardOnly: true, seconds: 30 },
+  "POST /api/settings/telemetry/report": { auth: "session", input: ReportSendInput, output: Ok, boardOnly: true, seconds: 30 },
+  // A Board tab's action timings and live-stream health, counted only while telemetry is on.
+  "POST /api/telemetry/board-health": { auth: "session", input: BoardHealthInput, output: Ok, boardOnly: true },
   // The update review's two bounded checker calls (120 s each), then the updater starts it.
   "POST /api/settings/updates/now": { auth: "session", input: NoInput, output: UpdateRetried, seconds: 255 },
   // The update review's two bounded checker calls (120 s each), then the updater starts it.

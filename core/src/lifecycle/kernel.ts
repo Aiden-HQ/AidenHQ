@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { appsPart } from "../apps/index.ts";
 import { boardPart, firstRunRoutes } from "../board/index.ts";
 import { search } from "../search/index.ts";
-import { WorkspaceId, log as kernelLog } from "../kinds/index.ts";
+import { WorkspaceId, log as kernelLog, refuse } from "../kinds/index.ts";
 import { zoneOr } from "../schedule/index.ts";
 import { createLoop, loadPrompts, PROMPTS_DIR, type Facts } from "../loop/index.ts";
 import { adapterClient, detectSandbox, settleUnsplitCaches, isolatedRunner, markSignedOut, statusWriter, netPolicy, ownServiceUrl, placeLocal, type AdapterAt, type FetchOpts, type ModuleHost, type Registry } from "../modhost/index.ts";
@@ -25,6 +25,8 @@ import { upgradeProblems } from "./problems.ts";
 import { deployPort, PRODUCT_REPO } from "./updater-client.ts";
 import { startTelemetry } from "./telemetry.ts";
 import { startHealthTelemetry } from "./telemetry-health.ts";
+import { startBoardHealth } from "./telemetry-board.ts";
+import { reportProblems } from "./telemetry-report.ts";
 import { envVault } from "./links.ts";
 
 type Env = Record<string, string | undefined>;
@@ -314,6 +316,8 @@ export async function runKernel(env: Env): Promise<void> {
   let telemetry: ReturnType<typeof startTelemetry> | undefined;
   // Its health hours (error fingerprints, liveness), counted from open and written to the log the exporter pages.
   let health: ReturnType<typeof startHealthTelemetry> | undefined;
+  let boardHealth: ReturnType<typeof startBoardHealth> | undefined;
+  let reports: ReturnType<typeof reportProblems> | undefined;
   const ownerUpdatesNow = () => ownerUpdates({ store: lcStore, ws, incidents: startedCore!.incidents, models, billing: startedCore!.billing, view: startedCore!.view, client: updater! });
   const ownerUpdateEntry = updater
     ? {
@@ -322,6 +326,9 @@ export async function runKernel(env: Env): Promise<void> {
         refused: () => ownerUpdatesNow().refused(),
         status: () => ownerUpdatesNow().status(),
         privacy: () => (telemetry ? telemetry.privacy() : Promise.resolve({ on: false, off_reason: "no_updater" as const, last: null, preview: null })),
+        boardHealth: async (p: Parameters<NonNullable<typeof boardHealth>["add"]>[0]) => void (await boardHealth?.add(p)),
+        prepareReport: (note: string) => (reports ? reports.prepare(note) : Promise.resolve(refuse("not_wired", "The kernel is still starting. Try again in a moment."))),
+        sendReport: (id: string) => (reports ? reports.send(id) : Promise.resolve(refuse("not_wired", "The kernel is still starting. Try again in a moment."))),
       }
     : undefined;
   const core = await startCore(databaseUrl, {
@@ -363,16 +370,16 @@ export async function runKernel(env: Env): Promise<void> {
     modules: { ws, adapter, mints: installApps(github.app, vault), pins: library, ...(env.AIDENHQ_BOARD_ORIGIN?.startsWith("https://") ? { board: env.AIDENHQ_BOARD_ORIGIN } : {}), dirs: { official: env.AIDENHQ_MODULES_DIR ?? new URL("../../modules/", import.meta.url).pathname }, runDir, vault, sandbox: sandbox.sandbox },
   });
   startedCore = core;
-  if (updater) telemetry = startTelemetry({ store: core.store, ws, view: core.view, host: async () => (await updater.state()).telemetry, release, fetch });
   if (updater) {
+    const host = async () => (await updater.state()).telemetry;
+    telemetry = startTelemetry({ store: core.store, ws, view: core.view, host, release, fetch });
+    const exporter = telemetry;
+    boardHealth = startBoardHealth({ store: core.store, ws, view: core.view, sending: () => exporter.sending() });
+    reports = reportProblems({ store: core.store, ws, view: core.view, host, updater: () => updater.state(), release, fetch });
     // A source is named only when an official module declares it; any other is `custom`.
     const officialSource = (source: string) => ([...(core.modules?.registry.modules.values() ?? [])].some((m) => m.tier === "official" && Object.hasOwn(m.manifest.sources ?? {}, source)) ? source : null);
-    // The exporter's own test of consent: the updater on (its server opt-out) and the owner's latest saved word.
-    const consent = async () => {
-      const h = (await updater.state()).telemetry;
-      return Boolean(h && !h.off) && (await telemetryConsent(core.store.pool, ws)).on;
-    };
-    health = startHealthTelemetry({ store: core.store, ws, view: core.view, consent, officialSource, webDir: env.AIDENHQ_WEB_DIR ?? new URL("../../web/dist", import.meta.url).pathname });
+    // Counted only while the exporter sends (the updater's opt-out and the owner's latest word, as its last pass judged them).
+    health = startHealthTelemetry({ store: core.store, ws, view: core.view, consent: async () => exporter.sending(), officialSource, webDir: env.AIDENHQ_WEB_DIR ?? new URL("../../web/dist", import.meta.url).pathname });
   }
   boot.lap("core and modules");
   started = { registry: core.modules?.registry };
@@ -501,13 +508,15 @@ export async function runKernel(env: Env): Promise<void> {
     clearInterval(attesting);
     updates?.stop();
     telemetry?.stop();
+    // The hour's Board counts so far are logged before the store drains.
+    const counted = boardHealth?.stop() ?? Promise.resolve();
     canary?.stop();
     proofs?.stop();
     void metrics?.stop();
     models.close();
-    // The drain starts at once; the hour so far gets 2 s to reach the log beside it.
+    // The drain starts once the Board's counts are in; the health hour so far gets 2 s to reach the log beside it.
     // ignore: stop logs its own write failure; shutdown goes on either way.
     const flushed = within((health?.stop() ?? Promise.resolve()).catch(() => undefined), 2_000, () => undefined);
-    void Promise.all([drain(core), flushed]).then(() => vault.close()).then(() => lifecycle.close()).then(() => process.exit(0));
+    void Promise.all([counted.then(() => drain(core)), flushed]).then(() => vault.close()).then(() => lifecycle.close()).then(() => process.exit(0));
   });
 }

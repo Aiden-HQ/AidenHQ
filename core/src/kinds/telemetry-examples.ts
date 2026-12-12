@@ -24,6 +24,7 @@ export function telemetryExamples(day: string): Record<Producer, TelemetryEvent[
       { kind: "telemetry.gap", id: id(5), at, lost: 2, pruned: false },
       { kind: "error.fingerprint", id: id(9), at, hour, origin: "server", component: "sources", name: "TypeError", code: "ECONNRESET", frames: ["core/src/sources/pass.ts:412"], fingerprint: "0123456789abcdef", count: 14 },
       { kind: "error.fingerprint", id: id(10), at, hour, origin: "board", component: "board", name: "TypeError", code: null, frames: ["assets/index-Bx9_k2.js:1:48211"], fingerprint: "fedcba9876543210", count: 2 },
+      { kind: "board.health", id: id(13), at: hour, actions: [{ action: "home.load", outcomes: { ok: 40, failed: 1 }, ms: [30, 6, 3, 1, 1, 0, 0, 0] }, { action: "other", outcomes: { refused: 2 }, ms: [2, 0, 0, 0, 0, 0, 0, 0] }], live: { visible_s: 3_000, polling_s: 60, resets: 0, drops: 1 } },
       { kind: "kernel.liveness", id: id(11), at, hour, uptime_s: 86_000, wake_wait_s: 2, steps: { count: 21_000, overran: 1, max_ms: 5_200, buckets: buckets(20_996) }, loop_lag: { max_ms: 900, buckets: buckets(7_196) }, dead_events: { poison: 1 }, feeds: [{ source: "slack", scopes: 4, poll_age_s: 300, finished: 40, failed: { rate_limited: 2 }, gaps: 0 }, { source: "custom", scopes: 1, poll_age_s: null, finished: 3, failed: {}, gaps: 0 }], db_bytes: 4_200_000_000, largest_tables: [{ table: "events.log", bytes: 1_100_000_000 }, { table: "src", bytes: 900_000_000 }] },
     ],
     updater: [
