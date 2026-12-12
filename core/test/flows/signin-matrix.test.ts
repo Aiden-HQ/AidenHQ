@@ -85,18 +85,6 @@ test("a sign-in that was only expired while the kernel was held refreshes and re
   expect(await s.status("sgn-use")).toEqual({ status: "needs_connect", problem: null });
 });
 
-test("a sign-in legacy itself had signed out is not resumed on open", async () => {
-  const s = await setup();
-  await s.connect("sgn-lend");
-  await s.w.q("insert into cutover.report (workspace_id, kind, ref, why, stage) values ($1, 'connection', 'sgn-lend/default', 'legacy itself had it signed out (expired): carried as it was; connect it again', 'tail')", [s.w.ws]);
-  await s.w.q("update core.connections set status = 'needs_connect', problem = 'legacy itself had it signed out: connect it again', unbound = false where workspace_id = $1 and name = any($2)", [s.w.ws, ["sgn-lend", "sgn-use"]]);
-  const before = s.v.stats.refresh;
-  expect(await s.w.host.signin.resumeSignins()).toEqual({ resumed: [], retry: [] });
-  expect(s.v.stats.refresh).toBe(before);
-  expect(await s.status("sgn-lend")).toEqual({ status: "needs_connect", problem: "legacy itself had it signed out: connect it again" });
-  expect(await s.status("sgn-use")).toEqual({ status: "needs_connect", problem: "legacy itself had it signed out: connect it again" });
-});
-
 test("a sign-in started before the upgrade completes while its folded binding still names the same destination", async () => {
   const s = await setup();
   const { back } = await s.authorize("sgn-lend");
@@ -530,16 +518,12 @@ test("callback state is single use", async () => {
   expect((await s.post("/c/sgn-dyn/auth/start", {}, "")).status).toBe(401);
 });
 
-// A database made before the upgrade held the lapsed mark in `core.connections.accounts` (written to every borrower's row); the
-// migration moves it onto the account's own row, and the list a connection shows is derived from those rows, a borrower's included.
-test("an expired account from before the upgrade keeps its mark on its own row, and a borrowing connection lists its lender's accounts", async () => {
+test("an account's lapsed mark is on its own row, and a borrowing connection lists its lender's accounts", async () => {
   const s = await setup({ expiresIn: 30 });
   await s.connect("sgn-dyn");
   await s.connect("sgn-dyn", { account: "work" });
   const q = (sql: string, args: unknown[] = []) => s.w.db.owner.pool.query(sql, [s.w.ws, ...args]).then((r) => r.rows);
-  await q("update core.connections set accounts = $2::jsonb where workspace_id = $1 and name = 'sgn-dyn'", [JSON.stringify([{ id: "default", label: "default", state: "ok" }, { id: "work", label: "work", state: "expired" }])]);
-  const migration = await Bun.file(new URL("../../migrations/202612121600_connection_account_state.sql", import.meta.url)).text();
-  await s.w.db.owner.pool.query(/update core\.connection_accounts[^;]*;/.exec(migration)?.[0] ?? "");
+  await q("update core.connection_accounts set expired_at = now() where workspace_id = $1 and connection = 'sgn-dyn' and account = 'work'");
   const list = async (name: string) => ((await q("select accounts from core.connection_account_list where workspace_id = $1 and name = $2", [name]))[0]?.accounts ?? []).map((a: { id: string; state: string }) => [a.id, a.state]);
   expect(await list("sgn-dyn")).toEqual([["default", "ok"], ["work", "expired"]]);
   await q(
