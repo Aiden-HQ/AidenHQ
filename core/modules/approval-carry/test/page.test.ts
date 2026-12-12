@@ -41,6 +41,7 @@ browserTest("the repository field takes a pasted address and proposes owner/name
   await page.getByRole("button", { name: "Enable in observe" }).click();
   await until("the proposal", async () => proposals.length === 1);
   expect(proposals[0]).toEqual({ repo: "0xpolygon/bpn-api", enabled: true, mode: "observe" });
+  await page.getByText("Observing 0xpolygon/bpn-api: Save in the bar above applies it.").waitFor();
   await page.getByLabel("Repository to enable").fill("https://gitlab.com/acme/api");
   await page.getByRole("button", { name: "Enable in observe" }).click();
   await page.getByText("acme/api or https://github.com/acme/api").waitFor();

@@ -468,7 +468,7 @@ test("close waits for a module settings change still applying, so it never touch
   try {
     const rev = (await x.q("select rev from core.subject_revs where workspace_id = $1 and subject_key = 'setting:svc_greeting'", [x.ws]))[0]?.rev ?? 0;
     await x.core.settings.ownerSave(x.ws, x.ownerId, [{ subject: { kind: "setting", key: "svc_greeting" }, value: "hey", base: rev }], "board");
-    await until("the module host is applying the change", async () => called, 30_000);
+    await until("the module host is applying the change", async () => called);
     let closed = false;
     const closing = x.close().then(() => (closed = true));
     // sleep: a negative proof: close() must stay pending while the change holds the gate, and there is no state to wait for.
@@ -481,4 +481,4 @@ test("close waits for a module settings change still applying, so it never touch
   } finally {
     release();
   }
-}, 60_000);
+});

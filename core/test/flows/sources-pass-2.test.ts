@@ -192,12 +192,13 @@ test("a rate limit never waits on a sibling's scope row", () =>
       await held.query("begin");
       await held.query("select 1 from core.source_scopes where scope in ('c2', 'c3') order by scope for update");
       s.w.clock.offsetMs += MIN;
-      await until("c1 was limited while its siblings' rows were held", async () => (await s.scope("c1")).last_error === "rate limited" && (await account(s))?.paused_until !== null, 30_000);
+      await s.api.due();
+      await until("c1 was limited while its siblings' rows were held", async () => (await s.scope("c1")).last_error === "rate limited" && (await account(s))?.paused_until !== null);
     } finally {
       await held.query("rollback");
       held.release();
     }
-  }), 60_000);
+  }), 30_000);
 
 test("an account's wait: the vendor's Retry-After, else a backoff per limit in a row; one decrease per pause", () => {
   const now = new Date("2026-12-09T04:00:00Z");
