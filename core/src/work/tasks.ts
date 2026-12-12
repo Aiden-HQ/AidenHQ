@@ -821,7 +821,9 @@ export async function comment(w: W, task: TaskId, b: { body: string; by: Actor; 
   const scheduled = fromTask && fromTask !== task ? (await w.tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and created_by->>'kind' = 'schedule'", [w.ws, fromTask])).rowCount === 1 : false;
   // The work it wakes keeps the authority it was asked with: a check-in lends it none.
   const resumed = scheduled ? z.object({ created_authority: Authority }).parse((await w.tx.query("select created_authority from core.tasks where workspace_id = $1 and id = $2", [w.ws, task])).rows[0]).created_authority : undefined;
-  await applyTask(w, task, { kind: "comment", id, from: b.by, ...(fromTask ? { fromTask } : {}), ...(scheduled ? { fromRoutine: true } : {}), authority: resumed === "external" ? "external" : authority, ownerPrincipal, body, ...(operator ? { operator } : {}), ...(starts ? {} : { starts: false }), ...(b.attach ? { attach: true } : {}) }, b.by, b.due, b.hold);
+  const oneRunClosed = (await w.tx.query("select 1 from core.effects where workspace_id = $1 and effect_key = $2", [w.ws, `one-run-close:${task}`])).rowCount === 1;
+  const after = await applyTask(w, task, { kind: "comment", id, from: b.by, ...(fromTask ? { fromTask } : {}), ...(scheduled ? { fromRoutine: true } : {}), authority: resumed === "external" ? "external" : authority, ownerPrincipal, body, ...(operator ? { operator: true } : {}), ...(starts ? {} : { starts: false }), ...(b.attach ? { attach: true } : {}), ...(oneRunClosed ? { oneRunClosed: true } : {}) }, b.by, b.due, b.hold);
+  if (oneRunClosed && after.status === "open") await w.tx.query("delete from core.effects where workspace_id = $1 and effect_key = $2", [w.ws, `one-run-close:${task}`]);
   if (b.effect) await recordEffect(w, b.effect.key, id);
   return id;
 }

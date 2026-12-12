@@ -614,6 +614,27 @@ test("a scheduled fire that ends done without closing closes its task, while one
   expect(await w.q("select 1 from core.tasks where title = 'child'")).toHaveLength(1);
 });
 
+test("a system comment on a one-run task its run auto-closed reopens it for that wake", async () => {
+  w = await world();
+  const a = await w.agent("a");
+  const gate = latch();
+  let runs = 0;
+  w.bodies.set(a, async () => {
+    runs++;
+    if (runs === 2) await gate.promise;
+    return {};
+  });
+  const task = await w.tx((x) => createTask(x, { title: "fires", assignee: { agent: a }, by: w.owner, authority: "owner", labels: [ONE_RUN] }));
+  await w.settled(task);
+  expect(await status(task)).toBe("done");
+  // A module's wake (a system comment) can land after the one-run close: it reopens the task and is owed as its next input.
+  await w.tx((x) => comment(x, task, { body: "the waited-on PR merged", by: { kind: "system" } }));
+  expect(await status(task)).toBe("open");
+  await until("the reopened run", async () => runs === 2);
+  gate.resolve();
+  await w.settled(task, 2);
+});
+
 test("a wedged earlier step never holds a due routine: its lane files and starts it, and steps record their duration", async () => {
   w = await world();
   const a = await w.agent("a");
