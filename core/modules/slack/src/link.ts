@@ -41,6 +41,11 @@ const channelOf = (payload: unknown): string | undefined => {
   return str(ev.channel) ?? str(isObj(ev.item) ? ev.item.channel : undefined);
 };
 
+// A conversation the live feed delivered into: one a later gap in the feed owes (src/live.ts `feedGap`).
+const seen = async (ctx: HostApi, scope: string | undefined) => {
+  if (scope) await ctx.db.query("insert into mod_slack.feed_seen (scope) values ($1) on conflict (scope) do update set at = now()", [scope]);
+};
+
 export const errText = (err: unknown) => (err instanceof Error ? err.message : String(err)).slice(0, 300);
 
 // A key that is not there yet: waiting, not a fault.
@@ -166,6 +171,7 @@ export async function connectLoop(ctx: HostApi, signal: AbortSignal, link: Link)
       }
       if (z.object({ committed: z.literal(true) }).safeParse(answer).success) {
         await deliveryStored(ctx, link.name).catch(() => undefined);
+        await seen(ctx, channelOf(payload)).catch((err: unknown) => console.error(`slack: a delivery's conversation (${link.name}) was not noted`, errText(err)));
         return true;
       }
       // A payload for another workspace's installation is never ours: acking it ends Slack's retries.

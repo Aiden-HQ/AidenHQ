@@ -3,7 +3,7 @@ import { conversationKind, isObj, retryAfterMs, str, type Obj } from "./map.ts";
 import { forgetAll, recall, remember } from "./cache.ts";
 import { closedFor, hold, perFetch, slot } from "./pace.ts";
 import { APP_ENTRY } from "./map.ts";
-import { channelSizeOf, conversationOf, decl, feedGapScopes, fetchScope, RateLimited, scopes, SlackError, start, summonCheck, webhook, type Env, type Paired, type Push } from "./source.ts";
+import { channelSizeOf, conversationOf, decl, FEED_ACTIVE_MS, feedGapScopes, fetchScope, RateLimited, scopes, SlackError, start, summonCheck, webhook, type Env, type Paired, type Push } from "./source.ts";
 
 // What the Slack calls use of the host.
 export type Host = { http: Pick<HostApi["http"], "fetch">; db: Pick<HostApi["db"], "query">; host: HostApi["host"] };
@@ -130,7 +130,10 @@ export function envFor(ctx: Host, account: string): Env {
 export async function feedGap(ctx: HostApi): Promise<void> {
   const team = await bot(ctx);
   if (!team) return;
-  const scopes = feedGapScopes(team, await readOf(ctx, "stored", [team]), Date.now());
+  const since = new Date(Date.now() - FEED_ACTIVE_MS).toISOString();
+  await ctx.db.query("delete from mod_slack.feed_seen where at < $1", [since]);
+  const seen = (await ctx.db.query("select scope from mod_slack.feed_seen")).rows.map((r) => String(r.scope));
+  const scopes = feedGapScopes(team, await readOf(ctx, "stored", [team]), seen, Date.now());
   for (let i = 0; i < scopes.length; i += 1000) await sourceGap(ctx, { scopes: scopes.slice(i, i + 1000) });
 }
 

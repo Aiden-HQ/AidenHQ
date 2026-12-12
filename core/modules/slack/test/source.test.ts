@@ -946,14 +946,16 @@ test("the steady polls of 4,000 conversations take under a fifth of Slack's conv
   expect(perHour(await scopes(wideEnv(60_000, 400)))).toBeLessThanOrEqual(TIER3_PER_HOUR / 5);
 });
 
-test("a gap in the live feed owes the pins and the conversations active in the last week, not the directory or the weekly re-reads", () => {
+test("a gap in the live feed owes the pins and the conversations active in the last week (stored or delivered), not the directory or the weekly re-reads", () => {
   const stored = [
     { channel_id: "C1", last_at: ISO(NOW - 60_000) },
     { channel_id: "D2", last_at: ISO(NOW - 6 * 86_400_000) },
     { channel_id: "C3", last_at: ISO(NOW - 8 * 86_400_000) },
     { channel_id: "C4", last_at: null },
   ];
-  expect(feedGapScopes("T1", stored, NOW)).toEqual(["reactions:T1", "C1", "D2"]);
+  expect(feedGapScopes("T1", stored, [], NOW)).toEqual(["reactions:T1", "C1", "D2"]);
+  // A conversation the live feed delivered into this week counts whether or not its messages are stored (an agent's DM is not).
+  expect(feedGapScopes("T1", stored, ["DAPP", "C1"], NOW)).toEqual(["reactions:T1", "C1", "D2", "DAPP"]);
 });
 
 test("a quiet conversation's poll is one conversations.history call", async () => {
