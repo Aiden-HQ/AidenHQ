@@ -83,7 +83,6 @@ function host(
     volume?: "missing" | string;
     fail?: string;
     logs?: (id: string) => Result | Promise<Result>;
-    cutover?: () => { state: "running" | "complete" | "failed" | "none"; detail: string; at: number } | null;
   } = {},
 ) {
   const dir = mkdtempSync(join(tmpdir(), "host-metrics-"));
@@ -123,7 +122,6 @@ function host(
         dir: textfileDir(run),
         write: writeTextfile,
         containerExits,
-        ...(o.cutover ? { cutover: () => o.cutover?.() ?? null } : {}),
       }),
     file: (n: string) => readFileSync(join(dir, n), "utf8"),
   };
@@ -315,22 +313,9 @@ test("a source that fails leaves its file as it was and the round says so; the o
 
 test("a file the round no longer writes is removed; a failed source's file and another writer's file stay", async () => {
   const h = host({ fail: "docker ps" });
-  for (const name of ["reclaim.prom", "http.prom", "containers.prom", "kernel.prom"]) writeFileSync(join(h.dir, name), "# before\n");
+  for (const name of ["reclaim.prom", "http.prom", "secrets.prom", "containers.prom", "kernel.prom"]) writeFileSync(join(h.dir, name), "# before\n");
   await expect(h.round()).rejects.toThrow("host metrics: docker ps: boom");
   expect(readdirSync(h.dir).sort()).toEqual(["containers.prom", "docker.prom", "kernel.prom", "units.prom"]);
   expect(h.file("containers.prom")).toBe("# before\n");
 });
 
-test("secrets.prom carries the last cutover state and its reason, and says when none was recorded", async () => {
-  const done = host({ cutover: () => ({ state: "complete", detail: "the secrets now live in the database; removed 1 vault unit", at: 1_765_260_000 }) });
-  expect(await done.round()).toContain("secrets.prom");
-  const text = done.file("secrets.prom");
-  expect(text).toContain('aidenhq_secrets_cutover{state="complete",detail="the secrets now live in the database; removed 1 vault unit"} 1');
-  const failed = host({ cutover: () => ({ state: "failed", detail: "the old vault could not mount at /var/lib/aidenhq/secrets: mountpoint is not empty", at: 1_765_260_000 }) });
-  await failed.round();
-  expect(failed.file("secrets.prom")).toContain('state="failed"');
-  expect(failed.file("secrets.prom")).toContain("mountpoint is not empty");
-  const before = host({ cutover: () => null });
-  await before.round();
-  expect(before.file("secrets.prom")).toContain('aidenhq_secrets_cutover{state="none",detail="no cutover recorded"} 1');
-});

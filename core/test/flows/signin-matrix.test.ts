@@ -85,18 +85,6 @@ test("a sign-in that was only expired while the kernel was held refreshes and re
   expect(await s.status("sgn-use")).toEqual({ status: "needs_connect", problem: null });
 });
 
-test("a sign-in legacy itself had signed out is not resumed on open", async () => {
-  const s = await setup();
-  await s.connect("sgn-lend");
-  await s.w.q("insert into cutover.report (workspace_id, kind, ref, why, stage) values ($1, 'connection', 'sgn-lend/default', 'legacy itself had it signed out (expired): carried as it was; connect it again', 'tail')", [s.w.ws]);
-  await s.w.q("update core.connections set status = 'needs_connect', problem = 'legacy itself had it signed out: connect it again', unbound = false where workspace_id = $1 and name = any($2)", [s.w.ws, ["sgn-lend", "sgn-use"]]);
-  const before = s.v.stats.refresh;
-  expect(await s.w.host.signin.resumeSignins()).toEqual({ resumed: [], retry: [] });
-  expect(s.v.stats.refresh).toBe(before);
-  expect(await s.status("sgn-lend")).toEqual({ status: "needs_connect", problem: "legacy itself had it signed out: connect it again" });
-  expect(await s.status("sgn-use")).toEqual({ status: "needs_connect", problem: "legacy itself had it signed out: connect it again" });
-});
-
 test("a sign-in started before the upgrade completes while its folded binding still names the same destination", async () => {
   const s = await setup();
   const { back } = await s.authorize("sgn-lend");

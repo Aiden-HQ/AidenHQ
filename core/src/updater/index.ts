@@ -6,7 +6,6 @@ export { Restart, Uncertain, archKey, repair, replaceBinary, resume, runUpgrade,
 export { Alert, Busy, STATE_DIR, cutoverStore, fileStore, withLock, withLockWait, type Fs, type Incident, type StateStore } from "./state.ts";
 export { HEADER, INTERNAL_NETWORK, PROJECT, Paths, UID, masterKeyFile, adaptersOf, appsNodeSites, originOf, provisionPlan, renderCompose, withoutFront, type AppPort, type Exposure, type Front } from "./compose.ts";
 export { renderFrontCaddy } from "./caddy.ts";
-export { adapterLine, adapterPlans } from "./adapters-plan.ts";
 export { CI_NET_ENV, CommandFailed, dockerHost, exec, failure, reason, restorableRoles, ROLES_SQL, type DockerHostOpts, type Exec, type Result } from "./host.ts";
 export { buildCacheCeilingGb, mergeDaemon } from "./daemon.ts";
 export { ancestorSshSession, applyExposure, applyRoutes, chooseDefault, exposureStore, joinWithVaultKey, recoverExposure, retiredMode, sshTunnel, switchExposure, syncFirewall, type ExposureOps, type Switch } from "./exposure.ts";
@@ -21,8 +20,6 @@ export { diskUsage, inspected, reclaim, stoppedFor, type Level, type ReclaimDeps
 export { ensureGrafanaToken } from "./grafana-token.ts";
 export { TEXTFILE_VOLUME, renderContainers, textfileDir, writeTextfile, writeHostMetrics, type ContainerExits } from "./host-metrics.ts";
 export { Connections, CutoverState, KEPT_UNITS, LEGACY_UNITS, checkedProblems, cutoverResume, isLegacyUnit, unknownUnits, ciRunnerCounts, ciRunnersValue, type LegacyContainer, type LegacyUnit, type Resume } from "./decide-cutover.ts";
-export { CLAIMED_MS, DRAIN_MS, afterGood, cutover, cutoverCli, cutoverDryRun, type CutoverDeps } from "./cutover.ts";
-export { cutoverCore, cutoverPaths, type CoreSide, type CoreSideDeps } from "./cutover-core.ts";
 export { PC_RESET_SH, hasWarehouse, isWarehouse, legacyHost, type LegacyHost, type Leftovers, type LegacyRecord } from "./legacy-host.ts";
 export { LegacyReclaim, ROLLBACK_WINDOW_MS, decideLegacyReclaim, reclaimLegacy, windowEnd } from "./legacy-reclaim.ts";
 export { appendInstallLog, INSTALL_LOG, install, type InstallDeps, type InstallFlags } from "./install.ts";
@@ -32,7 +29,6 @@ export { updateRequest, updateWorker, type WorkerDeps } from "./update-cli.ts";
 export { serviceRestart } from "./module-restart.ts";
 export { seedFiles } from "./seed.ts";
 export { moduleVolume, volumeOwners } from "./module-services.ts";
-export { carryServices, servicePlans } from "./services-carry.ts";
 export { aptUpdate, hostSetup } from "./setup.ts";
 export { TRUSTED_WEB, freeTailscalePort, trustedOf } from "./trusted-web.ts";
 export { checkPhases, routeWatch } from "./overdue.ts";

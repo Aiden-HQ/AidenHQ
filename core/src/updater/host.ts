@@ -374,20 +374,11 @@ const PACKAGES_BUSY_MS = 5_000;
 /** A package run that failed is retried by the idle pass after this long, so an apt outage is not hammered every minute. */
 const PACKAGES_RETRY_MS = 60 * 60_000;
 
-/** The old vault's last cutover outcome, which `secrets.prom` publishes: the updater's host-metrics loop reads it, so a live
- *  check needs no host shell. */
+/** The old vault's last cutover outcome, for an operator reading the host. */
 const SecretsCutoverState = z.object({ state: z.enum(["running", "complete", "failed", "none"]), detail: z.string(), at: z.number() });
 export type SecretsCutoverState = z.infer<typeof SecretsCutoverState>;
 /** Where `tidySecrets` records its outcome. */
 export const secretsCutoverFile = (paths: Pick<Paths, "opt">) => join(paths.opt, "secrets-cutover.json");
-export function readSecretsCutover(path: string): SecretsCutoverState | null {
-  try {
-    return SecretsCutoverState.parse(JSON.parse(readFileSync(path, "utf8")));
-  } catch {
-    return null;
-  }
-}
-
 const Services = z.object({ services: z.object({ kernel: z.object({ image: z.string(), environment: z.object({ AIDENHQ_RELEASE: z.string() }) }) }) });
 
 /** The Host, plus `installProfiles` (what `up` does first), which the worker-boundary test calls on its own. */

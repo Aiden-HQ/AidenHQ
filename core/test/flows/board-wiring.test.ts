@@ -124,7 +124,11 @@ test("an imported write opens by the legacy record's id as well as its own", asy
   await x.settled(task);
   const id = WriteId.parse(randomUUID());
   const args = { text: "hello" };
-  await x.tx((w) => x.core.writes.importWrite(w.tx, w.ws, { id, legacy: "pc-write-7", agent, task, request: { kind: "request", call: { connection: "chat", tool: "send", args }, account: undefined, args, rendered: undefined, digest: writeDigest({ connection: "chat", tool: "send", account: undefined, args }), signed: null }, effectKey: "k1", authority: "owner", state: "delivered", outcome: "sent", at: new Date() }));
+  await x.q(
+    `insert into core.writes (id, workspace_id, task_id, agent_id, origin, connection, tool, args, digest, effect_key, authority, state, outcome)
+     values ($1, $2, $3, $4, '{"kind":"import","legacy":"pc-write-7"}', 'chat', 'send', $5, $6, 'k1', 'owner', 'delivered', '"sent"')`,
+    [id, x.ws, task, agent, JSON.stringify(args), writeDigest({ connection: "chat", tool: "send", account: undefined, args })],
+  );
   const own = await x.call("GET", "/api/writes/:id", { params: { id } });
   expect(own.status).toBe(200);
   const legacy = await x.call("GET", "/api/writes/:id", { params: { id: "pc-write-7" } });

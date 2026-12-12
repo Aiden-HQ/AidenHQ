@@ -12,8 +12,6 @@
 //   restore [--password-stdin] <folder>        restore a backup from another server, opened with the owner's password or recovery code
 //   reconcile                                  hosted (Kubernetes): ask the running host for one pass to the release the platform names (exit 0 once it is settled)
 //   selftest [--dir <state dir>]               parse state.json and print the manifest format this binary reads
-//   cutover --legacy-root <dir> --release <core-…> [--connections <file>] [--owner <email>] [--rollback] [--dry-run]
-//                                              move a legacy install onto the new core, or resume or roll back one
 import { z } from "zod";
 import { FORMAT, STATE_DIR, fileStore } from "../src/updater/index.ts";
 
@@ -25,29 +23,11 @@ const flag = (name: string) => {
   if (!v || v.startsWith("--")) throw new Error(`${name} needs a value`);
   return v;
 };
-const usage = "usage: aidenhq-updater install | serve | reconcile | link | reset <email> | status | update <release> | update --build <sha> | restore-dump | backup [--password-stdin] | restore [--password-stdin] <folder> | selftest [--dir <state dir>] | cutover --legacy-root <dir> --release <core-…> [--connections <file>] [--owner <email>] [--rollback] [--dry-run]";
+const usage = "usage: aidenhq-updater install | serve | reconcile | link | reset <email> | status | update <release> | update --build <sha> | restore-dump | backup [--password-stdin] | restore [--password-stdin] <folder> | selftest [--dir <state dir>]";
 
 if (cmd === "selftest") {
   await fileStore(flag("--dir") ?? STATE_DIR).read();
   console.log(`aidenhq-updater format ${FORMAT}`);
-} else if (cmd === "cutover") {
-  const { cutoverCli } = await import("../src/updater/index.ts");
-  const root = flag("--legacy-root");
-  const release = flag("--release");
-  if (!root || !release) {
-    console.error(usage);
-    process.exit(2);
-  }
-  const owner = flag("--owner");
-  const { isAbsolute, resolve } = await import("node:path");
-  const given = flag("--connections");
-  // Made absolute as written (no `..` collapsed before a symlink is followed).
-  const connections = given && !isAbsolute(given) ? `${process.cwd()}/${given}` : given;
-  // Its children run as legacy's owner (`runuser`), who may not enter the operator's directory (root's home): there `find` exits 1
-  // and the vault listing was dropped (cutover rehearsal, 2026-12-07). Paths are resolved first, then the verb works from `/`.
-  const legacyRoot = resolve(root);
-  process.chdir("/");
-  process.exit(await cutoverCli({ root: legacyRoot, release, ...(owner ? { owner } : {}), ...(connections ? { connections } : {}), rollback: args.includes("--rollback"), dryRun: args.includes("--dry-run") }));
 } else if (cmd === "install") {
   const { install } = await import("../src/updater/install.ts");
   const { wire } = await import("../src/updater/wire.ts");

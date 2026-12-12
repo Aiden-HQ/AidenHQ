@@ -49,26 +49,6 @@ export type ToolAttempt = AttemptRef & {
 };
 // `channel`: the owner's own button on an owner channel (Telegram), which the kernel accepts only from an event it verified as the attested owner's.
 export type Decider = { user: UserId } | { device: string } | { channel: string };
-/**
- * A legacy record as a write (E8-1). `holder`: the self-task that holds it (it runs the resume, and holds the decision or
- * delivery wait); `task` and `agent` are the legacy task and its agent, whose assignment still gates the send.
- * `legacyRequest`: what the owner approved, kept so a card and the report can show it.
- */
-export type ImportedWrite = {
-  id: WriteId;
-  legacy: string;
-  agent: AgentId;
-  task: TaskId;
-  holder?: TaskId;
-  request: Request;
-  effectKey: string;
-  authority: Authority;
-  state: "intent" | "awaiting_decision" | "unknown" | "delivered" | "failed" | "refused" | "cancelled";
-  decision?: { id: string; state: "pending" | "approved" | "rejected" | "expired" | "cancelled"; decidedBy?: unknown; via?: string; reason?: string; expiresAt: Date; originKey: string };
-  outcome?: unknown;
-  legacyRequest?: Record<string, unknown>;
-  at: Date;
-};
 
 // Longer than any vendor call: a `sending` claim untouched this long has no live sender.
 const ABANDONED_MS = 15 * 60_000;
@@ -128,8 +108,6 @@ const Resumable = z.discriminatedUnion("kind", [
   Refused,
   z.object({ kind: z.literal("done"), result: z.unknown() }),
   z.object({ kind: z.literal("go"), access: z.string(), review: z.string(), rule: z.string().optional(), signs: z.string().nullable() }),
-  // An imported write the legacy reviewer had not yet decided: the AI reads it now, as for any write without an attempt.
-  z.object({ kind: z.literal("review"), access: z.string(), review: z.string(), rule: z.string().optional(), signs: z.string().nullable() }),
 ]);
 const ToolResultOut = ToolResultRow.or(Refused);
 const Verdict = z.object({ decision: z.enum(["approve", "escalate", "reject"]), reason: z.string() });
@@ -629,13 +607,6 @@ export function createWrites(d: WriteDeps) {
       if (w.wait_task && w.wait_task !== ref.task) return refuse("stale_authority", "a self-task holds this write");
       const approval = await approvalOf(tx, a.ws, w);
       const approved = approval?.state === "approved";
-      // An imported write is sent only while its legacy task still holds it and any carried approval is still in date,
-      // checked under the claim, not only when the resume began.
-      if (w.origin?.kind === "import") {
-        const own = await tx.query(`select 1 from core.tasks where workspace_id = $1 and id = $2 and assignee_agent_id = $3 and ${OPEN_TASK()} for share`, [a.ws, w.task_id, w.agent_id]);
-        if (!own.rowCount) return refuse("stale_authority", "the task this write was approved on has been reassigned or closed");
-        if (approved && approval.lapsed) return refuse("stale_authority", "the approval carried from before the cutover has expired");
-      }
       const v = await d.authorize(tx, ref, { connection: w.connection, tool: w.tool, args: w.args });
       if (v.kind === "refused") return v;
       if (!sameRules(v, f)) return changed();
@@ -691,91 +662,26 @@ export function createWrites(d: WriteDeps) {
           store.tx(async (tx): Promise<z.infer<typeof Resumable>> => {
             await lockTask(tx, ref.ws, ref.task);
             const w = await loadWrite(tx, a.ws, id);
-            const imported = w.origin?.kind === "import";
             // Held by a self-task, or by this attempt itself (one the owned loop left suspended on the write's decision).
             const own = w.wait_task === null && w.attempt_id === ref.attempt && w.task_id === ref.task;
-            if ((w.wait_task !== ref.task && !own) || (!w.rules && !imported)) return refuse("not_held", "this task does not hold that write");
-            // An imported write the owner already settled (a resolved delivery) reports its result without any permission to send.
-            if (imported && !["intent", "awaiting_decision", "sending", "unknown"].includes(w.state)) return { kind: "done", result: result(w) };
-            if (imported && w.agent_id !== ref.agent) return refuse("stale_authority", "the self-task no longer belongs to the agent this write was approved for");
+            if ((w.wait_task !== ref.task && !own) || !w.rules) return refuse("not_held", "this task does not hold that write");
             // Authorized before anything about the write is returned, and under the rules it was recorded by.
             const v = await d.authorize(tx, ref, { connection: w.connection, tool: w.tool, args: w.args });
             if (v.kind === "refused") return v;
-            if (w.rules && !sameRules(v, w.rules)) return changed();
-            // An imported write's authority is its legacy task's: reassigned or closed since, the self-task is no authority.
-            if (imported) {
-              const own = await tx.query(`select 1 from core.tasks where workspace_id = $1 and id = $2 and assignee_agent_id = $3 and ${OPEN_TASK()}`, [a.ws, w.task_id, w.agent_id]);
-              if (!own.rowCount) return refuse("stale_authority", "the task this write was approved on has been reassigned or closed");
-            }
+            if (!sameRules(v, w.rules)) return changed();
             const approval = await approvalOf(tx, a.ws, w);
             if (approval?.state === "pending") return refuse("awaiting_owner", "the owner has not decided on this write yet");
             if (w.state === "sending") return refuse("in_flight", "this write is being sent right now");
             if (w.state !== "intent") return { kind: "done", result: result(w) };
-            if (approval?.state !== "approved") {
-              const unreviewed = imported && w.origin?.request?.plan === "review" && !approval;
-              if (!unreviewed) return refuse("not_approved", "the owner has not approved this write");
-              return { kind: "review", ...(w.rules ?? { access: v.access, review: v.review, ...(v.rule ? { rule: v.rule } : {}), signs: v.signs }) };
-            }
-            // A carried approval keeps its original deadline: past it, the owner is asked again on the same request.
-            if (imported && approval.lapsed) {
-              const reopened = await tx.query(
-                "update core.decisions set state = 'pending', decided_by = null, via = null, expires_at = now() + make_interval(secs => $3) where workspace_id = $1 and id = $2 and state = 'approved' and expires_at <= now()",
-                [a.ws, approval.id, d.decisionExpiry],
-              );
-              if (!reopened.rowCount) return refuse("conflict", "the carried approval moved while it was being reopened");
-              await ask(tx, a.ws, w, { decision: approval.id, task: a.task, origKey: approval.origin_key, actor: agent, waits: { kind: "hold" }, row: { kind: "reopened" } });
-              return refuse("expired", "the approval carried from before the cutover expired: the owner is asked again");
-            }
-            return { kind: "go", ...(w.rules ?? { access: v.access, review: v.review, ...(v.rule ? { rule: v.rule } : {}), signs: v.signs }) };
+            if (approval?.state !== "approved") return refuse("not_approved", "the owner has not approved this write");
+            return { kind: "go", ...w.rules };
           }),
         ),
       );
       if (f.kind === "refused") return f;
       if (f.kind === "done") return ToolResultRow.parse(f.result);
-      if (f.kind === "review") {
-        // The write itself, its task's words and the legacy reviewer's reason: what the reviewer reads for an imported write.
-        const said = Verdict.parse(
-          await a.step(`${name}:review`, () =>
-            store.tx(async (tx) => {
-              const w = await loadWrite(tx, a.ws, id);
-              const t = await tx.query("select title, body from core.tasks where workspace_id = $1 and id = $2", [a.ws, w.task_id]);
-              const reason = w.origin?.request?.reviewReason;
-              // The request thread the write came from, each line from its own author with its own authority.
-              const thread = await tx.query("select author, authority, body from core.comments where workspace_id = $1 and task_id = $2 order by at desc limit 20", [a.ws, w.task_id]);
-              return { w, task: t.rows[0], reason, thread: thread.rows.reverse().map((c) => ({ sender: Actor.parse(c.author), authority: Authority.parse(c.authority), body: { kind: "comment", body: String(c.body) } })) };
-            }).then(({ w, task, reason, thread }) =>
-              d.review({ write: recordOf(w), authority: w.authority, inputs: [{ sender: { kind: "system" }, authority: w.authority, body: { kind: "import.review", task, ...(reason ? { legacyReason: reason } : {}) } }, ...thread], ref }),
-            ),
-          ),
-        );
-        if (said.decision !== "approve") {
-          const outcome = await a.step(`${name}:${said.decision}`, () =>
-            store.tx(async (tx): Promise<ToolResult> => {
-              await lockTask(tx, a.ws, a.task);
-              if (!(await holds(tx, ref))) return refuse("stale_authority", "this attempt no longer holds the task");
-              const w = await loadWrite(tx, a.ws, id);
-              if (w.state !== "intent") return result(w);
-              if (said.decision === "reject") {
-                await move(tx, a.ws, w, { kind: "refuse" }, agent, said.reason);
-                return { kind: "refused", code: "rejected", why: said.reason };
-              }
-              await ask(tx, a.ws, w, { decision: randomUUID(), task: a.task, origKey: a.origKey, actor: agent, waits: { kind: "hold" }, row: { kind: "new", reason: said.reason } });
-              return refuse("awaiting_owner", said.reason);
-            }),
-          );
-          return ToolResultOut.parse(outcome);
-        }
-      }
-      let out = await a.step(`${name}:effect`, () => send(a.ws, id, agent, recheck(f, false), a.attempt));
-      if (out.kind === "decision") {
-        // Only an imported write that never had an owner decision can be held by the current autonomy here (an AI approval
-        // under a stricter setting): the self-task's run waits for the owner like any run, then sends.
-        if (f.kind !== "review") throw new Error(`write ${id} was escalated again after the owner approved it`);
-        const go = await decided(`${name}:gate`, out.id);
-        if (go !== "go") return go;
-        out = await a.step(`${name}:effect:approved`, () => send(a.ws, id, agent, recheck(f, false), a.attempt));
-        if (out.kind === "decision") throw new Error(`write ${id} was escalated again after the owner approved it`);
-      }
+      const out = await a.step(`${name}:effect`, () => send(a.ws, id, agent, recheck(f, false), a.attempt));
+      if (out.kind === "decision") throw new Error(`write ${id} was escalated again after the owner approved it`);
       if (out.kind !== "unknown") return out;
       return unproven(name, id);
     }
@@ -809,43 +715,6 @@ export function createWrites(d: WriteDeps) {
       if (out.kind !== "unknown") return out;
       return unproven(name, f.id);
     };
-  }
-
-  // E8-1: what an imported write is recorded under: the request exactly as a live intent builds it (prepared, signed and
-  // rendered by the ports, outside any transaction), so the digest an owner decides on is the digest the resume sends.
-  // `args` keep the legacy text, which already ends with the agent's signature; `signText` leaves such text alone.
-  async function prepareImported(ws: WorkspaceId, c: { connection: string; tool: string; args: unknown; agentName: string }): Promise<Request | Refusal> {
-    const tool = await store.pool.query("select signs from core.tools where workspace_id = $1 and connection = $2 and tool = $3", [ws, c.connection, c.tool]);
-    if (!tool.rows[0]) return refuse("unknown_tool", `the new core has no tool ${c.connection}.${c.tool}`);
-    return request(ws, undefined, { connection: c.connection, tool: c.tool, args: c.args }, z.string().nullable().parse(tool.rows[0].signs), c.agentName);
-  }
-
-  // E8-1: one legacy record as a write on its own row, with the decision it carried. Nothing here sends, enqueues or
-  // appends an event: history never acts. `id` is chosen by the caller so the self-task that holds the write can name it.
-  async function importWrite(tx: Tx, ws: WorkspaceId, w: ImportedWrite): Promise<WriteId> {
-    const r = w.request;
-    const ins = await tx.query(
-      `insert into core.writes (id, workspace_id, attempt_id, task_id, agent_id, origin, connection, tool, account, args, rendered, digest, effect_key, authority, state, outcome, signed, wait_task, created_at, updated_at)
-       values ($1, $2, null, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $18) on conflict (workspace_id, effect_key) do nothing returning id`,
-      [
-        w.id, ws, w.task, w.agent, JSON.stringify({ kind: "import", legacy: w.legacy, request: w.legacyRequest ?? {} }), r.call.connection, r.call.tool, r.account ?? null, JSON.stringify(r.args),
-        r.rendered === undefined ? null : JSON.stringify(r.rendered), r.digest, w.effectKey, w.authority, w.state, w.outcome === undefined ? null : JSON.stringify(w.outcome),
-        r.signed ? JSON.stringify(r.signed) : null, w.holder ?? null, w.at,
-      ],
-    );
-    if (!ins.rows[0]) {
-      const { rows } = await tx.query("select id from core.writes where workspace_id = $1 and effect_key = $2", [ws, w.effectKey]);
-      return WriteId.parse(rows[0]?.id);
-    }
-    if (w.decision) {
-      const dec = w.decision;
-      await tx.query(
-        `insert into core.decisions (workspace_id, id, task_id, write_id, origin_key, digest, state, decided_by, via, reason, expires_at)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
-        [ws, dec.id, w.holder ?? w.task, w.id, dec.originKey, r.digest, dec.state, dec.decidedBy ? JSON.stringify(dec.decidedBy) : null, dec.via ?? null, dec.reason ?? null, dec.expiresAt],
-      );
-    }
-    return WriteId.parse(ins.rows[0].id);
   }
 
   // A write with no attempt: the same record, executor and effect key, once per key; no review hook.
@@ -1029,13 +898,13 @@ export function createWrites(d: WriteDeps) {
 
   // A write whose delivery is unknown becomes `delivered` or `failed`, by the owner's word or by proof (`settleUnknown`). Sending
   // again is a new write, never this one replayed. Returns the self-task holding the write, and the run's key when an earlier kernel's run waits.
-  async function resolve(tx: Tx, ws: WorkspaceId, id: string, outcome: "delivered" | "failed", actor: Actor, detail: unknown): Promise<{ task: TaskId | null; waitTask: TaskId | null; origKey: string | null; imported: string | null; connection: string } | Refusal> {
+  async function resolve(tx: Tx, ws: WorkspaceId, id: string, outcome: "delivered" | "failed", actor: Actor, detail: unknown): Promise<{ task: TaskId | null; waitTask: TaskId | null; origKey: string | null; connection: string } | Refusal> {
     // The write's task, then the self-task holding the write: parent before child, as closing a parent locks.
     const of = await tx.query("select task_id, wait_task from core.writes where workspace_id = $1 and id = $2", [ws, id]);
     if (of.rows[0]?.task_id) await lockTask(tx, ws, TaskId.parse(of.rows[0].task_id));
     if (of.rows[0]?.wait_task) await lockTask(tx, ws, TaskId.parse(of.rows[0].wait_task));
     const { rows } = await tx.query(
-      `select w.task_id, w.wait_task, i.origin_key, w.origin, w.connection, w.tool from core.writes w
+      `select w.task_id, w.wait_task, i.origin_key, w.connection from core.writes w
        left join core.attempts a on a.workspace_id = w.workspace_id and a.id = w.attempt_id
        left join core.work_items i on i.workspace_id = a.workspace_id and i.id = a.work_item
        where w.workspace_id = $1 and w.id = $2 and w.state = 'unknown' for update of w`,
@@ -1045,20 +914,18 @@ export function createWrites(d: WriteDeps) {
     const task = TaskId.nullable().parse(rows[0].task_id);
     const waitTask = TaskId.nullable().parse(rows[0].wait_task);
     const origKey = z.string().nullable().parse(rows[0].origin_key);
-    const origin = z.object({ kind: z.string() }).safeParse(rows[0].origin);
     await move(tx, ws, { id, state: "unknown", task_id: task }, { kind: "resolved", outcome }, actor, detail);
     await event(tx, ws, "delivery.resolved", id, actor, task, { outcome });
     return {
       task,
       waitTask,
       origKey,
-      imported: task && origin.success && origin.data.kind === "import" ? `${z.string().parse(rows[0].connection)}.${z.string().parse(rows[0].tool)} (write ${id.slice(0, 8)})` : null,
       connection: z.string().parse(rows[0].connection),
     };
   }
 
   // The one place an unknown write's settled outcome reaches whoever waits on it, whoever settled it (the owner's word or a module's
-  // proof): the typed wait on the write (once), a run's own wait, or an imported write's task.
+  // proof): the typed wait on the write (once) or a run's own wait.
   async function deliver(tx: Tx, ws: WorkspaceId, id: string, r: Exclude<Awaited<ReturnType<typeof resolve>>, Refusal>, outcome: "delivered" | "failed", actor: Actor): Promise<void> {
     await d.taskWaits.end(tx, ws, { source: WRITES_SOURCE, key: deliveryKey(id), outcome: outcome === "delivered" ? "delivered: the write reached its target" : "failed: the write did not reach its target, and nothing was sent again" });
     // A write a self-task holds is that task's to report.
@@ -1069,14 +936,6 @@ export function createWrites(d: WriteDeps) {
       await d.taskWaits.resumed(tx, ws, r.task, waitName(r.origKey, "delivery", id), { outcome });
       await d.engine.signal(tx, waitName(r.origKey, "delivery", id), { outcome });
       await d.engine.signal(tx, waitName(r.origKey, "delivery", `${id}:escalated`), { outcome });
-    }
-    // An imported write has no run to resume: report the owner's outcome on its original task, as its retired self-task did.
-    else if (r.task && r.imported) {
-      await d.taskWaits.report(tx, ws, r.task, {
-        body: outcome === "delivered" ? `A write from before the cutover has finished: ${r.imported}. It was sent.` : `A write from before the cutover has finished: ${r.imported}. It was not sent: the owner confirmed it did not arrive.`,
-        by: actor,
-        key: `delivery:${id}:report`,
-      });
     }
   }
 
@@ -1118,7 +977,7 @@ export function createWrites(d: WriteDeps) {
   async function proveUnknowns(): Promise<void> {
     const { rows } = await store.pool.query(
       `select w.workspace_id, w.id from core.writes w
-       where w.state = 'unknown' and coalesce(w.origin->>'kind', '') <> 'import'
+       where w.state = 'unknown'
          and (w.proved_at is null
            or (w.proved_at < now() - make_interval(secs => $1) and exists (
                 select 1 from core.fact_waits f join core.tasks t on t.workspace_id = f.workspace_id and t.id = f.task_id
@@ -1142,20 +1001,6 @@ export function createWrites(d: WriteDeps) {
   async function settleUnknown(tx: Tx, ws: WorkspaceId, id: string, outcome: "delivered" | "failed", proof: string): Promise<{ waitTask: TaskId | null } | Refusal> {
     const r = await resolve(tx, ws, id, outcome, { kind: "system" }, outcome === "delivered" ? { resolvedBy: "proof", proof } : proof);
     return "kind" in r ? r : { waitTask: r.waitTask };
-  }
-
-  // K97: an imported write still waiting to be sent (never claimed, so never sent) is settled at the upgrade that retires the
-  // cutover's resume path: its pending decision is cancelled and it is cancelled (asked about) or refused (an intent). The caller
-  // holds its tasks' locks. Null: it is no longer pending. Goes with the cutover.
-  async function retireImported(tx: Tx, ws: WorkspaceId, id: string): Promise<{ task: TaskId | null; holder: TaskId | null; call: string } | null> {
-    const w = await loadWrite(tx, ws, id);
-    if (w.origin?.kind !== "import" || (w.state !== "intent" && w.state !== "awaiting_decision")) return null;
-    const system: Actor = { kind: "system" };
-    const pending = await tx.query("update core.decisions set state = 'cancelled' where workspace_id = $1 and write_id = $2 and state = 'pending' returning id, task_id", [ws, id]);
-    if (w.state === "awaiting_decision") await move(tx, ws, w, { kind: "decided", decision: "cancelled" }, system);
-    else await move(tx, ws, w, { kind: "refuse" }, system, "not sent: a write carried from before the cutover that never went out");
-    for (const r of pending.rows) await event(tx, ws, "decision.cancelled", String(r.id), system, TaskId.parse(r.task_id), { write: id });
-    return { task: w.task_id, holder: w.wait_task, call: `${w.connection}.${w.tool}` };
   }
 
   // An attempt's write left in `intent` (its review never ran or never answered: the run ended, the kernel restarted) is refused
@@ -1217,6 +1062,6 @@ export function createWrites(d: WriteDeps) {
     }
   }
 
-  return { toolStep, systemWrite, systemResume, ownerWrite, ownerWriteOnce, moduleWrite, decide, resolveUnknown, settleUnknown, reconcileSends, proveUnknown, proveUnknowns, prepareImported, importWrite, retireImported };
+  return { toolStep, systemWrite, systemResume, ownerWrite, ownerWriteOnce, moduleWrite, decide, resolveUnknown, settleUnknown, reconcileSends, proveUnknown, proveUnknowns };
 }
 export type Writes = ReturnType<typeof createWrites>;

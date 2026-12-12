@@ -44,7 +44,7 @@ test("a problem is filed once on the repository the release came from; before an
   const notices = async () => (await h.q("select 1 from events.log where kind = 'notice.owner'")).length;
   await opened(owner);
   let now = new Date();
-  const check = upgradeProblems({ store: h.core.store, ws: h.ws, owner: ownerNotice(h.core.store, h.ws, "info"), decl: () => undefined, repo: () => "upstream-org/product", now: () => now });
+  const check = upgradeProblems({ store: h.core.store, ws: h.ws, owner: ownerNotice(h.core.store, h.ws, "info"), repo: () => "upstream-org/product", now: () => now });
   // The owner's own product repo is elsewhere: upgrade reports never go there.
   await g.setting("github_product_repo", "owner-org/fork");
   // No release has settled yet, so where it came from is unknown: the tool refuses, and past the wait the owner gets the link.
@@ -99,15 +99,7 @@ test("with no filer the owner gets each problem once as a link, and nothing publ
        ($1, 'chat', 'official', 'd', 'loaded', null)`,
     [w.ws],
   );
-  await owner(
-    `insert into cutover.report (workspace_id, kind, ref, why, stage) values
-       ($1, 'setting', 'chat_mode', 'chat_mode: must match ^x$ (was "acme-private" for ada@acme.test)', 'final'),
-       ($1, 'setting', 'acme_private_key', 'no module declares this setting in the new core: not carried', 'final'),
-       ($1, 'setting', 'timezone', 'a host setting: the cutover verb carries the host''s own configuration', 'final'),
-       ($1, 'grant', 'ledger:acme-private', 'refused: beyond what acme-private allows this agent', 'final'),
-       ($1, 'account', 'ada@acme.test:credential', 'dropped: not carried', 'final')`,
-    [w.ws],
-  );
+
   await owner("insert into core.connections (workspace_id, name, module, transport, status, last_ok_at) values ($1, 'chat', 'chat', '{}', 'needs_connect', now() - interval '2 hours')", [w.ws]);
   // An optional extra that stopped is the fleet's, never the owner's: no page and no upgrade problem for it.
   await owner("update events.log set at = now() - interval '2 hours' where source_id = 'extra:x'");
@@ -115,15 +107,12 @@ test("with no filer the owner gets each problem once as a link, and nothing publ
   let now = new Date();
   // Settings the catalog left out are a problem, never a refusal: an official module's are filed, a local one's only counted.
   const declErrors = () => [{ module: "chat", why: "chat_mode is declared by both acme-ledger and chat", others: ["acme-ledger"] }, { module: "acme-ledger", why: "acme_private_key looks like a secret" }];
-  const check = upgradeProblems({ store: w.core.store, ws: w.ws, owner: ownerNotice(w.core.store, w.ws, "info"), decl: (k) => (k === "chat_mode" ? "chat" : undefined), declErrors, repo: () => "Aiden-HQ/AidenHQ", now: () => now });
+  const check = upgradeProblems({ store: w.core.store, ws: w.ws, owner: ownerNotice(w.core.store, w.ws, "info"), declErrors, repo: () => "Aiden-HQ/AidenHQ", now: () => now });
   await check.run(RELEASE, PRODUCT);
   const problems = (await w.q("select body from events.log where kind = 'upgrade.problem' order by source_id")).map((r) => r.body as { fingerprint: string });
   expect(problems.map((p) => p.fingerprint).sort()).toEqual([
     "product-bug:upgrade-connection-chat",
-    "product-bug:upgrade-grant-local",
     "product-bug:upgrade-module-kit",
-    "product-bug:upgrade-setting-chat",
-    "product-bug:upgrade-setting-undeclared",
     "product-bug:upgrade-settings-chat",
     "product-bug:upgrade-settings-local",
   ]);
@@ -199,7 +188,7 @@ test("a sign-in lost after an update pages the owner once, as its lender, unless
     [w.ws],
   );
   let now = new Date(Date.now() + 31 * MIN);
-  const check = upgradeProblems({ store: w.core.store, ws: w.ws, owner: ownerNotice(w.core.store, w.ws, "info"), decl: () => undefined, repo: () => "Aiden-HQ/AidenHQ", now: () => now });
+  const check = upgradeProblems({ store: w.core.store, ws: w.ws, owner: ownerNotice(w.core.store, w.ws, "info"), repo: () => "Aiden-HQ/AidenHQ", now: () => now });
   const alerts = async () => (await w.q("select body from events.log where kind = 'notice.owner' and source = 'core' and body->>'kind' = 'alert'")).map((r) => r.body);
   await check.run(RELEASE, PRODUCT);
   // Every lost connection is still a problem to file; the owner is paged once, for the sign-in they must redo.
