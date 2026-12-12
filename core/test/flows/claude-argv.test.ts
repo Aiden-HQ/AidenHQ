@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { AgentSessionSpec, type CodeSessionSpec } from "../../launcher/protocol.ts";
+import { AgentSessionSpec } from "../../launcher/protocol.ts";
 import { capScript, PKG_CACHE_VOLUME, runArgs, TRIM_SCRIPT } from "../../launcher/kinds.ts";
 import { claude, claudeArgv, claudeEnv, claudeStep } from "../../image/runner/harness-claude.ts";
 import { planPause } from "../../src/sandbox/index.ts";
@@ -13,7 +13,7 @@ const tmp = mkdtempSync(join(tmpdir(), "claude-harness-"));
 afterAll(() => rmSync(tmp, { recursive: true, force: true }));
 
 test("the claude harness runs in bypass mode as root too, and reaches only the kernel's gateway with the box token", () => {
-  const env = claudeEnv({ PATH: "/bin" }, { kernelUrl: "http://k:8200" } as CodeSessionSpec, "/s", "tok");
+  const env = claudeEnv({ PATH: "/bin" }, { kernelUrl: "http://k:8200" } as AgentSessionSpec, "/s", "tok");
   expect(env).toMatchObject({ IS_SANDBOX: "1", ANTHROPIC_BASE_URL: "http://k:8200/api", ANTHROPIC_AUTH_TOKEN: "tok", CLAUDE_CONFIG_DIR: "/s", PATH: "/bin", CLAUDE_CODE_DISABLE_FILE_MENTIONS: "1" });
 });
 
@@ -50,7 +50,7 @@ for (const l of [{ type: "system", subtype: "init", session_id: "s1" }, { type: 
   delete process.env.ANTHROPIC_API_KEY;
   delete process.env.CLAUDE_CODE_OAUTH_TOKEN;
   try {
-    const spec = { model: "m", effort: "high", kernelUrl: `http://127.0.0.1:${kernel.port}` } as CodeSessionSpec;
+    const spec = { model: "m", effort: "high", web: false, kernelUrl: `http://127.0.0.1:${kernel.port}` } as AgentSessionSpec;
     const r = await claude.run(spec, { workdir: tmp, stateDir: state, resume: null, prompt: "go", deadline: new Date(Date.now() + 30_000), token: TOKEN, abort: new AbortController().signal, progress() {}, log() {} });
     expect(r).toMatchObject({ exit: "done", final: "done", session: "s1" });
   } finally {
@@ -59,21 +59,23 @@ for (const l of [{ type: "system", subtype: "init", session_id: "s1" }, { type: 
   }
   expect(seen).toEqual([{ path: "/api/v1/messages", auth: `Bearer ${TOKEN}` }]);
   expect(JSON.parse(readFileSync(report, "utf8"))).toEqual({ ANTHROPIC_AUTH_TOKEN: TOKEN, ANTHROPIC_API_KEY: null, CLAUDE_CODE_OAUTH_TOKEN: null, CLAUDE_CODE_DISABLE_FILE_MENTIONS: "1", CLAUDE_CONFIG_DIR: state });
-  // A settings.json left in the config folder (the `user` source reads it) is gone before the turn.
+  // A settings.json left in the config folder is gone before the turn.
   expect(readdirSync(state)).not.toContain("settings.json");
   // The MCP config names the token by its variable; no file in the CLI's config folder holds it.
   for (const f of readdirSync(state, { recursive: true, withFileTypes: true }).filter((d) => d.isFile())) expect(readFileSync(join(f.parentPath, f.name), "utf8")).not.toContain(TOKEN);
 });
 
-// A session on the owner's plan (legacy engine-claude): the login folder is the CLI's config folder, no vendor or gateway variable
+// A run on the owner's plan (legacy engine-claude): the login folder is the CLI's config folder, no vendor or gateway variable
 // is set, so the unmodified CLI calls Anthropic itself on that login, held to the session's budget. Its reported cost and its own
 // error text come back for the kernel.
-test("a plan session runs the CLI on the mounted login, with no gateway, and reports its cost and error", async () => {
-  const spec = { model: "sonnet", effort: "medium", kernelUrl: "http://k:8200", plan: { budgetUsd: 5 } } as CodeSessionSpec;
-  const base = { PATH: "/bin", ANTHROPIC_API_KEY: "v", ANTHROPIC_BASE_URL: "http://x", CLAUDE_CODE_OAUTH_TOKEN: "v", OPENROUTER_API_KEY: "tok" };
+test("a plan run runs the CLI on the mounted login, with no gateway, and reports its cost and error", async () => {
+  const spec = { model: "sonnet", effort: "medium", web: false, kernelUrl: "http://k:8200", plan: { budgetUsd: 5 } } as AgentSessionSpec;
+  const base = { PATH: "/bin", ANTHROPIC_API_KEY: "v", ANTHROPIC_BASE_URL: "http://x", CLAUDE_CODE_OAUTH_TOKEN: "v", OPENROUTER_API_KEY: "vendor" };
   const env = claudeEnv(base, spec, "/s", "tok");
   expect(env).toMatchObject({ CLAUDE_CONFIG_DIR: "/claude-login", AIDENHQ_SANDBOX_TOKEN: "tok", CLAUDE_CODE_DISABLE_FILE_MENTIONS: "1", IS_SANDBOX: "1" });
-  for (const k of ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_OAUTH_TOKEN", "OPENROUTER_API_KEY"]) expect(env[k]).toBeUndefined();
+  for (const k of ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_OAUTH_TOKEN"]) expect(env[k]).toBeUndefined();
+  // Only the box token goes under OpenRouter's name (the run's shell tools read it), never the vendor key the base had.
+  expect(env.OPENROUTER_API_KEY).toBe("tok");
 
   const bin = join(tmp, "plan-bin"), login = join(tmp, "plan-login"), state = join(tmp, "plan-state"), report = join(tmp, "plan-report.json");
   for (const d of [bin, login, state]) mkdirSync(d);
@@ -136,21 +138,11 @@ const agentRun = (o: Partial<AgentSessionSpec> = {}): AgentSessionSpec =>
     models: ["sonnet"], skills: [], deadlineAt: new Date(Date.now() + 60_000).toISOString(), kernelUrl: "http://k:8200", plan: { budgetUsd: 5, billedUsd: 1.5 }, ...o,
   });
 
-// The CLI's argv, row by row (the one builder for code and agent sessions was diffed against the two it replaced over these rows). `flags`: the value after a flag;
-// `has`: substrings of the joined argv; `absent`: argv entries that must not appear.
-const code = { model: "m", effort: "high" } as CodeSessionSpec;
-const planCode = { model: "sonnet", effort: "medium", kernelUrl: "http://k:8200", plan: { budgetUsd: 5 } } as CodeSessionSpec;
+// The CLI's argv, row by row. `flags`: the value after a flag; `has`: substrings of the joined argv; `absent`: argv entries that must not appear.
 const home = { home: "/h", mcpConfig: "/h/mcp.json" };
-const ran = { home: "/s", mcpConfig: "/s/mcp.json", resume: null };
 const argvRows: { name: string; argv: string[]; head?: string[]; flags?: Record<string, string>; has?: string[]; absent?: string[]; tools?: string[]; toolsLack?: string }[] = [
-  { name: "the claude harness takes its prompt and steering as stream-json lines, echoed when consumed", argv: claudeArgv(code, { ...ran, resume: "sess-1" }), head: ["claude", "-p"], has: ["--input-format stream-json --output-format stream-json --replay-user-messages", "--resume sess-1"] },
-  // The agent's skills sit in CLAUDE_CONFIG_DIR/skills, which Claude Code lists only from the `user` setting source (claude-check.ts
-  // proves that against the pinned CLI); no project source, so the repo's own .claude settings are never read.
-  { name: "the claude harness reads the user setting source only, so its installed skills reach the model", argv: claudeArgv(code, ran), flags: { "--setting-sources": "user" } },
-  { name: "a plan session is held to its budget and loads its plugin", argv: claudeArgv(planCode, { ...ran, plugin: "/s/plugin" }), has: ["--max-budget-usd 5", "--plugin-dir /s/plugin"] },
-  { name: "a session without a plan has no budget flag", argv: claudeArgv({ ...planCode, plan: undefined } as CodeSessionSpec, ran), absent: ["--max-budget-usd"] },
-  // The shared login folder's settings are never read: no setting source on the plan.
-  { name: "a plan session reads no setting source", argv: claudeArgv(planCode, ran), has: ["--setting-sources  --tools"] },
+  { name: "the claude harness takes its prompt as a stream-json line", argv: claudeArgv(agentRun(), { ...home, resume: null }), head: ["claude", "-p"], has: ["--input-format stream-json --output-format stream-json"] },
+  { name: "a run without a plan has no budget flag", argv: claudeArgv({ ...agentRun(), plan: undefined }, { ...home, resume: null }), absent: ["--max-budget-usd"] },
   {
     name: "an agent's plan run: the handbook as the system prompt, its tools over MCP, held to its budget, resumed on its thread",
     argv: claudeArgv(agentRun(), { ...home, resume: "sess-1", plugin: "/h/plugin" }),

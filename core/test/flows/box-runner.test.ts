@@ -8,7 +8,7 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync,
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
-import { AgentSessionSpec, CodeSessionSpec, type ProgressFact, SessionResult, SessionSpec } from "../../launcher/protocol.ts";
+import { AgentSessionSpec, type ProgressFact, SessionResult, SessionSpec } from "../../launcher/protocol.ts";
 import { mcpReady, runAgent, type AgentRunOpts } from "../../image/runner/agent.ts";
 import { BundleUnavailable } from "../../image/runner/clone.ts";
 import { kernelInbox, kernelStream } from "../../image/runner/kernel.ts";
@@ -36,23 +36,15 @@ afterAll(() => {
 const env = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null", GIT_AUTHOR_NAME: "T", GIT_AUTHOR_EMAIL: "t@example.invalid", GIT_COMMITTER_NAME: "T", GIT_COMMITTER_EMAIL: "t@example.invalid" };
 const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8", env }).trim();
 
-const SHA = "0".repeat(40);
-const code = {
-  sandbox: "s1", repo: "acme/demo", branch: "agent/t1", base: SHA, also: [], prompt: "p", preamble: "", agent: "Engineer", harness: "codex", model: "m", effort: "high",
-  models: ["m"], skills: [], computer: {}, computerFrom: SHA, declared: [], deadlineAt: new Date(Date.now() + 60_000).toISOString(), kernelUrl: "http://k:8200",
-};
 const agentSpec = (o: Partial<AgentSessionSpec> = {}): AgentSessionSpec =>
   AgentSessionSpec.parse({
     sandbox: "a1", mode: "agent", prompt: "short", fullPrompt: "FULL", handbook: "# Handbook\n", fresh: false, web: true, repos: [], agent: "Aiden", harness: "codex",
     model: "m", effort: "high", models: ["m"], skills: [], deadlineAt: new Date(Date.now() + 60_000).toISOString(), kernelUrl: KERNEL, ...o,
   });
 
-test("a coding session's spec is today's, and an agent run's needs no repo", () => {
-  expect(SessionSpec.parse(code)).toEqual(CodeSessionSpec.parse(code));
-  expect(SessionSpec.safeParse({ ...code, repo: undefined }).success).toBe(false);
-  // An agent field on a coding session, or a repo on an agent run, is refused whole.
-  expect(SessionSpec.safeParse({ ...code, mode: "agent" }).success).toBe(false);
+test("an agent run's spec names its repos, never one repo", () => {
   expect(SessionSpec.safeParse({ ...agentSpec(), repo: "acme/demo" }).success).toBe(false);
+  expect(SessionSpec.safeParse({ ...agentSpec(), mode: undefined }).success).toBe(false);
   expect(SessionSpec.parse(agentSpec()).mode).toBe("agent");
   expect(SessionSpec.safeParse({ ...agentSpec(), harness: "claude" }).success).toBe(false);
   for (const bad of ["../x", "acme/..", "acme/.aidenhq", "acme"]) expect(SessionSpec.safeParse({ ...agentSpec(), repos: [bad] }).success).toBe(false);
@@ -63,10 +55,6 @@ test("an agent run's codex searches the web as its agent may and waits on its to
   expect(flags(agentSpec())).toContain('web_search="live"');
   expect(flags(agentSpec({ web: false }))).toContain('web_search="disabled"');
   expect(flags(agentSpec())).toEqual(expect.arrayContaining(["mcp_servers.aidenhq.tool_timeout_sec=600", "mcp_servers.aidenhq.startup_timeout_sec=20", 'mcp_servers.aidenhq.default_tools_approval_mode="approve"']));
-  // A coding session's codex is as it was.
-  const coding = flags(CodeSessionSpec.parse(code));
-  expect(coding).toContain('web_search="disabled"');
-  expect(coding.some((f) => f.includes("timeout_sec") || f.includes("approval_mode"))).toBe(false);
 });
 
 test("the codex catalog names the OpenRouter default alias and its argv points at it", () => {
@@ -145,7 +133,7 @@ test("the handbook lands as AGENTS.md on a reset home, and no planted link is fo
   const { harness, calls } = fakeHarness();
 
   const result = SessionResult.parse(await agentRun(agentSpec({ skills: ["s1"] }), b, harness));
-  expect(result).toMatchObject({ exit: "done", final: "said", base: "", head: null, commits: 0, evidence: [], checkpoint: 0 });
+  expect(result).toMatchObject({ exit: "done", final: "said" });
   expect(calls[0]).toMatchObject({ home, workdir: b.ws, handbook: "# Handbook\n" });
   expect(lstatSync(join(home, "AGENTS.md")).isSymbolicLink()).toBe(false);
   expect(readFileSync(join(b.ws, "target.md"), "utf8")).toBe("untouched\n");

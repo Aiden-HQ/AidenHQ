@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { checkPinDrift } from "../../src/lifecycle/index.ts";
 import { codePart } from "../../src/code/index.ts";
 import type { TaskId } from "../../src/kinds/index.ts";
-import { applyLibrary, changeRefusal, codeHostFor, codePush, filesOf, gitCache, LibraryArgs, launcherClient, localCodeHost, openPrFacts, proposalRefusal, routineModule } from "../../src/sandbox/index.ts";
+import { applyLibrary, changeRefusal, codeHostFor, codePush, filesOf, gitCache, LibraryArgs, localCodeHost, openPrFacts, proposalRefusal, routineModule } from "../../src/sandbox/index.ts";
 import { comment, createAgent, grant, type AttemptCtx, type IncidentPort } from "../../src/work/index.ts";
 import type { WriteRecord } from "../../src/writes/index.ts";
 import { world, type World } from "../fixture.ts";
@@ -171,7 +171,7 @@ async function rig(opts: { files?: Record<string, string>; review?: (r: { write:
   });
   w = x;
   const exec = (pin: (name: string, sha: string, current?: () => Promise<boolean>) => Promise<string | undefined>) =>
-    codePush({ store: x.core.store, git: gitCache(dir, codeHost), codeHost, launcher: launcherClient({ url: `http://127.0.0.1:${server.port}`, key: () => "k" }), facts: openPrFacts(codeHost), scope: { ...scope, ...publish }, pin }).executor;
+    codePush({ store: x.core.store, git: gitCache(dir, codeHost), codeHost, facts: openPrFacts(codeHost), scope: { ...scope, ...publish }, pin }).executor;
   return { x, dir, inst, base, exec };
 }
 

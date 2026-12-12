@@ -461,23 +461,15 @@ test("an app absent from a fresh pass retires as no longer enabled, and a later 
   expect(await rows(h, "select present, out_of_scope_reason from mod_security.findings where target = 'app:warehouse'")).toEqual([{ present: true, out_of_scope_reason: null }]);
 });
 
-test("red teamer reports and never patches", async () => {
+test("the red teamer holds no write tool of any connection: no code, PR or config change", async () => {
   h = await fresh();
   const m = h.host.registry.modules.get("security")?.manifest;
   const grants = m?.agents?.["red-teamer"]?.connections ?? {};
-  // Reads of the apps and the one report tool: no write tool of any connection, so no code, PR or config change.
   const writes = new Set(Object.values(m?.connections ?? {}).flatMap((c) => [...c.tools.write, ...c.tools.destructive]));
   const granted = Object.entries(grants).flatMap(([conn, g]) => (Array.isArray(g) ? g.map((t) => `${conn}.${t}`) : [`${conn}.*`]));
-  expect(granted).not.toContain("security.security_record_scan");
-  expect(granted.filter((g) => writes.has(g.split(".")[1] ?? ""))).toEqual(["security.security_report"]);
+  expect(granted.filter((g) => writes.has(g.split(".")[1] ?? ""))).toEqual([]);
   expect(granted.some((g) => g.endsWith(".*"))).toBe(false);
   expect(JSON.stringify(m?.calls)).not.toContain("red-teamer");
-  const ok = await tool(h, "security_report", { target: "app:notes", severity: "high", title: "stored XSS", proof: "POST /api/notes {body:'<script>'} then GET /", impact: "any member runs script as another" }, "red-teamer");
-  expect(ok).toEqual({ ok: { report: 1 } });
-  // A report carries a finding and its proof, nothing that changes code.
-  expect(await tool(h, "security_report", { target: "app:notes", severity: "high", title: "x", proof: "x", impact: "x", patch: "diff --git a b" }, "red-teamer")).toEqual({ error: expect.stringContaining("takes only") });
-  expect(await tool(h, "security_report", { target: "app:notes", severity: "urgent", title: "x", proof: "x", impact: "x" }, "red-teamer")).toEqual({ error: expect.stringContaining("severity is") });
-  expect(await rows(h, "select target, severity from mod_security.reports")).toEqual([{ target: "app:notes", severity: "high" }]);
 });
 
 test("the security source declares valid tables and mirrors findings by sequence", async () => {

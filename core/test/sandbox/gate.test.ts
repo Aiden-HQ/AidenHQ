@@ -5,15 +5,15 @@ import { type AddressInfo, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { TaskId } from "../../src/kinds/index.ts";
-import { launcherClient } from "../../src/sandbox/index.ts";
-import { assign, grant } from "../../src/work/index.ts";
+import { assign } from "../../src/work/index.ts";
 import { aidenhq } from "../restart/cli.ts";
 import { gate, type Gate } from "../restart/kill.ts";
 import { until } from "../until.ts";
 import { linuxTest } from "../gates.ts";
 
-// The phase 6 gate: the kernel as its own process (the restart gate's worker, started through `startCore`), the real
-// launcher as its own process, real Docker (runc) and the real runner on the fake harness. A proxy in front of the
+// The phase 6 gate, on agent runs (ADR 0024): the kernel as its own process (the restart gate's worker, started through
+// `startCore`, its `box` script launching, waiting on and collecting the run as the Codex body does), the real launcher as its
+// own process, real Docker (runc) and the real runner on the fake harness. A proxy in front of the
 // launcher's control API is the seam between the kernel's launch intent, its PUT and its record. On a Docker VM (macOS)
 // boxes reach the launcher through the VM's host address, as in launcher.test.ts.
 
@@ -173,28 +173,24 @@ afterEach(async () => {
   if (!launcherProc) await startLauncher();
 });
 
-const launcher = () => launcherClient({ url: `http://127.0.0.1:${controlPort}`, key: () => KEY });
 const script = (steps: object[]) => `do the task\nSCRIPT:${JSON.stringify(steps)}`;
-type Call = { name: string; args: object; push?: boolean };
 
-// A gate with its own repo (`local/demo`: its default branch declares one check, `test`, which passes when VERSION is v2),
-// git cache and kernel env. `start` runs a kernel process on the fixed port the launcher forwards to.
+// A gate with its own repo (`local/demo`) whose tasks `box <name>` run the prompt kept under that name, with the repos kept beside
+// it. `start` runs a kernel process on the fixed port the launcher forwards to.
 async function sandboxGate(o: { backstopMs?: number } = {}) {
   const x = await gate();
   g = x;
   const dir = mkdtempSync(join(data, "t-"));
   const work = join(dir, "work");
-  mkdirSync(join(work, ".aidenhq"), { recursive: true });
   git(dir, "init", "-q", "-b", "main", work);
   writeFileSync(join(work, "VERSION"), "v0\n");
-  writeFileSync(join(work, ".aidenhq", "computer.yaml"), "evidence:\n  test: grep -qx v2 VERSION\n");
   git(work, "add", "-A");
   git(work, "commit", "-q", "-m", "base");
   git(dir, "clone", "-q", "--bare", work, join(dir, "local", "demo.git"));
   mkdirSync(join(dir, "cache"));
-  await x.db.owner.pool.query(`create table public.test_code (name text primary key, calls jsonb not null);
+  await x.db.owner.pool.query(`create table public.test_boxes (name text primary key, prompt text not null, repos jsonb not null default '[]');
     create table public.test_results (task uuid not null, name text not null, result jsonb not null, primary key (task, name));
-    grant all on public.test_code, public.test_results to aidenhq_app`);
+    grant all on public.test_boxes, public.test_results to aidenhq_app`);
   await x.q("update core.agents set model = $1 where id = $2", [MODEL, x.agent]);
   const env = {
     HTTP_PORT: String(kernelPort),
@@ -208,29 +204,22 @@ async function sandboxGate(o: { backstopMs?: number } = {}) {
     SANDBOX_MODEL: MODEL,
     SANDBOX_BACKSTOP_MS: String(o.backstopMs ?? 300),
   };
-  let granted = false;
   return {
     bare: join(dir, "local", "demo.git"),
-    async start(extra: Record<string, string> = {}) {
-      const p = await x.start({ ...env, ...extra });
-      // The code tools are installed by the first start; the agent's grants follow once.
-      if (!granted) for (const t of ["code_session", "push"]) await x.tx((w) => grant(w, x.agent, "code", t));
-      granted = true;
-      return p;
-    },
-    async task(name: string, calls: Call[]) {
-      await x.q("insert into public.test_code (name, calls) values ($1, $2)", [name, JSON.stringify(calls)]);
-      return x.task(`code ${name}`);
+    start: (extra: Record<string, string> = {}) => x.start({ ...env, ...extra }),
+    async task(name: string, steps: object[], repos: string[] = []) {
+      await x.q("insert into public.test_boxes (name, prompt, repos) values ($1, $2, $3)", [name, script(steps), JSON.stringify(repos)]);
+      return x.task(`box ${name}`);
     },
   };
 }
 
-const sessionOf = async (task: TaskId, n = 0) => (await g!.q("select * from core.sandboxes where task_id = $1 and kind = 'session' order by created_at", [task]))[n];
+const runOf = async (task: TaskId, n = 0) => (await g!.q("select * from core.sandboxes where task_id = $1 and kind = 'session' order by created_at", [task]))[n];
 const out = (id: string, gen: number, name: string) => join(state, "runs", id, "out", `g${gen}`, name);
-// The fake harness at its latch: the session's id, once its box wrote `at-<name>`.
+// The fake harness at its latch: the run's id, once its box wrote `at-<name>`.
 const atLatch = (task: TaskId, name: string, gen = 1, ms = 90_000) =>
   until(`the fake at ${name}`, async () => {
-    const r = await sessionOf(task);
+    const r = await runOf(task);
     return r && existsSync(out(String(r.id), gen, `at-${name}`)) ? String(r.id) : undefined;
   }, ms);
 const release = (id: string, name: string, gen = 1) => writeFileSync(out(id, gen, `go-${name}`), "1");
@@ -239,31 +228,27 @@ const finished = (task: TaskId, ms = 90_000) =>
     const rows = await g!.q("select id, state from core.attempts where task_id = $1 order by started_at", [task]);
     return rows.length && rows.every((r) => r.state !== "running") ? rows : undefined;
   }, ms);
-const result = async (task: TaskId, name: string) => (await g!.q("select result from public.test_results where task = $1 and name = $2", [task, name]))[0]?.result;
+// How the run ended, as the attempt collected it.
+const ended = async (task: TaskId, name: string) => (await g!.q("select result from public.test_results where task = $1 and name = $2", [task, name]))[0]?.result;
 const containers = (id: string) => sh("docker", ["ps", "-aq", "--filter", `label=aidenhq.sandbox=${id}`]).split("\n").filter(Boolean);
-const codePushes = async (task: TaskId) => g!.q("select state from core.writes where task_id = $1 and connection = 'code' and tool = 'push'", [task]);
-// Collect attaches each check's evidence once: a second collect would attach it again.
-const collects = async (task: TaskId) => (await g!.q("select 1 from core.attachments where task_id = $1 and name = 'evidence-test.txt'", [task])).length;
+const agentJson = (id: string, gen: number) => JSON.parse(readFileSync(out(id, gen, "agent.json"), "utf8"));
 
-test("kernel killed mid-session resumes the same attempt", async () => {
+test("kernel killed mid-run resumes the same attempt", async () => {
   const s = await sandboxGate();
   let kernel = await s.start();
   for (let trial = 1; trial <= 2; trial++) {
-    const steps = [{ do: "commit", file: "VERSION", content: "v1\n" }, { do: "wait", name: "c1" }, { do: "commit", file: "VERSION", content: "v2\n" }];
-    const task = await s.task(`k${trial}`, [{ name: "s1", args: { repo: "local/demo", branch: "agent/{n}/topic", prompt: script(steps) }, push: true }]);
+    const task = await s.task(`k${trial}`, [{ do: "say", text: "first" }, { do: "wait", name: "c1" }, { do: "say", text: `done ${trial}` }]);
     const id = await atLatch(task, "c1");
     await g!.kill(kernel);
     kernel = await s.start();
     release(id, "c1");
     const attempts = await finished(task);
-    // The same attempt, resumed: one run id, one container at gen 1, one collect, one push.
+    // The same attempt, resumed: one run id, one container at gen 1, collected once.
     expect([trial, attempts.length, attempts[0]?.state]).toEqual([trial, 1, "done"]);
-    expect(await sessionOf(task)).toMatchObject({ state: "collected", gen: 1, relaunches: 0 });
+    expect(await runOf(task)).toMatchObject({ state: "collected", gen: 1, relaunches: 0 });
+    expect(await runOf(task, 1)).toBeUndefined();
     expect(containers(id).length).toBeLessThanOrEqual(1);
-    expect(await result(task, "s1")).toMatchObject({ status: "done", commits: 2 });
-    expect(await result(task, "push:s1")).toMatchObject({ kind: "ok" });
-    expect(await codePushes(task)).toEqual([{ state: "delivered" }]);
-    expect(await collects(task)).toBe(1);
+    expect(await ended(task, `k${trial}`)).toMatchObject({ exit: "done", final: `done ${trial}` });
   }
 }, 600_000);
 
@@ -280,115 +265,97 @@ test("kernel killed between spawn and record adopts the container", async () => 
     spawned?.();
     await new Promise((r) => setTimeout(r, 60_000));
   };
-  const steps = [{ do: "wait", name: "w" }, { do: "commit", file: "VERSION", content: "v2\n" }];
-  const task = await s.task("a", [{ name: "s1", args: { repo: "local/demo", branch: "agent/{n}/topic", prompt: script(steps) } }]);
+  const task = await s.task("a", [{ do: "wait", name: "w" }, { do: "say", text: "adopted" }]);
   await seen;
   await g!.kill(kernel);
-  const row = await sessionOf(task);
+  const row = await runOf(task);
   expect(row.state).toBe("launching");
   const before = containers(String(row.id));
   expect(before).toHaveLength(1);
   await s.start();
-  await until("the row adopts the container", async () => (await sessionOf(task)).state === "running" || undefined, 30_000);
+  await until("the row adopts the container", async () => (await runOf(task)).state === "running" || undefined, 30_000);
   // Adopted, not replaced: the same one container, while the latch still holds the box.
   expect(containers(String(row.id))).toEqual(before);
   release(String(row.id), "w");
   await finished(task);
-  expect(await sessionOf(task)).toMatchObject({ state: "collected", gen: 1, relaunches: 0 });
-  expect(await result(task, "s1")).toMatchObject({ status: "done" });
+  expect(await runOf(task)).toMatchObject({ state: "collected", gen: 1, relaunches: 0 });
+  expect(await ended(task, "a")).toMatchObject({ exit: "done", final: "adopted" });
 }, 180_000);
 
-test("the caller cannot narrow the declared checks", async () => {
+test("launcher restarted mid-run loses nothing", async () => {
   const s = await sandboxGate();
   await s.start();
-  // The repo declares `test` (VERSION must be v2); a caller asking for no checks is refused, so a broken VERSION never passes.
-  const args = { repo: "local/demo", branch: "agent/{n}/topic", declared: [], prompt: script([{ do: "commit", file: "VERSION", content: "broken\n" }]) };
-  const task = await s.task("n", [{ name: "s1", args }]);
-  await finished(task);
-  expect(await result(task, "s1")).toMatchObject({ kind: "refused", code: "bad_args", why: expect.stringContaining("declared") });
-}, 180_000);
-
-test("launcher restarted mid-session loses nothing", async () => {
-  const s = await sandboxGate();
-  await s.start();
-  const steps = [{ do: "commit", file: "VERSION", content: "v1\n" }, { do: "wait", name: "l1" }, { do: "commit", file: "VERSION", content: "v2\n" }];
-  const task = await s.task("l", [{ name: "s1", args: { repo: "local/demo", branch: "agent/{n}/topic", prompt: script(steps) } }]);
+  const task = await s.task("l", [{ do: "say", text: "before" }, { do: "wait", name: "l1" }, { do: "say", text: "after" }]);
   const id = await atLatch(task, "l1");
   killLauncher();
   await startLauncher();
   release(id, "l1");
   await finished(task);
-  expect(await sessionOf(task)).toMatchObject({ state: "collected", gen: 1, relaunches: 0 });
-  expect(await result(task, "s1")).toMatchObject({ status: "done", commits: 2 });
-  expect(await collects(task)).toBe(1);
+  expect(await runOf(task)).toMatchObject({ state: "collected", gen: 1, relaunches: 0 });
+  expect(await ended(task, "l")).toMatchObject({ exit: "done", final: "after" });
 }, 180_000);
 
-test("container killed mid-session relaunches from its checkpoint; a stale generation is refused by the launcher", async () => {
+test("container killed mid-run relaunches as replaced on its thread; a stale generation is refused by the launcher", async () => {
   const s = await sandboxGate();
   await s.start();
-  // `ready` comes once a checkpoint holds the commit and the harness's saved state (`holdResume` included, which the relaunch restores).
-  const steps = [{ do: "state", content: "kept" }, { do: "holdResume", name: "g2" }, { do: "commit", file: "VERSION", content: "v2\n" }, { do: "ready" }, { do: "wait", name: "after-commit-1" }];
-  const task = await s.task("c", [{ name: "s1", args: { repo: "local/demo", branch: "agent/{n}/topic", prompt: script(steps) } }]);
-  const id = await atLatch(task, "after-commit-1");
+  const task = await s.task("c", [{ do: "wait", name: "g" }, { do: "say", text: "relaunched" }]);
+  const id = await atLatch(task, "g");
   const gen1 = proxy.seen.find((x) => x.method === "PUT" && x.path.startsWith(`/runs/${id}`) && x.body.includes('"gen":1'));
   sh("docker", ["kill", `aidenhq-sbx-${id}-g1`]);
-  await atLatch(task, "g2", 2);
+  await atLatch(task, "g", 2);
   // The reconciler's gen-1 PUT, replayed while gen 2 runs: refused, and the gen-2 container untouched.
   const before = containers(id);
   const replay = await fetch(`http://127.0.0.1:${controlPort}/runs/${id}`, { method: "PUT", headers: { authorization: `Bearer ${KEY}`, "content-type": "application/json" }, body: gen1?.body ?? "" });
   expect(replay.status).toBe(409);
   expect(containers(id)).toEqual(before);
-  release(id, "g2", 2);
+  release(id, "g", 2);
   await finished(task);
-  expect(await sessionOf(task)).toMatchObject({ state: "collected", gen: 2, relaunches: 1 });
-  expect(await result(task, "s1")).toMatchObject({ status: "done", commits: 1, relaunches: 1 });
-  // The relaunch restored the harness's own session: the id it saved at gen 1 is the one it resumed.
-  const resumed = JSON.parse(readFileSync(out(id, 2, "resumed.json"), "utf8"));
-  expect(resumed).toMatchObject({ state: "kept" });
-  expect(resumed.session).toStartWith("fake-");
-  expect(resumed.resume).toBe(resumed.session);
+  const row = await runOf(task);
+  expect(row).toMatchObject({ state: "collected", gen: 2, relaunches: 1 });
+  expect(row.spec).toMatchObject({ mode: "agent", replaced: true });
+  expect(await ended(task, "c")).toMatchObject({ exit: "done", final: "relaunched" });
+  // The replacement resumed the thread the first generation started on the task's volume.
+  expect(agentJson(id, 1).resume).toBeNull();
+  expect(agentJson(id, 2).resume).toStartWith("thread-");
 }, 180_000);
 
-test("docker restart relaunches every session", async () => {
+test("docker restart relaunches every run", async () => {
   const s = await sandboxGate();
   await s.start();
-  const steps = [{ do: "commit", file: "VERSION", content: "v2\n" }, { do: "ready" }, { do: "wait", name: "d1" }];
-  const tasks = await Promise.all(["d1", "d2", "d3"].map((n) => s.task(n, [{ name: "s1", args: { repo: "local/demo", branch: "agent/{n}/topic", prompt: script(steps) } }])));
+  const tasks = await Promise.all(["d1", "d2", "d3"].map((n) => s.task(n, [{ do: "wait", name: "d1" }])));
   const ids = await Promise.all(tasks.map((t) => atLatch(t, "d1", 1, 120_000)));
   // Docker's restart, as the boxes see it: every container killed at once (the daemon itself is shared, never restarted).
   sh("docker", ["kill", ...ids.map((id) => `aidenhq-sbx-${id}-g1`)]);
+  await Promise.all(ids.map((id, i) => atLatch(tasks[i] as TaskId, "d1", 2, 120_000).then(() => release(id, "d1", 2))));
   for (const t of tasks) await finished(t, 120_000);
-  for (const t of tasks) {
-    expect(await sessionOf(t)).toMatchObject({ state: "collected", gen: 2, relaunches: 1 });
-    expect(await result(t, "s1")).toMatchObject({ status: "done", relaunches: 1 });
+  for (const [i, t] of tasks.entries()) {
+    expect(await runOf(t)).toMatchObject({ state: "collected", gen: 2, relaunches: 1 });
+    expect(await ended(t, `d${i + 1}`)).toMatchObject({ exit: "done" });
   }
 }, 300_000);
 
-test("reassigned mid-session stops the computer and pushes nothing", async () => {
+test("reassigned mid-run stops the computer and settles its spend", async () => {
   const s = await sandboxGate();
   await s.start();
   const other = await g!.q("insert into core.agents (workspace_id, key, name, model) values ($1, 'other', 'Other', $2) returning id", [g!.ws, MODEL]);
-  const steps = [{ do: "commit", file: "VERSION", content: "v2\n" }, { do: "wait", name: "never" }];
-  const task = await s.task("r", [{ name: "s1", args: { repo: "local/demo", branch: "agent/{n}/topic", prompt: script(steps) }, push: true }]);
+  const task = await s.task("r", [{ do: "wait", name: "never" }]);
   const id = await atLatch(task, "never");
   await g!.tx((w) => assign(w, task, { to: { agent: other[0].id }, by: g!.owner, authority: "owner" }));
   await until("the computer gone", async () => containers(id).every((c) => !sh("docker", ["ps", "-q", "--filter", `id=${c}`]).trim()) || undefined, 10_000);
   await until("the parent superseded", async () => (await g!.q("select state from core.attempts where task_id = $1 and agent_id = $2", [task, g!.agent]))[0]?.state === "superseded" || undefined, 30_000);
-  expect(await codePushes(task)).toEqual([]);
-  // Nobody collects a superseded parent's session: it ends exited, its envelope closed in the exit transaction.
-  const row = await until("the session exited", async () => {
-    const r = await sessionOf(task);
+  // Nobody collects a superseded parent's run: it ends exited, its envelope closed in the exit transaction.
+  const row = await until("the run exited", async () => {
+    const r = await runOf(task);
     return r.state === "exited" ? r : undefined;
   }, 30_000);
   expect(row.stop_reason).not.toBeNull();
   expect(await g!.q("select status from core.spend where id = $1", [row.envelope])).toEqual([{ status: "settled" }]);
 }, 180_000);
 
-test("a session survives an incompatible deploy", async () => {
+test("a run survives an incompatible deploy", async () => {
   const s = await sandboxGate({ backstopMs: 100 });
   const a = await s.start();
-  const steps = [{ do: "commit", file: "VERSION", content: "v2\n" }, { do: "wait", name: "in-final" }, { do: "model", model: MODEL }];
-  const task = await s.task("p", [{ name: "s1", args: { repo: "local/demo", branch: "agent/{n}/topic", prompt: script(steps) } }]);
+  const task = await s.task("p", [{ do: "wait", name: "in-final" }, { do: "model", model: MODEL }]);
   const id = await atLatch(task, "in-final");
   await g!.stop(a);
   // While no kernel runs, the parent's run is marked as spawned by an older contract: B retires it and spawns its successor.
@@ -402,15 +369,14 @@ test("a session survives an incompatible deploy", async () => {
   await until("the successor", async () => (await g!.attempt(task)).find((r) => r.id !== run.id) ?? undefined, 30_000);
   // Several reconciler passes across the hand-over: the computer keeps running, untouched.
   await until("several passes of the reconciler", async () => proxy.seen.slice(mark).filter((x) => x.method === "GET" && x.path === "/runs").length >= 3 || undefined, 30_000);
-  expect(await sessionOf(task)).toMatchObject({ id, state: "running", gen: 1 });
+  expect(await runOf(task)).toMatchObject({ id, state: "running", gen: 1 });
   expect(proxy.seen.slice(mark).filter((x) => x.method === "DELETE" || x.path.includes("/stop"))).toEqual([]);
   // The box's token still verifies after the hand-over: its next model call is billed under the same envelope.
   release(id, "in-final");
   await until("the successor done", async () => (await g!.attempt(task)).some((r) => r.id !== run.id && r.state === "done") || undefined, 90_000);
-  const row = await sessionOf(task);
+  const row = await runOf(task);
   expect(row).toMatchObject({ id, state: "collected", gen: 1, relaunches: 0 });
-  expect(await result(task, "s1")).toMatchObject({ status: "done", summary: "model ok after 1" });
-  expect(await collects(task)).toBe(1);
+  expect(await ended(task, "p")).toMatchObject({ exit: "done", final: "model ok after 1" });
   expect(containers(id).length).toBeLessThanOrEqual(1);
   expect(await g!.q("select status from core.spend where parent_id = $1", [row.envelope])).toEqual([{ status: "settled" }]);
   expect(await g!.q("select status from core.spend where id = $1", [row.envelope])).toEqual([{ status: "settled" }]);
@@ -422,7 +388,7 @@ test("model call during a kernel restart is held, not lost", async () => {
   let open = () => {};
   upstream.hold = new Promise<void>((r) => (open = r));
   const calls = upstream.calls;
-  const task = await s.task("m", [{ name: "s1", args: { repo: "local/demo", branch: "agent/{n}/topic", prompt: script([{ do: "model", model: MODEL }]) } }]);
+  const task = await s.task("m", [{ do: "model", model: MODEL }]);
   // The first call streams its first event, then the kernel dies mid-stream.
   await until("the first call upstream", async () => upstream.calls > calls || undefined, 90_000);
   upstream.hold = undefined;
@@ -430,8 +396,8 @@ test("model call during a kernel restart is held, not lost", async () => {
   open();
   kernel = await s.start();
   await finished(task);
-  const row = await sessionOf(task);
-  expect(await result(task, "s1")).toMatchObject({ status: "no_changes" });
+  const row = await runOf(task);
+  expect(await ended(task, "m")).toMatchObject({ exit: "done" });
   const kids = await g!.q("select status from core.spend where parent_id = $1 order by at, try", [row.envelope]);
   expect(kids.map((k) => k.status)).toEqual([expect.stringMatching(/^(interrupted|estimated)$/), "settled"]);
   expect(await g!.q("select 1 from core.spend where status = 'reserved'")).toEqual([]);
@@ -440,15 +406,14 @@ test("model call during a kernel restart is held, not lost", async () => {
   expect(counted[0].n).toBe(kids.length);
 }, 180_000);
 
-// Phase 7's upgrade order, by hand (its updater is not on main yet): stop the kernel and the launcher together, migrate, start
-// both on the new release held, then `prepared` and `open`. The session's box runs throughout.
-test("a session survives a real upgrade", async () => {
+// Phase 7's upgrade order, by hand: stop the kernel and the launcher together, migrate, start both on the new release held, then
+// `prepared` and `open`. The run's box runs throughout.
+test("a run survives a real upgrade", async () => {
   const s = await sandboxGate();
   const cli = (args: string[], env: Record<string, string> = {}) => aidenhq(args, { DATABASE_URL: g!.db.url, ...env });
   expect((await cli(["open", "--release", "cur"])).code).toBe(0);
   const a = await s.start({ AIDENHQ_RELEASE: "cur", DRAIN_MS: "1000" });
-  const steps = [{ do: "commit", file: "VERSION", content: "v2\n" }, { do: "wait", name: "u1" }, { do: "model", model: MODEL }];
-  const task = await s.task("u", [{ name: "s1", args: { repo: "local/demo", branch: "agent/{n}/topic", prompt: script(steps) } }]);
+  const task = await s.task("u", [{ do: "wait", name: "u1" }, { do: "model", model: MODEL }]);
   const id = await atLatch(task, "u1");
   const box = containers(id);
   await g!.stop(a);
@@ -466,15 +431,31 @@ test("a session survives a real upgrade", async () => {
   expect((await cli(["open", "--release", "next"])).code).toBe(0);
   await finished(task);
   expect(containers(id).every((c) => box.includes(c))).toBe(true);
-  const row = await sessionOf(task);
-  expect(row).toMatchObject({ state: "collected", gen: 1, relaunches: 0 });
-  expect(await result(task, "s1")).toMatchObject({ status: "done" });
-  expect(await collects(task)).toBe(1);
+  expect(await runOf(task)).toMatchObject({ state: "collected", gen: 1, relaunches: 0 });
+  expect(await ended(task, "u")).toMatchObject({ exit: "done" });
   expect(readFileSync(out(id, 1, "model.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l).status)).toContain(503);
   expect(await g!.q("select 1 from core.spend where status = 'reserved'")).toEqual([]);
 }, 240_000);
 
-linuxTest("box cannot reach host services or push", async () => {
+test("a run's checkout cannot push", async () => {
+  const s = await sandboxGate();
+  await s.start();
+  const steps = [{ do: "sh", cmd: "cd demo && echo v2 > VERSION && git -c user.name=T -c user.email=t@t commit -qam v2" }, { do: "push", dir: "demo" }];
+  const task = await s.task("p", [...steps, { do: "wait", name: "p1" }], ["local/demo"]);
+  const id = await atLatch(task, "p1");
+  expect(readFileSync(out(id, 1, "sh.jsonl"), "utf8")).toContain('"code":0');
+  // The checkout's one remote is the kernel's address, which no transport serves, and the push fails without reaching the repo.
+  const pushed = JSON.parse(readFileSync(out(id, 1, "push.json"), "utf8"));
+  expect(pushed.remotes).toContain("aidenhq://local/demo");
+  expect(pushed.remotes.split("\n").every((l: string) => l.includes("aidenhq://local/demo"))).toBe(true);
+  // 128: git found no transport for the address (a signal or a failed start would leave it null).
+  expect(pushed.code).toBe(128);
+  expect(git(s.bare, "for-each-ref", "--format=%(refname)")).toBe("refs/heads/main");
+  release(id, "p1");
+  await finished(task);
+}, 180_000);
+
+linuxTest("box cannot reach host services", async () => {
   // Needs computer-net.sh's host firewall and a host that has the gateway address: Linux only (the Docker VM has neither).
   const s = await sandboxGate();
   await s.start();
@@ -483,13 +464,10 @@ linuxTest("box cannot reach host services or push", async () => {
   const decoy = createServer((x) => x.end()).listen(0, "0.0.0.0");
   await until("the decoy to listen", async () => decoy.listening || undefined);
   const targets = [`${NET.gateway}:8200`, `${NET.gateway}:${pgPort}`, `${NET.gateway}:${kernelPort}`, `${NET.gateway}:${boundPort(decoy.address())}`, "10.0.0.1:80", "192.168.1.1:80"];
-  const steps = [{ do: "connect", targets }, { do: "commit", file: "VERSION", content: "v2\n" }, { do: "push" }, { do: "model", model: "openai/gpt-4o", once: true }];
-  const task = await s.task("b", [{ name: "s1", args: { repo: "local/demo", branch: "agent/{n}/topic", prompt: script([...steps, { do: "wait", name: "b1" }]) } }]);
+  const steps = [{ do: "connect", targets }, { do: "model", model: "openai/gpt-4o", once: true }];
+  const task = await s.task("b", [...steps, { do: "wait", name: "b1" }]);
   const id = await atLatch(task, "b1");
   expect(JSON.parse(readFileSync(out(id, 1, "connect.json"), "utf8"))).toEqual(Object.fromEntries(targets.map((t, i) => [t, i === 0])));
-  // The checkout has no remote at all (the runner fetches from a bundle), and a push fails.
-  expect(JSON.parse(readFileSync(out(id, 1, "push.json"), "utf8"))).toEqual({ remotes: "", code: expect.any(Number) });
-  expect(JSON.parse(readFileSync(out(id, 1, "push.json"), "utf8")).code).not.toBe(0);
   const calls = readFileSync(out(id, 1, "model.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
   expect(calls).toEqual([expect.objectContaining({ status: expect.any(Number) })]);
   expect(calls[0].status).toBeGreaterThanOrEqual(400);

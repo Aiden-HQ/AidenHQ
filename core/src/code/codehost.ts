@@ -242,12 +242,11 @@ export function reviewModelsFrom(host: ModuleHost | undefined, resolve: (model: 
   };
 }
 
-const ReviewTargets = z.array(z.object({ engine: z.string().min(1).max(100), model: z.string().min(1).max(200), harness: z.string().min(1).max(100).optional() })).max(2000);
+const ReviewTargets = z.array(z.object({ engine: z.string().min(1).max(100), model: z.string().min(1).max(200) })).max(2000);
 
-/** The gateway route a review engine's harness calls: Claude Code's Messages, the OpenAI-completion engines' chat, the rest Responses. */
-function reviewRoute(engine: string, harness?: string): ReviewTarget["route"] {
-  const e = engine.startsWith("skill:") ? harness ?? "" : engine;
-  return e === "claude-code" ? "messages" : e === "codegenie" || e === "deepsec" ? "chat/completions" : "responses";
+/** The gateway route a review engine calls: Claude Code's Messages, the OpenAI-completion engines' chat, the rest Responses. */
+function reviewRoute(engine: string): ReviewTarget["route"] {
+  return engine === "claude-code" ? "messages" : engine === "codegenie" || engine === "deepsec" ? "chat/completions" : "responses";
 }
 
 /**
@@ -265,7 +264,7 @@ export function reviewTargetsFrom(host: ModuleHost | undefined, resolve: (model:
     // A role (`role:checker`) is allowed as the model it is on this install: the gateway resolves the box's call the same way.
     for (const t of list.data) {
       const model = resolve(t.model);
-      out.set(`${t.engine}\u0000${t.harness ?? ""}\u0000${model}`, { ...t, model, route: reviewRoute(t.engine, t.harness) });
+      out.set(`${t.engine}\u0000${model}`, { ...t, model, route: reviewRoute(t.engine) });
     }
     return [...out.values()];
   };
