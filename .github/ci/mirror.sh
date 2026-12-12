@@ -36,8 +36,16 @@ case "${1:-}" in
     done <<< "$rows"
     ;;
   up)
-    # A self-hosted CI runner has no Docker: its image bundles this Postgres (core/modules/ci/runner: pg-start).
-    if [ -x /opt/aidenhq/pg-start ]; then exec /opt/aidenhq/pg-start; fi
+    # A self-hosted CI runner has no Docker: its image bundles this Postgres (core/modules/ci/runner: pg-start), which must be the
+    # file's pin (pgvector <version>-pg<major>), or a pin bump would pass against the old one.
+    if [ -x /opt/aidenhq/pg-start ]; then
+      want=$(sed -n 's#^ *image: *pgvector/pgvector:\([0-9.]*-pg[0-9]*\)-.*#\1#p' "$file")
+      control=$(ls /usr/share/postgresql/*/extension/vector.control 2>/dev/null | head -n 1)
+      major=${control#/usr/share/postgresql/}; major=${major%%/*}
+      have="$(sed -n "s/^default_version = '\(.*\)'$/\1/p" "$control" 2>/dev/null)-pg$major"
+      [ -n "$want" ] && [ "$want" = "$have" ] || { echo "::error::$file pins pgvector ${want:-<none>}, this runner bundles $have"; exit 1; }
+      exec /opt/aidenhq/pg-start
+    fi
     override=$(mktemp "${RUNNER_TEMP:-/tmp}/mirror-override.XXXXXX")
     rows=$(services)
     while read -r svc img; do echo "$svc $(ref "$img")"; done <<< "$rows" \

@@ -30,6 +30,7 @@ RUN apt-get update --error-on=any \
 # B97B 0AFC AA1A 47F0 44F2 44A0 7FCC 7D46 ACCC 4CF8); no main cluster is created.
 COPY --chown=root:root --chmod=0444 pgdg.asc /etc/apt/keyrings/pgdg.asc
 # apt-source: https://apt.postgresql.org/pub/repos/apt noble-pgdg main
+# apt-pins: postgresql-18 postgresql-client-18 postgresql-18-pgvector
 RUN echo "deb [signed-by=/etc/apt/keyrings/pgdg.asc] https://apt.postgresql.org/pub/repos/apt noble-pgdg main" > /etc/apt/sources.list.d/pgdg.list \
  && mkdir -p /etc/postgresql-common && echo "create_main_cluster = false" > /etc/postgresql-common/createcluster.conf \
  && apt-get update --error-on=any \
