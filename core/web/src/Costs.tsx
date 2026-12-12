@@ -31,8 +31,8 @@ function readHash(hash: string): View {
   return { range, from: q.get("from") ?? ymd(Date.now() - 6 * DAY), to: q.get("to") ?? ymd(Date.now()), bucket: b === "hour" || b === "day" ? b : null, agent: q.get("agent"), model: q.get("model") };
 }
 function writeHash(v: View) {
-  const q = new URLSearchParams({ range: v.range });
-  if (v.range === "custom") (q.set("from", v.from), q.set("to", v.to));
+  // From and To ride along on a preset too, so a custom range picked again after it keeps its days.
+  const q = new URLSearchParams({ range: v.range, from: v.from, to: v.to });
   if (v.bucket) q.set("bucket", v.bucket);
   if (v.agent) q.set("agent", v.agent);
   else if (v.model) q.set("model", v.model);
@@ -70,7 +70,7 @@ const seriesKey = (order: string[], model: string) => (order.indexOf(model) >= 0
 
 export function CostsView() {
   // The address holds the state: back from a run page (or a pasted link) lands here with it.
-  const hash = useHash("#/agents/costs");
+  const hash = useHash("agents/costs");
   const view = useMemo(() => readHash(hash), [hash]);
   const set = (patch: Partial<View>) => writeHash({ ...view, ...patch });
   // A custom range that isn't one (a date that isn't a day, From after To) asks nothing and says so.

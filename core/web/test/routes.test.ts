@@ -153,6 +153,39 @@ describe("the page table reads every address", () => {
   });
 });
 
+describe("pages that read their own address", () => {
+  const press = async (el: Element, name: string) => {
+    await act(async () => [...el.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === name)!.click());
+    await settle();
+  };
+
+  it("Costs keeps a custom range's days when a preset is picked and Custom again", async () => {
+    const { el } = await mountApp("#/agents/costs?range=custom&from=2026-01-01&to=2026-01-05");
+    await press(el, "7 days");
+    expect(location.hash).toContain("range=7d");
+    await press(el, "Custom");
+    expect(new URLSearchParams(location.hash.split("?")[1]).get("range")).toBe("custom");
+    expect(new URLSearchParams(location.hash.split("?")[1]).get("from")).toBe("2026-01-01");
+    expect(new URLSearchParams(location.hash.split("?")[1]).get("to")).toBe("2026-01-05");
+  });
+
+  it("Connections opens a second connect link followed while it is open, slash or not", async () => {
+    const tile = (name: string) => ({ name, module: name, title: name[0]!.toUpperCase() + name.slice(1), kind: "connection", view: { state: "connected", label: "Connected" }, account: null, lines: null, accounts: null, connectedAt: null, lastOkAt: null, signin: { id: name, mode: "redirect", offer: false }, setup: null, bulkIngest: false, tools: { read: 0, write: 0 }, usedBy: [] });
+    const list = { tiles: [tile("github"), tile("notion")], added: [], organisations: [], organisation: { chosen: null, suggested: null }, model: { active: "openrouter", providers: [] } };
+    const { el } = await mountApp("#/connections?connect=github", (path) => (path === "/api/connections" ? answer(list) : undefined));
+    const shown = () => el.querySelector(".ui-dialog-head h2")?.textContent ?? "";
+    expect(shown()).toContain("Github");
+    await act(async () => void (location.hash = "#connections?connect=notion"));
+    await settle();
+    expect(shown()).toContain("Notion");
+  });
+
+  it("the Scheduled page shows its Tasks tabs while its code arrives", async () => {
+    const { el } = await mountApp("#/tasks/scheduled");
+    expect(el.querySelector(".tt-tools")).not.toBeNull();
+  });
+});
+
 describe("hire?install", () => {
   it("opens that module's install in the Library", () => {
     expect(movedTo("team/hire?install=pr-digest")).toBe("agents/hire?install=pr-digest");

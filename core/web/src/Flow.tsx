@@ -37,7 +37,7 @@ const words = (kind: string) => kind.replace(/[._-]+/g, " ").replace(/^./, (c) =
 const tabOf = (hash: string): Tab => (TABS.find(([k]) => k === /^#\/?agents\/flow\/([a-z]+)/.exec(hash)?.[1])?.[0] ?? "overview");
 
 export function FlowView() {
-  const tab = tabOf(useHash("#/agents/flow"));
+  const tab = tabOf(useHash("agents/flow"));
   const [days, setDays] = useState<Period>("7");
   // The read with the period it was made for: a late answer for an earlier period never shows under this one.
   const [got, setGot] = useState<{ days: Period; data: FlowRead } | null>(null);

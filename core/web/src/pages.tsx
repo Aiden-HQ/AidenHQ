@@ -2,7 +2,7 @@
 // nav, which code and reads to warm when its tab is hovered, and how it draws. The address parser, the nav, the phone's title,
 // the lazy chunks and the page chain of App.tsx all come from it. A row with no `view` is an overlay or a sign-in screen:
 // it has an address and no page of its own.
-import { lazy, type ComponentType, type ReactNode } from "react";
+import { Suspense, lazy, type ComponentType, type ReactNode } from "react";
 import { prefetch, type Query } from "./cache";
 import { HomeView } from "./Home";
 import { SettingsView } from "./Settings";
@@ -211,7 +211,7 @@ const PAGES = [
     render: (c) => (
       <>
         <header className={`page-tools tt-tools${c.mobile ? " phone" : ""}`}><div className="tt-row">{!c.mobile && <h1>Tasks</h1>}<TasksTabs tab="scheduled" /></div></header>
-        <Scheduled.View />
+        <Suspense fallback={<PageLoading />}><Scheduled.View /></Suspense>
       </>
     ),
   },

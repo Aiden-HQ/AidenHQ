@@ -2,7 +2,7 @@
 // shows the reconnect state itself (there is no banner on this door) and holds the screen's one primary action. A tile
 // opens its detail: health, accounts, Test, Disconnect and the "Ingest everything" switch.
 import { useEffect, useState } from "react";
-import { hashQuery, replaceHash, useHash } from "./route";
+import { hashQuery, pathOf, replaceHash, useHash } from "./route";
 import { AddConnection } from "./AddConnection";
 import { ConnectButton } from "./Connect";
 import { HttpStatusError } from "./kernel";
@@ -72,7 +72,7 @@ export function ConnectionsView({ add }: { add?: boolean }) {
   const q = useQuery(QUERIES.connections);
   // A connect/authorize link (a source's `needs_authorization` state, Aiden's connect tool) opens that connection's dialog,
   // including when the owner follows a second one while this page is already open (the route's `connect` changes).
-  const hash = useHash("#/connections");
+  const hash = useHash("connections");
   const params = hashQuery(hash);
   const wanted = params.get("connect");
   const [open, setOpen] = useState<string | null>(wanted);
@@ -80,7 +80,7 @@ export function ConnectionsView({ add }: { add?: boolean }) {
     if (wanted) setOpen(wanted);
   }, [wanted]);
   // A setup page opened from here (Connect with no app of its own yet) sits over this door: its detail dialog must not stay in front of it.
-  useEffect(() => void (hash.startsWith("#/connections/setup/") && setOpen(null)), [hash]);
+  useEffect(() => void (pathOf(hash).startsWith("connections/setup/") && setOpen(null)), [hash]);
   const [org, setOrg] = useState(false);
   // A sign-in that failed at the vendor's tab comes back as `?error=<why>` (with `connect=<id>` when the kernel knew which): said once, until dismissed.
   const [failed, setFailed] = useState(() => {
