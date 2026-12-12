@@ -35,17 +35,17 @@ const AgentKey = z.string().min(1).max(100);
 const Day = z.iso.date();
 // Choices a question offers for one tap (recommended option first); the answer may always be in the person's own words.
 export const Questions = z.array(z.object({ question: z.string().min(1).max(300), options: z.array(z.string().min(1).max(100)).min(1).max(5), multi: z.boolean().optional() })).min(1).max(4);
-// Legacy's advisor limits (tasks-mcp models.ts), kept in the tool so every runtime gets them: a few calls a run, and a real brief.
+// The advisor limits, kept in the tool so every runtime gets them: a few calls a run, and a real brief.
 export const ADVISOR_CALLS = 5;
 export const ADVISOR_BRIEF_MIN = 40;
 // Items per fan-out: bounds the combined reply (this many results of the loop's FANOUT_RESULT_MAX), which re-enters the run's context whole.
 const FANOUT_ITEMS = 25;
-// `task_list`, as legacy's: the whole list holds `limit` tasks (default 100, at most 200).
+// `task_list`: the whole list holds `limit` tasks (default 100, at most 200).
 export const LIST_LIMIT_MAX = 200;
 // A page of a task's file and its heading stay inside one fenced tool result (TOOL_RESULT_MAX).
 export const READ_CHUNK = 12_000;
 
-// `notify`'s arguments: an owner notice as an agent may send one, with legacy's structured questions, the decision's detail,
+// `notify`'s arguments: an owner notice as an agent may send one, with structured questions, the decision's detail,
 // one-tap actions and the task it is about.
 const NotifyArgs = z.object({
   ...AgentNotice.omit({ questions: true }).shape,
@@ -100,7 +100,7 @@ export const CORE_DECLS = {
     text: `Tell the owner directly, on the first of their channels that delivers it. **bold**, \`code\`, - bullets and task numbers render. \`kind\`: \`decision\` needs their call (any message with \`questions\` is one), \`alert\` something wrong now, \`report\` one they scheduled (these go at once; a report always reaches them at once and is never held for the digest); \`done\` a finished result and \`info\` news wait for their 9:00 digest. \`task\`: the task it is about, this one or another open task assigned to you (by number; this task when omitted): the owner's answer lands there. The same words about the same task within 10 minutes go once (\`dedupe_key\` names that sameness yourself, on the same task). At most ${NOTIFY_LIMIT} notices about one task go until the owner writes there (a decision always goes): batch the rest into one. \`questions\`: up to 4 multiple-choice questions, each with its options (the recommended one first; \`multi\`: they may pick several), spelled out on their phone; put the context in \`text\` and the questions here, not both. They can always answer in their own words, so add no "Other" option. One single-choice question's options are one-tap answers. \`detail\`: the text a decision is about (e.g. the draft to send), quoted under the message. \`actions\`: up to 4 one-tap answers; a press sends the label as the owner's own message on the task, so write each as the exact words they'd type. From the Fleet Steward or work under a task it holds or filed, a decision or alert needs ${OWNER_CALL_DOC.replace("Without it the Fleet Steward decides", "without it the Steward decides and acts itself")}.`,
     schema: NotifyArgs,
   },
-  // Legacy's grant: the chief of staff's and the settler's, the agents that speak to the owner for the fleet.
+  // The chief of staff's and the settler's, the agents that speak to the owner for the fleet.
   notify_recent: {
     access: "read", fenced: true, granted: true, settler: true,
     text: "What the owner was told in the last 14 days, from any agent or task, and what waits in their next digest: each notice's time, kind, text, task and state, newest first. A long history comes in pages: pass `more_before` back as `before`.",
@@ -134,7 +134,7 @@ export const CORE_DECLS = {
   task_get: {
     access: "read", fenced: true, status: true,
     text: "A task by number (this task when omitted): its title, status, the task it is part of, whether it carries the owner decision (the Steward marked it so an ask with no class reaches the owner), the markers it carries (such as source:<conversation>: where it came from, and what task_search finds it by), its latest 5 runs (when each started and ended, whose, how it ended: done, failed with why, refused or superseded; a run that said nothing still ran), its body and latest comments (the latest 10, or `limit` of them, at most 100; the oldest drop first when the reply would pass about 14,000 characters), each with its id and who wrote it, cut at 1,000 characters. `comment` (an id) reads that one comment in full (a long one in pages: pass the `offset` the reply names). `since` (a UTC instant) reads every comment after it instead, oldest first, so none is missed when many arrived; the reply ends with the `after` (a comment id) to read on from, now or on a later check.",
-    // `comment`: one comment in full, paged by `offset` (legacy task_comments `comment`); `since` or `after`: every comment after that instant or comment, oldest first.
+    // `comment`: one comment in full, paged by `offset`; `since` or `after`: every comment after that instant or comment, oldest first.
     schema: z.object({
       task: Num.optional(),
       limit: z.number().int().min(1).max(100).optional(),

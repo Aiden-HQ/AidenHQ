@@ -26,7 +26,7 @@ export const claudeCodeConnect = (origin: string) => `claude mcp add -s user --t
 export const codexConnect = (origin: string) => `codex mcp add aidenhq --url ${origin}/mcp`;
 
 /** The template with its brackets filled. The owner's text goes in last and with its closing fence line made harmless, so it can't end its own fence or fill another bracket. */
-export function buildPrompt(template: string, o: { kind: "app" | "teammate"; description: string; origin: string }): string {
+function buildPrompt(template: string, o: { kind: "app" | "teammate"; description: string; origin: string }): string {
   const connect = `   Claude Code: ${claudeCodeConnect(o.origin)}, then /mcp, choose aidenhq, Authenticate.\n   Codex CLI: ${codexConnect(o.origin)}`;
   const words = o.description.trim().slice(0, 4000).replaceAll(">>>", "> > >");
   return template.replaceAll("{{kind}}", o.kind).replaceAll("{{connect}}", connect).replace("{{description}}", () => words);

@@ -8,8 +8,7 @@ import { append } from "../events/index.ts";
 import { isMap, TOOL_SEARCH_LIMIT, type WorkspaceId, log } from "../kinds/index.ts";
 
 // A box's harness calls, passed through to the provider the session launched on and billed as children of its spend
-// envelope: OpenRouter with ZDR forced, or the ChatGPT plan's Codex backend (an agent run's Responses calls, as legacy's
-// gateway sent them to the active provider's adapter). Only `model` and the output bound are read; the rest of the body goes
+// envelope: OpenRouter with ZDR forced, or the ChatGPT plan's Codex backend (an agent run's Responses calls). Only `model` and the output bound are read; the rest of the body goes
 // on as the harness wrote it, minus what could change who serves the call or what it costs outside the reservation.
 //
 // Retries have one owner here: a call proven to have run nothing (a refused connection, an error answer naming no generation, a
@@ -30,8 +29,8 @@ export type GatewayDeps = {
   price(model: string, provider?: BoxProvider): CatalogModel | "cold" | "unlisted";
   // The ChatGPT plan's provider, whose `send` takes a Responses body; absent, a session on it gets no model calls.
   chatgpt?: Pick<Provider, "send">;
-  // The Claude plan's provider (its calls run in the claude box): what an agent run's box tools (self-review) call on that plan,
-  // as legacy's gateway served them through the plan's adapter. Claude Code itself calls Anthropic on the mounted login.
+  // The Claude plan's provider (its calls run in the claude box): what an agent run's box tools (self-review) call on that plan.
+  // Claude Code itself calls Anthropic on the mounted login.
   claude?: Pick<Provider, "send">;
   // How the provider reads a refusal (its plan limit, a lost sign-in): a caller that may pause learns of one.
   classify?(provider: BoxProvider, status: number, text: string): Classified;
@@ -51,7 +50,7 @@ export type GatewayDeps = {
   holdMs?: number;
 };
 
-/** The Anthropic-format body fields a call may carry (what Claude Code sends); any other is dropped (legacy MESSAGE_FIELDS). */
+/** The Anthropic-format body fields a call may carry (what Claude Code sends); any other is dropped. */
 const MESSAGE_FIELDS = new Set(["model", "messages", "system", "tools", "tool_choice", "metadata", "max_tokens", "thinking", "context_management", "output_config", "stream", "stop_sequences", "temperature", "top_p", "top_k", "cache_control"]);
 /** The anthropic-beta values passed upstream (Claude Code's; none changes the price); any other is dropped. */
 const ANTHROPIC_BETAS = new Set(["interleaved-thinking-2025-05-14", "context-management-2025-06-27", "claude-code-20250219", "mid-conversation-tool-changes-2026-07-01", "thinking-token-count-2026-05-13", "effort-2025-11-24", "thinking-display-updates-2026-08-18"]);
@@ -266,8 +265,8 @@ const positive = (v: unknown) => (typeof v === "number" && Number.isInteger(v) &
 // The request as it goes upstream, and what it may cost: its input at the list price (bytes / 3 as tokens) plus its
 // output bound, which is always written into the body (the model's ceiling when the request sets none), so the upstream
 // never generates more than was reserved. ZDR is written last, so nothing in the body can unset it.
-// `web`: the box may search the web as legacy's Codex did (its agent's `web_search`): the Responses `web_search` tool goes up
-// unchanged, as legacy's gateway sent it, and an estimate of its searches is reserved with the call (the true-up settles it).
+// `web`: the box may search the web  (its agent's `web_search`): the Responses `web_search` tool goes up
+// unchanged, and an estimate of its searches is reserved with the call (the true-up settles it).
 function prepare(route: ModelRoute, raw: string, parsed: Record<string, unknown>, p: CatalogModel, web: boolean, provider: BoxProvider, deferral: boolean): { body: Record<string, unknown>; usd: number } | Response {
   const body: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(parsed)) {
@@ -306,10 +305,10 @@ function prepare(route: ModelRoute, raw: string, parsed: Record<string, unknown>
 // any model the install's list prices.
 // `provider`: the one the session launched on (OpenRouter unless named); a plan serves the Responses route only.
 // `paused`: told when the provider refuses for its limit or a lost sign-in; the box then gets a refusal it doesn't retry, and
-// its run waits out the pause (legacy's gateway parked the work).
+// its run waits out the pause.
 export type Pause = { kind: "quota" | "auth"; resetAt?: string; message: string };
 // `affinity`: one stable name for the caller (its agent, a check's module): OpenRouter keeps it on one upstream host, whose
-// prompt cache then serves its next run (legacy's `x-session-id`).
+// prompt cache then serves its next run.
 // `token`: the box's own credential, which reaches the box's shell (its `aidenhq` and `gh` commands call the kernel with it):
 // wherever it shows up in what the model is sent (a command that printed the environment, a file read), it goes up masked,
 // so the model never holds it to repeat, store or work around its tools with.

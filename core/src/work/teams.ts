@@ -15,7 +15,7 @@ const CONTINUITY_DAYS = 7;
 const KEY = /^[a-z][a-z0-9-]{0,39}$/;
 
 // The `teams` setting's one schema: the setting's check reports its issues as `<path>: <message>`, and the router reads what
-// it parsed. A null field reads as one left out, as legacy read it.
+// it parsed. A null field reads as one left out.
 /** `s` with one message for whatever is wrong at its node. */
 const rule = <T extends z.ZodType>(s: T, error: string) => z.custom<z.output<T>>((v) => s.safeParse(v).success, { error });
 const agentText = (f: "title" | "description") => z.custom<string>((v) => agentTextProblem(f, v) === null, { error: (i) => agentTextProblem(f, i.input) ?? undefined }).nullish();
@@ -102,7 +102,7 @@ function pickMember(repos: string[], candidates: Candidate[], w: Weights): Score
 }
 
 const n = (x: number) => String(Math.round(x * 100) / 100);
-/** The record on a routed task (legacy's fixed format): who it went to, or that no member could take it; `from`: the busy member a never-started task left. */
+/** The record on a routed task (a fixed format): who it went to, or that no member could take it; `from`: the busy member a never-started task left. */
 function decisionText(team: string, repos: string[], w: Weights, scored: Scored[], excluded: Excluded[], from?: string, chosen?: Scored): string {
   const pick = chosen ?? scored[0];
   return [
@@ -131,7 +131,7 @@ export type Ranked = { team: string; repos: string[]; weights: Weights; scored: 
 
 /**
  * The team `agent` is the address of, with its members scored for a task (`t.task`: the task being placed, counted as nobody's
- * load), or undefined when `agent` is no team's address. A member that is disabled cannot take work (legacy: paused). Takes
+ * load), or undefined when `agent` is no team's address. A member that is disabled cannot take work. Takes
  * the task-number lock first, the order createTask takes it in, so routing work for two teams never deadlocks.
  */
 export async function rank(tx: Tx, ws: WorkspaceId, agent: AgentId, t: { title: string; body: string; parent: TaskId | null; task?: TaskId }): Promise<Ranked | undefined> {
@@ -168,7 +168,7 @@ export const recordOf = (r: Ranked, from?: string, pick?: Scored) => decisionTex
  * Where work given to `agent` goes: a member of the team `agent` is the address of, else `agent` itself. Called where a
  * task is created or assigned to an agent; serialized per team, so two tasks routed at once each see the other's load.
  * `decision` is the record for the task (a notice); none when `agent` is no team's address. `blocked`: no member can take
- * it, so it stays on the address, parked and told to whoever asked (legacy never ran the team record).
+ * it, so it stays on the address, parked and told to whoever asked.
  */
 export async function routeTo(tx: Tx, ws: WorkspaceId, agent: AgentId, t: { title: string; body: string; parent: TaskId | null; task?: TaskId }): Promise<{ agent: AgentId; decision?: string; blocked?: true; placed?: true }> {
   const ranked = await rank(tx, ws, agent, t);

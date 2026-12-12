@@ -5,11 +5,11 @@ import { z } from "zod";
 import { append } from "../../src/events/index.ts";
 import { TaskId, type AgentId } from "../../src/kinds/index.ts";
 import { coreTools } from "../../src/loop/index.ts";
-import { linkedSaid, readLinked, unstampRecheck, agentReview, blockedCycles, coachDue, createTask, dueList, fleetDue, fleetStatus, linkedAsks, normalizeError, ownerCards, ownerRecheck, pingPong, recheckRows, recordReview, repeatedFailures, reviewHistory, spendSpike, syncModuleSubscriptions, RecheckSlice } from "../../src/work/index.ts";
+import { linkedSaid, readLinked, unstampRecheck, agentReview, coachDue, createTask, fleetDue, fleetStatus, linkedAsks, ownerCards, ownerRecheck, recheckRows, recordReview, reviewHistory, syncModuleSubscriptions, RecheckSlice } from "../../src/work/index.ts";
 import type { LinkedFact } from "@aidenhq/core-sdk";
 import { world, type World } from "../fixture.ts";
 
-// The legacy Fleet Steward's reads ported onto the core (the tool audit's Steward rows): the cards that reached the owner, the
+// The Fleet Steward's reads on the core (the tool audit's Steward rows): the cards that reached the owner, the
 // review due list and record, the owner-task recheck, the detector's rules, and the handbook read a page at a time.
 
 let w: World | undefined;
@@ -20,31 +20,6 @@ afterEach(async () => {
 
 const NOW = Date.parse("2026-11-23T12:00:00Z");
 const ago = (h: number) => new Date(NOW - h * 3_600_000).toISOString();
-const due = (o: Partial<Parameters<typeof dueList>[0]>) => dueList({ agents: [], reviews: [], corrections: [], flags: [], now: NOW, ...o });
-
-test("coach_due's list: a new agent every run, daily until day 9, then weekly; an inconclusive review cools down; at most 3 with the oldest weekly first", () => {
-  const a = (id: string, h: number | null) => ({ id, key: id, name: id, createdAt: h === null ? null : ago(h) });
-  expect(due({ agents: [a("fresh", 10)] }).due[0]?.reasons).toEqual(["new: every run for its first 2 days"]);
-  // Day 5: daily, so a review 10 hours ago is enough; one 23 hours ago is not.
-  expect(due({ agents: [a("young", 5 * 24)], reviews: [{ agentId: "young", at: ago(10), outcome: "reviewed" }] }).due).toEqual([]);
-  expect(due({ agents: [a("young", 5 * 24)], reviews: [{ agentId: "young", at: ago(23), outcome: "reviewed" }] }).due[0]?.reasons).toEqual(["new: daily until day 9"]);
-  // An old agent (or one with no known start) is weekly; an inconclusive review holds it for 12 hours and never counts.
-  expect(due({ agents: [a("old", null)] }).due[0]?.reasons).toEqual(["weekly: never reviewed"]);
-  expect(due({ agents: [a("old", null)], reviews: [{ agentId: "old", at: ago(2), outcome: "inconclusive" }] }).due).toEqual([]);
-  expect(due({ agents: [a("old", null)], reviews: [{ agentId: "old", at: ago(13), outcome: "inconclusive" }] }).due[0]?.reasons).toEqual(["weekly: never reviewed"]);
-  // A correction or a health flag since the last review triggers one reviewed yesterday.
-  const recent = (id: string) => ({ agentId: id, at: ago(24), outcome: "reviewed" as const });
-  expect(due({ agents: [a("c", null)], reviews: [recent("c")], corrections: [{ agentId: "c", at: ago(1) }] }).due[0]?.reasons).toEqual(["owner correction since the last review (1)"]);
-  expect(due({ agents: [a("f", null)], reviews: [recent("f")], flags: [{ agentId: "f", at: ago(1), key: "failing" }] }).due[0]?.reasons).toEqual(["health flag changed since the last review: failing"]);
-  // Five due: the oldest weekly takes the reserved slot, then the triggered ones; two wait.
-  const all = due({
-    agents: [a("w1", null), a("w2", null), a("t1", null), a("t2", null), a("n", 1)],
-    reviews: [{ agentId: "w1", at: ago(24 * 9), outcome: "reviewed" }, { agentId: "w2", at: ago(24 * 8), outcome: "reviewed" }, recent("t1"), recent("t2")],
-    corrections: [{ agentId: "t1", at: ago(1) }, { agentId: "t2", at: ago(1) }],
-  });
-  expect(all.due.map((d) => d.agent_key)).toEqual(["w1", "n", "t1"]);
-  expect(all.waiting).toBe(2);
-});
 
 /** A run of `agent` on `task` with its own times (minutes ago), outside the scheduler. */
 let item = 0;
@@ -65,6 +40,74 @@ const quiet = async (x: World, agent: AgentId, title: string, parent?: TaskId) =
   return t;
 };
 const num = async (x: World, t: TaskId) => Number((await x.q("select number from core.tasks where id = $1", [t]))[0].number);
+
+/** coach_due as the Steward reads it, with first runs, reviews and owner corrections set the way the tables hold them. */
+async function coachRig(steward: AgentId) {
+  const x = w!;
+  const at = (h: number) => new Date(Date.now() - h * 3_600_000);
+  const started = async (agent: AgentId, hoursAgo: number) => {
+    const t = await quiet(x, agent, `${agent}'s work`);
+    await x.q("update core.attempts set started_at = $2 where task_id = $1", [t, at(hoursAgo)]);
+    return t;
+  };
+  const review = (agent: AgentId, hoursAgo: number, outcome: "reviewed" | "inconclusive" = "reviewed") =>
+    x.q("insert into core.agent_reviews (workspace_id, agent_id, attempt_id, by_agent, outcome, findings, at) values ($1, $2, 'r', $3, $4, 0, $5)", [x.ws, agent, steward, outcome, at(hoursAgo)]);
+  const correct = async (task: TaskId) => {
+    const comment = (await x.q("insert into core.comments (workspace_id, task_id, author, authority, body) values ($1, $2, $3, 'owner', 'Not right') returning id", [x.ws, task, JSON.stringify(x.owner)]))[0].id;
+    await x.q("insert into core.corrections (workspace_id, task_id, comment_id, body, by_user, at) values ($1, $2, $3, 'not like that', $4, $5)", [x.ws, task, comment, x.ownerId, at(1)]);
+  };
+  const due = async () => (await x.tx((t) => coachDue(t.tx, t.ws, steward, new Date())));
+  return { started, review, correct, due };
+}
+
+test("coach_due's list: a new agent every run, daily until day 9, then weekly; an inconclusive review cools down; a correction triggers one reviewed yesterday", async () => {
+  w = await world();
+  const steward = await w.agent("steward", true);
+  const [fresh, young, old, corrected] = [await w.agent("fresh"), await w.agent("young"), await w.agent("old"), await w.agent("corrected")];
+  const r = await coachRig(steward);
+  await r.started(steward, 30 * 24);
+  await r.review(steward, 24);
+  await r.started(fresh, 10);
+  await r.started(young, 5 * 24);
+  const ct = await r.started(corrected, 30 * 24);
+  // `old` has no known first run: weekly. Day 5 is daily, so a review 10 hours ago is enough; one 23 hours ago is not.
+  await r.review(young, 10);
+  await r.review(old, 2, "inconclusive");
+  await r.review(corrected, 24);
+  await r.correct(ct);
+  const first = await r.due();
+  expect(first.due.map((d) => [d.agent_key, d.reasons])).toEqual([["fresh", ["new: every run for its first 2 days"]], ["corrected", ["owner correction since the last review (1)"]]]);
+  // An inconclusive review holds an agent for 12 hours and never counts as a review.
+  await w.q("delete from core.corrections");
+  await w.q("delete from core.agent_reviews where agent_id = any($1)", [[young, old]]);
+  await r.review(young, 23);
+  await r.review(old, 13, "inconclusive");
+  const next = await r.due();
+  expect(next.due.map((d) => [d.agent_key, d.reasons])).toEqual([["old", ["weekly: never reviewed"]], ["fresh", ["new: every run for its first 2 days"]], ["young", ["new: daily until day 9"]]]);
+  expect(next.waiting).toBe(0);
+}, 60_000);
+
+test("coach_due takes at most 3: the oldest weekly review first, then the triggered ones; the rest wait", async () => {
+  w = await world();
+  const steward = await w.agent("steward", true);
+  const [w1, w2, t1, t2, n] = [await w.agent("w1"), await w.agent("w2"), await w.agent("t1"), await w.agent("t2"), await w.agent("n")];
+  const r = await coachRig(steward);
+  await r.started(steward, 30 * 24);
+  await r.review(steward, 24);
+  for (const a of [w1, w2, t1, t2]) await r.started(a, 30 * 24);
+  const [t1t, t2t] = (await w.q("select task_id from core.attempts where agent_id = any($1) order by agent_id", [[t1, t2]])).map((x) => TaskId.parse(x.task_id));
+  await r.started(n, 1);
+  await r.review(w1, 24 * 9);
+  await r.review(w2, 24 * 8);
+  await r.review(t1, 24);
+  await r.review(t2, 24);
+  await r.correct(t1t!);
+  await r.correct(t2t!);
+  const all = await r.due();
+  expect(all.due.map((d) => d.agent_key)).toHaveLength(3);
+  expect(all.due[0]?.agent_key).toBe("w1");
+  expect(all.waiting).toBe(2);
+}, 60_000);
 
 test("coach_record records once per agent per run, coach_due reads it with the owner's corrections and the run's health flags", async () => {
   w = await world();
@@ -188,6 +231,16 @@ test("fleet_status lists the detector's rules from the core's rows: shared failu
   };
   const silent = await chat(a, false);
   await chat(b, true);
+  // Not loops: three the same way but the newest over an hour ago, three spread over 45 minutes; not ping-pong: only 4 runs, or three agents.
+  const c = await w.agent("c");
+  const over = await quiet(w, b, "ended long ago");
+  for (const m of [70, 80, 90]) await run(w, b, over, { state: "failed", started: m + 1, ended: m, why: "gone" });
+  const spread = await quiet(w, b, "spread out");
+  for (const m of [5, 20, 50]) await run(w, b, spread, { state: "failed", started: m + 1, ended: m, why: "gone" });
+  const four = await quiet(w, a, "four runs");
+  for (const [i, ag] of [a, b, a, b].entries()) await run(w, ag, four, { state: "done", started: 300 - i * 50, ended: 299 - i * 50 });
+  const three = await quiet(w, a, "three agents");
+  for (const [i, ag] of [a, b, c, a, b].entries()) await run(w, ag, three, { state: "done", started: 300 - i * 50, ended: 299 - i * 50 });
 
   const s = await w.tx((x) => fleetStatus(x.tx, x.ws, new Date()));
   expect(s.shared_failures.items).toEqual([expect.objectContaining({ why: "engine crashed on task # (job #)", count: 3 })]);
@@ -369,28 +422,25 @@ test("fleet_status's reject_loops: 5 refusals of one tool on a task, quiet an ho
   expect(s.review_stalls.items).toEqual([expect.objectContaining({ task: await num(w, stall), tool: "chat.post", agent: "b" })]);
 }, 60_000);
 
-test("the detector's pure rules as legacy had them: spend spike, repeats, ping-pong, cycles and error folding", () => {
+test("fleet_status's spend_spike: a day over twice the average of the prior priced days, once 3 exist and past the floor; yesterday is still seen after midnight", async () => {
+  w = await world();
   const now = new Date("2026-11-23T12:00:00Z");
-  const base: [string, number][] = ["2026-11-16", "2026-11-17", "2026-11-18", "2026-11-19"].map((d) => [d, 20]);
-  expect(spendSpike(new Map([...base, ["2026-11-23", 410]]), now)).toEqual({ day: "2026-11-23", spent: 410, avg: 20, n: 4 });
-  expect(spendSpike(new Map([...base, ["2026-11-23", 39]]), now)).toBeUndefined();
-  // A spike on the day that just ended is still seen after midnight.
-  expect(spendSpike(new Map([...base, ["2026-11-22", 90]]), now)?.day).toBe("2026-11-22");
-  expect(spendSpike(new Map([["2026-11-22", 3], ["2026-11-23", 400]]), now)).toBeUndefined();
-  expect(spendSpike(new Map([["2026-11-20", 1], ["2026-11-21", 1], ["2026-11-22", 1], ["2026-11-23", 9]]), now)).toBeUndefined();
-  const at = (m: number) => new Date(now.getTime() - m * 60_000);
-  // Three the same way, but the newest over an hour ago: the loop is over.
-  expect(repeatedFailures([70, 80, 90].map((m) => ({ number: 1, agent: "a", why: "x", ended_at: at(m) })), now)).toEqual([]);
-  // Spread over more than 30 minutes: not a loop.
-  expect(repeatedFailures([5, 20, 50].map((m) => ({ number: 1, agent: "a", why: "x", ended_at: at(m) })), now)).toEqual([]);
-  // Two agents alternating, but only 4 runs; three agents is not ping-pong.
-  expect(pingPong(["a", "b", "a", "b"].map((agent, i) => ({ number: 1, agent, started_at: at(100 - i) })))).toEqual([]);
-  expect(pingPong(["a", "b", "c", "a", "b"].map((agent, i) => ({ number: 1, agent, started_at: at(100 - i) })))).toEqual([]);
-  expect(blockedCycles([{ task: 1, blocker: 2 }, { task: 2, blocker: 3 }, { task: 3, blocker: 1 }, { task: 4, blocker: 1 }])).toEqual([{ tasks: [1, 2, 3] }]);
-  expect(normalizeError("HTTP 503 from api (req 4f3a2b1c9d) on ENG-42")).toBe("http 503 from api (req #) on #");
-});
+  const spend = (day: string, usd: number) => w!.q("insert into core.spend (workspace_id, effect_key, step, status, cost_usd, at) values ($1, $2, 's', 'settled', $3, $4)", [w!.ws, `k-${day}`, usd, new Date(`${day}T10:00:00Z`)]);
+  const spike = async () => (await w!.tx((x) => fleetStatus(x.tx, x.ws, now))).spend_spike.items;
+  for (const d of ["2026-11-16", "2026-11-17", "2026-11-18", "2026-11-19"]) await spend(d, 20);
+  await spend("2026-11-23", 39);
+  expect(await spike()).toEqual([]);
+  await spend("2026-11-23", 371);
+  expect(await spike()).toEqual([expect.objectContaining({ day: "2026-11-23", usd: 410, average_usd: 20, days: 4 })]);
+  await w.q("delete from core.spend where effect_key = 'k-2026-11-23'");
+  await spend("2026-11-22", 90);
+  expect((await spike())[0]?.day).toBe("2026-11-22");
+  // Under 3 priced days before it: no baseline.
+  await w.q("delete from core.spend where effect_key not in ('k-2026-11-19', 'k-2026-11-18', 'k-2026-11-22')");
+  expect(await spike()).toEqual([]);
+}, 60_000);
 
-// A legacy Steward fix, pinned: owner-assigned and unowned tasks are not unarmed agent work.
+// A Steward fix, pinned: owner-assigned and unowned tasks are not unarmed agent work.
 test("pinned: an owner's task untouched for hours is never listed as unarmed agent work", async () => {
   w = await world();
   const t = await w.tx((x) => createTask(x, { title: "the owner's own", body: "", assignee: { user: w!.ownerId }, by: w!.owner, authority: "owner" }));
@@ -399,7 +449,7 @@ test("pinned: an owner's task untouched for hours is never listed as unarmed age
   expect(s.unarmed.items.map((i) => i.number)).not.toContain(await num(w, t));
 }, 30_000);
 
-// A legacy Steward fix, pinned: a routine failing 3 times in a row is raised for the Steward to pause; a paused one is not raised.
+// A Steward fix, pinned: a routine failing 3 times in a row is raised for the Steward to pause; a paused one is not raised.
 test("pinned: a routine whose last 3 runs failed is listed in failing_routines; paused, it is only in paused_routines", async () => {
   w = await world();
   const b = await w.agent("b");
@@ -440,7 +490,7 @@ test("the Steward's restored tools are the settler's alone: no other agent is of
 });
 
 // The recheck's close and cancel hints come from what the modules say of the linked items (linked:state) and the task's own times,
-// as legacy computed them from the code host's read: the kernel names no vendor.
+// computed from the code host's read: the kernel names no vendor.
 const URL12 = "https://github.com/acme/app/pull/12";
 const slice = (o: Partial<RecheckSlice["tasks"][number]> = {}): RecheckSlice => ({
   tasks: [{ task: 7, title: "Merge the retry fix", status: "open", idle_days: 3, filed_by: "agent", asked_at: "2026-11-20T10:00:00Z", finishes: "merge", asks: URL12, links: [URL12, "https://example.com/other"], ...o }],

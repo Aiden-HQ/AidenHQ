@@ -5,13 +5,10 @@ import { MEMBERS } from "./client.ts";
 import { dig, list, str } from "./json.ts";
 import { signer } from "./signed.ts";
 
-// The change feed (modules/github/service/src/feed.ts at df9722227) as a source scope `feed:<repo>`: one conditional read of
+// The change feed as a source scope `feed:<repo>`: one conditional read of
 // the repo's lists per fetch, diffed against the snapshot kept in the scope's module state, and what changed becomes typed
 // events. Every page of every list is conditional on its own ETag (a 304 replays the cached page), so a transition is
 // still seen across a 304. The first read is a baseline: snapshots, and nothing announced but `github.resync`.
-//
-// Not carried from legacy: the outbox and hooks (the page transaction and subscribers do that), this process's own write
-// announcements, the snapshot readers other services used (openPrs, checkRuns, tip, rollup), and the adaptive cadence.
 
 const Kind = z.enum(["agent", "owner", "outside"]);
 type Kind = z.infer<typeof Kind>;
@@ -84,7 +81,7 @@ const short = (v: unknown) => sane(str(v).slice(0, 200));
 const bot = (login: string) => /\[bot\]$/i.test(login);
 
 type FeedData = Record<string, Json | undefined>;
-// An event as legacy built it: JSON drops an undefined member, so `data` is cleaned of them.
+// JSON drops an undefined member, so `data` is cleaned of them.
 type FeedEvent = { resource: string; id: string; kind: string; author?: string; text?: string; truncated?: boolean; labels?: string[]; bot?: boolean; url?: string; data?: FeedData };
 const defined = (d: FeedData): Record<string, Json> => Object.fromEntries(Object.entries(d).flatMap(([k, v]) => (v === undefined ? [] : [[k, v]])));
 // Every string of an event or the state as Postgres stores it (the backstop for text not read through `short`/`clip`).
@@ -107,7 +104,7 @@ type Pass = { state: RepoState; events: FeedEvent[]; first: boolean; loss?: stri
 
 // `queue`: where approval-carry is on, a key (null where it is off): the default branch's merge queue is read. A repo it is
 // off for forgets its groups, so turning it on announces what is queued then.
-// `template`: the workspace's agent signature (`agent_signature`), read as AidenHQ's besides the default and legacy's footer.
+// `template`: the workspace's agent signature (`agent_signature`), read as AidenHQ's besides the default and the generated-by footer.
 // `echo`: whether text at a GitHub node is the echo of one of the fleet's own writes (the kernel's `writes.echo`).
 export async function feedPass(gh: Gh, repo: string, saved: RepoState | undefined, t: number, queue: string | null, appLogin: () => Promise<string | undefined> = async () => undefined, template: string | undefined = undefined, echo: Echo = async () => "none"): Promise<Pass> {
   const first = saved === undefined;

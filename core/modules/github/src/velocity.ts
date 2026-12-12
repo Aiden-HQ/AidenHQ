@@ -6,8 +6,7 @@ import { completed, previousPaths } from "./complete.ts";
 import { commitRow, deploymentRow, jobRow, prRows, releaseRow, runRow, wholeLists } from "./rows.ts";
 
 // `velocity:<repo>`: a repo's pull requests with their reviews, timeline, size, the head's checks, comments, threads and files,
-// then its default-branch commits, releases and deployments (legacy velocity.ts, whose resumable 365-day baseline is the
-// host's history walk now: committed page by page). A fetch reads one page; its position is the page string:
+// then its default-branch commits, releases and deployments. The host's history walk commits it page by page. A fetch reads one page; its position is the page string:
 //   p|<window start>|<n>|<after>   page n of a search window of pull requests changed from that start, oldest change first
 //   c|<after>                      commits of the window, newest first
 //   r|<after>  d|<after>           releases, deployments (newest first, read while they are inside the window)

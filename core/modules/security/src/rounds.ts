@@ -12,7 +12,7 @@ import { findingId, kindOf, MAX_FINDINGS, parseResult } from "./result.ts";
 
 const ANCHOR = "scan";
 const OTHER = "scan-repo";
-// A round starts once a day (legacy's inventory ran at 03:30; the tick is hourly so a missed one is made up).
+// A round starts once a day (the tick is hourly so a missed one is made up).
 const EVERY_HOURS = 20;
 // A check's own deadline is the manifest's `timeout_min`; one still running well past it is stopped and its target left unverified.
 const RUNNING_HOURS = 4;

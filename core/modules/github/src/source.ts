@@ -59,7 +59,7 @@ export function githubSource(deps: Deps, tuning: Tuning = {}) {
       }
       const orgs = (await deps.config.orgs()).filter((o) => NAME.test(o));
       for (const org of orgs) out.push({ scope: `org:${org.toLowerCase()}`, retire: "keep" });
-      // People's emails, read through the first org's commits (legacy did the same), for the apps platform's people matching.
+      // People's emails, read through the first org's commits, for the apps platform's people matching.
       if (orgs[0] && deps.config.noEmail) out.push({ scope: `emails:${orgs[0].toLowerCase()}`, retire: "keep", historyDays: 0, requiredBy: ["apps-platform"] });
       // A failed read costs only the cadence this time: every repo keeps the source's.
       const active = new Map<string, { baselined: boolean; last_at: string | null }>();
@@ -188,7 +188,7 @@ function repoCovered(r: unknown, named = false): boolean {
 }
 
 // The repos of `owner` the velocity data covers: no entry for it (or an empty setting) means all of its repos (forks and
-// archived ones apart); named `owner/repo` entries only those (legacy velocity.ts coveredRepos).
+// archived ones apart); named `owner/repo` entries only those.
 async function coveredRepos(gh: Gh, owner: string, coverage: string[]): Promise<string[]> {
   const mine = coverage.map((e) => e.toLowerCase()).filter((e) => e === owner.toLowerCase() || e.startsWith(`${owner.toLowerCase()}/`));
   const whole = !coverage.length || mine.includes(owner.toLowerCase());

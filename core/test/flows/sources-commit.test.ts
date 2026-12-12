@@ -119,7 +119,7 @@ const FILE_WRITES: [string, { at: number; size: number }, { at: number; size: nu
   ["a history update to a baseline row is visible but not news", { at: -HOUR, size: 1 }, { at: -2 * HOUR, size: 2, walk: "history" }, { size: 2, baseline: true }],
   // A history replay is older than anything the live feed wrote, so it never overwrites a live row.
   ["a history replay leaves a newer live row alone", { at: 1000, size: 1 }, { at: -HOUR, size: 2, walk: "history" }, { size: 1, baseline: false }],
-  // A seeded verdict arrives on the live feed with its legacy change time: it must still rewrite the live mirror row.
+  // A seeded verdict arrives on the live feed with its original change time: it must still rewrite the live mirror row.
   ["a live pass applies an old item to a live row without moving its watermark", { at: 1000, size: 1 }, { at: -HOUR, size: 2, walk: "live" }, { size: 2, baseline: false }],
 ];
 for (const [title, first, second, after] of FILE_WRITES) {

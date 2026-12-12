@@ -1,4 +1,4 @@
-# Ported from modules/meetings/module.yaml (phase 3b Task 4). The legacy ops-mcp service is now worker code on
+# The module is worker code on
 # mod_meetings: Google Meet documents read from Drive, matched to the calendar in code, notes stored on the meeting and
 # published whole as the `meetings` source (src_meetings). The host folders (local transcripts, the notes vault,
 # knowledge bases, voice notes) are gone.

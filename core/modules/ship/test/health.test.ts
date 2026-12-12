@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { sharedWorld } from "../../../test/shared-world.ts";
 import { resetShipWorld, shipWorld, type ShipWorld } from "./world.ts";
 
-// In legacy Ship every PR pass timed out for hours and nothing said so. A PR whose round keeps failing (five in a row, about 15
+// A PR whose round keeps failing (five in a row, about 15
 // minutes of its backoff) makes Ship report itself degraded: the kernel carries it to the fleet's settler (test/flows/module-api.test.ts).
 // The next round that lands is the evidence of the recovery. A round the pass ran out of room for is no failure.
 

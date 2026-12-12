@@ -3,9 +3,9 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { append } from "../../src/events/index.ts";
 import { AttemptId, TaskId, UserId, type AgentId } from "../../src/kinds/index.ts";
-import { agentReview, close, comment, connectionGrants, createTask, enqueue, fleetStatus, syncModuleSubscriptions, type Delivered } from "../../src/work/index.ts";
+import { agentReview, close, comment, connectionGrants, createTask, enqueue, fleetStatus, syncModuleSubscriptions } from "../../src/work/index.ts";
 import { coreTools } from "../../src/loop/index.ts";
-import { external, world, type World } from "../fixture.ts";
+import { external, world, type Delivered, type World } from "../fixture.ts";
 import { settingsWorld } from "../settings-fixture.ts";
 import { answer, calls, fnCall, loopWorld, type LoopWorld } from "../loop-world.ts";
 import { fakeVendor } from "../fixtures/fake-source.ts";
@@ -64,7 +64,7 @@ test("a stuck task gets settled: the settler reads it in fleet_status and moves 
   expect(texts(l, b).slice(-2)).toEqual([expect.stringContaining("unknown_tool"), expect.stringContaining("not_yours")]);
 }, 30_000);
 
-// Legacy task_route (tasks-mcp): the settler puts a stuck open task back in work with its comment, held by its agent when no `to`
+// task_route: the settler puts a stuck open task back in work with its comment, held by its agent when no `to`
 // is named, and `unblock` breaks a cycle of tasks blocked on each other at that one. Only the settler drops blockers.
 test("the settler restarts a stuck task with its comment, and unblock breaks a blocker cycle there", async () => {
   l = await loopWorld();
@@ -927,7 +927,7 @@ test("closing the settler's question task wakes the asking task's agent with the
   expect(await lastSpec(l!, b)).toContain("the question you asked went unanswered");
 }, 30_000);
 
-// Legacy task_route: the settler hands a task the owner holds to the agent that does the work, with the comment that says why.
+// task_route: the settler hands a task the owner holds to the agent that does the work, with the comment that says why.
 test("the settler hands an owner-held task to an agent with its comment; to and a comment are needed, a closed task and a chat stay, and another agent moves none", async () => {
   l = await loopWorld();
   const steward = await l.agent("steward", true);

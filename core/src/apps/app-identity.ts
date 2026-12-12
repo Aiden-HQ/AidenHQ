@@ -1,7 +1,7 @@
 import { generateKeyPairSync, sign } from "node:crypto";
 import { AppRequestRefused, type AppPort } from "../../launcher/protocol.ts";
 
-// The identity gate (ported from the apps platform's app_check): an app's own door must refuse a request with a forged identity or
+// The identity gate: an app's own door must refuse a request with a forged identity or
 // none. Plain HTTP from the deployer to one exact generation (`AppPort.request`), no browser, so it runs on every install. A deploy's
 // route waits on it, and app_check reads it.
 

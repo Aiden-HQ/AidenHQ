@@ -1,4 +1,4 @@
-// The matcher's shapes (legacy ops-mcp matching/types.ts). The kernel checks tool arguments against each tool's
+// The matcher's shapes. The kernel checks tool arguments against each tool's
 // declared input schema before the worker sees them, so these are the shapes the schemas in worker.ts describe.
 
 export type CalendarEvent = {

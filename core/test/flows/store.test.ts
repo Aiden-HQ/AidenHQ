@@ -3,6 +3,7 @@ import { cpSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "n
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { BASELINE_MIGRATION } from "../../src/kinds/index.ts";
 import { migrate } from "../../src/store/index.ts";
 import { emptyDb, migrationsDir } from "../harness.ts";
 
@@ -16,8 +17,8 @@ test("migrate applies once and refuses an edited migration", async () => {
 
     const copy = mkdtempSync(join(tmpdir(), "core-migrations-"));
     cpSync(new URL(".", migrationsDir), copy, { recursive: true });
-    writeFileSync(join(copy, "0000_baseline.sql"), `${readFileSync(join(copy, "0000_baseline.sql"), "utf8")} `);
-    await expect(migrate(db.store, pathToFileURL(`${copy}/`))).rejects.toThrow(/0000_baseline\.sql was edited after it was applied/);
+    writeFileSync(join(copy, BASELINE_MIGRATION), `${readFileSync(join(copy, BASELINE_MIGRATION), "utf8")} `);
+    await expect(migrate(db.store, pathToFileURL(`${copy}/`))).rejects.toThrow(`${BASELINE_MIGRATION} was edited after it was applied`);
   } finally {
     await db.drop();
   }

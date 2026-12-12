@@ -2,7 +2,7 @@ import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
 import { z } from "zod";
 import { AgentId, TaskId } from "../../src/kinds/index.ts";
 import { createSettings, NO_MODULES } from "../../src/settings/index.ts";
-import { assign, chatTask, close, comment, createTask, rebalance } from "../../src/work/index.ts";
+import { assign, chatTask, close, comment, createTask } from "../../src/work/index.ts";
 import { until } from "../until.ts";
 import { external, world, type World } from "../fixture.ts";
 import { hostWorld, type HostWorld } from "../modhost-world.ts";
@@ -206,7 +206,7 @@ test("a task no member can take stays on the address, parked, and the requester 
   expect(await saveTeams(settings, x.ws, ENGINEERING({ kenji: { name: "Kenji" }, amara: { name: "Amara" } }))).toMatchObject({ revision: expect.any(String) });
   await x.q("update core.agents set enabled = false where key in ('kenji', 'amara')");
   const parked = await x.tx((t) => createTask(t, { title: "Nobody home", assignee: { agent: engineer }, by: system, authority: "owner", route: true }));
-  // It stays on the address and wakes nobody: legacy parked it blocked and never ran the team record.
+  // It stays on the address and wakes nobody.
   expect(await assignee(x, parked)).toBe(engineer);
   expect(await x.q("select 1 from core.inputs where task_id = $1", [parked])).toHaveLength(0);
   const record = String((await x.q("select body from core.comments where task_id = $1 and kind = 'notice'", [parked]))[0]?.body);
@@ -247,19 +247,21 @@ test("a never-started task on a busy member moves to a free one that scores high
     const behind = await x.tx((t) => createTask(t, { title: "Fix acme/api login", assignee: { agent: engineer }, by: system, authority: "owner", route: true }));
     expect(await assignee(x, behind)).toBe(kenji);
     // Nothing moves while the repo still scores Kenji higher, or while nobody else is free.
-    expect(await rebalance(x.core.store, engineDeps(x))).toBe(0);
+    await x.core.pass();
+    expect(await assignee(x, behind)).toBe(kenji);
     // A comment from outside queues behind the task for Kenji; it moves with the task, still external.
     await x.tx((t) => comment(t, behind, { body: "also check the signup", by: external }));
     // The team's weights change: the repo no longer outweighs his load.
     expect(await saveTeams(settings, x.ws, team({ repo: 0, continuity: 0, load: 1 }))).toMatchObject({ revision: expect.any(String) });
     await x.q("update core.team_routes set checked = null");
-    expect(await rebalance(x.core.store, engineDeps(x))).toBe(1);
+    await x.core.pass();
     expect(await assignee(x, behind)).toBe(amara);
     const notes = await x.q("select body from core.comments where task_id = $1 and kind = 'notice' order by at", [behind]);
     expect(String(notes.at(-1)?.body)).toContain("**Re-routed to amara** (team engineering): it never started and kenji is busy.");
     expect(await x.q("select member from core.team_routes where task_id = $1", [behind])).toEqual([{ member: amara }]);
     // Once placed it stays: a second pass moves nothing, and the task given straight to Kenji never moved.
-    expect(await rebalance(x.core.store, engineDeps(x))).toBe(0);
+    await x.core.pass();
+    expect(await assignee(x, behind)).toBe(amara);
     expect(await assignee(x, running)).toBe(kenji);
     await until("amara runs it", async () => (await x.attempts(behind)).length > 0);
     // Its queued lines came with it, as they were sent: the outside comment is still external.

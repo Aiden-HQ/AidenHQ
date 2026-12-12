@@ -912,7 +912,7 @@ test("`aidenhq reset` ends the owner's devices and MCP grants, and leaves a memb
   const grant = await mcpGrant(b, m.owned);
   const theirs = await holdings(b, m.id);
   const theirGrant = await memberGrant(b, m.id);
-  // A phone the legacy kernel carried over, with no device of its own: the owner's.
+  // A phone with no device of its own: the owner's.
   await b.w.db.owner.tx((tx) => tx.query("insert into core.push_subscriptions (workspace_id, id, endpoint, p256dh, auth, label) values ($1, gen_random_uuid(), 'https://push.example/1', 'k', 'a', 'Phone')", [b.w.ws]));
   // The install's vault, as the CLI opens it from its environment.
   const dir = mkdtempSync(join(tmpdir(), "ahq-files-"));

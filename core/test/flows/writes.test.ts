@@ -6,7 +6,7 @@ import { AttemptId, UserId, type AgentId, type TaskId } from "../../src/kinds/in
 import { comment, assign, createTask, type AttemptCtx } from "../../src/work/index.ts";
 import { canonicalJson } from "@aidenhq/core-sdk";
 import { createHash } from "node:crypto";
-import { echoOf, type Decider, type Echo, type Executor, type ReviewHook, type ToolPorts, type ToolResult } from "../../src/writes/index.ts";
+import { echoOf, type Decider, type Executor, type ReviewHook, type ToolPorts, type ToolResult } from "../../src/writes/index.ts";
 import { PolicyRefused } from "../../src/policy/index.ts";
 import { join } from "node:path";
 import { boardHost, world, type World } from "../fixture.ts";
@@ -86,7 +86,7 @@ test("signature appended in code", async () => {
 test("an echo is a write's own only by its target and its text, once the write has its target", async () => {
   const SENT = "hello there\n\nSent by mailer from [AidenHQ](https://aidenhq.ai)";
   const echo = (target: string, text = SENT) => echoOf(w.core.store, w.ws, ["chat"], target, text);
-  const early: Echo[] = [];
+  const early: Awaited<ReturnType<typeof echoOf>>[] = [];
   let n = 0;
   const first = await setup({
     access: "write",
@@ -642,4 +642,22 @@ test("the settling migration opens a delivery wait with a notice and arms the pr
   expect((await w.q("select state from core.writes where id = $1", [row.id]))[0].state).toBe("delivered");
   expect(await w.q("select 1 from core.fact_waits where task_id = $1 and ended_at is null", [detached])).toEqual([]);
   expect(Number((await w.q("select revision from core.pending where task_id = $1", [detached]))[0]?.revision)).toBeGreaterThan(0);
+});
+
+// What an earlier kernel left: a run parked on an unknown write's delivery. The checkpoint's settle (K96) releases it with the outcome
+// still unknown, so it goes on as today's runs do; the write stays unknown and its proof still settles it.
+test("the checkpoint's settle releases a run parked on a delivery, once, and leaves the write unknown", async () => {
+  const { task } = await setup({ access: "write", execute: async () => ({ outcome: "unknown", why: "lost" }) });
+  const row = await until("an unknown write", async () => (await writes(task)).find((r) => r.state === "unknown"));
+  await done(task);
+  const wait = `o1:delivery:${row.id}`;
+  const parked = await w.tx((x) => createTask(x, { title: "A run waits", assignee: { agent: row.agent_id }, parent: task, by: { kind: "agent", agent: row.agent_id, attempt: AttemptId.parse(row.attempt_id) }, authority: "external", effect: { key: "parked", item: "legacy" }, waiting: { kind: "delivery", run: "r1", wait, write: row.id } as never }));
+  expect(await w.core.writes.releaseParked()).toBe(1);
+  expect((await w.q("select status, waiting_on from core.tasks where id = $1", [parked]))[0]).toMatchObject({ status: "open", waiting_on: null });
+  expect((await w.q("select event_name, payload from absurd.e_runs where event_name like $1 order by event_name", [`${wait}%`]))).toEqual([
+    { event_name: wait, payload: { outcome: "unknown" } },
+    { event_name: `${wait}:escalated`, payload: { outcome: "unknown" } },
+  ]);
+  expect((await w.q("select state from core.writes where id = $1", [row.id]))[0].state).toBe("unknown");
+  expect(await w.core.writes.releaseParked()).toBe(0);
 });

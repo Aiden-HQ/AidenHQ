@@ -2,7 +2,7 @@ import { automatedMail, CursorInvalid, RateLimited, SEND_HEADER, z, type FetchFr
 import { createHash } from "node:crypto";
 import { client, GRAPH, GraphError, type Api, type Graph } from "./graph.ts";
 
-// Microsoft 365 as a source (phase 4, ported from the legacy feed): Outlook mail (Inbox and Sent Items) and OneDrive
+// Microsoft 365 as a source: Outlook mail (Inbox and Sent Items) and OneDrive
 // as event-only streams on Graph's delta queries. The cursor is Graph's own: a delta link, or while a read is running
 // the link it is on. The module reads through the invoke's host `http.fetch` with the connection's credential and
 // issues only GETs; the kernel owns cursors, repair and the one transaction.
@@ -61,7 +61,7 @@ const folderOf = (scope: string): Folder => {
 };
 
 function microsoftFns(g: Graph, { now }: Deps) {
-  // The mailbox's address names every event, as legacy did.
+  // The mailbox's address names every event.
   async function accountOf(state: Record<string, Json>) {
     if (typeof state.email === "string") return { email: state.email, learned: false };
     const me = await g.get(Me, "/me?$select=mail,userPrincipalName");

@@ -39,5 +39,13 @@ architecture guidance; rules live in `docs/conventions-*.md` (`[R:design.rules-o
 - [0030](0030-advisor-is-ergo.md) The OpenRouter advisor is Ergo 1.0 at medium effort
 - [0031](0031-core-migrations-baseline.md) The core migrations squash into one baseline before public installs
 - [0032](0032-spend-limits-in-process-total.md) The spend limits read an in-process running total
+- [0033](0033-hosted-on-core.md) Hosted installs run core through the updater's own engine
 - [0034](0034-vision-is-kimi.md) The OpenRouter vision role is Kimi Pro at high effort
 - [0035](0035-master-key-wraps.md) The vault's data key is wrapped, and a backup opens with the owner's password
+- [0036](0036-legacy-line-closed.md) The Paperclip-era line is closed
+- [0037](0037-recovery-revokes-app-trust.md) Recovery revokes sessions; apps are images behind one door
+- [0038](0038-module-api-3.md) Module API 3 breaks once, for every user's modules
+- [0039](0039-native-code-review-engines.md) Code review runs each vendor's own reviewer
+- [0040](0040-merge-holds-and-authorship.md) Merge holds follow the base branch's checks; authorship needs proof
+- [0041](0041-hosts-ci-and-image-scan.md) Supported hosts, CI target and the release scan
+- [0042](0042-squash-as-data.md) A migration squash is data: its baseline names the ledger it replaces

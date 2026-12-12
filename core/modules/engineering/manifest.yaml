@@ -45,7 +45,7 @@ agents:
         - pr_open
         - pr_update
         - pr_state
-        # Its own PRs' lifecycle (legacy's `aidenhq merge`, `close` and `publish --hold`): a merge at the head it names (the merge rule and
+        # Its own PRs' lifecycle (`aidenhq merge`, `close` and `publish --hold`): a merge at the head it names (the merge rule and
         # the AI reviewer decide it), a superseded or duplicate PR closed, and its own PR held from every automatic merge.
         - pr_merge
         - pr_close
@@ -61,16 +61,16 @@ agents:
         - change_state
         - change_close
         - change_merge
-      # The fleet's own setup, the settings half of legacy's `aidenhq apply` (tiered the same: the AI reviewer decides it, the owner what widens authority); local-module files are `code.apply`.
+      # The fleet's own setup, the settings half of `aidenhq apply` (the AI reviewer decides it, the owner what widens authority); local-module files are `code.apply`.
       core?:
         - change_settings
         - change_authority
-      # Logs, metrics and traces when Grafana Cloud is connected (legacy: the runner's grafana-read job capability).
+      # Logs, metrics and traces when Grafana Cloud is connected.
       grafana?: read
-      # ClickHouse Cloud queries (legacy: the clickhouse-read job capability every Engineer job carried).
+      # ClickHouse Cloud queries.
       clickhouse?: read
       # Its branches, from its computer's clones (`aidenhq publish` uploads one and calls these): pushed under code.push's rules.
-      # `apply`: legacy's `aidenhq apply` for the instance repository's local-module files (`aidenhq apply` calls it): the AI reviewer reads the module first.
+      # `apply`: `aidenhq apply` for the instance repository's local-module files (`aidenhq apply` calls it): the AI reviewer reads the module first.
       code?:
         - publish
         - publish_reviewed

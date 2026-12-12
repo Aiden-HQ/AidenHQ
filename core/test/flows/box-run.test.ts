@@ -8,8 +8,8 @@ import { comment, enqueue, resumeWait, startChat } from "../../src/work/index.ts
 import { loopWorld, type LoopWorld } from "../loop-world.ts";
 import { until } from "../until.ts";
 
-// ADR 0024, a running Codex turn as legacy ran one: a comment that arrives mid-run is steered into the turn and counted read (it
-// starts no second run), and a box that makes no progress is stopped with legacy's words. No computer here: a stub launcher.
+// ADR 0024, a running Codex turn: a comment that arrives mid-run is steered into the turn and counted read (it
+// starts no second run), and a box that makes no progress is stopped with the judge's words. No computer here: a stub launcher.
 
 let w: LoopWorld | undefined;
 const cleanup: (() => void | Promise<void>)[] = [];

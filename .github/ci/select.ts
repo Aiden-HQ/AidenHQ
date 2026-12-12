@@ -1,11 +1,13 @@
-// What a change needs tested, from the map in areas.json, both read from the tested tree. The one selector: each CI job runs it in
-// its first seconds for its own share (no planning job), so a job with nothing to do ends at once and counts as passed. No
-// dependencies except for `core`, which asks the installed Bun for core's import graph.
+// What a change needs tested, from the map in areas.json, both read from the tested tree. The one selector: the suite jobs run it
+// in their first seconds (one with nothing to do ends at once and counts as passed), and ci.yml's `plan` job runs it once for
+// core-pg's legs. No dependencies except for `core`/`plan` on a `some` change, which ask the installed Bun for core's import graph.
 //
 //   select.ts suites <web|rest>    the small suites' entries (JSON) for .github/ci/run-suites.sh
 //   select.ts core                 core's flow test files to run (core-relative `./x.test.ts`, one per line); none prints nothing
 //   select.ts core-scope           none | some | all: whether core's flow tests run at all, before anything is installed
 //   select.ts tier <name>          yes | no: whether a local/nightly tier (areas.json `tiers`) runs for this change
+//   select.ts plan                 core-pg's legs (JSON, a matrix): the `core` files plus, for a change under the restart tier's
+//                                  paths, the restart tests, packed by the timings in $TIMINGS (when there are any)
 //
 // Env: BASE (base.sh: the commit the change is judged against, empty when there is none), FULL=1 (main, the nightly or a manual
 // run: every suite and flow test), NIGHTLY=1 (the nightly or a manual run: every tier too).
@@ -121,6 +123,48 @@ function bunChanged(core: string, base: string, all: string[]): string[] | null 
   return listed;
 }
 
+// The restart tests (a killed kernel resumes) run in core-pg's legs when the change is under the restart tier's paths: their worker
+// boots startCore, so those paths are most of core/src, which Bun's graph from the test files cannot see (the worker is spawned).
+export const restartTests = (core: string) => readdirSync(join(core, "test/restart"), { recursive: true, encoding: "utf8" })
+  .filter((f) => /\.test\.tsx?$/.test(f)).map((f) => `test/restart/${f}`).sort();
+
+interface Leg { leg: number; files: string; timeout: number; pw: boolean; web: boolean }
+// A leg runs four files at a time and costs ~20 s of setup, so legs are sized to about LEG_SECS of tests each: a narrow change
+// starts one or two runners, a full one up to MAX_LEGS. A file with no timing yet counts UNKNOWN_MS.
+const LEG_SECS = 45, MAX_LEGS = 24, UNKNOWN_MS = 10_000;
+
+/** The files dealt into legs, longest first onto the least-loaded leg, by measured milliseconds (core-relative keys). */
+export function packLegs(files: string[], ms: Record<string, number>): string[][] {
+  if (files.length === 0) return [];
+  const t = (f: string) => ms[f] ?? UNKNOWN_MS;
+  const total = files.reduce((n, f) => n + t(f), 0);
+  const n = Math.min(MAX_LEGS, files.length, Math.max(1, Math.ceil(total / 1000 / (4 * LEG_SECS))));
+  const legs = Array.from({ length: n }, (): { ms: number; files: string[] } => ({ ms: 0, files: [] }));
+  for (const f of [...files].sort((a, b) => t(b) - t(a) || a.localeCompare(b))) {
+    const leg = legs.reduce((min, l) => (l.ms < min.ms ? l : min));
+    leg.files.push(f);
+    leg.ms += t(f);
+  }
+  return legs.map((l) => l.files.sort());
+}
+
+/**
+ * One matrix entry per leg: its files, the per-test timeout and what it needs installed. The restart tests are packed into legs of
+ * their own, so their longer timeout never loosens a flow test's 30 s budget.
+ */
+export function legsFor(core: string, files: string[], ms: Record<string, number>): Leg[] {
+  const restart = (f: string) => f.startsWith("test/restart/");
+  const groups = [...packLegs(files.filter((f) => !restart(f)), ms), ...packLegs(files.filter(restart), ms)];
+  return groups.map((own, i) => ({
+    leg: i + 1,
+    files: own.map((f) => `./${f}`).join(" "),
+    timeout: own.some(restart) ? 120_000 : 30_000,
+    // A file that drives a page in Chromium; the phase 5 gate also builds core/web.
+    pw: own.some((f) => readFileSync(join(core, f), "utf8").includes("playwright-core")),
+    web: own.includes("test/flows/phase5-gate.test.ts"),
+  }));
+}
+
 const git = (...args: string[]) => execFileSync("git", args, { encoding: "utf8", maxBuffer: 64 << 20 }).trim();
 // --no-renames: a moved file lists both its old and its new path, so the suites of both sides run. The working tree (uncommitted
 // and untracked files) counts, so a local run (scripts/ci-local.ts) selects what it will push; CI's checkout is clean.
@@ -147,7 +191,7 @@ function cli(cmd: string | undefined, arg: string | undefined) {
     process.stdout.write(`${tierFor(map, arg ?? "", own) ? "yes" : "no"}\n`);
   } else if (cmd === "core-scope") {
     process.stdout.write(`${coreScope(map, files)}\n`);
-  } else if (cmd === "core") {
+  } else if (cmd === "core" || cmd === "plan") {
     const all = coreTests("core"), scope = coreScope(map, files);
     let run: string[] = [];
     if (scope === "all") run = all;
@@ -156,9 +200,18 @@ function cli(cmd: string | undefined, arg: string | undefined) {
       run = graph === null ? all : [...new Set([...graph, ...coreExtra(files!, all)])].filter((f) => all.includes(f)).sort();
     }
     console.error(`Core flow tests: ${run.length}/${all.length} files (${scope})`);
-    process.stdout.write(run.map((f) => `./${f}\n`).join(""));
+    if (cmd === "core") { process.stdout.write(run.map((f) => `./${f}\n`).join("")); return; }
+    if (tierFor(map, "restart", process.env.NIGHTLY === "1" ? null : changedFiles(false))) {
+      const restart = restartTests("core");
+      console.error(`Restart tests: ${restart.length} files`);
+      run = [...run, ...restart];
+    }
+    const timings: Record<string, number> = process.env.TIMINGS && existsSync(process.env.TIMINGS) ? JSON.parse(readFileSync(process.env.TIMINGS, "utf8")).files : {};
+    const legs = legsFor("core", run, timings);
+    console.error(`Legs: ${legs.length}`);
+    process.stdout.write(`${JSON.stringify({ include: legs })}\n`);
   } else {
-    console.error("usage: select.ts suites <web|rest> | core | core-scope | tier <name>");
+    console.error("usage: select.ts suites <web|rest> | core | core-scope | tier <name> | plan");
     process.exit(2);
   }
 }

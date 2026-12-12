@@ -3,7 +3,7 @@
 import { expect, test } from "bun:test";
 import type { HostWorld } from "../../../test/modhost-world.ts";
 import { sharedWorld } from "../../../test/shared-world.ts";
-import { bootReviewWorld, deliverPr, finishCheck, newRuns, postOutcome, resetReviewWorld, settle, tick, workPass, type ReviewWorld } from "./world.ts";
+import { bootReviewWorld, callOutcome, deliverPr, finishCheck, newRuns, postOutcome, resetReviewWorld, setFilesFail, settle, tick, workPass, type ReviewWorld } from "./world.ts";
 
 // One world for the file, emptied before each journey; journeys use their own PRs and filter what they read.
 const fresh = sharedWorld(bootReviewWorld, resetReviewWorld);
@@ -33,7 +33,7 @@ const gate = async (x: HostWorld, head: string) => {
   return r.value as { verdict: string; reasons: { code: string }[] };
 };
 
-// --- A new head supersedes the reviews of older heads (legacy), and one head gets one review.
+// --- A new head supersedes the reviews of older heads, and one head gets one review.
 test("a push supersedes the review of the head it replaced: it posts nothing, and the newest head gets the push round", async () => {
   h = await fresh(watched({ push_rounds: 1 }), FILES);
   const [open] = await deliver(h, event("pull_request.opened", A));
@@ -200,3 +200,79 @@ test("the incident stays open while another mandatory review is still owed after
   await tick(h);
   expect(await open()).toEqual(["pr:acme/app/7:review-open"]);
 });
+
+// --- A stored tier read under an older config stamp must be re-read at its head, not left answering classifying for ever.
+test("a stale tier stamp at an open PR's head is marked due and re-read on the tick", async () => {
+  h = await fresh(watched({ push_rounds: 1 }), FILES);
+  await deliver(h, event("pull_request.opened", A));
+  const stamp = String((await h.db.owner.pool.query(`select tier_config from ${T}.prs where repo = $1 and number = 7`, [REPO])).rows[0]?.tier_config);
+  // The rules hash an earlier deploy wrote: no PR event, no settings change and no status drift mark this head.
+  await h.db.owner.pool.query(`update ${T}.prs set tier_config = 'old-rules:owner' where repo = $1 and number = 7`, [REPO]);
+  expect((await gate(h, A)).reasons.map((r) => r.code)).toEqual(["not_started"]);
+  // The tick's sweep marks the head due and takes its old success down; its continuation pass reclassifies it at that same head.
+  const effects = (await tick(h)) as { tool?: string; args?: { state?: string } }[];
+  expect(effects.filter((e) => e.tool === "github_commit_status" && e.args?.state === "pending")).toHaveLength(1);
+  await settle(h);
+  const row = (await h.db.owner.pool.query(`select tier, tier_config from ${T}.prs where repo = $1 and number = 7`, [REPO])).rows[0];
+  expect(row?.tier).toBe("standard");
+  expect(row?.tier_config).toBe(stamp);
+  expect((await gate(h, A)).reasons.map((r) => r.code)).toEqual(["running"]);
+});
+
+test("a stale tier stamp whose re-read keeps failing writes the error status after its attempts", async () => {
+  h = await fresh(watched({ push_rounds: 1 }), FILES);
+  await deliver(h, event("pull_request.opened", A));
+  await h.db.owner.pool.query(`update ${T}.prs set tier_config = 'old-rules:owner' where repo = $1 and number = 7`, [REPO]);
+  await setFilesFail(h, true);
+  await tick(h);
+  await settle(h);
+  const filed: unknown[] = [];
+  for (let n = 0; n < 8; n++) {
+    await h.db.owner.pool.query(`update ${T}.due set ready_at = now()`);
+    filed.push(...(await settle(h)));
+  }
+  const errors = (filed as { tool?: string; args?: { state?: string; description?: string } }[]).filter((e) => e.tool === "github_commit_status" && e.args?.state === "error");
+  expect(errors).toHaveLength(1);
+  expect(errors[0]?.args?.description).toContain("could not run");
+  expect((await h.db.owner.pool.query(`select 1 from ${T}.due where repo = $1 and number = 7`, [REPO])).rowCount).toBe(0);
+  // A later tick does not sweep the given-up head back in.
+  await tick(h);
+  expect((await h.db.owner.pool.query(`select 1 from ${T}.due where repo = $1 and number = 7`, [REPO])).rowCount).toBe(0);
+});
+
+test("a stale head the repo does not gate stops being swept after its attempts fail", async () => {
+  const none = { push_rounds: 0, on_open: [], on_push: [] };
+  const ungated = { repos: [{ repo: REPO, rules: [{ tier: "standard" }], by_tier: { trivial: none, standard: none, sensitive: none } }] };
+  h = await fresh({ code_review: ungated }, FILES);
+  await deliver(h, event("pull_request.opened", A));
+  await h.db.owner.pool.query(`update ${T}.prs set tier_config = 'old-rules:owner' where repo = $1 and number = 7`, [REPO]);
+  await setFilesFail(h, true);
+  const swept = (await tick(h)) as { tool?: string; args?: { state?: string } }[];
+  // No status is ever sent for an ungated repo: recording one would drift every snapshot against a status that never exists.
+  expect(swept.filter((e) => e.tool === "github_commit_status" && e.args?.state === "pending")).toEqual([]);
+  expect((await h.db.owner.pool.query(`select state from ${T}.status_set where repo = $1 and number = 7`, [REPO])).rows).toEqual([]);
+  await settle(h);
+  for (let n = 0; n < 8; n++) {
+    await h.db.owner.pool.query(`update ${T}.due set ready_at = now()`);
+    await settle(h);
+  }
+  expect((await h.db.owner.pool.query(`select tier_head from ${T}.prs where repo = $1 and number = 7`, [REPO])).rows).toEqual([{ tier_head: null }]);
+  // No error status is owed on an ungated repo, but the failed head is not swept back in either.
+  await tick(h);
+  expect((await h.db.owner.pool.query(`select 1 from ${T}.due where repo = $1 and number = 7`, [REPO])).rowCount).toBe(0);
+});
+
+test("a stale tier stamp's pending status GitHub refused is sent again on the next tick", async () => {
+  h = await fresh(watched({ push_rounds: 1 }), FILES);
+  await deliver(h, event("pull_request.opened", A));
+  await h.db.owner.pool.query(`update ${T}.prs set tier_config = 'old-rules:owner' where repo = $1 and number = 7`, [REPO]);
+  await setFilesFail(h, true);
+  const pending = async () => ((await tick(h)) as { tool?: string; args?: { state?: string } }[]).filter((e) => e.tool === "github_commit_status" && e.args?.state === "pending");
+  expect(await pending()).toHaveLength(1);
+  // GitHub refuses it: `status_set` still says pending, and classification keeps failing through its backoff.
+  await callOutcome(h, { ref: `status:${REPO}#7`, connection: "github", tool: "github_commit_status", outcome: "refused", why: "the vendor refused the write: 422" });
+  expect((await h.db.owner.pool.query(`select state from ${T}.status_set where repo = $1 and number = 7`, [REPO])).rows).toEqual([{ state: "pending" }]);
+  // The next sweep owes it again, so the old success cannot stand while the tier is read.
+  expect(await pending()).toHaveLength(1);
+});
+

@@ -142,7 +142,7 @@ test("Create makes the App through GitHub's manifest flow: the state is the owne
   const again = await back(c.manifest.redirect_url, `code=good-code&state=${state}`);
   expect(again.headers.get("location")).toContain("error=");
   expect(conversions).toEqual(["good-code"]);
-  // Create never replaces the App the install has (one carried over from legacy included).
+  // Create never replaces the App the install has.
   const twice = await step("app", "create_app", { organization: "" });
   expect(JSON.stringify(await twice.json())).toContain("AidenHQ already has a GitHub App");
   expect(vault.get("github-app/app_id")).toBe("4242");

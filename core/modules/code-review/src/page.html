@@ -387,7 +387,8 @@
     if (!rows.length) body.append(t("div", "empty", "No repo is watched yet. Code review needs GitHub connected (Settings, Connections). Press Watch a repo: each new PR there is sorted into a risk level and reviewed by that level's reviewers."));
     const intro = h("p", { className: "introline" }, "Who reviews each pull request, by risk level: when it ", h("b", { textContent: "opens" }), ", and after later ", h("b", { textContent: "pushes" }), ". Merges wait for these reviews. Click a repo to change who reviews it, its sorting rules or its options.");
     const bad = ov.errors.length ? [t("div", "banner warn", `The setting has problems: ${ov.errors.slice(0, 3).join("; ")}`)] : [];
-    return [intro, card(null, null, body), watchBelow(), ...bad];
+    const notes = (ov.notices || []).map((n) => t("div", "banner", n));
+    return [intro, card(null, null, body), watchBelow(), ...bad, ...notes];
   }
   function watchBelow() {
     const row = h("div", { className: "below" });

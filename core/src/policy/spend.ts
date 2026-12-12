@@ -34,7 +34,7 @@ type Step = <T>(name: string, fn: () => Promise<T>) => Promise<T>;
 export type ModelAttempt = { ref: AttemptRef; item: string; step: Step; effectKey(name: string): string };
 // Read inside the reservation's transaction, so a committed settings save binds the next call.
 export type LimitsOf = (tx: Tx, ws: WorkspaceId) => Limits | Promise<Limits>;
-export type BillingDeps = { store: Store; limits: LimitsOf; trueUp?: TrueUp; effectKey(item: string, name: string): string };
+type BillingDeps = { store: Store; limits: LimitsOf; trueUp?: TrueUp; effectKey(item: string, name: string): string };
 
 // A model call policy refused: the attempt ends with this code, never retried.
 export class PolicyRefused extends Error {
@@ -372,7 +372,7 @@ const CENT = 0.01;
 const envelopeStepUsd = 5;
 // `since`: a standing run's window, the owner-day start; its envelope and children count toward the task's cap from then
 // (a whole-life cap when absent), the same window the loop's own calls use.
-export type EnvelopeOwner = { workItem: string; attempt: AttemptRef; since?: Date } | { ws: WorkspaceId; check: string };
+type EnvelopeOwner = { workItem: string; attempt: AttemptRef; since?: Date } | { ws: WorkspaceId; check: string };
 // A spend row, always named with its workspace.
 export type SpendRef = { ws: WorkspaceId; id: string };
 const Envelope = z.object({
@@ -410,7 +410,7 @@ export async function reserveEnvelope(tx: Tx, owner: EnvelopeOwner, step: string
   const { rows: had } = await tx.query("select id from core.spend where workspace_id = $1 and effect_key = $2 and parent_id is null", [ws, key]);
   if (had[0]) return { id: z.string().parse(had[0].id) };
   // A run starts while at least a cent is left: its envelope is then sized to what is left. Room taken only by reservations
-  // still open (a burst of launches) frees as they settle: `spend_held`, worth trying again later (legacy's 503 `spend-held`);
+  // still open (a burst of launches) frees as they settle: `spend_held`, worth trying again later;
   // spend that has happened is the limit itself.
   const t = await totalsFor(tx, limits, CENT);
   if (!fits(t, CENT, limits)) return fits(t, CENT, limits, true) ? refuse("spend_held", "open reservations hold what is left under the spend limits for now") : refuse("spend_limit", "the install's spend limit would be exceeded by this session's spend envelope");
@@ -418,7 +418,7 @@ export async function reserveEnvelope(tx: Tx, owner: EnvelopeOwner, step: string
     const over = await taskOver(tx, ws, owner.attempt.task, CENT, limits, owner.since);
     if (over) return over;
   }
-  // The envelope holds what is left under the day, month and task limits when that is less than its size, as legacy's
+  // The envelope holds what is left under the day, month and task limits when that is less than its size, as the
   // per-call check let a run start with any spend left; each call is still checked as it is charged.
   const left = await headroom(tx, t, limits, "check" in owner ? undefined : { ws, task: owner.attempt.task, since: owner.since });
   const { rows } = await tx.query(
@@ -505,7 +505,7 @@ export async function chargeChild(store: Store, env: SpendRef, estimateUsd: numb
 }
 
 // A plan session's cost, as Claude Code reported it when the box ended: a settled child of its envelope (an API-equivalent
-// estimate the plan pays; legacy engine-claude settled its hold from `total_cost_usd`). Never refused: it is already spent.
+// estimate the plan pays). Never refused: it is already spent.
 export async function recordPlanCost(tx: Tx, env: SpendRef, costUsd: number, model: string, call?: CallRecord): Promise<void> {
   // A zero or unreported cost still leaves its outcome row (one per CLI invocation); a call with neither says nothing.
   if (!Number.isFinite(costUsd) || costUsd < 0 || (costUsd === 0 && !call)) return;

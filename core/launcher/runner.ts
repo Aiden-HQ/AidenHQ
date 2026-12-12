@@ -6,19 +6,19 @@ import { type Box, docker, ensureImage, EXTRA, RUN_MS } from "./docker.ts";
 import { containerName, LABEL, type RunnerSpec } from "./protocol.ts";
 import { Problem, type Runners } from "./runtime.ts";
 
-// The self-hosted GitHub Actions runners (the ci module's), ported from legacy's aidenhq-ci-runner@ units and ops/ci-runner.sh:
-// one fresh container per job, exactly the container legacy ran (runc, its own CI network, no capability, no mount, no socket,
+// The self-hosted GitHub Actions runners (the ci module's):
+// one fresh container per job (runc, its own CI network, no capability, no mount, no socket,
 // no secret of the install, public DNS, 8 GB, 4 CPUs, 2048 pids, removed when it exits). The registration token is copied in
 // as a file before the container starts; the entrypoint (core/modules/ci/runner/start.sh) deletes it before it registers.
 
-/** The CI network the updater makes with core/launcher/computer-net.sh (legacy's values, so a migrated host's is adopted): no
+/** The CI network the updater makes with core/launcher/computer-net.sh (a host's existing one is adopted): no
  * host port, no LAN, no tailnet, no other container. */
 export const CI_NET = { name: "aidenhq-ci", bridge: "ahq-ci", subnet: "10.231.4.0/24", gateway: "10.231.4.1" } as const;
 const RUNNER_LIMITS = { memory: "8g", cpus: "4", pids: "2048" };
 /** Where the entrypoint reads its one start file (a folder of the image's runner user). */
 export const START_FILE = "/opt/aidenhq/start/runner";
 
-/** The `docker create` line: legacy's container, never the launcher's sandbox runtime (CI jobs need runc's writable, executable root). */
+/** The `docker create` line: the runner container, never the launcher's sandbox runtime (CI jobs need runc's writable, executable root). */
 export function runnerCreateArgs(id: string, gen: number, spec: RunnerSpec, image: string): string[] {
   const labels = { [LABEL.sandbox]: id, [LABEL.gen]: String(gen), [LABEL.kind]: "runner", [EXTRA.config]: spec.config, [EXTRA.image]: image };
   return [
@@ -50,7 +50,7 @@ async function ciNetworkReady(): Promise<boolean> {
   return net?.Options?.["com.docker.network.bridge.name"] === CI_NET.bridge && net.Options["com.docker.network.bridge.enable_icc"] === "false" && ipam?.Subnet === CI_NET.subnet && ipam.Gateway === CI_NET.gateway;
 }
 
-/** A runner is busy while it runs a job: only a job starts Runner.Worker (an idle runner has just Runner.Listener; legacy fleet-pause). */
+/** A runner is busy while it runs a job: only a job starts Runner.Worker (an idle runner has just Runner.Listener). */
 export async function runnerBusy(name: string): Promise<boolean> {
   const r = await docker(["top", name], { timeoutMs: 15_000 });
   // A runner Docker can't read is treated as busy: its job is never cancelled on a guess.

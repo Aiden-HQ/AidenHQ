@@ -5,8 +5,8 @@ description: "Covers working in the AidenHQ product repository: the live product
 
 # Working in the AidenHQ product repo
 
-Read `docs/conventions-code.md`, `docs/conventions-design.md` and `docs/conventions-safety-delivery.md` whole with `cat` (each fits one
-output; the rules are cited by id, `[R:design.one-way]`). Read `CLAUDE.md` by section
+Read `docs/conventions-code.md` whole with `cat`, then the other `docs/conventions-*.md` your change touches (design,
+safety-delivery, web, `core-*`; each fits one output; rules are cited by id, `[R:design.one-way]`). Read `CLAUDE.md` by section
 (layout; "Build and test" with `sed -n` on its line range): it is longer than one output shows.
 
 - **Build in `core/`.** It is the product (`core/AGENTS.md`). A task or issue that cites a path under `kernel/`, `modules/` or

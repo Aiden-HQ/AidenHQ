@@ -92,7 +92,7 @@ export function effectOf<T extends z.ZodType<string>>(task: T) {
     // (`{ position, task, outcome: "stopped" | "idle" | "refused", why? }`).
     z.strictObject({ kind: z.literal("stop"), position, agent: z.string().min(1) }),
     z.strictObject({ kind: z.literal("emit"), position, event: z.string().min(1).max(200), body: z.unknown() }),
-    // A line to the owner from the module itself (monitoring's critical alert), once per event and ordinal: legacy modules'
+    // A line to the owner from the module itself (monitoring's critical alert), once per event and ordinal: modules'
     // notify_owner. A module with no agent of its own has no `calls.as` to send `core.notify` as.
     z.strictObject({ kind: z.literal("notify"), position, notice: AgentNotice }),
     // With `ref`, how the call ended comes back to the module alone, as its own `call.outcome` event (`{ position, ref, connection,

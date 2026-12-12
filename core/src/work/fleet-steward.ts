@@ -6,11 +6,11 @@ import { fleetStatus, STEWARD_SKIPS } from "./fleet.ts";
 import type { ModuleGate } from "./subscribe/deliver.ts";
 import { errText, CLOSED_TASK, OPEN_TASK } from "../kinds/index.ts";
 
-// The settler's own reads beyond `fleet_status`, ported from the legacy Fleet Steward (its kernel's `ownerCards`, the Coach's
-// `coach_due` / `coach_record`, and `owner_tasks_recheck`). Code decides who is due and what to recheck; judging stays with the agent.
+// The settler's own reads beyond `fleet_status`: the cards that reached the owner, the review due list and record, and the owner-task recheck.
+// Code decides who is due and what to recheck; judging stays with the agent.
 
 
-// ---- The cards that reached the owner (legacy kernel work.ts `ownerCards`).
+// ---- The cards that reached the owner.
 
 const CARDS_PAGE_CHARS = 12_000;
 const REASON_CHARS = 600;
@@ -86,7 +86,7 @@ export async function ownerCards(tx: Tx, ws: string, after: string | undefined, 
   return { cards: page, next: more ? (page.at(-1)?.id ?? null) : null };
 }
 
-// ---- The review cadence (legacy coach.ts `dueList`, verbatim).
+// ---- The review cadence.
 
 const DUE_CAP = 3;
 const NEW_EVERY_RUN = 2 * DAY; // a new agent: every run for its first 2 days
@@ -108,7 +108,7 @@ interface DueInput {
 export interface Due { agent_key: string; agent_id: string; name: string; reasons: string[]; last_reviewed: string | null }
 
 /** Who is due, at most `cap`: the oldest weekly review first (a reserved slot), then new and triggered agents (a correction or health-flag change since the last review), then more weekly ones, the caller included. An inconclusive review starts a cooldown and is never the weekly one. */
-export function dueList(i: DueInput): { due: Due[]; waiting: number } {
+function dueList(i: DueInput): { due: Due[]; waiting: number } {
   const t = i.now;
   const rows: (Due & { weekly: boolean; other: boolean; since: number; created: number })[] = [];
   for (const a of i.agents) {
@@ -145,7 +145,7 @@ const DueAgent = z.object({ id: z.string(), key: z.string(), name: z.string(), c
 const ReviewRow = z.object({ agent_id: z.string(), at: z.date(), outcome: z.enum(["reviewed", "inconclusive"]) });
 const AgentAt = z.object({ agent_id: z.string(), at: z.date() });
 const Recent = z.object({ agent_key: z.string(), at: z.date(), outcome: z.string(), findings: z.coerce.number(), filed: z.array(z.string()), note: z.string().nullable() });
-/** The health flags legacy's detector held per agent, read from the runs themselves: the agent's last 3 ended runs all failed
+/** The health flags held per agent, read from the runs themselves: the agent's last 3 ended runs all failed
  * (`failing`), or one task's runs ended the same way 3 times within 30 minutes (`repeat`). Each at its newest run's end. */
 async function healthFlags(tx: Tx, ws: string, since: Date): Promise<{ agentId: string; at: string; key: string }[]> {
   const { rows } = await tx.query(
@@ -164,7 +164,7 @@ async function healthFlags(tx: Tx, ws: string, since: Date): Promise<{ agentId: 
   return rows.map((r) => Flag.parse(r)).map((r) => ({ agentId: r.agent_id, key: r.key, at: r.at.toISOString() }));
 }
 
-/** The agents to review this run, as legacy's `coach_due`: enabled agents (the caller included), each one's age from its first
+/** The agents to review this run: enabled agents (the caller included), each one's age from its first
  * run, the caller's own review log, the owner's corrections on each agent's tasks and its health flags. */
 export async function coachDue(tx: Tx, ws: string, caller: string, now: Date) {
   const t = now.getTime();
@@ -194,7 +194,7 @@ export async function coachDue(tx: Tx, ws: string, caller: string, now: Date) {
 
 const REVIEWS_PAGE = 30;
 /** The caller's own review records of the last 7 days, newest first, a page of 30 before the record time `before`: what the weekly
- * digest reports (legacy read its review-log task). */
+ * digest reports. */
 export async function reviewHistory(tx: Tx, ws: string, caller: string, now: Date, before?: Date) {
   const { rows } = await tx.query(
     `select a.key as agent_key, r.at, r.outcome, r.findings, r.filed, r.note from core.agent_reviews r join core.agents a on a.workspace_id = r.workspace_id and a.id = r.agent_id
@@ -222,7 +222,7 @@ export async function recordReview(tx: Tx, ws: string, by: { agent: string; atte
   return { recorded: true, agent_key: a.key, outcome: r.outcome };
 }
 
-// ---- The owner-task recheck (legacy detector.ts `ownerRecheck`).
+// ---- The owner-task recheck.
 
 const RECHECK = { batch: 20, untouchedMs: 2 * DAY } as const;
 /** How long the event log keeps a task's events (the scheduler's retention). */

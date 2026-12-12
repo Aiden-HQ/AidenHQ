@@ -4,15 +4,15 @@ import { join } from "node:path";
 import { docker as dockerCli, type Result } from "./docker.ts";
 import { APP_IMAGE, type AppBuildOptions, type AppBuildView, appImageTag, BuildId, ImageApp } from "./protocol.ts";
 
-// App images built from source (legacy apps-mcp's `compose up --build` of a repo app): the host daemon's own BuildKit builds
+// App images built from source (a repo app's `compose up --build`): the host daemon's own BuildKit builds
 // the app's folder at one commit, so its layer cache is shared across builds and a Dockerfile that upgrades libc6 (gVisor
 // can't run that) still builds. The launcher is the one Docker client: the build gets only the tar the kernel sent as its
 // folder, these fixed flags and the compose file's Dockerfile, stage and build args. No `--allow` (so `RUN --network=host`
 // and insecure mode are refused), secret, ssh, extra context or platform; the host daemon's own builder (a buildx config of the launcher's own, empty, so no
-// container or remote builder anyone selected is used); the default build network, as legacy. A build runs as this launcher's child: a restart
+// container or remote builder anyone selected is used); the default build network. A build runs as this launcher's child: a restart
 // ends it, and the kernel asks again (protocol.ts AppBuildView).
 
-// Legacy's build box limit; a build past it is killed (BuildKit cancels it).
+// The build box limit; a build past it is killed (BuildKit cancels it).
 const APP_BUILD_MS = 30 * 60_000;
 const LOG_MAX = 64 * 1024;
 export const LABELS = { keep: "aidenhq.keep", app: "aidenhq.app-image", build: "aidenhq.app-build" } as const;

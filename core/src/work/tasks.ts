@@ -699,7 +699,7 @@ export async function createTask(
   b.inserted?.(id);
   // Work made from an untrusted task is untrusted too, whoever files it: the creating run's task and the parent it files under
   // hold code from outside the repository, and a task made from that say-so (a part the system files after the owner's reply, too)
-  // must not start trusted. Legacy marked only the task itself.
+  // must not start trusted.
   await w.tx.query(
     `insert into core.code_untrusted (workspace_id, task_id, why)
      select $1, $2, 'filed from an untrusted task' from core.code_untrusted u
@@ -716,7 +716,7 @@ export async function createTask(
   await emit(w, "task.created", { actor: b.by, task: id, body: { number: z.coerce.number().parse(rows[0]?.number), markers, labels, filings } });
   if (routed?.decision) await notice(w, id, { body: routed.decision, by: b.by, effectKey: `routed:${id}` });
   if ((routed?.placed || routed?.blocked) && "agent" in assignee) await w.tx.query("insert into core.team_routes (workspace_id, task_id, member, blocked) values ($1, $2, $3, $4)", [w.ws, id, assignee.agent, routed.blocked === true]);
-  // No member can take it: it stays on the address, quiet, and whoever asked is told (legacy parked it blocked).
+  // No member can take it: it stays on the address, quiet, and whoever asked is told.
   if (routed?.blocked) await tellBlocked(w, id, routed.decision ?? "");
   if (b.waiting) await emit(w, "task.waiting_owner", { actor: b.by, task: id });
   else if ("agent" in assignee && !b.quiet && !routed?.blocked) {
@@ -988,7 +988,7 @@ async function dropStandingMark(
   );
 }
 
-/** A task no team member can take: the requester hears it once (the agent that asked, else the settler or the owner), as legacy told its delegator. */
+/** A task no team member can take: the requester hears it once (the agent that asked, else the settler or the owner). */
 async function tellBlocked(w: W, task: TaskId, record: string): Promise<void> {
   const { rows } = await w.tx.query("select number, title from core.tasks where workspace_id = $1 and id = $2", [w.ws, task]);
   const number = z.coerce.number().parse(rows[0]?.number);
@@ -1125,7 +1125,7 @@ export async function notice(w: W, task: TaskId, b: { body: string; by: Actor; e
 }
 export const waitOn = (w: W, task: TaskId, on: WaitOn) => applyTask(w, task, { kind: "wait", on });
 
-// Whose agent comments start work (the legacy dispatcher's asker rule): the task's own assignee (its words are its output), the agent
+// Whose agent comments start work: the task's own assignee (its words are its output), the agent
 // that asked for the task, and a fleet overseer: the settler, or the lead nobody manages that others report to. Any other agent's
 // comment starts nothing (`redirectNote` tells it whom to ask).
 export async function startsWork(w: Pick<W, "tx" | "ws">, task: TaskId, agent: AgentId): Promise<boolean> {
@@ -1180,10 +1180,6 @@ export async function createAgent(w: Pick<W, "tx" | "ws">, b: { key: string; nam
     [w.ws, b.key, b.name, b.model, b.reportsTo ?? null, b.settler ?? false, b.module ?? null, b.enabled ?? true],
   );
   return AgentId.parse(rows[0]?.id);
-}
-
-export async function grant(w: W, agent: AgentId, connection: string, tool: string) {
-  await w.tx.query("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, $3, $4) on conflict do nothing", [w.ws, agent, connection, tool]);
 }
 
 // A file on a task, kept in Postgres (at most 25 MB, the column's check).
@@ -1290,11 +1286,11 @@ export async function attachFilingToTask(w: W, task: TaskId, file: Filing, by: A
   return task;
 }
 
-/** A filing key as legacy stored it (`<!-- source:<key> -->`): one `source:` prefix, however many the caller wrote. */
+/** A filing key as stored (`<!-- source:<key> -->`): one `source:` prefix, however many the caller wrote. */
 export const filingKey = (marker: string) => `source:${marker.trim().replace(/^(source:)+/, "")}`;
 
 /**
- * An agent's idempotent filing (legacy task_create's `marker`): under the task-numbering lock, the task already carrying
+ * An agent's idempotent filing: under the task-numbering lock, the task already carrying
  * `marker` (else one of `related`), open or, with `closed`, in any status. A match through a related marker records `marker`
  * on it when the same agent filed it; otherwise `recorded` is false, so the caller can say the new marker is not on it.
  */

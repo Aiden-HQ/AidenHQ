@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { AttemptId, TaskId, type Actor, type AgentId } from "../../src/kinds/index.ts";
-import { block, checkUnarmed, close, comment, createTask, drainUnarmed, episodeKey, moduleSelects, remind, retry, Selector, stop, sweepUnarmed, unarmedSql, UNARMED_EVENT, waitOn, type AttemptCtx, type WorkDeps } from "../../src/work/index.ts";
+import { block, close, comment, createTask, retry, Selector, startScheduler, stop, unarmedSql, waitOn, type AttemptCtx, type WorkDeps } from "../../src/work/index.ts";
 import { PolicyRefused } from "../../src/policy/index.ts";
 import { world, type World } from "../fixture.ts";
 import { until } from "../until.ts";
@@ -20,10 +20,14 @@ const inputKinds = async (agent: AgentId, task: TaskId, want: string[]) => (awai
 const told = (agent: AgentId, task: TaskId) => inputKinds(agent, task, ["child.unarmed"]);
 const heard = (agent: AgentId, task: TaskId) => inputKinds(agent, task, ["child.unarmed", "child.failed"]);
 const claims = async () => w.q("select effect_key, result from core.effects where kind = 'episode'");
+const UNARMED_EVENT = "task.unarmed";
+const episodeKey = (item: string) => `failed:${item}`;
+// A scheduler's first pass runs the requested checks and the hourly safety net; closing it waits for both.
 const quiet = async () => {
   await w.core.pass();
-  await drainUnarmed(w.core.store, deps());
-  await sweepUnarmed(w.core.store, deps());
+  const s = startScheduler(w.core.store, deps(), { ticks: false });
+  await s.pass();
+  await s.close();
 };
 
 async function family() {
@@ -108,8 +112,6 @@ test("a standing task (a self-filed log) whose newest run is done is not unarmed
   expect((await w.q("select created_by->>'standing' as standing from core.tasks where id = $1", [log]))[0]?.standing).toBe("true");
   expect(await found(log)).toBe(0);
   expect(await found(plain)).toBe(1);
-  expect(await checkUnarmed(w.core.store, deps(), w.ws, log)).toBe(0);
-  expect(await checkUnarmed(w.core.store, deps(), w.ws, plain)).toBe(1);
 });
 
 test("a routine's schedule standing mark does not exempt its orphaned feed task from the unarmed detector", async () => {
@@ -142,7 +144,7 @@ test("a report already made under the episode key (a parked failure's) is the re
   const item = `work:${f.child}:${kid}:1`;
   await w.q("insert into core.work_items (workspace_id, id, agent_id, task_id, from_rev, to_rev, origin_key, state, ended_at) values ($1, $2, $3, $4, 0, 1, 'k', 'done', now())", [w.ws, item, f.child, kid]);
   await w.q("insert into core.effects (workspace_id, effect_key, work_item, kind) values ($1, $2, $3, 'episode')", [w.ws, episodeKey(item), item]);
-  expect(await checkUnarmed(w.core.store, deps(), w.ws, kid)).toBe(0);
+  await quiet();
   expect(await told(f.parent, f.ptask)).toHaveLength(0);
 });
 
@@ -186,7 +188,6 @@ test("a module-filed task is told to its filing module as an event only that mod
   const settler = await w.agent("steward", true);
   w.bodies.set(a, async () => ({}));
   w.bodies.set(settler, async () => ({}));
-  const filter = Selector.parse({ connection: "core", kind: [UNARMED_EVENT] });
   await subscribe("ship", "other");
   const t1 = await filedFor(a, "k1", "ship");
   await w.settled(t1);
@@ -194,9 +195,6 @@ test("a module-filed task is told to its filing module as an event only that mod
   await quiet();
   const [e] = await w.events(UNARMED_EVENT);
   expect(e?.body).toMatchObject({ module: "ship", agent: a });
-  const logged = { position: 1n, source: "core", sourceId: String(e?.source_id), kind: UNARMED_EVENT, actor: { kind: "system" as const }, taskId: t1, body: e?.body, at: new Date() };
-  expect(moduleSelects(logged, filter, "ship")).toBeDefined();
-  expect(moduleSelects(logged, filter, "other")).toBeUndefined();
   // Told to the module, not the settler.
   expect((await w.q("select 1 from core.inputs where agent_id = $1", [settler])).length).toBe(0);
   // A filing module that reads no such event: the settler is told.

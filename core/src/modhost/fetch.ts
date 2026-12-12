@@ -1,4 +1,4 @@
-// Pinned module sources, ported from scripts/compiler/sources.ts: a module comes from a git repository at a 40-character
+// Pinned module sources: a module comes from a git repository at a 40-character
 // sha, never a ref. Git fetches the sha into a cache (the install's credential for the repository passed per command in the environment, and only for a
 // repository the owner named), checks it is that commit, refuses symlinks, submodules and paths that leave the folder,
 // and extracts the tree. Nothing fetched is built or run here.
@@ -154,6 +154,23 @@ function marketplaceEntries(json: unknown, where: string): { name: string; sourc
 // Objects a credentialed fetch fills live apart from the public cache, so an unowned source never reads them.
 const trust = (owned: boolean) => (owned ? "owned" : "public");
 const cacheRepo = (url: string, owned: boolean, f: FetchOpts) => join(f.cacheDir, "git", trust(owned), `${short(url)}.git`);
+
+/** The checkpoint's settle (K96): a cache fetched before the trust split (`git/<short>.git`) may hold the owner's objects, so it
+ * moves to the owned cache, which only an owned fetch reads (one already there wins). Returns how many it settled. */
+export function settleUnsplitCaches(cacheDir: string): number {
+  const root = join(cacheDir, "git");
+  const old = existsSync(root) ? readdirSync(root).filter((n) => n.endsWith(".git")) : [];
+  if (old.length) mkdirSync(join(root, trust(true)), { recursive: true });
+  for (const n of old) {
+    const to = join(root, trust(true), n);
+    if (existsSync(join(to, "HEAD"))) rmSync(join(root, n), { recursive: true, force: true });
+    else {
+      rmSync(to, { recursive: true, force: true });
+      renameSync(join(root, n), to);
+    }
+  }
+  return old.length;
+}
 
 // The bare cache repository of `url` for a fetch of this trust; one cut off mid-init has no HEAD and is initialised again.
 async function bareRepo(url: string, owned: boolean, f: FetchOpts): Promise<string> {

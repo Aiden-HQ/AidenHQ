@@ -20,7 +20,7 @@ export const TRUSTED_WEB: TrustedWeb[] = [{ module: "monitoring", upstream: "mon
 /** The trusted sites of the enabled modules. */
 export const trustedOf = (enabled: string[] = []): TrustedWeb[] => TRUSTED_WEB.filter((t) => enabled.includes(t.module));
 
-/** The loopback address legacy's `tailscale serve` proxied Grafana from (scripts/host-serve.ts): the one serve rule this updater may remove. */
+/** The loopback address `tailscale serve` proxied Grafana from: the one serve rule this updater may remove. */
 const LOOPBACK_GRAFANA = "http://127.0.0.1:3131";
 
 /**

@@ -82,7 +82,7 @@ async function queue(tx: Tx, entry: Entry | undefined, e: Delivered, overtaken: 
        returning check_id),
      boxes as (insert into stops (check_id) select check_id from skipped where check_id is not null on conflict do nothing),
      -- Several events before the pass are one: the PR at its newest head. A retarget at the same head may read the tier's base
-     -- rules differently (legacy reads the head again on a base change).
+     -- rules differently.
      marked as (
        insert into due (repo, number, retargeted)
        select $1, $2, coalesce((select b.head = $3 and b.base_ref <> '' and b.base_ref <> $4 from before b), false)

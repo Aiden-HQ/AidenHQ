@@ -5,7 +5,7 @@ import type { WorkspaceId } from "../../src/kinds/index.ts";
 import { AppDecl as Decl, appImages, confinement, launcherBuilds, type Pulls } from "../../src/apps/index.ts";
 import type { GitCache } from "../../src/sandbox/index.ts";
 
-// An app's declared `caps` and `isolation` reach its `docker run` line (legacy apps-mcp policy.ts: cap_add, runtime runsc).
+// An app's declared `caps` and `isolation` reach its `docker run` line (cap_add, runtime runsc).
 const ctx = (runtime: string): Ctx => ({ state: "/state", runtime, network: "aidenhq-boxes", boxUrl: "http://box", user: "1000:1000", now: 0 });
 const spec = (extra: Partial<AppSpec> = {}) => ({ kind: "app" as const, ...AppSpec.parse({ image: `sha256:${"a".repeat(64)}`, port: 8080, health: "/health", limits: { memoryMb: 512, cpus: 1, pids: 256 }, stateful: false, env: {}, secrets: {}, ...extra }) });
 

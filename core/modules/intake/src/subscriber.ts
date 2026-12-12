@@ -463,7 +463,7 @@ async function work(q: Query, host: HostApi["host"], position: string): Promise<
   return out;
 }
 
-/** A note the core refused because its task had closed: the item it was for is judged now (the legacy re-judge). */
+/** A note the core refused because its task had closed: the item it was for is judged now. */
 async function noteRefused(q: Query, host: HostApi["host"], e: Delivered): Promise<Out[]> {
   const b = isMap(e.body) ? e.body : {};
   if (b.outcome !== "refused" || typeof b.position !== "string") return [];

@@ -22,12 +22,11 @@ export type Checks = {
   result(tx: Tx, ws: WorkspaceId, id: SandboxId): Promise<CheckView | undefined>;
   verify(receipt: unknown, binding: Binding): { ok: true } | { ok: false; why: string };
   // The file the finished run left at /aidenhq-out/keep (the box's data, never read by the kernel): undefined when there is
-  // none, or it is over `max` bytes (legacy keeps none then).
+  // none, or it is over `max` bytes.
   kept(id: SandboxId, max: number): Promise<Uint8Array | undefined>;
 };
 
-// A kept file goes back whole in one host reply: a reply over REPLY_MAX once encoded (room for the frame) is none, as legacy
-// kept none past its own cap.
+// A kept file goes back whole in one host reply: a reply over REPLY_MAX once encoded (room for the frame) is none.
 const REPLY_MAX = 15 * 1024 * 1024;
 
 const RunArgs = HostFns["checks.run"].args;
@@ -72,7 +71,7 @@ export function bindCheckFns(host: ModuleHost, d: { store: Store; ws: WorkspaceI
     async (call, args) => {
       const a = RunArgs.parse(args);
       const { decl, dir, hash } = recipeOf(call.module, a.check);
-      // An official module may check any repo the code host reaches (legacy code review's `*/*` snapshot grant); any other only
+      // An official module may check any repo the code host reaches; any other only
       // the install's own repos.
       const listed = call.module.tier === "official" ? () => true : d.listed;
       if (!(await repoScope(a.repo, { codeHost: d.codeHost, listed }))) throw new HostRefused(`${a.repo} is not a repository this install's checks may read`);

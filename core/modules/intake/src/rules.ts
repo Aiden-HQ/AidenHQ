@@ -1,7 +1,7 @@
 import { GROUP_GATE, str, type Addressing } from "@aidenhq/core-sdk";
 
 export { GROUP_GATE };
-// How Intake settles one item in code, in this order (a port of the legacy service's rules.ts):
+// How Intake settles one item in code, in this order:
 //   0. Intake's own events are left alone.
 //   1. Owner rules.
 //   2. Signals: a label a source reports added routes to the owner and removed closes its task; the owner's task emoji on a
@@ -76,7 +76,7 @@ export type Ctx = { rules: Rule[]; marker: (conv: string) => Marker | undefined;
 // closed (`{thread}` and `{account}` filled in).
 export type SourceDecl = { connection: string; prefix: string; label: string; channels?: boolean; conv?: string; clear?: { tool: string; args: Record<string, unknown> } };
 
-// ---- The legacy event selector, copied (phase 4 ports the same matcher into core) ----
+// ---- The event selector, a copy of core's matcher ----
 
 export type Selector = { connection: string; resource: string[] | "*"; kind?: string[]; author?: string[]; label?: string[]; contains?: string[]; bot?: boolean; data?: Record<string, SelectorValue> };
 const lower = (s: string) => s.toLowerCase();

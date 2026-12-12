@@ -7,7 +7,7 @@ import { clip, sameOf, withArg } from "./steps.ts";
 // Off on OpenRouter: ChatGPT connectors, the desktop's browser and computer, OpenAI's image tool, memories, hooks and plugins
 // fetched from marketplaces (unpinned code).
 const OFF = ["apps", "browser_use", "browser_use_external", "in_app_browser", "computer_use", "image_generation", "memories", "hooks", "plugins", "remote_plugin", "recommended_plugins", "plugin_discovery_prefetch", "tool_suggest"];
-// Legacy's longest per-connection tool timeout below the apps platform's (scripts/computers.ts: 300 default, 600 apps).
+// The longest per-connection tool timeout, below the apps platform's (scripts/computers.ts: 300 default, 600 apps).
 const AGENT_TOOL_TIMEOUT_SEC = 600;
 /** The catalog shipped in the image: without it Codex uses fallback metadata for every OpenRouter alias. */
 export const CODEX_MODEL_CATALOG = "/opt/aidenhq/codex-model-catalog.json";
@@ -15,8 +15,8 @@ export const CODEX_MODEL_CATALOG = "/opt/aidenhq/codex-model-catalog.json";
 export function codexArgv(spec: SessionSpec): string[] {
   const p = "model_providers.aidenhq";
   const c = (kv: string) => ["-c", kv];
-  // An agent run searches the web as legacy's job did (codex.ts `spec.web`: live unless the agent or its recipe turned it off), and
-  // its MCP server is legacy's per server (services/computer/lib.ts mcpBlock): its whole tool set, whose writes may wait minutes
+  // An agent run searches the web (`spec.web`: live unless the agent or its recipe turned it off), and
+  // its MCP server is per server: its whole tool set, whose writes may wait minutes
   // on AI review, approved without asking.
   const web = spec.web ? "live" : "disabled";
   const mcp = [...c("mcp_servers.aidenhq.startup_timeout_sec=20"), ...c(`mcp_servers.aidenhq.tool_timeout_sec=${AGENT_TOOL_TIMEOUT_SEC}`), ...c('mcp_servers.aidenhq.default_tools_approval_mode="approve"')];
@@ -261,7 +261,7 @@ export const codex: Harness = {
       saveSession(o.stateDir, id);
       const begun = await call("turn/start", { threadId: id, input: [{ type: "text", text: o.prompt, text_elements: [] }] });
       turnId ||= turnIdOf(begun);
-      // A comment that arrives while the turn runs steers it (legacy engine-codex): a refused steer (the turn just ended) waits for the next run.
+      // A comment that arrives while the turn runs steers it: a refused steer (the turn just ended) waits for the next run.
       void steering(id);
       const result = await Promise.race([turn, end]);
       if (missing) return withTimes({ exit: "failed", final: missing, session: null });

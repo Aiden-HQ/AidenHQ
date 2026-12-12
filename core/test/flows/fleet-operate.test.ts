@@ -5,7 +5,7 @@ import type { ReviewHook, ToolResult } from "../../src/writes/index.ts";
 import { settingsWorld, type SettingsWorld } from "../settings-fixture.ts";
 import { until } from "../until.ts";
 
-// The settler's fleet_operate (legacy kernel/test/fleet-ops.test.ts, ported): a destructive `core` write the AI reviewer reads, filed
+// The settler's fleet_operate: a destructive `core` write the AI reviewer reads, filed
 // only by the settler and checked again right before it acts. A stop ends only the run on its card and leaves the task open; a restart
 // names only a module's own service; a rollback is no op of it (the updater's, forward-only).
 

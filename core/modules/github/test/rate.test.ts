@@ -7,7 +7,7 @@ import { RateLimitedRead, Rates } from "../src/rate.ts";
 import { githubSource } from "../src/source.ts";
 import { config, fakeGithub } from "./fake-github.ts";
 
-// In legacy the warehouse backfill spent the owner's budget each hour, and Ship's merge decision waited out the reset
+// A warehouse backfill that spent the owner's budget each hour made Ship's merge decision wait out the reset
 // under its 60 s timeout (about 400 failed passes a day, green PRs unmerged for hours). Here the decision's read is the
 // owner's GraphQL `merge_state`, which the velocity walk's documents share.
 

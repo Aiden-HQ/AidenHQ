@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { base32 } from "@better-auth/utils/base32";
 import { createOTP } from "@better-auth/utils/otp";
-import { createIdentity, newRecoveryCode } from "../../src/identity/index.ts";
+import { createIdentity } from "../../src/identity/index.ts";
 import { WorkspaceId } from "../../src/kinds/index.ts";
 import { runKeyWraps, runOpenWraps, runServerRewrap } from "../../src/lifecycle/index.ts";
 import { newMasterKey, openServerWrap, openVault, openWrapsFile, parseWrapsFile, rewrapServer, serverWrap, Wrap } from "../../src/modhost/index.ts";
@@ -55,11 +55,10 @@ const DUMP = "a".repeat(64);
 
 test("wraps: a recovery code opens in any case and grouping, a password in any spelling Better Auth accepts, and nothing else", async () => {
   const { v, data } = await install();
-  const code = newRecoveryCode();
-  expect(code).toMatch(/^([A-Z2-7]{4}-){7}[A-Z2-7]{4}$/);
+  const code = "ABCD-EFGH-IJKL-MNOP-QRST-UVWX-2345-6723";
   const rec = v.wrapsFile(DUMP, [await v.wrapKey("recovery", code)]);
   expect(await openWrapsFile(rec, code.toLowerCase().replaceAll("-", " "))).toEqual(data);
-  expect(await openWrapsFile(rec, newRecoveryCode())).toBeUndefined();
+  expect(await openWrapsFile(rec, "ZZZZ-EFGH-IJKL-MNOP-QRST-UVWX-2345-6723")).toBeUndefined();
   expect(await openWrapsFile(rec, "not a code")).toBeUndefined();
   // NFKC, as Better Auth's verifier normalises: the ligature and its letters are one password.
   const pw = v.wrapsFile(DUMP, [await v.wrapKey("password", "\ufb01ne password 123")]);
@@ -324,6 +323,7 @@ test("a recovery code: shown once and kept as a digest, it opens nothing until t
   expect(await id.recoveryNeeded(ws, user)).toBe(true);
   const first = await id.offerRecovery(ws, user);
   if ("kind" in first) throw new Error(first.why);
+  expect(first.code).toMatch(/^([A-Z2-7]{4}-){7}[A-Z2-7]{4}$/);
   // Only a digest while pending: no wrap, and the code itself is nowhere in the table.
   expect((await recoveryRows()).map((r) => [r.state, r.wrap])).toEqual([["pending", null]]);
   expect(JSON.stringify(await recoveryRows())).not.toContain(first.code);

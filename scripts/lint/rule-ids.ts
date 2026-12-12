@@ -5,7 +5,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { check, failures, root } from "./lib.ts";
 
-const AREAS = ["code", "design", "safety", "delivery", "core"];
+const AREAS = ["code", "design", "safety", "delivery", "core", "web"];
 const ID = new RegExp(`^(${AREAS.join("|")})\\.[a-z0-9-]+$`);
 const TEXT = /\.(md|ts|tsx|mjs|yaml)$/;
 
@@ -45,6 +45,11 @@ check("rule-ids: every definition is well formed and unique", () => {
       else if (current && /^\s+\S/.test(line) && ruleIds.has(current)) ruleIds.set(current, `${ruleIds.get(current)} ${line.trim()}`);
     });
   }
+  if (bad.length) throw new Error(bad.join("\n"));
+});
+
+check("rule-ids: every rule starts with MUST or SHOULD", () => {
+  const bad = [...ruleIds].filter(([, text]) => !/^(MUST|SHOULD)\b/.test(text)).map(([id]) => `[R:${id}] starts with neither MUST nor SHOULD; MUST where a check enforces it, else SHOULD`);
   if (bad.length) throw new Error(bad.join("\n"));
 });
 

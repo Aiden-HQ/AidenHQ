@@ -1,4 +1,4 @@
-// Nora's tools on the `meetings` worker connection (the legacy ops-mcp, without its host folders): Meet documents read
+// Nora's tools on the `meetings` worker connection: Meet documents read
 // whole from Drive become source revisions, the matcher ties each to its calendar occurrence, a publish stores the note
 // on the meeting, and the owner's action items are filed once each. Code makes every matching and dedupe decision; Nora
 // supplies the calendar events and the extraction.
@@ -393,7 +393,7 @@ async function match(input: unknown, ctx: HostApi): Promise<Dict> {
 }
 
 /**
- * The legacy edit-time guard (service.ts scoreEditOccurrences). A running document's title can keep an earlier
+ * The edit-time guard. A running document's title can keep an earlier
  * occurrence's date while its edit belongs to the next one: when the title's date and the edit's date differ, only the
  * occurrences the edit time fits stay candidates (a file attached to the event, written within the first-write lag,
  * too), so last week's note is never overwritten by this week's notes. A first write saved a day late keeps its title's
@@ -462,7 +462,7 @@ async function editOccurrences(q: Query, s: Source, candidates: ScoredCandidate[
   // Only a later occurrence whose own date agrees with the title's can veto a transcript: later instances of a
   // recurring series carry the inherited attachment but are not the occurrence the transcript names.
   const laterNames = (c: ScoredCandidate) => namedLater(c) && (!occurrence || ev.dateHint === undefined || !dateRulesOut(ev.dateHint, Date.parse(c.start), cfg.timezone));
-  // The legacy in-lag check stays looser than the late-upload rule: any scored title word, or a raw title
+  // The in-lag check stays looser than the late-upload rule: any scored title word, or a raw title
   // at least half its words, names the later occurrence a running document moved to.
   const ownTitle = normalizeTokens(s.hints.title_hint ?? s.title, new Set());
   const inLagNamed = (c: ScoredCandidate) => c.components.title > 0 || titleSimilarity(ownTitle, normalizeTokens(c.title, new Set())) >= 0.5;
@@ -591,7 +591,7 @@ async function publish(input: unknown, ctx: HostApi): Promise<Dict> {
     // meeting's stored extraction still stands (an empty companion document never replaces a published note); otherwise the stub.
     if (!hasUsableText(s.content) && !s.user_note) x = s.draft ?? m.extraction ?? stubExtraction();
     else if (a.extraction) x = a.extraction;
-    // The draft a legacy import kept for this very revision: it is newer than the meeting's stored extraction (which stays the baseline for keys).
+    // The draft an import kept for this very revision: it is newer than the meeting's stored extraction (which stays the baseline for keys).
     else if (s.draft) x = s.draft;
     else if (m.extraction) x = m.extraction;
     else if (!hasUsableText(s.content)) x = stubExtraction();

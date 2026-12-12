@@ -221,7 +221,7 @@ export function securityPrsFrom(host: ModuleHost | undefined, base: PushScope["s
 
 /**
  * The models code review's gating reviews run (`review:models` of the module declaring `provides: [review_gate]`), which an
- * Engineer's box may call for its self-review (legacy's self-review ran the gate's models). None loaded, or an answer that
+ * Engineer's box may call for its self-review. None loaded, or an answer that
  * does not parse, is no models: the self-review then ends "incomplete" and the PR's own review stands.
  */
 export function reviewModelsFrom(host: ModuleHost | undefined, resolve: (model: string) => string = (m) => m): () => Promise<string[]> {

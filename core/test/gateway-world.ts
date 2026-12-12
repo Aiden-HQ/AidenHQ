@@ -9,9 +9,9 @@ import { createIdentity } from "../src/identity/index.ts";
 import { SandboxId, WorkspaceId, type AttemptRef } from "../src/kinds/index.ts";
 import { createChatGPT, createMemory, createOpenRouter, type CatalogModel } from "../src/models/index.ts";
 import { reserveEnvelope } from "../src/policy/index.ts";
-import { boxAppSessions, codePart } from "../src/code/index.ts";
+import { codePart } from "../src/code/index.ts";
 import { gitTokenGate, codeHostFor, gitCache, localCodeHost, sandboxRoutes, type AgentCalls, type AppGapKind, type CodeHost } from "../src/sandbox/index.ts";
-import { autonomyIn, catalogOf, type Catalog } from "../src/settings/index.ts";
+import { createSettings, NO_MODULES } from "../src/settings/index.ts";
 import { fakeServer, type Reply } from "./fake-openrouter.ts";
 import { withDb } from "./harness.ts";
 import { bareRepo } from "./box-world.ts";
@@ -36,7 +36,7 @@ export const makeRepo = (bare: string, n: number) => bareRepo(bare, Array.from({
 
 export const sse = (...events: Record<string, unknown>[]): Reply => ({ events });
 
-export type WorldOpts = { agentCalls?: AgentCalls; spec?: Partial<AgentSessionSpec>; agent?: { repos?: string[]; web?: boolean }; codeHost?: CodeHost; listed?: (repo: string) => boolean; clone?: (repo: string) => boolean; catalog?: (ws: WorkspaceId) => Catalog; upstream?: string; trueUp?: (generation: string) => Promise<number | undefined>; instanceRepo?: string; price?: (m: string) => CatalogModel | "cold" | "unlisted"; gw?: { firstTokenMs?: number; idleMs?: number; holdMs?: number }; provider?: "chatgpt" | "claude"; chatgpt?: (body: Record<string, unknown>) => Response; claude?: (body: Record<string, unknown>) => Response; stream?: (ref: AttemptRef, delta: string) => void; appNeed?: (repo: string, gap: AppGapKind | null) => Promise<void>; scopeNeed?: boolean };
+export type WorldOpts = { agentCalls?: AgentCalls; spec?: Partial<AgentSessionSpec>; agent?: { repos?: string[]; web?: boolean }; codeHost?: CodeHost; listed?: (repo: string) => boolean; clone?: (repo: string) => boolean; upstream?: string; trueUp?: (generation: string) => Promise<number | undefined>; instanceRepo?: string; price?: (m: string) => CatalogModel | "cold" | "unlisted"; gw?: { firstTokenMs?: number; idleMs?: number; holdMs?: number }; provider?: "chatgpt" | "claude"; chatgpt?: (body: Record<string, unknown>) => Response; claude?: (body: Record<string, unknown>) => Response; stream?: (ref: AttemptRef, delta: string) => void; appNeed?: (repo: string, gap: AppGapKind | null) => Promise<void>; scopeNeed?: boolean };
 
 // An agent run's session sandbox on work item w1, held live by run-1, with a $5 envelope; its repos served by `codeHost`.
 export async function world(o: WorldOpts = {}) {
@@ -105,7 +105,7 @@ export async function world(o: WorldOpts = {}) {
   // The gate (the only one that reaches an app's network) as the relay sees it: set by a test, else unreachable.
   const gate = { url: "http://127.0.0.1:9" };
   const clock = { skew: 0 };
-  const sessions = boxAppSessions({ now: () => Date.now() + clock.skew, gateSecret: () => "gate-secret", store: db.store, limits: async () => limits, origin: (app) => `http://${app}.app-session.localhost:8200`, get gateUrl() { return gate.url; } });
+  const sessions = codePart.boxAppSessions({ now: () => Date.now() + clock.skew, gateSecret: () => "gate-secret", store: db.store, limits: async () => limits, origin: (app) => `http://${app}.app-session.localhost:8200`, get gateUrl() { return gate.url; } });
   const http: Http = startHttp({ port: 0 });
   cleanup.push(() => http.stop());
   for (const r of sandboxRoutes(db.store, {
@@ -118,7 +118,7 @@ export async function world(o: WorldOpts = {}) {
     ...(o.instanceRepo ? { instanceRepo: () => o.instanceRepo } : {}),
     ...(o.appNeed ? { appNeed: o.appNeed } : {}),
     ...(o.scopeNeed ? { scopeNeed: codePart.scopeNeed(db.store, ws) } : {}),
-    tokenRefusal: gitTokenGate(db.store, (tx, ws) => autonomyIn(tx, ws, (o.catalog ?? (() => catalogOf([]).catalog))(ws))),
+    tokenRefusal: gitTokenGate(db.store, createSettings(db.store, NO_MODULES).autonomy),
     gateway: {
       limits: () => limits,
       resolve: (m) => (m === "role:checker" ? MODEL : m),

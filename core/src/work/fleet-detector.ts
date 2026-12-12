@@ -5,9 +5,9 @@ import { cut, LIMIT, type List, type Tx } from "../store/index.ts";
 import { Selector } from "@aidenhq/core-sdk";
 import { moduleOwnsEvent, moduleReadable, moduleSelects, routesOf, RELEASE, type ModuleGate } from "./subscribe/deliver.ts";
 
-// The legacy Fleet Steward detector's rules that no core mechanism owns (modules/fleet-steward/service/src/detector.ts), read from
-// the core's own rows at each `fleet_status`: thresholds as legacy had them. Each list holds at most LIMIT rows (`more` when cut)
-// and each row its `since`, the time its condition began (legacy's incident `at`). The rest of legacy's rules are lists in
+// The Fleet Steward detector's rules that no core mechanism owns, read from
+// the core's own rows at each `fleet_status`. Each list holds at most LIMIT rows (`more` when cut)
+// and each row its `since`, the time its condition began. The rest are lists in
 // fleet.ts or other parts of the core own them (the tool audit records which).
 
 export const MIN = 60_000;
@@ -23,7 +23,7 @@ const REPEAT_FAILS = { n: 3, spanMs: 30 * MIN, freshMs: HOUR };
 const PING_PONG = { n: 5, spanMs: 12 * HOUR };
 /** A run with no known timeout, running this long (a run parked on an answer or an approval waits by design: not one). */
 const STUCK_RUN_MS = 180 * MIN;
-/** n refusals on one task and tool within windowMs, with nothing let through since, quiet for quietMs (legacy: the reviewer's). */
+/** n refusals on one task and tool within windowMs, with nothing let through since, quiet for quietMs. */
 const REJECT_LOOP = { n: 5, windowMs: 7 * DAY, quietMs: HOUR };
 /** A write with the AI reviewer, undecided this long (a review normally takes seconds to a few minutes). */
 const REVIEW_STALL_MS = 15 * MIN;
@@ -37,15 +37,15 @@ const SPEND_FLOOR_USD = 10;
 /** Ended outcomes (a refused effect or source item) are listed this long; open ones (poison, a gap) until resolved. */
 const DROPPED_MS = 7 * DAY;
 
-/** A module subscription with events waiting this long is behind (the legacy readers view's window). */
+/** A module subscription with events waiting this long is behind. */
 const LAG_MS = 10 * MIN;
-/** The most log events one waiting count reads (legacy's scan bound), so a stale cursor cannot walk the whole log on every poll. */
+/** The most log events one waiting count reads, so a stale cursor cannot walk the whole log on every poll. */
 const WAITING_SCAN = 50_000;
 
 const age = (t: Date, now: Date) => now.getTime() - t.getTime();
 
 /** An error's text with its ids, hashes, task names and numbers folded (an HTTP status kept), so the same failure groups. */
-export const normalizeError = (e: string): string =>
+const normalizeError = (e: string): string =>
   e.toLowerCase().replace(/[0-9a-f]{8}-[0-9a-f-]{27}|\b[0-9a-f]{7,}\b|[a-z]{2,5}-\d+|\d+/g, (m) => (/^[1-5]\d\d$/.test(m) ? m : "#")).replace(/\s+/g, " ").trim().slice(0, 160);
 
 const Ended = z.object({ number: z.coerce.number(), agent: z.string(), why: z.string().nullable(), ended_at: z.date() });
@@ -148,7 +148,7 @@ async function candidates(tx: Tx, ws: string, after: bigint, head: bigint, filte
 }
 
 /**
- * The core's module subscriptions as the readers view `feedLag` read in legacy: each is `module:<module>:<handler>`, its
+ * The core's module subscriptions as the readers view `feedLag` reads them: each is `module:<module>:<handler>`, its
  * connection from the selector, its checkpoint, and the events after it the selector takes (`waiting`), oldest first.
  * A subscription retention overtook has stopped (`behind`) and keeps its row until it is resynced.
  */
@@ -201,7 +201,7 @@ async function moduleReaders(tx: Tx, ws: string, gate: ModuleGate = {}, only?: s
 }
 
 /**
- * The legacy `feedLag` rule: an active subscription with events waiting over ten minutes, and a subscription retention
+ * The `feedLag` rule: an active subscription with events waiting over ten minutes, and a subscription retention
  * overtook (it stopped until resynced), oldest first; `since` is the oldest waiting event, or when the gap was filed.
  */
 function feedLag(readers: ModuleReader[], t: number): FeedLag[] {
@@ -310,7 +310,7 @@ function sharedFailures(rows: z.infer<typeof Ended>[]) {
 }
 
 /** The newest run of three or more failed runs of one task that ended the same way within 30 minutes of each other, the newest within the last hour. */
-export function repeatedFailures(rows: z.infer<typeof Ended>[], now: Date) {
+function repeatedFailures(rows: z.infer<typeof Ended>[], now: Date) {
   const by = new Map<string, z.infer<typeof Ended>[]>();
   for (const r of rows) by.set(`${r.number}\u0000${r.why ?? ""}`, [...(by.get(`${r.number}\u0000${r.why ?? ""}`) ?? []), r]);
   const out: { task: number; agent: string; ending: string; runs: number; since: Date }[] = [];
@@ -325,7 +325,7 @@ export function repeatedFailures(rows: z.infer<typeof Ended>[], now: Date) {
 }
 
 /** A task whose latest runs alternate between exactly two agents, 5 or more of them in 12 hours. */
-export function pingPong(rows: z.infer<typeof Started>[]) {
+function pingPong(rows: z.infer<typeof Started>[]) {
   const by = new Map<number, z.infer<typeof Started>[]>();
   for (const r of rows) by.set(r.number, [...(by.get(r.number) ?? []), r]);
   const out: { task: number; agents: string[]; runs: number; since: Date }[] = [];
@@ -343,7 +343,7 @@ export function pingPong(rows: z.infer<typeof Started>[]) {
 
 /** Tasks blocked on each other in a ring: each strongly connected group of 2 or more (Tarjan's algorithm, linear in the edges),
  * its tasks in order. */
-export function blockedCycles(edges: { task: number; blocker: number }[]) {
+function blockedCycles(edges: { task: number; blocker: number }[]) {
   const on = new Map<number, number[]>();
   for (const e of edges) on.set(e.task, [...(on.get(e.task) ?? []), e.blocker]);
   const index = new Map<number, number>();
@@ -393,7 +393,7 @@ export function blockedCycles(edges: { task: number; blocker: number }[]) {
 }
 
 /** A day's billed spend above 2x the average of the 7 priced days before it, once at least 3 exist; yesterday and today (UTC) are both checked, and the worst day is the one listed. */
-export function spendSpike(byDay: Map<string, number>, now: Date) {
+function spendSpike(byDay: Map<string, number>, now: Date) {
   const dayOf = (ms: number) => new Date(ms).toISOString().slice(0, 10);
   const addDays = (day: string, n: number) => dayOf(Date.parse(`${day}T00:00:00Z`) + n * DAY);
   const today = dayOf(now.getTime());

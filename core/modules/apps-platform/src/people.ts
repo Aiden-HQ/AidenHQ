@@ -2,7 +2,7 @@ import type { HostApi } from "@aidenhq/core-sdk";
 import { z } from "@aidenhq/core-sdk";
 import { Refused, parse, who } from "./util.ts";
 
-// People across sources (ported from apps-mcp people.ts): `person` (one row per human) and `person_identity` (a source's user
+// People across sources: `person` (one row per human) and `person_identity` (a source's user
 // id linked to a person, proposed or approved). The module is the one writer. A link is proposed only where the sources
 // themselves agree (the same email, exact and case-insensitive, on users of two or more sources); everything else stays
 // unlinked, and names, above all model-extracted ones, never link anyone. A proposal is never overwritten; deciding one is the

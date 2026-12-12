@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { codexPrompt, contextBlocks, FENCE_OPEN, type Context, type Envelope, type Line } from "../../src/loop/index.ts";
 
-// A Codex turn's prompt (ADR 0024), pure: legacy dispatch's job prompt, built from a work item's context.
+// A Codex turn's prompt (ADR 0024), pure: the job prompt, built from a work item's context.
 
 const NOW = new Date("2026-12-08T09:30:00Z");
 

@@ -25,7 +25,7 @@ RUN pnpm --filter @primer/api deploy --prod --legacy /out/api \
  && rm -rf /out/api/src /out/api/scripts /out/api/container-tests /out/api/*.test.* /out/api/vitest*.ts \
  && mkdir -p /out/web && cp -r apps/web/dist /out/web/dist
 
-# The runtime legacy's services/service-base gave this image (Debian sid with the glibc and openssl fixes, Node without npm), inlined: the release
+# The runtime this image carries (Debian sid with the glibc and openssl fixes, Node without npm), inlined: the release
 # builds this Dockerfile alone, and that base is no image any registry serves.
 FROM node:24.23.0-bookworm-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f AS node
 # No npm at run time (a service runs node alone): drop the bundled npm, npx and corepack. Node's npm carries advisories in

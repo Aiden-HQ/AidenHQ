@@ -31,8 +31,7 @@ RestartSec=5
 WantedBy=multi-user.target
 `;
 
-// Kernel packages from the distro's -updates pocket, daily, and the kernels they supersede pruned (kernel-updates.sh, a copy of
-// legacy's ops/vm one, says why a timer and not unattended-upgrades). The reboot itself is the updater's (reboot.ts: when idle, in the quiet window).
+// Kernel packages from the distro's -updates pocket, daily, and the kernels they supersede pruned (kernel-updates.sh says why a timer and not unattended-upgrades). The reboot itself is the updater's (reboot.ts: when idle, in the quiet window).
 const KERNEL_UPDATES_SERVICE = (script: string) => `[Unit]
 Description=AidenHQ kernel updates: installed linux* packages from the distro's -updates pocket, then prune superseded kernels
 Wants=network-online.target

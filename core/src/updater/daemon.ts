@@ -1,4 +1,4 @@
-// Docker's daemon.json as the updater writes it (phase 7 owns it; legacy ops/vm/setup.sh's `daemon_merge` stays as it is). The merge
+// Docker's daemon.json as the updater writes it (phase 7 owns it). The merge
 // is key by key and idempotent. The runsc runtime runs with `--overlay2=none`: its default overlay grows runtime memory from 61 MB to
 // 1.2 GB on a 200k-file write (phase 6 spike S1), and the flag applies to every runsc container on the host.
 import { existsSync, statfsSync } from "node:fs";
@@ -33,7 +33,7 @@ export function mergeDaemon(existing: string, runscPath: string): string {
 
 const BUILD_CACHE_FLOOR_GB = 20;
 const BUILD_CACHE_TOP_GB = 45;
-/** The build-cache ceiling (legacy's `ops/prune-docker.sh`): 15 % of the disk Docker's data root lives on, 20 to 45 GB. A fixed 20 GB
+/** The build-cache ceiling: 15 % of the disk Docker's data root lives on, 20 to 45 GB. A fixed 20 GB
  * evicted the shared base layers on a roomy disk, so every deploy rebuilt every image; the floor stays. A disk that could not be
  * read (`undefined`) gives the floor. Docker's GB are 10^9 bytes. */
 export function buildCacheCeilingGb(diskBytes: number | undefined): number {

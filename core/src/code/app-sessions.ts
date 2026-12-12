@@ -5,7 +5,7 @@ import { authorize, type LimitsOf } from "../policy/index.ts";
 import { sandboxCaller } from "../sandbox/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 
-// A box's session at one of the apps (legacy's test-user session at the gate's canary listener): a UI review pass of an
+// A box's session at one of the apps (the test user's session at the gate's canary listener): a UI review pass of an
 // AidenHQ app browses it signed in, as a member that may only read, the way app_view sees it. A module's box op asks for one
 // (box-ops.ts `app_session`); the box gets only an opaque cookie for <app>.app-session.localhost, which the launcher's box
 // listener sends here, and the kernel relays it to the apps gate's pass door as <app>.app-session.internal (only the gate

@@ -13,7 +13,7 @@ const ident = pg.escapeIdentifier;
 // the cursor.
 export const CHUNK = 200;
 export const STATE_MAX = 8 * 1024 * 1024;
-// Change-log values are cut to about 4 KB, as the legacy store did.
+// Change-log values are cut to about 4 KB.
 export type Guard =
   | { kind: "pass"; run: string; walk: Walk; readCursor: Cursor | null }
   // `alive`: the listen call that pushed is still live, checked under the account lock (a cancelled call commits nothing).
@@ -388,7 +388,7 @@ function validReplace(tables: Map<string, Table>, r: NonNullable<Item["replace"]
 const toParam = (t: Table, c: string, v: Json | undefined) => (t.cols[c] === "jsonb" && v != null ? JSON.stringify(v) : (v ?? null));
 const asText = (v: unknown): string | null => (v == null ? null : typeof v === "string" ? v : v instanceof Date ? v.toISOString() : JSON.stringify(v));
 
-// Insert or update one row by key (the legacy store's rule): a new row carries `baseline`; an existing row is rewritten
+// Insert or update one row by key: a new row carries `baseline`; an existing row is rewritten
 // only when a written column differs, a live write bumping `seq` while a baseline (history) write leaves it. Tracked
 // differences are logged unless the write is a baseline. A deleted row comes back only with a newer edit, and a polled
 // write never overwrites a newer edit. A tombstone logs no text and blanks the row's earlier text revisions, so deleted
@@ -450,7 +450,7 @@ async function upsertIn(tx: Tx, ws: WorkspaceId, schema: string, t: Table, given
   // without `source_new` handing an already-read row back as new.
   const recent = o.baseline ? "" : ", baseline = false, ingested_at = now(), seq = nextval('src_meta.seq')";
   await tx.query(`UPDATE ${s}.${name} SET ${sets}${recent} WHERE workspace_id = $1 AND ${where}`, [ws, ...used.map((k) => vals[cols.indexOf(k)])]);
-  // The legacy change-log id (`<key>/<key>`), which the ported views expose as is.
+  // The change-log id (`<key>/<key>`), which the views expose as is.
   const entityId = t.key.map((k) => String(row[k])).join("/");
   if (!o.baseline) {
     const scope = t.scope ? asText(row[t.scope]) : null;

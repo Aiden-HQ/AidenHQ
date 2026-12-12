@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AppGap, codeHostFor, githubCodeHost, githubPulls, localCodeHost, SCOPE_SETTING, scopeRefusal } from "../../src/sandbox/index.ts";
 
-// The code host's credential (`codeHost.as`, legacy's `actorFor`): the App where it is installed and has accepted the permissions, else the
+// The code host's credential (`codeHost.as`): the App where it is installed and has accepted the permissions, else the
 // owner's own GitHub sign-in, else nothing for a read; `token` stays the App's alone, the one a box may be handed.
 
 const KEY = generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ type: "pkcs8", format: "pem" }).toString();

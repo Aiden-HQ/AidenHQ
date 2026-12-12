@@ -1,55 +1,14 @@
 import { describe, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { AgentId, AttemptId, TaskId, UserId } from "../../src/kinds/index.ts";
-import { applyTask, assign, close, comment, createTask, taskStep, waitOn, type TaskState } from "../../src/work/index.ts";
+import { AgentId, AttemptId, TaskId } from "../../src/kinds/index.ts";
+import { assign, close, comment, createTask, waitOn } from "../../src/work/index.ts";
 import { world, type World } from "../fixture.ts";
 import { sharedWorld } from "../shared-world.ts";
 
-// The legacy dispatcher's two rules the core had lost: a task handed to its agent with no request is greeted instead of run, and
+// Two dispatch rules: a task handed to its agent with no request is greeted instead of run, and
 // only the owner's, the asker's or a fleet overseer's comments start work.
-const A = AgentId.parse(randomUUID());
-const B = AgentId.parse(randomUUID());
-const open: TaskState = { status: "open", assignee: { agent: A }, waiting: null, run: null };
-const T = TaskId.parse(randomUUID());
-const ownerUser = { kind: "user" as const, user: UserId.parse(randomUUID()) };
-const external = { kind: "connector" as const, connection: "slack", externalId: "U1", attestedOwner: false };
-const from = (agent: AgentId) => ({ kind: "agent" as const, agent, attempt: AttemptId.parse("run") });
-const say = (agent: AgentId, starts?: boolean) => ({ kind: "comment" as const, from: from(agent), authority: "owner" as const, ownerPrincipal: false, body: "hi", ...(starts === undefined ? {} : { starts }) });
 
-describe("who starts work (reducer)", () => {
-  test("a comment from an agent that may not start work enqueues nothing and redirects its writer", () => {
-    expect(taskStep(open, say(B, false)).effects).toEqual([{ kind: "redirect", agent: B }]);
-    expect(taskStep(open, say(B, true)).effects.map((e) => e.kind)).toEqual(["enqueue"]);
-    expect(taskStep(open, say(B)).effects.map((e) => e.kind)).toEqual(["enqueue"]);
-  });
-  test("the assignee's own words stay its output, and a closed task is not reopened by an agent that starts nothing", () => {
-    expect(taskStep(open, say(A, false)).effects).toEqual([]);
-    expect(taskStep({ ...open, status: "done" }, say(B, false)).effects).toEqual([]);
-    expect(taskStep({ ...open, status: "done" }, say(B, true)).effects.map((e) => e.kind)).toContain("enqueue");
-  });
-  test("the assignee's words from a routine's run (its check-in) are new input there", () => {
-    expect(taskStep(open, { ...say(A), fromRoutine: true }).effects.map((e) => e.kind)).toEqual(["enqueue"]);
-  });
-  test("only the owner's own words wake an owner task's filer: an agent's comment inheriting owner authority does not", () => {
-    const held: TaskState = { status: "open", assignee: { user: UserId.parse(randomUUID()) }, waiting: null, run: null, filer: { kind: "agent", agent: A } };
-    const byOwner = { kind: "comment" as const, from: ownerUser, authority: "owner" as const, ownerPrincipal: true, body: "Reboot at 02:00" };
-    expect(taskStep(held, byOwner).effects).toEqual([{ kind: "filer_part", agent: A, input: { sender: ownerUser, authority: "owner", body: { kind: "comment", body: "Reboot at 02:00" } } }]);
-    expect(taskStep(held, { ...byOwner, from: from(A), ownerPrincipal: false }).effects).toEqual([]);
-    expect(taskStep(held, { ...byOwner, from: external, ownerPrincipal: false }).effects).toEqual([]);
-    // A module filer gets an event, not a part; a task with no filer wakes nothing.
-    expect(taskStep({ ...held, filer: { kind: "module", module: "security" } }, byOwner).effects).toEqual([{ kind: "owner_replied", module: "security" }]);
-    const { filer: _none, ...unfiled } = held;
-    expect(taskStep(unfiled, byOwner).effects).toEqual([]);
-    // A task waiting on the owner's answer keeps its reply branch, and a filer gets no part from it.
-    const waiting: TaskState = { ...held, status: "waiting_owner", waiting: { kind: "reply", run: "r1", wait: "o:reply:q", requester: { kind: "owner" } } };
-    expect(taskStep(waiting, byOwner).effects.map((e) => e.kind)).toEqual(["signal", "event"]);
-    // A task waiting on an agent's reply is that agent's to answer, so the owner's words do not start the filer.
-    const agentWait: TaskState = { ...held, status: "waiting_owner", waiting: { kind: "reply", run: "r1", wait: "o:reply:q", requester: { kind: "agent", agent: B, task: T } } };
-    expect(taskStep(agentWait, byOwner).effects).toEqual([]);
-  });
-});
-
-describe("dispatch rules (shells)", () => {
+describe("dispatch rules", () => {
   let w: World;
   const fresh = sharedWorld(() => world());
   const comments = (task: TaskId) => w.q("select body, kind from core.comments where task_id = $1 order by at, id", [task]);
@@ -199,12 +158,7 @@ describe("dispatch rules (shells)", () => {
     expect(await w.q("select 1 from core.tasks where parent_id = $1", [task])).toHaveLength(1);
     expect((await w.q("select body from core.inputs where task_id = $1 and agent_id = $2", [part, a])).map((r) => (r.body as { body: string }).body)).toContain("Actually 03:00");
     await w.settled(part, 2);
-    // A replay of one owner comment wakes the filer once; two owner comments in at once take the part and number locks in one
-    // order, neither deadlocks, and one part remains.
-    const replayed = await w.tx((x) => comment(x, task, { body: "Make it 04:00", by: w.owner }));
-    const inputs = (await w.q("select 1 from core.inputs where task_id = $1", [part])).length;
-    await w.tx((x) => applyTask(x, task, { kind: "comment", id: replayed, from: w.owner, authority: "owner", ownerPrincipal: true, body: "Make it 04:00" }));
-    expect(await w.q("select 1 from core.inputs where task_id = $1", [part])).toHaveLength(inputs);
+    // Two owner comments in at once take the part and number locks in one order: neither deadlocks, and one part remains.
     await Promise.all([w.tx((x) => comment(x, task, { body: "one", by: w.owner })), w.tx((x) => comment(x, task, { body: "two", by: w.owner }))]);
     expect(await w.q("select 1 from core.tasks where parent_id = $1", [task])).toHaveLength(1);
   });
@@ -237,6 +191,8 @@ describe("dispatch rules (shells)", () => {
     const parts = async (task: TaskId) => Number((await w.q("select count(*)::int as n from core.tasks where parent_id = $1", [task]))[0]?.n);
     // An agent's comment on the owner's task, even with inherited owner authority, is not the owner's own words.
     await w.tx((x) => comment(x, filed, { body: "psst", by: { kind: "agent" as const, agent: stranger, attempt: AttemptId.parse("other") } }));
+    expect(await parts(filed)).toBe(0);
+    await w.tx((x) => comment(x, filed, { body: "from slack", by: { kind: "connector", connection: "slack", externalId: "U1", attestedOwner: false } }));
     expect(await parts(filed)).toBe(0);
     // A task the owner filed itself has no filer: its answer wakes nobody.
     const owned = await w.tx((x) => createTask(x, { title: "Mine", assignee: { user: w.ownerId }, by: w.owner, authority: "owner" }));

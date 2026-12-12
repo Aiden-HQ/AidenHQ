@@ -6,7 +6,7 @@ import { parseItip } from "./itip.ts";
 import { b64url, GmailMessage, header } from "./mail.ts";
 import { addressedTo, agentSend, automated, calendarPart, category, ccOnly, fromOwner, mailboxesIn, mayUse, ownWords, personOf, reachEvent, type Address, type GmailRef } from "./mail-map.ts";
 
-// Google's two sources (phase 4, ported from the legacy mail and Drive feeds): Gmail, an event-only stream on the
+// Google's two sources: Gmail, an event-only stream on the
 // History API, and Drive, the Changes feed written to `src_docs`. Both read through the invoke's host `http.fetch` with
 // the connection's credential, so the module holds none and issues only GETs. The kernel owns cursors, recovery, history
 // and the one transaction; this file only maps vendor pages.
@@ -105,7 +105,7 @@ type Label = { name: string; user: boolean };
 export const labelNames = (entries: unknown): string[] =>
   z.array(z.object({ entry: z.object({ name: z.string() }) })).catch([]).parse(entries).map((e) => e.entry.name);
 
-// The id every event names the mailbox by is its address, as legacy did (core account names cannot hold an `@`).
+// The id every event names the mailbox by is its address (core account names cannot hold an `@`).
 const emailOf = async (g: Google, GMAIL: string, state: Record<string, Json>) =>
   typeof state.email === "string" ? { email: state.email, learned: false } : { email: (await g.get(Profile, `${GMAIL}/profile`)).emailAddress.toLowerCase(), learned: true };
 

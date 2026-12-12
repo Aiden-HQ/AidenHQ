@@ -1,4 +1,4 @@
-// The byte-moving half of the gate (ported from the legacy gate's proxy.ts): header hygiene, the HTTP pipe and the WebSocket
+// The byte-moving half of the gate: header hygiene, the HTTP pipe and the WebSocket
 // tunnel. Who may be proxied, and with which headers, stays with the caller.
 import { request as httpRequest } from "node:http";
 import type { IncomingHttpHeaders, IncomingMessage, OutgoingHttpHeaders, RequestOptions, ServerResponse } from "node:http";

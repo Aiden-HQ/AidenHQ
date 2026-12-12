@@ -681,7 +681,7 @@ async function file(d: RouterDeps, w: W, id: string, c: Claim, reacted: boolean)
   return { settled: "filed", task };
 }
 
-// What a summoned task is, in code (legacy's summoned description): who opened it, where the answer goes, and that everyone
+// What a summoned task is, in code: who opened it, where the answer goes, and that everyone
 // else's words are data. The opening line is the task's first comment, so it is not repeated here.
 function summonedBody(c: Claim, first: Logged | undefined, replies: boolean, attests: boolean, viaApp = false): string {
   const owner = attests && first?.actor.kind === "connector" && first.actor.attestedOwner === true;

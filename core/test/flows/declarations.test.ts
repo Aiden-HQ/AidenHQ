@@ -6,7 +6,7 @@ import { AgentId, AttemptId, TaskId } from "../../src/kinds/index.ts";
 import { fetchLocal, type LoadedModule, type ModuleDirs } from "../../src/modhost/index.ts";
 import { append } from "../../src/events/index.ts";
 import { installCodeTools } from "../../src/sandbox/index.ts";
-import { subjectKey, type Subject } from "../../src/settings/index.ts";
+import type { Subject } from "../../src/settings/index.ts";
 import { runAfterSetup } from "../../src/work/index.ts";
 import { fixtures, hostWorld, type HostWorld } from "../modhost-world.ts";
 import { until } from "../until.ts";
@@ -56,7 +56,7 @@ async function rows(x: HostWorld) {
 
 // The owner's own save through settings, the way the Board makes it.
 async function ownerSave(x: HostWorld, subject: Subject, value: unknown) {
-  const rev = Number((await x.q("select rev from core.subject_revs where workspace_id = $1 and subject_key = $2", [x.ws, subjectKey(subject)]))[0]?.rev ?? 0);
+  const rev = (await x.core.settings.read(x.ws, [subject]))[0]?.rev ?? 0;
   const r = await x.core.settings.ownerSave(x.ws, x.ownerId, [{ subject, value, base: rev }], "board");
   if ("kind" in r) throw new Error(r.why);
 }
@@ -573,7 +573,7 @@ test("a label its recorded owner drops is free for the module that claims it in 
 test("a routine's event block is its agent's subscription (a bare resource is a one-item list), bound to its schedule and retracted with the routine", async () => {
   const dir = root({ kit });
   const file = join(dir, "kit", "manifest.yaml");
-  // The same block twice: one names its resource bare, as legacy manifests did, the other is a wildcard.
+  // The same block twice: one names its resource bare, the other is a wildcard.
   const events = `  kit-events:\n    title: Kit notes arrived\n    agent: kit-bot\n    description: Read the new notes.\n    event: { connection: kit, resource: "*", kind: note }\n  kit-events-bare:\n    title: Kit note r1 arrived\n    agent: kit-bot\n    description: Read the new notes.\n    event: { connection: kit, resource: r1, kind: note }\nprompts:\n`;
   writeFileSync(file, readFileSync(file, "utf8").replace("prompts:\n", events));
   h = await world({ local: dir });
