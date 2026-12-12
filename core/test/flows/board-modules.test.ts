@@ -490,7 +490,8 @@ test("a branch or commit of a marketplace resolves to the commit it names and it
   // A name saved and removed earlier keeps its revision: the resolve answers it, and an add based on it lands (one based on 0 conflicts).
   // A marketplace is pinned at a commit: a branch name is refused and nothing is stored.
   const named = (sha: string) => w.core.settings.ownerSave(w.ws, w.ownerId, [{ subject: { kind: "marketplace", name: "branchy" }, value: { url, sha }, base: 0 }], "board");
-  expect(await named("main")).toMatchObject({ code: expect.any(String) });
+  const branch = await named("main");
+  expect(branch).toMatchObject({ code: expect.any(String), why: expect.stringContaining("branchy: sha") });
   expect((await w.q("select 1 from core.marketplaces where workspace_id = $1 and name = 'branchy'", [w.ws])).length).toBe(0);
   const save = (value: { url: string; sha: string } | null, base: number) => w.core.settings.ownerSave(w.ws, w.ownerId, [{ subject: { kind: "marketplace", name: "acme" }, value, base }], "board");
   expect(await save({ url, sha: first }, 0)).toMatchObject({ revision: expect.any(String) });
