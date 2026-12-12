@@ -60,9 +60,8 @@ export async function deliverOnce<E>(query: HostApi["db"]["query"], position: st
   return mine;
 }
 
-/** What a batch helper takes beyond its events: `scope` names the handler when one module's handlers share the `deliveries` table (the same event may reach two of them), so a receipt is keyed `<scope>|<position>`. */
-export type DeliverOpts = { scope?: string };
-const receipt = (opts: DeliverOpts, position: string) => (opts.scope ? `${opts.scope}|${position}` : position);
+/** The receipt key of an event: with a `scope` (the handler, when a module's handlers share the `deliveries` table and one event may reach two of them) `<scope>|<position>`. */
+const receipt = (scope: string, position: string) => (scope ? `${scope}|${position}` : position);
 
 /** How long a subscriber call starts new events before it hands the rest back: well inside the kernel's 30 s per call. */
 export const EVENT_BUDGET_MS = 10_000;
@@ -77,15 +76,15 @@ export async function deliverEach<V extends { position: string }, E>(
   events: V[],
   stored: (effects: unknown) => E[],
   work: (e: V, tx: { query: HostApi["db"]["query"] }) => Promise<E[]>,
-  opts: DeliverOpts & { budgetMs?: number } = {},
+  budgetMs = EVENT_BUDGET_MS,
+  scope = "",
 ): Promise<E[]> {
-  const budgetMs = opts.budgetMs ?? EVENT_BUDGET_MS;
   const start = Date.now();
   let fresh = 0;
   const out: E[] = [];
   for (const e of events) {
     out.push(...(await ctx.db.tx(async (tx) => {
-      const key = receipt(opts, e.position);
+      const key = receipt(scope, e.position);
       const prior = (await tx.query("select effects from deliveries where position = $1", [key])).rows[0];
       if (prior) return stored(prior.effects);
       if (fresh > 0 && Date.now() - start >= budgetMs) throw new RetryAt(`${fresh} events handled in ${Date.now() - start} ms: the rest run in the next call`, Date.now());
@@ -108,15 +107,15 @@ export async function deliverBatch<V extends { position: string }, E>(
   events: V[],
   stored: (effects: unknown) => E[],
   work: (e: V, tx: { query: HostApi["db"]["query"] }) => Promise<E[]>,
-  opts: DeliverOpts = {},
+  scope = "",
 ): Promise<E[]> {
   if (!events.length) return [];
   return ctx.db.tx(async (tx) => {
-    const prior = new Map((await tx.query("select position, effects from deliveries where position = any($1::text[])", [events.map((e) => receipt(opts, e.position))])).rows.map((r) => [String(r.position), r.effects]));
+    const prior = new Map((await tx.query("select position, effects from deliveries where position = any($1::text[])", [events.map((e) => receipt(scope, e.position))])).rows.map((r) => [String(r.position), r.effects]));
     const out: E[] = [];
     const fresh: { position: string; effects: string }[] = [];
     for (const e of events) {
-      const key = receipt(opts, e.position);
+      const key = receipt(scope, e.position);
       if (prior.has(key)) {
         out.push(...stored(prior.get(key)));
         continue;

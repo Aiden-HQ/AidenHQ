@@ -7,6 +7,7 @@ import { codeHostFor, localCodeHost, type JobPort } from "../../../src/sandbox/i
 import { readFileSync } from "node:fs";
 import { parseManifest, z } from "@aidenhq/core-sdk";
 import type { HostWorld } from "../../../test/modhost-world.ts";
+import { until } from "../../../test/until.ts";
 import { sharedWorld } from "../../../test/shared-world.ts";
 import { designWorld } from "./world.ts";
 
@@ -46,8 +47,7 @@ async function deliver(x: HostWorld, handler: string, events: unknown[]) {
 const rows = async (x: HostWorld, sql: string) => (await x.db.owner.pool.query(sql)).rows;
 // The core delivers each requested pass to on_pass by itself: wait until it has handled `n`, so its slot claims don't race the test's.
 async function delivered(x: HostWorld, n: number) {
-  for (let i = 0; i < 200 && (await rows(x, "select 1 from mod_design.deliveries where position like 'on_pass|%'")).length < n; i++) await Bun.sleep(50);
-  expect(await rows(x, "select 1 from mod_design.deliveries where position like 'on_pass|%'")).toHaveLength(n);
+  await until(`${n} passes delivered to on_pass`, async () => (await rows(x, "select 1 from mod_design.deliveries where position like 'on_pass|%'")).length === n);
 }
 
 test("a deployed ui_testing app gets one review", async () => {

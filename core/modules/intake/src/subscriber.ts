@@ -6,7 +6,7 @@
 // The rows and the effects of one event are recorded together under its position, so a re-run of a batch (a crash
 // before the checkpoint) returns exactly the effects it returned before, which the kernel keys by position and order.
 import { createHash } from "node:crypto";
-import { deliverBatch, deliverEach, type HostApi } from "@aidenhq/core-sdk";
+import { deliverBatch, deliverEach, EVENT_BUDGET_MS, type HostApi } from "@aidenhq/core-sdk";
 import { conv, fromOwner, itemId, keysOf, lowValue, matchOf, objectOf, pinnedThread, settle, sourceOf, taskText, type Ctx, type Ev, type Settled } from "./rules.ts";
 import { asEv, base, find, isOpen, markers, ownFilings, sourceDecls, type Base, type Found } from "./store.ts";
 import { isMap } from "@aidenhq/core-sdk";
@@ -486,10 +486,10 @@ export async function handle(handler: string, input: unknown, ctx: HostApi): Pro
   const wake = handler === "work" ? events.find((e) => e.kind === DUE || e.kind === TICK || e.kind === DECIDED)?.position : undefined;
   const tag = (position: string, out: Out[]): Effect[] => out.map((o) => ({ position, ...o }));
   if (handler === "work") {
-    return deliverEach(ctx, events, stored, async (e, { query: q }) => tag(e.position, e.kind === NOTE_OUTCOME ? await noteRefused(q, host, e) : e.position === wake ? await work(q, host, e.position) : []), { scope: handler });
+    return deliverEach(ctx, events, stored, async (e, { query: q }) => tag(e.position, e.kind === NOTE_OUTCOME ? await noteRefused(q, host, e) : e.position === wake ? await work(q, host, e.position) : []), EVENT_BUDGET_MS, handler);
   }
   // The directory covers each item's connection, and for an owner's reassignment, the connection of the task's sender.
   const conns = handler === "batch" ? events.flatMap((e) => itemOf(e)?.connection ?? []) : await taskConnections(host, events);
   const b = await base(ctx, ctx.db.query, conns);
-  return deliverBatch(ctx, events, stored, async (e, { query: q }) => tag(e.position, handler === "batch" ? await onItem(q, host, b, e) : await onTask(q, host, b, e)), { scope: handler });
+  return deliverBatch(ctx, events, stored, async (e, { query: q }) => tag(e.position, handler === "batch" ? await onItem(q, host, b, e) : await onTask(q, host, b, e)), handler);
 }

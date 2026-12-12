@@ -47,11 +47,11 @@ test("deliverEach hands a batch past its budget back, and the retry replays what
   const batch = ["1", "2", "3"].map((position) => ({ position }));
   // A spent budget still handles one fresh event per call, so every call makes progress.
   for (const want of [["1"], ["1", "2"]]) {
-    const thrown = await deliverEach(ctx, batch, stored, work, { budgetMs: 0 }).then(() => undefined, (e: unknown) => e);
+    const thrown = await deliverEach(ctx, batch, stored, work, 0).then(() => undefined, (e: unknown) => e);
     expect(retryAtOf(thrown)).toBeNumber();
     expect(handled).toEqual(want);
   }
-  expect(await deliverEach(ctx, batch, stored, work, { budgetMs: 0 })).toEqual([{ at: "1" }, { at: "2" }, { at: "3" }]);
+  expect(await deliverEach(ctx, batch, stored, work, 0)).toEqual([{ at: "1" }, { at: "2" }, { at: "3" }]);
   expect(handled).toEqual(["1", "2", "3"]);
   // Within its budget a batch is handled whole in one call.
   expect(await deliverEach(ctx, [{ position: "4" }, { position: "5" }], stored, work)).toEqual([{ at: "4" }, { at: "5" }]);

@@ -68,5 +68,5 @@ export async function handle(handler: string, input: unknown, ctx: HostApi): Pro
       }
     }
     return mine;
-  }, { scope: handler });
+  }, handler);
 }
