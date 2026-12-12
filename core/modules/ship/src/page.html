@@ -63,6 +63,8 @@
   let cfg = null, holds = [], openRepo = null, from = { kind: "defaults", copy: null };
   // What saving the draft would make each repo's (and the defaults') settings: ship_propose resolves it, the page never does.
   let preview = null;
+  // Whether the last edit came from typing (a debounced live edit): its preview redraws nothing, so the field being typed in stays.
+  let typing = false;
   // The draft, one for the whole page: each repo's change (a map of the fields changed, or null to take its entry off Ship, "defaults"
   // for the defaults entry) and the kill switch. It is sent whole as `edits` on every change; the board's bar saves it.
   let pending = { repos: {}, paused: null };
@@ -89,7 +91,8 @@
   // defaults or the preset it starts from).
   const saved = (repo) => (repo === "defaults" ? cfg.defaults : at(cfg.repos, repo));
   const shown = (repo) => (repo === "defaults" ? preview?.defaults : at(preview, repo)) ?? saved(repo) ?? (draftOf(repo).preset ? cfg.presets[draftOf(repo).preset] : cfg.defaults);
-  const presetOf = (repo) => entryOf(repo).preset ?? defaultPreset();
+  // A repo with no preset of its own takes the defaults' (the draft's, when the defaults' preset is being changed).
+  const presetOf = (repo) => entryOf(repo).preset ?? (repo === "defaults" ? undefined : draftOf("defaults").preset) ?? defaultPreset();
   const repos = () => [...Object.keys(cfg.repos), ...Object.keys(pending.repos).filter((r) => r !== "defaults" && !Object.keys(cfg.repos).some((x) => same(x, r)))];
   const inFleet = (repo) => cfg.fleet.some((f) => { const [a, b] = f.toLowerCase().split("/"), [r, n] = repo.toLowerCase().split("/"); return (a === "*" || a === r) && (b === "*" || b === n); });
   const resetsOf = (repo) => draftOf(repo).reset ?? [];
@@ -119,12 +122,13 @@
     const has = Object.keys(pending.repos).length > 0 || pending.paused !== null;
     const args = has ? { edits: { repos: pending.repos, ...(pending.paused === null ? {} : { paused: pending.paused }) } } : {};
     inOrder(async () => {
-      try { const r = await tool("ship_propose", args); preview = r.preview ?? null; soon(redraw); if ((r.changes ?? []).length) proposed(r); else say(""); }
+      try { const r = await tool("ship_propose", args); preview = r.preview ?? null; if (!typing) soon(redraw); if ((r.changes ?? []).length) proposed(r); else say(""); }
       catch (e) { say(e.message, true); }
     });
   }
   // Every change is one more field of that repo's entry in the draft; a draft left empty for a saved repo is no change at all.
   const change = (repo, patch, live) => {
+    typing = Boolean(live);
     const next = { ...draftOf(repo), ...patch };
     const set = leaves(patch);
     if (next.reset) { next.reset = next.reset.filter((p) => !set.includes(p)); if (!next.reset.length) delete next.reset; }

@@ -105,6 +105,7 @@ const SUMMARY: { name: string; o: Opts; required?: string[]; cut?: boolean; is: 
   { name: "an approval check still judging is pending apart from CI", o: { checks: [...ci("SUCCESS"), { name: "aidenhq/approval-holds", conclusion: null }] }, is: { check_summary: { state: "green", failing: [], complete: true }, approval_check: "pending" } },
   { name: "a passing approval check passes", o: { checks: [...ci("SUCCESS"), { name: "aidenhq/approval-holds", conclusion: "SUCCESS" }] }, is: { check_summary: { state: "green", failing: [], complete: true }, approval_check: "pass" } },
   { name: "the observe twin is never a result, nor CI work", o: { checks: [...ci("SUCCESS"), { name: "aidenhq/approval-holds (observe)", conclusion: null }] }, is: { check_summary: { state: "green", failing: [], complete: true }, approval_check: "absent" } },
+  { name: "a required approval check not posted yet is approval's to judge, never CI's", o: {}, required: ["ci", "aidenhq/approval-holds"], is: { check_summary: { state: "green", failing: [], complete: true }, approval_check: "pending" } },
   { name: "a rollup cut short is incomplete", o: { checks: ci("FAILURE") }, cut: true, is: { check_summary: { state: "red", failing: ["ci"], complete: false }, approval_check: "absent" } },
 ];
 test.each(SUMMARY)("the check summary: $name", ({ o, required, cut, is }) => {

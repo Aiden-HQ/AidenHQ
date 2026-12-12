@@ -267,11 +267,14 @@ export function checkSummary(pr: Pr, required?: readonly string[]): { check_summ
   const all = contextChecks(rollup).filter((c) => !(c.name === REVIEW_STATUS && c.kind === "status") && c.name !== APPROVAL_OBSERVE);
   const red = (c: Check) => !c.ok && !c.pending;
   const ci = latestChecks(judgedRuns(gating(all, required))).filter((c) => c.name !== APPROVAL_CHECK);
-  const failing = [...new Set(ci.filter(red).map((c) => c.name))];
-  const pending = missingOf(rollup, required).length > 0 || ci.some((c) => c.pending);
+  // At most 20 names: a reply's budget, and a reader acts on which kinds fail, never on a long list.
+  const failing = [...new Set(ci.filter(red).map((c) => c.name))].slice(0, 20);
+  const missing = missingOf(rollup, required);
+  const pending = missing.some((n) => n !== APPROVAL_CHECK) || ci.some((c) => c.pending);
   const approval = latestChecks(judgedRuns(all.filter((c) => c.name === APPROVAL_CHECK)));
   return {
     check_summary: { state: failing.length ? "red" : pending ? "pending" : "green", failing, complete: rollup?.contexts.pageInfo?.hasNextPage !== true },
-    approval_check: !approval.length ? "absent" : approval.some(red) ? "fail" : approval.some((c) => c.pending) ? "pending" : "pass",
+    // A required approval check not posted yet is approval-carry's still to judge, never CI's.
+    approval_check: !approval.length ? (missing.includes(APPROVAL_CHECK) ? "pending" : "absent") : approval.some(red) ? "fail" : approval.some((c) => c.pending) ? "pending" : "pass",
   };
 }
