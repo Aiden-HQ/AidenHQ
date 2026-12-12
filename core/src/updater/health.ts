@@ -99,22 +99,26 @@ export function createHealth(d: HealthDeps) {
   };
   // The incidents these jobs raised and have not seen recover, by cause, rebuilt from the spool after a restart, so a recovery seen
   // by a new updater still resolves the episode the old one raised. One read shared by the jobs that start together.
-  let open: Promise<Map<string, string>> | undefined;
+  // Outages read from entries spooled before causes existed: only a running service ends one; one still stopped is raised afresh.
+  let open: Promise<{ episodes: Map<string, string>; spooledBefore: Set<string> }> | undefined;
   const opened = () =>
-    (open ??= d.store.alerts().then(openEpisodes).catch((e: unknown) => {
+    (open ??= d.store.alerts().then((list) => {
+      const episodes = openEpisodes(list);
+      return { episodes, spooledBefore: new Set([...episodes.keys()].filter((c) => !list.some((a) => a.cause === c))) };
+    }).catch((e: unknown) => {
       open = undefined;
       throw e;
     }));
   // An open cause is raised once: its episode is when it was first seen, kept until a recovery ends it.
   const raise = async (cause: string, episode: string, text: string, severity?: "critical") => {
-    const o = await opened();
+    const o = (await opened()).episodes;
     if (o.has(cause)) return;
     await d.store.alert(`${cause}:${episode}`, text, "alert", { cause, episode, ...(severity ? { severity } : {}) });
     o.set(cause, episode);
   };
   /** Positive evidence the cause recovered (`text` says what was seen): the open episode resolves. */
   const recovered = async (cause: string, text: string) => {
-    const o = await opened();
+    const o = (await opened()).episodes;
     const episode = o.get(cause);
     if (episode === undefined) return;
     await d.store.alert(`${cause}:${episode}:resolved`, text, "resolved", { cause, episode });
@@ -186,6 +190,7 @@ export function createHealth(d: HealthDeps) {
       const list = await d.services?.().catch(() => undefined);
       if (!list) return;
       for (const name of [...stopped.keys()]) if (!list.some((x) => x.name === name && !x.running)) stopped.delete(name);
+      const o = await opened();
       for (const x of list) {
         if (x.name === "kernel") continue;
         const cause = `service:${x.name}`;
@@ -193,6 +198,7 @@ export function createHealth(d: HealthDeps) {
           await recovered(cause, `the ${x.name} service is running again.`);
           continue;
         }
+        if (o.spooledBefore.delete(cause)) o.episodes.delete(cause);
         const since = stopped.get(x.name) ?? t;
         stopped.set(x.name, since);
         if (t - since >= SERVICE_DOWN_MS) await raise(cause, String(since), `The ${x.name} service has been stopped for over 5 minutes. Docker restarts it unless it was stopped on purpose; check \`docker compose logs ${x.name}\`.`, x.core ? "critical" : undefined);

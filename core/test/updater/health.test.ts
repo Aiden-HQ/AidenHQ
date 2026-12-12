@@ -248,3 +248,20 @@ test("a reserve prune that fails still reads the disk again and raises the low-d
   await health.disk();
   expect(await w.alerts()).toEqual(["disk"]);
 });
+
+test("a stopped service spooled before causes existed: running ends that outage, still stopped is raised as a new one", async () => {
+  let list = [{ name: "prometheus", running: false, core: false }, { name: "grafana", running: true, core: false }];
+  const w = setup({ services: () => list });
+  await w.store.alert("service:module:prometheus:123", "The prometheus service has been stopped for over 5 minutes.");
+  await w.store.alert("service:module:grafana:124", "The grafana service has been stopped for over 5 minutes.");
+  await w.store.ack(["service:module:prometheus:123", "service:module:grafana:124"]);
+  await w.health.services();
+  // grafana runs: the old outage resolves under its spooled episode.
+  expect((await w.store.alerts()).filter((a) => a.kind === "resolved")).toEqual([expect.objectContaining({ cause: "service:grafana", episode: "124" })]);
+  await w.at(6, "services");
+  // prometheus is still stopped: its own outage now, not the spooled one.
+  expect((await w.store.alerts()).filter((a) => a.cause === "service:prometheus")).toEqual([expect.objectContaining({ id: "service:prometheus:1000000", episode: "1000000" })]);
+  list = [{ name: "prometheus", running: true, core: false }, { name: "grafana", running: true, core: false }];
+  await w.at(1, "services");
+  expect((await w.store.alerts()).at(-1)).toMatchObject({ kind: "resolved", cause: "service:prometheus", episode: "1000000" });
+});
