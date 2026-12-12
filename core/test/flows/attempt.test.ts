@@ -614,6 +614,19 @@ test("a scheduled fire that ends done without closing closes its task, while one
   expect(await w.q("select 1 from core.tasks where title = 'child'")).toHaveLength(1);
 });
 
+test("a one-run task with a requester stays open when its run ends done, so its close cannot race a later wait", async () => {
+  w = await world();
+  const a = await w.agent("a");
+  const b = await w.agent("b");
+  w.bodies.set(a, async () => ({}));
+  w.bodies.set(b, async () => ({}));
+  const parent = await w.task(b, { title: "asks" });
+  const child = await w.tx((x) => createTask(x, { title: "child", assignee: { agent: a }, parent, by: w.owner, authority: "owner", labels: [ONE_RUN] }));
+  await w.settled(child);
+  expect(await status(child)).toBe("open");
+  expect(await w.q("select 1 from core.effects where effect_key = $1", [`one-run-close:${child}`])).toHaveLength(0);
+});
+
 test("a module wait's system comment on a one-run task its run auto-closed reopens it, while an unrelated system comment does not", async () => {
   w = await world();
   const a = await w.agent("a");

@@ -156,7 +156,8 @@ export async function armedFor(task: string, ctx: HostApi): Promise<boolean> {
 
 const Effects = z.array(z.object({ position: z.string(), kind: z.literal("comment"), task: z.string(), body: z.string(), wake: z.literal(true).optional() }));
 type Effect = z.infer<typeof Effects>[number];
-const stored = (effects: unknown): Effect[] => Effects.parse(effects);
+// Every comment this handler stores is a wait ending; a receipt stored before `wake` existed is one too.
+const stored = (effects: unknown): Effect[] => Effects.parse(effects).map((e) => ({ ...e, wake: true }));
 const Ev = z.object({
   position: z.string(),
   kind: z.string(),
