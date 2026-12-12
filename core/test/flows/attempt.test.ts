@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { AttemptId, type Actor, type AgentId, type TaskId } from "../../src/kinds/index.ts";
 import { engineUpkeep } from "../../src/engine/index.ts";
-import { assign, comment, createTask, fleetStatus, ONE_RUN, retry, startScheduler, stop, type AttemptCtx } from "../../src/work/index.ts";
+import { assign, comment, createTask, fleetStatus, ONE_RUN, reopen, retry, startScheduler, stop, type AttemptCtx } from "../../src/work/index.ts";
 import { external, world, type World } from "../fixture.ts";
 import { until } from "../until.ts";
 
@@ -614,7 +614,7 @@ test("a scheduled fire that ends done without closing closes its task, while one
   expect(await w.q("select 1 from core.tasks where title = 'child'")).toHaveLength(1);
 });
 
-test("a system comment on a one-run task its run auto-closed reopens it for that wake", async () => {
+test("a module wait's system comment on a one-run task its run auto-closed reopens it, while an unrelated system comment does not", async () => {
   w = await world();
   const a = await w.agent("a");
   const gate = latch();
@@ -627,12 +627,36 @@ test("a system comment on a one-run task its run auto-closed reopens it for that
   const task = await w.tx((x) => createTask(x, { title: "fires", assignee: { agent: a }, by: w.owner, authority: "owner", labels: [ONE_RUN] }));
   await w.settled(task);
   expect(await status(task)).toBe("done");
-  // A module's wake (a system comment) can land after the one-run close: it reopens the task and is owed as its next input.
-  await w.tx((x) => comment(x, task, { body: "the waited-on PR merged", by: { kind: "system" } }));
+  // Ship's merge note on a task that never armed a wait is not a wake: the task stays closed.
+  await w.tx((x) => comment(x, task, { body: "the PR merged", by: { kind: "system" } }));
+  expect(await status(task)).toBe("done");
+  // A module's wait ending can land after the one-run close: it reopens the task and is owed as its next input.
+  await w.tx((x) => comment(x, task, { body: "the waited-on PR merged", by: { kind: "system" }, wake: true }));
   expect(await status(task)).toBe("open");
   await until("the reopened run", async () => runs === 2);
   gate.resolve();
   await w.settled(task, 2);
+});
+
+test("an explicit reopen clears the one-run close marker, so the next finished run closes the task again", async () => {
+  w = await world();
+  const a = await w.agent("a");
+  let runs = 0;
+  w.bodies.set(a, async () => {
+    runs++;
+    return {};
+  });
+  const task = await w.tx((x) => createTask(x, { title: "reopened", assignee: { agent: a }, by: w.owner, authority: "owner", labels: [ONE_RUN] }));
+  await w.settled(task);
+  expect(await status(task)).toBe("done");
+  expect(await w.q("select 1 from core.effects where effect_key = $1", [`one-run-close:${task}`])).toHaveLength(1);
+  await w.tx((x) => reopen(x, task, { by: w.owner, authority: "owner" }));
+  expect(await status(task)).toBe("open");
+  expect(await w.q("select 1 from core.effects where effect_key = $1", [`one-run-close:${task}`])).toHaveLength(0);
+  await w.settled(task, 2);
+  expect(await status(task)).toBe("done");
+  expect(await w.q("select 1 from core.effects where effect_key = $1", [`one-run-close:${task}`])).toHaveLength(1);
+  expect(runs).toBe(2);
 });
 
 test("a wedged earlier step never holds a due routine: its lane files and starts it, and steps record their duration", async () => {

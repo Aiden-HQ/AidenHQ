@@ -15,7 +15,7 @@ let g: GithubWorld | undefined;
 const pool = sharedGithub();
 
 const path = (r: Seen) => r.path.split("?")[0] ?? "";
-type Effect = { position: string; kind: string; task: string; body: string };
+type Effect = { position: string; kind: string; task: string; body: string; wake?: boolean };
 async function deliver(w: GithubWorld, events: { position: string; kind: string; body: unknown }[]): Promise<Effect[]> {
   const r = await w.h.host.workers.invoke("github", "subscriber:github.on_wait", { events }, 20_000, {});
   if (!("ok" in r)) throw new Error(`on_wait: ${r.why}`);
@@ -57,7 +57,7 @@ test("an open PR arms the wait, its merge comments on the waiting task once, and
   // Another PR, a comment, or a non-close changes nothing.
   expect(await deliver(w, [closed("1", "pull_request.closed", { number: 8, merged: true }), closed("2", "pull_request.synchronize", { number: 7 })])).toEqual([]);
   const first = await deliver(w, [closed("3", "pull_request.closed", { number: 7, merged: true })]);
-  expect(first).toEqual([{ position: "3", kind: "comment", task, body: "GitHub: Acme/Api#7 merged." }]);
+  expect(first).toEqual([{ position: "3", kind: "comment", task, body: "GitHub: Acme/Api#7 merged.", wake: true }]);
   // A re-delivery returns what the first one owed, and the wait is gone.
   expect(await deliver(w, [closed("3", "pull_request.closed", { number: 7, merged: true })])).toEqual(first);
   expect(await deliver(w, [closed("4", "pull_request.closed", { number: 7, merged: true })])).toEqual([]);
@@ -117,7 +117,7 @@ test("a fleet-org repo the feed lists arms the wait and its close wakes it, whil
   const task = String((await w.h.db.owner.pool.query('select task from "mod_github".task_waits')).rows[0]?.task);
   // The feed's close for that repo ends the wait: no settings list names it.
   expect(await deliver(w, [closed("1", "pull_request.closed", { number: 12, merged: true }, "Acme-Agents/App")])).toEqual([
-    { position: "1", kind: "comment", task, body: "GitHub: Acme-Agents/App#12 merged." },
+    { position: "1", kind: "comment", task, body: "GitHub: Acme-Agents/App#12 merged.", wake: true },
   ]);
   // The fleet-org feed lists no fork, archived or disabled repo, so a wait on one is still refused.
   for (const skip of [{ fork: true }, { archived: true }, { disabled: true }]) {
@@ -139,7 +139,7 @@ test("a fleet-org repo the feed lists arms the wait and its close wakes it, whil
   const deployTask = String((await w.h.db.owner.pool.query('select task from "mod_github".task_deploy_waits')).rows[0]?.task);
   expect(await settled(w, "3", "core-3", "3333333333333333333333333333333333333333", "acme-agents/app")).toEqual([]);
   expect(await deliver(w, [closed("4", "pull_request.closed", { number: 14, merged: true }, "Acme-Agents/App")])).toEqual([
-    { position: "4", kind: "comment", task: deployTask, body: expect.stringContaining("release core-3") },
+    { position: "4", kind: "comment", task: deployTask, body: expect.stringContaining("release core-3"), wake: true },
   ]);
 }, 120_000);
 
@@ -166,11 +166,11 @@ test("a commit not yet on the default branch arms the wait; the branch move that
   expect(await deliver(w, [push("10", "0000000aaaa", ["0000000aaaa"]), push("11", SHA, [SHA], { resource: "acme/other" })])).toEqual([]);
   // It lands in the middle of a move: the move's commits carry it.
   const first = await deliver(w, [push("13", "9999999eeee", [SHA, "9999999eeee"])]);
-  expect(first).toEqual([{ position: "13", kind: "comment", task, body: "GitHub: abc1234 is on acme/api's default branch." }]);
+  expect(first).toEqual([{ position: "13", kind: "comment", task, body: "GitHub: abc1234 is on acme/api's default branch.", wake: true }]);
   expect(await deliver(w, [push("13", "9999999eeee", [SHA, "9999999eeee"])])).toEqual(first);
   expect(await deliver(w, [push("14", SHA, [SHA])])).toEqual([]);
   // The new tip itself lands its commit too.
-  expect(await deliver(w, [push("15", "FFF0000999", [], { resource: "Acme/Api" })])).toEqual([{ position: "15", kind: "comment", task: other, body: "GitHub: fff0000 is on Acme/Api's default branch." }]);
+  expect(await deliver(w, [push("15", "FFF0000999", [], { resource: "Acme/Api" })])).toEqual([{ position: "15", kind: "comment", task: other, body: "GitHub: fff0000 is on Acme/Api's default branch.", wake: true }]);
 
   onMain = true;
   expect(await w.call("github_wait", { repo: "acme/api", sha: "abc1234" })).toMatchObject({ kind: "ok", result: { armed: false, now: "GitHub: abc1234 is on acme/api's default branch." } });
@@ -213,7 +213,7 @@ test("a commit the live deploy carries answers at once; one it does not arms the
   expect(await settled(w, "2", "core-1b", P1)).toEqual([]);
   // The push that brings it comes after a deploy settled (core-1b is live): the wait wakes at once to ask about that deploy.
   const early = await deliver(w, [{ position: "3", kind: "push", body: { resource: "acme/api", data: { ref: "refs/heads/main", before: "t0", after: SHA, commits: [SHA] } } }]);
-  expect(early).toEqual([{ position: "3", kind: "comment", task, body: `GitHub: release core-1b (product 1111111) is live on acme/api. Ask github_wait again for ${SHA} with until "deployed" to learn whether it carries it.` }]);
+  expect(early).toEqual([{ position: "3", kind: "comment", task, body: `GitHub: release core-1b (product 1111111) is live on acme/api. Ask github_wait again for ${SHA} with until "deployed" to learn whether it carries it.`, wake: true }]);
   expect((await w.h.db.owner.pool.query('select 1 from "mod_github".task_deploy_waits')).rowCount).toBe(0);
   // Asked again, core-1b does not carry it: armed for the next deploy, which wakes it once.
   onMain = true;
@@ -250,7 +250,7 @@ test("a PR waited on for its deploy wakes after it merges, and a deployed wait o
   expect(await settled(w, "2", "core-2", "1111111111111111111111111111111111111112")).toEqual([]);
   merged = true;
   // The merge reaches the feed after core-2 settled: the wait wakes at once about that deploy.
-  expect(await deliver(w, [closed("3", "pull_request.closed", { number: 7, merged: true })])).toEqual([{ position: "3", kind: "comment", task, body: expect.stringContaining("release core-2") }]);
+  expect(await deliver(w, [closed("3", "pull_request.closed", { number: 7, merged: true })])).toEqual([{ position: "3", kind: "comment", task, body: expect.stringContaining("release core-2"), wake: true }]);
   expect(await settled(w, "4", "core-3", P)).toEqual([]);
   // Asking again resolves the PR to its merge commit: the live deploy carries it.
   expect(await w.call("github_wait", { repo: "acme/api", number: 7, until: "deployed" })).toMatchObject({ kind: "ok", result: { armed: false, now: `${MERGE} is live: release core-3 (product 2222222) carries it.` } });
@@ -272,7 +272,7 @@ test("a PR that merges between the wait's read and its row is ready for the next
   await settled(w, "1", "core-1", "1111111111111111111111111111111111111111");
   expect(await w.call("github_wait", { repo: "acme/api", number: 8, until: "deployed" })).toMatchObject({ kind: "ok", result: { armed: true } });
   const task = String((await w.h.db.owner.pool.query('select task from "mod_github".task_deploy_waits')).rows[0]?.task);
-  expect(await settled(w, "2", "core-2", "1111111111111111111111111111111111111112")).toEqual([{ position: "2", kind: "comment", task, body: expect.stringContaining("release core-2") }]);
+  expect(await settled(w, "2", "core-2", "1111111111111111111111111111111111111112")).toEqual([{ position: "2", kind: "comment", task, body: expect.stringContaining("release core-2"), wake: true }]);
 }, 120_000);
 
 test("with no deploy known yet a deployed wait is refused; once one settles, the push that lands the commit wakes the wait; the live deploy is read from the retained event when the module starts late", async () => {

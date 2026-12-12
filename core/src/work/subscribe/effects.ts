@@ -44,7 +44,8 @@ export const Effect = z.discriminatedUnion("kind", [
     .refine((e) => (e.attach === undefined && e.role === undefined) || e.key !== undefined, "`attach` and `role` go with a `key`"),
   // `open_only`: the note lands only while the task is open (checked under its lock); a closed task refuses it and the module
   // hears so as its own `comment.outcome` event (`{ position, task, outcome: "refused", why }`).
-  z.strictObject({ kind: z.literal("comment"), position, task: TaskId, body: z.string().min(1).max(100_000), open_only: z.literal(true).optional() }),
+  // `wake`: the module's own wait ended on this task, so a one-run task its run auto-closed reopens for the news it waited on.
+  z.strictObject({ kind: z.literal("comment"), position, task: TaskId, body: z.string().min(1).max(100_000), open_only: z.literal(true).optional(), wake: z.literal(true).optional() }),
   // The same words, once, on each open task (open or waiting on the owner) carrying any of `markers`, the module's own key for the work: none is no error.
   z.strictObject({ kind: z.literal("comment_marked"), position, markers: z.array(z.string().min(1).max(500)).min(1).max(20), body: z.string().min(1).max(100_000) }),
   // Ends each open task carrying any of `markers` that this module's own subscriber filed (create_task): cancelled, its run
@@ -317,7 +318,7 @@ async function applyEach(w: W, s: { id: string; module: string; handler: string 
         const owner = await w.tx.query("select assignee_agent_id from core.tasks where workspace_id = $1 and id = $2", [w.ws, e.task]);
         const assignee = AgentId.nullable().parse(owner.rows[0]?.assignee_agent_id ?? null);
         if (assignee) targets.set(`${assignee}:${e.task}`, { agent: assignee, task: e.task });
-        await comment(w, e.task, { body: e.body, by: { kind: "system" }, effect: { key: k, item }, hold: true });
+        await comment(w, e.task, { body: e.body, by: { kind: "system" }, effect: { key: k, item }, hold: true, ...(e.wake ? { wake: true } : {}) });
         break;
       }
       case "comment_marked": {

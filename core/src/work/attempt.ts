@@ -14,7 +14,7 @@ import { spendLimitNotice } from "./owner-call.ts";
 import { episodeKey } from "./unarmed-sql.ts";
 import { reportEpisode } from "./unarmed.ts";
 import {applyPending, applyTask, ATTEMPT_CONTRACT, AttemptInput, assign, cancelRun, close, comment, createTask, filingKey, priorFiling, emit, enqueue, lockQuestions, remind, wake, notice, RequesterRow, saidOn, startsWork, tellRequester, requestUnarmed, waitOn, type NewTask, UNARMED, type W, type WorkDeps} from "./tasks.ts";
-import { claimEffect, recordEffect } from "../engine/index.ts";
+import { claimEffect, claimOnce, recordEffect } from "../engine/index.ts";
 
 export type AttemptCtx = {
   ws: WorkspaceId;
@@ -394,7 +394,7 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
               if (closeAs && next.revision <= next.acked) {
                 // A module's wait can end between this close and its wake's comment (that end is in the module's transaction);
                 // the marker lets that system comment reopen the task rather than lose the news the run waited on.
-                if (oneRun) await claimEffect(w, `one-run-close:${i.task}`, i.task, "one_run_close");
+                if (oneRun) await claimOnce(w, `one-run-close:${i.task}`, i.task, "one_run_close");
                 await close(w, i.task, closeAs, actor, undefined, { ...(answer ? { reply: answer } : {}), earlier: out.close ? earlier : said });
               }
               // A run that ends with nothing armed on a task it still holds is looked at right after commit (`work/unarmed.ts`).
