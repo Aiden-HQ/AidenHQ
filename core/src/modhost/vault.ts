@@ -10,7 +10,7 @@ import { closeSync, constants, existsSync, fstatSync, ftruncateSync, lstatSync, 
 import { dirname, join } from "node:path";
 import pg from "pg";
 import type { WorkspaceId } from "../kinds/index.ts";
-import { errText, log as kernelLog } from "../kinds/index.ts";
+import { errText, isMap, log as kernelLog } from "../kinds/index.ts";
 import { lockKeyWraps, type Store } from "../store/index.ts";
 import { openServerWrap, secretWrap, serverWrap, Wrap, wrapsFile, type WrapsFile } from "./keywrap.ts";
 import type { Vault } from "./moddb.ts";
@@ -310,6 +310,22 @@ export async function openVault(o: { store: Pick<Store, "pool" | "listen">; ws: 
   return {
     get: (name) => cache.get(checked(name))?.trim() || undefined,
     list: () => [...cache.keys()].sort(),
+    async reread(name, db) {
+      const n = checked(name);
+      const { rows } = await db.query(`${ROWS} and name = any($2)`, [o.ws, [n]]);
+      // A write of this name still in flight here is newer than the row.
+      if (pending.has(n)) return;
+      const got = rows[0];
+      const row: Row | undefined = isMap(got) && typeof got.name === "string" && typeof got.key_version === "number" && Buffer.isBuffer(got.box) ? { name: got.name, key_version: got.key_version, box: got.box } : undefined;
+      if (!row) {
+        cache.delete(n);
+        committed.delete(n);
+        return;
+      }
+      const value = unseal(keys, o.ws, row);
+      cache.set(n, value);
+      committed.set(n, value);
+    },
     // The row is queued before the file is touched, so a file that cannot be written never costs the stored value.
     put(name, value) {
       const path = fileOf(name);

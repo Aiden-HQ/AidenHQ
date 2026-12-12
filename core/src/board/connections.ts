@@ -5,7 +5,7 @@ import { z } from "zod";
 import { append, recordUserAction } from "../events/index.ts";
 import { AUTH_FAILS, HISTORY_ALL_DAYS } from "../sources/index.ts";
 import { refuse, type Refusal, type UserId, type WorkspaceId, log } from "../kinds/index.ts";
-import { reportStatus, STATUS_COLS, StatusAccount, StatusRow as StatusCols, type Added, type Pairing, type Signin, type Status } from "../modhost/index.ts";
+import { OUTAGE_NOTICE_MS, reportStatus, STATUS_COLS, StatusAccount, StatusRow as StatusCols, type Added, type Pairing, type Signin, type Status } from "../modhost/index.ts";
 import { PROVIDER_CONNECTIONS, type ProviderId, type ProviderSignin } from "../models/index.ts";
 import type { Settings } from "../settings/index.ts";
 import { sourceEmpty, type Store, type Tx } from "../store/index.ts";
@@ -42,6 +42,8 @@ export type ConnectionDecl = {
   internal?: boolean;
   signin?: SigninDecl;
   setup?: { flow: string; done: boolean };
+  /** The setup flow that pastes the sign-in app's client id or secret: where a refused app is fixed. */
+  appSetup?: string;
   /** A setup step pairs the owner's own account on it: connected is not finished until the pairing lands on this attesting connection. */
   pairs?: string;
 };
@@ -63,17 +65,21 @@ export type SetupPort = {
 /** `key`: the provider takes a pasted key (its `Provider.key`). */
 export type ProviderInfo = { id: ProviderId; label: string; terms: string; key?: boolean };
 
-export type StatusRow = { status: Status; problem: string | null; lastOkAt: Date | null };
-export type ViewDecl = Partial<Pick<ConnectionDecl, "module" | "signin" | "setup" | "builtin" | "why" | "optional">>;
+/** `outageSince`: the vendor stopped answering then (a `problem` it retries by itself); `appRefused`: the vendor refused the sign-in app. */
+export type StatusRow = { status: Status; problem: string | null; lastOkAt: Date | null; outageSince?: Date | null; appRefused?: boolean };
+/** A connection's stored status as the view reads it. */
+const viewRow = (r: z.infer<typeof StatusCols>): StatusRow => ({ status: r.status, problem: r.problem, lastOkAt: r.last_ok_at, outageSince: r.outage_since, appRefused: r.app_refused });
+export type ViewDecl = Partial<Pick<ConnectionDecl, "module" | "signin" | "setup" | "appSetup" | "builtin" | "why" | "optional">>;
 
 /** Every label `connectionView` gives: fixed words, so the owner MCP passes them through unfenced. */
-export const CONNECTION_LABELS = ["Off", "Not checked yet", "Built in", "Connected", "Not working", "Optional", "Not set up", "Not connected", "Needs reconnecting"] as const;
+export const CONNECTION_LABELS = ["Off", "Not checked yet", "Built in", "Connected", "Not working", "Not answering, retrying", "Not answering", "Optional", "Not set up", "Not connected", "Needs reconnecting", "Sign-in app refused"] as const;
 
 /**
  * What a connection means for the owner, from its status and declaration alone. One that was never connected is "not
- * connected", never "needs reconnecting"; a sign-in that signs in to nothing never offers a reconnect.
+ * connected", never "needs reconnecting"; a sign-in that signs in to nothing never offers a reconnect, and only a refused
+ * sign-in does: a vendor that stops answering is retried by itself, and needs the owner only once it has been down a day.
  */
-export function connectionView(s: StatusRow, d: ViewDecl = {}): ConnectionStateView {
+export function connectionView(s: StatusRow, d: ViewDecl = {}, now = Date.now()): ConnectionStateView {
   const si = d.signin && d.signin.mode !== "none" ? d.signin : undefined;
   // A working connection whose service has access to choose (its scope groups) offers "Change access"; one that stopped working says "Reconnect".
   const reconnect = si ? { action: { kind: "reconnect" as const, label: "Reconnect" } } : {};
@@ -88,7 +94,8 @@ export function connectionView(s: StatusRow, d: ViewDecl = {}): ConnectionStateV
       if (!s.lastOkAt && !d.builtin) return { state: "unchecked", label: "Not checked yet", ...change };
       return { state: "connected", label: d.builtin ? "Built in" : "Connected", ...change };
     case "problem":
-      return { state: "problem", label: "Not working", ...(s.problem ? { why: s.problem } : {}), ...(s.lastOkAt ? reconnect : {}), ...since };
+      if (s.outageSince && now - s.outageSince.getTime() < OUTAGE_NOTICE_MS) return { state: "retrying", label: "Not answering, retrying", ...(s.problem ? { why: s.problem } : {}), ...since };
+      return { state: "problem", label: s.outageSince ? "Not answering" : "Not working", ...(s.problem ? { why: s.problem } : {}), ...since };
     case "needs_connect":
       // An optional extra asks nothing of the owner, even once it lapsed (Slack's 12-hour app setup token).
       if (d.optional) return { state: "not_connected", label: "Optional", ...(d.why ? { why: d.why } : {}), ...(setup.action ? setup : si ? { action: { kind: "connect" as const, label: "Connect" } } : {}) };
@@ -98,7 +105,10 @@ export function connectionView(s: StatusRow, d: ViewDecl = {}): ConnectionStateV
         // A sign-in that stopped fitting before it was ever checked still says why (the app it was made with changed).
         return { state: "not_connected", label: "Not connected", ...(s.problem ?? d.why ? { why: s.problem ?? d.why } : {}), ...(si ? { action: { kind: "connect" as const, label: "Connect" } } : {}) };
       }
-      return { state: "needs_reconnect", label: "Needs reconnecting", why: s.problem ?? "The sign-in stopped working.", ...(si ? reconnect : setup), ...since };
+      // The vendor refused the sign-in app itself: its settings are the fix, with a reconnect beside them once they are right.
+      // With no flow to fix them in, its reason says what to check and Reconnect stays.
+      if (s.appRefused && d.appSetup) return { state: "needs_reconnect", label: "Sign-in app refused", why: s.problem ?? "The vendor refused the sign-in app.", action: { kind: "setup", label: "Fix app settings", href: `#/connections/setup/${d.module ?? ""}?flow=${encodeURIComponent(d.appSetup)}` }, ...(si ? { secondary: reconnect.action } : {}), ...since };
+      return { state: "needs_reconnect", label: s.appRefused ? "Sign-in app refused" : "Needs reconnecting", why: s.problem ?? "The sign-in stopped working.", ...(si ? reconnect : setup), ...since };
     default: {
       const never: never = s.status;
       return never;
@@ -117,7 +127,7 @@ type Joined = { name: string; module: string; row: z.infer<typeof Row>; decl: Co
 /** The banner's rows: connections that worked and stopped and have a way back, one per short name. */
 function bannerRows(rows: Joined[]): { connection: string; name: string }[] {
   const owed = rows.flatMap((j) => {
-    const v = connectionView({ status: j.row.status, problem: j.row.problem, lastOkAt: j.row.last_ok_at }, j.decl ?? {});
+    const v = connectionView(viewRow(j.row), j.decl ?? {});
     // Device and QR sign-ins and optional extra access are reconnected from their tile, never the banner.
     const si = j.decl?.signin;
     const tileOnly = si && (si.mode === "device" || si.mode === "qr" || si.offer);
@@ -143,7 +153,7 @@ export async function providerReadiness(store: Pick<Store, "pool">, ws: Workspac
   const { rows } = await store.pool.query(`select ${STATUS_COLS} from core.connections where workspace_id = $1 and name = $2`, [ws, p.id]);
   const row = rows[0] ? StatusCols.parse(rows[0]) : undefined;
   if (row?.status === "connected") return undefined;
-  const v = connectionView(row ? { status: row.status, problem: row.problem, lastOkAt: row.last_ok_at } : { status: "needs_connect", problem: null, lastOkAt: null });
+  const v = connectionView(row ? viewRow(row) : { status: "needs_connect", problem: null, lastOkAt: null });
   return `${p.label} isn't ready: ${v.label.toLowerCase()}${v.why ? `. ${v.why}` : ""}`;
 }
 
@@ -258,7 +268,7 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
 
   const tile = (j: Joined & { bulk: boolean; dismissed: string[]; skipped: boolean }, users: Map<string, ConnectionTile["usedBy"]>, counts: Map<string, ConnectionTile["tools"]>, access: Map<string, { readOnly: boolean; granted?: Record<string, string[]>; defaultAccount?: string; accounts?: string[] }>, paired: Set<string>): ConnectionTile => {
     const decl = j.decl;
-    const view = connectionView({ status: j.row.status, problem: j.row.problem, lastOkAt: j.row.last_ok_at }, decl ?? {});
+    const view = connectionView(viewRow(j.row), decl ?? {});
     const held = access.get(j.name);
     // With the organisation's read-only app in place there is no access to change: it is a plain Reconnect. A grant that records its scopes starts the picker from them.
     const working = view.state === "connected" || view.state === "unchecked";
@@ -334,7 +344,7 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
         active,
         providers: d.providers.map((p) => {
           const j = rows.find((x) => x.name === p.id);
-          const view = connectionView(j ? { status: j.row.status, problem: j.row.problem, lastOkAt: j.row.last_ok_at } : { status: "needs_connect", problem: null, lastOkAt: null }, { signin: { id: p.id, label: p.label, callbackPath: "", mode: p.key ? "none" : "redirect", route: { via: "none", why: "" } } });
+          const view = connectionView(j ? viewRow(j.row) : { status: "needs_connect", problem: null, lastOkAt: null }, { signin: { id: p.id, label: p.label, callbackPath: "", mode: p.key ? "none" : "redirect", route: { via: "none", why: "" } } });
           return { id: p.id, label: p.label, terms: p.terms, connection: p.id, view, account: j?.row.account ?? null, key: p.key === true };
         }),
       },

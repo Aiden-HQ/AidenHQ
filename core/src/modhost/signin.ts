@@ -19,7 +19,7 @@ import { hasSettingRef } from "./connection.ts";
 import type { LoadedModule, Registry } from "./registry.ts";
 import { hostMatches } from "../../sdk/src/setting-checks.ts";
 import { redirectOf, resolveRoute, type Route } from "./route.ts";
-import { reportStatus } from "./status.ts";
+import { reportOutages, reportStatus } from "./status.ts";
 import { readModuleSecret } from "./module-secrets.ts";
 
 // Sign-ins for a module's connections, held by the kernel: the browser flow (PKCE state single use, 10 minutes, bound
@@ -70,13 +70,23 @@ export type Signin = {
   resumeSignins(o?: { only?: string[]; /** Names already checked this pass; added to as each is checked. */ checked?: Set<string> }): Promise<{ resumed: string[]; retry: string[] }>;
   /** Asks each adapter connection still `needs_connect` whether its adapter is signed in already (a carried session): those that are read connected. Returns them. */
   attestAdapters(o?: { checked?: Set<string> }): Promise<string[]>;
-  /** The minute pass's recovery: problem rows that worked once get the normal check again. Returns the names checked. */
-  recheckProblems(o?: { skip?: ReadonlySet<string> }): Promise<string[]>;
+  /** The minute pass's recovery: problem rows that worked once, or whose vendor stopped answering, get the normal check again,
+   *  at most `RECHECK_POOL` at a time, each within `RECHECK_MS`, backing off while it keeps failing. Returns the names checked. */
+  recheckProblems(o?: { skip?: ReadonlySet<string>; now?: number }): Promise<string[]>;
+  /** Tells the owner of each vendor that has not answered for a day, once a day. Returns the connections asked about. */
+  reportOutages(o: { now: number }): Promise<string[]>;
   stop(): void;
 };
 
 // How long an ended device attempt stays readable to the dialogs waiting on it.
 const ENDED_KEPT_MS = 10 * 60_000;
+// A recheck's own deadline, how many run at once, and the minutes between rechecks of a row that keeps failing.
+export const RECHECK_MS = 30_000;
+const RECHECK_POOL = 4;
+const BACKOFF_MIN = [1, 2, 4, 8, 16, 30];
+// What a check says of a vendor that is not answering: AidenHQ retries it, and a reconnect would not help.
+const RETRYING = "it is retried by itself; no need to reconnect";
+type Bounds = { timeoutMs?: number; signal?: AbortSignal; observedAt?: number };
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
 const words = (err: unknown) => errText(err).slice(0, 300);
 const pathOf = (d: Decl) => d.callback_path ?? `/${d.id}/callback`;
@@ -85,7 +95,7 @@ const RETURN_TO = /^\/(?![/\\])[^\s\\]*$/;
 const StateRow = z.object({ connection: z.string(), account: z.string(), callback_path: z.string(), redirect_uri: z.string(), verifier: z.string(), client_id: z.string(), token_endpoint: z.string(), issuer: z.string(), binding: z.string(), return_to: z.string().nullable(), live: z.boolean() });
 const SavedClient = z.object({ client_id: z.string(), client_secret: z.string().optional(), redirect_uri: z.string(), issuer: z.string() });
 
-export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; registry: Registry; net: NetPolicy; creds: CredentialStore; board?: URL; pair?: AdapterPairing; probe(connection: string, tool: string, args: unknown): Promise<ToolResult>; shared?(module: string, idSecret: string): Promise<{ read_only: boolean; desktop: boolean } | undefined>; deviceWaitMs?(interval: number): number; /** A module's setting as saved, else its default (an `install`'s `when`). */ setting?(module: string, key: string): unknown; /** Saves a vendor-issued value as the module's secret (an `install`'s `save`). */ saveSecret?(module: string, name: string, value: string): Promise<{ ok: true } | Refusal> }): Signin {
+export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; registry: Registry; net: NetPolicy; creds: CredentialStore; board?: URL; pair?: AdapterPairing; probe(connection: string, tool: string, args: unknown, o?: Bounds): Promise<ToolResult>; /** An MCP connection with no probe: whether its server answers its tool list. */ ping?(connection: string, o?: Bounds): Promise<boolean>; shared?(module: string, idSecret: string): Promise<{ read_only: boolean; desktop: boolean } | undefined>; deviceWaitMs?(interval: number): number; /** A module's setting as saved, else its default (an `install`'s `when`). */ setting?(module: string, key: string): unknown; /** Saves a vendor-issued value as the module's secret (an `install`'s `save`). */ saveSecret?(module: string, name: string, value: string): Promise<{ ok: true } | Refusal> }): Signin {
   const net = { net: d.net };
   const devices = new Map<string, DeviceState & { cancel(): void }>();
 
@@ -298,7 +308,8 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
 
   // One connection's live check. Its writes carry when the check began, so a newer sign-in or check is never overwritten.
   // `selfOnly` (a problem recheck) writes this row alone: it proves nothing about the rows that borrow the sign-in.
-  const checkConnection = async (connection: string, o: { selfOnly?: true } = {}): Promise<SigninCheck> => {
+  // `bounds`: the recheck's own deadline and end, which reach the probe's request.
+  const checkConnection = async (connection: string, o: { selfOnly?: true; bounds?: Bounds } = {}): Promise<SigninCheck> => {
     const observedAt = Date.now();
     const only = o.selfOnly ? { selfOnly: true as const } : {};
     const r = d.registry.connection(connection);
@@ -358,8 +369,8 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
         // A secret map has no default entry to ask for: its connection is signed in while the map holds an entry.
         cred = auth.kind === "secret_map" ? (await d.creds.accounts(connection))[0] : await d.creds.get(connection);
       } catch (err) {
-        // An outage is not a sign-out: say so, and never mark it `needs_connect` (the grant is fine).
-        if (err instanceof SignInUnavailable) return { ok: false, problem: err.message, fix: "try again when the vendor is back; no need to reconnect", outage: true };
+        // An outage is not a sign-out: the refresh recorded it, and the row is never marked `needs_connect` (the grant is fine).
+        if (err instanceof SignInUnavailable) return { ok: false, problem: err.message, fix: RETRYING, outage: true };
         throw err;
       }
       if (!cred) {
@@ -367,16 +378,47 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
         return { ok: false, problem: `${connection} is not connected`, fix: "connect it in Settings → Connections" };
       }
     }
-    if (c.health) {
-      const r = await d.probe(connection, c.health.tool, c.health.args ?? {});
-      if (r.kind === "failed" || (r.kind === "refused" && r.code !== "not_wired")) {
-        const problem = `${c.health.tool} failed: ${(r.kind === "failed" ? r.error : r.why).slice(0, 300)}`;
-        await setProblem(connection, problem, observedAt);
-        return { ok: false, problem, fix: "reconnect it in Settings → Connections" };
+    // The proof the vendor answers: its probe (a tool-level error is an answer), or an unprobed MCP server's tool list. What the
+    // exchange showed was recorded where it was made, so a failure here only reads the row back.
+    // The probe's start orders everything below: its own exchange, and this check's report of it.
+    const probeAt = Date.now();
+    const bounds = { ...o.bounds, observedAt: probeAt };
+    const probed = c.health
+      ? await d.probe(connection, c.health.tool, c.health.args ?? {}, bounds).then((r) => (r.kind === "ok" || (r.kind === "failed" && r.answered) ? true : r))
+      : c.transport.kind === "mcp" && d.ping
+        ? await d.ping(connection, bounds)
+        : undefined;
+    if (probed !== true) {
+      const { rows } = await d.store.pool.query("select status, problem, outage_since from core.connections where workspace_id = $1 and name = $2", [d.ws, connection]);
+      const row = rows[0];
+      if (row?.status === "needs_connect") return { ok: false, problem: typeof row.problem === "string" ? row.problem : `${connection} is not connected`, fix: "reconnect it in Settings → Connections" };
+      // A vendor not answering, or a row whose outage no probe can disprove: a saved credential is never proof it is back.
+      if (row?.outage_since) return { ok: false, problem: typeof row.problem === "string" ? row.problem : `${connection} is not answering`, fix: RETRYING, outage: true };
+      if (probed === false) return { ok: false, problem: `${connection} did not list its tools`, fix: "it is checked again by itself" };
+      if (probed !== undefined) {
+        const why = probed.kind === "failed" ? probed.error : probed.kind === "refused" ? probed.why : "no answer";
+        const problem = `${c.health?.tool ?? "its probe"} failed: ${why.slice(0, 300)}`;
+        // Refused here (a drifted tool, its own arguments, no reader wired) says nothing of the vendor: nothing is written.
+        if (probed.kind !== "refused") await setProblem(connection, problem, probeAt);
+        return { ok: false, problem, fix: "it is checked again by itself" };
       }
     }
-    await d.creds.setStatus(connection, "connected", undefined, { observedAt, ...only });
+    await d.creds.setStatus(connection, "connected", undefined, { observedAt: probeAt, keepOutages: true, ...only });
     return { ok: true };
+  };
+
+  // Rechecks back off per connection while they keep failing: the minutes until the next, by how many failed in a row.
+  const backoff = new Map<string, { step: number; next: number }>();
+  // Whether anything here can prove a row healthy again: its probe, an MCP server's tool list, an adapter's pairing, or (for
+  // a problem that is not an outage) a sign-in's saved credential, as before. A worker with no probe, an unprobed route with
+  // no sign-in (the App-only github_approve), or a borrow has no such proof: reporting it connected would clear a problem the
+  // module raised (and, for a borrow, rows this check never observed). An outage of one heals on its next real call.
+  const provable = (name: string, outage: boolean): boolean => {
+    const conn = d.registry.connection(name);
+    if (!conn) return false;
+    const { decl: c, auth } = conn;
+    if (c.health || c.transport.kind === "mcp" || c.transport.kind === "adapter") return true;
+    return !outage && auth.kind !== "none" && auth.kind !== "credential";
   };
 
   return {
@@ -693,28 +735,46 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
       }
       return attested;
     },
-    async recheckProblems(o: { skip?: ReadonlySet<string> } = {}) {
+    async recheckProblems(o: { skip?: ReadonlySet<string>; now?: number } = {}) {
+      const now = o.now ?? Date.now();
       const { rows } = await d.store.pool.query(
-        "select name from core.connections where workspace_id = $1 and status = 'problem' and last_ok_at is not null order by name",
+        "select name, outage_since is not null as outage from core.connections where workspace_id = $1 and status = 'problem' and (last_ok_at is not null or outage_since is not null) order by name",
         [d.ws],
       );
-      const checked: string[] = [];
-      for (const r of rows) {
+      const live = new Set(rows.map((r) => z.string().parse(r.name)));
+      for (const name of backoff.keys()) if (!live.has(name)) backoff.delete(name);
+      const due = rows.flatMap((r) => {
         const name = z.string().parse(r.name);
-        if (o.skip?.has(name) || checked.includes(name)) continue;
-        const conn = d.registry.connection(name);
-        if (!conn) continue;
-        const { decl: c, auth } = conn;
-        // Nothing here can prove this row healthy: an adapter attests its own pairing, a probe answers for itself, and a
-        // sign-in's saved credential is read. A worker with no probe, an unprobed route with no sign-in (the App-only
-        // github_approve), or one that borrows another's credential has no such proof: reporting it connected would clear a
-        // problem the module raised (and, for a borrow, rows this check never observed).
-        if (!c.health && (auth.kind === "none" || auth.kind === "credential")) continue;
-        checked.push(name);
-        await checkConnection(name, { selfOnly: true }).catch((err: unknown) => log("error", "modhost", `re-checking ${name}'s problem failed`, err));
-      }
-      return checked;
+        if (o.skip?.has(name) || !provable(name, r.outage === true) || (backoff.get(name)?.next ?? 0) > now) return [];
+        return [name];
+      });
+      // A few at a time, each held to its own deadline: one vendor that hangs never holds up another's recovery.
+      const queue = [...due];
+      const one = async (name: string) => {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), RECHECK_MS);
+        try {
+          const r = await checkConnection(name, { selfOnly: true, bounds: { timeoutMs: RECHECK_MS, signal: ctrl.signal } });
+          if (r.ok) backoff.delete(name);
+          else {
+            const step = Math.min((backoff.get(name)?.step ?? -1) + 1, BACKOFF_MIN.length - 1);
+            backoff.set(name, { step, next: now + (BACKOFF_MIN[step] ?? 30) * 60_000 });
+          }
+        } catch (err) {
+          log("error", "modhost", `re-checking ${name}'s problem failed`, err);
+        } finally {
+          clearTimeout(timer);
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(RECHECK_POOL, queue.length) }, async () => {
+        for (let name = queue.shift(); name !== undefined; name = queue.shift()) await one(name);
+      }));
+      return due;
     },
+    reportOutages: ({ now }) => reportOutages(d.store, d.ws, now, (name) => {
+      const c = d.registry.connection(name);
+      return c?.decl.title ?? c?.module.manifest.title ?? name;
+    }),
 
     stop() {
       for (const r of devices.values()) r.cancel();

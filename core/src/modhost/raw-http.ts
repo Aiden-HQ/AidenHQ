@@ -47,17 +47,21 @@ export function rawPlan(c: Connection, tool: string, args: unknown, allowHttp: b
 const MAX_READ = 2 * 1024 * 1024;
 
 /** The built-in read: a GET under the connection's base with its credential. A non-2xx answer is a failure naming it. */
-export async function rawGet(c: Connection, args: unknown, o: { net: NetPolicy; headers?: Record<string, string>; timeoutMs: number; signal?: AbortSignal }): Promise<ToolResult> {
+/** `answered`: told the API's HTTP status once it answers, or undefined when the request got no answer. */
+export async function rawGet(c: Connection, args: unknown, o: { net: NetPolicy; headers?: Record<string, string>; timeoutMs: number; signal?: AbortSignal; answered?(status: number | undefined): void }): Promise<ToolResult> {
   const a = GetArgs.safeParse(args);
   if (!a.success) return { kind: "refused", code: "bad_args", why: `get takes { path, query? }: ${a.error.issues[0]?.message ?? "bad arguments"}` };
   const url = underBase(c, { method: "GET", path: a.data.path, ...(a.data.query ? { query: a.data.query } : {}) }, o.net.allowHttp);
   if (typeof url === "string") return { kind: "refused", code: "bad_args", why: url };
   let res;
+  let status: number | undefined;
   try {
-    res = await o.net.request(url, { method: "GET", headers: { accept: "application/json, text/plain;q=0.9, */*;q=0.1", ...(o.headers ?? {}) }, timeoutMs: o.timeoutMs, maxBytes: MAX_READ, ...(o.signal ? { signal: o.signal } : {}) });
+    res = await o.net.request(url, { method: "GET", headers: { accept: "application/json, text/plain;q=0.9, */*;q=0.1", ...(o.headers ?? {}) }, timeoutMs: o.timeoutMs, maxBytes: MAX_READ, ...(o.signal ? { signal: o.signal } : {}), onResponse: (st) => void (status = st) });
   } catch (err) {
+    o.answered?.(status);
     return { kind: "failed", error: `the API didn't answer: ${errText(err)}` };
   }
+  o.answered?.(res.status);
   // An API that echoes its request never hands the credential back: the text, and the decoded answer value by value.
   const secrets = secretsOf(o.headers);
   const text = res.body.toString("utf8");

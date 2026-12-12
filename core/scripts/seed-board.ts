@@ -153,6 +153,12 @@ export async function seedBoard(w: World, state: State, post: Post, stop: AbortS
   await w.q("update core.connections set status = 'connected', last_ok_at = now(), connected_at = now() where workspace_id = $1 and name = 'openrouter'", [w.ws]);
   await mark("github", "needs_connect", new Date(Date.now() - 2 * 86_400_000).toISOString());
   await mark("slack", "connected", new Date().toISOString());
+  // A vendor not answering for two hours (retried by itself), one down over a day (Needs you), and a refused sign-in app.
+  const outage = (name: string, hours: number, why: string) =>
+    w.q("update core.connections set status = 'problem', problem = $3, outage_since = now() - $4 * interval '1 hour', last_ok_at = now() - $4 * interval '1 hour', connected_at = now() - interval '9 days' where workspace_id = $1 and name = $2", [w.ws, name, why, hours]);
+  await outage("glean", 2, "Glean is unavailable: its token endpoint answered 503 after 3 tries");
+  await outage("lightdash", 26, "it answered 502");
+  await w.q("update core.connections set status = 'needs_connect', problem = $3, app_refused = true, last_ok_at = now() - interval '1 day', connected_at = now() - interval '9 days' where workspace_id = $1 and name = $2", [w.ws, "google_workspace", "Google Workspace refused the sign-in app (invalid_client): check its client id and secret"]);
   // The apps platform's own connection is a dev-loop stand-in with no sign-in: connected, so no tile asks for one.
   await mark("apps", "connected", new Date().toISOString());
   await sleep(500);

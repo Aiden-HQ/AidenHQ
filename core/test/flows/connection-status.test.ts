@@ -80,6 +80,10 @@ setup_flows:
     label: Extra
     steps:
       - { id: token, kind: paste, secret: extra_token, title: Extra token }
+  - id: glean-app
+    label: Glean app
+    steps:
+      - { id: client, kind: paste, secret: glean_client_id, title: Client id }
 `,
   );
   writeFileSync(
@@ -379,7 +383,8 @@ test("a stored secret is never returned", async () => {
 const at = new Date("2026-01-01T00:00:00Z");
 const changed = "Your Vendor app changed since it was connected: Connect again";
 describe("a tile's view", () => {
-  test.each<[string, string, "connected" | "needs_connect" | "problem" | "disabled", Date | null, string | null, { why?: string; action?: Record<string, string> | undefined; [k: string]: unknown }]>([
+  const hour = 3_600_000;
+  test.each<[string, string, "connected" | "needs_connect" | "problem" | "disabled", Date | null, string | null, { why?: string; action?: Record<string, string> | undefined; [k: string]: unknown }, { outageAgo?: number; appRefused?: true }?]>([
     // A sign-in that stopped fitting says why when it was given a reason, else the plain line; replaced before its first check passed, it still says why.
     ["a stopped sign-in says the reason it was given", "tv", "needs_connect", at, changed, { why: changed }],
     ["a stopped sign-in with no reason says the plain line", "tv", "needs_connect", at, null, { why: "The sign-in stopped working." }],
@@ -389,19 +394,26 @@ describe("a tile's view", () => {
     ["a connected sign-in carries Reconnect", "tv", "connected", at, null, { state: "connected", action: { kind: "reconnect", label: "Reconnect" } }],
     ["scope groups read Change access while connected", "glean", "connected", at, null, { action: { label: "Change access" } }],
     ["scope groups read Reconnect once stopped", "glean", "needs_connect", at, null, { action: { label: "Reconnect" } }],
-    ["scope groups read Reconnect on a problem", "glean", "problem", at, "x", { action: { label: "Reconnect" } }],
+    ["a problem never offers Reconnect", "glean", "problem", at, "x", { action: undefined }],
     ["connected from the start but never checked is not checked yet", "glean", "connected", null, null, { state: "unchecked", label: "Not checked yet" }],
     ["a failure on a sign-in that never worked offers no reconnect", "glean", "problem", null, "x", { action: undefined }],
-    ["a failure on a sign-in that worked offers reconnect", "tv", "problem", at, "x", { state: "problem", action: { kind: "reconnect" } }],
+    ["a failure on a sign-in that worked says Not working, and reconnecting is not the fix", "tv", "problem", at, "x", { state: "problem", label: "Not working", action: undefined }],
+    // A vendor that stopped answering is retried by itself: it sits with the working ones for a day, then needs the owner.
+    ["an outage under a day is retrying", "glean", "problem", at, "Glean is unavailable", { state: "retrying", label: "Not answering, retrying", action: undefined }, { outageAgo: hour }],
+    ["an outage of a day needs the owner", "glean", "problem", at, "Glean is unavailable", { state: "problem", label: "Not answering", action: undefined }, { outageAgo: 24 * hour }],
+    // A refused sign-in app is fixed in its settings, with Reconnect beside them; with no setup flow, Reconnect is the way.
+    ["a refused sign-in app asks for its settings", "glean", "needs_connect", at, "x", { state: "needs_reconnect", label: "Sign-in app refused", action: { kind: "setup", label: "Fix app settings", href: "#/connections/setup/vendors?flow=glean-app" }, secondary: { kind: "reconnect", label: "Reconnect" } }, { appRefused: true }],
+    ["a refused sign-in app with no setup flow reconnects", "tv", "needs_connect", at, "x", { state: "needs_reconnect", label: "Sign-in app refused", action: { kind: "reconnect" } }, { appRefused: true }],
     ["not set up yet asks for setup first", "pasted", "needs_connect", null, null, { state: "not_connected", label: "Not set up", action: { kind: "setup", href: "#/connections/setup/vendors?flow=app" } }],
     ["an optional connection never connected is Optional", "extra", "needs_connect", null, null, { state: "not_connected", label: "Optional", action: { kind: "setup" } }],
     ["an optional connection that lapsed is Optional, not Needs you", "extra", "needs_connect", at, null, { state: "not_connected", label: "Optional", action: { kind: "setup" } }],
     ["an optional connection with a real problem shows it", "extra", "problem", at, "x", { state: "problem" }],
     ["a failure with no sign-in of its own says why and has no reconnect", "inner", "problem", at, "health check answered HTTP 401", { state: "problem", why: "health check answered HTTP 401", action: undefined }],
     ["disabled is disabled", "tv", "disabled", null, null, { state: "disabled" }],
-  ])("%s", async (_name, connection, status, lastOkAt, problem, want) => {
+  ])("%s", async (_name, connection, status, lastOkAt, problem, want, cols = {}) => {
     const c = await setup();
-    await c.w.q("update core.connections set status = $3, problem = $4, last_ok_at = $5 where workspace_id = $1 and name = $2", [c.w.ws, connection, status, problem, lastOkAt]);
+    const outage = cols.outageAgo === undefined ? null : new Date(Date.now() - cols.outageAgo);
+    await c.w.q("update core.connections set status = $3, problem = $4, last_ok_at = $5, outage_since = $6, app_refused = $7 where workspace_id = $1 and name = $2", [c.w.ws, connection, status, problem, lastOkAt, outage, cols.appRefused === true]);
     const view = await c.view(connection);
     // An expected `action: undefined` means the view carries none.
     const { action, ...rest } = want;
@@ -419,7 +431,8 @@ describe("a tile's view", () => {
     await row("extra", "needs_connect", at);
     await row("pasted", "connected", null);
     await row("inner", "problem", at, "x");
-    expect(await c.banner()).toEqual([{ connection: "glean", name: "Glean" }, { connection: "jira", name: "Jira" }]);
+    // A problem is never a reconnect (only a refused sign-in is), so it has no banner row either.
+    expect(await c.banner()).toEqual([{ connection: "glean", name: "Glean" }]);
   });
 });
 
@@ -449,7 +462,7 @@ test("connect, ingest and setup are the owner's: ingest toggles once, the list c
   expect(list.tiles.some((t) => t.name === "chatgpt")).toBe(false);
 
   const flows = await c.call("GET", "/api/connections/setup/:module", { params: { module: "vendors" } });
-  expect(flows.body).toMatchObject({ module: "vendors", flows: [{ id: "app" }, { id: "extra" }] });
+  expect(flows.body).toMatchObject({ module: "vendors", flows: [{ id: "app" }, { id: "extra" }, { id: "glean-app" }] });
   expect((await c.call("GET", "/api/connections/setup/:module", { params: { module: "zzz" } })).status).toBe(404);
   // A step's text carries the address the sign-in returns to for the host the page was opened by, and what the tab does after Allow.
   const redirect = (flows.body as { redirect: { url: string } }).redirect.url;

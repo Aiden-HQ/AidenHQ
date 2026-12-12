@@ -277,16 +277,18 @@ function boardTools(): OwnerTool[] {
         const tiles = await connectionTiles(c);
         if (fail(tiles)) return tiles;
         // An optional extra asks nothing of the owner; a model provider has no tile here (it is set on Model settings).
+        // Read from the same view the Board shows: a vendor retried by itself is not the owner's yet, and the link is the tile's own action.
         const down = tiles.flatMap((t) => {
-          if ((t.status !== "needs_connect" && t.status !== "problem") || (t.optional && t.status === "needs_connect")) return [];
+          if ((t.status !== "needs_connect" && t.status !== "problem") || (t.optional && t.status === "needs_connect") || t.view.state === "retrying") return [];
           const since = t.lastOkAt ?? undefined;
-          const state = t.status === "problem" ? "not_working" : since ? "needs_reconnect" : "not_set_up";
-          return [{ connection: t.name, title: t.title, state, ...(t.view.why ? { problem: t.view.why } : {}), ...(since ? { since } : {}), link: `${c.origin}/#/connections?connect=${encodeURIComponent(t.name)}` }];
+          const state = t.view.state === "problem" ? "not_working" : since ? "needs_reconnect" : "not_set_up";
+          const href = t.view.action?.kind === "setup" || t.view.action?.kind === "link" ? t.view.action.href : undefined;
+          return [{ connection: t.name, title: t.title, state, ...(t.view.why ? { problem: t.view.why } : {}), ...(since ? { since } : {}), link: href ? `${c.origin}/${href}` : `${c.origin}/#/connections?connect=${encodeURIComponent(t.name)}` }];
         });
         const connections = [...down.filter((d) => d.state !== "not_set_up"), ...down.filter((d) => d.state === "not_set_up")];
         const stopped = connections.filter((d) => d.state !== "not_set_up");
         // Counts only: a module's own titles stay in the fenced data.
-        const words = [stopped.length ? ` ${stopped.length} connection${stopped.length === 1 ? "" : "s"} stopped working: reconnect from the links in \`connections\`.` : "", connections.length > stopped.length ? ` ${connections.length - stopped.length} still to set up.` : ""].join("");
+        const words = [stopped.length ? ` ${stopped.length} connection${stopped.length === 1 ? "" : "s"} stopped working: see the links in \`connections\`.` : "", connections.length > stopped.length ? ` ${connections.length - stopped.length} still to set up.` : ""].join("");
         return { text: `${home.needs.total} need you, ${home.waiting.total} waiting on others.${words}`, data: { ...home, connections } };
       },
     }),

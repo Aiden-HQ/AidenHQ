@@ -244,7 +244,7 @@ export function startListeners(deps: PushDeps & { loaded(): LoadedSource[] }, o:
       const r = await deps.store.pool.query(
         `update core.source_accounts a set lease_until = $5 from core.connections c
          where a.workspace_id = $1 and a.source = $2 and a.account = $3 and a.lease_holder = $4 and a.live and a.disconnected_at is null
-           and c.workspace_id = a.workspace_id and c.name = $6 and c.status = 'connected'`,
+           and c.workspace_id = a.workspace_id and c.name = $6 and (c.status = 'connected' or c.outage_since is not null)`,
         [h.ws, h.src.decl.name, h.account, holder, until, h.src.connection],
       );
       if (r.rowCount === 1) h.until = until;
@@ -255,7 +255,7 @@ export function startListeners(deps: PushDeps & { loaded(): LoadedSource[] }, o:
     const { rows } = await deps.store.pool.query(
       `select a.workspace_id, a.source, a.account from core.source_accounts a
        join unnest($1::text[], $2::text[]) as l(source, connection) on l.source = a.source
-       join core.connections c on c.workspace_id = a.workspace_id and c.name = l.connection and c.status = 'connected'
+       join core.connections c on c.workspace_id = a.workspace_id and c.name = l.connection and (c.status = 'connected' or c.outage_since is not null)
        where a.live and a.disconnected_at is null and (a.lease_holder is null or a.lease_until <= $3 or a.lease_holder = $4)`,
       [listening.map((s) => s.decl.name), listening.map((s) => s.connection), now, holder],
     );

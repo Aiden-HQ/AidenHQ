@@ -70,7 +70,7 @@ export async function hostWorld(
       ...(o.adapter ? { adapter: o.adapter } : {}),
       ...(o.mints ? { mints: o.mints } : {}),
       // The kernel's own credential store (the saved sign-ins), unless a test names the headers it wants.
-      ...(o.kernelCredentials ? {} : { credentials: { headers: async (c) => o.credentials?.[`${c.connection}/${c.account}`], pathToken: async (c) => o.pathTokens?.[`${c.connection}/${c.account}`] } }),
+      ...(o.kernelCredentials ? {} : { credentials: { headers: async (c) => { const headers = o.credentials?.[`${c.connection}/${c.account}`]; return headers && { headers, account: c.account, value: Object.values(headers)[0] ?? "" }; }, pathToken: async (c) => { const value = o.pathTokens?.[`${c.connection}/${c.account}`]; return value === undefined ? undefined : { headers: {}, account: c.account, value }; } } }),
     },
   });
   const host: ModuleHost | undefined = w.core.modules;

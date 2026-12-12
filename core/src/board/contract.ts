@@ -1025,10 +1025,11 @@ const ModuleUpdate = z.strictObject({ pin: ListedPin });
 // --- Connections ---
 
 /** `unchecked`: connected from the start (it signs in to nothing) and never checked. */
-const ConnState = z.enum(["connected", "unchecked", "not_connected", "needs_reconnect", "problem", "needs_setup", "disabled"]);
+const ConnState = z.enum(["connected", "unchecked", "retrying", "not_connected", "needs_reconnect", "problem", "needs_setup", "disabled"]);
 const ConnectionAction = z.object({ kind: z.enum(["connect", "reconnect", "setup", "link"]), label: z.string(), href: z.string().optional() });
-/** What a connection means for the owner, derived once on the server (`connectionView`). */
-export const ConnectionStateView = z.object({ state: ConnState, label: z.string(), why: z.string().optional(), action: ConnectionAction.optional(), since: z.string().optional() });
+/** What a connection means for the owner, derived once on the server (`connectionView`). `secondary`: a second way out beside
+ *  the primary action (Reconnect beside "Fix app settings"). */
+export const ConnectionStateView = z.object({ state: ConnState, label: z.string(), why: z.string().optional(), action: ConnectionAction.optional(), secondary: ConnectionAction.optional(), since: z.string().optional() });
 export type ConnectionStateView = z.infer<typeof ConnectionStateView>;
 /** `key`: a line a module raised as a need (a suggestion): the owner can dismiss it (`POST /api/connections/:id/dismiss`). */
 const ConnLine = z.object({ label: z.string(), value: z.string(), time: z.string().optional(), state: z.enum(["ok", "warn", "error"]), hint: z.string().optional(), key: z.string().optional() });

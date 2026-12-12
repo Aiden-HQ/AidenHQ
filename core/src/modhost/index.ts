@@ -62,6 +62,7 @@ export type { Vault } from "./moddb.ts";
 export { MASTER_KEY_FILE, openVault, readMasterKey, rewrapServer, secretPath, type DbVault } from "./vault.ts";
 export { openServerWrap, openWrapsFile, parseWrapsFile, serverWrap, Wrap, type WrapsFile } from "./keywrap.ts";
 export { netPolicy, type NetPolicy } from "./netpolicy.ts";
+export { createMcp } from "./mcp.ts"; // test seam: a write's 401, a caller's end and a deadline at the MCP client itself
 export { KIT_KINDS, kitFiles } from "./kits.ts";
 export { ownerAction } from "./setup.ts";
 export { ceilingOf, syncTeams } from "./declarations.ts";
@@ -77,7 +78,7 @@ export { suggestions, type Facts } from "./suggest.ts";
 export { asEnv, connectedValue, moduleServices, ownServiceUrl, SERVICE_CORE_SETTINGS, serviceSettings } from "./services.ts";
 export { mountSignin, probeAuthorized, type Signin } from "./signin.ts";
 export { type Pairing } from "./owner-code.ts";
-export { markSignedOut, reportNeed, reportStatus, statusWriter, STATUS_COLS, StatusAccount, StatusRow, type Status } from "./status.ts";
+export { markSignedOut, OUTAGE_NOTICE_MS, reportNeed, reportStatus, statusWriter, STATUS_COLS, StatusAccount, StatusRow, type Status } from "./status.ts";
 export { loadSkills, type SkillIndex } from "./skills.ts";
 export { HostRefused, type InvokeResult, type LiveCall } from "./workers.ts";
 
@@ -824,7 +825,8 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     ...(o.adapter?.pair ? { pair: o.adapter.pair } : {}),
     ...(o.deviceWaitMs ? { deviceWaitMs: o.deviceWaitMs } : {}),
     ...(o.board ? { board: httpsBoard(o.board) } : {}),
-    probe: (connection, tool, args) => toolHost.readFor(undefined, { connection, tool, args }),
+    probe: (connection, tool, args, bounds) => toolHost.readFor(undefined, { connection, tool, args }, undefined, undefined, bounds),
+    ping: (connection, bounds) => mcp.request(connection, "default", "tools/list", {}, { write: false, ...bounds }).then((r) => r.kind === "ok" || r.kind === "rpc_error"),
     setting: (module, key) => declaredSetting.get(module, key),
     saveSecret: (module, name, value) => secrets.ownerSave(module, name, value),
     shared: (module, idSecret) => sharedApp({ store, ws: o.ws, vault: o.vault, orgs: () => readOrganisations(join(o.dirs.official, "organisations.json"), registry.modules.values()) }, module, idSecret),
