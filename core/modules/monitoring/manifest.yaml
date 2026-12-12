@@ -104,8 +104,6 @@ migrations: true
 # Event receipts: the log keeps 14 days, so a position is never delivered again after that.
 retention:
   - { table: deliveries, time_column: at, days: 21 }
-legacy_import:
-  files: [data/modules/monitoring/]
 worker: { entry: src/worker.ts }
 # Prometheus's own alerts API is read each minute (a poll needs no credential): one row per
 # firing alert, and each pass raises and resolves the alerts' incidents.

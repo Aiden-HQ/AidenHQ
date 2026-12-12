@@ -192,7 +192,7 @@ test("an open thread a fix answered is resolved through the code host's reversib
     return answer(r, n);
   };
   // A review fix at an earlier head was asked to answer thread 501 (its push landed: the head moved on).
-  await w.h.db.owner.pool.query("insert into mod_ship.fixes (marker, repo, number, head, generation, threads, run, kinds) values ('ship:fix:acme/api#14:old:g1:review', 'acme/api', 14, 'old', 1, '[501]', 'ended', '{review}')");
+  await w.h.db.owner.pool.query("insert into mod_ship.fixes (marker, repo, number, head, generation, threads, run, pushed, kinds) values ('ship:fix:acme/api#14:old:g1:review', 'acme/api', 14, 'old', 1, '[501]', 'ended', 'moved', '{review}')");
   await feed(w, "pull_request.labeled", { number: 14, label: "ship", actor: "maya", head: HEAD });
   const resolved = await until("the thread resolve", async () => sent(w, /\/graphql$/).find((r) => String(json(r).query).includes("resolveReviewThread")), 60_000);
   expect(json(resolved).variables).toEqual({ thread: "T1" });

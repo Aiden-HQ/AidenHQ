@@ -9,7 +9,6 @@ import { gunzipSync } from "node:zlib";
 import { isMap, text, z, type HostApi } from "@aidenhq/core-sdk";
 import { record, writePass } from "./record.ts";
 import { findingId, kindOf, MAX_FINDINGS, parseResult } from "./result.ts";
-import { seedState } from "./seed.ts";
 
 const ANCHOR = "scan";
 const OTHER = "scan-repo";
@@ -155,9 +154,8 @@ export async function onCheck(input: unknown, ctx: HostApi): Promise<DueEffect[]
   return last ? [{ position: last.position, kind: "emit", event: "security.due", body: {} }] : [];
 }
 
-/** The work pass (`security.tick` or `security.due`): starts a round when one is due, and moves the open one on. Nothing runs before the legacy findings are carried in. */
+/** The work pass (`security.tick` or `security.due`): starts a round when one is due, and moves the open one on. */
 export async function advance(ctx: HostApi, position: string): Promise<CallEffect[]> {
-  if (!(await seedState(ctx.db.query)).done) return [];
   await maybeStart(ctx);
   const open = (await ctx.db.query("select id from rounds where recorded_at is null order by id limit 1")).rows[0];
   const owed = open ? await step(ctx, Number(open.id), position) : [];

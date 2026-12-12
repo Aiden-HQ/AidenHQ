@@ -65,8 +65,6 @@ retention:
   - { table: fixes, time_column: closed_at, days: 90 }
   - { table: repairs, time_column: closed_at, days: 90 }
   - { table: asks, time_column: closed_at, days: 90 }
-legacy_import:
-  files: [data/modules/ship/ship/state.json]
 worker: { entry: src/worker.ts }
 # The board's page: per-repo settings, the kill switch and the PRs on hold. `ship` and `ship_paused` are edited here alone (the
 # page only proposes: the owner's Save applies it, and a loosening is the owner's own save).

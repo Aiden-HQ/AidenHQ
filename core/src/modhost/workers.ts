@@ -63,9 +63,6 @@ export type HostFn = {
   db?: true | ((args: unknown) => boolean);
 };
 export type Workers = {
-  // Where the cutover stages a module's legacy files: a directory only that module's worker slot reads (read-only), and the
-  // path the worker sees it at.
-  legacyFor(module: string): { dir: string; at: string } | undefined;
   invoke(module: string, op: string, input: unknown, deadlineMs: number, o?: InvokeOpts): Promise<InvokeResult>;
   // The one path a host call takes, from the worker's socket or a test.
   dispatch(worker: string, msg: HostCall): Promise<{ ok: unknown } | { error: { code: number; message: string } }>;
@@ -124,8 +121,6 @@ export function opNamespaces(): Map<string, z.ZodType> {
 }
 
 export function startWorkers(d: WorkersDeps): Workers {
-  const legacyRoot = join(d.runDir, "legacy-import");
-  const legacySlot = (id: string) => join(legacyRoot, id.replaceAll(/[^A-Za-z0-9_.-]/g, "_"));
   const live = new Map<CallId, LiveCall & { resolve(r: InvokeResult): void; timer?: ReturnType<typeof setTimeout>; renewTimer?: ReturnType<typeof setInterval> }>();
   const workers = new Map<string, Worker>();
   const byModule = new Map<string, Worker>();
@@ -285,8 +280,6 @@ export function startWorkers(d: WorkersDeps): Workers {
     const libDir = { from: d.lib, to: "/lib-aidenhq" };
     const sock = { from: sockDir, to: "/s" };
     const files = modules.map((m, i) => ({ from: m.bundle ?? "", to: `/m/${i}.js` }));
-    const legacy = { from: legacySlot(id), to: "/legacy" };
-    mkdirSync(legacy.from, { recursive: true, mode: 0o700 });
     const at = d.sandbox.at;
     const run = () =>
       d.sandbox.spawnArgs({
@@ -298,7 +291,7 @@ export function startWorkers(d: WorkersDeps): Workers {
           ...(process.env["BUN_JSC_useJIT"] === "0" ? { BUN_JSC_useJIT: "0" } : {}),
         },
         argv: [at(bun), `${at(libDir)}/main.js`],
-        ro: [bun, libDir, legacy, ...files],
+        ro: [bun, libDir, ...files],
         rw: [sock],
         memoryBytes,
       });
@@ -401,10 +394,6 @@ export function startWorkers(d: WorkersDeps): Workers {
   };
 
   return {
-    legacyFor(module) {
-      const w = byModule.get(module);
-      return w ? { dir: legacySlot(w.id), at: d.sandbox.at({ from: legacySlot(w.id), to: "/legacy" }) } : undefined;
-    },
     invoke(module, op, input, deadlineMs, o = {}) {
       // The revision the worker serves, so a call always runs as the code it reaches.
       const w = byModule.get(module);

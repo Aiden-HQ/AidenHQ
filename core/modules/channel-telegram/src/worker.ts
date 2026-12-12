@@ -1,13 +1,11 @@
 import { defineModule } from "@aidenhq/core-sdk";
 import { handle } from "./chat.ts";
 import { botLink } from "./pair.ts";
-import legacyImport from "./legacy-import.ts";
 import { NOTICE, sendNotice, sendTyping, sendUnpaired, TYPING, UNPAIRED_INPUT } from "./notice.ts";
 import { DECL, listen, webhook } from "./updates.ts";
 
 export default defineModule({
   ops: {
-    legacy_import: legacyImport,
     // `source:telegram_bot.<op>`: a pushed source, never polled.
     source: (rest, input, ctx) => {
       const op = rest.slice(rest.indexOf(".") + 1);

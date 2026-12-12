@@ -1368,8 +1368,6 @@ test("a skipped advisory review is queued again when its PR reopens at the same 
   expect(after?.check_id).not.toBe(before);
 });
 
-const oldCall = (position: string, description: string) => JSON.stringify([{ position, kind: "call", connection: "github", tool: "github_commit_status", ref: `status:${REPO}#7`, args: { repo: REPO, sha: A, context: "aidenhq/review", state: "pending", description } }]);
-
 test("a retarget's pending status is filed by the work pass, never by the event delivery", async () => {
   h = await fresh({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
   await deliver(h, event("pull_request.opened", A));
@@ -1396,23 +1394,3 @@ test("a retarget's pending status is handed over before the work pass reads the 
   expect(await rows(h, `select count(*)::int as n from ${T}.due where repo = '${REPO}' and number = 7`)).toEqual([{ n: 1 }]);
 });
 
-test("calls an older version stored at a pull request event's position are sent once, by the work pass", async () => {
-  h = await fresh({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
-  const e = event("pull_request.synchronize", A);
-  await rows(h, `insert into ${T}.deliveries (position, effects) values ('${e.position}', '${oldCall(e.position, "stored before")}'::jsonb)`);
-  const raw = (await op(h, "subscriber:code-review.on_pull_request", { events: [e] })) as { kind?: string }[];
-  expect(raw.filter((x) => x.kind === "call")).toEqual([]);
-  const filed = (await settle(h)) as Effects;
-  expect(filed.filter((x) => x.args?.description === "stored before")).toHaveLength(1);
-  // Delivered again: nothing is stored to send, and the pass sends no second copy.
-  expect(((await op(h, "subscriber:code-review.on_pull_request", { events: [e] })) as { kind?: string }[]).filter((x) => x.kind === "call")).toEqual([]);
-  expect(((await settle(h)) as Effects).filter((x) => x.args?.description === "stored before")).toEqual([]);
-});
-
-test("calls an older version stored at a head-changed position are sent once, by the work pass", async () => {
-  h = await fresh({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
-  const position = String(pos++);
-  await rows(h, `insert into ${T}.deliveries (position, effects) values ('${position}', '${oldCall(position, "stored before")}'::jsonb)`);
-  expect((await headChanged(h, position)).filter((x) => x.args?.description === "stored before")).toHaveLength(1);
-  expect((await headChanged(h, position)).filter((x) => x.args?.description === "stored before")).toEqual([]);
-});

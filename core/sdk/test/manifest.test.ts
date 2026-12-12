@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { manifestSchema, SCHEMA_FILE } from "../../scripts/manifest-schema.ts";
-import { coreCovers, KEY_HOMES, MODULE_API, PRODUCT_ONLY, parseManifest, type Tier } from "../src/index.ts";
+import { coreCovers, MODULE_API, PRODUCT_ONLY, parseManifest, type Tier } from "../src/index.ts";
 
 const conn = (over: Record<string, unknown> = {}) => ({
   transport: { kind: "worker" },
@@ -183,7 +183,7 @@ describe("manifest", () => {
     const { protocol: _protocol, ...legacy } = base({ kernel: { reviewer: 1 } });
     const errors = errorsOf(legacy).join("\n");
     expect(errors).toContain("protocol");
-    expect(errors).toContain("kernel: not a protocol 2 key here");
+    expect(errors).toContain("kernel: unknown key");
   });
 
   test("a refused send needs its reason", () => {
@@ -193,10 +193,7 @@ describe("manifest", () => {
     expect(errorsOf(ok)).toEqual([]);
   });
 
-  test("every legacy key has a home", () => {
-    const found = new Set<string>();
-    for (const k of ["model_as_caller", "tool_timeout_sec", "remote", "url", "auth", "engines", "jobtools"]) found.add(k);
-    expect([...found].filter((k) => !(k in KEY_HOMES))).toEqual([]);
+  test("an unknown key and the loader's own are refused", () => {
     const strict = errorsOf(base({ nonsense: 1 })).join("\n");
     expect(strict).toContain("nonsense: unknown key");
     expect(errorsOf(base({ tier: "official" })).join("\n")).toContain("tier is set by the loader");

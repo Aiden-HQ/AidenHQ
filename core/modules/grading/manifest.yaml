@@ -30,9 +30,6 @@ subscribes:
   core:
     handler: on_unfinished
     filter: { kind: [task.done], data: { holds_write: false, last_run: failed } }
-# The cutover carries each task legacy's grader checked as its grade (src/legacy-import.ts).
-legacy_import:
-  files: [data/modules/grading/grades/grades.sqlite]
 worker: { entry: src/worker.ts }
 agents:
   grader:

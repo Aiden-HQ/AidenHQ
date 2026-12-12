@@ -4,7 +4,6 @@ import { defineModule, deliverBatch, deliverOnce, EVENT_BUDGET_MS, passRoom, Ret
 import { DUE_PRS, onTick } from "./duties.ts";
 import { reportHealth } from "./health.ts";
 import { onGithub, onState, onTask, storedEffects, type Effect, type Query } from "./intake.ts";
-import legacyImport from "./legacy-import.ts";
 import page from "./page.html" with { type: "text" };
 import { readConfig, type Cfg } from "./settings.ts";
 import { checkArgs, shipTools, validateSettings } from "./tools.ts";
@@ -33,7 +32,6 @@ export default defineModule({
   tools: { ship: shipTools },
   hooks: { tools: () => DECLARED, args: checkArgs, validate: validateSettings },
   ops: {
-    legacy_import: legacyImport,
     // `page:ship`, the board's page as an MCP Apps resource (the frame inlines the shared page kit at its markers).
     page: (rest) => {
       if (rest !== "ship") throw new Error(`ship has no page ${rest}`);
@@ -56,13 +54,11 @@ export default defineModule({
       // needs a fresh hand-off. Whatever else the PR waits on is derived each round, and a push of the tasks below is how it moves on.
       const hold = !q.task ? { kind: "no-task", reason: "the push names no task" } : paused ? { kind: "paused", reason: "Ship is paused" } : r.state === "stopped" ? { kind: "stopped", reason: "a draft or the stop label" } : r.needs_handoff ? { kind: "fork", reason: String(r.needs_handoff) } : undefined;
       // Ship owns an active adoption once it has asked a fix: the tasks it filed that are still at work push, whatever hand-off
-      // asked them (a re-hand-off bumps the generation while an earlier fix may still change this branch). A legacy import's
-      // task has no end Ship can know, so it counts only at the hand-off its row names; otherwise a task finished before the
-      // import would take the opener's push away for good. With no fix at work the opener's task pushes, and a row without a task
-      // names no task that could push, so it never takes the opener's push away.
+      // asked them (a re-hand-off bumps the generation while an earlier fix may still change this branch). With no fix at work the
+      // opener's task pushes, and a row without a task names no task that could push, so it never takes the opener's push away.
       // A fix filed moments ago can reach its first push before its `task.created` event links it: the task's own marker links it now.
-      if (q.task) await ctx.db.query("update fixes set task = $2 where marker = any($1) and task is null and filed and run <> 'ended'", [q.markers, q.task]);
-      const filedRows = (await ctx.db.query("select task from fixes where repo = $1 and number = $2 and (filed or generation = $3) and task is not null and run <> 'ended'", [q.repo.toLowerCase(), r.number, r.generation])).rows;
+      if (q.task) await ctx.db.query("update fixes set task = $2 where marker = any($1) and task is null and run <> 'ended'", [q.markers, q.task]);
+      const filedRows = (await ctx.db.query("select task from fixes where repo = $1 and number = $2 and task is not null and run <> 'ended'", [q.repo.toLowerCase(), r.number])).rows;
       const fixes = [...new Set(filedRows.map((x) => String(x.task)))];
       const filed = typeof r.task === "string" && !fixes.length ? [r.task] : fixes;
       return { ship: { ...(q.task ? { task: q.task } : {}), filedOn: filed, number: Number(r.number), generation: Number(r.generation), expected: String(r.head), head: String(r.head), headRef: String(r.head_ref), ...(r.fork === true ? { headRepo: typeof r.head_repo === "string" ? r.head_repo : null, canModify: r.can_modify === true } : {}), branch: q.branch, current: Number(r.generation), ...(hold ? { hold } : {}) } };

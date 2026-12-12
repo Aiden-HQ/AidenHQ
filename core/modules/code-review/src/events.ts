@@ -133,23 +133,6 @@ export async function owe(tx: Tx, at: Ref & { head: string }, what: { pending?: 
   );
 }
 
-/**
- * Call effects a delivery of an earlier version stored at an event's position (and so would replay from the event path) are
- * handed to the work pass (`owed_calls`), once: the stored row keeps only what is not a call. Database work only.
- */
-async function handOver(ctx: HostApi, positions: string[]): Promise<void> {
-  if (!positions.length) return;
-  await ctx.db.tx(async (tx) => {
-    const rows = (await tx.query("select position, effects from deliveries where position = any($1::text[]) and effects @> '[{\"kind\":\"call\"}]'::jsonb for update", [positions])).rows;
-    for (const r of rows) {
-      const all = Array.isArray(r.effects) ? r.effects : [];
-      const calls = all.filter(isCall);
-      for (const c of calls) await tx.query("insert into owed_calls (effect) values ($1::jsonb)", [JSON.stringify(c)]);
-      await tx.query("update deliveries set effects = $2::jsonb where position = $1", [text(r.position), JSON.stringify(all.filter((x) => !isCall(x)))]);
-    }
-  });
-}
-
 /** Whether a later event of the batch moves the same PR to another head: the diff read for this one is then the later head's, and this head is never reviewed. */
 function overtaken(events: Delivered[], e: Delivered): boolean {
   const now = prOf(e.body, e.kind);
@@ -280,7 +263,6 @@ export async function onPullRequest(input: unknown, ctx: HostApi): Promise<(Effe
   const events = delivered.filter((e) => KINDS.has(e.kind));
   const cfg = await loadConfig(ctx);
   // Database work only: each event records what changed and what is due, and the work pass (`work`) does the reads and host calls.
-  await handOver(ctx, events.map((e) => e.position));
   const stored = (effects: unknown) => (Array.isArray(effects) ? effects.flatMap(asWork) : []);
   const out = await deliverBatch(ctx, events, stored, async (e, tx): Promise<Effect[]> => {
     const repo = COMMENTS.has(e.kind) ? (isMap(e.body) ? text(e.body.resource).toLowerCase() : "") : prOf(e.body, e.kind)?.repo;
@@ -300,7 +282,6 @@ export async function onPullRequest(input: unknown, ctx: HostApi): Promise<(Effe
 /** A head's verdict may have changed (an answer, a dismissal, a tool's ask): the head owes its status and its PR is marked due, and the work pass writes the status and reconciles. A tool's `code-review.due` (no head) only wakes the work pass. */
 export async function onHeadChanged(input: unknown, ctx: HostApi): Promise<(Effect | Emit)[]> {
   const events = isMap(input) && Array.isArray(input.events) ? input.events.filter(isMap) : [];
-  await handOver(ctx, events.map((e) => text(e.position)).filter(Boolean));
   const heads = events.flatMap((e) => (text(e.position) && isMap(e.body) && isMap(e.body.data) && typeof e.body.data.number === "number" ? [{ position: text(e.position), data: e.body.data }] : []));
   await deliverBatch(ctx, heads, () => [], async ({ data }, tx) => {
     const at = { repo: text(data.repo).toLowerCase(), number: Number(data.number), head: text(data.head) };
