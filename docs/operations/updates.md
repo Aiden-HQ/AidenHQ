@@ -19,7 +19,7 @@ follows its log and exits with its result (`--detach` returns at once). A second
 of each run prints its phase timings. `draining` (up to 20 s) lets the kernel finish its work in flight while the board still
 serves; `board dark` runs from `stopped` to the first `/ready`.
 
-A host still on the retired `cloudflare` exposure updates only to releases that still ship cloudflared: an update to one that does not is refused, before the updater replaces itself or anything else changes, until the exposure is switched to `tailscale` or `public` (the Board access setting, or `aidenhq-updater install --exposure tailscale`). The installer script refuses the same way.
+A host still on the retired `cloudflare` exposure updates only to releases that still ship cloudflared: an update to one that does not is refused, before the updater replaces itself or anything else changes, until the exposure is switched to `tailscale` or `public` (the Board access setting). The installer script refuses the same way.
 
 On an update that takes the pre-upgrade dump, Caddy, cloudflared and the front door stay up while every database writer
 stops, so a browser sees the reconnecting page, not a refused connection. A restore's quiesce stops them as well. The dump

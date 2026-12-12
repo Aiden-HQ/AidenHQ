@@ -73,7 +73,7 @@ export type CoreManifest = z.infer<typeof CoreManifest>;
 /** Whether a release (its manifest's `images`, parsed or not) still ships the cloudflared image. */
 export const shipsTunnel = (images: unknown): boolean => isMap(images) && typeof images.cloudflared === "string";
 /** Why a release without cloudflared is refused on a host whose exposure is (or is being switched to or from) cloudflare. */
-export const TUNNEL_HOLD = "this host still serves the board through a Cloudflare tunnel, and this release no longer carries it: switch the exposure to tailscale or public first (the Board access setting, or `aidenhq-updater install --exposure tailscale`), then update";
+export const TUNNEL_HOLD = "this host still serves the board through a Cloudflare tunnel, and this release no longer carries it: switch the exposure to tailscale or public first (the Board access setting), then update";
 
 /** The first image a release names outside the official namespace that is not its key's pinned upstream repository. */
 export function untrustedImage(m: CoreManifest): string | null {

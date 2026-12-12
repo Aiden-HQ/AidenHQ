@@ -374,18 +374,6 @@ test("a stale failure never undoes a newer save", async () => {
   expect((await x.events("notice.owner"))[0]?.body).toMatchObject({ kind: "alert" });
 });
 
-test("cloudflare is refused as a new exposure, pointing to tailscale or public; a stored cloudflare value still loads, saves unchanged and can be left", async () => {
-  const { x, save } = await hostWorld();
-  await expect(save("exposure", "cloudflare")).rejects.toThrow(/retired.*tailscale or public/);
-  expect(await x.q("select * from core.settings where key = 'exposure'")).toEqual([]);
-  // A host that still runs the tunnel: the stored value is read as it is, saving it again is no change to refuse, and leaving it works.
-  await x.q("insert into core.settings (workspace_id, key, value) values ($1, 'exposure', '\"cloudflare\"')", [x.ws]);
-  expect(await x.value("exposure")).toBe("cloudflare");
-  await save("exposure", "cloudflare");
-  await save("exposure", "tailscale");
-  expect(await x.value("exposure")).toBe("tailscale");
-});
-
 test("host apply settles after a restart", async () => {
   const { x, u, host, states, save } = await hostWorld();
   // The updater applied it, then the kernel died before reading the answer.

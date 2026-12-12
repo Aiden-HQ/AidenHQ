@@ -73,12 +73,6 @@ const CORE_CHECKS = new Map<string, CoreCheck>(Object.entries<CoreCheck>({
   // The gateway reads every call's model from this map: a value it can't read would stop every agent on the provider.
   model_picks: shaped(ModelPicksSetting, "model_picks must be { <provider>: { <role>: { model, effort } } }, roles default, checker, advisor, vision, chat"),
   organisation: (tx, ws, after, ctx) => switchOrganisation(tx, ws, after, ctx),
-  // cloudflare is retired: a host already set to it keeps the stored value (it loads and saves unchanged), none newly takes it.
-  async exposure(tx, ws, after) {
-    if (after !== "cloudflare") return undefined;
-    const row = await one(tx, "select value from core.settings where workspace_id = $1 and key = 'exposure'", [ws]);
-    return row?.value === "cloudflare" ? undefined : refuse("invalid", "exposure: the cloudflare exposure is retired: choose tailscale or public");
-  },
   // A plan provider that isn't signed in can't run the agents: choosing it is refused.
   async model_provider(tx, ws, after) {
     if (after !== "chatgpt" && after !== "claude") return undefined;
