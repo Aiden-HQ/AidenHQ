@@ -225,35 +225,26 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
   // second account fails only the calls that name it, so the healthy default keeps serving.
   const lapsed = async (connection: string, account: string, tx: Tx, why: string, observedAt: number) => {
     const { rows } = await tx.query("select 1 from core.connection_accounts where workspace_id = $1 and connection = $2 and account = $3 and is_default", [d.ws, connection, account]);
-    const changed = rows[0] ? await setStatusChanged(connection, "needs_connect", tx, { observedAt }) : await syncAccounts(connection, tx, { account, expired: true });
+    const changed = rows[0] ? await setStatusChanged(connection, "needs_connect", tx, { observedAt }) : await markAccount(connection, tx, account, true);
     // The status event fires only on a change, so log the transition too (a lapse is otherwise indistinguishable from a token
     // that no longer fits). Not every retry: successive checks keep reading the retained token. Never the vendor's own words:
     // an error text could echo what was sent.
     if (changed) console.error(`credentials: ${connection}/${account} is signed out (${why}): it needs connecting again`);
   };
 
-  // The account list every borrower's status row shows, kept to the saved accounts: a lapsed second account reads
-  // "expired" (so the agents' context names it), and a sign-in, a refresh that works or a disconnect brings it back in
-  // line. A row that lists no accounts is left alone unless an account just expired. Called with `expired` undefined
-  // after an account was added or removed.
-  const syncAccounts = async (connection: string, tx: Tx, change?: { account: string; expired: boolean }): Promise<boolean> => {
-    const { rows } = await tx.query(`select name, status, problem, accounts, last_ok_at, unbound from core.connections where workspace_id = $1 and name = any($2) order by name collate "C" for update`, [d.ws, borrowers(lender(connection))]);
-    const saved = (await tx.query("select account from core.connection_accounts where workspace_id = $1 and connection = $2 order by account", [d.ws, connection])).rows.map((r) => z.string().parse(r.account));
-    let changed = false;
-    for (const r of rows) {
-      const row = StatusRow.pick({ status: true, problem: true, accounts: true, last_ok_at: true }).extend({ name: z.string(), unbound: z.boolean() }).parse(r);
-      if (!row.accounts && !change?.expired) continue;
-      const next = saved.map((id) => {
-        const was = row.accounts?.find((a) => a.id === id || a.label === id);
-        return { ...(was ?? { id, label: id }), state: change?.account === id ? (change.expired ? ("expired" as const) : ("ok" as const)) : (was?.state ?? ("ok" as const)) };
-      });
-      // The rest of the row stays as it is, `last_ok_at` too: an account lapsing is no sign that the connection answered.
-      if (JSON.stringify(next) !== JSON.stringify(row.accounts)) {
-        const x = await reportStatus(tx, d.ws, row.name, { status: row.status, accounts: next, ...(row.problem ? { problem: row.problem } : {}), ...(row.unbound ? { unbound: true as const } : {}), keepSuccess: true, ...(row.last_ok_at ? { at: row.last_ok_at } : {}) });
-        if (!("kind" in x) && x.changed) changed = true;
-      }
-    }
-    return changed;
+  // A lapsed second account reads "expired" in the status every borrower shows (so the agents' context names it); a sign-in or a
+  // refresh that works clears it. The mark is the account's own row: the list is derived from it (`core.connection_account_list`).
+  // Every borrower's row is locked first, in `reportStatus`'s order (module publication holds a connection row and cascades to its accounts, so
+  // this is the order every writer takes); a change is logged as a status event for each of them.
+  const markAccount = async (connection: string, tx: Tx, account: string, expired: boolean): Promise<boolean> => {
+    const { rows } = await tx.query(`select name, module, status from core.connections where workspace_id = $1 and name = any($2) order by name collate "C" for update`, [d.ws, borrowers(connection)]);
+    const moved = await tx.query(
+      "update core.connection_accounts set expired_at = case when $4 then now() end where workspace_id = $1 and connection = $2 and account = $3 and (expired_at is not null) is distinct from $4",
+      [d.ws, connection, account, expired],
+    );
+    if (!moved.rowCount) return false;
+    for (const r of rows) await append(tx, d.ws, { source: "connections", sourceId: `${z.string().parse(r.name)}:${randomUUID()}`, kind: "connection.status", actor: { kind: "system" }, body: { connection: r.name, module: r.module, status: r.status } });
+    return true;
   };
 
   // The account a call means, or undefined when there is none by that name.
@@ -316,7 +307,7 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
         // The answer updates the pair, never the binding: the saved shape stays the one checked before the vendor call.
         const saved: StoredToken = { ...kept, ...next };
         await d.vault.put(tokenPath(connection, account), JSON.stringify(saved));
-        await syncAccounts(connection, tx, { account, expired: false });
+        await markAccount(connection, tx, account, false);
         return saved;
       })
       .finally(() => flights.delete(key));
@@ -410,11 +401,10 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
         const isDefault = c.accounts === "one" || !all.some((r) => r.is_default && r.account !== account);
         await tx.query(
           `insert into core.connection_accounts (workspace_id, connection, account, is_default) values ($1, $2, $3, $4)
-           on conflict (workspace_id, connection, account) do update set connected_at = now(), is_default = excluded.is_default, identity = null`,
+           on conflict (workspace_id, connection, account) do update set connected_at = now(), is_default = excluded.is_default, identity = null, expired_at = null`,
           [d.ws, connection, account, isDefault],
         );
         await setStatus(connection, "connected", tx);
-        await syncAccounts(connection, tx, { account, expired: false });
         // After the status: the connection rows are locked before the event head, as `reportStatus` takes them.
         for (const r of replaced) await accountEvent(tx, connection, r, false);
         await accountEvent(tx, connection, account, true);
@@ -482,7 +472,6 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
         const left = await tx.query("select 1 from core.connection_accounts where workspace_id = $1 and connection = $2", [d.ws, connection]);
         // The owner disconnected the last account: the connection reads as never connected.
         if (!left.rowCount) await setStatus(connection, "needs_connect", tx, { forget: true });
-        await syncAccounts(connection, tx);
         await accountEvent(tx, connection, account, false);
         return held;
       });
