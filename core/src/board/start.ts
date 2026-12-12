@@ -4,7 +4,7 @@ import { accessRoutes } from "./access.ts";
 import { auditRoutes } from "./audit.ts";
 import { appsOwnerTools } from "./apps-tools.ts";
 import { connectionRoutes, connectionStatusPort, setupTripRoutes, type ConnectionDeps, type ProviderInfo } from "./connections.ts";
-import { contributed, taskLinesPort } from "./contributions.ts";
+import { contributed, flowChurnPort, taskLinesPort } from "./contributions.ts";
 import { unboundOwnerRoutes, type AnyRoute } from "./route.ts";
 import { boardRoutes } from "./routes.ts";
 import { buildIdOf, mountBoard } from "./serve.ts";
@@ -146,6 +146,7 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
           },
         },
         taskLines: taskLinesPort(store, m),
+        flowChurn: flowChurnPort(store, m),
         pages: {
           keysOf(ws, id) {
             const page = pageOf(ws, id);

@@ -576,7 +576,10 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       if (!ctx.input.agent === !ctx.input.model) return refuse("bad_focus", "name one agent or one model");
       return costTop(tx, ctx.ws, { ...win, now: i.now, limits: i.limits, tz: i.tz, ...(ctx.input.agent ? { agent: ctx.input.agent } : {}), ...(ctx.input.model ? { model: ctx.input.model } : {}) });
     })),
-    on("GET /api/flow", async (ctx) => store.tx((tx) => flow(tx, ctx.ws, { since: new Date(d.work.now().getTime() - ctx.input.days * Day), now: d.work.now(), limit: ctx.input.limit, declared: declaredJourneys(registry(ctx.ws)?.modules.values() ?? []) }))),
+    on("GET /api/flow", async (ctx) => {
+      const churn = await ports.flowChurn.churn(ctx.ws);
+      return store.tx((tx) => flow(tx, ctx.ws, { since: new Date(d.work.now().getTime() - ctx.input.days * Day), limit: ctx.input.limit, churn, declared: declaredJourneys(registry(ctx.ws)?.modules.values() ?? []) }));
+    }),
     on("GET /api/attempts/:id", async (ctx) => {
       return (await store.tx((tx) => trace(tx, ctx.ws, ctx.params.id ?? ""))) ?? notFound("attempt");
     }),

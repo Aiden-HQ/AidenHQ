@@ -33,6 +33,7 @@ export function boardPorts(core: Pick<World["core"], "store" | "settings" | "bil
     afterSetup: { runAfterSetup: async (tx, ws) => void (await runAfterSetup({ ...work, tx, ws })) },
     today: { today: async () => undefined },
     taskLines: { lines: async () => [] },
+    flowChurn: { churn: async () => null },
     pages: { keysOf: () => undefined },
     sources: { resync: async () => undefined, whyNot: async () => [], resyncSubscription: async () => undefined, replay: async () => undefined },
     modules: { registry: () => undefined, catalogue: () => [] },
