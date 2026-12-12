@@ -10,7 +10,7 @@
 // JSON { findings }) are matched by code: a finding that is the same problem as an open one (its id, or its title-based id) is not
 // reported again, nor one at the anchor of an answered one. A review never closes an earlier finding: an answer or a dismissal does.
 // Exit 0 with a result; 1 with none.
-import { createHash, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { closeSync, existsSync, mkdtempSync, openSync, readFileSync, readSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -196,21 +196,21 @@ export async function review({ spec, ws, out, run: engine = runEngine }: { spec:
     return !!p && p.path === f.path && RANK[p.severity] <= RANK[f.severity] && (f.severity !== "important" || !combo.mandatory || p.gating);
   };
   const norm = (t: string) => t.toLowerCase().replace(/\W+/g, " ").trim();
-  const repeats = (f: Placed) => restates(f, f.alt) || (restates(f, f.id) && norm(reported.get(f.id)?.title ?? "") === norm(f.title)) || answered.some((a) => RANK[a.severity] <= RANK[f.severity] && (a.anchor ? a.anchor === f.anchor : a.path === f.path && norm(a.title) === norm(f.title)));
-  // A PR that is only documents (docs plans, specs, designs) never has an important finding: at most 3 become design notes (pre_existing, never gating, marked in its why; the summary lists them apart), the rest nits. Guidance files and skills are behaviour, not prose.
-  let shown = placed;
-  if (!addressed && prChanged.size && [...prChanged].every((p) => matches(p, PROSE) && !matches(p, INSTRUCTIONS))) {
-    let notes = 0;
-    shown = shown.map((f) => (f.severity !== "important" ? f : notes++ < 3 ? { ...f, severity: "pre_existing" as const, why: `${DESIGN_NOTE}${f.why}` } : { ...f, severity: "nit" as const }));
-  }
-  // Compared with earlier findings at the severity it is stored with.
-  let candidates = dedupe(shown).filter((f) => !repeats(f));
+  // A PR that is only documents (docs plans, specs, designs) never has an important finding (below), so an earlier answer is
+  // compared at the severity a finding is stored with there.
+  const proseOnly = !addressed && prChanged.size > 0 && [...prChanged].every((p) => matches(p, PROSE) && !matches(p, INSTRUCTIONS));
+  const stored = (f: Placed): Severity => (proseOnly && f.severity === "important" ? "pre_existing" : f.severity);
+  const repeats = (f: Placed) => restates(f, f.alt) || (restates(f, f.id) && norm(reported.get(f.id)?.title ?? "") === norm(f.title)) || answered.some((a) => RANK[a.severity] <= RANK[stored(f)] && (a.anchor ? a.anchor === f.anchor : a.path === f.path && norm(a.title) === norm(f.title)));
+  let candidates = dedupe(placed).filter((f) => !repeats(f));
   // A candidate's id is its alt where it collides with another candidate of this run, or with an earlier finding it does not repeat.
   const count = new Map<string, number>();
   for (const f of candidates) count.set(f.id, (count.get(f.id) ?? 0) + 1);
-  // When the alt is an earlier finding's too (one answered at a lower severity), the id is derived from the alt and the severity.
-  const fresh = (f: Placed) => (known.has(f.alt) ? createHash("sha256").update(`${f.alt}\n${f.severity}`).digest("hex").slice(0, 16) : f.alt);
-  candidates = candidates.map((f) => (count.get(f.id)! > 1 || known.has(f.id) ? { ...f, id: fresh(f) } : f));
+  candidates = candidates.map((f) => (count.get(f.id)! > 1 || known.has(f.id) ? { ...f, id: f.alt } : f));
+  // A PR that is only documents (docs plans, specs, designs) never has an important finding: at most 3 become design notes (pre_existing, never gating, marked in its why; the summary lists them apart), the rest nits. Guidance files and skills are behaviour, not prose.
+  if (proseOnly) {
+    let notes = 0;
+    candidates = candidates.map((f) => (f.severity !== "important" ? f : notes++ < 3 ? { ...f, severity: "pre_existing" as const, why: `${DESIGN_NOTE}${f.why}` } : { ...f, severity: "nit" as const }));
+  }
   const { kept, withheld } = withhold(candidates, Number.isInteger(combo.max_nits) ? combo.max_nits! : 5);
   // An important finding is never withheld (it gates once stored): the cap of 100 drops the others.
   const imp = kept.filter((f) => f.severity === "important"), rest = kept.filter((f) => f.severity !== "important");
