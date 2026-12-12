@@ -22,9 +22,9 @@ const moduleName = z.string().regex(MODULE_NAME, "a module name is lowercase let
  * The module API this SDK provides (SemVer, `core/sdk/package.json`'s version): the manifest schema, `HostApi`, the
  * helpers and the zod major the SDK re-exports. A manifest's `core:` range must cover it.
  */
-export const MODULE_API = "2.11.0";
+export const MODULE_API = "3.0.0";
 /** The header a manifest the kernel writes for a new module starts with: `core` stays at the base API a new module uses, so any kernel of this major can load it. */
-export const MANIFEST_HEADER = { protocol: 2, version: "1.0.0", core: "^2.0.0" } as const;
+export const MANIFEST_HEADER = { protocol: 2, version: "1.0.0", core: "^3.0.0" } as const;
 // semver.org's grammar.
 const SEMVER = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$/;
 // One or more caret ranges (`^1.2.0`, or `^1.4.0 || ^2.0.0` across a deprecation window): a major from a minimum version.
@@ -36,6 +36,7 @@ const triple = (v: string) => {
 /** What each major changed, named in the refusal of a module declaring an older major: there is no shim, so the module must be updated. */
 const API_BREAKS: Record<number, string> = {
   2: "parseFeed is now splitFeed, and a source passes the records it could not read as Page.invalid",
+  3: "manifests changed shape (run `bun core/scripts/codemod-api3.ts <module dir>` from an AidenHQ checkout) and event handlers do database work only; docs/design/module-api-3.md lists every change",
 };
 /**
  * Why a `core:` range that misses `api` is refused, with the fix: a module made for an older major is told what that major

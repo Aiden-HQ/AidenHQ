@@ -28,8 +28,10 @@ The core: Postgres 18 and TypeScript on Bun. A standalone package with its own `
   the write binding the whole change from the running pin for the reviewer (`pinChange`, `src/sandbox/propose.ts`), never only
   its own diff. A running local module whose files on main moved past its running pin (a commit made straight to main, an
   agent's `propose_module`, which never pins) is the fleet's incident until `code.pin_module` pins it, reviewed (`checkPinDrift`,
-  the minute pass). Module API 2.1 holds event deliveries to database work in 5 s (`dbOnlyEvents`); a module whose
-  range still admits 2.0 keeps 2.0's delivery in its own lane until module API 3. The published JSON Schema is `core/sdk/manifest.schema.json`. A module name is lowercase
+  the minute pass). An event delivery is database work only, in 5 s; a module makes its calls and other host calls from its
+  work pass (a subscription on its own `<module>.due`). Moving a module to a new major: `bun core/scripts/codemod-api3.ts <module dir>`
+  rewrites its manifest, and `docs/design/module-api-3.md` lists what module API 3 changed. Helpers only official modules and the
+  kernel use sit at `@aidenhq/core-sdk/official`, outside the module API. The published JSON Schema is `core/sdk/manifest.schema.json`. A module name is lowercase
   letters, digits and `-`; official names are reserved, and a local or third-party module using one refuses that name until
   it is renamed. A module's data lives in `mod_<name>` with each `-` written `_` (`mod_code_review`), with no `workspace_id`
   (ADR 0026).

@@ -8,12 +8,12 @@ export const TRANSFORMS: Transform[] = [namedImpliesRead, deadKeys];
 export function setCore(src: string, range: string): string {
   if (valueAt(src, ["core"]) === range) return src;
   if (nodeAt(src, ["core"])) return replaceNode(src, ["core"], range);
-  const head = valueAt(src, ["version"]) === undefined ? `version: 1.0.0\ncore: ${range}` : `core: ${range}`;
-  return insertAfter(src, ["protocol"], head);
+  if (nodeAt(src, ["version"])) return insertAfter(src, ["version"], `core: ${range}`);
+  return insertAfter(src, ["protocol"], `version: 1.0.0\ncore: ${range}`);
 }
 
 /** A manifest's source rewritten by every transform, then its `core:` range. */
-export function migrate(src: string, range?: string): { src: string; applied: string[] } {
+export function migrate(src: string, range: string): { src: string; applied: string[] } {
   const applied: string[] = [];
   let out = src;
   for (const t of TRANSFORMS) {
@@ -21,5 +21,5 @@ export function migrate(src: string, range?: string): { src: string; applied: st
     if (next !== out) applied.push(t.id);
     out = next;
   }
-  return { src: range === undefined ? out : setCore(out, range), applied };
+  return { src: setCore(out, range), applied };
 }

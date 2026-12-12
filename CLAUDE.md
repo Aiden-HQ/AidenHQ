@@ -44,7 +44,8 @@ line here. Docs say how the product works now: no history notes; history goes to
   MCP).
 - Running: `docs/USAGE.md` (day to day), `docs/operations/` (restore, updates, owner lockout, secrets), `docs/hosting/kubernetes.md`.
 - Building modules: `core/AGENTS.md` (the module contract, manifests, settings, tools), `core/modules/agent-anatomy.md` (agents,
-  routines, teammates and local modules), `docs/design/sharing.md` (publishing one of the instance's own modules).
+  routines, teammates and local modules), `docs/design/sharing.md` (publishing one of the instance's own modules),
+  `docs/design/module-api-3.md` (what module API 3 changed, and its codemod).
 - How features work: `docs/design/` (one doc per feature, describing it as built): access and exposure (`access.md`,
   `app-doors.md`, `app-identity.md`, `app-sessions.md`), code (`code-review.md`, `github-identity.md`, `codehost-local.md`,
   `sandboxing.md`, `conversational-engineers.md`, `chatgpt-codex-backend.md`), agents and the fleet (`agent-coach.md`), setup
