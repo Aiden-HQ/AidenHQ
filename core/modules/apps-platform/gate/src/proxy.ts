@@ -2,7 +2,7 @@
 // tunnel. Who may be proxied, and with which headers, stays with the caller.
 import { request as httpRequest } from "node:http";
 import type { IncomingHttpHeaders, IncomingMessage, OutgoingHttpHeaders, RequestOptions, ServerResponse } from "node:http";
-import type { Duplex } from "node:stream";
+import type { Duplex, Transform } from "node:stream";
 
 export const HOP = ["connection", "keep-alive", "proxy-connection", "proxy-authenticate", "proxy-authorization", "te", "trailer", "transfer-encoding", "upgrade"];
 /** Headers only Caddy, a front door or the gate may set: cf-access-jwt-assertion, x-aidenhq-*, tailscale-*. */
@@ -33,9 +33,10 @@ export function forwardable(h: IncomingHttpHeaders, upgrade: boolean): OutgoingH
 
 /**
  * Pipes `req` to the upstream and its answer back. `adjust` edits the response headers (hop headers are already gone).
- * An upstream that fails before any byte went out answers 502; one that dies mid-body closes the client's stream.
+ * An upstream that fails before any byte went out answers 502; one that dies mid-body closes the client's stream. `through`:
+ * the body passes through it on its way back.
  */
-export function proxyHttp(req: IncomingMessage, res: ServerResponse, options: RequestOptions, adjust?: (h: IncomingHttpHeaders) => void) {
+export function proxyHttp(req: IncomingMessage, res: ServerResponse, options: RequestOptions, adjust?: (h: IncomingHttpHeaders) => void, through?: () => Transform) {
   const up = httpRequest(options);
   up.on("response", (r) => {
     const h = { ...r.headers };
@@ -44,7 +45,9 @@ export function proxyHttp(req: IncomingMessage, res: ServerResponse, options: Re
     res.writeHead(r.statusCode ?? 502, r.statusMessage, forwardable(h, false));
     res.flushHeaders(); // SSE: the client sees the response before the first event
     r.on("error", () => res.destroy());
-    r.pipe(res);
+    const t = through?.();
+    t?.on("error", () => res.destroy());
+    (t ? r.pipe(t) : r).pipe(res);
     r.on("close", () => r.complete || res.destroy());
   });
   up.on("error", () => (res.headersSent ? res.destroy() : res.writeHead(502, { "content-type": "text/plain" }).end("bad gateway\n")));

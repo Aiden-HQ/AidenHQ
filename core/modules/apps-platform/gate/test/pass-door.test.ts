@@ -45,6 +45,7 @@ beforeAll(async () => {
     seen.push({ method: req.method ?? "", url: req.url ?? "", headers: req.headers });
     req.resume();
     if (req.url === "/feed") return void res.writeHead(200, { "content-type": "text/event-stream" }).write("data: 1\n\n");
+    if (req.url === "/stall") return void res.writeHead(201, { "content-type": "text/plain" }).write("partial");
     if (req.url === "/gz") return void res.writeHead(200, { "content-type": "application/json", "content-encoding": "gzip" }).end(gzipSync(JSON.stringify({ ok: "é" })));
     if (echo) return void res.writeHead(200, { "x-echo": String(req.headers["x-aidenhq-identity"]) }).end(`token=${String(req.headers["x-aidenhq-identity"])}`);
     res.writeHead(200, { "content-type": "text/plain", ...(appCookies.length ? { "set-cookie": appCookies } : {}) }).end("from the app");
@@ -244,11 +245,29 @@ describe("passes", () => {
     expect((await hit({ host: "gate:3132", path: "/page", headers: { "x-aidenhq-app-session": RENDER } })).status).toBe(200);
     expect(seen[2]?.headers.host).toBe("gate:3132");
     expect(claims(String(seen[2]?.headers["x-aidenhq-identity"]))).toMatchObject({ iss: "aidenhq-apps", aud: "alpha", sub: "agent:scout" });
+    // A page that shows its own request never shows the agent's token, split across chunks or not.
+    echo = true;
+    const page = await hit({ host: "gate:3132", path: "/echo", headers: { "x-aidenhq-app-session": RENDER, "accept-encoding": "gzip" } });
+    echo = false;
+    const token = String(seen[3]?.headers["x-aidenhq-identity"]);
+    expect(seen[3]?.headers["accept-encoding"]).toBeUndefined();
+    expect(page.body).toBe("token=***");
+    expect([page.headers["x-echo"], token.length > 40]).toEqual(["***", true]);
+    seen.splice(3);
+    // The owner's own Claude reaches the app's own /v1/request: only a request with no pass or canary host is the kernel's.
+    expect((await hit({ host: "alpha.app-session.internal", method: "POST", path: "/v1/request", headers: { "x-aidenhq-app-session": OWNER, origin: "https://alpha.app-session.invalid" }, body: "{}" })).status).toBe(200);
+    expect(seen.at(-1)?.url).toBe("/v1/request");
+    seen.splice(3);
     // The gate's own paths are no app's, and no app reaches this door.
     expect((await hit({ host: "gate:3132", path: "/.aidenhq/ask", headers: { "x-aidenhq-app-session": RENDER } })).status).toBe(404);
     expect((await hit({ host: "gate:3132", path: "/page", from: "127.0.0.1", headers: { "x-aidenhq-app-session": RENDER } })).status).toBe(403);
     expect(seen).toHaveLength(3);
   });
+});
+
+test("an answer whose body stalls past the deadline keeps its status, marked interrupted", async () => {
+  const r = await hit({ host: "gate:3132", method: "POST", path: "/v1/request", headers: { "x-aidenhq-gate": SECRET, "content-type": "application/json" }, body: JSON.stringify({ app: "alpha", address: `127.0.0.1:${appPort}`, as: { agent: "t", role: "admin", methods: ["POST"] }, request: { method: "POST", path: "/stall", headers: {} }, timeoutMs: 500 }) });
+  expect(JSON.parse(r.body)).toMatchObject({ status: 201, body: "partial", interrupted: true });
 });
 
 describe("the kernel's own requests", () => {

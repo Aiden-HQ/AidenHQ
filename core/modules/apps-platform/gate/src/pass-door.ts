@@ -18,6 +18,7 @@
 import { createServer, request as httpRequest, type IncomingMessage, type OutgoingHttpHeaders, type Server, type ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
 import { timingSafeEqual } from "node:crypto";
+import { PassThrough, Transform } from "node:stream";
 import { createBrotliDecompress, createGunzip, createInflate } from "node:zlib";
 import { z } from "zod";
 import { IDENTITY_HEADER, mint, mintAgent, testSubOf, type Signer } from "./identity.ts";
@@ -61,6 +62,22 @@ const Ask = z.strictObject({
 // which proves a call is the kernel's. `appsSigner`: the apps platform's key, for agents (absent under an updater too old to
 // mount it: every agent caller is refused, people are still served).
 type PassDoorDeps = { kernel: Kernel; signer: () => Signer; appsSigner?: () => Signer; secret: () => string; pool: Pool; log?: (o: Record<string, unknown>) => void; recheckMs?: number; canaryPeer?: (ip: string) => boolean };
+
+/** A body with every copy of `secret` in it replaced, across chunk boundaries (the token is ASCII: latin1 keeps every byte). */
+function scrubbed(secret: string): Transform {
+  let tail = "";
+  return new Transform({
+    transform(chunk: Buffer, _enc, done) {
+      const all = (tail + chunk.toString("latin1")).replaceAll(secret, "***");
+      const keep = Math.min(all.length, secret.length - 1);
+      tail = all.slice(all.length - keep);
+      done(null, Buffer.from(all.slice(0, all.length - keep), "latin1"));
+    },
+    flush(done) {
+      done(null, Buffer.from(tail, "latin1"));
+    },
+  });
+}
 
 /** The pass door. */
 export function createPassDoor(d: PassDoorDeps): Server & { recheck(): Promise<void> } {
@@ -156,10 +173,21 @@ export function createPassDoor(d: PassDoorDeps): Server & { recheck(): Promise<v
     const at = targetOf(t, p.s);
     if (!at) return plain(res, 404, "not found: the app isn't running");
     const origin = new URL(p.s.origin);
-    proxyHttp(req, res, { host: at.host, port: at.port, method: req.method, path: req.url, headers: upstreamHeaders(req, p.token, { upgrade: false, proto: origin.protocol.replace(":", ""), host: origin.host, ...(t.identity ? { strip: t.identity.header } : {}) }) }, (h) => {
+    const headers = upstreamHeaders(req, p.token, { upgrade: false, proto: origin.protocol.replace(":", ""), host: origin.host, ...(t.identity ? { strip: t.identity.header } : {}) });
+    // An agent's browser (a render's, a box's) never reads its own token, even from a page that shows its request: the app is
+    // asked for an uncompressed answer, and every copy of the token in it is scrubbed on the way back.
+    const agent = "read_only" in p.s;
+    let plainBody = true;
+    if (agent) delete headers["accept-encoding"];
+    proxyHttp(req, res, { host: at.host, port: at.port, method: req.method, path: req.url, headers }, (h) => {
       appResponseHeaders(h);
+      plainBody = !h["content-encoding"] || String(h["content-encoding"]).toLowerCase() === "identity";
+      if (agent) {
+        delete h["content-length"];
+        for (const [k, v] of Object.entries(h)) if (v !== undefined) h[k] = Array.isArray(v) ? v.map((x) => x.replaceAll(p.token, "***")) : String(v).replaceAll(p.token, "***");
+      }
       if (String(h["content-type"] ?? "").toLowerCase().startsWith("text/event-stream")) track({ again: p.again, end: () => res.destroy() }, (fn) => res.on("close", fn));
-    });
+    }, agent ? () => (plainBody ? scrubbed(p.token) : new PassThrough()) : undefined);
   }
 
   /** The kernel's own request to one app (`POST /v1/request`): the launcher's request envelope, sent as one agent. */
@@ -182,7 +210,7 @@ export function createPassDoor(d: PassDoorDeps): Server & { recheck(): Promise<v
     if (!apps) return json(409, { error: "no_apps_key", message: NO_APPS_KEY });
     const at = target(q.address, d.pool);
     if (!at) return json(409, { error: "not_running", message: `${q.app} has no address the gate may reach` });
-    const base = `http://${at.host}:${at.port}`;
+    const base = new URL(`http://${at.host}:${at.port}`).origin;
     const url = new URL(base + q.request.path);
     if (url.origin !== base) return json(400, { error: "bad_path", message: "the path leaves the app's origin" });
     const token = await mintAgent(apps(), q.app, q.as);
@@ -201,7 +229,9 @@ export function createPassDoor(d: PassDoorDeps): Server & { recheck(): Promise<v
       const up = httpRequest({ host: at.host, port: at.port, method: q.request.method, path: q.request.path, headers });
       const timer = setTimeout(() => up.destroy(new Error("the app didn't answer in time")), q.timeoutMs);
       res.on("close", () => res.writableFinished || up.destroy(new Error("the kernel stopped waiting")));
+      let answered = false;
       up.on("response", (r) => {
+        answered = true;
         const out: Record<string, string | string[]> = {};
         for (const [k, v] of Object.entries(r.headers)) if (v !== undefined) out[k] = Array.isArray(v) ? v.map(hide) : hide(v);
         let body = "";
@@ -232,6 +262,8 @@ export function createPassDoor(d: PassDoorDeps): Server & { recheck(): Promise<v
       let connected = false;
       up.on("socket", (sock) => (sock.connecting ? sock.once("connect", () => (connected = true)) : (connected = true)));
       up.on("error", (e) => {
+        // Once the app answered, the status stands: what the body did is the response's own (cut short: interrupted).
+        if (answered) return;
         const code = "code" in e ? String(e.code) : "";
         const unsent = !connected || ["ECONNREFUSED", "EHOSTUNREACH", "ENETUNREACH", "ENOTFOUND", "EAI_AGAIN"].includes(code);
         finish(unsent ? { refused: `the app's address took no connection: ${e.message}` } : { failed: hide(`the app didn't answer: ${e.message}`) });
@@ -246,9 +278,10 @@ export function createPassDoor(d: PassDoorDeps): Server & { recheck(): Promise<v
 
   async function serve(req: IncomingMessage, res: ServerResponse) {
     if (!notApp(req)) return plain(res, 403, "forbidden: apps call the gate on its app door");
-    if (req.method === "POST" && String(req.url ?? "") === "/v1/request") return fromKernel(req) ? kernelRequest(req, res) : plain(res, 404, "not found");
+    // A pass's or canary's request is the app's, whatever its path; only what is neither is the kernel's own.
+    if (req.headers[PASS_HEADER] !== undefined) return passRequest(req, res, await d.kernel.table());
+    if (!APP.test(hostOf(req))) return req.method === "POST" && String(req.url ?? "") === "/v1/request" && fromKernel(req) ? kernelRequest(req, res) : plain(res, 404, "not found");
     const t = await d.kernel.table();
-    if (req.headers[PASS_HEADER] !== undefined) return passRequest(req, res, t);
     if (!canaryPeer(req)) return plain(res, 403, "forbidden: a canary host is for the canary browser");
     const a = appOf(t, req);
     if (!a) return plain(res, 404, "not found");
