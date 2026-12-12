@@ -95,6 +95,14 @@ test("a module entry's re-export that nothing outside the module imports is dead
   put("core/src/n/index.ts", "import { used } from \"../m/index.ts\";\nexport const n = used;\n");
   git("add", "-A");
   fails(dead(), /core\/src\/m\/index\.ts: unused \(remove it from the entry's export list\)/);
+  // A word in a comment is no consumer, an extensionless import is one, and `export *` hides what a module gives out.
+  put("core/src/n/index.ts", "// import { unused } from \"../m/index.ts\";\nimport { used } from \"../m/index\";\nexport const n = used;\n");
+  git("add", "-A");
+  fails(dead(), /core\/src\/m\/index\.ts: unused/);
+  assert.doesNotMatch(dead().out, /core\/src\/m\/index\.ts: used/);
+  put("core/src/m/index.ts", "export * from \"./a.ts\";\n");
+  git("add", "-A");
+  fails(dead(), /export \*.*list the names/);
   put("core/src/m/index.ts", "export { used } from \"./a.ts\";\n");
   git("add", "-A");
   assert.doesNotMatch(dead().out, /core\/src\/m\/index\.ts: used/);

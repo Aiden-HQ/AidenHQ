@@ -48,21 +48,21 @@ const resolveSpec = (from: string, spec: string) => {
 const entryOf = (f: string, spec: string) => {
   if (!spec.startsWith(".")) return undefined;
   const target = resolveSpec(f, spec);
-  const entry = /\/index\.ts$/.test(target) ? target : /\.[cm]?[jt]sx?$/.test(target) ? undefined : `${target}/index.ts`;
+  const entry = /\/index\.ts$/.test(target) ? target : /\/index$/.test(target) ? `${target}.ts` : /\.[cm]?[jt]sx?$/.test(target) ? undefined : `${target}/index.ts`;
   return entry && ENTRY.test(entry) && !f.startsWith(entry.replace(/index\.ts$/, "")) ? entry : undefined;
 };
-for (const [f, src] of text) {
+const noComments = (src: string) => src.replace(/\/\*[\s\S]*?\*\/|(?<![:"'`])\/\/[^\n]*/g, "");
+for (const [f, raw] of text) {
   if (!CODE.test(f)) continue;
+  const src = noComments(raw);
   for (const m of src.matchAll(DYNAMIC)) { const e = entryOf(f, m[1]!); if (e) importsOf.set(e, "all"); }
   for (const m of src.matchAll(IMPORT)) {
-    if (!m[3]!.startsWith(".")) continue;
-    const target = resolveSpec(f, m[3]!);
-    const entry = /\/index\.ts$/.test(target) ? target : /\.[cm]?[jt]sx?$/.test(target) ? undefined : `${target}/index.ts`;
-    if (!entry || !ENTRY.test(entry) || f.startsWith(entry.replace(/index\.ts$/, ""))) continue;
+    const entry = entryOf(f, m[3]!);
+    if (!entry) continue;
     if (!m[1]!.startsWith("{") && !m[2]) { importsOf.set(entry, "all"); continue; }
     const have = importsOf.get(entry) ?? new Set<string>();
     if (have === "all") continue;
-    for (const part of `${m[1]!.startsWith("{") ? m[1]!.slice(1, -1) : ""},${m[2] ?? ""}`.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, "").split(",")) {
+    for (const part of `${m[1]!.startsWith("{") ? m[1]!.slice(1, -1) : ""},${m[2] ?? ""}`.split(",")) {
       const n = part.trim().replace(/^type\s+/, "").split(/\s+as\s+/)[0]!.trim();
       if (n) have.add(n);
     }
@@ -74,7 +74,7 @@ const mentionedOutside = (name: string, file: string, _moduleDir: string) => {
   return got === "all" || got?.has(name) === true;
 };
 
-const dead: { file: string; name: string; usedInFile: boolean; sdk: boolean; split?: boolean; reexport?: boolean }[] = [];
+const dead: { file: string; name: string; usedInFile: boolean; sdk: boolean; split?: boolean; reexport?: boolean; star?: boolean }[] = [];
 for (const [file, src] of text) {
   if (!CODE.test(file) || copies.has(file) || KIT.test(file)) continue;
   const names = new Map<string, string[]>(); // name -> the others its keyword covers (`export const A = 1, B = 2`)
@@ -93,6 +93,7 @@ for (const [file, src] of text) {
       }
     }
   }
+  if (ENTRY.test(file) && /^export\s+\*\s+from/m.test(src)) dead.push({ file, name: "export *", usedInFile: false, sdk: false, star: true });
   const moduleDir = file.replace(/index\.ts$/, "");
   for (const [first, same] of names) {
     for (const name of [first, ...same]) {
@@ -104,7 +105,7 @@ for (const [file, src] of text) {
   }
 }
 
-const show = (d: typeof dead[number]) => `${d.file}: ${d.name}${d.reexport ? " (remove it from the entry's export list)" : d.split ? " (a sibling in the same declaration is imported: split it, then drop the keyword)" : d.usedInFile ? " (drop the export keyword)" : " (delete it)"}`;
+const show = (d: typeof dead[number]) => `${d.file}: ${d.name}${d.star ? " (list the names: an entry's public surface is explicit, so each export can be judged)" : d.reexport ? " (remove it from the entry's export list)" : d.split ? " (a sibling in the same declaration is imported: split it, then drop the keyword)" : d.usedInFile ? " (drop the export keyword)" : " (delete it)"}`;
 const sdk = dead.filter((d) => d.sdk);
 if (sdk.length) console.warn(`dead-exports: ${sdk.length} SDK export(s) with no importer in the repo (a third-party module may use them):\n${sdk.map((d) => `  ${show(d)}`).join("\n")}`);
 
