@@ -190,7 +190,9 @@ async function codex({ model, effort, root, base, head, minutes, scratch }: Engi
 // ---- claude-code ----
 
 /** `path:line — severity — text` (the skill's line at low effort; the dashes may be any dash). */
-const LINE = /^\s*(?:[-*]\s+|\d+\.\s+)?`?([^\s`:][^`:]*?):(\d+)(?:-\d+)?`?\s+[—–-]+\s+(important|pre_existing|nit)\s+[—–-]+\s+(.+)$/;
+const LINE = /^\s*(?:[-*]\s+|\d+\.\s+)?`?([^\s`:][^`:]*?):(\d+)(?:-\d+)?`?\s+[—–-]+\s+(important|pre_existing|nit)\s+[—–-]+\s+(.+)$/i;
+/** A line that starts like a finding (`path:line`): one LINE can't read makes the answer unreadable, never a shorter list. */
+const LOCATED = /^\s*(?:[-*]\s+|\d+\.\s+)?`?[^\s`:][^`:\s]*:\d+/;
 const titleOf = (text: string) => (/^(.+?[.!?])(\s|$)/.exec(text)?.[1] ?? text).slice(0, 120);
 
 /** The /code-review skill's own answer as our findings, or undefined when it isn't one of its output shapes. */
@@ -206,10 +208,12 @@ export function skillFindings(message: string, rel: (p: string) => string): RawF
       // as: an untyped JSON value read for the fields this code uses; each is checked where it is used (clean)
       const x = (f ?? {}) as { file?: unknown; line?: unknown; summary?: unknown; failure_scenario?: unknown; severity?: unknown };
       const summary = String(x.summary ?? "");
-      return { severity: String(x.severity ?? ""), path: rel(String(x.file ?? "")), line: Number(x.line), title: titleOf(summary), why: x.failure_scenario ? `${summary}\n\nFailure scenario: ${String(x.failure_scenario)}` : summary };
+      return { severity: String(x.severity ?? "").toLowerCase(), path: rel(String(x.file ?? "")), line: Number(x.line), title: titleOf(summary), why: x.failure_scenario ? `${summary}\n\nFailure scenario: ${String(x.failure_scenario)}` : summary };
     });
   }
-  const found = text.split("\n").flatMap((l) => { const m = LINE.exec(l); return m ? [{ severity: m[3]!, path: rel(m[1]!), line: Number(m[2]), title: titleOf(m[4]!), why: m[4]! }] : []; });
+  const lines = text.split("\n");
+  if (lines.some((l) => LOCATED.test(l) && !LINE.test(l))) return undefined;
+  const found = lines.flatMap((l) => { const m = LINE.exec(l); return m ? [{ severity: m[3]!.toLowerCase(), path: rel(m[1]!), line: Number(m[2]), title: titleOf(m[4]!), why: m[4]! }] : []; });
   return found.length ? found : undefined;
 }
 

@@ -190,13 +190,13 @@ export async function review({ spec, ws, out, run: engine = runEngine }: { spec:
   const unplaced = dropped + lost;
   if (unplaced) gaps.push(`${unplaced} important finding${unplaced === 1 ? "" : "s"} without a usable file and line`);
   // A candidate is the same problem as an open finding only on the same file at no higher severity (a new important one of a mandatory
-  // review only a gating one), when its id or title-based id (`alt`) is that finding's. An answered finding's anchor stays answered.
+  // review only a gating one), when its id or title-based id (`alt`) is that finding's. An answered finding's anchor stays answered for findings no more severe than it.
   const restates = (f: Placed, id: string) => {
     const p = reported.get(id);
     return !!p && p.path === f.path && RANK[p.severity] <= RANK[f.severity] && (f.severity !== "important" || !combo.mandatory || p.gating);
   };
   const norm = (t: string) => t.toLowerCase().replace(/\W+/g, " ").trim();
-  const repeats = (f: Placed) => restates(f, f.alt) || (restates(f, f.id) && norm(reported.get(f.id)?.title ?? "") === norm(f.title)) || answered.some((a) => (a.anchor ? a.anchor === f.anchor : a.path === f.path && norm(a.title) === norm(f.title)));
+  const repeats = (f: Placed) => restates(f, f.alt) || (restates(f, f.id) && norm(reported.get(f.id)?.title ?? "") === norm(f.title)) || answered.some((a) => RANK[a.severity] <= RANK[f.severity] && (a.anchor ? a.anchor === f.anchor : a.path === f.path && norm(a.title) === norm(f.title)));
   let candidates = dedupe(placed).filter((f) => !repeats(f));
   // A candidate's id is its alt where it collides with another candidate of this run, or with an earlier finding it does not repeat.
   const count = new Map<string, number>();

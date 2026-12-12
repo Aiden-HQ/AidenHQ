@@ -153,6 +153,8 @@ async function settleRun(ctx: HostApi, run: { id: string; repo: string; number: 
     return fail("the review's result is not JSON");
   }
   if (!isMap(review) || !Array.isArray(review.findings)) return fail("the review's result has no findings list");
+  // The review's cost is the kernel's ledger of its check's model calls, not anything the box says.
+  review.cost_usd = isMap(view) && typeof view.spent_usd === "number" ? view.spent_usd : null;
   await ctx.db.tx(async (tx) => {
     await recordReview(tx, run.id, review, run.check);
     await tx.query("update runs set receipt = $2 where id = $1 and check_id = $3", [run.id, JSON.stringify(receipt), run.check]);

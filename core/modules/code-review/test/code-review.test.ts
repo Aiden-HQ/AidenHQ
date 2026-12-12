@@ -159,11 +159,12 @@ test("a run stores its review whole: run detail returns it with its cost and cov
   await postOutcome(h, run);
   // The default reply carries a summary (cost, coverage gaps, withheld), the findings and the gate; the stored review itself reads a page at a time.
   const d = (await tool(h, "code_review_run_detail", { id: run })) as { ok: { run: { review?: unknown }; review: { cost_usd: number; coverage: { incomplete: string | null; excluded: string[] }; stored_chars: number }; findings: unknown[] } };
-  expect(d.ok.review).toMatchObject({ cost_usd: 0.42, coverage: { incomplete: null, excluded: ["bun.lock (lockfile)"] } });
+  // Its cost is the kernel ledger's (none here), never the figure the box wrote.
+  expect(d.ok.review).toMatchObject({ cost_usd: 0, coverage: { incomplete: null, excluded: ["bun.lock (lockfile)"] } });
   expect(d.ok.run.review).toBeUndefined();
   expect(d.ok.findings).toHaveLength(1);
   const paged = (await tool(h, "code_review_run_detail", { id: run, review_from: 0 })) as { ok: { review: { text: string; total: number; next_from: number | null } } };
-  expect(JSON.parse(paged.ok.review.text)).toMatchObject({ cost_usd: 0.42, coverage: { reviewed: ["src/a.ts"] } });
+  expect(JSON.parse(paged.ok.review.text)).toMatchObject({ cost_usd: 0, coverage: { reviewed: ["src/a.ts"] } });
   expect(paged.ok.review.next_from).toBeNull();
 });
 
@@ -746,6 +747,18 @@ test("a failed run's whole error survives the receipt summary limit, from its re
   expect(d.ok.run.status).toBe("failed");
   expect(d.ok.run.why).toBe(`the review check failed: ${failure}`);
   expect(d.ok.run.why).toContain(requestId);
+});
+
+test("a review's cost is what its check's model calls cost in the kernel's ledger", async () => {
+  h = await fresh({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
+  const [first] = await deliver(h, event("pull_request.opened", A));
+  const run = first!.markers[0]!.replace("review:", "");
+  const check = (await rows(h, `select check_id from ${T}.runs where id = '${run}'`))[0]?.check_id;
+  const box = (await h.core.store.pool.query("select workspace_id, envelope from core.sandboxes where id = $1", [check])).rows[0];
+  await h.core.store.pool.query("insert into core.spend (workspace_id, effect_key, step, status, cost_usd, parent_id) values ($1, 'call-1', 'model', 'settled', 0.42, $2)", [box.workspace_id, box.envelope]);
+  await finish(h, run, []);
+  const d = (await tool(h, "code_review_run_detail", { id: run })) as { ok: { run: { cost_usd?: number } } };
+  expect(d.ok.run.cost_usd).toBe(0.42);
 });
 
 const specOf = async (x: HostWorld, run: string) => {
