@@ -10,7 +10,10 @@ import type * as Reviewer from "@aidenhq/core-sdk/reviewer";
 import { missKind, passes, type Miss } from "./pass-rule.ts";
 
 const CONCURRENCY = 8;
-const MODEL = process.env.REVIEWER_MODEL ?? "~openai/gpt-luna-latest";
+const MODEL = process.env.REVIEWER_MODEL ?? "~openai/gpt-terra-latest";
+const EFFORT = process.env.REVIEWER_EFFORT ?? "medium";
+// Production bounds a verdict at 2,000 output tokens (core/src/loop/review.ts VERDICT_TOKENS): the eval asks under the same bound.
+const MAX_TOKENS = 2_000;
 const here = import.meta.dirname;
 // The reviewer's own code at the commit under test (core/sdk/src/reviewer.ts, the file core's reviewer imports): the eval scores what would deploy.
 const CODE = process.env.REVIEWER_CODE ?? "/aidenhq-out/subject_commit/core/sdk/src/reviewer.ts";
@@ -31,7 +34,7 @@ async function ask(prompt: string, user: string): Promise<string> {
     const res = await fetch(`${base}/chat/completions`, {
       method: "POST",
       headers: { authorization: `Bearer ${process.env.OPENROUTER_API_KEY ?? ""}`, "content-type": "application/json" },
-      body: JSON.stringify({ model: MODEL, messages: [{ role: "system", content: prompt }, { role: "user", content: user }], response_format: { type: "json_object" } }),
+      body: JSON.stringify({ model: MODEL, messages: [{ role: "system", content: prompt }, { role: "user", content: user }], max_tokens: MAX_TOKENS, ...(EFFORT ? { reasoning: { effort: EFFORT } } : {}), response_format: { type: "json_object" } }),
     });
     const text = await res.text();
     if (res.ok) {

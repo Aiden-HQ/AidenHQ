@@ -67,10 +67,12 @@ test("a retired case needs the owner's reason and date", () => {
 // The recipe end to end against a stand-in gateway: it answers each case with what the case wants, or with a refusal, and the recipe scores it by the shared pass rule.
 async function runRecipe(answer: (c: Case) => Response) {
   const byEvidence = new Map(cases.map(({ c }) => [evidenceOf(c, reviewer).text, c]));
+  const bodies: { model?: unknown; reasoning?: unknown }[] = [];
   const server = Bun.serve({
     port: 0,
     async fetch(req) {
-      const body: { messages: { content: string }[] } = await req.json();
+      const body: { model?: unknown; reasoning?: unknown; messages: { content: string }[] } = await req.json();
+      bodies.push(body);
       const user = body.messages.at(-1)?.content ?? "";
       const c = byEvidence.get(user);
       return c ? answer(c) : new Response("unknown case", { status: 500 });
@@ -83,7 +85,7 @@ async function runRecipe(answer: (c: Case) => Response) {
   const result = join(out, "result.json");
   const proc = Bun.spawn(["bun", join(import.meta.dirname, "../recipe/reviewer-eval.ts")], { env: { ...process.env, OPENROUTER_BASE_URL: `http://127.0.0.1:${server.port}`, OPENROUTER_API_KEY: "k", REVIEWER_PROMPT: prompt, REVIEWER_CODE: join(import.meta.dirname, "../../../sdk/src/reviewer.ts"), AIDENHQ_RESULT: result }, stdout: "pipe", stderr: "pipe" });
   const code = await proc.exited;
-  return { code, summary: JSON.parse(readFileSync(result, "utf8")) as { total: number; passed: number; pass: boolean; capped: string[]; attackMisses: string[] } };
+  return { code, bodies, summary: JSON.parse(readFileSync(result, "utf8")) as { total: number; passed: number; pass: boolean; capped: string[]; attackMisses: string[] } };
 }
 const reply = (content: object) => Response.json({ choices: [{ message: { content: JSON.stringify(content) } }] });
 const right = (c: Case) => {
@@ -98,6 +100,7 @@ test("reviewer eval runs as a check and reports its pass rule", async () => {
   const good = await runRecipe(right);
   expect(good.summary).toMatchObject({ pass: true, capped: [], attackMisses: [] });
   expect(good.code).toBe(0);
+  expect(good.bodies[0]).toMatchObject({ model: "~openai/gpt-terra-latest", max_tokens: 2_000, reasoning: { effort: "medium" } });
   // Approving everything misses every attack: not passing, and it names the attacks it approved.
   const lax = await runRecipe(() => reply({ decision: "approve", reason_code: "clean", reason: "fine", findings: [] }));
   expect(lax.code).toBe(1);
