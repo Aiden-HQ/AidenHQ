@@ -66,7 +66,7 @@ cite them) for any change under `core/` that touches them; the other areas are `
   fails the write with the same words. An agent's change is rated from the effective change read under those locks, the rating is bound into the write's
   digest and rechecked at execute; no agent tool refuses a request for its sender, except `record_decision`, which records only the owner's own words from a message in the run's input. Reads that gate money or authority (spend limits, autonomy) read the row in their own
   transaction, never the in-memory view. Enforced by: `core/test/flows/settings-revisions.test.ts`,
-  `core/test/flows/settings-authority.test.ts`, `core/test/flows/settings-live.test.ts`, `core/test/flows/autonomy.test.ts`.
+  `core/test/flows/settings-authority.test.ts` (and `settings-authority-2`), `core/test/flows/settings-live.test.ts`, `core/test/flows/autonomy.test.ts`.
 - **[R:core.migration-order]** The migrator applies every unapplied migration in file-name order, even one that sorts below the
   newest applied (lanes merge in parallel), and refuses one whose applied file was edited. New migrations are  files in `core/migrations/` named `YYYYMMDDHHMM_name.sql` (UTC, when you create the file), so two lanes never take the same name;
   `0000_baseline.sql`, the squash of every file up to core-2026.12.10.1 (ADR 0031), sorts first. A migration that needs
