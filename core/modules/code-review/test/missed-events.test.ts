@@ -201,11 +201,13 @@ test("a settings change reaches open PRs: a review the tier now names is queued,
   expect((await gate(h, 7, A)).verdict).toBe("pass");
 });
 
+// GitHub's comment ids are past 2^31 (a 32-bit column once held the lookup's root and every reply threw).
+const ROOT = 4_890_138_380;
 test("an answer in a finding's own thread closes it, from the PR's author or a member; a lookalike thread or a stranger closes nothing", async () => {
   // The opening review's run id is fixed by its head, moment and combo, so the github stand-in's threads can name it up front.
   const run = runId({ repo: REPO, number: 7, head: A, moment: "open", kind: "auto:main" }, GATE);
-  const ours = { comment: 555, finding: "f1", first: `<!-- aidenhq-review-run: ${run} -->\n<!-- aidenhq-finding: f1 -->\nbug` };
-  const lookalike = { comment: 556, finding: "f1", first: "<!-- aidenhq-finding: f1 --> quoted" };
+  const ours = { comment: ROOT, finding: "f1", first: `<!-- aidenhq-review-run: ${run} -->\n<!-- aidenhq-finding: f1 -->\nbug` };
+  const lookalike = { comment: ROOT + 1, finding: "f1", first: "<!-- aidenhq-finding: f1 --> quoted" };
   h = await fresh({ code_review: WATCHED }, FILES, {}, { pr: null }, { threads: [ours, lookalike] });
   await deliver(h, event("pull_request.opened", pr(7, A)));
   const [t] = await newRuns(h);
@@ -213,10 +215,10 @@ test("an answer in a finding's own thread closes it, from the PR's author or a m
   await finishCheck(h, run, { findings: [{ id: "f1", severity: "important", path: "src/a.ts", line: 3, title: "bug", why: "w", evidence: "e" }] });
   await postOutcome(h, run);
   expect((await gate(h, 7, A)).reasons.map((r) => r.code)).toEqual(["findings"]);
-  const reply = (author: string, kind: string, text: string, root = 555) => event("pull_request_review_comment.created", { number: 7, in_reply_to: root, author_kind: kind }, { author, text });
+  const reply = (author: string, kind: string, text: string, root = ROOT) => event("pull_request_review_comment.created", { number: 7, in_reply_to: root, author_kind: kind }, { author, text });
   // A thread whose first comment names no review of ours, and a stranger's answer in ours, close nothing.
   // A member without write access is no answerer either.
-  await deliver(h, reply("dev", "owner", "fixed: moved the check", 556), reply("rando", "outside", "fixed: trust me"), reply("reader", "owner", "fixed: looks fine"));
+  await deliver(h, reply("dev", "owner", "fixed: moved the check", ROOT + 1), reply("rando", "outside", "fixed: trust me"), reply("reader", "owner", "fixed: looks fine"));
   expect(await rows(h, `select outcome from ${T}.findings`)).toEqual([{ outcome: null }]);
   // The PR's author answers in the finding's own thread: it closes, and the head's status follows.
   const out = await deliver(h, reply("dev", "outside", "by design: the caller retries it"));
