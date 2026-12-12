@@ -1,7 +1,7 @@
 import { Envelope, z, type HostApi } from "@aidenhq/core-sdk";
 import { conversationKind, isObj, retryAfterMs, str, type Obj } from "./map.ts";
 import { forgetAll, recall, remember } from "./cache.ts";
-import { hold, MAX_WAIT_MS, slot } from "./pace.ts";
+import { closedFor, hold, perFetch, slot } from "./pace.ts";
 import { APP_ENTRY } from "./map.ts";
 import { channelSizeOf, conversationOf, decl, fetchScope, RateLimited, scopes, SlackError, start, summonCheck, webhook, type Env, type Paired, type Push } from "./source.ts";
 
@@ -31,9 +31,14 @@ const parse = (body: string): Obj => {
 // `who` is the account of a sign-in's calls: Slack's budget is its own per method, workspace and credential (src/pace.ts).
 async function call(ctx: Host, who: string, method: string, params: Record<string, string>, as: { secret: string; secret_key?: string; secret_field?: string } | { credential: true }): Promise<Obj> {
   const lane = `${who}|${"secret" in as ? `${as.secret}:${as.secret_key ?? ""}` : "user"}`;
-  const wait = slot(lane, method);
-  if (wait > MAX_WAIT_MS) throw new RateLimited(wait, method);
-  if (wait > 0) await new Promise((done) => setTimeout(done, wait));
+  const { waitMs, refused } = slot(lane, method);
+  if (refused) throw new RateLimited(waitMs, method);
+  if (waitMs > 0) {
+    await new Promise((done) => setTimeout(done, waitMs));
+    // A refusal that came while this call slept closed the method to it too.
+    const shut = closedFor(lane, method);
+    if (shut > 0) throw new RateLimited(shut, method);
+  }
   const res = await ctx.http.fetch({ url: `${API}${method}?${new URLSearchParams(params)}`, method: "GET", ...as });
   if (res.status === 429) {
     const after = retryAfterMs(res.headers);
@@ -192,7 +197,7 @@ export function sourceOp(rest: string, input: unknown, ctx: HostApi): unknown {
   if (op === "start") return start(field(input, "since") === "now" ? "now" : new Date(String(field(input, "since"))), Date.now());
   if (op === "fetch") {
     const a = FetchInput.parse(input);
-    return fetchScope(envFor(ctx, account), a.scope, a.from, a.state);
+    return perFetch(() => fetchScope(envFor(ctx, account), a.scope, a.from, a.state));
   }
   if (op === "webhook") return webhook(pushFor(ctx), Envelope.parse(field(input, "envelope")));
   if (op === "summon_check") return summonCheck(envFor(ctx, account), String(field(input, "conversation")));

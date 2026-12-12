@@ -1,3 +1,5 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+
 // Slack counts calls per method, workspace and app (https://docs.slack.dev/apis/web-api/rate-limits), and a refused call costs a
 // pass and pauses the whole account. So a call waits for its method's next slot instead of racing the limit, and a method Slack
 // told to wait (`Retry-After`) stays closed to every caller until then. A method not listed here is limited only by what Slack says.
@@ -11,25 +13,39 @@ const PER_MINUTE: Record<string, number> = {
   "users.list": 18,
   "reactions.list": 18,
 };
-// A pass holds a worker slot while it waits; a wait longer than this is the pass's rate limit instead (the account pauses and retries it).
-export const MAX_WAIT_MS = 20_000;
+// What one fetch may spend waiting for slots, in all; past it the call is the pass's rate limit, and the pass commits what it read and retries.
+export const FETCH_WAIT_MS = 10_000;
+// A call outside a fetch (a live event's lookup, an agent's read) is answered soon or not at all.
+export const OTHER_WAIT_MS = 2_000;
+
+const spent = new AsyncLocalStorage<{ ms: number }>();
+/** Runs a fetch with its own waiting budget. */
+export const perFetch = <T>(run: () => T): T => spent.run({ ms: 0 }, run);
 
 const open = new Map<string, number>();
+const closed = new Map<string, number>();
 
-/** How long a call of `method` on `lane` (a credential of an account) waits before it may start; the slot is taken. Over `MAX_WAIT_MS` takes none and says how long Slack's budget is out. */
-export function slot(lane: string, method: string, now: number = Date.now()): number {
+/** The wait a call of `method` on `lane` (a credential of an account) has before it may start, or how long Slack's budget is out when that is over what this call may spend. Only a call that waits within budget takes the slot. */
+export function slot(lane: string, method: string, now: number = Date.now()): { waitMs: number; refused: boolean } {
   const key = `${lane}|${method}`;
-  const at = Math.max(now, open.get(key) ?? 0);
-  if (at - now > MAX_WAIT_MS) return at - now;
+  const at = Math.max(now, open.get(key) ?? 0, closed.get(key) ?? 0);
+  const waitMs = Math.ceil(at - now);
+  const store = spent.getStore();
+  const left = store ? FETCH_WAIT_MS - store.ms : OTHER_WAIT_MS;
+  if (waitMs > left) return { waitMs, refused: true };
+  if (store) store.ms += waitMs;
   const perMinute = PER_MINUTE[method];
   open.set(key, perMinute ? at + 60_000 / perMinute : at);
-  return at - now;
+  return { waitMs, refused: false };
 }
 
 /** Slack refused `method` on `lane`: no call of it starts before `afterMs` has passed. */
 export function hold(lane: string, method: string, afterMs: number, now: number = Date.now()): void {
   const key = `${lane}|${method}`;
-  open.set(key, Math.max(open.get(key) ?? 0, now + afterMs));
+  closed.set(key, Math.max(closed.get(key) ?? 0, now + afterMs));
 }
 
-export const forgetPace = (): void => open.clear();
+/** How long `method` on `lane` is still closed by a refusal (0 when open). */
+export const closedFor = (lane: string, method: string, now: number = Date.now()): number => Math.max(0, Math.ceil((closed.get(`${lane}|${method}`) ?? 0) - now));
+
+export const forgetPace = (): void => (open.clear(), closed.clear());

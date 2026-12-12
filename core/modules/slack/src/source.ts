@@ -693,7 +693,7 @@ export async function fetchScope(env: Env, scope: string, from: From, state: Sta
     const high = week ? nowIso : iso(Math.max(Date.parse(held.high), p.newest * 1000));
     return { page: { items: p.items, done: true, ...(from.until !== undefined ? {} : { next: liveCursor(high) }), state: p.state } };
   } catch (err) {
-    if (err instanceof RateLimited) return { rateLimited: { retryAfterMs: err.retryAfterMs } };
+    if (err instanceof RateLimited) return { rateLimited: { retryAfterMs: err.retryAfterMs, why: err.message } };
     if (err instanceof SlackError && err.code === "invalid_cursor") return { cursorInvalid: true };
     throw err;
   }
