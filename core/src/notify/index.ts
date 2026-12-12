@@ -26,7 +26,7 @@ import type { ToolCall, ToolResult } from "../writes/index.ts";
 type NoticeKind = (typeof NOTICE_KINDS)[number];
 type Notice = OwnerNotice & { source: string; task?: TaskId };
 /** A held notice re-checked as the digest promotes it: its rebuilt text, `drop` when it no longer stands, undefined when it is not its kind. */
-export type HeldReview = (notice: { subject: string | null; text: string }) => Promise<{ text: string } | { drop: true } | undefined>;
+export type HeldReview = (notice: { subject: string | null; source: string; text: string }) => Promise<{ text: string } | { drop: true } | undefined>;
 /** A channel module's notice transport: its connection's declared `channel.send` tool, and its optional `typing` and
  *  `unpaired` tools. */
 export type Channel = { module: string; connection: string; tool: string; silent: boolean; typing?: string; unpaired?: string; byEntry?: Record<string, string> };
@@ -271,10 +271,10 @@ export function createNotices(d: Deps) {
     await d.store.tx(async (tx) => {
       const c = await tx.query("select digest_date, last_channel from core.notice_cursor where workspace_id = $1 for update", [d.ws]);
       if (!c.rowCount || c.rows[0]?.digest_date === local.date) return;
-      const all = await tx.query("select id, text, dedupe_key, subject from core.notices where workspace_id = $1 and state = 'digest' order by created_at, id for update", [d.ws]);
+      const all = await tx.query("select id, source, text, dedupe_key, subject from core.notices where workspace_id = $1 and state = 'digest' order by created_at, id for update", [d.ws]);
       // One line per notice key: a later line with the same key replaces the earlier (a brief's "updated" is the "ready" line's
       // successor), and a key the owner was already told another way (delivered, or on its way, as an alert) is not told again.
-      const rows = all.rows.map((r) => z.object({ id: z.string(), text: z.string(), dedupe_key: z.string(), subject: z.string().nullable() }).parse(r));
+      const rows = all.rows.map((r) => z.object({ id: z.string(), source: z.string(), text: z.string(), dedupe_key: z.string(), subject: z.string().nullable() }).parse(r));
       // Told: a notice of the same key sent or queued at or after the held line, so a recovery after an alert is still news; or
       // an alert or decision delivered about the same subject (a connection's need), from a day before the line on.
       const told = new Set(
@@ -297,7 +297,7 @@ export function createNotices(d: Deps) {
       if (review) {
         const gone: string[] = [];
         for (const r of kept) {
-          const v = await review({ subject: r.subject, text: r.text });
+          const v = await review({ subject: r.subject, source: r.source, text: r.text });
           if (v === undefined) continue;
           if ("drop" in v) gone.push(r.id);
           else {

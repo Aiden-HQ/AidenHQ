@@ -274,7 +274,7 @@ const nextMorning = (w: HostWorld) => {
   tomorrow.setUTCHours(10, 0, 0, 0);
   w.clock.offsetMs = tomorrow.getTime() - Date.now();
 };
-const upgradeNotices = (w: HostWorld) => w.q("select state, text from core.notices where workspace_id = $1 and subject like 'upgrade-problems:%' order by created_at", [w.ws]);
+const upgradeNotices = (w: HostWorld) => w.q("select state, text from core.notices where workspace_id = $1 and source like 'core:notice:upgrade-problems:%' order by created_at", [w.ws]);
 
 test("a held upgrade-problem notice is dropped at the digest when its problems were filed or cleared", async () => {
   let check: ReturnType<typeof upgradeProblems> | undefined;
@@ -296,6 +296,8 @@ test("a held upgrade-problem notice is dropped at the digest when its problems w
   await holdToday(w);
   await w.core.notices!.pass();
   expect((await upgradeNotices(w)).map((r) => r.state)).toEqual(["digest"]);
+  // A notice the previous release recorded has no coverage subject: its source and links still name the release and problems.
+  await owner("update core.notices set subject = null where workspace_id = $1 and source like 'core:notice:upgrade-problems:%'", [w.ws]);
   // Before the next digest one problem is filed and the other clears: nothing in the notice still stands.
   await w.core.store.tx((tx) => append(tx, w.ws, { source: "github", sourceId: "filed-kit", kind: "call.outcome", actor: { kind: "system" }, body: { ref: "product-bug:upgrade-module-kit-filed", outcome: "delivered", connection: "github", tool: "github_product_issue" } }));
   await owner("update core.modules set state = 'loaded', why = null where workspace_id = $1 and name = 'kit-clear'", [w.ws]);
@@ -334,8 +336,8 @@ test("a held upgrade-problem notice keeps only what still stands when the digest
   const text = decodeURIComponent(String(kept[0]?.text));
   expect(text).toContain("AidenHQ found a problem after updating");
   expect(text).toContain("Fingerprint: product-bug:upgrade-module-kit-live");
-  expect(text).not.toContain("kit-filed");
-  expect(text).not.toContain("kit-gone");
+  expect(text).not.toContain("Fingerprint: product-bug:upgrade-module-kit-filed");
+  expect(text).not.toContain("Fingerprint: product-bug:upgrade-module-kit-gone");
   // The positive control: the link that still stands is what the digest sends.
   const report = (await w.q("select text from core.notices where workspace_id = $1 and kind = 'report'", [w.ws]))[0];
   expect(String(report?.text)).toContain("Digest: 1 update");

@@ -42,7 +42,7 @@ const NOT_A_DEFECT = new Set(["superseded", "spend_limit", "task_limit", "paused
 type Problem = { fingerprint: string; module: string; title: string; check: string; lines: string[] };
 /** The event's body: everything a filer needs, already public-safe. */
 type ProblemBody = { fingerprint: string; module: string; title: string; text: string; reproduction: string; log: string; release: string; product: string };
-const Body = z.object({ fingerprint: z.string(), title: z.string(), text: z.string(), reproduction: z.string() });
+const Body = z.object({ fingerprint: z.string(), title: z.string(), text: z.string(), reproduction: z.string(), product: z.string() });
 type NoticeBody = Pick<ProblemBody, "fingerprint" | "title" | "text" | "reproduction">;
 
 const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40);
@@ -205,14 +205,7 @@ export function upgradeProblems(d: ProblemDeps) {
     if (now.getTime() - opened.getTime() > DAY_MS) return tell(release, now);
     const found = await collectProblems(d.store, d.ws, { opened, now, before, declErrors: d.declErrors?.() ?? [] });
     if (found.length) {
-      const mods = await q("select name, tier, version from core.modules where workspace_id = $1 and enabled and state = 'loaded' order by name", [d.ws]);
-      const ctx = {
-        release,
-        product,
-        modules: mods.filter((m) => m.tier === "official").map((m) => `${String(m.name)}@${String(m.version ?? "?")}`),
-        local: mods.filter((m) => m.tier === "local").length,
-        thirdParty: mods.filter((m) => m.tier === "third-party").length,
-      };
+      const ctx = await context(release, product);
       await d.store.tx(async (tx) => {
         for (const problem of found) {
           const scope = release;
@@ -288,7 +281,20 @@ export function upgradeProblems(d: ProblemDeps) {
   async function inputs(release: string): Promise<{ opened: Date; before: string[] } | undefined> {
     const opened = (await q("select at from core_meta.reopened where release = $1", [release]))[0]?.at;
     if (!(opened instanceof Date)) return undefined;
-    return { opened, before: await before(release, opened) };
+    const prior = await priorBaseline();
+    // A later release's baseline means this notice's update is over: nothing in it is still this release's problem.
+    return prior?.release === release ? { opened, before: prior.before } : undefined;
+  }
+  /** What the filer and the owner's link carry: the release, its product and the modules it ran. */
+  async function context(release: string, product: string) {
+    const mods = await q("select name, tier, version from core.modules where workspace_id = $1 and enabled and state = 'loaded' order by name", [d.ws]);
+    return {
+      release,
+      product,
+      modules: mods.filter((m) => m.tier === "official").map((m) => `${String(m.name)}@${String(m.version ?? "?")}`),
+      local: mods.filter((m) => m.tier === "local").length,
+      thirdParty: mods.filter((m) => m.tier === "third-party").length,
+    };
   }
   /** The owner's text for a set of problems: the count and one prefilled link each. */
   function noticeText(release: string, bodies: NoticeBody[]): string {
@@ -312,7 +318,7 @@ export function upgradeProblems(d: ProblemDeps) {
   async function revalidate(release: string, fingerprints: string[]): Promise<string | undefined> {
     const current = await inputs(release);
     if (!current || !fingerprints.length) return undefined;
-    const live = new Set((await collectProblems(d.store, d.ws, { ...current, now: d.now(), declErrors: d.declErrors?.() ?? [] })).map((p) => p.fingerprint));
+    const live = new Map((await collectProblems(d.store, d.ws, { ...current, now: d.now(), declErrors: d.declErrors?.() ?? [] })).map((p) => [p.fingerprint, p]));
     const wanted = [...new Set(fingerprints)].filter((f) => live.has(f));
     if (!wanted.length) return undefined;
     const rows = await q(
@@ -322,11 +328,27 @@ export function upgradeProblems(d: ProblemDeps) {
         order by p.at, p.fingerprint`,
       [d.ws, release, wanted],
     );
-    return rows.length ? noticeText(release, rows.map((r) => Body.parse(r.body))) : undefined;
+    const first = rows[0];
+    if (!first) return undefined;
+    const ctx = await context(release, Body.parse(first.body).product);
+    // The link describes the problem as it is now, not the lines it had when it was recorded.
+    return noticeText(release, rows.map((r) => {
+      const problem = live.get(String(r.fingerprint));
+      const stored = Body.parse(r.body);
+      return problem ? compose(problem, { ...ctx, product: stored.product }) : stored;
+    }));
+  }
+  /** A notice recorded before the coverage subject existed: its source names the release, its links the problems. */
+  function legacyCovered(source: string, text: string): { release: string; fingerprints: string[] } | undefined {
+    const head = "core:notice:upgrade-problems:";
+    if (!source.startsWith(head)) return undefined;
+    const release = source.slice(head.length).split(":")[0];
+    const fingerprints = [...text.matchAll(/Fingerprint%3A%20(product-bug%3Aupgrade-[a-z0-9-]+)/g)].map((m) => (m[1] ?? "").replace(/%3A/g, ":"));
+    return release && fingerprints.length ? { release, fingerprints } : undefined;
   }
   /** A held notice re-checked where the digest promotes it: its rebuilt text, `drop` when nothing in it stands, or undefined when it is not one. */
-  async function revalidateNotice(notice: { subject: string | null }): Promise<{ text: string } | { drop: true } | undefined> {
-    const cover = covered(notice.subject);
+  async function revalidateNotice(notice: { subject: string | null; source: string; text: string }): Promise<{ text: string } | { drop: true } | undefined> {
+    const cover = covered(notice.subject) ?? (notice.subject === null ? legacyCovered(notice.source, notice.text) : undefined);
     if (!cover) return undefined;
     const text = await revalidate(cover.release, cover.fingerprints);
     return text === undefined ? { drop: true } : { text };
