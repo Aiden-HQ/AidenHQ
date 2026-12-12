@@ -5,7 +5,7 @@ import type { Store, Tx } from "../store/index.ts";
 import type { Writes } from "../writes/index.ts";
 import type { WorkDeps } from "../work/index.ts";
 import type { CatalogModel } from "../models/index.ts";
-import type { Today, TodayRead, UpdateStatus, WhyHit } from "./contract.ts";
+import type { Churn, Today, TodayRead, UpdateStatus, WhyHit } from "./contract.ts";
 import type { SearchPorts } from "../search/index.ts";
 import type { SummaryDeps } from "./reads/summary.ts";
 
@@ -43,6 +43,9 @@ export type ModelsPort = { catalog(): { provider: string; models: CatalogModel[]
 /** The lines modules add to a task's detail (their `board.task_lines` reads); a read that fails is left out. */
 export type TaskLinesPort = { lines(ws: WorkspaceId, task: number): Promise<{ id: string; label: string; text: string; tone?: "ok" | "bad" | "warn" }[]> };
 
+/** Flow's code-churn section (a module's `board.reads` `flow_churn`); null while no module offers it, it has nothing counted or its read fails. */
+export type FlowChurnPort = { churn(ws: WorkspaceId): Promise<Churn | null> };
+
 /** The update loop: the refused update the owner may retry, and Retry itself (the loop re-runs it through the review). */
 type UpdatesPort = {
   refused(): Promise<{ release: string; manifestSha256: string; reason: string; at: string } | undefined>;
@@ -64,7 +67,7 @@ export type BoxProofPort = {
   results(): Promise<BoxProofRow[]>;
 };
 export type BoxProofRow = { cause: string; task: string; number: number; verdict?: "pass" | "failed" | "inconclusive" | undefined; detail?: string | undefined };
-export type BoardPorts = { boxProof: BoxProofPort; skills: SkillsPort; today: TodayPort; taskLines: TaskLinesPort; status: StatusPort; sources: SourcesPort; pages: PageKeysPort; search: SearchPorts; afterSetup: AfterSetupPort; modules: RegistryPort; models: ModelsPort; updates?: UpdatesPort };
+export type BoardPorts = { boxProof: BoxProofPort; skills: SkillsPort; today: TodayPort; taskLines: TaskLinesPort; flowChurn: FlowChurnPort; status: StatusPort; sources: SourcesPort; pages: PageKeysPort; search: SearchPorts; afterSetup: AfterSetupPort; modules: RegistryPort; models: ModelsPort; updates?: UpdatesPort };
 
 /** What `boardRoutes` binds: the store, the settings and write record from `startCore`, the work deps (engine, clock) and the ports. */
 export type BoardDeps = { store: Store; settings: Settings; writes: Writes; work: WorkDeps; ports: BoardPorts; summary?: SummaryDeps };

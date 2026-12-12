@@ -49,8 +49,6 @@ export async function retain(store: Store, deps: WorkDeps, inWs: InWs, o: { owne
     await prune(store, ws, events);
     // Receipts outlive the log: an announcement re-read within 30 days is still known.
     await pruneKeys(store, ws, new Date(now - 30 * DAY));
-    // Flow's churn keeps the window its read needs (30 days of maturing and 30 of rewrites) and a margin.
-    await store.pool.query("delete from core.flow_churn where workspace_id = $1 and merged_at < $2", [ws, new Date(now - 120 * DAY)]);
     // The tool ranking reads the 30 days before a run's day (the loop's tail.ts RANK_DAYS); older counts go.
     await store.pool.query("delete from core.tool_use where workspace_id = $1 and day < $2::date", [ws, new Date(now - 31 * DAY).toISOString().slice(0, 10)]);
     // A file staged for a message that never landed (its reply refused) goes after a day.
