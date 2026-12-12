@@ -1,6 +1,6 @@
 protocol: 2
 version: 1.0.0
-core: ^2.1.0
+core: ^3.0.0
 name: doc-summaries
 title: Document summaries
 description: "Every hour, a short summary of each Google Doc and Slides deck that changed and has been quiet for 3 hours, so agents can find the right document. A pointer for finding documents, never evidence."

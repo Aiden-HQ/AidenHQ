@@ -1,6 +1,6 @@
 protocol: 2
 version: 1.0.0
-core: ^2.1.0
+core: ^3.0.0
 name: meeting-prep
 title: Meeting prep
 description: "Through the working day, a one-pager before each meeting in the next two hours: who is in it, what changed since last time, and what to decide."

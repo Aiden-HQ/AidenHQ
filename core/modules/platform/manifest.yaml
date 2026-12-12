@@ -1,6 +1,6 @@
 protocol: 2
 version: 1.0.0
-core: ^2.1.0
+core: ^3.0.0
 name: platform
 title: Platform checks
 description: The checks AidenHQ runs on its own changes.

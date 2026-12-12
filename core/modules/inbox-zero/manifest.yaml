@@ -1,6 +1,6 @@
 protocol: 2
 version: 1.0.0
-core: ^2.1.0
+core: ^3.0.0
 name: inbox-zero
 title: Inbox zero
 description: Twice every weekday, your unread mail sorted into reply, delegate and archive suggestions. Nothing is sent, archived or deleted.

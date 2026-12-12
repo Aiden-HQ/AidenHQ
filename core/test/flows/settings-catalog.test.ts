@@ -102,7 +102,7 @@ test("an address is guessed from a company's email domain, never a free mail one
 pgTest("the catalog is built once per module set, and a declaration it leaves out is a problem, not a refusal", async () => {
   const dir = mkdtempSync(join(tmpdir(), "ahq-catalog-"));
   mkdirSync(join(dir, "keyed"), { recursive: true });
-  writeFileSync(join(dir, "keyed", "manifest.yaml"), ["protocol: 2", "version: 1.0.0", "core: ^2.0.0", "name: keyed", "title: Keyed", "description: A module whose setting looks like a secret.", "settings:", "  keyed_api_token:", "    title: Token", ""].join("\n"));
+  writeFileSync(join(dir, "keyed", "manifest.yaml"), ["protocol: 2", "version: 1.0.0", "core: ^3.0.0", "name: keyed", "title: Keyed", "description: A module whose setting looks like a secret.", "settings:", "  keyed_api_token:", "    title: Token", ""].join("\n"));
   const h = await hostWorld({ dirs: { local: dir } });
   try {
     const first = h.core.settings.catalog(h.ws);

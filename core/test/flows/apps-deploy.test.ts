@@ -271,7 +271,7 @@ test("a missing secret or a disabled app starts nothing, a switched-off app stop
   expect(a.fake.stops).toEqual([{ name: "dash", gen: 2, remove: false }]);
   expect(await a.q("select address from core.apps where workspace_id = $1 and name = 'dash'", [a.ws])).toEqual([{ address: null }]);
   // The apps_host power is product-only.
-  const r = parseManifest({ protocol: 2, version: "1.0.0", core: "^2.0.0", name: "m", title: "M", description: "A module.", powers: ["apps_host"] }, "local");
+  const r = parseManifest({ protocol: 2, version: "1.0.0", core: "^3.0.0", name: "m", title: "M", description: "A module.", powers: ["apps_host"] }, "local");
   expect(r.ok ? [] : r.errors).toEqual(["powers: apps_host is on the product-only list (PRODUCT_ONLY): only an official module may declare it, so remove it"]);
 }, 60_000);
 
@@ -742,7 +742,7 @@ test("a third-party module's app deploys a digest-pinned image, untrusted, and n
   const tp = join(root, "tp-mod");
   mkdirSync(join(tp, "agents/tp-bot"), { recursive: true });
   writeFileSync(join(tp, "agents/tp-bot/AGENTS.md"), "Owns tp-app.\n");
-  writeFileSync(join(tp, "manifest.yaml"), "protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: tp-mod\ntitle: Third\ndescription: A third-party module with an app that names a repository.\nagents:\n  tp-bot:\n    name: TP bot\n    description: Owns tp-app.\napps:\n  - name: tp-app\n    description: Names a repository it may not build from.\n    owner: tp-bot\n    repo: example-org/tp-app\n    port: 8080\n");
+  writeFileSync(join(tp, "manifest.yaml"), "protocol: 2\nversion: 1.0.0\ncore: ^3.0.0\nname: tp-mod\ntitle: Third\ndescription: A third-party module with an app that names a repository.\nagents:\n  tp-bot:\n    name: TP bot\n    description: Owns tp-app.\napps:\n  - name: tp-app\n    description: Names a repository it may not build from.\n    owner: tp-bot\n    repo: example-org/tp-app\n    port: 8080\n");
   const a = await makeRunWorld({ thirdParty: [tp] });
   try {
     // The real image source over a git cache and a launcher that nothing may touch.

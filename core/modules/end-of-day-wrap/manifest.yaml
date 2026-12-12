@@ -1,6 +1,6 @@
 protocol: 2
 version: 1.0.0
-core: ^2.1.0
+core: ^3.0.0
 name: end-of-day-wrap
 title: End-of-day wrap
 description: Every weekday evening, what got done today, what slipped, and tomorrow's top three.

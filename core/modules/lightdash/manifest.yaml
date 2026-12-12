@@ -1,6 +1,6 @@
 protocol: 2
 version: 1.0.0
-core: ^2.1.0
+core: ^3.0.0
 name: lightdash
 title: Lightdash
 description: Lets your agents explore your Lightdash projects, metrics, charts and dashboards, and run SQL.

@@ -1,6 +1,6 @@
 protocol: 2
 version: 1.0.0
-core: ^2.1.0
+core: ^3.0.0
 name: topic-watch
 title: Topic watch
 description: Every weekday morning, the news from the last day on the topics you name, from the open web, with links.

@@ -58,7 +58,7 @@ function fakeRepo() {
     },
   };
 }
-const manifest = (name: string, extra = "") => `protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: ${name}\ntitle: ${name}\ndescription: A test module.\n${extra}`;
+const manifest = (name: string, extra = "") => `protocol: 2\nversion: 1.0.0\ncore: ^3.0.0\nname: ${name}\ntitle: ${name}\ndescription: A test module.\n${extra}`;
 
 // The core with a stand-in registry binding: the settings ports see the modules the last load found, as the runtime binds them.
 async function modulesWorld() {

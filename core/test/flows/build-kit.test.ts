@@ -43,14 +43,14 @@ function chief(): string {
     mkdirSync(join(dir, "agents", key), { recursive: true });
     writeFileSync(join(dir, "agents", key, "AGENTS.md"), `${key}, a stand-in.\n`);
   }
-  writeFileSync(join(dir, "manifest.yaml"), "protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: chief-of-staff\ntitle: Chief of staff\ndescription: Stand-in.\nagents:\n  chief-of-staff: { name: Aiden }\n  assistant: { name: Researcher }\n");
+  writeFileSync(join(dir, "manifest.yaml"), "protocol: 2\nversion: 1.0.0\ncore: ^3.0.0\nname: chief-of-staff\ntitle: Chief of staff\ndescription: Stand-in.\nagents:\n  chief-of-staff: { name: Aiden }\n  assistant: { name: Researcher }\n");
   // The shared skill the teammate kits list,.
   mkdirSync(join(root, "tasks/skills/delegate-work"), { recursive: true });
   writeFileSync(join(root, "tasks/skills/delegate-work/SKILL.md"), "---\nname: delegate-work\ndescription: Stand-in.\n---\nDelegate.\n");
-  writeFileSync(join(root, "tasks/manifest.yaml"), "protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: tasks\ntitle: Tasks\ndescription: Stand-in.\n");
+  writeFileSync(join(root, "tasks/manifest.yaml"), "protocol: 2\nversion: 1.0.0\ncore: ^3.0.0\nname: tasks\ntitle: Tasks\ndescription: Stand-in.\n");
   // The apps platform the app kit requires.
   mkdirSync(join(root, "apps-platform"), { recursive: true });
-  writeFileSync(join(root, "apps-platform/manifest.yaml"), "protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: apps-platform\ntitle: Apps\ndescription: Stand-in.\n");
+  writeFileSync(join(root, "apps-platform/manifest.yaml"), "protocol: 2\nversion: 1.0.0\ncore: ^3.0.0\nname: apps-platform\ntitle: Apps\ndescription: Stand-in.\n");
   return root;
 }
 
@@ -194,7 +194,7 @@ describe("build_kit(module)", () => {
     const git = (...a: string[]) =>
       execFileSync("git", ["-C", work, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...a], { encoding: "utf8", env }).trim();
     git("init", "-q", "-b", "main");
-    writeFileSync(join(work, "modules/mine/manifest.yaml"), "protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: mine\ntitle: M\ndescription: D.\n");
+    writeFileSync(join(work, "modules/mine/manifest.yaml"), "protocol: 2\nversion: 1.0.0\ncore: ^3.0.0\nname: mine\ntitle: M\ndescription: D.\n");
     writeFileSync(join(work, "modules/mine/notes.md"), "n\n");
     if (!extra(work, git)) {
       git("add", "-A");
@@ -238,7 +238,7 @@ describe("build_kit(module)", () => {
   test("build_kit(module) refuses a module holding a submodule instead of dropping it from the folder", async () => {
     // `git mktree` reads a list; a gitlink is mode 160000 with the submodule's commit as its object.
     const k = await instance((work, git) => {
-      writeFileSync(join(work, ".blob"), "protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: mine\ntitle: M\ndescription: D.\n");
+      writeFileSync(join(work, ".blob"), "protocol: 2\nversion: 1.0.0\ncore: ^3.0.0\nname: mine\ntitle: M\ndescription: D.\n");
       const manifest = git("hash-object", "-w", ".blob");
       const mine = mktree(work, `100644 blob ${manifest}\tmanifest.yaml\n160000 commit ${"a".repeat(40)}\tvendored\n`);
       const modules = mktree(work, `040000 tree ${mine}\tmine\n`);

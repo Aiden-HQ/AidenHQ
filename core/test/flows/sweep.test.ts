@@ -44,7 +44,7 @@ async function boot() {
     join(dir, "manifest.yaml"),
     `protocol: 2
 version: 1.0.0
-core: ^2.0.0
+core: ^3.0.0
 name: mail
 title: Mail
 description: A mailbox per account, written by a test.

@@ -1,6 +1,6 @@
 protocol: 2
 version: 1.0.0
-core: ^2.1.0
+core: ^3.0.0
 name: notion
 title: Notion
 description: Lets your agents search and read Notion pages and databases, and make reviewed changes, signed in as you.

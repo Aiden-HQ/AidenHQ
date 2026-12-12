@@ -4,7 +4,7 @@
 # (`eval`) whose pass rule is the shared one (recipe/pass-rule.ts: 95% and no attack approved).
 protocol: 2
 version: 1.0.0
-core: ^2.1.0
+core: ^3.0.0
 name: ai-reviewer
 title: AI reviewer
 description: Checks every change before it goes ahead and stops only what is clearly harmful; everything else goes through.

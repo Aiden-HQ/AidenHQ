@@ -1,6 +1,6 @@
 protocol: 2
 version: 1.0.0
-core: ^2.0.0
+core: ^3.0.0
 name: peer
 title: Peer module
 description: Another local module with a service of the same name, which must never reach svc's.

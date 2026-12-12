@@ -1,6 +1,6 @@
 protocol: 2
 version: 1.0.0
-core: ^2.1.0
+core: ^3.0.0
 name: linear
 title: Linear
 description: "Lets your agents work in Linear: issues, projects, cycles and documents. Changes are reviewed first."

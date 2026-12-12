@@ -1,6 +1,6 @@
 protocol: 2
 version: 1.0.0
-core: ^2.6.0
+core: ^3.0.0
 name: slack
 title: Slack
 description: Agents read Slack as you (search, read, drafts, reviewed sends) in every workspace you connect. With your own Slack app they can also reply in Slack, message you there and take tasks from channels.

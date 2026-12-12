@@ -1,6 +1,6 @@
 protocol: 2
 version: 1.0.0
-core: ^2.1.0
+core: ^3.0.0
 name: weekly-review
 title: Weekly review
 description: "Every Friday afternoon, your week in review: wins, open loops, and how heavy next week's calendar is."

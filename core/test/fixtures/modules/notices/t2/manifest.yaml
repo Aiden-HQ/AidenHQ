@@ -1,6 +1,6 @@
 protocol: 2
 version: 1.0.0
-core: ^2.0.0
+core: ^3.0.0
 name: t2
 title: T2
 description: The owner's second notice channel, tried only after the first fails.

@@ -1,6 +1,6 @@
 protocol: 2
 version: 1.0.0
-core: ^2.1.0
+core: ^3.0.0
 name: slack-catchup
 title: Slack catch-up
 description: Every weekday at noon, the Slack threads and direct messages you have not answered yet, most important first.

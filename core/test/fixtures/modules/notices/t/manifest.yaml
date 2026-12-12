@@ -1,6 +1,6 @@
 protocol: 2
 version: 1.0.0
-core: ^2.0.0
+core: ^3.0.0
 name: t
 title: T
 description: The restart gate's vendor connection, whose send is also the owner's first notice channel.

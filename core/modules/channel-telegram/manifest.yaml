@@ -1,6 +1,6 @@
 protocol: 2
 version: 1.0.0
-core: ^2.1.0
+core: ^3.0.0
 name: channel-telegram
 title: Chat with Aiden on Telegram
 description: "Chat with Aiden in Telegram through a bot you make with BotFather: type, send photos and files, and decide approvals with one tap. Telegram itself is optional."

@@ -1,6 +1,6 @@
 protocol: 2
 version: 1.0.0
-core: ^2.1.0
+core: ^3.0.0
 name: board
 title: Board
 description: "The screen you work from: Home, tasks, approvals and settings. Other modules add their own pages and setup steps to it. Always on."

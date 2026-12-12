@@ -32,7 +32,7 @@ function vendorModule(root: string, url: string) {
     join(root, "exmail", "manifest.yaml"),
     `protocol: 2
 version: 1.0.0
-core: ^2.0.0
+core: ^3.0.0
 name: exmail
 title: Mail
 description: A vendor MCP connection written by a test.
@@ -68,7 +68,7 @@ function receiptModule(root: string) {
     join(dir, "manifest.yaml"),
     `protocol: 2
 version: 1.0.0
-core: ^2.0.0
+core: ^3.0.0
 name: exrw
 title: Receipts
 description: A module whose own write tool runs through the executor.

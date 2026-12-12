@@ -1,6 +1,6 @@
 protocol: 2
 version: 1.0.0
-core: ^2.1.0
+core: ^3.0.0
 name: standup-draft
 title: Standup draft
 description: Every weekday morning, your standup update drafted from what you did yesterday (pull requests, tickets, Slack threads), ready to paste.

@@ -1,6 +1,6 @@
 protocol: 2
 version: 1.0.0
-core: ^2.1.0
+core: ^3.0.0
 name: one-on-one-prep
 title: 1:1 prep
 description: "Every Monday morning, a short prep for each 1:1 this week: what you owe them, what they owe you, and what you last talked about."

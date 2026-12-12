@@ -3,7 +3,7 @@
 # takes each fix as work in its computer. Merges and PR facts are the code host's tools (src/codehost.ts).
 protocol: 2
 version: 1.0.0
-core: ^2.6.0
+core: ^3.0.0
 name: ship
 title: Ship
 description: "Takes each pull request on the repositories you add from open to merged: fixes red checks and review findings, re-runs CI, merges once checks pass and nudges or closes quiet contributor PRs."

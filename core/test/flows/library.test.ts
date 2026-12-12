@@ -33,20 +33,20 @@ test("a skill, the skill list and a routine make a manifest the module checks ac
   // A second change builds on the first: the list drops one skill, the routine goes.
   const next = applyLibrary(built.files, caller, args([{ kind: "skills", remove: ["library.owner-taste"] }, { kind: "routine_def", key: "taste-review", delete: true }]));
   if ("kind" in next) throw new Error(next.why);
-  expect(Bun.YAML.parse(next.files["manifest.yaml"] ?? "")).toEqual({ protocol: 2, version: "1.0.0", core: "^2.0.0", name: "library", title: "Library", description: "The agents' own skills and routines.", requires: ["design"] });
+  expect(Bun.YAML.parse(next.files["manifest.yaml"] ?? "")).toEqual({ protocol: 2, version: "1.0.0", core: "^3.0.0", name: "library", title: "Library", description: "The agents' own skills and routines.", requires: ["design"] });
 });
 
 test("a library an older kernel wrote (a module API range this one refuses) takes this kernel's header on its next change", () => {
   const stale = { "manifest.yaml": "protocol: 2\nversion: 1.0.0\ncore: ^1.0.0\nname: library\ntitle: library\ndescription: The agents' own skills.\n", "skills/owner-taste/SKILL.md": SKILL };
-  expect(proposalRefusal({ name: "library", base: "a".repeat(40), files: stale, plan: "p" })?.why).toContain("set `core: ^2.0.0`");
+  expect(proposalRefusal({ name: "library", base: "a".repeat(40), files: stale, plan: "p" })?.why).toContain("set `core: ^3.0.0`");
   const built = applyLibrary(stale, caller, args([{ kind: "skills", add: ["library.owner-taste"] }]));
   if ("kind" in built) throw new Error(built.why);
-  expect(Bun.YAML.parse(built.files["manifest.yaml"] ?? "")).toMatchObject({ core: "^2.0.0", title: "library", agent_skills: { "ui-reviewer": ["library.owner-taste"] } });
+  expect(Bun.YAML.parse(built.files["manifest.yaml"] ?? "")).toMatchObject({ core: "^3.0.0", title: "library", agent_skills: { "ui-reviewer": ["library.owner-taste"] } });
   expect(proposalRefusal({ name: "library", base: "a".repeat(40), files: built.files, plan: built.plan })).toBeUndefined();
   // A version and a range that still fit this kernel are the library's own and stay.
-  const kept = applyLibrary({ ...stale, "manifest.yaml": stale["manifest.yaml"].replace("version: 1.0.0", "version: 1.4.0").replace("core: ^1.0.0", "core: ^2.0.0 || ^3.0.0") }, caller, args([{ kind: "skills", add: ["library.owner-taste"] }]));
+  const kept = applyLibrary({ ...stale, "manifest.yaml": stale["manifest.yaml"].replace("version: 1.0.0", "version: 1.4.0").replace("core: ^1.0.0", "core: ^3.0.0 || ^4.0.0") }, caller, args([{ kind: "skills", add: ["library.owner-taste"] }]));
   if ("kind" in kept) throw new Error(kept.why);
-  expect(Bun.YAML.parse(kept.files["manifest.yaml"] ?? "")).toMatchObject({ version: "1.4.0", core: "^2.0.0 || ^3.0.0" });
+  expect(Bun.YAML.parse(kept.files["manifest.yaml"] ?? "")).toMatchObject({ version: "1.4.0", core: "^3.0.0 || ^4.0.0" });
   // A prerelease version is the library's own; a range for a newer major stays, so the change is refused saying so.
   const newer = applyLibrary({ ...stale, "manifest.yaml": stale["manifest.yaml"].replace("version: 1.0.0", "version: 1.4.0-beta.1").replace("core: ^1.0.0", "core: ^3.0.0") }, caller, args([{ kind: "skills", add: ["library.owner-taste"] }]));
   if ("kind" in newer) throw new Error(newer.why);
@@ -87,7 +87,7 @@ test("only the caller's own key, a skill the library has and a valid skill file 
 test("a routine the caller's own module declares is edited there, not duplicated in the library", () => {
   // The seeded "Improve <name>": the agent's local module `design` declares `<key>-improve_note`, so the change targets it.
   const caller = { key: "ui-reviewer", module: "design" };
-  const designManifest = "protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: design\ntitle: Design\ndescription: Design module\nagents:\n  ui-reviewer: { name: UI Reviewer, description: d }\nroutines:\n  ui-reviewer-improve_note: { title: Improve UI Reviewer, agent: ui-reviewer, description: d, schedules: [{ schedule: '0 9 * * 1' }] }\n";
+  const designManifest = "protocol: 2\nversion: 1.0.0\ncore: ^3.0.0\nname: design\ntitle: Design\ndescription: Design module\nagents:\n  ui-reviewer: { name: UI Reviewer, description: d }\nroutines:\n  ui-reviewer-improve_note: { title: Improve UI Reviewer, agent: ui-reviewer, description: d, schedules: [{ schedule: '0 9 * * 1' }] }\n";
   expect(routineModule(caller, "improve_note", designManifest)).toBe("design");
   // A key the module does not declare is a new library routine.
   expect(routineModule(caller, "improve", designManifest)).toBe("library");
@@ -119,7 +119,7 @@ test("a library manifest written before manifests named their version gets the h
   const old = { "manifest.yaml": "protocol: 2\nname: library\ntitle: Library\ndescription: The agents' own skills and routines.\n" };
   const next = applyLibrary(old, caller, args([{ kind: "skill", name: "owner-taste", text: SKILL }]));
   if ("kind" in next) throw new Error(next.why);
-  expect(Bun.YAML.parse(next.files["manifest.yaml"] ?? "")).toMatchObject({ protocol: 2, version: "1.0.0", core: "^2.0.0", name: "library" });
+  expect(Bun.YAML.parse(next.files["manifest.yaml"] ?? "")).toMatchObject({ protocol: 2, version: "1.0.0", core: "^3.0.0", name: "library" });
   expect(proposalRefusal({ name: "library", base: "a".repeat(40), files: next.files, plan: next.plan })).toBeUndefined();
 });
 
@@ -238,7 +238,7 @@ test("a library an older kernel wrote is fixed by the next library change, which
   await until("the library change", async () => (got.r ? true : undefined), 30_000);
   expect(got.r?.kind).toBe("ok");
   const manifest = Bun.YAML.parse(await git(r.dir, "--git-dir", r.inst, "show", "main:modules/library/manifest.yaml")) as Record<string, unknown>;
-  expect(manifest).toMatchObject({ core: "^2.0.0", agent_skills: { "fleet-steward": ["library.owner-taste"] } });
+  expect(manifest).toMatchObject({ core: "^3.0.0", agent_skills: { "fleet-steward": ["library.owner-taste"] } });
 }, 60_000);
 
 test("two git caches over one directory never fetch the same repository together", async () => {
@@ -254,7 +254,7 @@ test("a pin change refuses a binary diff: the review reads text only", () => {
   expect(changeRefusal({ cut: false, diff: "--- a/x\n+++ b/x\n+text\n", declared: new Set() })).toBeUndefined();
 });
 
-const MANIFEST = "protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: notes\ntitle: Notes\ndescription: The agents' notes.\nagents:\n  scribe: { name: Scribe, description: Keeps the notes. }\n";
+const MANIFEST = "protocol: 2\nversion: 1.0.0\ncore: ^3.0.0\nname: notes\ntitle: Notes\ndescription: The agents' notes.\nagents:\n  scribe: { name: Scribe, description: Keeps the notes. }\n";
 const NOTE_SKILL = (body: string) => `---\nname: tidy\ndescription: How notes are kept.\n---\n${body}\n`;
 
 test("a direct commit to a loaded local module is a fleet task until the Steward's reviewed pin, whose review reads that commit's diff, catches up", async () => {

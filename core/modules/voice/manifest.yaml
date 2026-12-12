@@ -1,6 +1,6 @@
 protocol: 2
 version: 1.0.0
-core: ^2.1.0
+core: ^3.0.0
 name: voice
 title: Voice notes
 description: "Talk to Aiden on Telegram: your voice notes are turned into text on this server and the audio never leaves it. Nothing to set up: it starts when the Telegram bot is connected and stops when it is not. Needs about 2 GB of memory and 8 GB of disk."

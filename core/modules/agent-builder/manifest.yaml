@@ -1,6 +1,6 @@
 protocol: 2
 version: 1.0.0
-core: ^2.1.0
+core: ^3.0.0
 name: agent-builder
 title: Agent Architect
 description: Designs, builds and improves your agents, and starts each new one from a ready-made template.

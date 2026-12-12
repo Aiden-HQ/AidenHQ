@@ -1,6 +1,6 @@
 protocol: 2
 version: 1.0.0
-core: ^2.1.0
+core: ^3.0.0
 name: jira
 title: Jira and Confluence
 description: Lets your agents work in Jira and Confluence, signed in as you with the access you choose.

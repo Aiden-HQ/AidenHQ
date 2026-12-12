@@ -1,6 +1,6 @@
 protocol: 2
 version: 1.0.0
-core: ^2.1.0
+core: ^3.0.0
 name: glean
 title: Glean
 description: "Lets your agents search your organisation's Glean: documents, people and meetings. Changes are reviewed first."

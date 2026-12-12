@@ -1719,9 +1719,6 @@
           "entry": {
             "type": "string"
           },
-          "editable": {
-            "type": "boolean"
-          },
           "writers": {
             "type": "array",
             "items": {
@@ -1808,9 +1805,6 @@
                 "type": "boolean"
               },
               "also_loopback": {
-                "type": "boolean"
-              },
-              "https_only": {
                 "type": "boolean"
               },
               "loopback_only": {
@@ -2508,22 +2502,6 @@
                 ],
                 "additionalProperties": false
               }
-            ]
-          },
-          "wake": {
-            "type": "string"
-          },
-          "when": {
-            "type": "object",
-            "propertyNames": {
-              "type": "string"
-            },
-            "additionalProperties": {}
-          },
-          "webhook": {
-            "type": [
-              "boolean",
-              "string"
             ]
           },
           "uses": {
@@ -4012,5 +3990,5 @@
     "description"
   ],
   "additionalProperties": false,
-  "title": "AidenHQ module manifest (module API 2.11.0)"
+  "title": "AidenHQ module manifest (module API 3.0.0)"
 }

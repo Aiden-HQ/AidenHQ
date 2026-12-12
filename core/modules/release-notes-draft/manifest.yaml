@@ -1,6 +1,6 @@
 protocol: 2
 version: 1.0.0
-core: ^2.1.0
+core: ^3.0.0
 name: release-notes-draft
 title: Release notes draft
 description: Every Friday afternoon, release notes drafted from the pull requests merged since your last release.

@@ -56,7 +56,7 @@ async function pinnedShare(manifest: string) {
 }
 
 test("share.export answers a pinned local module whose files are the pinned ones", async () => {
-  const { w, fns, sha } = await pinnedShare("protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: kit\ntitle: Kit\ndescription: A test module.\nagents:\n  kit-bot: { name: Kit Bot }\n");
+  const { w, fns, sha } = await pinnedShare("protocol: 2\nversion: 1.0.0\ncore: ^3.0.0\nname: kit\ntitle: Kit\ndescription: A test module.\nagents:\n  kit-bot: { name: Kit Bot }\n");
   const out = (await fns.get("share.export")?.run(undefined as never, { module: "kit" })) as { files: { path: string }[]; sha: string; findings?: unknown };
   expect(out.findings).toBeUndefined();
   expect(out.sha).toBe(sha);

@@ -1,6 +1,6 @@
 protocol: 2
 version: 1.0.0
-core: ^2.6.0
+core: ^3.0.0
 name: maintainer
 title: Maintainer
 description: "Looks after the GitHub repositories you list: checks each issue labelled for a fix, hands it to an engineer and follows it to a merged pull request. Only what needs your authority waits for your answer."

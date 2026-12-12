@@ -1,6 +1,6 @@
 protocol: 2
 version: 1.1.0
-core: ^2.1.0
+core: ^3.0.0
 name: pr-digest
 replaces: [stale-pr-nudge]
 title: Pull request digest

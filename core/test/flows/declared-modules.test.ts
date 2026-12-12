@@ -165,8 +165,8 @@ test("board points accept their contributors", async () => {
   const board = h.host.registry.modules.get("board");
   if (!board) throw new Error("board did not load");
   const dir = mkdtempSync(join(tmpdir(), "ahq-contrib-"));
-  writeFileSync(join(dir, "manifest.yaml"), "protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: contrib\ntitle: Contributor\ndescription: Board contributions of every kind.\n");
-  const result = await h.host.publish({ ...board, name: "contrib", dir, digest: "contrib", manifest: { protocol: 2, version: "1.0.0", core: "^2.0.0", name: "contrib", title: "Contributor", description: "Board contributions of every kind.", contributes } });
+  writeFileSync(join(dir, "manifest.yaml"), "protocol: 2\nversion: 1.0.0\ncore: ^3.0.0\nname: contrib\ntitle: Contributor\ndescription: Board contributions of every kind.\n");
+  const result = await h.host.publish({ ...board, name: "contrib", dir, digest: "contrib", manifest: { protocol: 2, version: "1.0.0", core: "^3.0.0", name: "contrib", title: "Contributor", description: "Board contributions of every kind.", contributes } });
   expect(result).toEqual({ ok: true });
   const rows = await h.q("select point, count(*)::int as n from core.module_contributions where contributor = 'contrib' group by point order by point");
   expect(rows).toEqual(Object.entries(contributes).sort(([a], [b]) => a.localeCompare(b)).map(([point, list]) => ({ point, n: list.length })));

@@ -4,7 +4,7 @@ import { consentOf } from "../../src/modhost/index.ts";
 
 // The consent is read from a manifest the loader accepts as third-party, as the marketplace listing reads it.
 const manifest = (over: Record<string, unknown>) => {
-  const r = parseManifest({ protocol: 2, version: "1.0.0", core: "^2.0.0", name: "gadget", title: "Gadget", description: "A test module.", ...over }, "third-party");
+  const r = parseManifest({ protocol: 2, version: "1.0.0", core: "^3.0.0", name: "gadget", title: "Gadget", description: "A test module.", ...over }, "third-party");
   if (!r.ok) throw new Error(r.errors.join("\n"));
   return r.manifest;
 };

@@ -13,7 +13,7 @@ const conn = (over: Record<string, unknown> = {}) => ({
 const base = (over: Record<string, unknown> = {}) => ({
   protocol: 2,
   version: "1.0.0",
-  core: "^2.0.0",
+  core: "^3.0.0",
   name: "demo",
   title: "Demo",
   description: "A demo module",
@@ -391,12 +391,13 @@ describe("the public module contract", () => {
     for (const version of ["1.2.3+build.7", "2.0.0-rc.1"]) expect(errorsOf(base({ version }))).toEqual([]);
     for (const core of ["1.0.0", ">=1.0.0", "^1.0", "~1.0.0"]) expect(errorsOf(base({ core })).join()).toContain("caret range");
     // A module made for another major is told so, before the strict parse can call its newer keys unknown.
-    const later = errorsOf(base({ core: "^3.0.0", a_key_from_api_3: true }));
-    expect(later).toEqual([`core: this module works with module API ^3.0.0, and this AidenHQ provides ${MODULE_API}: update AidenHQ, or use a version of the module made for module API ${MODULE_API}`]);
+    const later = errorsOf(base({ core: "^4.0.0", a_key_from_api_4: true }));
+    expect(later).toEqual([`core: this module works with module API ^4.0.0, and this AidenHQ provides ${MODULE_API}: update AidenHQ, or use a version of the module made for module API ${MODULE_API}`]);
     // A module made for an older major is told what changed, since there is no shim.
-    const older = errorsOf(base({ core: "^1.2.0" }));
-    expect(older).toEqual([`core: this module works with module API ^1.2.0, and this AidenHQ provides ${MODULE_API} (module API 2 changed: parseFeed is now splitFeed, and a source passes the records it could not read as Page.invalid): once the module works with module API 2, set \`core: ^2.0.0\` in its manifest.yaml, or use a version of it made for module API 2`]);
-    expect(errorsOf(base({ core: `^${MODULE_API} || ^3.0.0` }))).toEqual([]);
+    const older = errorsOf(base({ core: "^2.4.0", wake: "live" })).join();
+    expect(older).toContain(`core: this module works with module API ^2.4.0, and this AidenHQ provides ${MODULE_API} (module API 3 changed: manifests changed shape (run \`bun core/scripts/codemod-api3.ts <module dir>\``);
+    expect(older).toContain("set `core: ^3.0.0` in its manifest.yaml");
+    expect(errorsOf(base({ core: `^${MODULE_API} || ^4.0.0` }))).toEqual([]);
   });
   test("a caret range covers its major from its minimum version", () => {
     expect(coreCovers("^1.0.0", "1.4.2")).toBe(true);

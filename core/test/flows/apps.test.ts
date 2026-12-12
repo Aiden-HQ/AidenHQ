@@ -200,7 +200,7 @@ test("an app name belongs to the module that declared it first", async () => {
 }, 60_000);
 
 test("the apps schema refuses what a manifest may not declare", () => {
-  const base = { protocol: 2, version: "1.0.0", core: "^2.0.0", name: "m", title: "M", description: "A module." };
+  const base = { protocol: 2, version: "1.0.0", core: "^3.0.0", name: "m", title: "M", description: "A module." };
   const errors = (apps: unknown[], tier: "local" | "third-party" = "local") => {
     const r = parseManifest({ ...base, apps }, tier);
     return r.ok ? [] : r.errors;
