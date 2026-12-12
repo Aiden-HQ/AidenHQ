@@ -2,21 +2,15 @@ import { expect, spyOn, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, statfsSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { buildCacheCeilingGb, CommandFailed, dockerHost, hostSetup, mergeDaemon, Paths, reason, type Exec } from "../../src/updater/index.ts";
+import { dockerHost, Paths } from "../../src/updater/index.ts";
+
+type Exec = NonNullable<Parameters<typeof dockerHost>[0]["exec"]>;
 
 const RUNSC = "/usr/bin/runsc";
 const diskBytes = (path: string) => {
   const f = statfsSync(path);
   return f.blocks * f.bsize;
 };
-
-test("runsc gets --overlay2=none and every other key survives", () => {
-  const out = JSON.parse(mergeDaemon('{"live-restore": true, "runtimes": {"other": {"path": "/x"}, "runsc": {"path": "/old", "extra": 1}}}', RUNSC));
-  expect(out["live-restore"]).toBe(true);
-  expect(out.runtimes.other).toEqual({ path: "/x" });
-  expect(out.runtimes.runsc).toEqual({ path: RUNSC, extra: 1, runtimeArgs: ["--overlay2=none"] });
-  expect(JSON.parse(mergeDaemon("", RUNSC)).runtimes.runsc.runtimeArgs).toEqual(["--overlay2=none"]);
-});
 
 test("a failed reload puts the old file back, so the next call reloads again", async () => {
   const dir = mkdtempSync(join(tmpdir(), "ahq-daemon-"));
@@ -34,12 +28,12 @@ test("a failed reload puts the old file back, so the next call reloads again", a
 test("the host writes the merge, reloads docker once, and does nothing when converged", async () => {
   const dir = mkdtempSync(join(tmpdir(), "ahq-daemon-"));
   const daemonFile = join(dir, "daemon.json");
-  writeFileSync(daemonFile, '{"log-driver": "local"}');
+  writeFileSync(daemonFile, '{"log-driver": "local", "live-restore": true, "runtimes": {"other": {"path": "/x"}, "runsc": {"path": "/old", "extra": 1}}}');
   const calls: string[] = [];
   const exec: Exec = async (argv) => (calls.push(argv.join(" ")), { code: 0, out: "", err: "" });
   const host = dockerHost({ packages: async () => undefined, paths: { ...Paths, opt: dir }, exec, pullBackoff: async () => undefined, daemonFile, state: async () => ({ exposure: { mode: "local", lan: false }, launcher: false }), verifyRoute: async () => ({ ok: true }), selfReplace: async () => undefined, drain: async () => undefined, busy: async () => 0 });
   expect(await host.applyDaemonConfig(RUNSC)).toBe(true);
-  expect(JSON.parse(readFileSync(daemonFile, "utf8"))).toMatchObject({ "log-driver": "local", runtimes: { runsc: { path: RUNSC, runtimeArgs: ["--overlay2=none"] } } });
+  expect(JSON.parse(readFileSync(daemonFile, "utf8"))).toMatchObject({ "log-driver": "local", "live-restore": true, runtimes: { other: { path: "/x" }, runsc: { path: RUNSC, extra: 1, runtimeArgs: ["--overlay2=none"] } } });
   expect(await host.applyDaemonConfig(RUNSC)).toBe(false);
   expect(calls).toEqual(["systemctl reload docker"]);
 });
@@ -80,32 +74,45 @@ test("a failed docker pull keeps the end of its output, marked as truncated, and
   const exec: Exec = async () => ({ code: 1, out: "", err: `${progress} EACCES: provisioning the vault files` });
   const host = dockerHost({ packages: async () => undefined, paths: { ...Paths, opt: dir }, exec, pullBackoff: async () => undefined, daemonFile: join(dir, "daemon.json"), state: async () => ({ exposure: { mode: "local", lan: false }, launcher: false }), verifyRoute: async () => ({ ok: true }), selfReplace: async () => undefined, drain: async () => undefined, busy: async () => 0 });
   const error = await host.pull(["ghcr.io/aiden-hq/aidenhq:x"]).then(() => null, (e: unknown) => e);
-  expect(error).toBeInstanceOf(CommandFailed);
-  if (!(error instanceof CommandFailed)) throw new Error("pull did not fail with CommandFailed");
+  if (!(error instanceof Error) || !("detail" in error) || typeof error.detail !== "function") throw new Error("pull did not fail with a CommandFailed");
+  const detail = (error.detail as () => string).bind(error);
   const message = error.message;
   expect(message).toContain("pulling ghcr.io/aiden-hq/aidenhq:x failed (exit 1):");
   expect(message).toContain("EACCES: provisioning the vault files");
   expect(message.startsWith("pulling") && message.includes("…")).toBe(true);
   expect(message).not.toContain("Pulling fs layer:xxxxx");
-  expect(error.detail()).toContain("Pulling fs layer:");
-  expect(error.detail()).toContain("stderr:");
-  expect(error.detail().length).toBeGreaterThan(message.length);
+  expect(detail()).toContain("Pulling fs layer:");
+  expect(detail()).toContain("stderr:");
+  expect(detail().length).toBeGreaterThan(message.length);
 });
 
-test("a failed check's reason names the failing check from stdout's end, after the log on stderr", () => {
+// A failing step's message ends with the output's useful tail (`reason`): shown here through a failed pull.
+const failureOf = async (r: { err: string; out: string }) => {
+  const dir = mkdtempSync(join(tmpdir(), "ahq-reason-"));
+  const host = dockerHost({ packages: async () => undefined, paths: { ...Paths, opt: dir }, exec: async () => ({ code: 1, ...r }), pullBackoff: async () => undefined, daemonFile: join(dir, "daemon.json"), state: async () => ({ exposure: { mode: "local", lan: false }, launcher: false }), verifyRoute: async () => ({ ok: true }), selfReplace: async () => undefined, drain: async () => undefined, busy: async () => 0 });
+  const quiet = spyOn(console, "error").mockImplementation(() => undefined);
+  try {
+    const e = await host.pull(["ghcr.io/aiden-hq/aidenhq:x"]).then(() => null, (x: unknown) => x);
+    return (e instanceof Error ? e.message : "").replace(/^pulling \S+ failed \(exit 1\): /, "");
+  } finally {
+    quiet.mockRestore();
+  }
+};
+
+test("a failed step's reason names the failing check from stdout's end, after the log on stderr", async () => {
   // As `aidenhq verify` fails: a vault line on stderr, the whole report on stdout, then its failed checks.
   const checks = ["workspace", "people", "tasks", "connections", "apps", "schedules", "memory", "routines"].map((name) => ({ name, ok: name !== "tasks", detail: name === "tasks" ? "12 tasks missing: T-1, T-2" : "ok" }));
   const out = `${JSON.stringify({ ok: false, checks: [...checks, ...checks] })}\nfailed: tasks: 12 tasks missing: T-1, T-2\n`;
-  const why = reason({ err: "vault: opened 41 secrets from /var/lib/aidenhq/vault\n", out });
+  const why = await failureOf({ err: "vault: opened 41 secrets from /var/lib/aidenhq/vault\n", out });
   expect(why).toStartWith("vault: opened 41 secrets");
   expect(why).toEndWith("failed: tasks: 12 tasks missing: T-1, T-2");
   expect(why.length).toBeLessThanOrEqual(410);
   // pg_restore's echoed statement never pushes its error out of the tail.
-  expect(reason({ err: `pg_restore: error: could not execute query: ERROR: relation "t" already exists\nCommand was: CREATE TABLE t (\n${"  c text,\n".repeat(80)});\n`, out: "" })).toBe('pg_restore: error: could not execute query: ERROR: relation "t" already exists');
+  expect(await failureOf({ err: `pg_restore: error: could not execute query: ERROR: relation "t" already exists\nCommand was: CREATE TABLE t (\n${"  c text,\n".repeat(80)});\n`, out: "" })).toBe('pg_restore: error: could not execute query: ERROR: relation "t" already exists');
   // A trace ending in a newline still loses its frames, so its message stays.
-  expect(reason({ err: `Error: vault is sealed\n${"    at open (/app/vault.ts:1:2)\n".repeat(30)}`, out: "" })).toBe("Error: vault is sealed");
+  expect(await failureOf({ err: `Error: vault is sealed\n${"    at open (/app/vault.ts:1:2)\n".repeat(30)}`, out: "" })).toBe("Error: vault is sealed");
   // One stream alone keeps its end; Docker's warnings never take the room.
-  expect(reason({ err: 'time="x" level=warning msg="orphan"\n'.repeat(20) + "Error: port is already allocated", out: "" })).toBe("Error: port is already allocated");
+  expect(await failureOf({ err: 'time="x" level=warning msg="orphan"\n'.repeat(20) + "Error: port is already allocated", out: "" })).toBe("Error: port is already allocated");
 });
 
 test("a digest-pinned image the host holds is not pulled; a missing one and a tagged one are", async () => {

@@ -56,6 +56,8 @@ export async function hostWorld(
       runDir,
       vault: v.vault,
       livenessMs: o.livenessMs ?? 30_000,
+      // A device sign-in asks the vendor again at once (the fake vendor names a one-second interval).
+      deviceWaitMs: () => 10,
       ...(o.sandbox ? { sandbox: o.sandbox } : {}),
       ...(o.net ? { net: o.net } : {}),
       ...(o.instance ? { instance: o.instance } : {}),

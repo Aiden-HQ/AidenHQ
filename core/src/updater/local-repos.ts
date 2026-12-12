@@ -8,11 +8,11 @@ import { failure, writeWhole, type Exec } from "./host.ts";
 
 export const LOCAL_REPOS_FILE = "codehost-local.tar";
 /** Beside the archive: the sha256 of the dump it was made with (the record's), so a dump replaced since never pairs with it. */
-export const LOCAL_REPOS_FOR = "codehost-local.tar.for";
+const LOCAL_REPOS_FOR = "codehost-local.tar.for";
 
 // Each repo is mirror-cloned (git reads its refs, then the objects they name: a push or a gc running meanwhile cannot leave a ref
 // without its object) and the clones are tarred. `$1` the repos, `$2` the folder the tar goes to; the staging folder is removed.
-export const SNAPSHOT_SH = `set -eu
+const SNAPSHOT_SH = `set -eu
 stage="$2/.codehost-stage"
 trap 'rm -rf "$stage" "$2/${LOCAL_REPOS_FILE}.partial"' EXIT
 rm -rf "$stage"; mkdir "$stage"
@@ -30,7 +30,7 @@ mv "$2/${LOCAL_REPOS_FILE}.partial" "$2/${LOCAL_REPOS_FILE}"
 
 // The repos in the tar replace the same-named ones here, each checked whole (every ref's objects present) before the kernel can see
 // it, then handed to the kernel's user. A rerun after a failure starts over. `$1` the tar, `$2` the repos, `$3` the kernel's owner (uid:gid).
-export const RESTORE_SH = `set -eu
+const RESTORE_SH = `set -eu
 tmp="$2/.restore-stage"
 trap 'rm -rf "$tmp"' EXIT
 rm -rf "$tmp"; mkdir "$tmp"

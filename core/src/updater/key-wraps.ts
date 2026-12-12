@@ -74,12 +74,12 @@ export function keyWraps(exec: Exec, compose: string[], paths: Pick<Paths, "run"
 
 /** The owner's password or recovery code: with `--password-stdin`, stdin raw to EOF (a password may hold a newline), else typed on
  *  the terminal with echo off. Bounded as the board bounds a password. */
-export async function askSecret(what: string, fromStdin: boolean): Promise<string> {
+export async function askSecret(what: string, fromStdin: boolean, stdin: AsyncIterable<Uint8Array> = Bun.stdin.stream()): Promise<string> {
   let text = "";
   if (fromStdin) {
     const chunks: Uint8Array[] = [];
     let size = 0;
-    for await (const c of Bun.stdin.stream()) {
+    for await (const c of stdin) {
       size += c.length;
       if (size > 4 * MAX_PASSWORD) throw new Error(`the ${what} on stdin is longer than ${MAX_PASSWORD} characters`);
       chunks.push(c);

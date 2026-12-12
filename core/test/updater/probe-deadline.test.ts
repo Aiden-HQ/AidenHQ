@@ -2,7 +2,10 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Paths, dockerHost, type DockerHostOpts, type Exec } from "../../src/updater/index.ts";
+import { Paths, dockerHost } from "../../src/updater/index.ts";
+
+type DockerHostOpts = Parameters<typeof dockerHost>[0];
+type Exec = NonNullable<DockerHostOpts["exec"]>;
 
 const opts = (o: Partial<DockerHostOpts>): DockerHostOpts => {
   const dir = mkdtempSync(join(tmpdir(), "probe-"));
