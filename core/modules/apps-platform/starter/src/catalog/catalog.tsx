@@ -48,7 +48,7 @@ import { MoreBlocks, MoreComponents, PresetGallery, PRESETS, ShellGallery, Varia
 // ?mode= pick the theme (the pickers set them), so `ui-review capture <dev url> --paths "/catalog.html?palette=neutral,/catalog.html?palette=crisp"` covers any
 // palette or preset. Nothing here is required: apps import what they need.
 
-const PALETTES = ["neutral", "warm", "contrast", "data", ...PRESETS.map(([id]) => id)] as const
+const PALETTES = ["neutral", ...PRESETS.map(([id]) => id)] as const
 
 export function CatalogPage() {
   const url = useUrlState()

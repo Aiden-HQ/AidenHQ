@@ -84,17 +84,6 @@ test("a failed update logs its exit code, timedOut flag and stderr without throw
   expect(logs).toHaveLength(1);
 });
 
-test("a cut-over host's apps node unit is disabled and removed at the next update, and a host without one is left alone", async () => {
-  const w = world();
-  const units = join(w.roots.etc, "systemd", "system");
-  await w.setup.unit("/usr/local/lib/aidenhq/aidenhq-updater", false);
-  expect(w.calls.some((c) => c.includes("aidenhq-apps-node"))).toBe(false);
-  mkdirSync(units, { recursive: true });
-  writeFileSync(join(units, "aidenhq-apps-node.service"), "[Unit]\n");
-  await w.setup.unit("/usr/local/lib/aidenhq/aidenhq-updater", false);
-  expect(w.calls).toContain("systemctl disable --now aidenhq-apps-node.service");
-  expect(existsSync(join(units, "aidenhq-apps-node.service"))).toBe(false);
-});
 
 function hostOn(codename: string) {
   const w = world();

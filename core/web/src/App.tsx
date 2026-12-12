@@ -227,7 +227,7 @@ function Frame({ route, view, page, closeOverlay }: { route: Route; view: View; 
         />
       )}
       <div className="app-row">
-      {!mobile && route.kind !== "teammate" && <SubNav view={view} onNav={nav} pages={pages} page={route.kind === "page" ? route.id : undefined} />}
+      {!mobile && <SubNav view={view} onNav={nav} pages={pages} page={route.kind === "page" ? route.id : undefined} />}
       <div className="app-main">
       {mobile && (
         <header className="topbar" hidden={fullPhone}>

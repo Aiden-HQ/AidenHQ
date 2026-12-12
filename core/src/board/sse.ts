@@ -29,7 +29,8 @@ export function boardEventOf(kind: string, task?: string | null, chatTasks?: Rea
   // A source that fell behind or was repaired changes the Connections page's warehouse sources.
   if (kind === "source.resync_needed" || kind === "source.resynced" || kind === "source.replayed") names.push("connections");
   if (is("setup")) names.push("setup", "home");
-  if (kind === "settings.changed") names.push("settings");
+  // A host-applied setting settles later, on the updater's answer: the Settings page waits on `settings.applied`.
+  if (kind === "settings.changed" || kind === "settings.applied") names.push("settings");
   // Home's Since digest lists the owner's notices; its Today card is the board's own calendar slot (`board.today`).
   if (kind === "notice.owner" || kind === "board.today") names.push("home");
   // Settings' Updates row (the running release, the updater's last error) changes with a release that settled or a problem an update found.

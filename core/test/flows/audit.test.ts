@@ -131,7 +131,7 @@ test("one event each for a decision, a setting, a comment, accounts, connections
   await call(routes, "POST", "/api/people/:id", { disabled: true }, { id: String(member?.id) });
   await call(routes, "POST", "/api/people/:id", { disabled: false }, { id: String(member?.id) });
   // Connections: a module sign-in connects and disconnects; an added one is saved and removed.
-  await call(routes, "POST", "/api/connections/:id/connect", { returnTo: "/settings/connections" }, { id: "vendor" });
+  await call(routes, "POST", "/api/connections/:id/connect", { returnTo: "/connections" }, { id: "vendor" });
   await call(routes, "POST", "/api/connections/:id/disconnect", { account: "work" }, { id: "vendor" });
   await call(routes, "POST", "/api/connections/added", { name: "acme_api", label: "Acme", kind: "mcp", url: "https://acme.example.com/mcp", auth: { mode: "none" }, tools: [] });
   await call(routes, "POST", "/api/connections/added/:name/remove", { revision: 1 }, { name: "acme_api" });

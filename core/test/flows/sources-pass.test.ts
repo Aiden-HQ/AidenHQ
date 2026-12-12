@@ -803,7 +803,7 @@ test("consecutive authorization refusals back off into one needs-authorization s
     expect((await s.scope()).state).toBe("live");
     // The second refusal named no page: the kernel fills the board's Connect dialog for the connection. It is stored so the
     // run can reach the bound, but the scope still polls at its cadence and the fleet read does not surface it yet.
-    expect((await s.scope()).auth).toMatchObject({ cause: "expired", message: "Bad credentials", url: "https://board.example/#/settings/connections?connect=test", fails: 2 });
+    expect((await s.scope()).auth).toMatchObject({ cause: "expired", message: "Bad credentials", url: "https://board.example/#/connections?connect=test", fails: 2 });
     expect(new Date((await s.scope()).next_at).getTime() - s.now().getTime()).toBeLessThan(2 * MIN);
     // The third refusal in a row (no good pass between) stops the normal cadence and exposes one waiting state, carrying
     // GitHub's own words and the page that fixes it.
@@ -965,7 +965,7 @@ test("a replay on a scope in an authorization wait owes the range and clears the
     const from = new Date(s.now().getTime() - 2 * HOUR).toISOString();
     v.add("c1", "old", s.now().getTime() - HOUR);
     await s.w.q(
-      `update core.source_scopes set auth = '{"cause":"expired","message":"Bad credentials","url":"https://board.example/#/settings/connections?connect=test","fails":3,"walk":"live"}', fails = 3 where scope = 'c1'`,
+      `update core.source_scopes set auth = '{"cause":"expired","message":"Bad credentials","url":"https://board.example/#/connections?connect=test","fails":3,"walk":"live"}', fails = 3 where scope = 'c1'`,
     );
     // A replay is not the owner's reset of the wait: it owes the range.
     expect(await s.api.replayScope(s.w.ws, "test", "acct", "c1", from)).toMatchObject({ from });

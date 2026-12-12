@@ -72,6 +72,8 @@ test("saving auto_update off through the revision API pushes the host config onc
   // The updater's last result is what a restarted kernel reconciles from.
   expect((await p.client.status()).config).toMatchObject({ revision: applied[0]?.revision, state: "applied" });
   await until("the revision to settle", async () => (await w?.q("select host_state from core.revisions where id = $1", [applied[0]?.revision]))?.[0]?.host_state === "applied" || undefined);
+  // The Settings page learns it settled from the log, not by polling the updater.
+  expect((await w.q("select body from events.log where workspace_id = $1 and kind = 'settings.applied'", [w.ws])).map((e) => e.body)).toEqual([{ revision: applied[0]?.revision, state: "applied" }]);
 }, 30_000);
 
 function loop(p: ReturnType<typeof pair>, o: { deployed?: Deployed[]; auto?: boolean; platform?: boolean; now?: string; verdict?: "approve" | "reject"; failOpen?: boolean; refused?: { release: string; manifestSha256: string; kernel: string }; order?: string[] } = {}, shared = new Set<string>()) {
@@ -329,7 +331,7 @@ test("a manual release is never run by the loop, and Update now still says it ne
 test("the client reads the updater's refusal of an update it does not start", async () => {
   const p = pair();
   const client: FullClient = p.client;
-  const r = await client.update({ release: "core-2099.1.1", review: { manifest_sha256: SHA, verdict: "approved" } });
+  const r = await client.update({ release: "core-2099.1.1", nightly: false, review: { manifest_sha256: SHA, verdict: "approved" } });
   expect(r).toEqual({ refused: "no such release" });
 });
 

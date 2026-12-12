@@ -11,7 +11,7 @@ const all = coreTests(`${root}core`);
 
 test("a path with a job of its own runs no suite; a path nothing claims runs every suite", () => {
   assert.deepEqual(suitesFor(map, ["deploy/helm/core/values.yaml"]), { all: false, names: [] });
-  assert.deepEqual(suitesFor(map, ["ops/operator/tick.sh"]), { all: false, names: ["lint"] });
+  assert.deepEqual(suitesFor(map, ["ops/operator/verdict.sh"]), { all: false, names: ["lint"] });
   assert.equal(coreScope(map, ["deploy/helm/core/values.yaml"]), "none");
   assert.equal(suitesFor(map, ["somewhere/new.ts"]).all, true);
 });

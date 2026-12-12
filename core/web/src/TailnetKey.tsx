@@ -30,7 +30,6 @@ export function TailnetKey() {
   }
   return (
     <section className="st-group">
-      <header className="st-group-head"><h2>Tailnet key</h2></header>
       <div className="st-rows">
         <div className="st-key-row">
           <div className="ui-field-row-text">

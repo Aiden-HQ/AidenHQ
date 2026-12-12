@@ -254,7 +254,7 @@ test("without the optional drive scope both comment writes refuse before sending
     const why = r.kind === "failed" ? r.error : "";
     expect(why).toContain("Full Drive access");
     expect(why).toContain(DRIVE);
-    expect(why).toContain("https://board.example/#/settings/connections?connect=google_workspace");
+    expect(why).toContain("https://board.example/#/connections?connect=google_workspace");
     expect(why).toContain("Docs AidenHQ created or uploaded work without it");
   }
   expect(g.vendor.seen).toHaveLength(0);

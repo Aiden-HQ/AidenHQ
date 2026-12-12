@@ -58,7 +58,7 @@ We considered and rejected the community `@softeria/ms-365-mcp-server` (MIT, 300
   ([Microsoft-managed policies](https://learn.microsoft.com/entra/identity/conditional-access/managed-policies)), so device
   code would fail for many work accounts.
 - **One client, the owner's own.** The client ID is the `microsoft_client_id` secret, marked `public_client`, pasted in the
-  setup steps (`#/setup/microsoft`). There is no shipped client: while it is empty, Connect says to follow the setup steps.
+  setup steps (`#/connections/setup/microsoft`). There is no shipped client: while it is empty, Connect says to follow the setup steps.
 - **Scopes are the owner's pick** on Connect. Offered: `Mail.Read`, `Mail.ReadWrite`, `Mail.Send`, `Calendars.Read`,
   `Calendars.ReadWrite` and `Files.Read`. Recommended, so a first connect takes them: `Mail.ReadWrite`, `Mail.Send`,
   `Calendars.ReadWrite`, `Files.Read`. `User.Read` (it names the account, for the feeds and the check) and `offline_access`
@@ -178,7 +178,7 @@ The module is not in the default bundle: an owner on Outlook enables it from the
 
 - the tools say how to connect, and the feeds idle;
 - `/healthz` reports "not connected";
-- the setup page shows the steps to register the owner's own Entra app (`#/setup/microsoft`), and Connect waits for its client ID;
+- the setup page shows the steps to register the owner's own Entra app (`#/connections/setup/microsoft`), and Connect waits for its client ID;
 - in a tenant on Microsoft's default consent policy, the owner's admin approves mail and calendar once.
 
 Other owners' modules read the same `microsoft_365` events and tools by grant.

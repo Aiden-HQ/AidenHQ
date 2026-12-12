@@ -18,7 +18,7 @@ package is missing (it goes into the agent computer image by a PR). You have no 
 - Browser: the app's Playwright setup from the starter (`playwright.config.ts`, `e2e/`, `preview` and `screens` scripts).
   `SCREENS=/,/items bun run screens` runs the seeded preview, screenshots those pages at 1440 and 390 in light and dark into
   `.aidenhq/out/`, runs `e2e/` and stops the app; one flow: `bunx playwright test e2e/<file> --project desktop-light`. An app
-  without the setup gets it from the starter in your PR. `agent-browser` / `aidenhq-browse` serve ad hoc looks.
+  without the setup gets it from the starter in your PR. `agent-browser` and `ui-review capture` serve ad hoc looks.
 - Look at your UI before review, worst case included (`?seed=worst` in seed mode: long diacritic name, very long email,
   one-letter name, missing field, counts of 1 and 1,284, empty list), and attach the screenshots.
 
