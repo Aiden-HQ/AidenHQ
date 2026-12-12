@@ -24,10 +24,11 @@ export function lightDark(light, dark) {
   const layers = (v) => split(v, ",").map((l) => split(l, " "));
   const [a, b] = [layers(light), layers(dark)];
   if (a.length !== b.length) throw new Error(`"${light}" and "${dark}" differ in more than colour`);
+  if (a.some((layer, i) => layer.length !== b[i].length)) throw new Error(`"${light}" and "${dark}" differ in more than colour`);
   return a.map((layer, i) => layer.map((t, j) => {
     const u = b[i][j];
     if (t === u) return t;
-    if (layer.length !== b[i].length || !isColor(t) || !isColor(u)) throw new Error(`"${light}" and "${dark}" differ in more than colour`);
+    if (!isColor(t) || !isColor(u)) throw new Error(`"${light}" and "${dark}" differ in more than colour`);
     return `light-dark(${t}, ${u})`;
   }).join(" ")).join(", ");
 }
