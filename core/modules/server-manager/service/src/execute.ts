@@ -1,7 +1,7 @@
 // A patch run: derive the exact `name=version` list, prove it with a simulation, then install it non-interactively with services and boot ID read around it.
 // Every safety rule is here in order; every argument list is a constant of this module (apt.ts), so nothing a request wrote reaches a host. The rules are pure functions (fixture-tested); `runPatch` opens the connection.
 import {
-  downloadEstimate, exactList, diskVerdict, estimateCommand, installCommand, listHash, neededGb, parsePolicy, parseSimulation, parseUnits, releaseJumps,
+  downloadEstimate, exactList, diskVerdict, estimateCommand, installCommand, listHash, neededGb, parseSimulatedUpgrade, parseSimulation, parseUnits, releaseJumps,
   simulationProblems, UPDATE_ARGV, word, type Planned,
 } from "./apt.ts";
 import { READ, readFacts, readoutOf, stateOfError } from "./status.ts";
@@ -93,10 +93,6 @@ export const hashOf = (list: Planned[]) => listHash(list.map(word));
 /** A broken dpkg state is not patched over. `dpkg --audit` names half-configured packages; non-empty stops the run for the owner to decide (this run never repairs). It runs as the SSH user: a host whose sudo covers only APT is not refused for a privilege the audit never needed. */
 const DPKG_AUDIT = ["dpkg", "--audit"];
 
-export function installedFrom(policy: Map<string, { installed?: string | undefined; candidate?: string | undefined; suites: string[] }>): Map<string, string | undefined> {
-  return new Map([...policy].map(([name, p]) => [name, p.installed]));
-}
-
 /** Every safety gate after the hash check, as one verdict (dpkg state, simulated plan, disk, release guard); `list` is the recomputed set, already equal to the record's. */
 export function verifyPatch(rec: PatchArgs, fresh: { list: Planned[]; downloaded_bytes: number | null; disk: { root_free_gb: number | null; boot_free_gb: number | null }; simulation: string; installed: Map<string, string | undefined>; audit: { code: number; stdout: string; stderr?: string } }): { ok: true } | { ok: false; code: string; reason: string } {
   // The audit must have completed before its silence means clean: a failed read exits non-zero with empty stdout, and reading that as clean would patch over an interrupted state.
@@ -151,7 +147,7 @@ export async function runPatch(c: Connection, machine: Machine, req: PatchReques
     const estimate = await c.exec(estimateCommand(rec.packages));
     const downloaded = downloadEstimate(estimate.stdout);
     const verdict = verifyPatch(rec, {
-      list, downloaded_bytes: downloaded, disk: readout.disk, simulation: exact.stdout, installed: installedFrom(parsePolicy(facts.policy)), audit,
+      list, downloaded_bytes: downloaded, disk: readout.disk, simulation: exact.stdout, installed: new Map(parseSimulatedUpgrade(facts.simulated).map((p) => [p.name, p.installed])), audit,
     });
     Object.assign(base, { held: readout.holds, before: readout.services, boot_id_before: facts.bootId, unattended_upgrades: readout.unattended_upgrades, disk: readout.disk, needed_gb: neededGb(downloaded ?? 0) });
     if (!verdict.ok) return { ...base, detail: verdict.reason, refused: verdict.code };

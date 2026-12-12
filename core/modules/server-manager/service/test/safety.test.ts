@@ -9,9 +9,9 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   classify, diskVerdict, downloadEstimate, exactList, listHash, neededGb, parseHolds,
-  parseOsRelease, parsePolicy, parseSimulatedUpgrade, parseSimulation, releaseJumps, simulationProblems, timerState, unattendedUpgrades, word,
+  parseOsRelease, parseSimulatedUpgrade, parseSimulation, releaseJumps, simulationProblems, timerState, unattendedUpgrades, word,
 } from "../src/apt.ts";
-import { hashOf, serviceChange, startSeconds, verifyPatch, installedFrom } from "../src/execute.ts";
+import { hashOf, serviceChange, startSeconds, verifyPatch } from "../src/execute.ts";
 import { inWindow } from "../src/clock.ts";
 import { pendingId, rebootAndProve } from "../src/reboot.ts";
 import { TIMEOUTS } from "../src/ssh.ts";
@@ -33,12 +33,11 @@ const u = sections("ubuntu-lts");
 
 /** The fixture's whole read, and the exact list each mode plans. */
 function fixture(mode: "security" | "full") {
-  const policy = parsePolicy(u("apt-cache policy"));
-  const planned = new Map(parseSimulatedUpgrade(u("apt-get -s upgrade")).map((p) => [p.name, p.version]));
+  const planned = parseSimulatedUpgrade(u("apt-get -s upgrade"));
   const holds = parseHolds(u("apt-mark showhold"));
-  const { upgradable, security } = classify(policy, holds, [], planned);
+  const { upgradable, security } = classify(planned, holds);
   const list = exactList(upgradable, security, mode);
-  return { policy, planned, holds, upgradable, security, list, words: list.map(word), hash: listHash(list.map(word)) };
+  return { installed: new Map(planned.map((p) => [p.name, p.installed])), holds, upgradable, security, list, words: list.map(word), hash: listHash(list.map(word)) };
 }
 
 // 1. The set is exact, held packages are out, and the security subset is the candidate-suite test (never Origin).
@@ -110,7 +109,7 @@ test("the download estimate is read from apt's `Need to get` line: thousands, un
 
 // One table over verifyPatch: every guard has a row, in the order the function checks them.
 const sim = u("apt-get -s install --only-upgrade libc6=2.39-0ubuntu8.5 openssl=3.0.13-0ubuntu3.4");
-const clean = (f = fixture("security")) => ({ ...f, downloaded_bytes: 4_120 * 1024, disk: { root_free_gb: 18.4, boot_free_gb: 2.2 }, simulation: sim, installed: installedFrom(f.policy), audit: { code: 0, stdout: "" } });
+const clean = (f = fixture("security")) => ({ ...f, downloaded_bytes: 4_120 * 1024, disk: { root_free_gb: 18.4, boot_free_gb: 2.2 }, simulation: sim, installed: f.installed, audit: { code: 0, stdout: "" } });
 type Fresh = ReturnType<typeof clean>;
 const guards: { name: string; fresh: (f: Fresh) => Partial<Fresh>; code?: string; reason?: RegExp }[] = [
   { name: "a plan inside the list, with room and a clean dpkg, passes", fresh: () => ({}) },
@@ -122,7 +121,7 @@ const guards: { name: string; fresh: (f: Fresh) => Partial<Fresh>; code?: string
   { name: "a cached 900 MB upgrade is quoted at its total, which a 0 reading would have passed", fresh: () => ({ downloaded_bytes: downloadEstimate("Need to get 0 B/900,000 kB of archives."), disk: { root_free_gb: 1.2, boot_free_gb: 1.2 } }), code: "low_disk", reason: /878\.9 MB download/ },
   { name: "a /boot under 1 GB refuses a run whose / has room", fresh: () => ({ disk: { root_free_gb: 18.4, boot_free_gb: 0.42 } }), code: "low_disk", reason: /0\.42 GB free on \/boot/ },
   { name: "an interrupted dpkg stops the run, names it, and the run does not repair it", fresh: () => ({ audit: { code: 0, stdout: "The following packages have been unpacked but not yet configured:\n  libc6\n" } }), code: "dpkg_broken", reason: /libc6.*does not repair it/ },
-  { name: "a libc6 jump across a codename is a release move, not a patch", fresh: (f) => ({ list: [{ name: "libc6", version: "2.41-0ubuntu1", suite: "noble-security" }], installed: installedFrom(f.policy) }), code: "release_jump", reason: /libc6 2\.39-0ubuntu8\.3 → 2\.41-0ubuntu1/ },
+  { name: "a libc6 jump across a codename is a release move, not a patch", fresh: (f) => ({ list: [{ name: "libc6", version: "2.41-0ubuntu1", suite: "noble-security" }], installed: f.installed }), code: "release_jump", reason: /libc6 2\.39-0ubuntu8\.3 → 2\.41-0ubuntu1/ },
 ];
 for (const g of guards) {
   test(`verifyPatch: ${g.name}`, () => {
@@ -137,20 +136,13 @@ for (const g of guards) {
 }
 
 // An ESM-apps security package the suite test cannot see is still in a security plan. `esm.ubuntu.com` serves some
-// packages from a `noble-apps-security` suite (caught by the suite test) and others from a plain pinned origin (not): this policy
-// is the second shape, which only the `ubuntu-security-status` read names.
+// packages from a `noble-apps-security` suite (caught by the suite test) and others from a plain origin (not): tzdata's `Inst` line is
+// the second shape, which only the `ubuntu-security-status` read names.
 test("revalidation counts the ESM-apps packages the suite test cannot see, as the read path does", () => {
   const os = u("os-release");
-  const policy = u("apt-cache policy"), holds = u("apt-mark showhold"), simulated = u("apt-get -s upgrade");
-  const esmPolicy = `${policy}
-tzdata:
-  Installed: 2024a-2ubuntu1
-  Candidate: 2024b-1ubuntu1.1
-  Version table:
-     2024b-1ubuntu1.1 500
-        500 https://esm.ubuntu.com/apps/ubuntu noble/main amd64 Packages`;
+  const holds = u("apt-mark showhold"), simulated = u("apt-get -s upgrade").replaceAll("UbuntuESMApps:24.04/noble-apps-security", "UbuntuESM:24.04/noble");
   const esmStatus = u("ubuntu-security-status --format json");
-  const facts = (securityStatus?: string): Facts => ({ os: parseOsRelease(os), simulated, policy: esmPolicy, holds, disk: { root_free_gb: null, boot_free_gb: null }, bootId: "", rebootFlag: false, securityStatus });
+  const facts = (securityStatus?: string): Facts => ({ os: parseOsRelease(os), simulated, holds, disk: { root_free_gb: null, boot_free_gb: null }, bootId: "", rebootFlag: false, securityStatus });
   const planOf = (f: Facts) => exactList(readoutOf(f).upgradable, readoutOf(f).security, "security");
   const withoutEsm = planOf(facts()), withEsm = planOf(facts(esmStatus));
   assert.ok(withEsm.some((p) => p.name === "tzdata"), "the ESM-apps package is in the security plan");

@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { classify, detect, downloadEstimate, isSecuritySuite, parseAptConfig, parseOsRelease, parsePolicy, parseSecurityStatus, parseSimulatedUpgrade, parseUnits, readoutFrom, unattendedUpgrades } from "../src/apt.ts";
+import { classify, detect, downloadEstimate, isSecuritySuite, parseAptConfig, parseOsRelease, parseSecurityStatus, parseSimulatedUpgrade, parseUnits, readoutFrom, unattendedUpgrades } from "../src/apt.ts";
 
 const dir = fileURLToPath(new URL("./fixtures/", import.meta.url));
 
@@ -26,7 +26,6 @@ function fixture(name: string) {
   const num = (k: string) => (g(k) === "" ? null : Number(g(k)));
   return {
     os: parseOsRelease(parts.get("os-release") ?? ""),
-    policy: parts.get("apt-cache policy") ?? "",
     simulated: parts.get("apt-get -s upgrade") ?? "",
     holds: parts.get("apt-mark showhold") ?? "",
     securityStatus: parts.has("ubuntu-security-status --format json") ? g("ubuntu-security-status --format json") : undefined,
@@ -137,15 +136,42 @@ test("the security test is the candidate's suite, never apt's Origin", () => {
   assert.equal(isSecuritySuite("Debian"), false);
 });
 
-test("a held package is never in the set; a package at its candidate is not upgradable", () => {
-  const policy = parsePolicy("a:\n  Installed: 1\n  Candidate: 2\n  Version table:\n     1 500\n        500 http://x/ubuntu noble/main amd64 Packages\n     2 500\n        500 http://x/ubuntu noble-security/main amd64 Packages\nb:\n  Installed: 1\n  Candidate: 1\n");
-  assert.deepEqual(classify(policy, ["a"]), { upgradable: [], security: [] });
-  assert.deepEqual(classify(policy, []), { upgradable: [{ name: "a", version: "2", suite: "noble-security" }], security: ["a"] });
+test("a held package is never in the set", () => {
+  const planned = parseSimulatedUpgrade("Inst a [1] (2 Ubuntu:24.04/noble-security [amd64])\nInst b [1] (2 Ubuntu:24.04/noble-updates [amd64])\n");
+  assert.deepEqual(classify(planned, ["a"]), { upgradable: [{ name: "b", version: "2", suite: "" }], security: [] });
+  assert.deepEqual(classify(planned, []), { upgradable: [{ name: "a", version: "2", suite: "noble-security" }, { name: "b", version: "2", suite: "" }], security: ["a"] });
 });
 
-test("the simulated upgrade's Inst lines parse to a name and version", () => {
-  const out = parseSimulatedUpgrade("Reading package lists...\nInst libc6 [2.39-0ubuntu8.3] (2.39-0ubuntu8.5 Ubuntu:24.04/noble-security [amd64])\nInst openssl (3.0.13-0ubuntu3.4 Ubuntu:24.04/noble-security [amd64])\nConf libc6 (2.39-0ubuntu8.5 Ubuntu:24.04/noble-security [amd64])\n");
-  assert.deepEqual(out.map((p) => `${p.name}=${p.version}`), ["libc6=2.39-0ubuntu8.5", "openssl=3.0.13-0ubuntu3.4"]);
+// The first four lines are verbatim from an Ubuntu 24.04 and a Debian 12 host: a candidate that two suites carry, one only a security suite
+// carries, a trailing list of the packages that depend on it, and Debian's `Debian-Security:12/oldstable-security` origin.
+const INST_LINES = [
+  ["Inst libc6 [2.39-0ubuntu8.12] (2.39-0ubuntu8.13 Ubuntu:24.04/noble-updates, Ubuntu:24.04/noble-security [arm64])", { name: "libc6", installed: "2.39-0ubuntu8.12", version: "2.39-0ubuntu8.13", suites: ["noble-updates", "noble-security"] }],
+  ["Inst tar [1.35+dfsg-3ubuntu0.4] (1.35+dfsg-3ubuntu0.5 Ubuntu:24.04/noble-security [arm64])", { name: "tar", installed: "1.35+dfsg-3ubuntu0.4", version: "1.35+dfsg-3ubuntu0.5", suites: ["noble-security"] }],
+  ["Inst gcc-14-base [14.2.0-4ubuntu2~24.04.1] (14.2.0-4ubuntu2~24.04.2 Ubuntu:24.04/noble-security [arm64]) [libstdc++6:arm64 libgcc-s1:arm64 ]", { name: "gcc-14-base", installed: "14.2.0-4ubuntu2~24.04.1", version: "14.2.0-4ubuntu2~24.04.2", suites: ["noble-security"] }],
+  ["Inst libc6 [2.36-9+deb12u14] (2.36-9+deb12u15 Debian-Security:12/oldstable-security [arm64])", { name: "libc6", installed: "2.36-9+deb12u14", version: "2.36-9+deb12u15", suites: ["oldstable-security"] }],
+  ["Inst libc6:i386 [2.39-0ubuntu8.2] (2.39-0ubuntu8.5 Ubuntu:24.04/noble-security [i386])", { name: "libc6:i386", installed: "2.39-0ubuntu8.2", version: "2.39-0ubuntu8.5", suites: ["noble-security"] }],
+  ["Inst newly (1.0 Ubuntu:24.04/noble [all])", { name: "newly", installed: undefined, version: "1.0", suites: ["noble"] }],
+] as const;
+for (const [line, want] of INST_LINES) {
+  test(`an Inst line gives the package, both versions and the suites of its candidate: ${line.slice(0, 40)}`, () => {
+    assert.deepEqual(parseSimulatedUpgrade(`Reading package lists...\n${line}\nConf x (1 y [all])\n`), [want]);
+  });
+}
+
+test("the security set is the packages whose candidate comes from a -security suite, an architecture-qualified name kept as its own", () => {
+  const planned = parseSimulatedUpgrade(INST_LINES.filter((_, i) => i !== 3).map(([l]) => l).join("\n"));
+  assert.deepEqual(classify(planned, []).security, ["gcc-14-base", "libc6", "libc6:i386", "tar"]);
+});
+
+test("what apt would upgrade decides the set", () => {
+  // A held package is not in `apt-get -s upgrade`'s Inst lines, so it is not in this run's set even though its candidate is newer.
+  for (const name of ["ubuntu-lts", "debian-stable"]) {
+    const f = fixture(name);
+    const r = readoutFrom(f);
+    assert.ok(!("unsupported" in r));
+    if ("unsupported" in r) continue;
+    assert.deepEqual(r.upgradable.map((p) => p.name), parseSimulatedUpgrade(f.simulated).map((p) => p.name).sort(), `${name}: the set is exactly what apt said it would upgrade`);
+  }
 });
 
 test("a unit list keeps the unit name only, sorted, and drops anything that is not a .service", () => {
@@ -165,33 +191,3 @@ for (const [name, body, want] of SECURITY_STATUS) {
   });
 }
 
-test("an architecture-qualified policy header is kept as its own package, never folded into the unqualified one", () => {
-  const text =
-    "libc6:\n  Installed: 2.39-0ubuntu8.3\n  Candidate: 2.39-0ubuntu8.5\n  Version table:\n     2.39-0ubuntu8.5 500\n        500 http://security.ubuntu.com/ubuntu noble-security/main amd64 Packages\n" +
-    "libc6:i386:\n  Installed: 2.39-0ubuntu8.2\n  Candidate: 2.39-0ubuntu8.5\n  Version table:\n     2.39-0ubuntu8.5 500\n        500 http://security.ubuntu.com/ubuntu noble-security/main i386 Packages\n";
-  const p = parsePolicy(text);
-  assert.deepEqual([...p.keys()], ["libc6", "libc6:i386"]);
-  assert.equal(p.get("libc6")!.installed, "2.39-0ubuntu8.3");
-  assert.equal(p.get("libc6:i386")!.installed, "2.39-0ubuntu8.2");
-  const planned = new Map([["libc6", "2.39-0ubuntu8.5"], ["libc6:i386", "2.39-0ubuntu8.5"]]);
-  assert.deepEqual(classify(p, [], [], planned).security, ["libc6", "libc6:i386"]);
-});
-
-test("what apt would upgrade decides the set; the policy table only says where each candidate comes from", () => {
-  // A held package is not in `apt-get -s upgrade`'s Inst lines, so it is not in this run's set even though its candidate is newer.
-  // A package the policy lists with a newer candidate that apt would not upgrade is not in the set either.
-  const g = (name: string) => fixture(name);
-  for (const name of ["ubuntu-lts", "debian-stable"]) {
-    const f = g(name);
-    const r = readoutFrom(f);
-    assert.ok(!("unsupported" in r));
-    if ("unsupported" in r) continue;
-    const planned = parseSimulatedUpgrade(f.simulated).map((p) => p.name).sort();
-    assert.deepEqual(r.upgradable.map((p) => p.name), planned, `${name}: the set is exactly what apt said it would upgrade`);
-  }
-  // Without a simulated plan the whole table is read (a one-package fixture), and a package the plan names at another version is
-  // dropped rather than installed at a version the read did not show.
-  const policy = parsePolicy("a:\n  Installed: 1\n  Candidate: 2\n  Version table:\n     2 500\n        500 http://x/ubuntu noble-security/main amd64 Packages\n");
-  assert.deepEqual(classify(policy, [], [], new Map([["a", "3"]])).upgradable, []);
-  assert.deepEqual(classify(policy, [], [], new Map([["a", "2"]])).security, ["a"]);
-});
