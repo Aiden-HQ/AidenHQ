@@ -229,7 +229,7 @@ test("a module's declared journey reads as subjects in progress and finished, ov
   const mods = new Map([["ghfeed", { name: "ghfeed", tier: "official", dir: "/nonexistent", digest: "d", manifest, graphql: new Map() }], ["gitlab", { name: "gitlab", tier: "official", dir: "/nonexistent", digest: "d", manifest: { journeys: Journeys.parse({ pull_request: { label: "Merge request", start: "merge_request.opened", end: "merge_request.closed" } }), connections: { gitlab: {} } }, graphql: new Map() }]]);
   let reg: Registry | undefined;
   const x = await open({ ports: { modules: { registry: () => reg, catalogue: () => [] } } });
-  reg = { ws: x.ws, modules: mods as unknown as Registry["modules"], refused: new Map(), attests: () => false, connection: () => undefined, resolve: () => undefined, channels: () => [] };
+  reg = { ws: x.ws, modules: mods as unknown as Registry["modules"], refused: new Map(), attests: () => false, connection: () => undefined, resolve: () => undefined, channels: () => [], holder: () => undefined };
   const now = Date.now();
   const at = (minutes: number) => new Date(now - minutes * 60_000);
   // Each event carries its own id in its body, as a source's events do; an account's events are keyed under the account.
@@ -264,20 +264,12 @@ test("a module's declared journey reads as subjects in progress and finished, ov
   ]);
 });
 
-test("churn reads the pass's rows by the mature cohort: PRs merged over 30 days ago, and lines rewritten by three PRs or more", async () => {
-  const x = await open();
-  const flowOf = async () => (await x.call("GET", "/api/flow", { input: { days: 1 } })).body as { churn: { added: number; rewritten: number; share30d: number | null; hotLines: number } | null };
-  expect((await flowOf()).churn).toBeNull();
-  const put = (kind: string, pr: string, by_pr: string | null, lines: number, days: number | null, mergedAt: string) =>
-    x.q("insert into core.flow_churn (workspace_id, key, kind, pr, by_pr, lines, days, merged_at) values ($1, $2, $3, $4, $5, $6, $7, $8)", [x.ws, `${kind}:${pr}:${by_pr ?? ""}`, kind, pr, by_pr, lines, days, mergedAt]);
-  const old = new Date(Date.now() - 40 * 86_400_000).toISOString();
-  const recent = new Date(Date.now() - 3 * 86_400_000).toISOString();
-  await put("added", "acme/api#1", null, 100, null, old);
-  await put("added", "acme/api#2", null, 50, null, recent);
-  for (const by of ["acme/api#2", "acme/api#3", "acme/api#4"]) await put("rewritten", "acme/api#1", by, 20, 10, recent);
-  expect((await flowOf()).churn).toEqual({ added: 150, rewritten: 60, share30d: 0.6, hotLines: 60 });
+test("flow's churn is the answer of the module read declared as board.reads flow_churn, and absent when none answers", async () => {
+  const stats = { added: 150, rewritten: 60, share30d: 0.6, hotLines: 60 };
+  const flowOf = async (x: Awaited<ReturnType<typeof open>>) => (await x.call("GET", "/api/flow", { input: { days: 1 } })).body as { churn: typeof stats | null };
+  expect((await flowOf(await open())).churn).toBeNull();
+  expect((await flowOf(await open({ ports: { flowChurn: { churn: async () => stats } } }))).churn).toEqual(stats);
 });
-
 test("Home asks the open question, an FYI says its notice, and module labels reach the board", async () => {
   const x = await open();
   const asker = await x.agent("asker");

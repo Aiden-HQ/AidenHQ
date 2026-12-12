@@ -393,9 +393,8 @@ test("past the direct cap a run lists its most used tools and reaches the rest b
   for (let i = 0; i < 2; i++) expect((await ac.call(caller(), "core__tool_find", { query: "zebra crossing" }, "find-1")).text).toContain("No tool's name or description has those words");
   expect((await state()).calls).toBe(calls + 1);
   expect((await ac.call(caller(), "core__tool_schema", { connection: "gh", tool: "t58" })).text).toContain("arguments:");
-  // A legacy tool's name finds its successors, and a call naming it says where the job went; neither is a missing-tool signal.
-  expect((await ac.call(caller(), "core__tool_find", { query: "task_wait" })).text).toMatch(/`task_wait` is now core task_block or core remind_at or core ask\.[\s\S]*core task_block \(/);
-  expect((await ac.call(caller(), "core__tool_call", { connection: "fleet_steward", tool: "fleet_detector" })).text).toContain("`fleet_detector` is now core fleet_status.");
+  // A call naming a tool the run does not have says so, and is no missing-tool signal.
+  expect((await ac.call(caller(), "core__tool_call", { connection: "fleet_steward", tool: "fleet_detector" })).text).toContain("unknown_tool");
   const review = await l.core.store.tx((tx) => agentReview(tx, l.ws, "aiden", { memory: async () => "" }));
   expect(review?.tool_signals).toEqual({
     tail_calls: [

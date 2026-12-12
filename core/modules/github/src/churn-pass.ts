@@ -8,7 +8,7 @@ import { read, within, type Read } from "./tool.ts";
 // budget (`churnTick`). A merge is counted by the module's own `flow_churn_merge` read, which a subscriber reaches through its `calls`
 // grant (`flow-churn`: a subscriber carries no credential). It reads the merge commit's files (the diff as it landed on the default
 // branch), keeps them for the churn window, and recounts the whole window in merge order, so a merge delivered out of order, or a
-// count a failure cut short, is put right by the next one. The counts go to Flow's table (`flow.churn`: they outlive the event log).
+// count a failure cut short, is put right by the next one. The counts go to the module's own `churn_counts` (they outlive the event log), and the `flow_churn_stats` read, which the Board's Flow declares as a `board.reads` section, answers from them.
 // Not carried: legacy read the cache clone's first-parent log on a 15-minute poller, and so also counted merges the feed never reported.
 
 const PAGES = 30;
@@ -16,10 +16,8 @@ const PAGES = 30;
 const DIFF_MAX = 4_000_000;
 const DAY = 86_400_000;
 const PER_TICK = 5;
-// The most rows one `flow.churn` call carries.
+// The most rows one insert carries.
 const BATCH = 5000;
-// The most replaced PRs one call names.
-const PRS_MAX = 5000;
 // The diffs outlive the window by the longest a queued merge may wait (a week), so a late retry still finds its source PRs.
 const KEEP_DAYS = WINDOW_DAYS + 8;
 // One churn read gets this long; a stalled one is given up on (it is idempotent) with time left to record the failure.
@@ -81,6 +79,21 @@ export const flowReads: Record<string, Read> = {
       return { counted: await churnMerge(`${owner}/${name}`.toLowerCase(), a.number, ctx, gh) };
     },
   ),
+  flow_churn_stats: read("Flow's code churn: lines of merged pull requests added, rewritten within 30 days, the share of the mature cohort (PRs merged over 30 days ago) rewritten within 30 days, and the lines rewritten by three or more later PRs; null before anything is counted. The Board's Flow reads it.", z.object({}), async (_a, { ctx }) => {
+    // Summed in SQL: a module query answers at most 10,000 rows.
+    const { rows } = await ctx.db.query(
+      `select (select count(*) from churn_counts) as n,
+        coalesce((select sum(lines) from churn_counts where kind = 'added'), 0) as added,
+        coalesce((select sum(lines) from churn_counts where kind = 'rewritten'), 0) as rewritten,
+        coalesce((select sum(lines) from churn_counts where kind = 'added' and merged_at <= now() - interval '720 hours'), 0) as base,
+        coalesce((select sum(w.lines) from churn_counts w where w.kind = 'rewritten' and coalesce(w.days, 0) <= 30
+          and exists (select 1 from churn_counts a where a.kind = 'added' and a.pr = w.pr and a.merged_at <= now() - interval '720 hours')), 0) as re,
+        coalesce((select sum(l) from (select sum(lines) as l from churn_counts where kind = 'rewritten' group by pr having count(distinct coalesce(by_pr, '')) >= 3) h), 0) as hot`,
+    );
+    const r = rows[0];
+    if (!r || Number(r.n) === 0) return null;
+    return { added: Number(r.added), rewritten: Number(r.rewritten), share30d: Number(r.base) ? Number(r.re) / Number(r.base) : null, hotLines: Number(r.hot) };
+  }),
 };
 
 async function churnMerge(repo: string, number: number, ctx: HostApi, gh: GitHub): Promise<boolean> {
@@ -114,38 +127,24 @@ async function churnMerge(repo: string, number: number, ctx: HostApi, gh: GitHub
   const id = (n: number) => `${repo}#${n}`;
   const at = new Map(rows.map((r) => [id(r.number), new Date(r.merged_at).toISOString()]));
   const out = churn(rows.map((r) => ({ pr: id(r.number), mergedAt: at.get(id(r.number)) ?? "", diff: r.diff })), { windowDays: WINDOW_DAYS, exclude: DEFAULT_CHURN_EXCLUDE });
-  const counted = [
+  const counted: Counted[] = [
     ...Object.entries(out.added).flatMap(([pr, lines]) => (lines && at.has(pr) ? [{ kind: "added" as const, pr, lines, merged_at: at.get(pr) ?? "" }] : [])),
     ...out.rewritten.flatMap((r) => (at.has(r.by_pr) ? [{ kind: "rewritten" as const, pr: r.pr, by_pr: r.by_pr, lines: r.lines, days: r.days, merged_at: at.get(r.by_pr) ?? "" }] : [])),
   ];
-  // The kept PRs' rewrite rows are replaced (a late merge can change which PR owns a removed line); added rows are put by key.
-  // Only rewrites of PRs whose diffs are still kept (a PR past the window keeps the rows it already has).
-  const batches = churnBatches(counted, [...at.keys()]);
-  for (const b of batches) await ctx.host("flow.churn", { rows: b.rows, ...(b.prs.length ? { replace: { prs: b.prs } } : {}) });
+  // The recount holds every kept PR's rows whole, so they replace the stored ones in one transaction (rows of PRs past the window stay).
+  await ctx.db.tx(async (q) => {
+    await q.query("delete from churn_counts where pr = any($1::text[])", [[...at.keys()]]);
+    for (let i = 0; i < counted.length; i += BATCH) {
+      const rs = counted.slice(i, i + BATCH);
+      await q.query(
+        `insert into churn_counts (key, kind, pr, by_pr, lines, days, merged_at)
+         select key, kind, pr, by_pr, lines, days, merged_at from unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::int[], $6::int[], $7::timestamptz[]) as t(key, kind, pr, by_pr, lines, days, merged_at)
+         on conflict (key) do update set lines = excluded.lines, days = excluded.days, merged_at = excluded.merged_at`,
+        [rs.map((r) => (r.kind === "added" ? `added:${r.pr}` : `rewritten:${r.pr}:${r.by_pr}`)), rs.map((r) => r.kind), rs.map((r) => r.pr), rs.map((r) => r.by_pr ?? null), rs.map((r) => r.lines), rs.map((r) => r.days ?? null), rs.map((r) => r.merged_at)],
+      );
+    }
+  });
   return true;
 }
 
 type Counted = { kind: "added" | "rewritten"; pr: string; by_pr?: string; lines: number; days?: number; merged_at: string };
-/** The recount as `flow.churn` calls: a PR's rewrites go whole in one call, named in its `replace`, so its stale rows go with the call that holds its fresh ones. A PR with more rewrites than a call holds is put by key (its stale rows stay). */
-export function churnBatches(counted: Counted[], held: string[]): { rows: Counted[]; prs: string[] }[] {
-  const batches: { rows: Counted[]; prs: string[] }[] = [];
-  let cur: { rows: Counted[]; prs: string[] } = { rows: [], prs: [] };
-  const place = (rows: Counted[], pr?: string) => {
-    if ((cur.rows.length || cur.prs.length) && (cur.rows.length + rows.length > BATCH || cur.prs.length >= PRS_MAX)) {
-      batches.push(cur);
-      cur = { rows: [], prs: [] };
-    }
-    if (rows.length > BATCH) {
-      for (let i = 0; i < rows.length; i += BATCH) batches.push({ rows: rows.slice(i, i + BATCH), prs: [] });
-      return;
-    }
-    cur.rows.push(...rows);
-    if (pr) cur.prs.push(pr);
-  };
-  const rewrites = new Map<string, Counted[]>();
-  for (const r of counted) if (r.kind === "rewritten") (rewrites.get(r.pr) ?? rewrites.set(r.pr, []).get(r.pr))?.push(r);
-  place(counted.filter((r) => r.kind === "added"));
-  for (const pr of held) place(rewrites.get(pr) ?? [], pr);
-  if (cur.rows.length || cur.prs.length) batches.push(cur);
-  return batches;
-}

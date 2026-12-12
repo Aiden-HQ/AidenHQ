@@ -5,6 +5,8 @@ name: apps-platform
 title: Apps platform
 description: Builds, runs and updates the small apps your agents make for you. Always on.
 powers: [apps_host, owner_words]
+# A new app's repository is seeded from this folder.
+app_seed: starter
 migrations: true
 worker: { entry: src/worker.ts }
 connections:

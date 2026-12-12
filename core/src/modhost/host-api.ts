@@ -560,37 +560,6 @@ export function hostFns(d: HostDeps): Map<string, HostFn> {
     return `${input}.${createSign("SHA256").update(input).sign({ key, dsaEncoding: "ieee-p1363" }).toString("base64url")}`;
   });
 
-  // Flow's code churn (core.flow_churn): an official module's churn pass puts what it counted for merged PRs, keyed so a recount of the
-  // window overwrites the same rows. Only from a call bound to one of the module's connections.
-  add(
-    "flow.churn",
-    HostFns["flow.churn"].args,
-    (m) => m.tier === "official",
-    async (call, a) => {
-      if (!call.bound) refuse("churn comes only from a call bound to one of the module's connections");
-      for (const r of a.rows) {
-        if (r.kind === "rewritten" && (r.by_pr === undefined || r.days === undefined)) refuse("a rewritten row names the PR that rewrote it (by_pr) and how many days after (days)");
-      }
-      // One transaction per call: the rows are put by key in one statement that touches only a row whose values changed, and a replaced
-      // PR's rewrite rows that the call did not name are dropped, so a recount rewrites what moved and nothing else.
-      const byKey = new Map(a.rows.map((r) => [r.kind === "added" ? `added:${r.pr}` : `rewritten:${r.pr}:${r.by_pr}`, r]));
-      const keys = [...byKey.keys()];
-      const rows = [...byKey.values()];
-      await d.store.tx(async (tx) => {
-        if (a.replace) await tx.query("delete from core.flow_churn where workspace_id = $1 and kind = 'rewritten' and pr = any($2::text[]) and key <> all($3::text[])", [d.ws, a.replace.prs, keys]);
-        if (!rows.length) return;
-        await tx.query(
-          `insert into core.flow_churn (workspace_id, key, kind, pr, by_pr, lines, days, merged_at)
-           select $1, key, kind, pr, by_pr, lines, days, merged_at from unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::int[], $7::int[], $8::timestamptz[]) as t(key, kind, pr, by_pr, lines, days, merged_at)
-           on conflict (workspace_id, key) do update set lines = excluded.lines, days = excluded.days, merged_at = excluded.merged_at
-           where (core.flow_churn.lines, core.flow_churn.days, core.flow_churn.merged_at) is distinct from (excluded.lines, excluded.days, excluded.merged_at)`,
-          [d.ws, keys, rows.map((r) => r.kind), rows.map((r) => r.pr), rows.map((r) => r.by_pr ?? null), rows.map((r) => r.lines), rows.map((r) => r.days ?? null), rows.map((r) => r.merged_at)],
-        );
-      });
-      return null;
-    },
-  );
-
   add("notify", AgentNotice.extend({ kind: AgentNotice.shape.kind.default("info"), key: z.string().min(1).max(200) }), () => true, async (call, a) => {
     // A source run tells the owner too (an adapter's session ended), once the kernel has bound it to a connection; any other call without an attempt has no task to tell it on.
     if (!call.ref && !(opParts(call.op)?.ns === "source" && call.bound)) refuse("notify runs only as an attempt or a bound source run: this call is neither");

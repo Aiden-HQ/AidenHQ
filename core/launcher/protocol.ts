@@ -271,7 +271,7 @@ export type AppRun = z.infer<typeof AppRun>;
 // A one-shot program (a module's, such as the apps platform's page renderer) with no workspace and no credential of the box's
 // own. Its input is one file the caller wrote (it may carry a short-lived credential: never argv, env or a label), its answer
 // one file it writes (/aidenhq-in/input.json and /aidenhq-out/result.json). It runs non-root on a read-only root, on the boxes network (the public Internet:
-// computer-net.sh keeps it off the host, the LAN and the tailnet) or as a peer on one app's own network, which must exist.
+// computer-net.sh keeps it off the host, the LAN and the tailnet) or on a page canary's own network.
 export const JOB_INPUT_MAX = 256 * 1024;
 export const JobSpec = z
   .object({
@@ -281,7 +281,7 @@ export const JobSpec = z
     input: z.string().max(JOB_INPUT_MAX),
     timeoutMs: z.number().int().positive().max(10 * 60_000),
     // `canary`: app_page_canary's browser, on a network of its own whose one other member is the gate's test door.
-    network: z.union([z.literal("boxes"), z.object({ app: AppName }).strict(), z.object({ canary: AppName }).strict()]),
+    network: z.union([z.literal("boxes"), z.object({ canary: AppName }).strict()]),
   })
   .strict();
 export type JobSpec = z.infer<typeof JobSpec>;

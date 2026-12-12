@@ -155,12 +155,6 @@ export const CORE_DECLS = {
     // Either a marker (an exact lookup) or `query` (the request's words, matched against tasks' titles, descriptions and comments).
     schema: z.object({ marker: z.string().min(1).max(500).optional(), query: z.string().min(1).max(300).optional(), closed: z.boolean().optional(), limit: z.number().int().min(1).max(25).optional() }),
   },
-  task_attachment: {
-    access: "read", fenced: true,
-    text: "A task's attached files by task number: without `file` the list (name, type, size); with a file's name or id its text, when the file is text. A long list or text comes in pages: pass the `from` the last page names.",
-    // `file`: an attachment's name or id from the list this tool returns without it. `from`: where the next page of the list (an index) or of the file's text (a character offset) starts, as the last page said.
-    schema: z.object({ task: Num, file: z.string().min(1).max(300).optional(), from: z.number().int().min(0).optional() }),
-  },
   task_close: {
     access: "write", fenced: false, outcome: true,
     text: "Close a task as done or cancelled, with an optional note: one call, the note in it (on the task you are working on, the note is posted when your run ends without a reply; a reply is the record otherwise). `task` closes that numbered task (only when closing it is the job); leave `task` out to close the task you are working on, which closes when your run ends. In a standing chat, your reply ends the turn instead.",

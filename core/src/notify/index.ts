@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { backoff, clip } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import { NOTICE_EVENT, NOTICE_KINDS, OwnerNotice, read } from "../events/index.ts";
-import { isMap, NOTICE_CHANNELS, TaskId, type WorkspaceId, OPEN_TASK, log } from "../kinds/index.ts";
+import { isMap, TaskId, type WorkspaceId, OPEN_TASK, log } from "../kinds/index.ts";
 import { ownerClock, zoneOr } from "../schedule/index.ts";
 import { lockNotice, type Store, type Tx } from "../store/index.ts";
 export { NOTIFY_LIMIT, notifyBrake } from "./brake.ts";
@@ -76,11 +76,11 @@ const Viewed = z.object({ write_id: z.string(), digest: z.string(), open: z.bool
 
 const Cursor = z.coerce.bigint();
 
-/** The order to try: the channel the owner last wrote from, then the owner's channel setting, among the connected
- *  channels; silent ones go last for what needs the owner now. */
+/** The order to try: the channel the owner last wrote from, then the owner's channel setting (unsaved: every channel, in
+ *  the modules' declared order), among the connected channels; silent ones go last for what needs the owner now. */
 function channelOrder(setting: unknown, connected: Channel[], kind: NoticeKind, last?: string | null): Channel[] {
   const saved = z.array(z.string()).safeParse(setting);
-  const listed = saved.success ? saved.data : NOTICE_CHANNELS;
+  const listed = saved.success ? saved.data : connected.map((c) => c.module);
   const order = last && listed.includes(last) ? [last, ...listed.filter((m) => m !== last)] : listed;
   const to = order.flatMap((m) => connected.filter((c) => c.module === m));
   return kind === "decision" || kind === "alert" ? [...to.filter((c) => !c.silent), ...to.filter((c) => c.silent)] : to;

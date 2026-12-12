@@ -3,7 +3,6 @@ import { append } from "../events/index.ts";
 import { DIRECT_TOOLS, inputSchema, modelToolName, TOOL_RESULT_MAX, type WorkspaceId } from "../kinds/index.ts";
 import { grantOnly } from "../sandbox/index.ts";
 import type { Tx } from "../store/index.ts";
-import { LEGACY_TOOLS } from "../tool-rows/index.ts";
 import { cap, fence, head } from "./fence.ts";
 import { oneLine, type ToolView } from "./render.ts";
 
@@ -33,11 +32,6 @@ export const TAIL_TOOLS: readonly ToolView[] = [
   view(TAIL_FIND, "Search all your tools by words (`query`): each match's connection, name, access and what it does. Your list and \"More tools\" in your instructions already name every tool you have (unless that list ends \"and N more\"), so a tool named in neither is one you do not have.", TailFind),
   view(TAIL_SCHEMA, "A tool's full description and the input schema of its arguments, by `connection` and `tool`.", TailSchema),
 ];
-/** A legacy tool's successors as a sentence (empty when the name is not a legacy tool). */
-export const legacyHint = (tool: string): string => {
-  const to = Object.hasOwn(LEGACY_TOOLS, tool.toLowerCase()) ? LEGACY_TOOLS[tool.toLowerCase()] : undefined;
-  return to ? ` \`${tool}\` is now ${to.map((t) => `core ${t}`).join(" or ")}.` : "";
-};
 /** A tool name as sorted word tokens, a connection prefix (`grading__`) dropped: `task_get` and `get_task` read alike. */
 const tokensOf = (tool: string) => [...new Set(tool.toLowerCase().replace(/^.*__/, "").split(/[^a-z0-9]+/).filter(Boolean))].sort();
 
@@ -125,18 +119,15 @@ export function tailCall(offered: readonly ToolView[], listed: ReadonlySet<strin
     const p = TailSchema.safeParse(args);
     if (!p.success) return bad(p.error);
     const x = offered.find((o) => o.connection === p.data.connection && o.tool === p.data.tool);
-    if (!x) return { answer: { text: `error: unknown_tool: you have no tool ${head(p.data.tool, 80)} on ${head(p.data.connection, 80)}; core__tool_find searches your tools.${legacyHint(p.data.tool)}`, isError: true } };
+    if (!x) return { answer: { text: `error: unknown_tool: you have no tool ${head(p.data.tool, 80)} on ${head(p.data.connection, 80)}; core__tool_find searches your tools.`, isError: true } };
     return { answer: { text: fence(cap(`${x.connection} ${x.tool} (${x.access})\n${x.description}\narguments: ${JSON.stringify(x.parameters)}`, TOOL_RESULT_MAX), `${x.connection}.${x.tool}`), isError: false } };
   }
   const p = TailFind.safeParse(args);
   if (!p.success) return bad(p.error);
   const words = (s: string) => new Set(s.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 1));
   const q = [...words(p.data.query)];
-  // A legacy tool's name in the query (old task text and memory still use them) first gets its successors, when the run has them.
-  const named = [...new Set((p.data.query.toLowerCase().match(/[a-z][a-z0-9_]*/g) ?? []).map((w) => w.replace(/^.*__/, "")))].filter((w) => Object.hasOwn(LEGACY_TOOLS, w));
-  const successors = named.flatMap((w) => (LEGACY_TOOLS[w] ?? []).map((t) => offered.find((x) => x.connection === "core" && x.tool === t && !isTail(x)))).filter((x): x is ToolView => x !== undefined);
   const hits = offered
-    .filter((x) => !isTail(x) && !successors.includes(x))
+    .filter((x) => !isTail(x))
     .map((x) => {
       const has = words(`${x.connection} ${x.tool.replace(/_/g, " ")} ${x.tool} ${x.description}`);
       return { x, n: q.filter((w) => has.has(w)).length };
@@ -144,11 +135,10 @@ export function tailCall(offered: readonly ToolView[], listed: ReadonlySet<strin
     .filter((h) => h.n > 0)
     .sort((a, b) => b.n - a.n || (key(a.x) < key(b.x) ? -1 : 1))
     .map((h) => h.x);
-  const found = [...new Set(successors), ...hits].slice(0, FIND_MAX);
-  if (!found.length) return { answer: { text: `No tool's name or description has those words.${named.map(legacyHint).join("")} Your list and "More tools" in your instructions name every tool you have: pick from them, or go on without one and say what is missing in your reply.`, isError: false }, miss: p.data.query };
+  const found = hits.slice(0, FIND_MAX);
+  if (!found.length) return { answer: { text: `No tool's name or description has those words.Your list and "More tools" in your instructions name every tool you have: pick from them, or go on without one and say what is missing in your reply.`, isError: false }, miss: p.data.query };
   const lines = found.map((x) => `${x.connection} ${x.tool} (${x.access})${listed.has(x.name) ? ` [in your list as ${x.name}]` : ""}: ${oneLine(x.description)}`);
-  const notes = successors.length ? named.map((w) => legacyHint(w).trim()) : [];
-  return { answer: { text: fence([...notes, ...lines].join("\n"), "tool find"), isError: false } };
+  return { answer: { text: fence(lines.join("\n"), "tool find"), isError: false } };
 }
 
 /** One call of the run's agent, counted on its day (the ranking reads it from the next day on). */

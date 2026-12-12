@@ -66,6 +66,7 @@ connections:
         none: deletes the owner's own message; it sends no text
     channel:
       send: send_notice
+      order: 40
       silent: true
     attests: true
 # What the release puts in the adapter's container from this module's settings: chats never stored, read or sent to.

@@ -33,7 +33,7 @@ const DECL = z.object({ actions: z.array(z.object({ name: z.string(), inputs: z.
 
 // The apps platform's worker, invoked outside any attempt as the apps connection: the module holding the `apps_host` power.
 async function appsWorker(host: ModuleHost, op: string, input: unknown): Promise<unknown> {
-  const m = [...host.registry.modules.values()].find((x) => x.manifest.powers?.includes("apps_host") === true);
+  const m = host.registry.holder("apps_host");
   if (!m) throw new Error("no apps platform is loaded");
   const r = await host.workers.invoke(m.name, `tool:apps.${op}`, input, 30_000, { bound: { connection: "apps", account: "default" } });
   if ("error" in r) throw new Error(r.why);

@@ -714,26 +714,13 @@ test("a job reads its input and writes its answer as nobody on a read-only root,
   // An answer larger than the caller's cap is no answer.
   const big = await jobs().run({ image: IMAGE, command: ["bun", "-e", `require("node:fs").writeFileSync("/aidenhq-out/result.json", "x".repeat(5000))`], input: "{}", timeoutMs: 60_000, network: "boxes", resultMax: 1000 });
   expect(big.output).toBeNull();
-}, 120_000);
-
-test("a job joins a running app's network and reaches it; an app with no network refuses it", async () => {
-  const name = `${RUN}k`, port = apps();
-  await port.start(name, 1, appSpec(appImage(6)));
-  const address = (await until("an address", async () => (await port.status(name))?.address ?? undefined)) ?? "";
-  await appLog(name, "app up");
-  const r = await jobs().run({ image: IMAGE, command: ["bun", "-e", JOB_PROBE], input: JSON.stringify({ url: `http://${address}/health` }), timeoutMs: 60_000, network: { app: name }, resultMax: 64 * 1024 });
-  expect(JSON.parse(r.output ?? "null")).toMatchObject({ reach: 200 });
   // Hardened like any box: no capability, no new privileges, a read-only root.
   const id = `${RUN}jh`;
-  expect((await put(id, { gen: 1, spec: { kind: "job", image: IMAGE, command: ["sleep", "30"], input: "{}", timeoutMs: 60_000, network: { app: name } } })).status).toBe(200);
+  expect((await put(id, { gen: 1, spec: { kind: "job", image: IMAGE, command: ["sleep", "30"], input: "{}", timeoutMs: 60_000, network: "boxes" } })).status).toBe(200);
   const hc = JSON.parse(sh("docker", ["inspect", "-f", "{{json .HostConfig}}", `aidenhq-sbx-${id}-g1`]));
-  expect([hc.ReadonlyRootfs, hc.CapDrop, hc.SecurityOpt, hc.NetworkMode, hc.Privileged]).toEqual([true, ["ALL"], ["no-new-privileges"], `aidenhq-app-${name}`, false]);
+  expect([hc.ReadonlyRootfs, hc.CapDrop, hc.SecurityOpt, hc.Privileged]).toEqual([true, ["ALL"], ["no-new-privileges"], false]);
   await api(`/runs/${id}?gen=1&purge=1`, { method: "DELETE" });
-  await port.stop(name, 1, { remove: true });
-  const gone = await put(`${RUN}jn`, { gen: 1, spec: { kind: "job", image: IMAGE, command: ["true"], input: "{}", timeoutMs: 60_000, network: { app: name } } });
-  expect(gone.status).toBe(409);
-  expect(await gone.text()).toContain("no_app_network");
-}, 180_000);
+}, 120_000);
 
 // app_page_canary's browser: its own internal network from the canary range, the gate its one other member.
 const CANARY_PROBE = `const net = require("node:net"), fs = require("node:fs"), dns = require("node:dns").promises;

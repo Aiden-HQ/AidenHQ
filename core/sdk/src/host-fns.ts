@@ -83,15 +83,6 @@ export const HostFns = {
     z.strictObject({ key: z.string().regex(/^[A-Za-z0-9_.:\/-]{1,120}$/).optional(), label: z.string().min(1).max(80).optional(), value: z.string().min(1).max(300).optional(), hint: z.url({ protocol: /^https$/ }).max(500).optional(), clear: z.literal(true).optional() }),
   ),
   "app.identity": fn(none),
-  "flow.churn": fn(
-    z.strictObject({
-      rows: z
-        .array(z.strictObject({ kind: z.enum(["added", "rewritten"]), pr: z.string().min(1).max(300), by_pr: z.string().min(1).max(300).optional(), lines: z.number().int().min(0).max(10_000_000), days: z.number().int().min(0).max(100_000).optional(), merged_at: z.iso.datetime({ offset: true }) }))
-        .max(5000),
-      // A recount: the rewrite rows of these PRs (the ones whose diffs the pass still holds) that this call's rows do not name are dropped.
-      replace: z.strictObject({ prs: z.array(z.string().min(1).max(300)).max(5000) }).optional(),
-    }),
-  ),
 
   // Sources.
   "sources.push": fn(Envelope),

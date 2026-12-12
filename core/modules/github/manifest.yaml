@@ -16,6 +16,8 @@ migrations: true
 # Event receipts: the log keeps 14 days, so a position is never delivered again after that.
 retention:
   - { table: deliveries, time_column: at, days: 21 }
+  # Flow keeps the window its churn stats need (30 days of maturing and 30 of rewrites) and a margin.
+  - { table: churn_counts, time_column: merged_at, days: 120 }
 # A job log's pre-signed download (fetched with no credential), the github source's REST reads, and GitHub's GraphQL
 # reads as the module's own documents.
 http:
@@ -120,6 +122,8 @@ connections:
         - github_wait
         # Flow's churn of one merged PR, called by the module's own tick (src/churn-pass.ts).
         - flow_churn_merge
+        # Flow's code-churn section, which the Board declares below as a `board.reads`.
+        - flow_churn_stats
         # The run `pr_rerun` cancelled, read by the tick before it re-runs it (src/upkeep.ts `rerunTick`).
         - github_rerun_state
       write:
@@ -813,6 +817,10 @@ connections:
 # `pr_rerun` cancelled for a stuck queued job once GitHub finished cancelling them (src/upkeep.ts `rerunTick`); its subscriber reads
 # GitHub through the `flow-churn` identity (no task is ever filed for it) for those, and files the kernel's upgrade problems
 # (src/upgrade.ts) as product bugs with it.
+# Flow's code-churn section: the Board shows what this read answers beside the journeys.
+contributes:
+  board.reads?:
+    - { id: flow_churn, connection: github, tool: flow_churn_stats }
 ticks:
   churn:
     schedule: "* * * * *"

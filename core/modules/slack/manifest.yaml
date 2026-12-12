@@ -407,6 +407,7 @@ connections:
             - POST /api/chat\.postMessage
     channel:
       send: send_notice
+      order: 10
       # A thread that came in through an agent's own app is answered by that app's bot: the instance bot is not in that DM.
       by_entry:
         "slack:app:*": slack_app.send_notice
