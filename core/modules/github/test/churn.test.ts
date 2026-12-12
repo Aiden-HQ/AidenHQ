@@ -1,7 +1,6 @@
 import { expect, test } from "bun:test";
 import { churn, diffOf } from "../src/churn.ts";
 import { flowChurnPort } from "../../../src/board/contributions.ts";
-import { churnStats } from "../src/churn-pass.ts";
 import { sharedGithub, type GithubWorld } from "../../../test/github-world.ts";
 
 // Churn: how much of a merged PR's code a later PR rewrites within 30 days (pure), and the module's pass over merge events,
@@ -87,7 +86,7 @@ test("a merge event only queues the PR; the tick counts it from the merge commit
   expect(reads).toBe(2);
 }, 120_000);
 
-test("a recount of the same merge leaves the same rows", async () => {
+test("a recount puts only the rows whose values changed", async () => {
   g = await pool("bare");
   const w = g;
   const merged_at = new Date(Date.now() - 86_400_000).toISOString();
@@ -104,9 +103,10 @@ test("a recount of the same merge leaves the same rows", async () => {
   const merge = { kind: "pull_request.closed", body: { resource: "Acme/Api", data: { number: 1, merged: true } } };
   const tick = { kind: "github.tick", body: { name: "churn", slot: "x" } };
   await deliver([merge, tick]);
-  const keys = async () => (await w.h.db.owner.pool.query('select key, lines from "mod_github".churn_counts order by key')).rows.map((r) => [r.key, r.lines]);
+  const keys = async () => (await w.h.db.owner.pool.query('select key, xmin::text as x from "mod_github".churn_counts order by key')).rows.map((r) => [r.key, r.x]);
   const first = await keys();
   expect(first.length).toBe(1);
+  // The same merge counted again changes no value: the row is not rewritten.
   await deliver([merge, tick]);
   expect(await keys()).toEqual(first);
 }, 120_000);
@@ -171,15 +171,6 @@ test("a rebase merge of several commits reads the PR's files, not just the last 
   expect((await w.h.db.owner.pool.query(`select lines from "mod_github".churn_counts where key = 'added:acme/api#1'`)).rows.map((r) => r.lines)).toEqual([2]);
 }, 120_000);
 
-test("churn stats read the counted rows by the mature cohort: PRs merged over 30 days ago, and lines rewritten by three PRs or more", () => {
-  const now = new Date("2026-12-12T00:00:00Z");
-  const at = (d: number) => new Date(now.getTime() - d * 86_400_000);
-  const row = (kind: string, pr: string, by_pr: string | null, lines: number, days: number | null, merged: number) => ({ kind, pr, by_pr, lines, days, merged_at: at(merged) });
-  expect(churnStats([], now)).toBeNull();
-  const rows = [row("added", "a#1", null, 100, null, 40), row("added", "a#2", null, 50, null, 3), ...["a#2", "a#3", "a#4"].map((by) => row("rewritten", "a#1", by, 20, 10, 3))];
-  expect(churnStats(rows, now)).toEqual({ added: 150, rewritten: 60, share30d: 0.6, hotLines: 60 });
-});
-
 test("Flow's churn section is what the module's flow_churn_stats read answers, found through its board.reads declaration", async () => {
   g = await pool("board", { modules: ["board"] });
   const w = g;
@@ -195,4 +186,10 @@ test("Flow's churn section is what the module's flow_churn_stats read answers, f
   const r = await w.h.host.workers.invoke("github", "subscriber:github.on_wait", { events: [{ position: "b.0", kind: "pull_request.closed", body: { resource: "Acme/Api", data: { number: 1, merged: true } } }, { position: "b.1", kind: "github.tick", body: { name: "churn", slot: "b" } }] }, 30_000, {});
   if (!("ok" in r)) throw new Error(`on_wait: ${r.why}`);
   expect(await port.churn(w.h.ws)).toEqual({ added: 2, rewritten: 0, share30d: null, hotLines: 0 });
+  // The mature cohort is the PRs merged over 30 days ago; lines rewritten by three PRs or more are hot.
+  const put = (kind: string, pr: string, by_pr: string | null, lines: number, days: number | null, ago: number) =>
+    w.h.db.owner.pool.query(`insert into "mod_github".churn_counts (key, kind, pr, by_pr, lines, days, merged_at) values ($1, $2, $3, $4, $5, $6, now() - $7 * interval '1 day')`, [`${kind}:${pr}:${by_pr ?? ""}`, kind, pr, by_pr, lines, days, ago]);
+  await put("added", "o/r#7", null, 100, null, 40);
+  for (const by of ["o/r#8", "o/r#9", "o/r#10"]) await put("rewritten", "o/r#7", by, 20, 10, 3);
+  expect(await port.churn(w.h.ws)).toEqual({ added: 102, rewritten: 60, share30d: 0.6, hotLines: 60 });
 }, 120_000);

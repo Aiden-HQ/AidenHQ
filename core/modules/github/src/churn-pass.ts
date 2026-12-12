@@ -79,9 +79,20 @@ export const flowReads: Record<string, Read> = {
       return { counted: await churnMerge(`${owner}/${name}`.toLowerCase(), a.number, ctx, gh) };
     },
   ),
-  flow_churn_stats: read("Flow's code churn: lines of merged pull requests added, rewritten within 30 days, the share of the mature cohort rewritten, and the lines rewritten by three or more later PRs; null before anything is counted. The Board's Flow reads it.", z.object({}), async (_a, { ctx }) => {
-    const { rows } = await ctx.db.query("select kind, pr, by_pr, lines, days, merged_at from churn_counts");
-    return churnStats(rows.map((r) => ({ kind: String(r.kind), pr: String(r.pr), by_pr: r.by_pr === null ? null : String(r.by_pr), lines: Number(r.lines), days: r.days === null ? null : Number(r.days), merged_at: new Date(String(r.merged_at)) })), new Date());
+  flow_churn_stats: read("Flow's code churn: lines of merged pull requests added, rewritten within 30 days, the share of the mature cohort (PRs merged over 30 days ago) rewritten within 30 days, and the lines rewritten by three or more later PRs; null before anything is counted. The Board's Flow reads it.", z.object({}), async (_a, { ctx }) => {
+    // Summed in SQL: a module query answers at most 10,000 rows.
+    const { rows } = await ctx.db.query(
+      `select (select count(*) from churn_counts) as n,
+        coalesce((select sum(lines) from churn_counts where kind = 'added'), 0) as added,
+        coalesce((select sum(lines) from churn_counts where kind = 'rewritten'), 0) as rewritten,
+        coalesce((select sum(lines) from churn_counts where kind = 'added' and merged_at <= now() - interval '30 days'), 0) as base,
+        coalesce((select sum(w.lines) from churn_counts w where w.kind = 'rewritten' and coalesce(w.days, 0) <= 30
+          and exists (select 1 from churn_counts a where a.kind = 'added' and a.pr = w.pr and a.merged_at <= now() - interval '30 days')), 0) as re,
+        coalesce((select sum(l) from (select sum(lines) as l from churn_counts where kind = 'rewritten' group by pr having count(distinct coalesce(by_pr, '')) >= 3) h), 0) as hot`,
+    );
+    const r = rows[0];
+    if (!r || Number(r.n) === 0) return null;
+    return { added: Number(r.added), rewritten: Number(r.rewritten), share30d: Number(r.base) ? Number(r.re) / Number(r.base) : null, hotLines: Number(r.hot) };
   }),
 };
 
@@ -120,16 +131,19 @@ async function churnMerge(repo: string, number: number, ctx: HostApi, gh: GitHub
     ...Object.entries(out.added).flatMap(([pr, lines]) => (lines && at.has(pr) ? [{ kind: "added" as const, pr, lines, merged_at: at.get(pr) ?? "" }] : [])),
     ...out.rewritten.flatMap((r) => (at.has(r.by_pr) ? [{ kind: "rewritten" as const, pr: r.pr, by_pr: r.by_pr, lines: r.lines, days: r.days, merged_at: at.get(r.by_pr) ?? "" }] : [])),
   ];
-  // The recount holds every kept PR's rows whole, so they replace the stored ones in one transaction (rows of PRs past the window stay).
+  // The recount holds every kept PR's rows whole: one transaction drops the ones it no longer has (a late merge can move a removal from one PR to another)
+  // and puts the rest by key, touching only a row whose values changed (rows of PRs past the window stay).
+  const keyOf = (r: Counted) => (r.kind === "added" ? `added:${r.pr}` : `rewritten:${r.pr}:${r.by_pr}`);
   await ctx.db.tx(async (q) => {
-    await q.query("delete from churn_counts where pr = any($1::text[])", [[...at.keys()]]);
+    await q.query("delete from churn_counts where pr = any($1::text[]) and key <> all($2::text[])", [[...at.keys()], counted.map(keyOf)]);
     for (let i = 0; i < counted.length; i += BATCH) {
       const rs = counted.slice(i, i + BATCH);
       await q.query(
         `insert into churn_counts (key, kind, pr, by_pr, lines, days, merged_at)
          select key, kind, pr, by_pr, lines, days, merged_at from unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::int[], $6::int[], $7::timestamptz[]) as t(key, kind, pr, by_pr, lines, days, merged_at)
-         on conflict (key) do update set lines = excluded.lines, days = excluded.days, merged_at = excluded.merged_at`,
-        [rs.map((r) => (r.kind === "added" ? `added:${r.pr}` : `rewritten:${r.pr}:${r.by_pr}`)), rs.map((r) => r.kind), rs.map((r) => r.pr), rs.map((r) => r.by_pr ?? null), rs.map((r) => r.lines), rs.map((r) => r.days ?? null), rs.map((r) => r.merged_at)],
+         on conflict (key) do update set lines = excluded.lines, days = excluded.days, merged_at = excluded.merged_at
+         where (churn_counts.lines, churn_counts.days, churn_counts.merged_at) is distinct from (excluded.lines, excluded.days, excluded.merged_at)`,
+        [rs.map(keyOf), rs.map((r) => r.kind), rs.map((r) => r.pr), rs.map((r) => r.by_pr ?? null), rs.map((r) => r.lines), rs.map((r) => r.days ?? null), rs.map((r) => r.merged_at)],
       );
     }
   });
@@ -137,30 +151,3 @@ async function churnMerge(repo: string, number: number, ctx: HostApi, gh: GitHub
 }
 
 type Counted = { kind: "added" | "rewritten"; pr: string; by_pr?: string; lines: number; days?: number; merged_at: string };
-
-const DAYS_30 = 30 * DAY;
-type StatRow = { kind: string; pr: string; by_pr: string | null; lines: number; days: number | null; merged_at: Date };
-export type ChurnStats = { added: number; rewritten: number; share30d: number | null; hotLines: number };
-/** Flow's code churn from the counted rows: the mature cohort is the PRs merged more than 30 days ago, so a share is never read off code too young to have been rewritten. */
-export function churnStats(rows: StatRow[], now: Date): ChurnStats | null {
-  if (!rows.length) return null;
-  const added = rows.filter((r) => r.kind === "added");
-  const rewritten = rows.filter((r) => r.kind === "rewritten");
-  const cohort = new Map(added.filter((a) => a.merged_at.getTime() <= now.getTime() - DAYS_30).map((a) => [a.pr, a.lines]));
-  const base = [...cohort.values()].reduce((n, v) => n + v, 0);
-  const re = rewritten.filter((w) => cohort.has(w.pr) && (w.days ?? 0) <= 30).reduce((n, w) => n + w.lines, 0);
-  const byPr = new Map<string, { by: Set<string>; lines: number }>();
-  for (const w of rewritten) {
-    const c = byPr.get(w.pr) ?? { by: new Set<string>(), lines: 0 };
-    c.by.add(w.by_pr ?? "");
-    c.lines += w.lines;
-    byPr.set(w.pr, c);
-  }
-  return {
-    added: added.reduce((n, a) => n + a.lines, 0),
-    rewritten: rewritten.reduce((n, w) => n + w.lines, 0),
-    share30d: base ? re / base : null,
-    hotLines: [...byPr.values()].filter((c) => c.by.size >= 3).reduce((n, c) => n + c.lines, 0),
-  };
-}
-
