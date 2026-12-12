@@ -1,10 +1,13 @@
 import { afterEach, expect, test } from "bun:test";
 import { statSync } from "node:fs";
-import { accountIdentityFns, redirectOf, reportStatus, resolveRoute, SIGNIN_LOOPBACK, type LiveCall, type RouteInput } from "../../src/modhost/index.ts";
+import { redirectOf, reportStatus, resolveRoute } from "../../src/modhost/index.ts";
+import { hostWorld, probe } from "../modhost-world.ts";
 import { until } from "../until.ts";
 import { closeSignin, setup, tokenFile } from "../signin-world.ts";
 
 afterEach(closeSignin);
+
+const LOOPBACK = "http://localhost:3121";
 
 test("the token file is written in place", async () => {
   const s = await setup({ expiresIn: 30 });
@@ -84,9 +87,9 @@ test("a device endpoint found only in OpenID metadata, past a catch-all page, si
 test("a declared callback path routes and is reported", async () => {
   const s = await setup();
   const status: unknown = await (await fetch(`${s.http.url}/c/sgn-glean/auth/status`, { headers: { cookie: s.cookie } })).json();
-  expect(status).toMatchObject({ status: "needs_connect", signin: { id: "glean", callback_path: "/callback", via: "loopback", redirect: `${SIGNIN_LOOPBACK}/callback` } });
+  expect(status).toMatchObject({ status: "needs_connect", signin: { id: "glean", callback_path: "/callback", via: "loopback", redirect: "http://localhost:3121/callback" } });
   const { start, back } = await s.authorize("sgn-glean");
-  expect(start.searchParams.get("redirect_uri")).toBe(`${SIGNIN_LOOPBACK}/callback`);
+  expect(start.searchParams.get("redirect_uri")).toBe("http://localhost:3121/callback");
   expect(back.pathname).toBe("/callback");
   expect((await s.land(back)).status).toBe(200);
   expect(await s.status("sgn-glean")).toEqual({ status: "connected", problem: null });
@@ -110,7 +113,7 @@ test.each(registrationHints)("$reply", async ({ vendor, host, redirect, has, lac
 });
 
 // The sign-in spike's matrix (research/2026-12-06-core-rebuild/signin-spike.md): provider variants by exposure row.
-const providers: Record<string, Pick<RouteInput, "redirect" | "namedHost" | "alsoLoopback">> = {
+const providers: Record<string, Pick<Parameters<typeof resolveRoute>[0], "redirect" | "namedHost" | "alsoLoopback">> = {
   googleWeb: { redirect: "register", namedHost: true },
   googleDesktop: { redirect: "loopback", namedHost: true },
   register: { redirect: "register" },
@@ -122,12 +125,12 @@ const tail = new URL("https://agents.example-tail.ts.net");
 const pub = new URL("https://203.0.113.7");
 const cf = new URL("https://aiden.example.com");
 const rows: { row: string; board?: URL; host: string; expect(p: string): ["callback" | "loopback" | "none", string?] }[] = [
-  { row: "local, SSH tunnel", host: "localhost:3121", expect: (p) => (p === "slackHttp" ? ["none"] : ["loopback", SIGNIN_LOOPBACK]) },
-  { row: "local, LAN-published 3121", host: "192.168.1.20:3121", expect: (p) => (p === "slackHttp" ? ["none"] : ["loopback", SIGNIN_LOOPBACK]) },
-  { row: "tailscale on its https name", board: tail, host: tail.host, expect: (p) => (p === "googleDesktop" ? ["loopback", SIGNIN_LOOPBACK] : ["callback", tail.origin]) },
-  { row: "public on its https address", board: pub, host: pub.host, expect: (p) => (p === "googleDesktop" ? ["loopback", SIGNIN_LOOPBACK] : ["callback", ["googleWeb", "hubspot", "slackSocket"].includes(p) ? "https://0-signin.203-0-113-7.sslip.io" : pub.origin]) },
-  { row: "cloudflare or gateway", board: cf, host: cf.host, expect: (p) => (p === "googleDesktop" ? ["loopback", SIGNIN_LOOPBACK] : ["callback", cf.origin]) },
-  { row: "tailscale through the SSH tunnel", board: tail, host: "localhost:3121", expect: (p) => (p === "slackHttp" ? ["none"] : ["loopback", SIGNIN_LOOPBACK]) },
+  { row: "local, SSH tunnel", host: "localhost:3121", expect: (p) => (p === "slackHttp" ? ["none"] : ["loopback", LOOPBACK]) },
+  { row: "local, LAN-published 3121", host: "192.168.1.20:3121", expect: (p) => (p === "slackHttp" ? ["none"] : ["loopback", LOOPBACK]) },
+  { row: "tailscale on its https name", board: tail, host: tail.host, expect: (p) => (p === "googleDesktop" ? ["loopback", LOOPBACK] : ["callback", tail.origin]) },
+  { row: "public on its https address", board: pub, host: pub.host, expect: (p) => (p === "googleDesktop" ? ["loopback", LOOPBACK] : ["callback", ["googleWeb", "hubspot", "slackSocket"].includes(p) ? "https://0-signin.203-0-113-7.sslip.io" : pub.origin]) },
+  { row: "cloudflare or gateway", board: cf, host: cf.host, expect: (p) => (p === "googleDesktop" ? ["loopback", LOOPBACK] : ["callback", cf.origin]) },
+  { row: "tailscale through the SSH tunnel", board: tail, host: "localhost:3121", expect: (p) => (p === "slackHttp" ? ["none"] : ["loopback", LOOPBACK]) },
 ];
 
 test("routes match the spike's matrix", async () => {
@@ -139,7 +142,7 @@ test("routes match the spike's matrix", async () => {
     }
   }
   // A preregistered client keeps the loopback redirect it last worked with, even on the board's https name.
-  expect(resolveRoute({ redirect: "preregistered", namedHost: true, board: tail, host: tail.host, remembered: SIGNIN_LOOPBACK, signedBefore: true })).toMatchObject({ via: "loopback", origin: SIGNIN_LOOPBACK });
+  expect(resolveRoute({ redirect: "preregistered", namedHost: true, board: tail, host: tail.host, remembered: LOOPBACK, signedBefore: true })).toMatchObject({ via: "loopback", origin: LOOPBACK });
   // The owner's paste choice on LAN-published 3121 is the loopback way.
   expect(resolveRoute({ redirect: "register", host: "192.168.1.20:3121", signedBefore: false, paste: true })).toMatchObject({ via: "loopback", why: "you chose the paste way" });
 
@@ -150,7 +153,7 @@ test("routes match the spike's matrix", async () => {
   expect(start.searchParams.get("client_id")).toBe("google-client");
   expect((await s.land(back)).status).toBe(200);
   expect(await s.status("sgn-google")).toEqual({ status: "connected", problem: null });
-  expect((await s.w.q("select origin from core.signin_redirects where workspace_id = $1 and connection = 'sgn-google'", [s.w.ws]))[0]?.origin).toBe(SIGNIN_LOOPBACK);
+  expect((await s.w.q("select origin from core.signin_redirects where workspace_id = $1 and connection = 'sgn-google'", [s.w.ws]))[0]?.origin).toBe(LOOPBACK);
 });
 
 test("a vendor's sign-in dialect: comma scopes, opt-in groups, extra parameters, a nested user token refreshed flat", async () => {
@@ -195,41 +198,41 @@ test("access() says which optional groups the saved grant already holds, read as
 // The vendor's own name for an account (a GitHub login) is what the module reports with that account's credential: the account is
 // the kernel's record of the call, it is the calling module's own connection, and a new sign-in clears it until it reports again.
 test("account.identify records the login of the account the call is bound to, and a reconnect clears it", async () => {
-  const s = await setup();
-  await s.connect("sgn-glean");
-  const identify = accountIdentityFns({ store: s.w.core.store, ws: s.w.ws })["account.identify"];
-  if (!identify) throw new Error("no account.identify");
-  const call = (bound: { connection: string; account: string } | undefined) => ({ module: { name: "sgnvendor", manifest: { connections: { "sgn-glean": {} } } }, ...(bound ? { bound } : {}) }) as unknown as LiveCall;
-  const identity = async () => (await s.w.q("select identity from core.connection_accounts where workspace_id = $1 and connection = 'sgn-glean'", [s.w.ws]))[0]?.identity;
-  expect(await identity()).toBeNull();
-  expect(await identify.run(call({ connection: "sgn-glean", account: "default" }), { identity: "octo-owner" })).toEqual({ recorded: true });
-  expect(await identity()).toBe("octo-owner");
-  // A call with no account, or one bound to another module's connection, records nothing; neither may a name be longer than 200.
-  await expect(identify.run(call(undefined), { identity: "x" })).rejects.toThrow(/has none/);
-  await expect(identify.run(call({ connection: "sgn-dyn", account: "default" }), { identity: "x" })).rejects.toThrow(/not a connection of module/);
-  expect(() => identify.args.parse({ identity: "x".repeat(201) })).toThrow();
-  expect(await identity()).toBe("octo-owner");
-  // The web hosts the vendor serves the account under come with their vendor ids, apart from the name; a name alone leaves them.
-  const hosts = async () => (await s.w.q("select link_hosts from core.connection_accounts where workspace_id = $1 and connection = 'sgn-glean'", [s.w.ws]))[0]?.link_hosts;
-  const bound = call({ connection: "sgn-glean", account: "default" });
-  expect(await hosts()).toBeNull();
-  expect(await identify.run(bound, { hosts: { "acme.example.com": "T012AB" } })).toEqual({ recorded: true });
-  expect(await hosts()).toEqual({ "acme.example.com": "T012AB" });
-  // A change of hosts is an event the open boards read; the same report again, or a name alone, is not.
-  const hostEvents = async () => (await s.w.q("select count(*)::int as n from events.log where workspace_id = $1 and kind = 'connection.hosts'", [s.w.ws]))[0]?.n;
-  expect(await hostEvents()).toBe(1);
-  await identify.run(bound, { hosts: { "acme.example.com": "T012AB" } });
-  expect(await hostEvents()).toBe(1);
-  expect(await identity()).toBe("octo-owner");
-  await identify.run(bound, { identity: "octo-owner" });
-  expect(await hosts()).toEqual({ "acme.example.com": "T012AB" });
-  expect(() => identify.args.parse({})).toThrow();
-  expect(() => identify.args.parse({ hosts: { "not a host/": "T1" } })).toThrow();
-  // The account's name is the module's report: the one it reports for a reconnect replaces it, and signing in again clears it first.
-  await s.connect("sgn-glean");
-  expect(await identity()).toBeNull();
-  // The hosts stay until the module reports them again: the report follows each reconcile, and a cached one would not repeat.
-  expect(await hosts()).toEqual({ "acme.example.com": "T012AB" });
+  const w = await hostWorld();
+  try {
+    const bound = { connection: "probe-vendor", account: "a" };
+    const identify = (args: unknown, at: { connection: string; account: string } | null = bound) => probe(w, [{ fn: "account.identify", args }], { ref: { bound: (at ?? undefined) as never } });
+    const identity = async () => (await w.q("select identity from core.connection_accounts where workspace_id = $1 and connection = 'probe-vendor' and account = 'a'", [w.ws]))[0]?.identity;
+    const hosts = async () => (await w.q("select link_hosts from core.connection_accounts where workspace_id = $1 and connection = 'probe-vendor' and account = 'a'", [w.ws]))[0]?.link_hosts;
+    await w.host.credentials.put("probe-vendor", "a", { access_token: "t".repeat(24) });
+    expect(await identity()).toBeNull();
+    expect(await identify({ identity: "octo-owner" })).toEqual({ ok: true, value: [{ ok: { recorded: true } }] });
+    expect(await identity()).toBe("octo-owner");
+    // A call bound to no account, or to one that was never signed in, records nothing; neither may a name be longer than 200, or no field at all.
+    expect(JSON.stringify(await identify({ identity: "x" }, null))).toContain("has none");
+    expect(await identify({ identity: "x" }, { connection: "probe", account: "default" })).toEqual({ ok: true, value: [{ ok: { recorded: false } }] });
+    expect(JSON.stringify(await identify({ identity: "x".repeat(201) }))).toContain("bad arguments for account.identify");
+    expect(JSON.stringify(await identify({}))).toContain("bad arguments for account.identify");
+    expect(await identity()).toBe("octo-owner");
+    // The web hosts the vendor serves the account under come with their vendor ids, apart from the name; a name alone leaves them.
+    expect(await hosts()).toBeNull();
+    expect(await identify({ hosts: { "acme.example.com": "T012AB" } })).toEqual({ ok: true, value: [{ ok: { recorded: true } }] });
+    expect(await hosts()).toEqual({ "acme.example.com": "T012AB" });
+    expect(JSON.stringify(await identify({ hosts: { "not a host/": "T1" } }))).toContain("bad arguments for account.identify");
+    // A change of hosts is an event the open boards read; the same report again, or a name alone, is not.
+    const hostEvents = async () => (await w.q("select count(*)::int as n from events.log where workspace_id = $1 and kind = 'connection.hosts'", [w.ws]))[0]?.n;
+    expect(await hostEvents()).toBe(1);
+    await identify({ hosts: { "acme.example.com": "T012AB" } });
+    await identify({ identity: "octo-owner" });
+    expect(await hostEvents()).toBe(1);
+    expect(await hosts()).toEqual({ "acme.example.com": "T012AB" });
+    // A new sign-in clears the name until the module reports again; the hosts stay (the report follows each reconcile).
+    await w.host.credentials.put("probe-vendor", "a", { access_token: "u".repeat(24) });
+    expect(await identity()).toBeNull();
+    expect(await hosts()).toEqual({ "acme.example.com": "T012AB" });
+  } finally {
+    await w.close();
+  }
 });
 
 test("registration states its application_type, and a callback naming another issuer is refused", async () => {

@@ -2,7 +2,6 @@ import { afterEach, expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
-import { ADDED_CALLBACK } from "../../src/modhost/index.ts";
 import { closeBoards, setup } from "../board-world.ts";
 
 afterEach(closeBoards);
@@ -24,7 +23,7 @@ test("the vendor callback paths users register at Google, Slack, GitHub and the 
       // An adapter pairs by code and has no vendor redirect.
       return (m.signins ?? []).filter((s) => m.connections?.[s.connection]?.transport.kind !== "adapter").map((s) => s.callback_path ?? `/${s.id}/callback`);
     });
-  expect([...new Set([ADDED_CALLBACK, ...paths])].sort()).toEqual([
+  expect([...new Set(["/connection/callback", ...paths])].sort()).toEqual([
     "/callback",
     "/clickhouse/callback",
     "/connection/callback",

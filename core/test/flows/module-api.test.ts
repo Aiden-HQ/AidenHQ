@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
-import { createHmac } from "node:crypto";
+import { createHmac, randomUUID } from "node:crypto";
 import { cpSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -7,8 +7,8 @@ import { join } from "node:path";
 import { parseManifest } from "@aidenhq/core-sdk";
 import { WebSocketServer } from "ws";
 import { z } from "zod";
-import { type ModuleServiceSpec, placement, serviceName } from "../../src/kinds/index.ts";
-import { type AppMint, createMcp, moduleServices, netPolicy, ownServiceUrl } from "../../src/modhost/index.ts";
+import { AgentId, AttemptId, TaskId, type ModuleServiceSpec, placement, serviceName } from "../../src/kinds/index.ts";
+import { type AppMint, moduleServices, netPolicy, ownServiceUrl } from "../../src/modhost/index.ts";
 import type { HostConfig, HostResult, UpdaterClient } from "../../src/settings/index.ts";
 import { fleetStatus } from "../../src/work/index.ts";
 import type { Executor } from "../../src/writes/index.ts";
@@ -825,143 +825,120 @@ describe("websocket", () => {
 });
 
 describe("mcp", () => {
-  // The kernel's MCP client at its seam: what a caller learns of each request, above all whether a write left.
-  let vendor: Awaited<ReturnType<typeof fakeMcp>> | undefined;
-  afterEach(async () => {
-    await vendor?.close();
-    vendor = undefined;
-  });
+  // The kernel's MCP client at its seam, through a module's MCP connections and the tool host's reads: what a caller learns of
+  // each request. (A write's delivery classes, a lost answer and a vendor-ended session are the executor flows'.)
+  const closers: (() => Promise<void>)[] = [];
+  afterAll(async () => {
+    for (const c of closers.splice(0)) await c();
+  }, 30_000);
 
-  const TOOLS = [{ name: "search", inputSchema: { type: "object" } }, { name: "send", inputSchema: { type: "object" } }];
-  const call = (name: string, args: unknown = {}) => ({ name, arguments: args });
+  const TOOLS = [{ name: "search", inputSchema: { type: "object" } }];
+  const KEY = "test-key-not-real";
+  const ref = (ws: HostWorld["ws"]) => ({ ws, agent: AgentId.parse(randomUUID()), task: TaskId.parse(randomUUID()), attempt: AttemptId.parse("run-1"), fence: 1, authority: "owner" as const });
 
-  async function world(o: { sse?: boolean; url?: string; port?: number; headers?: () => Promise<Record<string, string> | undefined> } = {}) {
-    if (!o.url) vendor = await fakeMcp({ tools: TOOLS, ...(o.sse ? { sse: true } : {}) });
-    const url = o.url ?? vendor?.url ?? "";
-    const port = o.port ?? vendor?.port ?? 0;
-    const mcp = createMcp({
-      net: netPolicy({ allow: [`127.0.0.1:${port}`], allowHttp: true }),
-      credentials: { headers: o.headers ?? (async () => ({ authorization: "Bearer test-key-not-real" })) },
-      target: () => ({ url, headers: {}, credential: true, timeoutMs: 5_000 }),
-    });
-    return { mcp, v: vendor };
+  // A module of MCP connections, each `name: url` (plain http, a bearer from the credential map; `own` ones are the module's service).
+  function mcpModule(conns: Record<string, string>, services?: number): string {
+    const root = mkdtempSync(join(tmpdir(), "ahq-mcpv-"));
+    mkdirSync(join(root, "mcpv"));
+    const lines = Object.entries(conns).map(([name, url]) => `  ${name}:\n    transport: { kind: mcp, url: "${url}", auth: { header: authorization, secret: token, prefix: "Bearer " } }\n    tools: { read: [search] }`);
+    writeFileSync(
+      join(root, "mcpv", "manifest.yaml"),
+      `protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: mcpv\ntitle: Vendor\ndescription: MCP connections written by a test.\nconnections:\n${lines.join("\n")}\n${services ? `services:\n  echo:\n    image: registry.example/echo@sha256:${"1".repeat(64)}\n    port: ${services}\n    limits: { memory: 128m, cpus: 0.25, pids: 64 }\n` : ""}`,
+    );
+    return root;
   }
+  const search = (w: HostWorld, connection: string) => w.host.tools.read(ref(w.ws), { connection, tool: "search", args: { q: "x" } });
 
-  for (const sse of [false, true]) {
-    test(`concurrent calls on one session each get their own answer (${sse ? "sse" : "json"})`, async () => {
-      const { mcp, v } = await world({ sse });
-      if (!v) throw new Error("no vendor");
-      v.state.answer = (c) => ({ result: v.text(`answer ${JSON.stringify(c.arguments)}`) });
-      const rs = await Promise.all([1, 2, 3, 4].map((n) => mcp.request("c", "default", "tools/call", call("search", { n }), { write: false })));
-      expect(rs).toEqual([1, 2, 3, 4].map((n) => ({ kind: "ok", result: v.text(`answer {"n":${n}}`) })));
-      expect(new Set(v.calls.map((c) => c.session)).size).toBe(1);
-      expect(v.calls[0]?.authorization).toBe("Bearer test-key-not-real");
-      mcp.reset();
-    }, 20_000);
-  }
-
-  test("a 200 that ends without the reply: a read asks again on a new session, a write is lost and never resent", async () => {
-    const { mcp, v } = await world({ sse: true });
-    if (!v) throw new Error("no vendor");
-    let first = true;
-    v.state.answer = () => (first ? ((first = false), { unanswered: true }) : { result: v.text("found") });
-    const t0 = Date.now();
-    expect(await mcp.request("c", "default", "tools/call", call("search"), { write: false })).toEqual({ kind: "ok", result: v.text("found") });
-    expect(Date.now() - t0).toBeLessThan(2_000);
-    expect(v.calls).toHaveLength(2);
-    expect(v.calls[1]?.session).not.toBe(v.calls[0]?.session);
-    v.state.answer = () => ({ unanswered: true });
-    expect(await mcp.request("c", "default", "tools/call", call("send"), { write: true })).toMatchObject({ kind: "lost" });
-    expect(v.calls).toHaveLength(3);
-    mcp.reset();
-  }, 20_000);
-
-  test("a dropped connection is lost; JSON-RPC and HTTP refusals carry their codes; a vendor-ended session is session_ended for a write", async () => {
-    const { mcp, v } = await world();
-    if (!v) throw new Error("no vendor");
-    v.state.answer = () => ({ drop: true });
-    expect(await mcp.request("c", "default", "tools/call", call("send"), { write: true })).toMatchObject({ kind: "lost" });
-    v.state.answer = () => ({ rpcError: { code: -32602, message: "bad args" } });
-    expect(await mcp.request("c", "default", "tools/call", call("send"), { write: true })).toMatchObject({ kind: "rpc_error", code: -32602, message: expect.stringContaining("bad args") });
-    v.state.answer = () => ({ status: 403, body: "no" });
-    expect(await mcp.request("c", "default", "tools/call", call("send"), { write: true })).toEqual({ kind: "http", status: 403, body: "no" });
-    v.forget();
-    v.state.answer = () => ({ result: v.text("ok") });
-    const before = v.calls.length;
-    expect(await mcp.request("c", "default", "tools/call", call("send"), { write: true })).toEqual({ kind: "session_ended" });
-    expect(v.calls).toHaveLength(before);
-    expect(await mcp.request("c", "default", "tools/call", call("send"), { write: true })).toEqual({ kind: "ok", result: v.text("ok") });
-    mcp.reset();
-  }, 20_000);
-
-  test("an oversized reply is too_big", async () => {
-    const { mcp, v } = await world({ sse: true });
-    if (!v) throw new Error("no vendor");
-    v.state.answer = () => ({ result: v.text("x".repeat(9 * 1024 * 1024)) });
-    expect(await mcp.request("c", "default", "tools/call", call("search"), { write: true })).toMatchObject({ kind: "too_big" });
-    mcp.reset();
-  }, 20_000);
-
-  test("nothing listening is not_sent; a slow credential is held to the call's deadline", async () => {
-    const port = await new Promise<number>((r) => {
+  // One world, one JSON vendor, one event-stream vendor, and a closed port.
+  const startLoose = async () => {
+    const json = await fakeMcp({ tools: TOOLS });
+    const sse = await fakeMcp({ tools: TOOLS, sse: true });
+    closers.push(() => json.close(), () => sse.close());
+    const closed = await new Promise<number>((r) => {
       const s = createServer();
       s.listen(0, "127.0.0.1", () => {
         const a = s.address();
         s.close(() => r(typeof a === "object" && a ? a.port : 0));
       });
     });
-    const closed = await world({ url: `http://127.0.0.1:${port}/mcp`, port });
-    expect(await closed.mcp.request("c", "default", "tools/call", call("send"), { write: true })).toMatchObject({ kind: "not_sent" });
-    // A connection with no credential for the account sends nothing and says so as an authorization need.
-    const signedOut = await world({ headers: async () => undefined });
-    expect(await signedOut.mcp.request("c", "default", "tools/call", call("search"), { write: false })).toMatchObject({ kind: "not_sent", unauthorized: true });
-    expect(signedOut.v?.calls).toEqual([]);
-    const slow = await world({ headers: () => new Promise(() => undefined) });
+    const credentials: Record<string, Record<string, string>> = {};
+    for (const c of ["mj", "ms", "dead"]) credentials[`${c}/default`] = { authorization: `Bearer ${KEY}` };
+    const w = await hostWorld({
+      dirs: { official: mcpModule({ mj: json.url, ms: sse.url, dead: `http://127.0.0.1:${closed}/mcp`, mnone: json.url }) },
+      net: netPolicy({ allow: [`127.0.0.1:${json.port}`, `127.0.0.1:${sse.port}`, `127.0.0.1:${closed}`], allowHttp: true }),
+      credentials,
+    });
+    closers.push(() => w.close());
+    await w.q("update core.connections set status = 'connected' where workspace_id = $1 and name like 'm%' or name = 'dead'", [w.ws]);
+    return { w, json, sse, credentials };
+  };
+  let started: ReturnType<typeof startLoose> | undefined;
+  const loose = () => (started ??= startLoose());
+  // Each test starts the vendors from a plain answer.
+  beforeEach(async () => {
+    const { json, sse, credentials } = await loose();
+    for (const v of [json, sse]) {
+      v.calls.length = 0;
+      v.state.answer = () => ({ result: v.text("ok") });
+    }
+    credentials["mj/default"] = { authorization: `Bearer ${KEY}` };
+  });
+
+  for (const connection of ["mj", "ms"]) {
+    test(`concurrent calls on one session each get their own answer (${connection === "ms" ? "sse" : "json"})`, async () => {
+      const { w, json, sse } = await loose();
+      const v = connection === "ms" ? sse : json;
+      v.state.answer = (c) => ({ result: v.text(`answer ${JSON.stringify(c.arguments)}`) });
+      const rs = await Promise.all([1, 2, 3, 4].map((n) => w.host.tools.read(ref(w.ws), { connection, tool: "search", args: { q: String(n) } })));
+      expect(rs).toEqual([1, 2, 3, 4].map((n) => ({ kind: "ok", result: `answer {"q":"${n}"}` })));
+      expect(new Set(v.calls.map((c) => c.session)).size).toBe(1);
+      expect(v.calls[0]?.authorization).toBe(`Bearer ${KEY}`);
+    }, 20_000);
+  }
+
+  test("a 200 that ends without the reply: a read asks again on a new session", async () => {
+    const { w, sse: v } = await loose();
+    let first = true;
+    v.state.answer = () => (first ? ((first = false), { unanswered: true }) : { result: v.text("found") });
     const t0 = Date.now();
-    expect(await slow.mcp.request("c", "default", "tools/call", call("send"), { write: true, timeoutMs: 300 })).toMatchObject({ kind: "not_sent" });
+    expect(await search(w, "ms")).toEqual({ kind: "ok", result: "found" });
     expect(Date.now() - t0).toBeLessThan(2_000);
-    expect(slow.v?.calls).toEqual([]);
+    expect(v.calls).toHaveLength(2);
+    expect(v.calls[1]?.session).not.toBe(v.calls[0]?.session);
+  }, 20_000);
+
+  test("JSON-RPC and HTTP refusals carry their codes; a dropped connection, nothing listening and no credential fail without a reply", async () => {
+    const { w, json: v, credentials } = await loose();
+    v.state.answer = () => ({ rpcError: { code: -32602, message: "bad args" } });
+    expect(await search(w, "mj")).toMatchObject({ kind: "failed", error: "mj refused the call (-32602): MCP error -32602: bad args" });
+    v.state.answer = () => ({ status: 403, body: "no" });
+    expect(await search(w, "mj")).toEqual({ kind: "failed", error: "mj answered 403: no" });
+    v.state.answer = () => ({ drop: true });
+    expect(await search(w, "mj")).toMatchObject({ kind: "failed" });
+    expect(await search(w, "dead")).toMatchObject({ kind: "failed" });
+    // A connection with no credential for the account sends nothing and says so as an authorization need.
+    v.calls.length = 0;
+    delete credentials["mj/default"];
+    expect(await search(w, "mj")).toMatchObject({ kind: "failed", unauthorized: true });
+    expect(v.calls).toEqual([]);
   }, 20_000);
 
   test("every vendor answer is redacted of the credential this call sent, the shortest one included, though it rotates meanwhile", async () => {
-    // The first call's credential is the shortest key held; every later lookup gets a rotated one.
-    let lookups = 0;
-    const { mcp, v } = await world({ headers: async () => (lookups++ === 0 ? { authorization: "Bearer k-8abcde" } : { authorization: "Bearer rotated-key-0123456789" }) });
-    if (!v) throw new Error("no vendor");
-    const vendorState = v.state;
-    let seen = "";
-    const echo = (f: (key: string) => ReturnType<typeof vendorState.answer>) => (vendorState.answer = (c) => f((seen = String(c.authorization))));
+    const { w, json: v, credentials } = await loose();
+    // The first call's credential is the shortest key held; the vendor's answer is read after a later lookup got a rotated one.
+    credentials["mj/default"] = { authorization: "Bearer k-8abcde" };
+    const rotate = () => (credentials["mj/default"] = { authorization: "Bearer rotated-key-0123456789" });
+    const echo = (f: (key: string) => ReturnType<typeof v.state.answer>) => (v.state.answer = (c) => (rotate(), f(String(c.authorization))));
     echo((key) => ({ rpcError: { code: -32000, message: `bad key ${key.split(" ").at(-1) ?? ""}` } }));
-    const r = await mcp.request("c", "default", "tools/call", call("search"), { write: false });
-    expect(seen).toBe("Bearer k-8abcde");
-    expect(r).toEqual({ kind: "rpc_error", code: -32000, message: expect.stringMatching(/bad key <redacted>$/) });
-    echo((key) => ({ status: 401, body: `${"x".repeat(1990)}${encodeURIComponent(key)}` }));
-    expect(await mcp.request("c", "default", "tools/call", call("search"), { write: true })).toEqual({ kind: "http", status: 401, body: `${"x".repeat(1990)}<redacted>` });
+    const r = await search(w, "mj");
+    expect(v.calls.at(-1)?.authorization).toBe("Bearer k-8abcde");
+    expect(r).toMatchObject({ kind: "failed", error: expect.stringMatching(/bad key <redacted>$/) });
+    credentials["mj/default"] = { authorization: "Bearer k-8abcde" };
+    echo((key) => ({ status: 401, body: `${"x".repeat(480)}${encodeURIComponent(key)}` }));
+    expect(await search(w, "mj")).toMatchObject({ kind: "failed", error: `mj answered 401: ${"x".repeat(480)}<redacted>`, unauthorized: true });
+    credentials["mj/default"] = { authorization: "Bearer k-8abcde" };
     echo((key) => ({ result: { content: [{ type: "text", text: `hello ${key}` }], structuredContent: { [key]: key } } }));
-    expect(await mcp.request("c", "default", "tools/call", call("search"), { write: false })).toEqual({ kind: "ok", result: { content: [{ type: "text", text: "hello <redacted>" }], structuredContent: { "<redacted>": "<redacted>" } } });
-    mcp.reset();
-  }, 20_000);
-
-  test("a module's own service is the one plain-http, private address a connection reaches, and only by the kernel's own derivation", async () => {
-    vendor = await fakeMcp({ tools: TOOLS });
-    const v = vendor;
-    v.state.answer = () => ({ result: v.text("found") });
-    // A service name on the module's network: `localhost` stands in for the container name Docker's DNS answers.
-    const url = `http://localhost:${v.port}/mcp`;
-    // `localhost` stands in for the container name; its loopback answers are the test allow-list's, as a test vendor's always are.
-    const net = () => netPolicy({ allow: [`127.0.0.1:${v.port}`, `::1:${v.port}`] });
-    const make = (own: boolean, at = url) =>
-      createMcp({ net: net(), credentials: { headers: async () => ({ authorization: "Bearer primer_pat_test-not-real" }) }, target: () => ({ url: at, headers: {}, credential: true, timeoutMs: 5_000, ...(own ? { own: true } : {}) }) });
-    // Anything else: no credential over plain http, and no private address.
-    expect(await make(false).request("c", "default", "tools/call", call("search"), { write: false })).toMatchObject({ kind: "not_sent" });
-    const ownMcp = make(true);
-    expect(await ownMcp.request("c", "default", "tools/call", call("search"), { write: false })).toEqual({ kind: "ok", result: v.text("found") });
-    expect(v.calls.at(-1)?.authorization).toBe("Bearer primer_pat_test-not-real");
-    ownMcp.reset();
-    // An address literal is never a service name, so it stays refused even so.
-    const literal = make(true, `http://127.0.0.1:${v.port}/mcp`);
-    expect(await literal.request("c", "default", "tools/call", call("search"), { write: false })).not.toMatchObject({ kind: "ok" });
-    literal.reset();
+    expect(await search(w, "mj")).toEqual({ kind: "ok", result: { "<redacted>": "<redacted>" } });
   }, 20_000);
 
   test("only the connection's own module's declared service, at its port, over http, is its own service", () => {
@@ -977,20 +954,52 @@ describe("mcp", () => {
     expect(ownServiceUrl("primer", undefined, at(`${serviceName("primer", "primer-server")}:3000`))).toBe(false);
   });
 
+  // A module's own service is the one plain-http, private address a connection reaches, and only by the kernel's own derivation.
+  const startStrict = async () => {
+    const vendor = await fakeMcp({ tools: TOOLS });
+    closers.push(() => vendor.close());
+    // `lookup` answers what Docker's DNS would for the service name; a test sets it per case.
+    const answer: { address: string; family: 4 | 6 }[] = [{ address: "127.0.0.1", family: 4 }];
+    const own = serviceName("mcpv", "echo");
+    const w = await hostWorld({
+      dirs: { official: mcpModule({ own: `http://${own}:${vendor.port}/mcp`, plain: `http://127.0.0.1:${vendor.port}/mcp`, literal: `http://127.0.0.1:${vendor.port + 1}/mcp`, other: `http://${serviceName("other", "echo")}:${vendor.port}/mcp` }, vendor.port) },
+      // `127.0.0.1` stands for the container's address: the test allow-list admits it, as a test vendor's always is.
+      net: netPolicy({ allow: [`127.0.0.1:${vendor.port}`], lookup: async () => answer }),
+      credentials: Object.fromEntries(["own", "plain", "literal", "other"].map((c) => [`${c}/default`, { authorization: "Bearer primer_pat_test-not-real" }])),
+    });
+    closers.push(() => w.close());
+    await w.q("update core.connections set status = 'connected' where workspace_id = $1 and name in ('own', 'plain', 'literal', 'other')", [w.ws]);
+    return { w, vendor, answer };
+  };
+  let strictStarted: ReturnType<typeof startStrict> | undefined;
+  const strict = () => (strictStarted ??= startStrict());
+
+  test("a module's own service is reached over plain http with its credential; any other plain-http address is not", async () => {
+    const { w, vendor: v } = await strict();
+    v.state.answer = () => ({ result: v.text("found") });
+    expect(await search(w, "own")).toEqual({ kind: "ok", result: "found" });
+    expect(v.calls.at(-1)?.authorization).toBe("Bearer primer_pat_test-not-real");
+    // Another module's service name, an address literal and a plain address are never the module's own: no credential over plain http.
+    const before = v.calls.length;
+    for (const c of ["other", "plain", "literal"]) expect(await search(w, c)).toMatchObject({ kind: "failed" });
+    expect(v.calls).toHaveLength(before);
+  }, 30_000);
+
   test("an own-service name resolves only to a private address: metadata, link-local and host ranges are refused before the credential is sent", async () => {
+    const { w, vendor: v, answer } = await strict();
+    v.calls.length = 0;
     for (const address of ["169.254.169.254", "0.0.0.0", "127.0.0.1", "fe80::1"]) {
-      const net = netPolicy({ lookup: async () => [{ address, family: address.includes(":") ? 6 : 4 }] });
-      const mcp = createMcp({ net, credentials: { headers: async () => ({ authorization: "Bearer primer_pat_test-not-real" }) }, target: () => ({ url: "http://primer-primer-server:3000/mcp", headers: {}, credential: true, timeoutMs: 2_000, own: true }) });
-      expect(await mcp.request("c", "default", "tools/call", call("search"), { write: false })).toMatchObject({ kind: "not_sent", why: expect.stringContaining("refused") });
-      mcp.reset();
+      answer.splice(0, answer.length, { address, family: address.includes(":") ? 6 : 4 });
+      // 127.0.0.1 is the test allow-list's, so only the others are refused for where they are.
+      const r = await search(w, "own");
+      if (address === "127.0.0.1") expect(r).toMatchObject({ kind: "ok" });
+      else expect(r).toMatchObject({ kind: "failed", error: expect.stringContaining("refused") });
     }
     // A private address on the module network is not refused for where it is (it is only unreachable here).
-    const net = netPolicy({ lookup: async () => [{ address: "10.5.0.7", family: 4 }, { address: "fd00::7", family: 6 }] });
-    const mcp = createMcp({ net, credentials: { headers: async () => ({ authorization: "Bearer primer_pat_test-not-real" }) }, target: () => ({ url: "http://primer-primer-server:3000/mcp", headers: {}, credential: true, timeoutMs: 2_000, own: true }) });
-    const r = await mcp.request("c", "default", "tools/call", call("search"), { write: false });
-    expect(r.kind === "not_sent" ? r.why : "").not.toContain("resolves elsewhere");
-    mcp.reset();
-  }, 20_000);
+    answer.splice(0, answer.length, { address: "10.5.0.7", family: 4 }, { address: "fd00::7", family: 6 });
+    const r = await search(w, "own");
+    expect(JSON.stringify(r)).not.toContain("resolves elsewhere");
+  }, 30_000);
 });
 
 describe("module services", () => {

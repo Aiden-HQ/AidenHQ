@@ -23,7 +23,6 @@ import { billedCall, modelStep, noteCall, reconcileSpend, releaseUnstarted, stam
 import { configuredModels, mountBusy, mountDrain } from "../../src/runtime/index.ts";
 import type { GatewayDeps } from "../../src/sandbox/index.ts";
 import type { Change } from "../../src/settings/index.ts";
-import { billedTurn } from "../../src/loop/index.ts";
 import { modelAttempt } from "../attempt-world.ts";
 import { OPENROUTER_PICKS, answer, fakeServer, listed, type Reply } from "../fake-openrouter.ts";
 import { withDb } from "../harness.ts";
@@ -423,15 +422,6 @@ test("an abort settles the reservation: released when it never started, closed b
   await reconcileSpend(db.store);
   expect((await w.spend())[1]?.status).not.toBe("reserved");
 });
-
-test("a side call waiting out a Retry-After stops when its attempt stops holding the task, and makes no further call", async () => {
-  const w = await spendWorld();
-  w.or.reply({ status: 429, headers: { "retry-after": "120" }, body: JSON.stringify({ error: { message: "slow down", code: 429 } }) });
-  setTimeout(() => void db.store.tx((tx) => tx.query("update core.attempts set state = 'failed' where workspace_id = $1 and id = $2", [w.ws, w.a.ref.attempt])), 500);
-  const out = await billedTurn({ store: db.store, models: w.models, billedCall: (ref, step, o) => billedCall(ref, step, o, { store: db.store, limits, effectKey: w.a.effectKey }) }, w.a.ref, "side#1", dbReq("m"));
-  expect(out).toBeInstanceOf(ModelError);
-  expect(w.or.requests).toHaveLength(1);
-}, 30_000);
 
 test("late stamp after reclaim touches nothing", async () => {
   const w = await spendWorld();

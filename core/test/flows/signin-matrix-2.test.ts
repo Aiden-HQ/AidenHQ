@@ -1,7 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { SignInUnavailable } from "../../src/modhost/index.ts";
 import { z } from "zod";
 import { until } from "../until.ts";
 import { closeSignin, PROBE, setup, tokenFile } from "../signin-world.ts";
@@ -121,7 +120,7 @@ test("an expired sign-in whose refresh answer can't be read is kept and reads as
   writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), expires_at: Date.now() - 1000 }));
   const held = readFileSync(file, "utf8");
   s.v.cfg.tokenBody = JSON.stringify({ ok: true });
-  expect(await s.w.host.credentials.get("sgn-dyn").catch((err: unknown) => err)).toBeInstanceOf(SignInUnavailable);
+  expect(await s.w.host.credentials.get("sgn-dyn").catch((err: unknown) => err)).toMatchObject({ message: expect.stringContaining("could not renew its sign-in") });
   // The check says so and asks for no reconnect; the saved grant and the connected status stay for the next refresh.
   expect(await s.w.host.signin.check("sgn-dyn")).toMatchObject({ ok: false, outage: true });
   expect(await s.status("sgn-dyn")).toEqual({ status: "connected", problem: null });

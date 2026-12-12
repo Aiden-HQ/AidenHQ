@@ -6,7 +6,7 @@ import { createOTP } from "@better-auth/utils/otp";
 import type { z } from "zod";
 import { startHttp } from "../../src/http/index.ts";
 import { allowedKeysOf, boardListen, pageRoutes, reachRoutes, type PageDecl, type PagesPort, type SecretsPort } from "../../src/board/index.ts";
-import { moduleSecretName, moduleSecrets, type LoadedModule } from "../../src/modhost/index.ts";
+import { moduleSecretName } from "../../src/modhost/index.ts";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -69,17 +69,22 @@ function fakeHost(pages: PageDecl[]) {
   return { host, port };
 }
 
-// The module host's secret store over a file vault, checked by the settings as the runtime composes it.
+// The module host's JSON-map secret store over a file vault, its entries checked by the settings as the runtime composes it.
 function hostSecrets(x: SettingsWorld) {
   const dir = mkdtempSync(join(tmpdir(), "page-secrets-"));
   cleanups.push(async () => rmSync(dir, { recursive: true, force: true }));
   const vault = fileVault(dir);
-  const registry = {
-    get modules() {
-      return new Map(x.facts.map((f) => [f.name, { name: f.name, manifest: { secrets: f.secrets } } as unknown as LoadedModule]));
+  const entries = (module: string, secret: string): Record<string, unknown> => JSON.parse(vault.get(moduleSecretName(module, secret)) || "{}");
+  const s = {
+    keys: (module: string, secret: string) => Object.keys(entries(module, secret)),
+    async ownerSaveEntry(module: string, secret: string, key: string, entry: Record<string, string> | null) {
+      const bad = await x.s.checkSecret(x.ws, { module, name: secret, key, op: entry ? "set" : "clear", ...(entry ? { value: entry } : {}) });
+      if (bad) return bad;
+      const { [key]: _, ...rest } = entries(module, secret);
+      await vault.put(moduleSecretName(module, secret), JSON.stringify(entry ? { ...rest, [key]: entry } : rest));
+      return { ok: true as const };
     },
   };
-  const s = moduleSecrets({ vault, registry, creds: { put: async () => true, accounts: async () => [], remove: async () => undefined }, check: (c) => x.s.checkSecret(x.ws, c), rebind: async () => {}, changed: async () => {} });
   const puts: { key: string; entry: Record<string, string> | null }[] = [];
   const port: Pick<SecretsPort, "keys" | "putEntry"> = {
     keys: async (_ws, module, secret) => s.keys(module, secret),
@@ -405,21 +410,6 @@ test("the reach card shows an app's own problem from the module's status view, a
   expect(await row("aria")).toMatchObject({ state: "needs", detail: "the bot token and the app-level token are from different apps" });
   // The module has said nothing of this one yet: tokens are stored, but nothing proves they work.
   expect(await row("bo")).toMatchObject({ state: "needs", detail: "Waiting for its first connection" });
-});
-
-test("a JSON-map secret lists its keys and writes one entry at a time", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "maps-"));
-  cleanups.push(async () => rmSync(dir, { recursive: true, force: true }));
-  const vault = fileVault(dir);
-  const registry = { modules: new Map([["kit", { name: "kit", manifest: { secrets: { kit_keys: {} } } } as unknown as LoadedModule]]) };
-  const maps = moduleSecrets({ vault, registry, creds: { put: async () => true, accounts: async () => [], remove: async () => undefined }, check: async () => undefined, rebind: async () => {}, changed: async () => {} });
-  expect(maps.keys("kit", "kit_keys")).toEqual([]);
-  await maps.ownerSaveEntry("kit", "kit_keys", "aria", { private_key: SENTINEL });
-  await maps.ownerSaveEntry("kit", "kit_keys", "bob", { private_key: "b" });
-  expect(maps.keys("kit", "kit_keys")).toEqual(["aria", "bob"]);
-  await maps.ownerSaveEntry("kit", "kit_keys", "aria", null);
-  expect([maps.keys("kit", "kit_keys"), JSON.parse(vault.get("secrets/kit/kit_keys") ?? "{}")]).toEqual([["bob"], { bob: { private_key: "b" } }]);
-  expect(await maps.ownerSaveEntry("kit", "kit_keys", "Bad Key", null)).toMatchObject({ code: "invalid" });
 });
 
 test("the board's page may frame its own host name on any port (the module door), and no other", async () => {

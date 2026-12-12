@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { connectionRoutes, isRefusal, refusalBody, statusOf, type ConnectionDecl, type Route } from "../../src/board/index.ts";
 import type { UserId } from "../../src/kinds/index.ts";
-import { adapterClient, type AdapterCall, type AdapterClient } from "../../src/modhost/index.ts";
+import { adapterClient } from "../../src/modhost/index.ts";
 import { AgentId, AttemptId, TaskId } from "../../src/kinds/index.ts";
 import { grant } from "../grant.ts";
 import { accountsSynced, hostWorld } from "../modhost-world.ts";
@@ -98,7 +98,7 @@ function fakeAdapters() {
   };
   const text = (v: unknown) => ({ sent: true as const, result: { content: [{ type: "text", text: JSON.stringify(v) }] } });
   const error = (words: string) => ({ sent: true as const, result: { isError: true, content: [{ type: "text", text: words }] } });
-  const call: AdapterCall = async (c) => {
+  const call: NonNullable<Parameters<typeof adapterClient>[0]["call"]> = async (c) => {
     const service = c.url.includes("tg") ? "tg" : "wa";
     log.push({ service, tool: c.tool, args: c.args });
     const a = s[service];
@@ -142,7 +142,7 @@ function fakeAdapters() {
 
 async function setup() {
   const fake = fakeAdapters();
-  let client: AdapterClient | undefined;
+  let client: ReturnType<typeof adapterClient> | undefined;
   const lazy = () => {
     if (!client) throw new Error("the world is not up yet");
     return client;

@@ -9,7 +9,7 @@ import { createOTP } from "@better-auth/utils/otp";
 import { createIdentity } from "../../src/identity/index.ts";
 import { WorkspaceId } from "../../src/kinds/index.ts";
 import { runKeyWraps, runOpenWraps, runServerRewrap } from "../../src/lifecycle/index.ts";
-import { newMasterKey, openServerWrap, openVault, openWrapsFile, parseWrapsFile, rewrapServer, serverWrap, Wrap } from "../../src/modhost/index.ts";
+import { openServerWrap, openVault, openWrapsFile, parseWrapsFile, rewrapServer, serverWrap, Wrap } from "../../src/modhost/index.ts";
 import { compose, pgTest } from "../gates.ts";
 import { dbNameOf, withDb } from "../harness.ts";
 
@@ -24,7 +24,7 @@ beforeEach(async () => {
   for (const t of ["core.key_wraps", "core.secrets", "core.setup_tokens", "core.settings", "core.totp_spent", "core.users"]) await db.owner.pool.query(`delete from ${t}`);
 });
 
-const keyOf = () => Buffer.from(newMasterKey(), "base64");
+const keyOf = () => Buffer.from(randomBytes(32).toString("base64"), "base64");
 const dir = () => mkdtempSync(join(tmpdir(), "ahq-mk-files-"));
 const secretFn = (n: string) => `${n}-test-secret-0123456789abcdef0123456789`;
 const owner = { email: "owner@example.com", name: "Owner", password: "correct horse battery" };

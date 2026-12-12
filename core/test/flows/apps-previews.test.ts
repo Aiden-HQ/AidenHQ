@@ -1,9 +1,9 @@
 import { afterEach, expect, test } from "bun:test";
 import { join } from "node:path";
-import { appPasses, appSchema, gateTable, identityKeys, myAppsFor, PASS_DOOR, whoIs, type GateDeps } from "../../src/modhost/index.ts";
+import { appPasses, identityKeys, PASS_DOOR, whoIs, type GateDeps } from "../../src/modhost/index.ts";
 import { appsPart } from "../../src/apps/index.ts";
 import type { AppImages } from "../../src/apps/index.ts";
-import { fixtures, hostWorld, type HostWorld } from "../modhost-world.ts";
+import { fixtures, gateMine, gateRoutes, hostWorld, type HostWorld } from "../modhost-world.ts";
 import { until } from "../until.ts";
 import { z } from "zod";
 import { appsOfficial, appsPort } from "../apps-world.ts";
@@ -120,7 +120,7 @@ test("a shared app's newest three same-repository PRs into its branch preview at
   });
   expect(start.spec.secrets.DASH_SALT).not.toBe("salt-value");
   expect(login).not.toBe(await a.host.apps.login("dash"));
-  expect((await a.q("select 1 from pg_namespace where nspname = $1", [appSchema("dash-pr-5")])).length).toBe(1);
+  expect((await a.q("select 1 from pg_namespace where nspname = $1", ["app_dash_pr_5"])).length).toBe(1);
 
   // Each PR gets one note once its preview is up: the address, rewritten in place (one marker per app).
   // PR 1 fell out of the newest three before its note was said: it gets none.
@@ -151,10 +151,10 @@ test("a shared app's newest three same-repository PRs into its branch preview at
   await a.upNow(["dash-pr-2"]);
 
   // The gate: each preview at pr-<n>.<host> with the parent's audience, and only while previews are on.
-  const on = await gateTable(a.gate({ app_previews: true }));
+  const on = await gateRoutes(a.gate({ app_previews: true }));
   expect(on.hosts["pr-5.dash.example.com"]).toEqual({ app: "dash-pr-5", origin: "https://pr-5.dash.example.com", aud: "aud-dash", parent: "dash" });
   expect(on.apps["dash-pr-5"]?.address).toStartWith("10.232.0.");
-  expect(Object.keys((await gateTable(a.gate({}))).hosts).filter((x) => x.startsWith("pr-"))).toEqual([]);
+  expect(Object.keys((await gateRoutes(a.gate({}))).hosts).filter((x) => x.startsWith("pr-"))).toEqual([]);
 
   // Previews off: every one goes.
   await a.setting("app_previews", false);
@@ -178,8 +178,8 @@ test("the gate opens a preview with its parent's role, never lists it on My apps
   expect(await whoIs(g, { host: "pr-9.dash.example.com", email: "bob@example.test" })).toEqual({ status: 403, why: "forbidden: this app isn't shared with you" });
   // A preview of a PR with no preview, or of a host that isn't shared, is no host.
   expect(await whoIs(g, { host: "pr-8.dash.example.com", email: "ann@example.test" })).toMatchObject({ status: 403 });
-  const mine = await myAppsFor(g, { host: "apps.example.com", email: "ann@example.test" });
-  expect("apps" in mine ? mine.apps.map((x) => x.host) : mine).toEqual(["dash.example.com"]);
+  const mine = await gateMine(g, "apps.example.com", "ann@example.test");
+  expect(mine.apps?.map((x) => x.host) ?? mine).toEqual(["dash.example.com"]);
 }, 60_000);
 
 test("a preview that fails says why on its PR and never holds up a production deploy", async () => {
@@ -263,7 +263,7 @@ test("a preview is routed only once it passes the identity gate: one serving wit
   // Serves without the platform's sign-in: stopped, never routed, failed for this head.
   expect(r.find((x) => x.name === "dash-pr-22")).toMatchObject({ state: "failed", address: null, reason: expect.stringContaining("answers without the platform's sign-in") });
   expect(a.fake.stops).toContainEqual({ name: "dash-pr-22", gen: 1, remove: false });
-  expect((await gateTable(a.gate({ app_previews: true }))).apps["dash-pr-22"]?.address).toBeNull();
+  expect((await gateRoutes(a.gate({ app_previews: true }))).apps["dash-pr-22"]?.address).toBeNull();
 
   // Couldn't be checked: stopped and left `unknown`; the next passes try the same head again until it passes.
   await until("dash-pr-23 unknown", async () => (await a.rows()).find((x) => x.name === "dash-pr-23" && x.state === "unknown"));

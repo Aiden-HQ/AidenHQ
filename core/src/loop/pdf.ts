@@ -8,7 +8,7 @@ export const isPdf = (mime: string, name: string) => mime.toLowerCase() === "app
 export type IsolatedRun = (tool: string, args: string[]) => { argv: string[]; env: Record<string, string> };
 
 /** pdftotext's arguments: layout kept, UTF-8, the PDF on stdin and its text on stdout. */
-export const PDFTOTEXT_ARGS = ["-layout", "-enc", "UTF-8", "-", "-"];
+const PDFTOTEXT_ARGS = ["-layout", "-enc", "UTF-8", "-", "-"];
 
 /** A PDF's text (pdftotext from poppler-utils), or "" when there is none or it fails. */
 export function pdfText(run: IsolatedRun | undefined, data: Uint8Array, timeoutMs = 30_000): Promise<string> {

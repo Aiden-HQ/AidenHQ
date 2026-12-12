@@ -7,7 +7,6 @@ import { TaskId } from "../../src/kinds/index.ts";
 import { close, comment, createTask } from "../../src/work/index.ts";
 import { external } from "../fixture.ts";
 import { answer, loopWorld, type LoopWorld } from "../loop-world.ts";
-import type { SetupGuidePort } from "../../src/loop/index.ts";
 import { sharedWorld } from "../shared-world.ts";
 import { until } from "../until.ts";
 import { call, run, ownerTask, agentTask, numberOf, grantCore } from "./task-tools-kit.ts";
@@ -266,7 +265,7 @@ test("fleet_catalog reads a module's setup for chat: its ways first, one way's s
   const manifestOf = (module: string) => Flows.parse(Bun.YAML.parse(readFileSync(join(import.meta.dir, "../../modules", module, "manifest.yaml"), "utf8")));
   const manifest = manifestOf("google");
   const slack = manifestOf("slack");
-  const guide: SetupGuidePort = (module) =>
+  const guide: NonNullable<Parameters<typeof loopWorld>[0]>["setupGuide"] = (module) =>
     setupGuide({ flows: (m) => (m === "google" ? manifest.setup_flows : m === "slack" ? slack.setup_flows : undefined), connection: () => "google_workspace", status: async () => ({ signin: { via: "callback", redirect: "https://board.example.test/google/callback" } }) }, module, "board.example.test");
   w = await alone({ setupGuide: guide });
   const l = w;

@@ -228,3 +228,16 @@ test("a secret-map connection left needs_connect is connected by the next load w
   expect(await w.host.signin.disconnect("mapped_app", "aria")).toMatchObject({ kind: "refused", code: "no_signin" });
   expect(await status()).toBe("connected");
 });
+
+test("a JSON-map secret lists its keys and writes one entry at a time", async () => {
+  const { w } = await mappedWorld();
+  const maps = w.host.secrets;
+  w.vault.put("secrets/mapped/app_keys", "{}");
+  expect(maps.keys("mapped", "app_keys")).toEqual([]);
+  await maps.ownerSaveEntry("mapped", "app_keys", "aria", { bot_token: "xoxb-aria-0123456789-0123456789" });
+  await maps.ownerSaveEntry("mapped", "app_keys", "bob", { bot_token: "xoxb-bob-0123456789-0123456789" });
+  expect(maps.keys("mapped", "app_keys")).toEqual(["aria", "bob"]);
+  await maps.ownerSaveEntry("mapped", "app_keys", "aria", null);
+  expect([maps.keys("mapped", "app_keys"), JSON.parse(w.vault.vault.get("secrets/mapped/app_keys") ?? "{}")]).toEqual([["bob"], { bob: { bot_token: "xoxb-bob-0123456789-0123456789" } }]);
+  expect(await maps.ownerSaveEntry("mapped", "app_keys", "Bad Key", null)).toMatchObject({ code: "invalid" });
+});

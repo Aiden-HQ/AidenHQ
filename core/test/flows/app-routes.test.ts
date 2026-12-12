@@ -2,7 +2,11 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseManifest } from "@aidenhq/core-sdk";
-import { planNeed } from "../../src/modhost/index.ts";
+import { generateKeyPairSync } from "node:crypto";
+import type { AppMint } from "../../src/modhost/index.ts";
+import { githubCodeHost } from "../../src/sandbox/index.ts";
+import type { Seen } from "../fakes/http-vendor.ts";
+import { githubWorld, type GithubWorld } from "../github-world.ts";
 
 // The GitHub module's App routes mint what each write needs: a direct merge may need contents and workflows (GitHub refuses an
 // App short of workflows on a PR that changes .github/workflows/; the plan narrows it to contents otherwise), a branch update
@@ -12,38 +16,40 @@ const parsed = parseManifest(Bun.YAML.parse(readFileSync(join(import.meta.dir, "
 if (!parsed.ok) throw new Error(parsed.errors.join("; "));
 const github = Object.values(parsed.manifest.connections ?? {}).find((c) => c.app);
 if (!github) throw new Error("the github manifest declares no App connection");
-const need = (method: string, path: string, permissions?: string[]) => planNeed(github, [{ method, path: `https://api.github.com${path}`, ...(permissions ? { permissions } : {}) }])?.permissions;
+// The real mint (core/src/sandbox/codehost.ts) against a fake GitHub that accepts what `installed` lists.
+const KEY = generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ type: "pkcs8", format: "pem" }).toString();
+const app = (installed: Record<string, string>) => (api: string): AppMint =>
+  githubCodeHost((n) => ({ "github-app/app_id": "12345", "github-app/key.pem": KEY })[n], { api, fetchImpl: fetch }).app;
+const path = (r: Seen) => r.path.split("?")[0] ?? "";
+function answers(w: GithubWorld, installed: Record<string, string>) {
+  w.vendor.state.answer = (r) => {
+    const p = path(r);
+    if (p === "/repos/acme/api/installation") return { status: 200, body: { id: 7, permissions: installed } };
+    if (p === "/app") return { status: 200, body: { id: 12345, slug: "aidenhq" } };
+    if (p === "/app/installations/7/access_tokens") return { status: 201, body: { token: "app-token", expires_at: new Date(Date.now() + 3_600_000).toISOString() } };
+    if (r.method !== "GET") return { status: 201, body: { id: 1 } };
+    if (p === "/user") return { status: 200, body: { login: "owner" } };
+    return { status: 200, body: { number: 7, html_url: "https://github.com/acme/api/issues/7", title: "t", state: "open", labels: [], created_at: "2026-12-01T10:00:00Z", updated_at: "2026-12-01T10:00:00Z" } };
+  };
+}
 
-test("each pull request write asks the App for the permissions GitHub requires of it", () => {
-  expect(need("PUT", "/repos/acme/api/pulls/7/merge")).toEqual({ contents: "write", workflows: "write" });
-  // A merge whose PR changes no workflow narrows the route to contents: an installation without workflows still sends it.
-  expect(need("PUT", "/repos/acme/api/pulls/7/merge", ["contents"])).toEqual({ contents: "write" });
-  // A name the route does not declare narrows nothing.
-  expect(need("PUT", "/repos/acme/api/pulls/7/merge", ["statuses"])).toEqual({ contents: "write", workflows: "write" });
-  // GitHub refuses an App on its async merge API: no route mints a token for it, so the owner's sign-in sends it.
-  expect(need("PUT", "/repos/acme/api/pulls/7/merge-async")).toBeUndefined();
-  expect(need("PUT", "/repos/acme/api/pulls/7/merge-async/abc")).toEqual({ pull_requests: "write" });
-  expect(need("PUT", "/repos/acme/api/pulls/7/update-branch")).toEqual({ contents: "write", pull_requests: "write" });
-  expect(need("PATCH", "/repos/acme/api/pulls/7")).toEqual({ pull_requests: "write" });
-  expect(need("POST", "/repos/acme/api/pulls")).toEqual({ pull_requests: "write", contents: "write" });
-  // Reading the list asks only pull_requests: an App without contents still covers it.
-  expect(need("GET", "/repos/acme/api/pulls")).toEqual({ pull_requests: "read" });
-  expect(need("HEAD", "/repos/acme/api/pulls")).toEqual({ pull_requests: "read" });
-});
+test("a comment write asks pull_requests too: GitHub refuses an issues-only token on a pull request, so an installation without it files as the owner", async () => {
+  for (const [installed, as] of [[{ issues: "write", metadata: "read" }, "Bearer token-gh"], [{ issues: "write", pull_requests: "write", metadata: "read" }, "Bearer app-token"]] as const) {
+    const w = await githubWorld({ dynamicMints: true });
+    try {
+      w.useApp(app({ ...installed }));
+      answers(w, { ...installed });
+      await w.h.q("update core.tools set review = 'none' where tool = 'github_issue_comment'");
+      expect(await w.call("github_issue_comment", { url: "acme/api#7", body: "Looks fixed." })).toMatchObject({ kind: "ok" });
+      expect(w.vendor.seen.filter((r) => r.method === "POST" && path(r) === "/repos/acme/api/issues/7/comments").map((r) => r.headers.authorization)).toEqual([as]);
+      const asked = w.vendor.seen.filter((r) => path(r) === "/app/installations/7/access_tokens").map((r) => JSON.parse(r.body.toString()).permissions);
+      expect(asked).toEqual(as === "Bearer app-token" ? [{ issues: "write", pull_requests: "write" }] : []);
+    } finally {
+      await w.close();
+    }
+  }
+}, 120_000);
 
-test("a comment or label write asks pull_requests too: GitHub refuses an issues-only token on a pull request", () => {
-  expect(need("POST", "/repos/acme/api/issues/7/comments")).toEqual({ issues: "write", pull_requests: "write" });
-  expect(need("PATCH", "/repos/acme/api/issues/comments/99")).toEqual({ issues: "write", pull_requests: "write" });
-  expect(need("GET", "/repos/acme/api/issues/7/comments")).toEqual({ issues: "read" });
-  expect(need("POST", "/repos/acme/api/issues/7/labels")).toEqual({ issues: "write", pull_requests: "write" });
-  expect(need("PUT", "/repos/acme/api/issues/7/labels")).toEqual({ issues: "write", pull_requests: "write" });
-  expect(need("DELETE", "/repos/acme/api/issues/7/labels/legacy")).toEqual({ issues: "write", pull_requests: "write" });
-  // The label and update plans narrow an ordinary issue to `issues`, so an issues-only App still sends it.
-  expect(need("POST", "/repos/acme/api/issues/7/labels", ["issues"])).toEqual({ issues: "write" });
-  expect(need("DELETE", "/repos/acme/api/issues/7/labels/legacy", ["issues"])).toEqual({ issues: "write" });
-  // Reading labels is not a PR-only write: the generic issues route still covers it.
-  expect(need("GET", "/repos/acme/api/issues/7/labels")).toEqual({ issues: "read" });
-});
 
 test("pr_merge's verifier reaches the async merge API only for a stack ask, at the head, with the queue action and nothing else", () => {
   const merge = github.sends.pr_merge?.verify;

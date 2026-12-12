@@ -3,11 +3,13 @@ import { generateKeyPairSync, randomUUID } from "node:crypto";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { endsSigned } from "@aidenhq/core-sdk";
 import { argsDigest, SendAnswer, signSendAuth, STATUS_TOOL, StatusAnswer, type SendAuth, writeDigest } from "@aidenhq/core-sdk/adapter";
 import { z } from "zod";
-import { WriteId, type TaskId } from "../../src/kinds/index.ts";
-import { adapterClient, mcpCall } from "../../src/modhost/index.ts";
+import { errText, WriteId, type TaskId } from "../../src/kinds/index.ts";
+import { adapterClient } from "../../src/modhost/index.ts";
 import { until } from "../until.ts";
 import { gate, type Gate } from "./kill.ts";
 import { fileVault } from "../file-vault.ts";
@@ -60,9 +62,23 @@ async function world() {
   const auth = (args: unknown, o: Partial<SendAuth> = {}): string =>
     signSendAuth(String(vault.get("send_auth_key")), { workspace: gw.ws, writeId: "w1", effectKey: "k1", connection: "t", tool: "telegram_send", digest: argsDigest(args), exp: Date.now() + 60_000, signature: SIG, ...o });
   const call = async (tool: string, args: unknown, token?: string, key = bearer) => {
-    const r = await mcpCall({ url, bearer: key, tool, args, ...(token ? { meta: { "aidenhq/auth": token } } : {}), timeoutMs: 30_000 });
-    if (!("result" in r)) return { error: r.error, sent: r.sent };
-    const answer: unknown = JSON.parse(z.object({ content: z.array(z.object({ text: z.string() })) }).parse(r.result).content[0]?.text ?? "null");
+    // The kernel's own wire: a fresh stateless MCP session per call, the bearer on the transport. Failing to open one sent nothing.
+    const client = new Client({ name: "aidenhq-kernel", version: "1" });
+    try {
+      await client.connect(new StreamableHTTPClientTransport(new URL(url), { requestInit: { headers: { authorization: `Bearer ${key}` } } }));
+    } catch (err) {
+      await client.close().catch(() => undefined);
+      return { error: errText(err), sent: false };
+    }
+    let r: unknown;
+    try {
+      r = await client.callTool({ name: tool, arguments: z.record(z.string(), z.unknown()).parse(args), ...(token ? { _meta: { "aidenhq/auth": token } } : {}) }, undefined, { timeout: 30_000 });
+    } catch (err) {
+      return { error: errText(err), sent: true };
+    } finally {
+      await client.close().catch(() => undefined);
+    }
+    const answer: unknown = JSON.parse(z.object({ content: z.array(z.object({ text: z.string() })) }).parse(r).content[0]?.text ?? "null");
     return answer;
   };
   const send = async (args: unknown, token?: string, tool = "telegram_send") => SendAnswer.parse(await call(tool, args, token));

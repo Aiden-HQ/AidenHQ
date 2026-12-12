@@ -5,7 +5,7 @@ import { AddedTried, Connections, connectionRoutes, isRefusal, refusalBody, stat
 import { AgentId, AttemptId, TaskId, type UserId } from "../../src/kinds/index.ts";
 import type { ReviewHook, ToolResult } from "../../src/writes/index.ts";
 import { until } from "../until.ts";
-import { ADDED_CALLBACK, netPolicy } from "../../src/modhost/index.ts";
+import { netPolicy } from "../../src/modhost/index.ts";
 import { fakeHttp } from "../fakes/http-vendor.ts";
 import { fakeMcp } from "../fakes/mcp-server.ts";
 import { hostWorld, type HostWorld } from "../modhost-world.ts";
@@ -226,11 +226,11 @@ test("an owner-added OAuth server signs in through 3a's sign-in and returns to t
   const vendor = await fakeMcp({ tools: [] });
   closers.push(() => vendor.close());
   const { w, call } = await setup([`127.0.0.1:${vendor.port}`]);
-  expect(w.host.signin.callbackPaths()).toContain(ADDED_CALLBACK);
+  expect(w.host.signin.callbackPaths()).toContain("/connection/callback");
   expect((await call("POST", "/api/connections/added/try", { input: { kind: "mcp", url: vendor.url, auth: { mode: "oauth" } } })).body).toEqual({ ok: true, signin: true });
   expect((await call("POST", "/api/connections/added", { input: { name: "wiki", kind: "mcp", url: vendor.url, auth: { mode: "oauth", client: true }, tools: [], clientId: "client-123", clientSecret: "shh-NEVER-RETURNED" } })).body).toEqual({ revision: 1 });
   const m = w.host.registry.connection("wiki")?.module;
-  expect(m?.manifest.signins).toEqual([expect.objectContaining({ id: "wiki", connection: "wiki", callback_path: ADDED_CALLBACK })]);
+  expect(m?.manifest.signins).toEqual([expect.objectContaining({ id: "wiki", connection: "wiki", callback_path: "/connection/callback" })]);
   expect(w.vault.vault.get("secrets/connections/wiki_client_secret")).toBe("shh-NEVER-RETURNED");
   expect((await w.q("select status from core.connections where name = 'wiki'"))[0]).toEqual({ status: "needs_connect" });
   expect(JSON.stringify((await call("GET", "/api/connections")).body)).not.toContain("shh-NEVER-RETURNED");
