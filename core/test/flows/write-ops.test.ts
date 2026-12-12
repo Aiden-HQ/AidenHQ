@@ -179,12 +179,13 @@ const unreachedBot: Answer = { outcome: "failed", error: "not_in_channel", unrea
 test("a routed call made again after its account was signed out is answered by its earlier post, and the first leg never posts it again", async () => {
   account.now = "acct-x";
   // The bot could not reach the channel in the first generation and can in the second; the owner signed out in between.
-  const { made, sent } = await routedRig((n) => (n === 0 ? unreachedBot : delivered), [
+  const { results, made, sent } = await routedRig((n) => (n === 0 ? unreachedBot : delivered), [
     { epoch: "box:1", steps: ["mcp:box:1:r1"] },
     { epoch: "box:2", steps: ["mcp:box:2:r1"], before: () => (account.now = null) },
   ]);
   expect(made).toEqual(["bot:failed", "owner:delivered"]);
   expect(sent).toBe(2);
+  expect(results).toEqual([{ kind: "ok", result: { id: "m1" } }, { kind: "ok", result: { id: "m1" } }]);
 });
 
 for (const [title, first, expected] of [
@@ -201,3 +202,14 @@ for (const [title, first, expected] of [
     expect(results.every((r) => r.kind === "ok")).toBe(true);
   });
 }
+
+test("a request retried after its recovery is the write the recovery found, never a new post", async () => {
+  // The box's second generation recovers the call, loses that answer and asks again under the same request.
+  const { results, made, sent } = await routedRig(() => delivered, [
+    { epoch: "box:1", steps: ["mcp:box:1:r1"] },
+    { epoch: "box:2", steps: ["mcp:box:2:r1", "mcp:box:2:r1"] },
+  ]);
+  expect(made).toEqual(["bot:delivered"]);
+  expect(sent).toBe(1);
+  expect(results.every((r) => r.kind === "ok")).toBe(true);
+});

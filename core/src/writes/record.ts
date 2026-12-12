@@ -124,8 +124,8 @@ type Rules = { access: string; review: string; rule?: string | undefined; signs:
 const ruleOf = (r: Rules) => r.rule ?? "ai";
 const sameRules = (a: Rules, b: Rules) => a.access === b.access && a.review === b.review && ruleOf(a) === ruleOf(b) && a.signs === b.signs && a.via === b.via;
 // An earlier epoch's write that stands for its call: one still settling, delivered or unknown, or a route's first leg the vendor
-// proved could not reach (its route went on to the second leg, which is found by its own place).
-const MADE = "(w.state in ('intent', 'awaiting_decision', 'sending', 'delivered', 'unknown') or (w.state = 'failed' and w.unreached and w.rules ? 'via'))";
+// proved could not reach (its route went on to the second leg, which is found by its own place). Only a first leg carries `pin`.
+const MADE = "(w.state in ('intent', 'awaiting_decision', 'sending', 'delivered', 'unknown') or (w.state = 'failed' and w.unreached and w.rules ? 'pin'))";
 const changed = (): Refusal => refuse("policy_changed", "the tool's access, review or signing rule changed since this write was recorded");
 export type Route = "run" | "review" | "review_then_owner";
 type First = { kind: "read"; result: ToolResult } | ({ kind: "write"; id: WriteId; review: "none" | "destructive"; route?: Route } & Rules) | Refusal;
@@ -387,7 +387,9 @@ export function createWrites(d: WriteDeps) {
   // was refused or cancelled sent nothing, so the call is a new write. The first of a call's retries (the same step key) is itself.
   // Whether an earlier epoch of the item made this call (by its raw digest, at the place it would take now), before any check of
   // whether it could be made today: a `reuse` call that finds none sends nothing and records nothing.
-  async function madeBefore(tx: Tx, ws: WorkspaceId, op: { item: string; epoch: string; call: string }): Promise<boolean> {
+  async function madeBefore(tx: Tx, ws: WorkspaceId, key: string, op: { item: string; epoch: string; call: string }): Promise<boolean> {
+    // A retried request finds the write its own step already recorded, before its place among the item's calls moves past it.
+    if ((await tx.query("select 1 from core.write_ops where workspace_id = $1 and step_key = $2", [ws, key])).rowCount) return true;
     const gen = z.coerce.number().parse((await tx.query("select exec_gen from core.work_items where workspace_id = $1 and id = $2", [ws, op.item])).rows[0]?.exec_gen ?? 0);
     const epoch = `${gen}:${op.epoch}`;
     const n = z.coerce.number().parse((await tx.query("select count(*) + 1 as n from core.write_ops where workspace_id = $1 and item = $2 and epoch = $3 and digest = $4", [ws, op.item, epoch, op.call])).rows[0]?.n);
@@ -519,7 +521,7 @@ export function createWrites(d: WriteDeps) {
     const first = (name: string, call: ToolCall & { epoch?: string; reuse?: true; pin?: string }) =>
       a.step(name, async (): Promise<First> => {
         const raw = call.epoch === undefined ? undefined : { item: a.item, epoch: call.epoch, call: createHash("sha256").update(canonicalJson({ connection: call.connection, tool: call.tool, args: call.args })).digest("hex") };
-        if (call.reuse && raw && !(await store.tx((tx) => madeBefore(tx, ref.ws, raw)))) return refuse("not_recorded", "no earlier epoch of this work made this call");
+        if (call.reuse && raw && !(await store.tx((tx) => madeBefore(tx, ref.ws, key(name), raw)))) return refuse("not_recorded", "no earlier epoch of this work made this call");
         const v = await store.tx(async (tx) => (await lockTask(tx, ref.ws, ref.task), d.authorize(tx, ref, call)));
         if (v.kind === "refused") return v;
         if (v.access === "read") {

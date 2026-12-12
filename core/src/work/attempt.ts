@@ -481,14 +481,20 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
       raw(step, { ...at, args, via: `${call.connection}.${call.tool}`, ...o, ...(call.detachDecision ? { detachDecision: true } : {}), ...(call.epoch ? { epoch: call.epoch } : {}) });
     // The first leg records the pin, so a resume after the owner's approval sends its second leg as this same account.
     const first = (step: string, reuse?: true) => leg(step, legOf(route.first), { pin: pinned, ...(reuse ? { reuse } : {}) });
-    const second = (step: string) => (pinned === "none" ? Promise.resolve<ToolResult>({ kind: "refused", code: "no_account", why: `${then.connection} had no account to send as when this call was made` }) : leg(step, then, bind));
+    const second = (step: string, p = pinned) => (p === "none" ? Promise.resolve<ToolResult>({ kind: "refused", code: "no_account", why: `${then.connection} had no account to send as when this call was made` }) : leg(step, then, p.startsWith("=") ? { account: p.slice(1) } : {}));
     const notRecorded = (r: ToolResult) => r.kind === "refused" && r.code === "not_recorded";
     // A box that lost a call's answer makes it again in a later epoch. Its first leg an earlier epoch made answers as it stands (one
-    // the vendor proved could not reach goes on to the second leg, which finds its own earlier write); else a second leg an earlier
-    // epoch sent with no first leg recorded answers. Each lookup comes before any check of the leg today, so nothing posts twice.
+    // the vendor proved could not reach goes on to the second leg as that leg pinned it, which finds its own earlier write); else a
+    // second leg an earlier epoch sent with no first leg recorded answers. Each lookup comes before any check of the leg today.
+    // A box's calls are not journaled (their write ops are): the lookup and the send of the first leg share one step key, so a
+    // retried request finds whichever of them recorded the write.
     if (call.epoch) {
-      const made = await first(`${name}:history`, true);
-      if (!notRecorded(made)) return made.kind === "failed" && made.unreached ? second(`${name}:owner`) : made;
+      const made = await first(name, true);
+      if (!notRecorded(made)) {
+        if (!(made.kind === "failed" && made.unreached)) return made;
+        const was = await tx((w) => w.tx.query("select w.rules->>'pin' as pin from core.write_ops o join core.writes w on w.workspace_id = o.workspace_id and w.id = o.write_id where o.workspace_id = $1 and o.step_key = $2", [w.ws, key(name).key]));
+        return second(`${name}:owner`, z.string().parse(was.rows[0]?.pin));
+      }
       const again = await leg(`${name}:recovered`, then, { ...bind, reuse: true });
       if (!notRecorded(again)) return again;
     }
