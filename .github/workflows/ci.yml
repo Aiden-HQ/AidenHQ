@@ -110,11 +110,12 @@ jobs:
   # core-pg's plan, made once: core's flow tests the change selects (select.ts: `bun test --changed` over the import graph plus its
   # rules) and, for a change under the restart tier's paths, the restart tests, packed by the timings main cached before today
   # (.github/actions/timings) into as few legs as keep each near 45 s. Only a `some` change needs Bun's graph, and so the install
-  # and Postgres (a flow file boots its world at import); `all` and `none` are a directory listing. Runs PR code with no token or
-  # secret, like `suites`.
+  # and Postgres (a flow file boots its world at import); `all` and `none` are a directory listing. A `some` plan of one leg runs
+  # that leg here (Bun, the deps and Postgres are already up) instead of starting a runner for it; `legs` is then 0 and `matrix`
+  # still holds the plan ci-required checks. Runs PR code with no token or secret, like `suites`.
   plan:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     permissions:
       contents: read
     outputs:
@@ -143,7 +144,8 @@ jobs:
           if [ "$scope" = some ]; then
             { if bash .github/ci/mirror.sh up; then s=0; else s=1; fi; echo $s > "$RUNNER_TEMP/pg.st"; mv "$RUNNER_TEMP/pg.st" "$RUNNER_TEMP/pg.done"; } > "$RUNNER_TEMP/pg.log" 2>&1 &
           fi
-      - if: steps.scope.outputs.graph
+      - id: bun
+        if: steps.scope.outputs.graph
         uses: ./.github/actions/bun
         with:
           cache: core-pg
@@ -160,7 +162,34 @@ jobs:
           fi
           TIMINGS=~/core-timings/timings.json node .github/ci/select.ts plan > "$RUNNER_TEMP/plan.json"
           jq -r '.include[] | "leg \(.leg): \(.files | split(" ") | length) files\(if .pw then ", Chromium" else "" end)"' "$RUNNER_TEMP/plan.json"
-          { echo "matrix=$(jq -c . "$RUNNER_TEMP/plan.json")"; echo "legs=$(jq '.include | length' "$RUNNER_TEMP/plan.json")"; } >> "$GITHUB_OUTPUT"
+          legs=$(jq '.include | length' "$RUNNER_TEMP/plan.json")
+          echo "matrix=$(jq -c . "$RUNNER_TEMP/plan.json")" >> "$GITHUB_OUTPUT"
+          if [ -n "$GRAPH" ] && [ "$legs" = 1 ]; then
+            jq -r '.include[0] | "files=\(.files)\ntimeout=\(.timeout)\nweb=\(.web)\npw=\(.pw)"' "$RUNNER_TEMP/plan.json" >> "$GITHUB_OUTPUT"
+            echo "here=1" >> "$GITHUB_OUTPUT"
+            legs=0
+          fi
+          echo "legs=$legs" >> "$GITHUB_OUTPUT"
+      - if: steps.plan.outputs.pw == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('core/bun.lock') }}
+      - name: Test (the one leg)
+        if: steps.plan.outputs.here
+        env:
+          FILES: ${{ steps.plan.outputs.files }}
+          TIMEOUT: ${{ steps.plan.outputs.timeout }}
+          WEB: ${{ steps.plan.outputs.web }}
+          PW: ${{ steps.plan.outputs.pw }}
+        run: bash .github/ci/leg.sh
+      - if: steps.plan.outputs.here
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: core-ran-1
+          path: ${{ runner.temp }}/ran
+          overwrite: true
+          retention-days: 7
 
   # The plan's legs on real Postgres 18 (core/compose.dev.yaml, the one image pin, started from its ghcr mirror by .github/ci/mirror.sh),
   # four files at a time, each on its own database cloned from the migrated template (core/test/harness.ts). Postgres starts in the
@@ -196,16 +225,7 @@ jobs:
         uses: ./.github/actions/bun
         with:
           cache: core-pg
-      - env:
-          WEB: ${{ matrix.web }}
-        run: |
-          (cd core && bun install --frozen-lockfile --ignore-scripts --silent)
-          if [ "$WEB" = true ]; then (cd core/web && bun install --frozen-lockfile --ignore-scripts --silent); fi
-      # Hosted Ubuntu restricts unprivileged user namespaces: bubblewrap (on the runner image; the module sandbox tests fail, never skip,
-      # without it) needs its AppArmor profile.
-      - run: |
-          printf 'abi <abi/4.0>,\ninclude <tunables/global>\nprofile bwrap /usr/bin/bwrap flags=(unconfined) {\n  userns,\n}\n' | sudo tee /etc/apparmor.d/bwrap > /dev/null
-          sudo apparmor_parser -r /etc/apparmor.d/bwrap
+      - run: cd core && bun install --frozen-lockfile --ignore-scripts --silent
       - uses: ./.github/actions/timings
       - id: pw
         if: matrix.pw
@@ -213,23 +233,13 @@ jobs:
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ hashFiles('core/bun.lock') }}
-      - if: matrix.pw
-        run: cd core && bunx playwright-core install chromium-headless-shell
       - name: Test
         env:
           FILES: ${{ matrix.files }}
           TIMEOUT: ${{ matrix.timeout }}
-        run: |
-          until [ -f "$RUNNER_TEMP/pg.done" ]; do sleep 0.5; done
-          [ "$(cat "$RUNNER_TEMP/pg.done")" = 0 ] || { cat "$RUNNER_TEMP/pg.log"; exit 1; }
-          cd core
-          # The cached timings order the files (the slowest start first); bun then writes this leg's measured files into the copy.
-          if [ -f ~/core-timings/timings.json ]; then cp ~/core-timings/timings.json "$RUNNER_TEMP/timings.json"; fi
-          # shellcheck disable=SC2086 # FILES is the plan's space-separated list of ./paths
-          bun test --parallel=4 --timeout "$TIMEOUT" --timings "$RUNNER_TEMP/timings.json" --update-timings --shard=1/1 $FILES
-          mkdir -p "$RUNNER_TEMP/measured" && cp "$RUNNER_TEMP/timings.json" "$RUNNER_TEMP/measured/" # only a finished run's numbers
-          # What this leg ran: ci-required fails a planned file that no leg ran.
-          mkdir -p "$RUNNER_TEMP/ran" && jq -r '.files | keys[]' "$RUNNER_TEMP/timings.json" > "$RUNNER_TEMP/ran/ran.txt"
+          WEB: ${{ matrix.web }}
+          PW: ${{ matrix.pw }}
+        run: bash .github/ci/leg.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: core-ran-${{ matrix.leg }}

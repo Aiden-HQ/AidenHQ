@@ -125,7 +125,8 @@ function bunChanged(core: string, base: string, all: string[]): string[] | null 
 
 // The restart tests (a killed kernel resumes) run in core-pg's legs when the change is under the restart tier's paths: their worker
 // boots startCore, so those paths are most of core/src, which Bun's graph from the test files cannot see (the worker is spawned).
-export const restartTests = (core: string) => readdirSync(join(core, "test/restart")).filter((f) => f.endsWith(".test.ts")).map((f) => `test/restart/${f}`).sort();
+export const restartTests = (core: string) => readdirSync(join(core, "test/restart"), { recursive: true, encoding: "utf8" })
+  .filter((f) => /\.test\.tsx?$/.test(f)).map((f) => `test/restart/${f}`).sort();
 
 interface Leg { leg: number; files: string; timeout: number; pw: boolean; web: boolean }
 // A leg runs four files at a time and costs ~20 s of setup, so legs are sized to about LEG_SECS of tests each: a narrow change
@@ -147,12 +148,17 @@ export function packLegs(files: string[], ms: Record<string, number>): string[][
   return legs.map((l) => l.files.sort());
 }
 
-/** One matrix entry per leg: its files, the per-test timeout (the restart tests' is longer) and what it needs installed. */
+/**
+ * One matrix entry per leg: its files, the per-test timeout and what it needs installed. The restart tests are packed into legs of
+ * their own, so their longer timeout never loosens a flow test's 30 s budget.
+ */
 export function legsFor(core: string, files: string[], ms: Record<string, number>): Leg[] {
-  return packLegs(files, ms).map((own, i) => ({
+  const restart = (f: string) => f.startsWith("test/restart/");
+  const groups = [...packLegs(files.filter((f) => !restart(f)), ms), ...packLegs(files.filter(restart), ms)];
+  return groups.map((own, i) => ({
     leg: i + 1,
     files: own.map((f) => `./${f}`).join(" "),
-    timeout: own.some((f) => f.startsWith("test/restart/")) ? 120_000 : 30_000,
+    timeout: own.some(restart) ? 120_000 : 30_000,
     // A file that drives a page in Chromium; the phase 5 gate also builds core/web.
     pw: own.some((f) => readFileSync(join(core, f), "utf8").includes("playwright-core")),
     web: own.includes("test/flows/phase5-gate.test.ts"),

@@ -98,7 +98,8 @@ jobs:
           until [ -f "$RUNNER_TEMP/pg.done" ]; do sleep 0.5; done
           [ "$(cat "$RUNNER_TEMP/pg.done")" = 0 ] || { cat "$RUNNER_TEMP/pg.log"; exit 1; }
           # Dealt by the measured times in test/sandbox/timings.json; each leg prints its own new numbers to refresh that file.
-          cp test/sandbox/timings.json "$RUNNER_TEMP/timings.json"
+          # An older sha (the release cut's and weekly rebuild's) has no timings file: bun deals by file count.
+          if [ -f test/sandbox/timings.json ]; then cp test/sandbox/timings.json "$RUNNER_TEMP/timings.json"; fi
           bun test --timeout 180000 --timings "$RUNNER_TEMP/timings.json" --update-timings --shard="$LEG/5" ./test/sandbox/
           echo "Measured:" && jq -c .files "$RUNNER_TEMP/timings.json"
       - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.leg == 1 && steps.bun.outcome == 'success' && steps.bun.outputs.cache-hit != 'true'

@@ -50,7 +50,7 @@ test("the slow tiers run only for their own paths; the restart tests also for th
   assert.equal(tierFor(map, "sandbox", ["core/launcher/main.ts"]), true);
   assert.equal(tierFor(map, "image", ["core/Dockerfile"]), true);
   assert.equal(tierFor(map, "restart", ["core/test/restart/kill.ts"]), true);
-  for (const f of ["core/src/lifecycle/index.ts", "core/src/runtime/index.ts", "core/migrations/202612090000_x.sql"]) assert.equal(tierFor(map, "restart", [f]), true, f);
+  for (const f of ["core/src/lifecycle/index.ts", "core/src/runtime/index.ts", "core/migrations/202612090000_x.sql", "core/bin/aidenhq.ts"]) assert.equal(tierFor(map, "restart", [f]), true, f);
   assert.equal(tierFor(map, "restart", ["core/web/src/App.tsx", "docs/design/access.md"]), false);
   assert.equal(tierFor(map, "bench", null), true);
   assert.equal(tierFor(map, "helm", ["deploy/helm/core/values.yaml"]), true);
@@ -84,7 +84,9 @@ test("the plan packs files into legs sized to their timings, longest first", () 
   assert.equal(packLegs(["x", "y"], {}).length, 1);
   assert.equal(packLegs(all, {}).length <= 24, true);
   // The restart tests get their own longer timeout; a page test gets Chromium.
-  const [leg] = legsFor(`${root}core`, [restartTests(`${root}core`)[0]!], {});
-  assert.equal(leg!.timeout, 120_000);
-  assert.equal(legsFor(`${root}core`, ["test/schedule.test.ts"], {})[0]!.timeout, 30_000);
+  // The restart tests get legs of their own with a longer timeout; the flow tests keep 30 s.
+  const mixed = legsFor(`${root}core`, ["test/schedule.test.ts", ...restartTests(`${root}core`)], {});
+  assert.ok(mixed.length >= 2);
+  for (const l of mixed) assert.equal(l.timeout, l.files.includes("./test/restart/") ? 120_000 : 30_000, l.files);
+  assert.ok(mixed.every((l) => !(l.files.includes("./test/restart/") && l.files.includes("./test/schedule.test.ts"))));
 });
