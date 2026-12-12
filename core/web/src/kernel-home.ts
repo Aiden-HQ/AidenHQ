@@ -1,6 +1,6 @@
 // Home's calls on the kernel's Board API (core/src/board/routes.ts): the one read and the writes a Needs-you row does.
 // Ids in paths are task or write ids (uuids), never identifiers.
-import { kernel, path, type C, type Of } from "./kernel";
+import { api, type C, type Of } from "./kernel";
 
 export type Home = Of<typeof C.Home>;
 /** What a device keeps of Home to paint at once after a reload: counts, the team and today's events, never a row, a title or a notice's text. The live read replaces it. */
@@ -17,21 +17,21 @@ export type DecisionRow = Of<typeof C.DecisionRow>;
 export type Explanation = Of<typeof C.Explanation>;
 
 export const homeApi = {
-  read: () => kernel.get<Home>("/api/home"),
+  read: () => api("GET /api/home"),
   /** One page of the full Needs you list (the newest ten are on `read`): `offset` rows in, at most `limit` (100). */
-  needs: (offset: number, limit: number) => kernel.get<Needs>("/api/home/needs", { offset, limit }),
+  needs: (offset: number, limit: number) => api("GET /api/home/needs", { input: { offset, limit } }),
   /** `until: null` is Undo: the row is back at once. */
-  snooze: (ref: string, until: string | null) => kernel.post("/api/home/snooze", { ref, until }),
-  seen: (position: string) => kernel.post("/api/home/seen", { position }),
+  snooze: (ref: string, until: string | null) => api("POST /api/home/snooze", { input: { ref, until } }),
+  seen: (position: string) => api("POST /api/home/seen", { input: { position } }),
   /** Skip (or take back the skip of) the teammate or reach step; the model step can't be skipped. */
-  skipStep: (step: "teammate" | "reach", skipped: boolean) => kernel.post("/api/get-started/skip", { step, skipped }),
+  skipStep: (step: "teammate" | "reach", skipped: boolean) => api("POST /api/get-started/skip", { input: { step, skipped } }),
   /** Hide (or bring back) all Tips, or dismiss one by its id. */
-  tips: (body: { hidden: boolean } | { dismiss: string }) => kernel.post("/api/get-started/tips", body),
+  tips: (body: { hidden: boolean } | { dismiss: string }) => api("POST /api/get-started/tips", { input: body }),
   /** Finish setup: what is left is skipped. */
-  finishGetStarted: () => kernel.post("/api/get-started"),
+  finishGetStarted: () => api("POST /api/get-started"),
   decide: (decision: string, digest: string, as: "approve" | "reject", reason?: string) =>
-    kernel.post(path`/api/decisions/${decision}/decide`, { digest, decision: as, ...(reason ? { reason } : {}) }),
+    api("POST /api/decisions/:id/decide", { params: { id: decision }, input: { digest, decision: as, ...(reason ? { reason } : {}) } }),
   /** Delivery rows: whether the write that was sent arrived. */
-  resolve: (write: string, outcome: "delivered" | "failed") => kernel.post(path`/api/writes/${write}/resolve`, { outcome }),
+  resolve: (write: string, outcome: "delivered" | "failed") => api("POST /api/writes/:id/resolve", { params: { id: write }, input: { outcome } }),
 };
 export type Fenced = Of<typeof C.Fenced>;

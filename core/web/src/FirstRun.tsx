@@ -3,6 +3,7 @@
 // unfinished step (the password is asked again, since it is never kept past this page). The step the owner reached past the
 // authenticator is kept for this tab, so a reload after scanning resumes at the model key, not at the QR code.
 import { useEffect, useState, type FormEvent } from "react";
+import type { Input as RouteInput, Output } from "./kernel";
 import { QrCode } from "./qr";
 import { Banner, Button, Field, Input, Stepper } from "./ui";
 
@@ -19,8 +20,11 @@ const STEPS = ["Your account", "Your authenticator", "A model key", "Say hello"]
 type Step = 0 | 1 | 2;
 type Answer = { ok: boolean; status: number; body: Record<string, unknown> };
 
-async function post(path: string, body: unknown): Promise<Answer> {
-  const res = await fetch(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+// First run reads its own statuses (a wrong password is 401 here, not a signed-out session), so it posts outside `api`, by the
+// contract's key and input all the same.
+type StepKey = "POST /v1/firstrun/account" | "POST /v1/firstrun/totp" | "POST /v1/firstrun/finish";
+async function post<K extends StepKey>(key: K, body: RouteInput<K>): Promise<Answer> {
+  const res = await fetch(key.slice("POST ".length), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
   const parsed: unknown = await res.json().catch(() => ({}));
   return { ok: res.ok, status: res.status, body: typeof parsed === "object" && parsed !== null ? Object.fromEntries(Object.entries(parsed)) : {} };
 }
@@ -73,7 +77,7 @@ export function FirstRun({ token }: { token: string }) {
     const ask = (tries: number): Promise<void> =>
       fetch(`/v1/firstrun/state?token=${encodeURIComponent(token)}`)
         .then(async (r) => {
-          const body: { step?: string; email?: string | null; name?: string | null } = await r.json().catch(() => ({}));
+          const body: Partial<Output<"GET /v1/firstrun/state">> = await r.json().catch(() => ({}));
           return { ok: r.ok, status: r.status, body };
         })
         .then(async ({ ok, status, body }) => {
@@ -106,14 +110,14 @@ export function FirstRun({ token }: { token: string }) {
   };
 
   const account = run(async () => {
-    const a = await post("/v1/firstrun/account", { token, email, name, password });
+    const a = await post("POST /v1/firstrun/account", { token, email, name, password });
     if (!a.ok) return setError(why(a));
     setHavePassword(true);
     await authenticator();
   });
   // The authenticator's secret is made by the server; asking again replaces an earlier one, and only the latest verifies.
   async function authenticator() {
-    const t = await post("/v1/firstrun/totp", { token, password });
+    const t = await post("POST /v1/firstrun/totp", { token, password });
     if (!t.ok) return setError(why(t));
     if (t.body.enrolled === true) return setStep(2);
     setUri(String(t.body.uri ?? ""));
@@ -127,7 +131,7 @@ export function FirstRun({ token }: { token: string }) {
     setStep(2);
   });
   const finish = run(async () => {
-    const f = await post("/v1/firstrun/finish", { token, password, totp_code: code, ...(key ? { openrouter_key: key } : {}) });
+    const f = await post("POST /v1/firstrun/finish", { token, password, totp_code: code, ...(key ? { openrouter_key: key } : {}) });
     if (!f.ok) {
       // A wrong code or password sends the owner back to the step that asked for it; the link stays valid.
       if (f.status === 401) {

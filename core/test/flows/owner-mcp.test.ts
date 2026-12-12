@@ -8,7 +8,7 @@ import { base32 } from "@better-auth/utils/base32";
 import { createOTP } from "@better-auth/utils/otp";
 import { z } from "zod";
 import type { Store } from "../../src/store/index.ts";
-import { appsOwnerTools, boardRoutes, buildKit, connectionRoutes, type ConnectionDecl, isRaw, isRefusal, OWNER_TOOLS, ownerMcp, ownerTool, pushRoutes, refusalBody, statusOf, type BoardPorts, type McpPorts, route, type RawRoute, type Route } from "../../src/board/index.ts";
+import { appsOwnerTools, boardRoutes, buildKit, connectionRoutes, type ConnectionDecl, isRaw, isRefusal, on, OWNER_TOOLS, ownerMcp, ownerTool, pushRoutes, refusalBody, statusOf, unboundOwnerRoutes, type BoardPorts, type McpPorts, type RawRoute, type Route } from "../../src/board/index.ts";
 import { refuse, TaskId, type UserId } from "../../src/kinds/index.ts";
 import { KIT_KINDS, kitFiles } from "../../src/modhost/index.ts";
 import { ownRepo } from "../../src/sandbox/index.ts";
@@ -161,18 +161,12 @@ const KIT = [
   { name: "kit-extra", status: "needs_connect", ok: false, optional: true },
 ];
 const KIT_DECLS: ConnectionDecl[] = KIT.map((k) => ({ name: k.name, module: "kit", title: k.name === "kit-api" ? "Kit API" : k.name, kind: "connection", ...(k.optional ? { optional: true } : {}) }));
-const modulesDoor = (listing: { library?: unknown[]; fail?: Error } = {}) => (rs: Route[]): Route[] => [
+const modulesDoor = (listing: { library?: typeof LIBRARY; fail?: Error } = {}) => (rs: Route[]): Route[] => [
   ...rs,
-  route({
-    method: "GET",
-    path: "/api/modules",
-    auth: "session",
-    input: z.object({ library: z.enum(["true", "false"]).default("true") }),
-    output: z.object({ modules: z.array(z.unknown()), library: z.array(z.unknown()), problems: z.array(z.string()) }),
-    handle: async (ctx) => {
-      if (listing.fail) throw listing.fail;
-      return { modules: [{ name: "kit", description: "A kit module", tier: "local", on: true, why: null }], library: ctx.input.library === "false" ? [] : (listing.library ?? []), problems: [] };
-    },
+  on("GET /api/modules", async ({ input }) => {
+    if (listing.fail) throw listing.fail;
+    const kit = { name: "kit", title: "Kit", description: "A kit module", tier: "local", on: true, running: true, why: null, source: null, rev: 0, requires: [], neededBy: [], advisories: [], newer: null };
+    return { modules: [kit], library: input.library === "false" ? [] : (listing.library ?? []), problems: [] };
   }),
 ];
 const seedKit = async (w: Awaited<ReturnType<typeof core>>) => {
@@ -469,6 +463,10 @@ test("module pages are MCP Apps, and later phases register reserved names only",
   // registerOwnerTool: only a reserved name, once.
   const work = { engine: x.w.core.engine, now: () => new Date(), attests: () => false };
   const mcp = ownerMcp({ store: x.w.core.store, settings: x.w.core.settings, routes: [...boardRoutes({ store: x.w.core.store, settings: x.w.core.settings, writes: x.w.core.writes, work, ports: boardPorts(x.w.core, work) }), ...pushRoutes({ store: x.w.core.store, devices: x.w.core.identity, vault: stub("vault"), notices: stub("notices") })], origin: () => x.base, ports: mcpParts() });
+  // The Board's start check names an owner route left without a handler (a tool calling it would fail on the owner's call).
+  const withPush = [...boardRoutes({ store: x.w.core.store, settings: x.w.core.settings, writes: x.w.core.writes, work, ports: boardPorts(x.w.core, work) }), ...pushRoutes({ store: x.w.core.store, devices: x.w.core.identity, vault: stub("vault"), notices: stub("notices") })];
+  expect(unboundOwnerRoutes(withPush)).not.toContain("POST /api/notify/test");
+  expect(unboundOwnerRoutes(withPush.filter((r) => r.path !== "/api/notify/test"))).toContain("POST /api/notify/test");
   const def = (name: (typeof OWNER_TOOLS)[number]) => ownerTool({ name, description: "x", input: z.object({}), access: "read", run: async () => ({ text: "x", data: {} }) });
   expect(() => mcp.registerOwnerTool(def("apps"))).not.toThrow();
   expect(() => mcp.registerOwnerTool(def("apps"))).toThrow(/twice/);
