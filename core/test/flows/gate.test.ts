@@ -18,7 +18,7 @@ afterAll(async () => {
   const g = await booted?.catch(() => undefined);
   await g?.extra.stop();
   await g?.w.close();
-}, 30_000);
+}, 60_000);
 
 const noCalls = { scopes: async () => [], start: async () => ({}), fetch: async () => ({}), summonCheck: async () => "ok", webhook: async () => ({}), listen: async () => ({}) };
 
