@@ -27,8 +27,13 @@ const FLUSH_MS = 60_000;
 const SAMPLE_MS = 10_000;
 let actions = new Map<BoardActionName, Counts>();
 let live = { visible_s: 0, polling_s: 0, resets: 0, drops: 0 };
-/** When these counts began: the kernel drops counts begun before telemetry was last turned on. */
+/** When the first of these counts was taken: the kernel drops counts begun before telemetry was last turned on. */
 let began = performance.now();
+const isEmpty = () => actions.size === 0 && live.visible_s === 0 && live.resets === 0 && live.drops === 0;
+/** A first count into an empty buffer starts its age. */
+function starting(): void {
+  if (isEmpty()) began = performance.now();
+}
 
 /** The catalogued action a route is, if it is one. */
 export const actionOf = (key: RouteKey): BoardActionName | undefined => ACTIONS[key];
@@ -40,6 +45,7 @@ export function bucketOf(ms: number): number {
 
 /** One action finished: its outcome and how long it took. */
 export function recordAction(action: BoardActionName, outcome: Outcome, ms: number): void {
+  starting();
   const c = actions.get(action) ?? { outcomes: {}, ms: Array<number>(LATENCY_MS.length + 1).fill(0) };
   c.outcomes[outcome] = (c.outcomes[outcome] ?? 0) + 1;
   c.ms[bucketOf(ms)]! += 1;
@@ -48,16 +54,15 @@ export function recordAction(action: BoardActionName, outcome: Outcome, ms: numb
 
 /** The live stream reset (the log moved past what it could replay) or dropped (the browser saw it fail). */
 export function recordStream(what: "reset" | "drop"): void {
+  starting();
   if (what === "reset") live.resets++;
   else live.drops++;
 }
 
 /** What was counted since the last post, taken; null when nothing was. */
 export function takeCounts() {
-  const empty = actions.size === 0 && live.visible_s === 0 && live.resets === 0 && live.drops === 0;
-  if (empty) return null;
+  if (isEmpty()) return null;
   const out = { age_s: Math.round((performance.now() - began) / 1000), actions: [...actions].map(([action, c]) => ({ action, outcomes: c.outcomes, ms: c.ms })), live };
-  began = performance.now();
   actions = new Map();
   live = { visible_s: 0, polling_s: 0, resets: 0, drops: 0 };
   return out;
@@ -75,6 +80,7 @@ function post(): void {
 export function watchBoardHealth(streaming: () => boolean): () => void {
   const sample = setInterval(() => {
     if (document.visibilityState !== "visible") return;
+    starting();
     live.visible_s += SAMPLE_MS / 1000;
     if (!streaming()) live.polling_s += SAMPLE_MS / 1000;
   }, SAMPLE_MS);

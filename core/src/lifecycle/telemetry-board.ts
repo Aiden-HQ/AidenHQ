@@ -88,6 +88,8 @@ export function startBoardHealth(d: { store: Store; ws: WorkspaceId; view: Pick<
       const cut = (await d.store.pool.query("select cut_at from core.telemetry where workspace_id = $1", [d.ws])).rows[0]?.cut_at;
       if (cut instanceof Date && began < cut.getTime()) return;
       await rolling();
+      // Turned off while this post waited: it is not counted.
+      if (!on()) return;
       from = from === null ? began : Math.min(from, began);
       for (const a of p.actions) {
         const parsed = BoardAction.safeParse(a.action);

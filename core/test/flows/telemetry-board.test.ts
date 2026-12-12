@@ -70,6 +70,8 @@ test("the Board's counts go out per hour under the catalogue's names only; any o
     ],
     live: { visible_s: 60, polling_s: 20, resets: 1, drops: 2 },
   });
+  // Held longer than an hour (a tab asleep): it can't be dated, so it is dropped rather than dated later.
+  await p.board.add({ age_s: 4000, actions: [{ action: "search", outcomes: { ok: 1 }, ms: buckets(0) }], live: { visible_s: 10, polling_s: 0, resets: 0, drops: 0 } });
   await p.board.add({ age_s: 0, actions: [{ action: "chat.send", outcomes: { failed: 1 }, ms: buckets(2) }], live: { visible_s: 60, polling_s: 0, resets: 0, drops: 0 } });
   // The hour closes: the next post (or the minute tick) logs it.
   p.clock.at += HOUR;
@@ -116,11 +118,10 @@ test("counts begun before a consent boundary (telemetry off on the server meanwh
   // The exporter's next pass finds the boundary: the hour begun before it is not sent.
   let sent = healths(await p.pass());
   expect(sent.flatMap((e) => e.actions.map((a) => a.action))).toEqual(["task.load"]);
-  // Once the boundary is known, a stale tab's post is dropped alone and the hour's fresh counts still go; so is one too old to date.
+  // Once the boundary is known, a stale tab's post is dropped alone and the hour's fresh counts still go.
   p.boundary.since = new Date(p.clock.at - 60_000).toISOString();
   await p.exporter.run();
   await p.board.add({ age_s: 120, actions: [{ action: "search", outcomes: { ok: 1 }, ms: buckets(0) }], live: { visible_s: 10, polling_s: 0, resets: 0, drops: 0 } });
-  await p.board.add({ age_s: 4000, actions: [{ action: "search", outcomes: { ok: 1 }, ms: buckets(0) }], live: { visible_s: 10, polling_s: 0, resets: 0, drops: 0 } });
   await p.board.add({ age_s: 30, actions: [{ action: "chat.send", outcomes: { ok: 1 }, ms: buckets(1) }], live: { visible_s: 30, polling_s: 0, resets: 0, drops: 0 } });
   await p.board.flush();
   sent = healths(await p.pass());
