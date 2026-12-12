@@ -396,6 +396,8 @@ test("the cutover's imported spend carries forward: a task's into its pruned tot
   const migrate = async (name: string) => x.db.owner.pool.query(await Bun.file(new URL(`../../migrations/${name}.sql`, import.meta.url)).text());
   await x.db.owner.pool.query("insert into core.spend_imported (workspace_id, day, agent_id, task_id, usd) values ($1, '2026-12-01', $2, $3, 1.75), ($1, '2026-12-02', $2, $3, 0.5), ($1, '2026-12-04', $2, null, 7)", [x.ws, x.agent, x.task]);
   await migrate("202612121730_fold_imported_task_spend");
+  // A task's row written after the fold (an import that ran later) is folded by the retiring migration too.
+  await x.db.owner.pool.query("insert into core.spend_imported (workspace_id, day, agent_id, task_id, usd) values ($1, '2026-12-03', $2, $3, 1)", [x.ws, x.agent, x.task]);
   // The day table exists already (every migration ran at setup): set it aside so the migration runs as it does on a live install,
   // in one transaction so a failing migration leaves the shared schema as it was.
   const retire = await Bun.file(new URL("../../migrations/202612131000_retire_cutover.sql", import.meta.url)).text();
@@ -404,7 +406,7 @@ test("the cutover's imported spend carries forward: a task's into its pruned tot
     await tx.query(retire);
     await tx.query("drop table core.spend_days_setup");
   });
-  expect(await x.q("select usd::float8 as usd from core.task_spend_pruned where task_id = $1", [x.task])).toEqual([{ usd: 2.25 }]);
+  expect(await x.q("select usd::float8 as usd from core.task_spend_pruned where task_id = $1", [x.task])).toEqual([{ usd: 3.25 }]);
   expect(await x.q("select day::text, usd::float8 as usd from core.spend_days")).toEqual([{ day: "2026-12-04", usd: 7 }]);
   expect(await x.q("select sum(usd)::float8 as usd from core.ledger where step = 'imported'")).toEqual([{ usd: 7 }]);
 });

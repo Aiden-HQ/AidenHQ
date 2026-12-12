@@ -1,4 +1,4 @@
--- The install's day totals of spend the cutover carried (no task: a task's were folded into `core.task_spend_pruned` at the
+-- The install's day totals of spend the cutover carried (no task; a task's rows join `core.task_spend_pruned`, as at the
 -- checkpoint) move to `core.spend_days`, which the month's limits and the ledger read and retention ages out like the ledger.
 -- Expand only: `core.spend_imported`, the `cutover` schema and `writes_legacy` stay for the release before this one, which still
 -- reads them; a later release drops them.
@@ -11,6 +11,12 @@ create table core.spend_days (
   foreign key (workspace_id, agent_id) references core.agents(workspace_id, id)
 );
 grant select, insert, update, delete on core.spend_days to aidenhq_app;
+-- A task's rows an import wrote after the checkpoint's fold go the same way, so the task caps (which read only the pruned total) keep them.
+insert into core.task_spend_pruned (workspace_id, task_id, usd)
+  select i.workspace_id, i.task_id, sum(i.usd) from core.spend_imported i join core.tasks t on t.workspace_id = i.workspace_id and t.id = i.task_id
+   group by i.workspace_id, i.task_id
+  on conflict (workspace_id, task_id) do update set usd = core.task_spend_pruned.usd + excluded.usd;
+delete from core.spend_imported where task_id is not null;
 insert into core.spend_days (workspace_id, day, agent_id, usd)
   select workspace_id, day, agent_id, sum(usd) from core.spend_imported where task_id is null group by workspace_id, day, agent_id;
 create or replace view core.ledger as
