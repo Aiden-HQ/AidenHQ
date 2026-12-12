@@ -1,4 +1,4 @@
-import { isMap } from "@aidenhq/core-sdk";
+import { isMap, RetryAt } from "@aidenhq/core-sdk";
 import type { HostApi } from "@aidenhq/core-sdk";
 
 // Who a Primer comment or a people's live-edit checkpoint wakes: the agent that published the document, on the task that
@@ -33,12 +33,11 @@ const edit = (doc: string, v: string) =>
   `Primer document ${doc} was edited directly (checkpoint version ${v}). Read it and handle it as the primer-docs skill says.`;
 
 // An event can beat the receipt of the write that made it (the connection's own reply comes back as a comment while its answer is still
-// being recorded): classification waits, a few seconds at most, while a write on that document is still in flight. Work pass only.
-const WAIT_MS = 10_000;
+// being recorded). While a write on that document is in flight the batch is handed back to the kernel (`RetryAt`, no try counted) and runs
+// again once the write has settled; the echo is then matched by the id the write returned. Work pass only.
+const RECHECK_MS = 1_000;
 async function settled(ctx: HostApi, doc: string): Promise<void> {
-  for (const end = Date.now() + WAIT_MS; Date.now() < end; await new Promise((r) => setTimeout(r, 1_000))) {
-    if ((await ctx.host("writes.pending", { tools: OWN, contains: doc })) !== true) return;
-  }
+  if ((await ctx.host("writes.pending", { tools: OWN, contains: doc })) === true) throw new RetryAt(`a write on Primer document ${doc} is still being sent`, Date.now() + RECHECK_MS);
 }
 
 const found = async (ctx: HostApi, tools: string[], contains: string): Promise<Hit> => {
@@ -55,13 +54,12 @@ const byMarker = async (ctx: HostApi, marker: string): Promise<Hit> => {
 export async function docActivity(input: unknown, ctx: HostApi): Promise<Effect[]> {
   const events = isMap(input) && Array.isArray(input.events) ? input.events : [];
   const out: Effect[] = [];
-  const waited = new Set<string>();
   // One Revisions task per document in a batch: a second event for it adds its words to the first one's.
   const filed = new Map<string, Extract<Effect, { kind: "create_task" }>>();
   for (const e of events) {
     if (!isMap(e) || typeof e.position !== "string") continue;
     if (e.kind === "primer.due") {
-      if (e.source === "primer" && isMap(e.actor) && e.actor.kind === "system" && isMap(e.body)) await classify(ctx, e.position, e.body, out, filed, waited);
+      if (e.source === "primer" && isMap(e.actor) && e.actor.kind === "system" && isMap(e.body)) await classify(ctx, e.position, e.body, out, filed);
       continue;
     }
     if (!isMap(e.body) || !isMap(e.body.data)) continue;
@@ -81,15 +79,12 @@ export async function docActivity(input: unknown, ctx: HostApi): Promise<Effect[
   return out;
 }
 
-async function classify(ctx: HostApi, at: string, due: Record<string, unknown>, out: Effect[], filed: Map<string, Extract<Effect, { kind: "create_task" }>>, waited: Set<string>): Promise<void> {
+async function classify(ctx: HostApi, at: string, due: Record<string, unknown>, out: Effect[], filed: Map<string, Extract<Effect, { kind: "create_task" }>>): Promise<void> {
   const doc = id(due.doc);
   const from = typeof due.position === "string" ? due.position : at;
   if (!doc) return;
   let text: string;
-  if (!waited.has(doc)) {
-    await settled(ctx, doc);
-    waited.add(doc);
-  }
+  await settled(ctx, doc);
   if (due.kind === "primer.comment.created") {
     const c = id(due.comment);
     if (!c) return;
