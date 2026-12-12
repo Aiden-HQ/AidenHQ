@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { createPublicKey, generateKeyPairSync } from "node:crypto";
+import { gzipSync } from "node:zlib";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -44,6 +45,7 @@ beforeAll(async () => {
     seen.push({ method: req.method ?? "", url: req.url ?? "", headers: req.headers });
     req.resume();
     if (req.url === "/feed") return void res.writeHead(200, { "content-type": "text/event-stream" }).write("data: 1\n\n");
+    if (req.url === "/gz") return void res.writeHead(200, { "content-type": "application/json", "content-encoding": "gzip" }).end(gzipSync(JSON.stringify({ ok: "é" })));
     if (echo) return void res.writeHead(200, { "x-echo": String(req.headers["x-aidenhq-identity"]) }).end(`token=${String(req.headers["x-aidenhq-identity"])}`);
     res.writeHead(200, { "content-type": "text/plain", ...(appCookies.length ? { "set-cookie": appCookies } : {}) }).end("from the app");
   });
@@ -268,9 +270,29 @@ describe("the kernel's own requests", () => {
     echo = false;
     expect(JSON.stringify(echoed)).not.toContain(String(seen[1]?.headers["x-aidenhq-identity"]));
     expect(echoed.body).toContain("***");
+    // A compressed answer comes back decoded; a body's multibyte text arrives whole.
+    expect(JSON.parse((await ask({ ...req, request: { method: "GET", path: "/gz", headers: {} } })).body)).toMatchObject({ status: 200, body: '{"ok":"é"}' });
+    expect((await ask({ ...req, request: { ...req.request, body: '{"name":"Zoë 名前"}' } })).status).toBe(200);
+    expect(seen.at(-1)?.method).toBe("POST");
+    seen.splice(2);
     // Not sent: an address outside the pool, a bad request.
     expect((await ask({ ...req, address: "192.168.1.5:80" })).status).toBe(409);
     expect((await ask({ ...req, request: { ...req.request, path: "//evil" } })).status).toBe(400);
     expect(seen).toHaveLength(2);
   });
+});
+
+test("a gate without the apps platform's key refuses every agent caller before sending, and still serves people", async () => {
+  const k = kernelClient({ url: `http://127.0.0.1:${kernel.port}`, secret: () => SECRET });
+  const bare = createPassDoor({ kernel: k, signer: () => sign, secret: () => SECRET, pool, log: () => undefined, canaryPeer: (ip: string) => ip === "::1" });
+  const port = await listen(bare, "::");
+  try {
+    const ask = await hit({ port, host: "gate:3132", method: "POST", path: "/v1/request", headers: { "x-aidenhq-gate": SECRET, "content-type": "application/json" }, body: JSON.stringify({ app: "alpha", address: `127.0.0.1:${appPort}`, as: { agent: "t", role: "admin", methods: ["GET"] }, request: { method: "GET", path: "/", headers: {} }, timeoutMs: 5000 }) });
+    expect(ask.status).toBe(409);
+    expect((await hit({ port, host: "gate:3132", headers: { "x-aidenhq-app-session": RENDER } })).status).toBe(503);
+    expect((await hit({ port, host: "alpha.app-session.internal", headers: { "x-aidenhq-app-session": OWNER } })).status).toBe(200);
+    expect(seen).toHaveLength(1);
+  } finally {
+    bare.close();
+  }
 });

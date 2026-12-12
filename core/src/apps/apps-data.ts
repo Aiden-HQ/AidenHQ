@@ -140,10 +140,9 @@ export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
     if (body !== undefined) headers["content-type"] = "application/json";
     let res: AppResponse;
     try {
-      // The generation as the launcher runs it now: its address, read right before the send (the gate sends to it as given).
-      const now = await d.port.status(app.name);
-      if (!now || now.gen !== app.gen || now.state !== "running" || !now.address) throw new AppRequestRefused(`generation ${app.gen} isn't running`);
-      res = await d.door(app.name, now.address, { agent, role, methods: [req.method], path: url.pathname }, { method: req.method, path: `${url.pathname}${url.search}`, headers, ...(body !== undefined ? { body } : {}) }, { timeoutMs: req.deadline - Date.now() });
+      // The address the kernel routes now (or, for a probe of a candidate, the one the launcher named a moment ago): the gate
+      // sends to it as given, as it does a visitor's request.
+      res = await d.door(app.name, app.address, { agent, role, methods: [req.method], path: url.pathname }, { method: req.method, path: `${url.pathname}${url.search}`, headers, ...(body !== undefined ? { body } : {}) }, { timeoutMs: req.deadline - Date.now() });
     } catch (e) {
       if (e instanceof AppRequestRefused) throw new HostRefused(`${app.name} API call not sent: ${e.message}`);
       // Not a refusal: the request may have reached the app, so its outcome is unknown.

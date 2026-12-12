@@ -18,6 +18,7 @@
 import { createServer, request as httpRequest, type IncomingMessage, type OutgoingHttpHeaders, type Server, type ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
 import { timingSafeEqual } from "node:crypto";
+import { createBrotliDecompress, createGunzip, createInflate } from "node:zlib";
 import { z } from "zod";
 import { IDENTITY_HEADER, mint, mintAgent, testSubOf, type Signer } from "./identity.ts";
 import type { AppSession, Kernel, Pool, Table } from "./gate.ts";
@@ -42,6 +43,7 @@ const PASS_SHAPE = /^ahq[sbr]_[A-Za-z0-9_-]{43}$/;
 // The launcher's request envelope (core/launcher/protocol.ts AppRequest, APP_BODY_CAP), for the kernel's own requests.
 const APP_BODY_CAP = 50_000;
 const ASK_MAX = 4 * 1024 * 1024;
+const NO_APPS_KEY = "unavailable: this gate holds no apps platform key (the host's updater is older than its release); people are still served";
 const Ask = z.strictObject({
   app: z.string().regex(/^[a-z0-9][a-z0-9-]{0,39}$/),
   address: z.string(),
@@ -56,8 +58,9 @@ const Ask = z.strictObject({
 });
 
 // `canaryPeer`: whether a peer address is the canary browser's (default: the canary range of `pool`). `secret`: the gate secret,
-// which proves a call is the kernel's. `appsSigner`: the apps platform's key, for agents.
-type PassDoorDeps = { kernel: Kernel; signer: () => Signer; appsSigner: () => Signer; secret: () => string; pool: Pool; log?: (o: Record<string, unknown>) => void; recheckMs?: number; canaryPeer?: (ip: string) => boolean };
+// which proves a call is the kernel's. `appsSigner`: the apps platform's key, for agents (absent under an updater too old to
+// mount it: every agent caller is refused, people are still served).
+type PassDoorDeps = { kernel: Kernel; signer: () => Signer; appsSigner?: () => Signer; secret: () => string; pool: Pool; log?: (o: Record<string, unknown>) => void; recheckMs?: number; canaryPeer?: (ip: string) => boolean };
 
 /** The pass door. */
 export function createPassDoor(d: PassDoorDeps): Server & { recheck(): Promise<void> } {
@@ -130,7 +133,10 @@ export function createPassDoor(d: PassDoorDeps): Server & { recheck(): Promise<v
     const read = req.method === "GET" || req.method === "HEAD";
     if ("read_only" in s && (upgrade || !read)) return { status: 405, msg: "read-only: this session may only GET and HEAD" };
     if ((upgrade || !read) && req.headers.origin !== undefined && req.headers.origin !== s.origin) return { status: 403, msg: "forbidden: cross-origin" };
-    const token = "read_only" in s ? await mintAgent(d.appsSigner(), s.app, { agent: s.agent, role: "member", methods: ["GET", "HEAD"] }) : await mint(d.signer(), s.app, { email: s.email, name: s.name, role: s.role, idp: "app-session" });
+    let token: string;
+    if (!("read_only" in s)) token = await mint(d.signer(), s.app, { email: s.email, name: s.name, role: s.role, idp: "app-session" });
+    else if (d.appsSigner) token = await mintAgent(d.appsSigner(), s.app, { agent: s.agent, role: "member", methods: ["GET", "HEAD"] });
+    else return { status: 503, msg: NO_APPS_KEY };
     return { s, token, again: async () => (await ask()) !== undefined };
   }
   const targetOf = (t: Table, s: AppSession) => target(("address" in s && s.address) || (Object.hasOwn(t.apps, s.app) ? (t.apps[s.app]?.address ?? null) : null), d.pool);
@@ -159,20 +165,27 @@ export function createPassDoor(d: PassDoorDeps): Server & { recheck(): Promise<v
   /** The kernel's own request to one app (`POST /v1/request`): the launcher's request envelope, sent as one agent. */
   async function kernelRequest(req: IncomingMessage, res: ServerResponse) {
     const json = (status: number, body: unknown) => void res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" }).end(JSON.stringify(body));
-    let text = "";
-    for await (const c of req) if ((text += String(c)).length > ASK_MAX) return json(413, { error: "too_large" });
+    const chunks: Buffer[] = [];
+    let size = 0;
+    for await (const c of req) {
+      const b = Buffer.isBuffer(c) ? c : Buffer.from(String(c));
+      if ((size += b.length) > ASK_MAX) return json(413, { error: "too_large" });
+      chunks.push(b);
+    }
     let q: z.infer<typeof Ask>;
     try {
-      q = Ask.parse(JSON.parse(text));
+      q = Ask.parse(JSON.parse(Buffer.concat(chunks).toString("utf8")));
     } catch {
       return json(400, { error: "bad_request" });
     }
+    const apps = d.appsSigner;
+    if (!apps) return json(409, { error: "no_apps_key", message: NO_APPS_KEY });
     const at = target(q.address, d.pool);
     if (!at) return json(409, { error: "not_running", message: `${q.app} has no address the gate may reach` });
     const base = `http://${at.host}:${at.port}`;
     const url = new URL(base + q.request.path);
     if (url.origin !== base) return json(400, { error: "bad_path", message: "the path leaves the app's origin" });
-    const token = await mintAgent(d.appsSigner(), q.app, q.as);
+    const token = await mintAgent(apps(), q.app, q.as);
     const hide = (v: string) => v.replaceAll(token, "***");
     const headers: OutgoingHttpHeaders = { ...Object.fromEntries(Object.entries(q.request.headers).filter(([k]) => k !== IDENTITY_HEADER)), [IDENTITY_HEADER]: token, host: `${at.host}:${at.port}` };
     if (q.request.body !== undefined) headers["content-length"] = Buffer.byteLength(q.request.body);
@@ -193,17 +206,22 @@ export function createPassDoor(d: PassDoorDeps): Server & { recheck(): Promise<v
         for (const [k, v] of Object.entries(r.headers)) if (v !== undefined) out[k] = Array.isArray(v) ? v.map(hide) : hide(v);
         let body = "";
         const done = (o: { cut?: true; interrupted?: true } = {}) => finish({ status: r.statusCode ?? 502, headers: out, body: hide(body), ...o });
-        r.setEncoding("utf8");
-        r.on("data", (c: string) => {
+        // A compressed answer is read decoded, as the launcher's fetch read it.
+        const coding = String(r.headers["content-encoding"] ?? "").trim().toLowerCase();
+        const decoder = coding === "gzip" || coding === "x-gzip" ? createGunzip() : coding === "br" ? createBrotliDecompress() : coding === "deflate" ? createInflate() : undefined;
+        const stream = decoder ? r.pipe(decoder) : r;
+        stream.setEncoding("utf8");
+        stream.on("data", (c: string) => {
           body += c;
           if (body.length < APP_BODY_CAP) return;
           body = body.slice(0, APP_BODY_CAP);
           done({ cut: true });
           r.destroy();
         });
-        r.on("end", () => done());
+        stream.on("end", () => done());
+        stream.on("error", () => done({ interrupted: true }));
         r.on("error", () => done({ interrupted: true }));
-        r.on("close", () => (r.complete ? done() : done({ interrupted: true })));
+        r.on("close", () => (r.complete ? undefined : done({ interrupted: true })));
       });
       up.on("error", (e) => finish({ failed: hide(`the app didn't answer: ${e.message}`) }));
       up.end(q.request.body);

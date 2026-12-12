@@ -15,17 +15,18 @@ const need = (k: string) => {
 const kernelUrl = need("GATE_KERNEL_URL");
 const secretFile = need("GATE_SECRET_FILE");
 const keyFile = need("GATE_KEY_FILE");
-const appsKeyFile = need("GATE_APPS_KEY_FILE");
+// Mounted by an updater that knows it: without it, agents are refused at the pass door and people are still served.
+const appsKeyFile = process.env.GATE_APPS_KEY_FILE;
 const pool = parsePool(process.env.GATE_POOL ?? "10.232.0.0/16");
 const secret = () => readFileSync(secretFile, "utf8").trim();
 const key = signer(readFileSync(keyFile, "utf8"));
-const appsKey = signer(readFileSync(appsKeyFile, "utf8"));
+const appsKey = appsKeyFile ? signer(readFileSync(appsKeyFile, "utf8")) : undefined;
 const kernel = kernelClient({ url: kernelUrl, secret });
 const log = (msg: string, port: number) => console.log(JSON.stringify({ msg, port }));
 const visitors = createGate({ kernel, signer: () => key, pool }).listen(3130, "0.0.0.0", () => log("gate listening (visitors)", 3130));
 let stopping = false;
 const apps = createAppDoor({ kernel: kernelUrl, secret, pool, stopping: () => stopping }).listen(3131, "0.0.0.0", () => log("gate listening (apps)", 3131));
-const passes = createPassDoor({ kernel, signer: () => key, appsSigner: () => appsKey, secret, pool }).listen(PASS_DOOR_PORT, "0.0.0.0", () => log("gate listening (passes)", PASS_DOOR_PORT));
+const passes = createPassDoor({ kernel, signer: () => key, ...(appsKey ? { appsSigner: () => appsKey } : {}), secret, pool }).listen(PASS_DOOR_PORT, "0.0.0.0", () => log("gate listening (passes)", PASS_DOOR_PORT));
 
 // The gate is its container's PID 1, where a signal with no handler is ignored and a stop waits out the whole grace for a
 // SIGKILL. On a stop every door closes, but an app's call already on its way to the kernel gets up to STOP_MS to be answered:
