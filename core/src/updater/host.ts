@@ -838,6 +838,13 @@ export function dockerHost(o: DockerHostOpts): DockerHost {
     busy: o.busy,
 
     async selfDigest() {
+      // /proc/self/exe is the file this process runs, even after a replacement renamed another binary over the path.
+      const exe = existsSync("/proc/self/exe") ? "/proc/self/exe" : process.execPath;
+      return `sha256:${createHash("sha256").update(readFileSync(exe)).digest("hex")}`;
+    },
+
+    async installedDigest() {
+      // The path, not this process's executable: a replacement renamed a new binary over it while this one kept running.
       return `sha256:${createHash("sha256").update(readFileSync(process.execPath)).digest("hex")}`;
     },
 

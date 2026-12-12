@@ -5,7 +5,7 @@ import type { Store, Tx } from "../store/index.ts";
 import type { Writes } from "../writes/index.ts";
 import type { WorkDeps } from "../work/index.ts";
 import type { CatalogModel } from "../models/index.ts";
-import type { Churn, Today, TodayRead, UpdateStatus, WhyHit } from "./contract.ts";
+import type { Churn, PrivacyState, Today, TodayRead, UpdateStatus, WhyHit } from "./contract.ts";
 import type { SearchPorts } from "../search/index.ts";
 import type { SummaryDeps } from "./reads/summary.ts";
 
@@ -54,6 +54,8 @@ type UpdatesPort = {
   status(): Promise<NonNullable<UpdateStatus>>;
   /** Update now: the loop checks at once and starts the newest approved release whatever the hour. */
   updateNow(): Promise<string>;
+  /** Settings › Privacy: product telemetry on or why not, its last send and the kernel's next batch. */
+  privacy?(): Promise<PrivacyState>;
 };
 /** The loaded modules' skills, for the every-agent list on Settings. */
 type SkillsPort = { list(ws: WorkspaceId): { id: string; summary: string }[] };

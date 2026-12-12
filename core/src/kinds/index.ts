@@ -173,6 +173,8 @@ export const HostConfig = z.strictObject({
   exposure: z.enum(["public", "tailscale", "local", "gateway"]).nullable(),
   // Sent only to an updater that lists the "telemetry" capability: an older one refuses a body with an unknown key.
   telemetry: z.boolean().optional(),
+  // The id of the owner's latest telemetry change: a new one tells the updater consent moved even when the value is the same.
+  telemetry_cut: z.string().optional(),
   app_front: z.string().optional(),
   deadman_url: z.string().optional(),
   // Official modules' foreign runtimes on (the release's `foreign`), by module name.
