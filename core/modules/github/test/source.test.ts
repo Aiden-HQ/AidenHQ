@@ -91,7 +91,12 @@ async function setup(o: Opts = {}) {
     }
     return out;
   };
-  return { w, gh, source, api, scope, idle, nextPass, dump, ref, needs, reads, close: () => reader.close(), connect: () => api.connect(w.ws, "github", "acct") };
+  return { w, gh, source, api, scope, idle, nextPass, dump, ref, needs, reads, close: () => reader.close(), // The scope's first pass is due the moment the account connects: ring for it, not wait for the scheduler's next look.
+    connect: async () => {
+      const r = await api.connect(w.ws, "github", "acct");
+      await api.due();
+      return r;
+    } };
 }
 type S = Awaited<ReturnType<typeof setup>>;
 async function run(o: Opts, fn: (s: S) => Promise<void>) {
