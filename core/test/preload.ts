@@ -1,5 +1,17 @@
-import { mock } from "bun:test";
+import { afterAll, mock } from "bun:test";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+// Every temporary folder a test run makes lands in one folder of its own, removed after its last file's own hooks (Bun's test
+// runner fires no `exit` event). Tests make thousands (a world's run dir and vault, module copies), and left in the system's
+// temporary folder they made every Bun start below it slow: Bun lists each folder above its script and working directory, and a
+// module worker's are there (600k leftovers cost each worker 1-3 s before its first line).
+// A short name: a module worker's socket path sits below it, and a Unix socket path has about 104 bytes.
+const scratch = mkdtempSync(join(tmpdir(), "t"));
+process.env["TMPDIR"] = scratch;
+afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 
 // Better Auth hashes every password with scrypt (N=16384, r=16: 60-90 ms a check, and a sign-up/enrol/sign-in flow makes five or six),
 // which a test that only needs "the right password passes, a wrong one fails" does not need. Tests run the same code path with a cheap
