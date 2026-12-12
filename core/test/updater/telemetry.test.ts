@@ -8,43 +8,8 @@ import { Phase, backoffMs } from "../../src/kinds/telemetry.ts";
 import { InFlight, Paths, createApi, install, resume, runUpgrade, wire, type UpdaterState } from "../../src/updater/index.ts";
 import { until } from "../until.ts";
 import { PREVIOUS, TARGET, fakeHost, manifest, source, state } from "./world.ts";
+import { PHASES, T0, iso, settle, world, type Env, type Batch, type Answer } from "./telemetry-world.ts";
 
-type Env = Record<string, string | undefined>;
-type Batch = { install_id: string; producer: string; release: string | null; env: Record<string, unknown>; events: ({ id: string; kind: string } & Record<string, unknown>)[] };
-type Answer = { status: number; rejected?: number } | "hang" | "abortable";
-const T0 = Date.parse("2026-12-10T03:00:00.000Z");
-const iso = (ms: number) => new Date(T0 + ms).toISOString();
-
-/** A wired updater on `dir` (a fresh one unless given): the posts it made, its journal and identity files, and the clock. */
-function world(o: { dir?: string; env?: Env; machine?: string; answer?: (b: Batch, n: number) => Answer | Promise<Answer>; timeoutMs?: number; clock?: { t: number } } = {}) {
-  const dir = o.dir ?? mkdtempSync(join(tmpdir(), "ahq-tel-"));
-  const paths = { ...Paths, opt: join(dir, "opt"), data: join(dir, "data"), secrets: join(dir, "secrets"), dumps: join(dir, "dumps"), run: join(dir, "run") };
-  for (const p of [paths.opt, paths.data, paths.run]) mkdirSync(p, { recursive: true });
-  const clock = o.clock ?? { t: T0 };
-  const posts: Batch[] = [];
-  const host: Record<string, string> = { "/sys/class/dmi/id/product_uuid": o.machine ?? "4c4c4544-raw-machine-uuid", "/etc/os-release": 'ID=ubuntu\nVERSION_ID="24.04"\n' };
-  const fetchFake = (async (input: string | URL | Request, init: RequestInit = {}) => {
-    if (!String(input).includes("telemetry.aidenhq.ai")) throw new Error("connect ECONNREFUSED");
-    // as: the producer's own JSON, parsed back for the assertions.
-    const b = JSON.parse(String(init.body)) as Batch;
-    posts.push(b);
-    const a = (await o.answer?.(b, posts.length)) ?? { status: 200 };
-    if (a === "hang") return new Promise<never>(() => {});
-    if (a === "abortable") return new Promise<never>((_, reject) => init.signal?.addEventListener("abort", () => reject(new Error("aborted"))));
-    // A 200 carries the receiver's receipt; anything else, no body.
-    return a.status === 200 ? Response.json({ accepted: b.events.length - (a.rejected ?? 0), rejected: a.rejected ?? 0 }) : new Response("", { status: a.status });
-  }) as unknown as typeof fetch;
-  // No real host command runs: Docker answers its version, every other command succeeds with no output.
-  const exec: NonNullable<Parameters<typeof wire>[0]>["exec"] = async (argv) => ({ code: 0, out: argv[0] === "docker" && argv[1] === "version" ? "27.3.1\n" : "", err: "" });
-  const w = wire({ paths, dir, source: source(), say: () => {}, exec, now: () => clock.t, sleep: async (ms) => void (clock.t += ms), fetch: fetchFake, telemetry: { env: o.env ?? {}, readFile: (p) => host[p] ?? null, ...(o.timeoutMs ? { timeoutMs: o.timeoutMs } : {}) } });
-  const read = (f: string) => JSON.parse(readFileSync(join(dir, f), "utf8"));
-  return { w, dir, clock, posts, journal: () => read("telemetry-journal.json"), identity: () => read("telemetry.json"), api: createApi(w.api) };
-}
-
-/** A settled state, journaled as a restart's resume journals it. */
-const settle = async (w: ReturnType<typeof wire>, s: UpdaterState) => (await w.store.write(s), await resume(fakeHost([]), w.store));
-
-const PHASES = { verified: iso(0), preflight: iso(10_000), pulled: iso(20_000), draining: iso(80_000), stopped: iso(90_000), migrated: iso(100_000), started: iso(130_000), prepared: iso(140_000), reopening: iso(150_000), good: iso(160_000) };
 const SECRET = "the dump failed: https://secret.example/token=abc at /var/lib/aidenhq/x";
 
 test("a settled run is reported as a closed outcome: trigger, failed step, error class, phase seconds; never its words", async () => {
@@ -334,22 +299,4 @@ test("a Mac VM install says so in every batch; an absent, empty or unknown kind 
     await t.w.telemetry.drain();
     expect(t.posts[0]?.env.host_kind).toBe(want);
   }
-});
-
-// Overhead: a drain of a full journal (its 1,000-event cap) is read, chunked and acknowledged in one pass; its CPU is bounded.
-test("one drain of a full 1,000-event journal stays within its CPU budget and a bounded number of requests", async () => {
-  const t = world();
-  for (let i = 0; i < 1000; i++) await settle(t.w, state("good", { settled: true, attempt: iso(i * 1000), at: iso(i * 1000 + 500), phases: PHASES }));
-  expect(t.journal().events).toHaveLength(1000);
-  const before = process.cpuUsage();
-  const wall = performance.now();
-  await t.w.telemetry.drain();
-  const cpu = process.cpuUsage(before);
-  const ms = { cpu: Math.round((cpu.user + cpu.system) / 1000), wall: Math.round(performance.now() - wall) };
-  console.log(`updater drain of 1,000 journaled events: ${ms.cpu} ms CPU, ${ms.wall} ms wall, ${t.posts.length} requests`);
-  expect(t.posts.length).toBeLessThanOrEqual(3);
-  expect(t.journal().events).toHaveLength(0);
-  // Timing budgets are the bench's (`AIDENHQ_BENCH=1`): a loaded runner never fails the regular suite on a clock.
-  if (process.env.AIDENHQ_BENCH === "1") expect(ms.cpu).toBeLessThan(200);
-  if (process.env.AIDENHQ_BENCH === "1") expect(ms.wall).toBeLessThan(2000);
 });

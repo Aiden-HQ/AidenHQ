@@ -287,36 +287,3 @@ test("off and on again before the first pass: nothing logged before the owner's 
   await x.pass();
   expect(kinds(x.r.events(), "connection.transition")).toHaveLength(0);
 });
-
-// Overhead on a realistic log: the cost of one exporter pass is bounded by the events it pages, never by the log's size. The log
-// holds 50,000 events after the cursor (nearly all of them kinds telemetry never reads) and 1,000 connection transitions; the
-// pass reads only those, in pages. CPU is the test process's own (the database is another process, so wall time is the backstop that includes it); both budgets run under AIDENHQ_BENCH=1.
-test("one exporter pass over a 50,000-event log stays within its CPU budget and a bounded number of requests", async () => {
-  const w = await fresh();
-  await moduleRow(w, "bench", "official");
-  await connection(w, "bench", "bench");
-  const x = exporter(w);
-  await x.pass();
-  await w.q(
-    `with h as (select position as p from events.heads where workspace_id = $1), n as (select generate_series(1, 50000) as i),
-     ins as (insert into events.log (workspace_id, position, source, source_id, kind, actor, body, at)
-       select $1, h.p + n.i, case when n.i % 50 = 0 then 'connections' else 'bench' end, 'bench:' || n.i, case when n.i % 50 = 0 then 'connection.status' else 'task.comment' end, '{"kind":"system"}'::jsonb,
-         case when n.i % 100 = 0 then '{"connection":"bench","module":"bench","status":"connected","from":"problem","reason":null,"scope":"connection"}'::jsonb
-              when n.i % 50 = 0 then '{"connection":"bench","module":"bench","status":"problem","from":"connected","reason":"http_5xx","scope":"connection"}'::jsonb
-              else '{}'::jsonb end, now() from h, n returning position)
-     update events.heads set position = (select max(position) from ins) where workspace_id = $1`,
-    [w.ws],
-  );
-  const before = process.cpuUsage();
-  const wall = performance.now();
-  await x.pass();
-  const cpu = process.cpuUsage(before);
-  const ms = { cpu: Math.round((cpu.user + cpu.system) / 1000), wall: Math.round(performance.now() - wall) };
-  console.log(`telemetry exporter pass over 50,000 events: ${ms.cpu} ms CPU, ${ms.wall} ms wall, ${x.r.bodies.length - 1} requests`);
-  expect(kinds(x.r.events(), "connection.transition")).toHaveLength(1000);
-  // 1,000 events at 500 a request.
-  expect(x.r.bodies.length - 1).toBeLessThanOrEqual(3);
-  // Timing budgets are the bench's (`AIDENHQ_BENCH=1`): a loaded runner never fails the regular suite on a clock.
-  if (process.env.AIDENHQ_BENCH === "1") expect(ms.cpu).toBeLessThan(200);
-  if (process.env.AIDENHQ_BENCH === "1") expect(ms.wall).toBeLessThan(2000);
-});
