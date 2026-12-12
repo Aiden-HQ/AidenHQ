@@ -536,6 +536,7 @@ export function createToolHost(d: Deps): ToolHost {
         const has = (tool: string) => listed.some((l) => l.name === tool);
         const hidden = vendor && writes.length > 0 && writes.every((t) => !has(t.tool)) && declared.some((t) => t.access === "read" && has(t.tool));
         if (vendor && listedNow) await tx.query("update core.connections set tools_seen = $3, checked_at = now() where workspace_id = $1 and name = $2", [d.ws, name, JSON.stringify(listed)]);
+        const rows: { tool: string; drift: string | null; description: string; schema: string }[] = [];
         for (const t of toolsOf(c)) {
           const up = listed.find((l) => l.name === t.tool);
           // A code connection declares its own tools, so only a vendor's list can drift under the manifest.
@@ -556,9 +557,15 @@ export function createToolHost(d: Deps): ToolHost {
           const current = vendor ? (schema ?? stored.get(t.tool)) : (schema ?? { type: "object" });
           // A tool a model can't call (its name, or a schema that can't be read) is unavailable, with the reason.
           const off = why ?? toolUnavailable(name, t.tool, current);
+          rows.push({ tool: t.tool, drift: off ?? null, description: [lead, up?.description].filter(Boolean).join("\n\n"), schema: JSON.stringify(current ?? { type: "object" }) });
+        }
+        // One statement for the connection's tools, not one per tool.
+        if (rows.length) {
           await tx.query(
-            "update core.tools set drift = $4, description = $5, input_schema = $6 where workspace_id = $1 and connection = $2 and tool = $3",
-            [d.ws, name, t.tool, off ?? null, [lead, up?.description].filter(Boolean).join("\n\n"), JSON.stringify(current ?? { type: "object" })],
+            `update core.tools t set drift = r.drift, description = r.description, input_schema = r.schema::jsonb
+               from unnest($3::text[], $4::text[], $5::text[], $6::text[]) as r(tool, drift, description, schema)
+              where t.workspace_id = $1 and t.connection = $2 and t.tool = r.tool`,
+            [d.ws, name, rows.map((r) => r.tool), rows.map((r) => r.drift), rows.map((r) => r.description), rows.map((r) => r.schema)],
           );
         }
       } else {
@@ -570,10 +577,17 @@ export function createToolHost(d: Deps): ToolHost {
         const noWorker = c.transport.kind === "worker" && !m.manifest.worker ? `module ${m.name} has no worker yet: its tools are not implemented` : undefined;
         const unread = (tool: string) => `tool ${tool}: its module did not answer its tool list, so it is unavailable until a refresh reads it`;
         const workerList = c.transport.kind === "worker" && m.manifest.worker;
+        const flagged: { tool: string; drift: string | null }[] = [];
         for (const t of toolsOf(c)) {
           const kept = workerList && held.get(t.tool) === unread(t.tool);
           const off = noWorker ?? (workerList && !noList && (!live || kept) ? unread(t.tool) : undefined) ?? toolUnavailable(name, t.tool, stored.get(t.tool));
-          if (off || !vendor) await tx.query("update core.tools set drift = $4 where workspace_id = $1 and connection = $2 and tool = $3", [d.ws, name, t.tool, off ?? null]);
+          if (off || !vendor) flagged.push({ tool: t.tool, drift: off ?? null });
+        }
+        if (flagged.length) {
+          await tx.query(
+            "update core.tools t set drift = r.drift from unnest($3::text[], $4::text[]) as r(tool, drift) where t.workspace_id = $1 and t.connection = $2 and t.tool = r.tool",
+            [d.ws, name, flagged.map((f) => f.tool), flagged.map((f) => f.drift)],
+          );
         }
       }
       await showDrift(tx, name);

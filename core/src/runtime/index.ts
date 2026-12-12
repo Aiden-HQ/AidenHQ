@@ -6,7 +6,7 @@ import type { AppsPart, AppsStart } from "../apps/index.ts";
 import { startHttp, type Http } from "../http/index.ts";
 import { createIdentity, type Identity, type KeyWrapper } from "../identity/index.ts";
 import type { HostPorts } from "../loop/index.ts";
-import { installLocalTools, installWebTools } from "../tool-rows/index.ts";
+import { localToolRows, upsertToolRows, webToolRows } from "../tool-rows/index.ts";
 import { CODE, onceEvery, refuse, secretValues, taskIdentifier, WorkspaceId, type Actor, type AgentId, type AttemptRef, type Refusal, type SandboxId, type TaskId, log } from "../kinds/index.ts";
 import { channelReceipts, moduleRetention, appPasses, appSources, asText, createGate, gateSecret, PASS_DOOR, markSignedOut, readModuleSecret, mountAppCalls, mountSignin, startModuleHost, type GateDeps, type ModuleHost, type ModuleHostOpts } from "../modhost/index.ts";
 import { EMBEDDING_MODEL, type Models } from "../models/index.ts";
@@ -14,12 +14,12 @@ import { startSearchIndexer, type SearchPorts } from "../search/index.ts";
 import { createNotices, type Channel, type Notices } from "../notify/index.ts";
 import { serialLane, singleFlight } from "../proc/index.ts";
 import { authorize, authorizeAgent, billedCall, modelStep, readTotals, reconcileSpend, reserveKeyed, settle, spendMeter, settleEstimates, type BilledOpts, type GenerationLookup, type KeyedBilling, type LimitsOf, type TrueUp } from "../policy/index.ts";
-import { CORE_CONNECTION, createSettings, installCoreTools, NO_MODULES, phoneDecides, reviewWrapper, seedDefault, signatureOf, startHostApply, summonsOn, startSettingsView, type Settings, type SettingsPorts, type SettingsView, type UpdaterClient } from "../settings/index.ts";
+import { CORE_CONNECTION, coreToolRows, createSettings, NO_MODULES, phoneDecides, reviewWrapper, seedDefault, signatureOf, startHostApply, summonsOn, startSettingsView, type Settings, type SettingsPorts, type SettingsView, type UpdaterClient } from "../settings/index.ts";
 import { routineDue } from "./routine-due.ts";
 import { bindSettingsHostFns, registrySettingsPorts } from "./settings-host.ts";
-import { FLEET_OPERATE, fleetOps, installFleetTools, type FleetHost } from "./fleet-ops.ts";
+import { FLEET_OPERATE, fleetOps, fleetToolRow, type FleetHost } from "./fleet-ops.ts";
 import { bindIncidents } from "./incidents.ts";
-import { installSourceReplayTools, sourceReplayOps, SOURCE_REPLAY } from "./source-replay.ts";
+import { sourceReplayOps, sourceReplayToolRow, SOURCE_REPLAY } from "./source-replay.ts";
 import { zoneOr } from "../schedule/index.ts";
 import { isSummonReply, reactions, reactTarget, settleSummon, spawnSettle, startRouter, summonReplyTo } from "../conversation/index.ts";
 import { applySchema, recordConnection, accountsHandler, connectAccount, disconnectAccount, owe, oweAccountTx, drainPasses, dueNow, pausePasses, wake, spawnAccountsSync, mountWebhooks, push, reconcileAll, reconcileScopes, replay, replayEnvelopes, resync, scopesRowsGone, sourceReader, sourcesRetention, warehouseReader, startListeners, type LoadedSource, type SourceCalls, type SourceNeeds, type SourcesDeps, type Listeners, type SignedIn, type SourceWebhook, type Vault, type Via , type Summon } from "../sources/index.ts";
@@ -210,13 +210,8 @@ export async function startCore(
   let loadedHost: ModuleHost | undefined;
   const ports = deps.settings ?? (deps.modules ? registrySettingsPorts(deps.modules.ws, () => loadedHost) : NO_MODULES);
   const settings = createSettings(store, ports, deps.now ?? (() => new Date()));
-  await store.tx(async (tx) => {
-    await installCoreTools(tx);
-    await installFleetTools(tx);
-    await installSourceReplayTools(tx);
-    await installLocalTools(tx);
-    await installWebTools(tx);
-  });
+  // Every built-in tool's row in one statement.
+  await store.tx((tx) => upsertToolRows(tx, [...coreToolRows(), fleetToolRow(), sourceReplayToolRow(), ...localToolRows(), ...webToolRows()]));
   // The code tools' rows before the modules load, so a default grant naming one (the tasks module's library_change) or a module agent's optional `code?` grant finds them on the first start.
   if (deps.sandbox && kit) {
     for (const ws of await workspaces(store)) await store.tx((tx) => kit.installCodeTools(tx, ws));

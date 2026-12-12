@@ -1,7 +1,9 @@
 import { z } from "zod";
 import { inputSchema } from "../kinds/index.ts";
-import type { Tx } from "../store/index.ts";
 import { CORE_DECLS, type CoreDecl } from "./core.ts";
+import type { ToolRow } from "./upsert.ts";
+
+export { upsertToolRows, type ToolRow } from "./upsert.ts";
 
 // The rows of the tools the loop serves itself (`core.tools`), below the loop so a core that only writes them at start
 // never loads the loop: the granted core tools (connection `core`) and the web tools (connection `web`). The loop adds
@@ -9,18 +11,10 @@ import { CORE_DECLS, type CoreDecl } from "./core.ts";
 
 export { ADVISOR_BRIEF_MIN, ADVISOR_CALLS, CORE_DECLS, isCoreTool, LIST_LIMIT_MAX, Questions, READ_CHUNK, type CoreDecl, type CoreToolName } from "./core.ts";
 
-/** Writes the granted local core tools' rows (idempotent, at each start), so a module grants them like any connection's tools. */
-export async function installLocalTools(tx: Tx): Promise<void> {
+/** The granted local core tools' rows (written at each start), so a module grants them like any connection's tools. */
+export function localToolRows(): ToolRow[] {
   const decls: Record<string, CoreDecl> = CORE_DECLS;
-  for (const [n, t] of Object.entries(decls)) {
-    if (!t.granted) continue;
-    await tx.query(
-      `insert into core.tools (workspace_id, connection, tool, access, needs_owner, description, input_schema, fenced, review)
-       select w.id, 'core', $1, $2, false, $3, $4, $5, 'none' from core.workspaces w
-       on conflict (workspace_id, connection, tool) do update set access = excluded.access, description = excluded.description, input_schema = excluded.input_schema, fenced = excluded.fenced, review = 'none'`,
-      [n, t.access, t.text, JSON.stringify(inputSchema(t.schema)), t.fenced],
-    );
-  }
+  return Object.entries(decls).filter(([, t]) => t.granted).map(([n, t]) => ({ connection: "core", tool: n, access: t.access, needsOwner: false, description: t.text, schema: inputSchema(t.schema), fenced: t.fenced, review: "none" }));
 }
 
 export const WEB = "web";
@@ -38,14 +32,7 @@ export const WEB_TOOLS = {
 export type WebTool = keyof typeof WEB_TOOLS;
 export const isWebTool = (n: string): n is WebTool => Object.hasOwn(WEB_TOOLS, n);
 
-/** Writes the web tools' rows for every workspace (idempotent, at each start), so a default grant or a recipe names them like any connection's. */
-export async function installWebTools(tx: Tx): Promise<void> {
-  for (const [n, t] of Object.entries(WEB_TOOLS)) {
-    await tx.query(
-      `insert into core.tools (workspace_id, connection, tool, access, needs_owner, description, input_schema, fenced, review)
-       select w.id, $1, $2, 'read', false, $3, $4, true, 'none' from core.workspaces w
-       on conflict (workspace_id, connection, tool) do update set access = excluded.access, description = excluded.description, input_schema = excluded.input_schema, fenced = excluded.fenced, review = 'none'`,
-      [WEB, n, t.text, JSON.stringify(inputSchema(t.schema))],
-    );
-  }
+/** The web tools' rows for every workspace (written at each start), so a default grant or a recipe names them like any connection's. */
+export function webToolRows(): ToolRow[] {
+  return Object.entries(WEB_TOOLS).map(([n, t]) => ({ connection: WEB, tool: n, access: "read", needsOwner: false, description: t.text, schema: inputSchema(t.schema), fenced: true, review: "none" }));
 }

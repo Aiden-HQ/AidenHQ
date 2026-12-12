@@ -11,6 +11,7 @@
 //   resync_source <source> <account> <scope>  re-reads the scope's uncovered range, or rebuilds an empty one silently from its live cursor
 // A routine's or an agent's pause and resume are settings (`change_settings` / `change_authority`). A rollback is the updater's: a
 // failed update goes back to the previous release by itself, and a healthy release is never downgraded (the core is forward-only).
+import type { ToolRow } from "../tool-rows/index.ts";
 import { z } from "zod";
 import { Actor, AgentId, AttemptId, TaskId, refuse, type AttemptRef, type Refusal, type WorkspaceId } from "../kinds/index.ts";
 import type { Store, Tx } from "../store/index.ts";
@@ -77,16 +78,8 @@ const SCHEMA = {
   ],
 };
 
-/** Writes the tool's row for every workspace (idempotent, at each start), like the settings tools on connection `core`. */
-export async function installFleetTools(tx: Tx): Promise<void> {
-  await tx.query(
-    `insert into core.tools (workspace_id, connection, tool, access, needs_owner, description, input_schema, fenced, review, sends)
-     select w.id, 'core', $1, 'destructive', false, $2, $3, false, 'ai', $4 from core.workspaces w
-     on conflict (workspace_id, connection, tool) do update set access = excluded.access, needs_owner = false, description = excluded.description,
-       input_schema = excluded.input_schema, fenced = false, review = 'ai', sends = excluded.sends`,
-    [FLEET_OPERATE, DESCRIPTION, JSON.stringify(SCHEMA), JSON.stringify({ none: "a fleet operation on this install; no message" })],
-  );
-}
+/** The tool's row for every workspace (written at each start), like the settings tools on connection `core`. */
+export const fleetToolRow = (): ToolRow => ({ connection: "core", tool: FLEET_OPERATE, access: "destructive", needsOwner: false, description: DESCRIPTION, schema: SCHEMA, fenced: false, review: "ai", sends: { none: "a fleet operation on this install; no message" } });
 
 const settlerName = async (tx: Tx, ws: WorkspaceId, agent: AgentId) =>
   z.string().optional().parse((await tx.query("select name from core.agents where workspace_id = $1 and id = $2 and settler and enabled", [ws, agent])).rows[0]?.name);
