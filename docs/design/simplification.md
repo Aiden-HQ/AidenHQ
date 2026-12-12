@@ -7,10 +7,10 @@ ratio budget: a change is judged by whether it keeps one path per concern and a 
 
 ## How a change is judged
 
-- A special case, a second path, a shallow wrapper (one caller, no hidden complexity) or a file past 1,000 lines is a review
-  finding ([R:design.generic-core], [R:design.one-way], [R:code.reader-load]) for any reviewer who applies the conventions. The
-  native code-review engines run no prompt of ours and load no repo guidance (a PR's text is untrusted), so the conventions
-  bind authors and builder agents, and a check enforces whatever can be checked.
+- A special case, a second path or a shallow wrapper (one caller, no hidden complexity) is a review finding
+  ([R:design.generic-core], [R:design.one-way], [R:design.deep-modules]); a file past 1,000 lines is checked for two jobs
+  ([R:code.reader-load]). The native code-review engines run no prompt of ours, so the conventions bind authors and builder
+  agents first, and a check enforces whatever can be checked.
 - A refactor is pinned by a flow test that passes before and after ([R:code.refactor-pin]); a repeated correction becomes a
   check ([R:code.corrections-become-checks]); tests are flows on a real Postgres ([R:code.seam-tests]).
 - Debt is named by type and ordered by `(impact + risk) x (6 - effort)` ([R:delivery.debt]), in GitHub issues.

@@ -10,7 +10,7 @@ The code-review module wrapped finder recipes, lenses, plans and combos of our o
 
 - Three engines, each running its vendor's native review with no prompt of ours: Codex (`codex exec review`), Claude Code (the `/code-review` skill) and codegenie (its native review mode).
 - The custom recipes, lenses, plans, combos and the whole-repo audit recipe are gone.
-- The review box loads no repository guidance (a PR's text is untrusted), so the conventions bind authors and builder agents, and rules that can be checked are checks.
+- The conventions bind authors, builder agents and reviewers; rules that can be checked are checks, not prompts.
 
 ## Consequences
 

@@ -109,7 +109,7 @@ conflicting PR is rebased on `origin/main` by its owner and pushed with `--force
 (its merge queue merges each at its bound head): never arm them. `main` doesn't require branches to be up to date.
 
 Code review runs each engine's own vendor reviewer (Codex's `codex exec review`, Claude Code's `/code-review`, codegenie's
-native review) with no prompts of ours; the review box loads no repo guidance (PR text is untrusted), so the conventions bind authors and builders.
+native review) with no prompts of ours. The conventions bind authors, builders and reviewers.
 
 Operating an instance (`docs/USAGE.md`, `docs/operations/`): improve the system, don't babysit the agents. When an agent's
 work goes wrong, fix the source (handbook rule, gate, test, tier) and let the fleet's own gates judge the current work;
