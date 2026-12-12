@@ -347,56 +347,53 @@ const GUIDE_FILES = [
   "agent-anatomy.md",
   "agent-builder/templates/README.md",
 ];
-function appsPlatform(listing: string): Record<string, Mod> {
+function appsPlatform(): Record<string, Mod> {
   const worker = `import { defineModule } from "@aidenhq/core-sdk";
-import { readFileSync } from "node:fs";
+let listing = [];
 const none = { type: "object", additionalProperties: true };
 export default defineModule({
   ops: { page: (rest) => ({ contents: [{ uri: "ui://apps/page", mimeType: "text/html;profile=mcp-app", text: "<!doctype html><title>" + rest + "</title>" }] }) },
   tools: { apps: {
-    app_list: async () => JSON.parse(readFileSync(${JSON.stringify(listing)}, "utf8")),
+    app_list: async () => listing,
+    app_seed: async (input) => ((listing = input.value), { ok: true }),
     source_sample: async (input) => ({ view: "src_" + input.source + "." + input.view, columns: ["n"], rows: [[1]], truncated: false }),
     app_build_update: async (input) => (input.stage === "live" ? { ok: false, error: "tracker is already being built by the fleet: one builder per app" } : { name: input.name, stage: input.stage ?? "plan", builder: "claude" }),
   } },
-  hooks: { tools: () => ({ apps: { app_list: { description: "Apps.", input_schema: none }, source_sample: { description: "Sample.", input_schema: none }, app_build_update: { description: "Record.", input_schema: none } } }) },
+  hooks: { tools: () => ({ apps: { app_list: { description: "Apps.", input_schema: none }, source_sample: { description: "Sample.", input_schema: none }, app_build_update: { description: "Record.", input_schema: none }, app_seed: { description: "Seed.", input_schema: none } } }) },
 });
 `;
   return {
     "apps-platform": {
-      manifest: `protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: apps-platform\ntitle: Apps\ndescription: The apps platform, as a test has it.\npowers: [apps_host]\nrequires:\n  - board\nworker: { entry: src/main.ts }\nconnections:\n  apps:\n    transport: { kind: worker }\n    returns: untrusted\n    tools: { read: [app_list, source_sample], write: [app_build_update] }\n    sends:\n      app_build_update: { none: "records a build's stage" }\npages:\n  apps: { title: Apps, icon: apps, order: 10, connection: apps, view: "ui://apps/page", tools: [app_list] }\n`,
+      manifest: `protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: apps-platform\ntitle: Apps\ndescription: The apps platform, as a test has it.\npowers: [apps_host]\nrequires:\n  - board\nworker: { entry: src/main.ts }\nconnections:\n  apps:\n    transport: { kind: worker }\n    returns: untrusted\n    tools: { read: [app_list, source_sample, app_seed], write: [app_build_update] }\n    sends:\n      app_build_update: { none: "records a build's stage" }\npages:\n  apps: { title: Apps, icon: apps, order: 10, connection: apps, view: "ui://apps/page", tools: [app_list] }\n`,
       worker,
       copy: Object.fromEntries(GUIDE_FILES.map((f) => [f, join(MODULES, f)])),
     },
   };
 }
-const listingFile = () => {
-  const dir = mkdtempSync(join(tmpdir(), "ahq-apps-list-"));
-  cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
-  const file = join(dir, "apps.json");
-  return { file, set: (v: unknown) => writeFileSync(file, JSON.stringify(v)) };
-};
+// The apps platform's app list, set through the module's own tool (a host file would not exist inside the worker's sandbox).
+const seeder = (x: { w: { host?: { readOwner(c: { connection: string; tool: string; args: unknown }): Promise<unknown> } } }) => ({ set: (value: unknown) => x.w.host?.readOwner({ connection: "apps", tool: "app_seed", args: { value } }) });
 const alpha = { name: "alpha", owner: "app-maintainer", title: "Alpha", status: null, last: null };
 
 test("apps lists the apps and the builds through the apps page's app_list, as the owner's own call", async () => {
-  const l = listingFile();
-  l.set([alpha]);
-  const x = await modulesWorld(appsPlatform(l.file));
+  const x = await modulesWorld(appsPlatform());
+  const l = seeder(x);
+  await l.set([alpha]);
   const r = await x.tool("apps");
   expect(r.content[0]?.text).toContain("1 apps, 0 builds under way.");
   expect(unfence(r.structuredContent)).toEqual({ apps: [alpha], builds: [] });
   // The platform's own page route answers the same rows.
   expect((await x.call("POST", "/api/pages/:id/tools/:tool", { params: { id: "apps", tool: "app_list" }, input: { arguments: {} } })).body).toMatchObject({ result: [alpha] });
-  l.set([alpha, { name: "tracker", status: null, last: null, build_only: true, build: { name: "tracker" } }]);
+  await l.set([alpha, { name: "tracker", status: null, last: null, build_only: true, build: { name: "tracker" } }]);
   expect(unfence((await x.tool("apps")).structuredContent)).toEqual({ apps: [alpha], builds: [{ name: "tracker" }] });
   // An answer that is no list is a refusal, never an empty list.
-  l.set({ error: "x" });
+  await l.set({ error: "x" });
   expect((await x.tool("apps")).isError).toBe(true);
 });
 
 test("source_sample and app_build_update reach the apps platform's own tools as the owner: a read, and a write with a fresh key each", async () => {
-  const l = listingFile();
-  l.set([]);
-  const x = await modulesWorld(appsPlatform(l.file));
+  const x = await modulesWorld(appsPlatform());
+  const l = seeder(x);
+  await l.set([]);
   const r = await x.tool("source_sample", { source: "github", view: "issues" });
   expect(r.content[0]?.text).toContain("1 rows of src_github.issues.");
   expect((await x.tool("source_sample", { view: "issues" })).structuredContent).toMatchObject({ code: "invalid_input" });
@@ -457,9 +454,9 @@ const folderOf = () => {
 };
 
 test("build_guide serves the product's files in pages, then the instance's facts, with the base bare", async () => {
-  const l = listingFile();
-  l.set([]);
-  const x = await kitWorld({ mods: appsPlatform(l.file) });
+  const x = await kitWorld({ mods: appsPlatform() });
+  const l = seeder(x);
+  await l.set([]);
   const base = await x.main();
   const pages: string[] = [];
   let cursor: string | undefined;

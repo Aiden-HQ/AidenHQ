@@ -77,21 +77,28 @@ export function workerModule(name: string, reads: Record<string, string>, o: { c
  * A core with the Board and a module host over modules a test writes: each is a manifest (and a worker, when it serves tools, and any other files), beside the
  * shipped `board` module that gives them the points they contribute to. `call` is `boardWorld`'s.
  */
-export async function boardModulesWorld(mods: Record<string, { manifest: string; worker?: string; files?: Record<string, string> }>, o: Omit<Parameters<typeof hostWorld>[0], "dirs" | "withBoard" | "parts"> = {}) {
+export async function boardModulesWorld(mods: Record<string, { manifest: string; worker?: string; files?: Record<string, string> }>, o: Omit<Parameters<typeof hostWorld>[0], "dirs" | "withBoard" | "parts"> & { local?: typeof mods } = {}) {
+  const { local, ...rest } = o;
+  const write = (dir: string, set: typeof mods) => {
+    for (const [name, m] of Object.entries(set)) {
+      mkdirSync(join(dir, name, "src"), { recursive: true });
+      writeFileSync(join(dir, name, "manifest.yaml"), m.manifest);
+      if (m.worker) writeFileSync(join(dir, name, "src", "main.ts"), m.worker);
+      for (const [file, text] of Object.entries(m.files ?? {})) {
+        mkdirSync(dirname(join(dir, name, file)), { recursive: true });
+        writeFileSync(join(dir, name, file), text);
+      }
+    }
+  };
   const dir = mkdtempSync(join(tmpdir(), "ahq-board-mods-"));
   cpSync(new URL("../modules/board", import.meta.url).pathname, join(dir, "board"), { recursive: true });
-  for (const [name, m] of Object.entries(mods)) {
-    mkdirSync(join(dir, name, "src"), { recursive: true });
-    writeFileSync(join(dir, name, "manifest.yaml"), m.manifest);
-    if (m.worker) writeFileSync(join(dir, name, "src", "main.ts"), m.worker);
-    for (const [file, text] of Object.entries(m.files ?? {})) {
-      mkdirSync(dirname(join(dir, name, file)), { recursive: true });
-      writeFileSync(join(dir, name, file), text);
-    }
-  }
-  const w = await hostWorld({ ...o, dirs: { official: dir }, parts: { board: boardPart }, withBoard: { listen: LISTEN } });
+  write(dir, mods);
+  // `local`: modules of the install's own (the local tier), beside the official ones.
+  const localDir = mkdtempSync(join(tmpdir(), "ahq-board-local-"));
+  if (local) write(localDir, local);
+  const w = await hostWorld({ ...rest, dirs: { official: dir, ...(local ? { local: localDir } : {}) }, parts: { board: boardPart }, withBoard: { listen: LISTEN } });
   const loaded = [...w.host.registry.modules.keys()];
-  for (const name of Object.keys(mods)) if (!loaded.includes(name)) throw new Error(`${name} did not load: ${JSON.stringify([...w.host.registry.refused])}`);
+  for (const name of [...Object.keys(mods), ...Object.keys(local ?? {})]) if (!loaded.includes(name)) throw new Error(`${name} did not load: ${JSON.stringify([...w.host.registry.refused])}`);
   return { ...w, ...boardCaller(w) };
 }
 

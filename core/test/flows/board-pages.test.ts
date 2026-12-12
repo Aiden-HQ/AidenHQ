@@ -97,8 +97,8 @@ const REACH = `contributes:
     - { id: kit_app, label: Own app, kind: app, setting: kit_agents, secret_map: kit_keys }
 `;
 
-async function world(mods: Record<string, { manifest: string; worker?: string }> = { kit: kit({ pages: KIT_PAGE(), extra: SETTINGS + REACH }) }) {
-  const w = await boardModulesWorld(mods);
+async function world(mods: Record<string, { manifest: string; worker?: string }> = { kit: kit({ pages: KIT_PAGE(), extra: SETTINGS + REACH }) }, local?: Record<string, { manifest: string; worker?: string }>) {
+  const w = await boardModulesWorld(mods, local ? { local } : {});
   cleanups.push(() => w.close());
   const cookie = await w.cookie();
   const at = (path: string, init: RequestInit = {}) => fetch(`${w.http.url}${path}`, { redirect: "manual", ...init });
@@ -180,6 +180,13 @@ test("a page's destructive tool is the owner's own press, sent with no review", 
   const r = await b.post("/api/pages/kit/tools/kit_delete", { arguments: {}, request: "req-00000002" });
   expect(r.status).toBe(200);
   expect(await b.writes()).toEqual([{ origin: { kind: "owner", user: b.w.ownerId }, connection: "kit", tool: "kit_delete", state: "delivered" }]);
+});
+
+test("a destructive page tool is refused for a module that is not official: no press sends it", async () => {
+  const b = await world({}, { kit: kit({ pages: KIT_PAGE() }) });
+  const r = await b.post("/api/pages/kit/tools/kit_delete", { arguments: {}, request: "req-00000003" });
+  expect([r.status, (await r.json()).code]).toEqual([422, "destructive"]);
+  expect(await b.writes()).toEqual([]);
 });
 
 test("a read tool's settings proposal is answered, never stored", async () => {

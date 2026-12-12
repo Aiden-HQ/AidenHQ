@@ -1,7 +1,8 @@
 import { afterEach, expect, test } from "bun:test";
 import { boardWorld, cleanups, closeBoards, cookieOf, CLIENT, nextPing, owner, setup, type Board } from "../board-world.ts";
 import { createHash, randomBytes } from "node:crypto";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { base32 } from "@better-auth/utils/base32";
@@ -381,6 +382,119 @@ test("a committed switch to OIDC closes password sign-in and backup codes before
   // Nor is a password member added: they could never enrol or sign in.
   const added = await b.post("/api/people", cookie, { email: "sam@example.com", name: "Sam", password: "another long password" });
   expect([added.status, (await added.json()).code]).toEqual([403, "oidc_only"]);
+});
+
+test("an existing OIDC owner signs in", async () => {
+  const b = await setup();
+  // The issuer is served over https from this process (the Board refuses plain http), with a certificate made for the test and trusted
+  // for this test only.
+  const dir = mkdtempSync(join(tmpdir(), "ahq-oidc-"));
+  const made = spawnSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", join(dir, "k.pem"), "-out", join(dir, "c.pem"), "-days", "2", "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1"]);
+  expect(made.status).toBe(0);
+  const trusted = process.env["NODE_TLS_REJECT_UNAUTHORIZED"];
+  process.env["NODE_TLS_REJECT_UNAUTHORIZED"] = "0";
+  const issuer = fakeIssuer({ clientId: CLIENT.clientId, clientSecret: vault("oidc_client_secret") }, { key: readFileSync(join(dir, "k.pem"), "utf8"), cert: readFileSync(join(dir, "c.pem"), "utf8") });
+  cleanups.push(async () => {
+    issuer.stop();
+    if (trusted === undefined) delete process.env["NODE_TLS_REJECT_UNAUTHORIZED"];
+    else process.env["NODE_TLS_REJECT_UNAUTHORIZED"] = trusted;
+    rmSync(dir, { recursive: true, force: true });
+  });
+  for (const [k, v] of Object.entries({ login: "oidc", oidc_issuer: issuer.url, oidc_client_id: CLIENT.clientId, oidc_owner_subject: "owner-sub", oidc_redirect_uri: `${b.base}/auth/oidc/callback`, oidc_require_mfa: false })) await b.set(k, v);
+  // Start, let the provider sign `issuer.next` in, and return to the callback with the state cookie: the response.
+  const attempt = async () => {
+    const start = await b.at("/api/sign-in/oidc?next=/%23/tasks");
+    expect(start.status).toBe(302);
+    const state = cookieOf(start);
+    const back = await fetch(start.headers.get("location") ?? "", { redirect: "manual" });
+    // The provider returns to oidc_redirect_uri; a relay there forwards code and state to the instance's own callback.
+    const search = new URL(back.headers.get("location") ?? "").search;
+    const r = await b.at(`/auth/oidc/callback${search}`, { headers: { cookie: state } });
+    return { r, replay: () => b.at(`/auth/oidc/callback${search}`, { headers: { cookie: state } }) };
+  };
+  const session = (r: Response) => r.headers.getSetCookie().filter((c) => c.startsWith("better-auth.") && !/Max-Age=0/.test(c));
+
+  issuer.next.sub = "someone-else";
+  const other = await attempt();
+  expect([other.r.status, session(other.r)]).toEqual([403, []]);
+  issuer.next.sub = "owner-sub";
+  issuer.next.iss = "https://another-issuer.test";
+  const wrongIssuer = await attempt();
+  expect(wrongIssuer.r.status).toBeGreaterThanOrEqual(400);
+  expect(session(wrongIssuer.r)).toEqual([]);
+  delete issuer.next.iss;
+  await b.set("oidc_require_mfa", true);
+  issuer.next.amr = ["pwd"];
+  const oneFactor = await attempt();
+  expect([oneFactor.r.status, session(oneFactor.r)]).toEqual([403, []]);
+  // A risk-based check beside a password is no second factor.
+  issuer.next.amr = ["pwd", "rba"];
+  const riskOnly = await attempt();
+  expect([riskOnly.r.status, session(riskOnly.r)]).toEqual([403, []]);
+  // An assurance profile or a bare level beside a password-only login is no evidence of a second factor.
+  issuer.next.amr = ["pwd"];
+  for (const acr of ["urn:mace:incommon:iap:silver", "urn:mace:incommon:iap:bronze", 2, "aal2", "urn:okta:loa:2fa:any:ifpossible"]) {
+    issuer.next.acr = acr;
+    const assured = await attempt();
+    expect([acr, assured.r.status, session(assured.r)]).toEqual([acr, 403, []]);
+  }
+  delete issuer.next.acr;
+  issuer.next.amr = ["pwd", "otp"];
+  // The rows decide when the session is issued, not the view: a changed owner subject or a second factor turned back on
+  // each refuse what the view still allows, and leave no linked account behind.
+  await b.row("oidc_owner_subject", "new-owner");
+  const moved = await attempt();
+  expect([moved.r.status, session(moved.r)]).toEqual([403, []]);
+  await b.row("oidc_owner_subject", "owner-sub");
+  // A token checked against the old client, once the rows name another.
+  await b.row("oidc_client_id", "another-client");
+  const otherClient = await attempt();
+  expect([otherClient.r.status, session(otherClient.r)]).toEqual([403, []]);
+  await b.row("oidc_client_id", CLIENT.clientId);
+  // The view holds the weaker setting while the committed row says MFA is required.
+  await b.set("oidc_require_mfa", false);
+  await b.row("oidc_require_mfa", true);
+  issuer.next.amr = ["pwd"];
+  const stale = await attempt();
+  expect([stale.r.status, session(stale.r)]).toEqual([403, []]);
+  await b.set("oidc_require_mfa", true);
+  issuer.next.amr = ["pwd", "otp"];
+  // A switch back to accounts closes the OIDC doors themselves at once: the committed rows, not the view, open them.
+  await b.row("login", "accounts");
+  expect((await b.at("/api/sign-in/oidc?next=/%23/tasks")).status).toBe(404);
+  expect((await b.at("/auth/oidc/callback?code=x&state=y")).status).toBe(404);
+  await b.row("login", "oidc");
+  expect(await b.w.q(`select 1 from auth.account where "providerId" like 'oidc:%'`)).toEqual([]);
+
+  const ok = await attempt();
+  expect(ok.r.status).toBe(302);
+  expect(ok.r.headers.get("location")).toBe("/#/tasks");
+  expect(session(ok.r)).toHaveLength(1);
+  const cookie = cookieOf(ok.r).split("; ").filter((c) => c.startsWith("better-auth.")).join("; ");
+  expect(await (await b.at("/api/session", { headers: { cookie } })).json()).toMatchObject({ user: b.user, ready: true, login: "oidc" });
+  // The same state and code again: refused, no cookie.
+  const replay = await ok.replay();
+  expect([replay.status, session(replay)]).toEqual([400, []]);
+  // An OIDC session authorizes an MCP client like a TOTP one.
+  expect((await callMcp(b, await mcpToken(b, cookie))).status).toBe(200);
+
+  // Through a shared relay: the exchange uses the relay's redirect_uri, and the instance completes it itself.
+  await b.set("oidc_redirect_uri", "https://relay.test/callback");
+  const relayed = await attempt();
+  expect([relayed.r.status, session(relayed.r).length]).toEqual([302, 1]);
+  // A multi-factor profile is evidence on its own.
+  issuer.next.amr = ["pwd"];
+  issuer.next.acr = "https://refeds.org/profile/mfa";
+  const refeds = await attempt();
+  expect([refeds.r.status, session(refeds.r).length]).toEqual([302, 1]);
+  issuer.next.acr = "urn:okta:loa:2fa:any";
+  const okta = await attempt();
+  expect([okta.r.status, session(okta.r).length]).toEqual([302, 1]);
+  // The owner stays bound to the subject first linked: another one is never adopted, even once the settings name it.
+  await b.set("oidc_owner_subject", "new-owner");
+  issuer.next.sub = "new-owner";
+  const rebound = await attempt();
+  expect([rebound.r.status, session(rebound.r)]).toEqual([403, []]);
 });
 
 test("a backup code recovers the account once", async () => {
