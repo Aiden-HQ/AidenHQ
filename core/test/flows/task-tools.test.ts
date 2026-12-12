@@ -10,14 +10,25 @@ import { answer, calls, fnCall, loopWorld, type LoopWorld } from "../loop-world.
 import type { SetupGuidePort } from "../../src/loop/index.ts";
 import { PDFTOTEXT_ARGS } from "../../src/loop/index.ts";
 import { tinyPdf } from "../tiny-pdf.ts";
+import { sharedWorld } from "../shared-world.ts";
 import { until } from "../until.ts";
 
 // The core's task tools beyond the basics, on the real loop: each acts once through the work model and keeps the
 // authority rules its legacy tool had.
 
+// One world serves every test that wants the default (a test names its own agents and tasks; the core's tables go back to how the
+// world booted before each); a test with its own wiring boots its own, closed after it.
 let w: LoopWorld | undefined;
+let own: LoopWorld | undefined;
+// A run still waiting when its test ends is cancelled: it would wake into the next test's tables.
+const settle = async (l: LoopWorld) => {
+  for (const r of await l.q("select task_id from absurd.t_runs where state not in ('completed', 'failed', 'cancelled')")) await l.core.store.tx((tx) => l.core.engine.cancel(tx, String(r.task_id)));
+};
+const fresh = sharedWorld(() => loopWorld(), async (l) => l.forget(), { settle });
+const alone = async (o: Parameters<typeof loopWorld>[0]) => (own = w = await loopWorld(o));
 afterEach(async () => {
-  await w?.close();
+  await own?.close();
+  own = undefined;
   w = undefined;
 });
 
@@ -38,7 +49,7 @@ const numberOf = async (l: LoopWorld, id: TaskId) => Number((await l.q("select n
 const grantCore = (l: LoopWorld, agent: AgentId, ...tools: string[]) => Promise.all(tools.map((t) => l.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'core', $3)", [l.ws, agent, t])));
 
 test("task_update edits any task by number, as legacy did", async () => {
-  const l = (w = await loopWorld());
+  const l = (w = await fresh());
   const rhea = await l.agent("rhea");
   const other = await l.agent("other");
   const owners = await ownerTask(l, "Draft the plan");
@@ -52,7 +63,7 @@ test("task_update edits any task by number, as legacy did", async () => {
 }, 30_000);
 
 test("task_schedule places an unsorted owner task, and leaves one the owner placed unless they asked", async () => {
-  const l = (w = await loopWorld());
+  const l = (w = await fresh());
   const rhea = await l.agent("rhea");
   const unsorted = await ownerTask(l, "Book flights");
   const placed = await ownerTask(l, "Renew passport");
@@ -76,7 +87,7 @@ test("task_schedule places an unsorted owner task, and leaves one the owner plac
 }, 30_000);
 
 test("files: an agent attaches a deliverable to its task, lists and reads it, and never writes to another's task", async () => {
-  const l = (w = await loopWorld());
+  const l = (w = await fresh());
   const eng = await l.agent("eng");
   const other = await l.agent("other");
   const theirs = await agentTask(l, other);
@@ -99,7 +110,7 @@ test("files: an agent attaches a deliverable to its task, lists and reads it, an
 }, 30_000);
 
 test("task_file_read names an image without inlining its bytes, and refuses an oversized or other-typed file with legacy's words", async () => {
-  const l = (w = await loopWorld());
+  const l = (w = await fresh());
   const eng = await l.agent("eng");
   const task = await agentTask(l, eng);
   await l.settled(task);
@@ -118,7 +129,7 @@ test("task_file_read reads a PDF through its extracted text, and says so when th
   // A stand-in for poppler's process (the image tier runs the real one): it "extracts" a fixed text from anything that starts like a PDF.
   const tools: string[] = [];
   const stub = ["/bin/sh", "-c", 'read -r first; case "$first" in %PDF*) echo "Quarterly numbers" ;; *) exit 1 ;; esac'];
-  w = await loopWorld({ isolated: (tool, args) => (tools.push(tool), expect(args).toEqual(PDFTOTEXT_ARGS), { argv: stub, env: {} }) });
+  w = await alone({ isolated: (tool, args) => (tools.push(tool), expect(args).toEqual(PDFTOTEXT_ARGS), { argv: stub, env: {} }) });
   const l = w;
   const eng = await l.agent("eng");
   const task = await agentTask(l, eng);
@@ -134,7 +145,7 @@ test("task_file_read reads a PDF through its extracted text, and says so when th
 }, 30_000);
 
 test("task_block waits on tasks and resumes by itself once the last one closes; a cycle is refused", async () => {
-  const l = (w = await loopWorld());
+  const l = (w = await fresh());
   const eng = await l.agent("eng");
   const helper = await l.agent("helper");
   const a = await agentTask(l, helper, { title: "a" });
@@ -176,7 +187,7 @@ test("task_block waits on tasks and resumes by itself once the last one closes; 
 }, 30_000);
 
 test("task_handoff: an owner's task goes back to them, the agent's part waits for their reply, and an agent's task is refused", async () => {
-  const l = (w = await loopWorld());
+  const l = (w = await fresh());
   const rhea = await l.agent("rhea");
   const boss = await l.agent("boss");
   const owners = await ownerTask(l, "Plan the offsite");
@@ -209,7 +220,7 @@ test("task_handoff: an owner's task goes back to them, the agent's part waits fo
 }, 30_000);
 
 test("task_join makes the agent's part of an owner task once", async () => {
-  const l = (w = await loopWorld());
+  const l = (w = await fresh());
   const loops = await l.agent("open-loops");
   const owners = await ownerTask(l, "Waiting on Dana's numbers");
   const n = await numberOf(l, owners);
@@ -224,7 +235,7 @@ test("task_join makes the agent's part of an owner task once", async () => {
 }, 30_000);
 
 test("task_approvals lists the writes filed on a task with their decision", async () => {
-  const l = (w = await loopWorld());
+  const l = (w = await fresh());
   const eng = await l.agent("eng");
   const first = await run(l, eng, () => agentTask(l, eng), ["task_approvals", {}]);
   expect(first.out[0]).toContain("No writes");
@@ -240,7 +251,7 @@ test("task_approvals lists the writes filed on a task with their decision", asyn
 }, 30_000);
 
 test("granted tools: task_stale, task_recurring and task_merge work only by grant, and act on the owner's tasks", async () => {
-  const l = (w = await loopWorld());
+  const l = (w = await fresh());
   const rhea = await l.agent("rhea");
   const plain = await l.agent("plain");
   await grantCore(l, rhea, "task_stale", "task_recurring", "task_merge");
@@ -274,7 +285,7 @@ test("granted tools: task_stale, task_recurring and task_merge work only by gran
 }, 30_000);
 
 test("task_merge refuses an owner task a coding agent still works under, whatever its module", async () => {
-  const l = (w = await loopWorld());
+  const l = (w = await fresh());
   const rhea = await l.agent("rhea");
   const coder = await l.agent("coder");
   const crew = await l.agent("crew");
@@ -294,7 +305,7 @@ test("task_merge refuses an owner task a coding agent still works under, whateve
 }, 30_000);
 
 test("owner-only tools: a run on outside input cannot snooze, schedule or merge the owner's tasks", async () => {
-  const l = (w = await loopWorld());
+  const l = (w = await fresh());
   const rhea = await l.agent("rhea");
   await grantCore(l, rhea, "task_snooze", "task_recurring", "task_merge");
   const weekly = await ownerTask(l, "Weekly team update");
@@ -317,7 +328,7 @@ test("owner-only tools: a run on outside input cannot snooze, schedule or merge 
 }, 30_000);
 
 test("task_pass_on carries the owner's own words to another agent once, and refuses anything else", async () => {
-  const l = (w = await loopWorld());
+  const l = (w = await fresh());
   const rhea = await l.agent("rhea");
   const kai = await l.agent("kai");
   await grantCore(l, rhea, "task_pass_on");
@@ -344,7 +355,7 @@ test("task_pass_on carries the owner's own words to another agent once, and refu
 }, 90_000);
 
 test("a check-in run's own task takes one comment, its final message: task_comment there is refused, while another task or a plain routine still takes it", async () => {
-  const l = (w = await loopWorld());
+  const l = (w = await fresh());
   const rhea = await l.agent("rhea");
   // Due tomorrow: the schedule lends its key and module, while the owner's comment is the only thing that starts the run (a
   // due one would have the scheduler file its own task beside the test's, and the scripted box could take the other's script).
@@ -390,7 +401,7 @@ test("a check-in run's own task takes one comment, its final message: task_comme
 }, 30_000);
 
 test("the chief of staff's fleet tools: costs, catalog, running a routine on the owner's quoted words, a chat opened on their message", async () => {
-  const l = (w = await loopWorld());
+  const l = (w = await fresh());
   const aiden = await l.agent("chief-of-staff");
   const architect = await l.agent("architect");
   await grantCore(l, aiden, "fleet_costs", "fleet_catalog", "fleet_control", "chat_open", "fleet_status");
@@ -447,7 +458,7 @@ test("the chief of staff's fleet tools: costs, catalog, running a routine on the
 }, 60_000);
 
 test("words older than two hours never act now", async () => {
-  const l = (w = await loopWorld());
+  const l = (w = await fresh());
   const aiden = await l.agent("chief-of-staff");
   await l.agent("architect");
   await grantCore(l, aiden, "chat_open");
@@ -462,7 +473,7 @@ test("words older than two hours never act now", async () => {
 }, 30_000);
 
 test("the daily brief's Still open: fleet_status lists the owner's idle tasks, task_snooze snoozes one on Home and it leaves the list", async () => {
-  const l = (w = await loopWorld());
+  const l = (w = await fresh());
   const aiden = await l.agent("chief-of-staff");
   await grantCore(l, aiden, "fleet_status", "task_snooze");
   const idle = await ownerTask(l, "Reply to the auditor");
@@ -478,7 +489,7 @@ test("the daily brief's Still open: fleet_status lists the owner's idle tasks, t
 }, 30_000);
 
 test("Open Loops' sweep: it joins the owner's task, drafts on its part, hands the part back, and the owner's reply there wakes it", async () => {
-  const l = (w = await loopWorld());
+  const l = (w = await fresh());
   const loops = await l.agent("open-loops");
   const owners = await ownerTask(l, "Waiting on Dana's numbers");
   const n = await numberOf(l, owners);
@@ -509,7 +520,7 @@ test("fleet_catalog reads a module's setup for chat: its ways first, one way's s
   const slack = manifestOf("slack");
   const guide: SetupGuidePort = (module) =>
     setupGuide({ flows: (m) => (m === "google" ? manifest.setup_flows : m === "slack" ? slack.setup_flows : undefined), connection: () => "google_workspace", status: async () => ({ signin: { via: "callback", redirect: "https://board.example.test/google/callback" } }) }, module, "board.example.test");
-  w = await loopWorld({ setupGuide: guide });
+  w = await alone({ setupGuide: guide });
   const l = w;
   const aiden = await l.agent("chief-of-staff");
   await grantCore(l, aiden, "fleet_catalog");
@@ -543,7 +554,7 @@ test("fleet_catalog reads a module's setup for chat: its ways first, one way's s
 }, 30_000);
 
 test("task_list holds up to 200 tasks and pages with a cursor; task_get shows markers that task_search finds", async () => {
-  const l = (w = await loopWorld());
+  const l = (w = await fresh());
   const rhea = await l.agent("rhea");
   const nums: number[] = [];
   let marked: TaskId | undefined;
