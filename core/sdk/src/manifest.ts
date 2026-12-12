@@ -963,12 +963,6 @@ export const Manifest = z.strictObject({
   events: z.strictObject({ kinds: z.array(text) }).optional(),
   calls: Calls.optional(),
   migrations: z.boolean().optional(),
-  // The cutover (phase 8): the legacy files this module's `legacy_import` op reads, relative to the legacy root, and the legacy
-  // warehouse tables (`src_<schema>.<table>`) whose rows it is handed, which the warehouse copy then leaves to it.
-  legacy_import: z
-    .strictObject({ files: z.array(text).default([]), warehouse: z.array(z.string().regex(/^src_[a-z0-9_]+\.[a-z_][a-z0-9_]*$/)).optional() })
-    .refine((l) => l.files.length > 0 || (l.warehouse?.length ?? 0) > 0, "legacy_import names at least one file or warehouse table")
-    .optional(),
   worker: z.strictObject({ entry: text }).optional(),
   license: text.optional(),
   replaces: z.array(name).optional(),
@@ -1182,7 +1176,7 @@ export function withLegacyLocalHeader(raw: unknown): unknown {
 
 const connections = (m: Manifest) => Object.entries(m.connections ?? {});
 const onConnection = (field: string, holds: (c: Connection) => boolean) => (m: Manifest) => connections(m).flatMap(([c, def]) => (holds(def) ? [`connections.${c}.${field}`] : []));
-const declared = (key: "provides" | "publish_scope" | "adapter_env" | "legacy_import") => (m: Manifest) => (m[key] === undefined ? [] : [key]);
+const declared = (key: "provides" | "publish_scope" | "adapter_env") => (m: Manifest) => (m[key] === undefined ? [] : [key]);
 const reaching = (k: "prompts" | "default_grants") => (m: Manifest) => {
   const entries: { id?: string | undefined; when?: { fields?: Record<string, unknown> | undefined } | undefined }[] = m[k] ?? [];
   return entries.flatMap((e, i) => (e.when?.fields?.module === m.name ? [] : [`${k}.${e.id ?? i}: reaches other modules' agents`]));
@@ -1201,7 +1195,6 @@ export const PRODUCT_ONLY = [
   "publish_scope",
   "powers",
   "adapter_env",
-  "legacy_import",
   "checks.<name>.images: true",
   "prompts that reach other modules' agents",
   "default_grants that reach other modules' agents",
@@ -1219,7 +1212,6 @@ const productOnlyUses: Record<(typeof PRODUCT_ONLY)[number], (m: Manifest) => st
   publish_scope: declared("publish_scope"),
   powers: (m) => (m.powers ?? []).map((p) => `powers: ${p}`),
   adapter_env: declared("adapter_env"),
-  legacy_import: declared("legacy_import"),
   "checks.<name>.images: true": (m) => Object.entries(m.checks ?? {}).flatMap(([id, c]) => (c.images ? [`checks.${id}.images: true`] : [])),
   "prompts that reach other modules' agents": reaching("prompts"),
   "default_grants that reach other modules' agents": reaching("default_grants"),
@@ -1260,27 +1252,9 @@ function issueMessages(issue: z.core.$ZodIssue): string[] {
   return [`${path}: ${issue.message}`];
 }
 
-/** What the port codemod writes where only a person can decide: a manifest holding it is refused until it is replaced. */
-export const PORT_TODO = "TODO(port):";
-
-function unfinished(v: unknown, path: string[], out: string[], seen: WeakSet<object>): void {
-  if (typeof v === "string") {
-    if (v.startsWith(PORT_TODO)) out.push(`${path.join(".") || "manifest"}: unfinished port step: ${v.slice(PORT_TODO.length).trim()}`);
-    return;
-  }
-  // A YAML alias shares one object between many places: each is walked once, so aliases nested deep cannot multiply the work.
-  if (typeof v !== "object" || v === null || seen.has(v)) return;
-  seen.add(v);
-  if (Array.isArray(v)) v.forEach((x, i) => unfinished(x, [...path, String(i)], out, seen));
-  else for (const [k, x] of Object.entries(v)) unfinished(x, [...path, k], out, seen);
-}
-
 export type ParsedManifest = { ok: true; manifest: Manifest } | { ok: false; errors: string[] };
 
 export function parseManifest(raw: unknown, tier: Tier): ParsedManifest {
-  const todo: string[] = [];
-  unfinished(raw, [], todo, new WeakSet());
-  if (todo.length) return { ok: false, errors: todo };
   // Read before the strict parse: a module written for another module API is told so, not that its newer keys are unknown.
   const core = isMap(raw) ? raw.core : undefined;
   if (typeof core === "string" && CORE_RANGE.test(core) && !coreCovers(core)) return { ok: false, errors: [coreMiss(core)] };

@@ -25,8 +25,6 @@ export function loadedSource(
 
 export function registerSourceOps(host: ModuleHost): void {
   host.registerOpNamespace("source", z.string().regex(new RegExp(`^[a-z][a-z0-9_]{0,39}\\.(${SOURCE_OPS.join("|")})$`)));
-  // A module's `legacy_import:<module>` (the cutover's legacyImportOp).
-  host.registerOpNamespace("legacy_import", z.string().regex(/^[a-z0-9][a-z0-9_-]*$/));
   host.registerOpNamespace("subscriber", z.string().regex(/^[a-z0-9][a-z0-9_-]*\.[a-z0-9][a-z0-9_-]*$/));
 }
 

@@ -156,23 +156,6 @@ describe("manifest", () => {
     expect(errorsOf(borrow).join("\n")).toContain("is not another connection of this module with an OAuth sign-in or header key");
   });
 
-  test("an unfinished port step is refused naming the key and the fix", () => {
-    const raw = base({ settings: { s: { writers: ["TODO(port): name the write tool that saves s"] } }, worker: { entry: "TODO(port): write src/worker.ts" } });
-    expect(errorsOf(raw)).toEqual([
-      "settings.s.writers.0: unfinished port step: name the write tool that saves s",
-      "worker.entry: unfinished port step: write src/worker.ts",
-    ]);
-  });
-
-  test("shared YAML aliases are scanned once", () => {
-    let shared: unknown = "TODO(port): finish me";
-    for (let i = 0; i < 40; i++) shared = [shared, shared];
-    const started = performance.now();
-    // The innermost list holds the marker twice; the 2^40 paths above it are one shared list, walked once.
-    expect(errorsOf(base({ prompts: shared }))).toHaveLength(2);
-    expect(performance.now() - started).toBeLessThan(1000);
-  });
-
   test("third-party may not attest", () => {
     const raw = base({ connections: { demo: conn({ attests: true }) } });
     expect(errorsOf(raw, "official")).toEqual([]);
@@ -213,7 +196,6 @@ describe("manifest", () => {
       publish_scope: ["publish_scope", { publish_scope: { holder_tool: "demo.list" } }],
       powers: ["powers: local_repos", { powers: ["local_repos", "owner_words"] }],
       adapter_env: ["adapter_env", { adapter_env: { X: "${settings.x}" }, settings: { x: { title: "X", type: "string" } } }],
-      legacy_import: ["legacy_import", { legacy_import: { files: ["a.json"] } }],
       "checks.<name>.images: true": ["checks.scan.images: true", { checks: { scan: { recipe: "recipe", argv: ["bun", "/aidenhq-judge/scan.ts"], timeout_min: 30, title: "the scan", images: true } } }],
       "prompts that reach other modules' agents": ["prompts", { prompts: [{ id: "p", text: "Be brief.", when: { fields: { module: "other" } } }] }],
       "default_grants that reach other modules' agents": ["default_grants", { default_grants: [{ id: "g", tools: ["demo.list"] }] }],
