@@ -6,7 +6,7 @@ import { join, relative } from "node:path";
 
 const ROOT = join(import.meta.dirname, "..", "..");
 // What core/image/Dockerfile COPYs, as repository paths (core/image holds ui-review too).
-const INPUTS = ["core/image", ".deepsec/package.json", ".deepsec/bun.lock", ".deepsec/bunfig.toml", "core/launcher/protocol.ts", "core/sdk/src/repo-name.ts", "core/modules/code-review/recipe", "core/modules/apps-platform/design-system", "core/modules/apps-platform/starter"];
+const INPUTS = ["core/image", "core/launcher/protocol.ts", "core/sdk/src/repo-name.ts", "core/modules/code-review/recipe", "core/modules/apps-platform/design-system", "core/modules/apps-platform/starter"];
 
 // Install and build output and a local run's output: the image never carries them (Dockerfile.dockerignore).
 const SKIP = new Set(["node_modules", "dist", ".aidenhq", "test-results"]);

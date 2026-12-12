@@ -1,9 +1,9 @@
 <!doctype html>
 <!-- The Code review page: an MCP Apps view (text/html;profile=mcp-app) the code_review connection serves as ui://code-review/page.
-     Its own parts only: the shared kit is inlined where the markers sit. It reads code_review_overview, _runs, _run_detail, _report, _catalog and
-     _repo_options, starts reviews with code_review_run and code_review_audit, dismisses a finding with code_review_dismiss (the owner's own write),
+     Its own parts only: the shared kit is inlined where the markers sit. It reads code_review_overview, _runs and _run_detail, starts reviews with
+     code_review_run, dismisses a finding with code_review_dismiss (the owner's own write),
      and only proposes changes to who is watched and how (code_review_propose: the Board's Save bar applies them). The page keeps its place in the
-     address (ui/navigate): repos, repos/<owner>/<name>, repos/defaults, prs, checks, review, check, r/<run>, b/<owner>/<name>/<sha>.
+     address (ui/navigate): repos, repos/<owner>/<name>, repos/defaults, prs, review, r/<run>.
      Pull request, finding and author text is data written by others: it is set as text, never as markup. -->
 <html lang="en">
 <head>
@@ -96,7 +96,7 @@
   .chip2 button { height: 20px; width: 20px; padding: 0; border: 0; background: none; box-shadow: none; color: var(--soft); }
   .stop { margin-top: 16px; display: flex; gap: 16px; flex-wrap: wrap; }
 
-  /* Pull requests, checks, runs */
+  /* Pull requests and runs */
   .filters { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; } .filters .sp { flex: 1; }
   .prr { display: grid; grid-template-columns: 104px minmax(0, 1fr) minmax(150px, 230px) 70px 44px 16px; gap: 14px; align-items: center; padding: 12px 16px; border-top: 1px solid var(--line); cursor: pointer; }
   .prw:first-child .prr { border-top: 0; } .prr:hover, .prr:focus-visible { background: var(--panel-2); outline: none; } .prw.open > .prr { background: var(--panel-2); }
@@ -107,7 +107,7 @@
   .fd { display: grid; grid-template-columns: 4px minmax(0, 1fr) auto; gap: 12px; padding: 10px 0; border-top: 1px solid var(--line); align-items: start; } .fd:first-child { border-top: 0; }
   .fd .k { align-self: stretch; border-radius: 2px; background: var(--soft); } .fd .k.important { background: var(--bad-text); } .fd .k.nit { background: var(--warn-text); } .fd .k.pre_existing { background: var(--t-standard); }
   .fd h4 { margin: 0; font-size: 13.5px; font-weight: 600; } .fd .st { display: flex; gap: 6px; align-items: center; justify-content: flex-end; flex-wrap: wrap; } .fd.done h4 { color: var(--soft); font-weight: 500; } .fd details { margin-top: 4px; }
-  .fd summary, .finding summary { color: var(--soft); cursor: pointer; } .fd pre, .finding pre, .report { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .fd summary, .finding summary { color: var(--soft); cursor: pointer; } .fd pre, .finding pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; }
   .fd textarea, .finding textarea { width: 100%; font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; padding: 6px 8px; border-radius: 6px; border: 1px solid var(--line); background: var(--panel); color: inherit; resize: vertical; }
   .finding { padding: 10px 14px; border-top: 1px solid var(--line); display: grid; gap: 4px; box-shadow: inset 2px 0 0 var(--soft); } .finding:first-of-type { border-top: 0; }
   .finding.important { box-shadow: inset 2px 0 0 var(--bad-text); } .finding.nit { box-shadow: inset 2px 0 0 var(--warn-text); } .finding h4 { margin: 0; font-size: 13.5px; font-weight: 600; }
@@ -115,12 +115,7 @@
   .xfoot .gt { display: inline-flex; align-items: center; gap: 6px; color: var(--warn-text); font-weight: 600; } .xfoot .gt.ok { color: var(--ok-text); }
   .gopen { display: grid; grid-template-columns: 1fr auto; gap: 6px 10px; align-items: center; padding: 6px 0; border-top: 1px solid var(--line); } .gopen form, .dz form { grid-column: 1 / -1; display: flex; gap: 8px; flex-wrap: wrap; } .gopen form input, .dz form input { flex: 1 1 200px; }
   .tierline { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
-  .chk { width: 100%; border-collapse: collapse; } .chk th { text-align: left; font-size: 12.5px; color: var(--soft); padding: 10px 16px; border-bottom: 1px solid var(--line); }
-  .chk td { padding: 12px 16px; border-bottom: 1px solid var(--line); } .chk tr:last-child td { border-bottom: 0; } .chk tbody tr { cursor: pointer; } .chk tbody tr:hover td { background: var(--panel-2); }
-  .chk .num { text-align: right; font-variant-numeric: tabular-nums; }
   .combos { display: grid; gap: 6px; } .combo { display: grid; grid-template-columns: minmax(96px, 1fr) minmax(0, 2fr) 90px auto; gap: 6px; align-items: center; }
-  .lens { padding: 10px 14px; border-top: 1px solid var(--line); display: grid; gap: 6px; } .lens h4 { margin: 0; font-size: 12px; color: var(--soft); text-transform: uppercase; letter-spacing: .04em; font-weight: 600; }
-  .opt { display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; gap: 8px; align-items: start; } .opt.off { opacity: .55; } .opt small { color: var(--soft); display: block; }
   @media (max-width: 900px) {
     .rrow, .rrow.cols { grid-template-columns: 1fr; } .rrow.cols { display: none; } .rrow .chev { display: none; }
     .split, .needs-row { grid-template-columns: 1fr; }
@@ -138,9 +133,9 @@
 <datalist id="repos"></datalist>
 <script>
 /*kit:js*/
-  let ov = null, runs = [], audits = [];       // the overview, the PR runs (90 days) and the whole-repo runs
-  let route = "", detail = null, report = null, prDraft = null, checkDraft = null, repoOpts = null;
-  let tab = "repos", sheet = null, page = "list";  // tab; the open repo editor ("defaults" or a repo); list | run | batch | review | check
+  let ov = null, runs = [];       // the overview and the PR runs (90 days)
+  let route = "", detail = null, prDraft = null;
+  let tab = "repos", sheet = null, page = "list";  // tab; the open repo editor ("defaults" or a repo); list | run | review
   let filter = "all", repoFilter = "", days = 7, showAll = false, watching = false;
   let expanded = new Set(), details = new Map(), ruleOpen = new Set(), tierOpen = new Set(), globsOpen = new Set(), sectOpen = new Set();
   let pending = { watch: {}, unwatch: [] };    // edits not saved yet, all of them: the Board keeps only the latest proposal
@@ -152,10 +147,9 @@
   const OUTCOMES = { fixed: "Fixed", dismissed: "Dismissed" };
   const SEV = [["important", "Important"], ["nit", "Nit"], ["pre_existing", "Pre-existing"]];
   const SEV_RANK = { important: 0, nit: 1, pre_existing: 2 };
-  const LENSES = { correctness: "Correctness", security: "Security", maintainability: "Maintainability", performance: "Performance", ui: "UI" };
   const TIERS = [["skip", "Skip"], ["trivial", "Trivial"], ["standard", "Standard"], ["sensitive", "Sensitive"]];
   const TIER_NAME = Object.fromEntries(TIERS);
-  const ENGINE = { codex: "Codex", "claude-code": "Claude Code", codegenie: "CodeGenie", "codex-native": "Codex native" };
+  const ENGINE = { codex: "Codex", "claude-code": "Claude Code", codegenie: "CodeGenie" };
   const PRESET_HELP = { light: "The least spend: one cheap review per PR, two strong ones only on sensitive PRs.", standard: "One cheap review on small PRs, a cheap review plus one push review on most, one strong review on sensitive ones.", thorough: "Stronger reviewers in every tier and more push reviews." };
   const COND = {
     lines_min: ["Lines at least", "num", "Changed lines (added plus removed), not counting generated files and lockfiles."],
@@ -210,7 +204,6 @@
   async function readOverview() { ov = await tool("code_review_overview", {}); }
   async function readRuns() {
     runs = (await tool("code_review_runs", { days: 90, limit: 500 })).runs;
-    audits = (await tool("code_review_runs", { number: 0, days: 400, limit: 300 })).runs;
   }
   async function loadAll(ctx, polled) {
     try {
@@ -222,36 +215,28 @@
   }
   const editing = () => dirty() || /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName ?? "") || !!$("app").querySelector(".dz form, .gopen form");
   async function loadDetail() { const id = routeId; try { const d = await tool("code_review_run_detail", { id }); if (routeId === id) { detail = d; render(); } } catch (e) { fail(e); } }
-  async function loadReport() {
-    const b = routeBatch, bt = batchOf(b); if (!b || !bt || bt.runs.some(live)) return;   // the report of a batch that is still running is read when the last check ends
-    try { let out = "", from = 0, verdict = null; for (;;) { const r = await tool("code_review_report", { repo: b.repo, commit: b.sha, from }); out += r.markdown; verdict = r.verdict; if (r.next_from == null) break; from = r.next_from; } if (routeBatch === b) { report = { markdown: out, verdict }; render(); } }
-    catch (e) { if (routeBatch === b) { report = { error: e.message }; render(); } }
-  }
   let idleTicks = 0;
   setInterval(async () => {
     if (!ov || editing()) return;
     if (page === "run" && detail && live(detail.run)) return loadDetail();
-    if (page === "batch") { const b = batchOf(routeBatch); if (b && b.runs.some(live)) { await readRuns().catch(() => {}); render(); } else if (b && report === null && b.runs.every((r) => !live(r))) loadReport(); return; }
     if (page === "list" && !sheet && (runs.some(live) || ++idleTicks % 5 === 0)) loadAll(undefined, true);
   }, 6000);
 
   /* -------------------------------------------------------------------------------- the address */
-  // repos | repos/defaults | repos/<owner>/<name> | prs | checks | review | check | r/<run> | b/<owner>/<name>/<sha>. The board keeps it in the URL and tells the page when it changes (Back included).
-  let curRoute = null, laterRoute, routeId = null, routeBatch = null;
+  // repos | repos/defaults | repos/<owner>/<name> | prs | review | r/<run>. The board keeps it in the URL and tells the page when it changes (Back included).
+  let curRoute = null, laterRoute, routeId = null;
   const tabPath = () => (tab === "repos" ? "repos" : tab);
   function applyRoute(s) {
     const p = String(s ?? "").replace(/^\/+|\/+$/g, "");
-    curRoute = p; sheet = null; page = "list"; detail = null; report = null; routeId = null; routeBatch = null;
-    const run = /^r\/(cr-[0-9a-f]{12,64}(?:-again)?)$/.exec(p), batch = /^b\/([\w.-]+\/[\w.-]+)\/([0-9a-f]{40})$/.exec(p);
+    curRoute = p; sheet = null; page = "list"; detail = null; routeId = null;
+    const run = /^r\/(cr-[0-9a-f]{12,64}(?:-again)?)$/.exec(p);
     if (run) { tab = "prs"; page = "run"; routeId = run[1]; loadDetail(); }
-    else if (batch) { tab = "checks"; page = "batch"; routeBatch = { repo: batch[1].toLowerCase(), sha: batch[2] }; loadReport(); }
     else if (p === "review") { tab = "prs"; page = "review"; }
-    else if (p === "check") { tab = "checks"; page = "check"; }
-    else if (p === "prs" || p === "checks") tab = p;
+    else if (p === "prs") tab = p;
     else { tab = "repos"; if (/^repos\/./.test(p)) sheet = p.slice(6); }
   }
   const nav = (p) => { applyRoute(p); render(); window.scrollTo?.(0, 0); send("ui/navigate", { route: p }).catch(fail); };
-  const go = (r) => nav(r.page === "list" ? tabPath() : r.page === "run" ? `r/${r.id}` : r.page === "batch" ? `b/${r.repo}/${r.sha}` : r.page);
+  const go = (r) => nav(r.page === "list" ? tabPath() : r.page === "run" ? `r/${r.id}` : r.page);
   const back = () => h("div", { className: "bar back" }, btn("← Code review", () => go({ page: "list" })));
   addEventListener("message", (e) => { const c = e.source === parent && e.data?.method === "ui/notifications/host-context-changed" ? e.data.params : null; if (!c) return; if (!ov) { if (c.route !== undefined) laterRoute = c.route; return; } if (c.route !== undefined && c.route !== curRoute) { applyRoute(c.route); render(); } });
   addEventListener("keydown", (e) => { if (e.key === "Escape" && sheet && !document.querySelector(".mp-panel:popover-open")) nav("repos"); });
@@ -369,7 +354,7 @@
   const weekLine = () => h("div", { className: "week" }, "This week: ", h("b", { textContent: String(ov.week.reviewed) }), " PRs reviewed · ", h("b", { textContent: String(ov.week.findings) }), " findings · ", h("b", { textContent: usd(ov.week.usd) }), " spent");
   function tabs() {
     const list = h("div", { className: "tabs", role: "tablist" });
-    for (const [k, text, count] of [["repos", "Repos"], ["prs", "Pull requests", groups.length || null], ["checks", "Whole-repo checks"]]) {
+    for (const [k, text, count] of [["repos", "Repos"], ["prs", "Pull requests", groups.length || null]]) {
       const b = h("button", { type: "button", className: "tab", role: "tab", ariaSelected: String(tab === k) }, text, count != null ? h("span", { className: "c", textContent: String(count) }) : null);
       b.addEventListener("click", () => nav(k)); list.append(b);
     }
@@ -629,14 +614,14 @@
       g.pr?.tier ? h("span", { className: "tierline" }, tierTag(g.pr.tier), t("span", "soft", g.pr.why ?? "")) : null,
       t("span", "", [...new Set(g.cur.map(comboLabel))].join(" + ")), cost ? t("span", "", usd(cost)) : null,
       gh(`https://github.com/${g.repo}/pull/${g.number}`, "On GitHub ↗"), (g.done[0] ?? newest).id ? linkBtn("Details", () => go({ page: "run", id: (g.done[0] ?? newest).id })) : null,
-      g.pr || !newest.pr_merged && newest.pr_open !== false ? linkBtn("Review again", () => { prDraft = { url: `https://github.com/${g.repo}/pull/${g.number}`, combos: [], focus: "" }; nav("review"); }) : null));
+      g.pr || !newest.pr_merged && newest.pr_open !== false ? linkBtn("Review again", () => { prDraft = { url: `https://github.com/${g.repo}/pull/${g.number}`, combos: [] }; nav("review"); }) : null));
     xp.replaceChildren(...kids);
   }
-  const whereOf = (f) => (f.ui ? `${f.ui.page} · ${f.ui.width ?? ""}px · ${f.ui.theme ?? ""}${f.ui.region ? ` · ${f.ui.region}` : ""}` : `${f.path}:${f.line}${f.end_line && f.end_line !== f.line ? `-${f.end_line}` : ""}`);
-  const briefOf = (f, run) => (run ? [`Fix in ${run.repo} (PR #${run.number}, ${short(run.head)}): ${f.title}`, `Where: ${whereOf(f)}`, `Why: ${f.why ?? ""}`, `Evidence: ${f.evidence ?? ""}`, `Wanted: ${f.fix_brief ?? ""}`].join("\n") : "");
+  const whereOf = (f) => (`${f.path}:${f.line}${f.end_line && f.end_line !== f.line ? `-${f.end_line}` : ""}`);
+  const briefOf = (f, run) => (run ? [`Fix in ${run.repo} (PR #${run.number}, ${short(run.head)}): ${f.title}`, `Where: ${whereOf(f)}`, `Why: ${f.why ?? ""}`, ...(f.evidence ? [`Evidence: ${f.evidence}`] : [])].join("\n") : "");
   /** A finding: its severity bar, title, place, why, its outcome, the fix brief and (an open gating one) Dismiss. */
   function fd(f, outcome, run, g, gating) {
-    const where = whereOf(f), blob = run && !f.ui ? `https://github.com/${run.repo}/blob/${run.head}/${f.path.split("/").map(encodeURIComponent).join("/")}#L${f.line}${f.end_line ? `-L${f.end_line}` : ""}` : "";
+    const where = whereOf(f), blob = run ? `https://github.com/${run.repo}/blob/${run.head}/${f.path.split("/").map(encodeURIComponent).join("/")}#L${f.line}${f.end_line ? `-L${f.end_line}` : ""}` : "";
     const brief = briefOf(f, run), area = h("textarea", { readOnly: true, value: brief, ariaLabel: "Fix brief", rows: 6, spellcheck: false }), closed = outcome != null;
     const st = h("div", { className: "st" }, closed ? t("span", `tag ${outcome === "fixed" ? "ok" : ""}`, OUTCOMES[outcome] ?? outcome) : t("span", "tag needs", "Open"));
     if (gating) st.append(btn("Dismiss…", () => { const body = st.closest(".fd").querySelector(".dz"); if (body.firstChild) return body.replaceChildren(); body.append(dismissForm(g, f)); }, "sm"));
@@ -687,59 +672,29 @@
         rows.length > shownRows.length ? h("div", { className: "showmore" }, linkBtn(`Show ${rows.length - shownRows.length} more →`, () => { showAll = true; render(); })) : null)];
   }
 
-  /* -------------------------------------------------------------------------------- Whole-repo checks tab */
-  /** The whole-repo runs as one review per repo and commit. */
-  function batches() {
-    const by = new Map();
-    for (const r of audits) { const k = `${r.repo}@${r.head}`; if (!by.has(k)) by.set(k, []); by.get(k).push(r); }
-    return [...by].map(([key, rs]) => {
-      const newest = new Map(); for (const r of [...rs].reverse()) newest.set(r.audit || r.id, r);   // a target asked again counts by its newest run
-      const list = [...newest.values()];
-      return { key, repo: rs[0].repo, sha: rs[0].head, runs: list, at: Math.max(...list.map((r) => Date.parse(when(r)))), cost: list.reduce((n, r) => n + (r.cost_usd ?? 0), 0), important: list.reduce((n, r) => n + r.important, 0) };
-    }).sort((a, b) => b.at - a.at);
-  }
-  const batchOf = (b) => (b ? batches().find((x) => x.repo === b.repo && x.sha === b.sha) : undefined);
-  const batchWord = (b) => (b.runs.some(live) ? ["info", "Reviewing"] : b.runs.every((r) => r.status === "failed") ? ["bad", "Failed"] : b.important ? ["warn", `${b.important} important`] : b.runs.some((r) => r.status !== "done" || r.partial) ? ["warn", "Incomplete"] : ["ok", "Clean"]);
-  function checksView() {
-    const rows = batches().map((b) => { const [tone, word] = batchWord(b); const tr = clickable(h("tr", {}, h("td", { className: "repo", textContent: `${b.repo} ${short(b.sha)}` }), h("td", {}, t("span", `pill ${tone}`, word)), h("td", { className: "soft", textContent: new Date(b.at).toLocaleDateString(undefined, { day: "numeric", month: "short" }) }), h("td", { className: "num", textContent: usd(b.cost) })), () => go({ page: "batch", repo: b.repo, sha: b.sha })); tr.setAttribute("role", "link"); return tr; });
-    return [h("div", { className: "filters" }, t("span", "soft", "Reads a whole repo instead of one PR. Runs only when asked."), h("span", { className: "sp" }), btn("Check a repo", () => { checkDraft = null; repoOpts = null; nav("check"); }, "primary")),
-      h("div", { className: "card" }, rows.length ? h("table", { className: "chk" }, h("thead", {}, h("tr", {}, h("th", { textContent: "Repo" }), h("th", { textContent: "Result" }), h("th", { textContent: "When" }), h("th", { className: "num", textContent: "Cost" }))), h("tbody", {}, ...rows)) : t("div", "empty", "No whole-repo check yet: read a repository at one commit with AI reviews, security scanners and code-quality tools."))];
-  }
-  function batchPage() {
-    const b = batchOf(routeBatch), out = [back()];
-    if (!b) return [...out, t("div", "empty", "This repo review isn't listed any more.")];
-    const [tone, word] = batchWord(b);
-    out.push(card(null, null, h("div", { className: "pad" }, h("div", { className: "bar" }, h("b", { textContent: `${b.repo} ${short(b.sha)}` }), t("span", `pill ${tone}`, word), report?.verdict ? t("span", "tag", cap(report.verdict)) : h("span"), t("span", "soft", usd(b.cost))), gh(`https://github.com/${b.repo}/commit/${b.sha}`, "Open the commit"))));
-    for (const r of b.runs.filter((x) => x.status === "failed" || x.status === "skipped")) out.push(t("div", "banner bad", `${r.audit || r.engine}: ${r.status === "failed" ? "failed" : "skipped"}${r.why ? `, ${r.why}` : ""}.`));
-    if (b.runs.every((r) => !live(r))) out.push(card("Report", null, h("div", { className: "pad" }, report === null ? t("span", "soft", "Loading…") : report.error ? t("span", "soft", report.error) : md(report.markdown))));
-    else out.push(card(null, null, t("div", "pad", "The checks are still running. This page updates when they are done.")));
-    out.push(card("Findings by option", null, ...b.runs.map((r) => clickable(h("div", { className: "pad" }, h("span", {}, h("b", { textContent: r.audit || r.engine }), ` ${r.status === "done" ? `${r.important} important, ${r.other} other` : (STATUS[r.status]?.[1] ?? r.status)}`)), () => go({ page: "run", id: r.id })))));
-    return out;
-  }
-
   /* -------------------------------------------------------------------------------- one run */
   function runPage() {
     if (!detail) return [back(), t("div", "empty", "Loading…")];
-    const { run, review, findings, gate } = detail, audit = run.number === 0;
+    const { run, review, findings, gate } = detail;
     const out = [back()];
     const important = findings.filter((f) => f.severity === "important").length;
     out.push(card(null, null, h("div", { className: "pad" },
-      h("div", { className: "bar" }, h("b", { textContent: audit ? `${run.repo} @ ${short(run.head)}` : `${run.repo} #${run.number}` }), status(run.status), t("span", "soft", comboLabel(run)), run.status === "done" ? sevMarks({ important, other: findings.length - important }, true) : h("span"), h("span", { className: "grow" }),
-        audit ? btn("Repo review", () => go({ page: "batch", repo: run.repo, sha: run.head })) : btn("Review again", () => { prDraft = { url: `https://github.com/${run.repo}/pull/${run.number}`, combos: [], focus: "" }; nav("review"); })),
-      run.title ? t("div", "soft", run.title) : null, h("div", { className: "bar" }, gh(audit ? `https://github.com/${run.repo}/commit/${run.head}` : `https://github.com/${run.repo}/pull/${run.number}`, audit ? "Open the commit" : "Open the PR")))));
+      h("div", { className: "bar" }, h("b", { textContent: `${run.repo} #${run.number}` }), status(run.status), t("span", "soft", comboLabel(run)), run.status === "done" ? sevMarks({ important, other: findings.length - important }, true) : h("span"), h("span", { className: "grow" }),
+        btn("Review again", () => { prDraft = { url: `https://github.com/${run.repo}/pull/${run.number}`, combos: [] }; nav("review"); })),
+      run.title ? t("div", "soft", run.title) : null, h("div", { className: "bar" }, gh(`https://github.com/${run.repo}/pull/${run.number}`, "Open the PR")))));
     if (run.status === "skipped") out.push(t("div", "banner warn", `Skipped: ${skipWords(run.why)}.`));
     if (run.status === "failed") out.push(t("div", "banner bad", `The review didn't finish${run.why ? `: ${run.why}` : ""}. Nothing was posted. Ask again with “Review again”, or comment “aiden review” on the PR.`));
     if (review?.coverage?.incomplete) out.push(t("div", "banner warn", `Partial review: ${review.coverage.incomplete}. Files outside the reviewed set weren't checked, so fewer findings here doesn't mean clean.`));
     const main = [];
-    if (live(run)) main.push(card(null, null, t("div", "pad", `${run.status === "running" ? "Reading the diff and checking each finding" : "Waiting for a free slot"}. This page updates when it's done.`)));
+    if (live(run)) main.push(card(null, null, t("div", "pad", `${run.status === "running" ? "Reviewing the change" : "Waiting for a free slot"}. This page updates when it's done.`)));
     else if (findings.length) for (const [sev, name] of SEV) { const list = findings.filter((f) => f.severity === sev); if (list.length) main.push(card(name, h("small", { textContent: String(list.length) }), ...list.map((f) => finding(f, run)))); }
-    else if (run.status === "done") main.push(t("div", "empty", review?.coverage?.counts ? `No issues found in ${plural(review.coverage.counts.reviewed, "file")}.` : "No issues found."));
+    else if (run.status === "done") main.push(t("div", "empty", "No issues found."));
     const side = [];
     if (gate) side.push(gateCard(run, gate));
     const c = review?.coverage;
     side.push(card("Details", null, h("div", { className: "pad" }, facts([
       ["Reviewed by", comboLabel(run)], ["Asked by", run.kind === "auto" ? "Repo trigger" : run.kind === "command" ? "aiden review on GitHub" : "One-off"], ["Head", gh(`https://github.com/${run.repo}/commit/${run.head}`, short(run.head))],
-      c?.counts ? ["Files", `${c.counts.reviewed} of ${c.counts.eligible} reviewed`] : null, ["Cost", usd(run.cost_usd)],
+      ["Cost", usd(run.cost_usd)],
       ["When", new Date(when(run)).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })], took(run) ? ["Took", took(run)] : null]))));
     if (c?.excluded?.length) side.push(card(null, null, h("details", { className: "pad" }, h("summary", { textContent: `Excluded files (${c.excluded_total})` }), ...c.excluded.map((f) => t("div", "mono", f)), c.excluded_total > c.excluded.length ? t("div", "soft", `and ${c.excluded_total - c.excluded.length} more`) : null)));
     const w = review?.withheld;
@@ -748,13 +703,13 @@
     return out;
   }
   function finding(f, run) {
-    const where = whereOf(f), blob = !f.ui ? `https://github.com/${run.repo}/blob/${run.head}/${f.path.split("/").map(encodeURIComponent).join("/")}#L${f.line}${f.end_line ? `-L${f.end_line}` : ""}` : "";
+    const where = whereOf(f), blob = `https://github.com/${run.repo}/blob/${run.head}/${f.path.split("/").map(encodeURIComponent).join("/")}#L${f.line}${f.end_line ? `-L${f.end_line}` : ""}` : "";
     const brief = briefOf(f, run), area = h("textarea", { readOnly: true, value: brief, ariaLabel: "Fix brief", rows: 6, spellcheck: false });
     return h("div", { className: `finding ${f.severity}` },
       h("div", { className: "bar" }, h("h4", { textContent: f.title }), f.outcome ? t("span", "tag", OUTCOMES[f.outcome] ?? f.outcome) : null),
       h("div", { className: "mono soft" }, blob ? gh(blob, where) : where), f.why ? md(f.why) : null,
       f.evidence ? h("details", {}, h("summary", { textContent: "Why flagged" }), h("pre", { textContent: f.evidence }), f.fix_brief ? h("div", {}, h("b", { textContent: "Wanted: " }), ...mdInline(String(f.fix_brief))) : null) : null,
-      !f.outcome && run.number > 0 ? h("details", {}, h("summary", { textContent: "Fix brief" }), area, h("div", { className: "actions" }, btn("Select all", () => { area.focus(); area.select(); }), t("small", "soft", "Then copy it, to paste to a coding agent."))) : null);
+      !f.outcome ? h("details", {}, h("summary", { textContent: "Fix brief" }), area, h("div", { className: "actions" }, btn("Select all", () => { area.focus(); area.select(); }), t("small", "soft", "Then copy it, to paste to a coding agent."))) : null);
   }
   /** A gated repo's merge verdict for the PR's current head: why it waits, and a Dismiss (with a reason) for each open important finding. */
   function gateCard(run, gate) {
@@ -786,71 +741,21 @@
     return box;
   }
   function prForm() {
-    prDraft ??= { url: "", combos: [], focus: "" };
+    prDraft ??= { url: "", combos: [] };
     const url = h("input", { type: "text", value: prDraft.url, placeholder: "https://github.com/owner/name/pull/42", ariaLabel: "Pull request link", autocomplete: "off", spellcheck: false });
     url.addEventListener("input", () => { prDraft.url = url.value; go1.disabled = !prAsked(prDraft.url); });
-    const focus = h("input", { type: "text", value: prDraft.focus, placeholder: "Optional: what to look at", ariaLabel: "Focus", autocomplete: "off", maxLength: 300 });
-    focus.addEventListener("input", () => (prDraft.focus = focus.value));
     const go1 = btn("Review now", async () => {
       go1.disabled = true;
       try {
-        const r = await tool("code_review_run", { pr_url: prDraft.url.trim(), ...(prDraft.combos.length ? { combos: prDraft.combos } : {}), ...(prDraft.focus.trim() ? { focus: prDraft.focus.trim() } : {}) });
+        const r = await tool("code_review_run", { pr_url: prDraft.url.trim(), ...(prDraft.combos.length ? { combos: prDraft.combos } : {}) });
         say(""); prDraft = null; await loadAll(); r.runs.length === 1 ? nav(`r/${r.runs[0].run}`) : nav("prs");
       } catch (e) { go1.disabled = false; fail(e); }
     }, "primary"); go1.disabled = !prAsked(prDraft.url);
     return [back(), card("Review a pull request", null, h("div", { className: "pad" },
       t("span", "soft", "Any open or merged PR your GitHub sign-in can read. It is posted like a watched repo's review, by each reviewer below (the repo's own opening reviewers when none are given)."),
-      field("Pull request", url), field("Focus", focus), field("Reviewers", combos("Reviewer", prDraft.combos, (v) => { prDraft.combos = v; render(); })),
+      field("Pull request", url), field("Reviewers", combos("Reviewer", prDraft.combos, (v) => { prDraft.combos = v; render(); })),
       h("div", { className: "actions" }, go1, btn("Cancel", () => { prDraft = null; nav("prs"); }))))];
   }
-  function checkForm() {
-    checkDraft ??= { repo: "", commit: "", model: "", effort: "medium", ticked: new Set() };
-    // The checks belong to the repo and commit they were found for; a changed address drops them (Find checks again), so Run review can never run a commit the field no longer shows.
-    if (repoOpts && repoOpts.key !== `${checkDraft.repo.trim().toLowerCase()}|${checkDraft.commit.trim()}`) repoOpts = null;
-    const repo = h("input", { type: "text", value: checkDraft.repo, placeholder: "owner/name or GitHub address", ariaLabel: "Repository", autocomplete: "off", spellcheck: false }), commit = h("input", { type: "text", value: checkDraft.commit, placeholder: "Default branch head", ariaLabel: "Commit", autocomplete: "off", spellcheck: false });
-    repo.setAttribute("list", "repos");
-    const stale = () => { const rb = $("app").querySelector(".runbtn"); if (rb) rb.disabled = true; };
-    repo.addEventListener("input", () => { checkDraft.repo = repo.value; stale(); }); commit.addEventListener("input", () => { checkDraft.commit = commit.value; stale(); });
-    const find = btn("Find checks", async () => {
-      const named = repoName(checkDraft.repo);
-      if (!named) return say(`A repository is ${REPO_EXAMPLE}.`, true);
-      checkDraft.repo = named;
-      if (checkDraft.commit.trim() && !/^[0-9a-f]{40}$/i.test(checkDraft.commit.trim())) return say("A commit is a full 40-character SHA.", true);
-      find.disabled = true; say("Reading the repository…");
-      try {
-        const asked = `${checkDraft.repo.trim().toLowerCase()}|${checkDraft.commit.trim()}`;
-        const got = await tool("code_review_repo_options", { repo: checkDraft.repo.trim(), ...(checkDraft.commit.trim() ? { commit: checkDraft.commit.trim().toLowerCase() } : {}) });
-        if (asked !== `${checkDraft.repo.trim().toLowerCase()}|${checkDraft.commit.trim()}`) { find.disabled = false; return; }
-        repoOpts = { ...got, key: asked }; checkDraft.ticked = new Set(got.options.filter((o) => o.ticked).map((o) => o.id)); say(""); render();
-      } catch (e) { find.disabled = false; fail(e); }
-    });
-    const out = [back(), card("Review a whole repository", null, h("div", { className: "pad" },
-      t("span", "soft", "Reads a whole repository (not one PR) at one commit with the checks you tick. Press Find checks to see which fit this repo."),
-      h("div", { className: "bar" }, h("div", { className: "field", style: "flex:1 1 220px" }, h("span", { textContent: "Repository" }), repo), h("div", { className: "field", style: "flex:1 1 220px" }, h("span", { textContent: "Commit" }), commit), find)))];
-    if (repoOpts) {
-      const opts = repoOpts.options, picked = opts.filter((o) => checkDraft.ticked.has(o.id)), paid = picked.filter((o) => o.cost !== "free");
-      const list = h("div", { className: "card" }, h("div", { className: "head" }, h("b", { textContent: `Checks for ${repoOpts.repo} at ${short(repoOpts.sha)}` }), t("small", "", `${checkDraft.ticked.size} selected`)));
-      for (const lens of Object.keys(LENSES)) { const some = opts.filter((o) => o.lens === lens && !o.unavailable); if (some.length) list.append(h("div", { className: "lens" }, h("h4", { textContent: LENSES[lens] }), ...some.map(opt))); }
-      const cant = opts.filter((o) => o.unavailable);
-      if (cant.length) list.append(h("div", { className: "lens" }, h("h4", { textContent: "Can't run on this repo" }), ...cant.map(opt)));
-      const run = btn("Run review", async () => {
-        run.disabled = true;
-        try { await tool("code_review_audit", { repo: repoOpts.repo, commit: repoOpts.sha, options: [...checkDraft.ticked], ...(checkDraft.model !== "" ? { combo: { model: checkDraft.model, effort: checkDraft.effort } } : {}) }); say(""); const b = { repo: repoOpts.repo, sha: repoOpts.sha }; checkDraft = null; repoOpts = null; await loadAll(); go({ page: "batch", ...b }); }
-        catch (e) { run.disabled = false; fail(e); }
-      }, "primary runbtn"); run.disabled = !checkDraft.ticked.size;
-      // One model and effort for every check that calls one: only the efforts every engine offers, so no ticked check refuses it.
-      const efforts = Object.values(ov.engines).reduce((a, e) => a.filter((x) => e.includes(x)));
-      const model = modelPicker({ label: "Review model", value: checkDraft.model, models: ov.models, suggested: ov.models[0], none: "Each check's own model", custom: true, onChange: (v) => { checkDraft.model = v; render(); } });
-      out.push(list, card("Model", null, h("div", { className: "pad" }, h("div", { className: "bar" }, field("Model for the checks that call one", model), field("Effort", select(efforts.map((x) => [x, x]), efforts.includes(checkDraft.effort) ? checkDraft.effort : "medium", (v) => { checkDraft.effort = v; render(); }, "Effort", checkDraft.model === ""))))), card(null, null, h("div", { className: "pad" }, t("span", "soft", picked.length ? `${plural(picked.length, "check")}${paid.length ? `, ${paid.length} on a model` : ", all free"}` : "No checks selected"), h("div", { className: "actions" }, run, btn("Cancel", () => { checkDraft = null; repoOpts = null; nav("checks"); })))));
-    } else out.push(h("div", { className: "actions" }, btn("Cancel", () => { checkDraft = null; nav("checks"); })));
-    return out;
-    function opt(o) {
-      const cb = check(checkDraft.ticked.has(o.id), o.name, (on) => { on ? checkDraft.ticked.add(o.id) : checkDraft.ticked.delete(o.id); render(); });
-      cb.disabled = !!o.unavailable;
-      return h("label", { className: `opt${o.unavailable ? " off" : ""}` }, cb, h("span", {}, h("b", { textContent: o.name }), h("small", { textContent: o.unavailable ?? o.description })), t("span", "tag", o.unavailable ? o.cost : o.cost === "free" ? "free" : o.cost));
-    }
-  }
-
   /* -------------------------------------------------------------------------------- the page */
   function render() {
     closeHelp();
@@ -859,9 +764,9 @@
     $("repos").replaceChildren(...[...new Set([...ov.repos.map((r) => r.repo)])].map((r) => h("option", { value: r })));
     if (page === "list") {
       groups = groupPrs();
-      const view = sheet && tab === "repos" ? sheetView() : tab === "repos" ? reposView() : tab === "prs" ? prsView() : checksView();
+      const view = sheet && tab === "repos" ? sheetView() : tab === "repos" ? reposView() : prsView();
       app.replaceChildren(...[draftBar(), ...(sheet ? view : [header(), needsBox(), weekLine(), tabs(), h("section", { className: "view", role: "tabpanel" }, ...view)])].filter(Boolean));
-    } else app.replaceChildren(...(page === "run" ? runPage() : page === "batch" ? batchPage() : page === "review" ? prForm() : checkForm()));
+    } else app.replaceChildren(...(page === "run" ? runPage() : prForm()));
   }
   // The kit's start, saying this page keeps its place in the address (appCapabilities.navigate: the board then keeps the frame across route changes) and answers ui/flush.
   (async () => {

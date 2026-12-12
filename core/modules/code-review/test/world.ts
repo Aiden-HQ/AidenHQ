@@ -21,16 +21,15 @@ connections:
   github:
     transport: { kind: worker }
     tools:
-      read: [github_pr_files, github_pr_threads, repo_permission, repo_head, github_issue_read, pr_facts, setup_pending, pr_review_runs]
+      read: [github_pr_files, github_pr_threads, repo_permission, github_issue_read, pr_facts, pr_review_runs]
       write: [github_commit_status]
-      destructive: [github_pr_review, github_pr_line_comment, github_issue_comment, pr_setup, github_pr_thread_resolve]
-      review: { github_pr_review: none, github_pr_line_comment: none, github_issue_comment: none, pr_setup: none, github_pr_thread_resolve: none }
+      destructive: [github_pr_review, github_pr_line_comment, github_issue_comment, github_pr_thread_resolve]
+      review: { github_pr_review: none, github_pr_line_comment: none, github_issue_comment: none, github_pr_thread_resolve: none }
     sends:
       github_pr_review: { none: "a stand-in with no effect" }
       github_pr_line_comment: { none: "a stand-in with no effect" }
       github_issue_comment: { none: "a stand-in with no effect" }
       github_commit_status: { none: "a stand-in with no effect" }
-      pr_setup: { none: "a stand-in with no effect" }
       github_pr_thread_resolve: { none: "a stand-in with no effect" }
 migrations: true
 worker: { entry: src/main.ts }`,
@@ -51,7 +50,6 @@ export default { tools: { github: {
     return { files: Array.isArray(FILES) ? FILES : JSON.parse(readFileSync(FILES, "utf8"))[String(a.repo).toLowerCase() + "#" + a.number] ?? [] };
   },
   repo_permission: (a) => ({ member: a.login === "maya" }),
-  repo_head: (a) => ({ repo: a.repo, branch: "main", sha: a.ref ?? "f".repeat(40), truncated: false, paths: [["src/a.ts", "package.json"][a.from ?? 0]], ...((a.from ?? 0) === 0 ? { next_from: 1 } : {}) }),
   github_pr_threads: async (a, ctx) => {
     await ctx.db.query("insert into reads (tool) values ('github_pr_threads')");
     const f = await ans(ctx);
@@ -70,17 +68,8 @@ export default { tools: { github: {
     return { state: x.state === "open" ? "OPEN" : "CLOSED", head: pull.head_sha, base_ref: pull.base, merged: pull.merged === true, merge_parent: pull.merge_parent ?? null, ...(pull.changed_files === undefined ? {} : { changed_files: pull.changed_files }) };
   },
   github_pr_review: () => ({}), github_pr_line_comment: () => ({}), github_issue_comment: () => ({}), github_commit_status: () => ({}), github_pr_thread_resolve: () => ({}),
-  // A journey may have GitHub refuse the setup PR (\`refuse_setup\`), so its word never says delivered.
-  pr_setup: async (_a, ctx) => { if ((await ans(ctx)).refuse_setup) throw new Error("nothing to add"); return {}; },
   // The review and line-comment markers on the PR, as the test names them ({ reviews: [{ run, commit }], comments: [...] }); \`fail\` makes the read fail.
   pr_review_runs: async (_a, ctx) => { await ctx.db.query("insert into reads (tool) values ('pr_review_runs')"); const m = (await ans(ctx)).markers ?? { reviews: [], comments: [] }; if (m.fail) throw new Error("GitHub is down"); return m; },
-  // The open setup PR the test names (or none): { pr: { number, files } }.
-  setup_pending: async (_a, ctx) => {
-    await ctx.db.query("insert into reads (tool) values ('setup_pending')");
-    const f = await ans(ctx);
-    if (f.setup_slow) await new Promise((r) => setTimeout(r, Number(f.setup_slow)));
-    return f.pending;
-  }
 } } };`,
     migration: "create table answers (f jsonb not null);\n-- Each GitHub read the module made, so a test can see the event path makes none.\ncreate table reads (tool text not null);\n",
   },
@@ -100,7 +89,6 @@ async function reviewWorld(settings: Record<string, unknown>, files: FileStat[] 
 /** A file's journeys share one world: the same arguments as `reviewWorld`, applied to a world `sharedWorld` has put back (`sharedWorld(bootReviewWorld, resetReviewWorld)`). */
 export async function resetReviewWorld(h: ReviewWorld, settings: Record<string, unknown>, files: FileStat[] | string = [], pr: unknown = {}, pending: unknown = { pr: null }, threads: unknown = {}): Promise<void> {
   seen.delete(h);
-  keptFiles.clear();
   // The module's tick heals PRs by itself each minute: a journey delivers it when it means to (`tick`), never at random.
   await h.core.store.pool.query("update core.module_ticks set next_at = 'infinity' where module = 'code-review'");
   await h.db.owner.pool.query("insert into mod_github.answers (f) values ($1)", [JSON.stringify({ files, pr, pending, threads })]);
@@ -120,11 +108,7 @@ export async function bootReviewWorld(): Promise<ReviewWorld> {
   // The kernel's real check host functions and check rows, with no launcher: a test ends a check as the reconciler would (finishCheck).
   const store = h.core.store, limits = h.core.settings.limits;
   const reach: CodeHost = { reachable: async () => true, as: async () => ({ token: "", as: "app" }), defaultBranch: async () => "main", token: async () => ({ token: "", expiresAt: new Date(8.64e15) }), remote: (r) => r, openPulls: async () => [] };
-  bindCheckFns(h.host, { store, ws: h.ws, codeHost: reach, listed: () => true, checks: { run: (b) => runCheck(store, b, { limits }), result: checkResult, verify: (r, b) => verifyReceipt(SIGNER, r, b), kept: async (id) => {
-    const slow = keptSlow.get(id);
-    if (slow) await new Promise((r) => setTimeout(r, slow));
-    return keptFiles.has(id) ? Buffer.from(keptFiles.get(id)!, "utf8") : undefined;
-  } } });
+  bindCheckFns(h.host, { store, ws: h.ws, codeHost: reach, listed: () => true, checks: { run: (b) => runCheck(store, b, { limits }), result: checkResult, verify: (r, b) => verifyReceipt(SIGNER, r, b), kept: async () => undefined } });
   // Journeys hand the module its events themselves: the kernel delivers to it only when one says so (`drain`).
   await holdModule(h, "code-review");
   return h;
@@ -134,10 +118,6 @@ export async function bootReviewWorld(): Promise<ReviewWorld> {
  *  its real effects (calls filed, sent, their outcomes delivered back), until nothing is moving. */
 export const drain = (h: HostWorld): Promise<void> => drainModule(h, "code-review");
 
-/** The file a check left at /aidenhq-out/keep, by check id: a test sets it before the check ends. */
-export const keptFiles = new Map<string, string>();
-/** How long a check's kept records take to be read, as a slow host does. */
-export const keptSlow = new Map<string, number>();
 const SIGNER = "receipt-signer-for-tests";
 const seen = new WeakMap<HostWorld, Set<string>>();
 
@@ -283,11 +263,6 @@ export async function setThreadPages(h: HostWorld, pages: unknown[]): Promise<vo
 /** Makes every `github_pr_threads` read take `ms`, as a slow code host does. */
 export async function setThreadSlow(h: HostWorld, ms: number): Promise<void> {
   await h.db.owner.pool.query("update mod_github.answers set f = jsonb_set(f, '{thread_slow}', $1::jsonb)", [JSON.stringify(ms)]);
-}
-
-/** Makes every `setup_pending` read take `ms`, as a slow code host does. */
-export async function setSetupSlow(h: HostWorld, ms: number): Promise<void> {
-  await h.db.owner.pool.query("update mod_github.answers set f = jsonb_set(f, '{setup_slow}', $1::jsonb)", [JSON.stringify(ms)]);
 }
 
 /** How many GitHub reads the stand-in answered for `tool`. */

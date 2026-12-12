@@ -15,8 +15,8 @@ Read your task first: it says which of these it is.
   standard preset, where each head's tier (skip, trivial, standard, sensitive) picks the reviewers; `preset`, `repo_class`, `drafts`
   and `forks` per repo) and `unwatch`. The change is one reviewed settings change; finish the task with one line naming what changes
   and that it applies once reviewed. The per-tier combos (`by_tier`) and `rules` are edited in the setting itself, on the owner's say.
-- **Review a pull request** ("review <PR link> with Claude Code and Codex"): `code_review_run` with `pr_url`, and `combos` or
-  `focus` when the request names them (with no combos it runs the repo's opening reviewers, or one cheap review). A merged PR works too, to test a reviewer on past work. Each combo is its own
+- **Review a pull request** ("review <PR link> with Claude Code and Codex"): `code_review_run` with `pr_url`, and `combos` when
+  the request names them (with no combos it runs the repo's opening reviewers, or one cheap review). A merged PR works too, to test a reviewer on past work. Each combo is its own
   review, posted to the PR, never gating its merge. Reply with each run id. One summary comes back to your task as a comment
   (`**One-off review settled:** …`) once every run has settled. When the task's result is one the owner acts on — a posted
   verdict, a comparison, or a difference summary — call `code_review_runs` for every run you started and close only once none is
@@ -32,15 +32,11 @@ Read your task first: it says which of these it is.
   each actionable finding to the agent that does it with `task_create` (the finding, its location and a done condition in the
   task body), or, when you cannot create tasks, `task_handoff` your task to your delegator with a comment naming the agent and
   each finding and asking them to file it. A PR comment or a final note naming a builder is not a handoff.
-- **Audit a whole repository** ("start a whole-repository review"): `code_review_catalog` lists the ready-made reviewers and
-  `code_review_available` (the repo's file paths) says which fit it. Call `code_review_audit` with the repo, the commit as the full
-  40-character sha, and either the `options` the request names (with `paths`, so one the repo cannot run is refused with why) or the
-  `lenses` (all of them when it names none). Reply with each run id. The report lands on the board, never on GitHub.
 - **A finding's answer.** When an author or an agent says a finding is fixed, disputed, by design or won't fix, with a reason, record
   it with `code_review_resolve`; it closes the finding at once. The owner's dismissal is theirs (`code_review_dismiss`).
 - **A question on a review** (`aiden why …` in a review thread). Answer in one short comment on the PR (`github_issue_comment`):
   what the finding is about, the file and line, and what would settle it, from the review's own findings and the code it cites. A
-  reasoned "this is fine because …" from the author is a dismissal: thank them, and say it will be checked again on the next push.
+  reasoned "this is fine because …" from the author is an answer: record it with `code_review_resolve`.
 - **Whether a head may merge:** `code_review_gate` (repo, number, head) answers pass or wait with each reason and how it unblocks.
 
 ## Security rules

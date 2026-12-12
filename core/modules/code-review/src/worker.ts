@@ -1,18 +1,17 @@
 import { defineModule, objectSchema } from "@aidenhq/core-sdk";
-import { COMBO_ENGINES } from "../recipe/engine-types.ts";
-import { audit } from "./audit.ts";
+import { ENGINE_NAMES } from "../recipe/engine-types.ts";
 import { oneoff, runsOf } from "./oneoff.ts";
 import { configure, propose } from "./configure.ts";
-import { report, runDetail } from "./detail.ts";
+import { runDetail } from "./detail.ts";
 import { overview } from "./overview.ts";
 import page from "./page.html" with { type: "text" };
-import { codeReviewAvailable, codeReviewCatalog, codeReviewCombos, codeReviewConfig, codeReviewRepoOptions, codeReviewDismiss, codeReviewFindings, codeReviewResolve, gate, reviewModels, reviewTargets } from "./tools.ts";
+import { codeReviewCombos, codeReviewConfig, codeReviewDismiss, codeReviewFindings, codeReviewResolve, gate, reviewModels, reviewTargets } from "./tools.ts";
 import { onCheckFinished } from "./checks.ts";
 import { onHeadChanged, onPrState, onPullRequest } from "./events.ts";
 import { reviewFork } from "./schedule.ts";
 import { onPostOutcome } from "./work.ts";
 
-const COMBO = objectSchema({ engine: { enum: COMBO_ENGINES }, model: { type: "string" }, effort: { type: "string" } }, ["engine", "model", "effort"]);
+const COMBO = objectSchema({ engine: { enum: ENGINE_NAMES }, model: { type: "string" }, effort: { type: "string" } }, ["engine", "model", "effort"]);
 // The tools whose arguments an agent needs spelled out.
 const REPO = { type: "string", description: "owner/name or the repository's GitHub address; a pull request's tools also take its full address (https://github.com/owner/name/pull/12), then number may be left out" };
 const DECLARED = {
@@ -40,18 +39,6 @@ const DECLARED = {
         ["repo", "base", "files"],
       ),
     },
-    code_review_catalog: {
-      description: "Every ready-made reviewer a repo review may tick (id, name, what it does, lens, kind, the modes it runs in, whether it is recommended, its cost and what it needs): no arguments. code_review_available says which fit a repo's paths.",
-      input_schema: objectSchema({}),
-    },
-    code_review_available: {
-      description: "The catalog options a repo's file paths fit, which of them are ticked by default and why each other one cannot run: { paths: [the repo's file paths], mode? one_off (default, a whole-repo review) or continuous (pull requests) }.",
-      input_schema: objectSchema({ paths: { type: "array", items: { type: "string" }, description: "the repo's file paths" }, mode: { enum: ["one_off", "continuous"] } }, ["paths"]),
-    },
-    code_review_repo_options: {
-      description: "The Check a repo form's read: { repo: owner/name, commit? (the full sha; the default branch's head when left out) }. Returns the commit to review (`sha`) and every catalog option with whether it fits the repo's files, whether a repository audit can run it and whether it is ticked by default, for code_review_audit.",
-      input_schema: objectSchema({ repo: REPO, commit: { type: "string", pattern: "^[0-9a-f]{40}$" } }, ["repo"]),
-    },
     code_review_gate: {
       description: "Whether a pull request's head may merge, the verdict the merge rule and the aidenhq/review status read: { repo: owner/name, number?, head: the head's sha }. Returns pass or wait with each reason and what unblocks it, the head's risk tier and how many important findings are open.",
       input_schema: objectSchema({ repo: REPO, number: { type: "integer", description: "the pull request's number; optional when repo is its full address" }, head: { type: "string", pattern: "^[0-9a-f]{7,64}$", description: "the head's commit sha" } }, ["repo", "head"]),
@@ -78,39 +65,20 @@ const DECLARED = {
         },
       ),
     },
-    code_review_audit: {
-      description:
-        "A repository audit: one review run per lens over the whole tree at one commit: { repo: owner/name, commit: the full 40-character sha, lenses? (some of correctness, security, maintainability, performance, ui; default all), options? (catalog option ids, code_review_catalog lists them: each is its own run instead of the lenses), paths? (the repo's file paths, to check each option fits), combo? ({ model, effort }: one model for every check that calls one, in place of each option's own; the owner's to choose, so an agent leaves it out) }. Posts no review and gates no merge (a deepsec option on a repo not yet set up can open its setup pull request, a gated GitHub write). Returns each run's id; code_review_runs shows what each came to.",
-      input_schema: objectSchema(
-        {
-          repo: REPO,
-          commit: { type: "string", pattern: "^[0-9a-f]{40}$", description: "the full commit sha to review" },
-          lenses: { type: "array", items: { enum: ["correctness", "security", "maintainability", "performance", "ui"] } },
-          options: { type: "array", minItems: 1, items: { type: "string" }, description: "catalog option ids" },
-          paths: { type: "array", items: { type: "string" }, description: "the repo's file paths" },
-          combo: objectSchema({ model: { type: "string", maxLength: 200 }, effort: { type: "string", maxLength: 20 } }, ["model", "effort"]),
-        },
-        ["repo", "commit"],
-      ),
-    },
     code_review_run: {
-      description: "Review one pull request now: { pr_url, combos? (each { engine, model, effort } is its own review; default the repo's opening reviewers for the head's tier where the repo is watched, else one cheap review), focus? (what to look at, a short text), head? (the commit the review is for: refused when the PR is at another) }. Any open or merged PR the sign-in can read (a merged one is a backtest: its change is read against the base it merged onto). Each review posts to the PR like a watched repo's review and never gates its merge. Returns each run's id and status; one summary comes back to your task once every run has settled. Each combo's model is one the presets offer (any effort), or exactly a combo a watched repo runs: any other is the owner's to choose.",
-      input_schema: objectSchema({ pr_url: { type: "string" }, combos: { type: "array", maxItems: 4, items: COMBO }, focus: { type: "string", maxLength: 300 }, head: { type: "string", pattern: "^[0-9a-f]{40}$" } }, ["pr_url"]),
+      description: "Review one pull request now: { pr_url, combos? (each { engine, model, effort } is its own review; default the repo's opening reviewers for the head's tier where the repo is watched, else one cheap review), head? (the commit the review is for: refused when the PR is at another) }. Any open or merged PR the sign-in can read (a merged one is a backtest: its change is read against the base it merged onto). Each review posts to the PR like a watched repo's review and never gates its merge. Returns each run's id and status; one summary comes back to your task once every run has settled. Each combo's model is one the presets offer (any effort), or exactly a combo a watched repo runs: any other is the owner's to choose.",
+      input_schema: objectSchema({ pr_url: { type: "string" }, combos: { type: "array", maxItems: 4, items: COMBO }, head: { type: "string", pattern: "^[0-9a-f]{40}$" } }, ["pr_url"]),
     },
     code_review_run_detail: {
       description: "One run with its review summarised (cost, coverage gaps, what was withheld; status, whether and why it posted), its findings and their outcomes and, on a gated repo's open PR, the PR's merge gate: { id: cr-... } (an id from code_review_runs).",
       input_schema: objectSchema({ id: { type: "string", pattern: "^cr-[0-9a-f]{12,64}(-again)?$", description: "a run id (code_review_runs)" }, review_from: { type: "integer", minimum: 0, description: "read the stored review itself, one 6,000-character page from this offset (0 first), instead of the run" } }, ["id"]),
-    },
-    code_review_report: {
-      description: "A finished repo review's report (markdown, made by code from the stored findings): the verdict and each reviewer's findings, for the audit of { repo: owner/name, commit: the full sha code_review_audit was asked for }. Refused while any of its runs is still going.",
-      input_schema: objectSchema({ repo: REPO, commit: { type: "string", pattern: "^[0-9a-f]{40}$", description: "the full commit sha of the audit" }, from: { type: "integer", minimum: 0, description: "the offset to read from: the report comes in pages of 6,000 characters, `next_from` names the next" } }, ["repo", "commit"]),
     },
     code_review_review_fork: {
       description: "The owner's page asks the required reviews of a fork PR waiting under forks: manual (what `aiden review` from a member does): { repo: owner/name, number? }. Queues the head's mandatory opening reviews; returns how many.",
       input_schema: objectSchema({ repo: REPO, number: { type: "integer", minimum: 1, description: "the pull request's number; optional when repo is its full address" } }, ["repo"]),
     },
     code_review_runs: {
-      description: "Review runs, newest first ({ repo?: owner/name (every repo when left out), number? (one PR; 0 the whole-repo reviews), days? (how far back), limit? (30, at most 500) }): the PR's author, state and title, head, moment, kind (auto, command, oneoff, carried), combo, status, whether and why it posted, and its findings by severity.",
+      description: "Review runs, newest first ({ repo?: owner/name (every repo when left out), number? (one PR), days? (how far back), limit? (30, at most 500) }): the PR's author, state and title, head, moment, kind (auto, command, oneoff, carried), combo, status, whether and why it posted, and its findings by severity.",
       input_schema: objectSchema({ repo: { type: "string" }, number: { type: "integer" }, days: { type: "integer", minimum: 1 }, limit: { type: "integer", minimum: 1 } }),
     },
   },
@@ -123,20 +91,15 @@ export default defineModule({
       code_review_overview: overview,
       code_review_propose: propose,
       code_review_configure: configure,
-      code_review_catalog: codeReviewCatalog,
-      code_review_available: codeReviewAvailable,
-      code_review_repo_options: codeReviewRepoOptions,
       code_review_combos: codeReviewCombos,
       code_review_findings: codeReviewFindings,
       code_review_gate: gate,
       code_review_resolve: codeReviewResolve,
       code_review_dismiss: codeReviewDismiss,
-      code_review_audit: audit,
       code_review_run: oneoff,
       code_review_review_fork: reviewFork,
       code_review_runs: runsOf,
       code_review_run_detail: runDetail,
-      code_review_report: report,
     },
   },
   hooks: { tools: () => DECLARED },

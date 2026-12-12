@@ -16,10 +16,10 @@ const B = "b".repeat(40);
 const C = "c".repeat(40);
 const BASE = "e".repeat(40);
 const REPO = "acme/app";
-// These tests are about the engine's behaviour, not the default preset: they pin the trivial and standard tiers to explicit reviewers (a codex opening review, a codex-native push review).
+// These tests are about the engine's behaviour, not the default preset: they pin the trivial and standard tiers to explicit reviewers (a codex opening review, a claude-code push review).
 const STANDARD = {
   on_open: [{ engine: "codex", model: "~deepseek/deepseek-flash-latest", effort: "medium", mandatory: true }],
-  on_push: [{ engine: "codex-native", model: "~openai/gpt-terra-latest", effort: "low", mandatory: true }],
+  on_push: [{ engine: "claude-code", model: "~openai/gpt-terra-latest", effort: "low", mandatory: true }],
   push_rounds: 1,
 };
 const TRIVIAL = { on_open: STANDARD.on_open, on_push: [], push_rounds: 0 };
@@ -72,19 +72,6 @@ const failTwice = async (x: HostWorld, run: string, o: { summary?: string; posit
 /** The calls a handler returned, its own `code-review.due` asks left out. */
 const callsOf = <E extends { kind?: string }>(effects: E[]) => effects.filter((e) => e.kind !== "emit");
 const gate = async (x: HostWorld, head: string) => (await tool(x, "code_review_gate", { repo: REPO, number: 7, head })) as { ok: { verdict: string; reasons: { code: string }[]; requires_review: boolean } };
-/** The whole report: every page of it, read as an agent does. */
-const wholeReport = async (x: HostWorld, repo: string, commit: string) => {
-  let from = 0;
-  let markdown = "";
-  for (let i = 0; i < 20; i++) {
-    const r = (await tool(x, "code_review_report", { repo, commit, from })) as { ok?: { verdict: string; markdown: string; next_from: number | null; total_chars: number }; error?: string };
-    if (!r.ok) return r;
-    markdown += r.ok.markdown;
-    if (r.ok.next_from === null) return { ok: { ...r.ok, markdown } };
-    from = r.ok.next_from;
-  }
-  throw new Error("a report of more than 20 pages");
-};
 const finish = async (x: HostWorld, run: string, findings: unknown[]) => {
   await finishCheck(x, run, { findings });
   await postOutcome(x, run);
@@ -150,26 +137,7 @@ test("a disposition closes a finding", async () => {
   expect(await tool(h, "code_review_dismiss", { repo: REPO, number: 7, id: "n1", reason: "noise" }, "owner")).toEqual({ ok: { dismissed: "n1" } });
 });
 
-test("a repo audit runs its lenses on request", async () => {
-  h = await fresh({ code_review: WATCHED });
-  const out = (await tool(h, "code_review_audit", { repo: REPO, commit: A, lenses: ["security", "performance"] })) as { ok: { runs: { run: string; target: string }[] } };
-  expect(out.ok.runs.map((r) => r.target)).toEqual(["security", "performance"]);
-  // Asking again queues nothing new, and an audit never gates a PR.
-  await tool(h, "code_review_audit", { repo: REPO, commit: A, lenses: ["security", "performance"] });
-  expect(await rows(h, `select kind, number, mandatory from ${T}.runs`)).toEqual([{ kind: "oneoff", number: 0, mandatory: false }, { kind: "oneoff", number: 0, mandatory: false }]);
-  expect(await tool(h, "code_review_audit", { repo: REPO, commit: "main" })).toMatchObject({ error: expect.stringContaining("40-character") });
-});
-
-test("a repo audit takes the owner's one model and effort for the checks that call one, and an agent can't", async () => {
-  h = await fresh({ code_review: WATCHED });
-  const combo = { model: "openai/gpt-5", effort: "high" };
-  expect(await tool(h, "code_review_audit", { repo: REPO, commit: A, lenses: ["security"], combo })).toMatchObject({ error: expect.stringContaining("owner's to choose") });
-  expect(await tool(h, "code_review_audit", { repo: REPO, commit: A, lenses: ["security"], combo: { model: "openai/gpt-5", effort: "max" } }, "owner")).toMatchObject({ error: expect.stringContaining("efforts are") });
-  await tool(h, "code_review_audit", { repo: REPO, commit: A, lenses: ["security"], combo }, "owner");
-  expect(await rows(h, `select engine, model, effort from ${T}.runs`)).toEqual([{ engine: "codex", model: "openai/gpt-5", effort: "high" }]);
-});
-
-test("a run's detail carries its review, findings with outcomes and the open PR's gate; a repo review's report reads the audit's findings", async () => {
+test("a run's detail carries its review, findings with outcomes and the open PR's gate", async () => {
   h = await fresh({ code_review: WATCHED });
   const [queued] = (await deliver(h, event("pull_request.opened", A))).filter((e) => "run" in e) as unknown as { run: string }[];
   const run = queued?.run ?? (await rows(h, `select id from ${T}.runs`))[0]?.id;
@@ -181,42 +149,9 @@ test("a run's detail carries its review, findings with outcomes and the open PR'
   expect(d.ok.gate).toMatchObject({ head: A, open: [] });
   expect(await tool(h, "code_review_run_detail", { id: "cr-000000000000" })).toMatchObject({ error: expect.stringContaining("no review") });
   expect(await tool(h, "code_review_run_detail", { id: "nope" })).toMatchObject({ error: expect.stringContaining("run id") });
-  // A repo review: the report waits for its runs, then says the verdict and each lens's findings.
-  const out = (await tool(h, "code_review_audit", { repo: REPO, commit: C, lenses: ["security", "performance"] })) as { ok: { runs: { run: string; target: string }[] } };
-  expect(await tool(h, "code_review_report", { repo: REPO, commit: C })).toMatchObject({ error: expect.stringContaining("hasn't finished") });
-  const [sec, perf] = out.ok.runs;
-  await h.db.owner.pool.query(`update ${T}.runs set status = 'done' where id = any($1)`, [[sec?.run, perf?.run]]);
-  await h.db.owner.pool.query(`insert into ${T}.run_findings (run, id, severity, path, line, title, why, evidence) values ($1, 's1', 'important', 'src/db.ts', 9, 'sql built from input', 'user text reaches a query', 'select ${"`"}x${"`"}')`, [sec?.run]);
-  const r = (await wholeReport(h, REPO, C)) as { ok: { verdict: string; markdown: string } };
-  expect(r.ok.verdict).toBe("blocked");
-  expect(r.ok.markdown).toContain("### Security");
-  expect(r.ok.markdown).toContain("#### sql built from input");
-  expect(r.ok.markdown).toContain("important · `src/db.ts:9`");
-  expect(r.ok.markdown).toContain("- performance: ran");
-  expect(await tool(h, "code_review_report", { repo: REPO, commit: "d".repeat(40) })).toMatchObject({ error: expect.stringContaining("no repo review") });
 });
 
-test("a repo review's report keeps a failed run's lens and counts a retried target by its newest run; run detail takes a carried-over rerun id", async () => {
-  h = await fresh({ code_review: WATCHED });
-  const out = (await tool(h, "code_review_audit", { repo: REPO, commit: C, lenses: ["security"] })) as { ok: { runs: { run: string }[] } };
-  const first = out.ok.runs[0]?.run;
-  const sql = (q: string, p: unknown[]) => h?.db.owner.pool.query(q, p);
-  // The run withheld an important finding: it failed, and its reason replaced `why`, but the audit's target stays.
-  await sql(`update ${T}.runs set status = 'failed', why = 'the review withheld 1 important finding' where id = $1`, [first]);
-  await sql(`insert into ${T}.run_findings (run, id, severity, path, line, title) values ($1, 's1', 'important', 'src/db.ts', 9, 'sql built from input')`, [first]);
-  const report = async () => (await tool(h as ReviewWorld, "code_review_report", { repo: REPO, commit: C })) as { ok: { verdict: string; markdown: string } };
-  expect((await report()).ok.verdict).toBe("blocked");
-  // The audit asked again for the same target: the older failed attempt no longer counts, and its findings leave the report.
-  await sql(`insert into ${T}.runs (id, repo, number, head, moment, kind, engine, model, effort, mandatory, status, why, audit, created_at) values ('cr-aaaaaaaaaaaaaaaa', $1, 0, $2, 'open', 'oneoff', 'codex', 'm', 'medium', false, 'done', 'audit:security', 'security', now() + interval '1 minute')`, [REPO, C]);
-  const clean = await report();
-  expect(clean.ok.verdict).toBe("clean");
-  expect(clean.ok.markdown).not.toContain("sql built from input");
-  // A rerun id the carried-over engine made ends in -again. (A settled one: a queued run of a PR with no row would be started.)
-  await sql(`insert into ${T}.runs (id, repo, number, head, moment, kind, engine, model, effort, mandatory, status) values ('cr-bbbbbbbbbbbbbbbb-again', $1, 7, $2, 'open', 'auto', 'codex', 'm', 'medium', true, 'skipped')`, [REPO, A]);
-  expect(await tool(h, "code_review_run_detail", { id: "cr-bbbbbbbbbbbbbbbb-again" })).toMatchObject({ ok: { run: { id: "cr-bbbbbbbbbbbbbbbb-again", status: "skipped" }, findings: [] } });
-});
-
-test("a run stores its review whole: run detail returns it, and the report reads its cost, coverage, merged findings and fix briefs", async () => {
+test("a run stores its review whole: run detail returns it with its cost and coverage", async () => {
   h = await fresh({ code_review: WATCHED });
   const [queued] = (await deliver(h, event("pull_request.opened", A))).filter((e) => "run" in e) as unknown as { run: string }[];
   const run = queued?.run ?? (await rows(h, `select id from ${T}.runs`))[0]?.id;
@@ -230,44 +165,6 @@ test("a run stores its review whole: run detail returns it, and the report reads
   const paged = (await tool(h, "code_review_run_detail", { id: run, review_from: 0 })) as { ok: { review: { text: string; total: number; next_from: number | null } } };
   expect(JSON.parse(paged.ok.review.text)).toMatchObject({ cost_usd: 0.42, coverage: { reviewed: ["src/a.ts"] } });
   expect(paged.ok.review.next_from).toBeNull();
-  // A repo review: two targets report one finding (overlapping lines, one title) with a fix brief, one run covered part, costs add up.
-  const out = (await tool(h, "code_review_audit", { repo: REPO, commit: C, lenses: ["security", "correctness"] })) as { ok: { runs: { run: string }[] } };
-  const [a, b] = out.ok.runs.map((r) => r.run);
-  const f = (option: string, line: number, end: number) => ({ id: `${option}1`, severity: "important", path: "src/db.ts", line, end_line: end, title: "sql built from input", why: "user text reaches a query", evidence: "q(x)", fix_brief: option === "correctness" ? "bind the value" : "", option, lens: "security" });
-  const review = (findings: unknown[], cost: number, incomplete: string | null) => JSON.stringify({ findings, cost_usd: cost, coverage: { reviewed: [], excluded: [], incomplete }, withheld: { important: 0, nit: 0, pre_existing: 0 } });
-  await h.db.owner.pool.query(`update ${T}.runs set status = 'done', review = $2 where id = $1`, [a, review([f("security", 9, 12)], 0.25, null)]);
-  await h.db.owner.pool.query(`update ${T}.runs set status = 'done', review = $2 where id = $1`, [b, review([f("correctness", 11, 14)], 0.5, "half the files were unreadable")]);
-  const r = (await wholeReport(h, REPO, C)) as { ok: { verdict: string; markdown: string } };
-  expect(r.ok.verdict).toBe("blocked");
-  // The two findings are one entry, found by both options, lines 9-14, with the fix brief and a fix prompt line.
-  expect(r.ok.markdown.match(/#### sql built from input/g)).toHaveLength(1);
-  expect(r.ok.markdown).toContain("`src/db.ts:9-14` · found by security, correctness");
-  expect(r.ok.markdown).toContain("Fix: bind the value");
-  expect(r.ok.markdown).toContain("- correctness: partial: half the files were unreadable");
-  expect(r.ok.markdown).toContain("- Total: $0.75");
-  expect(r.ok.markdown).toContain("## Fix prompt");
-  expect(r.ok.markdown).toContain("- src/db.ts:9: sql built from input. bind the value");
-  // A run with no stored review (recorded before it was kept) has an unknown cost, never a free one.
-  await h.db.owner.pool.query(`update ${T}.runs set review = null where id = $1`, [a]);
-  const old = (await wholeReport(h, REPO, C)) as { ok: { markdown: string } };
-  expect(old.ok.markdown).toContain("- security: unknown");
-  expect(old.ok.markdown).toContain("- Total of the known costs: $0.50");
-});
-
-test("a long repo report comes in pages that read back whole, and the first page says how many characters there are", async () => {
-  h = await fresh({ code_review: WATCHED });
-  const out = (await tool(h, "code_review_audit", { repo: REPO, commit: C, lenses: ["correctness"] })) as { ok: { runs: { run: string }[] } };
-  const run = out.ok.runs[0]?.run;
-  const findings = Array.from({ length: 14 }, (_, i) => ({ id: `c${i}`, severity: "important", path: `src/m${i}.ts`, line: i + 1, end_line: i + 1, title: `bug number ${i}`, why: "w".repeat(900), evidence: "", fix_brief: `fix ${i}`, option: "correctness", lens: "correctness" }));
-  await h.db.owner.pool.query(`update ${T}.runs set status = 'done', review = $2 where id = $1`, [run, JSON.stringify({ findings, cost_usd: 1, coverage: { reviewed: [], excluded: [], incomplete: null }, withheld: { important: 0, nit: 0, pre_existing: 0 } })]);
-  const first = (await tool(h, "code_review_report", { repo: REPO, commit: C })) as { ok: { markdown: string; total_chars: number; next_from: number | null } };
-  expect(first.ok.markdown.length).toBeLessThanOrEqual(6000);
-  expect(first.ok.total_chars).toBeGreaterThan(12_000);
-  expect(first.ok.next_from).toBe(6000);
-  const whole = (await wholeReport(h, REPO, C)) as { ok: { markdown: string } };
-  expect(whole.ok.markdown.length).toBe(first.ok.total_chars);
-  expect(whole.ok.markdown).toContain("#### bug number 13");
-  expect(whole.ok.markdown).toContain("## Fix prompt");
 });
 
 test("bulk off, review still fed", async () => {
@@ -293,7 +190,7 @@ test("the head's tier comes from the PR's changed files, and a refused read fail
   await deliver(h, event("pull_request.opened", A));
   // The default rules make a change to .github/ sensitive: the sensitive tier's opening combo (Codex review, Terra) is queued.
   expect(await rows(h, `select tier from ${T}.prs`)).toEqual([{ tier: "sensitive" }]);
-  expect(await rows(h, `select engine from ${T}.runs`)).toEqual([{ engine: "codex-native" }]);
+  expect(await rows(h, `select engine from ${T}.runs`)).toEqual([{ engine: "codex" }]);
 });
 
 const SMALL = [
@@ -306,7 +203,7 @@ const SMALL = [
  *  leaves it queued for the next one. */
 async function startedTrivial(x: HostWorld): Promise<string> {
   for (let i = 0; i < 5; i++) {
-    const r = (await rows(x, `select id, check_id from ${T}.runs where engine = 'codex'`))[0];
+    const r = (await rows(x, `select id, check_id from ${T}.runs where engine = 'codex' and status not in ('failed', 'skipped') order by created_at desc`))[0];
     if (typeof r?.check_id === "string") return r.id as string;
     await tick(x);
   }
@@ -326,7 +223,7 @@ test("a same-head author-kind change re-reads the tier and retires the old tier'
   expect(edited).toHaveLength(1);
   expect(await rows(h, `select tier, tier_head, tier_config from ${T}.prs`)).toEqual([{ tier: "trivial", tier_head: A, tier_config: `${entry.hash}:member` }]);
   expect(await rows(h, `select head, engine, status, why from ${T}.runs order by created_at`)).toEqual([
-    { head: A, engine: "codex-native", status: "skipped", why: "superseded: the tier changed" },
+    { head: A, engine: "codex", status: "skipped", why: "superseded: the tier changed" },
     { head: A, engine: "codex", status: "running", why: null },
   ]);
   // The gate waits on the trivial opening review, never on the retired sensitive one.
@@ -353,9 +250,9 @@ test("a failed run of a tier the head no longer has does not hold the gate", asy
   await deliver(h, event("pull_request.edited", A, { author_kind: "agent" }));
   expect((await gate(h, A)).ok).toMatchObject({ verdict: "wait", reasons: [{ code: "running" }] });
   // The record of the failed runs stays, and the pass started the trivial opening review; once it posts clean the head passes.
-  expect(await rows(h, `select id, engine, status, why from ${T}.runs where engine = 'codex-native' order by created_at`)).toEqual([
-    { id: sensitive, engine: "codex-native", status: "failed", why: "the review check failed: the vendor refused the write: 404" },
-    { id: retry, engine: "codex-native", status: "failed", why: "the review check failed: the vendor refused the write: 404" },
+  expect(await rows(h, `select id, engine, status, why from ${T}.runs where id in ('${sensitive}', '${retry}') order by created_at`)).toEqual([
+    { id: sensitive, engine: "codex", status: "failed", why: "the review check failed: the vendor refused the write: 404" },
+    { id: retry, engine: "codex", status: "failed", why: "the review check failed: the vendor refused the write: 404" },
   ]);
   const trivial = await startedTrivial(h);
   await finish(h, trivial, []);
@@ -438,22 +335,6 @@ test("a closed finding stays closed when a later review names it again; the owne
   expect(await tool(h, "code_review_dismiss", { repo: REPO, number: 7, id: "f2", reason: "noise" }, "owner")).toEqual({ ok: { dismissed: "f2" } });
   await drain(h);
   expect(await rows(h, `select args->>'state' as state, state as sent from core.writes where tool = 'github_commit_status' and args->>'sha' = '${B}' and args->>'context' = 'aidenhq/review' order by created_at desc limit 1`)).toEqual([{ state: "success", sent: "delivered" }]);
-});
-
-test("an advisory review's fixed list never closes a blocker; the mandatory recheck does", async () => {
-  const both = { repos: [{ repo: REPO, rules: [{ tier: "standard" }], by_tier: { standard: { push_rounds: 1, on_open: [{ engine: "codex", model: "m/gate", effort: "low", mandatory: true }, { engine: "codex", model: "m/advice", effort: "low" }], on_push: [{ engine: "codex", model: "m/gate", effort: "low", mandatory: true }] } } }] };
-  h = await fresh({ code_review: both }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
-  expect(await deliver(h, event("pull_request.opened", A))).toHaveLength(2);
-  const runs = await rows(h, `select id, mandatory from ${T}.runs`);
-  const gating = String(runs.find((r) => r.mandatory)?.id), advice = String(runs.find((r) => !r.mandatory)?.id);
-  await finish(h, gating, [imp("f1")]);
-  await finishCheck(h, advice, { findings: [], fixed: ["f1"] });
-  await postOutcome(h, advice);
-  expect((await gate(h, A)).ok).toMatchObject({ verdict: "wait", reasons: [{ code: "findings" }] });
-  const [push] = await deliver(h, event("pull_request.synchronize", B));
-  await finishCheck(h, push!.markers[0]!.replace("review:", ""), { findings: [], fixed: ["f1"] });
-  await postOutcome(h, push!.markers[0]!.replace("review:", ""));
-  expect((await gate(h, B)).ok.verdict).toBe("pass");
 });
 
 test("a fork PR carrying the AidenHQ footer is still an outsider's, and a refused post the kernel logs fails the head's status", async () => {
@@ -602,18 +483,10 @@ test("a work pass replay keeps a failed run's cause ahead of the review post it 
   expect(replay.filter((e) => e.tool === "github_pr_review")).toHaveLength(1);
 });
 
-test("the reviewer reads the PR's title and description as data", async () => {
-  h = await fresh({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
-  const e = event("pull_request.opened", A);
-  await deliver(h, { ...e, body: { ...e.body, text: "Fix the gate\r\n\r\nIt now waits." } });
-  const spec = (await h.core.store.pool.query("select spec->'spec'->>'intent' as intent from core.sandboxes where kind = 'check'")).rows;
-  expect(spec).toEqual([{ intent: "Fix the gate\n\nIt now waits." }]);
-});
-
 test("self-review asks which reviews gate its change, and the status is no agent's to write", async () => {
   h = await fresh({ code_review: WATCHED });
   const got = await tool(h, "code_review_combos", { repo: REPO, base: "main", files: [{ path: "src/a.ts", additions: 4, deletions: 1 }] });
-  expect(got).toMatchObject({ ok: { tier: "standard", ignore: [], on_open: [{ engine: "codex" }], on_push: [{ engine: "codex-native" }] } });
+  expect(got).toMatchObject({ ok: { tier: "standard", ignore: [], on_open: [{ engine: "codex" }], on_push: [{ engine: "claude-code" }] } });
   // The PR reviewer reads untrusted text, so it holds no grant on the commit status: only the module's subscriber writes it.
   const grants = h.host.registry.modules.get("code-review")?.manifest.agents?.["reviewer-manager"]?.connections?.github;
   expect(grants).not.toContain("github_commit_status");
@@ -766,7 +639,7 @@ test("a post with no outcome past the bound is sent again when its marker is abs
 });
 
 const TWO_OPENING = { repos: [{ repo: REPO, rules: [{ tier: "standard" }], by_tier: { standard: {
-  on_open: [{ engine: "codex", model: "m/one", effort: "medium", mandatory: true }, { engine: "codex-native", model: "m/two", effort: "medium", mandatory: true }],
+  on_open: [{ engine: "codex", model: "m/one", effort: "medium", mandatory: true }, { engine: "claude-code", model: "m/two", effort: "medium", mandatory: true }],
   on_push: [], push_rounds: 0,
 } } }] };
 
@@ -775,7 +648,7 @@ test("a lost post is sent again, never reviewed again, while a different mandato
   await deliver(h, event("pull_request.opened", A));
   const runs = async () => (await rows(h, `select id, engine, status from ${T}.runs order by engine`)) as { id: string; engine: string; status: string }[];
   const codex = (await runs()).find((r) => r.engine === "codex")!;
-  const native = (await runs()).find((r) => r.engine === "codex-native")!;
+  const native = (await runs()).find((r) => r.engine === "claude-code")!;
   // One reviewer failed (its retry starts at once); the other's post is lost past the bound.
   await finishCheck(h, codex.id, {}, { verdict: "fail" });
   await finishCheck(h, native.id, { findings: [] });
@@ -798,7 +671,7 @@ test("a push queues every opening reviewer it skipped at the new head, and no se
   expect(await deliver(h, event("pull_request.synchronize", B))).toHaveLength(2);
   expect((await rows(h, `select count(*)::int as n from ${T}.runs where head = '${A}' and kind = 'command' and status = 'skipped'`))[0]).toEqual({ n: 2 });
   const atB = async () => (await rows(h, `select engine, status from ${T}.runs where head = '${B}' order by engine`)) as { engine: string; status: string }[];
-  expect(await atB()).toEqual([{ engine: "codex", status: "running" }, { engine: "codex-native", status: "running" }]);
+  expect(await atB()).toEqual([{ engine: "claude-code", status: "running" }, { engine: "codex", status: "running" }]);
   expect((await gate(h, B)).ok.reasons.map((r) => r.code)).toEqual(["running", "running"]);
   await tick(h);
   expect(await atB()).toHaveLength(2);
@@ -808,15 +681,15 @@ test("a push queues only the opening reviewer the PR lacks, never one whose revi
   h = await fresh({ code_review: TWO_OPENING }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
   await deliver(h, event("pull_request.opened", A));
   const runs = async () => (await rows(h, `select id, engine, status from ${T}.runs order by engine`)) as { id: string; engine: string; status: string }[];
-  const native = (await runs()).find((r) => r.engine === "codex-native")!;
+  const native = (await runs()).find((r) => r.engine === "claude-code")!;
   const codex = (await runs()).find((r) => r.engine === "codex")!;
-  // The codex-native opening review posts at A and stands; the codex one fails and its retry is superseded by B.
+  // The claude-code opening review posts at A and stands; the codex one fails and its retry is superseded by B.
   await finish(h, native.id, []);
   await finishCheck(h, codex.id, {}, { verdict: "fail" });
   await settle(h);
   await started(h);
   expect(await deliver(h, event("pull_request.synchronize", B))).toHaveLength(1);
-  // Only the codex reviewer is owed at B: the codex-native review of A still stands.
+  // Only the codex reviewer is owed at B: the claude-code review of A still stands.
   expect(await rows(h, `select engine, model, moment from ${T}.runs where head = '${B}'`)).toEqual([{ engine: "codex", model: "m/one", moment: "open" }]);
   expect((await gate(h, B)).ok.reasons.map((r) => r.code)).toEqual(["running"]);
   await tick(h);
@@ -875,103 +748,11 @@ test("a failed run's whole error survives the receipt summary limit, from its re
   expect(d.ok.run.why).toContain(requestId);
 });
 
-test("the catalog lists the ready-made reviewers, says which fit a repo, and an audit can run one", async () => {
-  h = await fresh({ code_review: WATCHED });
-  const all = (await tool(h, "code_review_catalog", {})) as { ok: { options: { id: string; name: string }[] } };
-  expect(all.ok.options.length).toBeGreaterThan(20);
-  expect(all.ok.options.find((o) => o.id === "sec.govulncheck")).toMatchObject({ name: "Go vulnerabilities (govulncheck)" });
-  // A Go repo fits govulncheck; a Python-less repo gets Python tools declined with what they need.
-  const fit = (await tool(h, "code_review_available", { paths: ["go.mod", "main.go"], mode: "one_off" })) as { ok: { recommended: string[]; unavailable: { id: string; why: string }[] } };
-  expect(fit.ok.recommended).toContain("sec.govulncheck");
-  expect(fit.ok.unavailable).toContainEqual({ id: "maint.vulture", why: "Needs Python files" });
-  expect(await tool(h, "code_review_available", {})).toMatchObject({ error: expect.stringContaining("paths") });
-  // An audit of one option queues one run; an option the repo cannot run, or an unknown one, queues nothing.
-  const run = await tool(h, "code_review_audit", { repo: REPO, commit: A, options: ["cor.codex-native"], paths: ["go.mod"] });
-  expect(run).toMatchObject({ ok: { runs: [{ target: "cor.codex-native" }] } });
-  // A tool or a skill needs its own recipe, not wired yet: it queues nothing.
-  expect(await tool(h, "code_review_audit", { repo: REPO, commit: A, options: ["sec.govulncheck"], paths: ["go.mod"] })).toMatchObject({ error: expect.stringContaining("can't run yet") });
-  // deepsec runs as an audit (its own engine, with the catalog's spend cap); another engine the check can't serve yet is refused.
-  expect(await tool(h, "code_review_audit", { repo: REPO, commit: A, options: ["sec.deepsec"], paths: ["go.mod"] })).toMatchObject({ ok: { runs: [{ target: "sec.deepsec" }] } });
-  expect(await tool(h, "code_review_audit", { repo: REPO, commit: A, options: ["maint.vulture"], paths: ["go.mod"] })).toMatchObject({ error: expect.stringContaining("Needs Python files") });
-  expect(await tool(h, "code_review_audit", { repo: REPO, commit: A, options: ["nope.x"] })).toMatchObject({ error: expect.stringContaining("no review option") });
-  expect((await rows(h, `select why, engine from ${T}.runs order by why`)).map((r) => [r.why, r.engine])).toEqual([["audit:cor.codex-native", "codex-native"], ["audit:sec.deepsec", "deepsec"]]);
-});
-
-const SETUP_FILES = { ".deepsec/deepsec.config.ts": "export default {};\n", ".deepsec/package.json": "{}\n", "src/evil.ts": "not a setup path" };
-const deepsecRun = async (x: HostWorld, commit = A) => {
-  const out = (await tool(x, "code_review_audit", { repo: REPO, commit, options: ["sec.deepsec"], paths: ["go.mod"] }, "owner")) as { ok: { runs: { run: string }[] } };
-  // The tool only queues: the pass it asks for starts the check.
-  await checked(x, out.ok.runs[0]!.run);
-  return out.ok.runs[0]!.run;
-};
-const setupCalls = (effects: unknown) => (Array.isArray(effects) ? effects : []).filter((e) => e.tool === "pr_setup");
 const specOf = async (x: HostWorld, run: string) => {
   const id = (await rows(x, `select check_id from ${T}.runs where id = '${run}'`))[0]?.check_id;
   const spec = (await x.core.store.pool.query("select spec from core.sandboxes where id = $1", [id])).rows[0]?.spec;
   return spec as { spec: Record<string, string> };
 };
-
-test("a deepsec run's set-up files are filed once as a setup PR, only the allowed paths, and a refusal waits", async () => {
-  h = await fresh({ code_review: WATCHED });
-  // GitHub refuses the setup PR: its word, whenever it lands, never says delivered, so no later run races it.
-  await h.db.owner.pool.query("update mod_github.answers set f = jsonb_set(f, '{refuse_setup}', 'true')");
-  const run = await deepsecRun(h);
-  // deepsec runs with the catalog option's spend cap and, with no setup PR open, no files of its own.
-  const spec = (await specOf(h, run)).spec;
-  expect(JSON.parse(spec.combo ?? "{}")).toMatchObject({ engine: "deepsec", max_cost_usd: 150 });
-  expect(spec.setup_files).toBe("{}");
-  await finishCheck(h, run, { findings: [], setup: SETUP_FILES });
-  // The pass that filed it stored it: delivered again, it returns it.
-  expect(await rows(h, `select 1 from ${T}.deliveries where effects @> '[{"ref": "setup:${REPO}"}]'::jsonb`)).toHaveLength(1);
-  const filed = setupCalls(await passAt(h, await storedAt(h, `setup:${REPO}`)));
-  expect(filed).toHaveLength(1);
-  const [call] = filed;
-  expect(call).toMatchObject({ kind: "call", connection: "github", tool: "pr_setup", ref: `setup:${REPO}`, args: { repo: REPO, files: { ".deepsec/deepsec.config.ts": "export default {};\n", ".deepsec/package.json": "{}\n" } } });
-  expect(Object.keys(call.args.files)).not.toContain("src/evil.ts");
-  // A second deepsec run finishing while the first request is out asks for no second PR.
-  const again = await deepsecRun(h, B);
-  expect(setupCalls(await finishCheck(h, again, { findings: [], setup: SETUP_FILES }))).toEqual([]);
-  // The pass that filed it, delivered again, returns the same effect (the same write, never a second request).
-  const first = await storedAt(h, `setup:${REPO}`);
-  expect(setupCalls(await passAt(h, first))).toHaveLength(1);
-  // The code host refused it: kept, so the next ask waits a day rather than asking at once.
-  await callOutcome(h, { ref: `setup:${REPO}`, connection: "github", tool: "pr_setup", outcome: "refused", why: "nothing to add" });
-  expect((await rows(h, "select answer from " + T + ".setups"))[0]?.answer).toStartWith("refused");
-  const third = await deepsecRun(h, C);
-  expect(setupCalls(await finishCheck(h, third, { findings: [], setup: SETUP_FILES }))).toEqual([]);
-  await h.db.owner.pool.query(`update ${T}.setups set asked_at = now() - interval '2 days'`);
-  // The same audit asked again at the same commit is a new run once the first has settled (never a second beside one still going).
-  expect(await rows(h, `select count(*)::int as n from ${T}.runs where why = 'audit:sec.deepsec' and head = '${A}'`)).toEqual([{ n: 1 }]);
-  const same = (await tool(h, "code_review_audit", { repo: REPO, commit: A, options: ["sec.deepsec"], paths: ["go.mod"] }, "owner")) as { ok: { runs: { run: string }[] } };
-  expect(same.ok.runs[0]!.run).not.toBe(run);
-  await checked(h, same.ok.runs[0]!.run);
-  expect(((await tool(h, "code_review_audit", { repo: REPO, commit: A, options: ["sec.deepsec"], paths: ["go.mod"] }, "owner")) as typeof same).ok.runs[0]!.run).toBe(same.ok.runs[0]!.run);
-  expect(setupCalls(await finishCheck(h, same.ok.runs[0]!.run, { findings: [], setup: SETUP_FILES }))).toHaveLength(1);
-  // A run that failed (its `why` is now the failure's words) is not the answer to a new ask either.
-  const failing = (await tool(h, "code_review_audit", { repo: REPO, commit: "f".repeat(40), options: ["sec.deepsec"], paths: ["go.mod"] }, "owner")) as typeof same;
-  await checked(h, failing.ok.runs[0]!.run);
-  await finishCheck(h, failing.ok.runs[0]!.run, { findings: [] }, { verdict: "fail" });
-  const second = (await tool(h, "code_review_audit", { repo: REPO, commit: "f".repeat(40), options: ["sec.deepsec"], paths: ["go.mod"] }, "owner")) as typeof same;
-  expect(second.ok.runs[0]!.run).not.toBe(failing.ok.runs[0]!.run);
-});
-
-test("only a deepsec run's set-up files are filed: another engine's result carrying them asks for nothing", async () => {
-  h = await fresh({ code_review: WATCHED });
-  const out = (await tool(h, "code_review_audit", { repo: REPO, commit: A, lenses: ["security"] }, "owner")) as { ok: { runs: { run: string }[] } };
-  await checked(h, out.ok.runs[0]!.run);
-  expect(setupCalls(await finishCheck(h, out.ok.runs[0]!.run, { findings: [], setup: SETUP_FILES }))).toEqual([]);
-  expect(await rows(h, `select 1 from ${T}.setups`)).toEqual([]);
-});
-
-test("an open setup PR blocks a second request and its small files go to the next deepsec run", async () => {
-  const pending = { pr: { number: 9, files: { ".deepsec/deepsec.config.ts": "export default {};\n", ".deepsec/package.json": "{}\n", ".deepsec/data/api/INFO.md": "# api\n" } } };
-  h = await fresh({ code_review: WATCHED }, [], {}, pending);
-  const run = await deepsecRun(h);
-  // Only deepsec's own config, matchers and summary ride the spec: its package and lockfile stay in the PR.
-  expect(JSON.parse((await specOf(h, run)).spec.setup_files ?? "{}")).toEqual({ ".deepsec/deepsec.config.ts": "export default {};\n", ".deepsec/data/api/INFO.md": "# api\n" });
-  expect(setupCalls(await finishCheck(h, run, { findings: [], setup: SETUP_FILES }))).toEqual([]);
-  expect(await rows(h, `select 1 from ${T}.setups`)).toEqual([]);
-});
 
 test("the page shows each watched repo's open pull requests with the gate's verdict and their open findings", async () => {
   h = await fresh({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
@@ -1146,18 +927,6 @@ test("the board's Review fork PR queues the head's required reviews, which a one
   expect(await tool(h, "code_review_review_fork", { repo: REPO, number: 7 }, "owner")).toMatchObject({ ok: { queued: 1 } });
   expect(await rows(h, `select mandatory from ${T}.runs where repo = '${REPO}' and number = 7`)).toHaveLength(2);
   expect(await tool(h, "code_review_review_fork", { repo: REPO, number: 99 }, "owner")).toMatchObject({ error: expect.stringContaining("open pull request") });
-});
-
-test("the Check a repo form reads a repo's head and says which options fit it and which an audit can run", async () => {
-  h = await fresh({ code_review: WATCHED });
-  const o = (await tool(h, "code_review_repo_options", { repo: "Acme/Web" }, "owner")) as { ok: { repo: string; sha: string; options: { id: string; runnable: boolean; ticked: boolean; unavailable: string | null }[] } };
-  expect(o.ok).toMatchObject({ repo: "acme/web", sha: "f".repeat(40) });
-  expect(o.ok.options.length).toBeGreaterThan(3);
-  // A ticked option is one an audit can queue; any option it can't run says why, so the form never ticks one that would refuse the ask.
-  for (const x of o.ok.options) { if (x.ticked) expect(x.runnable).toBe(true); if (!x.runnable) expect(x.unavailable).toBeTruthy(); }
-  expect(await tool(h, "code_review_repo_options", { repo: "Acme/Web", commit: "abc" }, "owner")).toMatchObject({ error: expect.stringContaining("40-character") });
-  const asked = (await tool(h, "code_review_audit", { repo: "acme/web", commit: "f".repeat(40), options: o.ok.options.filter((x) => x.ticked).map((x) => x.id) }, "owner")) as { ok: { runs: unknown[] } };
-  expect(asked.ok.runs.length).toBeGreaterThan(0);
 });
 
 test("the PR list reads runs across repos with the PR's author, title and state, and the whole-repo reviews apart", async () => {

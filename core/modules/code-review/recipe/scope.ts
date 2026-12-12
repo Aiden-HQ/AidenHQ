@@ -3,12 +3,27 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { join, posix } from "node:path";
-import type { Cleaned, Excluded, Placed } from "./brief.ts";
+import type { Cleaned, Excluded, Placed } from "./findings.ts";
 import { plain, readSmall } from "./proc.ts";
-import { globRe } from "./review-checklist.ts";
-import { FOLDER_RULES, GENERATED, LOCKS } from "./tiers.ts";
+import { GENERATED, LOCKS } from "./tiers.ts";
 
 type Git = (args: string[]) => string;
+/** A glob as an anchored regex: `**` any path segments, `*` within one segment, `?` one character. */
+export function globRe(glob: string) {
+  let re = "";
+  for (let i = 0; i < glob.length; i++) {
+    const c = glob[i]!;
+    if (c === "*" && glob[i + 1] === "*") {
+      i++;
+      if (glob[i + 1] === "/") (i++, (re += "(?:.*/)?"));
+      else re += ".*";
+    } else if (c === "*") re += "[^/]*";
+    else if (c === "?") re += "[^/]";
+    else re += c.replace(/[.+^${}()|[\]\\]/g, "\\$&");
+  }
+  return new RegExp(`^${re}$`);
+}
+
 export interface Changed { path: string; added: number; removed: number; binary: boolean }
 
 // Excluded unless the reviewer's globs say otherwise: lockfiles, generated code, build output, minified bundles. Vendored code is reviewed (a repo ignores it with its own globs).
@@ -50,21 +65,6 @@ export function scope(files: Changed[], ignore: unknown[] = [], prChanged = new 
   return { reviewed, excluded };
 }
 
-
-const GUIDES = ["REVIEW.md", "AGENTS.md", "CLAUDE.md"];
-const ROOT_RULES = ["docs/conventions-code.md", "docs/conventions-design.md", "docs/conventions-safety-delivery.md"];
-/** Rule files a folder's AGENTS.md links to, loaded with its guides; the tier rules' list too, so a change to one stays sensitive. */
-// core/AGENTS.md points to the core conventions, which a change under core/ is held to.
-const CORE_RULES = ["store", "runtime", "modules", "sandbox"].map((a) => `docs/conventions-core-${a}.md`);
-const LINKED_RULES = new Map([["core/modules", FOLDER_RULES], ["core", CORE_RULES]]);
-/** The guidance files applying to `paths`: REVIEW.md, AGENTS.md, CLAUDE.md at the root and in each folder above them, then the root's linked conventions; a folder's linked rules follow its guides. Root rules and conventions come first because both loaders keep only the first ~80k characters (a PR touching many agent folders would otherwise spend it on scoped handbooks). */
-export function guidePaths(paths: string[]) {
-  const dirs = new Set(["."]);
-  for (const p of paths) for (let d = posix.dirname(p); d !== "." && d !== "/"; d = posix.dirname(d)) dirs.add(d);
-  const root = GUIDES.filter((g) => dirs.has("."));
-  const scoped = [...dirs].filter((d) => d !== ".").sort().flatMap((d) => [...GUIDES.map((g) => `${d}/${g}`), ...(LINKED_RULES.get(d) ?? [])]);
-  return [...new Set([...root, ...ROOT_RULES, ...scoped])];
-}
 
 function entryAt(root: string, at: string, path: string) {
   try { return execFileSync("git", ["ls-tree", "-z", at, "--", `:(literal)${path}`], { cwd: root, stdio: ["ignore", "pipe", "ignore"] }).toString("utf8"); } catch { return ""; }

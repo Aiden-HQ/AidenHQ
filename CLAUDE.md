@@ -120,7 +120,6 @@ One line per pair: when the left changes, update the right in the same PR (the r
 - Setup flows (`board.setup_flows`) or owner-channel transports → `site/prompt.md`'s connect step (distro repo).
 - The install prompt's env keys and setting keys (distro `site/prompt.md`: `AIDENHQ_EXPOSURE`, `AIDENHQ_OWNER_NAME`, `channels`)
   → the installer's env reads (`core/bin/updater.ts`) and `core/src/settings/core-settings.ts`.
-- `docs/architecture.md` → `.deepsec/data/repo/INFO.md` (the security scanner's repo summary).
 
 ## Contributing flow
 

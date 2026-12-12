@@ -6,7 +6,6 @@ import { createHash } from "node:crypto";
 import { isMap, text, type HostApi, isPassCut, passRead, passRoom } from "@aidenhq/core-sdk";
 import { reportHealth } from "./health.ts";
 import { failRun, markDue, recordReview } from "./state.ts";
-import { absorbDeepsec } from "./deepsec.ts";
 import { forget } from "./cache.ts";
 import { wake, type Emit, type Head } from "./delivery.ts";
 import { specOf, type RunRow } from "./spec.ts";
@@ -26,11 +25,10 @@ async function claimOne(ctx: HostApi): Promise<RunRow | undefined> {
              -- A one-off carries its own base and needs no tier.
              and (r.kind = 'oneoff' or not exists (select 1 from due d where d.repo = r.repo and d.number = r.number and d.ready_at <= now()))
            order by r.created_at limit 1 for update skip locked)
-         returning id, to_char(created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US') as created_at, repo, number, head, kind, engine, model, effort, mandatory, why, focus, (select base_sha from prs p where p.repo = runs.repo and p.number = runs.number) as base_sha,
-           coalesce(runs.base_ref, (select base_ref from prs p where p.repo = runs.repo and p.number = runs.number)) as base_ref,
-           (select intent from prs p where p.repo = runs.repo and p.number = runs.number) as intent`,
+         returning id, to_char(created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US') as created_at, repo, number, head, kind, engine, model, effort, mandatory, why, (select base_sha from prs p where p.repo = runs.repo and p.number = runs.number) as base_sha,
+           coalesce(runs.base_ref, (select base_ref from prs p where p.repo = runs.repo and p.number = runs.number)) as base_ref`,
       )
-    ).rows.map((x): RunRow => ({ id: text(x.id), created_at: text(x.created_at), repo: text(x.repo), number: Number(x.number), head: text(x.head), kind: text(x.kind), engine: text(x.engine), model: text(x.model), effort: text(x.effort), mandatory: x.mandatory === true, why: typeof x.why === "string" ? x.why : null, base_sha: typeof x.base_sha === "string" ? x.base_sha : null, base_ref: text(x.base_ref), intent: typeof x.intent === "string" ? x.intent : "", focus: typeof x.focus === "string" ? x.focus : "" }))[0]);
+    ).rows.map((x): RunRow => ({ id: text(x.id), created_at: text(x.created_at), repo: text(x.repo), number: Number(x.number), head: text(x.head), kind: text(x.kind), engine: text(x.engine), model: text(x.model), effort: text(x.effort), mandatory: x.mandatory === true, why: typeof x.why === "string" ? x.why : null, base_sha: typeof x.base_sha === "string" ? x.base_sha : null, base_ref: text(x.base_ref) }))[0]);
 }
 
 /** Starts queued runs as their checks while `room` says so, one claim at a time, so a run never waits claimed past the call: claimed
@@ -118,7 +116,7 @@ export async function settleFinished(ctx: HostApi, room: () => boolean): Promise
   }
 }
 
-/** One finished check: the run's verified result is recorded (or the run fails with why); a deepsec audit's setup files are filed. */
+/** One finished check: the run's verified result is recorded (or the run fails with why). */
 async function settle(ctx: HostApi, run: { id: string; repo: string; number: number; head: string; check: string; hash: string }): Promise<boolean> {
   try {
     return await settleRun(ctx, run);
@@ -140,12 +138,6 @@ async function settleRun(ctx: HostApi, run: { id: string; repo: string; number: 
     if (r.rowCount) await markDue(tx, run);
   }).then(() => true);
   if (!isMap(receipt)) return fail("the review check ended with no receipt");
-  // deepsec's records are kept whatever the review came to (a failed or capped run still analysed files).
-  const engine = (await ctx.db.query("select engine from runs where id = $1", [run.id])).rows[0]?.engine;
-  if (engine === "deepsec") {
-    if (!passRoom(ctx)) return false;
-    await absorbDeepsec(ctx, run);
-  }
   if (receipt.verdict !== "pass" || result === undefined) {
     await fail(`the review check failed: ${failureText(result) ?? text(receipt.summary)}`);
     return true;
@@ -162,9 +154,7 @@ async function settleRun(ctx: HostApi, run: { id: string; repo: string; number: 
   }
   if (!isMap(review) || !Array.isArray(review.findings)) return fail("the review's result has no findings list");
   await ctx.db.tx(async (tx) => {
-    // A result that finishes after the PR moved on files its findings but closes none: a newer head may have brought one back.
-    const current = run.number === 0 || (await tx.query("select head from prs where repo = $1 and number = $2", [run.repo, run.number])).rows[0]?.head === run.head;
-    await recordReview(tx, run.id, review, { closes: current, check: run.check });
+    await recordReview(tx, run.id, review, run.check);
     await tx.query("update runs set receipt = $2 where id = $1 and check_id = $3", [run.id, JSON.stringify(receipt), run.check]);
   });
   return true;
