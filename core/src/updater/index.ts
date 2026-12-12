@@ -1,8 +1,8 @@
 // aidenhq-updater: the host program outside the kernel that verifies releases and runs each upgrade as a locked, resumable
 // state machine (plan p7 Tasks 2-6). It imports only zod and core/src/kinds (`updater-standalone`).
-export { CoreManifest, isDev, untrustedImage, FORMAT, NIGHT_RETRIES, NIGHT_WINDOW, RETRY_BACKOFF_MS, Retries, UpdaterState, chooseRelease, compareCore, dumpDue, inNightWindow, next, restoreRefusal, restoreSteps, runningOf, phaseSeconds, preflight, resumeAction, retryDue, settled, type StepResult } from "./decide.ts";
+export { CoreManifest, isDev, untrustedImage, FORMAT, NIGHT_RETRIES, Retries, UpdaterState, chooseRelease, compareCore, dumpDue, inHours, next, night, restoreRefusal, restoreSteps, runningOf, phaseSeconds, preflight, resumeAction, retryAfter, settled, type StepResult } from "./decide.ts";
 export { RateLimited, Refused, fetchPublished, github, readChannel, releaseChoice, verifyManifest, type ReleaseSource, type VerifyCtx } from "./manifest.ts";
-export { Restart, Uncertain, archKey, repair, replaceBinary, resume, runUpgrade, withSettled, type Host } from "./run.ts";
+export { Restart, Uncertain, archKey, repair, replaceBinary, resume, runUpgrade, withSettled, type Host, type ServerSteps } from "./run.ts";
 export { Alert, Busy, STATE_DIR, fileStore, withLock, withLockWait, type Fs, type Incident, type StateStore } from "./state.ts";
 export { HEADER, INTERNAL_NETWORK, Paths, masterKeyFile, appsNodeSites, originOf, provisionPlan, renderCompose, withoutFront, type Exposure, type Gateway } from "./compose.ts";
 export { renderFrontCaddy } from "./caddy.ts";
@@ -14,7 +14,7 @@ export { verifyRoute, type Probe, type Reply } from "./route.ts";
 export { Kept, carriedAddresses, carryExposure, keptStore, serveOff, servedRules, withKept, type LegacyAddresses, type Served } from "./kept-addresses.ts";
 export { Config, createApi, RestartUnknown, serveSocket, type Available, type ApiDeps, type ConfigResult } from "./api.ts";
 export { applyConfig, configStore } from "./config.ts";
-export { BLOCKED_MS, REBOOT_DRAIN_MS, createReboot, decideReboot, inWindow, kernelRebootTried, newerKernel, packageLocked, type RebootDeps } from "./reboot.ts";
+export { BLOCKED_MS, REBOOT_DRAIN_MS, REBOOT_WINDOW, createReboot, decideReboot, kernelRebootTried, newerKernel, packageLocked, type RebootDeps } from "./reboot.ts";
 export { composeServices, createHealth, publicPing, type HealthDeps } from "./health.ts";
 export { diskUsage, inspected, reclaim, stoppedFor, type Level, type ReclaimDeps } from "./reclaim.ts";
 export { ensureGrafanaToken } from "./grafana-token.ts";

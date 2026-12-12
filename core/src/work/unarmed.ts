@@ -4,7 +4,7 @@ import { lowest } from "../policy/index.ts";
 import { workspaces, type Store, type Tx, lockNumbering } from "../store/index.ts";
 import { episodeKey, unarmedSql } from "./unarmed-sql.ts";
 import { tellFiler, UNARMED_EVENT, unarmedFiler, type UnarmedWhy } from "./unarmed-event.ts";
-import { requestUnarmed, saidOn, tellRequester, type W, type WorkDeps } from "./tasks.ts";
+import { closeOneRun, ONE_RUN, ONE_RUN_IDLE, requestUnarmed, saidOn, tellRequester, type W, type WorkDeps } from "./tasks.ts";
 import { claimOnce, recordEffect } from "../engine/index.ts";
 
 export { UNARMED_EVENT };
@@ -118,6 +118,11 @@ export async function checkUnarmed(store: Pick<Store, "tx">, deps: WorkDeps, ws:
       await lockNumbering(tx, ws);
       const again = (await candidates(tx, ws, c.task)).find((x) => x.item === c.item);
       if (!again) return;
+      // A finished one-run task is closed here when its run's wait question failed, and on the hourly sweep: once armed waits are gone.
+      if (!again.parked && (await tx.query(`select 1 from core.tasks t where t.workspace_id = $1 and t.id = $2 and $3 = any(t.labels) and ${ONE_RUN_IDLE}`, [ws, again.task, ONE_RUN])).rowCount) {
+        await closeOneRun(w, again.task, { kind: "system" });
+        return;
+      }
       await reportEpisode(w, { task: again.task, agent: again.agent, item: again.item, from: "check", by: { kind: "system" }, ...(again.parked ? await parkedWhy(w, again) : { kind: "idle" as const }) });
       reported++;
     });

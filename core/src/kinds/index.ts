@@ -111,6 +111,16 @@ export const isRepo = (v: string): boolean => REPO.test(v);
 /** What a caught value says: an Error's message, anything else as text. */
 export const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
+/** Order of two core release names, part by part as numbers (core-2026.12.20 < core-2026.12.20.1 < core-2026.12.21). */
+export function compareCore(a: string, b: string): number {
+  const [x, y] = [a, b].map((s) => s.replace(/^core-/, "").split(".").map(Number));
+  for (let i = 0; i < 4; i++) {
+    const d = (x?.[i] ?? 0) - (y?.[i] ?? 0);
+    if (d) return Math.sign(d);
+  }
+  return 0;
+}
+
 // `box`: the call comes from an agent box (ADR 0024), which acts for the attempt only while it is at that generation.
 export type AttemptRef = { ws: WorkspaceId; agent: AgentId; task: TaskId; attempt: AttemptId; fence: number; authority: Authority; box?: { sandbox: string; gen: number } };
 
