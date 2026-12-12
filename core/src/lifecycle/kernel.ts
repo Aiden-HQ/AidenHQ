@@ -271,9 +271,13 @@ export async function runKernel(env: Env): Promise<void> {
   // where an app reaches the caller route.
   // Page renders run the computer image as one-shot jobs on the same launcher.
   const dataDir = env.AIDENHQ_DATA_DIR ?? join(tmpdir(), "aidenhq-data");
-  // The checkpoint's settle (K96), before any module fetch can use the cache.
-  const unsplit = settleUnsplitCaches(libraryFetch(dataDir).cacheDir);
-  if (unsplit) kernelLog("error", "kernel", `moved ${unsplit} module caches from before the trust split to the owned cache`);
+  // The checkpoint's settle (K96), before any module fetch can use the cache. A cache left where it was costs only a fetch again.
+  try {
+    const unsplit = settleUnsplitCaches(libraryFetch(dataDir).cacheDir);
+    if (unsplit) kernelLog("error", "kernel", `moved ${unsplit} module caches from before the trust split to the owned cache`);
+  } catch (err) {
+    kernelLog("error", "kernel", "moving the module caches from before the trust split failed", err);
+  }
   const apps = launcherUrl && launcherKey ? { port: launcherApps({ url: launcherUrl, key: () => readFileSync(launcherKey, "utf8").trim() }), agentsOrgs, dataDir, toolsUrl: "http://gate:3131/apps/v1", jobs: launcherJobs(launcherClient({ url: launcherUrl, key: () => readFileSync(launcherKey, "utf8").trim() })), ...(env.AIDENHQ_COMPUTER_IMAGE ? { renderImage: env.AIDENHQ_COMPUTER_IMAGE } : {}) } : undefined;
   // The install's one GitHub App client: its installation and token caches serve the code host and the connections' `install` account alike.
   // `owner`: the owner's own GitHub sign-in (the github connection's default account), once the module host is up: the credential where the App is not installed.
