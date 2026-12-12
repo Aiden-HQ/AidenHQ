@@ -265,6 +265,9 @@ echo '${JSON.stringify({ type: "result", subtype: "success", is_error: false, re
   assert.deepEqual(skillFindings("a.js:2 — important — The loop reads past the end. Fix: use <.\n\nThe review covers one range.", (p) => p), [{ severity: "important", path: "a.js", line: 2, title: "The loop reads past the end.", why: "The loop reads past the end. Fix: use <." }]);
   assert.deepEqual(skillFindings("(none)", (p) => p), []);
   assert.deepEqual(skillFindings("[]", (p) => p), []);
+  assert.deepEqual(skillFindings("(none)\n\nI read the non-test hunks in the 46df096..HEAD range (plus the uncommitted diff, which was empty). I found no runtime-correctness bugs visible from the hunks.", (p) => p), [], "an explicit (none) with prose after it is no findings");
+  assert.deepEqual(skillFindings("(none)\na.js:2 — important — Off by one.", (p) => p)?.map((f) => f.line), [2], "(none) beside a finding line keeps the finding, never drops it");
+  assert.equal(skillFindings("(none yet, still reading)", (p) => p), undefined);
   assert.equal(skillFindings("I could not read the target.", (p) => p), undefined, "anything else is no review");
   assert.deepEqual(skillFindings("a.js:2 — Important — Off by one.", (p) => p)?.map((f) => f.severity), ["important"], "its words in any case");
   assert.equal(skillFindings("a.js:2 — important — Off by one.\nb.js:4 - Important: a second one", (p) => p), undefined, "a finding line it can't read makes the answer unreadable, not shorter");

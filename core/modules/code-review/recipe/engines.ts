@@ -4,7 +4,7 @@
 //                Priority P0-P2 is important, P3 a nit.
 //   claude-code: Claude Code's built-in `/code-review <effort> <base>..HEAD` skill. Its forked reviewer's last message is the skill's own
 //                output contract: a JSON array of { file, line, summary, failure_scenario, severity } (medium and up), or one line per
-//                finding `path:line — important|pre_existing|nit — text` (low), or `(none)` / `[]`. Anything else is no review.
+//                finding `path:line — important|pre_existing|nit — text` (low), or `(none)` (alone or first, then prose) / `[]`. Anything else is no review.
 //   codegenie:   `codegenie review --base <base> --head <head> --format json` (its own planning and verification): critical, high and
 //                medium are important, low a nit. Its working tree is the trusted base (it reads codegenie.toml from there).
 // Every engine runs in its own throwaway clone of the box's history (snapshot), with no credential but the run's capped model token
@@ -198,7 +198,8 @@ const titleOf = (text: string) => (/^(.+?[.!?])(\s|$)/.exec(text)?.[1] ?? text).
 /** The /code-review skill's own answer as our findings, or undefined when it isn't one of its output shapes. */
 export function skillFindings(message: string, rel: (p: string) => string): RawFinding[] | undefined {
   const text = message.trim();
-  if (/^\(none\)$/i.test(text)) return [];
+  // `(none)` alone or as the first line with prose after it (the reviewer explains what it read); a finding-shaped line after it makes the answer unreadable.
+  if (/^\(none\)\s*(\n|$)/i.test(text) && !text.split("\n").slice(1).some((l) => LOCATED.test(l))) return [];
   const fenced = /```(?:json)?\s*\n([\s\S]*?)\n```/.exec(text)?.[1] ?? (text.startsWith("[") ? text : undefined);
   if (fenced !== undefined) {
     let list: unknown;
