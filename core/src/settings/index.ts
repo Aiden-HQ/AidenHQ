@@ -1,6 +1,6 @@
 import type { UserId, WorkspaceId, AttemptRef } from "../kinds/index.ts";
 import { refuse } from "../kinds/index.ts";
-import type { Store, Tx } from "../store/index.ts";
+import { lockAutonomy, type Store, type Tx } from "../store/index.ts";
 import type { Route, SendGate } from "../writes/index.ts";
 import { checkSecret, moduleSave, ownerSave, validateSettings } from "./authority.ts";
 import { catalogOf, type ModuleFacts } from "./catalog.ts";
@@ -14,12 +14,12 @@ import { isOwner } from "../identity/index.ts";
 export { reviewWrapper } from "./authority.ts";
 export { catalogOf, manifestFacts, type Catalog, type ModuleFacts } from "./catalog.ts";
 
-export { classify, gateOf, mergeProfile, numberProblem, SettingDecl, Subject, typeOf, subjectKey, urlProblem, whenActive, type Autonomy, type Rating } from "./decide.ts";
+export { classify, gateOf, mergeProfile, numberProblem, SettingDecl, Subject, typeOf, subjectKey, urlProblem, whenActive, type Rating } from "./decide.ts";
 export { CORE_CONNECTION, installCoreTools } from "./executor.ts";
 export { HostConfig, HostResult, startHostApply, type UpdaterClient } from "./host-apply.ts";
 export { scheduleProblem, type Organisation, type SettingsPorts } from "./kinds.ts";
 export { autonomyIn, moduleScope, phoneDecides, signatureOf, summonsOn, startSettingsView, type LoginPolicy, type SettingsView } from "./live.ts";
-export { HOST_KEYS, seedDefault, type Change, type SaveRefusal, type Via } from "./revisions.ts";
+export { HOST_KEYS, seedDefault, type Change } from "./revisions.ts";
 
 /** No modules loaded and no ceilings: the core alone, until the registry is bound. */
 const NONE: ModuleFacts[] = [];
@@ -41,7 +41,7 @@ export function createSettings(store: Store, ports: SettingsPorts, now: () => Da
   // so the claim either commits before that save or waits and reads the new value. Taken after authorize's row locks
   // and needing nothing a waiting save holds, it adds no lock-order cycle.
   const autonomy = async (tx: Tx, ws: WorkspaceId) => {
-    await tx.query("select pg_advisory_xact_lock_shared(hashtext('core.autonomy:' || $1))", [ws]);
+    await lockAutonomy(tx, ws, "shared");
     return autonomyIn(tx, ws, catalog(ws));
   };
   const gate: SendGate = async (tx, ws, w) => {

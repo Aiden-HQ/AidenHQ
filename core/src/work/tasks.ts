@@ -6,7 +6,7 @@ import { append, lockHead, NOTICE_EVENT, recordNotice } from "../events/index.ts
 import { Actor as ActorSchema, AgentId, Authority, maskOwnerText, refuse, stripHidden, TaskId, UserId, WorkspaceId, WriteId, type Actor, type AttemptRef, type Input, type Refusal, ELIGIBLE_SQL, OPEN_TASK, SLOTS } from "../kinds/index.ts";
 import { authorityOf, isOwnerPrincipal, lowest, scopeOf } from "../policy/index.ts";
 import { taskTitle } from "../text/index.ts";
-import type { Tx } from "../store/index.ts";
+import { lockChat, lockNumbering, lockPart, type Tx } from "../store/index.ts";
 import { cancelForRun, type TaskWaits } from "../writes/index.ts";
 import { routeTo } from "./teams.ts";
 import { pendingStep, taskStep, type Assignee, type Filer, type PendingEvent, type PendingState, type Requester, type TaskEffect, type TaskEvent, type TaskState, type WaitOn } from "./decide.ts";
@@ -289,10 +289,6 @@ export async function resumeWait(w: Pick<W, "tx" | "ws" | "engine">, wait: strin
   return put.rowCount ? "resumed" : "already";
 }
 
-// One agent's part of one owner task at a time: two runs looking for it at once find, or make, the same one.
-export const onePart = (w: Pick<W, "tx">, parent: TaskId, agent: AgentId) =>
-  w.tx.query("select pg_advisory_xact_lock(hashtext('core.part:' || $1 || ':' || $2))", [parent, agent]);
-
 async function applyTaskEffect(w: W, task: TaskId, fx: TaskEffect, actor?: Actor, due?: Date, hold?: boolean) {
   switch (fx.kind) {
     case "enqueue":
@@ -310,13 +306,13 @@ async function applyTaskEffect(w: W, task: TaskId, fx: TaskEffect, actor?: Actor
       return;
     }
     case "filer_part": {
-      await onePart(w, task, fx.agent);
+      await lockPart(w.tx, task, fx.agent);
       const key = `owner-reply:${fx.comment ?? randomUUID()}`;
       // The whole effect happens once per comment: a retried shell or a replay that reaches this again changes nothing.
       if (!(await claimOnce(w, key, `owner-reply:${task}`, "owner_reply"))) return;
       // The number lock before the part's row and the head, the order a part's own assignment and close take them: a part
       // made below emits task.created, and a concurrent creation holding the number must never wait on a head taken here.
-      await w.tx.query("select pg_advisory_xact_lock(hashtext('core.tasks.number:' || $1))", [w.ws]);
+      await lockNumbering(w.tx, w.ws);
       const parent = z.object({ number: z.coerce.number(), title: z.string() }).parse(
         (await w.tx.query("select number, title from core.tasks where workspace_id = $1 and id = $2", [w.ws, task])).rows[0],
       );
@@ -589,7 +585,7 @@ async function threadChat(w: W, agent: AgentId, by: Actor, conversation: Convers
 }
 
 async function findConversationChat(w: W, agent: AgentId, conversation: Conversation, lock: "" | "for no key update"): Promise<TaskId | undefined> {
-  await w.tx.query("select pg_advisory_xact_lock(hashtextextended('core.chat:' || $1 || ':' || $2 || ':' || $3, 0))", [w.ws, agent, conversation.key]);
+  await lockChat(w.tx, w.ws, agent, conversation.key);
   const hit = await w.tx.query(`select id, settled_at, assignee_agent_id from core.tasks where workspace_id = $1 and chat_agent = $2 and conversation = $3 ${lock}`, [w.ws, agent, conversation.key]);
   if (!hit.rows[0]) return undefined;
   // The chat is the agent's again: the owner may have reassigned it to themselves (which keeps `chat_agent`), and a summons
@@ -612,15 +608,6 @@ export async function conversationChat(w: W, agent: AgentId, by: Actor, conversa
   const { rows } = await w.tx.query("select name from core.agents where workspace_id = $1 and id = $2 and enabled and not internal", [w.ws, agent]);
   if (!rows[0]) return undefined;
   return createTask(w, { title: title ?? `Chat with ${z.string().parse(rows[0].name)}`, assignee: { agent }, by, authority: await authorityFor(w, by), hold: true, chat: agent, conversation, ...(input ? { input } : {}) });
-}
-
-/**
- * The task-numbering lock every new task takes: `createTask`, `priorFiling`, an assignment's note and a filing. Take it
- * after a task's own row lock and before any sign-in page lock, so a filing and a question that files for the settler take
- * their locks in the same order and two reporters of one outage never wait on each other's locks.
- */
-export async function lockNumbering(tx: Pick<Tx, "query">, ws: WorkspaceId): Promise<void> {
-  await tx.query("select pg_advisory_xact_lock(hashtext('core.tasks.number:' || $1))", [ws]);
 }
 
 export async function createTask(
@@ -806,7 +793,7 @@ export async function comment(w: W, task: TaskId, b: { body: string; by: Actor; 
       )
     : undefined;
   if (filed?.kind === "agent" && filed.agent && !filed.assignee) {
-    await onePart(w, task, filed.agent);
+    await lockPart(w.tx, task, filed.agent);
     // Lock the filer's open part before the number and the head: a part's own assignment or close takes its row first,
     // then the number, so waiting for the row after taking either would deadlock with it. A close or reassignment that
     // ran first has retired its pending row, so the effect below sees the new state and makes a fresh part.
@@ -814,7 +801,7 @@ export async function comment(w: W, task: TaskId, b: { body: string; by: Actor; 
       `select 1 from core.tasks where workspace_id = $1 and parent_id = $2 and assignee_agent_id = $3 and ${OPEN_TASK()} order by number limit 1 for no key update`,
       [w.ws, task, filed.agent],
     );
-    await w.tx.query("select pg_advisory_xact_lock(hashtext('core.tasks.number:' || $1))", [w.ws]);
+    await lockNumbering(w.tx, w.ws);
   }
   // A key the owner types or pastes never becomes task or model content.
   const body = ownerPrincipal ? maskOwnerText(b.body) : b.body;
@@ -940,7 +927,7 @@ export async function assign(w: W, task: TaskId, b: { to: Assignee; by: Actor; a
   // The task-number lock before any effect takes the event head, the order createTask takes them: a note follows this
   // assignment in the same transaction (the Board's reassignment), and its owner-reply path may make a part, which takes
   // the number lock too; holding the head while waiting for it would deadlock with a concurrent creation.
-  await w.tx.query("select pg_advisory_xact_lock(hashtext('core.tasks.number:' || $1))", [w.ws]);
+  await lockNumbering(w.tx, w.ws);
   const ended = () => w.tx.query("delete from core.team_routes where workspace_id = $1 and task_id = $2", [w.ws, task]);
   if (!("agent" in b.to)) {
     await ended();
@@ -1204,7 +1191,7 @@ export type HistoricalTask = {
  */
 export async function importHistory(tx: Tx, ws: WorkspaceId, h: HistoricalTask): Promise<{ task: TaskId; refs: Record<string, string> }> {
   const waiting: WaitOn | null = h.status === "waiting_owner" ? { kind: "reply", wait: `import:reply:${h.number}`, requester: { kind: "owner" } } : null;
-  await tx.query("select pg_advisory_xact_lock(hashtext('core.tasks.number:' || $1))", [ws]);
+  await lockNumbering(tx, ws);
   const { rows } = await tx.query(
     `insert into core.tasks (workspace_id, number, title, body, project_id, parent_id, assignee_agent_id, assignee_user_id, created_by, created_authority, status, waiting_on, created_at, updated_at, chat_agent, settled_at, closed_at)
      values ($1, $2, $3, $4, (select id from core.projects where workspace_id = $1 and name = $5), $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, case when $11 in ('done', 'cancelled') then $14::timestamptz end)

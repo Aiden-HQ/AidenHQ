@@ -3,7 +3,7 @@ import { createHash, randomBytes } from "node:crypto";
 import pg from "pg";
 import { z } from "zod";
 import type { WorkspaceId } from "../kinds/index.ts";
-import { loginPool, lockCatalog, RESERVED_TABLES, type Store, type Tx } from "../store/index.ts";
+import { loginPool, lockCatalog, RESERVED_TABLES, type Store, type Tx, lockAgentsRead, lockAppsReconcile } from "../store/index.ts";
 
 export type Vault = { get(name: string): string | undefined; put(name: string, value: string): void };
 export type SchemaDeps = { databaseUrl: string; admin: () => Store; store: Store; vault: Vault };
@@ -211,7 +211,7 @@ async function asSchemaRole(databaseUrl: string, as: { ws: WorkspaceId; role: st
     await c.query(`set local search_path = ${ident(schema)}`);
     // The apps' grant reconcile holds this lock: taken before any DDL, so a grant never lands on a view this load drops and
     // the two never wait on each other's catalog rows.
-    await c.query("select pg_advisory_xact_lock(hashtext('core.apps.reconcile:' || $1))", [ws]);
+    await lockAppsReconcile(c, ws);
     const before = await existing(run, schema);
     for (const t of decl.tables) refuseChanges(schema, t, before);
     for (const sql of statements) await run(sql);
@@ -423,7 +423,7 @@ export function warehouseReader(d: Pick<SchemaDeps, "databaseUrl" | "admin" | "s
     const admin = d.admin();
     try {
       await admin.tx(async (tx) => {
-        await tx.query("select pg_advisory_xact_lock(hashtext('core.agents-read'))");
+        await lockAgentsRead(tx);
         await lockCatalog(tx);
         const exists = await tx.query("select 1 from pg_roles where rolname = $1", [role]);
         await tx.query(`${exists.rowCount ? "alter" : "create"} role ${ident(role)} login inherit nocreatedb nocreaterole nobypassrls password ${lit(password)}`);

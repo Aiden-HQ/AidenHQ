@@ -7,7 +7,7 @@ import { CORE_DECLS, type CoreDecl } from "./core.ts";
 // never loads the loop: the granted core tools (connection `core`) and the web tools (connection `web`). The loop adds
 // each one's handler.
 
-export { ADVISOR_BRIEF_MIN, ADVISOR_CALLS, CORE_DECLS, isCoreTool, LIST_LIMIT_MAX, Num, Questions, READ_CHUNK, type CoreDecl, type CoreToolName } from "./core.ts";
+export { ADVISOR_BRIEF_MIN, ADVISOR_CALLS, CORE_DECLS, isCoreTool, LIST_LIMIT_MAX, Questions, READ_CHUNK, type CoreDecl, type CoreToolName } from "./core.ts";
 
 /**
  * The legacy tools (the paperclip_tasks, fleet_steward and ops_mcp connections) as the core tools that do their job now. Old task

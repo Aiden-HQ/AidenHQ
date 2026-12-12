@@ -4,9 +4,9 @@
 import { z } from "zod";
 import { recordUserAction } from "../events/index.ts";
 import { refuse, type UserId, type WorkspaceId } from "../kinds/index.ts";
-import type { Store } from "../store/index.ts";
+import { lockAppRole, type Store } from "../store/index.ts";
 import { AppAccess, AppNameParam } from "./contract.ts";
-import { lockRole, logRole, setRole } from "../modhost/index.ts";
+import { logRole, setRole } from "../modhost/index.ts";
 import { on, type AnyRoute } from "./route.ts";
 import { TRUSTED_WEB } from "../updater/index.ts";
 
@@ -86,7 +86,7 @@ export function appAccessRoutes(d: AppAccessDeps): AnyRoute[] {
     try {
       await d.store.tx(async (tx) => {
         // Serialise the default with the Access page's setDefault, which reads the value it replaces for its own log.
-        if (role !== undefined) await lockRole(tx, ctx.ws, name, "(default)");
+        if (role !== undefined) await lockAppRole(tx, ctx.ws, name, "(default)");
         const was = role === undefined ? undefined : String((await tx.query("select default_role from core.app_access where workspace_id = $1 and app = $2", [ctx.ws, name])).rows[0]?.default_role ?? "blocked");
         // One statement, so two overlapping saves each change only the fields they name: an omitted field keeps the row's value, an
         // explicit null clears it, and an audience tag belongs to its host (a new host with none named drops the old one's).

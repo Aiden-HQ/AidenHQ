@@ -3,9 +3,9 @@
 import { z } from "zod";
 import { AgentNotice, append, lockHead, recordNotice } from "../../events/index.ts";
 import { Actor, AgentId, Authority, CHECK_INPUT_PREFIX, TaskId, UserId, WorkspaceId, type Refusal, OPEN_TASK } from "../../kinds/index.ts";
-import type { Tx } from "../../store/index.ts";
+import { lockNumbering, type Tx } from "../../store/index.ts";
 import type { ToolResult } from "../../writes/index.ts";
-import { applyPending, attachFiling, attachFilingToTask, attachOnce, lockNumbering, authorityFor, chatTask, close, comment, createTask, enqueue, eventConversation, notice, stop, type Conversation, type W } from "../tasks.ts";
+import { applyPending, attachFiling, attachFilingToTask, attachOnce, authorityFor, chatTask, close, comment, createTask, enqueue, eventConversation, notice, stop, type Conversation, type W } from "../tasks.ts";
 import { claimEffect, recordEffect } from "../../engine/index.ts";
 import { unarmedSql } from "../unarmed-sql.ts";
 import { lowest } from "../../policy/index.ts";

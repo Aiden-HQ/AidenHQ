@@ -5,7 +5,7 @@ import { z } from "zod";
 import { readJson, type Http } from "../http/index.ts";
 import { refuse, type Refusal, type WorkspaceId } from "../kinds/index.ts";
 import { grantSourceReads } from "../sources/index.ts";
-import { lockCatalog, type Store, type Tx } from "../store/index.ts";
+import { lockCatalog, type Store, type Tx, lockAppsReconcile, lockAppSchema } from "../store/index.ts";
 import type { ToolCall, ToolResult } from "../writes/index.ts";
 import type { ResolvedConnection } from "./connection.ts";
 
@@ -116,7 +116,7 @@ export function appsAccess(o: { store: Store; admin: () => Store; ws: WorkspaceI
     const admin = o.admin();
     try {
       await admin.tx(async (tx) => {
-        await tx.query("select pg_advisory_xact_lock(hashtext($1))", [schema]);
+        await lockAppSchema(tx, schema);
         const pw = await password(app);
         await lockCatalog(tx);
         const exists = await tx.query("select 1 from pg_roles where rolname = $1", [role]);
@@ -186,7 +186,7 @@ export function appsAccess(o: { store: Store; admin: () => Store; ws: WorkspaceI
       try {
         await admin.tx(async (tx) => {
           // Under the grants' own lock, as `reconcile` takes it.
-          await tx.query("select pg_advisory_xact_lock(hashtext('core.apps.reconcile:' || $1))", [o.ws]);
+          await lockAppsReconcile(tx, o.ws);
           // The parent's sources as declared now, read under the lock `reconcile` takes: never a declaration from before a change.
           const { rows: live } = await tx.query(
             `select a.decl from core.apps a join core.modules m on m.workspace_id = a.workspace_id and m.name = a.module and m.state = 'loaded' and m.enabled
@@ -210,7 +210,7 @@ export function appsAccess(o: { store: Store; admin: () => Store; ws: WorkspaceI
     const admin = o.admin();
     try {
       await admin.tx(async (tx) => {
-        await tx.query("select pg_advisory_xact_lock(hashtext('core.apps.reconcile:' || $1))", [o.ws]);
+        await lockAppsReconcile(tx, o.ws);
         await lockCatalog(tx);
         if (!(await tx.query("select 1 from pg_roles where rolname = $1", [role])).rowCount) return;
         await tx.query(`drop owned by ${ident(role)} cascade`);
@@ -263,7 +263,7 @@ export function appsAccess(o: { store: Store; admin: () => Store; ws: WorkspaceI
         // One reconcile at a time per workspace, reading the declarations under the lock and granting in its transaction:
         // a pass that read an older declaration never applies it after a newer pass revoked it.
         await admin.tx(async (tx) => {
-          await tx.query("select pg_advisory_xact_lock(hashtext('core.apps.reconcile:' || $1))", [o.ws]);
+          await lockAppsReconcile(tx, o.ws);
           const loaded = new Set((await o.store.pool.query("select name from core.modules where workspace_id = $1 and state = 'loaded' and enabled", [o.ws])).rows.map((r) => String(r.name)));
           // Every app that ever had a login: one whose app dropped `database` or `sources` loses its grants too.
           for (const a of await rows("", [])) {

@@ -3,10 +3,10 @@
 import { z } from "zod";
 import { lockHead } from "../../events/index.ts";
 import { Actor, AgentId, Authority, refuse, TaskId, WorkspaceId, type Refusal, OPEN_TASK } from "../../kinds/index.ts";
-import type { Store, Tx } from "../../store/index.ts";
+import { lockNumbering, type Store, type Tx } from "../../store/index.ts";
 import { routineModel } from "../routine-model.ts";
 import { Selector } from "../selector.ts";
-import { applyPending, lockNumbering, lockQuestions, authorityFor, close, createTask, emit, enqueue, type W, type WorkDeps } from "../tasks.ts";
+import { applyPending, lockQuestions, authorityFor, close, createTask, emit, enqueue, type W, type WorkDeps } from "../tasks.ts";
 import { taskTitle } from "../../text/index.ts";
 
 // An agent subscription's routine side (`ROUTINE_COLS`): its standing task, the schedule row that decides whether it may

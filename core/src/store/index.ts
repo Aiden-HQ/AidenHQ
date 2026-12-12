@@ -3,8 +3,11 @@ import { readdir, readFile } from "node:fs/promises";
 import pg from "pg";
 import { z } from "zod";
 import { BASELINE_MIGRATION, WorkspaceId } from "../kinds/index.ts";
+import { backoff } from "@aidenhq/core-sdk";
 
 export { cut, LIMIT, list, type List } from "./list.ts";
+export * from "./locks.ts";
+import { lockMigrations } from "./locks.ts";
 export { setBySql } from "./set-by.ts";
 export { RESERVED_TABLES, scopesEmpty, sourceEmpty, type RowsQuery } from "./source-probe.ts";
 export type Tx = pg.PoolClient;
@@ -90,7 +93,7 @@ function connection(databaseUrl: string, role: "app" | "owner"): pg.ClientConfig
 async function listenOn(conn: pg.ClientConfig, channel: string, h: Listener, closed: () => void): Promise<{ close(): Promise<void> }> {
   let client: pg.Client | undefined;
   let stopped = false;
-  let backoff = 1000;
+  let failures = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const connect = async () => {
     const c = new pg.Client(conn);
@@ -108,7 +111,7 @@ async function listenOn(conn: pg.ClientConfig, channel: string, h: Listener, clo
       throw err;
     }
     ready = true;
-    backoff = 1000;
+    failures = 0;
   };
   const lost = (c: pg.Client) => {
     if (stopped || client !== c) return;
@@ -119,9 +122,9 @@ async function listenOn(conn: pg.ClientConfig, channel: string, h: Listener, clo
         if (stopped) return;
         connect().then(
           () => { if (!stopped) h.reconnected(); },
-          () => { backoff = Math.min(backoff * 2, 30_000); retry(); },
+          () => { failures++; retry(); },
         );
-      }, backoff);
+      }, backoff(failures, { firstMs: 1000, maxMs: 30_000 }));
     };
     retry();
   };
@@ -154,7 +157,6 @@ export async function loginPool(databaseUrl: string, user: string, password: str
   return pool;
 }
 
-const MIGRATE_LOCK = 7_204_118_001;
 
 /** A migration file: `NNNN_name.sql` (in the product only `0000_baseline.sql`) or `YYYYMMDDHHMM_name.sql`, a UTC timestamp.
  * Both sort by full file name, the numbered ones first. */
@@ -167,7 +169,7 @@ const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
 export async function migrate(store: Store, dir: URL): Promise<{ applied: string[] }> {
   const files = (await readdir(dir)).filter((f) => MIGRATION_FILE.test(f)).sort();
   return store.tx(async (tx) => {
-    await tx.query("select pg_advisory_xact_lock($1)", [MIGRATE_LOCK]);
+    await lockMigrations(tx);
     await tx.query("create schema if not exists core_meta");
     await tx.query(
       "create table if not exists core_meta.migrations (name text primary key, sha256 text not null, applied_at timestamptz not null default now())",

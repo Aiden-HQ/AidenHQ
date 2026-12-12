@@ -2,7 +2,7 @@ import { z } from "zod";
 import { AgentId, TaskId, type WorkspaceId, errText, OPEN_TASK } from "../kinds/index.ts";
 import { AgentModels, ModelError, PROVIDER_IDS, ProviderIdSchema, ROLES, type Models, type ProviderId } from "../models/index.ts";
 import type { ReviewTarget } from "../sandbox/index.ts";
-import type { Store, Tx } from "../store/index.ts";
+import { lockProof, type Store, type Tx } from "../store/index.ts";
 import { CANARY, createTask, openIncidents, PROOF_FILER, ProofEvidence, proofCause, rekeyIncident, type IncidentPort, type ProofSpec, type ProofVerdict, type W } from "../work/index.ts";
 
 // The release proof (docs/design: one real agent run per configured route): a task for the kernel's own proof agent whose one turn
@@ -113,7 +113,7 @@ const markerOf = (release: string, cause: string, occasion: string) => `box-proo
 export async function fileProof(w: W, o: { release: string; route: BoxRoute; occasion: Occasion }): Promise<ProofRef> {
   const cause = proofCause(o.route);
   const prefix = markerOf(o.release, cause, "");
-  await w.tx.query("select pg_advisory_xact_lock(hashtextextended($1, 0))", [`${w.ws}:${prefix}`]);
+  await lockProof(w.tx, w.ws, prefix);
   const { rows } = await w.tx.query(
     `select m.marker, m.evidence, t.id, t.number, t.status from core.task_markers m join core.tasks t on t.workspace_id = m.workspace_id and t.id = m.task_id
      where m.workspace_id = $1 and m.filer = $2 and starts_with(m.marker, $3) order by t.created_at desc`,

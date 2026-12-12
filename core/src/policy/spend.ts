@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { refuse, WorkspaceId, type AttemptRef, type Refusal, FAILED, OPEN_TASK } from "../kinds/index.ts";
-import { afterCommit, type Store, type Tx } from "../store/index.ts";
+import { afterCommit, type Store, type Tx, lockSpendKey } from "../store/index.ts";
 import { held, holds, runOf } from "./held.ts";
 import { parseTotals, type MeterLimits, type SpendMeter, type Totals } from "./meter.ts";
 import { staleWhy, type PolicyInput } from "./decide.ts";
@@ -117,7 +117,6 @@ const checkUsd = (usd: number) => {
 };
 // One reservation per idempotency key (a keyed call's, an envelope's): only callers of the same key ever wait here; the
 // limits themselves take no lock.
-const lockKey = (tx: Tx, ws: WorkspaceId, key: string) => tx.query("select pg_advisory_xact_lock(hashtextextended('core.spend.key:' || $1 || ':' || $2, 0))", [ws, key]);
 // Whether `usd` more fits under the day and month limits, counting running reservations or (`spentOnly`) only what is spent.
 const fits = (t: Totals, usd: number, l: Limits, spentOnly = false) =>
   (spentOnly ? t.spentDay : t.day) + usd <= l.dayUsd + 1e-9 && (spentOnly ? t.spentMonth : t.month) + usd <= l.monthUsd + 1e-9;
@@ -330,7 +329,7 @@ export async function reserveKeyed(
 ): Promise<{ id: string; fresh: boolean; status: KeyedStatus } | Refusal> {
   checkUsd(o.estimateUsd);
   const l = typeof limits === "function" ? await limits(tx, ws) : limits;
-  await lockKey(tx, ws, o.key);
+  await lockSpendKey(tx, ws, o.key);
   const { rows: had } = await tx.query("select id, status from core.spend where workspace_id = $1 and effect_key = $2 and attempt_id is null", [ws, o.key]);
   if (had[0]) return { id: z.string().parse(had[0].id), fresh: false, status: z.enum(["reserved", "settled", "interrupted", "estimated"]).parse(had[0].status) };
   if (!fits(await totalsFor(tx, l, o.estimateUsd), o.estimateUsd, l)) return refuse("spend_limit", "the install's spend limit would be exceeded by this call");
@@ -411,7 +410,7 @@ export async function reserveEnvelope(tx: Tx, owner: EnvelopeOwner, step: string
     if (!h || staleWhy(runOf(h, owner.attempt)) || h.work_item !== owner.workItem) return refuse("stale_authority", "this attempt no longer holds the task");
   }
   const key = "check" in owner ? `envelope:check:${owner.check}:${step}` : `envelope:${owner.workItem}:${step}`;
-  await lockKey(tx, ws, key);
+  await lockSpendKey(tx, ws, key);
   const { rows: had } = await tx.query("select id from core.spend where workspace_id = $1 and effect_key = $2 and parent_id is null", [ws, key]);
   if (had[0]) return { id: z.string().parse(had[0].id) };
   // A run starts while at least a cent is left: its envelope is then sized to what is left. Room taken only by reservations

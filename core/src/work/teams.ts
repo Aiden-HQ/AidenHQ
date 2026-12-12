@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { AgentId, isMap, type TaskId, type WorkspaceId, OPEN_TASK } from "../kinds/index.ts";
-import type { Tx } from "../store/index.ts";
+import { lockNumbering, lockTeam, type Tx } from "../store/index.ts";
 import { agentTextProblem } from "../text/index.ts";
 
 // Agent teams (the `teams` setting): a team is one address, its template agent (`<module>.<agent>`), over named members,
@@ -141,8 +141,8 @@ export async function rank(tx: Tx, ws: WorkspaceId, agent: AgentId, t: { title: 
   const found = a && Object.entries(teams).find(([, x]) => x.template === `${a.module}.${a.key}`);
   if (!a || !found) return undefined;
   const [name, team] = found;
-  await tx.query("select pg_advisory_xact_lock(hashtext('core.tasks.number:' || $1))", [ws]);
-  await tx.query("select pg_advisory_xact_lock(hashtext('core.team:' || $1 || ':' || $2))", [ws, name]);
+  await lockNumbering(tx, ws);
+  await lockTeam(tx, ws, name);
   const repos = await namedRepos(tx, ws, `${t.title}\n${t.body}`);
   const { rows } = await tx.query(
     `select m.id, m.key, m.max_parallel, m.enabled,

@@ -16,7 +16,7 @@ export { confinement, Decl as AppDecl, retireApps, runOf, type AppImages } from 
 export { appImages, BuildFailed, launcherBuilds, type AppImage, type AppSource } from "./app-images.ts";
 export { CANARY_DISCOVERY, CANARY_SCRIPT } from "./canary.ts";
 export { authorize, checkRead, parseRoute, plainPath, type ApiDecl } from "./app-api.ts";
-export type { AppsData } from "./apps-data.ts";
+
 export { identityProbes, judgeIdentity } from "./app-identity.ts";
 
 /** What the kernel hands the apps platform: its deploy port and the parts of the install the platform reads. */

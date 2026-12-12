@@ -11,9 +11,10 @@ import { dirname, join } from "node:path";
 import pg from "pg";
 import type { WorkspaceId } from "../kinds/index.ts";
 import { errText } from "../kinds/index.ts";
-import type { Store } from "../store/index.ts";
+import { lockKeyWraps, type Store } from "../store/index.ts";
 import { openServerWrap, secretWrap, serverWrap, Wrap, wrapsFile, type WrapsFile } from "./keywrap.ts";
 import type { Vault } from "./moddb.ts";
+import { backoff } from "@aidenhq/core-sdk";
 
 /** Sealed under the data key. Version 1 is sealed directly under the server key: an install from before the data key, or a row an
  *  older process overlapping an update wrote. It is read with the server key and re-sealed at the next open. */
@@ -139,7 +140,7 @@ async function keyTx<T>(pool: pg.Pool, fn: (c: pg.PoolClient) => Promise<T>): Pr
   const c = await pool.connect();
   try {
     await c.query("begin");
-    await c.query("select pg_advisory_xact_lock(hashtext('aidenhq.key_wraps'))");
+    await lockKeyWraps(c);
     const out = await fn(c);
     await c.query("commit");
     return out;
@@ -218,7 +219,8 @@ export async function openVault(o: { store: Pick<Store, "pool" | "listen">; ws: 
     const run = async () => {
       // A connection failure is tried again until it lands (the database is the only copy), and said each time; never its value.
       // A permanent one is said once and thrown to the caller: acknowledging it would say a single-use token was saved.
-      for (let wait = 500; ; wait = Math.min(wait * 2, 30_000)) {
+      for (let tries = 0; ; tries++) {
+        const wait = backoff(tries, { firstMs: 500, maxMs: 30_000 });
         try {
           await writer.query(box ? UPSERT : DELETE, box ? [o.ws, name, versionOf(keys), box] : [o.ws, name]);
         } catch (e) {

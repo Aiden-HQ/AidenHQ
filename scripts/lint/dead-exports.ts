@@ -34,8 +34,45 @@ for (const [f, src] of text) if (f !== "scripts/lint/dead-exports.ts") for (cons
 const mentionedElsewhere = (name: string, file: string) =>
   [...(filesWith.get(name) ?? [])].some((f) => f !== file && !new RegExp(`^export\\s+${KIND}\\s+${name.replace(/\$/g, "\\$")}\\b`, "m").test(text.get(f)!));
 
-// A name read by a file outside the module (the module's own files reach each other directly and keep nothing public alive).
-const mentionedOutside = (name: string, file: string, moduleDir: string) => [...(filesWith.get(name) ?? [])].some((f) => f !== file && !f.startsWith(moduleDir));
+// What a module's entry gives out is judged by what a file outside the module imports from it (a name in a comment, or a sibling
+// reaching the implementation file, keeps nothing public alive). A namespace or default import takes every name.
+const IMPORT = /\b(?:import|export)\s+(?:type\s+)?(\*\s+as\s+\w+|\w+|\{[^}]*\})(?:\s*,\s*\{([^}]*)\})?\s+from\s+["']([^"']+)["']/g;
+const DYNAMIC = /\bimport\(\s*["']([^"']+)["']\s*\)/g;
+const importsOf = new Map<string, Set<string> | "all">(); // entry path -> the names files outside its module import from it
+const dirOf = (f: string) => f.slice(0, f.lastIndexOf("/"));
+const resolveSpec = (from: string, spec: string) => {
+  const out: string[] = [];
+  for (const part of `${dirOf(from)}/${spec}`.split("/")) part === ".." ? out.pop() : part !== "." && out.push(part);
+  return out.join("/");
+};
+const entryOf = (f: string, spec: string) => {
+  if (!spec.startsWith(".")) return undefined;
+  const target = resolveSpec(f, spec);
+  const entry = /\/index\.ts$/.test(target) ? target : /\.[cm]?[jt]sx?$/.test(target) ? undefined : `${target}/index.ts`;
+  return entry && ENTRY.test(entry) && !f.startsWith(entry.replace(/index\.ts$/, "")) ? entry : undefined;
+};
+for (const [f, src] of text) {
+  if (!CODE.test(f)) continue;
+  for (const m of src.matchAll(DYNAMIC)) { const e = entryOf(f, m[1]!); if (e) importsOf.set(e, "all"); }
+  for (const m of src.matchAll(IMPORT)) {
+    if (!m[3]!.startsWith(".")) continue;
+    const target = resolveSpec(f, m[3]!);
+    const entry = /\/index\.ts$/.test(target) ? target : /\.[cm]?[jt]sx?$/.test(target) ? undefined : `${target}/index.ts`;
+    if (!entry || !ENTRY.test(entry) || f.startsWith(entry.replace(/index\.ts$/, ""))) continue;
+    if (!m[1]!.startsWith("{") && !m[2]) { importsOf.set(entry, "all"); continue; }
+    const have = importsOf.get(entry) ?? new Set<string>();
+    if (have === "all") continue;
+    for (const part of `${m[1]!.startsWith("{") ? m[1]!.slice(1, -1) : ""},${m[2] ?? ""}`.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, "").split(",")) {
+      const n = part.trim().replace(/^type\s+/, "").split(/\s+as\s+/)[0]!.trim();
+      if (n) have.add(n);
+    }
+    importsOf.set(entry, have);
+  }
+}
+const mentionedOutside = (name: string, file: string, _moduleDir: string) => {
+  const got = importsOf.get(file);
+  return got === "all" || got?.has(name) === true;
+};
 
 const dead: { file: string; name: string; usedInFile: boolean; sdk: boolean; split?: boolean; reexport?: boolean }[] = [];
 for (const [file, src] of text) {

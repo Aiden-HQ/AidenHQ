@@ -1,10 +1,10 @@
 import { createHash, randomUUID } from "node:crypto";
-import { clip } from "@aidenhq/core-sdk";
+import { backoff, clip } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import { NOTICE_EVENT, NOTICE_KINDS, OwnerNotice, read } from "../events/index.ts";
 import { isMap, NOTICE_CHANNELS, TaskId, type WorkspaceId, OPEN_TASK } from "../kinds/index.ts";
 import { ownerClock, zoneOr } from "../schedule/index.ts";
-import type { Store, Tx } from "../store/index.ts";
+import { lockNotice, type Store, type Tx } from "../store/index.ts";
 export { NOTIFY_LIMIT, notifyBrake } from "./brake.ts";
 import { shownTexts } from "./tap.ts";
 export { tapDecision, tapFromChannel, type TapDeps } from "./tap.ts";
@@ -58,7 +58,7 @@ const UNPAIRED_PER_MINUTE = 5;
 // Longer than any channel's send can take, so a pass that still holds its notice is never taken for dead.
 // Longer than the executor's 10-minute plan deadline, so a live send is never taken for a dead pass's.
 const LEASE_MS = 12 * 60_000;
-const BACKOFF_MS = { first: 60_000, max: 30 * 60_000 };
+const BACKOFF_MS = { firstMs: 60_000, maxMs: 30 * 60_000 };
 const RECENT_DAYS = 14;
 const IN_FLIGHT_MS = 15_000;
 const BATCH = 100;
@@ -154,7 +154,7 @@ export function createNotices(d: Deps) {
     // Within one task: the same key (or, without one, the same words) on another task is a different notice.
     const key = sha256(`${n.task ?? ""}\n${n.dedupe_key === undefined ? `text:${n.text}` : `key:${n.dedupe_key}`}`);
     // One writer per key at a time, so two notices with the same words can't both pass the dedupe.
-    await tx.query("select pg_advisory_xact_lock(hashtextextended($1, 0))", [`core.notices:${d.ws}:${key}`]);
+    await lockNotice(tx, d.ws, key);
     // A notice with one-tap answers asks the owner something: muting news never hides it (legacy kept actions unmuted).
     const muted = n.kind === "info" && !n.questions && d.setting("notify_fyi") === "mute";
     // A notice with options waits for no digest: the owner is asked something.
@@ -405,7 +405,7 @@ async function stillWaiting(tx: Tx, ws: WorkspaceId, at: Date): Promise<string |
       await setNotice(n.id, { write_id: write });
     }
     // Every channel failed (or none is connected): the notice waits, 1 minute doubling to 30, and starts over.
-    const wait = Math.min(BACKOFF_MS.max, BACKOFF_MS.first * 2 ** n.attempts);
+    const wait = backoff(n.attempts, BACKOFF_MS);
     await d.store.pool.query("update core.notices set at = 0, channel = null, attempts = attempts + 1, next_at = $3 where workspace_id = $1 and id = $2 and state = 'queued'", [d.ws, n.id, new Date(now().getTime() + wait)]);
   }
 

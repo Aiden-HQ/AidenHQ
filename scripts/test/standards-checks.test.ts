@@ -56,6 +56,22 @@ test("a swallowed failure in core code needs its reason on record", () => {
   reset();
 });
 
+test("core code takes an advisory lock through store/locks.ts", () => {
+  const lint = () => run("node_modules/.bin/oxlint", ["--disable-nested-config", "-c", ".oxlintrc.json", "core/src"]);
+  // The planted lines are split so this file holds none itself.
+  put("core/src/a/index.ts", `export const q = "select pg_advisory_xact_lock(${"hashtext"}('core.tasks.number:' || $1))";\n`);
+  fails(lint(), /store\/locks\.ts/);
+  // A key passed as a parameter is the same lock written another way.
+  put("core/src/a/index.ts", "export const q = `select pg_try_advisory_xact_lock(hashtextextended($1, 0))`;\n");
+  fails(lint(), /store\/locks\.ts/);
+  put("core/src/a/index.ts", "export const q = `select PG_ADVISORY_XACT_LOCK(hashtext('x'))`;\n");
+  fails(lint(), /store\/locks\.ts/);
+  put("core/src/a/index.ts", "export const a = 1\n");
+  put("core/src/store/locks.ts", `export const q = "select pg_advisory_xact_lock(${"hashtext"}('core.tasks.number:' || $1))";\n`);
+  assert.ok(lint().ok);
+  reset();
+});
+
 test("core code writes a task's open or closed status through kinds/sql.ts", () => {
   const lint = () => run("node_modules/.bin/oxlint", ["--disable-nested-config", "-c", ".oxlintrc.json", "core/src"]);
   // The planted lines are split so this file holds none itself.
