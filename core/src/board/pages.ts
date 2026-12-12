@@ -229,8 +229,8 @@ export function pageRoutes(d: PagesDeps): AnyRoute[] {
   });
 
   const list = on("GET /api/pages", async (ctx) => {
-      return { pages: d.pages.pages(ctx.ws).map((p) => ({ id: p.id, title: p.title, icon: p.icon, order: p.order, module: p.module })) };
-    });
+    return { pages: d.pages.pages(ctx.ws).map((p) => ({ id: p.id, title: p.title, icon: p.icon, order: p.order, module: p.module })) };
+  });
 
   return [list, frame, tool, listMaps, putMap];
 }

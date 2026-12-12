@@ -140,150 +140,150 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       });
     }),
     on("POST /api/tasks/:id/comments", (ctx) =>
-        asOwner(ctx, async (tx, o) => {
-          const t = await taskIn(tx, ctx.ws, ctx.params.id);
-          if (!t) return notFound("task");
-          // A resent send claims the same key, so it returns the message it already posted (before any check the first send changed).
-          const key = ctx.input.request ? `chat:${t.id}:${ctx.input.request}` : undefined;
-          if (key) {
-            const posted = await tx.query("select ref_id from core.effects where workspace_id = $1 and effect_key = $2 and ref_id is not null", [ctx.ws, key]);
-            if (posted.rows[0]) return { task: t.id, comment: z.string().parse(posted.rows[0].ref_id) };
-          }
-          // An answer names the wait it answers; one the task has moved past (answered, replaced) is refused, not applied.
-          if (ctx.input.wait !== undefined) {
-            const on = await tx.query("select waiting_on->>'wait' as wait from core.tasks where workspace_id = $1 and id = $2 and waiting_on->>'kind' = 'reply' and waiting_on->'requester'->>'kind' = 'owner' for no key update", [ctx.ws, t.id]);
-            if (on.rows[0]?.wait !== ctx.input.wait) return refuse("stale", "this question was already answered or replaced");
-          }
-          return { task: t.id, comment: await comment(w(tx, ctx.ws), t.id, { body: ctx.input.body, by: o.by, operator: ctx.via === "mcp", ...(key ? { effect: { key, item: key } } : {}) }) };
-        })),
+    asOwner(ctx, async (tx, o) => {
+      const t = await taskIn(tx, ctx.ws, ctx.params.id);
+      if (!t) return notFound("task");
+      // A resent send claims the same key, so it returns the message it already posted (before any check the first send changed).
+      const key = ctx.input.request ? `chat:${t.id}:${ctx.input.request}` : undefined;
+      if (key) {
+        const posted = await tx.query("select ref_id from core.effects where workspace_id = $1 and effect_key = $2 and ref_id is not null", [ctx.ws, key]);
+        if (posted.rows[0]) return { task: t.id, comment: z.string().parse(posted.rows[0].ref_id) };
+      }
+      // An answer names the wait it answers; one the task has moved past (answered, replaced) is refused, not applied.
+      if (ctx.input.wait !== undefined) {
+        const on = await tx.query("select waiting_on->>'wait' as wait from core.tasks where workspace_id = $1 and id = $2 and waiting_on->>'kind' = 'reply' and waiting_on->'requester'->>'kind' = 'owner' for no key update", [ctx.ws, t.id]);
+        if (on.rows[0]?.wait !== ctx.input.wait) return refuse("stale", "this question was already answered or replaced");
+      }
+      return { task: t.id, comment: await comment(w(tx, ctx.ws), t.id, { body: ctx.input.body, by: o.by, operator: ctx.via === "mcp", ...(key ? { effect: { key, item: key } } : {}) }) };
+    })),
     // The owner's question about this task, in its side chat (made on the first ask, the same one after). Nothing is posted on the task and its agent is not woken.
     on("POST /api/tasks/:id/aside", (ctx) =>
-        asOwner(ctx, async (tx, o) => {
-          const t = await taskIn(tx, ctx.ws, ctx.params.id);
-          if (!t) return notFound("task");
-          const agent = await teammate(tx, ctx.ws, ctx.input.agent);
-          if (!agent) return refuse("unknown_agent", "no such teammate");
-          const said = await sideChat(w(tx, ctx.ws), t.id, o.by, ctx.input.text, agent);
-          if ("code" in said) return said;
-          return { identifier: await identifierOf(tx, ctx.ws, said.task), ...said };
-        })),
+    asOwner(ctx, async (tx, o) => {
+      const t = await taskIn(tx, ctx.ws, ctx.params.id);
+      if (!t) return notFound("task");
+      const agent = await teammate(tx, ctx.ws, ctx.input.agent);
+      if (!agent) return refuse("unknown_agent", "no such teammate");
+      const said = await sideChat(w(tx, ctx.ws), t.id, o.by, ctx.input.text, agent);
+      if ("code" in said) return said;
+      return { identifier: await identifierOf(tx, ctx.ws, said.task), ...said };
+    })),
     // Answers who held the task and where it sat, so the web's Undo hands it back without reading anything first.
     on("POST /api/tasks/:id/assign", (ctx) =>
-        asOwner(ctx, async (tx, o) => {
-          const t = await taskIn(tx, ctx.ws, ctx.params.id);
-          if (!t) return notFound("task");
-          const was = (await tx.query("select assignee_agent_id, bucket, bucket_rank, labels, priority, bucket_since::text, plan_on::text from core.tasks where workspace_id = $1 and id = $2", [ctx.ws, t.id])).rows[0];
-          const held = z.object({ assignee_agent_id: z.string().nullable(), bucket: Bucket.nullable(), plan_on: z.string().nullable(), bucket_rank: z.coerce.number().nullable(), labels: z.array(z.string()), priority: Priority, bucket_since: z.string().nullable() }).parse(was);
-          const agent = ctx.input.to === "me" ? undefined : await teammate(tx, ctx.ws, ctx.input.to);
-          if (ctx.input.to !== "me" && !agent) return refuse("unknown_agent", "no such teammate");
-          const x = w(tx, ctx.ws);
-          // A conversation is one chat per agent: a chat for a Slack thread cannot move to an agent that already has that
-          // thread's chat, so the request is refused as it stands rather than aborting on the unique index.
-          if (agent) {
-            const clash = await tx.query(
-              `select 1 from core.tasks b join core.tasks a on a.workspace_id = b.workspace_id and a.id = $2
-               where b.workspace_id = $1 and b.chat_agent = $3 and b.id <> a.id and b.conversation is not null and b.conversation = a.conversation`,
-              [ctx.ws, t.id, agent],
-            );
-            if (clash.rowCount) throw new Rollback(refuse("chat_taken", "that teammate already has this conversation's chat"));
-          }
-          // The reassignment stops the previous run (A7) first, so the note is input only for the new assignee.
-          await assign(x, t.id, { to: agent ? { agent } : { user: o.user }, by: o.by, authority: await authorityFor(x, o.by), needsRequest: true, ...(ctx.input.note ? { withNote: true } : {}) });
-          // A reassigned chat is that agent's chat from now on (assigned to the owner it keeps its agent, as legacy did).
-          if (agent) await tx.query("update core.tasks set chat_agent = $3 where workspace_id = $1 and id = $2 and chat_agent is not null", [ctx.ws, t.id, agent]);
-          // An agent whose channel chat this was no longer has it: its next message makes a new one.
-          await tx.query("update core.agents set chat_task = null where workspace_id = $1 and chat_task = $2 and id is distinct from $3::uuid", [ctx.ws, t.id, agent ?? null]);
-          if (ctx.input.note) await comment(x, t.id, { body: ctx.input.note, by: o.by });
-          return { ok: true as const, undo: { to: held.assignee_agent_id ?? "me", plan: held.assignee_agent_id === null && held.bucket ? { bucket: held.bucket, planOn: held.plan_on, rank: held.bucket_rank, labels: held.labels, priority: held.priority, since: held.bucket_since } : null } };
-        })),
+    asOwner(ctx, async (tx, o) => {
+      const t = await taskIn(tx, ctx.ws, ctx.params.id);
+      if (!t) return notFound("task");
+      const was = (await tx.query("select assignee_agent_id, bucket, bucket_rank, labels, priority, bucket_since::text, plan_on::text from core.tasks where workspace_id = $1 and id = $2", [ctx.ws, t.id])).rows[0];
+      const held = z.object({ assignee_agent_id: z.string().nullable(), bucket: Bucket.nullable(), plan_on: z.string().nullable(), bucket_rank: z.coerce.number().nullable(), labels: z.array(z.string()), priority: Priority, bucket_since: z.string().nullable() }).parse(was);
+      const agent = ctx.input.to === "me" ? undefined : await teammate(tx, ctx.ws, ctx.input.to);
+      if (ctx.input.to !== "me" && !agent) return refuse("unknown_agent", "no such teammate");
+      const x = w(tx, ctx.ws);
+      // A conversation is one chat per agent: a chat for a Slack thread cannot move to an agent that already has that
+      // thread's chat, so the request is refused as it stands rather than aborting on the unique index.
+      if (agent) {
+        const clash = await tx.query(
+          `select 1 from core.tasks b join core.tasks a on a.workspace_id = b.workspace_id and a.id = $2
+           where b.workspace_id = $1 and b.chat_agent = $3 and b.id <> a.id and b.conversation is not null and b.conversation = a.conversation`,
+          [ctx.ws, t.id, agent],
+        );
+        if (clash.rowCount) throw new Rollback(refuse("chat_taken", "that teammate already has this conversation's chat"));
+      }
+      // The reassignment stops the previous run (A7) first, so the note is input only for the new assignee.
+      await assign(x, t.id, { to: agent ? { agent } : { user: o.user }, by: o.by, authority: await authorityFor(x, o.by), needsRequest: true, ...(ctx.input.note ? { withNote: true } : {}) });
+      // A reassigned chat is that agent's chat from now on (assigned to the owner it keeps its agent, as legacy did).
+      if (agent) await tx.query("update core.tasks set chat_agent = $3 where workspace_id = $1 and id = $2 and chat_agent is not null", [ctx.ws, t.id, agent]);
+      // An agent whose channel chat this was no longer has it: its next message makes a new one.
+      await tx.query("update core.agents set chat_task = null where workspace_id = $1 and chat_task = $2 and id is distinct from $3::uuid", [ctx.ws, t.id, agent ?? null]);
+      if (ctx.input.note) await comment(x, t.id, { body: ctx.input.note, by: o.by });
+      return { ok: true as const, undo: { to: held.assignee_agent_id ?? "me", plan: held.assignee_agent_id === null && held.bucket ? { bucket: held.bucket, planOn: held.plan_on, rank: held.bucket_rank, labels: held.labels, priority: held.priority, since: held.bucket_since } : null } };
+    })),
     on("POST /api/tasks/:id/close", (ctx) =>
-        asOwner(ctx, async (tx, o) => {
-          const t = await taskIn(tx, ctx.ws, ctx.params.id);
-          if (!t) return notFound("task");
-          await close(w(tx, ctx.ws), t.id, ctx.input.as, o.by);
-          return { ok: true as const };
-        })),
+    asOwner(ctx, async (tx, o) => {
+      const t = await taskIn(tx, ctx.ws, ctx.params.id);
+      if (!t) return notFound("task");
+      await close(w(tx, ctx.ws), t.id, ctx.input.as, o.by);
+      return { ok: true as const };
+    })),
     on("POST /api/tasks/:id/reopen", (ctx) =>
-        asOwner(ctx, async (tx, o) => {
-          const t = await taskIn(tx, ctx.ws, ctx.params.id);
-          if (!t) return notFound("task");
-          const x = w(tx, ctx.ws);
-          await reopen(x, t.id, { by: o.by, authority: await authorityFor(x, o.by) });
-          return { ok: true as const };
-        })),
+    asOwner(ctx, async (tx, o) => {
+      const t = await taskIn(tx, ctx.ws, ctx.params.id);
+      if (!t) return notFound("task");
+      const x = w(tx, ctx.ws);
+      await reopen(x, t.id, { by: o.by, authority: await authorityFor(x, o.by) });
+      return { ok: true as const };
+    })),
     // Answers what it replaced, so the web's Undo is one more plan with those values.
     on("POST /api/tasks/:id/plan", (ctx) =>
-        asOwner(ctx, async (tx, o) => {
-          const t = await taskIn(tx, ctx.ws, ctx.params.id);
-          if (!t) return notFound("task");
-          const i = ctx.input;
-          const b: Plan = {
-            ...(i.bucket !== undefined ? { bucket: i.bucket } : {}),
-            ...(i.planOn !== undefined ? { planOn: i.planOn } : {}),
-            ...(i.rank !== undefined ? { rank: i.rank } : {}),
-            ...(i.labels ? { labels: i.labels } : {}),
-            ...(i.priority ? { priority: i.priority } : {}),
-            ...(i.since !== undefined ? { since: i.since } : {}),
-          };
-          return plan(w(tx, ctx.ws), t.id, b, o.by);
-        })),
+    asOwner(ctx, async (tx, o) => {
+      const t = await taskIn(tx, ctx.ws, ctx.params.id);
+      if (!t) return notFound("task");
+      const i = ctx.input;
+      const b: Plan = {
+        ...(i.bucket !== undefined ? { bucket: i.bucket } : {}),
+        ...(i.planOn !== undefined ? { planOn: i.planOn } : {}),
+        ...(i.rank !== undefined ? { rank: i.rank } : {}),
+        ...(i.labels ? { labels: i.labels } : {}),
+        ...(i.priority ? { priority: i.priority } : {}),
+        ...(i.since !== undefined ? { since: i.since } : {}),
+      };
+      return plan(w(tx, ctx.ws), t.id, b, o.by);
+    })),
     on("POST /api/tasks/:id/edit", (ctx) =>
-        asOwner(ctx, async (tx, o) => {
-          const t = await taskIn(tx, ctx.ws, ctx.params.id);
-          if (!t) return notFound("task");
-          const i = ctx.input;
-          return edit(w(tx, ctx.ws), t.id, { ...(i.title !== undefined ? { title: i.title } : {}), ...(i.description !== undefined ? { body: i.description } : {}), ...(i.project !== undefined ? { project: i.project } : {}), ...(i.executor !== undefined ? { executor: i.executor } : {}) }, o.by);
-        })),
+    asOwner(ctx, async (tx, o) => {
+      const t = await taskIn(tx, ctx.ws, ctx.params.id);
+      if (!t) return notFound("task");
+      const i = ctx.input;
+      return edit(w(tx, ctx.ws), t.id, { ...(i.title !== undefined ? { title: i.title } : {}), ...(i.description !== undefined ? { body: i.description } : {}), ...(i.project !== undefined ? { project: i.project } : {}), ...(i.executor !== undefined ? { executor: i.executor } : {}) }, o.by);
+    })),
     on("POST /api/board/order", (ctx) =>
-        asOwner(ctx, async (tx, o) => {
-          const m = ctx.input.move;
-          const r = await order(w(tx, ctx.ws), ctx.input.ids.map((id) => TaskId.parse(id)), o.by, m ? { task: TaskId.parse(m.task), plan: { bucket: m.bucket, ...(m.planOn !== undefined ? { planOn: m.planOn } : {}), ...(m.since !== undefined ? { since: m.since } : {}) } } : undefined);
-          // The move was written before the order refused: the whole write is undone.
-          if ("kind" in r && m) throw new Rollback(r);
-          return r;
-        })),
+    asOwner(ctx, async (tx, o) => {
+      const m = ctx.input.move;
+      const r = await order(w(tx, ctx.ws), ctx.input.ids.map((id) => TaskId.parse(id)), o.by, m ? { task: TaskId.parse(m.task), plan: { bucket: m.bucket, ...(m.planOn !== undefined ? { planOn: m.planOn } : {}), ...(m.since !== undefined ? { since: m.since } : {}) } } : undefined);
+      // The move was written before the order refused: the whole write is undone.
+      if ("kind" in r && m) throw new Rollback(r);
+      return r;
+    })),
     on("POST /api/tasks/:id/merge", (ctx) =>
-        // `merge` locks both tasks in id order; locking the source here first could deadlock an opposite merge.
-        asOwner(ctx, async (tx, o) => {
-          const id = TaskId.safeParse(ctx.params.id);
-          return id.success ? merge(w(tx, ctx.ws), id.data, TaskId.parse(ctx.input.into), o.by) : notFound("task");
-        })),
+    // `merge` locks both tasks in id order; locking the source here first could deadlock an opposite merge.
+    asOwner(ctx, async (tx, o) => {
+      const id = TaskId.safeParse(ctx.params.id);
+      return id.success ? merge(w(tx, ctx.ws), id.data, TaskId.parse(ctx.input.into), o.by) : notFound("task");
+    })),
     on("POST /api/tasks/:id/read", (ctx) =>
-        asOwner(ctx, async (tx, o) => {
-          const t = await taskIn(tx, ctx.ws, ctx.params.id);
-          return t ? markRead(w(tx, ctx.ws), o.user, t.id) : notFound("task");
-        })),
+    asOwner(ctx, async (tx, o) => {
+      const t = await taskIn(tx, ctx.ws, ctx.params.id);
+      return t ? markRead(w(tx, ctx.ws), o.user, t.id) : notFound("task");
+    })),
     on("POST /api/tasks/:id/retry", (ctx) =>
-        asOwner(ctx, async (tx, o) => {
-          const t = await taskIn(tx, ctx.ws, ctx.params.id);
-          if (!t) return notFound("task");
-          const failed = t.agent ? await tx.query("select 1 from core.pending where workspace_id = $1 and agent_id = $2 and task_id = $3 and failed_rev is not null and live_run is null", [ctx.ws, t.agent, t.id]) : undefined;
-          if (!t.agent || !failed?.rowCount) return refuse("not_failed", "this task has no failed work to retry");
-          await retry(w(tx, ctx.ws), t.agent, t.id, o.by);
-          return { ok: true as const };
-        })),
+    asOwner(ctx, async (tx, o) => {
+      const t = await taskIn(tx, ctx.ws, ctx.params.id);
+      if (!t) return notFound("task");
+      const failed = t.agent ? await tx.query("select 1 from core.pending where workspace_id = $1 and agent_id = $2 and task_id = $3 and failed_rev is not null and live_run is null", [ctx.ws, t.agent, t.id]) : undefined;
+      if (!t.agent || !failed?.rowCount) return refuse("not_failed", "this task has no failed work to retry");
+      await retry(w(tx, ctx.ws), t.agent, t.id, o.by);
+      return { ok: true as const };
+    })),
     on("POST /api/tasks/:id/stop", (ctx) =>
-        asOwner(ctx, async (tx, o) => {
-          const t = await taskIn(tx, ctx.ws, ctx.params.id);
-          if (!t) return notFound("task");
-          const stopped = await stop(w(tx, ctx.ws), t.id, o.by, "stopped by the owner", ctx.input.run ? [ctx.input.run] : undefined);
-          return typeof stopped === "boolean" ? { stopped } : stopped;
-        })),
+    asOwner(ctx, async (tx, o) => {
+      const t = await taskIn(tx, ctx.ws, ctx.params.id);
+      if (!t) return notFound("task");
+      const stopped = await stop(w(tx, ctx.ws), t.id, o.by, "stopped by the owner", ctx.input.run ? [ctx.input.run] : undefined);
+      return typeof stopped === "boolean" ? { stopped } : stopped;
+    })),
     on("POST /api/tasks/:id/not-right", (ctx) =>
-        asOwner(ctx, async (tx, o) => {
-          const t = await taskIn(tx, ctx.ws, ctx.params.id);
-          if (!t) return notFound("task");
-          const id = await correct(w(tx, ctx.ws), t.id, { text: ctx.input.text, user: o.user, ...(ctx.input.reply ? { reply: ctx.input.reply } : {}) });
-          return typeof id === "string" ? { task: t.id, comment: id } : id;
-        })),
+    asOwner(ctx, async (tx, o) => {
+      const t = await taskIn(tx, ctx.ws, ctx.params.id);
+      if (!t) return notFound("task");
+      const id = await correct(w(tx, ctx.ws), t.id, { text: ctx.input.text, user: o.user, ...(ctx.input.reply ? { reply: ctx.input.reply } : {}) });
+      return typeof id === "string" ? { task: t.id, comment: id } : id;
+    })),
     on("POST /api/tasks/:id/attachments", (ctx) =>
-        asOwner(ctx, async (tx, o) => {
-          const t = await taskIn(tx, ctx.ws, ctx.params.id);
-          if (!t) return notFound("task");
-          const bytes = Buffer.from(ctx.input.data, "base64");
-          if (!bytes.length || bytes.length > 25 * 1024 * 1024) return refuse("bad_file", "a file is 1 byte to 25 MB");
-          return { id: await attach(w(tx, ctx.ws), t.id, { name: ctx.input.name, mime: ctx.input.mime, bytes, by: o.by }) };
-        })),
+    asOwner(ctx, async (tx, o) => {
+      const t = await taskIn(tx, ctx.ws, ctx.params.id);
+      if (!t) return notFound("task");
+      const bytes = Buffer.from(ctx.input.data, "base64");
+      if (!bytes.length || bytes.length > 25 * 1024 * 1024) return refuse("bad_file", "a file is 1 byte to 25 MB");
+      return { id: await attach(w(tx, ctx.ws), t.id, { name: ctx.input.name, mime: ctx.input.mime, bytes, by: o.by }) };
+    })),
     rawRoute({
       method: "GET",
       path: "/api/tasks/:id/attachments/:file",
@@ -332,19 +332,19 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
     }),
     // Only the schedule a task made for itself ends here; a module's routine is the module's to change (its settings).
     on("POST /api/tasks/:id/recurring/stop", (ctx) =>
-        asOwner(ctx, async (tx, o) => {
-          const t = await taskIn(tx, ctx.ws, ctx.params.id);
-          if (!t) return notFound("task");
-          return { stopped: t.schedule ? await stopRecurring(w(tx, ctx.ws), t.id, o.by) : false };
-        })),
+    asOwner(ctx, async (tx, o) => {
+      const t = await taskIn(tx, ctx.ws, ctx.params.id);
+      if (!t) return notFound("task");
+      return { stopped: t.schedule ? await stopRecurring(w(tx, ctx.ws), t.id, o.by) : false };
+    })),
     // `request` is made once per click and resent on a retry: createTask claims it as the task's effect key and makes its
     // own assignment enqueue, the only one, so a repeat returns the recorded task and enqueues nothing.
     on("POST /api/schedules/:id/run", (ctx) =>
-        asOwner(ctx, async (tx, o) => {
-          const sid = uuid(ctx.params.id);
-          const task = sid ? await runNow(w(tx, ctx.ws), sid, { request: ctx.input.request, by: o.by }) : undefined;
-          return task ? { task } : notFound("schedule");
-        })),
+    asOwner(ctx, async (tx, o) => {
+      const sid = uuid(ctx.params.id);
+      const task = sid ? await runNow(w(tx, ctx.ws), sid, { request: ctx.input.request, by: o.by }) : undefined;
+      return task ? { task } : notFound("schedule");
+    })),
   ];
 
   const decisionRoutes: AnyRoute[] = [
@@ -359,17 +359,17 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       return (await explainWrite(store, ctx.ws, id, { full: ctx.input.full === "true", ...(d.summary ? { summary: d.summary } : {}) })) ?? notFound("write");
     }),
     on("POST /api/decisions/:id/decide", async (ctx): Promise<unknown> => {
-        const id = uuid(ctx.params.id);
-        if (!id) return notFound("decision");
-        const user = ctx.user;
-        return store.tx((tx) => writes.decide(tx, ctx.ws, id, { digest: ctx.input.digest, decision: ctx.input.decision, by: { user }, via: ctx.via, ...(ctx.input.reason ? { reason: ctx.input.reason } : {}), ...(ctx.input.stale ? { stale: true } : {}) }));
-      }),
+      const id = uuid(ctx.params.id);
+      if (!id) return notFound("decision");
+      const user = ctx.user;
+      return store.tx((tx) => writes.decide(tx, ctx.ws, id, { digest: ctx.input.digest, decision: ctx.input.decision, by: { user }, via: ctx.via, ...(ctx.input.reason ? { reason: ctx.input.reason } : {}), ...(ctx.input.stale ? { stale: true } : {}) }));
+    }),
     on("POST /api/writes/:id/resolve", async (ctx): Promise<unknown> => {
-        const id = uuid(ctx.params.id);
-        if (!id) return notFound("write");
-        const user = ctx.user;
-        return store.tx((tx) => writes.resolveUnknown(tx, ctx.ws, id, ctx.input.outcome, { user }));
-      }),
+      const id = uuid(ctx.params.id);
+      if (!id) return notFound("write");
+      const user = ctx.user;
+      return store.tx((tx) => writes.resolveUnknown(tx, ctx.ws, id, ctx.input.outcome, { user }));
+    }),
   ];
 
   const registry = (ws: WorkspaceId) => ports.modules.registry(ws);
@@ -393,33 +393,33 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
     }),
     // A new chat with Aiden (or the named teammate), alongside its others: the owner's own words are its first message, and its answer the thread.
     on("POST /api/chats", (ctx) =>
-        asOwner(ctx, async (tx, o) => {
-          const agent = await teammate(tx, ctx.ws, ctx.input.agent);
-          if (!agent) return refuse("unknown_agent", "no such teammate");
-          const said = await startChat(w(tx, ctx.ws), agent, o.by, ctx.input.text, ctx.input.request);
-          if ("code" in said) return said;
-          return { identifier: await identifierOf(tx, ctx.ws, said.task), ...said };
-        })),
+    asOwner(ctx, async (tx, o) => {
+      const agent = await teammate(tx, ctx.ws, ctx.input.agent);
+      if (!agent) return refuse("unknown_agent", "no such teammate");
+      const said = await startChat(w(tx, ctx.ws), agent, o.by, ctx.input.text, ctx.input.request);
+      if ("code" in said) return said;
+      return { identifier: await identifierOf(tx, ctx.ws, said.task), ...said };
+    })),
     // Out of the active list once the chat is at rest, or back; anything said on it brings it back by itself.
     on("POST /api/chats/:id/settle", (ctx) =>
-        asOwner(ctx, async (tx, o) => {
-          const t = await taskIn(tx, ctx.ws, ctx.params.id);
-          return t ? settleChat(w(tx, ctx.ws), t.id, ctx.input.settled, o.by) : notFound("chat");
-        })),
+    asOwner(ctx, async (tx, o) => {
+      const t = await taskIn(tx, ctx.ws, ctx.params.id);
+      return t ? settleChat(w(tx, ctx.ws), t.id, ctx.input.settled, o.by) : notFound("chat");
+    })),
     // A message to a teammate is the owner's comment on that agent's chat task: the thread is the history. The first
     // message makes the chat (its creation input held, so the message's input starts the one run).
     on("POST /api/agents/:key/chat", (ctx) =>
-        asOwner(ctx, async (tx, o) => {
-          const agent = await teammate(tx, ctx.ws, ctx.params.key ?? "", false);
-          if (!agent) return notFound("agent");
-          const chat = await chatTask(w(tx, ctx.ws), agent, o.by);
-          if (!chat) return refuse("agent_off", "this teammate is turned off");
-          const t = await taskIn(tx, ctx.ws, chat);
-          if (!t) return notFound("chat");
-          // A resent send claims the same key, so it returns the message it already posted.
-          const key = ctx.input.request ? `chat:${t.id}:${ctx.input.request}` : undefined;
-          return { task: t.id, comment: await comment(w(tx, ctx.ws), t.id, { body: ctx.input.body, by: o.by, operator: ctx.via === "mcp", ...(key ? { effect: { key, item: key } } : {}) }) };
-        })),
+    asOwner(ctx, async (tx, o) => {
+      const agent = await teammate(tx, ctx.ws, ctx.params.key ?? "", false);
+      if (!agent) return notFound("agent");
+      const chat = await chatTask(w(tx, ctx.ws), agent, o.by);
+      if (!chat) return refuse("agent_off", "this teammate is turned off");
+      const t = await taskIn(tx, ctx.ws, chat);
+      if (!t) return notFound("chat");
+      // A resent send claims the same key, so it returns the message it already posted.
+      const key = ctx.input.request ? `chat:${t.id}:${ctx.input.request}` : undefined;
+      return { task: t.id, comment: await comment(w(tx, ctx.ws), t.id, { body: ctx.input.body, by: o.by, operator: ctx.via === "mcp", ...(key ? { effect: { key, item: key } } : {}) }) };
+    })),
     // The agent page's Memory block: what the agent's memory holds, read-only (its memory tools change it).
     on("GET /api/agents/:key/memory", async (ctx) => {
       return store.tx(async (tx) => {
@@ -430,10 +430,10 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       });
     }),
     on("GET /api/agents/:key/scorecard", async (ctx) =>
-        (await reading(ctx, async (tx, i) => {
-          const id = await teammate(tx, ctx.ws, ctx.params.key ?? "", false);
-          return id ? scorecard(tx, ctx.ws, id, { now: i.now, tz: i.tz }) : undefined;
-        })) ?? notFound("agent")),
+    (await reading(ctx, async (tx, i) => {
+      const id = await teammate(tx, ctx.ws, ctx.params.key ?? "", false);
+      return id ? scorecard(tx, ctx.ws, id, { now: i.now, tz: i.tz }) : undefined;
+    })) ?? notFound("agent")),
     // Pause and stop now: the pause is the owner's save of `enabled` (Undo resumes), then each running attempt is stopped.
     on("POST /api/agents/:key/stop", async (ctx) => {
       const id = await store.tx((tx) => teammate(tx, ctx.ws, ctx.params.key ?? "", false));
@@ -522,26 +522,26 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
     // The workspace row's lock (no key update, so it never blocks a task insert's key check) orders concurrent finishes: the first enqueues the after_setup runs, the rest find it done.
     // Without the runner nothing is marked, so a later finish with it still runs them.
     on("POST /api/get-started", (ctx) =>
-        asOwner(ctx, async (tx, o) => {
-          const runner = ports.afterSetup;
-          const { rows } = await tx.query("select onboarded_at from core.workspaces where id = $1 for no key update", [ctx.ws]);
-          if (rows[0]?.onboarded_at) return { ok: true as const };
-          await runner.runAfterSetup(tx, ctx.ws, o.by);
-          await tx.query("update core.workspaces set onboarded_at = $2 where id = $1", [ctx.ws, d.work.now()]);
-          return { ok: true as const };
-        })),
+    asOwner(ctx, async (tx, o) => {
+      const runner = ports.afterSetup;
+      const { rows } = await tx.query("select onboarded_at from core.workspaces where id = $1 for no key update", [ctx.ws]);
+      if (rows[0]?.onboarded_at) return { ok: true as const };
+      await runner.runAfterSetup(tx, ctx.ws, o.by);
+      await tx.query("update core.workspaces set onboarded_at = $2 where id = $1", [ctx.ws, d.work.now()]);
+      return { ok: true as const };
+    })),
     on("POST /api/get-started/skip", (ctx) => asOwner(ctx, (tx, o) => skipStep(w(tx, ctx.ws), o.user, ctx.input.step, ctx.input.skipped))),
     on("POST /api/get-started/tips", (ctx) => asOwner(ctx, (tx, o) => tips(w(tx, ctx.ws), o.user, ctx.input))),
     on("GET /api/refs", async (ctx) => {
-        // A reference is a prefix and this board's task number: an old link's prefix reads as this board's.
-        const wanted = [...new Set(ctx.input.ids.split(",").map((s) => s.trim()))].flatMap((id) => {
-          const n = /^[A-Za-z][A-Za-z0-9]{0,9}-(\d{1,7})$/.exec(id)?.[1];
-          return n ? [{ id, n: Number(n) }] : [];
-        }).slice(0, 100);
-        const { rows } = await store.pool.query("select number, status, title from core.tasks where workspace_id = $1 and number = any($2::bigint[])", [ctx.ws, wanted.map((w) => w.n)]);
-        const found = new Map(rows.map((r) => [Number(r.number), z.object({ status: z.enum(["open", "waiting_owner", "done", "cancelled"]), title: z.string() }).parse(r)]));
-        return Object.fromEntries(wanted.flatMap((w) => { const t = found.get(w.n); return t ? [[w.id, t]] : []; }));
-      }),
+      // A reference is a prefix and this board's task number: an old link's prefix reads as this board's.
+      const wanted = [...new Set(ctx.input.ids.split(",").map((s) => s.trim()))].flatMap((id) => {
+        const n = /^[A-Za-z][A-Za-z0-9]{0,9}-(\d{1,7})$/.exec(id)?.[1];
+        return n ? [{ id, n: Number(n) }] : [];
+      }).slice(0, 100);
+      const { rows } = await store.pool.query("select number, status, title from core.tasks where workspace_id = $1 and number = any($2::bigint[])", [ctx.ws, wanted.map((w) => w.n)]);
+      const found = new Map(rows.map((r) => [Number(r.number), z.object({ status: z.enum(["open", "waiting_owner", "done", "cancelled"]), title: z.string() }).parse(r)]));
+      return Object.fromEntries(wanted.flatMap((w) => { const t = found.get(w.n); return t ? [[w.id, t]] : []; }));
+    }),
     // Each call bills its query embedding under its own request id; without an embedder the answer is keyword-only.
     on("GET /api/search", async (ctx) => {
       const { q, limit, offset, filter } = ctx.input;
@@ -549,37 +549,37 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
     }),
     // Graduation's release proof: the owner's session only, for the release that runs (a candidate is proved where it runs).
     on("POST /api/box-proof", async (ctx) => {
-        const p = ports.boxProof;
-        if (ctx.input.release !== p.release) return refuse("wrong_release", `this server runs ${p.release}`);
-        const r = await p.ask();
-        return { release: p.release, notConfigured: r.notConfigured, routes: r.proofs.map(proofRow) };
-      }),
+      const p = ports.boxProof;
+      if (ctx.input.release !== p.release) return refuse("wrong_release", `this server runs ${p.release}`);
+      const r = await p.ask();
+      return { release: p.release, notConfigured: r.notConfigured, routes: r.proofs.map(proofRow) };
+    }),
     on("GET /api/box-proof", async (ctx) => {
-        const p = ports.boxProof;
-        if (ctx.input.release !== p.release) return refuse("wrong_release", `this server runs ${p.release}`);
-        return { release: p.release, notConfigured: false, routes: (await p.results()).map(proofRow) };
-      }),
+      const p = ports.boxProof;
+      if (ctx.input.release !== p.release) return refuse("wrong_release", `this server runs ${p.release}`);
+      return { release: p.release, notConfigured: false, routes: (await p.results()).map(proofRow) };
+    }),
     on("GET /api/models", async (ctx) => {
-        const c = ports.models.catalog();
-        if (c === "cold") return refuse("not_ready", "the model list isn't loaded yet; try again in a moment");
-        // Newest first (a list with no release time last, by id); a provider's missing field is null or false, not a guess.
-        const models = c.models
-          .map(({ created, context, name, tools, reasoning, ...price }) => ({ ...price, name: name ?? price.id, provider: providerLabel(price.id), family: familyOf(price.id), context: context ?? null, created: created === undefined ? null : new Date(created * 1000).toISOString(), tools: tools ?? false, reasoning: reasoning ?? false }))
-          .sort((a, b) => (b.created ?? "").localeCompare(a.created ?? "") || a.id.localeCompare(b.id));
-        return { provider: c.provider, models };
-      }),
+      const c = ports.models.catalog();
+      if (c === "cold") return refuse("not_ready", "the model list isn't loaded yet; try again in a moment");
+      // Newest first (a list with no release time last, by id); a provider's missing field is null or false, not a guess.
+      const models = c.models
+        .map(({ created, context, name, tools, reasoning, ...price }) => ({ ...price, name: name ?? price.id, provider: providerLabel(price.id), family: familyOf(price.id), context: context ?? null, created: created === undefined ? null : new Date(created * 1000).toISOString(), tools: tools ?? false, reasoning: reasoning ?? false }))
+        .sort((a, b) => (b.created ?? "").localeCompare(a.created ?? "") || a.id.localeCompare(b.id));
+      return { provider: c.provider, models };
+    }),
     on("GET /api/costs", (ctx) =>
-        reading(ctx, async (tx, i) => {
-          const win = costsWindow(i.now, ctx.input);
-          return "kind" in win ? win : costLedger(tx, ctx.ws, { ...win, now: i.now, limits: i.limits, tz: i.tz });
-        })),
+    reading(ctx, async (tx, i) => {
+      const win = costsWindow(i.now, ctx.input);
+      return "kind" in win ? win : costLedger(tx, ctx.ws, { ...win, now: i.now, limits: i.limits, tz: i.tz });
+    })),
     on("GET /api/costs/top", (ctx) =>
-        reading(ctx, async (tx, i) => {
-          const win = costsWindow(i.now, ctx.input);
-          if ("kind" in win) return win;
-          if (!ctx.input.agent === !ctx.input.model) return refuse("bad_focus", "name one agent or one model");
-          return costTop(tx, ctx.ws, { ...win, now: i.now, limits: i.limits, tz: i.tz, ...(ctx.input.agent ? { agent: ctx.input.agent } : {}), ...(ctx.input.model ? { model: ctx.input.model } : {}) });
-        })),
+    reading(ctx, async (tx, i) => {
+      const win = costsWindow(i.now, ctx.input);
+      if ("kind" in win) return win;
+      if (!ctx.input.agent === !ctx.input.model) return refuse("bad_focus", "name one agent or one model");
+      return costTop(tx, ctx.ws, { ...win, now: i.now, limits: i.limits, tz: i.tz, ...(ctx.input.agent ? { agent: ctx.input.agent } : {}), ...(ctx.input.model ? { model: ctx.input.model } : {}) });
+    })),
     on("GET /api/flow", async (ctx) => store.tx((tx) => flow(tx, ctx.ws, { since: new Date(d.work.now().getTime() - ctx.input.days * Day), now: d.work.now(), limit: ctx.input.limit, declared: declaredJourneys(registry(ctx.ws)?.modules.values() ?? []) }))),
     on("GET /api/attempts/:id", async (ctx) => {
       return (await store.tx((tx) => trace(tx, ctx.ws, ctx.params.id ?? ""))) ?? notFound("attempt");
@@ -590,21 +590,21 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
   const sources = ports.sources;
   const sourceRoutes: AnyRoute[] = [
     on("GET /api/why", async (ctx) => {
-        return { hits: await store.tx((tx) => sources.whyNot(tx, ctx.ws, ctx.input.q, { limit: ctx.input.limit })) };
-      }),
+      return { hits: await store.tx((tx) => sources.whyNot(tx, ctx.ws, ctx.input.q, { limit: ctx.input.limit })) };
+    }),
     // The owner check commits first: the resync calls the vendor, which never runs inside a transaction.
     on("POST /api/sources/:source/:account/:scope/resync", async (ctx) => {
-        const o = await asOwner(ctx, async () => ({ ok: true as const }));
-        if ("kind" in o) return o;
-        return (await sources.resync(ctx.ws, ctx.params.source ?? "", ctx.params.account ?? "", ctx.params.scope ?? "")) ?? { ok: true as const };
-      }),
+      const o = await asOwner(ctx, async () => ({ ok: true as const }));
+      if ("kind" in o) return o;
+      return (await sources.resync(ctx.ws, ctx.params.source ?? "", ctx.params.account ?? "", ctx.params.scope ?? "")) ?? { ok: true as const };
+    }),
     on("POST /api/subscriptions/:id/resync", (ctx) => asOwner(ctx, async (tx, o) => (await sources.resyncSubscription(tx, ctx.ws, ctx.params.id ?? "", o.by)) ?? { ok: true as const })),
     on("POST /api/subscriptions/:id/replay", async (ctx) => {
-        // The owner check commits first: a replay delivers the event in the consumer's own transactions.
-        const o = await asOwner(ctx, async (_tx, owner) => owner);
-        if ("kind" in o) return o;
-        return (await sources.replay(ctx.ws, ctx.params.id ?? "", BigInt(ctx.input.position), o.by)) ?? { ok: true as const };
-      }),
+      // The owner check commits first: a replay delivers the event in the consumer's own transactions.
+      const o = await asOwner(ctx, async (_tx, owner) => owner);
+      if ("kind" in o) return o;
+      return (await sources.replay(ctx.ws, ctx.params.id ?? "", BigInt(ctx.input.position), o.by)) ?? { ok: true as const };
+    }),
   ];
 
   return [...insight, ...taskRoutes, ...decisionRoutes, ...agentRoutes, ...sourceRoutes, ...settingsRoutes(d)];

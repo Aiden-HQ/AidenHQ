@@ -103,95 +103,95 @@ export function firstRunRoutes(d: FirstRunDeps): AnyRoute[] {
   const LINK = { setup_link_used: 410, invalid_credentials: 401, busy: 409 };
 
   const state = on("GET /v1/firstrun/state", ({ input }) =>
-      withToken(input.token, async (tx, t) => {
-        const o = await owner(tx);
-        if (foreign(o, t) && !(o && t.pending_user === null && !o.enrolled)) return USED;
-        // The first unfinished step: no account yet, an account without a confirmed authenticator, or one that only needs `finish`.
-        return { step: t.pending_user === null ? "account" : o?.enrolled ? "finish" : "totp", email: t.email, name: t.name };
-      }));
+  withToken(input.token, async (tx, t) => {
+    const o = await owner(tx);
+    if (foreign(o, t) && !(o && t.pending_user === null && !o.enrolled)) return USED;
+    // The first unfinished step: no account yet, an account without a confirmed authenticator, or one that only needs `finish`.
+    return { step: t.pending_user === null ? "account" : o?.enrolled ? "finish" : "totp", email: t.email, name: t.name };
+  }));
 
   const account = on("POST /v1/firstrun/account", async ({ input: b }) => {
-      const r = await withToken(b.token, async (tx, t, h) => {
-        const email = b.email.toLowerCase();
-        // A recovery link presented to the running kernel lifts the account's sign-in lockout (the CLI's own counters are another process's).
-        if (t.recovery) d.identity.liftLockout(email);
-        if (t.email && t.email !== email) return refuse("email_bound", `this setup link is for ${t.email}`);
-        const o = await owner(tx);
-        if (foreign(o, t) && !(o && t.pending_user === null && !o.enrolled)) return USED;
-        // A resumed account (a reload, a second tab, a crash after the owner was made): the password must verify.
-        const own = t.pending_user !== null ? o : o && !o.enrolled ? o : undefined;
-        if (own) {
-          if (own.email !== email) return WRONG;
-          const ok = await d.identity.checkPassword({ email, password: b.password });
-          if ("kind" in ok) return ok.code === "rate_limited" ? ok : WRONG;
-          if (t.pending_user === null) {
-            await tx.query("update core.setup_tokens set pending_user = $3 where workspace_id = $1 and hash = $2", [d.ws, h, own.id]);
-            d.after?.("pending");
-          }
-          return { enrolled: ok.enrolled };
+    const r = await withToken(b.token, async (tx, t, h) => {
+      const email = b.email.toLowerCase();
+      // A recovery link presented to the running kernel lifts the account's sign-in lockout (the CLI's own counters are another process's).
+      if (t.recovery) d.identity.liftLockout(email);
+      if (t.email && t.email !== email) return refuse("email_bound", `this setup link is for ${t.email}`);
+      const o = await owner(tx);
+      if (foreign(o, t) && !(o && t.pending_user === null && !o.enrolled)) return USED;
+      // A resumed account (a reload, a second tab, a crash after the owner was made): the password must verify.
+      const own = t.pending_user !== null ? o : o && !o.enrolled ? o : undefined;
+      if (own) {
+        if (own.email !== email) return WRONG;
+        const ok = await d.identity.checkPassword({ email, password: b.password });
+        if ("kind" in ok) return ok.code === "rate_limited" ? ok : WRONG;
+        if (t.pending_user === null) {
+          await tx.query("update core.setup_tokens set pending_user = $3 where workspace_id = $1 and hash = $2", [d.ws, h, own.id]);
+          d.after?.("pending");
         }
-        const made = await d.identity.signUp(d.ws, { email, name: b.name, password: b.password }, "owner");
-        if (typeof made !== "string") return made;
-        d.after?.("signUpOwner");
-        await tx.query("update core.setup_tokens set pending_user = $3 where workspace_id = $1 and hash = $2", [d.ws, h, made]);
-        d.after?.("pending");
-        return { enrolled: false };
-      });
-      return "kind" in r ? r : { ok: true as const, enrolled: r.enrolled };
+        return { enrolled: ok.enrolled };
+      }
+      const made = await d.identity.signUp(d.ws, { email, name: b.name, password: b.password }, "owner");
+      if (typeof made !== "string") return made;
+      d.after?.("signUpOwner");
+      await tx.query("update core.setup_tokens set pending_user = $3 where workspace_id = $1 and hash = $2", [d.ws, h, made]);
+      d.after?.("pending");
+      return { enrolled: false };
     });
+    return "kind" in r ? r : { ok: true as const, enrolled: r.enrolled };
+  });
 
   const totp = on("POST /v1/firstrun/totp", ({ input: b }) =>
-      withToken(b.token, async (tx, t) => {
-        const o = await owner(tx);
-        if (!o || o.id !== t.pending_user) return refuse("account_first", "make the account first");
-        const ok = await d.identity.checkPassword({ email: o.email, password: b.password });
-        if ("kind" in ok) return ok.code === "rate_limited" ? ok : WRONG;
-        // Already enrolled (a reload after the scan): the page goes straight to finish.
-        if (ok.enrolled) return { enrolled: true as const };
-        const e = await d.identity.enrollTotp({ email: o.email, password: b.password });
-        if ("kind" in e) return e;
-        d.after?.("enrollTotp");
-        return { enrolled: false as const, uri: e.uri };
-      }));
+  withToken(b.token, async (tx, t) => {
+    const o = await owner(tx);
+    if (!o || o.id !== t.pending_user) return refuse("account_first", "make the account first");
+    const ok = await d.identity.checkPassword({ email: o.email, password: b.password });
+    if ("kind" in ok) return ok.code === "rate_limited" ? ok : WRONG;
+    // Already enrolled (a reload after the scan): the page goes straight to finish.
+    if (ok.enrolled) return { enrolled: true as const };
+    const e = await d.identity.enrollTotp({ email: o.email, password: b.password });
+    if ("kind" in e) return e;
+    d.after?.("enrollTotp");
+    return { enrolled: false as const, uri: e.uri };
+  }));
 
   const finish = on("POST /v1/firstrun/finish", async ({ input: b }) => {
-      let cookie = "";
-      const r = await withToken(b.token, async (tx, t, h) => {
-        const o = await owner(tx);
-        if (!o || o.id !== t.pending_user) return refuse("account_first", "make the account first");
-        if (t.recovery) d.identity.liftLockout(o.email);
-        // The model key: kept when the owner already has one (a recovery needs none), checked with OpenRouter before the code is spent.
-        if (b.openrouter_key === undefined && d.vault.get("openrouter_key") === undefined) return refuse("key_needed", "paste your OpenRouter key");
-        if (b.openrouter_key !== undefined && d.verifyKey && !(await d.verifyKey(b.openrouter_key))) return refuse("key_rejected", "OpenRouter rejected that key: check it and try again");
-        // Sign-in first: it authenticates the caller, and its first success confirms the enrolment. A failure writes nothing.
-        const s = await d.identity.signIn({ email: o.email, password: b.password, totp: b.totp_code }, d.admit);
-        if ("kind" in s) return s.code === "rate_limited" || s.code === "oidc_only" ? s : WRONG;
-        d.after?.("signIn");
-        // The same path Settings uses: it saves the key and reports the connection, so the one key counts everywhere. An
-        // unreachable provider is not a refusal: the key is kept, the row reads `problem`, and first run still finishes.
-        if (b.openrouter_key !== undefined) {
-          const saved = await d.setKey(b.openrouter_key);
-          // A refused key spends nothing; an unreachable provider saved it as `problem`, so first run still finishes. A key
-          // not saved because a working one stays is told, not reported as done.
-          if ("kind" in saved && (saved.code === "key_rejected" || d.vault.get("openrouter_key") !== b.openrouter_key)) {
-            // The sign-in above already made a session; a refused key hands none out.
-            await d.identity.signOut(s.cookie);
-            return refuse(saved.code === "key_rejected" ? "key_rejected" : saved.code, saved.why);
-          }
+    let cookie = "";
+    const r = await withToken(b.token, async (tx, t, h) => {
+      const o = await owner(tx);
+      if (!o || o.id !== t.pending_user) return refuse("account_first", "make the account first");
+      if (t.recovery) d.identity.liftLockout(o.email);
+      // The model key: kept when the owner already has one (a recovery needs none), checked with OpenRouter before the code is spent.
+      if (b.openrouter_key === undefined && d.vault.get("openrouter_key") === undefined) return refuse("key_needed", "paste your OpenRouter key");
+      if (b.openrouter_key !== undefined && d.verifyKey && !(await d.verifyKey(b.openrouter_key))) return refuse("key_rejected", "OpenRouter rejected that key: check it and try again");
+      // Sign-in first: it authenticates the caller, and its first success confirms the enrolment. A failure writes nothing.
+      const s = await d.identity.signIn({ email: o.email, password: b.password, totp: b.totp_code }, d.admit);
+      if ("kind" in s) return s.code === "rate_limited" || s.code === "oidc_only" ? s : WRONG;
+      d.after?.("signIn");
+      // The same path Settings uses: it saves the key and reports the connection, so the one key counts everywhere. An
+      // unreachable provider is not a refusal: the key is kept, the row reads `problem`, and first run still finishes.
+      if (b.openrouter_key !== undefined) {
+        const saved = await d.setKey(b.openrouter_key);
+        // A refused key spends nothing; an unreachable provider saved it as `problem`, so first run still finishes. A key
+        // not saved because a working one stays is told, not reported as done.
+        if ("kind" in saved && (saved.code === "key_rejected" || d.vault.get("openrouter_key") !== b.openrouter_key)) {
+          // The sign-in above already made a session; a refused key hands none out.
+          await d.identity.signOut(s.cookie);
+          return refuse(saved.code === "key_rejected" ? "key_rejected" : saved.code, saved.why);
         }
-        // A key already in the vault (the installer seeded it, or an earlier run saved it) is recorded the same way, so Home's
-        // model fact reads it (a recovery changes no key, so it waits on no provider). It is the owner's working key: a provider that refuses or cannot be reached never blocks finishing.
-        else if (!t.recovery) {
-          const kept = d.vault.get("openrouter_key");
-          if (kept !== undefined) await d.setKey(kept);
-        }
-        d.after?.("vault");
-        await tx.query("update core.setup_tokens set consumed_at = now() where workspace_id = $1 and hash = $2", [d.ws, h]);
-        cookie = s.cookie;
-        return { ok: true as const };
-      });
-      return "kind" in r ? r : new WithCookies({ ok: true }, setCookies(cookie));
+      }
+      // A key already in the vault (the installer seeded it, or an earlier run saved it) is recorded the same way, so Home's
+      // model fact reads it (a recovery changes no key, so it waits on no provider). It is the owner's working key: a provider that refuses or cannot be reached never blocks finishing.
+      else if (!t.recovery) {
+        const kept = d.vault.get("openrouter_key");
+        if (kept !== undefined) await d.setKey(kept);
+      }
+      d.after?.("vault");
+      await tx.query("update core.setup_tokens set consumed_at = now() where workspace_id = $1 and hash = $2", [d.ws, h]);
+      cookie = s.cookie;
+      return { ok: true as const };
     });
+    return "kind" in r ? r : new WithCookies({ ok: true }, setCookies(cookie));
+  });
 
   return [state, account, totp, finish];
 }

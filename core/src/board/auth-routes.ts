@@ -86,16 +86,16 @@ export function authRoutes(d: AuthDeps): AnyRoute[] {
   const routes: AnyRoute[] = [
     // The committed policy, the one the doors read: the page offers the way in that is open.
     on("GET /api/sign-in", async ({ ws }) => {
-        const p = await d.store.tx((tx) => d.login(tx, ws));
-        return { login: p.oidc ? "oidc" : "password", issuer: p.oidc ? (p.issuer ?? null) : null };
-      }),
+      const p = await d.store.tx((tx) => d.login(tx, ws));
+      return { login: p.oidc ? "oidc" : "password", issuer: p.oidc ? (p.issuer ?? null) : null };
+    }),
     // Sign-in sets the session cookies, so a cross-site form (text/plain JSON) must not sign a browser in as someone else;
     // a client with no browser headers (a script) passes. Every refusal but a closed door or the rate limit is a wrong credential.
     on("POST /api/sign-in", async ({ ws, input }) => {
-        // An account of another workspace answers like a wrong password: this listener signs in its own workspace only.
-        const r = await d.identity.signIn(input, async (own) => (own !== ws ? WRONG : (await d.store.tx((tx) => d.login(tx, ws))).oidc ? OIDC_ONLY : undefined));
-        return "kind" in r ? r : new WithCookies({ ok: true }, setCookies(r.cookie));
-      }),
+      // An account of another workspace answers like a wrong password: this listener signs in its own workspace only.
+      const r = await d.identity.signIn(input, async (own) => (own !== ws ? WRONG : (await d.store.tx((tx) => d.login(tx, ws))).oidc ? OIDC_ONLY : undefined));
+      return "kind" in r ? r : new WithCookies({ ok: true }, setCookies(r.cookie));
+    }),
     // A new account's first authenticator (a member the owner added): the answer's otpauth URI goes into an
     // authenticator app, and the first sign-in with its code confirms it. Refused once one is confirmed, and limited as
     // sign-in is.
@@ -103,141 +103,141 @@ export function authRoutes(d: AuthDeps): AnyRoute[] {
     on("POST /api/sign-in/enroll", ({ ws, input }) => d.identity.enrollTotp(input, async (own) => (own !== ws ? WRONG : (await d.store.tx((tx) => d.login(tx, ws))).oidc ? OIDC_ONLY : undefined))),
     // The committed policy is read again, as for backup codes: a switch to OIDC closes this at once.
     on("POST /api/password", async ({ ws, user, input, req }) => {
-        const r = await d.identity.changePassword(req.headers.get("cookie") ?? "", user, input);
-        if ("kind" in r) return r.code === "weak_password" || r.code === "rate_limited" ? r : refuse("wrong_password", r.why);
-        // Better Auth owns the password change's transaction; the audit row follows its commit, as the change has taken effect.
-        const { rows } = await d.store.pool.query("select email from core.users where id = $1", [user]);
-        await audit(ws, user, { kind: "account.password_changed", target: z.string().parse(rows[0]?.email), detail: "Password changed" });
-        return new WithCookies({ ok: true }, setCookies(r.cookie));
-      }),
+      const r = await d.identity.changePassword(req.headers.get("cookie") ?? "", user, input);
+      if ("kind" in r) return r.code === "weak_password" || r.code === "rate_limited" ? r : refuse("wrong_password", r.why);
+      // Better Auth owns the password change's transaction; the audit row follows its commit, as the change has taken effect.
+      const { rows } = await d.store.pool.query("select email from core.users where id = $1", [user]);
+      await audit(ws, user, { kind: "account.password_changed", target: z.string().parse(rows[0]?.email), detail: "Password changed" });
+      return new WithCookies({ ok: true }, setCookies(r.cookie));
+    }),
     // The owner's recovery code (docs/design/master-key.md): a backup opens with it when the owner has no password. Shown once;
     // only a code typed back replaces the one that works.
     // A password owner's backups open with the password: the code is for an owner the identity provider signs in.
     on("POST /api/recovery-code", async ({ ws, user }) => ((await committedOidc(ws)) ? d.identity.offerRecovery(ws, user) : NO_RECOVERY)),
     on("POST /api/recovery-code/confirm", async ({ ws, user, input }) => {
-        if (!(await committedOidc(ws))) return NO_RECOVERY;
-        const r = await d.identity.confirmRecovery(ws, user, input.code);
-        if ("kind" in r) return r;
-        await audit(ws, user, { kind: "account.recovery_code", target: "recovery code", detail: "New recovery code saved" });
-        return r;
-      }),
+      if (!(await committedOidc(ws))) return NO_RECOVERY;
+      const r = await d.identity.confirmRecovery(ws, user, input.code);
+      if ("kind" in r) return r;
+      await audit(ws, user, { kind: "account.recovery_code", target: "recovery code", detail: "New recovery code saved" });
+      return r;
+    }),
     on("GET /api/people", async ({ ws, user }) => {
-        const { rows } = await d.store.pool.query("select id, email, name, role, disabled_at is not null as disabled, two_factor_enabled as enrolled from core.users where workspace_id = $1 order by role desc, created_at", [ws]);
-        return { people: rows };
-      }),
+      const { rows } = await d.store.pool.query("select id, email, name, role, disabled_at is not null as disabled, two_factor_enabled as enrolled from core.users where workspace_id = $1 order by role desc, created_at", [ws]);
+      return { people: rows };
+    }),
     // The board's session is the owner's (the gate admits no other role), so only the owner adds people.
     on("POST /api/people", async ({ ws, user, input }) => {
-        // A member signs in with a password and an authenticator, which `login: oidc` closes.
-        const id = await d.identity.signUp(ws, input, "member", undefined, async (tx) => {
-          await recordUserAction(tx, ws, user, { kind: "account.member_added", target: input.email.toLowerCase(), detail: "Member added" });
-        });
-        if (typeof id !== "string") return id;
-        return { id };
-      }),
+      // A member signs in with a password and an authenticator, which `login: oidc` closes.
+      const id = await d.identity.signUp(ws, input, "member", undefined, async (tx) => {
+        await recordUserAction(tx, ws, user, { kind: "account.member_added", target: input.email.toLowerCase(), detail: "Member added" });
+      });
+      if (typeof id !== "string") return id;
+      return { id };
+    }),
     // A member who lost their authenticator: their sessions end, the authenticator and backup codes go, and a sign-in lockout lifts.
     // They enrol again at the sign-in page with their password. (The owner's own recovery is a setup link from the host.)
     on("POST /api/people/:id/reset", async ({ ws, user, params }) => {
-        const id = z.uuid().safeParse(params.id);
-        if (!id.success) return refuse("not_found", "no such person");
-        const { rows } = await d.store.pool.query("select email, role from core.users where workspace_id = $1 and id = $2", [ws, id.data]);
-        if (!rows[0]) return refuse("not_found", "no such person");
-        if (rows[0].role === "owner") return refuse("forbidden", "the owner's authenticator is recovered with a setup link from the host");
-        const email = z.string().parse(rows[0].email);
-        await d.identity.resetAuthenticator(email, async (tx) => {
-          await recordUserAction(tx, ws, user, { kind: "account.authenticator_reset", target: email, detail: "Authenticator reset" });
-        });
-        d.identity.liftLockout(z.string().parse(rows[0].email));
-        return { ok: true as const };
-      }),
+      const id = z.uuid().safeParse(params.id);
+      if (!id.success) return refuse("not_found", "no such person");
+      const { rows } = await d.store.pool.query("select email, role from core.users where workspace_id = $1 and id = $2", [ws, id.data]);
+      if (!rows[0]) return refuse("not_found", "no such person");
+      if (rows[0].role === "owner") return refuse("forbidden", "the owner's authenticator is recovered with a setup link from the host");
+      const email = z.string().parse(rows[0].email);
+      await d.identity.resetAuthenticator(email, async (tx) => {
+        await recordUserAction(tx, ws, user, { kind: "account.authenticator_reset", target: email, detail: "Authenticator reset" });
+      });
+      d.identity.liftLockout(z.string().parse(rows[0].email));
+      return { ok: true as const };
+    }),
     // Owner only. A disabled account holds no session, device or pairing; the workspace's one owner can't be disabled.
     // (There is no role change: the workspace has exactly one owner, and handing that over needs its own design.)
     on("POST /api/people/:id", async ({ ws, user, params, input }) => {
-        const id = z.uuid().safeParse(params.id);
-        if (!id.success) return refuse("not_found", "no such person");
-        return d.store.tx(async (tx) => {
-          // The gate checked the caller before this transaction: lock and check again.
-          if (!(await tx.query("select 1 from core.users where workspace_id = $1 and id = $2 and role = 'owner' and disabled_at is null for update", [ws, user])).rowCount) return refuse("not_owner", "sign in as the owner");
-          const { rows } = await tx.query("select role, email from core.users where workspace_id = $1 and id = $2 for update", [ws, id.data]);
-          if (!rows[0]) return refuse("not_found", "no such person");
-          if (rows[0].role === "owner") return refuse("forbidden", "the owner can't be disabled");
-          await tx.query("update core.users set disabled_at = case when $3 then coalesce(disabled_at, now()) end, updated_at = now() where workspace_id = $1 and id = $2", [ws, id.data, input.disabled]);
-          const email = z.string().parse(rows[0].email);
-          await recordUserAction(tx, ws, user, { kind: input.disabled ? "account.disabled" : "account.enabled", target: email, detail: input.disabled ? "Turned off" : "Turned on" });
-          // Disabling ends what the account held, so re-enabling brings none of it back: a fresh sign-in or pairing.
-          if (input.disabled) await d.identity.revokeAll(tx, ws, UserId.parse(id.data));
-          return { ok: true as const };
-        });
-      }),
+      const id = z.uuid().safeParse(params.id);
+      if (!id.success) return refuse("not_found", "no such person");
+      return d.store.tx(async (tx) => {
+        // The gate checked the caller before this transaction: lock and check again.
+        if (!(await tx.query("select 1 from core.users where workspace_id = $1 and id = $2 and role = 'owner' and disabled_at is null for update", [ws, user])).rowCount) return refuse("not_owner", "sign in as the owner");
+        const { rows } = await tx.query("select role, email from core.users where workspace_id = $1 and id = $2 for update", [ws, id.data]);
+        if (!rows[0]) return refuse("not_found", "no such person");
+        if (rows[0].role === "owner") return refuse("forbidden", "the owner can't be disabled");
+        await tx.query("update core.users set disabled_at = case when $3 then coalesce(disabled_at, now()) end, updated_at = now() where workspace_id = $1 and id = $2", [ws, id.data, input.disabled]);
+        const email = z.string().parse(rows[0].email);
+        await recordUserAction(tx, ws, user, { kind: input.disabled ? "account.disabled" : "account.enabled", target: email, detail: input.disabled ? "Turned off" : "Turned on" });
+        // Disabling ends what the account held, so re-enabling brings none of it back: a fresh sign-in or pairing.
+        if (input.disabled) await d.identity.revokeAll(tx, ws, UserId.parse(id.data));
+        return { ok: true as const };
+      });
+    }),
     on("POST /api/invites", async ({ ws, user, input }) => {
-        const r = await d.identity.invite(ws, input.email);
-        if ("kind" in r) return r;
-        await audit(ws, user, { kind: "account.invited", target: input.email.toLowerCase(), detail: "Invitation link made" });
-        return { link: `${d.origin()}/#/invite/${r.code}`, expires: r.expires };
-      }),
+      const r = await d.identity.invite(ws, input.email);
+      if ("kind" in r) return r;
+      await audit(ws, user, { kind: "account.invited", target: input.email.toLowerCase(), detail: "Invitation link made" });
+      return { link: `${d.origin()}/#/invite/${r.code}`, expires: r.expires };
+    }),
     // A member who lost their password: the owner hands them a one-time link (it also replaces any older one).
     on("POST /api/people/:id/link", async ({ ws, user, params }) => {
-        const id = z.uuid().safeParse(params.id);
-        if (!id.success) return refuse("not_found", "no such person");
-        const { rows } = await d.store.pool.query("select email, role from core.users where workspace_id = $1 and id = $2", [ws, id.data]);
-        if (!rows[0]) return refuse("not_found", "no such person");
-        if (rows[0].role === "owner") return refuse("forbidden", "the owner's way back in is a setup link from the host");
-        const r = await d.identity.resetLink(ws, z.string().parse(rows[0].email));
-        if ("kind" in r) return r;
-        await audit(ws, user, { kind: "account.password_link", target: z.string().parse(rows[0].email), detail: "Password link made" });
-        return { link: `${d.origin()}/#/reset/${r.code}`, expires: r.expires };
-      }),
+      const id = z.uuid().safeParse(params.id);
+      if (!id.success) return refuse("not_found", "no such person");
+      const { rows } = await d.store.pool.query("select email, role from core.users where workspace_id = $1 and id = $2", [ws, id.data]);
+      if (!rows[0]) return refuse("not_found", "no such person");
+      if (rows[0].role === "owner") return refuse("forbidden", "the owner's way back in is a setup link from the host");
+      const r = await d.identity.resetLink(ws, z.string().parse(rows[0].email));
+      if ("kind" in r) return r;
+      await audit(ws, user, { kind: "account.password_link", target: z.string().parse(rows[0].email), detail: "Password link made" });
+      return { link: `${d.origin()}/#/reset/${r.code}`, expires: r.expires };
+    }),
     // The member's own page posts here, with no session: the signed code carries the workspace and the address.
     on("POST /api/password/reset", async ({ ws, input }) => {
-        return d.identity.acceptReset(ws, input.code, input.password);
-      }),
+      return d.identity.acceptReset(ws, input.code, input.password);
+    }),
     // The invited person's own page posts here, with no session: the signed code carries the workspace and the address.
     on("POST /api/invites/accept", async ({ ws, input }) => {
-        const id = await d.identity.acceptInvite(ws, input.code, input);
-        return typeof id === "string" ? { id } : id;
-      }),
+      const id = await d.identity.acceptInvite(ws, input.code, input);
+      return typeof id === "string" ? { id } : id;
+    }),
     // Any signed-in person ends their own session here, a member too (the session gate admits only the owner), with the
     // same check the gate makes on a mutation that it came from the board's own page.
     on("POST /api/sign-out", async ({ req }) => {
-        const cookie = req.headers.get("cookie") ?? "";
-        await d.identity.signOut(cookie);
-        return new WithCookies({ ok: true }, cleared(cookie));
-      }),
+      const cookie = req.headers.get("cookie") ?? "";
+      await d.identity.signOut(cookie);
+      return new WithCookies({ ok: true }, cleared(cookie));
+    }),
     on("GET /api/session", async ({ ws, user }) => {
-        const { rows } = await d.store.pool.query("select name, role from core.users where id = $1", [user]);
-        // Every session the core holds is ready: TOTP confirmed at sign-in, or the OIDC provider's second factor.
-        const oidc = oidcMode(ws);
-        return { user, name: rows[0]?.name, role: rows[0]?.role, ready: true, login: oidc ? "oidc" : "password", build: d.build ?? "", recoveryNeeded: oidc && (await d.identity.recoveryNeeded(ws, user)) };
-      }),
+      const { rows } = await d.store.pool.query("select name, role from core.users where id = $1", [user]);
+      // Every session the core holds is ready: TOTP confirmed at sign-in, or the OIDC provider's second factor.
+      const oidc = oidcMode(ws);
+      return { user, name: rows[0]?.name, role: rows[0]?.role, ready: true, login: oidc ? "oidc" : "password", build: d.build ?? "", recoveryNeeded: oidc && (await d.identity.recoveryNeeded(ws, user)) };
+    }),
     on("GET /api/sessions", async ({ user, req }) => ({ sessions: await d.identity.sessions(user, req.headers.get("cookie") ?? "") })),
     on("DELETE /api/sessions/:id", async ({ ws, user, params }) =>
-        (await d.identity.revokeSession(user, params.id ?? "", async (tx) => {
-          const { rows } = await tx.query("select email from core.users where id = $1", [user]);
-          await recordUserAction(tx, ws, user, { kind: "account.session_revoked", target: z.string().parse(rows[0]?.email), detail: "Session revoked" });
-        }))
-          ? { ok: true }
-          : refuse("not_found", "no such session")),
+  (await d.identity.revokeSession(user, params.id ?? "", async (tx) => {
+    const { rows } = await tx.query("select email from core.users where id = $1", [user]);
+    await recordUserAction(tx, ws, user, { kind: "account.session_revoked", target: z.string().parse(rows[0]?.email), detail: "Session revoked" });
+  }))
+    ? { ok: true }
+    : refuse("not_found", "no such session")),
     on("GET /api/mcp-clients", async ({ user }) => ({ clients: await d.identity.mcpClients(user) })),
     on("DELETE /api/mcp-clients/:id", async ({ ws, user, params }) =>
-        (await d.identity.revokeMcpClient(user, params.id ?? "", async (tx) => {
-          const { rows } = await tx.query("select email from core.users where id = $1", [user]);
-          await recordUserAction(tx, ws, user, { kind: "account.mcp_client_revoked", target: z.string().parse(rows[0]?.email), detail: "MCP client access revoked" });
-        }))
-          ? { ok: true }
-          : refuse("not_found", "no such MCP client")),
+  (await d.identity.revokeMcpClient(user, params.id ?? "", async (tx) => {
+    const { rows } = await tx.query("select email from core.users where id = $1", [user]);
+    await recordUserAction(tx, ws, user, { kind: "account.mcp_client_revoked", target: z.string().parse(rows[0]?.email), detail: "MCP client access revoked" });
+  }))
+    ? { ok: true }
+    : refuse("not_found", "no such MCP client")),
     on("POST /api/backup-codes", async ({ req, input }) => d.identity.backupCodes(req.headers.get("cookie") ?? "", input.password)),
     // A paired device's decision (a phone's Approve or Reject tap): held to the owner's Phone approvals setting, then
     // decided as that device on the digest it carried.
     on("POST /api/decisions/:id", async ({ ws, device, params, input }) =>
-        !z.uuid().safeParse(params.id).success
-          ? refuse("not_found", "no such decision")
-          : d.store.tx(async (tx) => {
-              const id = params.id ?? "";
-              // A push device's key decides only beneath the kernel's own words for this decision, never a look-alike another
-              // push drew (a decided one is refused by the decision itself: the write may have changed as it was sent).
-              const push = (await tx.query("select exists (select 1 from core.push_subscriptions p where p.workspace_id = $1 and p.device_id = $2) as push", [ws, device])).rows[0]?.push === true;
-              const catalog = d.catalog?.(ws) ?? catalogOf([]).catalog;
-              return tapDecision(tx, ws, { decide: d.writes.decide, covers: (t, call) => phoneDecides(t, ws, call, catalog) }, { id, digest: input.digest, decision: input.decision, by: { device }, via: "device", needShown: push, shown: input.shown, reason: input.reason, stale: input.stale });
-            })),
+!z.uuid().safeParse(params.id).success
+  ? refuse("not_found", "no such decision")
+  : d.store.tx(async (tx) => {
+      const id = params.id ?? "";
+      // A push device's key decides only beneath the kernel's own words for this decision, never a look-alike another
+      // push drew (a decided one is refused by the decision itself: the write may have changed as it was sent).
+      const push = (await tx.query("select exists (select 1 from core.push_subscriptions p where p.workspace_id = $1 and p.device_id = $2) as push", [ws, device])).rows[0]?.push === true;
+      const catalog = d.catalog?.(ws) ?? catalogOf([]).catalog;
+      return tapDecision(tx, ws, { decide: d.writes.decide, covers: (t, call) => phoneDecides(t, ws, call, catalog) }, { id, digest: input.digest, decision: input.decision, by: { device }, via: "device", needShown: push, shown: input.shown, reason: input.reason, stale: input.stale });
+    })),
 
     // The owner MCP's OAuth server. Client endpoints carry the client's own credentials and Better Auth's checks.
     {
