@@ -85,9 +85,9 @@ export const flowReads: Record<string, Read> = {
       `select (select count(*) from churn_counts) as n,
         coalesce((select sum(lines) from churn_counts where kind = 'added'), 0) as added,
         coalesce((select sum(lines) from churn_counts where kind = 'rewritten'), 0) as rewritten,
-        coalesce((select sum(lines) from churn_counts where kind = 'added' and merged_at <= now() - interval '30 days'), 0) as base,
+        coalesce((select sum(lines) from churn_counts where kind = 'added' and merged_at <= now() - interval '720 hours'), 0) as base,
         coalesce((select sum(w.lines) from churn_counts w where w.kind = 'rewritten' and coalesce(w.days, 0) <= 30
-          and exists (select 1 from churn_counts a where a.kind = 'added' and a.pr = w.pr and a.merged_at <= now() - interval '30 days')), 0) as re,
+          and exists (select 1 from churn_counts a where a.kind = 'added' and a.pr = w.pr and a.merged_at <= now() - interval '720 hours')), 0) as re,
         coalesce((select sum(l) from (select sum(lines) as l from churn_counts where kind = 'rewritten' group by pr having count(distinct coalesce(by_pr, '')) >= 3) h), 0) as hot`,
     );
     const r = rows[0];
@@ -131,19 +131,16 @@ async function churnMerge(repo: string, number: number, ctx: HostApi, gh: GitHub
     ...Object.entries(out.added).flatMap(([pr, lines]) => (lines && at.has(pr) ? [{ kind: "added" as const, pr, lines, merged_at: at.get(pr) ?? "" }] : [])),
     ...out.rewritten.flatMap((r) => (at.has(r.by_pr) ? [{ kind: "rewritten" as const, pr: r.pr, by_pr: r.by_pr, lines: r.lines, days: r.days, merged_at: at.get(r.by_pr) ?? "" }] : [])),
   ];
-  // The recount holds every kept PR's rows whole: one transaction drops the ones it no longer has (a late merge can move a removal from one PR to another)
-  // and puts the rest by key, touching only a row whose values changed (rows of PRs past the window stay).
-  const keyOf = (r: Counted) => (r.kind === "added" ? `added:${r.pr}` : `rewritten:${r.pr}:${r.by_pr}`);
+  // The recount holds every kept PR's rows whole, so they replace the stored ones in one transaction (rows of PRs past the window stay).
   await ctx.db.tx(async (q) => {
-    await q.query("delete from churn_counts where pr = any($1::text[]) and key <> all($2::text[])", [[...at.keys()], counted.map(keyOf)]);
+    await q.query("delete from churn_counts where pr = any($1::text[])", [[...at.keys()]]);
     for (let i = 0; i < counted.length; i += BATCH) {
       const rs = counted.slice(i, i + BATCH);
       await q.query(
         `insert into churn_counts (key, kind, pr, by_pr, lines, days, merged_at)
          select key, kind, pr, by_pr, lines, days, merged_at from unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::int[], $6::int[], $7::timestamptz[]) as t(key, kind, pr, by_pr, lines, days, merged_at)
-         on conflict (key) do update set lines = excluded.lines, days = excluded.days, merged_at = excluded.merged_at
-         where (churn_counts.lines, churn_counts.days, churn_counts.merged_at) is distinct from (excluded.lines, excluded.days, excluded.merged_at)`,
-        [rs.map(keyOf), rs.map((r) => r.kind), rs.map((r) => r.pr), rs.map((r) => r.by_pr ?? null), rs.map((r) => r.lines), rs.map((r) => r.days ?? null), rs.map((r) => r.merged_at)],
+         on conflict (key) do update set lines = excluded.lines, days = excluded.days, merged_at = excluded.merged_at`,
+        [rs.map((r) => (r.kind === "added" ? `added:${r.pr}` : `rewritten:${r.pr}:${r.by_pr}`)), rs.map((r) => r.kind), rs.map((r) => r.pr), rs.map((r) => r.by_pr ?? null), rs.map((r) => r.lines), rs.map((r) => r.days ?? null), rs.map((r) => r.merged_at)],
       );
     }
   });

@@ -14,7 +14,7 @@ const IMAGE_MAX = 5 * 1024 * 1024;
 const plain = (v: string) => v.replace(/[^\w ./-]/g, "_").slice(0, 60);
 
 const MIME: Record<string, string> = { md: "text/markdown", txt: "text/plain", csv: "text/csv", json: "application/json", html: "text/html", png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", pdf: "application/pdf", yaml: "application/yaml", yml: "application/yaml" };
-const TEXTUAL = /^(text\/|application\/(json|yaml|xml|x-yaml|toml|x-ndjson)\b|[^;]*\+(json|xml)\b)/i;
+const TEXTUAL = /^(text\/|application\/(json|yaml|xml|x-yaml|toml|x-ndjson|ndjson|jsonl|x-jsonl)\b|[^;]*\+(json|xml)\b)/i;
 const mimeOf = (name: string) => MIME[name.split(".").pop()?.toLowerCase() ?? ""] ?? "application/octet-stream";
 
 // One read of a text: pages end and start on whole characters, so an emoji is never split across two reads.
@@ -52,7 +52,7 @@ export const TASK_FILES = {
         if (IMAGE_TYPES.has(type)) return f.size > IMAGE_MAX ? { refused: `${plain(f.name)} is too large to view (over 5 MB)` } : { image: type, name: f.name };
         // A PDF is read through its extracted text (below, after the transaction).
         if (isPdf(f.mime, f.name) && f.bytes) return { pdf: f.name, bytes: f.bytes };
-        if (!f.bytes || (!TEXTUAL.test(f.mime) && !/\.(txt|md|csv|json|ndjson|ya?ml|toml|log|xml|html?)$/i.test(f.name))) return { refused: `${plain(f.name)} (${plain(f.mime)}) can't be read here: ask the user for a PDF, text or image version` };
+        if (!f.bytes || (!TEXTUAL.test(f.mime) && !/\.(txt|md|csv|json|ndjson|jsonl|ya?ml|toml|log|xml|html?)$/i.test(f.name))) return { refused: `${plain(f.name)} (${plain(f.mime)}) can't be read here: ask the user for a PDF, text or image version` };
         return { text: pageOf(f.name, f.bytes.toString("utf8"), p.offset) };
       });
       if (!("bytes" in found) || !found.bytes) return found;

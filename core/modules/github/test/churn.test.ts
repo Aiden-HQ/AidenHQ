@@ -86,7 +86,7 @@ test("a merge event only queues the PR; the tick counts it from the merge commit
   expect(reads).toBe(2);
 }, 120_000);
 
-test("a recount puts only the rows whose values changed", async () => {
+test("a recount of the same merge leaves the same rows", async () => {
   g = await pool("bare");
   const w = g;
   const merged_at = new Date(Date.now() - 86_400_000).toISOString();
@@ -103,10 +103,9 @@ test("a recount puts only the rows whose values changed", async () => {
   const merge = { kind: "pull_request.closed", body: { resource: "Acme/Api", data: { number: 1, merged: true } } };
   const tick = { kind: "github.tick", body: { name: "churn", slot: "x" } };
   await deliver([merge, tick]);
-  const keys = async () => (await w.h.db.owner.pool.query('select key, xmin::text as x from "mod_github".churn_counts order by key')).rows.map((r) => [r.key, r.x]);
+  const keys = async () => (await w.h.db.owner.pool.query('select key, lines from "mod_github".churn_counts order by key')).rows.map((r) => [r.key, r.lines]);
   const first = await keys();
   expect(first.length).toBe(1);
-  // The same merge counted again changes no value: the row is not rewritten.
   await deliver([merge, tick]);
   expect(await keys()).toEqual(first);
 }, 120_000);
