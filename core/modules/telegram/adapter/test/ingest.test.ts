@@ -5,6 +5,7 @@ import { excludedChats } from "../src/filter.js";
 import { createIngest } from "../src/ingest.js";
 import { openStore } from "../src/store.js";
 import { TdError } from "../src/td.js";
+import type * as Td from "../src/tdlib-types.js";
 import type { Update } from "../src/updates.js";
 import { FakeTd } from "./fake-td.js";
 import { ME, log, tmp } from "./helpers.js";
@@ -65,6 +66,19 @@ test("a conversation deleted for both sides is purged from the source, not only 
   const w = world();
   for (const id of [5, 6]) await w.emit({ _: "updateNewMessage", message: msg(id) });
   await w.ingest.purged(7);
+  expect(w.updates().at(-1)).toMatchObject({ kind: "purge", chat: { id: "7", type: "dm" } });
+  expect(w.store.db.prepare("select message_id, gone from msg where chat_id = 7 order by message_id").all()).toEqual([{ message_id: 5, gone: 1 }, { message_id: 6, gone: 1 }]);
+});
+
+test("a purge uses the chat captured before the delete, never a getChat after it", async () => {
+  const w = world();
+  for (const id of [5, 6]) await w.emit({ _: "updateNewMessage", message: msg(id) });
+  const before = await w.td.invoke<Td.chat>({ _: "getChat", chat_id: 7 });
+  // deleteChatHistory removed the chat from the list: TDLib no longer answers for it.
+  w.td.on("getChat", () => {
+    throw new TdError(400, "CHAT_NOT_FOUND");
+  });
+  await w.ingest.purged(7, before);
   expect(w.updates().at(-1)).toMatchObject({ kind: "purge", chat: { id: "7", type: "dm" } });
   expect(w.store.db.prepare("select message_id, gone from msg where chat_id = 7 order by message_id").all()).toEqual([{ message_id: 5, gone: 1 }, { message_id: 6, gone: 1 }]);
 });

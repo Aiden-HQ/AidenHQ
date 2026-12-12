@@ -63,9 +63,9 @@ const pacer = sendPacer(join(dataDir, "pacing.sqlite"), { capPerHour: 30, gapMs:
 const send = sender({
   td: auth.td, me: auth.me, excluded, confirmations: done, pacer, sends: store.sends, drafts: { get: (c) => store.getKv(`draft:${c}`) || undefined, set: (c, t) => store.setKv(`draft:${c}`, t) },
   // The delete reached Telegram: a purge failure leaves the stored text behind, but must not turn a delivered delete into an unknown one.
-  onChatDeleted: async (chatId) => {
+  onChatDeleted: async (chatId, chat) => {
     try {
-      await ingest?.purged(chatId);
+      await ingest?.purged(chatId, chat);
     } catch (err) {
       log.warn({ chat: chatId, err: String(err).slice(0, 300) }, "deleted chat not purged from the source");
     }

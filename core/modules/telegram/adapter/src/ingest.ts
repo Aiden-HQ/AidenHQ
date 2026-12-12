@@ -289,9 +289,13 @@ export function createIngest(o: { td: TdClient; store: Store; feed: Feed; me: ()
     async chatFacts(id: number): Promise<Chat> {
       return facts(await chatOf(id));
     },
-    /** A conversation this adapter deleted for both sides: TDLib reports deletes only for the messages it still holds, and its message database is off here, so the source is told to tombstone every message it stored for the chat. */
-    async purged(chatId: number): Promise<void> {
-      const c = await chatOf(chatId);
+    /**
+     * A conversation this adapter deleted for both sides: TDLib reports deletes only for the messages it still holds, and its message database is off
+     * here, so the source is told to tombstone every message it stored for the chat. `before` is the chat as TDLib answered it before
+     * `deleteChatHistory(remove_from_chat_list)`: asking again after the delete can no longer find it, so the purge never depends on that.
+     */
+    async purged(chatId: number, before?: Td.chat): Promise<void> {
+      const c = before ? fromTd(before) : await chatOf(chatId);
       if (!stored(c)) return;
       const chat = await facts(c);
       store.tx(() => (q.allGone.run(chatId), feed.push({ kind: "purge", chat })));
