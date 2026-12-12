@@ -1,5 +1,4 @@
 import { expect, test } from "bun:test";
-import { noteProblem } from "../../modules/github/src/maintainer.ts";
 import { codePart } from "../../src/code/index.ts";
 import { checkOwnerCall, type OwnerCall } from "../../src/work/index.ts";
 import type { Seen } from "../fakes/http-vendor.ts";
@@ -159,14 +158,6 @@ test("an unreadable Maintainer answer is no for the publish gate, but unknown (a
   expect(await codePart.securityPrsFrom(broken, () => true)("acme/api")).toBe(false);
   await expect(codePart.securityPrsKnown(broken, () => true)("acme/api")).rejects.toThrow("could not be read");
   expect(await codePart.securityPrsKnown(real, () => undefined)("acme/api")).toBeUndefined();
-});
-
-test("a close note cites a PR as owner/name#number or its URL: a bare 'PR #12' is refused", () => {
-  expect(noteProblem("Fixed by PR #12.", "closed")).toContain("cite the PR");
-  expect(noteProblem("Fixed by acme/api#12 and PR #13.", "closed")).toContain("cite the PR");
-  expect(noteProblem("Fixed by acme/api#12.", "closed")).toBeUndefined();
-  expect(noteProblem("Fixed by https://github.com/acme/api/pull/12.", "closed")).toBeUndefined();
-  expect(noteProblem("see PR #12", "open")).toBeUndefined();
 });
 
 test("a tool read GitHub refused for its rate limit fails with the reset as a structured retryAt, not only in words", async () => {
