@@ -2,11 +2,14 @@ import { expect, test } from "bun:test";
 import type { Executor, ToolResult } from "../../src/writes/index.ts";
 import { sharedWorld } from "../shared-world.ts";
 import { world } from "../fixture.ts";
+import { seedKernelModule } from "../../src/modhost/index.ts";
 
 // A box's write is one operation of its work item. A box that lost a reply, or a recovered execution, makes the same call again under
 // a new step key (its step names carry the box generation); it is the write already recorded, never a second send.
 const vendor: { calls: unknown[]; answer: () => Awaited<ReturnType<Executor["execute"]>> } = { calls: [], answer: () => ({ outcome: "delivered", result: { id: "m1" } }) };
-const executor: Executor = { execute: async (c) => (vendor.calls.push(c.args), vendor.answer()) };
+// `route.pick`: a test's own answer by connection (a routed send's legs answer differently).
+const route: { pick?: ((c: { connection: string }) => Awaited<ReturnType<Executor["execute"]>>) | undefined } = {};
+const executor: Executor = { execute: async (c) => (vendor.calls.push(c.args), route.pick ? route.pick(c) : vendor.answer()) };
 const fresh = sharedWorld(() => world({ executor }));
 
 async function rig(name: string, calls: { step: string; epoch: string; text: string }[]) {
@@ -107,4 +110,38 @@ test("a live write recorded before the operation table is carried across the upg
     { legacy: false, epoch: "0:box:2" },
     { legacy: true, epoch: "pre-upgrade" },
   ]);
+});
+
+test("a routed call made again in a later generation is answered by the second leg an earlier one sent, and the first never posts it", async () => {
+  const w = await fresh();
+  vendor.calls = [];
+  const agent = await w.agent(`route-${crypto.randomUUID().slice(0, 8)}`);
+  for (const [c, sends] of [["bot", { signs: null }], ["owner", { signs: null }], ["routed", { route: { first: "bot.send", then: "owner.send" } }]] as const) {
+    await w.q("insert into core.tools (workspace_id, connection, tool, access, sends) values ($1, $2, 'send', 'write', $3) on conflict (workspace_id, connection, tool) do update set sends = excluded.sends", [w.ws, c, JSON.stringify(sends)]);
+  }
+  await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'routed', 'send')", [w.ws, agent]);
+  // The bot can't reach the channel in the first generation, and can in the second.
+  let bot = 0;
+  vendor.answer = () => ({ outcome: "delivered", result: { id: "m1" } });
+  const routedExecutor = (c: { connection: string }) => (c.connection === "bot" && bot++ === 0 ? { outcome: "failed" as const, error: "not_in_channel", unreached: true as const } : vendor.answer());
+  const results: ToolResult[] = [];
+  w.bodies.set(agent, async (a) => {
+    for (const n of [1, 2, 3]) {
+      // The owner turns the second leg's connection off before the third generation: its earlier post still answers, and the bot stays quiet.
+      if (n === 3) {
+        await seedKernelModule(w.core.store, w.ws, "legs", ["owner"]);
+        await w.q("update core.connections set status = 'disabled' where workspace_id = $1 and name = 'owner'", [w.ws]);
+      }
+      results.push(await a.tool(`mcp:box:${n}:r1`, { connection: "routed", tool: "send", args: { text: "hello" }, detachDecision: true, epoch: `box:${n}` }));
+    }
+    return {};
+  });
+  route.pick = routedExecutor;
+  const task = await w.task(agent);
+  await w.settled(task);
+  route.pick = undefined;
+  await w.q("update core.connections set status = 'connected' where workspace_id = $1 and name = 'owner'", [w.ws]);
+  expect(results.slice(0, 2)).toEqual([{ kind: "ok", result: { id: "m1" } }, { kind: "ok", result: { id: "m1" } }]);
+  expect(results[2]).toMatchObject({ kind: "refused", code: "not_granted" });
+  expect((await w.q("select connection, state from core.writes where task_id = $1 order by created_at", [task])).map((r) => `${String(r.connection)}:${String(r.state)}`)).toEqual(["bot:failed", "owner:delivered"]);
 });

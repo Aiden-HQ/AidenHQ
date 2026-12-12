@@ -1548,6 +1548,24 @@
                     "detail"
                   ],
                   "additionalProperties": false
+                },
+                "route": {
+                  "type": "object",
+                  "properties": {
+                    "first": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "then": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "required": [
+                    "first",
+                    "then"
+                  ],
+                  "additionalProperties": false
                 }
               },
               "additionalProperties": false
@@ -1615,6 +1633,10 @@
                 "doc": {
                   "type": "string",
                   "minLength": 1
+                },
+                "reach": {
+                  "type": "boolean",
+                  "const": true
                 }
               },
               "required": [
@@ -4168,5 +4190,5 @@
     "description"
   ],
   "additionalProperties": false,
-  "title": "AidenHQ module manifest (module API 3.0.0)"
+  "title": "AidenHQ module manifest (module API 3.1.0)"
 }

@@ -84,7 +84,7 @@ test("every settings proposal a shipped page calls is a read", () => {
 // and its review is `ai` (a `${settings.*}` review resolves to ai or the owner's switch, never to none).
 const SENDS: Record<string, string[]> = {
   google: ["gmail_send"],
-  slack: ["slack_send_message", "slack_schedule_message"],
+  slack: ["slack_user.post", "slack_bot.slack_post"],
   telegram: ["telegram_send", "telegram_reply"],
   whatsapp: ["whatsapp_send", "whatsapp_reply"],
   microsoft: ["outlook_send"],
@@ -92,9 +92,10 @@ const SENDS: Record<string, string[]> = {
 
 test("every irreversible send is the AI reviewer's, none unreviewed", () => {
   for (const [module, sends] of Object.entries(SENDS)) {
-    const tools = Object.values(manifestOf(module).connections ?? {}).flatMap((c) => toolsOf(c));
+    // A send names its tool, or `<connection>.<tool>` where several connections hold a tool of that name.
+    const tools = Object.entries(manifestOf(module).connections ?? {}).flatMap(([name, c]) => toolsOf(c).map((t) => ({ ...t, ref: `${name}.${t.tool}` })));
     for (const send of sends) {
-      const t = tools.find((x) => x.tool === send);
+      const t = tools.find((x) => x.ref === send || x.tool === send);
       expect([module, send, t?.access]).toEqual([module, send, "destructive"]);
       expect([module, send, t?.review === "none"]).toEqual([module, send, false]);
     }

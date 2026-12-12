@@ -61,6 +61,8 @@ export default defineModule({
     } },
     expin: { pin_head: (a) => ({ requests: [{ method: "PUT", path: "/pin", body: a.omit ? { note: "x" } : { sha: a.head, note: "x" } }] }) },
     tgbot: { send_notice: (a) => ({ requests: [{ method: "POST", path: "/bot<token>/sendMessage", body: { chat_id: a.chat, text: a.text } }] }) },
+    exreach: { post: (a) => ({ requests: a.channel.startsWith("U") ? [{ method: "POST", path: "/conversations.open", body: { users: a.channel } }, { method: "POST", path: "/chat.postMessage", body: { channel: { $ref: "0#/channel/id" }, text: a.text } }] : [{ method: "POST", path: "/chat.postMessage", body: { channel: a.channel, text: a.text } }] }) },
+    exnone: { post: (a) => ({ requests: [{ method: "POST", path: "/chat.postMessage", body: { channel: a.channel, text: a.text } }] }) },
     expush: { push_notice: (a) => ({ webpush: { subscription: a.device, payload: { title: "Aiden", body: a.text }, urgency: "high", ttl_s: 60 } }) },
   },
 }, 30_000);
@@ -116,6 +118,20 @@ connections:
     tools: { write: [send_notice] }
     sends:
       send_notice: { none: "a notice to the owner's own chat", verify: { format: json, recipient: { arg: chat, at: /chat_id }, content: { arg: text, at: /text } } }
+  exreach:
+    transport: { kind: http, base: "${base}", auth: { kind: header, header: authorization, secret: token, prefix: "Bearer " } }
+    delivered: '"ok"\\s*:\\s*true'
+    no_effect:
+      - { status: [200], error: '"error"\\s*:\\s*"not_in_channel"', doc: "https://docs.slack.dev/reference/methods/chat.postMessage/#errors", reach: true }
+      - { status: [200], error: '"error"\\s*:\\s*"msg_too_long"', doc: "https://docs.slack.dev/reference/methods/chat.postMessage/#errors" }
+    tools: { write: [post] }
+    sends:
+      post: { signs: text, verify: { format: json, recipient: { arg: channel, at: /channel }, content: { arg: text, at: /text }, via: { route: POST /conversations\\.open, at: /users, answer: /channel/id } } }
+  exnone:
+    transport: { kind: http, base: "${base}", auth: { kind: header, header: authorization, secret: token, prefix: "Bearer " } }
+    tools: { write: [post] }
+    sends:
+      post: { signs: text, verify: { format: json, recipient: { arg: channel, at: /channel }, content: { arg: text, at: /text } } }
   expush:
     transport: { kind: http, base: "${base}", auth: { kind: none } }
     tools: { write: [push_notice] }
@@ -128,7 +144,7 @@ connections:
 
 // One world and one vendor for the file: each test starts from the vendor's default answer and an empty record, and
 // reads only its own tasks' writes.
-const CREDENTIALS: Record<string, Record<string, string>> = { "exhttp/default": { authorization: "Bearer http-token" }, "exmail/default": { authorization: "Bearer http-token" }, "expin/default": { authorization: "Bearer http-token" } };
+const CREDENTIALS: Record<string, Record<string, string>> = { "exreach/default": { authorization: "Bearer http-token" }, "exhttp/default": { authorization: "Bearer http-token" }, "exmail/default": { authorization: "Bearer http-token" }, "expin/default": { authorization: "Bearer http-token" } };
 let h: HostWorld;
 let vendor: Awaited<ReturnType<typeof fakeHttp>>;
 let agent: AgentId;
@@ -143,11 +159,11 @@ beforeAll(async () => {
     credentials: CREDENTIALS,
   });
   const w = h;
-  await w.q("update core.connections set status = 'connected' where workspace_id = $1 and name in ('exhttp', 'exmail', 'expush', 'expin')", [w.ws]);
+  await w.q("update core.connections set status = 'connected' where workspace_id = $1 and name in ('exhttp', 'exmail', 'expush', 'expin', 'exreach', 'exnone')", [w.ws]);
   await w.host.credentials.put("tgbot", "default", { access_token: TOKEN });
   await w.host.refresh();
   agent = await w.agent("mailer");
-  await w.db.owner.pool.query("insert into core.grants (workspace_id, agent_id, connection, tool) select $1, $2, c, t from (values ('exhttp','post_note'),('exhttp','share_sheet'),('exhttp','make_sheet'),('exhttp','steal'),('exhttp','echo_ref'),('exhttp','host_ref'),('exmail','send_mail'),('exmail','send_raw'),('exhttp','move_event'),('exhttp','drop_event'),('exhttp','share_quiet'),('exhttp','upload'),('exhttp','mark'),('exhttp','rsvp'),('exhttp','graph_mail'),('exhttp','scoped_post'),('exmail','hold_mail'),('tgbot','send_notice'),('expush','push_notice'),('expin','pin_head')) v(c, t)", [w.ws, agent]);
+  await w.db.owner.pool.query("insert into core.grants (workspace_id, agent_id, connection, tool) select $1, $2, c, t from (values ('exhttp','post_note'),('exhttp','share_sheet'),('exhttp','make_sheet'),('exhttp','steal'),('exhttp','echo_ref'),('exhttp','host_ref'),('exmail','send_mail'),('exmail','send_raw'),('exhttp','move_event'),('exhttp','drop_event'),('exhttp','share_quiet'),('exhttp','upload'),('exhttp','mark'),('exhttp','rsvp'),('exhttp','graph_mail'),('exhttp','scoped_post'),('exmail','hold_mail'),('tgbot','send_notice'),('expush','push_notice'),('expin','pin_head'),('exreach','post'),('exnone','post')) v(c, t)", [w.ws, agent]);
 }, 60_000);
 afterAll(async () => {
   await h?.close();
@@ -286,6 +302,26 @@ test("delivery is classified both ways: a documented no-effect rejection of the 
   expect(v.seen).toHaveLength(2);
   await w.core.writes.reconcileSends();
   expect(v.seen).toHaveLength(2);
+}, 30_000);
+
+test("a first request's reach refusal or a missing credential is failed and unreached; any other refusal, or one after a request took effect, is not", async () => {
+  const { w, v, agent } = await setup();
+  v.state.answer = (r) => {
+    const b = json(r.body) as { channel?: string; text?: string };
+    if (r.path.endsWith("/conversations.open")) return { status: 200, body: { ok: true, channel: { id: "D0DM" } } };
+    if (b.channel === "D0DM" || b.channel === "C0GONE") return { status: 200, body: { ok: false, error: "not_in_channel" } };
+    return { status: 200, body: { ok: false, error: "msg_too_long" } };
+  };
+  const post = async (connection: string, channel: string) => (await call(w, agent, { connection, tool: "post", args: { channel, text: "hi" } })).task;
+  const state = async (task: TaskId) => until("the write to settle", async () => {
+    const r = (await writesOf(w, task))[0];
+    return r && !["intent", "sending"].includes(String(r.state)) ? `${String(r.state)}:${String(r.unreached)}` : undefined;
+  });
+  expect(await state(await post("exreach", "C0GONE"))).toBe("failed:true");
+  expect(await state(await post("exreach", "C0LONG"))).toBe("failed:false");
+  // The DM was opened before the post was refused: something took effect, so the post is unknown, never retried elsewhere.
+  expect(await state(await post("exreach", "U0PERSON"))).toBe("unknown:false");
+  expect(await state(await post("exnone", "C0GONE"))).toBe("failed:true");
 }, 30_000);
 
 test("any 4xx to a write's first request is failed with the vendor's reason, except 408, 409 and 429, which may still land", async () => {

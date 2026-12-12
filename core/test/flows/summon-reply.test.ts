@@ -39,7 +39,8 @@ async function make(o: Opts = {}) {
       if (REACT_TOOLS.some(([conn, tool]) => conn === c.connection && tool === c.tool)) return { outcome: "delivered", result: { ok: true } };
       ctx.sent.push({ connection: c.connection, tool: c.tool, args: c.args });
       const channel = String(z.object({ conversation: z.string() }).safeParse(c.args).data?.conversation.split("|")[2] ?? "");
-      if (c.connection === "slack_bot" && ctx.o.botRefuses?.(channel)) return { outcome: "failed", error: "channel_not_found" };
+      // Slack's reach refusal as the executor classifies it (the bot's `no_effect` entry marked `reach`).
+      if (c.connection === "slack_bot" && ctx.o.botRefuses?.(channel)) return { outcome: "failed", error: "channel_not_found", unreached: true };
       const refused = ctx.o.fails?.(c.tool, c.args);
       if (refused) return { outcome: "failed", error: refused };
       return { outcome: "delivered", result: { ok: true, id: `sent-${ctx.sent.length}` } };

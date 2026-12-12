@@ -740,6 +740,27 @@ test("a saved grant list keeps its owner's decisions and still gets a tool the m
   expect(await grantsOf(x, "kit-bot")).toEqual(["kit.kit_list", "kit.kit_points"]);
 }, 60_000);
 
+test("a tool a revision stops declaring takes its grants with it, a saved one included, and the owner's other choices stand", async () => {
+  h = await world({ local: root({ kit }) });
+  const x = h;
+  const bot = await agentId(x, "kit-bot");
+  const subject: Subject = { kind: "grant", agent: bot, connection: "kit" };
+  const m = mod(x, "kit");
+  const kitConn = m.manifest.connections?.["kit"] ?? fail("no kit connection");
+  // The owner keeps the note tool and drops one read.
+  await ownerSave(x, subject, ["kit_list", "kit_note"]);
+  const rev = (await x.core.settings.read(x.ws, [subject]))[0]?.rev ?? 0;
+  const { kit_note: _gone, ...sends } = kitConn.sends;
+  const dropped = { ...m, manifest: { ...m.manifest, connections: { kit: { ...kitConn, tools: { ...kitConn.tools, write: [] }, sends } } } };
+  expect(await x.host.publish(dropped)).toEqual({ ok: true });
+  expect(await grantsOf(x, "kit-bot")).toEqual(["kit.kit_list"]);
+  // The subject moved, so a save made against the list before the retirement is refused as changed.
+  expect((await x.core.settings.read(x.ws, [subject]))[0]?.rev ?? 0).toBeGreaterThan(rev);
+  // The tool coming back starts ungranted for the owner's saved list.
+  expect(await x.host.publish(m)).toEqual({ ok: true });
+  expect(await grantsOf(x, "kit-bot")).toEqual(["kit.kit_list"]);
+}, 60_000);
+
 test("two modules claiming one name get the same winner at boot and turned on live: the more trusted tier, whatever the publish order", async () => {
   // Each pair is an official module and a local one that claim the same name; the official one requires the other, so the
   // local module publishes first.
