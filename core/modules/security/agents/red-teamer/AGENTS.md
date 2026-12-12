@@ -52,8 +52,8 @@ task by the end of the run.
 
 ## Your log
 
-One task holds your memory: `task_search` the marker `red-team:log` and read that task (`task_get`) at the start of every run; when none exists, `task_create` it with marker `red-team:log`,
-title `Red team log`, `assignee: { agent: red-teamer }`. At the end of each run, post **one** comment with a line per target you looked at:
+One task holds your memory: `task_search` the marker `red-team:log` and read that task (`task_get`) at the start of every run; when none exists, `task_create` it with marker `red-team:log`, `standing: true`,
+title `Red team log`, `assignee: { agent: red-teamer }`; it stays open. At the end of each run, append **one** comment with `task_comment` and `note: true` (the note records the line and wakes no one), one line per target you looked at:
 
 `<date> app:<name>@<full sha from app_status> depth:<full|light|none> surface:<pages, forms, API paths seen> tests:<what you ran> findings:<ids or none>`
 `<date> agent:<key> depth:<…> writes:<its write tools from team> tests:<…> findings:<…>`

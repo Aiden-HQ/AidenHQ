@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { refuse, WorkspaceId, type AttemptRef, type Refusal, FAILED, OPEN_TASK } from "../kinds/index.ts";
+import { refuse, WorkspaceId, type AttemptRef, type Refusal, FAILED, OPEN_TASK, STANDING } from "../kinds/index.ts";
 import { afterCommit, type Store, type Tx, lockSpendKey } from "../store/index.ts";
 import { held, holds, runOf } from "./held.ts";
 import { parseTotals, type MeterLimits, type SpendMeter, type Totals } from "./meter.ts";
@@ -164,8 +164,7 @@ async function reserve(store: Store, ref: AttemptRef, name: string, key: string,
   return out;
 }
 
-// SQL: a standing task (alias `t`): an agent's chat, or one a subscription feeds. Its cap counts per owner-day, not over its life.
-const STANDING = `(t.chat_agent is not null or exists (select 1 from core.subscriptions b where b.workspace_id = t.workspace_id and b.task_id = t.id))`;
+// SQL: a standing task (alias `t`): an agent's chat, one its agent marked standing, or one a subscription feeds. Its cap counts per owner-day, not over its life.
 // What a task has spent toward its cap: its settled spend and running calls since `since` (a standing task's day; null for its
 // whole life), and for a whole-life cap what retention pruned. `$1` is the workspace.
 const taskSpent = (task: string, since: string) => `((select coalesce(sum(${COUNTED}), 0) from core.spend s join core.attempts a on a.workspace_id = s.workspace_id and a.id = s.attempt_id
@@ -205,7 +204,7 @@ export async function openTaskSpend(tx: Tx, ws: WorkspaceId, o: { now: Date; tim
   const { rows } = await tx.query(
     `with d as (select date_trunc('day', $3::timestamptz at time zone $4) at time zone $4 as start),
      o as (
-       select t.id, case when ${STANDING}
+       select t.id, case when ${STANDING("t")}
          then d.start end as since
        from core.tasks t cross join d
        where t.workspace_id = $1 and ${OPEN_TASK("t")}),
@@ -613,7 +612,7 @@ export async function cappedTasks(tx: Tx, ws: WorkspaceId, o: { now: Date; timez
   const { rows } = await tx.query(
     // Room for what the refused call said it needs (its refusal names it) and for at least a step: a launch asks a cent and is sized to what is left.
     `with o as (
-       select t.id, p.agent_id, l.why, case when ${STANDING}
+       select t.id, p.agent_id, l.why, case when ${STANDING("t")}
          then date_trunc('day', $2::timestamptz at time zone $3) at time zone $3 end as since
        from core.tasks t join core.pending p on p.workspace_id = t.workspace_id and p.task_id = t.id
        join lateral (select a.state, a.why from core.attempts a where a.workspace_id = t.workspace_id and a.task_id = t.id order by a.started_at desc limit 1) l

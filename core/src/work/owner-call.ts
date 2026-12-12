@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { pagedSince, recordNotice } from "../events/index.ts";
-import { refuse, type AgentId, type AttemptId, type Refusal, type TaskId, type WorkspaceId, log } from "../kinds/index.ts";
+import { refuse, STANDING, type AgentId, type AttemptId, type Refusal, type TaskId, type WorkspaceId, log } from "../kinds/index.ts";
 import { taskSpentUsd, TASK_USD } from "../policy/index.ts";
 import { lockSigninPage, type Tx } from "../store/index.ts";
 
@@ -99,7 +99,7 @@ async function check(tx: Tx, ws: WorkspaceId, call: OwnerCall): Promise<Refusal 
     // The day and month limits are the core's to tell the owner about when reached; task_usd names the capped task, checked below.
     if (call.setting !== "task_usd") return notOwners(`the core tells the owner itself when ${call.setting} is reached; nothing to ask`);
     if (call.task === undefined) return refuse("task_required", "name the capped `task` (its number): raising task_usd matters only to a task that is at the cap");
-    const t = (await tx.query("select id, chat_agent is not null or exists (select 1 from core.subscriptions b where b.workspace_id = $1 and b.task_id = t.id) as standing from core.tasks t where workspace_id = $1 and number = $2", [ws, call.task])).rows[0];
+    const t = (await tx.query(`select id, ${STANDING("t")} as standing from core.tasks t where workspace_id = $1 and number = $2`, [ws, call.task])).rows[0];
     if (!t) return refuse("unknown_task", `no task #${call.task}`);
     // A chat's or a feed's cap is per owner-day, which this whole-life count doesn't read: its call stands.
     if (t.standing === true) return undefined;

@@ -1,4 +1,4 @@
-import { ARMED, OPEN_TASK, PARKED } from "../kinds/index.ts";
+import { ARMED, OPEN_TASK, PARKED, STANDING } from "../kinds/index.ts";
 
 
 // The one predicate for work left open with nothing armed (see unarmed.ts); its own file so the subscriber can recheck it under a lock.
@@ -29,7 +29,7 @@ export const unarmedSql = (ws: string, task: string | null, claimed: boolean, pa
   join lateral (select i.id, i.state, i.exec_gen from core.work_items i where i.workspace_id = t.workspace_id and i.agent_id = t.assignee_agent_id and i.task_id = t.id
                 order by i.ended_at desc nulls first, i.id desc limit 1) li on ${parked ? PARKED_NEWEST : "li.state = 'done'"}
   where t.workspace_id = ${ws} and ${task === null ? "true" : `t.id = ${task}`} and t.status = 'open' and t.chat_agent is null and t.merged_into is null
-    and not exists (select 1 from core.subscriptions s where s.workspace_id = t.workspace_id and s.task_id = t.id)
+    and not ${STANDING("t")}
     and not exists (select 1 from core.attempts x where x.workspace_id = t.workspace_id and x.task_id = t.id and x.state = 'running')
     and not exists (select 1 from core.pending p where p.workspace_id = t.workspace_id and p.task_id = t.id and p.agent_id = t.assignee_agent_id
                     and ${ARMED("p")})
@@ -39,5 +39,5 @@ export const unarmedSql = (ws: string, task: string | null, claimed: boolean, pa
                     left join core.agents ba on ba.workspace_id = bt.workspace_id and ba.id = bt.assignee_agent_id
                     where b.workspace_id = t.workspace_id and b.task_id = t.id and ${reachable("bt", "ba")})
     and not exists (select 1 from core.tasks c left join core.agents ca on ca.workspace_id = c.workspace_id and ca.id = c.assignee_agent_id
-                    where c.workspace_id = t.workspace_id and c.parent_id = t.id and ${reachable("c", "ca")})
+                    where c.workspace_id = t.workspace_id and c.parent_id = t.id and not ${STANDING("c")} and ${reachable("c", "ca")})
     and ${claimed ? "" : "not "}exists (select 1 from core.effects e where e.workspace_id = t.workspace_id and e.effect_key = 'failed:' || li.id)`;
