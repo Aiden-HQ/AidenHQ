@@ -382,7 +382,7 @@ export async function startCore(
     source: (n) => sourceList.get(n),
     loaded: () => [...sourceList.values()],
     // The state a scope waits on the owner with opens that connection's Connect dialog.
-    ...(origin ? { connectLink: (connection: string) => `${origin}/#/settings/connections?connect=${encodeURIComponent(connection)}` } : {}),
+    ...(origin ? { connectLink: (connection: string) => `${origin}/#/connections?connect=${encodeURIComponent(connection)}` } : {}),
   };
   // The settler's fleet operations and an agent's scope replay ride the `core` connection beside the settings tools; they act
   // once the engine is up, and the engine builds the work they act with.

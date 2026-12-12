@@ -297,7 +297,7 @@ describe("docs comment writes", () => {
       const why = out.outcome === "failed" ? out.error : "";
       expect(why).toContain("Full Drive access");
       expect(why).toContain(DRIVE);
-      expect(why).toContain(`${BOARD}/#/settings/connections?connect=${CONNECTION}`);
+      expect(why).toContain(`${BOARD}/#/connections?connect=${CONNECTION}`);
       expect(why).toContain("Docs AidenHQ created or uploaded work without it");
       expect(why).toContain("account work");
     }

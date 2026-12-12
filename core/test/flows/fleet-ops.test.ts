@@ -575,7 +575,7 @@ test("fleet_status names a routine whose schedule stopped, a paused routine, an 
   await w.q(
     `insert into core.source_scopes (workspace_id, source, account, scope, state, retire, live, live_since, history, history_days, every_ms, fails, last_error, next_at, auth)
      values ($1, 'slack', 'a1', 'archive', 'history', 'keep', '{}', now(), '{}', 7, 60000, 1, 'Bad credentials', now() + interval '30 minutes',
-             '{"cause":"expired","message":"Bad credentials","url":"https://board.example/#/settings/connections?connect=slack","fails":3,"walk":"history"}')`,
+             '{"cause":"expired","message":"Bad credentials","url":"https://board.example/#/connections?connect=slack","fails":3,"walk":"history"}')`,
     [w.ws],
   );
   await scope("a1", "users", "live", 0);
@@ -585,12 +585,12 @@ test("fleet_status names a routine whose schedule stopped, a paused routine, an 
   await w.q(
     `insert into core.source_scopes (workspace_id, source, account, scope, state, retire, live, live_since, history_days, every_ms, fails, last_error, next_at, auth)
      values ($1, 'slack', 'a1', 'dms', 'live', 'keep', '{}', now(), 0, 60000, 1, 'Bad credentials', now() + interval '1 minute',
-             '{"cause":"expired","message":"Bad credentials","url":"https://board.example/#/settings/connections?connect=slack","fails":1,"walk":"live"}')`,
+             '{"cause":"expired","message":"Bad credentials","url":"https://board.example/#/connections?connect=slack","fails":1,"walk":"live"}')`,
     [w.ws],
   );
   const s = await w.tx((x) => fleetStatus(x.tx, x.ws, new Date(Date.now() + 30 * 60_000)));
   expect(s.failing_sources.items.map((f) => `${f.account}/${f.scope} ${f.state} ${f.last_error ?? ""}`.trim())).toEqual(["a1/archive history Bad credentials", "a1/messages live 401 invalid_auth"]);
-  expect(s.failing_sources.items[0]?.auth).toMatchObject({ cause: "expired", url: "https://board.example/#/settings/connections?connect=slack" });
+  expect(s.failing_sources.items[0]?.auth).toMatchObject({ cause: "expired", url: "https://board.example/#/connections?connect=slack" });
   // A scope whose newest pass was a rate limit (not counted in `fails`) that has had no good poll since its account connected an hour ago:
   // a backfill that is not getting through.
   await w.q(

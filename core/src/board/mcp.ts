@@ -281,7 +281,7 @@ function boardTools(): OwnerTool[] {
           if ((t.status !== "needs_connect" && t.status !== "problem") || (t.optional && t.status === "needs_connect")) return [];
           const since = t.lastOkAt ?? undefined;
           const state = t.status === "problem" ? "not_working" : since ? "needs_reconnect" : "not_set_up";
-          return [{ connection: t.name, title: t.title, state, ...(t.view.why ? { problem: t.view.why } : {}), ...(since ? { since } : {}), link: `${c.origin}/#/settings/connections?connect=${encodeURIComponent(t.name)}` }];
+          return [{ connection: t.name, title: t.title, state, ...(t.view.why ? { problem: t.view.why } : {}), ...(since ? { since } : {}), link: `${c.origin}/#/connections?connect=${encodeURIComponent(t.name)}` }];
         });
         const connections = [...down.filter((d) => d.state !== "not_set_up"), ...down.filter((d) => d.state === "not_set_up")];
         const stopped = connections.filter((d) => d.state !== "not_set_up");
@@ -657,8 +657,8 @@ function boardTools(): OwnerTool[] {
         // Each connection's link opens its own Connect on Settings › Connections; the add link opens the Add connection form.
         const tiles = await connectionTiles(c);
         if (fail(tiles)) return tiles;
-        const rows = tiles.filter((t) => !a.module || t.holder === a.module).map((t) => ({ module: t.holder, connection: t.name, title: t.title, status: t.status, state: t.view.state, label: t.view.label, ...(t.view.why ? { problem: t.view.why } : {}), ...(t.lastOkAt ? { since: t.lastOkAt } : {}), link: `${c.origin}/#/settings/connections?connect=${encodeURIComponent(t.name)}` }));
-        return { text: rows.length ? `${rows.length} connections.` : "No connection for that.", data: { connections: rows, add_connection: `${c.origin}/#/settings/connections/add` } };
+        const rows = tiles.filter((t) => !a.module || t.holder === a.module).map((t) => ({ module: t.holder, connection: t.name, title: t.title, status: t.status, state: t.view.state, label: t.view.label, ...(t.view.why ? { problem: t.view.why } : {}), ...(t.lastOkAt ? { since: t.lastOkAt } : {}), link: `${c.origin}/#/connections?connect=${encodeURIComponent(t.name)}` }));
+        return { text: rows.length ? `${rows.length} connections.` : "No connection for that.", data: { connections: rows, add_connection: `${c.origin}/#/connections/add` } };
       },
     }),
     ownerTool({

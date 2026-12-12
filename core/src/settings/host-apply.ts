@@ -1,6 +1,6 @@
 import { Service } from "@aidenhq/core-sdk";
 import { z } from "zod";
-import { recordNotice } from "../events/index.ts";
+import { append, recordNotice } from "../events/index.ts";
 import { Actor, Authority, HostConfig, HostResult, WorkspaceId, errText, log } from "../kinds/index.ts";
 import { asEnv, connectedValue, doorService, KERNEL_DIGEST, moduleServices, SERVICE_CORE_SETTINGS } from "../modhost/index.ts";
 import { serialLane } from "../proc/index.ts";
@@ -38,8 +38,11 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
   const changesOf = async (tx: Tx, ws: WorkspaceId, id: string) =>
     (await tx.query("select subject_key, subject, after, rev from core.revision_changes where workspace_id = $1 and revision_id = $2", [ws, id])).rows.map((r) => ChangeRow.parse(r)).filter((c) => hostSubject(c.subject, ws, ports));
 
-  const mark = (tx: Tx, ws: WorkspaceId, id: string, state: "applied" | "superseded" | "failed", detail?: string) =>
-    tx.query("update core.revisions set host_state = $3, host_detail = $4 where workspace_id = $1 and id = $2 and host_state = 'pending'", [ws, id, state, detail ?? null]);
+  // A settled revision is told to the Board (`settings.applied`): the Settings page shows "applying" until it hears it.
+  const mark = async (tx: Tx, ws: WorkspaceId, id: string, state: "applied" | "superseded" | "failed", detail?: string) => {
+    const done = await tx.query("update core.revisions set host_state = $3, host_detail = $4 where workspace_id = $1 and id = $2 and host_state = 'pending'", [ws, id, state, detail ?? null]);
+    if (done.rowCount) await append(tx, ws, { source: "core", sourceId: `settings.applied:${id}`, kind: "settings.applied", actor: { kind: "system" }, body: { revision: id, state } });
+  };
 
   // The body for revision r: every host value as of r (its latest change at or before r), leaving out revisions whose
   // apply failed, so a newer revision is never pushed with an older failed value; nothing changed yet means the default.

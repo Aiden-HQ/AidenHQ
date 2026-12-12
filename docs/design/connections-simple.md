@@ -37,7 +37,7 @@ bot is never shared (a bot token is the app's one install in a workspace), so ad
    links come from it). Basic: user scopes for search and history, `pkce_enabled`, `is_mcp_enabled`; no secret anywhere.
    Advanced adds bot scopes, Socket Mode, DM and mention events and `/aiden`.
 5. **Google.** `google-workspace-mcp` with a Desktop client, loopback or paste-back, pasted on the board at
-   `#/setup/google`. The guide shows Internal vs External and the 7-day testing expiry before starting. Multi-account.
+   `#/connections/setup/google`. The guide shows Internal vs External and the 7-day testing expiry before starting. Multi-account.
 6. **GitHub.** One device sign-in. The token is the bearer to GitHub's official
    MCP, read-only (every tool outside the module's read list is refused), and the code host's: code reaches GitHub only through its
    reviewed push, PR and merge records, as the owner and labelled as AidenHQ (trailer and footer).

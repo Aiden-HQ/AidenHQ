@@ -30,10 +30,8 @@ Also `#/help`, `#/sign-in` and `#/consent` (no door).
 
 - **Teammates** live in their own namespace, `#/agents/t/<key>`, so no agent key can collide with a page name; `#/agents/all/<key>`
   is the agent's page (Overview, Activity, Handbook, Settings tabs).
-- **Redirects:** `MOVED` in `pages.tsx` rewrites, once with `replaceState`, the moved addresses agents, modules and handbooks
-  still link: `#/fleet/library`, `#/settings/connections[/add]`, `#/setup/<module>` and `#/c/<task>`. `#/t/`, `#/approvals/` and
-  `#/r/` never move. Add a row for each address a change moves while something still links it; the older board's and legacy's
-  addresses are retired.
+- **Retired addresses:** the board keeps no redirect table. An address no page claims is Home, so a change that moves an address
+  repoints everything that links it (the code that builds links, handbooks, skills, docs). `#/t/`, `#/approvals/` and `#/r/` never move.
 - Settings › Skills is the list of skills every agent gets (the setting `agent_skills_all`; the Library adds more); Settings › Modules is the Modules page.
 
 ## Talking to the kernel

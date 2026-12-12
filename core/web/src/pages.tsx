@@ -60,31 +60,6 @@ const splitQuery = (h: string): [string, string] => {
   return i < 0 ? [h, ""] : [h.slice(0, i), h.slice(i + 1)];
 };
 
-/**
- * The addresses this port moved that agents and modules still link (the path after `#/` → where it lives now), first match wins;
- * the query rides along. `#/t/`, `#/approvals/` and `#/r/` never move.
- */
-export const MOVED: { from: RegExp; to: (m: RegExpExecArray) => string }[] = [
-  { from: /^fleet\/library$/, to: () => "agents/library" },
-  { from: /^settings\/connections(\/add)?$/, to: (m) => `connections${m[1] ?? ""}` },
-  { from: /^setup\/([a-z0-9-]{1,63})$/, to: (m) => `connections/setup/${m[1]}` },
-  // A chat link an agent sends (#/c/<task>) opens that task.
-  { from: /^c\/([A-Za-z0-9-]{1,40})$/, to: (m) => `t/${m[1]}` },
-];
-
-/** Where a moved address (the hash after `#/`) lives now, or null when it hasn't moved. */
-export function movedTo(h: string): string | null {
-  const [path, query] = splitQuery(h);
-  for (const row of MOVED) {
-    const m = row.from.exec(path);
-    if (m) {
-      const to = row.to(m);
-      return `${to}${query ? `${to.includes("?") ? "&" : "?"}${query}` : ""}`;
-    }
-  }
-  return null;
-}
-
 type PageRow = Of<typeof C.PageRow>;
 /** What a page draws from: the page's route, and the frame's own state (the board's inventory, the phone, the pages modules serve). */
 type PageCtx = { page: Route; front: boolean; mobile: boolean; name?: string; timezone: string; tasks: TasksState; creating: boolean; created: () => void; pages: PageRow[] };
@@ -125,7 +100,8 @@ const Team = chunk(() => import("./Team"), (m) => m.TeamView);
 const Teammate = chunk(() => import("./Teammate"), (m) => m.TeammateView);
 const Hire = chunk(() => import("./Hire"), (m) => m.Hire);
 const Decisions = chunk(() => import("./Decisions"), (m) => m.DecisionsView);
-const Design = chunk(() => import("./Design"), (m) => m.DesignView);
+// #/design is the kit's catalogue for people building the board: only a dev build has it (the production bundle drops the page).
+const Design = import.meta.env.DEV ? chunk(() => import("./Design"), (m) => m.DesignView) : undefined;
 export const RunPage = chunk(() => import("./Run"), (m) => m.RunPage).View;
 
 const KEY = "[a-z0-9-]+";
@@ -310,7 +286,7 @@ const PAGES = [
     render: (c) => <SettingsView cat={c.page.kind === "settings" ? c.page.cat : null} />,
   },
   // #/design: the kit's catalogue has no section of its own.
-  { view: "design", match: exactly("design", { kind: "design" }), title: "Design", chunk: Design.load, render: () => <Design.View /> },
+  ...(Design ? [{ view: "design" as const, match: exactly("design", { kind: "design" as const }), title: "Design", chunk: Design.load, render: () => <Design.View /> }] : []),
   // Overlays keep the page under them; the rest replace the board.
   {
     // #/t/PEN-12 opens a task; #/t/PEN-12/PEN-15 opens it on the agent working in PEN-15.
@@ -345,14 +321,9 @@ export type View = Page["view"];
 /** A page with a place in the nav. */
 export type NavView = Extract<Page, { nav: object }>["view"];
 
-/** The route an address reads as; an address no page claims is Home. A moved address is rewritten to where it lives now. */
+/** The route an address reads as; an address no page claims is Home. */
 export function parseRoute(): Route {
-  let h = hashPath();
-  const moved = movedTo(h);
-  if (moved !== null) {
-    history.replaceState(null, "", `#/${moved}`);
-    h = hashPath();
-  }
+  const h = hashPath();
   const [path, query] = splitQuery(h);
   const params = new URLSearchParams(query);
   for (const row of ROWS) {
