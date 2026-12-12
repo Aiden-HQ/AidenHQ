@@ -8,7 +8,6 @@ export { codexPrompt, type CodexPromptOptions } from "./codex-prompt.ts";
 export type { Deploy, DeployPort, LinkedSaid, LinkedState, PageFetch, SetupGuide, SetupGuidePort, TaskSearch } from "./core-kit.ts";
 export { createLoop, type HostPorts } from "./loop.ts";
 export { TOOL_RESULT_MAX } from "../kinds/index.ts";
-export { startOfDay } from "../notify/index.ts";
 export { PAUSE_MS } from "./codex-body.ts";
 export { ACK, FAILED_REPLY, failedReply } from "./chat.ts";
 export { NO_REPLY } from "./parse.ts";

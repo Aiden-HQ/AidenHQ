@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { dayIn } from "../schedule/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 
 // The spend limits' running total, kept in the kernel's memory (ADR 0032, owner 2026-12-10: no lock and no scan per call; a
@@ -33,7 +34,6 @@ type Base = Totals & { date: string };
 type Admitted = { seq: number; date: string; usd: number };
 // `byDate`: `local` summed per owner-day, so a check adds up a month's days, not every amount.
 type State = { zone: string; base: Base; local: Admitted[]; byDate: Map<string, number>; from: number; tried: number; reconciling?: Promise<void> | undefined };
-const dateIn = (zone: string, at: number) => new Intl.DateTimeFormat("en-CA", { timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit" }).format(at);
 const zoneOf = (l: MeterLimits) => l.timezone ?? "UTC";
 
 export function spendMeter(store: Store, read: ReadTotals, o: { now?: () => number; log?: (msg: string, err: unknown) => void } = {}): SpendMeter {
@@ -48,7 +48,7 @@ export function spendMeter(store: Store, read: ReadTotals, o: { now?: () => numb
     const at = now();
     const from = seq;
     const t = await read(tx, l);
-    return { base: { ...t, date: dateIn(zoneOf(l), at) }, at, from };
+    return { base: { ...t, date: dayIn(zoneOf(l), at) }, at, from };
   };
   // A first read in the caller's transaction (no second connection), shared by every caller that arrives meanwhile.
   const load = (tx: Tx, l: MeterLimits): Promise<State> =>
@@ -76,7 +76,7 @@ export function spendMeter(store: Store, read: ReadTotals, o: { now?: () => numb
   // base + local for the owner's current day and month; `kick` starts a reconcile when one is due.
   const sum = (st: State, l: MeterLimits, kick: boolean): Totals => {
     const t = now();
-    const today = dateIn(st.zone, t);
+    const today = dayIn(st.zone, t);
     const month = today.slice(0, 7);
     const sameDay = st.base.date === today;
     const sameMonth = st.base.date.slice(0, 7) === month;
@@ -117,7 +117,7 @@ export function spendMeter(store: Store, read: ReadTotals, o: { now?: () => numb
     },
     add(usd) {
       if (!state || !Number.isFinite(usd) || usd === 0) return;
-      const date = dateIn(state.zone, now());
+      const date = dayIn(state.zone, now());
       state.local.push({ seq: seq++, date, usd });
       state.byDate.set(date, (state.byDate.get(date) ?? 0) + usd);
     },

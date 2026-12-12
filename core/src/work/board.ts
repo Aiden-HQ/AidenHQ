@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { maskOwnerText, TaskId, UserId, refuse, type Actor, type Refusal } from "../kinds/index.ts";
+import { dayIn, zoneOr } from "../schedule/index.ts";
 import { authorityFor, close, emit, type W } from "./tasks.ts";
 
 // What the Board keeps on a task and per user. Each entry validates under the task locks and returns a Refusal before
@@ -33,13 +34,7 @@ const isDay = (s: string) => z.iso.date().safeParse(s).success;
 // The owner's calendar day, as the Board reads it: the `timezone` setting, UTC when unset or unknown.
 async function ownerToday(w: W): Promise<string> {
   const { rows } = await w.tx.query("select value #>> '{}' as tz from core.settings where workspace_id = $1 and key = 'timezone'", [w.ws]);
-  const tz = z.string().catch("UTC").parse(rows[0]?.tz);
-  const fmt = (zone: string) => new Intl.DateTimeFormat("en-CA", { timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit" }).format(w.now());
-  try {
-    return fmt(tz);
-  } catch {
-    return fmt("UTC");
-  }
+  return dayIn(zoneOr(rows[0]?.tz), w.now());
 }
 
 async function lockTasks(w: W, ids: string[]) {

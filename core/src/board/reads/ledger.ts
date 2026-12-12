@@ -3,7 +3,7 @@ import type { WorkspaceId } from "../../kinds/index.ts";
 import type { Tx } from "../../store/index.ts";
 import type { CostLedger, CostTop } from "../contract.ts";
 import { isEnvelope, type Limits } from "../../policy/index.ts";
-import { validZone } from "../../settings/index.ts";
+import { zoneOr } from "../../schedule/index.ts";
 import { Day, iso, Num, taskRef } from "./common.ts";
 import { spendNow } from "./tasks.ts";
 
@@ -28,7 +28,7 @@ export async function costLedger(tx: Tx, ws: WorkspaceId, o: Window & { now: Dat
   const limits = o.limits ? await spendNow(tx, ws, o.limits, o.now) : null;
   // Days are cut from each row's time in the zone the daily cap resets in (UTC when none is named), as policy cuts them, so
   // the total and its cap agree and a zone change re-buckets past spend.
-  const zone = o.limits ? o.limits.timezone : validZone(o.tz) ? o.tz : "UTC";
+  const zone = o.limits ? o.limits.timezone : zoneOr(o.tz);
   await tx.query("select set_config('timezone', $1, true)", [zone ?? "UTC"]);
   // A day is its date in the owner's zone; an hour is the UTC hour it falls in, named by the instant it starts (so the two hours a clock change repeats stay two, and every slot is on one grid).
   const slot = bucket === "hour" ? (at: string) => `date_trunc('hour', ${at} at time zone 'UTC')` : (at: string) => `${at}::date`;
@@ -127,7 +127,7 @@ const TOP = 10;
 /** Where one agent's or one model's spend in the window went: split by model (an agent) or by agent (a model), its costliest tasks and runs, and what no task claims. */
 export async function costTop(tx: Tx, ws: WorkspaceId, o: Window & { now: Date; limits: Limits | undefined; tz: string; agent?: string; model?: string }): Promise<CostTop> {
   const { from, end } = windowOf(o);
-  const zone = o.limits ? o.limits.timezone : validZone(o.tz) ? o.tz : "UTC";
+  const zone = o.limits ? o.limits.timezone : zoneOr(o.tz);
   if (zone) await tx.query("select set_config('timezone', $1, true)", [zone]);
   const focus = o.agent ? { sql: "a.agent_id = $4::uuid", arg: o.agent } : { sql: "coalesce(s.model, 'unknown') = $4", arg: o.model ?? "" };
   const base = `from core.spend s left join core.attempts a on a.workspace_id = s.workspace_id and a.id = s.attempt_id left join core.agents g on g.workspace_id = a.workspace_id and g.id = a.agent_id left join core.tasks t on t.workspace_id = a.workspace_id and t.id = a.task_id where s.workspace_id = $1 and s.at >= $2 and s.at < $3 and s.status <> 'reserved' and not ${isEnvelope("s")} and ${focus.sql}`;

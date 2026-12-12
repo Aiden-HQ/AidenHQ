@@ -4,7 +4,7 @@ import { append } from "../events/index.ts";
 import { AgentId, AttemptId, Authority, onceEvery, TaskId, WorkspaceId, type Actor } from "../kinds/index.ts";
 import { lowest } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
-import { lastSlot, nextSlot } from "../schedule/index.ts";
+import { dayIn, lastSlot, nextSlot, zoneOr } from "../schedule/index.ts";
 import { end, parkUnclaimed } from "./attempt.ts";
 import { serialPass, singleFlight, steps, within } from "../proc/index.ts";
 import { retain, type InWs } from "./retention.ts";
@@ -45,8 +45,8 @@ async function render(w: W, t: z.infer<typeof Template>, at: Date, tz: string | 
   const keys = Object.keys(t.settings ?? {});
   const saved = keys.length ? new Map((await w.tx.query("select key, value from core.settings where workspace_id = $1 and key = any($2)", [w.ws, keys])).rows.map((r) => [String(r.key), r.value])) : new Map<string, unknown>();
   // A routine with no schedule line (its one-off runs) has no zone of its own: the install's time zone.
-  const zone = tz ?? z.string().catch("UTC").parse((await w.tx.query("select value from core.settings where workspace_id = $1 and key = 'timezone'", [w.ws])).rows[0]?.value);
-  const date = new Intl.DateTimeFormat("en-CA", { timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit" }).format(at);
+  const zone = tz ?? zoneOr((await w.tx.query("select value from core.settings where workspace_id = $1 and key = 'timezone'", [w.ws])).rows[0]?.value)
+  const date = dayIn(zone, at);
   return t.body.replace(/\{\{(date|timestamp)\}\}|\$\{settings\.([A-Za-z0-9_.-]+)\}/g, (whole, word: string | undefined, key: string | undefined) => {
     if (word === "date") return date;
     if (word === "timestamp") return at.toISOString();

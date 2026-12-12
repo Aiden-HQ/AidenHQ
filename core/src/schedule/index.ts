@@ -1,7 +1,5 @@
 import { Cron } from "croner";
-import { validZone } from "../kinds/index.ts";
-
-export { validZone };
+export { dayIn, ownerClock, startOfDay, validZone, zoneOr } from "./zone.ts";
 
 // One reading of a schedule for every caller (the loader, settings and the scheduler): a schedule is a five-field cron line
 // (or an alias such as @daily, so the minute stays the finest grain), its day fields matched as the board's matcher does

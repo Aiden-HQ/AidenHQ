@@ -6,6 +6,8 @@ import { append } from "../events/index.ts";
 import { errText, taskIdentifier, type WorkspaceId } from "../kinds/index.ts";
 import type { ModuleHost } from "../modhost/index.ts";
 import { singleFlight, within } from "../proc/index.ts";
+import { validZone } from "@aidenhq/core-sdk";
+import { dayIn } from "../schedule/index.ts";
 import type { Store } from "../store/index.ts";
 
 // Home's Today card: the owner's calendar, read through the module that declares `board.reads` `calendar_today` (google's own
@@ -15,16 +17,8 @@ import type { Store } from "../store/index.ts";
 // error. An open task whose words name an event's id is that event's prep.
 
 const ReadDecl = z.object({ id: z.string(), connection: z.string(), tool: z.string() });
-// A zone Intl knows and starts that are instants or dates: anything else hides the card instead of breaking Home's render.
-const zoneOk = (z: string) => {
-  try {
-    new Intl.DateTimeFormat("en", { timeZone: z });
-    return true;
-  } catch {
-    return false;
-  }
-};
-const Answer = z.object({ timezone: z.string().refine(zoneOk, "a time zone"), events: z.array(z.object({ id: z.string(), start: z.string().refine((v) => !Number.isNaN(Date.parse(v)), "an instant or a date"), title: z.string(), all_day: z.boolean(), url: z.string().optional() })) });
+// A zone Intl knows (a calendar may answer a fixed offset): anything else hides the card instead of breaking Home's render.
+const Answer = z.object({ timezone: z.string().refine(validZone, "a time zone"), events: z.array(z.object({ id: z.string(), start: z.string().refine((v) => !Number.isNaN(Date.parse(v)), "an instant or a date"), title: z.string(), all_day: z.boolean(), url: z.string().optional() })) });
 /** An instant written as local time in `zone` with its offset (`2026-12-09T09:30:00+04:00`); a date (an all-day event) stays as it is. Sources
  * answer in the offset of the calendar each event came from, so every start is rendered in the one zone the card names. */
 export function inZone(start: string, zone: string): string {
@@ -40,9 +34,6 @@ const TICK_MS = 60_000;
 const READ_MS = 60_000;
 type Day = z.infer<typeof Answer>;
 type Slot = { print: string; day?: Day; zone?: string; readAt?: Date; attemptAt?: Date; error?: string; shown: string; /** A read that outran the board's bound and has not ended: no second one starts beside it. */ pending?: Promise<unknown> };
-
-/** The calendar date `at` falls on in `zone`. */
-const dayOf = (at: Date, zone: string) => new Intl.DateTimeFormat("en-CA", { timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit" }).format(at);
 
 /**
  * Home's Today: the port Home reads and the pass that keeps its slot. `start` runs the pass every minute (and once now); a test
@@ -66,7 +57,7 @@ export function todayPort(store: Store, m: ModuleHost, now: () => number = Date.
   };
   /** What the card shows from a slot at `at`: events only for the day they were read for. */
   const view = (slot: Slot, at: Date) => {
-    const live = slot.day && slot.zone && slot.readAt && dayOf(slot.readAt, slot.zone) === dayOf(at, slot.zone) ? slot.day : undefined;
+    const live = slot.day && slot.zone && slot.readAt && dayIn(slot.zone, slot.readAt) === dayIn(slot.zone, at) ? slot.day : undefined;
     return { day: live, expired: slot.day !== undefined && live === undefined };
   };
   const signature = (slot: Slot, at: Date) => createHash("sha256").update(JSON.stringify([view(slot, at).day, slot.error ?? null, slot.readAt?.toISOString() ?? null])).digest("hex");
@@ -115,7 +106,7 @@ export function todayPort(store: Store, m: ModuleHost, now: () => number = Date.
         const day = Answer.safeParse(got.result);
         if (!day.success) slot.error = "the calendar's answer was not the day's events";
         // The tool chose its day when it began: an answer that crossed midnight in its own zone is for the day that ended, and is read again.
-        else if (dayOf(at, day.data.timezone) !== dayOf(done, day.data.timezone)) return void delete slot.attemptAt;
+        else if (dayIn(day.data.timezone, at) !== dayIn(day.data.timezone, done)) return void delete slot.attemptAt;
         else {
           slot.day = day.data;
           slot.zone = day.data.timezone;
