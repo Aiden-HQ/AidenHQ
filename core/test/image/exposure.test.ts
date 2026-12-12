@@ -1,11 +1,11 @@
 import { afterAll, expect, test } from "bun:test";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
-import { exec, renderCaddy, type Exposure } from "../../src/updater/index.ts";
+import { machine } from "../updater/wire-world.ts";
 
-// The board's proxy config as the updater generates it, on the release's own pinned Caddy, for every exposure mode of a minimal
+// The board's proxy config as the wired updater writes it (a host re-render beside a fake Docker), on the release's own pinned Caddy, for every exposure mode of a minimal
 // install (no optional modules, no module door, no trusted web service): Caddy accepts each file, and in every mode the loopback
 // site the updater probes (127.0.0.1:3121) reaches the kernel and 3130 the apps gate, so the pre-open held check sees the candidate
 // through the real proxy. The external hops (certificates, tailnet) are each install's own and are checked after open.
@@ -13,6 +13,7 @@ import { exec, renderCaddy, type Exposure } from "../../src/updater/index.ts";
 const pins = z.object({ images: z.record(z.string(), z.string()) }).parse(await Bun.file(new URL("../../release-pins.json", import.meta.url)).json());
 const CADDY = pins.images.caddy ?? "";
 const RELEASE = "core-2026.12.20";
+type Exposure = Parameters<ReturnType<typeof machine>["w"]["host"]["rerender"]>[0];
 const MODES: Record<string, Exposure> = {
   local: { mode: "local", lan: false },
   lan: { mode: "local", lan: true, ip: "192.168.1.20" },
@@ -23,20 +24,31 @@ const dir = mkdtempSync(join(tmpdir(), "ahq-exposure-"));
 const id = crypto.randomUUID().slice(0, 8);
 const network = `ahqexp${id}`;
 const started: string[] = [];
+const run = async (argv: string[]) => {
+  const p = Bun.spawn(argv, { stdout: "pipe", stderr: "pipe" });
+  const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
+  return { code, out, err };
+};
 const ok = async (argv: string[]) => {
-  const r = await exec(argv, { timeoutMs: 300_000 });
+  const r = await run(argv);
   if (r.code !== 0) throw new Error(`${argv.join(" ")} failed (${r.code}): ${(r.err || r.out).slice(0, 800)}`);
   return r.out;
 };
+// The Caddyfile the wired updater writes for an exposure.
+const caddyfile = async (e: Exposure) => {
+  const m = machine();
+  await m.w.host.rerender(e);
+  return readFileSync(join(m.paths.opt, "Caddyfile"), "utf8");
+};
 afterAll(async () => {
-  for (const c of started) await exec(["docker", "rm", "-f", c]);
-  await exec(["docker", "network", "rm", network]);
+  for (const c of started) await run(["docker", "rm", "-f", c]);
+  await run(["docker", "network", "rm", network]);
 });
 
 for (const [name, e] of Object.entries(MODES)) {
   test(`${name}: the generated Caddyfile is valid on the release's Caddy`, async () => {
     const file = join(dir, `${name}.Caddyfile`);
-    writeFileSync(file, renderCaddy(e));
+    writeFileSync(file, await caddyfile(e));
     await ok(["docker", "run", "--rm", "-v", `${file}:/etc/caddy/Caddyfile:ro`, CADDY, "caddy", "validate", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile"]);
   }, 300_000);
 }
@@ -57,7 +69,7 @@ test("the loopback board site reaches the held candidate and the apps gate throu
     started.push(c);
   }
   const board = join(dir, "board.Caddyfile");
-  writeFileSync(board, renderCaddy(MODES.local ?? { mode: "local", lan: false }));
+  writeFileSync(board, await caddyfile(MODES.local ?? { mode: "local", lan: false }));
   const c = `ahqexp-caddy-${id}`;
   await ok(["docker", "run", "-d", "--name", c, "--network", network, "-p", "127.0.0.1::3121", "-p", "127.0.0.1::3130", "-v", `${board}:/etc/caddy/Caddyfile:ro`, CADDY]);
   started.push(c);
