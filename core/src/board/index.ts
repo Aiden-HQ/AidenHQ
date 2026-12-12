@@ -10,6 +10,7 @@ export { AgentPage, Agents, Board, ModuleContents, Scorecard, SearchResult, Team
 export { appsOwnerTools } from "./apps-tools.ts";
 export { buildKit } from "./build-kit.ts";
 export { appAccessRoutes } from "./app-access.ts";
+export { accessRoutes } from "./access.ts";
 export { auditRoutes } from "./audit.ts";
 export { pushRoutes } from "./push.ts";
 export { reachRoutes } from "./reach.ts";

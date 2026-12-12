@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { base32 } from "@better-auth/utils/base32";
 import { createOTP } from "@better-auth/utils/otp";
-import { pushRoutes } from "../../src/board/index.ts";
+import { accessRoutes, pushRoutes } from "../../src/board/index.ts";
 import { boardHttp } from "../board-world.ts";
 import { settingsWorld } from "../settings-fixture.ts";
 import { until } from "../until.ts";
@@ -32,12 +32,12 @@ async function setup() {
     settingOf: (ws, k) => x.core.view.get(ws, k),
     login: (tx, ws) => x.core.settings.login(tx, ws),
     secret: (n) => `${n}-test-secret-0123456789abcdef0123456789`,
-    routes: pushRoutes({
+    routes: [...accessRoutes({ vault: { get: (n) => files.get(n), put: (n, v) => void files.set(n, v) } }), ...pushRoutes({
       store: x.core.store,
       devices: x.core.identity,
       vault: { get: (n) => files.get(n), put: (n, v) => void files.set(n, v) },
       notices: { ready: async () => [{ module: "slack", up: true }, { module: "channel-push", up: false }], test: async (m) => (tested.push(m), m === "slack" ? { sent: true } : { sent: false, off: true, reason: "it isn't connected yet" }) },
-    }),
+    })],
     listen: { port: 0, hostname: "127.0.0.1" },
   });
   cleanups.push(() => http.stop());
@@ -118,3 +118,22 @@ test("an enrolment whose session a revocation ends meanwhile issues no device", 
   }
   expect(await b.x.q("select 1 from core.devices")).toEqual([]);
 }, 60_000);
+
+// Built, not written out: a key-shaped literal in source reads as a leaked secret to the scanners.
+const ts = (kind: string, rest: string) => ["tskey", kind, rest].join("-");
+
+test("the owner keeps a tailnet auth key in the vault for the switch to the tailnet; the board only learns whether one is kept", async () => {
+  const b = await setup();
+  expect((await b.at("/api/access/tailnet-key")).status).toBe(401);
+  expect(await (await b.send("GET", "/api/access/tailnet-key")).json()).toEqual({ set: false });
+  // Something that is not a Tailscale key is refused and kept nowhere.
+  expect((await b.send("POST", "/api/access/tailnet-key", { key: "not-a-key" })).status).toBe(400);
+  expect(b.files.has("tailscale_authkey")).toBe(false);
+  expect((await b.send("POST", "/api/access/tailnet-key", { key: `  ${ts("auth", "kept0123456789")}  ` })).status).toBe(200);
+  expect(b.files.get("tailscale_authkey")).toBe(ts("auth", "kept0123456789"));
+  // An API token is no auth key: it is refused and the key kept stays.
+  expect((await b.send("POST", "/api/access/tailnet-key", { key: ts("api", "token0123456789") })).status).toBe(400);
+  expect(b.files.get("tailscale_authkey")).toBe(ts("auth", "kept0123456789"));
+  const state = await b.send("GET", "/api/access/tailnet-key");
+  expect(await state.json()).toEqual({ set: true });
+});

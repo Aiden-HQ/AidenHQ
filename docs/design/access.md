@@ -41,7 +41,7 @@ hosted instance). Every host change goes through the updater: the kernel only as
 config, cloudflared's, the firewall and the compose file (`core/src/updater/exposure.ts`). A new install takes `tailscale` on a
 tailnet, else `public` with a public IPv4 of its own, else `local`. A later switch to `tailscale` on a host not on a tailnet joins
 it with the vault secret `tailscale_authkey` when the vault holds one (through a root-only file, never argv), so it needs no shell on
-the host. A switch interrupted in the middle is put back at the updater's next start.
+the host; the owner sets that key on the Board (Settings, Board access, Tailnet key), which writes it to the vault and never shows it again. A switch interrupted in the middle is put back at the updater's next start.
 
 | Mode | Front door | Open on the public interface |
 |---|---|---|
