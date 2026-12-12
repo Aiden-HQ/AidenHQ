@@ -1,7 +1,7 @@
 // The launcher's Runtime on Kubernetes: each `session`, `check`, `job`, `claude` and `runner` box is a pod on the person's node
 // under gVisor, its binds subPaths of the `data` claim. The run-scoped credential file becomes the pod's own Secret, deleted with
 // it. A pod that stays Pending past PENDING_MS is deleted and reported ended with no exit code (a recoverable failure), so an
-// unschedulable box never holds a computer slot. Apps are Deployments (apps.ts); builds go to the platform's build broker
+// unschedulable box never holds a computer slot. Apps are Deployments (apps.ts); app images go to the platform's build broker
 // (builds.ts).
 import { chownSync, mkdirSync, readFileSync, statfsSync } from "node:fs";
 import { join } from "node:path";
@@ -13,7 +13,7 @@ import { podFor, runnerPod, volumeSubPath } from "./pods.ts";
 import { podName, RuntimeFailed, type AppStats, type Box, type Ended, type ExecStream, type LaunchInputs, type Placement, type Runtime } from "../../launcher/runtime.ts";
 import { startFile } from "../../launcher/runner.ts";
 import { kubeApps } from "./apps.ts";
-import { kubeAppBuilds, kubeRepoBuilds, type Broker } from "./builds.ts";
+import { kubeAppBuilds, type Broker } from "./builds.ts";
 import { registryDigest } from "./registry.ts";
 
 type KubeRuntimeOpts = {
@@ -30,7 +30,7 @@ type KubeRuntimeOpts = {
   /** How often `ended()` reads the box pods. */
   pollMs?: number;
   now?: () => number;
-  /** The platform's build broker; absent, app images and the `build` kind are refused. */
+  /** The platform's build broker; absent, app images are refused. */
   broker?: Broker;
   /** The registry lookups (tests answer them themselves). */
   fetch?: typeof fetch;
@@ -61,7 +61,6 @@ function boxOf(p: Obj): Box {
     gen: Number(a[LABEL.gen] ?? 0),
     kind: a[LABEL.kind] ?? "",
     deadline: a["aidenhq.deadline"] ? Number(a["aidenhq.deadline"]) : null,
-    tag: a["aidenhq.tag"] ?? null,
     config: a["aidenhq.config"] ?? null,
     image: a["aidenhq.image"] ?? null,
     service: a["aidenhq.service"] ?? null,
@@ -83,7 +82,6 @@ export function kubeRuntime(k: KubeClient, o: KubeRuntimeOpts): Runtime {
   const state = join(root, "launcher");
   const noBroker = { submit: async () => Promise.reject(new Error("this install has no build broker (the chart's builds.brokerUrl): images are not built here")), get: async () => Promise.reject(new Error("no build broker")) } satisfies Broker;
   const broker = o.broker ?? noBroker;
-  const repoBuilds = kubeRepoBuilds({ state, broker, registry: o.registry, now, ...(o.pollMs ? { pollMs: o.pollMs } : {}) });
   const appBuilds = kubeAppBuilds({ state, broker, ...(o.held ? { held: o.held } : {}), now, ...(o.pollMs ? { pollMs: o.pollMs } : {}) });
   // A box's pod: its own name, else (an app's box) its generation's pod.
   const podOfName = async (name: string) => ((await k.get("pods", podName(name))) ? podName(name) : await apps.podOf(name));
@@ -117,10 +115,9 @@ export function kubeRuntime(k: KubeClient, o: KubeRuntimeOpts): Runtime {
     async list(sandbox) {
       const sel = sandbox && labelValue(sandbox) !== null ? { ...boxes, [LABEL.sandbox]: sandbox } : boxes;
       const pods = (await k.list("pods", sel)).filter((p) => !sandbox || p.metadata.annotations?.[LABEL.sandbox] === sandbox).map(boxOf);
-      return [...pods, ...(await apps.boxes(sandbox)), ...repoBuilds.boxes(sandbox)];
+      return [...pods, ...(await apps.boxes(sandbox))];
     },
     async remove(name) {
-      if (repoBuilds.has(name)) return repoBuilds.remove(name);
       if (await apps.deployment(name)) return apps.remove(name);
       const pod = podName(name);
       await k.delete("pods", pod, { graceSeconds: 0 });
@@ -154,7 +151,6 @@ export function kubeRuntime(k: KubeClient, o: KubeRuntimeOpts): Runtime {
       };
     },
     async *logs(name, x) {
-      if (repoBuilds.has(name)) return yield repoBuilds.log(name);
       const pod = await podOfName(name);
       if (!pod) return;
       yield* k.logs(pod, { follow: x.follow, ...(x.since !== undefined ? { sinceSeconds: Math.max(1, Math.floor((now() - x.since) / 1000)) } : {}), ...(x.tail !== undefined ? { tailLines: x.tail } : {}) });
@@ -165,12 +161,6 @@ export function kubeRuntime(k: KubeClient, o: KubeRuntimeOpts): Runtime {
     resolveDigest: (ref) => registryDigest(ref, o.fetch),
     async *ended(signal) {
       while (!signal?.aborted) {
-        // A build that ended is a box that ended (its result names the pushed image).
-        for (const b of repoBuilds.boxes()) {
-          if (b.state !== "exited" || reported.has(`build:${b.name}`)) continue;
-          reported.add(`build:${b.name}`);
-          yield { name: b.name, id: b.id, gen: b.gen, kind: b.kind, exitCode: b.exitCode };
-        }
         for (const p of await k.list("pods", boxes)) {
           const pod = p.metadata.name;
           if (reported.has(pod)) continue;
@@ -201,13 +191,6 @@ export function kubeRuntime(k: KubeClient, o: KubeRuntimeOpts): Runtime {
     images: async () => [],
     apps,
     appBuilds,
-    builds: {
-      async start(id, gen, x) {
-        if (!o.broker) throw new RuntimeFailed("this install has no build broker (the chart's builds.brokerUrl): repo images are not built here");
-        if (await o.held?.()) throw new RuntimeFailed("the instance is held (paused, upgrading or offboarded): builds start once it resumes");
-        await repoBuilds.start(id, gen, x);
-      },
-    },
     runners: {
       async start(id, gen, spec, image) {
         if (await o.held?.()) throw new RuntimeFailed("the instance is held (paused, upgrading or offboarded): no runner starts until it resumes");

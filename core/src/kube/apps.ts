@@ -82,7 +82,7 @@ export function kubeApps(k: KubeClient, o: AppsOpts): Apps & { boxes(id?: string
       id: a[LABEL.sandbox] ?? "",
       gen: genOf(d),
       kind: "app",
-      deadline: null, tag: null, config: null, image: null, service: null,
+      deadline: null, config: null, image: null, service: null,
       // Scaled to zero: stopped (a kept generation). A pod still being scheduled or pulled is a start in progress.
       state: replicas > 0 ? "running" : "exited",
       exitCode: replicas > 0 ? null : (st?.state?.terminated?.exitCode ?? null),

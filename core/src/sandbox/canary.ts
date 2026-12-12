@@ -12,8 +12,8 @@ import { emitted, forwardModel, type BoxProvider, type GatewayDeps, type ModelRo
 // nothing about the release and is not one.
 
 type CanaryProblem = { model: string; provider: BoxProvider; route: ModelRoute; status: number; error: string };
-/** A review combo's engine and the harness a `skill:` combo runs under, as the code-review module exports it. */
-export type ReviewTarget = { engine: string; model: string; harness?: string | undefined; route: ModelRoute };
+/** A review combo's engine and model, as the code-review module exports it, and the route its engine calls. */
+export type ReviewTarget = { engine: string; model: string; route: ModelRoute };
 /** A model, the provider whose gateway path calls it and, for code review, the engine's route: agents' picks go through the provider in use, code review's through OpenRouter. */
 export type CanaryTarget = { model: string; provider: BoxProvider; engine?: string; route?: ModelRoute };
 /** `ok`: the targets whose probe the model answered with output (the recovery evidence for a model an earlier canary named). */

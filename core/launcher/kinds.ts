@@ -10,7 +10,7 @@ import { type AppService, type AppVolume, appRunId, containerName, LABEL, PLAN_L
 // container's own address on its network.
 // `imageVolumes`: the paths an app image declares as VOLUME, each kept as an anonymous volume of its service's own. `labels`:
 // more of the launcher's own on an app container (its start order, a one-shot's mark).
-export type Ctx = { state: string; runtime: string; network: string; boxUrl: string; user: string; now: number; envFile?: string; hosts?: string[]; baseDigest?: string; blankLabels?: string[]; ip?: string; imageVolumes?: string[]; labels?: Record<string, string> };
+export type Ctx = { state: string; runtime: string; network: string; boxUrl: string; user: string; now: number; envFile?: string; hosts?: string[]; blankLabels?: string[]; ip?: string; imageVolumes?: string[]; labels?: Record<string, string> };
 
 export const runDir = (state: string, id: string) => join(state, "runs", id);
 // One out folder per generation, made fresh by the launcher: a later generation never sees an earlier one's files.
@@ -38,23 +38,15 @@ export const composeVolume = (id: string, service: string, v: AppVolume) =>
 export const serviceContainer = (id: string, gen: number, service: string) => `${containerName(id, gen)}_${service}`;
 // A check's staged images, beside its context (an upload replaces `in/`) and removed with its containers.
 export const imagesDir = (state: string, id: string) => join(runDir(state, id), "images");
-// A build's base as an OCI layout (`docker save`), beside its context, and the digest of the manifest to build from.
-export const baseDir = (state: string, id: string) => join(runDir(state, id), "base");
-// That a build's image is in Docker: the launcher's own record, outside every folder a box mounts.
-export const loadedMarker = (state: string, id: string, gen: number) => join(runDir(state, id), "loaded", `g${gen}`);
 
-// Checks and builds carry no limits of their own on the wire.
+// Checks carry no limits of their own on the wire.
 const FIXED: Limits = { memoryMb: 6144, cpus: 2, pids: 1024 };
-const BUILD_USER = "1000:1000";
 // A job runs as nobody, small: it is one program, never a workspace.
 const JOB_USER = "65534:65534";
 const JOB_LIMITS: Limits = { memoryMb: 1024, cpus: 1, pids: 512 };
 // How long after its deadline a finished or killed job's container and folder are kept (the caller reads its answer first).
 export const JOB_KEEP_MS = 10 * 60_000;
 const JUDGE = /^[a-z0-9][a-z0-9._-]*$/;
-const BUILDER = /@sha256:[0-9a-f]{64}$/;
-// No comma: the tag is one `--output` option of buildctl.
-const TAG = /^[a-z0-9][a-z0-9._/-]*(:[A-Za-z0-9_.-]+)?$/;
 
 export class Refused extends Error {}
 
@@ -71,15 +63,15 @@ export const sessionSecrets = (token: string): Record<string, string> => ({ AIDE
 const bind = (source: string, target: string, readOnly = false): Bind => ({ source, target, readOnly });
 const named = (name: string, target: string, readOnly = false): NamedVolume => ({ name, target, readOnly });
 
-/** The box for one run, ported from legacy dockerRunArgs, jobMounts, checkMounts, buildRunArgs and claudeBoxArgs. */
+/** The box for one run, ported from legacy dockerRunArgs, jobMounts, checkMounts and claudeBoxArgs. */
 export function launchInputs(id: string, gen: number, spec: LaunchSpec, c: Ctx): LaunchInputs {
   const out = outDir(c.state, id, gen), inn = inDir(c.state, id), resolv = bind(join(c.state, "resolv.conf"), "/etc/resolv.conf", true);
-  // Every box: `--init`, the run's labels, no new privileges unless `hardened` is false.
-  const box = (l: Limits, o: { user?: string | null; network?: string; shm?: boolean; hardened?: boolean; extra?: Record<string, string> } = {}): LaunchInputs => ({
+  // Every box: `--init`, the run's labels, no new privileges.
+  const box = (l: Limits, o: { user?: string | null; network?: string; shm?: boolean; extra?: Record<string, string> } = {}): LaunchInputs => ({
     name: containerName(id, gen), image: "", env: {}, binds: [], volumes: [], tmpfs: [], network: o.network ?? c.network, hosts: [],
     labels: { [LABEL.sandbox]: id, [LABEL.gen]: String(gen), [LABEL.kind]: spec.kind, ...o.extra },
     user: o.user === undefined ? c.user : o.user, readOnly: false, command: [], entrypoint: null,
-    resources: { ...l, shm: o.shm !== false }, runtimeClass: c.runtime, securityOpts: o.hardened === false ? [] : ["no-new-privileges"], capDrop: [], capAdd: [],
+    resources: { ...l, shm: o.shm !== false }, runtimeClass: c.runtime, securityOpts: ["no-new-privileges"], capDrop: [], capAdd: [],
   });
 
   if (spec.kind === "session") {
@@ -117,26 +109,6 @@ export function launchInputs(id: string, gen: number, spec: LaunchSpec, c: Ctx):
       binds: [resolv, bind(join(inn, "ws"), "/workspace", spec.readOnly), bind(out, "/aidenhq-out"), ...(spec.judge ? [bind(join(inn, spec.judge), "/aidenhq-judge", true)] : []),
         ...(spec.images ? [bind(imagesDir(c.state, id), "/aidenhq-images", true)] : [])],
       entrypoint: [cmd ?? ""], command: rest,
-    };
-  }
-
-  if (spec.kind === "build") {
-    if (!BUILDER.test(spec.builder)) throw new Refused("builder must be an image pinned by digest");
-    if (!TAG.test(spec.tag)) throw new Refused(`tag "${spec.tag}" is not an image tag`);
-    // Rootless BuildKit needs SETUID/SETGID for newuidmap, so no-new-privileges stays off; no shm, socket or secret.
-    const b = box(FIXED, { user: BUILD_USER, shm: false, hardened: false, extra: { [EXTRA.deadline]: String(c.now + spec.timeoutMs), [EXTRA.tag]: spec.tag } });
-    return {
-      ...b, image: spec.builder, capDrop: ["ALL"], capAdd: ["SETUID", "SETGID"],
-      // Under runc (development and CI; installs run gVisor) rootless BuildKit needs its own user namespace, which Docker's
-      // default seccomp and AppArmor profiles refuse, and a /proc of its own, which masked paths refuse.
-      securityOpts: c.runtime === "runc" ? ["seccomp=unconfined", "apparmor=unconfined", "systempaths=unconfined"] : [],
-      binds: [resolv, bind(inn, "/ctx", true), bind(out, "/out"), ...(spec.base ? [bind(baseDir(c.state, id), "/base", true)] : [])],
-      entrypoint: ["buildctl-daemonless.sh"],
-      command: [
-        "build", "--frontend", "dockerfile.v0", "--local", "context=/ctx", "--local", "dockerfile=/ctx",
-        ...(spec.base && c.baseDigest ? ["--oci-layout", "base=/base", "--opt", `context:base=oci-layout://base@${c.baseDigest}`] : []),
-        "--output", `type=docker,name=${spec.tag},dest=/out/image.tar`, "--metadata-file", "/out/meta.json",
-      ],
     };
   }
 

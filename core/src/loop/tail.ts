@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { append } from "../events/index.ts";
 import { DIRECT_TOOLS, inputSchema, modelToolName, TOOL_RESULT_MAX, type WorkspaceId } from "../kinds/index.ts";
-import { suspends } from "../sandbox/index.ts";
+import { grantOnly } from "../sandbox/index.ts";
 import type { Tx } from "../store/index.ts";
 import { LEGACY_TOOLS } from "../tool-rows/index.ts";
 import { cap, fence, head } from "./fence.ts";
@@ -83,12 +83,12 @@ export async function toolUse(tx: Tx, ws: string, agent: string, at: Date): Prom
 /**
  * The offered tools a run reaches through its tail (by `<connection>.<tool>`). Every core tool is listed. Connection tools fill
  * what DIRECT_TOOLS leaves (less the tail tools' own slots when some are left over), ranked by the agent's own calls, then the
- * fleet's, then whether its definition names the tool, then by name. The coding tool is never listed to a box run, so it takes no
+ * fleet's, then whether its definition names the tool, then by name. A grant-only tool (`code.code_session`) is never listed, so it takes no
  * slot; a connection down now takes none either (its tools are left out of every read while it is, and reachable by name once back).
  */
 export async function tailOf(tools: readonly ToolView[], use: () => Promise<ReadonlyMap<string, { own: number; fleet: number }>>, declared: ReadonlySet<string>, offline: ReadonlySet<string>): Promise<Set<string>> {
   const down = tools.filter((t) => offline.has(t.connection)).map(key);
-  const live = tools.filter((t) => !suspends(t) && !offline.has(t.connection));
+  const live = tools.filter((t) => !grantOnly(t) && !offline.has(t.connection));
   const core = live.filter((t) => t.connection === "core").length;
   const ranked = live.filter((t) => t.connection !== "core");
   // With any tail (a down connection's tools included), the tail tools take their slots.

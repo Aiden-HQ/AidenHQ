@@ -44,7 +44,7 @@ tool is tagged read or write. `policy.authorize` is the one check before every t
 in the acting transaction. A write is a record in `core.writes` that the kernel's signed write executor sends
 ([ADR 0019](adr/0019-signed-write-executor.md)); a send carries its signature, appended in code.
 
-**Agent computers** ([ADR 0022](adr/0022-sandbox-launcher-and-coding-tool.md)). Every agent run, check and coding session runs
+**Agent computers** ([ADR 0022](adr/0022-sandbox-launcher-and-coding-tool.md)). Every agent run and check runs
 in its own gVisor container started by the launcher (`core/launcher/`), from one computer image (`core/image/`). A box holds
 only its own run token and its workspace; the kernel's gateway meters every model call. `core.sandboxes` is the only record
 of a box, and one reconciler drives the launcher toward it.
