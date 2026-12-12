@@ -2,7 +2,7 @@ import { z } from "zod";
 import { pagedSince, recordNotice } from "../events/index.ts";
 import { refuse, type AgentId, type AttemptId, type Refusal, type TaskId, type WorkspaceId } from "../kinds/index.ts";
 import { taskSpentUsd, TASK_USD } from "../policy/index.ts";
-import type { Tx } from "../store/index.ts";
+import { lockSigninPage, type Tx } from "../store/index.ts";
 
 // What reaches the owner from the fleet is only what the owner alone can do, named by type and checked against live state
 // here, never a model's judgement that a call "is theirs" (owner, 2026-12-09: "why do I need to be bothered vs fleet
@@ -141,7 +141,7 @@ async function check(tx: Tx, ws: WorkspaceId, call: OwnerCall): Promise<Refusal 
   // One page per outage: since it last worked (and within a day), a page from anyone about any connection signing in with the
   // same sign-in already waits on the owner. The lock makes the check and this call's record one step, serialised with the
   // upgrade check (which takes the same key): two producers never both find nothing and then both page.
-  await tx.query("select pg_advisory_xact_lock(hashtextextended($1, 0))", [signinPageKey(ws, c.signin)]);
+  await lockSigninPage(tx, signinPageKey(ws, c.signin));
   const since = new Date(Math.max(c.last_ok_at?.getTime() ?? 0, Date.now() - DAY_MS));
   const paged = await pagedSince(tx, ws, await signinSubjects(tx, ws, c.signin), since);
   return paged ? refuse("already_told", `the owner was paged at ${paged.toISOString()} that ${call.connection} needs them; it waits on them, so send nothing more about it`) : undefined;

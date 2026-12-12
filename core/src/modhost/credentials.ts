@@ -3,7 +3,7 @@ import { canonicalJson } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import { append } from "../events/index.ts";
 import type { WorkspaceId } from "../kinds/index.ts";
-import type { Store, Tx } from "../store/index.ts";
+import { lockCredentials, type Store, type Tx } from "../store/index.ts";
 import type { Credentials } from "./outbound.ts";
 import type { Vault } from "./moddb.ts";
 import { entryField, entryKeys, readModuleSecret } from "./module-secrets.ts";
@@ -64,8 +64,7 @@ const REFRESH_AHEAD_MS = 60_000;
 
 // Under the workspace, so two workspaces on one vault never share a token.
 export const connectionDir = (ws: WorkspaceId, connection: string) => `connections/${ws}/${connection}`;
-const lockKey = (ws: WorkspaceId, ...parts: string[]) => `core.credentials:${ws}:${parts.join("/")}`;
-const lock = (tx: Tx, key: string) => tx.query("select pg_advisory_xact_lock(hashtextextended($1, 0))", [key]);
+const flightKey = (ws: WorkspaceId, ...parts: string[]) => `${ws}:${parts.join("/")}`;
 const Row = z.object({ account: z.string(), is_default: z.boolean() });
 const ResumedRow = z.object({ name: z.string(), status: StatusRow.shape.status, problem: z.string().nullable(), unbound: z.boolean() });
 
@@ -187,7 +186,7 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
   // A token whose borrower fingerprint moved is restamped under the account lock, so a sign-in that landed meanwhile wins.
   const restampLocked = (connection: string, account: string): Promise<StoredToken | undefined> =>
     d.store.tx(async (tx) => {
-      await lock(tx, lockKey(d.ws, connection, account));
+      await lockCredentials(tx, d.ws, connection, account);
       const t = read(connection, account);
       if (!t) return undefined;
       const state = bindingState(connection, t);
@@ -259,14 +258,14 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
   // the file re-read under it, so a refresh never races another or overwrites a newer sign-in.
   const flights = new Map<string, Promise<StoredToken | undefined>>();
   const refreshOnce = (connection: string, account: string): Promise<StoredToken | undefined> => {
-    const key = lockKey(d.ws, connection, account);
+    const key = flightKey(d.ws, connection, account);
     const running = flights.get(key);
     if (running) return running;
     // The observation is the whole refresh: a refusal that lands after a newer sign-in or check changes nothing.
     const observedAt = Date.now();
     const p = d.store
       .tx(async (tx) => {
-        await lock(tx, key);
+        await lockCredentials(tx, d.ws, connection, account);
         const found = read(connection, account);
         if (!found) return undefined;
         const state = bindingState(connection, found);
@@ -387,8 +386,8 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
       const c = connOf(connection)?.decl;
       if (!c) throw new Error(`no loaded module serves ${connection}`);
       return d.store.tx(async (tx) => {
-        await lock(tx, lockKey(d.ws, connection));
-        await lock(tx, lockKey(d.ws, connection, account));
+        await lockCredentials(tx, d.ws, connection);
+        await lockCredentials(tx, d.ws, connection, account);
         if (still && !(await still(tx))) return false;
         const { rows } = await tx.query("select account, is_default from core.connection_accounts where workspace_id = $1 and connection = $2", [d.ws, connection]);
         const all = rows.map((r) => Row.parse(r));
@@ -464,8 +463,8 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
     async remove(borrower, account) {
       const connection = lender(borrower);
       return d.store.tx(async (tx) => {
-        await lock(tx, lockKey(d.ws, connection));
-        await lock(tx, lockKey(d.ws, connection, account));
+        await lockCredentials(tx, d.ws, connection);
+        await lockCredentials(tx, d.ws, connection, account);
         const held = read(connection, account);
         await tx.query("delete from core.connection_accounts where workspace_id = $1 and connection = $2 and account = $3", [d.ws, connection, account]);
         await d.vault.remove(tokenPath(connection, account));
@@ -482,7 +481,7 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
     async setDefault(borrower, account) {
       const connection = lender(borrower);
       return d.store.tx(async (tx) => {
-        await lock(tx, lockKey(d.ws, connection));
+        await lockCredentials(tx, d.ws, connection);
         const held = await tx.query("select 1 from core.connection_accounts where workspace_id = $1 and connection = $2 and account = $3", [d.ws, connection, account]);
         if (!held.rowCount) return false;
         // The one-default index is checked per row: the old default is cleared before the new one is set.

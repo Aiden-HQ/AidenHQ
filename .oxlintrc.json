@@ -19,6 +19,8 @@
     { "files": ["core/src/engine/**"], "rules": { "aidenhq/no-engine-sql": "off" } },
     { "files": ["core/src/**"], "rules": { "aidenhq/no-task-status-sql": "error" } },
     { "files": ["core/src/kinds/sql.ts"], "rules": { "aidenhq/no-task-status-sql": "off" } },
+    { "files": ["core/src/**"], "rules": { "aidenhq/no-advisory-key-sql": "error" } },
+    { "files": ["core/src/store/locks.ts"], "rules": { "aidenhq/no-advisory-key-sql": "off" } },
     { "files": ["core/src/**"], "rules": { "aidenhq/no-race-timeout": "error" } },
     // proc owns `within`; the updater is compiled on its own, and the apps, sandbox and kube loops adopt it separately.
     { "files": ["core/src/proc/**", "core/src/updater/**", "core/src/kube/**", "core/src/apps/**", "core/src/sandbox/**"], "rules": { "aidenhq/no-race-timeout": "off" } },

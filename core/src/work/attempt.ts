@@ -3,7 +3,7 @@ import { pacedUntil } from "@aidenhq/core-sdk/adapter";
 import { effectKey, handler, isEngineControl, waitName, type Handler, type StepCtx } from "../engine/index.ts";
 import { Actor, AgentId, askForm, AttemptId, type AttemptRef, Authority, errText, Input, type Refusal, TaskId, type WorkspaceId, ownerSaid, OWNER_AUTHOR_SQL, OPEN_TASK } from "../kinds/index.ts";
 import { admit, boxHolds, holds, holdsUnderTaskLock, lowest, PolicyRefused, type ModelAttempt, type ModelStep } from "../policy/index.ts";
-import type { Store, Tx } from "../store/index.ts";
+import { lockNumbering, type Store, type Tx } from "../store/index.ts";
 import { plan, type Priority } from "./board.ts";
 import type { Recovery } from "./decide.ts";
 import type { ToolAttempt, ToolResult, ToolStep } from "../writes/index.ts";
@@ -13,7 +13,7 @@ import { lockHead, recordNotice } from "../events/index.ts";
 import { spendLimitNotice } from "./owner-call.ts";
 import { episodeKey } from "./unarmed-sql.ts";
 import { reportEpisode } from "./unarmed.ts";
-import {applyPending, applyTask, ATTEMPT_CONTRACT, AttemptInput, assign, cancelRun, close, comment, createTask, filingKey, lockNumbering, priorFiling, emit, enqueue, lockQuestions, remind, wake, notice, RequesterRow, saidOn, startsWork, tellRequester, requestUnarmed, waitOn, type NewTask, UNARMED, type W, type WorkDeps} from "./tasks.ts";
+import {applyPending, applyTask, ATTEMPT_CONTRACT, AttemptInput, assign, cancelRun, close, comment, createTask, filingKey, priorFiling, emit, enqueue, lockQuestions, remind, wake, notice, RequesterRow, saidOn, startsWork, tellRequester, requestUnarmed, waitOn, type NewTask, UNARMED, type W, type WorkDeps} from "./tasks.ts";
 import { claimEffect, recordEffect } from "../engine/index.ts";
 
 export type AttemptCtx = {

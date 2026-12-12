@@ -1,6 +1,7 @@
 import { TaskId, OPEN_TASK } from "../kinds/index.ts";
 import { close, createTask, type W } from "../work/index.ts";
 import { ownerId } from "../identity/index.ts";
+import { lockFiling } from "../store/index.ts";
 
 // A kernel with no launcher runs no agent: one owner task in Needs you says so, raised by the first run that can't start and
 // closed by the first agent run of a kernel that has computers again.
@@ -18,7 +19,7 @@ const openTasks = async (w: W) =>
   ).rows.map((r) => TaskId.parse(r.id));
 
 export async function raiseNoComputers(w: W): Promise<void> {
-  await w.tx.query("select pg_advisory_xact_lock(hashtext($1))", [`${MARKER}:${w.ws}`]);
+  await lockFiling(w.tx, `${MARKER}:${w.ws}`);
   if ((await openTasks(w)).length) return;
   const owner = await ownerId(w.tx, w.ws);
   if (!owner) return;

@@ -12,7 +12,7 @@ import { TASK_USD, type KeyedBilling } from "../policy/index.ts";
 import { compareCore, NIGHT_WINDOW } from "../updater/index.ts";
 import { raiseIncident, resolveIncident, type IncidentPort } from "../work/index.ts";
 import type { Settings, SettingsView } from "../settings/index.ts";
-import type { Store } from "../store/index.ts";
+import { lockSigninPage, type Store } from "../store/index.ts";
 import { type OwnerNotice, type Refusals, type UpdateTarget } from "./review.ts";
 import { checkNextRelease, type AddedModule, type NextRelease } from "./module-compat.ts";
 import { upgradeProblems } from "./problems.ts";
@@ -41,7 +41,7 @@ export function ownerNotice(store: Store, ws: WorkspaceId, kind: "alert" | "info
   return {
     async once(id, text, each = kind, subject, under) {
       await store.tx(async (tx) => {
-        if (under) await tx.query("select pg_advisory_xact_lock(hashtextextended($1, 0))", [under.lock]);
+        if (under) await lockSigninPage(tx, under.lock);
         if (under?.want && !(await under.want(tx))) return;
         await recordNotice(tx, ws, { source: "core", key: `notice:${id}`, actor: { kind: "system" }, notice: { kind: each, text, ...(subject ? { subject } : {}) } });
       });

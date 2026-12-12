@@ -4,6 +4,7 @@ import { AgentId, TaskId, type WorkspaceId, OPEN_TASK } from "../kinds/index.ts"
 import type { Http } from "../http/index.ts";
 import { canaryApp, checkTestSession, whoIs, type GateDeps, type ModuleHost } from "../modhost/index.ts";
 import { comment, createTask, type WorkDeps } from "../work/index.ts";
+import { lockAppThread } from "../store/index.ts";
 
 // What people in an app ask of it (phase 3b Task 9; the legacy board's `app-request` routes). The gate verifies the visitor and
 // forwards the request here with its secret; the kernel decides who the visitor is on that app (never the request's body).
@@ -72,7 +73,7 @@ export function mountAppRequests(http: Http, d: AppRequests): void {
       const agent = (await tx.query("select id from core.agents where workspace_id = $1 and key = $2 and enabled", [ws, owner])).rows[0];
       if (!agent) throw new Error(`app ${app}'s owner agent ${owner} is not available`);
       const assignee = { agent: AgentId.parse(agent.id) };
-      await tx.query("select pg_advisory_xact_lock(hashtext($1))", [`app-thread:${ws}:${app}`]);
+      await lockAppThread(tx, ws, app);
       // Only a task still assigned to the app's current owner is reused: after a transfer the old owner's threads are left behind
       // and a new one is made, so the message reaches the agent that now answers for the app.
       const live = async (marker: string) => {

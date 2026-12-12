@@ -5,7 +5,7 @@ import { append } from "../events/index.ts";
 import { MASK, maskLog, maskValues, refuse, SandboxId, secretValues, TaskId, type AttemptRef, type Refusal, type WorkspaceId } from "../kinds/index.ts";
 import type { ProviderId } from "../models/index.ts";
 import { closeEnvelope, envelopeUsd, holds, reserveEnvelope, type LimitsOf, type TrueUp } from "../policy/index.ts";
-import type { Store, Tx } from "../store/index.ts";
+import { lockVolume, type Store, type Tx } from "../store/index.ts";
 import type { AttemptCtx } from "../work/index.ts";
 import type { LauncherClient } from "./client.ts";
 import { whyText } from "./decide.ts";
@@ -328,7 +328,7 @@ export function agentRuns(d: { store: Store; limits: LimitsOf; launcher: Launche
         const volume = agentVolume(a.ws, a.agent, a.task);
         // Held until this commits, so a reclaim of the volume (reclaimVolumes) either finished first and the thread starts
         // fresh, or sees this box and leaves the volume.
-        await tx.query("select pg_advisory_xact_lock(hashtextextended($1, 0))", [volume]);
+        await lockVolume(tx, volume);
         // A task already marked untrusted asks for no hosted search (the gateway would refuse its every call): ADR 0022.
         const untrusted = Boolean((await tx.query("select 1 from core.code_untrusted where workspace_id = $1 and task_id = $2", [a.ws, a.task])).rowCount);
         const plan = ask.provider === "claude";

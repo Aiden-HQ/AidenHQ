@@ -3,7 +3,7 @@ import { handler, isEngineControl, type Engine, type StepCtx } from "../engine/i
 import { append, read, type Logged } from "../events/index.ts";
 import { AgentId, TaskId, WorkspaceId, type Actor, OPEN_TASK } from "../kinds/index.ts";
 import type { LoadedSource, SourceCalls, Summon } from "../sources/index.ts";
-import { workspaces, type Store, type Tx } from "../store/index.ts";
+import { workspaces, type Store, type Tx, lockSummon } from "../store/index.ts";
 import { authorityFor, comment, conversationChat, conversationKey, createTask, eventConversation, type Conversation, type ReplyTarget, type W, type WorkDeps } from "../work/index.ts";
 import { echoSigned, type ToolResult } from "../writes/index.ts";
 import { matchSummons, route, type OpenClaim, type Route, type Teammate } from "./decide.ts";
@@ -567,7 +567,7 @@ function settle(d: SettleDeps, ctx: StepCtx, ws: WorkspaceId, id: string, how: {
       const peek = await loadClaim(tx, ws, id, false);
       if (!peek) return { settled: "missing" };
       // Claims of one conversation settle one at a time, so a release sees whether another claim still holds each line.
-      await tx.query("select pg_advisory_xact_lock(hashtext($1))", [`summon:${ws}:${peek.connection}:${peek.conversation}`]);
+      await lockSummon(tx, ws, peek.connection, peek.conversation);
       const c = await loadClaim(tx, ws, id, true);
       if (!c || c.state !== "pending") return { settled: c?.state ?? "missing" };
       const w: W = { ...d, tx, ws };

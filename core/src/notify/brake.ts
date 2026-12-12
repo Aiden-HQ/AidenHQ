@@ -1,5 +1,5 @@
 import type { AgentId, TaskId, WorkspaceId } from "../kinds/index.ts";
-import type { Tx } from "../store/index.ts";
+import { lockNotifyBrake, type Tx } from "../store/index.ts";
 import { startOfDay } from "../schedule/index.ts";
 
 // The per-task brake on what an agent tells the owner: an agent may send at most NOTIFY_LIMIT notices about one task since the
@@ -12,7 +12,7 @@ export const NOTIFY_LIMIT = 5;
 export async function notifyBrake(tx: Tx, ws: WorkspaceId, o: { agent: AgentId; task: TaskId; kind: string; now: Date; /** The owner's timezone (the saved setting, UTC until one is saved). */ timezone: string; /** The notice's own event key: a retry of one already recorded is not counted against itself. */ key: { source: string; id: string } }): Promise<string | undefined> {
   if (o.kind === "decision") return undefined;
   // One writer per agent and task at a time, so the count below is the count at the moment this notice is recorded.
-  await tx.query("select pg_advisory_xact_lock(hashtextextended($1, 0))", [`core.notify_brake:${ws}:${o.agent}:${o.task}`]);
+  await lockNotifyBrake(tx, ws, o.agent, o.task);
   if ((await tx.query("select 1 from events.log where workspace_id = $1 and source = $2 and source_id = $3", [ws, o.key.source, o.key.id])).rowCount) return undefined;
   const { rows } = await tx.query(
     `select count(*)::int as n from events.log l

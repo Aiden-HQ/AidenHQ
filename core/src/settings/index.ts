@@ -1,6 +1,6 @@
 import type { UserId, WorkspaceId, AttemptRef } from "../kinds/index.ts";
 import { refuse } from "../kinds/index.ts";
-import type { Store, Tx } from "../store/index.ts";
+import { lockAutonomy, type Store, type Tx } from "../store/index.ts";
 import type { Route, SendGate } from "../writes/index.ts";
 import { checkSecret, moduleSave, ownerSave, validateSettings } from "./authority.ts";
 import { catalogOf, type ModuleFacts } from "./catalog.ts";
@@ -41,7 +41,7 @@ export function createSettings(store: Store, ports: SettingsPorts, now: () => Da
   // so the claim either commits before that save or waits and reads the new value. Taken after authorize's row locks
   // and needing nothing a waiting save holds, it adds no lock-order cycle.
   const autonomy = async (tx: Tx, ws: WorkspaceId) => {
-    await tx.query("select pg_advisory_xact_lock_shared(hashtext('core.autonomy:' || $1))", [ws]);
+    await lockAutonomy(tx, ws, "shared");
     return autonomyIn(tx, ws, catalog(ws));
   };
   const gate: SendGate = async (tx, ws, w) => {

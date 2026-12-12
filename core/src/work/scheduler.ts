@@ -3,7 +3,7 @@ import { z } from "zod";
 import { append } from "../events/index.ts";
 import { AgentId, AttemptId, Authority, onceEvery, TaskId, WorkspaceId, type Actor, ARMED, ELIGIBLE_SQL, OPEN_TASK, SLOTS } from "../kinds/index.ts";
 import { lowest } from "../policy/index.ts";
-import type { Store, Tx } from "../store/index.ts";
+import { lockDeclarations, lockRoutine, type Store, type Tx } from "../store/index.ts";
 import { dayIn, lastSlot, nextSlot, zoneOr } from "../schedule/index.ts";
 import { end, parkUnclaimed } from "./attempt.ts";
 import { serialPass, singleFlight, steps, within } from "../proc/index.ts";
@@ -132,15 +132,14 @@ const filedSql = (why: Why) =>
      where m.workspace_id = s.workspace_id and m.marker = 'run:${why}:' || s.key and t.created_by->>'kind' = 'schedule')`;
 
 // Taken before any schedule row is read or locked, by owing and filing alike.
-const lockDeclarations = (w: W) => w.tx.query("select pg_advisory_xact_lock(hashtext('core.declarations:' || $1))", [w.ws]);
 
 async function owe(w: W, why: Why, where: string, params: unknown[]) {
-  await lockDeclarations(w);
+  await lockDeclarations(w.tx, w.ws);
   await w.tx.query(`update core.schedules s set owed = array_append(owed, '${why}') where workspace_id = $1 and ${where} and not ('${why}' = any(owed)) and not ${filedSql(why)}`, [w.ws, ...params]);
 }
 
 async function fileOwed(w: W): Promise<number> {
-  await lockDeclarations(w);
+  await lockDeclarations(w.tx, w.ws);
   const { rows } = await w.tx.query(
     `select id, agent_id, key, task_template, tz, owed from core.schedules s where workspace_id = $1 and cardinality(owed) > 0 and not paused
        and exists (select 1 from core.agents a where a.workspace_id = s.workspace_id and a.id = s.agent_id and a.enabled)
@@ -203,7 +202,7 @@ export async function trialRuns(tx: Tx, ws: WorkspaceId, module: string, agents:
  * under its own marker, `run:trial:<routine>:retry:<n>`, so a resent press files it once. Returns how many filed.
  */
 export async function retryTrial(w: W, module: string, agents: AgentId[]): Promise<number> {
-  await lockDeclarations(w);
+  await lockDeclarations(w.tx, w.ws);
   const { rows } = await w.tx.query(
     `select id, agent_id, key, task_template, tz from core.schedules s where workspace_id = $1 and trial and module = $2 and agent_id = any($3) and not paused
        and exists (select 1 from core.agents a where a.workspace_id = s.workspace_id and a.id = s.agent_id and a.enabled)
@@ -359,7 +358,7 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { ticks?: boolea
         // `skip_if_active`: while an earlier run of the routine is still going, its slots pass with one event saying why.
         const skipping = files && (s.task_template.concurrency === "skip_if_active" || s.task_template.concurrency === "coalesce_if_active");
         // One claim at a time across the routine's cron lines (sibling rows, other schedulers): the check and the filing are one step.
-        if (skipping) await w.tx.query("select pg_advisory_xact_lock(hashtext('core.routine:' || $1 || ':' || $2 || ':' || split_part($3, '#', 1)))", [w.ws, s.module ?? "", s.key ?? ""]);
+        if (skipping) await lockRoutine(w.tx, w.ws, s.module ?? "", s.key ?? "");
         let running = skipping && (await active(w, s.id));
         const dropped: Date[] = [];
         while (slot && slot <= now) {
