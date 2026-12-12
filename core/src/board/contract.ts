@@ -1205,6 +1205,9 @@ const ConnectionSetupDone = z.object({ result: z.unknown(), unsaved: z.array(z.o
 const OrganisationChoice = z.object({ id: z.string().regex(/^[a-z][a-z0-9-]{1,40}$/).nullable() });
 const OrganisationApplied = z.object({ ok: z.boolean(), results: z.array(z.object({ module: z.string(), secret: z.string(), ok: z.boolean(), why: z.string().optional() })) });
 const ProviderKeyInput = z.object({ key: z.string().trim().min(1).max(4096) });
+/** The tailnet auth key a switch to the tailnet joins with: what Tailscale issues, kept in the vault as `tailscale_authkey`. */
+const TailnetKeyInput = z.object({ key: z.string().trim().regex(/^tskey-\S{8,}$/, "a Tailscale auth key starts with tskey-").max(512) });
+const TailnetKeyState = z.object({ set: z.boolean() });
 /** An empty `value` clears the secret. */
 const SecretSave = z.object({ module: z.string().max(80), secret: z.string().regex(/^[a-z][a-z0-9_]{1,63}$/), value: z.string().max(65536) });
 export const ReconnectBanner = z.object({ rows: z.array(z.object({ connection: z.string(), name: z.string() })) });
@@ -1300,6 +1303,8 @@ export const ROUTES = {
   "POST /api/apps/:app/roles": { auth: "session", input: AppRoleSet, output: AppAccess },
 
   // Audit log
+  "GET /api/access/tailnet-key": { auth: "session", input: NoInput, output: TailnetKeyState, boardOnly: true },
+  "POST /api/access/tailnet-key": { auth: "session", input: TailnetKeyInput, output: Ok, boardOnly: true },
   "GET /api/audit": { auth: "session", input: AuditQuery, output: AuditRead },
 
   // Sign-in, people, sessions and devices
