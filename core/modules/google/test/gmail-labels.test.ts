@@ -243,6 +243,16 @@ test("a History page token Gmail rejects, while its history id lives, restarts t
   });
 }, 60_000);
 
+test("a History restart that hands back the page token Gmail refused is a dead cursor, not a loop", async () => {
+  const gm = new FakeGmail();
+  await mailbox(gm, async (s) => {
+    gm.badPage = "stale";
+    gm.historyNext = "stale";
+    const walk = s.impl.fetch({ account: "acct", scope: "mail" }, { token: String(gm.head), page: "stale" }, "live", { email: MAIL }, s.ctx);
+    await expect(walk).rejects.toBeInstanceOf(CursorInvalid);
+  });
+}, 60_000);
+
 test("a page token Gmail rejects (400 Invalid Value) is a dead cursor, not a failed read", async () => {
   const gm = new FakeGmail();
   gm.badPage = "stale";
