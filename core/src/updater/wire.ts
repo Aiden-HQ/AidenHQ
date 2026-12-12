@@ -565,7 +565,10 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
       const { seedFiles } = await import("./seed.ts");
       seedFiles(paths, f.openrouterKey, { firstRun: o.firstRun });
     },
-    exposure: { recover: async () => void (await recoverHost(hostDeps)), read: () => expo.read(), facts: async () => (await joinTailnet(f), facts()), resolve: async (mode) => (await joinTailnet(f), resolve(mode)), switch: switchTo, verify: async (e) => (e.mode === "tailscale" && (await joinTailnet(f)), verifyExposure(e)) },
+    exposure: { recover: async () => {
+        const r = await recoverHost(hostDeps);
+        if (r && !r.restored) throw new Error(`a settings change (exposure ${r.undone}) the updater was making was cut short and could not be undone: fix what failed and run the installer again`);
+      }, read: () => expo.read(), facts: async () => (await joinTailnet(f), facts()), resolve: async (mode) => (await joinTailnet(f), resolve(mode)), switch: switchTo, verify: async (e) => (e.mode === "tailscale" && (await joinTailnet(f)), verifyExposure(e)) },
     kernel,
     down: async () => {
       const r = await exec([...compose, "down"]);

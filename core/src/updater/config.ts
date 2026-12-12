@@ -217,7 +217,7 @@ export function applyConfig(d: ApplyDeps): (c: Config) => Promise<ConfigResult> 
       let exposure: Exposure;
       try {
         // A new front door renders the board's own address afresh too (a public address may have changed since).
-        exposure = mode !== undefined ? await d.resolve(mode) : !isDeepStrictEqual(front, previous.front) && previous.exposure.mode !== "local" ? await d.resolve(previous.exposure.mode) : previous.exposure;
+        exposure = mode !== undefined ? await d.resolve(mode) : front && !isDeepStrictEqual(front, previous.front) && previous.exposure.mode !== "local" ? await d.resolve(previous.exposure.mode) : previous.exposure;
       } catch (e) {
         return failed(errText(e));
       }
