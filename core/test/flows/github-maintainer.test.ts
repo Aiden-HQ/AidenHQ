@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { noteProblem } from "../../modules/github/src/maintainer.ts";
-import { securityPrsFrom, securityPrsKnown } from "../../src/code/index.ts";
+import { codePart } from "../../src/code/index.ts";
 import { checkOwnerCall, type OwnerCall } from "../../src/work/index.ts";
 import type { Seen } from "../fakes/http-vendor.ts";
 import { sharedGithub, type GithubWorld } from "../github-world.ts";
@@ -146,7 +146,7 @@ test("a repo list that cannot be read refuses every Maintainer tool, and the sav
 test("the security-PRs gate asks the Maintainer's entries first, the install's list for any other repo", async () => {
   g = await pool("bare");
   const base = (repo: string) => (repo === "acme/elsewhere" ? true : undefined);
-  const ask = securityPrsFrom(g.h.host, base);
+  const ask = codePart.securityPrsFrom(g.h.host, base);
   await g.setting("maintainer_repos", { repos: [{ repo: "Acme/Api", security_prs: true }, { repo: "acme/web" }, "acme/docs"] });
   expect([await ask("acme/api"), await ask("ACME/WEB"), await ask("acme/docs")]).toEqual([true, false, false]);
   expect([await ask("acme/elsewhere"), await ask("acme/other")]).toEqual([true, undefined]);
@@ -156,9 +156,9 @@ test("an unreadable Maintainer answer is no for the publish gate, but unknown (a
   g = await pool("bare");
   const real = g.h.host;
   const broken = Object.create(real, { workers: { value: { invoke: async () => ({ error: "timed out" }) } } });
-  expect(await securityPrsFrom(broken, () => true)("acme/api")).toBe(false);
-  await expect(securityPrsKnown(broken, () => true)("acme/api")).rejects.toThrow("could not be read");
-  expect(await securityPrsKnown(real, () => undefined)("acme/api")).toBeUndefined();
+  expect(await codePart.securityPrsFrom(broken, () => true)("acme/api")).toBe(false);
+  await expect(codePart.securityPrsKnown(broken, () => true)("acme/api")).rejects.toThrow("could not be read");
+  expect(await codePart.securityPrsKnown(real, () => undefined)("acme/api")).toBeUndefined();
 });
 
 test("a close note cites a PR as owner/name#number or its URL: a bare 'PR #12' is refused", () => {

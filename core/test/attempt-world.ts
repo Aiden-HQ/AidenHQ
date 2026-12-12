@@ -1,5 +1,5 @@
 import { AgentId, AttemptId, TaskId, WorkspaceId, type AttemptRef } from "../src/kinds/index.ts";
-import { chargeChild, reserveEnvelope, type EnvelopeOwner, type Limits, type ModelAttempt, type SpendRef } from "../src/policy/index.ts";
+import { chargeChild, reserveEnvelope, type Limits, type ModelAttempt, type SpendRef } from "../src/policy/index.ts";
 import type { Store, Tx } from "../src/store/index.ts";
 import { withDb } from "./harness.ts";
 
@@ -28,7 +28,7 @@ export async function attemptDb() {
       await db.drop();
       throw err;
     });
-  const owner: EnvelopeOwner = { workItem: "w1", attempt: ref };
+  const owner: Parameters<typeof reserveEnvelope>[1] = { workItem: "w1", attempt: ref };
   const q = async (sql: string, params: unknown[] = []) => (await db.store.pool.query(sql, params)).rows;
   const held = async () => Number((await q("select coalesce(sum(usd), 0)::float8 as usd from core.ledger"))[0].usd);
   const envelope = async (usd: number, limits: Limits) => {

@@ -6,8 +6,9 @@ import { checkPinDrift } from "../../src/lifecycle/index.ts";
 import { codePart } from "../../src/code/index.ts";
 import type { TaskId } from "../../src/kinds/index.ts";
 import { applyLibrary, changeRefusal, codeHostFor, codePush, filesOf, gitCache, LibraryArgs, localCodeHost, openPrFacts, proposalRefusal, routineModule } from "../../src/sandbox/index.ts";
-import { comment, createAgent, grant, type AttemptCtx, type IncidentPort } from "../../src/work/index.ts";
-import type { WriteRecord } from "../../src/writes/index.ts";
+import { grant } from "../grant.ts";
+import { comment, createAgent, type AttemptCtx, type IncidentPort } from "../../src/work/index.ts";
+import type { ReviewHook } from "../../src/writes/index.ts";
 import { world, type World } from "../fixture.ts";
 import { until } from "../until.ts";
 
@@ -157,6 +158,7 @@ async function instanceRepo(files: Record<string, string>) {
   return { dir, remotes, inst, base: await git(dir, "--git-dir", inst, "rev-parse", "main") };
 }
 
+type WriteRecord = Parameters<ReviewHook>[0]["write"];
 async function rig(opts: { files?: Record<string, string>; review?: (r: { write: WriteRecord }) => Promise<{ decision: "approve"; reason: string }>; holderTools?: string[] } = {}) {
   const { dir, remotes, inst, base } = await instanceRepo(opts.files ?? {});
   const server = Bun.serve({ port: 0, fetch: (req) => (new URL(req.url).pathname === "/runs" ? Response.json([]) : new Response("{}", { status: 503 })) });

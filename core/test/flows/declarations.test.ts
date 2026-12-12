@@ -6,7 +6,7 @@ import { AgentId, AttemptId, TaskId } from "../../src/kinds/index.ts";
 import { fetchLocal, type LoadedModule, type ModuleDirs } from "../../src/modhost/index.ts";
 import { append } from "../../src/events/index.ts";
 import { installCodeTools } from "../../src/sandbox/index.ts";
-import { subjectKey, type Subject } from "../../src/settings/index.ts";
+import type { Subject } from "../../src/settings/index.ts";
 import { runAfterSetup } from "../../src/work/index.ts";
 import { fixtures, hostWorld, type HostWorld } from "../modhost-world.ts";
 import { until } from "../until.ts";
@@ -56,7 +56,7 @@ async function rows(x: HostWorld) {
 
 // The owner's own save through settings, the way the Board makes it.
 async function ownerSave(x: HostWorld, subject: Subject, value: unknown) {
-  const rev = Number((await x.q("select rev from core.subject_revs where workspace_id = $1 and subject_key = $2", [x.ws, subjectKey(subject)]))[0]?.rev ?? 0);
+  const rev = (await x.core.settings.read(x.ws, [subject]))[0]?.rev ?? 0;
   const r = await x.core.settings.ownerSave(x.ws, x.ownerId, [{ subject, value, base: rev }], "board");
   if ("kind" in r) throw new Error(r.why);
 }

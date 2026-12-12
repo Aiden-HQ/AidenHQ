@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { AgentId, AttemptId, TaskId, UserId, WorkspaceId, type Actor, type AttemptRef, type Authority } from "../../src/kinds/index.ts";
-import { admit, authorityOf, authorize, check, isOwnerPrincipal, lowest, type PolicyInput } from "../../src/policy/index.ts";
+import { admit, authorityOf, authorize, isOwnerPrincipal, lowest } from "../../src/policy/index.ts";
 import type { Store } from "../../src/store/index.ts";
 import { withDb } from "../harness.ts";
 
@@ -76,36 +76,33 @@ async function fixture(store: Store, o: { authority?: Authority; tool?: { access
 }
 
 const send = { connection: "chat", tool: "send" };
-const base: PolicyInput = {
-  attempt: { state: "running", fence: 1, storedFence: 1 },
-  task: { status: "open", assignee: AgentId.parse("00000000-0000-4000-8000-000000000001") },
-  agent: AgentId.parse("00000000-0000-4000-8000-000000000001"),
-  enabled: true,
-  granted: true,
-  tool: { access: "write", needsOwner: true },
-  authority: "owner",
-  spend: { spentDay: 0, spentMonth: 0, limitDay: 1, limitMonth: 100 },
-};
-
 test("an owner-only tool needs owner authority, whatever the caller claims", async () => {
-  expect(check({ ...base, authority: "external" })).toMatchObject({ kind: "refused", code: "needs_owner_authority" });
-  expect(check({ ...base, authority: "owner" })).toEqual({ kind: "allow", review: "none" });
-  // A disabled agent acts with no authority at all, even on the owner's own request.
-  expect(check({ ...base, enabled: false })).toMatchObject({ kind: "refused", code: "stale_authority" });
   const db = await withDb();
   try {
+    const authorized = (f: Awaited<ReturnType<typeof fixture>>, ref: AttemptRef = f.ref) => db.store.tx((tx) => authorize(tx, ref, send, limits));
+    expect(await authorized(await fixture(db.store, { authority: "external", tool: { access: "write", needsOwner: true } }))).toMatchObject({ kind: "refused", code: "needs_owner_authority" });
+    const owned = await fixture(db.store, { authority: "owner", tool: { access: "write", needsOwner: true } });
+    expect(await authorized(owned)).toEqual(expect.objectContaining({ kind: "allow", review: "none" }));
+    // A disabled agent acts with no authority at all, even on the owner's own request.
+    await db.store.tx((tx) => tx.query("update core.agents set enabled = false where workspace_id = $1 and id = $2", [owned.ws, owned.agent]));
+    expect(await authorized(owned)).toMatchObject({ kind: "refused", code: "stale_authority" });
     // The attempt's stored authority is what holds: the caller's copy can never raise it.
     const f = await fixture(db.store, { authority: "external", tool: { access: "write", needsOwner: true } });
-    const v = await db.store.tx((tx) => authorize(tx, { ...f.ref, authority: "owner" }, send, limits));
-    expect(v).toMatchObject({ kind: "refused", code: "needs_owner_authority" });
+    expect(await authorized(f, { ...f.ref, authority: "owner" })).toMatchObject({ kind: "refused", code: "needs_owner_authority" });
   } finally {
     await db.drop();
   }
 });
 
-test("reversible writes need no review", () => {
-  expect(check({ ...base, tool: { access: "write", needsOwner: false } })).toEqual({ kind: "allow", review: "none" });
-  expect(check({ ...base, tool: { access: "destructive", needsOwner: false } })).toEqual({ kind: "allow", review: "destructive" });
+test("reversible writes need no review; a destructive one is reviewed", async () => {
+  const db = await withDb();
+  try {
+    const authorized = (f: Awaited<ReturnType<typeof fixture>>) => db.store.tx((tx) => authorize(tx, f.ref, send, limits));
+    expect(await authorized(await fixture(db.store, { tool: { access: "write", needsOwner: false } }))).toMatchObject({ kind: "allow", review: "none" });
+    expect(await authorized(await fixture(db.store, { tool: { access: "destructive", needsOwner: false } }))).toMatchObject({ kind: "allow", review: "destructive" });
+  } finally {
+    await db.drop();
+  }
 });
 
 test("authority to act is read fresh: fence, assignee, grant and unknown tools", async () => {

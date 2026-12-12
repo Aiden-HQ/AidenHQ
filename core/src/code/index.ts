@@ -79,9 +79,9 @@ export const codePart = {
 export type CodePart = typeof codePart;
 
 export { launcherApps, launcherClient, launcherJobs, runCanary } from "../sandbox/index.ts";
-export { boxAppSessions, type BoxAppSessions } from "./app-sessions.ts";
+export { type BoxAppSessions } from "./app-sessions.ts";
 export { bindCheckFns, bindLocalRepoFns, type Checks } from "./checks.ts";
-export { moduleFacts, reviewModelsFrom, reviewTargetsFrom, securityPrsFrom, securityPrsKnown, shipMarkersFor } from "./codehost.ts";
+export { moduleFacts, reviewTargetsFrom } from "./codehost.ts";
 export { computersOpts, installApps, listedRepos, provisionInstanceRepo, repoSettings, type SandboxOpts } from "./computers.ts";
 export { githubCodeHost } from "../sandbox/index.ts";
-export { appNeed, appState, bindAppSetup, scopeNeed } from "./github-app.ts";
+export { appState } from "./github-app.ts";

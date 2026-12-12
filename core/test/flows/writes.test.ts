@@ -6,7 +6,7 @@ import { AttemptId, UserId, type AgentId, type TaskId } from "../../src/kinds/in
 import { comment, assign, createTask, type AttemptCtx } from "../../src/work/index.ts";
 import { canonicalJson } from "@aidenhq/core-sdk";
 import { createHash } from "node:crypto";
-import { echoOf, type Decider, type Echo, type Executor, type ReviewHook, type ToolPorts, type ToolResult } from "../../src/writes/index.ts";
+import { echoOf, type Decider, type Executor, type ReviewHook, type ToolPorts, type ToolResult } from "../../src/writes/index.ts";
 import { PolicyRefused } from "../../src/policy/index.ts";
 import { join } from "node:path";
 import { boardHost, world, type World } from "../fixture.ts";
@@ -86,7 +86,7 @@ test("signature appended in code", async () => {
 test("an echo is a write's own only by its target and its text, once the write has its target", async () => {
   const SENT = "hello there\n\nSent by mailer from [AidenHQ](https://aidenhq.ai)";
   const echo = (target: string, text = SENT) => echoOf(w.core.store, w.ws, ["chat"], target, text);
-  const early: Echo[] = [];
+  const early: Awaited<ReturnType<typeof echoOf>>[] = [];
   let n = 0;
   const first = await setup({
     access: "write",
