@@ -54,7 +54,7 @@ export const closeLive = async () => {
 };
 
 export type Box = Awaited<ReturnType<typeof boxRig>>;
-export type BoxOpts = { kernelWiring?: boolean; facts?: PublishFacts; codeHost?: (local: CodeHost) => CodeHost; securityPrs?: (repo: string) => boolean | undefined; review?: "approve" | "reject"; holders?: string[] };
+type BoxOpts = { kernelWiring?: boolean; facts?: PublishFacts; codeHost?: (local: CodeHost) => CodeHost; securityPrs?: (repo: string) => boolean | undefined; review?: "approve" | "reject"; holders?: string[] };
 export async function boxRig(o: BoxOpts = {}) {
   const { dir, remotes, work, base } = await remotesAt("publish-");
   const local = localCodeHost(remotes);

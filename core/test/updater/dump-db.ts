@@ -35,11 +35,25 @@ export const migrateWith = async (env: Record<string, string>) => {
     await store.close();
   }
 };
+// The dump files of this suite run side by side on one cluster, and a roles replay (`psql` fed the roles file) alters cluster-wide roles:
+// two at once fail with "tuple concurrently updated". Each replay holds one advisory lock (in the `postgres` database, which every file reaches).
+const ROLES_LOCK = 7_141_001;
+const serialised = (run: Exec): Exec => async (argv, o) => {
+  if (!o?.stdinFile) return run(argv, o);
+  const lock = new pg.Client({ connectionString: urlOf("postgres") });
+  await lock.connect();
+  try {
+    await lock.query("select pg_advisory_lock($1)", [ROLES_LOCK]);
+    return await run(argv, o);
+  } finally {
+    await lock.end();
+  }
+};
 export const hostFor = (run: Exec = exec): Host & { restoreRoles(): Promise<void> } =>
   dockerHost({
     packages: async () => undefined,
     paths: { ...Paths, dumps },
-    exec: run,
+    exec: serialised(run),
     compose,
     pg: { db },
     state: async () => ({ exposure: { mode: "local", lan: false }, launcher: false }),
@@ -80,6 +94,8 @@ export function useDumpDatabase() {
     db = `dump_t_${crypto.randomUUID().replaceAll("-", "").slice(0, 10)}`;
     dumps = mkdtempSync(join(tmpdir(), "ahq-dumps-"));
     await psql(`create database ${db} template ${tpl}`, "postgres");
+    // A template copy keeps no database ACL: the baseline's revocation is applied again (only this database's own logins may connect).
+    await psql(`revoke connect on database ${db} from public`, "postgres");
   });
   afterEach(async () => {
     await psql(`drop database if exists ${db} with (force)`, "postgres");

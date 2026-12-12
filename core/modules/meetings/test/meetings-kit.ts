@@ -43,7 +43,7 @@ export const EXTRACTION = {
 
 export let step = 0;
 
-export const noraId = async (x: HostWorld) => AgentId.parse((await x.q("select id from core.agents where workspace_id = $1 and key = 'meetings'", [x.ws]))[0]?.id);
+const noraId = async (x: HostWorld) => AgentId.parse((await x.q("select id from core.agents where workspace_id = $1 and key = 'meetings'", [x.ws]))[0]?.id);
 
 // One task of Nora's whose attempt makes the given tool calls in order; resolves with their results.
 export async function attempt(x: HostWorld, calls: { tool: string; args: unknown; connection?: string }[]): Promise<ToolResult[]> {
@@ -130,9 +130,9 @@ export const dana = { name: "Dana Example", email: "dana@example.test" };
 
 export const bob = { name: "Bob Example", email: "bob@example.test" };
 
-export const LGROUP = "L-Group Staff Meeting (bi-weekly)";
+const LGROUP = "L-Group Staff Meeting (bi-weekly)";
 
-export const LGROUP_SERIES = "pm6cps9i4lppnqppdh3tc0573g";
+const LGROUP_SERIES = "pm6cps9i4lppnqppdh3tc0573g";
 
 export type Ev = { id: string; title: string; start: string; end: string; series_id?: string; attendees?: unknown[]; attached?: string };
 
@@ -266,13 +266,13 @@ export const sha256 = (text: string | Buffer) => createHash("sha256").update(tex
 
 export const A_SHA = "1093350b91d2f2e03886f8794faa474033661641bdb6b1fabcdae7528379f723";
 
-export const B_SHA = "d26a521ee5d6209433a999ae0f4c74f2eaffa6ea274f257c784cc51e9a9a9bdb";
+const B_SHA = "d26a521ee5d6209433a999ae0f4c74f2eaffa6ea274f257c784cc51e9a9a9bdb";
 
 export const MODULE = new URL("..", import.meta.url).pathname;
 
-export const MIGRATIONS = join(MODULE, "migrations");
+const MIGRATIONS = join(MODULE, "migrations");
 
-export const EXPAND_ONLY = join(MODULE, "test/fixtures/0006_worklist_expand_only.sql");
+const EXPAND_ONLY = join(MODULE, "test/fixtures/0006_worklist_expand_only.sql");
 
 export const worklistShape = async (x: HostWorld) => {
   const rows = await store(
