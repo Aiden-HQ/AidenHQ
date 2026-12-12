@@ -244,7 +244,7 @@ const askOf = (title: string): "merge" | "approve" | "review" | "other" => {
   const t = title.toLowerCase();
   if (/\bmerge\b/.test(t)) return "merge";
   if (/\bapprov/.test(t)) return "approve";
-  return /\breview/.test(t) ? "review" : "other";
+  return /\breviews?\b/.test(t) ? "review" : "other";
 };
 
 /** The ask's own line: the title, or the first line of the body when the title is a cut of it (a long first line leads the body whole, see `taskTitle`). */

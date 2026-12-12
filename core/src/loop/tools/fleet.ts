@@ -190,7 +190,7 @@ export const FLEET_HANDLERS = {
     const tasks = [];
     for (const t of rows.tasks) {
       const verdict = "close" in t ? "done" : "cancel" in t ? "cancelled" : undefined;
-      const id = verdict && mayClose ? await store.tx((tx) => stillStale(tx, ws, t.task, slice.stamped_at)) : undefined;
+      const id = verdict && mayClose ? await a.step(`${name}:fresh:${t.task}`, async () => (await store.tx((tx) => stillStale(tx, ws, t.task, slice.stamped_at))) ?? null) : undefined;
       if (!verdict || !id) { tasks.push(t); continue; }
       await a.close(`${name}:close:${t.task}`, TaskId.parse(id), verdict, "close" in t ? t.close : t.cancel);
       tasks.push({ ...t, closed: verdict });
