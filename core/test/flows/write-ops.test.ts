@@ -10,7 +10,9 @@ const vendor: { calls: unknown[]; answer: () => Awaited<ReturnType<Executor["exe
 // `route.pick`: a test's own answer by connection (a routed send's legs answer differently).
 const route: { pick?: ((c: { connection: string }) => Awaited<ReturnType<Executor["execute"]>>) | undefined } = {};
 const executor: Executor = { execute: async (c) => (vendor.calls.push(c.args), route.pick ? route.pick(c) : vendor.answer()) };
-const fresh = sharedWorld(() => world({ executor }));
+// `account.now`: the owner leg's default sign-in as the router pins it (absent: it signs nobody in).
+const account: { now?: string | null | undefined } = {};
+const fresh = sharedWorld(() => world({ executor, accountOf: async (c) => (c === "owner" ? account.now : undefined) }));
 
 async function rig(name: string, calls: { step: string; epoch: string; text: string }[]) {
   const w = await fresh();
@@ -145,3 +147,57 @@ test("a routed call made again in a later generation is answered by the second l
   expect(results[2]).toMatchObject({ kind: "refused", code: "not_granted" });
   expect((await w.q("select connection, state from core.writes where task_id = $1 order by created_at", [task])).map((r) => `${String(r.connection)}:${String(r.state)}`)).toEqual(["bot:failed", "owner:delivered"]);
 });
+
+// Two stub legs and the routed tool over them; the agent holds only the routed tool. `bot(n)`: the first leg's nth answer.
+async function routedRig(bot: (n: number) => Answer, gens: { epoch: string; steps: string[]; before?: () => void }[]) {
+  const w = await fresh();
+  vendor.calls = [];
+  const agent = await w.agent(`route-${crypto.randomUUID().slice(0, 8)}`);
+  for (const [c, sends] of [["bot", { signs: null }], ["owner", { signs: null }], ["routed", { route: { first: "bot.send", then: "owner.send" } }]] as const) {
+    await w.q("insert into core.tools (workspace_id, connection, tool, access, sends) values ($1, $2, 'send', 'write', $3) on conflict (workspace_id, connection, tool) do update set sends = excluded.sends", [w.ws, c, JSON.stringify(sends)]);
+  }
+  await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'routed', 'send')", [w.ws, agent]);
+  let n = 0;
+  const results: ToolResult[] = [];
+  w.bodies.set(agent, async (a) => {
+    for (const g of gens) {
+      g.before?.();
+      for (const step of g.steps) results.push(await a.tool(step, { connection: "routed", tool: "send", args: { text: "hello" }, detachDecision: true, epoch: g.epoch }));
+    }
+    return {};
+  });
+  route.pick = (c) => (c.connection === "bot" ? bot(n++) : delivered);
+  const task = await w.task(agent);
+  await w.settled(task);
+  route.pick = undefined;
+  account.now = undefined;
+  const made = (await w.q("select connection, state, account from core.writes where task_id = $1 order by created_at", [task])).map((r) => `${String(r.connection)}:${String(r.state)}${r.account ? `:${String(r.account)}` : ""}`);
+  return { results, made, sent: vendor.calls.length };
+}
+const unreachedBot: Answer = { outcome: "failed", error: "not_in_channel", unreached: true };
+
+test("a routed call made again after its account was signed out is answered by its earlier post, and the first leg never posts it again", async () => {
+  account.now = "acct-x";
+  // The bot could not reach the channel in the first generation and can in the second; the owner signed out in between.
+  const { made, sent } = await routedRig((n) => (n === 0 ? unreachedBot : delivered), [
+    { epoch: "box:1", steps: ["mcp:box:1:r1"] },
+    { epoch: "box:2", steps: ["mcp:box:2:r1"], before: () => (account.now = null) },
+  ]);
+  expect(made).toEqual(["bot:failed", "owner:delivered"]);
+  expect(sent).toBe(2);
+});
+
+for (const [title, first, expected] of [
+  ["the first through the owner's account, the second through the bot", (n: number) => (n === 0 ? unreachedBot : delivered), ["bot:failed", "owner:delivered", "bot:delivered"]],
+  ["the first through the bot, the second through the owner's account", (n: number) => (n === 1 ? unreachedBot : delivered), ["bot:delivered", "bot:failed", "owner:delivered"]],
+] as const) {
+  test(`two identical routed calls made again in a later generation post nothing new (${title})`, async () => {
+    const { results, made, sent } = await routedRig(first, [
+      { epoch: "box:1", steps: ["mcp:box:1:r1", "mcp:box:1:r2"] },
+      { epoch: "box:2", steps: ["mcp:box:2:r1", "mcp:box:2:r2"] },
+    ]);
+    expect(made).toEqual([...expected]);
+    expect(sent).toBe(3);
+    expect(results.every((r) => r.kind === "ok")).toBe(true);
+  });
+}

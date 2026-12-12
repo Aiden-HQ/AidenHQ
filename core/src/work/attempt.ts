@@ -460,14 +460,13 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
       // A first leg the owner approved, then refused for reach: the route goes on to its second leg, as it would have at once.
       const sent = await raw(name, call);
       if (!unreached(sent)) return sent;
-      const w = z.object({ connection: z.string(), tool: z.string(), args: z.unknown(), via: z.string().nullable() }).parse((await tx((x) => x.tx.query("select connection, tool, args, rules->>'via' as via from core.writes where workspace_id = $1 and id = $2", [x.ws, call.resume]))).rows[0]);
+      const w = z.object({ connection: z.string(), tool: z.string(), args: z.unknown(), via: z.string().nullable(), pin: z.string().nullable() }).parse((await tx((x) => x.tx.query("select connection, tool, args, rules->>'via' as via, rules->>'pin' as pin from core.writes where workspace_id = $1 and id = $2", [x.ws, call.resume]))).rows[0]);
       const route = w.via ? await routeOf(legOf(w.via)) : null;
       if (!w.via || route?.first !== `${w.connection}.${w.tool}`) return sent;
-      const then = legOf(route.then);
-      const pinned = await pin(`${name}:account`, then.connection);
-      if (pinned === "none") return sent;
+      // The account pinned when the call was made, recorded with its first leg; none recorded sends nothing.
+      if (w.pin === null || w.pin === "none") return sent;
       // The stored arguments carry the signature already; signing them again leaves them as they are.
-      return raw(`${name}:owner`, { ...then, args: w.args, via: w.via, ...(pinned.startsWith("=") ? { account: pinned.slice(1) } : {}), detachDecision: true });
+      return raw(`${name}:owner`, { ...legOf(route.then), args: w.args, via: w.via, ...(w.pin.startsWith("=") ? { account: w.pin.slice(1) } : {}), detachDecision: true });
     }
     if (call.via !== undefined) return raw(name, call);
     const route = await routeOf(call);
@@ -477,18 +476,23 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
     const then = legOf(route.then);
     // The second leg's account is fixed now, before either leg is reviewed: the one the call names, else the connection's default.
     const pinned = await pin(`${name}:account`, then.connection, named);
-    const leg = (step: string, at: { connection: string; tool: string }, o: { bind?: string; reuse?: true } = {}) =>
-      raw(step, { ...at, args, via: `${call.connection}.${call.tool}`, ...(o.bind ? { account: o.bind } : {}), ...(o.reuse ? { reuse: true } : {}), ...(call.detachDecision ? { detachDecision: true } : {}), ...(call.epoch ? { epoch: call.epoch } : {}) });
-    const second = (step: string, reuse?: true) =>
-      pinned === "none" ? Promise.resolve<ToolResult>({ kind: "refused", code: "no_account", why: `${then.connection} had no account to send as when this call was made` }) : leg(step, then, { ...(pinned.startsWith("=") ? { bind: pinned.slice(1) } : {}), ...(reuse ? { reuse } : {}) });
-    // A box that lost a call's answer makes it again in a later epoch: the second leg an earlier epoch already sent answers, so the
-    // first never posts the same words again.
+    const bind = pinned.startsWith("=") ? { account: pinned.slice(1) } : {};
+    const leg = (step: string, at: { connection: string; tool: string }, o: { account?: string; reuse?: true; pin?: string } = {}) =>
+      raw(step, { ...at, args, via: `${call.connection}.${call.tool}`, ...o, ...(call.detachDecision ? { detachDecision: true } : {}), ...(call.epoch ? { epoch: call.epoch } : {}) });
+    // The first leg records the pin, so a resume after the owner's approval sends its second leg as this same account.
+    const first = (step: string, reuse?: true) => leg(step, legOf(route.first), { pin: pinned, ...(reuse ? { reuse } : {}) });
+    const second = (step: string) => (pinned === "none" ? Promise.resolve<ToolResult>({ kind: "refused", code: "no_account", why: `${then.connection} had no account to send as when this call was made` }) : leg(step, then, bind));
+    const notRecorded = (r: ToolResult) => r.kind === "refused" && r.code === "not_recorded";
+    // A box that lost a call's answer makes it again in a later epoch. Its first leg an earlier epoch made answers as it stands (one
+    // the vendor proved could not reach goes on to the second leg, which finds its own earlier write); else a second leg an earlier
+    // epoch sent with no first leg recorded answers. Each lookup comes before any check of the leg today, so nothing posts twice.
     if (call.epoch) {
-      const again = await second(`${name}:recovered`, true);
-      // The lookup comes before any check of the leg today: past `not_recorded`, an earlier second leg exists, and whatever it answers stands.
-      if (!(again.kind === "refused" && (again.code === "not_recorded" || again.code === "no_account"))) return again;
+      const made = await first(`${name}:history`, true);
+      if (!notRecorded(made)) return made.kind === "failed" && made.unreached ? second(`${name}:owner`) : made;
+      const again = await leg(`${name}:recovered`, then, { ...bind, reuse: true });
+      if (!notRecorded(again)) return again;
     }
-    const sent = await leg(name, legOf(route.first));
+    const sent = await first(name);
     return unreached(sent) ? second(`${name}:owner`) : sent;
   };
   const a: AttemptCtx = {

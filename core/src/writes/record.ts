@@ -119,9 +119,13 @@ type Request = { kind: "request"; call: ToolCall; account: string | undefined; a
 // The rules a write was recorded under; the claim refuses if the tool's rules changed since. A write recorded before
 // tools carried a `rule` (migration 0011) has none, and was made under what every tool then had: 'ai', 0011's default.
 // `via`: the routed tool whose grant authorized this leg (`ToolCall.via`): the claim and a resume authorize through it again.
-type Rules = { access: string; review: string; rule?: string | undefined; signs: string | null; via?: string | undefined };
+// `pin`: on a route's first leg, its second leg's account as the call pinned it, so a resume sends as that account.
+type Rules = { access: string; review: string; rule?: string | undefined; signs: string | null; via?: string | undefined; pin?: string | undefined };
 const ruleOf = (r: Rules) => r.rule ?? "ai";
 const sameRules = (a: Rules, b: Rules) => a.access === b.access && a.review === b.review && ruleOf(a) === ruleOf(b) && a.signs === b.signs && a.via === b.via;
+// An earlier epoch's write that stands for its call: one still settling, delivered or unknown, or a route's first leg the vendor
+// proved could not reach (its route went on to the second leg, which is found by its own place).
+const MADE = "(w.state in ('intent', 'awaiting_decision', 'sending', 'delivered', 'unknown') or (w.state = 'failed' and w.unreached and w.rules ? 'via'))";
 const changed = (): Refusal => refuse("policy_changed", "the tool's access, review or signing rule changed since this write was recorded");
 export type Route = "run" | "review" | "review_then_owner";
 type First = { kind: "read"; result: ToolResult } | ({ kind: "write"; id: WriteId; review: "none" | "destructive"; route?: Route } & Rules) | Refusal;
@@ -363,7 +367,7 @@ export function createWrites(d: WriteDeps) {
         r.digest,
         key,
         owner.kind === "attempt" || owner.kind === "module" ? owner.authority : owner.kind === "owner" ? "owner" : "external",
-        rules ? JSON.stringify({ access: rules.access, review: rules.review, rule: rules.rule, signs: rules.signs, ...(rules.via ? { via: rules.via } : {}) }) : null,
+        rules ? JSON.stringify({ access: rules.access, review: rules.review, rule: rules.rule, signs: rules.signs, ...(rules.via ? { via: rules.via } : {}), ...(rules.pin ? { pin: rules.pin } : {}) }) : null,
         r.signed ? JSON.stringify(r.signed) : null,
       ],
     );
@@ -389,7 +393,7 @@ export function createWrites(d: WriteDeps) {
     const n = z.coerce.number().parse((await tx.query("select count(*) + 1 as n from core.write_ops where workspace_id = $1 and item = $2 and epoch = $3 and digest = $4", [ws, op.item, epoch, op.call])).rows[0]?.n);
     const { rowCount } = await tx.query(
       `select 1 from core.write_ops o join core.writes w on w.workspace_id = o.workspace_id and w.id = o.write_id
-       where o.workspace_id = $1 and o.item = $2 and o.digest = $3 and o.ordinal = $4 and o.epoch <> $5 and w.state in ('intent', 'awaiting_decision', 'sending', 'delivered', 'unknown') limit 1`,
+       where o.workspace_id = $1 and o.item = $2 and o.digest = $3 and o.ordinal = $4 and o.epoch <> $5 and ${MADE} limit 1`,
       [ws, op.item, op.call, n, epoch],
     );
     return Boolean(rowCount);
@@ -407,7 +411,7 @@ export function createWrites(d: WriteDeps) {
     const prior = await tx.query(
       `select o.write_id, w.digest, w.state from core.write_ops o join core.writes w on w.workspace_id = o.workspace_id and w.id = o.write_id
        where o.workspace_id = $1 and o.item = $2 and o.digest = $3 and o.ordinal = $4 and o.epoch <> $5
-         and w.state in ('intent', 'awaiting_decision', 'sending', 'delivered', 'unknown') order by w.created_at limit 1`,
+         and ${MADE} order by w.created_at limit 1`,
       [ws, op.item, op.call, n, op.epoch],
     );
     // A write from before this table has no raw-call digest; its prepared request is the only identity it kept. Use it only
@@ -512,7 +516,7 @@ export function createWrites(d: WriteDeps) {
     const key = (name: string) => effectKey(a.item, name);
 
     // Authorizes the call, then runs a read through the read port or records a write's intent.
-    const first = (name: string, call: ToolCall & { epoch?: string; reuse?: true }) =>
+    const first = (name: string, call: ToolCall & { epoch?: string; reuse?: true; pin?: string }) =>
       a.step(name, async (): Promise<First> => {
         const raw = call.epoch === undefined ? undefined : { item: a.item, epoch: call.epoch, call: createHash("sha256").update(canonicalJson({ connection: call.connection, tool: call.tool, args: call.args })).digest("hex") };
         if (call.reuse && raw && !(await store.tx((tx) => madeBefore(tx, ref.ws, raw)))) return refuse("not_recorded", "no earlier epoch of this work made this call");
@@ -533,7 +537,7 @@ export function createWrites(d: WriteDeps) {
           if (now.kind === "refused") return now;
           if (!sameRules(now, v)) return changed();
           const route: Route = d.route && now.access !== "read" ? await d.route(tx, ref.ws, now.access) : v.review === "destructive" ? "review" : "run";
-          const out = await recordOp(tx, ref.ws, { kind: "attempt", ref, authority: now.authority }, key(name), r, v, raw === undefined ? undefined : { ...raw, ...(call.reuse ? { reuse: true as const } : {}) });
+          const out = await recordOp(tx, ref.ws, { kind: "attempt", ref, authority: now.authority }, key(name), r, { ...v, ...(call.pin ? { pin: call.pin } : {}) }, raw === undefined ? undefined : { ...raw, ...(call.reuse ? { reuse: true as const } : {}) });
           return out.kind === "write" ? { ...out, route } : out;
         });
         return rec.kind === "write" ? { ...rec, review: v.review, rule: v.rule, access: v.access, signs: v.signs, ...(v.via ? { via: v.via } : {}) } : rec;

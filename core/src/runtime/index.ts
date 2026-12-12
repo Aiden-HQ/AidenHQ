@@ -81,6 +81,8 @@ type CoreDeps = {
   tools?: ToolPorts;
   // The vendor side of every write; absent, the module host's executor, else a write fails as unwired.
   executor?: Executor;
+  // The account a write on a connection goes as now; absent, the module host's credentials decide.
+  accountOf?: (connection: string) => Promise<string | null | undefined>;
   // The reviewer of destructive writes; absent, each escalates to the owner.
   review?: ReviewHook;
   // The recheck before `sending` for writes the owner did not approve; absent, the install's autonomy decides.
@@ -541,7 +543,7 @@ export async function startCore(
         model: (a: Parameters<typeof modelStep>[1]) => modelStep(store, a, { limits, ...(deps.trueUp ? { trueUp: deps.trueUp } : {}) }),
         tool: (a: Parameters<typeof w.toolStep>[0]) => w.toolStep(a),
         replyTo: (tx: Tx, ws: WorkspaceId, task: TaskId, agent: AgentId, attempt?: string) => summonReplyTo(tx, ws, task, agent, summonOf, attempt),
-        accountOf: async (c: string) => (host?.credentials.signsIn(c) ? ((await host.credentials.accounts(c)).find((a) => a.isDefault)?.account ?? null) : undefined),
+        accountOf: deps.accountOf ?? (async (c: string) => (host?.credentials.signsIn(c) ? ((await host.credentials.accounts(c)).find((a) => a.isDefault)?.account ?? null) : undefined)),
       };
       const attempt = attemptHandler(attemptDeps, body);
       forBox = boxAttempt(attemptDeps);
