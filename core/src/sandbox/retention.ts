@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { reserveBytes } from "../kinds/index.ts";
 import type { Store, Tx } from "../store/index.ts";
-import { RECORD_DAYS } from "../work/index.ts";
+import { RECORD_DAYS } from "../kinds/index.ts";
 import type { LauncherClient } from "./client.ts";
 import type { GitCache } from "./git.ts";
 

@@ -2,7 +2,7 @@ import { z } from "zod";
 import { AgentId, TaskId } from "../../kinds/index.ts";
 import { recordBoardPage } from "../../notify/index.ts";
 import type { Store } from "../../store/index.ts";
-import { annotateClosedTasks, assign, checkOwnerCall, comment, fleetWork, ownerGate, questionRoute, reopen, startsWork, subjectOf, unblock, type AttemptCtx } from "../../work/index.ts";
+import { alertOnly, annotateClosedTasks, assign, checkOwnerCall, comment, fleetWork, ownerGate, questionRoute, reopen, startsWork, subjectOf, unblock, type AttemptCtx } from "../../work/index.ts";
 import { ownerHolder, resolveHolder } from "../assignee.ts";
 import { fence } from "../fence.ts";
 import { error, formMarker, ok, infoByNumber, type Handlers } from "../core-kit.ts";
@@ -55,7 +55,8 @@ export const TASK_HANDLERS = {
     // refusal sends it) the task is filed as asked, deduplicated only by the agent's own `marker` (a repo is not a finding).
     const gate = e.filing ? await e.filing({ ws, task: a.task }, `${p.title}\n${p.body ?? ""}`) : undefined;
     if (gate && "agent" in assignee) return error("security_prs_off", `${gate.words}. Nothing was filed: leave \`assignee\` out, so one task goes to the owner's board for the finding. If the work also changes another repository, file that part as its own task without naming these repositories.`);
-    if (p.owner?.class === "security") return error("alert_only", "a security signal is an alert with no answers: send it with notify (`kind: alert`); task_create files work, not an alert");
+    const alert = alertOnly(p.owner, "send it with notify (`kind: alert`); task_create files work, not an alert");
+    if (alert) return error(alert.code, alert.why);
     // `report` reaches the owner's board only from the run a schedule started, and only as an owner task. A flag that cannot
     // apply is refused, never silently dropped.
     const reports = p.report === true;

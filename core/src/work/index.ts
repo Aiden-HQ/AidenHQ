@@ -2,14 +2,13 @@ export { BUCKETS, edit, PRIORITIES, markRead, merge, order, plan, seen, skipStep
 export { annotateClosedTasks, namedTasks } from "./stale-refs.ts";
 export { askNotice, attemptHandler, ONE_RUN, boxAttempt, itemOwner, type AttemptBody, type AttemptCtx, type Outcome, type ReplyTarget, type Unfinished } from "./attempt.ts";
 export { pendingStep, taskStep, type Filer, type PendingState, type Requester, type TaskState, type WaitOn } from "./decide.ts";
-export { agentReview, CATALOG_SECTIONS, connectionGrants, fleetCatalog, fleetCosts, fleetStatus } from "./fleet.ts";
+export { agentReview, connectionGrants, fleetCatalog, fleetCosts, fleetStatus } from "./fleet.ts";
 export { blockedCycles, deliveryTrouble, detectorLists, normalizeError, pingPong, repeatedFailures, spendSpike, type WorklistPorts } from "./fleet-detector.ts";
-export { coachDue, dueList, fleetDue, linkedAsks, linkedSaid, ownerCards, ownerRecheck, readLinked, recheckRows, RecheckSlice, recordReview, unstampRecheck, REF_ID, reviewHistory } from "./fleet-steward.ts";
+export { coachDue, dueList, fleetDue, linkedAsks, linkedSaid, ownerCards, ownerRecheck, readLinked, recheckRows, RecheckSlice, recordReview, unstampRecheck, reviewHistory } from "./fleet-steward.ts";
 export { block } from "./blockers.ts";
 export { armFactWait, endFactWaits, taskWaits } from "./fact-waits.ts";
 export { readTeams, routeTo, teamsProblems, type TeamMember } from "./teams.ts";
 export { runAfterSetup, retryTrial, runNow, runTrial, trialRuns, type TrialRun, startScheduler } from "./scheduler.ts";
-export { RECORD_DAYS } from "./retention.ts";
 export { matches, Selector } from "./selector.ts";
 export { connectionOf, moduleOwnsEvent, moduleSelects, DELIVERY, deliveryCause, HandlerBreach, HandlerRetry, startConsumer, type ConsumerPorts, type ModuleGate } from "./subscribe/deliver.ts";
 export { Effect, type Delivered } from "./subscribe/effects.ts";
@@ -19,7 +18,7 @@ export {UNARMED, applyPending, applyTask, assign, attach, attachOnce, authorityF
 export { claimEffect, claimOnce, recordEffect } from "../engine/index.ts";
 export { rebalance } from "./rebalance.ts";
 export { resumeCapped } from "./capped.ts";
-export { checkOwnerCall, fleetWork, needSubject, OWNER_CALL_DOC, OwnerCall, ownerGate, pageSpendLimit, signinPageKey, signinSubjects, spendLimitNotice, subjectOf } from "./owner-call.ts";
+export { alertOnly, checkOwnerCall, fleetWork, needSubject, OWNER_CALL_DOC, OwnerCall, ownerGate, pageSpendLimit, signinPageKey, signinSubjects, spendLimitNotice, subjectOf } from "./owner-call.ts";
 export { questionRoute, type AskRoute } from "./requester.ts";
 export { FRESH_MS, myChat, ownerWords } from "./owner-words.ts";
 export { CANARY, PROOF_FILER, ProofEvidence, ProofRoute, ProofSpec, proofCause, settleProof, type ProofVerdict } from "./proofs.ts";

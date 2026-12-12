@@ -14,6 +14,7 @@ import { BuildId, containerName, type AppBuildOptions, type AppBuildView } from 
 import type { AppBuilder, Box } from "../../launcher/runtime.ts";
 import { dnsLabel } from "./names.ts";
 import { boxImage } from "./pods.ts";
+import { errText } from "../kinds/index.ts";
 
 /** Where the chart projects the host's build token (audience aidenhq-builds); the kubelet rotates it, so it is read per call. */
 const BUILD_TOKEN_FILE = "/var/run/secrets/aidenhq-builds/token";
@@ -142,7 +143,7 @@ export function kubeAppBuilds(o: { state: string; broker: Broker; held?: () => P
     })()
       .catch((e: unknown) => {
         log(`launcher: app build ${id} failed to run`, e);
-        write(id, { failed: { log: `the build could not run: ${e instanceof Error ? e.message : String(e)}`, deterministic: e instanceof BrokerRefused } });
+        write(id, { failed: { log: `the build could not run: ${errText(e)}`, deterministic: e instanceof BrokerRefused } });
       })
       .finally(() => running.delete(id));
     running.set(id, { since, done });
@@ -220,7 +221,7 @@ export function kubeRepoBuilds(o: { state: string; broker: Broker; registry: str
       // A build that never ran (the broker unreachable or refusing) is no verdict on the repo's setup: its run is gone, so the
       // reconciler starts it again rather than marking the cache key failed.
       .catch((e: unknown) => {
-        console.error(`host: repo build ${r.name} could not run:`, e instanceof Error ? e.message : e);
+        console.error(`host: repo build ${r.name} could not run:`, errText(e));
         rmSync(file(r.name), { force: true });
       })
       .finally(() => tracking.delete(r.name));

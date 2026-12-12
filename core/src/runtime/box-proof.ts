@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { AgentId, TaskId, type WorkspaceId } from "../kinds/index.ts";
+import { AgentId, TaskId, type WorkspaceId, errText } from "../kinds/index.ts";
 import { AgentModels, ModelError, PROVIDER_IDS, ProviderIdSchema, ROLES, type Models, type ProviderId } from "../models/index.ts";
 import type { ReviewTarget } from "../sandbox/index.ts";
 import type { Store, Tx } from "../store/index.ts";
@@ -216,7 +216,7 @@ const RECHECK_MS = 60 * 60_000;
  * open box incident gets a fresh proof of its route.
  */
 export function startBoxProof(d: BoxProofDeps & { everyMs?: number; now?(): Date }): { ready: Promise<void>; stop(): void } {
-  const fail = (what: string) => (e: unknown) => d.log(`release proof: ${what} failed`, { err: String(e instanceof Error ? e.message : e).slice(0, 300) });
+  const fail = (what: string) => (e: unknown) => d.log(`release proof: ${what} failed`, { err: errText(e).slice(0, 300) });
   const ready = (async () => {
     const inventory = await boxInventory(d);
     const review = d.review ? await d.review().then((r) => r, () => undefined) : [];

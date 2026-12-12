@@ -1,5 +1,6 @@
 import type { AppPort, AppStatus } from "../../launcher/protocol.ts";
 import { probeIdentity, type IdentityProbe } from "./app-identity.ts";
+import { errText } from "../kinds/index.ts";
 
 // One rollout of an app's generation, for a deploy (apps.ts `apps.rollout`, and `apps.settle` for one a restart cut off) and a
 // pull request preview (app-previews.ts) alike: the generation starts, proves itself by its grace, its own door refuses a request
@@ -54,7 +55,6 @@ const graceFor = (o: { grace: number; shorter?: number | undefined; leftS: numbe
 export const judgeBy = (o: { startedAt: string | null; grace: number; until: number }): number =>
   Math.max(Date.now(), Math.min(o.startedAt ? Date.parse(o.startedAt) + o.grace * 1000 : Date.now(), o.until - RESTORE_S * 1000));
 
-const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const said = (s: AppStatus | null) => (s ? `${s.state}, restarts ${s.restarts}${s.oom ? ", out of memory" : ""}${s.exitCode !== null ? `, exit ${s.exitCode}` : ""}` : "no container");
 
 /** Starts the generation (`start` answers the launcher's status), then judges it within `until` (ms since epoch). A start that
@@ -64,7 +64,7 @@ export async function rollout(o: Judging & { start(): Promise<AppStatus>; grace:
   try {
     first = await o.start();
   } catch (e) {
-    return { healthy: false, started: false, detail: message(e) };
+    return { healthy: false, started: false, detail: errText(e) };
   }
   const graceS = graceFor({ grace: o.grace, shorter: o.shorter, leftS: Math.floor((o.until - Date.now()) / 1000) });
   return judge(o, { baseline: first.restarts, deadline: Date.now() + graceS * 1000, graceS });
@@ -96,7 +96,7 @@ export async function judge(o: Judging, t: { baseline: number; deadline: number;
     // Still the same generation, at the same address, as proven: the probes took time.
     again = await o.port.status(o.name);
   } catch (e) {
-    return failed(o, `healthy, but not routed: ${message(e)}`, { unchecked: true });
+    return failed(o, `healthy, but not routed: ${errText(e)}`, { unchecked: true });
   }
   const address = now.address;
   if (!still(again) || again.address !== address) return failed(o, `generation ${o.gen} changed while its identity was checked`);
@@ -104,7 +104,7 @@ export async function judge(o: Judging, t: { baseline: number; deadline: number;
   try {
     refused = await o.route(address);
   } catch (e) {
-    return failed(o, `healthy, but not routed: ${message(e)}`);
+    return failed(o, `healthy, but not routed: ${errText(e)}`);
   }
   if (refused) return failed(o, refused);
   return { healthy: true, started: true, identity: gate.findings.map((f) => f.what).join("; "), seen: { status: s, healthy: true } };
@@ -117,7 +117,7 @@ export async function failed(o: Judging, detail: string, x: { open?: boolean; un
       await o.retire();
       return "";
     } catch (e) {
-      return ` (stopping generation ${o.gen} failed: ${message(e)})`;
+      return ` (stopping generation ${o.gen} failed: ${errText(e)})`;
     }
   };
   const back = o.restore;
@@ -126,7 +126,7 @@ export async function failed(o: Judging, detail: string, x: { open?: boolean; un
     await back.run();
   } catch (e) {
     // Nothing kept to restore (an app whose two generations don't fit its network), or the restore failed: the new one stops.
-    return { healthy: false, started: true, detail: `${detail}; the previous generation could not be restored (${message(e).slice(0, 200)})${await retire()}`, restored: false, forward: false, ...x };
+    return { healthy: false, started: true, detail: `${detail}; the previous generation could not be restored (${errText(e).slice(0, 200)})${await retire()}`, restored: false, forward: false, ...x };
   }
   // Back at its own address, under its own credential: it must answer as it did.
   const up = (s: AppStatus | null) => s?.gen === back.gen && (o.liveness ? s.state === "running" : s.healthy);

@@ -7,6 +7,7 @@ import type { ComposeRun } from "./app-compose.ts";
 import { BuildFailed } from "./app-images.ts";
 import { forgedIdentity, identityProbes } from "./app-identity.ts";
 import { rollout } from "./rollout.ts";
+import { errText } from "../kinds/index.ts";
 
 // Pull request previews (ported from legacy apps-mcp previews.ts): an open PR on a shared app's repository runs at its head
 // as `<app>-pr-<n>` (a name no declared app may take), at https://pr-<n>.<the app's host> through the gate with the app's own
@@ -35,7 +36,7 @@ const Row = z.object({ name: z.string(), app: z.string(), pr: z.number(), sha: z
 type Row = z.infer<typeof Row>;
 type Parent = { app: string; repo: string; branch: string; host: string; decl: Decl };
 
-const message = (e: unknown) => (e instanceof Error ? e.message : String(e)).replace(/\s+/g, " ").slice(0, 300);
+const message = (e: unknown) => errText(e).replace(/\s+/g, " ").slice(0, 300);
 
 /** What the preview runs: its parent's declaration with the overrides above (the one place they are made). */
 function previewSpec(decl: Decl, o: { image: string; name: string; url: string; secrets: Record<string, string>; startBy: number; run?: ComposeRun | undefined }): AppSpec {
