@@ -88,8 +88,6 @@ export type AttemptCtx = {
 // `unfinished`: the run did not finish, why, and whose it is to resume (`Unfinished`). Its work item is kept either way.
 // `settle`: what a finished run's outcome records beside its task (a release proof's verdict), in the finish transaction once its
 // fence holds and before its close, so a refused finish records nothing.
-/** The task label a filer sets on work that is one run: the run's end closes it (see the finish step). */
-
 // `answered`: a `conversationReply` answered the owner's chat in its own conversation, so finish sends no notice of the same words.
 export type AttemptBody = (a: AttemptCtx) => Promise<{ reply?: string; note?: string; close?: "done" | "cancelled"; unfinished?: Unfinished; settle?: (w: W) => Promise<void>; answered?: true }>;
 /**
