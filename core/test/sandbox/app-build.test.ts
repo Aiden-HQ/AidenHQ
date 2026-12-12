@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { WorkspaceId } from "../../src/kinds/index.ts";
 import { HostRefused } from "../../src/modhost/index.ts";
-import { appImages, launcherBuilds, runOf, type AppImage, type AppSource } from "../../src/apps/index.ts";
+import { appImages, joinedPulls, launcherBuilds, runOf, type AppImage, type AppSource } from "../../src/apps/index.ts";
 import { codeHostFor, gitCache, launcherApps, localCodeHost } from "../../src/sandbox/index.ts";
 import { linux } from "../gates.ts";
 import { until } from "../until.ts";
@@ -65,7 +65,7 @@ function changeHead(): string {
 }
 
 const builds = () => launcherBuilds({ url: `http://127.0.0.1:${controlPort}`, key: () => KEY });
-const images = () => appImages({ ws: WS, git: gitCache(mkdtempSync(join(data, "kernel-")), codeHostFor({ local: localCodeHost(join(data, "local")) })), builds: builds(), buildable: (r: string) => r.startsWith("local/") });
+const images = () => appImages({ ws: WS, git: gitCache(mkdtempSync(join(data, "kernel-")), codeHostFor({ local: localCodeHost(join(data, "local")) })), builds: builds(), pulls: joinedPulls((ref) => launcherApps({ url: `http://127.0.0.1:${controlPort}`, key: KEY }).pull(ref)), buildable: (r: string) => r.startsWith("local/") });
 const app: AppSource = { name: `${RUN}-demo`, repo: "local/demo", path: "app", branch: "main" };
 const built = async (a: AppSource, sha?: string): Promise<AppImage> => {
   const r = await images().image(a, sha, { waitMs: 10 * 60_000 });

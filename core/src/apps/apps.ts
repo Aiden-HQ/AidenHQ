@@ -14,7 +14,7 @@ import { agentSigner, IDENTITY_HEADER, READ_ONLY_MEMBER, endTestSession, HostRef
 import { CANARY_SCRIPT, CANARY_TIMEOUT_MS, canaryOrigin, scrubHandoff } from "./canary.ts";
 import type { Store } from "../store/index.ts";
 import { appGone, firstDeployPending } from "./app-gone.ts";
-import { BuildFailed, type AppImages } from "./app-images.ts";
+import { BuildFailed, type AppImages, type Pulls } from "./app-images.ts";
 
 // The apps platform's host functions (phase 3b Task 9): the declared apps run on the deploy port (`AppPort`, the
 // launcher's `app` kind). The app's spec is assembled here from its live declaration and the vault, never from the
@@ -28,6 +28,8 @@ export type AppsHost = {
   dataDir?: string;
   vault: { get(name: string): string | undefined; put(name: string, value: string): void };
   port: AppPort;
+  // The one image pull path (app-images.ts joinedPulls over `port.pull`), shared with the images' compose services.
+  pulls: Pulls;
   // One-shot jobs (the launcher's `job` kind) and the image a page render runs (the computer image: agent-browser and its
   // Chrome); absent either, `apps.render` answers that this install renders no pages.
   jobs?: JobPort;
@@ -467,15 +469,10 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): { deployBranches(
       return true;
     } });
   });
-  // An image on the launcher's host, pinned by its digest (one pull per reference: a second caller joins it), waited for up to
-  // `waitMs`; still downloading then, undefined (it carries on, and a later call joins it).
-  const pulls = new Map<string, Promise<string>>();
+  // An image on the launcher's host, pinned by its digest, waited for up to `waitMs`; still downloading then, undefined (it
+  // carries on, and a later call joins it).
   const pulled = async (ref: string, waitMs: number): Promise<string | undefined> => {
-    let p = pulls.get(ref);
-    if (!p) {
-      p = d.port.pull(ref).finally(() => pulls.delete(ref));
-      pulls.set(ref, p);
-    }
+    const p = d.pulls.pull(ref);
     const got = await Promise.race([p, Bun.sleep(waitMs).then(() => undefined)]);
     if (got === undefined) p.catch((e: unknown) => log("error", "apps", `pulling ${ref} failed`, e));
     return got;
