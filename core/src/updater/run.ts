@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { DRAIN_MS, errText } from "../kinds/index.ts";
 import { closeSync, fsyncSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import { NIGHT_RETRIES, type CoreManifest, type Phase, type Retry, type StepResult, type UpdaterState, compareCore, coreDue, dumpDue, isDev, nightFiling, next, phaseSeconds, preflight, pullOnlyFailure, resumeAction, runningOf, settled } from "./decide.ts";
+import { NIGHT_RETRIES, type CoreManifest, type Phase, type Retry, type StepResult, type UpdaterState, compareCore, coreDue, dumpDue, isDev, nightFiling, next, phaseRow, phaseSeconds, preflight, pullOnlyFailure, resumeAction, runningOf, settled } from "./decide.ts";
 import { Refused, type ReleaseSource } from "./manifest.ts";
 import { ROUTE_CAUSE, routeOpen } from "./overdue.ts";
 import { Busy, type StateStore, nodeFs, openEpisodes, withLock } from "./state.ts";
@@ -54,13 +54,23 @@ export interface Host {
   open(release: string): Promise<void>;
   /** /ready answered 200 within the time. */
   ready(timeoutMs: number): Promise<void>;
-  verifyRoute(): Promise<{ ok: true } | { ok: false; hop: string }>;
   disk(): Promise<{ free: number; total: number }>;
   dbBytes(): Promise<number>;
   missingImageBytes(images: string[]): Promise<number>;
   /** Whether the target image packages other official-module migrations than the running one (they run at the kernel's start, so
    * they need the pre-upgrade dump as core migrations do). An image that cannot say counts as different. */
   moduleMigrationsChanged(from: CoreManifest, to: CoreManifest): Promise<boolean>;
+  /** `sha256:<hex>` of the running updater binary (a platform's: its release's own). */
+  selfDigest(): Promise<string>;
+  /** What only a server's updater does (a platform's host has none: the platform updates it, so no night retries a failed update
+   * and no Update now exists). */
+  server?: ServerSteps;
+}
+
+/** A server's own steps: replacing its updater binary and the host's packages before an update, and after one the route check, the old
+ * vault's move and the images' prune. */
+export interface ServerSteps {
+  verifyRoute(): Promise<{ ok: true } | { ok: false; hop: string }>;
   /** Once a release keeps its secrets in the database: the old encrypted vault folder retired, its files moved out of the way.
    * A line when it did something, null when there was nothing to do. */
   tidySecrets(backup: () => Promise<void>): Promise<string | null>;
@@ -70,18 +80,10 @@ export interface Host {
   /** The reclaim ladder's reserve rung for these releases (reclaim.ts), or its settle rung with `cache: false`: images only, as an
    * update's settle does. */
   prune(keep: CoreManifest[], o?: { cache?: boolean }): Promise<void>;
-  /** Cap the host daemon's build cache (legacy prune-docker.sh's ceiling); `tight` removes all unused build cache with no age filter. */
-  capBuildCache(tight?: boolean): Promise<void>;
-  /** A host its platform updates (Kubernetes): no night retries a failed update and no Update now exists, so the owner is told none. */
-  readonly platform?: true;
-  /** `sha256:<hex>` of the running updater binary. */
-  selfDigest(): Promise<string>;
   /** Converge the host's Docker, containerd, compose plugins and runsc to this release's pins (tailscale only where it is
    * already installed). Throws on any apt failure; with sandbox work live the restart would stop it, so it records the
    * convergence as pending and returns, and a later idle pass runs it. */
   packages(): Promise<void>;
-  /** Whether a package convergence an earlier run deferred is still due (a later idle pass runs it). */
-  packagesPending(): boolean;
   /** Replace the updater binary with the release's (replaceBinary). */
   selfReplace(release: string, sha256: string): Promise<void>;
 }
@@ -94,8 +96,6 @@ export const EXIT_RESTART = 75;
 /** A step whose outcome could not be read, or that needs a database that is not up yet: the run stops at its recorded phase and the
  * next attempt (the resume loop's retry) decides. */
 export class Uncertain extends Error {}
-/** The steps that read or write the database: a failure while Postgres does not answer is not the step's failure. */
-const NEEDS_DB = new Set<Phase>(["preflight", "dumped", "migrated", "started", "prepared", "reopening", "rollback", "restored", "reverting", "good"]);
 const DB_WAIT_MS = 120_000;
 const GATE_MS = 180_000;
 /** How often `draining` reads the kernel's work in flight. */
@@ -109,8 +109,40 @@ const said = (s: UpdaterState, what: string) => `${s.to.release}:${s.attempt}:${
 const incident = (store: StateStore, s: UpdaterState, what: string, text: string, critical = false) =>
   store.alert(`update:${what}:${s.attempt}`, text, "alert", { cause: `update:${what}`, episode: s.attempt, ...(critical ? { severity: "critical" as const } : {}) });
 
-// After mark-good: the writers a dump-bearing run held start again, then the route is checked (a miss records the failed hop and
-// leaves the configured exposure alone: an update does not change it), then the secrets tidy and the prune.
+// A server's own settle: the route is checked (a miss records the failed hop and leaves the configured exposure alone: an update does
+// not change it), then the secrets' move out of the old vault folder, then the prune. Returns the failed hop.
+async function serverSettle(host: Host, server: ServerSteps, store: StateStore, s: UpdaterState): Promise<string | null> {
+  const r = s.to.release;
+  let hop: string | null = null;
+  try {
+    const route = await server.verifyRoute();
+    if (!route.ok) hop = route.hop;
+  } catch (e) {
+    hop = `the route check failed: ${errText(e)}`;
+  }
+  // The board's route cause, whoever raised it (overdue.ts `routeWatch`): one open episode at a time, resolved by the next verified check.
+  if (hop && !routeOpen(openEpisodes(await store.alerts()))) await store.alert(`${ROUTE_CAUSE}:${s.attempt}`, `${r} is installed and serving, but its route failed (${hop}). The board keeps its configured address; the route is checked again every 15 minutes until it answers.`, "alert", { cause: ROUTE_CAUSE, episode: s.attempt });
+  let tidied: string | null = null;
+  try {
+    tidied = await server.tidySecrets(() => host.dump(s.to));
+  } catch (e) {
+    await incident(store, s, "secrets", `${r} is installed, but moving its secrets out of the old encrypted vault folder failed (${errText(e)}): it is tried again when the updater next starts, and no further update installs until it succeeds.`);
+  }
+  if (tidied) {
+    console.error(`updater: ${tidied}`);
+    // The tidy restarted the services on the vault's files: the release must answer again before the run settles. A miss throws,
+    // so the run stays unsettled and the next pass starts the services and waits for /ready again.
+    await host.ready(GATE_MS);
+  }
+  try {
+    await server.prune(s.from ? [s.to, s.from] : [s.to], { cache: false });
+  } catch (e) {
+    await incident(store, s, "prune", `Pruning old images after ${s.to.release} failed: ${errText(e)}`);
+  }
+  return hop;
+}
+
+// After mark-good: the writers a dump-bearing run held start again, then a server settles its own (`serverSettle`).
 async function settle(host: Host, store: StateStore, s: UpdaterState): Promise<string | null> {
   const r = s.to.release;
   if (s.dumpDue) {
@@ -126,32 +158,7 @@ async function settle(host: Host, store: StateStore, s: UpdaterState): Promise<s
   // restart them, such as a failed_forward its repair now fixes) starts once the release answers.
   const failed = await host.resumeApps().catch((e: unknown) => [errText(e)]);
   if (failed.length) await incident(store, s, "app-start", `${r} is installed, but ${failed.length} app${failed.length === 1 ? "" : "s"} stopped for an update did not start again: ${failed.join("; ")}.`);
-  let hop: string | null = null;
-  try {
-    const route = await host.verifyRoute();
-    if (!route.ok) hop = route.hop;
-  } catch (e) {
-    hop = `the route check failed: ${errText(e)}`;
-  }
-  // The board's route cause, whoever raised it (overdue.ts `routeWatch`): one open episode at a time, resolved by the next verified check.
-  if (hop && !routeOpen(openEpisodes(await store.alerts()))) await store.alert(`${ROUTE_CAUSE}:${s.attempt}`, `${r} is installed and serving, but its route failed (${hop}). The board keeps its configured address; the route is checked again every 15 minutes until it answers.`, "alert", { cause: ROUTE_CAUSE, episode: s.attempt });
-  let tidied: string | null = null;
-  try {
-    tidied = await host.tidySecrets(() => host.dump(s.to));
-  } catch (e) {
-    await incident(store, s, "secrets", `${r} is installed, but moving its secrets out of the old encrypted vault folder failed (${errText(e)}): it is tried again when the updater next starts, and no further update installs until it succeeds.`);
-  }
-  if (tidied) {
-    console.error(`updater: ${tidied}`);
-    // The tidy restarted the services on the vault's files: the release must answer again before the run settles. A miss throws,
-    // so the run stays unsettled and the next pass starts the services and waits for /ready again.
-    await host.ready(GATE_MS);
-  }
-  try {
-    await host.prune(s.from ? [s.to, s.from] : [s.to], { cache: false });
-  } catch (e) {
-    await incident(store, s, "prune", `Pruning old images after ${s.to.release} failed: ${errText(e)}`);
-  }
+  const hop = host.server ? await serverSettle(host, host.server, store, s) : null;
   // This run settled the release: a failure an earlier attempt raised is over (and an app or module start an earlier attempt could not
   // make, once this run's own starts went through).
   const open = openEpisodes(await store.alerts());
@@ -192,7 +199,7 @@ async function drainKernel(host: Host, s: UpdaterState, clock: Clock): Promise<v
 async function step(host: Host, store: StateStore, s: UpdaterState, clock: Clock): Promise<StepResult> {
   // A database that does not answer yet (a boot, a restarting Postgres) is not this step failing: it waits, and if Postgres stays
   // down the phase is kept for the resume loop's next try.
-  const dbDown = async () => NEEDS_DB.has(s.phase) && !(await host.dbReady(DB_WAIT_MS));
+  const dbDown = async () => phaseRow(s.phase)?.needsDb === true && !(await host.dbReady(DB_WAIT_MS));
   if (await dbDown()) throw new Uncertain(`the database did not answer within ${DB_WAIT_MS / 1000} s`);
   try {
     switch (s.phase) {
@@ -200,13 +207,16 @@ async function step(host: Host, store: StateStore, s: UpdaterState, clock: Clock
         const want = s.to.updater[archKey()];
         if ((await host.selfDigest()) === want) {
           // The release's own binary carries its pins; a first install has already converged them.
-          if (s.from) await host.packages();
+          if (s.from) await host.server?.packages();
           return { ok: true };
         }
+        // A platform's host is the release the platform rolled out: a run for another release never goes on.
+        const server = host.server;
+        if (!server) return { ok: false, why: `the platform runs another release than ${s.to.release}: it replaces this host's image, never the host itself` };
         // Nothing publishes an updater for a dev build: it runs the installed one (update-cli.ts binds it).
         if (isDev(s.to.release)) return { ok: false, why: `${s.to.release} runs the installed updater, not ${want}` };
         if (s.replaced) return { ok: false, why: `the updater replaced itself but is still not ${s.to.release}'s binary` };
-        await host.selfReplace(s.to.release, want);
+        await server.selfReplace(s.to.release, want);
         return { ok: true, restart: true };
       }
       case "preflight": {
@@ -327,7 +337,7 @@ async function tell(host: Host, store: StateStore, s: UpdaterState) {
   if (s.phase === "failed" && s.force) return incident(store, s, "failed", `Re-running ${s.to.release} failed (${s.why}). It stays installed but may not be serving: run the installer again to repair.`);
   if (pullOnlyFailure(s) && !s.force) {
     const failed = `The update to ${s.to.release} failed at the image pull (${s.why}); nothing was switched, ${running} keeps running.`;
-    if (host.platform) return store.alert(said(s, "failed"), failed);
+    if (!host.server) return store.alert(said(s, "failed"), failed);
     // `attempts` counts failed nightly retries, so the record reads 0 after the first failure whoever started it.
     const seen = (await store.retries())[s.to.release]?.attempts ?? 0;
     const next = seen < NIGHT_RETRIES ? `The night tries this again, up to ${NIGHT_RETRIES} nights` : `The night tried it ${NIGHT_RETRIES} times`;
@@ -404,11 +414,12 @@ export async function runUpgrade(host: Host, store: StateStore, target: CoreMani
   // it, the host stays here, so no host reaches a release that no longer makes the move with it unfinished.
   // The installer may run with no updater service to have tried the move (a reinstall onto kept state): it makes it itself, under its
   // lock, on a database that is the running release's own (a failed reopen keeps the pre-upgrade dump the move's backup would replace).
-  if (from && !force && o.origin === "install" && (cur?.phase === "good" || cur?.phase === "failed")) {
-    const line = await host.tidySecrets(() => host.dump(from)).catch((e: unknown) => (console.error(`updater: moving the secrets out of the old vault folder failed: ${errText(e)}`), null));
+  const server = host.server;
+  if (server && from && !force && o.origin === "install" && (cur?.phase === "good" || cur?.phase === "failed")) {
+    const line = await server.tidySecrets(() => host.dump(from)).catch((e: unknown) => (console.error(`updater: moving the secrets out of the old vault folder failed: ${errText(e)}`), null));
     if (line) await host.ready(GATE_MS).catch(() => undefined);
   }
-  const unmoved = from && !force ? host.secretsUnmoved() : null;
+  const unmoved = from && !force ? (server?.secretsUnmoved() ?? null) : null;
   if (unmoved) throw new Refused(`the secrets are not yet moved out of the old encrypted vault folder (${unmoved}): ${target.release} installs once that move succeeds, which the updater tries again at every start (and the installer before its update)`);
   const now = o.now ?? (() => new Date());
   // Only the kernel's night filing is `nightly`; the root CLI and the installer are the owner's own runs, so their failures

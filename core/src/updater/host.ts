@@ -20,7 +20,7 @@ import { seedMasterKey } from "./seed.ts";
 import apparmor from "./profiles/aidenhq-kernel.apparmor" with { type: "text" };
 import seccomp from "./profiles/kernel.seccomp" with { type: "text" };
 import computerNetScript from "../../launcher/computer-net.sh" with { type: "text" };
-import type { Host } from "./run.ts";
+import type { Host, ServerSteps } from "./run.ts";
 import { writeWhole } from "./durable.ts";
 import { checkGeneration, dumpDigest, generationIn, newGeneration, publish, readRecord, sha256File, sweep } from "./dumps.ts";
 export { writeWhole };
@@ -342,7 +342,7 @@ export type DockerHostOpts = {
   recordOf?(of?: CoreManifest): Promise<{ from: CoreManifest | null; key?: string | undefined }>;
   /** After every `up`: what follows a start (the host firewall follows the ports it published). */
   afterUp?(): Promise<void>;
-} & Pick<Host, "verifyRoute" | "selfReplace" | "packages" | "drain" | "busy">;
+} & Pick<Host, "drain" | "busy"> & Pick<ServerSteps, "verifyRoute" | "selfReplace" | "packages">;
 
 const ident = (s: string) => {
   if (!/^[A-Za-z0-9_]+$/.test(s)) throw new Error(`${s} is not a plain database name`);
@@ -379,8 +379,11 @@ type SecretsCutoverState = z.infer<typeof SecretsCutoverState>;
 const secretsCutoverFile = (paths: Pick<Paths, "opt">) => join(paths.opt, "secrets-cutover.json");
 const Services = z.object({ services: z.object({ kernel: z.object({ image: z.string(), environment: z.object({ AIDENHQ_RELEASE: z.string() }) }) }) });
 
+/** A server's Host: every step, its own server-only steps both flat and as `server`, and what only this host's callers use. */
+type DockerHost = Host & ServerSteps & { server: ServerSteps; packagesPending(): boolean; capBuildCache(tight?: boolean): Promise<void>; restoreRoles(): Promise<void>; stopServices(): Promise<string[]>; startApps(ids: string[]): Promise<string[]>; pendingApps(): string[]; rememberApps(ids: string[]): Promise<string[]>; forgetApps(): Promise<void>; restoreApps(ids: string[], dbRestored: boolean): Promise<string[]>; withAppsStopped(fn: (restored: () => void) => Promise<void>): Promise<string[]>; installProfiles(): Promise<void>; render(release: CoreManifest, x?: { provision?: boolean }): Promise<void>; bootstrap(release: CoreManifest): Promise<void>; networkUp(): Promise<{ ci: boolean }>; rerender(e: Exposure, foreignEnabled?: string[], foreignEnv?: Record<string, Record<string, string>>, moduleServices?: ModuleServiceSpec[]): Promise<void>; joinModuleNetworks(): Promise<void>; reconcilePlacement(): Promise<void>; applyDaemonConfig(runscPath: string): Promise<boolean>; /** The modules' web services the last render published. */ published(): TrustedWeb[] };
+
 /** The Host, plus `installProfiles` (what `up` does first), which the worker-boundary test calls on its own. */
-export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<void>; stopServices(): Promise<string[]>; startApps(ids: string[]): Promise<string[]>; pendingApps(): string[]; rememberApps(ids: string[]): Promise<string[]>; forgetApps(): Promise<void>; restoreApps(ids: string[], dbRestored: boolean): Promise<string[]>; withAppsStopped(fn: (restored: () => void) => Promise<void>): Promise<string[]>; installProfiles(): Promise<void>; render(release: CoreManifest, x?: { provision?: boolean }): Promise<void>; bootstrap(release: CoreManifest): Promise<void>; networkUp(): Promise<{ ci: boolean }>; rerender(e: Exposure, foreignEnabled?: string[], foreignEnv?: Record<string, Record<string, string>>, moduleServices?: ModuleServiceSpec[]): Promise<void>; joinModuleNetworks(): Promise<void>; reconcilePlacement(): Promise<void>; applyDaemonConfig(runscPath: string): Promise<boolean>; /** The modules' web services the last render published. */ published(): TrustedWeb[] } {
+export function dockerHost(o: DockerHostOpts): DockerHost {
   const paths = o.paths ?? Paths;
   const run = o.exec ?? exec;
   // Until this process renders, what the compose file on disk publishes (an updater restart renders nothing).
@@ -870,7 +873,7 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
   // rather than holding the wait past it.
   const poll = (what: string, timeoutMs: number, probe: (leftMs: number) => Promise<boolean>, every = POLL_MS) => until(what, timeoutMs, probe, { every, now, sleep });
 
-  return {
+  const host: Omit<DockerHost, "server"> = {
     published: () => published ?? publishedOnDisk(),
     installProfiles: loadProfiles,
     networkUp,
@@ -1682,4 +1685,6 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
       if (problems.length) throw new Error(problems.join("; "));
     },
   };
+  // The server-only steps are this host's own.
+  return Object.assign(host, { server: host });
 }

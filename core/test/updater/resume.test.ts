@@ -389,7 +389,8 @@ describe("the night's retry record", () => {
 
   test("on a host its platform updates, a pull-only failure says only what failed and the release that keeps running", async () => {
     const w = setup();
-    Object.assign(w.host, { platform: true });
+    // A platform's host has no server steps.
+    Reflect.deleteProperty(w.host, "server");
     w.host.fail.pull = "manifest unknown";
     await runUpgrade(w.host, w.store, TARGET, { ...opts, now: clock() });
     expect((await w.store.alerts())[0]?.text).toBe(`The update to ${TARGET.release} failed at the image pull (pulled: manifest unknown); nothing was switched, ${PREVIOUS.release} keeps running.`);

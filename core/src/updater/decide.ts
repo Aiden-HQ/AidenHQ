@@ -169,8 +169,40 @@ export function retryAfter(all: Retries, release: string, at: Date, counted: boo
   return { ...all, [release]: { attempts, at: at.toISOString(), after: new Date(at.getTime() + RETRY_BACKOFF_MS).toISOString() } };
 }
 
-const FORWARD = { verified: "preflight", preflight: "pulled", pulled: "stopped", dumped: "migrated", migrated: "started", started: "prepared", prepared: "reopening", reopening: "good", rollback: "restored", restored: "failed", reverting: "failed" } as const;
-const ON_FAIL = { verified: "failed", preflight: "failed", pulled: "failed", stopped: "reverting", dumped: "reverting", migrated: "reverting", started: "rollback", prepared: "rollback", reopening: "failed_forward", rollback: "failed_hard", restored: "failed_hard", reverting: "failed_hard" } as const;
+const MIN = 60_000;
+type Running = z.infer<typeof InFlight>;
+type Row = {
+  /** The phase after this one's step succeeds (`next` decides `pulled` and `stopped` from the run, and a finished revert fails). */
+  next: Running | "good" | "failed";
+  /** The phase after its step fails (a force run's start never rolls back: `next`). Absent: it never fails (`draining`, `good`). */
+  onFail?: "rollback" | "reverting" | z.infer<typeof Failure>;
+  /** Its step reads or writes the database: a failure while Postgres does not answer is not the step's failure. */
+  needsDb: boolean;
+  /** The old release no longer serves and the new one not yet: the health loop's down alerts wait. */
+  dark: boolean;
+  /** Past this the phase is stuck, not slow (overdue.ts): an upper bound from the step's own timeouts. */
+  deadlineMs?: number;
+};
+/** Every phase a run records, in one table. `good` reopened and settles: its own rules are in `next`. */
+const PHASES: Record<Running | "good", Row> = {
+  verified: { next: "preflight", onFail: "failed", needsDb: false, dark: false, deadlineMs: 10 * MIN },
+  preflight: { next: "pulled", onFail: "failed", needsDb: true, dark: false, deadlineMs: 10 * MIN },
+  pulled: { next: "draining", onFail: "failed", needsDb: false, dark: false, deadlineMs: 45 * MIN },
+  // Its own deadline is DRAIN_MS from its first start (run.ts `drainKernel`), kept across a restart.
+  draining: { next: "stopped", needsDb: false, dark: false },
+  stopped: { next: "migrated", onFail: "reverting", needsDb: false, dark: true, deadlineMs: 5 * MIN },
+  dumped: { next: "migrated", onFail: "reverting", needsDb: true, dark: true, deadlineMs: 45 * MIN },
+  migrated: { next: "started", onFail: "reverting", needsDb: true, dark: true, deadlineMs: 30 * MIN },
+  started: { next: "prepared", onFail: "rollback", needsDb: true, dark: true, deadlineMs: 10 * MIN },
+  prepared: { next: "reopening", onFail: "rollback", needsDb: true, dark: true, deadlineMs: 5 * MIN },
+  reopening: { next: "good", onFail: "failed_forward", needsDb: true, dark: true, deadlineMs: 5 * MIN },
+  good: { next: "good", needsDb: true, dark: false, deadlineMs: 30 * MIN },
+  rollback: { next: "restored", onFail: "failed_hard", needsDb: true, dark: true, deadlineMs: 45 * MIN },
+  restored: { next: "failed", onFail: "failed_hard", needsDb: true, dark: true, deadlineMs: 10 * MIN },
+  reverting: { next: "failed", onFail: "failed_hard", needsDb: true, dark: true, deadlineMs: 10 * MIN },
+};
+/** The recorded phase's row; a settled failure has none. */
+export const phaseRow = (p: Phase): Row | undefined => (p === "failed" || p === "failed_forward" || p === "failed_hard" ? undefined : PHASES[p]);
 
 /** The state after the current phase's step returned `r`. */
 export function next(s: UpdaterState, r: StepResult): UpdaterState {
@@ -181,7 +213,7 @@ export function next(s: UpdaterState, r: StepResult): UpdaterState {
   if (s.phase === "draining") return { ...s, phase: "stopped" };
   if (!r.ok) {
     // A force run's kernel opened from its existing reopen row as soon as it started: there is nothing to roll back to.
-    const to = s.force && (s.phase === "started" || s.phase === "prepared") ? "failed" : ON_FAIL[s.phase];
+    const to = s.force && (s.phase === "started" || s.phase === "prepared") ? "failed" : (PHASES[s.phase].onFail ?? "failed");
     const at = r.as ?? s.phase;
     const why = s.why ? `${s.why}; then ${at} failed: ${r.why}` : `${at}: ${r.why}`;
     return to === "rollback" || to === "reverting" ? { ...s, phase: to, why } : { ...s, phase: to, why, last: at };
@@ -193,7 +225,7 @@ export function next(s: UpdaterState, r: StepResult): UpdaterState {
   if (s.phase === "pulled") return { ...s, phase: s.from ? "draining" : "stopped", dumpDue: s.dumpDue || r.dumpDue === true };
   if (s.phase === "stopped") return { ...s, phase: s.dumpDue ? "dumped" : "migrated" };
   if (s.phase === "dumped") return { ...s, phase: "migrated", dumped: true };
-  const to = FORWARD[s.phase];
+  const to = PHASES[s.phase].next;
   if (to === "good") return { ...s, phase: "good", settled: false };
   if (to === "failed") return { ...s, phase: "failed", why: s.why ?? "the update failed", last: s.phase };
   return { ...s, phase: to };

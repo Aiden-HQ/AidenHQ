@@ -84,6 +84,8 @@ function captured<H extends object>(host: H, detail: string[]): H {
   return new Proxy(host, {
     get(target, key, receiver) {
       const v = Reflect.get(target, key, receiver);
+      // A server's own steps are captured the same way.
+      if (key === "server" && typeof v === "object" && v !== null) return captured(v, detail);
       if (typeof v !== "function") return v;
       return (...args: unknown[]) => {
         const r = v.apply(target, args);
