@@ -11,8 +11,7 @@ import { Refused, fetchPublished, github, readChannel } from "./manifest.ts";
 import { LOCAL_REPOS_FILE, addLocalRepos, localReposDir, pairedLocalRepos, restoreLocalRepos } from "./local-repos.ts";
 import { KEY_WRAPS_FILE, NoKeyWraps, askSecret, keyWraps, type Exported } from "./key-wraps.ts";
 
-import { withLockWait as withLock } from "./state.ts";
-import { exec } from "./host.ts";
+import { withLockWait } from "./state.ts";
 import { BIN, SelfUpdated, wire } from "./wire.ts";
 import { WORKER, launch, updateRequest, updateWorker, workerDeps } from "./update-cli.ts";
 import { errText } from "../kinds/index.ts";
@@ -34,8 +33,11 @@ const clearFolder = (dir: string) => {
   for (const f of existsSync(dir) ? readdirSync(dir) : []) rmSync(join(dir, f), { recursive: true, force: true });
 };
 
-export async function ownerVerb(cmd: string, args: string[]): Promise<number> {
-  const w = wire();
+/** `stdin`: where `--password-stdin` reads (the process's own by default); `lockWaitMs`: how long a busy lock is waited for. */
+export async function ownerVerb(cmd: string, args: string[], o: Parameters<typeof wire>[0] & { stdin?: AsyncIterable<Uint8Array>; lockWaitMs?: number; updateHost?: Parameters<typeof workerDeps>[1] } = {}): Promise<number> {
+  const { stdin, lockWaitMs, updateHost, ...wireOpts } = o;
+  const w = wire(wireOpts);
+  const withLock = <T,>(dir: string, fn: () => Promise<T>) => withLockWait(dir, fn, lockWaitMs);
   try {
     switch (cmd) {
       case "link": {
@@ -62,8 +64,8 @@ export async function ownerVerb(cmd: string, args: string[]): Promise<number> {
       case "update": {
         const req = updateRequest(args);
         // The run is systemd's, not this shell's: it survives the session dropping. The unit runs this same command as the worker.
-        if (process.env[WORKER] !== "1") return await launch(args);
-        return await updateWorker(workerDeps(w), req);
+        if (process.env[WORKER] !== "1") return await launch(args, w.exec);
+        return await updateWorker(workerDeps(w, updateHost), req);
       }
       case "restore-dump": {
         let release = "";
@@ -92,7 +94,7 @@ export async function ownerVerb(cmd: string, args: string[]): Promise<number> {
             restored();
             // The secrets are the restored database's: a container file written since (no row for it there) must not be taken in again.
             // The old encrypted vault, while it is still mounted, is that release's own and stays.
-            if ((await exec(["mountpoint", "-q", w.paths.secrets])).code !== 0) clearFolder(w.paths.secrets);
+            if ((await w.exec(["mountpoint", "-q", w.paths.secrets])).code !== 0) clearFolder(w.paths.secrets);
             // The database is the one before the upgrade, so the record says the previous release runs (the attempted one is newer again).
             if (s) await w.store.write({ ...s, from, phase: "failed", last: "restored", why: `the pre-upgrade dump of ${from.release} was restored by hand`, at: new Date().toISOString() });
           });
@@ -105,7 +107,7 @@ export async function ownerVerb(cmd: string, args: string[]): Promise<number> {
         // A dump of the database now, with the local repositories and the owner's key wraps, in a dumps folder of its own (`backup`):
         // an update's dump never replaces it, and a backup that fails leaves the last good one. It opens on any server with the
         // owner's password or recovery code (docs/design/master-key.md); the master key stays here.
-        const keys = keyWraps(exec, w.compose, w.paths);
+        const keys = keyWraps(w.exec, w.compose, w.paths);
         let withWraps = false;
         await withLock(w.dir, async () => {
           const s = await w.store.read();
@@ -124,7 +126,7 @@ export async function ownerVerb(cmd: string, args: string[]): Promise<number> {
           let first: Exported | undefined;
           try {
             first = await keys.export({});
-            if ("need" in first && first.need === "password") first = await keys.export({ password: await askSecret("password", args.includes("--password-stdin")) });
+            if ("need" in first && first.need === "password") first = await keys.export({ password: await askSecret("password", args.includes("--password-stdin"), stdin) });
           } catch (e) {
             if (!(e instanceof NoKeyWraps)) throw e;
           }
@@ -145,7 +147,7 @@ export async function ownerVerb(cmd: string, args: string[]): Promise<number> {
                   throw new Error("the owner's sign-in changed while the backup ran (a password change, a recovery code or the sign-in setting): nothing was published; run the backup again");
                 writeWhole(join(gen, KEY_WRAPS_FILE), JSON.stringify(again.file));
               }
-              await addLocalRepos(exec, image, { repos, exists: existsSync(repos), gen, sha256 });
+              await addLocalRepos(w.exec, image, { repos, exists: existsSync(repos), gen, sha256 });
             },
           });
         });
@@ -180,7 +182,7 @@ export async function ownerVerb(cmd: string, args: string[]): Promise<number> {
         const repos = await pairedLocalRepos(from, g, rec);
         // An old encrypted vault whose move never finished (its secrets are in the database already) is still mounted there: its files are
         // never cleared for a restore.
-        if ((await exec(["mountpoint", "-q", w.paths.secrets])).code === 0) throw new Error(`${w.paths.secrets} is still the old encrypted vault: stop and remove its unit (aidenhq-core-vault or aidenhq-vault), then restore`);
+        if ((await w.exec(["mountpoint", "-q", w.paths.secrets])).code === 0) throw new Error(`${w.paths.secrets} is still the old encrypted vault: stop and remove its unit (aidenhq-core-vault or aidenhq-vault), then restore`);
         await withLock(w.dir, async () => {
           const s = await w.store.read();
           const running = s && settled(s) ? runningOf(s) : null;
@@ -199,8 +201,8 @@ export async function ownerVerb(cmd: string, args: string[]): Promise<number> {
           const own = existsSync(masterKeyFile(w.paths)) && canonicalKey(readFileSync(masterKeyFile(w.paths), "utf8").trim()) && keyFingerprint(readFileSync(masterKeyFile(w.paths), "utf8")) === recKey;
           const asked = kept === undefined && !own;
           if (asked && !(wrapsFile && existsSync(wrapsFile))) throw new Error(`${from} has no ${KEY_WRAPS_FILE} (a backup made before an owner's password could open it): copy the old server's ${KEY} into the folder`);
-          const keys = keyWraps(exec, w.compose, w.paths);
-          const wrap = asked && wrapsFile ? await keys.open(wrapsFile, rec.sha256, await askSecret("password or recovery code", args.includes("--password-stdin"))) : undefined;
+          const keys = keyWraps(w.exec, w.compose, w.paths);
+          const wrap = asked && wrapsFile ? await keys.open(wrapsFile, rec.sha256, await askSecret("password or recovery code", args.includes("--password-stdin"), stdin)) : undefined;
           if (asked && wrap === undefined) throw new Error("that password or recovery code does not open this backup: nothing was changed");
           // Nothing holds this server's own secret files while they are replaced by the backup's; the app boxes come back once the
           // restored release is up.
@@ -214,7 +216,7 @@ export async function ownerVerb(cmd: string, args: string[]): Promise<number> {
               if (!image) throw new Error(`${running.release} pins no kernel image`);
               const into = localReposDir(w.paths.data);
               mkdirSync(into, { recursive: true });
-              await restoreLocalRepos(exec, image, { tar: repos, repos: into });
+              await restoreLocalRepos(w.exec, image, { tar: repos, repos: into });
             }
             await w.host.restoreDump({ from });
             // Opened by the password: the data key is wrapped under this server's master key before anything may write to the

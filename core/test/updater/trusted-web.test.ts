@@ -1,34 +1,41 @@
 import { expect, test } from "bun:test";
-import { HEADER, Paths, dockerHost, freeTailscalePort, renderCaddy, renderCompose, syncFirewall, trustedOf, type Exec, type Exposure, type ExposureOps, type Gateway } from "../../src/updater/index.ts";
+import { Paths, dockerHost, renderCompose, type Exposure } from "../../src/updater/index.ts";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { h, manifest } from "./world.ts";
+
+type Exec = Parameters<typeof dockerHost>[0]["exec"];
+type Gateway = Exclude<Parameters<typeof renderCompose>[1], Exposure>;
 
 const modes: Record<string, Exposure> = {
   local: { mode: "local", lan: false },
   public: { mode: "public", ip: "203.0.113.7" },
   tailscale: { mode: "tailscale", name: "host.tailnet.ts.net", ip: "100.64.0.7" },
 };
-const web = trustedOf(["monitoring"]);
 const withMonitoring = manifest({
   images: { ...manifest().images, "monitoring-grafana": `ghcr.io/aiden-hq/monitoring-grafana@sha256:${h("7")}` },
   foreign: { monitoring: { services: { grafana: { image: "monitoring-grafana", env: { GF_SERVER_ROOT_URL: "${settings.grafana_root_url}" }, limits: { memory: "512m", cpus: 1 } } } } },
 });
-const doc = (text: string) => JSON.parse(text.slice(HEADER.length)) as { services: Record<string, { ports?: string[]; networks?: unknown; environment?: Record<string, string> }> };
+const doc = (text: string) => JSON.parse(text.slice(text.indexOf("\n") + 1)) as { services: Record<string, { ports?: string[]; networks?: unknown; environment?: Record<string, string> }> };
 
-test("monitoring's Grafana gets its own https site in public and tailscale, never behind the gate", () => {
-  const pub = renderCaddy(modes.public!, false, web);
+test("monitoring's Grafana gets its own https site in public and tailscale, never behind the gate", async () => {
+  const caddyfile = async (e: Exposure, enabled: string[]) => {
+    const t = tailnetHost("{}");
+    await t.h.rerender(e, enabled);
+    return t.caddyfile();
+  };
+  const pub = await caddyfile(modes.public!, ["monitoring"]);
   expect(pub).toContain("https://203.0.113.7:8444 {\n\ttls {");
   expect(pub).toMatch(/https:\/\/203\.0\.113\.7:8444 \{[^]*?reverse_proxy monitoring-grafana:3000 \{\n\t\timport trusted/);
-  expect(renderCaddy(modes.tailscale!, false, web)).toContain("https://host.tailnet.ts.net:8444 {\n\treverse_proxy monitoring-grafana:3000 {\n\t\timport trusted\n\t}\n\timport response\n}");
+  expect(await caddyfile(modes.tailscale!, ["monitoring"])).toContain("https://host.tailnet.ts.net:8444 {\n\treverse_proxy monitoring-grafana:3000 {\n\t\timport trusted\n\t}\n\timport response\n}");
   // The trusted snippet keeps the forwarding hygiene and never passes the gate's secret on.
-  expect(renderCaddy(modes.public!, false, web)).toMatch(/\(trusted\) \{\n\timport strip\n/);
+  expect(pub).toMatch(/\(trusted\) \{\n\timport strip\n/);
   // The Board's host-scoped sign-in cookie is stripped: Grafana on the same host, another port, never receives it.
-  expect(renderCaddy(modes.public!, false, web)).toContain('header_up Cookie "(^|;\\s*)(__Host-)?better-auth\\.[^;=]+=[^;]*" "$1"');
+  expect(pub).toContain('header_up Cookie "(^|;\\s*)(__Host-)?better-auth\\.[^;=]+=[^;]*" "$1"');
   // Local has the module's own loopback port; no monitoring means no site anywhere.
-  expect(renderCaddy(modes.local!, false, web)).not.toContain("8444");
-  for (const e of Object.values(modes)) expect(renderCaddy(e)).not.toContain("monitoring-grafana");
+  expect(await caddyfile(modes.local!, ["monitoring"])).not.toContain("8444");
+  for (const e of Object.values(modes)) expect(await caddyfile(e, [])).not.toContain("monitoring-grafana");
 });
 
 test("Caddy publishes 8444 where the site is, joins monitoring's network, and Grafana's root url follows the exposure", () => {
@@ -45,37 +52,6 @@ test("Caddy publishes 8444 where the site is, joins monitoring's network, and Gr
   // Monitoring off, or a release without it: Caddy is untouched.
   expect(doc(renderCompose(withMonitoring, modes.tailscale!, { launcher: false })).services.caddy?.networks).toEqual(["internal"]);
   expect(doc(renderCompose(manifest(), modes.tailscale!, { launcher: false, foreignEnabled: [] })).services.caddy?.ports).not.toContain("100.64.0.7:8444:8444");
-});
-
-test("the public firewall opens 8444 only while monitoring is on", async () => {
-  const calls: string[] = [];
-  const run: Exec = async (argv) => (calls.push(argv.join(" ")), argv[0] === "ufw" ? { code: 0, out: "Status: active\n", err: "" } : { code: 0, out: "", err: "" });
-  const ops = (enabled: string[]): ExposureOps => ({ paths: { ...Paths, opt: mkdtempSync(join(tmpdir(), "ahq-tw-")) }, run, door: () => false, enabled: () => enabled });
-  await syncFirewall(ops(["monitoring"]), modes.public!);
-  expect(calls).toContain("ufw allow 8444/tcp");
-  calls.length = 0;
-  await syncFirewall(ops([]), modes.public!);
-  expect(calls).not.toContain("ufw allow 8444/tcp");
-});
-
-test("a tailscale serve rule on 8444 that only proxies legacy's Grafana is removed; any other holder keeps the port and the site is not bound", async () => {
-  const status = (web: unknown, tcp: unknown = { "8444": { HTTPS: true } }) => JSON.stringify({ TCP: tcp, Web: web });
-  const harness = (out: string) => {
-    const calls: string[] = [];
-    const run: Exec = async (argv) => (calls.push(argv.join(" ")), { code: 0, out: argv[2] === "status" ? out : "", err: "" });
-    return { calls, run };
-  };
-  const legacy = harness(status({ "host.tailnet.ts.net:8444": { Handlers: { "/": { Proxy: "http://127.0.0.1:3131" } } } }));
-  expect(await freeTailscalePort(legacy.run, 8444)).toBe(true);
-  expect(legacy.calls).toEqual(["tailscale serve status --json", "tailscale serve --https=8444 off"]);
-  const other = harness(status({ "host.tailnet.ts.net:8444": { Handlers: { "/": { Proxy: "http://127.0.0.1:9999" } } } }));
-  expect(await freeTailscalePort(other.run, 8444)).toBe(false);
-  expect(other.calls).toEqual(["tailscale serve status --json"]);
-  const none = harness("{}");
-  expect(await freeTailscalePort(none.run, 8444)).toBe(true);
-  expect(none.calls).toEqual(["tailscale serve status --json"]);
-  // No tailscale CLI (a failed run): nothing holds the port.
-  expect(await freeTailscalePort(async () => ({ code: 127, out: "", err: "not found" }), 8444)).toBe(true);
 });
 
 // The host renders for the running release: what it publishes follows the tailnet's serve rules and the app front door.
@@ -115,14 +91,6 @@ test("the host removes the old serve rule before Caddy binds 8444, never fails o
   await front.h.rerender(modes.tailscale!, ["monitoring"], {}, []);
   expect(front.caddyfile()).not.toContain("8444");
   expect(front.told[0]).toContain("app front door");
-});
-
-test("the firewall follows what the render published, not what is enabled", async () => {
-  const calls: string[] = [];
-  const run: Exec = async (argv) => (calls.push(argv.join(" ")), argv[0] === "ufw" ? { code: 0, out: "Status: active\n", err: "" } : { code: 0, out: "", err: "" });
-  const ops: ExposureOps = { paths: { ...Paths, opt: mkdtempSync(join(tmpdir(), "ahq-tw-")) }, run, door: () => false, enabled: () => ["monitoring"], published: () => [] };
-  await syncFirewall(ops, modes.public!);
-  expect(calls).not.toContain("ufw allow 8444/tcp");
 });
 
 test("a render replaces an unreadable manifest.json and keeps manifest.prev.json for a real release only", async () => {

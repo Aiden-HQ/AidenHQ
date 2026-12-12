@@ -178,9 +178,9 @@ async function firewallPort(ops: ExposureOps, paths: Paths, e: Exposure, port: n
 
 /** A front door is up only once the gate answers through it, on the address the front door uses: the gate's own answer, never
  *  whatever else might hold that address and port. */
-export async function frontAnswers(front: Front, get: typeof fetch = fetch): Promise<void> {
+export async function frontAnswers(front: Front, get: typeof fetch = fetch, clock: { now?: () => number; sleep?: (ms: number) => Promise<void> } = {}): Promise<void> {
   const url = `http://${front.address}:${front.port}/.aidenhq/live`;
-  await until(`the gate to answer at ${url}`, 30_000, () => get(url, { redirect: "manual", signal: AbortSignal.timeout(3000) }).then(async (x) => x.status === 200 && (await x.text()).includes("aidenhq-gate"), () => false), { every: 1000 });
+  await until(`the gate to answer at ${url}`, 30_000, () => get(url, { redirect: "manual", signal: AbortSignal.timeout(3000) }).then(async (x) => x.status === 200 && (await x.text()).includes("aidenhq-gate"), () => false), { every: 1000, ...clock });
 }
 
 /** Joins the host to a tailnet with the auth key in `keyFile` (root-only, never argv). */

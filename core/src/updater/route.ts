@@ -131,11 +131,12 @@ export async function verifyRoute(e: Exposure, probe: Probe, o: { waitMs?: numbe
 const ZERO = { active: false, allows443: false };
 
 /** The real probe: `fetch` for the GETs, and `ss`, `tailscale`, `ufw` and `ip` for the host's own facts. */
-export function hostProbe(run: (argv: string[]) => Promise<{ code: number; out: string }>, o: { probeKey?: string } = {}): Probe {
+export function hostProbe(run: (argv: string[]) => Promise<{ code: number; out: string }>, o: { probeKey?: string; fetch?: typeof fetch; now?: () => number; sleep?: (ms: number) => Promise<void> } = {}): Probe {
+  const doFetch = o.fetch ?? fetch;
   return {
     async get(url, headers) {
       try {
-        const res = await fetch(url, { redirect: "manual", signal: AbortSignal.timeout(10_000), ...(headers ? { headers } : {}) });
+        const res = await doFetch(url, { redirect: "manual", signal: AbortSignal.timeout(10_000), ...(headers ? { headers } : {}) });
         const location = res.headers.get("location");
         return { status: res.status, body: await res.text(), ...(location ? { location } : {}) };
       } catch (e) {
@@ -177,7 +178,7 @@ export function hostProbe(run: (argv: string[]) => Promise<{ code: number; out: 
       if (r.code !== 0 || !/^Status: active/m.test(r.out)) return ZERO;
       return { active: true, allows443: /^443(\/tcp)?\s+ALLOW/m.test(r.out) };
     },
-    sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
-    now: () => Date.now(),
+    sleep: o.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms))),
+    now: o.now ?? (() => Date.now()),
   };
 }

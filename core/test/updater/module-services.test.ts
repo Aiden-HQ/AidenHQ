@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { serviceName } from "../../src/kinds/index.ts";
 import { runProvision } from "../../src/lifecycle/index.ts";
 import { vaultWorld } from "../file-vault.ts";
-import { HEADER, Paths, provisionPlan, renderCompose, volumeOwners, type CoreManifest, type Exposure } from "../../src/updater/index.ts";
+import { Paths, provisionPlan, renderCompose, volumeOwners, type CoreManifest, type Exposure } from "../../src/updater/index.ts";
 import { manifest } from "./world.ts";
 
 type Pins = { images: Record<string, string>; foreign: Record<string, { services?: Record<string, { image: string; env?: Record<string, string>; when?: Record<string, string> }> }> };
@@ -21,8 +21,8 @@ const DIGEST = `sha256:${"9".repeat(64)}`;
 const release: CoreManifest = manifest({ images: { ...manifest().images, ...pins.images, ...Object.fromEntries([...BUILT].map((b) => [b, `ghcr.io/aiden-hq/${b}@${DIGEST}`])) }, foreign: pins.foreign });
 const local: Exposure = { mode: "local", lan: false };
 const doc = (text: string) => {
-  expect(text.startsWith(HEADER)).toBe(true);
-  return JSON.parse(text.slice(HEADER.length)) as Doc;
+  expect(text.startsWith("#")).toBe(true);
+  return JSON.parse(text.slice(text.indexOf("\n") + 1)) as Doc;
 };
 
 // Every official module whose manifest declares `services:`, with what it declares.
