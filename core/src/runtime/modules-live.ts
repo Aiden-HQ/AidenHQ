@@ -3,6 +3,7 @@ import { append } from "../events/index.ts";
 import type { ModuleHost } from "../modhost/index.ts";
 import { serialLane } from "../proc/index.ts";
 import type { Store } from "../store/index.ts";
+import { backoff } from "@aidenhq/core-sdk";
 
 /**
  * The owner's module on/off applied while the kernel runs: each settings notice (and the scheduler's pass, the
@@ -18,16 +19,15 @@ export async function startModuleConvergence(store: Store, host: ModuleHost, cha
   // Modules started or stopped whose subscriptions and sources are not updated yet: kept until `changed` succeeds.
   const owed = new Set<string>();
   // Back off while a module keeps failing (an unreachable repository), so an outage is not hammered every 2 s.
-  let wait = RETRY_MS;
+  let failures = 0;
   const pass = async () => {
     if (closed) return;
     const r = await host.converge();
     for (const n of r.changed) owed.add(n);
     // A module that failed (another kernel process publishing it at the same moment) is tried again shortly.
     if (r.retry) {
-      setTimeout(() => void kick(), wait).unref();
-      wait = Math.min(wait * 2, RETRY_MAX_MS);
-    } else wait = RETRY_MS;
+      setTimeout(() => void kick(), backoff(failures++, { firstMs: RETRY_MS, maxMs: RETRY_MAX_MS })).unref();
+    } else failures = 0;
     if (!owed.size) return;
     const names = [...owed];
     await changed(names);

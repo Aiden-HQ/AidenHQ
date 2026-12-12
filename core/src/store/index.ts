@@ -3,6 +3,7 @@ import { readdir, readFile } from "node:fs/promises";
 import pg from "pg";
 import { z } from "zod";
 import { BASELINE_MIGRATION, WorkspaceId } from "../kinds/index.ts";
+import { backoff } from "@aidenhq/core-sdk";
 
 export { cut, LIMIT, list, type List } from "./list.ts";
 export * from "./locks.ts";
@@ -92,7 +93,7 @@ function connection(databaseUrl: string, role: "app" | "owner"): pg.ClientConfig
 async function listenOn(conn: pg.ClientConfig, channel: string, h: Listener, closed: () => void): Promise<{ close(): Promise<void> }> {
   let client: pg.Client | undefined;
   let stopped = false;
-  let backoff = 1000;
+  let failures = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const connect = async () => {
     const c = new pg.Client(conn);
@@ -110,7 +111,7 @@ async function listenOn(conn: pg.ClientConfig, channel: string, h: Listener, clo
       throw err;
     }
     ready = true;
-    backoff = 1000;
+    failures = 0;
   };
   const lost = (c: pg.Client) => {
     if (stopped || client !== c) return;
@@ -121,9 +122,9 @@ async function listenOn(conn: pg.ClientConfig, channel: string, h: Listener, clo
         if (stopped) return;
         connect().then(
           () => { if (!stopped) h.reconnected(); },
-          () => { backoff = Math.min(backoff * 2, 30_000); retry(); },
+          () => { failures++; retry(); },
         );
-      }, backoff);
+      }, backoff(failures, { firstMs: 1000, maxMs: 30_000 }));
     };
     retry();
   };

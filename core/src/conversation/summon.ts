@@ -7,6 +7,7 @@ import { workspaces, type Store, type Tx, lockSummon } from "../store/index.ts";
 import { authorityFor, comment, conversationChat, conversationKey, createTask, eventConversation, type Conversation, type ReplyTarget, type W, type WorkDeps } from "../work/index.ts";
 import { echoSigned, type ToolResult } from "../writes/index.ts";
 import { matchSummons, route, type OpenClaim, type Route, type Teammate } from "./decide.ts";
+import { backoff } from "@aidenhq/core-sdk";
 
 // The router: one system subscription per workspace that reads the log in position order and, in one transaction per
 // batch, applies each event's route (claims, holds, dispositions), writes `core.event_routes` and advances its position.
@@ -557,7 +558,7 @@ async function check(d: SettleDeps, ctx: StepCtx, src: LoadedSource, c: Acked, k
   } catch (err) {
     if (isEngineControl(err)) throw err;
   }
-  const delay = Math.min(1000 * 2 ** k, 30_000, Math.max(0, left));
+  const delay = Math.min(backoff(k, { firstMs: 1000, maxMs: 30_000 }), Math.max(0, left));
   return { retryAt: new Date(Date.now() + delay).toISOString() };
 }
 
