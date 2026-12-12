@@ -490,9 +490,16 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
     if (call.epoch) {
       const made = await first(name, true);
       if (!notRecorded(made)) {
-        if (!(made.kind === "failed" && made.unreached)) return made;
-        const was = await tx((w) => w.tx.query("select w.rules->>'pin' as pin from core.write_ops o join core.writes w on w.workspace_id = o.workspace_id and w.id = o.write_id where o.workspace_id = $1 and o.step_key = $2", [w.ws, key(name).key]));
-        return second(`${name}:owner`, z.string().parse(was.rows[0]?.pin));
+        if (made.kind === "failed" && made.unreached) {
+          // An account the call names is its own: one other than the earlier post's makes the owner leg refuse it as a conflict.
+          if (typeof named === "string") return second(`${name}:owner`);
+          const was = await tx((w) => w.tx.query("select w.rules->>'pin' as pin from core.write_ops o join core.writes w on w.workspace_id = o.workspace_id and w.id = o.write_id where o.workspace_id = $1 and o.step_key = $2", [w.ws, key(name).key]));
+          return second(`${name}:owner`, z.string().parse(was.rows[0]?.pin));
+        }
+        if (made.kind !== "refused") return made;
+        // The first leg refused today (its connection turned off): a second leg an earlier epoch sent still answers.
+        const owner = await leg(`${name}:recovered`, then, { ...bind, reuse: true });
+        return notRecorded(owner) ? made : owner;
       }
       const again = await leg(`${name}:recovered`, then, { ...bind, reuse: true });
       if (!notRecorded(again)) return again;
