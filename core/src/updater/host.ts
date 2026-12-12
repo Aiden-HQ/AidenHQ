@@ -30,7 +30,7 @@ export { writeWhole };
 export type Result = { code: number; out: string; err: string; timedOut?: true };
 /** One process to run. `stdinFile` feeds it a file and `stdoutFile` receives its output (a dump is never held in memory). `env` adds
  * variables to the child's environment: a secret a child passes on by name (`docker ... -e NAME`) never appears in any argv. */
-/** computer-net.sh's environment for the CI runners' network: legacy aidenhq-ci's values, the ones the launcher checks
+/** computer-net.sh's environment for the CI runners' network: the values the launcher checks
  * (launcher/runner.ts CI_NET, a test keeps them equal); no host port, no app bridges. */
 export const CI_NET_ENV: Record<string, string> = { NET: "aidenhq-ci", BRIDGE: "ahq-ci", SUBNET: "10.231.4.0/24", GATEWAY: "10.231.4.1", GATEWAY_PORT: "", APP_BRIDGES: "", TABLE: "aidenhq_ci" };
 /** The file that says the CI runners' firewall rule was loaded this boot: the launcher starts a runner only while it exists. */
@@ -341,7 +341,7 @@ export function dockerHost(o: DockerHostOpts): DockerHost {
     const script = o.computerNet ?? join(paths.opt, "computer-net.sh");
     if (!o.computerNet) writeWhole(script, computerNetScript, { mode: 0o755 });
     await ok(["bash", script], "the computers network");
-    // The CI runners' network (legacy aidenhq-ci's values, so a migrated host's is adopted): nothing on the host open to it, no app
+    // The CI runners' network (a migrated host's is adopted): nothing on the host open to it, no app
     // rules. Its own failure stops only the runners: the marker the launcher starts a runner by is written only once the rule is in
     // place this boot (/run is a tmpfs), and every runner container, started or only created, is removed.
     const marker = ciFirewallMarker(paths);
@@ -396,7 +396,7 @@ export function dockerHost(o: DockerHostOpts): DockerHost {
     // The module door exists as the kernel last said (a settings push in flight is already the state's).
     const door = (await o.state()).moduleDoor ?? false;
     // The modules' own web services Caddy fronts. On a tailnet each port is Caddy's alone: a `tailscale serve` rule left on it is removed,
-    // or (anything but legacy's Grafana proxy) leaves that site unbound rather than failing the release.
+    // or (anything but the Grafana proxy) leaves that site unbound rather than failing the release.
     const web: TrustedWeb[] = [];
     for (const t of trustedOf(enabled).filter((t) => isModuleServices(release.foreign[t.module]))) {
       // The front door (app_front) binds a tailnet address and port of its own; that socket is not Caddy's to take.

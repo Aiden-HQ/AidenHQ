@@ -8,7 +8,7 @@ import { cap, fence, stripHidden } from "./fence.ts";
 import { RunState } from "./codex-tools.ts";
 import { label, type Facts } from "./render.ts";
 
-// The comments that reach a Codex run while it runs (ADR 0024; legacy dispatch's `kernel.input`, whose words they keep). A
+// The comments that reach a Codex run while it runs (ADR 0024). A
 // comment the core's `comment()` filed as input for this agent and task after the run's snapshot is one (the owner's words, an
 // asker's agent comments: whatever would start work), handed out as an unbroken run from the oldest: anything behind another kind
 // of input (a child's answer, a decision), a recipe scope, or less authority than the run holds waits for the next run, which

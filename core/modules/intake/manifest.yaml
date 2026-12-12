@@ -1,5 +1,4 @@
-# Ported from modules/intake/module.yaml (phase 3b Task 3). The legacy service's log reader, outbox and timers are gone: the
-# subscriber returns keyed effects applied with its checkpoint, and the agent's judgment runs are keyed work its dispatcher asks for.
+# The subscriber returns keyed effects applied with its checkpoint, and the agent's judgment runs are keyed work its dispatcher asks for.
 protocol: 2
 version: 1.0.0
 core: ^2.3.0

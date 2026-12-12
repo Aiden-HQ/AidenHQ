@@ -4,7 +4,7 @@ import type { Effect } from "./previews.ts";
 import { CLAIM_STALE_S } from "./incidents.ts";
 import { ownerOf } from "./deploy.ts";
 
-// The periodic health tick (ported from apps-mcp loops.ts healthTick): every deployed app is looked at once a minute, an outage opens
+// The periodic health tick: every deployed app is looked at once a minute, an outage opens
 // one incident (coalesced) and a healthy look closes it. The probe is the launcher's own status read; one that cannot be made at all
 // (Docker or the launcher is down) is the platform's fault, not the app's: it opens no incident and leaves an open one as it is.
 
@@ -115,7 +115,7 @@ async function look(ctx: HostApi, position: string, now: number): Promise<{ call
   return { calls: out, looks };
 }
 
-// The post-deploy watch (legacy loops.ts watchRollback): a healthy auto-deploy that starts failing within WATCH_MS, with the app's own
+// The post-deploy watch: a healthy auto-deploy that starts failing within WATCH_MS, with the app's own
 // evidence (its container down, or its health failing) on WATCH_FAILS looks in a row over at least WATCH_SPAN_MS, is rolled back
 // to the previous good image by the module's own app_rollback, which marks it so no later rollback picks it and raises a
 // `rolled_back` incident that stays open until a healthy deploy (the fix). Once per generation; never for a stateful app, nor
@@ -158,7 +158,7 @@ async function watch(ctx: HostApi, l: z.infer<typeof Look>[number], seen: { ok: 
   await ctx.host("apps.file", { tool: "app_rollback", args: { name: l.name, gen, watch: true }, key: `watch-rollback:${l.name}:${gen}:${Number(s.tries) + 1}` }).catch((err: unknown) => console.error(`apps: filing ${l.name}'s rollback failed`, err));
 }
 
-// The fleet's app escalations (legacy board app-watch.ts), through the kernel's incidents: to the fleet's settler while a module
+// The fleet's app escalations, through the kernel's incidents: to the fleet's settler while a module
 // provides one, else the chief of staff (the kernel's routing), never a message to the owner. Each has a cause and an episode, and
 // closes only on what a later look observed:
 //   app:<app>:incident     an app incident open 30 minutes, or an app's third in 24 hours (episode: the incident); resolved once closed.

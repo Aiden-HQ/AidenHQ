@@ -1,6 +1,6 @@
 import { z } from "@aidenhq/core-sdk";
 
-// The merge rule, ported from legacy merge-gate.ts `decide` (the merge queue's path) and aidenhq-sdk/checks.ts: whether a
+// The merge rule: whether a
 // PR merges now, from GitHub's view of it (graphql/merge_state.graphql). Pure: no I/O. A PR merges only when it is open on
 // the default branch, at the head the caller bound, every check that gates is green on that head (each name by its newest
 // run, as branch protection judges it), code review's verdict passes that head (its `review:gate`, through the kernel), and
@@ -9,7 +9,7 @@ import { z } from "@aidenhq/core-sdk";
 // Anything else waits or fails with the reason; nothing here updates, rebases or re-runs. Missing evidence (a truncated page
 // of checks, a required check not yet reported on the head) never counts as passing.
 
-/** Legacy code review's commit status: a mirror for people, never a check here (the verdict comes from `review:gate`). */
+/** Code review's commit status: a mirror for people, never a check here (the verdict comes from `review:gate`). */
 const REVIEW_STATUS = "aidenhq/review";
 /** Code review's verdict on the head; `unchecked` judges only GitHub's side (it never makes a merge). */
 export type Review = { verdict: "pass" } | { verdict: "wait"; reasons: string[] } | "unchecked";

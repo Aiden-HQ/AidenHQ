@@ -1,5 +1,5 @@
-// A published meeting's note: the markdown the legacy canonical vault note carried (render/notes.ts), now stored on the
-// meeting's row and served from src_meetings.notes. The row holds the metadata the vault note's frontmatter did.
+// A published meeting's note: the markdown stored on the
+// meeting's row and served from src_meetings.notes. The row holds the note's metadata.
 import { type Action, type Extraction, inline, paragraph } from "./extraction.ts";
 import { localParts } from "./time.ts";
 

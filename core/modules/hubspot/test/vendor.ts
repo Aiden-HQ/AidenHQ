@@ -1,5 +1,5 @@
 import { z } from "zod";
-// A synthetic HubSpot portal, hand-built from the documented tool shapes and the legacy module's own test fixtures.
+// A synthetic HubSpot portal, hand-built from the documented tool shapes.
 export const T0 = new Date("2026-12-06T12:00:00Z");
 const MIN = 60_000;
 const DAY = 24 * 60 * MIN;

@@ -15,7 +15,7 @@ import { loopWorld, type LoopWorld } from "../loop-world.ts";
 import { until } from "../until.ts";
 
 // ADR 0024: an agent's run is a Codex turn in its computer. The attempt launches its box and waits on it; how the box
-// ended decides what the run posts (legacy's outcome()). No computer here: a stub launcher, and each box ended by hand.
+// ended decides what the run posts. No computer here: a stub launcher, and each box ended by hand.
 
 let w: LoopWorld | undefined;
 const cleanup: (() => void | Promise<void>)[] = [];
@@ -83,7 +83,7 @@ async function ends(l: LoopWorld, b: { id: string; wait: string }, result: Recor
 test("a run is a Codex turn in a box: launched with the legacy prompt, its final words the reply, and the task's thread resumed next time", async () => {
   const l = await codexWorld();
   const agent = await l.agent("aiden");
-  // Its agent holds the web, so Codex's own search is on (legacy's default).
+  // Its agent holds the web, so Codex's own search is on.
   await l.tool(agent, "web", "search");
   const task = await l.task(agent, { title: "Check the deploy", body: "Is it live?" });
   const first = await box(l, task, 1);
@@ -440,7 +440,7 @@ test("an Engineer's run brings the repos its task names in scope with the push p
   const l = await codexWorld({
     local: ["demo", "two", "inst"],
     sandbox: {
-      // local/inst stands for the instance repo: an Engineer may read it (legacy's clone grant) but it is in no write scope.
+      // local/inst stands for the instance repo: an Engineer may read it but it is in no write scope.
       scope: { listed: (repo) => repo.startsWith("local/") && repo !== "local/inst", clone: (repo) => repo.startsWith("local/"), agentsOrgs: () => ["local"] },
       // Security fixes open no PRs on local/demo; local/two is an agents-org repo, where they do.
       publish: { instanceRepo: () => undefined, productRepo: () => undefined, platform: () => false, securityPrs: (repo) => (repo === "local/demo" ? false : undefined), holderTools: () => ["security.finding_verdict"] },
@@ -567,7 +567,7 @@ test("on the Claude plan a run is Claude Code in its box on the plan, a ChatGPT 
   let provider: ProviderId = "claude";
   const l = await codexWorld({ provider: () => provider });
   const agent = await l.agent("aiden");
-  // On the Claude plan the run is Claude Code on the plan login, held to the run's budget (legacy engine-claude).
+  // On the Claude plan the run is Claude Code on the plan login, held to the run's budget.
   const onPlan = await l.task(agent, { title: "On the plan" });
   const p1 = await box(l, onPlan, 1);
   expect(p1.spec).toMatchObject({ harness: "claude", plan: { budgetUsd: 5 } });

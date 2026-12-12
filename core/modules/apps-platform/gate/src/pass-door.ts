@@ -7,7 +7,7 @@
 // - Passes (`x-aidenhq-app-session`): the owner's own Claude (`ahqs_`) and a box's browser (`ahqb_`, only with the gate secret),
 //   both relayed by the kernel as <app>.app-session.internal, and a page render's browser (`ahqr_`, at http://gate:3132 from its
 //   job's own network). The kernel names who holds it; a read-only holder only GETs.
-// - The canary (ported from the legacy gate's test-listener.ts): app_page_canary's headless browser at <app>.canary.localhost,
+// - The canary: app_page_canary's headless browser at <app>.canary.localhost,
 //   signed in as the owner's test user (setting test_user) with a host-only cookie from a one-time handoff, only from the
 //   canary range (the top /20 of the app pool: the launcher's per-run canary networks); on Kubernetes the chart's NetworkPolicy
 //   admits only the canary's browser pods and the kernel. Each request's identity is the test user as a `member` of that one

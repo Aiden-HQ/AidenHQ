@@ -18,20 +18,20 @@ const sha = z.string().regex(/^[0-9a-f]{40}$/, "a full commit sha");
 const OAUTH_TOKEN = /sk-ant-o[a-z]t\d{2}-[A-Za-z0-9_-]+/g;
 export const redactTokens = (s: string) => s.replace(OAUTH_TOKEN, "[redacted]");
 
-/** Where a plan run's box sees the claude box's login folder (legacy engine-claude's mount point). */
+/** Where a plan run's box sees the claude box's login folder. */
 export const PLAN_LOGIN = "/claude-login";
 
-/** The most repos an agent run clones (legacy MAX_CLONES). */
+/** The most repos an agent run clones. */
 export const AGENT_REPOS_MAX = 5;
 /** A repo an agent run may name: `owner/name`, neither part starting with a dot. */
 export const AGENT_REPO = /^[\w-][\w.-]{0,99}\/[\w-][\w.-]{0,99}$/;
 /** The MCP tool names a harness registered for a thread's first turn: a digest of the sorted, deduplicated names and their count. */
 export const ToolCatalog = z.object({ hash: z.string().regex(/^[0-9a-f]{64}$/), count: z.number().int().nonnegative() }).strict();
 // An agent's own run (ADR 0024): one turn of its harness on the task's thread in its workspace volume, whose tools are its live
-// attempt's over MCP. The harness is the one legacy ran on the provider: Codex on OpenRouter and the ChatGPT plan, Claude Code on
-// the owner's Claude plan (legacy engine-claude), which calls Anthropic itself on the mounted login, held to `plan.budgetUsd`. `prompt` is the turn input on a resumed thread; `fullPrompt` the first-turn prompt when none resumes (absent: `prompt`).
+// attempt's over MCP. The harness follows the provider: Codex on OpenRouter and the ChatGPT plan, Claude Code on
+// the owner's Claude plan, which calls Anthropic itself on the mounted login, held to `plan.budgetUsd`. `prompt` is the turn input on a resumed thread; `fullPrompt` the first-turn prompt when none resumes (absent: `prompt`).
 // `handbook`: the AGENTS.md the kernel froze for the thread. `fresh`: start a new thread. `repos`: the task's named repos, cloned
-// (or fetched) under /workspace/<name>. `web`: live web search (legacy's per-agent `web_search`, off for a recipe run that
+// (or fetched) under /workspace/<name>. `web`: live web search (the agent's `web_search`, off for a recipe run that
 // doesn't declare it).
 const AgentSessionFields = z
   .object({
@@ -51,14 +51,14 @@ const AgentSessionFields = z
     // The kernel replaced a box that went away: the thread its volume holds is resumed, never forgotten for `fresh`.
     replaced: z.boolean().optional(),
     repos: z.array(z.string().regex(AGENT_REPO, "owner/name")).max(AGENT_REPOS_MAX),
-    // What the kernel has to say before the turn (legacy's "Before you build" push policy): each leads the prompt as a kernel note.
+    // What the kernel has to say before the turn: each leads the prompt as a kernel note.
     notes: z.array(z.string().max(2000)).max(AGENT_REPOS_MAX).default([]),
-    // Codex's own web search, as legacy's job had it: on unless the agent (`web_search: disabled`) or its recipe turned it off.
+    // Codex's own web search: on unless the agent (`web_search: disabled`) or its recipe turned it off.
     web: z.boolean(),
     agent: z.string().min(1),
     harness: z.enum(["codex", "claude"]),
     model: z.string().min(1),
-    // "": the pick names no reasoning effort, and Codex is given none (legacy's adapter).
+    // "": the pick names no reasoning effort, and Codex is given none.
     effort: z.string(),
     models: z.array(z.string().min(1)).min(1),
     skills: z.array(z.string().min(1)),
@@ -119,11 +119,11 @@ const EnvName = z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,63}$/, "an environmen
 // A compose service's name: a host name on the app's own network (every service's `--add-host`) and its container's suffix.
 export const ServiceName = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$/, "a service name is 1-63 of [A-Za-z0-9_.-]");
 const ContainerPath = z.string().regex(/^\/[A-Za-z0-9._/-]{0,200}$/).refine((t) => !t.split("/").includes(".."), "a plain path");
-// A compose volume: a named one (the Docker volume `<run id>_<name>`, legacy compose's own name, kept across generations and
+// A compose volume: a named one (the Docker volume `<run id>_<name>`, kept across generations and
 // removed with the app) or, with no name, an anonymous one of the container's own.
 export const AppVolume = z.strictObject({ name: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$/).optional(), target: ContainerPath, readOnly: z.literal(true).optional() });
 export type AppVolume = z.infer<typeof AppVolume>;
-// The compose file's container settings (legacy ran each service as written): a read-only root with tmpfs mounts, the
+// The compose file's container settings: a read-only root with tmpfs mounts, the
 // command and entrypoint after the image (an empty entrypoint clears the image's), the user and working directory, volumes.
 const Settings = {
   readOnly: z.literal(true).optional(),
@@ -184,7 +184,7 @@ export const AppSpec = z
     service: ServiceName.optional(),
     services: z.array(AppService).max(APP_SERVICES_MAX - 1).optional(),
     // `health` answered by another port than `port` (a health listener of its own), or by another service on the app's
-    // network (legacy's health alias): the probe goes there.
+    // network: the probe goes there.
     healthPort: z.number().int().min(1).max(65535).optional(),
     healthService: ServiceName.optional(),
     // What the main service waits for before it starts (its depends_on conditions), as `AppService.needs`.
@@ -435,7 +435,7 @@ export type Hint = z.infer<typeof Hint>;
 // while the launcher's build runs, failed while its log is kept, else missing.
 export const APP_IMAGE = "aidenhq-app/";
 export const BuildId = z.string().regex(/^ab-[0-9a-f]{40}$/, "an app build id");
-// An app build's options from its compose file (legacy `compose up --build`): a Dockerfile inside the context, a stage, and
+// An app build's options from its compose file: a Dockerfile inside the context, a stage, and
 // literal build args (no secret is ever resolved into one). Sent as query parameters, each its own argv element.
 const RelPath = z.string().max(200).refine((p) => p.split("/").every((x) => x !== "" && x !== "." && x !== ".." && !/[\0\\]/.test(x)), "a plain path inside the context");
 export const AppBuildOptions = z.strictObject({
@@ -460,7 +460,7 @@ export const AppBuildView = z.discriminatedUnion("state", [
 export type AppBuildView = z.infer<typeof AppBuildView>;
 export const appImageTag = (app: string, id: string) => `${APP_IMAGE}${ImageApp.parse(app)}:${BuildId.parse(id)}`;
 
-// The pinned syft the launcher inventories a check's images with (legacy's SBOM pin): the box sees SBOMs, never layers.
+// The pinned syft the launcher inventories a check's images with: the box sees SBOMs, never layers.
 export const SYFT_IMAGE = "anchore/syft:v1.57.2@sha256:e97e20b6e6d1699c60296b66ab337941724f9bd06ac279d893eda89601fc4b2a";
 
 // What the host scan leaves out, relative to /: other projects' trees (homes), runtime and scratch trees, Docker's own storage,

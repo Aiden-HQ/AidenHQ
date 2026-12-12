@@ -1,4 +1,4 @@
-// The rules for an agent's calls into an app's own API (ported from apps-mcp api.ts, pure): which callers, which paths, which
+// The rules for an agent's calls into an app's own API (pure): which callers, which paths, which
 // methods. `app_api` is an agent's narrow, audited way in: the app lists `api.callers` and `api.paths`; only those agents, and
 // as admin only under those paths. A caller's entry may instead name one exact route (`POST /api/x/{id}/y`: the method, then
 // `{name}` for one segment), holding it to the routes it uses. `role: member` is the signed-in test-user identity: the same
@@ -89,7 +89,7 @@ export function checkRead(app: ApiDecl, path: string): void {
 }
 
 /**
- * app_check's agent probe (legacy checks.ts `plan` and `agentProbeScope`): the app's declared `checks.agent` paths, or the
+ * app_check's agent probe: the app's declared `checks.agent` paths, or the
  * guessed `<first api path>/schema`, each under the app's agent API paths. The paths come from the declaration, never a caller.
  */
 export function agentProbes(app: ApiDecl & { checks?: { agent?: string[] | undefined } | undefined }): { path: string; declared: boolean }[] {

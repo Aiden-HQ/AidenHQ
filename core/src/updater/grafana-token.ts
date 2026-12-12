@@ -1,6 +1,6 @@
 // The Viewer service-account token monitoring's mcp-grafana reads metrics with. Grafana makes it only through its own API (signed in
 // as admin with the vault's `grafana_admin_password`), so the updater keeps it, through the vault: every round it finds Grafana up
-// and the token missing or refused and makes a new one. One path for a fresh install, a cutover (legacy's Grafana
+// and the token missing or refused and makes a new one. One path for a fresh install, a cutover (the old Grafana
 // database is not carried, so its token is dead) and a wiped Grafana volume; with no password in the vault there is no local Grafana.
 import { z } from "zod";
 import { PROJECT } from "./compose.ts";

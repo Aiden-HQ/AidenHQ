@@ -1,5 +1,4 @@
-# The release builds this image from core/modules/primer/db (release-core.yml `primer-db`) into the public ghcr.io/aiden-hq/primer-db
-# (the retired legacy tree keeps its own copy for legacy releases only).
+# The release builds this image from core/modules/primer/db (release-core.yml `primer-db`) into the public ghcr.io/aiden-hq/primer-db.
 # The upstream postgres 17.12 image on a trixie base. The image's own /usr/local/bin/gosu (prebuilt 1.20, cut with go1.24.6) carries critical and high stdlib findings, so it is replaced by gosu 1.20 built from source with Go 1.26.11, which clears them. Both downloads are verified by sha256 per architecture (amd64 and arm64). The build stays in the final stage (a golang stage would add that image to image-scan's registry scan); toolchain, sources and downloader are deleted in the same layer. .github/image-scan-exceptions.yaml ignores this path when the final `RUN gosu --version` is present. PostgreSQL, entrypoint, locale and uid are unchanged, so the existing db volume needs no upgrade.
 FROM postgres:17.12@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
 # The distro's security upgrade runs at build time (no per-package pins or floors). It may also take a newer PostgreSQL 17 build of the same major.

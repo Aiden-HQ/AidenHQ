@@ -5,7 +5,7 @@ import { publishable, reviewOf } from "./codehost.ts";
 import { holdLabel } from "./merge-rule.ts";
 import { write, type Write } from "./tool.ts";
 
-// The GitHub App's approving review (legacy `github.approve`), on the App-only connection `github_approve`: no sign-in is ever used
+// The GitHub App's approving review, on the App-only connection `github_approve`: no sign-in is ever used
 // here, since the owner's own approval would count as a person's (a code owner's included). Ship's alone to file (no agent is granted
 // it); each App approval's review id is recorded (`app_approvals`, by `recordApproval` in codehost.ts) so only those are the App's.
 

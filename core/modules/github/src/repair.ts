@@ -4,7 +4,7 @@ import { publishable } from "./codehost.ts";
 import { discover, discoveryFile, DISCOVERY_FILES } from "./discover.ts";
 import { read, write, type Ctx, type Read, type Write } from "./tool.ts";
 
-// Ship's conflict repair on the code host (legacy github `repair` effect). Ship runs its `ship-repair` check (a model token, no
+// Ship's conflict repair on the code host. Ship runs its `ship-repair` check (a model token, no
 // credential) over the PR's head and its base's tip; what the check kept is untrusted (the repo's generators are the PR's own
 // code). `pr_repair_plan` reads what the check needs: the PR, its base's live tip and the generated paths discovered on that
 // base. `pr_apply_repair` turns the kept files into one merge commit of the head and that base tip on the PR's branch: the

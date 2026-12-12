@@ -160,7 +160,7 @@ export function contextBlocks(c: Context): string[] {
   ];
 }
 
-// An owner's notes on a connection reach an agent up to this many characters (legacy's cap); the board stores more.
+// An owner's notes on a connection reach an agent up to this many characters; the board stores more.
 const GUIDE_MAX = 3000;
 const DOWN_WORDS = { not_connected: "not connected", expired: "sign-in expired", problem: "failing its health check" } as const;
 // These connections' tools are skipped instead of found out by failure.
@@ -183,7 +183,7 @@ function wakeFraming(inputs: Line[]): string[] {
   return lines.size ? [`## Why you were woken\n\n${[...lines].join("\n\n")}`] : [];
 }
 
-// The owner, time and org lines (legacy handbook readInstructions), with the render time.
+// The owner, time and org lines, with the render time.
 function factsLine(f: Facts, now: Date): string {
   const local = new Intl.DateTimeFormat("en-US", {
     timeZone: f.timezone,

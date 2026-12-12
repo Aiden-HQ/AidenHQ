@@ -49,7 +49,7 @@ function setup(o: { check?: ApiDeps["check"]; verify?: ApiDeps["verify"]; lock?:
 }
 const review = { manifest_sha256: SHA, verdict: "approved" } as const;
 
-// Legacy fleet_operate restart_service: one service this host can restart, by its compose name, recreated under the updater's lock; a
+// The Fleet Steward's restart: one service this host can restart, by its compose name, recreated under the updater's lock; a
 // service it cannot restart (kernel, launcher), a name it doesn't run or a shell string is refused and nothing else restarts.
 test("a restart recreates a service this host can restart, under the lock", async () => {
   const w = setup();

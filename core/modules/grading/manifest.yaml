@@ -1,5 +1,4 @@
-# Ported from modules/grading/module.yaml (phase 3b Task 7). The legacy service, its rubric filing and its polling loop are
-# gone: an event routine reads each closed crew task once, and `grading_record` keeps one grade per task. A grade is a note
+# An event routine reads each closed crew task once, and `grading_record` keeps one grade per task. A grade is a note
 # for the board: nothing is held, sent back or sent to the owner (owner, 2026-11-27).
 protocol: 2
 version: 1.0.0

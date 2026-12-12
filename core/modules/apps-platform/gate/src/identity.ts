@@ -1,6 +1,6 @@
 // Who a visitor is, and what the app is told (docs/design/app-identity.md, unchanged for apps): the front door's token is
 // verified here (Cloudflare Access RS256, or a front door's ES256 header JWT), and the app gets one short-lived EdDSA token per
-// request in X-AidenHQ-Identity, byte-compatible with the legacy gate's, so every deployed app's verifier keeps working.
+// request in X-AidenHQ-Identity, in a format every deployed app's verifier already accepts.
 import { createHash, createPrivateKey, createPublicKey, type KeyObject } from "node:crypto";
 import { createLocalJWKSet, errors, jwtVerify, SignJWT, type JWTVerifyGetKey } from "jose";
 import { z } from "zod";
@@ -56,7 +56,7 @@ export class KeysUnavailable extends Error {}
 
 const JwksBody = z.object({ keys: z.array(z.looseObject({ kty: z.string() })) });
 const KEYS_MAX_AGE_MS = 3_600_000;
-// As legacy: a key set that can't be refreshed stays trusted for one more hour (twice the age), then no key is.
+// A key set that can't be refreshed stays trusted for one more hour (twice the age), then no key is.
 const KEYS_HARD_MAX_MS = 2 * KEYS_MAX_AGE_MS;
 // A refetch (for age or an unknown kid) at most this often.
 const KEYS_REFETCH_MS = 30_000;
@@ -119,7 +119,7 @@ export type FrontDoor = { issuer: string; jwksUrl: string; alg: "RS256" | "ES256
 export async function verifyFront(token: string, aud: string, f: FrontDoor, keys: JWTVerifyGetKey = keysOf(f.jwksUrl)): Promise<string> {
   let payload;
   try {
-    // A minute of leeway for the front door's clock, as legacy allowed: for nbf only; exp stays strict (checked below).
+    // A minute of leeway for the front door's clock: for nbf only; exp stays strict (checked below).
     ({ payload } = await jwtVerify(token, keys, { issuer: f.issuer, audience: aud, algorithms: [f.alg], requiredClaims: ["exp"], clockTolerance: LEEWAY_S }));
   } catch (e) {
     // A token that is wrong is refused; anything else (the keys unreachable, a JWKS answering an error) is no verdict at all.

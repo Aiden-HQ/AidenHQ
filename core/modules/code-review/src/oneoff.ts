@@ -1,4 +1,4 @@
-// A one-off review of a pull request link (`code_review_run`), ported from the legacy engine's `oneoff`: any open or merged PR the
+// A one-off review of a pull request link (`code_review_run`): any open or merged PR the
 // sign-in can read (a merged one is a backtest: its base is the first parent of its merge commit, and the review posts to it), by each combo asked (default the head's opening reviewers where its repo is watched and the head classified,
 // else one cheap review). Each run is the `code-review` check, posted to the PR like any review and never gating. The asker's task
 // hears one summary once every run of its ask has settled.
@@ -26,7 +26,7 @@ async function livePr(ctx: HostApi, repo: string, number: number): Promise<{ hea
   return { head, base_ref: text(v.base_ref), open: v.state === "OPEN", merged: v.merged === true, merge_parent: /^[0-9a-f]{40}$/.test(parent) ? parent : null };
 }
 
-/** An agent's combo is an engine's offered model (a preset's, at any effort) or exactly a combo a watched repo runs: any other is the owner's to choose (legacy). */
+/** An agent's combo is an engine's offered model (a preset's, at any effort) or exactly a combo a watched repo runs: any other is the owner's to choose. */
 function agentMayRun(list: Combo[], watched: Combo[]): void {
   const offered = Object.values(PRESETS).flatMap((p) => Object.values(p).flatMap((t) => [...t.on_open, ...t.on_push]));
   for (const c of list) {

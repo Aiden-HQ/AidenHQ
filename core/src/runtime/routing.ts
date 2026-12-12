@@ -39,7 +39,7 @@ export function consumerPorts(o: { host?: ModuleHost; writes: () => Writes | und
     const key = m?.calls?.paused_by;
     return typeof key === "string" ? { key, default: m?.settings?.[key]?.default === true } : undefined;
   };
-  // Only an official module's: a gated tool's own check may rest on what its caller hands it (Ship's repair plan, as legacy
+  // Only an official module's: a gated tool's own check may rest on what its caller hands it (Ship's repair plan
   // trusted Ship's), so a module from elsewhere makes it through an agent's reviewed attempt.
   const gated = (module: string, connection: string, tool: string): boolean => {
     if (!host) return false;

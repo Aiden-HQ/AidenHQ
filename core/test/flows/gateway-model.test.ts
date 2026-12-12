@@ -577,7 +577,7 @@ test("an agent run on the ChatGPT plan calls the Codex backend through the gatew
   expect((await w.post("/api/v1/responses", { model: "other/model", input: "a" })).status).toBe(400);
 });
 
-// Legacy's gateway served a plan's box calls through the plan's adapter: an agent's Claude Code run calls Anthropic itself, and
+// The gateway serves a plan's box calls through the plan's adapter: an agent's Claude Code run calls Anthropic itself, and
 // its box tools (self-review) call the review models on the plan.
 test("an agent run on the Claude plan calls its box tools' models on the plan, billed to its envelope", async () => {
   const sent: Record<string, unknown>[] = [];

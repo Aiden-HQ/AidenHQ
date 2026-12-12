@@ -2,8 +2,7 @@ import { type SourceDecl, type Table } from "@aidenhq/core-sdk";
 import { OVERLAP_MS } from "./api.ts";
 import { VIEWS } from "./views.ts";
 
-// src_github's tables, as the legacy DDL declares them (modules/github/connections/github-mcp/src/{sources,velocity}.ts at
-// df9722227): the same names, columns and types. The host adds workspace_id, baseline, first_seen_at, ingested_at, seq and
+// src_github's tables, with these names, columns and types. The host adds workspace_id, baseline, first_seen_at, ingested_at, seq and
 // the `change` table; the per-schema `scope` table is gone (cursors live in core.source_scopes).
 const t = (name: string, key: string[], cols: Record<string, string>, more: Partial<Table> = {}): Table => ({ name, key, cols, tracked: [], ...more });
 

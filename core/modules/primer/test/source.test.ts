@@ -14,7 +14,7 @@ async function primer(fn: (s: SourceWorld) => Promise<void>) {
   }
 }
 
-// The payloads of the legacy subscriber's tests: a comment, an automatic checkpoint, and Primer's event-row shape.
+// The payloads: a comment, an automatic checkpoint, and Primer's event-row shape.
 const comment = (c: string, o: { thread?: string; doc?: string; author?: string } = {}) => ({ type: "primer.comment.created", document_id: o.doc ?? "d1", version_id: "v1", thread_id: o.thread ?? "th1", comment_id: c, author_id: o.author ?? "u_someone" });
 const version = (v: string, automatic = true) => ({ type: "primer.version.published", document_id: "d1", version_id: v, automatic, author_id: "u_editor" });
 // A frame as the host hands it over: the data text, with the stream's own `event` and `id` when it gave them.

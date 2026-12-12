@@ -34,7 +34,7 @@ type SandboxDeps = {
   read: Identity["readSandboxToken"];
   codeHost: CodeHost;
   git: GitCache;
-  // The repos legacy scope lets a run reach (the agents orgs, the product repo, the repos listed for the Maintainer
+  // The repos a run may reach (the agents orgs, the product repo, the repos listed for the Maintainer
   // or Ship, and `local/*`; never the instance repo). Default deny.
   listed(repo: string): boolean;
   // The repos a run's computer may also read (the instance repo too); absent, the same as `listed`.
@@ -46,7 +46,7 @@ type SandboxDeps = {
   // A box's token ask refused because the repository is not on the agents' list (`false`: one for it worked): a line on the
   // GitHub connection naming the list. The box's own refusal is unchanged.
   scopeNeed?(repo: string, needed: boolean): Promise<void>;
-  // Why this run gets no GitHub read token (legacy's caller checks), or undefined.
+  // Why this run gets no GitHub read token, or undefined.
   tokenRefusal(c: SandboxCaller): Promise<string | undefined>;
   // An agent box's MCP calls (ADR 0024), answered as the attempt that holds its work item.
   agentCalls?: AgentCalls;
@@ -161,7 +161,7 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
     maxBody: BOX_BODY_MAX,
     stream: true,
     handler: box(async (who, req) => {
-      // A model check calls any model the install's list prices (legacy's `check` token), billed to the check's envelope.
+      // A model check calls any model the install's list prices, billed to the check's envelope.
       if (who.c.kind === "check") return who.model && who.c.envelope ? forwardModel({ env: { ws: who.c.ws, id: who.c.envelope }, models: null, route, req, token: bearer(req) ?? "", ...(who.module ? { affinity: `${who.c.ws}:check:${who.module}` } : {}) }, { ...d.gateway, store }) : status(403, "forbidden");
       const s = session(who);
       if (!s || !s.c.envelope) return status(403, "forbidden");
@@ -355,13 +355,13 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
     return new Response(null, { status: 204 });
   });
 
-  // A module's box op (legacy's job tools, same path): only a trusted session whose work item an attempt holds now asks, and the
+  // A module's box op: only a trusted session whose work item an attempt holds now asks, and the
   // module answers from the kernel's record of that attempt, never from what the box names. The answer may hold a released
   // secret, so it is never logged or cached.
   const boxOp = box(async (who, req, params) => {
     const s = session(who);
     const op = d.boxOp;
-    // An agent run's box (legacy's job tools were its agents' own); never an untrusted one.
+    // An agent run's box; never an untrusted one.
     if (!s || !op || s.c.untrusted) return status(403, "forbidden");
     if (!s.c.ref) return new Response("the session's work item is between attempts; retry shortly", { status: 503, headers: { "retry-after": "2" } });
     const module = params["module"] ?? "";

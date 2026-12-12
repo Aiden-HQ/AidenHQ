@@ -5,7 +5,7 @@
 # its members. Idempotent; run as root after Docker starts, so it survives reboots and Docker restarts.
 #   core/launcher/computer-net.sh            apply
 #   core/launcher/computer-net.sh --remove   take the rule and the network away
-# Env: NET, BRIDGE, SUBNET, GATEWAY, GATEWAY_PORT, TABLE, APP_BRIDGES. The CI runners' network (legacy aidenhq-ci's values) runs it
+# Env: NET, BRIDGE, SUBNET, GATEWAY, GATEWAY_PORT, TABLE, APP_BRIDGES. The CI runners' network runs it
 # with GATEWAY_PORT and APP_BRIDGES set empty: nothing on the host is open to it, and it writes no app rules.
 # The launcher runs with host networking and binds its box listener on GATEWAY:GATEWAY_PORT, so the input accept below is the one
 # explicit allow: it names one address and one port.

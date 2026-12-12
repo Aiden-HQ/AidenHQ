@@ -16,7 +16,7 @@ const NO_START = "commented, but it starts no work there: only that task's asker
 
 export const TASK_HANDLERS = {
   task_create: async ({ e, a, store, ws, name }, p) => {
-    // As in legacy: the parent is this run's task or one assigned to the caller, never someone else's.
+    // The parent is this run's task or one assigned to the caller, never someone else's.
     let parent: TaskId | undefined;
     if (p.parent !== undefined) {
       const t = (await store.tx((tx) => tx.query("select id, assignee_agent_id from core.tasks where workspace_id = $1 and number = $2", [ws, p.parent]))).rows[0];
@@ -24,7 +24,7 @@ export const TASK_HANDLERS = {
       if (t.id !== a.task && t.assignee_agent_id !== a.agent) return error("parent_not_yours", "parent must be this task or a task assigned to you");
       parent = TaskId.parse(t.id);
     }
-    // Left out, the task goes to the owner's board (as legacy's did); named, the one resolver reads the name.
+    // Left out, the task goes to the owner's board; named, the one resolver reads the name.
     const named = p.assignee;
     const held = named === undefined ? await ownerHolder(store, ws) : await resolveHolder(store, ws, named, a.agent);
     if (!("found" in held)) return error(held.code, held.error);
@@ -91,7 +91,7 @@ export const TASK_HANDLERS = {
     const title = owned ? await store.tx((tx) => annotateClosedTasks(tx, ws, p.title)) : p.title;
     const body = owned && p.body ? await store.tx((tx) => annotateClosedTasks(tx, ws, p.body ?? "")) : p.body;
     const fields = { title, needsRequest: true as const, ...(body ? { body } : {}), assignee, ...(p.project ? { project: p.project } : {}), ...(p.markers ? { markers: p.markers } : {}), ...(p.priority ? { priority: p.priority } : {}), ...(p.labels?.length ? { labels: p.labels } : {}), ...(parent ? { parent } : {}), ...(p.owner_decision === true ? { ownerDecision: true } : {}), ...(p.standing === true ? { standing: true } : {}) };
-    // Idempotent per `marker`, as legacy: under the numbering lock, the task already carrying it comes back unchanged.
+    // Idempotent per `marker`: under the numbering lock, the task already carrying it comes back unchanged.
     // Every filing goes through the one journaled step; a task that needs no owner gate carries a no-op check.
     const gateCheck = check ?? (async () => undefined);
     const after: Parameters<AttemptCtx["fileChecked"]>[3] = boardPage
@@ -133,9 +133,8 @@ export const TASK_HANDLERS = {
       ));
       if (rowCount) return error("check_in_own_task", "a check-in run's own task takes one comment, its final message (the close note): put this update in your reply and do not post a separate task_comment (a note is still a second comment)");
     }
-    // One keyed action, the status read under the task's lock, so a retry replays its first answer. `reopen` (legacy tasks-mcp
-    // task_comment): a closed task the caller asked for opens again, the comment its new request; only the owner's word
-    // reopens a task otherwise. [legacy tasks-mcp task_comment]
+    // One keyed action, the status read under the task's lock, so a retry replays its first answer. `reopen`: a closed task the caller asked for opens again, the comment its new request; only the owner's word
+    // reopens a task otherwise.
     const said = await a.act(name, async (w, by) => {
       const { rows } = await w.tx.query("select status from core.tasks where workspace_id = $1 and id = $2 for no key update", [ws, t.id]);
       const shut = z.string().parse(rows[0]?.status);
@@ -177,7 +176,7 @@ export const TASK_HANDLERS = {
     const t = await store.tx((tx) => infoByNumber(tx, ws, p.task));
     if (!t) return error("unknown_task", `no task #${p.task}`);
     const own = t.id === a.task || t.parent_id === a.task;
-    // The settler settles stuck work with its delegator's authority: it may move any open task, not only its own. [legacy task_route]
+    // The settler settles stuck work with its delegator's authority: it may move any open task, not only its own.
     const settler = await isSettler(store, ws, a.agent);
     if (!own && !settler) return error("not_yours", "you can reassign only this task or a task under it");
     if (p.unblock && !settler) return error("not_the_settler", "only the fleet's settler drops a task's blockers");
@@ -189,9 +188,9 @@ export const TASK_HANDLERS = {
     if (p.to === undefined && p.comment === undefined) return error("bad_args", "name the agent it goes to (`to`), or put it back in work with its agent with a `comment`");
     // A plain move is the step it always was (`assign:<name>`), so a call journaled before this tool took a comment replays as itself.
     if (to && p.comment === undefined && !p.unblock) {
-      // The settler moves open tasks only, an owner-held one included [legacy task_route]; the step checks again under its lock.
+      // The settler moves open tasks only, an owner-held one included; the step checks again under its lock.
       if (!own && (t.status === "done" || t.status === "cancelled")) return error("closed_task", `task #${t.number} is ${t.status}: a closed task stays closed, and new work is a new task`);
-      // Legacy's route always carried the decision: a task the owner holds goes to an agent with the comment that says why.
+      // A route always carries the decision: a task the owner holds goes to an agent with the comment that says why.
       if (!own && t.assignee_agent_id === null) return error("comment_needed", `task #${t.number} is with the owner: say in a \`comment\` what is decided and what the agent does`);
       await a.assign(name, t.id, to);
       return ok(`task #${t.number} reassigned to ${p.to}`);
@@ -205,7 +204,7 @@ export const TASK_HANDLERS = {
       if ((!own || p.unblock) && !settles) return { code: "not_the_settler", error: "only the fleet's settler moves another agent's task or drops its blockers" };
       // A comment on a closed task would open it again: a closed one stays closed, whoever moves it.
       if ((!own || p.comment) && (now.status === "done" || now.status === "cancelled")) return { code: "closed_task", error: `task #${t.number} is ${now.status}: a closed task stays closed, and new work is a new task` };
-      // A task the owner holds moves with the comment that says why, whichever way it is asked (legacy's route always carried it).
+      // A task the owner holds moves with the comment that says why, whichever way it is asked.
       if (!own && !now.assignee_agent_id && p.comment === undefined) return { code: "comment_needed", error: `task #${t.number} is with the owner: say in a \`comment\` what is decided and what the agent does` };
       const agent = to ?? now.assignee_agent_id;
       if (!agent) return { code: "no_agent", error: `task #${t.number} is with the owner: name the agent it goes to (\`to\`)` };

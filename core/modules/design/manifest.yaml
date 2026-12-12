@@ -1,4 +1,4 @@
-# Ported from modules/design/module.yaml (phase 3b Task 7). The Node service is gone: runs and evidence live in mod_design, a pass
+# Runs and evidence live in mod_design, a pass
 # is a keyed task for the UI Reviewer filed by the subscriber below, and the reviewer drives the live app from its own computer,
 # which asks the job tools `login` and `app-session` (src/box.ts). One pass runs per app at a time (a unique slot).
 protocol: 2

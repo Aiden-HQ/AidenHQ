@@ -9,8 +9,7 @@ import { lockCatalog, type Store, type Tx, lockAppsReconcile, lockAppSchema } fr
 import type { ToolCall, ToolResult } from "../writes/index.ts";
 import type { ResolvedConnection } from "./connection.ts";
 
-// The apps modules declare (phase 3b Task 9; ported from kernel/src/app-principal.ts and apps-mcp's database.ts and
-// app-sources.ts). Their rows are written with the module's other declarations; each app with `database` gets its own
+// The apps modules declare (phase 3b Task 9). Their rows are written with the module's other declarations; each app with `database` gets its own
 // login and schema `app_<name>`, reading only the sources it declares; an app with `calls` gets one caller credential.
 
 // The module host's vault (moddb.ts), named here structurally so this file imports nothing that imports the registry.

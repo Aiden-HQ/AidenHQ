@@ -57,10 +57,10 @@ const Decl = z.object({ ok: z.literal(true), value: z.object({ decl: z.unknown()
 
 
 // Every tool a handbook, a skill or a routine of the real core/modules names is one its agent is offered: a name the
-// core never serves (a retired legacy tool) or one the agent holds no grant for fails here, so a ported routine can't
+// core never serves (a retired tool) or one the agent holds no grant for fails here, so a ported routine can't
 // tell its agent to call a tool that does not exist.
 
-// The legacy tasks bridge's tools (modules/tasks `paperclip_tasks`): names a ported text may still carry.
+// The retired tasks bridge's tools (modules/tasks `paperclip_tasks`): names a ported text may still carry.
 const LEGACY = [
   "task_current", "task_team", "task_comments", "task_files", "task_file_read", "task_approvals", "fleet_costs", "fleet_catalog", "handbook_list",
   "handbook_read", "memory_read", "memory_rewrite", "routine_events", "self_change", "coach_record", "task_delegate", "task_route", "task_join",
@@ -74,7 +74,7 @@ const OWED: Record<string, string> = {
   "architect skill agent-builder.agent-definition: app_api": "the apps platform's agent tools are still being ported",
   "architect skill engineering.write-code: app_api": "the apps platform's agent tools are still being ported",
   "engineer skill engineering.write-code: app_api": "the apps platform's agent tools are still being ported",
-  // A shared skill naming the review tools only Engineers hold (as in legacy).
+  // A shared skill naming the review tools only Engineers hold.
   "app-maintainer skill engineering.write-code: code_review_findings": "only Engineers review code (legacy granted the same)",
   "app-maintainer skill engineering.write-code: code_review_resolve": "only Engineers review code (legacy granted the same)",
   "app-maintainer skill engineering.write-code: github_pr_threads": "only Engineers review code (legacy granted the same)",
@@ -104,7 +104,7 @@ const OWED: Record<string, string> = {
   "engineer skill engineering.engineering-standards: ci_runners": "the core conventions reference names the setting for people changing core code, not an instruction to the agent",
   "ui-designer skill engineering.engineering-standards: ci_runners": "the core conventions reference names the setting for people changing core code, not an instruction to the agent",
   "ui-reviewer skill engineering.engineering-standards: ci_runners": "the core conventions reference names the setting for people changing core code, not an instruction to the agent",
-  // The shared Google skills name every Gmail and Drive write; each agent holds the ones legacy granted it.
+  // The shared Google skills name every Gmail and Drive write; each agent holds the ones it is granted.
   "aria skill google.gmail-writes: gmail_archive": "Aria sends and drafts only (legacy granted the same)",
   "aria skill google.gmail-writes: gmail_label": "Aria sends and drafts only (legacy granted the same)",
   "aria skill google.gmail-writes: gmail_mark_read": "Aria sends and drafts only (legacy granted the same)",

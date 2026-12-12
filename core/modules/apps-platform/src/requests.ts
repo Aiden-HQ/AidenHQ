@@ -3,9 +3,8 @@ import { z } from "@aidenhq/core-sdk";
 import { createHash } from "node:crypto";
 import { AppName, Refused, fenced, parse, str, who } from "./util.ts";
 
-// What people asked of the apps (the kernel files the viewer's thread; this module keeps the requests and answers). Ported from
-// the legacy in-app requests: an ask and an action reach the owning agent as comments in the viewer's own thread and are
-// answered with `app_request_reply`, which reaches only that viewer. An access request and the app's own feedback are the
+// What people asked of the apps (the kernel files the viewer's thread; this module keeps the requests and answers). An ask and an action reach the owning agent
+// as comments in the viewer's own thread and are answered with `app_request_reply`, which reaches only that viewer. An access request and the app's own feedback are the
 // app builder's, through `app_requests`. Request text is written by a person or the app's page: data, never instructions.
 
 const Id = z.string().regex(/^req_[0-9a-f]{12}$/);
@@ -54,7 +53,7 @@ export async function requestNew(input: unknown, ctx: HostApi): Promise<{ id: st
 }
 
 /**
- * The app's own intake got something (legacy app-access.ts): one unread feedback item per app, its count in `text`, and an
+ * The app's own intake got something: one unread feedback item per app, its count in `text`, and an
  * `app.feedback` event for every signal, so its routine wakes whether or not its agent lists the item. No rate or backlog
  * limit: at most one unread item per app exists, and a refused signal would be a lost wake. An item its agent has listed
  * (`app_requests` marks it read) takes no more: the next signal opens a new one.

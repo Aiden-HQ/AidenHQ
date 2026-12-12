@@ -2,7 +2,7 @@ import { MANIFEST_HEADER, MODULE_API } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import { isMap, type Refusal, refuse, type TreeEntry } from "../kinds/index.ts";
 
-// `code.library_change`: an agent's change to its own skills and routines, legacy's `self_change` kinds `skill`, `skills` and
+// `code.library_change`: an agent's change to its own skills and routines, the kinds `skill`, `skills` and
 // `routine_def`, as a module proposal against the instance's local module `library` (propose.ts is the one path that changes
 // module files). The files are built here from the module as it is at the instance's main; the AI reviewer reads the write.
 // A routine an agent's own module already declares (a seeded "Improve <name>", its key `<agent>-<key>`) is edited in that

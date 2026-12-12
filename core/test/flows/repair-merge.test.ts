@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { gitCache, localCodeHost, type KeptEntry } from "../../src/sandbox/index.ts";
 
-// The kernel's side of Ship's conflict repair (`GitCache.repairMerge`, legacy github `repairPr`): git's merge of a PR's head and
+// The kernel's side of Ship's conflict repair (`GitCache.repairMerge`): git's merge of a PR's head and
 // its base with a repair check's kept files laid over it. The check ran the PR's own generators and a model resolved its text
 // conflicts, so its files are taken only on generated paths and on paths git couldn't merge (a lockfile only there), as files or symlinks the merge already has, never under .github/ unless
 // they are the base's own, and every conflict must end on such a path. A real local repo; synthetic data only.

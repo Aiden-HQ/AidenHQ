@@ -1,5 +1,5 @@
-// Jira's and Confluence's tool answers as the source reads them: the pure mappers, ported from the legacy writer. Vendor
-// shapes are parsed at this boundary; a field of an unexpected shape reads as absent, as the legacy optional chaining did.
+// Jira's and Confluence's tool answers as the source reads them: the pure mappers. Vendor
+// shapes are parsed at this boundary; a field of an unexpected shape reads as absent.
 import { capText, z, DAY_MS, type Row } from "@aidenhq/core-sdk";
 
 export const MINUTE = 60_000;

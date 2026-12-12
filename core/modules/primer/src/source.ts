@@ -1,6 +1,6 @@
 import { pushedSource, pushStream, z, type Envelope, type Item, type Json, type ListenCtx, type SourceDecl, type SourceEvent, type WebhookResult } from "@aidenhq/core-sdk";
 
-// Primer as a source (phase 4, ported from the legacy comment subscriber): one outbound SSE subscription to Primer's
+// Primer as a source: one outbound SSE subscription to Primer's
 // caller-scoped event stream, held by `listen` under the account's lease. Event only: each comment and each automatic
 // checkpoint of people's live edits becomes one event; who wakes whom (ownership, coalescing, Revisions tasks) is the
 // consumer's, not ingest's. The stream reaches the module through the host's `stream.open`, with the connection's

@@ -28,7 +28,7 @@ const event = objectSchema(
   },
   ["id", "title", "start", "end", "attendees", "attachments"],
 );
-// The legacy ExtractionSchema's caps (render/extraction.ts), now checked by the kernel before the worker runs.
+// The extraction schema's caps, checked by the kernel before the worker runs.
 const extraction = objectSchema(
   {
     summary: text(4000),

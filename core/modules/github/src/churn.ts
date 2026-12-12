@@ -1,8 +1,7 @@
 // Code churn (docs/design/flow.md): how much of each merged PR's code is rewritten soon after it landed. Pure over PRs'
 // unified diffs in merge order: every line is tracked by identity (adding PR, when) through later hunks and renames,
 // counting once as added and, when a later PR removes it inside the window, as rewritten. A hunk removed in one place and
-// added unchanged in another is a move: lines keep their owner and count as neither. Ported from the legacy SDK's
-// `churn.ts`; the diffs here are GitHub's per-file patches (`diffOf`), not `git diff`.
+// added unchanged in another is a move: lines keep their owner and count as neither. The diffs here are GitHub's per-file patches (`diffOf`), not `git diff`.
 
 export const DEFAULT_CHURN_EXCLUDE = ["**/package-lock.json", "**/bun.lock", "**/dist/**", "**/vendor/**", "**/*.min.*"];
 export const WINDOW_DAYS = 30;

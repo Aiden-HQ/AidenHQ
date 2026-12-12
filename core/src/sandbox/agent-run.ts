@@ -14,14 +14,13 @@ import { repoScope, type CodeHost } from "./codehost.ts";
 import { securityPrsNote, securityPrsOff, securityPrsWords, type PushScope } from "./scope.ts";
 import { sandboxIdOf } from "./session.ts";
 
-// An agent's run as one turn of its harness in its computer (ADR 0024): Codex, or Claude Code on the owner's Claude plan (legacy
-// engine-claude). Launch records the intent (the reconciler starts the box), the attempt waits on the box durably, and collect
+// An agent's run as one turn of its harness in its computer (ADR 0024): Codex, or Claude Code on the owner's Claude plan. Launch records the intent (the reconciler starts the box), the attempt waits on the box durably, and collect
 // reads how it ended. The task keeps one thread across its runs, on a workspace volume of its own; the kernel decides when a
 // thread starts fresh and freezes the handbook it started under.
 
-/** Jobs one Codex thread serves on a task before the next starts fresh (legacy MAX_SESSION_JOBS). */
+/** Jobs one Codex thread serves on a task before the next starts fresh. */
 const THREAD_RUNS = 20;
-// Legacy's run timeout on the owner's server (runner `timeout_minutes`).
+// The run timeout on the owner's server (runner `timeout_minutes`).
 const RUN_MIN = 120;
 const LATE_MS = 15 * 60_000;
 const STOP_WAIT_MS = 5 * 60_000;
@@ -35,7 +34,7 @@ export type AgentRunAsk = {
   effort: string;
   skills: string[];
   repos: string[];
-  // What the kernel says before the turn (legacy's "Before you build" push policy).
+  // What the kernel says before the turn.
   notes: string[];
   // The tools the run's attempt is offered (its grants within its scope; `core`: the core's own): a thread resumes only under the set it began with.
   tools: { name: string; core: boolean }[];
@@ -62,7 +61,7 @@ export type AgentRunEnd = {
 };
 
 /**
- * Every owner/name a task's text names (a GitHub URL or bare org/repo token), first mention first (legacy kernel/src/boxes.ts).
+ * Every owner/name a task's text names (a GitHub URL or bare org/repo token), first mention first.
  * An all-digit name is an issue or board number, not a repo.
  */
 export function mentionedRepos(text: string): string[] {
@@ -295,7 +294,7 @@ export function agentRuns(d: { store: Store; limits: LimitsOf; launcher: Launche
       if (!Object.keys(files).length && found.purged) return refuse("logs_expired", `run ${run}'s session folder was removed after it finished, so its logs are no longer kept`);
       return { run, task: found.number, ...(withheld ? { withheld } : {}), files };
     },
-    // Legacy's `cloneNamed`: the repos named, filtered by the run's scope (an Engineer's clone grant, else the listing), then the first five.
+    // The repos named, filtered by the run's scope (an Engineer's clone grant, else the listing), then the first five.
     async named(a, scope) {
       const deps = d.named?.[scope];
       if (!deps) return { repos: [], notes: [] };
@@ -318,7 +317,7 @@ export function agentRuns(d: { store: Store; limits: LimitsOf; launcher: Launche
     async launch(a, ask, step) {
       const id = sandboxIdOf(a.item, step);
       // The models the gate's reviews run, beside the run's own: its self-review calls them through this box's gateway, billed to
-      // the run (legacy's self-review ran them). Asked before the transaction; a read that fails leaves the run's own model only.
+      // the run. Asked before the transaction; a read that fails leaves the run's own model only.
       const review = ask.repos.length ? await (d.reviewModels?.() ?? Promise.resolve([])).catch((e: unknown) => (d.log?.("codex: review models not read", { task: a.task, error: String(e).slice(0, 200) }), [])) : [];
       return store.tx(async (tx) => {
         const had = await tx.query("select deadline_at from core.sandboxes where workspace_id = $1 and id = $2", [a.ws, id]);

@@ -469,7 +469,7 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     }).catch((e: unknown) => {
       if (!(e instanceof Busy)) throw e;
     });
-    // Legacy's leftovers on the routine rung only: the tight one runs on the low-disk alert's path, which a cleanup that measures
+    // The old install's leftovers on the routine rung only: the tight one runs on the low-disk alert's path, which a cleanup that measures
     // and removes tens of GB must not hold. Outside the lock: a settled `good` cutover never changes again.
     if (level !== "routine") return;
     await reclaimLegacy({

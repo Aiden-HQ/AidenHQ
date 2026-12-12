@@ -79,7 +79,7 @@ const forget = (rt: Runtime, box: string, pid: string) => quick(rt, box, ["rm", 
 const signal = (rt: Runtime, box: string, pid: string) => quick(rt, box, ["sh", "-c", 'kill -TERM "$(cat "$0")" 2>/dev/null; rm -f "$0"', pid]);
 
 export const EXEC_ROUTE = /^\/claude\/exec(\?.*)?$/;
-// The same as an agent computer (legacy ran it at the computers' limits): a few `claude -p` at once.
+// The same as an agent computer: a few `claude -p` at once.
 const LIMITS: Limits = { memoryMb: 8192, cpus: 4, pids: 4096 };
 
 type Deps = {

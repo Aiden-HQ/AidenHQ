@@ -3,7 +3,7 @@ import { z, isMap } from "@aidenhq/core-sdk";
 import { createHash } from "node:crypto";
 import { Refused, pageRows, parse, who } from "./util.ts";
 
-// The warehouse tools (ported from apps-mcp sources.ts): every source view is readable by every agent granted them, as the
+// The warehouse tools: every source view is readable by every agent granted them, as the
 // agents' reader login (the kernel's `warehouse.read`), whose grants are the real control. `source_new` and `source_ack` keep
 // each agent's own cursor over a view (`seq` allocated in commit order, so `seq > cursor` never misses a late commit).
 
@@ -320,7 +320,7 @@ export async function sourceAck(input: unknown, ctx: HostApi): Promise<{ view: s
 
 // ---- The owner's Claude's look at the sources (the owner MCP's source_sample) ----
 
-// Small: the owner MCP fences every string of the reply on its own, which adds to its size (legacy apps-mcp sources.ts).
+// Small: the owner MCP fences every string of the reply on its own, which adds to its size.
 const SAMPLE = { rows: 10, field: 200, bytes: 3000 };
 const Ident = z.string().regex(/^[a-z_][a-z0-9_]{0,62}$/);
 const SampleArgs = z.strictObject({ source: Ident.optional(), view: Ident.optional(), limit: z.number().int().min(1).max(SAMPLE.rows).optional() });

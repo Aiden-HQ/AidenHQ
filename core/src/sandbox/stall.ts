@@ -1,6 +1,6 @@
 import type { ProgressFact } from "../../launcher/protocol.ts";
 
-// An agent box that makes no substantive progress for the window is stopped (legacy dispatch's 35 minutes; ADR 0024). Progress is
+// An agent box that makes no substantive progress for the window is stopped (ADR 0024). Progress is
 // what the harness adapters record (image/runner/harness-*.ts, launcher/protocol.ts `ProgressFact`): work that finished (`step`) or
 // output from a call still running (`busy`). A shell command repeated with the same result (a `cat`, a `git status` in a loop) counts
 // once. A call that only started is none, so a silent hung `sleep` is stopped like any silence

@@ -3,7 +3,7 @@ import { generateKeyPairSync } from "node:crypto";
 import { exportJWK, SignJWT } from "jose";
 import { KeysUnavailable, keySet, verifyFront, type FrontDoor } from "../src/identity.ts";
 
-// A front door's signing keys outlive their key server by up to two hours (as legacy's gate kept them), then the gate says 503.
+// A front door's signing keys outlive their key server by up to two hours, then the gate says 503.
 
 const pair = generateKeyPairSync("ec", { namedCurve: "P-256" });
 const f: FrontDoor = { issuer: "https://front.example.com", jwksUrl: "https://front.example.com/jwks", alg: "ES256" };

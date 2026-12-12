@@ -27,9 +27,9 @@ import { backoff } from "@aidenhq/core-sdk";
 // An input that is a message on the task (not an assignment, an unblock or a part's result).
 const OwnerComment = z.object({ kind: z.literal("comment") });
 
-// An agent's run on the new kernel as legacy ran it (ADR 0024): one Codex turn in its computer, on the task's own thread.
+// An agent's run (ADR 0024): one Codex turn in its computer, on the task's own thread.
 // The attempt launches the box and waits on it durably; the box's tool calls act as this attempt
-// (codex-tools.ts). What the run posts follows legacy's `outcome()`: the final words are the reply, exactly NO_REPLY posts
+// (codex-tools.ts). What the run posts: the final words are the reply, exactly NO_REPLY posts
 // nothing, and a run that did not finish says how it stopped.
 
 const Exited = z.object({ exited: z.literal(true) });
@@ -57,8 +57,8 @@ const DecisionMade = z.object({ kind: z.literal("decision.made"), write: WriteId
 const HELD = { base: 30_000, max: 5 * 60_000 };
 
 /**
- * The providers an agent's run goes to, each on the harness legacy ran there: a Codex turn on OpenRouter and on the ChatGPT plan
- * through the Codex backend (legacy's codex-openrouter engine), Claude Code on the owner's Claude plan (models-claude's engine
+ * The providers an agent's run goes to, each on its harness: a Codex turn on OpenRouter and on the ChatGPT plan
+ * through the Codex backend, Claude Code on the owner's Claude plan (models-claude's engine
  * `claude`), which calls Anthropic itself on the login its box mounts.
  */
 export const AGENT_PROVIDERS: ReadonlySet<ProviderId> = new Set(PROVIDER_IDS);
@@ -189,7 +189,7 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
       const settleReads = async (last: number) => {
         for (let t = 1; t <= last; t++) await a.step(`${T(t)}:read`, () => d.inbox.settle({ ws: a.ws, agent: a.agent, task: a.task, attempt: a.attempt, item: a.item, authority: a.authority }, sandboxIdOf(a.item, `${T(t)}`)));
       };
-      // A run that did not finish: a chat is told where it asked (legacy's failure reply); a task gets the notice, and the run's
+      // A run that did not finish: a chat is told where it asked; a task gets the notice, and the run's
       // own `record` (its report, else its close note) stands.
       const stopWith = async (o: { said: string; key: string; close: "done" | "cancelled" | undefined; unfinished: Unfinished; record?: string | undefined }) => {
         const close = o.close ? { close: o.close } : {};
@@ -298,7 +298,7 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
         // What the turns read of the comments that arrived while they ran is answered by this run, once the run finished: no second
         // run starts for them. A run that failed leaves them owed.
         if (end.exit === "done" && !out.failed) await settleReads(turn);
-        // A chat is told how its run failed where it asked (legacy's failure reply); a task gets the notice.
+        // A chat is told how its run failed where it asked; a task gets the notice.
         if (chat && out.failed && out.notice) return { reply: out.notice, ...(out.close ? { close: out.close } : {}), unfinished: { why: out.failed, cause: "failed" as const } };
         // A summoned task's answer goes into its conversation; what the conversation refuses goes back, on the same thread, to fix.
         // Only the run's final words go out: never a report or a close note, and nothing for NO_REPLY.
@@ -366,7 +366,7 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
       );
       if (!("kind" in launched) || launched.code !== "spend_held" || o.once) break;
       // Open reservations hold the rest of the limit (a burst of launches): the launch waits for them to settle and tries
-      // again, as legacy's spend-held job did on a later tick.
+      // again on a later tick.
       const at = z.number().parse(await a.step(`${name}:held:${held}`, async () => d.now().getTime() + backoff(held, { firstMs: d.pauseMs ?? HELD.base, maxMs: HELD.max })));
       await a.sleepUntil(`${name}:held:${held}`, new Date(at));
     }

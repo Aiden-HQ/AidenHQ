@@ -3,7 +3,7 @@ import type { AppMint } from "../../../src/modhost/index.ts";
 import type { Seen } from "../../../test/fakes/http-vendor.ts";
 import { sharedGithub, type GithubWorld } from "../../../test/github-world.ts";
 
-// The App's approving review (legacy `github.approve`) on the App-only connection: bound to the head, its id recorded, its earlier
+// The App's approving review on the App-only connection: bound to the head, its id recorded, its earlier
 // approvals on other heads dismissed, never sent as the owner. Synthetic data against a fake GitHub.
 
 let g: GithubWorld | undefined;

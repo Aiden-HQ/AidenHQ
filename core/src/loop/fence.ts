@@ -4,7 +4,7 @@ import { head } from "../kinds/index.ts";
 export { FENCE_CLOSE, FENCE_OPEN, fence } from "@aidenhq/core-sdk/fence";
 export { cap, head, stripHidden } from "../kinds/index.ts";
 
-// How much of a task's conversation a run reads (legacy dispatch's `threadSection`): each comment cut to
+// How much of a task's conversation a run reads: each comment cut to
 // THREAD_EACH characters, the newest kept until THREAD_BUDGET, the older ones left out and counted.
 
 export const THREAD_EACH = 6000;

@@ -6,9 +6,9 @@ import { clip, sameOf, withArg } from "./steps.ts";
 
 // Claude Code's scheduling, worktree, messaging and remote tools stay off: the kernel owns those.
 const TOOLS = ["Task", "Bash", "Read", "Edit", "Write", "NotebookEdit", "Glob", "Grep", "Skill", "ToolSearch", "TodoWrite"];
-// An agent run's web tools, only when it has the web (legacy engine-claude `WEB`).
+// An agent run's web tools, only when it has the web.
 const WEB = ["WebSearch", "WebFetch"];
-// An agent run's tool calls may wait minutes on AI review (legacy's longest per-server tool timeout, as Codex's agent runs get).
+// An agent run's tool calls may wait minutes on AI review.
 const AGENT_TOOL_TIMEOUT_MS = 600_000;
 const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 
@@ -27,7 +27,7 @@ export function claudeArgv(spec: SessionSpec, o: { home: string; mcpConfig: stri
 // The box is the sandbox: IS_SANDBOX lets Claude Code's bypass mode run as the launcher's uid, which is root in the standard deployment.
 // No `@path` in a prompt (task text is untrusted) is read into the call without a tool call the transcript shows. FILE_MENTIONS,
 // not ATTACHMENTS: that one also drops the skill list and Claude Code's file-change reminders.
-// On the owner's plan (legacy engine-claude): the login folder is the config folder, never a link to its file (a refresh
+// On the owner's plan: the login folder is the config folder, never a link to its file (a refresh
 // replaces the file and rotates the refresh token), and no vendor variable is set, so the unmodified CLI calls Anthropic on
 // the login itself. AidenHQ never reads, relays or refreshes it.
 const VENDOR_ENV = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "ANTHROPIC_MODEL", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY", "OPENROUTER_API_KEY"];
@@ -54,7 +54,7 @@ export type Event = {
 // The tool calls that are work done in the box (a command, a file change, a web search), as Codex's work items are.
 const WORK = new Set(["Bash", "Edit", "Write", "MultiEdit", "NotebookEdit", "WebSearch"]);
 const EDITS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
-/** A tool call in legacy engine-claude's words (`claudeEvents`): what the kernel's progress judge reads. */
+/** A tool call in the progress words (`claudeEvents`): what the kernel's progress judge reads. */
 export function claudeStep(name: string, input: Record<string, unknown> = {}): string {
   const mcp = /^mcp__(.+?)__(.+)$/.exec(name);
   if (name === "Bash") return `Running ${clip(input["command"], 120)}`;
@@ -93,7 +93,7 @@ export function claudeFacts() {
 export const claude: Harness = {
   name: "claude",
   /**
-   * A session's turn. An agent's run on the owner's plan is legacy engine-claude's one-turn engine: the prompt as the one user message, the
+   * A session's turn. An agent's run on the owner's plan is a one-turn engine: the prompt as the one user message, the
    * steps as the progress judge reads them, the result's words the final. A failed result is Claude Code's own error (a plan limit, a lost
    * sign-in), with when the limit resets; the kernel pauses the run on it. No retry starts another process (it would get its budget again).
    */
@@ -103,7 +103,7 @@ export const claude: Harness = {
     rmSync(join(o.stateDir, "settings.json"), { force: true });
     const mcp = join(o.stateDir, "mcp.json");
     writeFileSync(mcp, JSON.stringify({ mcpServers: { aidenhq: { type: "http", url: `${spec.kernelUrl}/mcp`, headers: { Authorization: "Bearer ${AIDENHQ_SANDBOX_TOKEN}" } } } }), { mode: 0o600 });
-    // On the plan the config folder is the login's, so the session's own skills come as a plugin of only that folder (legacy).
+    // On the plan the config folder is the login's, so the session's own skills come as a plugin of only that folder.
     // Made fresh each run: never a folder an earlier run left.
     let plugin: string | undefined;
     if (spec.plan && existsSync(join(o.stateDir, "skills"))) {

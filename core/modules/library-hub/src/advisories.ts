@@ -1,7 +1,7 @@
 import type { HostApi } from "@aidenhq/core-sdk";
 import { isMap } from "@aidenhq/core-sdk";
 
-// Marketplace advisories (ported from kernel/src/advisories.ts): notify, never update. Each saved marketplace's head
+// Marketplace advisories: notify, never update. Each saved marketplace's head
 // `advisories.json` is read by the kernel; an installed module is affected when its pinned commit descends from an
 // `affected` commit and not from `fixed`.
 const SHA = /^[0-9a-f]{40}$/;

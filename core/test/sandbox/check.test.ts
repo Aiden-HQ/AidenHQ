@@ -283,13 +283,13 @@ test("the check box writes the SBOM batch the security scan reads", async () => 
   const { id, view } = await check(x, ["aidenhq-sbom", "sh", "-c", 'echo "$SBOM_DIR" > /aidenhq-out/sbom-dir.txt'], { images: true, timeoutMs: 15 * 60_000 });
   expect(view.receipt).toMatchObject({ verdict: "pass" });
   expect(await text(id, "sbom-dir.txt")).toBe("/aidenhq-out/sbom\n");
-  // Legacy's shape: target, file, error, commit, out-of-scope reason; one syft-json per target, named by the target.
+  // The shape: target, file, error, commit, out-of-scope reason; one syft-json per target, named by the target.
   const lines = (await text(id, "sbom/targets.tsv")).split("\n").filter(Boolean).map((l) => l.split("\t"));
   expect(lines[0]).toEqual(["repo:local/demo", "001.json", "", head]);
   const doc = z.object({ source: z.object({ name: z.string() }), artifacts: z.array(z.object({ name: z.string() })) }).parse(JSON.parse(await text(id, "sbom/001.json")));
   expect(doc.source.name).toBe("repo:local/demo");
   expect(doc.artifacts.map((a) => a.name)).toContain("left-pad");
-  // The host's own OS packages are the `host` target (legacy's): one line, with its SBOM (which names its target and lists the
+  // The host's own OS packages are the `host` target: one line, with its SBOM (which names its target and lists the
   // installed packages) or its error. A Linux host's scan must succeed.
   const host = lines.filter((l) => l[0] === "host");
   expect(host).toHaveLength(1);

@@ -6,14 +6,14 @@ import { lockMemory, type Tx } from "../store/index.ts";
 
 // Agent memory as rows, with the checks and limits of kernel/src/memory.ts. The view is what a work item's context
 // shows, fenced as data; `note`, `forget` and `rewrite` are the agent's only writes, each once per effect key. Memory holds
-// MEMORY_MAX characters of lines, as legacy: a note past it is refused, and the agent compacts with `rewrite`.
+// MEMORY_MAX characters of lines: a note past it is refused, and the agent compacts with `rewrite`.
 export const MEMORY_MAX = 4096;
 const FACT_MAX = 500;
 const SOURCE_MAX = 300;
 
 export const SECRET_SHAPES =
   /\b(sk-[\w-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_\w{20,}|xox[abprs]-[\w-]{10,}|AKIA[0-9A-Z]{16}|ahq[a-z]?_[A-Za-z0-9_.-]{16,})|-----BEGIN [A-Z ]*PRIVATE KEY-----/;
-// The vendor token shapes, then the shorter legacy ones memory has always masked.
+// The vendor token shapes, then the shorter older ones memory has always masked.
 export const redact = (t: string) =>
   maskVendorTokens(t, "[secret]")
     .replace(new RegExp(SECRET_SHAPES.source, "g"), "[secret]")
@@ -53,7 +53,7 @@ const INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{
 const BAD_ENDS = `ends is "${ENDS_NEVER}" (a lesson or how something works), a task ("#12": the fact holds while that task is open) or a UTC instant ("2026-12-10T09:00Z")`;
 const instantOf = (d: Date) => `${d.toISOString().slice(0, 16)}Z`;
 
-// A task a fact names: a number after `#`, `T-` (the board's identifier) or `WOR-` (legacy's, whose numbers the cutover kept). Not one
+// A task a fact names: a number after `#`, `T-` (the board's identifier) or `WOR-` (an imported task's old identifier). Not one
 // glued to a word, a path or an entity (a repo's `Name#1`, an issue URL's anchor, `&#39;`). The memory_task_ends migration reads the same pattern.
 const TASK_REF = /(?<![\w/&#-])(?:#|T-|WOR-)(\d{1,9})(?!\d)/g;
 const refsOf = (...texts: string[]): number[] => [...new Set(texts.flatMap((t) => [...t.matchAll(TASK_REF)].map((m) => Number(m[1]))))];
@@ -105,7 +105,7 @@ type Fact = { date: string; src: string; fact: string; ends: string };
 const factOf = (m: Line): Fact => ({ date: m.day, src: m.src, fact: m.fact, ends: m.ends ?? ENDS_NEVER });
 type Page = { facts: Fact[]; size: number; max: number; digest: string; next?: number };
 /**
- * The agent's memory, oldest first (legacy memory_read), with its size and the digest `rewrite` checks. From line `from`, as
+ * The agent's memory, oldest first, with its size and the digest `rewrite` checks. From line `from`, as
  * many whole lines as keep the serialized reply within `page` characters; a later page names the digest the first one gave,
  * and a memory that changed in between is refused, so no page skips a line a rewrite would then drop.
  */
@@ -200,7 +200,7 @@ async function endsFor(tx: Tx, ws: WorkspaceId, ends: string, fact: string, now:
   return { cond: "kind" in cond ? refuse(cond.code, `the fact names task ${given}: ${cond.why}; say what is still true without it, or name a time`) : cond, given };
 }
 
-/** Notes one fact for the agent, under the legacy checks; secrets are redacted, a duplicate or forgotten fact refused. */
+/** Notes one fact for the agent, under the checks; secrets are redacted, a duplicate or forgotten fact refused. */
 export async function note(tx: Tx, ws: WorkspaceId, agent: AgentId, n: { fact: string; src: string; day: string; ends: string }, w: Write): Promise<{ ok: true } | Refusal> {
   const c = await claim(tx, ws, w);
   if (!c.fresh) return Answer.parse(c.result);
@@ -266,7 +266,7 @@ export async function forget(tx: Tx, ws: WorkspaceId, agent: AgentId, match: str
 }
 
 /**
- * Replaces the agent's memory with `facts` to compact it (legacy memory_rewrite): a line kept unchanged (its date, source, fact
+ * Replaces the agent's memory with `facts` to compact it: a line kept unchanged (its date, source, fact
  * and condition) stays as it is, a new or changed line passes a note's checks and keeps its date, and every line left out is
  * forgotten for good. `digest` is the one `read` returned: a memory that changed since is refused, so a rewrite never drops a
  * line it did not see.

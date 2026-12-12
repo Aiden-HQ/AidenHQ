@@ -83,7 +83,7 @@ test("each org's runners start with their own token, group and allow list; the f
     ["aidenhq-alpha", null, ["aidenhq-alpha/*", "Aiden-HQ/AidenHQ"]],
     ["Aiden-HQ", "ex44", ["aidenhq-alpha/*", "Aiden-HQ/AidenHQ"]],
   ]);
-  // One mint per container started (legacy: one per job), never one token shared.
+  // One mint per container started (one per job), never one token shared.
   expect(new Set(specs.map((s) => (s.kind === "runner" ? s.token : ""))).size).toBe(3);
   // Running runners are left alone.
   await w.r.pass();

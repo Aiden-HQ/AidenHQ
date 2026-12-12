@@ -6,7 +6,7 @@ import { canaryApp, checkTestSession, whoIs, type GateDeps, type ModuleHost } fr
 import { comment, createTask, type WorkDeps } from "../work/index.ts";
 import { lockAppThread } from "../store/index.ts";
 
-// What people in an app ask of it (phase 3b Task 9; the legacy board's `app-request` routes). The gate verifies the visitor and
+// What people in an app ask of it. The gate verifies the visitor and
 // forwards the request here with its secret; the kernel decides who the visitor is on that app (never the request's body).
 //   ask / action  -> the viewer's own thread: a child task of the app's durable task, one per viewer, so viewers never share
 //                    conversation context. The message is a comment from the viewer with `external` authority: the loop

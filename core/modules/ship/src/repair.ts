@@ -1,4 +1,4 @@
-// Ship's conflict repair with no agent run (legacy rounds.ts `repair` and github's `repair` effect): an adopted PR that
+// Ship's conflict repair with no agent run: an adopted PR that
 // conflicts with its base first gets Ship's own `ship-repair` check (recipe/repair.ts: no credential, a model token), which merges
 // the base's tip into the head, resolves a few small text conflicts with one model call per file, and regenerates the generated
 // paths and conflicted lockfiles. What it kept becomes one merge

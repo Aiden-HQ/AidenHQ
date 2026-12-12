@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import { CANARY_DISCOVERY, CANARY_SCRIPT } from "../../src/apps/index.ts";
 
-// app_page_canary's renderer (ported with legacy apps-mcp's canary tests): the kernel's own program, string-built, so it must
+// app_page_canary's renderer: the kernel's own program, string-built, so it must
 // parse; the feedback form discovery runs here on the very snapshot outline the browser reads, from the same source.
 
 describe("app_page_canary's renderer", () => {

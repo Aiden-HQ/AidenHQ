@@ -155,7 +155,7 @@ export function createNotices(d: Deps) {
     const key = sha256(`${n.task ?? ""}\n${n.dedupe_key === undefined ? `text:${n.text}` : `key:${n.dedupe_key}`}`);
     // One writer per key at a time, so two notices with the same words can't both pass the dedupe.
     await lockNotice(tx, d.ws, key);
-    // A notice with one-tap answers asks the owner something: muting news never hides it (legacy kept actions unmuted).
+    // A notice with one-tap answers asks the owner something: muting news never hides it.
     const muted = n.kind === "info" && !n.questions && d.setting("notify_fyi") === "mute";
     // A notice with options waits for no digest: the owner is asked something.
     const routine = ROUTINE.includes(n.kind) && !n.questions;

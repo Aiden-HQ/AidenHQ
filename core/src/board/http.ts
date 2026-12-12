@@ -5,7 +5,7 @@ import { setCookies } from "./cookies.ts";
 import { bodyOf, InputError, isRaw, isRefusal, refusalBody, statusOf, WithCookies, type AnyRoute, type Ctx } from "./route.ts";
 import { log } from "../kinds/index.ts";
 
-// The legacy board's headers; `frame-src 'self'` keeps module page frames on this origin.
+// The board's headers; `frame-src 'self'` keeps module page frames on this origin.
 export const SECURITY_HEADERS: Record<string, string> = {
   "content-security-policy": "default-src 'self'; img-src 'self' data:; script-src 'self'; style-src 'self'; connect-src 'self'; frame-src 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
   "x-content-type-options": "nosniff",

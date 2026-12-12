@@ -65,7 +65,7 @@ for (const l of [{ type: "system", subtype: "init", session_id: "s1" }, { type: 
   for (const f of readdirSync(state, { recursive: true, withFileTypes: true }).filter((d) => d.isFile())) expect(readFileSync(join(f.parentPath, f.name), "utf8")).not.toContain(TOKEN);
 });
 
-// A run on the owner's plan (legacy engine-claude): the login folder is the CLI's config folder, no vendor or gateway variable
+// A run on the owner's plan: the login folder is the CLI's config folder, no vendor or gateway variable
 // is set, so the unmodified CLI calls Anthropic itself on that login, held to the session's budget. Its reported cost and its own
 // error text come back for the kernel.
 test("a plan run runs the CLI on the mounted login, with no gateway, and reports its cost and error", async () => {
@@ -129,7 +129,7 @@ test("a token split across output chunks is still redacted, and a linked session
   expect(loadSession(dir)).toBe("s2");
 });
 
-// An agent's run on the owner's Claude plan (legacy engine-claude's one-turn engine): the frozen handbook is the system prompt, the
+// An agent's run on the owner's Claude plan: the frozen handbook is the system prompt, the
 // kernel's MCP server its tools, no setting source, web tools only with the web, its skills as a plugin, the run's budget (above what
 // a resumed thread already reported), and the login folder as the config folder.
 const agentRun = (o: Partial<AgentSessionSpec> = {}): AgentSessionSpec =>
@@ -169,7 +169,7 @@ test("an agent's plan run takes its login as the config folder and runs only Cla
   // Claude Code runs an agent on the plan only, and the plan runs only Claude Code.
   expect(AgentSessionSpec.safeParse({ ...agentRun(), plan: undefined }).success).toBe(false);
   expect(AgentSessionSpec.safeParse({ ...agentRun(), harness: "codex" }).success).toBe(false);
-  // The progress judge reads its tool calls in legacy's words.
+  // The progress judge reads its tool calls.
   expect(claudeStep("Bash", { command: "bun test" })).toBe("Running bun test");
   expect(claudeStep("mcp__aidenhq__core__task_search", { query: "hi" })).toBe("aidenhq · core__task_search: hi");
   expect(claudeStep("Write", { file_path: "a.ts" })).toBe("Editing a.ts");

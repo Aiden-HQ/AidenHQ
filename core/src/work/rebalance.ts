@@ -4,7 +4,7 @@ import type { Store } from "../store/index.ts";
 import { applyPending, applyTask, enqueue, notice, type W, type WorkDeps } from "./tasks.ts";
 import { rank, recordOf } from "./teams.ts";
 
-// A never-started task on a busy team member goes to a free one (legacy `move`, wakes.ts). The router placed it (core.team_routes:
+// A never-started task on a busy team member goes to a free one. The router placed it (core.team_routes:
 // never one assigned straight to a member), its member holds as many slots as its max_parallel while another member of the team
 // has a free one, and no attempt ever ran it (a task that ran keeps its member: its session is there). The task is scored again
 // with itself counted as nobody's load, and moves only to a member with a free slot that scores strictly higher than the one it

@@ -4,7 +4,7 @@ import { Refused, request, type Graph } from "./graph.ts";
 import { DESCRIPTION_MAX } from "./reads.ts";
 
 // The microsoft_365 writes as plans: each decides here, at intent time, the Graph requests the kernel checks against the
-// signed arguments (the manifest's `verify`) and then sends itself. Ported from the legacy service's tools.ts.
+// signed arguments (the manifest's `verify`) and then sends itself.
 
 // Mail an agent sent carries the send header, so the mail source knows the owner's Sent Items entry as the agent's words.
 

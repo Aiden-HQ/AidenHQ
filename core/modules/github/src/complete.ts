@@ -2,7 +2,7 @@ import type { Gh } from "./api.ts";
 import { dig, isRec, list, str } from "./json.ts";
 
 // pr_window reads the first page of each of a pull request's lists (a hundred reviews, events, comments, files and checks,
-// twenty threads). The rest are paged in here, as legacy velocity.ts complete() did: each list by its own named document, from
+// twenty threads). The rest are paged in here: each list by its own named document, from
 // the cursor the last page ended at, up to the same page limits (GitHub lists at most 3,000 files; threads are twenty a page).
 // A list that hits its limit stays partly read (`hasNextPage` true), and a partly read list never removes rows.
 type List = { path: string[]; document: string; max: number; head?: boolean };

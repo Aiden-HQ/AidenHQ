@@ -8,7 +8,7 @@ How an app deploy is checked, built and run by the apps platform and its launche
 
 ## App images from source
 
-- App images from source (`src/apps/app-images.ts`, legacy `compose up --build`): `apps.image` takes the app's `own_repo`/`repo`
+- App images from source (`src/apps/app-images.ts`): `apps.image` takes the app's `own_repo`/`repo`
   (only repos sessions may reach; never a third-party module's app) at its branch's head (default `main`) or a commit on that
   branch (a preview: its PR's head as the code host names it now), sends the app folder's tree (`GitCache.appContext`, links
   kept) to the launcher's `PUT /app-builds/<id>`, and the launcher builds that folder (its `.dockerignore` honoured) on the host
@@ -20,13 +20,12 @@ How an app deploy is checked, built and run by the apps platform and its launche
   in the background, once the build has ended (a failed build raises the app's incident); the module's minute tick re-arms
   handed asks after a kernel restart (`src/pending.ts`). A healthy deploy keeps its image and its rollback target and
   removes the app's other built images (`apps.image_keep`); a purged preview takes its own. The updater caps the daemon's build
-  cache every 4 hours and after each update (a week's unused, then 15% of Docker's disk within [20, 45] GB, legacy
-  `prune-docker.sh`; the daemon's own GC at the same ceiling).
+  cache every 4 hours and after each update (a week's unused, then 15% of Docker's disk within [20, 45] GB, `prune-docker.sh`; the daemon's own GC at the same ceiling).
 
 ## Compose apps
 
-- Compose apps (`src/apps/app-compose.ts`, legacy `compose up`): every service of the app folder's compose file (a service with
-  `profiles` never starts, as legacy) is a container of the app's generation, at most `APP_SERVICES_MAX` (5) of them. The main
+- Compose apps (`src/apps/app-compose.ts`): every service of the app folder's compose file (a service with
+  `profiles` never starts) is a container of the app's generation, at most `APP_SERVICES_MAX` (5) of them. The main
   service publishes the app's port (else it is the only one, or the one `health.url` names): the gate, health and requests reach
   it. Each other service is built from its own folder (one build per folder and options) or pulls its `image:`, which
   `apps.image` pins by registry digest through the launcher's `POST /app-pulls` (never the platform's or an app's own name), so
@@ -36,7 +35,7 @@ How an app deploy is checked, built and run by the apps platform and its launche
   `restart` (compose's default `no`; the main service is always `unless-stopped`); each
   takes a fixed address on the app network claimed beside the page-render jobs (`launcher/appnet.ts` `claimAddresses`) and
   every container names every service with `--add-host` (Docker's DNS fails under gVisor). Named volumes are the Docker volumes
-  `<run id>_<key>` (legacy compose's own names), anonymous ones (the file's and the image's
+  `<run id>_<key>` (compose's own names), anonymous ones (the file's and the image's
   `VOLUME`s) the service's own across generations, all removed with the app; a compose volume at `/data` takes the place of a
   stateful app's platform volume. A replacement never takes the replaced main's address. `health.url` naming another service probes that service (`healthService`); status is the generation's (running
   only when every service runs, restarts summed, `services` listed), `app_logs` takes `service` and `tail`.

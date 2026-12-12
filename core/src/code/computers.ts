@@ -11,7 +11,7 @@ import type { Models } from "../models/index.ts";
 import type { ModuleHost } from "../modhost/index.ts";
 
 type Env = Record<string, string | undefined>;
-// The coding computers: the launcher, the code host the install has, and legacy's repo scope. The box routes mount on the
+// The coding computers: the launcher, the code host the install has, and the repo scope. The box routes mount on the
 // kernel listener (`http`), and the reconciler starts with the engine.
 export type SandboxOpts = {
   launcher: { url: string; key(): string; boxUrl: string };
@@ -21,8 +21,8 @@ export type SandboxOpts = {
   // The kernel's git cache lives here.
   dataDir: string;
   // The repos sessions may reach (the agents orgs, the product repo, the Maintainer's and Ship's listed repos, `local/*`;
-  // never the instance repo) and the agents orgs. Default deny. `clone`: the repos a run's computer may also READ (legacy's
-  // dispatch clone grant: the same, and the instance repo); absent, the same as `listed`.
+  // never the instance repo) and the agents orgs. Default deny. `clone`: the repos a run's computer may also READ (the same, and
+  // the instance repo); absent, the same as `listed`.
   scope: Pick<PushScope, "listed" | "agentsOrgs"> & { clone?(repo: string): boolean };
   // The publish rules' facts: the product and instance repos, the platform role and where security fixes open PRs.
   // Absent, sessions run and nothing is pushed: pushes need the install's protected repos named.
@@ -50,7 +50,7 @@ export type SandboxOpts = {
   computersMax?(ws: WorkspaceId): number;
   upstream?: string;
   backstopMs?: number;
-  // How long an agent box may show no progress before it is stopped (default legacy's 35 minutes; a test shortens it).
+  // How long an agent box may show no progress before it is stopped (default 35 minutes; a test shortens it).
   stallMs?: number;
   // GitHub's API address for the CI runners' registration tokens (tests: a stub); unset, api.github.com.
   githubApi?: string;
@@ -69,12 +69,12 @@ export const installApps = (install: AppMint, vault: Vault, o: { api?: string } 
  */
 export function repoSettings(get: (key: string) => unknown): { agentsOrgs(): string[]; instanceRepo(): string | undefined; productRepo(): string | undefined } {
   const text = (key: string) => String(get(key) ?? "").trim() || undefined;
-  // The fleet org, then `local`: the local code host's repositories are an agents org of every install (legacy's `@agents` with codehost-local on).
+  // The fleet org, then `local`: the local code host's repositories are an agents org of every install.
   return { agentsOrgs: () => [text("github_fleet_org"), "local"].filter((o): o is string => Boolean(o)), instanceRepo: () => text("instance_repo"), productRepo: () => text("github_product_repo") };
 }
 
 /**
- * The repositories the loaded official modules list (legacy's `listed_repos`, the Maintainer's and Ship's): each setting that declares
+ * The repositories the loaded official modules list: each setting that declares
  * `repos`, a JSON pointer into its value, where an array holds `owner/name` strings or `{ repo }` objects and an object is keyed by
  * `owner/name`. Only an official module's declaration counts: a repository joins the fleet's reach by the owner's own listing.
  */
@@ -121,7 +121,7 @@ export function computersOpts(env: Env, o: { vault: Vault; models: Models; dataD
     codeHost: codeHostFor({ local: localCodeHost(join(o.dataDir, "codehost-local")), github: o.github }),
     localRepos: join(o.dataDir, "codehost-local"),
     dataDir: o.dataDir,
-    // Legacy's `reach` (what a job's git token and the merge rules cover) and its dispatch clone grant (the same, and `@instance`).
+    // `listed` is what a job's git token and the merge rules cover; `clone` adds the instance repo.
     scope: { listed, clone: (repo) => repo.toLowerCase() === o.instanceRepo()?.toLowerCase() || listed(repo), agentsOrgs: o.agentsOrgs },
     price: (model, provider = "openrouter") => {
       // The box gateway prices a call on the provider its session launched on: OpenRouter, or an agent run's ChatGPT plan

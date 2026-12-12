@@ -7,7 +7,7 @@ import { masterKeyFile, type Paths, UID } from "./compose.ts";
 
 const secret = () => Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64url");
 
-/** `skip`: vault secrets another step writes (a cutover copies legacy's `auth_secret` after the layout, before the first start).
+/** `skip`: vault secrets another step writes (a cutover copies the old `auth_secret` after the layout, before the first start).
  *  `firstRun`: no release runs
  *  here, so the vault may hold no `auth_secret` (a first install that rolled back restored its empty database after provision
  *  took the file in and pruned it); its file is written again. A vault that holds one never takes a file in over it. */

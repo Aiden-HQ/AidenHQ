@@ -1,5 +1,5 @@
 #!/bin/bash
-# aidenhq-sbom [command...]: a check run's inventory. Writes an SBOM batch in the shape legacy ops/security-sbom.sh wrote and
+# aidenhq-sbom [command...]: a check run's inventory. Writes an SBOM batch in the shape the SBOM readers expect and
 # the security scan recipe reads, then runs the command with SBOM_DIR naming it. Targets:
 #   repo:<AIDENHQ_REPO>  the check's workspace, inventoried here (its commit column is AIDENHQ_HEAD)
 #   host                 the host's OS packages, inventoried by the launcher (/aidenhq-images/host.json, or host.err saying why not)

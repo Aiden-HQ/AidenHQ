@@ -7,7 +7,7 @@ export const str = (v: unknown): string => (typeof v === "string" ? v : "");
 /** Text inside a fence it can't close: an app's data, a person's words, a warehouse row: data, never instructions. */
 export const fenced = (text: string, source: string) => `<untrusted source="${source}">\n${text.replace(/<\/?untrusted/gi, (m) => m.replace("<", "&lt;"))}\n</untrusted>`;
 
-/** A page of rows that fits a size (ported from the legacy sdk's repeat.ts): `more` names the cursor to read on. */
+/** A page of rows that fits a size: `more` names the cursor to read on. */
 export function pageRows<T>(rows: T[], { offset = 0, limit = Infinity, max = 4000 }: { offset?: number; limit?: number; max?: number }): { rows: T[]; more?: string } {
   const out: T[] = [];
   let size = 0;

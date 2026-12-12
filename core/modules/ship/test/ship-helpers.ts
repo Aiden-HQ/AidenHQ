@@ -73,7 +73,7 @@ export const outcome = (x: ShipWorld, tool: string, args: Out, result: string, w
 // Approval carry-forward: Ship's side. The approval-carry module is a stand-in that answers the verdict reads and records the dismissal.
 export const dismiss = (n: number, head: string) => expect.objectContaining({ kind: "call", connection: "approval_carry", tool: "approval_carry_dismiss", args: { repo: REPO, number: n, head } });
 
-// The App's approving review (legacy `github.approve`): asked at a head the branch rules need a review on, per the tier's `approve`.
+// The App's approving review: asked at a head the branch rules need a review on, per the tier's `approve`.
 export const approval = (n: number, head: string) => expect.objectContaining({ kind: "call", connection: "github_approve", tool: "pr_approve", args: { repo: REPO, number: n, head, ask: expect.stringMatching(/^ship:/), stop_label: "ship:stop" }, ref: `approve:${REPO.toLowerCase()}#${n}@${head}` });
 
 // Merge races (12-10): GitHub's merge state is advisory, and a refused or unsent merge is asked again within minutes on a doubling
