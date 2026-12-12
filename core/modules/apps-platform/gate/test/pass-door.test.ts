@@ -1,18 +1,24 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
-import { generateKeyPairSync } from "node:crypto";
+import { createPublicKey, generateKeyPairSync } from "node:crypto";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createServer, request, type IncomingHttpHeaders, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { createAppDoor, inCanary, parsePool, type Table } from "../src/gate.ts";
-import { signer, subOf, testSubOf } from "../src/identity.ts";
+import { signer, subOf, testSubOf, type Signer } from "../src/identity.ts";
 import { kernelClient } from "../src/kernel.ts";
 import { allowedIn } from "../src/live-mode.ts";
-import { CANARY_COOKIE, createTestDoor } from "../src/test-door.ts";
+import { CANARY_COOKIE, createPassDoor } from "../src/pass-door.ts";
 
-// The test door (legacy test-listener.ts) against a fake kernel and a real app on loopback. The canary browser is "::1" here
-// (the door's canary-peer check); anything else is a peer the door refuses.
+// The pass door against a fake kernel and a real app on loopback. Callers come from "::1" (outside the pool: the kernel, and the
+// canary browser by the door's canary-peer check); 127.0.0.1 is in the pool, so it is an app. The tokens the app gets are
+// checked by the starter's own verifier, the file every app copies.
 
 const SECRET = "gate-secret";
-const sign = signer(generateKeyPairSync("ed25519").privateKey.export({ format: "pem", type: "pkcs8" }).toString());
+const pem = () => generateKeyPairSync("ed25519").privateKey.export({ format: "pem", type: "pkcs8" }).toString();
+const sign = signer(pem());
+const appsSign = signer(pem());
 const pool = parsePool("127.0.0.0/16");
 const LIVE = `ahqt_${"a".repeat(43)}`;
 const OTHER = `ahqt_${"b".repeat(43)}`;
@@ -27,6 +33,8 @@ let seen: Seen[] = [];
 let kernelSeen: { path: string; body: Record<string, unknown> }[] = [];
 let sessions: Record<string, { app: string; mode: string; expires: string } | "down">;
 let appCookies: string[] = [];
+let passes: Record<string, Record<string, unknown>> = {};
+let echo = false;
 
 const listen = (s: Server, host: string) => new Promise<number>((r) => s.listen(0, host, () => r((s.address() as AddressInfo).port)));
 const table = (): Table => ({ login: "password", signin: "https://board.example.com", hosts: { "alpha.example.com": { app: "alpha", origin: "https://alpha.example.com" } }, apps: { alpha: { address: `127.0.0.1:${appPort}` }, beta: { address: `127.0.0.1:${appPort}` }, gone: { address: null } } });
@@ -36,6 +44,7 @@ beforeAll(async () => {
     seen.push({ method: req.method ?? "", url: req.url ?? "", headers: req.headers });
     req.resume();
     if (req.url === "/feed") return void res.writeHead(200, { "content-type": "text/event-stream" }).write("data: 1\n\n");
+    if (echo) return void res.writeHead(200, { "x-echo": String(req.headers["x-aidenhq-identity"]) }).end(`token=${String(req.headers["x-aidenhq-identity"])}`);
     res.writeHead(200, { "content-type": "text/plain", ...(appCookies.length ? { "set-cookie": appCookies } : {}) }).end("from the app");
   });
   appPort = await listen(app, "127.0.0.1");
@@ -56,12 +65,16 @@ beforeAll(async () => {
         if (s.app !== body.app) return Response.json({ why: "another app" }, { status: 409 });
         return Response.json({ email: EMAIL, ...s });
       }
+      if (u.pathname === "/v1/gate/app-session") {
+        const p = passes[String(body.token)];
+        return p && (body.app === undefined || body.app === p.app) ? Response.json(p) : Response.json({ why: "ended" }, { status: 401 });
+      }
       if (u.pathname === "/v1/gate/app-request/new") return Response.json({ id: "req_000000000001", status: "open" });
       return new Response("not found", { status: 404 });
     },
   });
   const k = kernelClient({ url: `http://127.0.0.1:${kernel.port}`, secret: () => SECRET });
-  door = createTestDoor({ kernel: k, signer: () => sign, pool, log: () => undefined, canaryPeer: (ip) => ip === "::1" });
+  door = createPassDoor({ kernel: k, signer: () => sign, appsSigner: () => appsSign, secret: () => SECRET, pool, log: () => undefined, canaryPeer: (ip: string) => ip === "::1" });
   doorPort = await listen(door, "::");
 });
 
@@ -76,7 +89,16 @@ beforeEach(() => {
   appCookies = [];
   const expires = new Date(Date.now() + 900_000).toISOString();
   sessions = { [LIVE]: { app: "alpha", mode: "test-write", expires }, [OTHER]: { app: "alpha", mode: "read", expires } };
+  const until = Date.now() + 60_000;
+  passes = {
+    [OWNER]: { app: "alpha", email: "o@x.test", name: "Owner", role: "member", origin: "https://alpha.app-session.invalid", until },
+    [BOX]: { app: "alpha", agent: "ui-reviewer", origin: "http://alpha.app-session.localhost:8200", until, read_only: true },
+    [RENDER]: { app: "alpha", agent: "scout", origin: "http://gate:3132", until, read_only: true, address: `127.0.0.1:${appPort}` },
+  };
 });
+const OWNER = `ahqs_${"a".repeat(43)}`;
+const BOX = `ahqb_${"a".repeat(43)}`;
+const RENDER = `ahqr_${"a".repeat(43)}`;
 
 type Res = { status: number; headers: IncomingHttpHeaders; body: string };
 function hit(o: { host?: string; path?: string; method?: string; cookie?: string; headers?: Record<string, string>; body?: string; from?: string; port?: number }): Promise<Res> {
@@ -181,4 +203,74 @@ describe("the door", () => {
     expect(seen.map((s) => s.url)).toEqual(["/api/feedback/send"]);
   });
 
+});
+
+// The starter's verifier (starter/aidenhq-identity.mjs, copied unchanged into every app) over the keys file the platform
+// publishes: the gate's key for people, the apps platform's for agents.
+async function verifier() {
+  // Plain JS with no types (apps copy it with no build step): its shape as the starter's server uses it.
+  const { createIdentity }: { createIdentity(o: { app: string; keysFile: string }): { identify(req: { method: string; url: string; headers: Record<string, string> }): Record<string, unknown> } } = await import(join(import.meta.dir, "../../starter/aidenhq-identity.mjs"));
+  const dir = mkdtempSync(join(tmpdir(), "keys-"));
+  const jwk = (s: Signer, iss: string) => ({ ...createPublicKey(s.key).export({ format: "jwk" }), kid: s.kid, iss });
+  writeFileSync(join(dir, "keys.json"), JSON.stringify({ keys: [jwk(sign, "aidenhq-gate"), jwk(appsSign, "aidenhq-apps")] }));
+  return (token: string, method: string, url: string) => createIdentity({ app: "alpha", keysFile: join(dir, "keys.json") }).identify({ method, url, headers: { "x-aidenhq-identity": token } });
+}
+
+describe("passes", () => {
+  test("the owner's own Claude reaches one app as one role, signed with the gate's key; a box's or render's browser reads as an agent, signed with the apps key", async () => {
+    const verify = await verifier();
+    expect((await hit({ host: "alpha.app-session.internal", headers: { "x-aidenhq-app-session": `ahqs_${"b".repeat(43)}` } })).status).toBe(401);
+    expect((await hit({ host: "beta.app-session.internal", headers: { "x-aidenhq-app-session": OWNER } })).status).toBe(401);
+    expect((await hit({ host: "alpha.app-session.internal", path: "/x", headers: { "x-aidenhq-app-session": OWNER } })).status).toBe(200);
+    expect(seen[0]?.headers.host).toBe("alpha.app-session.invalid");
+    expect(seen[0]?.headers["x-aidenhq-app-session"]).toBeUndefined();
+    expect(claims(String(seen[0]?.headers["x-aidenhq-identity"]))).toMatchObject({ iss: "aidenhq-gate", kind: "person", role: "member", idp: "app-session" });
+    expect(verify(String(seen[0]?.headers["x-aidenhq-identity"]), "POST", "/x")).toMatchObject({ kind: "person", role: "member", email: "o@x.test" });
+
+    // A box's session only from the kernel's box relay, which sends the gate secret; it reads, never writes.
+    expect((await hit({ host: "alpha.app-session.internal", path: "/x", headers: { "x-aidenhq-app-session": BOX } })).status).toBe(401);
+    const box = { "x-aidenhq-app-session": BOX, "x-aidenhq-gate": SECRET };
+    expect((await hit({ host: "alpha.app-session.internal", path: "/x", headers: box })).status).toBe(200);
+    expect(seen[1]?.headers.host).toBe("alpha.app-session.localhost:8200");
+    expect(seen[1]?.headers["x-aidenhq-gate"]).toBeUndefined();
+    expect(claims(String(seen[1]?.headers["x-aidenhq-identity"]))).toMatchObject({ iss: "aidenhq-apps", sub: "agent:ui-reviewer", kind: "agent", role: "member", methods: ["GET", "HEAD"] });
+    expect(verify(String(seen[1]?.headers["x-aidenhq-identity"]), "GET", "/x")).toMatchObject({ kind: "agent", sub: "agent:ui-reviewer" });
+    expect(() => verify(String(seen[1]?.headers["x-aidenhq-identity"]), "POST", "/x")).toThrow("identity not for this request");
+    expect((await hit({ host: "alpha.app-session.internal", path: "/x", method: "POST", headers: { ...box, origin: "http://alpha.app-session.localhost:8200" } })).status).toBe(405);
+
+    // A render's browser at http://gate:3132: the pass names the app and the generation's address.
+    expect((await hit({ host: "gate:3132", path: "/page", headers: { "x-aidenhq-app-session": RENDER } })).status).toBe(200);
+    expect(seen[2]?.headers.host).toBe("gate:3132");
+    expect(claims(String(seen[2]?.headers["x-aidenhq-identity"]))).toMatchObject({ iss: "aidenhq-apps", aud: "alpha", sub: "agent:scout" });
+    // The gate's own paths are no app's, and no app reaches this door.
+    expect((await hit({ host: "gate:3132", path: "/.aidenhq/ask", headers: { "x-aidenhq-app-session": RENDER } })).status).toBe(404);
+    expect((await hit({ host: "gate:3132", path: "/page", from: "127.0.0.1", headers: { "x-aidenhq-app-session": RENDER } })).status).toBe(403);
+    expect(seen).toHaveLength(3);
+  });
+});
+
+describe("the kernel's own requests", () => {
+  const ask = (body: unknown, secret = SECRET) => hit({ host: "gate:3132", method: "POST", path: "/v1/request", headers: { "x-aidenhq-gate": secret, "content-type": "application/json" }, body: JSON.stringify(body) });
+  test("one request as one agent, its token scoped to that method and path and scrubbed from the answer; refusals before sending are 4xx", async () => {
+    const verify = await verifier();
+    const req = { app: "alpha", address: `127.0.0.1:${appPort}`, as: { agent: "tracker", role: "admin", methods: ["POST"], path: "/api/items" }, request: { method: "POST", path: "/api/items?x=1", headers: { accept: "application/json", "x-aidenhq-identity": "forged" }, body: "{}" }, timeoutMs: 5000 };
+    expect((await ask(req, "wrong")).status).toBe(404);
+    const r = await ask(req);
+    expect(r.status).toBe(200);
+    expect(JSON.parse(r.body)).toMatchObject({ status: 200, body: "from the app" });
+    const token = String(seen[0]?.headers["x-aidenhq-identity"]);
+    expect(seen[0]).toMatchObject({ method: "POST", url: "/api/items?x=1" });
+    expect(verify(token, "POST", "/api/items?x=1")).toMatchObject({ kind: "agent", sub: "agent:tracker", role: "admin" });
+    expect(() => verify(token, "GET", "/api/items")).toThrow("identity not for this request");
+    // An app that echoes its token gives none back.
+    echo = true;
+    const echoed = JSON.parse((await ask(req)).body);
+    echo = false;
+    expect(JSON.stringify(echoed)).not.toContain(String(seen[1]?.headers["x-aidenhq-identity"]));
+    expect(echoed.body).toContain("***");
+    // Not sent: an address outside the pool, a bad request.
+    expect((await ask({ ...req, address: "192.168.1.5:80" })).status).toBe(409);
+    expect((await ask({ ...req, request: { ...req.request, path: "//evil" } })).status).toBe(400);
+    expect(seen).toHaveLength(2);
+  });
 });

@@ -17,7 +17,7 @@ import { lockAppThread } from "../store/index.ts";
 // The requests themselves live in the apps platform's module (its `requests` table); this file only reaches its worker.
 
 const Kind = z.enum(["ask", "action", "access", "feedback"]);
-// `test`: the test user's session token, from the gate's test door only (app_page_canary's one feedback submission).
+// `test`: the test user's session token, from the gate's pass door only (app_page_canary's one feedback submission).
 const Viewer = z.object({ host: z.string().max(300), email: z.string().max(300).optional(), session: z.string().max(300).optional(), test: z.string().max(200).optional() });
 const NewBody = Viewer.extend({
   kind: Kind.optional(),
@@ -50,7 +50,7 @@ export function mountAppRequests(http: Http, d: AppRequests): void {
   const worker = (op: string, input: unknown): Promise<unknown> => appsWorker(d.host, op, input);
   const visitor = async (v: z.infer<typeof Viewer>) => {
     if (v.test !== undefined) {
-      // The test user, as its session at the test door names it: a member of that one app, and only while it may write.
+      // The test user, as its session at the pass door names it: a member of that one app, and only while it may write.
       if (v.email !== undefined || v.session !== undefined) return { status: 400 as const, why: "send host and one of email, session or test" };
       const app = canaryApp(v.host);
       const s = app ? await checkTestSession(d.gate, { token: v.test, app }) : { status: 401 as const };

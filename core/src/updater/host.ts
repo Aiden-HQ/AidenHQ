@@ -565,7 +565,7 @@ export function dockerHost(o: DockerHostOpts): DockerHost {
     const frontCaddy = front ? renderFrontCaddy(front) : undefined;
     const digest = (t: string) => createHash("sha256").update(t).digest("hex");
     const dataBytes = dataFsBytes();
-    const compose_ = renderCompose(release, exposure, { launcher, moduleDoor: door, caddyfile: digest(caddy), ...(frontCaddy ? { frontCaddyfile: digest(frontCaddy) } : {}), foreignEnabled: enabled, foreignEnv: env, web, moduleServices: modules, runsc, memoryBytes: totalmem(), ...(dataBytes ? { dataBytes } : {}), ...(workspace ? { workspace } : {}), ...(front ? { front } : {}) }, paths);
+    const compose_ = renderCompose(release, exposure, { launcher, moduleDoor: door, caddyfile: digest(caddy), ...(frontCaddy ? { frontCaddyfile: digest(frontCaddy) } : {}), foreignEnabled: enabled, foreignEnv: env, web, moduleServices: modules, runsc, memoryBytes: totalmem(), appsKey: existsSync(join(paths.secrets, "identity", "apps.pem")), ...(dataBytes ? { dataBytes } : {}), ...(workspace ? { workspace } : {}), ...(front ? { front } : {}) }, paths);
     const current = join(paths.opt, "manifest.json");
     // Only a release becomes the rollback's manifest: an unreadable file is replaced, never carried.
     const was = existsSync(current) ? readFileSync(current, "utf8") : null;

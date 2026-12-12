@@ -36,6 +36,24 @@ export function mint(s: Signer, app: string, p: Person, now = Date.now()): Promi
     .sign(s.key);
 }
 
+/** What an agent may do at the app: its role, the methods it may use and, for one API call, the one path. */
+export type Agent = { agent: string; role: string; methods: string[]; path?: string | undefined };
+/**
+ * An agent's token for one app (iss aidenhq-apps, sub agent:<key>, five minutes), signed with the apps platform's own key:
+ * the gate is its only signer. The claims are the ones every deployed app's copied verifier checks (`methods`, `path`).
+ */
+export function mintAgent(s: Signer, app: string, a: Agent, now = Date.now()): Promise<string> {
+  const iat = Math.floor(now / 1000);
+  return new SignJWT({ kind: "agent", email: "", name: a.agent, role: a.role, methods: a.methods, ...(a.path ? { path: a.path } : {}), idp: "aidenhq-apps" })
+    .setProtectedHeader({ alg: "EdDSA", kid: s.kid, typ: "JWT" })
+    .setIssuer("aidenhq-apps")
+    .setAudience(app)
+    .setSubject(`agent:${a.agent}`)
+    .setIssuedAt(iat)
+    .setExpirationTime(iat + TTL_S)
+    .sign(s.key);
+}
+
 /** Thrown when no signing keys can be trusted right now (the JWKS is unreachable): the request gets a 503, never a pass. */
 export class KeysUnavailable extends Error {}
 

@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import type { AttemptRef, SandboxId } from "../kinds/index.ts";
-import { agentSigner, READ_ONLY_MEMBER, GATE_HEADER, type Vault } from "../modhost/index.ts";
+import { GATE_HEADER } from "../modhost/index.ts";
 import { authorize, type LimitsOf } from "../policy/index.ts";
 import { sandboxCaller } from "../sandbox/index.ts";
 import type { Store, Tx } from "../store/index.ts";
@@ -8,9 +8,9 @@ import type { Store, Tx } from "../store/index.ts";
 // A box's session at one of the apps (legacy's test-user session at the gate's canary listener): a UI review pass of an
 // AidenHQ app browses it signed in, as a member that may only read, the way app_view sees it. A module's box op asks for one
 // (box-ops.ts `app_session`); the box gets only an opaque cookie for <app>.app-session.localhost, which the launcher's box
-// listener sends here, and the kernel relays it to the apps gate as <app>.app-session.internal (only the gate reaches an
-// app's network). The gate asks the kernel about the token on every request (`check`), as it does an owner's app session,
-// and gets the read-only identity the kernel signs: the box never holds it. A check needs the cookie's box to still be a
+// listener sends here, and the kernel relays it to the apps gate's pass door as <app>.app-session.internal (only the gate
+// reaches an app's network). The gate asks the kernel about the token on every request (`check`), as it does an owner's app
+// session, and signs the agent's read-only identity itself: the box never holds it. A check needs the cookie's box to still be a
 // trusted session whose work item the same attempt holds, the attempt's code_session and app_view grants, the module's own
 // word again every half minute, and the app still running. GET and HEAD only, here and at the gate. Kept in memory: a
 // kernel restart ends every one, and the toolkit signs in again.
@@ -36,11 +36,10 @@ const signedOut = () => new Response(`${SIGNED_OUT}\n`, { status: 401, headers: 
 
 export type BoxAppSessions = ReturnType<typeof boxAppSessions>;
 
-/** `origin(app)`: where the box's Chrome opens the app (the box listener's port); `gateUrl`: the gate's visitor door. */
-export function boxAppSessions(d: { store: Store; vault: Pick<Vault, "get" | "put">; limits: LimitsOf; origin: (app: string) => string; gateUrl: string; gateSecret: () => string; now?: () => number }) {
+/** `origin(app)`: where the box's Chrome opens the app (the box listener's port); `gateUrl`: the gate's pass door. */
+export function boxAppSessions(d: { store: Store; limits: LimitsOf; origin: (app: string) => string; gateUrl: string; gateSecret: () => string; now?: () => number }) {
   const now = d.now ?? Date.now;
   const live = new Map<string, Bound>();
-  const sign = agentSigner(d.vault, now);
   const running = async (q: Tx["query"], ws: string, app: string) => {
     const { rows } = await q(
       `select a.address from core.apps a join core.modules m on m.workspace_id = a.workspace_id and m.name = a.module and m.state = 'loaded' and m.enabled
@@ -97,13 +96,13 @@ export function boxAppSessions(d: { store: Store; vault: Pick<Vault, "get" | "pu
       return { cookie: { name: APP_SESSION_COOKIE, value: token, expires: new Date(until).toISOString() } };
     },
 
-    /** The gate's question about a token (`/v1/gate/app-session`): the identity to send the app, or undefined. */
-    async check(token: string, app: string): Promise<{ identity: string; origin: string; until: number } | undefined> {
+    /** The gate's question about a token (`/v1/gate/app-session`): the agent the box reads as, or undefined. */
+    async check(token: string, app: string): Promise<{ agent: string; origin: string; until: number } | undefined> {
       const b = await bound(token, app);
       if (!b) return undefined;
       const a = await running(d.store.pool.query.bind(d.store.pool), b.ref.ws, app);
       if (!a?.address) return undefined;
-      return { identity: sign(app, b.agentKey, READ_ONLY_MEMBER), origin: d.origin(app), until: b.until };
+      return { agent: b.agentKey, origin: d.origin(app), until: b.until };
     },
 
     /** One request of a box's browser at `app` (the launcher's box listener sends it here): `path` is the app's own path. */

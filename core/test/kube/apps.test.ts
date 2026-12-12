@@ -15,7 +15,7 @@ import { writeFileSync } from "node:fs";
 import { launchInputs } from "../../launcher/kinds.ts";
 import type { AppSpec } from "../../launcher/protocol.ts";
 import { createAppDoor, createGate, parsePool, SESSION_COOKIE, target, type Table } from "../../modules/apps-platform/gate/src/gate.ts";
-import { createTestDoor } from "../../modules/apps-platform/gate/src/test-door.ts";
+import { createPassDoor } from "../../modules/apps-platform/gate/src/pass-door.ts";
 import { signer } from "../../modules/apps-platform/gate/src/identity.ts";
 import { kernelClient } from "../../modules/apps-platform/gate/src/kernel.ts";
 import { fakeApi } from "./fake-api.ts";
@@ -33,6 +33,7 @@ const services = new Map<string, number>();
 const apps: Server[] = [];
 let kernel: ReturnType<typeof Bun.serve>;
 let table: Table;
+let renderAt = "";
 const SECRET = "gate-secret";
 const original = http.globalAgent;
 const listen = (s: Server) => new Promise<number>((r) => s.listen(0, "127.0.0.1", () => r((s.address() as AddressInfo).port)));
@@ -59,6 +60,8 @@ beforeAll(() => {
       if (req.headers.get("x-aidenhq-gate") !== SECRET) return new Response("not found", { status: 404 });
       if (u.pathname === "/v1/gate/routes") return Response.json(table);
       if (u.pathname === "/v1/gate/who") return Response.json({ email: "o@x.test", name: "Owner", role: "admin", app: "notes" });
+      // A page render's pass, for the generation the kernel names.
+      if (u.pathname === "/v1/gate/app-session") return Response.json({ app: "notes", agent: "scout", origin: "http://gate:3132", until: Date.now() + 60_000, read_only: true, address: renderAt });
       if (u.pathname.startsWith("/apps/v1/")) return Response.json({ called: u.pathname, auth: req.headers.get("authorization") });
       return new Response("not found", { status: 404 });
     },
@@ -72,7 +75,7 @@ afterAll(async () => {
 });
 
 type Res = { status: number; headers: IncomingHttpHeaders; body: string };
-const hit = (port: number, o: { host: string; path?: string; method?: string; headers?: Record<string, string> }) =>
+const hit = (port: number, o: { host: string; path?: string; method?: string; headers?: Record<string, string>; body?: string }) =>
   new Promise<Res>((resolve, reject) => {
     const r = request({ host: "127.0.0.1", port, method: o.method ?? "GET", path: o.path ?? "/", headers: { host: o.host, ...o.headers }, agent: original }, (res) => {
       let body = "";
@@ -80,7 +83,7 @@ const hit = (port: number, o: { host: string; path?: string; method?: string; he
       res.on("end", () => resolve({ status: res.statusCode ?? 0, headers: res.headers, body }));
     });
     r.on("error", reject);
-    r.end();
+    r.end(o.body);
   });
 
 describe("apps on Kubernetes", () => {
@@ -118,16 +121,22 @@ describe("apps on Kubernetes", () => {
     const kc = () => kernelClient({ url: `http://127.0.0.1:${kernel.port}`, secret: () => SECRET, now: () => (clock += 600_000) });
     const host = `notes.${DOMAIN}`;
     table = { login: "password", signin: `https://${DOMAIN}`, hosts: { [host]: { app: "notes", origin: `https://${host}` } }, apps: { notes: { address: s1.address } } };
-    const visitor = createGate({ kernel: kc(), signer: () => key, pool, secret: () => SECRET, log: () => undefined });
+    const visitor = createGate({ kernel: kc(), signer: () => key, pool, log: () => undefined });
     const appDoor = createAppDoor({ kernel: `http://127.0.0.1:${kernel.port}`, secret: () => SECRET, pool });
-    const testDoor = createTestDoor({ kernel: kc(), signer: () => key, pool, log: () => undefined });
+    const testDoor = createPassDoor({ kernel: kc(), signer: () => key, appsSigner: () => key, secret: () => SECRET, pool, log: () => undefined });
     const [vp, ap, tp] = await Promise.all([listen(visitor), listen(appDoor), listen(testDoor)]);
     const cookie = { cookie: `${SESSION_COOKIE}=${"s".repeat(43)}` };
     try {
       expect(await hit(vp, { host, path: "/", headers: cookie })).toMatchObject({ status: 200, body: "from app--app-notes-g1" });
-      // The app door (:3131) and the canary's door (:3132) admit their callers by NetworkPolicy: any peer that reaches them is served.
+      // The app door (:3131) and the pass door (:3132) admit their callers by NetworkPolicy: any peer that reaches them is served.
       expect(await hit(ap, { host: "gate:3131", method: "POST", path: "/apps/v1/c/notes/mcp", headers: { authorization: "Bearer ahqa_x" } })).toMatchObject({ status: 200 });
       expect((await hit(tp, { host: "notes.canary.localhost:3132" })).status).toBe(401);
+      // Hosted, every non-browser caller reaches the generation's Service through the pass door: the kernel's own request, and a
+      // page render's browser with its pass.
+      const ask = await hit(tp, { host: "gate:3132", method: "POST", path: "/v1/request", headers: { "x-aidenhq-gate": SECRET, "content-type": "application/json" }, body: JSON.stringify({ app: "notes", address: s1.address, as: { agent: "scout", role: "member", methods: ["GET"], path: "/x" }, request: { method: "GET", path: "/x", headers: {} }, timeoutMs: 5000 }) });
+      expect(JSON.parse(ask.body)).toMatchObject({ status: 200, body: "from app--app-notes-g1" });
+      renderAt = s1.address ?? "";
+      expect(await hit(tp, { host: "gate:3132", path: "/", headers: { "x-aidenhq-app-session": `ahqr_${"r".repeat(43)}` } })).toMatchObject({ status: 200, body: "from app--app-notes-g1" });
 
       const routes = await syncRoutes(k, { appDomain: DOMAIN, parents: [{ name: "aidenhq", namespace: "gateway-system" }], hosts: [host] });
       expect(routes.routed).toEqual([host]);

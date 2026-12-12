@@ -75,9 +75,10 @@ a non-hard "not probed" finding.
 
 ## Agents (app_api, app_view)
 
-The kernel mints the agent's token itself (`core/src/modhost/app-identity.ts`) with its own Ed25519 key
-(`iss` `aidenhq-apps`, `sub` `agent:<key>`, `kind` agent, `idp` `aidenhq-apps`), in the same header; it is never shown to the
-agent and is redacted from any response that echoes it.
+The gate mints the agent's token (`mintAgent`, `core/modules/apps-platform/gate/src/identity.ts`) with the apps platform's
+Ed25519 key (`iss` `aidenhq-apps`, `sub` `agent:<key>`, `kind` agent, `idp` `aidenhq-apps`), in the same header, at its pass door:
+the kernel names the agent and the scope, and signs nothing. The token is never shown to the agent and is scrubbed from any
+`app_api`/`app_query` answer that echoes it.
 
 - `app_api`: `role: admin` (the default), `methods` the call's one method, `path` the exact path. Only agent keys in the app's
   `api.callers` and only under `api.paths`, enforced by the apps platform. `api` is `{ callers, paths, member_paths? }`; there is no
@@ -89,12 +90,13 @@ agent and is redacted from any response that echoes it.
   test user and read the app's real status, headers and body (session headers such as `Set-Cookie` are withheld).
 - `app_view`: `role: member`, `methods: [GET, HEAD]`.
 
-The key is separate from the gate's, so the gate's key never leaves the gate. The middleware accepts it for agent
-identities only, so the apps platform cannot impersonate people. An agent's role is fixed by the tool, not granted per caller.
+The key is separate from the gate's own and from the kernel's (`agent_token_key`, which never reaches the gate). The middleware
+accepts it for agent identities only, so an agent token cannot impersonate people. An agent's role is fixed by the tool, not granted per caller.
 
 ## Keys
 
-The vault holds `identity/gate.pem` and `identity/apps.pem` (Ed25519 private keys, PKCS#8), created on first use. The kernel
+The vault holds `identity/gate.pem` and `identity/apps.pem` (Ed25519 private keys, PKCS#8), made by `aidenhq provision --gate`
+before every update's `up` (or by the kernel at its first use) and mounted into the gate, their only signer. The kernel
 publishes their public halves as a JWK set (`identityKeys`, `core/src/modhost/gate.ts`; each key has `kid` = first 16 characters
 of the base64url SHA-256 of its raw public key, and `iss`). Mounts:
 

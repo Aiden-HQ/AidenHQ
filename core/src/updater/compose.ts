@@ -282,7 +282,7 @@ function caddy(m: CoreManifest, e: Exposure | Gateway, paths: Paths, door: boole
 }
 
 /** The compose file for one release and one exposure. `web` names the trusted web services Caddy fronts (trusted-web.ts); default: those in `foreignEnabled`. `foreignEnabled` and `foreignEnv` are what the kernel's `PUT /config` lists (for a module's own services, `foreignEnv` holds its settings' values by key). */
-export function planCompose(m: CoreManifest, e: Exposure | Gateway, o: { launcher: boolean; /** A module door exists: 8447 is published only then. */ moduleDoor?: boolean; /** The sha256 of the board Caddy's file, and of the front door's: each a label on its service. */ caddyfile?: string; frontCaddyfile?: string; foreignEnabled?: string[]; foreignEnv?: Record<string, Record<string, string>>; workspace?: string; front?: Front; /** The local and third-party modules' own containers the kernel sent, and whether this host has runsc (their runtime). */ moduleServices?: ModuleServiceSpec[]; /** The trusted web services Caddy fronts. */ web?: TrustedWeb[]; runsc?: boolean; /** The host's RAM and the size of the filesystem holding the install's data: Postgres's settings follow them. */ memoryBytes?: number; dataBytes?: number }, paths: Paths = Paths): ComposeDoc {
+export function planCompose(m: CoreManifest, e: Exposure | Gateway, o: { launcher: boolean; /** A module door exists: 8447 is published only then. */ moduleDoor?: boolean; /** The sha256 of the board Caddy's file, and of the front door's: each a label on its service. */ caddyfile?: string; frontCaddyfile?: string; foreignEnabled?: string[]; foreignEnv?: Record<string, Record<string, string>>; workspace?: string; front?: Front; /** The local and third-party modules' own containers the kernel sent, and whether this host has runsc (their runtime). */ moduleServices?: ModuleServiceSpec[]; /** The trusted web services Caddy fronts. */ web?: TrustedWeb[]; runsc?: boolean; /** The host's RAM and the size of the filesystem holding the install's data: Postgres's settings follow them. */ memoryBytes?: number; dataBytes?: number; /** The release's provisioning wrote the apps platform's key file (`identity/apps.pem`): its gate signs agents with it. */ appsKey?: boolean }, paths: Paths = Paths): ComposeDoc {
   if (o.front && e.mode === "tailscale" && o.front.address === e.ip && o.front.port === boardPort(e)) throw new Error(`app_front ${o.front.address}:${o.front.port} is the board's own address: choose another port`);
   // Only a release that defines the module's network can be reached over it.
   const web = (o.web ?? trustedOf(o.foreignEnabled)).filter((t) => isModuleServices(m.foreign[t.module]));
@@ -324,16 +324,19 @@ export function planCompose(m: CoreManifest, e: Exposure | Gateway, o: { launche
     },
     caddy: caddy(m, e, paths, o.moduleDoor ?? false, o.caddyfile, web),
   };
-  // The apps gate is its own official container: no privilege, no Docker socket, no volume; its two secrets are single read-only
-  // files from the vault (made by `aidenhq provision` before `up`). A release that ships no gate image has no apps.
+  // The apps gate is its own official container: no privilege, no Docker socket, no volume; its secrets are single read-only
+  // files from the vault (made by `aidenhq provision` before `up`): the gate secret, its own key and the apps platform's key, the
+  // one the gate signs agents with. The kernel's own keys (agent_token_key among them) are never mounted here. The apps key is
+  // mounted when the release's provisioning wrote it: an earlier release's provisioning (a rollback) prunes it, and its gate
+  // reads no such file. A release that ships no gate image has no apps.
   if (m.images.gate) {
     services.gate = {
       image: m.images.gate,
       restart: "unless-stopped",
       user: `${UID}:${UID}`,
       depends_on: ["kernel"],
-      environment: { GATE_KERNEL_URL: `http://kernel:${KERNEL_PORT}`, GATE_POOL: APP_POOL, GATE_SECRET_FILE: "/run/secrets/gate_secret", GATE_KEY_FILE: "/run/secrets/gate_key" },
-      volumes: [`${paths.secrets}/gate/secret:/run/secrets/gate_secret:ro`, `${paths.secrets}/identity/gate.pem:/run/secrets/gate_key:ro`],
+      environment: { GATE_KERNEL_URL: `http://kernel:${KERNEL_PORT}`, GATE_POOL: APP_POOL, GATE_SECRET_FILE: "/run/secrets/gate_secret", GATE_KEY_FILE: "/run/secrets/gate_key", ...(o.appsKey ? { GATE_APPS_KEY_FILE: "/run/secrets/apps_key" } : {}) },
+      volumes: [`${paths.secrets}/gate/secret:/run/secrets/gate_secret:ro`, `${paths.secrets}/identity/gate.pem:/run/secrets/gate_key:ro`, ...(o.appsKey ? [`${paths.secrets}/identity/apps.pem:/run/secrets/apps_key:ro`] : [])],
       networks: ["internal"],
       logging: log,
     };

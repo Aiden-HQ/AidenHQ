@@ -8,20 +8,17 @@
 //   gate secret, and nothing else. The kernel's app caller route checks the app's token (core/src/modhost/apps.ts).
 // On Kubernetes (`GATE_POOL=policy`) the chart's NetworkPolicies tell the callers apart (the Gateway on 3130, app pods on 3131, the
 // canary's browser on 3132) and an app answers at its generation's Service name (`app--…:port`).
-// App sessions (<app>.app-session.internal, relayed by the kernel for the owner's own Claude, or for a box's read-only session)
-// carry X-AidenHQ-App-Session, which the kernel checks for that app; a box's session reads only, as the identity the kernel signed. Every inbound identity header and auth cookie is stripped before an app sees anything.
+// Every other caller (the kernel's own requests, app sessions, page renders, the canary) comes in at the pass door (pass-door.ts).
+// Every inbound identity header and auth cookie is stripped before an app sees anything.
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingHttpHeaders, type IncomingMessage, type OutgoingHttpHeaders, type Server, type ServerResponse } from "node:http";
 import { isIPv4 } from "node:net";
 import type { Duplex } from "node:stream";
 import { z } from "zod";
 import { IDENTITY_HEADER, KeysUnavailable, mint, verifyFront, type FrontDoor, type Signer } from "./identity.ts";
-import { GATE_HEADER, KernelUnavailable, type Kernel, type Mine, type Site, type Table } from "./kernel.ts";
+import { GATE_HEADER, KernelUnavailable, type AppSession, type Kernel, type Mine, type Site, type Table } from "./kernel.ts";
 import { cookieName, cookies, forwardable, proxyHttp, proxyUpgrade, refuseSocket, STRIP } from "./proxy.ts";
 
-const APP_SESSION_HOST = /^([a-z0-9][a-z0-9-]{0,39})\.app-session\.internal$/;
-const APP_SESSION_HEADER = "x-aidenhq-app-session";
-const APP_SESSION_SHAPE = /^ahq[sb]_[A-Za-z0-9_-]{43}$/;
 // The gate's own cookies on an app host, by its origin's scheme: on https, `__Host-` names (host-only, Secure); on a plain-http door
 // (localhost, a LAN or tailnet address, where no certificate exists) the same names without the prefix, which a browser keeps only
 // over https. Either way host-only and named apart from every Board cookie. One policy for setting, reading and clearing them.
@@ -54,7 +51,7 @@ export function parsePool(v: string): Pool {
   if (!m || Number(m[1]) > 255 || Number(m[2]) > 255) throw new Error(`"${v}" is not an a.b.0.0/16 pool`);
   return { a: Number(m[1]), b: Number(m[2]) };
 }
-const inPool = (ip: string, p: Pool) => {
+export const inPool = (ip: string, p: Pool) => {
   if (p === "policy") return false;
   const v = ip.replace(/^::ffff:/, "");
   return isIPv4(v) && v.startsWith(`${p.a}.${p.b}.`);
@@ -120,7 +117,7 @@ const hostOnly = (c: string) => c.replace(/;\s*domain\s*=[^;]*/gi, "");
 /** The app's own Set-Cookies: never an auth cookie, always host-only. */
 const appCookies = (v: string | string[] | undefined) => [v ?? []].flat().filter((c) => !AUTH_COOKIE.test(cookieName(c))).map(hostOnly);
 /** Under the gate's own `/.<name>` prefix, judged on the normalised path; an encoded spelling counts too (and is refused). */
-const under = (norm: URL, raw: string, name: string) =>
+export const under = (norm: URL, raw: string, name: string) =>
   norm.pathname === `/.${name}` || norm.pathname.startsWith(`/.${name}/`) || new RegExp(`(^|/)(\\.|%2e)${name}([/\\\\]|%2f|%5c|$)`, "i").test(raw);
 
 /** The request headers an app sees: no inbound identity, no front-door token, no auth cookie; the gate's token and forwarding. */
@@ -143,6 +140,34 @@ export function framedBy(h: IncomingHttpHeaders, origins: string[]) {
   const own = /((?:^|[;,])\s*frame-ancestors\b[^;,]*)/i;
   h["content-security-policy"] = own.test(csp) ? csp.replace(own, `$1 ${origins.join(" ")}`) : `${csp ? `${csp}; ` : ""}frame-ancestors 'self' ${origins.join(" ")}`;
   delete h["x-frame-options"];
+}
+
+/** An app's response headers as any caller of the gate gets them: no auth token or cookie, private caching, no site-wide clearing. */
+export function appResponseHeaders(h: IncomingHttpHeaders) {
+  delete h["set-auth-token"];
+  // Every answer here is one signed-in caller's: private, so no shared cache keeps it.
+  h["cache-control"] = privateCache(h["cache-control"]);
+  delete h["cdn-cache-control"];
+  delete h["cloudflare-cdn-cache-control"];
+  // It would clear the cookies and storage of every host on the same site: the Board's and the sibling apps'.
+  delete h["clear-site-data"];
+  const kept = appCookies(h["set-cookie"]);
+  if (kept.length) h["set-cookie"] = kept;
+  else delete h["set-cookie"];
+}
+
+/** An upgraded connection's status line and headers for the client: no site-wide clearing, no auth cookie, every cookie host-only. */
+export function upgradeHead(r: IncomingMessage): string {
+  let s = `HTTP/1.1 ${r.statusCode ?? 101} ${r.statusMessage ?? "Switching Protocols"}\r\n`;
+  for (let i = 0; i < r.rawHeaders.length; i += 2) {
+    const k = r.rawHeaders[i] ?? "", v = r.rawHeaders[i + 1] ?? "";
+    if (k.toLowerCase() === "clear-site-data") continue;
+    if (k.toLowerCase() === "set-cookie") {
+      if (AUTH_COOKIE.test(cookieName(v))) continue;
+      s += `${k}: ${hostOnly(v)}\r\n`;
+    } else s += `${k}: ${v}\r\n`;
+  }
+  return `${s}\r\n`;
 }
 
 /** The kernel's app caller namespace, as any server behind the gate would normalise the path (or a path that won't parse). */
@@ -227,8 +252,7 @@ function accessPage(p: AccessPage): string {
 const no = (status: number, msg: string, extra: Omit<Refusal, "status" | "msg"> = {}): Decision => ({ refuse: { status, msg, ...extra } });
 export type Log = (o: Record<string, unknown>) => void;
 
-// `secret`: the gate secret, which the kernel's box relay sends with a box's session (`ahqb_`); absent, no box session passes.
-export type GateDeps = { recheckMs?: number; kernel: Kernel; signer: () => Signer; pool: Pool; secret?: () => string; log?: Log; front?: (token: string, aud: string, f: FrontDoor) => Promise<string> };
+export type GateDeps = { recheckMs?: number; kernel: Kernel; signer: () => Signer; pool: Pool; log?: Log; front?: (token: string, aud: string, f: FrontDoor) => Promise<string> };
 
 /** The visitor door (:3130). */
 export function createGate(d: GateDeps): Server {
@@ -271,8 +295,6 @@ export function createGate(d: GateDeps): Server {
     }
     const read = req.method === "GET" || req.method === "HEAD";
     const t = await d.kernel.table();
-    const sessionApp = APP_SESSION_HOST.exec(host)?.[1];
-    if (sessionApp) return appSession(req, t, sessionApp, { norm, raw, read, upgrade });
     // The My apps host (setting my_apps) signs in like an app's host and lists apps instead of serving one; an app's host wins.
     const shared = Object.hasOwn(t.hosts, host) ? t.hosts[host] : undefined;
     const mine = !shared && t.my_apps?.host === host;
@@ -344,25 +366,6 @@ export function createGate(d: GateDeps): Server {
     const at = Object.hasOwn(t.apps, site.app) ? target(t.apps[site.app]?.address ?? null, d.pool, { service: site.module === true }) : undefined;
     if (!at) return no(503, "unavailable: this app isn't running");
     return { pass: { app: site.app, role: who.role, at, token: await signFor(site.app, who, idp), host: new URL(origin).host, proto: new URL(origin).protocol.replace(":", ""), ...(t.identity ? { strip: t.identity.header } : {}), ...(site.frame?.length ? { frame: site.frame } : {}) } };
-  }
-
-  // <app>.app-session.internal: the owner's own Claude, relayed by the kernel; the session token names the person and role.
-  async function appSession(req: IncomingMessage, t: Table, app: string, r: { norm: URL; raw: string; read: boolean; upgrade: boolean }): Promise<Decision> {
-    const presented = req.headers[APP_SESSION_HEADER];
-    if (typeof presented !== "string" || !APP_SESSION_SHAPE.test(presented)) return no(401, "unauthorized: no app session");
-    // A box's session comes only through the kernel's box relay, which proves itself with the gate secret.
-    const kernelSent = typeof req.headers[GATE_HEADER] === "string" && !!d.secret && safeEqual(String(req.headers[GATE_HEADER]), d.secret());
-    if (presented.startsWith("ahqb_") && !kernelSent) return no(401, "unauthorized: no app session");
-    const s = await d.kernel.appSession({ token: presented, app });
-    if (!s) return no(401, "unauthorized: this app session has ended: call app_session again");
-    if (under(r.norm, r.raw, "auth") || under(r.norm, r.raw, "aidenhq")) return no(404, "not found");
-    if ("read_only" in s && (r.upgrade || !r.read)) return no(405, "read-only: this session may only GET and HEAD");
-    if ((r.upgrade || !r.read) && req.headers.origin !== undefined && req.headers.origin !== s.origin) return no(403, "forbidden: cross-origin");
-    const at = Object.hasOwn(t.apps, app) ? target(t.apps[app]?.address ?? null, d.pool) : undefined;
-    if (!at) return no(404, "not found: the app isn't running");
-    const origin = new URL(s.origin);
-    const token = "read_only" in s ? s.identity : await signFor(app, s, "app-session");
-    return { pass: { app, role: "read_only" in s ? "" : s.role, at, token, host: origin.host, proto: origin.protocol.replace(":", ""), ...(t.identity ? { strip: t.identity.header } : {}) } };
   }
 
   const plain = (res: ServerResponse, status: number, msg: string, headers: OutgoingHttpHeaders = {}) =>
@@ -455,19 +458,10 @@ export function createGate(d: GateDeps): Server {
     if ("intake" in a) return intake(req, res, a.intake);
     const p = a.pass;
     proxyHttp(req, res, { host: p.at.host, port: p.at.port, method: req.method, path: req.url, headers: upstreamHeaders(req, p.token, { upgrade: false, proto: p.proto, host: p.host, ...(p.strip ? { strip: p.strip } : {}) }) }, (h: IncomingHttpHeaders) => {
-      delete h["set-auth-token"];
-      // Every answer here is one signed-in person's: private, so no shared cache keeps it.
-      h["cache-control"] = privateCache(h["cache-control"]);
-      delete h["cdn-cache-control"];
-      delete h["cloudflare-cdn-cache-control"];
-      // It would clear the cookies and storage of every host on the same site: the Board's and the sibling apps'.
-      delete h["clear-site-data"];
+      appResponseHeaders(h);
       if (p.frame) framedBy(h, p.frame);
       // An event stream stays open past the request: it is re-checked like an upgraded socket.
       if (String(h["content-type"] ?? "").toLowerCase().startsWith("text/event-stream")) track(req, p, res.destroy.bind(res), (fn) => res.on("close", fn));
-      const kept = appCookies(h["set-cookie"]);
-      if (kept.length) h["set-cookie"] = kept;
-      else delete h["set-cookie"];
     });
   }
 
@@ -501,18 +495,7 @@ export function createGate(d: GateDeps): Server {
     if (!("pass" in a)) return refuseSocket(socket, "refuse" in a ? a.refuse.status : 404, "refuse" in a ? a.refuse.msg : "not found");
     const p = a.pass;
     track(req, p, () => socket.destroy(), (fn) => socket.on("close", fn), true);
-    proxyUpgrade(socket, head, { host: p.at.host, port: p.at.port, method: req.method, path: req.url, headers: upstreamHeaders(req, p.token, { upgrade: true, proto: p.proto, host: p.host, ...(p.strip ? { strip: p.strip } : {}) }) }, (r) => {
-      let s = `HTTP/1.1 ${r.statusCode ?? 101} ${r.statusMessage ?? "Switching Protocols"}\r\n`;
-      for (let i = 0; i < r.rawHeaders.length; i += 2) {
-        const k = r.rawHeaders[i] ?? "", v = r.rawHeaders[i + 1] ?? "";
-        if (k.toLowerCase() === "clear-site-data") continue;
-        if (k.toLowerCase() === "set-cookie") {
-          if (AUTH_COOKIE.test(cookieName(v))) continue;
-          s += `${k}: ${hostOnly(v)}\r\n`;
-        } else s += `${k}: ${v}\r\n`;
-      }
-      return `${s}\r\n`;
-    });
+    proxyUpgrade(socket, head, { host: p.at.host, port: p.at.port, method: req.method, path: req.url, headers: upstreamHeaders(req, p.token, { upgrade: true, proto: p.proto, host: p.host, ...(p.strip ? { strip: p.strip } : {}) }) }, upgradeHead);
   }
 
   const unavailable = (e: unknown) => (e instanceof KernelUnavailable ? "unavailable: the gate can't reach AidenHQ right now" : "unavailable: the gate failed to answer");
@@ -543,7 +526,7 @@ export function createAppDoor(d: { kernel: string; secret: () => string; pool: P
   const server = createServer((req, res) => {
     if (d.stopping?.()) return void res.writeHead(503, { "content-type": "text/plain", "retry-after": "1", connection: "close" }).end("the gate is stopping\n");
     const path = String(req.url ?? "").split("?")[0] ?? "";
-    // The canary range (test-door.ts) is the canary browser's, never an app's: it reaches the test door alone.
+    // The canary range (pass-door.ts) is the canary browser's, never an app's: it reaches the pass door alone.
     // With `policy`, the NetworkPolicy admits only app pods to this door.
     if (d.pool !== "policy" && (!inPool(peerOf(req), d.pool) || inCanary(peerOf(req), d.pool))) return void res.writeHead(403, { "content-type": "text/plain" }).end("forbidden: the app door is for apps\n");
     if (!path.startsWith("/apps/v1/") || ENCODED.test(path) || path.includes("/../") || path.endsWith("/..")) return void res.writeHead(404, { "content-type": "text/plain" }).end("not found\n");
@@ -559,4 +542,4 @@ export function createAppDoor(d: { kernel: string; secret: () => string; pool: P
 }
 
 export { GATE_HEADER, type Kernel };
-export type { Site, Table };
+export type { AppSession, Site, Table };

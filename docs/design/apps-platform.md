@@ -9,12 +9,19 @@ How the apps platform module (`core/modules/apps-platform/`) serves, watches and
   service `gate`. Its visitor door (:3130) is Caddy's target for app hosts (and for a front door: setting `app_front`
   publishes `<tailnet IP>:<port>` in every exposure mode through its own host-network Caddy, the compose service `front`); its app door (:3131) is the only way an app reaches
   the kernel (`/apps/v1/*`, with the gate secret). It holds no state: the route table, who a visitor is, handoffs and app
-  sessions are the kernel's (`src/modhost/gate.ts`, every route behind the vault's `gate/secret`). Its test door (:3132,
-  `gate/src/test-door.ts`) serves only `app_page_canary`'s browser: the owner's test user (setting `test_user { email, apps }`),
+  sessions are the kernel's (`src/modhost/gate.ts`, every route behind the vault's `gate/secret`). Its pass door (:3132,
+  `gate/src/pass-door.ts`) is the one way every non-browser caller reaches an app, and the gate is the only signer of what an
+  app is told (people with `identity/gate.pem`, agents with `identity/apps.pem`; the kernel signs neither): the kernel's own
+  requests (`POST /v1/request` behind the gate secret: `app_api`, `app_query`, app_check's agent probe), passes in
+  `X-AidenHQ-App-Session` (the owner's app sessions and a box's, relayed by the kernel; a page render's, from its job), and the
+  canary. The canary is `app_page_canary`'s browser: the owner's test user (setting `test_user { email, apps }`),
   minted by the kernel's `apps.canary` (`src/apps/apps.ts`, its own renderer in `src/apps/canary/`) for the calling
   agent's own open task, checked on every request and revoked after the run (`src/modhost/test-sessions.ts`,
   `core.test_sessions` is also the audit). The browser runs on a per-run Docker internal network from the app pool's top /20
   whose one other member is the gate (`launcher/appnet.ts` `ensureCanaryNetwork`); the visitor and app doors refuse that range.
+  A page render (`apps.render` with an app target) runs on the same kind of network and opens `http://gate:3132` with a pass
+  (`ahqr_`) for one generation's address, as the calling agent, a member that only reads; so it renders hosted too, where the
+  chart's NetworkPolicy admits the kernel and these browsers to :3132.
 
 ## Health tick, reconcile pass, rollback and alerts
 
@@ -55,7 +62,7 @@ How the apps platform module (`core/modules/apps-platform/`) serves, watches and
 ## Data tools, in-app requests and people
 
 - The apps platform's data tools (`core/modules/apps-platform/src/data.ts`): `app_query` and `app_api` (the kernel checks the caller and
-  paths against the app's `api`, `src/apps/app-api.ts`, signs the identity token and sends it through the deploy port's `request`: the launcher, which reaches every app network from the host, sends it to the routed generation at the address it inspects itself, `POST /runs/<id>/request`), app_check's agent probe (`apps.agent_probe`: the declaration's `checks.agent` or `<first api path>/schema`, GET as the platform's `deploy-check`, only the status and whether it was JSON come back),
+  paths against the app's `api`, `src/apps/app-api.ts`, reads the routed generation's address from the launcher right before the send, and sends it through the gate's pass door, `POST /v1/request`: the gate signs the agent's token for that one method and path, sends the request, and answers with the launcher's request envelope, the token scrubbed from it), app_check's agent probe (`apps.agent_probe`: the declaration's `checks.agent` or `<first api path>/schema`, GET as the platform's `deploy-check`, only the status and whether it was JSON come back),
   `warehouse_query`, `source_new`, `source_export` and `source_ack` (the kernel's `warehouse.read` runs one statement as the `agents_open` reader login,
   `warehouseReader` in `src/sources/schema.ts`; cursors are the module's own table), in-app requests (the gate's `/.aidenhq/ask` and `/.aidenhq/requests` forward each, with the visitor it verified, to
   `/v1/gate/app-request/{new,one,mine}`, `src/apps/app-requests.ts`: one child task per viewer under the app's durable task; the owner's own request is the chief of staff's `app_request_from_owner` tool),

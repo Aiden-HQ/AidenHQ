@@ -16,11 +16,13 @@ import { isOwner } from "../identity/index.ts";
 // file the gate mounts); without it a route answers 404, so a public host learns nothing.
 
 export const GATE_HEADER = "x-aidenhq-gate";
+/** The gate's pass door on the install's network: every non-browser caller of an app comes in there. */
+export const PASS_DOOR = "http://gate:3132";
 /** The vault file the gate mounts: the secret that proves a call is the gate's. */
 const GATE_SECRET = "gate/secret";
 /** The gate's Ed25519 signing key (PKCS#8 PEM), mounted into the gate; its public half is in every app's keys. */
 const GATE_KEY = "identity/gate.pem";
-/** The apps platform's own key, for agent identity tokens (iss aidenhq-apps); never mounted into the gate. */
+/** The apps platform's own key, for agent identity tokens (iss aidenhq-apps); mounted into the gate, its only signer. */
 const APPS_KEY = "identity/apps.pem";
 
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
@@ -30,7 +32,9 @@ const APP_SESSION_MS = 3_600_000;
 const ROLE = /^[a-z][a-z0-9-]{1,30}$/;
 const STATE = /^[0-9a-f]{32}$/;
 
-const ensureKey = (vault: Vault, name: string) => {
+/** The vault as the identity keys use it. */
+type KeyVault = { get(name: string): string | undefined; put(name: string, value: string): unknown };
+const ensureKey = (vault: KeyVault, name: string) => {
   if (!vault.get(name)) void vault.put(name, generateKeyPairSync("ed25519").privateKey.export({ format: "pem", type: "pkcs8" }).toString());
 };
 /** The gate secret, created on first use; never rewritten, because the gate bind-mounts the file. */
@@ -45,7 +49,7 @@ export function gateSecret(vault: Vault): string {
  * (iss aidenhq-gate, people) and the apps platform's (iss aidenhq-apps, agents), each with the kid both signers compute:
  * the first 16 characters of base64url(sha256(raw public key)). Missing keys are created.
  */
-export function identityKeys(vault: Vault): string {
+export function identityKeys(vault: KeyVault): string {
   const keys = [
     { file: GATE_KEY, iss: "aidenhq-gate" },
     { file: APPS_KEY, iss: "aidenhq-apps" },
@@ -55,6 +59,13 @@ export function identityKeys(vault: Vault): string {
     return { ...jwk, kid: createHash("sha256").update(Buffer.from(jwk.x, "base64url")).digest("base64url").slice(0, 16), iss, use: "sig", alg: "EdDSA" };
   });
   return JSON.stringify({ keys });
+}
+
+/** The apps platform key's id (the kid on every agent token): what a forged token names, so only its signature tells it apart. */
+export function appsKeyId(vault: KeyVault): string {
+  const kid = z.object({ keys: z.array(z.object({ iss: z.string(), kid: z.string() })) }).parse(JSON.parse(identityKeys(vault))).keys.find((k) => k.iss === "aidenhq-apps")?.kid;
+  if (!kid) throw new Error("the identity keys name no apps platform key");
+  return kid;
 }
 
 // ---- The route table ----
@@ -89,8 +100,11 @@ export type GateDeps = {
   setting(key: string): unknown;
   // The Board's session from its cookie (owner or member).
   session(cookie: string): Promise<(Session & { id: string }) | undefined>;
-  // A box's read-only session at an app (`ahqb_…`, code/app-sessions.ts): the identity to send it, while every check holds.
-  boxSession?(token: string, app: string): Promise<{ identity: string; origin: string; until: number } | undefined>;
+  // A box's read-only session at an app (`ahqb_…`, code/app-sessions.ts): the agent it reads as, while every check holds.
+  boxSession?(token: string, app: string): Promise<{ agent: string; origin: string; until: number } | undefined>;
+  // The passes the gate redeems at its pass door (`url`): app sessions of the owner's own Claude, and page renders.
+  passes: AppPasses;
+  url: string;
   now?(): number;
 };
 
@@ -257,7 +271,7 @@ async function visitorOf(d: GateDeps, q: { host: string; email?: string; session
     user = rows[0] ? UserRow.parse(rows[0]) : undefined;
   }
   if (user && !user.live) return { status: 403, why: "forbidden: this account is disabled" };
-  // The test user (setting test_user) is no visitor here: it signs in only at the canary's test door.
+  // The test user (setting test_user) is no visitor here: it signs in only at the canary's pass door.
   if (email === testUserOf(d)?.email) return { status: 403, why: "forbidden: the test user opens apps only through app_page_canary" };
   if (door && user?.role !== "owner") return { status: 403, why: "forbidden: this app opens only for its owner until it is shared" };
   return { user, email, name: user?.name ?? "" };
@@ -363,9 +377,34 @@ async function accessChangeFor(d: GateDeps, q: AccessWho, app: string, c: { emai
   });
 }
 
-// ---- App sessions (the owner's own Claude) ----
+// ---- Passes (the gate's pass door) ----
 
-type AppSession = { user: string; email: string; name: string; app: string; role: string; until: number };
+/**
+ * What a pass lets its holder be at one app until `until`: the owner (the owner's own Claude, `ahqs_`, as one role, good only while
+ * their account is an owner's) or an agent that may only read (a page render, `ahqr_`, at one generation's `address`). The
+ * gate signs the identity; the kernel never does. Kept in memory: a restart ends every one.
+ */
+type Pass = { app: string; origin: string; until: number; address?: string } & ({ user: string; email: string; name: string; role: string } | { agent: string });
+export type AppPasses = ReturnType<typeof appPasses>;
+export function appPasses(now: () => number = Date.now) {
+  const live = new Map<string, Pass>();
+  return {
+    mint(kind: "ahqs" | "ahqr", p: Pass): string {
+      for (const [k, x] of live) if (x.until <= now()) live.delete(k);
+      const token = `${kind}_${randomBytes(32).toString("base64url")}`;
+      live.set(sha256(token), p);
+      return token;
+    },
+    get(token: string): Pass | undefined {
+      const p = live.get(sha256(token));
+      return p && p.until > now() ? p : undefined;
+    },
+    end(token: string): void {
+      live.delete(sha256(token));
+    },
+  };
+}
+
 /** The made-up origin an app session's browser names the app by (the kernel relays it; it never resolves). */
 const appSessionOrigin = (app: string) => `https://${app}.app-session.invalid`;
 
@@ -374,7 +413,6 @@ export type Gate = ReturnType<typeof createGate>;
 /** The gate's routes on the kernel listener, the Board's handoff start, and app sessions. */
 export function createGate(d: GateDeps) {
   const now = d.now ?? Date.now;
-  const appSessions = new Map<string, AppSession>();
   const secret = gateSecret(d.vault);
   identityKeys(d.vault); // the gate mounts its key file: it exists before the gate starts
   const isGate = (req: Request) => {
@@ -401,15 +439,13 @@ export function createGate(d: GateDeps) {
       const r = z.object({ email: z.string(), name: z.string(), running: z.boolean() }).optional().parse(rows[0]);
       if (!r) return refuse("not_found", `no app ${app}: list the apps for their names`);
       if (!r.running) return refuse("not_running", `${app} isn't running: deploy or restart it first`);
-      for (const [k, s] of appSessions) if (s.until <= now()) appSessions.delete(k);
-      const token = `ahqs_${randomBytes(32).toString("base64url")}`;
       const until = now() + APP_SESSION_MS;
-      appSessions.set(sha256(token), { user, email: r.email, name: r.name, app, role, until });
+      const token = d.passes.mint("ahqs", { user, email: r.email, name: r.name, app, role, origin: appSessionOrigin(app), until });
       return { token, origin: appSessionOrigin(app), expiresAt: new Date(until).toISOString() };
     },
     /**
-     * The relay of the owner's own Claude (/mcp/apps/<app>/…) to the gate as <app>.app-session.internal: the request as it came,
-     * minus the Board's credentials and anything AidenHQ-named but the session's token. The gate decides.
+     * The relay of the owner's own Claude (/mcp/apps/<app>/…) to the gate's pass door as <app>.app-session.internal: the request
+     * as it came, minus the Board's credentials and anything AidenHQ-named but the session's token. The gate decides.
      */
     relay(http: Http, gateUrl: string) {
       const HOP = new Set(["connection", "keep-alive", "proxy-connection", "proxy-authorization", "te", "trailer", "transfer-encoding", "upgrade", "host", "authorization", "content-length"]);
@@ -510,21 +546,25 @@ export function createGate(d: GateDeps) {
         await d.store.pool.query("delete from core.gate_sessions where token_hash = $1 and host = $2 and workspace_id = $3", [sha256(q.session), q.host, d.ws]);
         return json(200, { ok: true });
       });
+      // A pass the pass door was handed: who it is for, at which app (the one its host names, if it names one), and until when.
       http.route("POST", "/v1/gate/app-session", async (req) => {
         if (!isGate(req)) return hidden();
-        const q = await readJson(req, z.object({ token: z.string(), app: z.string() }));
-        if (q?.token.startsWith("ahqb_")) {
-          const b = await d.boxSession?.(q.token, q.app);
-          return b ? json(200, { ...b, read_only: true }) : json(401, { why: "this app session has ended" });
+        const q = await readJson(req, z.object({ token: z.string(), app: z.string().optional() }));
+        const ended = () => json(401, { why: "this app session has ended" });
+        if (!q) return ended();
+        if (q.token.startsWith("ahqb_")) {
+          const b = q.app === undefined ? undefined : await d.boxSession?.(q.token, q.app);
+          return b ? json(200, { app: q.app, ...b, read_only: true }) : ended();
         }
-        const s = q ? appSessions.get(sha256(q.token)) : undefined;
-        if (!q || !s || s.app !== q.app || s.until <= now()) return json(401, { why: "this app session has ended" });
+        const p = d.passes.get(q.token);
+        if (!p || (q.app !== undefined && p.app !== q.app)) return ended();
+        if ("agent" in p) return json(200, { app: p.app, agent: p.agent, origin: p.origin, until: p.until, read_only: true, ...(p.address ? { address: p.address } : {}) });
         // Good only while its owner is: a disabled or demoted account ends every app session it holds.
-        if (!(await isOwner(d.store.pool, d.ws, s.user))) {
-          appSessions.delete(sha256(q.token));
-          return json(401, { why: "this app session has ended" });
+        if (!(await isOwner(d.store.pool, d.ws, p.user))) {
+          d.passes.end(q.token);
+          return ended();
         }
-        return json(200, { email: s.email, name: s.name, role: s.role, origin: appSessionOrigin(s.app), until: s.until });
+        return json(200, { app: p.app, email: p.email, name: p.name, role: p.role, origin: p.origin, until: p.until });
       });
       // The Board's side of a handoff: the signed-in owner or member gets a one-time code for one app host and browser.
       http.route("GET", "/auth/app-handoff", async (req) => {

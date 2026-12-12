@@ -1,5 +1,5 @@
 // app_page_canary's renderer (ported from legacy apps-mcp scripts/canary.cjs): run after kit.cjs and canary-discovery.cjs as
-// one launcher job on the canary's own internal network, where the gate's test door is the only other member (its address is
+// one launcher job on the canary's own internal network, where the gate's pass door is the only other member (its address is
 // the job's `gate` host entry). It follows the one-time handoff (the listener sets its host-only cookie), opens the page, fills
 // the feedback form and clicks its submit, then reports what the page itself did. Nothing here sees the session cookie.
 const NET = [];

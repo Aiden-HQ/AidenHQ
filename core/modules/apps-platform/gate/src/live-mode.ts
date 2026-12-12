@@ -1,4 +1,4 @@
-// The live-app write rule: what a session in an app's live mode may do. The apps gate's test door (core/modules/apps-platform/gate)
+// The live-app write rule: what a session in an app's live mode may do. The apps gate's pass door (core/modules/apps-platform/gate)
 // and the ui-review guard (core/image/ui-review) both read it (scripts/sync-shared.ts copies it into each build context), so
 // neither has a second word list.
 
@@ -6,7 +6,7 @@
 export const WRITE_WORDS = ["delete", "destroy", "remove", "purge", "archive", "cancel", "refund", "pay", "checkout", "billing", "invite", "send", "transfer", "publish", "deploy"];
 const WRITE_PATH = new RegExp(`(${WRITE_WORDS.join("|")})`, "gi");
 /**
- * The canary's exemption (`canary: true`, the gate's test door only): app_page_canary's feedback submission is the one write its
+ * The canary's exemption (`canary: true`, the gate's pass door only): app_page_canary's feedback submission is the one write its
  * test-write session makes, and an app's feedback route may name its verb (`POST /api/feedback/send`). A path naming feedback or
  * intake may carry `send`, and only `send`: any other listed word on it (`/api/feedback/1/delete`) is still refused. A UI review
  * of an app in test-write mode has no such exemption: its sends stay blocked.

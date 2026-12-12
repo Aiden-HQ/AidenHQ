@@ -10,7 +10,7 @@ import type { JobPort } from "../sandbox/index.ts";
 import { ComposeRun } from "./app-compose.ts";
 import { plainPath, publicUrl, type Lookup } from "./app-render.ts";
 import { HELD_APPS_FILE, HELD_APPS_MAX_AGE_MS, HeldApps, type WorkspaceId, errText, log } from "../kinds/index.ts";
-import { agentSigner, IDENTITY_HEADER, READ_ONLY_MEMBER, endTestSession, HostRefused, mintTestSession, type LiveCall, type LoadedModule, type ModuleHost } from "../modhost/index.ts";
+import { appsKeyId, endTestSession, HostRefused, mintTestSession, PASS_DOOR, type AppPasses, type LiveCall, type LoadedModule, type ModuleHost } from "../modhost/index.ts";
 import { CANARY_SCRIPT, CANARY_TIMEOUT_MS, canaryOrigin, scrubHandoff } from "./canary.ts";
 import type { Store } from "../store/index.ts";
 import { appGone, firstDeployPending } from "./app-gone.ts";
@@ -28,6 +28,8 @@ export type AppsHost = {
   dataDir?: string;
   vault: { get(name: string): string | undefined; put(name: string, value: string): void };
   port: AppPort;
+  // The gate's passes: a page render of one of the apps reaches it through the gate's pass door with one.
+  passes: AppPasses;
   // One-shot jobs (the launcher's `job` kind) and the image a page render runs (the computer image: agent-browser and its
   // Chrome); absent either, `apps.render` answers that this install renders no pages.
   jobs?: JobPort;
@@ -559,7 +561,7 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): { deployBranches(
     const shared = (await d.store.pool.query("select 1 from core.app_access where workspace_id = $1 and app = $2 and host is not null", [d.ws, app])).rows.length > 0;
     return identityProbes({ expose: decl.expose === true || shared, api_paths: decl.api?.paths ?? [], health_path: decl.health?.url ? healthOf(decl).health : null });
   };
-  const forged = (name: string) => () => forgedIdentity(name, agentSigner(d.vault)(name, "deploy-check", READ_ONLY_MEMBER));
+  const forged = (name: string) => () => forgedIdentity(name, appsKeyId(d.vault));
   // A generation the launcher runs, judged for the app: routed by `core.apps` once proven, its credential then the app's only one;
   // a failed one goes with its staged credential, and the generation it replaced (`prev`, kept by the launcher and still holding the
   // app's credential) runs again at its own address.
@@ -727,9 +729,10 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): { deployBranches(
     const shared = (await d.store.pool.query("select 1 from core.app_access where workspace_id = $1 and app = $2 and host is not null", [d.ws, v.app])).rows.length > 0;
     return { name: a.name, ...(mayAct(call, v.who, { name: v.app, owner: v.owner }) ? { owner: v.owner } : {}), agent_declared: v.decl.checks?.agent !== undefined, renders: d.jobs !== undefined && d.renderImage !== undefined, running: v.address !== null, healthy: s?.healthy === true, state: s?.state ?? null, health_path: v.decl.health?.url ? healthOf(v.decl).health : null, expose: v.decl.expose === true || shared, stateful: v.decl.stateful === true, api_paths: v.decl.api?.paths ?? [], render_paths: v.decl.checks?.render ?? null };
   });
-  // One page render (or page probe) in the computer image: the module's script on the app's own network, signed in as a
-  // member that may only read, or on the boxes network for a public web page. The kernel decides the network and the
-  // identity, and the identity never comes back: it is written only into the job's input and redacted from its answer.
+  // One page render (or page probe) in the computer image: the module's script on a network of its own whose one other member
+  // is the gate's pass door, with a pass for one generation of the app as the calling agent, a member that may only read (the
+  // gate signs that identity); or on the boxes network for a public web page. The kernel decides the network and the pass,
+  // and the pass never comes back: it is written only into the job's input, redacted from its answer and ended after it.
   let renders = 0;
   const waiting: { turn: () => void }[] = [];
   // A render queues for a slot as long as its call lives: no refusal for waiting (a deploy's check and a person's page both wait
@@ -779,7 +782,7 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): { deployBranches(
   });
   add("apps.render", Render, async (call, a) => {
     if (!d.jobs || !d.renderImage) throw new HostRefused("this install renders no pages: it has no computer image");
-    let at: { url: string; origin: string; network: "boxes" | { app: string }; as?: { app: string; key: string } };
+    let at: { url: string; origin: string; network: "boxes" | { canary: string }; as?: { app: string; key: string; address: string } };
     if ("app" in a.target) {
       const path = (() => {
         try {
@@ -790,8 +793,7 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): { deployBranches(
       })();
       const v = await viewer(call, a.target.app, a.target.gen);
       if (!v.address) throw new HostRefused(v.gen === null ? `app ${a.target.app} ${firstDeployPending(v.decl, a.target.tried)}` : `app ${a.target.app} isn't running: deploy or restart it first`);
-      const origin = `http://${v.address}`;
-      at = { url: `${origin}${path}`, origin, network: { app: a.target.app }, as: { app: a.target.app, key: v.key } };
+      at = { url: `${PASS_DOOR}${path}`, origin: PASS_DOOR, network: { canary: a.target.app }, as: { app: a.target.app, key: v.key, address: v.address } };
     } else {
       await callerOf(call);
       let u: URL;
@@ -811,9 +813,9 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): { deployBranches(
       // what it has before the launcher stops it.
       const budget = a.wait_until === undefined ? a.timeout_s * 1000 : Math.min(a.timeout_s * 1000, a.wait_until - Date.now());
       if (budget < 1000) throw new HostRefused("the caller's deadline passed while the page waited for a renderer");
-      // Minted once the render has its slot, so its five minutes cover the render, never the wait.
-      secret = at.as ? agentSigner(d.vault)(at.as.app, at.as.key, READ_ONLY_MEMBER) : undefined;
-      const input = JSON.stringify({ ...a.input, url: at.url, origin: at.origin, ...(a.wait_until === undefined ? {} : { budget_ms: budget }), ...(secret ? { headers: { [IDENTITY_HEADER]: secret } } : {}) });
+      // Minted once the render has its slot, so it covers the render, never the wait.
+      secret = at.as ? d.passes.mint("ahqr", { app: at.as.app, agent: at.as.key, origin: PASS_DOOR, address: at.as.address, until: Date.now() + budget + 10_000 }) : undefined;
+      const input = JSON.stringify({ ...a.input, url: at.url, origin: at.origin, ...(a.wait_until === undefined ? {} : { budget_ms: budget }), ...(secret ? { headers: { "x-aidenhq-app-session": secret } } : {}) });
       const r = await d.jobs.run({ image: d.renderImage, command: ["node", "-e", a.script], input, timeoutMs: budget, network: at.network, resultMax: RENDER_RESULT_MAX });
       const raw = r.output === null ? null : redact(r.output);
       let result: unknown = null;
@@ -829,6 +831,7 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): { deployBranches(
     } catch (e) {
       throw new Error(redact(errText(e)));
     } finally {
+      if (secret) d.passes.end(secret);
       done();
     }
   });

@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { z } from "zod";
 import { AppSpec } from "../../launcher/protocol.ts";
-import { agentSigner, HostRefused, READ_ONLY_MEMBER, type LoadedModule, type ModuleHost } from "../modhost/index.ts";
+import { appsKeyId, HostRefused, type LoadedModule, type ModuleHost } from "../modhost/index.ts";
 import { confinement, Decl, DEFAULT_GRACE_S, healthHost, healthOf, limitsOf, runOf, START_WINDOW_MS, type AppsHost } from "./apps.ts";
 import type { ComposeRun } from "./app-compose.ts";
 import { BuildFailed } from "./app-images.ts";
@@ -139,7 +139,7 @@ export function bindPreviewHostFns(host: ModuleHost, d: AppsHost): void {
           const now = (await parents(row.app))[0]?.decl ?? parent.decl;
           return identityProbes({ expose: now.expose === true || (await shared()), api_paths: now.api?.paths ?? [], health_path: now.health?.url ? healthOf(now).health : null });
         },
-        forged: () => forgedIdentity(row.name, agentSigner(d.vault)(row.name, "deploy-check", READ_ONLY_MEMBER)),
+        forged: () => forgedIdentity(row.name, appsKeyId(d.vault)),
         route: async (address) => ((await settle(row, { state: "healthy", address })).rowCount ? undefined : "a newer push or a removal replaced it"),
         retire: () => d.port.stop(row.name, gen),
         start: () => d.port.start(row.name, gen, spec),
