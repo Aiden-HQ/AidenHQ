@@ -1,6 +1,6 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { z } from "zod";
-import { cleanupLag, engineUpkeep, handler, isEngineControl, startEngine, waitName, type Handler } from "../../src/engine/index.ts";
+import { engineUpkeep, handler, isEngineControl, startEngine, waitName, type Handler } from "../../src/engine/index.ts";
 import { migrate, openStore, type Store } from "../../src/store/index.ts";
 import { emptyDb, migrationsDir, withDb } from "../harness.ts";
 import { until } from "../until.ts";
@@ -152,21 +152,31 @@ test("a rollback to an earlier contract gets a fresh run, never the completed on
   expect(new Set(moved.map(([, s]) => s)).size).toBe(2);
 });
 
-test("cleanup removes finished runs past the TTL, in batches sized above what arrives, and reports how far behind it is", async () => {
+test("cleanup removes finished runs past the TTL, in batches sized above what arrives, and logs when it falls hours behind", async () => {
   const d = await db();
   expect((await d.owner.pool.query("select cleanup_limit from absurd.queues where queue_name = 'runs'")).rows).toEqual([{ cleanup_limit: 10000 }]);
   const engine = await engineOn(d.store, { noop: handler({ contract: 1, input: z.object({}), run: async () => "ok" }) });
-  const ids = await d.store.tx(async (tx) => [await engine.spawn(tx, spec("noop", "noop:old")), await engine.spawn(tx, spec("noop", "noop:new"))]);
-  await until("both complete", async () => (await Promise.all(ids.map((i) => taskState(d.store, i)))).every((s) => s === "completed"));
-  expect(await cleanupLag(d.store)).toBe(0);
-  const old = ids[0];
-  await d.owner.pool.query("update absurd.r_runs r set completed_at = now() - interval '20 days' from absurd.t_runs t where t.task_id = $1 and r.run_id = t.last_attempt_run", [old]);
-  // 20 days finished against a 14-day TTL: six days overdue.
-  expect(Math.round((await cleanupLag(d.store)) / 86400)).toBe(6);
-  await engineUpkeep(d.store);
-  expect(await taskState(d.store, ids[0] ?? "")).toBeUndefined();
-  expect(await taskState(d.store, ids[1] ?? "")).toBe("completed");
-  expect(await cleanupLag(d.store)).toBe(0);
+  const ids = await d.store.tx(async (tx) => [await engine.spawn(tx, spec("noop", "noop:old")), await engine.spawn(tx, spec("noop", "noop:old2")), await engine.spawn(tx, spec("noop", "noop:new"))]);
+  await until("all complete", async () => (await Promise.all(ids.map((i) => taskState(d.store, i)))).every((s) => s === "completed"));
+  const errors = spyOn(console, "error").mockImplementation(() => undefined);
+  try {
+    const lagLines = () => errors.mock.calls.map((c) => String(c[0])).filter((l) => l.includes("cleanup is"));
+    await engineUpkeep(d.store);
+    expect(lagLines()).toEqual([]);
+    // Two runs finished 20 days ago against a 14-day TTL: six days overdue. A batch of one leaves one of them behind.
+    await d.owner.pool.query("update absurd.r_runs r set completed_at = now() - interval '20 days' from absurd.t_runs t where t.task_id = any($1) and r.run_id = t.last_attempt_run", [[ids[0], ids[1]]]);
+    await d.owner.pool.query("update absurd.queues set cleanup_limit = 1 where queue_name = 'runs'");
+    await engineUpkeep(d.store);
+    expect(lagLines()).toEqual([expect.stringContaining("cleanup is 144 h behind")]);
+    expect((await Promise.all(ids.map((i) => taskState(d.store, i)))).filter((s) => s === undefined)).toHaveLength(1);
+    await d.owner.pool.query("update absurd.queues set cleanup_limit = 10000 where queue_name = 'runs'");
+    errors.mockClear();
+    await engineUpkeep(d.store);
+    expect(lagLines()).toEqual([]);
+    expect(await Promise.all(ids.map((i) => taskState(d.store, i)))).toEqual([undefined, undefined, "completed"]);
+  } finally {
+    errors.mockRestore();
+  }
 });
 
 // The SDK arms a process-killing timer at twice the lease and re-arms it on every heartbeat or checkpoint, even one that lands

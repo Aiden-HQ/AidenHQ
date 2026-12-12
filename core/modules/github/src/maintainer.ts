@@ -380,7 +380,7 @@ async function decisionComment(gh: GitHub, r: MaintainedRepo, number: number, co
 // A close's note must cite a PR as owner/name#number or its full /pull/ URL: a bare "PR #<n>" links nowhere.
 const BARE_PR = /(?<!\w)PR\s*#\s*\d+\b/gi;
 const OWNER_NAME_PR = /(?<![\w./:-])[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+#\d+\b/g;
-export function noteProblem(note: string, state: "open" | "closed"): string | undefined {
+function noteProblem(note: string, state: "open" | "closed"): string | undefined {
   if (state !== "closed") return undefined;
   const cited = [...note.matchAll(OWNER_NAME_PR)].map((m) => ({ from: m.index ?? 0, to: (m.index ?? 0) + m[0].length }));
   for (const m of note.matchAll(BARE_PR)) {

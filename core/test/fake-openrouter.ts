@@ -1,4 +1,8 @@
 // A scripted Responses server on an ephemeral port: OpenRouter, and (with `prefix`) the Codex backend. Every request body is recorded.
+import { createOpenRouter } from "../src/models/index.ts";
+
+/** OpenRouter's role picks, as its provider reports them. */
+export const OPENROUTER_PICKS = createOpenRouter({ secret: { secret: () => "" } }).picks();
 
 export type Reply = {
   status?: number;

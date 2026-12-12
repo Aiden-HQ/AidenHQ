@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { readConfig, PRESETS, type Combo } from "../src/config.ts";
+import { canonicalSetting, readConfig, PRESETS, type Combo } from "../src/config.ts";
 import { need } from "../src/coverage.ts";
 import { answerOf, wordOf } from "../src/findings.ts";
 import { statusOf, verdict, type Facts, type Run } from "../src/rubric.ts";
@@ -144,7 +144,7 @@ test("the settings parser lists every problem and drops the repo that has one", 
     "repos[5]: by_tier.standard: a mandatory on_push combo needs a mandatory on_open one",
   ]);
   expect(c.repos[0]?.tiers.sensitive).toEqual(PRESETS.thorough.sensitive);
-  expect(readConfig(undefined)).toEqual({ repos: [], errors: [], fleet: "", named: [] });
+  expect(readConfig(undefined)).toEqual({ repos: [], errors: [], fleet: "", named: [], notices: [] });
   expect(readConfig({ repos: "acme/x" }).errors).toEqual(["settings.code_review.repos is a list of { repo: owner/name, … }"]);
 });
 
@@ -202,3 +202,22 @@ test("a failed run's cause is posted whole past 500 characters", () => {
   expect(body).toContain("this is its whole cause");
 });
 
+
+test("a file naming the renamed engine codex-native reads as codex, with one notice, and the tier still reviews", () => {
+  const old = { engine: "codex-native", model: "m/x", effort: "medium", mandatory: true };
+  const c = readConfig({ repos: [{ repo: "acme/old", by_tier: { standard: { on_open: [old], on_push: [old] } } }] });
+  expect(c.errors).toEqual([]);
+  expect(c.repos[0]!.tiers.standard.on_open[0]!.engine).toBe("codex");
+  expect(c.repos[0]!.tiers.standard.on_push[0]!.engine).toBe("codex");
+  expect(c.notices).toHaveLength(1);
+  expect(readConfig({ repos: [{ repo: "acme/new" }] }).notices).toEqual([]);
+});
+
+test("canonicalSetting renames the old engine in by_tier combos only, so a save and the editor see codex", () => {
+  const old = { engine: "codex-native", model: "m/x", effort: "low" };
+  const doc = { repos: [{ repo: "acme/a", by_tier: { trivial: { on_open: [old] } } }], metadata: { engine: "codex-native" } };
+  const r = canonicalSetting(doc);
+  expect(r.renamed).toBe(true);
+  expect(r.value).toEqual({ ...doc, repos: [{ repo: "acme/a", by_tier: { trivial: { on_open: [{ ...old, engine: "codex" }] } } }] });
+  expect(readConfig({ repos: [{ repo: "acme/a" }], metadata: { engine: "codex-native" } }).notices).toEqual([]);
+});

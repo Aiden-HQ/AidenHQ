@@ -233,12 +233,6 @@ test("a whole-body response reference sends the answer as JSON, whatever type it
   expect(v.seen[1]?.headers["content-type"]).toBe("application/json");
 }, 30_000);
 
-test("the write pins the account it was filed under", async () => {
-  const { w, agent } = await setup();
-  const { task } = await call(w, agent, { connection: "tgbot", tool: "send_notice", args: { chat: "c1", text: "hi" } });
-  expect((await writesOf(w, task))[0]).toMatchObject({ account: "default" });
-}, 30_000);
-
 test("a request altered after intent is never sent", async () => {
   const { w, v, agent } = await setup();
   w.bodies.set(agent, async (a) => (await a.tool("hold", { connection: "exmail", tool: "hold_mail", args: { to: "ann@example.test", body: "hi" } }), {}));
@@ -338,7 +332,7 @@ test("telegram's token reaches the vendor in the path and stays out of every tab
   const { result, task } = await call(w, agent, { connection: "tgbot", tool: "send_notice", args: { chat: "c1", text: "hello" } });
   expect(result).toMatchObject({ kind: "ok" });
   expect(v.seen[0]?.path).toBe(`/bot${TOKEN}/sendMessage`);
-  expect((await writesOf(w, task))[0]?.rendered).toMatchObject({ requests: [{ path: `${v.url}/bot<token>/sendMessage` }] });
+  expect((await writesOf(w, task))[0]).toMatchObject({ account: "default", rendered: { requests: [{ path: `${v.url}/bot<token>/sendMessage` }] } });
   const tables = await w.q("select table_schema || '.' || table_name as t from information_schema.tables where table_schema in ('core', 'events') and table_type = 'BASE TABLE'");
   for (const { t } of tables) expect(await w.q(`select 1 from ${t} x where x::text like $1`, [`%${TOKEN}%`])).toEqual([]);
 }, 30_000);

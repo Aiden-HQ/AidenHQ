@@ -56,7 +56,7 @@ ship fix checkout only what the fix touches). Tests are flow-first, in tiers ([R
 bun install --frozen-lockfile --ignore-scripts && bun run hooks && bun run lint  # pre-commit hook, repo-wide rules, dead exports, rule ids, boundaries
 bun run aidenhq:fast-check             # typecheck of each installed package your diff touches, then lint
 cd core && bun run db && bun run check # Postgres 18 for the flow tests, then core's typecheck
-cd core && bun run test                # every core flow test (what main runs); ci-local runs only the affected ones
+cd core && bun run test                # every core flow test (what main runs), files in parallel: half the cores, 2 to 8 (`AIDENHQ_TEST_WORKERS=<n>`); ci-local runs only the affected ones
 cd core && bun run test:sandbox        # tiers: nightly, on their paths and in every release cut; run the one you touch
 cd core && bun run test:image && bun run test:restart && bun run bench
 cd core/web && bun run typecheck && bun run lint && bun run test  # the Board web

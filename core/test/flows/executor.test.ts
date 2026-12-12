@@ -275,9 +275,9 @@ test("a tool whose schema can't be read is unavailable on its own, with the reas
   expect(v.calls).toEqual([]);
 }, 30_000);
 
-test("refresh failure before send fails cleanly; lost answer is unknown", async () => {
+test("a connected sign-in whose credential cannot be had fails the write and sends nothing", async () => {
   const { w, v, agent } = await setup({ credential: false });
-  // Shown connected, but the credential could not be had (a revoked refresh): the write fails and nothing leaves.
+  // Shown connected, but the credential could not be had (a revoked refresh).
   const { result } = await call(w, agent, { connection: "exmail", tool: "send_message", args: { chat: "c1", message: "hello" } });
   expect(result).toMatchObject({ kind: "failed", error: expect.stringContaining("connect it") });
   expect(v.calls).toHaveLength(0);

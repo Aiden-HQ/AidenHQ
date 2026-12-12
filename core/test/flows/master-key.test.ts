@@ -1,4 +1,5 @@
 // The vault's data key, wrapped by the server key and by the owner's password (docs/design/master-key.md, N19c).
+import { realPasswords } from "../password-gate.ts";
 import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
 import { randomBytes } from "node:crypto";
 import { mkdtempSync, writeFileSync } from "node:fs";
@@ -6,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { base32 } from "@better-auth/utils/base32";
 import { createOTP } from "@better-auth/utils/otp";
-import { createIdentity, newRecoveryCode } from "../../src/identity/index.ts";
+import { createIdentity } from "../../src/identity/index.ts";
 import { WorkspaceId } from "../../src/kinds/index.ts";
 import { runKeyWraps, runOpenWraps, runServerRewrap } from "../../src/lifecycle/index.ts";
 import { newMasterKey, openServerWrap, openVault, openWrapsFile, parseWrapsFile, rewrapServer, serverWrap, Wrap } from "../../src/modhost/index.ts";
@@ -55,11 +56,10 @@ const DUMP = "a".repeat(64);
 
 test("wraps: a recovery code opens in any case and grouping, a password in any spelling Better Auth accepts, and nothing else", async () => {
   const { v, data } = await install();
-  const code = newRecoveryCode();
-  expect(code).toMatch(/^([A-Z2-7]{4}-){7}[A-Z2-7]{4}$/);
+  const code = "ABCD-EFGH-IJKL-MNOP-QRST-UVWX-2345-6723";
   const rec = v.wrapsFile(DUMP, [await v.wrapKey("recovery", code)]);
   expect(await openWrapsFile(rec, code.toLowerCase().replaceAll("-", " "))).toEqual(data);
-  expect(await openWrapsFile(rec, newRecoveryCode())).toBeUndefined();
+  expect(await openWrapsFile(rec, "ZZZZ-EFGH-IJKL-MNOP-QRST-UVWX-2345-6723")).toBeUndefined();
   expect(await openWrapsFile(rec, "not a code")).toBeUndefined();
   // NFKC, as Better Auth's verifier normalises: the ligature and its letters are one password.
   const pw = v.wrapsFile(DUMP, [await v.wrapKey("password", "\ufb01ne password 123")]);
@@ -218,6 +218,7 @@ test("the owner's password wraps the data key at first run, re-wraps at a change
 });
 
 test("an owner with no wrap (an install from before it) enrols at the next sign-in, and a legacy hash is rehashed with its wrap", async () => {
+  realPasswords();
   const server = keyOf();
   const v = await openVault({ store: db.store, ws, key: server, dir: dir() });
   const plain = createIdentity(db.store, secretFn);
@@ -233,6 +234,10 @@ test("an owner with no wrap (an install from before it) enrols at the next sign-
   expect(await id.signIn({ ...owner, totp: await codeFrom(enrolled.uri) })).toHaveProperty("cookie");
   const hash: string = (await db.owner.pool.query(`select password from auth.account where "userId" = $1`, [user])).rows[0].password;
   expect(hash.startsWith("$argon2id$")).toBe(false);
+  // Better Auth's own format (a 16-byte hex salt and a 64-byte hex key) that its verifier reads at the next sign-in.
+  expect(hash).toMatch(/^[0-9a-f]{32}:[0-9a-f]{128}$/);
+  expect(await id.checkPassword(owner)).toEqual({ enrolled: true });
+  realPasswords(false);
   expect((await passwordWrap())?.bound_to).toBe(new Bun.CryptoHasher("sha256").update(hash).digest("hex"));
   expect(await openWrapsFile(v.wrapsFile(DUMP, [Wrap.parse((await passwordWrap())?.wrap)]), owner.password)).toEqual(openServerWrap(server, await serverWrapRow()));
   await v.close();
@@ -324,6 +329,7 @@ test("a recovery code: shown once and kept as a digest, it opens nothing until t
   expect(await id.recoveryNeeded(ws, user)).toBe(true);
   const first = await id.offerRecovery(ws, user);
   if ("kind" in first) throw new Error(first.why);
+  expect(first.code).toMatch(/^([A-Z2-7]{4}-){7}[A-Z2-7]{4}$/);
   // Only a digest while pending: no wrap, and the code itself is nowhere in the table.
   expect((await recoveryRows()).map((r) => [r.state, r.wrap])).toEqual([["pending", null]]);
   expect(JSON.stringify(await recoveryRows())).not.toContain(first.code);

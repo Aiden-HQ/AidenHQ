@@ -5,9 +5,10 @@ import { join } from "node:path";
 import { checkPinDrift } from "../../src/lifecycle/index.ts";
 import { codePart } from "../../src/code/index.ts";
 import type { TaskId } from "../../src/kinds/index.ts";
-import { applyLibrary, changeRefusal, codeHostFor, codePush, filesOf, gitCache, LibraryArgs, localCodeHost, openPrFacts, proposalRefusal, routineModule } from "../../src/sandbox/index.ts";
-import { comment, createAgent, grant, type AttemptCtx, type IncidentPort } from "../../src/work/index.ts";
-import type { WriteRecord } from "../../src/writes/index.ts";
+import { codeHostFor, codePush, gitCache, localCodeHost, openPrFacts } from "../../src/sandbox/index.ts";
+import { grant } from "../grant.ts";
+import { comment, createAgent, type AttemptCtx, type IncidentPort } from "../../src/work/index.ts";
+import type { ReviewHook } from "../../src/writes/index.ts";
 import { world, type World } from "../fixture.ts";
 import { until } from "../until.ts";
 
@@ -16,112 +17,138 @@ import { until } from "../until.ts";
 // checks any module proposal does.
 
 const SKILL = "---\nname: owner-taste\ndescription: What the owner likes.\n---\nPrefer calm colours.\n";
-const args = (changes: unknown[]) => LibraryArgs.parse({ changes, why: "the owner corrected me twice (#4, #9)" });
-const caller = { key: "ui-reviewer", module: "design" };
 
-test("a skill, the skill list and a routine make a manifest the module checks accept", () => {
-  const built = applyLibrary(undefined, caller, args([
-    { kind: "skill", name: "owner-taste", text: SKILL },
-    { kind: "skills", add: ["library.owner-taste"] },
-    { kind: "routine_def", key: "taste-review", routine: { title: "Taste review", description: "Read the taste skill and report.", schedules: [{ schedule: "0 9 * * 1-5" }] } },
-  ]));
-  if ("kind" in built) throw new Error(built.why);
-  expect(Object.keys(built.files).sort()).toEqual(["manifest.yaml", "skills/owner-taste/SKILL.md"]);
-  const manifest = Bun.YAML.parse(built.files["manifest.yaml"] ?? "") as Record<string, unknown>;
-  expect(manifest).toMatchObject({ name: "library", requires: ["design"], agent_skills: { "ui-reviewer": ["library.owner-taste"] }, routines: { "ui-reviewer-taste-review": { agent: "ui-reviewer" } } });
-  expect(proposalRefusal({ name: "library", base: "a".repeat(40), files: built.files, plan: built.plan })).toBeUndefined();
-  // A second change builds on the first: the list drops one skill, the routine goes.
-  const next = applyLibrary(built.files, caller, args([{ kind: "skills", remove: ["library.owner-taste"] }, { kind: "routine_def", key: "taste-review", delete: true }]));
-  if ("kind" in next) throw new Error(next.why);
-  expect(Bun.YAML.parse(next.files["manifest.yaml"] ?? "")).toEqual({ protocol: 2, version: "1.0.0", core: "^3.0.0", name: "library", title: "Library", description: "The agents' own skills and routines.", requires: ["design"] });
-});
+const ADD_SKILL = { kind: "skills", add: ["library.owner-taste"] };
+const DESIGN = "protocol: 2\nversion: 1.0.0\ncore: ^3.0.0\nname: design\ntitle: Design\ndescription: Design module\nagents:\n  ui-reviewer: { name: UI Reviewer, description: d }\nroutines:\n  ui-reviewer-improve_note: { title: Improve UI Reviewer, agent: ui-reviewer, description: d, schedules: [{ schedule: '0 9 * * 1' }] }\n";
+const STALE = "protocol: 2\nversion: 1.0.0\ncore: ^1.0.0\nname: library\ntitle: library\ndescription: The agents' own skills.\n";
 
-test("a library an older kernel wrote (a module API range this one refuses) takes this kernel's header on its next change", () => {
-  const stale = { "manifest.yaml": "protocol: 2\nversion: 1.0.0\ncore: ^1.0.0\nname: library\ntitle: library\ndescription: The agents' own skills.\n", "skills/owner-taste/SKILL.md": SKILL };
-  expect(proposalRefusal({ name: "library", base: "a".repeat(40), files: stale, plan: "p" })?.why).toContain("set `core: ^3.0.0`");
-  const built = applyLibrary(stale, caller, args([{ kind: "skills", add: ["library.owner-taste"] }]));
-  if ("kind" in built) throw new Error(built.why);
-  expect(Bun.YAML.parse(built.files["manifest.yaml"] ?? "")).toMatchObject({ core: "^3.0.0", title: "library", agent_skills: { "ui-reviewer": ["library.owner-taste"] } });
-  expect(proposalRefusal({ name: "library", base: "a".repeat(40), files: built.files, plan: built.plan })).toBeUndefined();
-  // A version and a range that still fit this kernel are the library's own and stay.
-  const kept = applyLibrary({ ...stale, "manifest.yaml": stale["manifest.yaml"].replace("version: 1.0.0", "version: 1.4.0").replace("core: ^1.0.0", "core: ^3.0.0 || ^4.0.0") }, caller, args([{ kind: "skills", add: ["library.owner-taste"] }]));
-  if ("kind" in kept) throw new Error(kept.why);
-  expect(Bun.YAML.parse(kept.files["manifest.yaml"] ?? "")).toMatchObject({ version: "1.4.0", core: "^3.0.0 || ^4.0.0" });
-  // A prerelease version is the library's own; a range for a newer major stays, so the change is refused saying so.
-  const newer = applyLibrary({ ...stale, "manifest.yaml": stale["manifest.yaml"].replace("version: 1.0.0", "version: 1.4.0-beta.1").replace("core: ^1.0.0", "core: ^4.0.0") }, caller, args([{ kind: "skills", add: ["library.owner-taste"] }]));
-  if ("kind" in newer) throw new Error(newer.why);
-  expect(Bun.YAML.parse(newer.files["manifest.yaml"] ?? "")).toMatchObject({ version: "1.4.0-beta.1", core: "^4.0.0" });
-  expect(proposalRefusal({ name: "library", base: "a".repeat(40), files: newer.files, plan: newer.plan })?.why).toContain("update AidenHQ");
-});
-
-test("a routine key with `_` (the seed compile's shape) is accepted, and another agent's is still theirs", () => {
-  const built = applyLibrary(undefined, caller, args([{ kind: "routine_def", key: "improve_note", routine: { title: "Improve note", description: "Read the taste skill and add a line.", schedules: [{ schedule: "0 9 * * 1" }] } }]));
-  if ("kind" in built) throw new Error(built.why);
-  expect(Bun.YAML.parse(built.files["manifest.yaml"] ?? "")).toMatchObject({ routines: { "ui-reviewer-improve_note": { agent: "ui-reviewer" } } });
-  expect(proposalRefusal({ name: "library", base: "a".repeat(40), files: built.files, plan: built.plan })).toBeUndefined();
-  const held = applyLibrary({ ...built.files, "manifest.yaml": (built.files["manifest.yaml"] ?? "").replace("agent: ui-reviewer", "agent: other") }, caller, args([{ kind: "routine_def", key: "improve_note", routine: { title: "Y", description: "d" } }]));
-  expect("kind" in held && held.code).toBe("bad_routine");
-});
-
-test("only the caller's own key, a skill the library has and a valid skill file pass", () => {
-  const refused = (changes: unknown[], files?: Record<string, string>) => {
-    const r = applyLibrary(files, caller, args(changes));
-    return "kind" in r ? r.code : "built";
+/**
+ * A rig whose instance repo holds `files`, and an agent (`ui-reviewer`, of local module `module`) granted `library_change`: `change`
+ * is that agent's call on a fresh task, what the tool answers, and `at` reads the instance's main afterwards.
+ */
+async function libraryRig(o: { files?: Record<string, string | Uint8Array>; module?: string | null; key?: string; exec?: string[] } = {}) {
+  const r = await rig({ ...(o.files ? { files: o.files } : {}), ...(o.exec ? { exec: o.exec } : {}) });
+  const key = o.key ?? "ui-reviewer";
+  const agent = await r.x.agent(key);
+  if (o.module) await r.x.db.owner.pool.query("update core.agents set module = $2 where id = $1", [agent, o.module]);
+  await r.x.tx((x) => grant(x, agent, "code", "library_change"));
+  let call: { task: TaskId; changes: unknown[]; done(v: { kind: string; why?: string; code?: string }): void } | undefined;
+  r.x.bodies.set(agent, async (ctx: AttemptCtx) => {
+    const c = call;
+    if (!c || ctx.task !== c.task) return {};
+    call = undefined;
+    c.done(await ctx.tool("lib", { connection: "code", tool: "library_change", args: { changes: c.changes, why: "the owner corrected me twice (#4, #9)" } }) as never);
+    return {};
+  });
+  const change = async (...changes: unknown[]) => {
+    const task = await r.x.task(agent);
+    await r.x.settled(task);
+    let answer: { kind: string; why?: string; code?: string } | undefined;
+    call = { task, changes, done: (v) => void (answer = v) };
+    await r.x.tx((x) => comment(x, task, { body: "push", by: r.x.owner }));
+    return await until("the library change answers", async () => answer, 30_000);
   };
-  expect(refused([{ kind: "skills", agent: "someone-else", add: ["library.a"] }])).toBe("not_yourself");
-  expect(refused([{ kind: "skills", add: ["library.ghost"] }])).toBe("bad_skills");
-  expect(refused([{ kind: "skills", add: ["design.ui-review"] }])).toBe("bad_skills");
-  expect(refused([{ kind: "skill", name: "n", text: "no frontmatter" }])).toBe("bad_skill");
-  expect(refused([{ kind: "skill", name: "n", text: "---\ndescription: [unclosed\n---\nbody" }])).toBe("bad_skill");
-  const exec = [{ path: "manifest.yaml", mode: "100755", bytes: Buffer.from("x") }];
-  expect(filesOf(exec)).toMatchObject({ code: "library_unreadable" });
-  expect(filesOf([{ path: "a.bin", mode: "100644", bytes: Buffer.from([0xff, 0xfe, 0x00]) }])).toMatchObject({ code: "library_unreadable" });
-  expect(refused([{ kind: "routine_def", key: "gone", delete: true }])).toBe("bad_routine");
-  // A routine another agent holds is theirs.
-  const held = applyLibrary(undefined, { key: "other", module: null }, args([{ kind: "routine_def", key: "x", routine: { title: "X", description: "d" } }]));
-  if ("kind" in held) throw new Error(held.why);
-  const clash = applyLibrary({ ...held.files, "manifest.yaml": (held.files["manifest.yaml"] ?? "").replace("other-x", "ui-reviewer-x").replace("agent: other", "agent: other") }, caller, args([{ kind: "routine_def", key: "x", routine: { title: "Y", description: "d" } }]));
-  expect("kind" in clash && clash.code).toBe("bad_routine");
-});
+  const at = (path: string) => git(r.dir, "--git-dir", r.inst, "show", `main:${path}`);
+  const manifest = async (module = "library") => Bun.YAML.parse(await at(`modules/${module}/manifest.yaml`)) as Record<string, unknown>;
+  const tree = async (module = "library") => (await git(r.dir, "--git-dir", r.inst, "ls-tree", "-r", "--name-only", "main", `modules/${module}`)).split("\n").sort();
+  return { ...r, agent, change, at, manifest, tree };
+}
+const refusal = (r: { kind: string; code?: string }) => (r.kind === "ok" ? "ok" : (r.code ?? r.kind));
 
-test("a routine the caller's own module declares is edited there, not duplicated in the library", () => {
-  // The seeded "Improve <name>": the agent's local module `design` declares `<key>-improve_note`, so the change targets it.
-  const caller = { key: "ui-reviewer", module: "design" };
-  const designManifest = "protocol: 2\nversion: 1.0.0\ncore: ^3.0.0\nname: design\ntitle: Design\ndescription: Design module\nagents:\n  ui-reviewer: { name: UI Reviewer, description: d }\nroutines:\n  ui-reviewer-improve_note: { title: Improve UI Reviewer, agent: ui-reviewer, description: d, schedules: [{ schedule: '0 9 * * 1' }] }\n";
-  expect(routineModule(caller, "improve_note", designManifest)).toBe("design");
+test("a skill, the skill list and a routine land as a library the module checks accept; a second change builds on it", async () => {
+  const r = await libraryRig({ module: "design", files: { "modules/design/manifest.yaml": DESIGN } });
+  const first = await r.change(
+    { kind: "skill", name: "owner-taste", text: SKILL },
+    ADD_SKILL,
+    { kind: "routine_def", key: "taste-review", routine: { title: "Taste review", description: "Read the taste skill and report.", schedules: [{ schedule: "0 9 * * 1-5" }] } },
+  );
+  expect(first.kind).toBe("ok");
+  expect(await r.tree()).toEqual(expect.arrayContaining(["modules/library/manifest.yaml", "modules/library/skills/owner-taste/SKILL.md"]));
+  expect(await r.manifest()).toMatchObject({ name: "library", requires: ["design"], agent_skills: { "ui-reviewer": ["library.owner-taste"] }, routines: { "ui-reviewer-taste-review": { agent: "ui-reviewer" } } });
+  // The list drops the skill, the routine goes.
+  expect((await r.change({ kind: "skills", remove: ["library.owner-taste"] }, { kind: "routine_def", key: "taste-review", delete: true })).kind).toBe("ok");
+  expect(await r.manifest()).toEqual({ protocol: 2, version: "1.0.0", core: "^3.0.0", name: "library", title: "Library", description: "The agents' own skills and routines.", requires: ["design"] });
+}, 90_000);
+
+// 2026-12-10: the library an older kernel wrote said `core: ^1.0.0`; the header is the kernel's, the version and a range that fit are the library's.
+const headers: { title: string; manifest: string; then: Record<string, unknown> | string }[] = [
+  { title: "a version and a range that still fit this kernel stay", manifest: STALE.replace("core: ^1.0.0", "core: ^3.0.0 || ^4.0.0").replace("version: 1.0.0", "version: 1.4.0"), then: { version: "1.4.0", core: "^3.0.0 || ^4.0.0" } },
+  { title: "a range for a newer major stays, so the change is refused saying to update", manifest: STALE.replace("core: ^1.0.0", "core: ^4.0.0").replace("version: 1.0.0", "version: 1.4.0-beta.1"), then: "update AidenHQ" },
+  { title: "a manifest written before manifests named their version gets the header", manifest: "protocol: 2\nname: library\ntitle: Library\ndescription: The agents' own skills and routines.\n", then: { protocol: 2, version: "1.0.0", core: "^3.0.0", name: "library" } },
+];
+for (const h of headers) {
+  test(`a library an older kernel wrote: ${h.title}`, async () => {
+    const r = await libraryRig({ files: { "modules/library/manifest.yaml": h.manifest, "modules/library/skills/owner-taste/SKILL.md": SKILL } });
+    const out = await r.change(ADD_SKILL);
+    if (typeof h.then === "string") {
+      expect(refusal(out)).not.toBe("ok");
+      expect(out.why).toContain(h.then);
+    } else {
+      expect(out.kind).toBe("ok");
+      expect(await r.manifest()).toMatchObject(h.then);
+    }
+  }, 60_000);
+}
+
+test("a routine key with `_` is accepted, and another agent's routine under the same key is still theirs", async () => {
+  const r = await libraryRig();
+  const routine = { kind: "routine_def", key: "improve_note", routine: { title: "Improve note", description: "Read the taste skill and add a line.", schedules: [{ schedule: "0 9 * * 1" }] } };
+  expect((await r.change(routine)).kind).toBe("ok");
+  expect(await r.manifest()).toMatchObject({ routines: { "ui-reviewer-improve_note": { agent: "ui-reviewer" } } });
+  const mine = await r.at("modules/library/manifest.yaml");
+  const held = await libraryRig({ files: { "modules/library/manifest.yaml": mine.replace("agent: ui-reviewer", "agent: other") } });
+  expect(refusal(await held.change({ ...routine, routine: { title: "Y", description: "d" } }))).toBe("bad_routine");
+}, 90_000);
+
+const refused: { title: string; changes: unknown[]; code: string; files?: Record<string, string | Uint8Array>; exec?: string[] }[] = [
+  { title: "another agent's skill list", changes: [{ kind: "skills", agent: "someone-else", add: ["library.a"] }], code: "not_yourself" },
+  { title: "a skill the library does not have", changes: [{ kind: "skills", add: ["library.ghost"] }], code: "bad_skills" },
+  { title: "a skill of another module", changes: [{ kind: "skills", add: ["design.ui-review"] }], code: "bad_skills" },
+  { title: "a skill file with no frontmatter", changes: [{ kind: "skill", name: "n", text: "no frontmatter" }], code: "bad_skill" },
+  { title: "a skill file with broken frontmatter", changes: [{ kind: "skill", name: "n", text: "---\ndescription: [unclosed\n---\nbody" }], code: "bad_skill" },
+  { title: "deleting a routine that is not there", changes: [{ kind: "routine_def", key: "gone", delete: true }], code: "bad_routine" },
+  { title: "an executable file in the library", changes: [ADD_SKILL], code: "library_unreadable", files: { "modules/library/manifest.yaml": STALE, "modules/library/run.sh": "x" }, exec: ["modules/library/run.sh"] },
+  { title: "a binary file in the library", changes: [ADD_SKILL], code: "library_unreadable", files: { "modules/library/manifest.yaml": STALE, "modules/library/a.bin": Uint8Array.from([0xff, 0xfe, 0x00]) } },
+];
+for (const row of refused) {
+  test(`a library change is refused: ${row.title}`, async () => {
+    const r = await libraryRig({ ...(row.files ? { files: row.files } : {}), ...(row.exec ? { exec: row.exec } : {}) });
+    expect(refusal(await r.change(...row.changes))).toBe(row.code);
+  }, 60_000);
+}
+
+test("a routine the caller's own module declares is edited there, not duplicated in the library", async () => {
+  const routine = (description: string) => ({ kind: "routine_def", key: "improve_note", routine: { title: "Improve UI Reviewer", description, schedules: [{ schedule: "0 20 * * 1" }] } });
+  const r = await libraryRig({ module: "design", files: { "modules/design/manifest.yaml": DESIGN } });
+  expect((await r.change(routine("Read the taste skill."))).kind).toBe("ok");
+  // The routine stays in `design`; the library's own `requires` is not written into it, and the library is not created.
+  const design = await r.manifest("design");
+  expect(design).toMatchObject({ name: "design", routines: { "ui-reviewer-improve_note": { agent: "ui-reviewer", description: "Read the taste skill." } } });
+  expect(design).not.toHaveProperty("agent_skills");
+  await expect(r.tree()).resolves.toEqual([""]);
   // A key the module does not declare is a new library routine.
-  expect(routineModule(caller, "improve", designManifest)).toBe("library");
+  expect((await r.change({ kind: "routine_def", key: "improve", routine: { title: "Improve", description: "d" } })).kind).toBe("ok");
+  expect(await r.manifest()).toMatchObject({ routines: { "ui-reviewer-improve": { agent: "ui-reviewer" } } });
+  // A module that lists a library skill is not held to the library's own skill folder when its routine is edited.
+  const listed = await libraryRig({ module: "design", files: { "modules/design/manifest.yaml": DESIGN.replace("agents:\n", "agent_skills:\n  ui-reviewer: [library.owner-taste]\nagents:\n") } });
+  expect((await listed.change(routine("d"))).kind).toBe("ok");
+  expect(await listed.manifest("design")).toMatchObject({ agent_skills: { "ui-reviewer": ["library.owner-taste"] } });
   // A caller with no local module, or the library module itself, always lands in the library.
-  expect(routineModule({ key: "ui-reviewer", module: null }, "improve_note", designManifest)).toBe("library");
-  expect(routineModule({ key: "ui-reviewer", module: "library" }, "improve_note", designManifest)).toBe("library");
-  const built = applyLibrary({ "manifest.yaml": designManifest }, caller, args([{ kind: "routine_def", key: "improve_note", routine: { title: "Improve UI Reviewer", description: "Read the taste skill.", schedules: [{ schedule: "0 20 * * 1" }] } }]), "design");
-  if ("kind" in built) throw new Error(built.why);
-  const manifest = Bun.YAML.parse(built.files["manifest.yaml"] ?? "") as Record<string, unknown>;
-  expect(manifest).toMatchObject({ name: "design", routines: { "ui-reviewer-improve_note": { agent: "ui-reviewer", description: "Read the taste skill." } } });
-  // The routine stays in `design`: the library's own `requires` list is not written into it (the module is its own requirement).
-  expect(manifest).not.toHaveProperty("agent_skills");
-  expect(proposalRefusal({ name: "design", base: "a".repeat(40), files: built.files, plan: built.plan })).toBeUndefined();
-  // A module that lists a library skill (agent_skills) is not held to the library's own skill folder when its routine is edited.
-  const listed = applyLibrary({ "manifest.yaml": designManifest.replace("agents:\n", "agent_skills:\n  ui-reviewer: [library.owner-taste]\nagents:\n") }, caller, args([{ kind: "routine_def", key: "improve_note", routine: { title: "Improve UI Reviewer", description: "d" } }]), "design");
-  if ("kind" in listed) throw new Error(listed.why);
-  expect(Bun.YAML.parse(listed.files["manifest.yaml"] ?? "")).toMatchObject({ agent_skills: { "ui-reviewer": ["library.owner-taste"] } });
-  // A skill change still belongs to the library: it is refused against `design`.
-  const wrongModule = applyLibrary({ "manifest.yaml": designManifest }, caller, args([{ kind: "skill", name: "owner-taste", text: SKILL }]), "design");
-  expect("kind" in wrongModule && wrongModule.code).toBe("bad_module");
-  // A module with no manifest yet (no folder) declares nothing: a routine keyed for the caller is a new library routine.
-  expect(routineModule(caller, "improve_note", undefined)).toBe("library");
-  // A manifest that is not YAML is refused, never sent to the library (a duplicate there, and the original left behind).
-  const broken = routineModule(caller, "improve_note", "name: [unclosed");
-  expect(typeof broken !== "string" && broken.code).toBe("bad_module");
-});
+  for (const module of [undefined, "library"]) {
+    const plain = await libraryRig({ ...(module ? { module } : {}), files: { "modules/design/manifest.yaml": DESIGN } });
+    expect((await plain.change(routine("d"))).kind).toBe("ok");
+    expect(await plain.manifest()).toMatchObject({ routines: { "ui-reviewer-improve_note": { agent: "ui-reviewer" } } });
+  }
+}, 120_000);
 
-test("a library manifest written before manifests named their version gets the header on its next change", () => {
-  const old = { "manifest.yaml": "protocol: 2\nname: library\ntitle: Library\ndescription: The agents' own skills and routines.\n" };
-  const next = applyLibrary(old, caller, args([{ kind: "skill", name: "owner-taste", text: SKILL }]));
-  if ("kind" in next) throw new Error(next.why);
-  expect(Bun.YAML.parse(next.files["manifest.yaml"] ?? "")).toMatchObject({ protocol: 2, version: "1.0.0", core: "^3.0.0", name: "library" });
-  expect(proposalRefusal({ name: "library", base: "a".repeat(40), files: next.files, plan: next.plan })).toBeUndefined();
-});
+test("a routine of a module with no manifest is a library routine, and a manifest that is not YAML is refused, never sent to the library", async () => {
+  const none = await libraryRig({ module: "design" });
+  expect((await none.change({ kind: "routine_def", key: "improve_note", routine: { title: "I", description: "d" } })).kind).toBe("ok");
+  expect(await none.manifest()).toMatchObject({ routines: { "ui-reviewer-improve_note": { agent: "ui-reviewer" } } });
+  const broken = await libraryRig({ module: "design", files: { "modules/design/manifest.yaml": "name: [unclosed" } });
+  expect(refusal(await broken.change({ kind: "routine_def", key: "improve_note", routine: { title: "I", description: "d" } }))).toBe("bad_module");
+  expect(await broken.tree()).toEqual([""]);
+}, 90_000);
 
 // The library module and the local-module pin run over a bare instance repo on the local code host: a seed commit holding
 // `files`, a launcher that answers no runs, and a world whose code part reviews with `review`.
@@ -141,7 +168,7 @@ const git = async (cwd: string, ...args: string[]) => {
 };
 
 /** A bare instance repo (`VERSION` plus `files`) under a fresh temp dir, with the local code host over it. */
-async function instanceRepo(files: Record<string, string>) {
+async function instanceRepo(files: Record<string, string | Uint8Array>, exec: string[] = []) {
   const dir = mkdtempSync(join(tmpdir(), "lib-"));
   cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
   const remotes = join(dir, "codehost-local");
@@ -150,6 +177,7 @@ async function instanceRepo(files: Record<string, string>) {
   await git(dir, "init", "-q", "-b", "main", seed);
   await Bun.write(join(seed, "VERSION"), "v0\n");
   for (const [path, text] of Object.entries(files)) await Bun.write(join(seed, path), text);
+  for (const path of exec) await Bun.spawn(["chmod", "+x", join(seed, path)]).exited;
   await git(seed, "add", "-A");
   await git(seed, "commit", "-q", "-m", "base");
   const inst = join(remotes, "instance.git");
@@ -157,8 +185,11 @@ async function instanceRepo(files: Record<string, string>) {
   return { dir, remotes, inst, base: await git(dir, "--git-dir", inst, "rev-parse", "main") };
 }
 
-async function rig(opts: { files?: Record<string, string>; review?: (r: { write: WriteRecord }) => Promise<{ decision: "approve"; reason: string }>; holderTools?: string[] } = {}) {
-  const { dir, remotes, inst, base } = await instanceRepo(opts.files ?? {});
+type WriteRecord = Parameters<ReviewHook>[0]["write"];
+async function rig(opts: { files?: Record<string, string | Uint8Array>; exec?: string[]; review?: (r: { write: WriteRecord }) => Promise<{ decision: "approve"; reason: string }>; holderTools?: string[] } = {}) {
+  // One world at a time: a test that rigs again closes the one before.
+  await w?.close();
+  const { dir, remotes, inst, base } = await instanceRepo(opts.files ?? {}, opts.exec);
   const server = Bun.serve({ port: 0, fetch: (req) => (new URL(req.url).pathname === "/runs" ? Response.json([]) : new Response("{}", { status: 503 })) });
   cleanup.push(() => void server.stop(true));
   const codeHost = codeHostFor({ local: localCodeHost(remotes) });
@@ -241,17 +272,34 @@ test("a library an older kernel wrote is fixed by the next library change, which
   expect(manifest).toMatchObject({ core: "^3.0.0", agent_skills: { "fleet-steward": ["library.owner-taste"] } });
 }, 60_000);
 
+test("a pin of a local module whose direct commit holds a binary file is refused: the review reads text only", async () => {
+  const r = await rig({ files: { "modules/notes/manifest.yaml": MANIFEST, "modules/notes/skills/tidy/SKILL.md": NOTE_SKILL("Keep notes short.") } });
+  const { x, dir, inst, base } = r;
+  await x.db.owner.pool.query("insert into core.modules (workspace_id, name, tier, digest, state, source) values ($1, 'notes', 'local', 'd', 'loaded', $2)", [x.ws, JSON.stringify({ repo: "local/instance", path: "modules/notes", sha: base, digest: "d" })]);
+  const steward = await x.tx((t) => createAgent(t, { key: "fleet-steward", name: "Steward", model: "m", settler: true }));
+  await x.tx((t) => grant(t, steward, "code", "pin_module"));
+  const clone = join(dir, "clone");
+  await git(dir, "clone", "-q", inst, clone);
+  await Bun.write(join(clone, "modules/notes/bin.dat"), Uint8Array.from([0xff, 0xfe, 0x00, 0x01]));
+  await git(clone, "add", "-A");
+  await git(clone, "commit", "-qm", "fix: a binary");
+  await git(clone, "push", "-q", "origin", "HEAD:main");
+  const got: { r?: { kind: string; code?: string } } = {};
+  x.bodies.set(steward, async (ctx: AttemptCtx) => {
+    if (got.r) return {};
+    got.r = (await ctx.tool("pin", { connection: "code", tool: "pin_module", args: { name: "notes" } })) as never;
+    return {};
+  });
+  await x.settled(await x.task(steward));
+  await until("the pin answers", async () => got.r, 30_000);
+  expect(got.r).toMatchObject({ kind: "refused", code: "binary_in_review" });
+}, 90_000);
+
 test("two git caches over one directory never fetch the same repository together", async () => {
   const { dir, remotes } = await instanceRepo({});
   const caches = [0, 1].map(() => gitCache(dir, codeHostFor({ local: localCodeHost(remotes) })));
   const fetched = await Promise.all(Array.from({ length: 12 }, (_, i) => caches[i % 2]!.fetch("local/instance")));
   expect(fetched.every((f) => f.defaultBranch === "main")).toBe(true);
-});
-
-test("a pin change refuses a binary diff: the review reads text only", () => {
-  const binary = "diff --git a/modules/notes/bin.dat b/modules/notes/bin.dat\nnew file mode 100644\nindex 0000000..1111111\nGIT binary patch\nliteral 4\nLcmZ?wbhEHbRA\n\n";
-  expect(changeRefusal({ cut: false, diff: binary, declared: new Set() })).toMatchObject({ kind: "refused", code: "binary_in_review" });
-  expect(changeRefusal({ cut: false, diff: "--- a/x\n+++ b/x\n+text\n", declared: new Set() })).toBeUndefined();
 });
 
 const MANIFEST = "protocol: 2\nversion: 1.0.0\ncore: ^3.0.0\nname: notes\ntitle: Notes\ndescription: The agents' notes.\nagents:\n  scribe: { name: Scribe, description: Keeps the notes. }\n";

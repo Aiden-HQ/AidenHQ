@@ -7,10 +7,11 @@ import { z } from "zod";
 import { AgentId, DIRECT_TOOLS, SandboxId, WorkspaceId, type TaskId } from "../../src/kinds/index.ts";
 import { REPEAT_MAX, RunState } from "../../src/loop/index.ts";
 import { PolicyRefused } from "../../src/policy/index.ts";
-import { codeHostFor, gitCache, localCodeHost, stagedRef, type CodeHost, type PublishFacts } from "../../src/sandbox/index.ts";
+import { codeHostFor, gitCache, localCodeHost, type CodeHost, type PublishFacts } from "../../src/sandbox/index.ts";
 import { agentReview, itemOwner, startScheduler } from "../../src/work/index.ts";
 import { sh } from "../box-world.ts";
 import { loopWorld, type LoopWorld } from "../loop-world.ts";
+import { stagedRef } from "../staged-ref.ts";
 import { until } from "../until.ts";
 
 // An agent box's MCP calls (ADR 0024) act as the attempt that holds its work item while that attempt waits: the loop's own

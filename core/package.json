@@ -10,7 +10,7 @@
   "scripts": {
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "check": "bun run typecheck",
-    "test": "bun test --timeout 30000 ./test/flows/ ./test/updater/ ./test/kube/ ./modules/ ./test/schedule.test.ts",
+    "test": "bun test --timeout 30000 ./test/flows/ ./test/updater/ ./test/kube/ ./modules/ ./test/schedule.test.ts --parallel=$(sh scripts/test-workers.sh)",
     "db": "sh scripts/dev-db.sh",
     "dev:board": "bun scripts/dev-board.ts",
     "test:restart": "bun test --timeout 120000 ./test/restart/",

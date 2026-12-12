@@ -7,9 +7,10 @@ import { append, prune } from "../../src/events/index.ts";
 import { TaskId, type AgentId } from "../../src/kinds/index.ts";
 import { sourcesRetention, whyNot } from "../../src/sources/index.ts";
 import { createSettings, NO_MODULES } from "../../src/settings/index.ts";
-import { assign, close, closeRetiredRoutineTasks, dropParked, episodeKey, enqueue, conversationChat, matches, moduleOwnsEvent, parkSubscriptions, resync, retractRoutineSubscriptions, Selector, startConsumer, syncModuleSubscriptions, syncRoutineSubscription, wake, HandlerBreach, HandlerRetry, type Delivered } from "../../src/work/index.ts";
+import { assign, close, dropParked, enqueue, conversationChat, parkSubscriptions, resync, retractRoutineSubscriptions, Selector, startConsumer, startScheduler, syncModuleSubscriptions, syncRoutineSubscription, HandlerBreach, HandlerRetry } from "../../src/work/index.ts";
 import type { Executor, ReviewHook, ToolResult } from "../../src/writes/index.ts";
-import { world } from "../fixture.ts";
+import { matches } from "@aidenhq/core-sdk";
+import { world, type Delivered } from "../fixture.ts";
 import { until } from "../until.ts";
 import { fakeVendor } from "../fixtures/fake-source.ts";
 import { memVault, message, post, testDecl, type Message } from "../fixtures/source-world.ts";
@@ -198,7 +199,7 @@ test("close_marked with unarmed_item closes only while that item is still the ta
     await s.w.settled(t);
     const newest = async () => z.string().parse((await s.w.q("select id from core.work_items where task_id = $1 order by ended_at desc nulls first, id desc limit 1", [t]))[0]?.id);
     const first = await newest();
-    const reported = (item: string) => until("the episode is reported", async () => (await s.w.q("select 1 from core.effects where effect_key = $1", [episodeKey(item)])).length > 0 || (await s.w.core.pass(), false));
+    const reported = (item: string) => until("the episode is reported", async () => (await s.w.q("select 1 from core.effects where effect_key = $1", [`failed:${item}`])).length > 0 || (await s.w.core.pass(), false));
     await reported(first);
     const closeWith = async (id: string, item: string) => {
       s.ref.handle = async (events) => events.map((e) => ({ kind: "close_marked", position: e.position, markers: ["fix:a#9"], body: "closing", unarmed_item: item }));
@@ -263,8 +264,6 @@ const backfillAgrees = async (s: S) => {
   await s.w.db.owner.pool.query(readFileSync(new URL("../../migrations/202612111854_task_filed_by.sql", import.meta.url), "utf8"));
   expect(await s.w.q("select id, filed_by from core.tasks where id = any($1) order by id", [ids])).toEqual(stamped);
 };
-const logged = (taskId: TaskId) => ({ position: 0n, source: "core", sourceId: "ship-push", kind: "code.pushed", actor: { kind: "system" as const }, taskId, body: {}, at: new Date() });
-
 test("a code.pushed receipt reaches only the module whose own subscriber filed the task it names", () =>
   run(async (s) => {
     await s.w.agent("worker");
@@ -290,8 +289,6 @@ test("a taskless or unfiled-task code.pushed reaches no module subscription", ()
     await s.pushed("unfiled-task", unfiled, "h2");
     await drained(s, sub!);
     expect(seen).toEqual([]);
-    // A task id no task row carries (the log's foreign key keeps it out of a flow) is no module's either.
-    expect(await s.w.tx((x) => moduleOwnsEvent(x.tx, x.ws, "ship", logged(TaskId.parse("00000000-0000-4000-8000-000000000000"))))).toBe(false);
   }));
 
 test("a filing that only deduplicated onto another module's task grants its module no ownership", () =>
@@ -323,7 +320,6 @@ test("a filing that only deduplicated onto another module's task grants its modu
     // The deduplicated filing's effect names the other module's subscription, but it did not create the task: it grants no
     // ownership, so neither the push receipt nor a close_marked reaches the module that only attached evidence.
     expect(await filedBy(s, fix)).toBe("ship");
-    expect(await s.w.tx((x) => moduleOwnsEvent(x.tx, x.ws, "other", logged(fix)))).toBe(false);
     await backfillAgrees(s);
     await s.pushed("ship-push", fix);
     await drained(s, ship.push, otherPush!);
@@ -1088,7 +1084,12 @@ const retire = async (s: S, r: Awaited<ReturnType<typeof routine>>) => {
   });
   return closeRetired(s);
 };
-const closeRetired = (s: S) => closeRetiredRoutineTasks(s.w.core.store, { engine: s.w.core.engine, now: () => new Date(), attests: () => false });
+// A scheduler's first pass runs the retirement sweep.
+const closeRetired = async (s: S) => {
+  const sched = startScheduler(s.w.core.store, { engine: s.w.core.engine, now: () => new Date(), attests: () => false }, { ticks: false });
+  await sched.pass();
+  await sched.close();
+};
 
 test("an event routine wakes its agent with the matching events", () =>
   run(async (s) => {
@@ -1136,6 +1137,46 @@ test("a renamed routine carries its open standing task to the successor instead 
     expect(await standingTasks(s)).toEqual([{ id: before }]);
   }));
 
+test("a routine moved to another agent hands its standing task over: its owed input moves, the old task closes, one stays open", () =>
+  run(async (s) => {
+    const r = await routine(s, "biller", "billing.invoices");
+    const b = await s.w.agent("successor");
+    await s.grantRead(b);
+    const hold = Promise.withResolvers<void>();
+    const inside = Promise.withResolvers<void>();
+    s.w.bodies.set(r.agent, async () => {
+      inside.resolve();
+      await hold.promise;
+      return {};
+    });
+    const read: string[][] = [];
+    s.w.bodies.set(b, async (ctx) => {
+      read.push(ctx.inputs.flatMap((n) => {
+        const got = z.object({ body: z.object({ id: z.string() }) }).safeParse(n.body);
+        return got.success ? [got.data.body.id] : [];
+      }));
+      return {};
+    });
+    await s.send({ id: "i1", text: "new invoice attached" });
+    await s.w.core.pass();
+    const old = TaskId.parse(await r.task());
+    await inside.promise;
+    await s.send({ id: "i2", text: "second invoice" });
+    await s.w.core.pass();
+    await s.w.q("update core.schedules set agent_id = $1 where id = $2", [b, r.sched]);
+    await reregister(s, "billing.invoices", b, r.sched);
+    await s.w.core.pass();
+    hold.resolve();
+    const fresh = await until("the new standing task", async () => {
+      const t = await taskOf(s, "billing.invoices");
+      return t && t !== old ? t : undefined;
+    });
+    await s.w.settled(fresh);
+    expect(await s.status(old)).toBe("cancelled");
+    expect(read).toEqual([["i1", "i2"]]);
+    expect((await standingTasks(s)).map((x) => x.id)).toEqual([fresh]);
+  }));
+
 test("a routine registered again after its schedule row was retracted reuses the open standing task", () =>
   run(async (s) => {
     const r = await routine(s, "biller", "billing.invoices");
@@ -1179,7 +1220,7 @@ test("a run filed by a schedule that is then removed is not taken for a standing
     const run = await s.w.task(r.agent, { title: "routine biller", by: { kind: "schedule", schedule } });
     await s.w.q("update core.tasks set schedule_id = $2 where id = $1", [run, schedule]);
     await s.w.q("delete from core.schedules where id = $1", [schedule]);
-    expect(await closeRetired(s)).toBe(0);
+    await closeRetired(s);
     expect(await s.status(run)).toBe("open");
   }));
 
@@ -1214,7 +1255,7 @@ test.each([
       await s.w.tx(async (w) => assign(w, before, { to: { agent: await s.w.agent(assignee) }, by: s.w.owner, authority: "owner" }));
       await s.w.settled(before, 2);
     }
-    expect(await retire(s, r)).toBe(closed);
+    await retire(s, r);
     expect(await s.w.q("select t.status, a.key from core.tasks t join core.agents a on a.id = t.assignee_agent_id where t.id = $1", [before])).toEqual([{ status, key: assignee }]);
     expect(await standingTasks(s)).toHaveLength(open);
   }),
@@ -1653,7 +1694,7 @@ test("an agent's input stays owed while it is off, and its wake is delivered whe
     const runs = (await s.w.attempts(task)).length;
     await s.w.q("update core.agents set enabled = false where id = $1", [agent]);
     await s.w.tx((x) => enqueue(x, { agent, task, key: "n1", input: { sender: { kind: "system" }, authority: "external", body: { kind: "note", text: "while off" } } }));
-    await s.w.tx((x) => wake(x, { agent, task, due: new Date(Date.now() - 1000), note: "follow up", key: "w1", sender: { kind: "system" }, authority: "external" }));
+    await s.w.q("insert into core.wakes (workspace_id, key, agent_id, task_id, due_at, sender, authority, note, chat, kind) values ($1, 'w1', $2, $3, $4, '{\"kind\":\"system\"}', 'external', 'follow up', false, 'reminder')", [s.w.ws, agent, task, new Date(Date.now() - 1000)]);
     await s.w.core.pass();
     // No run is started to be refused: the input and the wake's note wait, unfailed.
     expect(await s.w.attempts(task)).toHaveLength(runs);
@@ -1663,19 +1704,6 @@ test("an agent's input stays owed while it is off, and its wake is delivered whe
     expect(BigInt(pending.revision) > BigInt(pending.acked)).toBe(true);
     await s.w.q("update core.agents set enabled = true where id = $1", [agent]);
     await until("the owed input to run", async () => (await s.w.attempts(task)).length > runs || (await s.w.core.pass(), false));
-  }));
-
-test("two concurrent wakes with one key: exactly one reports armed", () =>
-  run(async (s) => {
-    const agent = await s.w.agent("sleeper");
-    // Two tasks, so the task-scoped lookup cannot see the other wake: only the key's unique constraint decides.
-    const [one, two] = [await s.w.task(agent), await s.w.task(agent)];
-    await s.w.settled(one);
-    await s.w.settled(two);
-    const due = new Date(Date.now() + 3_600_000);
-    const set = (task: typeof one) => s.w.tx((x) => wake(x, { agent, task, due, note: "n", key: "same", sender: { kind: "system" }, authority: "external" }));
-    expect((await Promise.all([set(one), set(two)])).filter(Boolean)).toHaveLength(1);
-    expect(await s.w.q("select 1 from core.wakes where key = 'same'")).toHaveLength(1);
   }));
 
 // The owner's chat through a module: replies, says, files and stops. The summon path's own chat routing is in

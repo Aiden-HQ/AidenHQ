@@ -13,7 +13,7 @@ import type { Limits } from "../src/policy/index.ts";
 import type { ModuleHostOpts } from "../src/modhost/index.ts";
 import type { SettingsPorts, UpdaterClient } from "../src/settings/index.ts";
 import type { Executor, ReviewHook, SendGate, ToolPorts } from "../src/writes/index.ts";
-import { createAgent, createTask, type AttemptBody, type W } from "../src/work/index.ts";
+import { createAgent, createTask, type AttemptBody, type ConsumerPorts, type W } from "../src/work/index.ts";
 import { dropModuleRoles, withDb } from "./harness.ts";
 import { until } from "./until.ts";
 import { fileVault } from "./file-vault.ts";
@@ -23,6 +23,8 @@ import { fileVault } from "./file-vault.ts";
 const BUNDLES = mkdtempSync(join(tmpdir(), "ahq-bundles-"));
 process.on("exit", () => rmSync(BUNDLES, { recursive: true, force: true }));
 
+// An event as a module subscriber receives it.
+export type Delivered = Parameters<NonNullable<ConsumerPorts["subscribers"]>["handle"]>[2][number];
 export const owner = (user: UserId): Actor => ({ kind: "user", user });
 export const external: Actor = { kind: "connector", connection: "slack", externalId: "U1", attestedOwner: false };
 

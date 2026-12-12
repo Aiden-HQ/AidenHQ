@@ -76,7 +76,7 @@ export { TIER } from "./module.ts";
 export { redirectOf, resolveRoute, signinOrigin, SIGNIN_LOOPBACK, type RouteInput } from "./route.ts";
 export { authOf, resolveConnections, signingSecret } from "./connection.ts";
 export { channelReceipts, KERNEL_DIGEST, notReadOnly, readNamed, refuseModule, reservedNameClaim, seedKernelModule } from "./registry.ts";
-export { browse, fetchListed, fetchLocal, fetchThirdParty, libraryListings, listedAt, placeLocal, marketplacesOf, pinnedRoots, resolveRef, savedMarketplaces, type FetchOpts, type Marketplace, type Run } from "./fetch.ts";
+export { browse, settleUnsplitCaches, fetchListed, fetchLocal, fetchThirdParty, libraryListings, listedAt, placeLocal, marketplacesOf, pinnedRoots, resolveRef, savedMarketplaces, type FetchOpts, type Marketplace, type Run } from "./fetch.ts";
 export { bwrapSandbox, detectSandbox, isolatedRunner, type Sandbox } from "./sandbox.ts";
 export { catalogue, suggestions, type Facts } from "./suggest.ts";
 export { consentOf } from "./consent.ts";
@@ -107,6 +107,8 @@ export type ModuleHostOpts = {
   // The board's https address, if it has one: where a sign-in's vendor may return (route.ts).
   board?: string;
   net?: NetPolicy;
+  // How long a device sign-in waits between asks of the vendor, given the interval the vendor named (milliseconds; default that interval).
+  deviceWaitMs?(interval: number): number;
   // While the kernel is held (a cutover or an upgrade before its commit point), no sign-in is refreshed: a vendor that rotates
   // its refresh token would sign out the install that still owns it.
   held?: () => boolean;
@@ -830,6 +832,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     net,
     creds,
     ...(o.adapter?.pair ? { pair: o.adapter.pair } : {}),
+    ...(o.deviceWaitMs ? { deviceWaitMs: o.deviceWaitMs } : {}),
     ...(o.board ? { board: httpsBoard(o.board) } : {}),
     probe: (connection, tool, args) => toolHost.readFor(undefined, { connection, tool, args }),
     setting: (module, key) => declaredSetting.get(module, key),

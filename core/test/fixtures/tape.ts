@@ -4,7 +4,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { z } from "zod";
-import { MASK, TRACKED, maskLog, maskValues } from "../../src/kinds/index.ts";
+import { MASK, maskLog, maskValues } from "../../src/kinds/index.ts";
 
 // Vendor traffic tapes for the replay gate. A tape is NDJSON, one `{ key, req, res }` line per vendor exchange, in call
 // order (gzipped when its path ends in .gz). `openTape` is the generic recorder and player: a seam (the kernel's HTTP
@@ -29,6 +29,8 @@ export type Tape = {
   close(): void;
 };
 
+// The shortest credential value the log masking tracks.
+const TRACKED = 8;
 const Line = z.object({ key: z.string(), req: z.unknown(), res: z.unknown() });
 
 // A member named like a credential (the capture's rule, without its whole-`headers` redaction: a tape keeps the vendor's

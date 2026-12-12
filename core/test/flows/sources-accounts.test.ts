@@ -1,14 +1,20 @@
 import { SourceDecl } from "@aidenhq/core-sdk";
 import { expect, test } from "bun:test";
-import { connectAccountScopes, type LoadedSource, type SourcesDeps } from "../../src/sources/index.ts";
+import { accountsHandler, type LoadedSource, type SignedIn, type SourcesDeps } from "../../src/sources/index.ts";
+import type { WorkspaceId } from "../../src/kinds/index.ts";
 import { world } from "../fixture.ts";
 import { fakeVendor } from "../fixtures/fake-source.ts";
-import { hostSources, type DeclHost } from "../../src/runtime/index.ts";
+import { hostSources } from "../../src/runtime/index.ts";
 import { memVault, sourcesDb, testDecl } from "../fixtures/source-world.ts";
 
 // What the test's own deps say of a source's needs. The world's runner reconciles every account's scopes on its own (its first
 // pass can land after a test inserted its rows), so it reads the same needs, or it retires the scope this declares as unneeded.
 const NEEDS = { bulkIngest: async () => true, enabled: async () => ({ features: [] as string[], appSources: [] as string[] }) };
+
+// One account sync as the engine runs it (the handler `spawnAccountsSync` queues): the source's connection, and the account whose
+// sign-in was just saved, if any.
+const sync = (deps: SourcesDeps, ws: WorkspaceId, signedIn: SignedIn, account?: string) =>
+  accountsHandler(deps, signedIn).run({ ws, connection: "test", ...(account === undefined ? {} : { account }) }, { step: async (_name: string, fn: () => Promise<unknown>) => fn() } as never, undefined as never);
 
 // More account syncs at once than the store's pool holds connections (pg's default, 10): each must finish, and the
 // source's accounts end as one connected account.
@@ -27,7 +33,7 @@ test("more concurrent account syncs than pooled connections all finish", async (
       source: (n) => (n === src.decl.name ? src : undefined),
       loaded: () => [src],
     };
-    const syncs = Array.from({ length: 25 }, () => connectAccountScopes(deps, w.ws, async () => ["acct"]));
+    const syncs = Array.from({ length: 25 }, () => sync(deps, w.ws, async () => ["acct"]));
     const done = await Promise.race([Promise.all(syncs).then(() => "done"), Bun.sleep(30_000).then(() => "stuck")]);
     expect(done).toBe("done");
     expect(await w.q("select account, disconnected_at is null as on from core.source_accounts where workspace_id = $1", [w.ws])).toEqual([{ account: "acct", on: true }]);
@@ -69,11 +75,11 @@ test("a saved sign-in clears a backoff only for the account it names", async () 
     });
     const state = async (account: string) => (await w.q("select state, auth, next_at from core.source_scopes where account = $1", [account]))[0];
     // The start-up sync: both accounts are signed in, neither was named by an event, so both keep waiting.
-    await connectAccountScopes(deps, w.ws, async () => ["acct", "other"]);
+    await sync(deps, w.ws, async () => ["acct", "other"]);
     expect((await state("acct")).state).toBe("needs_authorization");
     expect((await state("other")).state).toBe("needs_authorization");
     // A saved sign-in for one account clears that one's wait only.
-    await connectAccountScopes(deps, w.ws, async () => ["acct", "other"], undefined, ["other"]);
+    await sync(deps, w.ws, async () => ["acct", "other"], "other");
     expect((await state("acct")).state).toBe("needs_authorization");
     expect((await state("other")).state).toBe("live");
     expect((await state("other")).auth).toBeNull();
@@ -114,7 +120,7 @@ test("a saved sign-in clears a run of refusals before it reaches the bound", asy
     const state = async () => (await w.q("select state, auth, next_at from core.source_scopes where account = 'acct'"))[0];
     expect((await state()).auth).toMatchObject({ fails: 2 });
     // The owner saves a sign-in for the account: the run is cleared and the scope is due now.
-    await connectAccountScopes(deps, w.ws, async () => ["acct"], undefined, ["acct"]);
+    await sync(deps, w.ws, async () => ["acct"], "acct");
     expect((await state()).state).toBe("live");
     expect((await state()).auth).toBeNull();
     expect(new Date((await state()).next_at).getTime()).toBeLessThanOrEqual(Date.now());
@@ -129,7 +135,7 @@ test("a failed source declaration is named and loads on the next read of just th
   try {
     let up = false;
     const entry = { connection: "test" };
-    const host: DeclHost = {
+    const host: Parameters<typeof hostSources>[0] = {
       registry: { modules: new Map([["test", { name: "test", manifest: { sources: { test: entry, other: entry } } }]]) },
       workers: {
         invoke: async (_module, op) => {

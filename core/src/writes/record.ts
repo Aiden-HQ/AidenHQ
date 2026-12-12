@@ -938,6 +938,24 @@ export function createWrites(d: WriteDeps) {
     }
   }
 
+  // The checkpoint's settle (K96): a run an earlier kernel parked on an unknown write's delivery is released now, with the outcome
+  // still unknown, so it goes on as a run of today's kernel does (told once, armed on the write's proof). Once a required stop has run
+  // this, nothing waits on a delivery and `deliver`'s run branch goes.
+  async function releaseParked(): Promise<number> {
+    const { rows } = await store.pool.query("select workspace_id, id, waiting_on->>'wait' as wait from core.tasks where waiting_on->>'kind' = 'delivery' and waiting_on ? 'run'");
+    for (const r of rows) {
+      const ws = WorkspaceId.parse(r.workspace_id);
+      const task = TaskId.parse(r.id);
+      const wait = z.string().parse(r.wait);
+      await store.tx(async (tx) => {
+        await lockTask(tx, ws, task);
+        await d.taskWaits.resumed(tx, ws, task, wait, { outcome: "unknown" });
+        await d.engine.signal(tx, `${wait}:escalated`, { outcome: "unknown" });
+      });
+    }
+    return rows.length;
+  }
+
   // The owner's word on a write whose delivery is unknown.
   async function resolveUnknown(tx: Tx, ws: WorkspaceId, id: string, outcome: "delivered" | "failed", by: Decider): Promise<{ id: string } | Refusal> {
     const user = await ownerOf(tx, ws, by);
@@ -1061,6 +1079,6 @@ export function createWrites(d: WriteDeps) {
     }
   }
 
-  return { toolStep, systemWrite, systemResume, ownerWrite, ownerWriteOnce, moduleWrite, decide, resolveUnknown, settleUnknown, reconcileSends, proveUnknown, proveUnknowns };
+  return { toolStep, systemWrite, systemResume, ownerWrite, ownerWriteOnce, moduleWrite, decide, resolveUnknown, settleUnknown, reconcileSends, proveUnknown, proveUnknowns, releaseParked };
 }
 export type Writes = ReturnType<typeof createWrites>;

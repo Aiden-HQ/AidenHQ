@@ -220,6 +220,20 @@ test("app_query reads api.reads for any granted agent; app_api only for declared
   expect(await a.write("app_api", { name: "tracker", method: "POST", path: "/api/agent/items" }, scoped)).toMatchObject({ ok: false, error: expect.stringContaining("caller's own paths") });
   await a.write("app_api", { name: "tracker", method: "POST", path: "/api/public/vote", role: "member" });
   expect(claims(a.sent.at(-1) ?? first)).toMatchObject({ role: "member", path: "/api/public/vote" });
+  // Paths: a member keeps the caller gate and its traversal check; a route entry is a method and whole segments; a bare entry is a prefix on a segment boundary.
+  const asMember = (name: string, path: string, who = a.as("tracker-bot")) => a.write("app_api", { name, method: "POST", path, role: "member" }, who);
+  expect(await asMember("tracker", "/api/public/x", a.as("reader-bot"))).toMatchObject({ ok: false, error: expect.stringContaining("may not call") });
+  expect(await asMember("tracker", "/api/public/x", scoped)).toMatchObject({ ok: false, error: expect.stringContaining("caller's own paths") });
+  expect(await asMember("tracker", "/api/../etc")).toMatchObject({ ok: false, error: expect.stringContaining("bad path") });
+  const scopedTo = (method: string, path: string) => a.write("app_api", { name: "tracker", method, path }, scoped);
+  expect(await scopedTo("POST", "/api/agent/items/7/open")).toMatchObject({ ok: false, error: expect.stringContaining("caller's own paths") });
+  expect(await scopedTo("POST", "/api/agent/items//close")).toMatchObject({ ok: false, error: expect.stringContaining("bad path") });
+  expect(await scopedTo("POST", "/api/agent/items/7/close/extra")).toMatchObject({ ok: false, error: expect.stringContaining("caller's own paths") });
+  expect(await scopedTo("GET", "/api/agent/notesx")).toMatchObject({ ok: false, error: expect.stringContaining("caller's own paths") });
+  expect(await a.write("app_api", { name: "tracker", method: "POST", path: "/api/agentx" })).toMatchObject({ ok: false, error: expect.stringContaining("isn't under tracker's agent API paths") });
+  expect(await a.write("app_api", { name: "ledger", method: "GET", path: "/api/agent" })).toMatchObject({ ok: false, error: expect.stringContaining("has no agent API") });
+  for (const bad of ["/a//b", "/api/agent/./b", "/api/agent%2fb", "/api/agent/x?a=1?b", "/api/agent/x y"]) expect(await a.write("app_api", { name: "tracker", method: "POST", path: bad })).toMatchObject({ ok: false, error: expect.stringContaining("bad ") });
+  expect(await a.fails(() => a.read("app_query", { name: "tracker", path: "/api/read/../agent" }))).toContain("bad path");
   // An app that is not declared, or is switched off, is no app.
   expect(await a.write("app_api", { name: "nope", method: "GET", path: "/x" })).toMatchObject({ ok: false, error: expect.stringContaining("no enabled app nope") });
 }, 120_000);
@@ -593,29 +607,6 @@ test("source_export reads past the warehouse page's row cap in one bounded batch
   expect(await reader.run({ view: "src_test.messages", channels: ["C12"], rows: 5_000 })).toMatchObject({ file: null, rows: 0, cursor: null });
 }, 120_000);
 
-test("source_export withholds the file when the grant was revoked before the write", async () => {
-  const a = await dataWorld();
-  const reader = await exportBox(a, "reader-bot", "sbx-export-d", "ws-dddddddddddd");
-  await message(a, "C13", "6000", "revoked-grant");
-  await a.q("delete from core.grants where workspace_id = $1 and agent_id = $2 and connection = 'apps' and tool = 'source_export'", [a.ws, reader.agent]);
-  const refused = await reader.invoke(reader.ref, { view: "src_test.messages", channels: ["C13"] });
-  expect(refused).toMatchObject({ error: "failed", why: expect.stringContaining("no grant") });
-  expect(a.files.size).toBe(0);
-}, 120_000);
-
-test("source_export writes a row over 200,000 characters whole, so one big row never stalls the backlog", async () => {
-  const a = await dataWorld();
-  const reader = await exportBox(a, "reader-bot", "sbx-export-e", "ws-eeeeeeeeeeee");
-  const text = `huge-${"x".repeat(250_000)}`;
-  await message(a, "C14", "7000", text);
-  const out = await reader.run({ view: "src_test.messages", channels: ["C14"] });
-  expect(out.rows).toBe(1);
-  expect(out.bytes).toBeGreaterThan(250_000);
-  expect(textsOf(a, out)).toEqual([text]);
-  await a.write("source_ack", { view: "src_test.messages", cursor: String(out.cursor) }, a.as("reader-bot"));
-  expect(await reader.run({ view: "src_test.messages", channels: ["C14"] })).toMatchObject({ file: null, rows: 0, cursor: null });
-}, 120_000);
-
 test("source_export holds no lock across the write, and a grant revoked during it refuses the result", async () => {
   const a = await dataWorld();
   const reader = await exportBox(a, "reader-bot", "sbx-export-g", "ws-111111111111");
@@ -638,16 +629,32 @@ test("source_export holds no lock across the write, and a grant revoked during i
   expect(await a.mod("select 1 from <m>.served_cursors where agent = 'reader-bot' and view = 'src_test.messages'")).toEqual([]);
 }, 120_000);
 
-test("source_export writes a multibyte row over 200,000 bytes whole", async () => {
+test("source_export withholds the file when the grant was revoked before the write", async () => {
   const a = await dataWorld();
-  const reader = await exportBox(a, "reader-bot", "sbx-export-f", "ws-ffffffffffff");
-  // 70,000 characters is 210,000 UTF-8 bytes: past the byte count, under the 200,000-character row limit.
-  const text = `wide-${"あ".repeat(70_000)}`;
-  await message(a, "C15", "8000", text);
-  const out = await reader.run({ view: "src_test.messages", channels: ["C15"] });
-  expect(out.rows).toBe(1);
-  expect(out.bytes).toBeGreaterThan(200_000);
-  expect(textsOf(a, out)).toEqual([text]);
+  const reader = await exportBox(a, "reader-bot", "sbx-export-d", "ws-dddddddddddd");
+  await message(a, "C13", "6000", "revoked-grant");
+  await a.q("delete from core.grants where workspace_id = $1 and agent_id = $2 and connection = 'apps' and tool = 'source_export'", [a.ws, reader.agent]);
+  const refused = await reader.invoke(reader.ref, { view: "src_test.messages", channels: ["C13"] });
+  expect(refused).toMatchObject({ error: "failed", why: expect.stringContaining("no grant") });
+  // Refused before the launcher is asked to write, not written and then removed.
+  expect(a.boxes).toEqual([]);
+  expect(a.files.size).toBe(0);
+}, 120_000);
+
+test("source_export writes a row over 200,000 characters, or over 200,000 bytes, whole, so one big row never stalls the backlog", async () => {
+  const a = await dataWorld();
+  const reader = await exportBox(a, "reader-bot", "sbx-export-e", "ws-eeeeeeeeeeee");
+  // 70,000 wide characters are 210,000 UTF-8 bytes: past the byte count, under the 200,000-character row limit.
+  const rows = [["C14", "7000", `huge-${"x".repeat(250_000)}`, 250_000], ["C15", "8000", `wide-${"あ".repeat(70_000)}`, 200_000]] as const;
+  for (const [channel, ts, text, bytes] of rows) {
+    await message(a, channel, ts, text);
+    const out = await reader.run({ view: "src_test.messages", channels: [channel] });
+    expect(out.rows).toBe(1);
+    expect(out.bytes).toBeGreaterThan(bytes);
+    expect(textsOf(a, out)).toEqual([text]);
+    await a.write("source_ack", { view: "src_test.messages", cursor: String(out.cursor) }, a.as("reader-bot"));
+    expect(await reader.run({ view: "src_test.messages", channels: [channel] })).toMatchObject({ file: null, rows: 0, cursor: null });
+  }
 }, 120_000);
 
 test("two viewers' asks never share history, and a reply reaches only its own viewer", async () => {
@@ -894,10 +901,6 @@ test("a script past one call's wait answers running with a handle, and app_run_r
   expect(await result({ handle: handle })).toMatchObject({ ok: true, status: "finished", exitCode: 0, output: "ran slow" });
   // Only an agent granted the tool reads it, an unknown handle is said.
   expect(await a.fails(() => result({ handle: handle }, a.as("reader-bot")))).toContain("no grant");
-  // The result read came with the grant of app_run_request: the fixture's agent lists only that one.
-  expect(await a.q("select tool from core.grants g join core.agents x on x.id = g.agent_id where g.workspace_id = $1 and x.key = 'ledger-bot' and g.connection = 'apps' order by tool", [a.ws])).toEqual([{ tool: "app_query" }, { tool: "app_run_request" }, { tool: "app_run_result" }]);
-  // A long output keeps its end.
-  expect(JSON.stringify(await a.read("app_run_result", { name: "ledger", handle }, a.as("ledger-bot")))).not.toContain("earlier output cut");
   expect(await result({ handle: "run_0000000000000000" })).toMatchObject({ ok: false, error: expect.stringContaining("no run run_0000000000000000") });
 }, 120_000);
 

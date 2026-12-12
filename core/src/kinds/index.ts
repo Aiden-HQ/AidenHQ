@@ -1,9 +1,9 @@
 import { z } from "zod";
 import { log } from "./log.ts";
 
-export { log, type LogLevel } from "./log.ts";
+export { log } from "./log.ts";
 export { ARMED, CLOSED_TASK, ELIGIBLE_SQL, FAILED, OPEN_TASK, OWED, PARKED, SLOTS, STANDING } from "./sql.ts";
-export { MASK, TRACKED, literalCredential, maskAssignments, maskLog, maskOwnerText, maskValues, maskVendorTokens, secretIn, secretValues } from "./secrets.ts";
+export { MASK, literalCredential, maskAssignments, maskLog, maskOwnerText, maskValues, maskVendorTokens, secretIn, secretValues } from "./secrets.ts";
 
 /**
  * The JSON Schema a tool publishes for its input, generated from its zod type so a union (a discriminated `kind`) lists each
@@ -36,8 +36,8 @@ export const REF_ID = /^[A-Za-z0-9_.#/-]{1,80}$/;
 // The coding tools' connection, served by the core itself (its sandbox), not a module.
 export const CODE = "code";
 
-/** The core's first migration: every file up to core-2026.12.10.1 squashed into one (ADR 0031). The store's runner and the
- * updater's schema read both name it. */
+/** The core's first migration: the files of a stop release squashed into one (ADR 0042); the squash script renames it each time.
+ * The store's runner and the updater's schema read both name it. */
 export const BASELINE_MIGRATION = "0000_baseline.sql";
 
 /** The app boxes an update is holding down: the names the updater stopped, and when it wrote them. The kernel's health tick

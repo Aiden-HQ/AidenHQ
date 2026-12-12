@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { EMBEDDING_MODEL, createModels, createOpenRouter, type Models } from "../../src/models/index.ts";
 import { SearchResult } from "../../src/board/index.ts";
-import { indexTask, queryVector, search, searchTasks, startSearchIndexer, type SearchPorts } from "../../src/search/index.ts";
+import { indexTask, search, searchTasks, startSearchIndexer, type SearchPorts } from "../../src/search/index.ts";
 import { close, comment, createAgent, createTask, reopen } from "../../src/work/index.ts";
 import { AttemptId } from "../../src/kinds/index.ts";
 import { world, type World } from "../fixture.ts";
@@ -57,11 +57,12 @@ async function setup(o: { limits?: { dayUsd: number; monthUsd: number }; embeddi
   const indexer = startSearchIndexer(w.core.store, ports, { backstopMs: 3_600_000 });
   closers.push(() => indexer.close());
   const task = (title: string, body = "") => w.tx((x) => createTask(x, { title, body, assignee: { user: w.ownerId }, by: w.owner, authority: "owner" }));
-  const find = async (q: string, requestId = crypto.randomUUID()) => {
-    const vector = await queryVector(w.core.store, ports, w.ws, q, requestId);
-    return w.core.store.tx((tx) => search(tx, w.ws, q, { limit: 20, vector, model: EMBEDDING_MODEL }));
+  const find = async (q: string, requestId: string = crypto.randomUUID()) => {
+    return searchTasks(w.core.store, ports, w.ws, q, { limit: 20, requestId });
   };
-  return { fake, ports, indexer, task, find };
+  // Whether a query's own embedding was bought and used, under that request id.
+  const embedded = async (q: string, requestId: string) => (await find(q, requestId)).semantic;
+  return { fake, ports, indexer, task, find, embedded };
 }
 
 test("FTS finds a task by a word in a comment", async () => {
@@ -194,8 +195,8 @@ test("a retried embed key bills once", async () => {
   expect(s.fake.requests).toHaveLength(1);
   expect(await w.q("select 1 from core.spend")).toHaveLength(1);
   // A query retried under one request id is embedded and billed once.
-  expect(await queryVector(w.core.store, s.ports, w.ws, "billing", "req-1")).not.toBeNull();
-  expect(await queryVector(w.core.store, s.ports, w.ws, "billing", "req-1")).toBeNull();
+  expect(await s.embedded("billing", "req-1")).toBe(true);
+  expect(await s.embedded("billing", "req-1")).toBe(false);
   expect(s.fake.requests).toHaveLength(2);
   expect((await w.q("select effect_key from core.spend where effect_key like 'embed:q:%'")).map((r) => r.effect_key)).toEqual(["embed:q:req-1"]);
 });
@@ -204,16 +205,16 @@ test("an embedding whose cost is unknown keeps its estimate; one never sent cost
   const s = await setup();
   const spend = async (like: string) => (await w.q("select status, cost_usd::float as cost, reserved_usd::float as reserved from core.spend where effect_key like $1", [like]))[0];
   s.fake.state.refused = true;
-  expect(await queryVector(w.core.store, s.ports, w.ws, "invoice", "unsent")).toBeNull();
+  expect(await s.embedded("invoice", "unsent")).toBe(false);
   expect(await spend("embed:q:unsent")).toMatchObject({ status: "settled", cost: 0 });
   s.fake.state.refused = false;
   // A 5xx with no generation id may have been processed: its estimate stands.
   s.fake.state.fail = true;
-  expect(await queryVector(w.core.store, s.ports, w.ws, "invoice", "ambiguous")).toBeNull();
+  expect(await s.embedded("invoice", "ambiguous")).toBe(false);
   expect(await spend("embed:q:ambiguous")).toMatchObject({ status: "reserved", cost: null });
   s.fake.state.fail = false;
   s.fake.state.charged = true;
-  expect(await queryVector(w.core.store, s.ports, w.ws, "invoice", "charged")).toBeNull();
+  expect(await s.embedded("invoice", "charged")).toBe(false);
   expect(await spend("embed:q:charged")).toMatchObject({ status: "reserved", cost: null });
   s.fake.state.charged = false;
   s.fake.state.bare = true;

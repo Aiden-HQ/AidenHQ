@@ -1,6 +1,6 @@
 import { maskLog } from "./secrets.ts";
 
-export type LogLevel = "debug" | "info" | "warn" | "error";
+type LogLevel = "debug" | "info" | "warn" | "error";
 
 // A field named for a credential is never printed, whatever its value looks like.
 const SECRET_KEY = /token|secret|password|passwd|authorization|api[_-]?key|credential|cookie|private[_-]?key|bearer/i;

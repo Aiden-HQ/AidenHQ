@@ -1,7 +1,6 @@
 import { HISTORY_ALL_DAYS } from "@aidenhq/core-sdk";
 import { expect, test } from "bun:test";
 import { refuse } from "../../src/kinds/index.ts";
-import { backoff } from "../../src/sources/index.ts";
 import { until } from "../until.ts";
 import { MIN, HOUR, DAY, run, account } from "../fixtures/sources-pass.ts";
 test("first connect takes the live cursor, then reads its history window back announcing it as Day 0", () =>
@@ -357,7 +356,7 @@ test("connect, disconnect and reconnect run through the scheduler", () =>
     expect(v.log.filter((l) => l.startsWith("fetch:")).length).toBe(fetches);
   }), 30_000);
 
-test("rate limit honours Retry-After, errors back off to 1 h", () =>
+test("rate limit honours Retry-After, and plain failures in a row back off from the cadence, doubling", () =>
   run({}, async (s, v) => {
     await s.connect();
     await s.idle();
@@ -374,8 +373,27 @@ test("rate limit honours Retry-After, errors back off to 1 h", () =>
     expect(retry.early).toBe(false);
     v.script.push(() => "throw");
     s.w.clock.offsetMs += 2 * HOUR + 2 * MIN;
-    await until("a plain failure", async () => (await s.scope()).fails === 1 && (await s.scope()).live_run === null);
-    expect(backoff(30, 60_000)).toBe(HOUR);
-    expect(backoff(1, 60_000)).toBe(60_000);
-    expect(backoff(3, 60_000, 1000)).toBe(240_000);
+    await s.api.due();
+    // Plain failures in a row back the scope off from its cadence (a minute here), doubling each time, to an hour.
+    const failedAt = async (fails: number) => {
+      await until(`failure ${fails}`, async () => (await s.scope()).fails === fails && (await s.scope()).live_run === null);
+      return new Date((await s.scope()).next_at).getTime() - s.now().getTime();
+    };
+    const within = (wait: number, wantMs: number) => {
+      expect(wait).toBeGreaterThan(wantMs / 2);
+      expect(wait).toBeLessThanOrEqual(wantMs);
+    };
+    within(await failedAt(1), MIN);
+    for (const [fails, wantMs] of [[2, 2 * MIN], [3, 4 * MIN]] as const) {
+      v.script.push(() => "throw");
+      s.w.clock.offsetMs += wantMs;
+      await s.api.due();
+      within(await failedAt(fails), wantMs);
+    }
+    await s.w.q("update core.source_scopes set fails = 29 where scope = 'c1'");
+    v.script.push(() => "throw");
+    s.w.clock.offsetMs += 5 * MIN;
+    await s.api.due();
+    // The cap: an hour, less only the real time between the failure and this read.
+    expect(await failedAt(30)).toBeGreaterThan(HOUR - 2 * MIN);
   }), 30_000);

@@ -7,7 +7,7 @@ import { search } from "../search/index.ts";
 import { WorkspaceId, log as kernelLog } from "../kinds/index.ts";
 import { zoneOr } from "../schedule/index.ts";
 import { createLoop, loadPrompts, PROMPTS_DIR, type Facts } from "../loop/index.ts";
-import { adapterClient, detectSandbox, isolatedRunner, markSignedOut, statusWriter, netPolicy, ownServiceUrl, placeLocal, type AdapterAt, type FetchOpts, type Registry } from "../modhost/index.ts";
+import { adapterClient, detectSandbox, settleUnsplitCaches, isolatedRunner, markSignedOut, statusWriter, netPolicy, ownServiceUrl, placeLocal, type AdapterAt, type FetchOpts, type ModuleHost, type Registry } from "../modhost/index.ts";
 import { providerReadiness } from "../board/index.ts";
 import { activeFromSettings, createChatGPT, EMBEDDING_MODEL, createClaude, createModels, createOpenRouter, keyCheck, launcherClaudeBox, PROVIDER_CONNECTIONS, providerSignin, type ProviderId } from "../models/index.ts";
 import type { SettingsView } from "../settings/index.ts";
@@ -15,6 +15,7 @@ import { catalogsLoaded, configuredModels, hostSources, mountBusy, mountDrain, o
 import { codePart, computersOpts, githubCodeHost, installApps, listedRepos, provisionInstanceRepo, repoSettings, launcherApps, launcherClient, launcherJobs, reviewTargetsFrom, runCanary } from "../code/index.ts";
 import { mountOps, readAgents, startMetrics } from "../ops/index.ts";
 import { MIGRATION_FILE, migrate, openStore, type Store } from "../store/index.ts";
+import type { Writes } from "../writes/index.ts";
 import { drain, markDrain } from "./drain.ts";
 import { createLifecycle, mountLifecycle } from "./open.ts";
 import { checkPinDrift, checkRefusedModules } from "./module-compat.ts";
@@ -124,6 +125,16 @@ async function assertMigrated(databaseUrl: string, dir: URL) {
   } finally {
     await owner.close();
   }
+}
+
+/** The checkpoint's settle (K96): stored state only an older kernel wrote, put in today's shape so the release after the checkpoint can
+ * drop the code that reads the old one. Idempotent; each part is logged when it changed something. It runs while held: every release
+ * a rollback can reach (the stop's `min_from` and later) already reads the shapes it writes. */
+async function settleCheckpoint(writes: Pick<Writes, "releaseParked">, creds: Pick<ModuleHost["credentials"], "restampAll"> | undefined): Promise<void> {
+  const parked = await writes.releaseParked();
+  if (parked) kernelLog("error", "kernel", `released ${parked} runs parked on a delivery`);
+  const restamped = (await creds?.restampAll()) ?? 0;
+  if (restamped) kernelLog("error", "kernel", `restamped ${restamped} saved sign-ins in today's shape`);
 }
 
 /** OpenRouter's own answer to a key: only a rejection (401 or 403) refuses it; an unreachable service passes, so an offline install can finish. */
@@ -260,6 +271,13 @@ export async function runKernel(env: Env): Promise<void> {
   // where an app reaches the caller route.
   // Page renders run the computer image as one-shot jobs on the same launcher.
   const dataDir = env.AIDENHQ_DATA_DIR ?? join(tmpdir(), "aidenhq-data");
+  // The checkpoint's settle (K96), before any module fetch can use the cache. A cache left where it was costs only a fetch again.
+  try {
+    const unsplit = settleUnsplitCaches(libraryFetch(dataDir).cacheDir);
+    if (unsplit) kernelLog("error", "kernel", `moved ${unsplit} module caches from before the trust split to the owned cache`);
+  } catch (err) {
+    kernelLog("error", "kernel", "moving the module caches from before the trust split failed", err);
+  }
   const apps = launcherUrl && launcherKey ? { port: launcherApps({ url: launcherUrl, key: () => readFileSync(launcherKey, "utf8").trim() }), agentsOrgs, dataDir, toolsUrl: "http://gate:3131/apps/v1", jobs: launcherJobs(launcherClient({ url: launcherUrl, key: () => readFileSync(launcherKey, "utf8").trim() })), ...(env.AIDENHQ_COMPUTER_IMAGE ? { renderImage: env.AIDENHQ_COMPUTER_IMAGE } : {}) } : undefined;
   // The install's one GitHub App client: its installation and token caches serve the code host and the connections' `install` account alike.
   // `owner`: the owner's own GitHub sign-in (the github connection's default account), once the module host is up: the credential where the App is not installed.
@@ -381,6 +399,10 @@ export async function runKernel(env: Env): Promise<void> {
   }
   const host = core.modules;
   boot.lap("parts");
+  // The checkpoint's settle (K96), before the release reports prepared: an update onto it never ends good without it, so no
+  // later hop (the kernel's, the operator's CLI or a hosted rollout) can start from an unsettled host. A failure fails the start.
+  await settleCheckpoint(core.writes, host?.credentials);
+  boot.lap("checkpoint settle");
   lifecycle.markPrepared();
   kernelLog("error", "lifecycle", `kernel ${release}: prepared${lifecycle.isOpen() ? ", open" : ", held until reopened"}`);
   kernelLog("error", "kernel", `boot stages, ${boot.summary()}`);

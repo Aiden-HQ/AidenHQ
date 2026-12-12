@@ -98,6 +98,20 @@ test("a sign-in started before the upgrade completes while its folded binding st
   expect(await s.status("sgn-use")).toEqual({ status: "connected", problem: null });
 });
 
+test("the checkpoint's settle restamps a token saved under the folded borrower hash, once", async () => {
+  const s = await setup();
+  await s.connect("sgn-lend");
+  const file = tokenFile(s.w, "sgn-lend", "default");
+  const token = JSON.parse(readFileSync(file, "utf8"));
+  const folded = createHash("sha256").update(JSON.stringify([token.tenant ?? "", [["sgn-use", `${s.v.base}/api`, ""]]])).digest("hex");
+  writeFileSync(file, JSON.stringify({ ...token, tenant: folded, borrowers: undefined }));
+  expect(await s.w.host.credentials.restampAll()).toBe(1);
+  expect(JSON.parse(readFileSync(file, "utf8"))).toMatchObject({ borrowers: s.w.host.credentials.binding("sgn-lend").borrowers });
+  expect(JSON.parse(readFileSync(file, "utf8")).tenant).toBeUndefined();
+  expect(await s.w.host.credentials.restampAll()).toBe(0);
+  expect(await s.w.host.credentials.get("sgn-use")).toMatchObject({ account: "default" });
+});
+
 test("a token saved under the folded borrower hash is restamped to the current shape when it is read", async () => {
   const s = await setup();
   await s.connect("sgn-lend");

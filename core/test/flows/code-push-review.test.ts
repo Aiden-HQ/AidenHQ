@@ -3,7 +3,8 @@ import { mkdir } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { AttemptId } from "../../src/kinds/index.ts";
 
-import { createTask, grant } from "../../src/work/index.ts";
+import { createTask } from "../../src/work/index.ts";
+import { grant } from "../grant.ts";
 import { boxRig, closeLive, engineer, git, pushed, run, runCleanup, said, tip, type Box } from "./code-push-kit.ts";
 
 // The code connection's writes through the write record, on real Postgres and real git, the remotes local bare repos (the

@@ -9,7 +9,7 @@ import { connectionRoutes, isRefusal, refusalBody, statusOf, type ConnectionDecl
 import type { UserId } from "../../src/kinds/index.ts";
 import { adapterClient, type AdapterCall, type AdapterClient } from "../../src/modhost/index.ts";
 import { AgentId, AttemptId, TaskId } from "../../src/kinds/index.ts";
-import { grant } from "../../src/work/index.ts";
+import { grant } from "../grant.ts";
 import { accountsSynced, hostWorld } from "../modhost-world.ts";
 import { sharedWorld } from "../shared-world.ts";
 import { until } from "../until.ts";

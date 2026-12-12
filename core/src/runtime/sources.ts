@@ -60,7 +60,7 @@ export function workerSourceCalls(host: ModuleHost): SourceCalls {
 // Every source a loaded module declares, read through its `decl` op (untrusted: `applySchema` validates it) and applied.
 type SourceEntry = Parameters<typeof loadedSource>[1];
 /** What reading declarations needs of the module host. */
-export type DeclHost = {
+type DeclHost = {
   registry: { modules: ReadonlyMap<string, { name: string; manifest: { sources?: Record<string, SourceEntry> | undefined } }> };
   workers: { invoke: ModuleHost["workers"]["invoke"] };
 };

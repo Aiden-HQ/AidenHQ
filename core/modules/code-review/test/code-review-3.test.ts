@@ -400,3 +400,15 @@ test("a retarget's pending status is handed over before the work pass reads the 
 
 
 
+
+test("a setting file naming the retired codex-native engine reviews as codex, shows a notice once, and saves and edits as codex", async () => {
+  const old = { engine: "codex-native", model: "~openai/gpt-terra-latest", effort: "medium", mandatory: true };
+  h = await fresh({ code_review: { repos: [{ repo: REPO, rules: [{ tier: "standard" }], by_tier: { standard: { on_open: [old], on_push: [], push_rounds: 0 } } }] } }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
+  const ov = (await tool(h, "code_review_overview", {}, "owner")) as { ok: { notices: string[]; repos: { setting: { by_tier: { standard: { on_open: { engine: string }[] } } } }[] } };
+  expect(ov.ok.notices).toHaveLength(1);
+  expect(ov.ok.repos[0]!.setting.by_tier.standard.on_open[0]!.engine).toBe("codex");
+  const p = (await tool(h, "code_review_propose", { watch: [{ repo: REPO, drafts: true }] }, "owner")) as { ok: { _aidenhq: { settings_change: { value: { repos: { by_tier: { standard: { on_open: { engine: string }[] } } }[] } }[] } } };
+  expect(p.ok._aidenhq.settings_change[0]!.value.repos[0]!.by_tier.standard.on_open[0]!.engine).toBe("codex");
+  expect(await deliver(h, event("pull_request.opened", A))).toHaveLength(1);
+  expect(await rows(h, `select engine from ${T}.runs`)).toEqual([{ engine: "codex" }]);
+});

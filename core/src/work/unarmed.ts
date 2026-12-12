@@ -106,7 +106,7 @@ const filedAndRan = async (w: W, e: Episode): Promise<Authority[]> => {
  * module-wait question runs between two transactions, never inside one; the second re-reads under the task lock, so a task that
  * got work, a wait or a close in between is left alone. Answers how many were reported.
  */
-export async function checkUnarmed(store: Pick<Store, "tx">, deps: WorkDeps, ws: WorkspaceId, task: TaskId | null): Promise<number> {
+async function checkUnarmed(store: Pick<Store, "tx">, deps: WorkDeps, ws: WorkspaceId, task: TaskId | null): Promise<number> {
   const found = await store.tx((tx) => candidates(tx, ws, task));
   let reported = 0;
   for (const c of found) {

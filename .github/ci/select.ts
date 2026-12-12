@@ -62,7 +62,7 @@ export const tierFor = (map: AreaMap, tier: string, files: string[] | null) =>
 // store (every world stands on them), what is no import but every test reads (migrations, prompts, fixtures, the module bundle
 // lists, a non-TypeScript file under core/src), the SDK workspace package (Bun's graph does not follow it), and the package files.
 // A module's own directory also runs its tests and the flows that load it, which the graph cannot see (manifests, handbooks).
-const CORE_ALL = [/^core\/src\/(kinds|store)\//, /^core\/src\/.*(?<!\.tsx?)$/, /^core\/(sdk|migrations|prompts|test\/fixtures)\//, /^core\/(package\.json|bun\.lock|bunfig\.toml|tsconfig\.json|compose\.dev\.yaml)$/, /^core\/modules\/[^/]+$/];
+const CORE_ALL = [/^core\/src\/(kinds|store)\//, /^core\/src\/.*(?<!\.tsx?)$/, /^core\/(sdk|migrations|prompts|test\/fixtures)\//, /^core\/(package\.json|bun\.lock|bunfig\.toml|test\/preload\.ts|tsconfig\.json|compose\.dev\.yaml)$/, /^core\/modules\/[^/]+$/];
 // Not core's flow tests: the Board web (its own suite), the tiers' tests, the image and release pins, docs.
 const CORE_NONE = [/^core\/web\//, /^core\/test\/(sandbox|image|restart|bench)\//, /^core\/image\//, /^core\/(Dockerfile[^/]*|release-pins\.json)$/];
 const coreFile = (f: string) => f.startsWith("core/") && !CORE_NONE.some((r) => r.test(f)) && (!f.endsWith(".md") || runtimeMarkdown(f));

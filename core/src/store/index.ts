@@ -157,11 +157,14 @@ export async function loginPool(databaseUrl: string, user: string, password: str
   return pool;
 }
 
-/** A migration file: `NNNN_name.sql` (in the product only `0000_baseline.sql`) or `YYYYMMDDHHMM_name.sql`, a UTC timestamp.
+/** A migration file: `NNNN_name.sql` (in the product only the baseline) or `YYYYMMDDHHMM_name.sql`, a UTC timestamp.
  * Both sort by full file name, the numbered ones first. */
 export const MIGRATION_FILE = /^(\d{4}|\d{12})_.+\.sql$/;
 
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
+// A squash's baseline names the ledger it replaces on its first line: the sha256 of the replaced files' sorted `name sha256\n`
+// lines, and the release whose migrator a host below them updates through first.
+const REPLACES = /^-- replaces: ([0-9a-f]{64}) through (\S+)\n/;
 
 // Order and edit refusal [R:core.migration-order]. One run holds one advisory lock and one transaction, so a second
 // runner waits and then finds everything applied, and a failed file leaves nothing half-applied.
@@ -182,9 +185,19 @@ export async function migrate(store: Store, dir: URL): Promise<{ applied: string
     const rows = await tx.query<{ name: string; sha256: string }>("select name, sha256 from core_meta.migrations");
     const done = new Map(rows.rows.map((r) => [r.name, r.sha256]));
     const names = new Set(files);
-    // A ledger from before the baseline (ADR 0031): only core-2026.12.10.22's migrator still converts it.
-    if (names.has(BASELINE_MIGRATION) && done.size > 0 && !done.has(BASELINE_MIGRATION)) {
-      throw new Error("this database's migrations are from before the baseline: update through core-2026.12.10.22 first");
+    const baseline = read.find((m) => m.name === BASELINE_MIGRATION);
+    if (baseline && done.size > 0 && !done.has(baseline.name)) {
+      // A ledger from before a squash (ADR 0042): the rows no file names any more must be exactly the files the baseline
+      // replaced, and then the baseline is recorded in their place, not applied. Rows of files after the squash stay.
+      const replaces = REPLACES.exec(baseline.sql);
+      const gone = [...done.keys()].filter((n) => !names.has(n)).sort();
+      if (!replaces || sha256(gone.map((n) => `${n} ${done.get(n)}\n`).join("")) !== replaces[1]) {
+        throw new Error(`this database's migrations are from before the baseline: update through ${replaces?.[2] ?? "core-2026.12.10.22"} first`);
+      }
+      await tx.query("delete from core_meta.migrations where name = any($1)", [gone]);
+      await tx.query("insert into core_meta.migrations (name, sha256) values ($1, $2)", [baseline.name, baseline.sha256]);
+      for (const n of gone) done.delete(n);
+      done.set(baseline.name, baseline.sha256);
     }
     for (const name of done.keys()) if (!names.has(name)) throw new Error(`applied migration ${name} has no file`);
     const pending = [];

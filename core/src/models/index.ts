@@ -27,20 +27,18 @@ import {
   type TurnRequest,
 } from "./types.ts";
 
-export { buildRequest } from "./request.ts";
-export { createOpenRouter, OPENROUTER, OPENROUTER_KEY, OPENROUTER_PICKS, OPENROUTER_WEB_SEARCH_TOKENS, OPENROUTER_WEB_SEARCH_USD, servedBy, ZDR_ROUTING } from "./providers/openrouter.ts";
+export { createOpenRouter, OPENROUTER, OPENROUTER_WEB_SEARCH_TOKENS, OPENROUTER_WEB_SEARCH_USD, servedBy, ZDR_ROUTING } from "./providers/openrouter.ts";
 export { createChatGPT } from "./providers/chatgpt.ts";
 export { keyCheck, type ProviderSignin } from "./check.ts";
 export { providerSignin } from "./signin.ts";
 
-export { createClaude, CLAUDE_PICKS, kindOf as claudeErrorKind } from "./providers/claude.ts";
+export { createClaude, kindOf as claudeErrorKind } from "./providers/claude.ts";
 export { launcherClaudeBox } from "./providers/claude-box.ts";
 export { activeFromSettings, ModelPicksSetting } from "./live.ts";
-export { MAX_OUTPUT, type CatalogStore } from "./prices.ts";
 export { backoffMs, deadlines, disposition, judged, ranNothing, retryable, retryAfterMs, type Disposition } from "./outcome.ts";
 export { GENERATION } from "./stream.ts";
 export { AgentModels, ModelError, ModelErrorKind, PROVIDER_CONNECTIONS, PROVIDER_IDS, ProviderIdSchema, ROLES, Turn } from "./types.ts";
-export type { CallRecord, CatalogModel, Classified, GenerationRecord, Item, ModelPick, Picks, Provider, ProviderId, Receipt, Role, TurnRequest } from "./types.ts";
+export type { CallRecord, CatalogModel, Classified, ModelPick, Provider, ProviderId, Receipt, Role, TurnRequest } from "./types.ts";
 import { errText } from "../kinds/index.ts";
 
 /** The deadlines of a call: its first output within this of the start, then each parsed event within `STREAM_IDLE_MS` of the last. */

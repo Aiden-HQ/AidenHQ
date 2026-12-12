@@ -13,11 +13,8 @@ import { mountAppRequests } from "./app-requests.ts";
 import { bindAppDataHostFns, gateDoor, type AppDoor, type ExportAuthority, type WorkspaceFiles } from "./apps-data.ts";
 import { bindAppHostFns, retireApps, type AppsHost } from "./apps.ts";
 
-export { confinement, Decl as AppDecl, retireApps, runOf, type AppImages } from "./apps.ts";
+export { runOf, type AppImages } from "./apps.ts";
 export { appImages, BuildFailed, joinedPulls, launcherBuilds, type Pulls, type AppImage, type AppSource } from "./app-images.ts";
-export { CANARY_DISCOVERY, CANARY_SCRIPT } from "./canary.ts";
-export { authorize, checkRead, parseRoute, plainPath, type ApiDecl } from "./app-api.ts";
-export { type AppDoor } from "./apps-data.ts";
 
 export { identityProbes, judgeIdentity } from "./app-identity.ts";
 

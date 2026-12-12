@@ -45,7 +45,7 @@ const WAITING_SCAN = 50_000;
 const age = (t: Date, now: Date) => now.getTime() - t.getTime();
 
 /** An error's text with its ids, hashes, task names and numbers folded (an HTTP status kept), so the same failure groups. */
-export const normalizeError = (e: string): string =>
+const normalizeError = (e: string): string =>
   e.toLowerCase().replace(/[0-9a-f]{8}-[0-9a-f-]{27}|\b[0-9a-f]{7,}\b|[a-z]{2,5}-\d+|\d+/g, (m) => (/^[1-5]\d\d$/.test(m) ? m : "#")).replace(/\s+/g, " ").trim().slice(0, 160);
 
 const Ended = z.object({ number: z.coerce.number(), agent: z.string(), why: z.string().nullable(), ended_at: z.date() });
@@ -310,7 +310,7 @@ function sharedFailures(rows: z.infer<typeof Ended>[]) {
 }
 
 /** The newest run of three or more failed runs of one task that ended the same way within 30 minutes of each other, the newest within the last hour. */
-export function repeatedFailures(rows: z.infer<typeof Ended>[], now: Date) {
+function repeatedFailures(rows: z.infer<typeof Ended>[], now: Date) {
   const by = new Map<string, z.infer<typeof Ended>[]>();
   for (const r of rows) by.set(`${r.number}\u0000${r.why ?? ""}`, [...(by.get(`${r.number}\u0000${r.why ?? ""}`) ?? []), r]);
   const out: { task: number; agent: string; ending: string; runs: number; since: Date }[] = [];
@@ -325,7 +325,7 @@ export function repeatedFailures(rows: z.infer<typeof Ended>[], now: Date) {
 }
 
 /** A task whose latest runs alternate between exactly two agents, 5 or more of them in 12 hours. */
-export function pingPong(rows: z.infer<typeof Started>[]) {
+function pingPong(rows: z.infer<typeof Started>[]) {
   const by = new Map<number, z.infer<typeof Started>[]>();
   for (const r of rows) by.set(r.number, [...(by.get(r.number) ?? []), r]);
   const out: { task: number; agents: string[]; runs: number; since: Date }[] = [];
@@ -343,7 +343,7 @@ export function pingPong(rows: z.infer<typeof Started>[]) {
 
 /** Tasks blocked on each other in a ring: each strongly connected group of 2 or more (Tarjan's algorithm, linear in the edges),
  * its tasks in order. */
-export function blockedCycles(edges: { task: number; blocker: number }[]) {
+function blockedCycles(edges: { task: number; blocker: number }[]) {
   const on = new Map<number, number[]>();
   for (const e of edges) on.set(e.task, [...(on.get(e.task) ?? []), e.blocker]);
   const index = new Map<number, number>();
@@ -393,7 +393,7 @@ export function blockedCycles(edges: { task: number; blocker: number }[]) {
 }
 
 /** A day's billed spend above 2x the average of the 7 priced days before it, once at least 3 exist; yesterday and today (UTC) are both checked, and the worst day is the one listed. */
-export function spendSpike(byDay: Map<string, number>, now: Date) {
+function spendSpike(byDay: Map<string, number>, now: Date) {
   const dayOf = (ms: number) => new Date(ms).toISOString().slice(0, 10);
   const addDays = (day: string, n: number) => dayOf(Date.parse(`${day}T00:00:00Z`) + n * DAY);
   const today = dayOf(now.getTime());

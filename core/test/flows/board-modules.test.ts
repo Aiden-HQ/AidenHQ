@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { isRefusal, moduleRoutes, refusalBody, statusOf, type LibraryPort, type Route } from "../../src/board/index.ts";
 import { InputError } from "../../src/board/index.ts";
-import { catalogue, fetchLocal, fetchThirdParty, libraryListings, listedAt, marketplacesOf, pinnedRoots, suggestions, type FetchOpts, type ModuleDirs, type Registry, type Run } from "../../src/modhost/index.ts";
+import { catalogue, settleUnsplitCaches, fetchLocal, fetchThirdParty, libraryListings, listedAt, marketplacesOf, pinnedRoots, suggestions, type FetchOpts, type ModuleDirs, type Registry, type Run } from "../../src/modhost/index.ts";
 import type { ModuleFacts, SettingsPorts } from "../../src/settings/index.ts";
 import type { ToolResult } from "../../src/writes/index.ts";
 import { world } from "../fixture.ts";
@@ -614,6 +614,20 @@ test("an owned fetch reuses the git cache an install made before the trust split
   expect(await fetchThirdParty({ ...w.fetch, run: offline }, w.root, "probe", { url, path: "", sha, owned: true })).toMatchObject({ dir: expect.any(String) });
   expect(existsSync(legacy)).toBe(false);
   expect(existsSync(join(w.fetch.cacheDir, "git", "owned", `${key}.git`))).toBe(true);
+});
+
+test("the checkpoint's settle moves a git cache from before the trust split to the owned cache, never the public one", async () => {
+  const w = await modulesWorld();
+  const git = join(w.fetch.cacheDir, "git");
+  for (const d of ["0123456789abcdef.git", "fedcba9876543210.git", "owned/fedcba9876543210.git", "public/0123456789abcdef.git"]) mkdirSync(join(git, d), { recursive: true });
+  for (const d of ["0123456789abcdef.git", "owned/fedcba9876543210.git"]) writeFileSync(join(git, d, "HEAD"), d);
+  expect(settleUnsplitCaches(w.fetch.cacheDir)).toBe(2);
+  expect(readdirSync(git).sort()).toEqual(["owned", "public"]);
+  // The one the owned cache lacked moved there; one it already held stays as it was.
+  expect(readFileSync(join(git, "owned", "0123456789abcdef.git", "HEAD"), "utf8")).toBe("0123456789abcdef.git");
+  expect(readFileSync(join(git, "owned", "fedcba9876543210.git", "HEAD"), "utf8")).toBe("owned/fedcba9876543210.git");
+  expect(existsSync(join(git, "public", "0123456789abcdef.git", "HEAD"))).toBe(false);
+  expect(settleUnsplitCaches(w.fetch.cacheDir)).toBe(0);
 });
 
 test("an unowned pin keeps loading from a tree installed before the trust split", async () => {

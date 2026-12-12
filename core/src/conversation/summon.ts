@@ -731,7 +731,7 @@ const byEntry = (by: Record<string, string> | undefined, own: string | undefined
 // The reaction a conversation takes.
 const reactFor = (summon: Summon, entry: string | undefined): string | undefined => byEntry(summon.by_entry, summon.react, entry);
 // The signed write that answers in a conversation, as `<connection>.<tool>` resolved against the source's connection.
-export const replyFor = (connection: string, summon: Summon, entry: string | undefined): { connection: string; tool: string } | undefined => {
+const replyFor = (connection: string, summon: Summon, entry: string | undefined): { connection: string; tool: string } | undefined => {
   const reply = byEntry(summon.reply_by_entry, summon.reply, entry);
   return reply === undefined ? undefined : reactTarget(connection, reply);
 };

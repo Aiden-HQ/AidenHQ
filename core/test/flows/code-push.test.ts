@@ -3,7 +3,7 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 
-import { publishParts, type CodeHost } from "../../src/sandbox/index.ts";
+import { type CodeHost } from "../../src/sandbox/index.ts";
 import { boxRig, closeLive, engineer, executor, git, live, pushed, run, runCleanup, said, tip, type Box } from "./code-push-kit.ts";
 
 // The code connection's writes through the write record, on real Postgres and real git, the remotes local bare repos (the
@@ -88,34 +88,41 @@ test("publish rules refuse what legacy refuses", async () => {
   expect(await tip(r, "agent/9999/topic")).toBeNull();
   expect(await tip(r, "main")).toBe(r.base);
   expect(await pushed(r.x)).toHaveLength(0);
-  // The table cases, the push rows.
-  const s = { agentsOrgs: ["acme-agents", "local"], productRepo: "acme/aidenhq", instanceRepo: "local/aidenhq-instance", requester: { platform: false }, namespace: "7" };
-  const b = (branch: string, extra: object = {}, repo = s.productRepo) => ({ repo, branch, defaultBranch: "main", files: ["src/a.ts"], ...extra });
-  const rules = (x: ReturnType<typeof b>, st = s) => publishParts(x, st).map((q) => [q.tier, q.rule]);
-  expect(rules(b("fix/x"))).toEqual([[2, "branch-namespace"]]);
-  expect(rules(b("agent/8/fix"))).toEqual([[2, "branch-namespace"]]);
-  expect(rules(b("agent/7/fix", {}, "other/lib"))).toEqual([[0, "outside-push"]]);
-  expect(rules(b("fix/x"), { ...s, requester: { platform: true } })).toEqual([[0, "product-push-branch"]]);
-  expect(rules(b("agent/8/fix", { handoff: true }))).toEqual([[0, "handoff-push"]]);
-  expect(rules(b("agent/8/fix", { adopted: true }))).toEqual([[0, "adopted-push"]]);
-  expect(rules(b("main", { adopted: true }))).toEqual([[2, "product-default-branch"]]);
-  expect(rules(b("ship-pr-1891"))).toEqual([[2, "ship-scratch-branch"]]);
-  const head = "a".repeat(40);
-  const ship = { number: 9, generation: 1, expected: head, head, branch: "ship-pr-9", headRef: "ship-pr-9", current: 1 };
-  expect(rules(b("ship-pr-9", { ship }))).toEqual([[0, "product-push-branch"]]);
-  expect(rules(b("ship-pr-9", { ship: { ...ship, current: null } }))).toEqual([[2, "ship-generation"]]);
-  // A fix filed on the PR pushes; any hold Ship states (fork hand-off, stopped, paused) refuses: one decision, no exceptions.
-  const filed = { ...ship, task: "t1", filedOn: ["t1"] };
-  expect(rules(b("ship-pr-9", { ship: filed }))).toEqual([[0, "product-push-branch"]]);
-  expect(rules(b("ship-pr-9", { ship: { ...filed, hold: { kind: "fork", reason: "it needs a new hand-off" } } }))).toEqual([[2, "ship-generation"]]);
-  expect(rules(b("ship-pr-9", { ship: { ...ship, hold: { kind: "stopped" } } }))).toEqual([[2, "ship-generation"]]);
-  expect(rules(b("ship-pr-9", { ship: { ...ship, hold: { kind: "paused" } } }))).toEqual([[2, "ship-generation"]]);
-  expect(rules(b("ship-pr-9", { ship: { ...filed, head: "b".repeat(40) } }))).toEqual([[2, "ship-head-moved"]]);
-  expect(rules(b("ship-pr-9", { ship: { ...filed, headRepo: null } }))).toEqual([[2, "ship-fork"]]);
-  expect(rules(b("ship-pr-9", { ship: { ...filed, task: "t1", filedOn: [] } }))).toEqual([[2, "ship-scope"]]);
-  expect(rules(b("main", {}, "acme-agents/app"))).toEqual([[1, "default-branch"]]);
-  expect(rules(b("feat", { files: ["src/a.ts", ".github/workflows/ci.yml"] }, "acme-agents/app"))).toEqual([[0, "agents-org-branch"], [1, "github-dir"]]);
 }, 60_000);
+
+// The publish rules over who owns the branch (legacy plan.test.ts): each row is a rig, a branch the run uploaded with the facts the
+// code host states for it, and the answer its `code.publish` gets: ok, the refusing rule, or `needs_review` for a reviewed part.
+const ship = (over: object = {}) => ({ number: 9, generation: 1, current: 1, ...over });
+type Row = { title: string; rig?: { productRepo?: string; agentsOrgs?: string[]; platform?: boolean }; branch: (n: number) => string; files?: Record<string, string>; facts?: (head: string, branch: string, task: string) => object; said: string };
+const rules: Row[] = [
+  { title: "the product repo takes only a task's own branch", rig: { productRepo: "local/demo" }, branch: (n) => `agent/${n}/fix`, said: "ok" },
+  { title: "the product repo refuses another task's branch", rig: { productRepo: "local/demo" }, branch: () => "agent/9999/fix", said: "branch-namespace" },
+  { title: "the product repo refuses its default branch", rig: { productRepo: "local/demo" }, branch: () => "main", said: "product-default-branch" },
+  { title: "a platform requester pushes any branch of the product repo", rig: { productRepo: "local/demo", platform: true }, branch: () => "fix/x", said: "ok" },
+  { title: "a handed-off PR's branch pushes", rig: { productRepo: "local/demo" }, branch: () => "agent/9999/fix", facts: () => ({ handoff: true }), said: "ok" },
+  { title: "a PR the task took over pushes", rig: { productRepo: "local/demo" }, branch: () => "agent/9999/fix", facts: () => ({ adopted: true }), said: "ok" },
+  { title: "Ship's scratch branch is never published", rig: { productRepo: "local/demo" }, branch: () => "ship-pr-1891", said: "ship-scratch-branch" },
+  { title: "an adopted PR's branch at the expected head pushes", rig: { productRepo: "local/demo" }, branch: (n) => `agent/${n}/fix`, facts: (head, branch) => ({ ship: ship({ expected: head, head, branch, headRef: branch }) }), said: "ok" },
+  { title: "an adopted PR whose head moved is read again", rig: { productRepo: "local/demo" }, branch: (n) => `agent/${n}/fix`, facts: (_h, branch) => ({ ship: ship({ expected: "a".repeat(40), head: "b".repeat(40), branch, headRef: branch }) }), said: "ship-head-moved" },
+  { title: "an adopted PR whose head is in a fork is held", rig: { productRepo: "local/demo" }, branch: (n) => `agent/${n}/fix`, facts: (head, branch) => ({ ship: ship({ expected: head, head, branch, headRef: branch, headRepo: null }) }), said: "ship-fork" },
+  { title: "only the fix tasks Ship filed change an adopted PR", rig: { productRepo: "local/demo" }, branch: (n) => `agent/${n}/fix`, facts: (head, branch, task) => ({ ship: ship({ expected: head, head, branch, headRef: branch, task, filedOn: [] }) }), said: "ship-scope" },
+  { title: "an agents-org repo takes a branch", rig: { agentsOrgs: ["local"] }, branch: (n) => `agent/${n}/fix`, said: "ok" },
+  { title: "an agents-org repo's default branch goes to review", rig: { agentsOrgs: ["local"] }, branch: () => "main", said: "needs_review" },
+  { title: "a change under .github/ goes to review", rig: { agentsOrgs: ["local"] }, branch: (n) => `agent/${n}/ci`, files: { ".github/workflows/ci.yml": "on: push\n" }, said: "needs_review" },
+];
+for (const row of rules) {
+  test(`publish rules: ${row.title}`, async () => {
+    let facts: Row["facts"];
+    const r = await boxRig({ ...row.rig, facts: { facts: async (_repo, branch, task) => facts?.(heads.get(branch) ?? "", branch, task) ?? {} } });
+    const heads = new Map<string, string>();
+    const p = await engineer(r);
+    const branch = row.branch(p.number);
+    facts = row.facts;
+    heads.set(branch, await p.upload({ branch, ...(row.files ? { files: row.files } : {}) }));
+    await p.push({ name: "p", branch });
+    expect(said(p.got.get("p"))).toBe(row.said);
+  }, 60_000);
+}
 
 test("an open PR inside the namespace needs a verified owner", async () => {
   const pulls = (local: CodeHost): CodeHost => ({ ...local, openPulls: async () => [{ number: 5, repo: "local/demo" }] });

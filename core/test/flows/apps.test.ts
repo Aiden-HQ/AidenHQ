@@ -212,6 +212,8 @@ test("the apps schema refuses what a manifest may not declare", () => {
     "apps.dash.isolation is not open to third-party modules: their code runs in the sandboxed tier, so remove it",
     "apps.dash.owner: a third-party app's owner is one of its own module's agents, and bot is not: declare it under agents",
   ]);
+  // A third-party module's app adds no capability: the manifest refuses it before any launcher start.
+  expect(errors([{ ...app, caps: ["NET_ADMIN"] }], "third-party")[0]).toContain("apps.dash.caps is not open to third-party modules");
   expect(errors([{ ...app, sources: ["github"] }])).toEqual(["apps.0.sources: sources are read through the app's own database login: set database: warehouse"]);
   expect(errors([app, app])).toEqual(["apps: apps declares dash twice"]);
   expect(errors([{ ...app, api: { callers: ["bot"], paths: ["/api"] } }])).toEqual(["apps.0.api: api needs health.url: its origin is where agents' calls go"]);
