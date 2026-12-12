@@ -1,9 +1,12 @@
 import { connect } from "node:net";
 import { z } from "zod";
+import { HostFns } from "./host-fns.ts";
 import type { HostApi, ModuleDef } from "./module.ts";
 import { NeedsAuthorization, retryAtOf } from "./source-module.ts";
 import { isRefused } from "./util.ts";
 import { encode, ERR, HOOKS, KernelNotice, KernelRequest, lineReader, MAX_LINE, opParts, parseJson, Response, type CallId, type Invoke } from "./protocol.ts";
+
+const RESULTS: ReadonlyMap<string, z.ZodType> = new Map(Object.entries(HostFns).map(([name, f]) => [name, f.result]));
 
 export type LoadedModule = { name: string; def: ModuleDef } | { name: string; failed: string };
 
@@ -140,7 +143,12 @@ export async function runWorker(socketPath: string, cap: string, modules: Loaded
       notify: async (text, o) => void (await h("notify", { text, ...o })),
       tools: { call: (connection, tool, args) => h("tools.call", { connection, tool, args }) },
       services: { call: async (service, req) => Fetched.parse(await h("services.call", { service, ...req })) },
-      host: h,
+      // as: one implementation of both overloads; a listed function's answer is parsed here, once, by its own result schema.
+      host: (async (fn: string, args: unknown) => {
+        const out = await h(fn, args);
+        const result = RESULTS.get(fn);
+        return result ? result.parse(out) : out;
+      }) as HostApi["host"],
     };
   };
 

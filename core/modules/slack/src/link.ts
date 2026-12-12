@@ -1,6 +1,7 @@
 import { backoff, sourceGap, z, type HostApi } from "@aidenhq/core-sdk";
 import { deliveryFailed, deliveryStored } from "./health.ts";
 import { isObj, retryAfterMs, str } from "./map.ts";
+import { feedGap } from "./live.ts";
 import { pinsScope } from "./source.ts";
 
 // One Socket Mode connection kept up for as long as it is wanted: ask Slack for an address, connect, store each envelope through
@@ -38,6 +39,11 @@ const channelOf = (payload: unknown): string | undefined => {
   const ev = isObj(body.event) ? body.event : {};
   if (str(ev.type)?.startsWith("reaction_") && str(body.team_id)) return pinsScope(String(body.team_id));
   return str(ev.channel) ?? str(isObj(ev.item) ? ev.item.channel : undefined);
+};
+
+// A conversation the live feed delivered into: one a later gap in the feed owes (src/live.ts `feedGap`).
+const seen = async (ctx: HostApi, scope: string | undefined) => {
+  if (scope) await ctx.db.query("insert into mod_slack.feed_seen (scope) values ($1) on conflict (scope) do update set at = now()", [scope]);
 };
 
 export const errText = (err: unknown) => (err instanceof Error ? err.message : String(err)).slice(0, 300);
@@ -165,6 +171,7 @@ export async function connectLoop(ctx: HostApi, signal: AbortSignal, link: Link)
       }
       if (z.object({ committed: z.literal(true) }).safeParse(answer).success) {
         await deliveryStored(ctx, link.name).catch(() => undefined);
+        await seen(ctx, channelOf(payload)).catch((err: unknown) => console.error(`slack: a delivery's conversation (${link.name}) was not noted`, errText(err)));
         return true;
       }
       // A payload for another workspace's installation is never ours: acking it ends Slack's retries.
@@ -174,7 +181,7 @@ export async function connectLoop(ctx: HostApi, signal: AbortSignal, link: Link)
       await deliveryFailed(ctx, link.name, why || "no reason given").catch(() => undefined);
       // Slack retries it a few times and then drops it: the conversation is owed, so a poll reads it back whatever happens.
       const channel = channelOf(payload);
-      await sourceGap(ctx, channel ? { scopes: [channel] } : {}).catch((err: unknown) => console.error(`slack: the gap of a delivery (${link.name}) was not recorded`, errText(err)));
+      await (channel ? sourceGap(ctx, { scopes: [channel] }) : feedGap(ctx)).catch((err: unknown) => console.error(`slack: the gap of a delivery (${link.name}) was not recorded`, errText(err)));
       return false;
     };
 
@@ -209,8 +216,8 @@ export async function connectLoop(ctx: HostApi, signal: AbortSignal, link: Link)
             rejected = "the app this connection is for was not proven";
             return ended(rejected);
           }
-          // Nothing arrived while it was down: owed from the kernel's own coverage, so a quiet reconnect reads back nothing new.
-          if (!(smooth && Date.now() - endedAt < SMOOTH_MS)) await sourceGap(ctx).catch((err: unknown) => console.error(`slack: the gap of a reconnect (${link.name}) was not recorded`, errText(err)));
+          // What may have arrived while it was down is owed from the kernel's own coverage, so a quiet reconnect reads back nothing new.
+          if (!(smooth && Date.now() - endedAt < SMOOTH_MS)) await feedGap(ctx).catch((err: unknown) => console.error(`slack: the gap of a reconnect (${link.name}) was not recorded`, errText(err)));
         });
         return;
       }

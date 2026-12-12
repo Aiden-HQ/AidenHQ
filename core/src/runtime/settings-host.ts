@@ -1,4 +1,4 @@
-import { opParts } from "@aidenhq/core-sdk";
+import { HostFns, opParts } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import type { WorkspaceId } from "../kinds/index.ts";
 import { ceilingOf, HostRefused, pasteableSecrets, serviceSettings, type LoadedModule, type ModuleHost } from "../modhost/index.ts";
@@ -13,9 +13,9 @@ const TIME_CORE: readonly string[] = ["timezone", "time_format"];
 // Who the owner is: an official or local module's, never a third-party one's.
 const OWNER_CORE: readonly string[] = ["owner_name", "owner_email", "agent_signature"];
 
-const Read = z.strictObject({ keys: z.array(z.string().min(1)).max(100) });
+const Read = HostFns["settings.read"].args;
 // `base`: the revision the tool computed its value from, so a change made since is refused rather than overwritten.
-const Save = z.strictObject({ changes: z.array(z.strictObject({ key: z.string().min(1), value: z.unknown(), base: z.number().int().min(0).optional() })).min(1).max(50) });
+const Save = HostFns["settings.save"].args;
 
 
 function factsOf(m: LoadedModule): ModuleFacts {

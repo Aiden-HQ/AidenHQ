@@ -354,6 +354,16 @@ export async function scopes(env: Env) {
   return out;
 }
 
+// What a gap in the live feed (a reconnect, a delivery that was not stored) owes: the pins listing and the conversations active in
+// the last week, by a stored message or a live delivery (an agent's DM, or a message bulk ingest left unstored, is only the latter).
+// A quieter conversation's own poll reads the gap from its cursor, which only a poll moves; the directory and the weekly re-reads have
+// nothing a live event carries, and owing them would only run them early.
+export const FEED_ACTIVE_MS = WEEK_DAYS * DAY;
+export function feedGapScopes(team: string, stored: Obj[], seen: string[], now: number): string[] {
+  const active = stored.filter((r) => Date.parse(String(r.last_at)) >= now - FEED_ACTIVE_MS).map((r) => String(r.channel_id));
+  return [...new Set([pinsScope(team), ...active, ...seen])];
+}
+
 export const start = (since: Date | "now", now: number): StartResult => ({ kind: "time", high: new Date(since === "now" ? now : since.getTime()).toISOString() });
 
 // A time source is only ever given time windows (the host's `From` time forms).

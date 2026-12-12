@@ -1,4 +1,4 @@
-import { z } from "zod";
+import { HostFns } from "@aidenhq/core-sdk";
 import { AgentId, TaskId, type WorkspaceId } from "../kinds/index.ts";
 import { HostRefused, type ModuleHost } from "../modhost/index.ts";
 import type { Store } from "../store/index.ts";
@@ -8,7 +8,7 @@ import { myChat, ownerWords, type WorkDeps } from "../work/index.ts";
 // agent's text. The comment is the owner's own on the call's task (or the task its write was filed on) or the agent's chat, under two hours old;
 // anything else comes back as a refusal for the tool to answer.
 export function bindOwnerWords(host: ModuleHost, d: { store: Store; ws: WorkspaceId; work: Pick<WorkDeps, "now" | "attests"> }): void {
-  const Args = z.strictObject({ comment: z.uuid() });
+  const Args = HostFns["owner.words"].args;
   host.registerHostFn(
     "owner.words",
     Args,

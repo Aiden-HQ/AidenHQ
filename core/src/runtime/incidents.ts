@@ -1,3 +1,4 @@
+import { HostFns } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import type { WorkspaceId } from "../kinds/index.ts";
 import { HostRefused, TIER, type ModuleHost } from "../modhost/index.ts";
@@ -30,10 +31,10 @@ export function bindIncidents(host: ModuleHost, d: { store: Store; ws: Workspace
     true,
   );
   host.registerHostFn("incident.resolve", IncidentResolve, async (call, a) => ({ state: await d.run(d.ws, (w) => resolveIncident(w, call.module.name, IncidentResolve.parse(a))) }), all, true);
-  host.registerHostFn("incident.open", z.strictObject({}), async (call) => ({ open: await d.run(d.ws, (w) => openIncidents(w, call.module.name)) }), all, true);
+  host.registerHostFn("incident.open", HostFns["incident.open"].args, async (call) => ({ open: await d.run(d.ws, (w) => openIncidents(w, call.module.name)) }), all, true);
   host.registerHostFn(
     "module.health",
-    z.strictObject({ state: z.enum(["ok", "degraded"]), detail: z.string().optional(), evidence: z.string().optional() }),
+    HostFns["module.health"].args,
     async (call, args) => {
       const parsed = Health.safeParse(args);
       if (!parsed.success) throw new HostRefused("module.health is { state: degraded, detail } or { state: ok, evidence }: evidence names the success the module observed");

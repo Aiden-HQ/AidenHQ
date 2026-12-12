@@ -1,3 +1,4 @@
+import { HostFns } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import { HostRefused, type ModuleHost } from "../modhost/index.ts";
 
@@ -11,7 +12,7 @@ export function registerCodeOps(host: ModuleHost): void {
 }
 
 const FACTS_MS = 20_000;
-const ReviewAsk = z.strictObject({ repo: z.string().min(3).max(201), number: z.number().int().positive(), head: z.string().regex(/^[0-9a-f]{40}$/) });
+const ReviewAsk = HostFns["codehost.review_gate"].args;
 const ReviewVerdict = z.looseObject({ verdict: z.enum(["pass", "wait"]), reasons: z.array(z.looseObject({ code: z.string(), text: z.string() })), open_important: z.number().int().min(0).optional(), tier: z.string().max(40).optional() });
 
 /** `codehost.review_gate`, asked by the code host's merges whether or not this core composes the code part. */
@@ -39,4 +40,4 @@ export function bindReviewGate(host: ModuleHost): void {
 }
 
 /** `codehost.deploy_branches`: the auto-deploying apps' branches a code host announces pushes of (none without the apps). */
-export const bindDeployBranches = (host: ModuleHost, list: () => Promise<{ repo: string; branch: string }[]>) => host.registerHostFn("codehost.deploy_branches", z.strictObject({}), list, (m) => m.tier !== "third-party");
+export const bindDeployBranches = (host: ModuleHost, list: () => Promise<{ repo: string; branch: string }[]>) => host.registerHostFn("codehost.deploy_branches", HostFns["codehost.deploy_branches"].args, list, (m) => m.tier !== "third-party");

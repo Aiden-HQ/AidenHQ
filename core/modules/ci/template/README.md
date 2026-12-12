@@ -24,4 +24,4 @@ remove the required check, or its merges lose the review they had.
 
 ## Updating image-scan.ts in an app repo
 
-`image-scan.ts` refuses a waiver without an expiry: every entry in `.github/image-scan-accepted.yaml` needs `expires: <YYYY-MM-DD>` at most 30 days out, and `.github/image-scan-exceptions.yaml` holds path rows only (a `vulnerability:` row is refused). In the same change that updates the scanner, date or drop each undated accepted entry, and move each `vulnerability:` row into the accepted file as a digest-scoped, dated entry.
+An accepted entry in `.github/image-scan-accepted.yaml` needs no `expires:` date: it holds until a PR removes it, and a dated one (still accepted) stops holding after its date. `.github/image-scan-exceptions.yaml` holds path rows only (a `vulnerability:` row is refused): move any such row into the accepted file as a digest-scoped entry when you update the scanner.

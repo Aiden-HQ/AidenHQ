@@ -102,7 +102,7 @@ export async function sourceWorld(o: {
         }
       },
     },
-    async host(fn, args) {
+    async host(fn: string, args: unknown) {
       if (fn === "settings.read") return Object.fromEntries(z.object({ keys: z.array(z.string()) }).parse(args).keys.flatMap((k) => (o.settings && k in o.settings ? [[k, { value: o.settings[k], rev: 0 }]] : [])));
       if (fn === "sources.gap" && ref.w?.core.sources) {
         const g = z.object({ scopes: z.array(z.string()).optional(), from: z.string().optional() }).parse(args);
@@ -139,7 +139,7 @@ export async function sourceWorld(o: {
           },
           async close() {},
         },
-        async host(fn, args) {
+        async host(fn: string, args: unknown) {
           const api = ref.w?.core.sources;
           if (fn !== "sources.push" || !api || !ref.w) return ctx.host(fn, args);
           return api.push(ref.w.ws, { source: src.decl.name, account }, args, { via: "listen", holder: api.holder });
