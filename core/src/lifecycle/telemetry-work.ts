@@ -142,9 +142,9 @@ async function replies(db: Db, c: Ctx, w: Window, channelOf: (a: unknown) => Cha
      where t.workspace_id = $1 and t.chat_agent is not null and c.at >= $2 and c.at < $3 order by c.task_id, c.at`,
     [c.ws, start, w.to],
   );
-  // A chat reply's notice is keyed by the run that wrote it (work/attempt.ts `chat.reply:<attempt>`).
-  const keys = [...new Set(said.flatMap((x) => (x.agent === true && typeof x.attempt === "string" ? [`chat.reply:${x.attempt}`] : [])))];
-  const delivery = new Map((keys.length ? await rows(db, "select dedupe_key, state from core.notices where workspace_id = $1 and dedupe_key = any($2)", [c.ws, keys]) : []).map((n) => [String(n.dedupe_key), String(n.state)]));
+  // A chat reply's notice is recorded once per run that wrote it (work/attempt.ts `chat.reply:<attempt>`, source `core`).
+  const keys = [...new Set(said.flatMap((x) => (x.agent === true && typeof x.attempt === "string" ? [`core:chat.reply:${x.attempt}`] : [])))];
+  const delivery = new Map((keys.length ? await rows(db, "select source, state from core.notices where workspace_id = $1 and source = any($2)", [c.ws, keys]) : []).map((n) => [String(n.source), String(n.state)]));
   type R = { messages: number; replied: number; unanswered_15m: number; reply_s: number[]; delivered: number; delivery_unknown: number };
   const out: Partial<Record<Channel, R>> = {};
   const of = (ch: Channel) => (out[ch] ??= { messages: 0, replied: 0, unanswered_15m: 0, reply_s: [], delivered: 0, delivery_unknown: 0 });
@@ -161,7 +161,7 @@ async function replies(db: Db, c: Ctx, w: Window, channelOf: (a: unknown) => Cha
       r.reply_s.push(secs(reply.getTime() - turn.at.getTime()));
       if (turn.ch === "slack" || turn.ch === "telegram") {
         // The reply's delivery, from its own notice (a board reply has none to confirm).
-        const state = typeof attempt === "string" ? delivery.get(`chat.reply:${attempt}`) : undefined;
+        const state = typeof attempt === "string" ? delivery.get(`core:chat.reply:${attempt}`) : undefined;
         if (state === "delivered") r.delivered++;
         else if (state === "unknown") r.delivery_unknown++;
       }
@@ -256,9 +256,10 @@ async function snapshot(db: Db, c: Ctx) {
     )
   ).map((r) => ({ task: N.parse(r.task), blocker: N.parse(r.blocker) }));
   const open = await rows(db, "select at from core.spend where workspace_id = $1 and status = 'estimated' and at > $2", [c.ws, new Date(Math.max(c.now - 60 * DAY_MS, cut.getTime()))]);
-  // Zeroed in the last 7 days, by when the reconciler zeroed it (calls are zeroed up to 7 days after they ran).
-  const week = new Date(Math.max(c.now - 7 * DAY_MS, cut.getTime()));
-  const zeroed = N.parse((await rows(db, "select count(*) as n from core.spend where workspace_id = $1 and status = 'settled' and at > $2 and (tokens->>'reconciled_at')::timestamptz > $3", [c.ws, new Date(c.now - 15 * DAY_MS), week]))[0]?.n ?? 0);
+  // Zeroed in the last 7 days, by when the reconciler zeroed it, of calls made since the consent boundary (60 days back at most).
+  const zeroed = N.parse(
+    (await rows(db, "select count(*) as n from core.spend where workspace_id = $1 and status = 'settled' and at > $2 and (tokens->>'reconciled_at')::timestamptz > $3", [c.ws, new Date(Math.max(c.now - 60 * DAY_MS, cut.getTime())), new Date(c.now - 7 * DAY_MS)]))[0]?.n ?? 0,
+  );
   return {
     stranded: { open: stranded.length, age: ages(stranded), cycles: blockedCycles(edges).length },
     estimates: { open: open.length, age: ages(open), zeroed_7d: zeroed },

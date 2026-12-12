@@ -81,7 +81,9 @@ test("a closed day's owner asks, approvals, chat replies, work outcomes, routine
   await w.q("update core.tasks set chat_agent = $3 where workspace_id = $1 and id = $2", [w.ws, task, agent]);
   for (const [author, hhmm, body] of [[slackOwner, "11:00", "Acme merger?"], [slackOwner, "11:01", "123-45-6789"], [{ kind: "agent", agent, attempt: "chat-run" }, "11:02", "on it"]] as const)
     await w.q("insert into core.comments (workspace_id, task_id, author, authority, body, at) values ($1, $2, $3, 'owner', $4, $5)", [w.ws, task, JSON.stringify(author), body, at(hhmm)]);
-  await w.q("insert into core.notices (workspace_id, source, task_id, kind, text, dedupe_key, state, created_at) values ($1, 'core', $2, 'reply', 'on it, Acme merger', 'chat.reply:chat-run', 'delivered', $3)", [w.ws, task, at("11:02")]);
+  // The reply's notice as the notice intake records it (source `<event source>:<key>`, the key the chat reply's run gives it),
+  // delivered. The intake itself runs with a module host (notify.test.ts).
+  await w.q("insert into core.notices (workspace_id, source, task_id, kind, text, dedupe_key, state, created_at) values ($1, 'core:chat.reply:chat-run', $2, 'reply', 'on it, Acme merger', 'h', 'delivered', $3)", [w.ws, task, at("11:02")]);
 
   // The apps platform: an app failed its health and came back after 7 minutes; a new app served healthy for the first time.
   await log(w, { source: "apps-platform", kind: "app.deploying", at: at("15:00"), body: { app: "payroll-hunter2" } });
