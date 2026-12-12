@@ -68,7 +68,8 @@ modules are `core/modules/` (MIT: `core/modules/LICENSE.md`), so a change across
 `.github/ci/areas.json`; a path under no suite runs everything): a PR runs the suites it touches and the core flow tests
 Bun's import graph links to them; the true roots (core/src/kinds and store, core/sdk, migrations, lockfiles, CI itself) run
 every flow test, as main does. The slow tiers (sandbox, release image, restart, bench: areas.json `tiers`) run on their
-paths, nightly and in the release cut (`.github/workflows/tiers.yml`). A PR's CI target is about a minute; there is no UI-review job.
+paths, nightly and in the release cut (`.github/workflows/tiers.yml`).
+core's flow tests are planned once (`plan`: select.ts plan) and packed by the timings main cached before today (`.github/actions/timings`; main's `timings` job saves them) into only as many core-pg legs as they need; the restart tests join those legs for a change under their paths (most of core/src: their worker boots the kernel). The sandbox tier deals by `core/test/sandbox/timings.json`. A PR's CI target is about a minute; there is no UI-review job.
 
 The app starter (`core/modules/apps-platform/starter/`) is Vite + shadcn: `bun run build` it before serving it (the render
 test skips without `dist/`). Copying from macOS with `tar`, set `COPYFILE_DISABLE=1`.

@@ -9,7 +9,7 @@
     "hooks": "git config core.hooksPath .githooks"
   },
   "devDependencies": {
-    "@swc/core": "1.16.22",
+    "@swc/core": "1.16.30",
     "dependency-cruiser": "18.9.0",
     "jscpd": "5.4.3",
     "oxlint": "1.96.0"
