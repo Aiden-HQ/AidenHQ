@@ -1,6 +1,6 @@
 // The work pass, the module's one worker: what the event path and the kernel's word left is done here, with the call's room.
 import { isMap, readTool, text, type HostApi, isPassCut, passRead, passRoom } from "@aidenhq/core-sdk";
-import { entryOf, gatesAny } from "./config.ts";
+import { entryOf, gatesAny, rowAuthorKind, tierStamp } from "./config.ts";
 import { backoffSecs } from "./coverage.ts";
 import { loadConfig } from "./settings.ts";
 import { LINE, postOwed, unplacedOf } from "./post.ts";
@@ -188,6 +188,43 @@ async function work(ctx: HostApi, position: string): Promise<WorkEffect[]> {
   return out;
 }
 
+/** How many rows of one repo a tick's stale-stamp sweep reads, and how long it may hold the tick before the work pass. */
+const RESTAMP_ROWS = 200;
+const RESTAMP_BUDGET_MS = 2_000;
+
+/**
+ * A stored tier read at a PR's current head under another stamp (the repo class or rules hash moved outside the setting, or a
+ * cache from before the author kind) is marked due, so the work pass's own reconcile reclassifies it. DB only: the sweep never
+ * reads GitHub, and a classification that keeps failing goes through the due failure path. Bounded and rotated: each repo is
+ * read one page a tick, the pages and repos move on over the ticks, and the sweep stops at its budget for the work pass.
+ */
+async function restampDue(ctx: HostApi): Promise<void> {
+  const cfg = await loadConfig(ctx);
+  const { rows: repos } = await ctx.db.query("select distinct repo from prs where open and number > 0");
+  const entries = repos.flatMap((r) => entryOf(cfg, text(r.repo)) ?? []);
+  const stop = Date.now() + RESTAMP_BUDGET_MS;
+  const at = Math.floor(Date.now() / 60_000);
+  // A different entry leads each minute, so a budget that runs out part way still reaches every repo over the ticks.
+  const start = entries.length ? at % entries.length : 0;
+  for (const entry of [...entries.slice(start), ...entries.slice(0, start)]) {
+    if (Date.now() > stop) return;
+    const total = Number((await ctx.db.query("select count(*)::int as n from prs where repo = $1 and open and number > 0 and tier_head = head", [entry.repo])).rows[0]?.n ?? 0);
+    if (!total) continue;
+    // A repo with more rows than one page advances one page each rotation; a rotation is one full pass over the entries.
+    const pages = Math.ceil(total / RESTAMP_ROWS);
+    const offset = (Math.floor(at / entries.length) % pages) * RESTAMP_ROWS;
+    const { rows } = await ctx.db.query(
+      "select number, author, association, own, fork, tier_config from prs where repo = $1 and open and number > 0 and tier_head = head order by number limit $2 offset $3",
+      [entry.repo, RESTAMP_ROWS, offset],
+    );
+    const stale = rows.filter((r) => text(r.tier_config) !== tierStamp(entry, rowAuthorKind(r)));
+    if (!stale.length) continue;
+    await ctx.db.tx(async (tx) => {
+      for (const r of stale) await markDue(tx, { repo: entry.repo, number: Number(r.number) });
+    });
+  }
+}
+
 /** How many times a PR's work may fail before it is given up with an error status. */
 const DUE_ATTEMPTS = 6;
 
@@ -267,7 +304,12 @@ export async function onPostOutcome(input: unknown, ctx: HostApi): Promise<WorkE
   // marked its PR due, so the pass sees it.
   // Once a tick, before the work pass so a busy queue never starves it: the reviews waiting past their bound are raised as
   // incidents, and those that moved on resolved. A failure is said and tried again at the next tick; it never fails the pass.
-  if (events.some((e) => isMap(e) && e.kind === TICK)) await stuckReviews(ctx).catch((err: unknown) => console.error(`code-review: its stuck reviews could not be reconciled: ${err instanceof Error ? err.message : String(err)}`));
+  if (events.some((e) => isMap(e) && e.kind === TICK)) {
+    await stuckReviews(ctx).catch((err: unknown) => console.error(`code-review: its stuck reviews could not be reconciled: ${err instanceof Error ? err.message : String(err)}`));
+    // A classification input that changed outside the setting (the rules hash, or a cache from before the author kind) has no
+    // event of its own: the sweep marks its head due, and the pass below reclassifies it.
+    await restampDue(ctx).catch((err: unknown) => console.error(`code-review: its stale tier stamps could not be swept: ${err instanceof Error ? err.message : String(err)}`));
+  }
   const asks = events.filter((e) => isMap(e) && (e.kind === TICK || e.kind === DUE) && text(e.position));
   const first = asks[0];
   if (isMap(first)) out.push(...(await work(ctx, text(first.position))));
