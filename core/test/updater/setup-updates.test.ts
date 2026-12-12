@@ -107,9 +107,24 @@ function hostOn(codename: string) {
   return { ...w, setup: hostSetup({ run, paths: w.paths, roots: w.roots, log: () => undefined }) };
 }
 
-test("host setup accepts a resolute host (past the codename check, before any host write); a codename with no pins fails with the pins message", async () => {
-  const w = hostOn("resolute");
-  await expect(w.setup.packages()).rejects.toThrow(/no base package pins for resolute/);
-  expect(w.calls).toEqual(["dpkg --print-architecture"]);
-  await expect(hostOn("plucky").setup.packages({ base: false })).rejects.toThrow(/'plucky' is not supported: AidenHQ's host setup supports/);
+test("a codename with no pins fails with the pins message, listing the supported hosts", async () => {
+  for (const name of ["plucky", "jammy", "bookworm"]) await expect(hostOn(name).setup.packages({ base: false })).rejects.toThrow(/is not supported: AidenHQ's host setup supports noble, resolute, trixie/);
+});
+
+test("the supported hosts are noble, resolute and trixie, each pinned for Docker and the base tools from its own vendor repository", async () => {
+  const pins = JSON.parse(readFileSync(join(import.meta.dir, "../../src/updater/host-pins.json"), "utf8")) as { releases: Record<string, { distro: string; apt: Record<string, string>; base: Record<string, string> }> };
+  expect(Object.keys(pins.releases).sort()).toEqual(["noble", "resolute", "trixie"]);
+  const base = Object.keys(pins.releases.noble!.base);
+  for (const [codename, rel] of Object.entries(pins.releases)) {
+    expect(Object.keys(rel.base)).toEqual(base);
+    const tag = rel.distro === "debian" ? `debian.13~${codename}` : `ubuntu.${codename === "noble" ? "24.04" : "26.04"}~${codename}`;
+    for (const v of Object.values(rel.apt)) expect(v).toContain(tag);
+  }
+});
+
+test("a Debian host's kernel lifts name the codename, not a suite", async () => {
+  const w = world();
+  await w.setup.autoUpdates("debian", "trixie");
+  const lifts = ["trixie", "trixie-updates", "trixie-security"].map((p) => `Package: linux*\nPin: release o=debian,n=${p}\nPin-Priority: 990\n\n`).join("");
+  expect(readFileSync(join(w.roots.etc, "apt/preferences.d/52aidenhq-kernel-updates"), "utf8")).toBe(lifts);
 });
