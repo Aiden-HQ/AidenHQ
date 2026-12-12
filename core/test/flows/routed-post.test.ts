@@ -157,3 +157,14 @@ test("a first leg the owner approves, then Slack turns away for reach, goes on t
   await lw.settled(z.string().parse(dec?.task_id) as never);
   expect((await writes(lw)).map((w) => `${w.connection}:${w.state}:${w.text === signed}`)).toEqual(["bot:failed:true", "owner:delivered:true"]);
 });
+
+test("a first leg the owner approves, then Slack turns away for reach, goes on as the account pinned when the call was made", async () => {
+  const { lw, ada } = await setup({ bot: "unreached", review: (t) => (t === "bot.post" ? "escalate" : "approve") });
+  post(lw, ada, { account: "acct-b" });
+  await lw.settled(await lw.task(ada));
+  const dec = (await lw.q("select id, digest, task_id from core.decisions where workspace_id = $1 and state = 'pending'", [lw.ws]))[0];
+  lw.replyAs(ada, { events: answer("NO_REPLY") });
+  await lw.tx((x) => lw.core.writes.decide(x.tx, x.ws, String(dec?.id), { digest: String(dec?.digest), decision: "approve", by: { user: lw.ownerId }, via: "board" }));
+  await lw.settled(z.string().parse(dec?.task_id) as never);
+  expect((await writes(lw)).map((w) => `${w.connection}:${w.state}:${String(w.account)}`)).toEqual(["bot:failed:null", "owner:delivered:acct-b"]);
+});

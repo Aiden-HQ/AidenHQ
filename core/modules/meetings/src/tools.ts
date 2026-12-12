@@ -433,7 +433,6 @@ async function editOccurrences(q: Query, s: Source, candidates: ScoredCandidate[
   const explicit = candidates.filter((c) => c.explicit_link);
   const sole = explicit.length === 1 ? explicit[0] : undefined;
   const explicitTitled = explicit.filter((c) => titled.has(c.event_id));
-  const firstEverSole = sole ?? (occurrence && ev.dateHint !== undefined && explicitTitled.length === 1 ? explicitTitled[0] : undefined);
   // A document this occurrence's note was already published from is not proof of ownership for a
   // later edit: a reused file's stale attachment must not overwrite a note that is already out.
   const everMatched = Boolean((await q("select 1 from sources o join decisions d on d.source_id = o.id where o.file_id = $1 and o.id <> $2 and d.status = 'matched' limit 1", [s.file_id, s.id])).rowCount);
@@ -441,6 +440,8 @@ async function editOccurrences(q: Query, s: Source, candidates: ScoredCandidate[
   // naming the later meeting. Match every title hint raw, requiring at least half its words shared and at
   // least two shared words unless one title contains the other whole, so a single shared word cannot veto.
   const ownTitles = [...ev.titleHints, ...(ev.filenameTitle ? [ev.filenameTitle] : [])].map((t) => normalizeTokens(t, new Set()));
+  // An unattached transcript's occurrence comes from the document's own title; the agent's title guesses are speculation.
+  const docTitles = [s.hints.title_hint, s.title].flatMap((t) => (t ? [normalizeTokens(t, new Set())] : []));
   const named = (c: ScoredCandidate) => {
     const target = normalizeTokens(c.title, new Set());
     return ownTitles.some((own) => {
@@ -449,26 +450,30 @@ async function editOccurrences(q: Query, s: Source, candidates: ScoredCandidate[
       return contained || (shared >= 2 && titleSimilarity(own, target) >= 0.5);
     });
   };
-  // A later offered occurrence needs at least two shared title words (or the same title) to veto an attachment:
-  // one generic word ("Sync") inside a longer document title is not enough to claim the document for a later meeting.
-  const namedLater = (c: ScoredCandidate) => {
+  // A title names an occurrence only when the two share at least two words (or are the same title): one generic word
+  // ("Budget" inside "Budget planning", "Sync" inside a longer title) is not enough to claim an unattached transcript.
+  const namedStrongly = (titles: string[][], c: ScoredCandidate) => {
     const target = normalizeTokens(c.title, new Set());
-    return ownTitles.some((own) => {
+    return titles.some((own) => {
       const shared = sharedTokens(own, target);
-      if (shared === own.length && shared === target.length) return true;
+      if (shared > 0 && shared === own.length && shared === target.length) return true;
       return shared >= 2 && (shared === own.length || shared === target.length || titleSimilarity(own, target) >= 0.5);
     });
   };
+  // With no link to choose its occurrence, the one candidate the transcript's title both dates and names strongly is
+  // its own; two same-date candidates leave it ambiguous.
+  const unattachedNamed = explicit.length === 0 && occurrence && ev.dateHint !== undefined ? candidates.filter((c) => titled.has(c.event_id) && namedStrongly(docTitles, c)) : [];
+  const firstEverSole = sole ?? (occurrence && ev.dateHint !== undefined && explicitTitled.length === 1 ? explicitTitled[0] : undefined) ?? (unattachedNamed.length === 1 ? unattachedNamed[0] : undefined);
   // Only a later occurrence whose own date agrees with the title's can veto a transcript: later instances of a
   // recurring series carry the inherited attachment but are not the occurrence the transcript names.
-  const laterNames = (c: ScoredCandidate) => namedLater(c) && (!occurrence || ev.dateHint === undefined || !dateRulesOut(ev.dateHint, Date.parse(c.start), cfg.timezone));
+  const laterNames = (c: ScoredCandidate) => namedStrongly(ownTitles, c) && (!occurrence || ev.dateHint === undefined || !dateRulesOut(ev.dateHint, Date.parse(c.start), cfg.timezone));
   // The in-lag check stays looser than the late-upload rule: any scored title word, or a raw title
   // at least half its words, names the later occurrence a running document moved to.
   const ownTitle = normalizeTokens(s.hints.title_hint ?? s.title, new Set());
   const inLagNamed = (c: ScoredCandidate) => c.components.title > 0 || titleSimilarity(ownTitle, normalizeTokens(c.title, new Set())) >= 0.5;
   // Only a later occurrence whose title names the document can be the revision target, never the earlier one. A first
   // write past the lag treats any such title as evidence, even an all-stopword one that scores no points.
-  const laterThan = (id: string, start: number, minPoints = 10, matches: (c: ScoredCandidate) => boolean = namedLater) =>
+  const laterThan = (id: string, start: number, minPoints = 10, matches: (c: ScoredCandidate) => boolean = (c) => namedStrongly(ownTitles, c)) =>
     candidates.some((c) => c.event_id !== id && Date.parse(c.start) > start && matches(c) && c.components.title + c.components.attendees >= minPoints);
   const attached = new Set<string>();
   if (sole) {

@@ -362,7 +362,7 @@ const Connection = z
       .array(
         z
           // `reach`: the refusal proves this connection's identity cannot reach the destination at all (not in the channel, no
-          // such conversation for it), so a routed send may try its next leg (`sends.<tool>.route`).
+          // such conversation for it, or a dead token), so a routed send may try its next leg (`sends.<tool>.route`).
           .strictObject({ status: z.array(z.number().int().min(200).max(599)).optional(), error: Regex.optional(), doc: text, reach: z.literal(true).optional() })
           .refine((n) => n.status !== undefined || n.error !== undefined, "give a status list, an error pattern or both")
           // A vendor that answers a refusal with a success status (Slack's `{"ok":false}`) is matched by its body alone.
