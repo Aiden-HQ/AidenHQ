@@ -113,18 +113,29 @@ test("a failed database restore starts no app writers, and its saved boxes start
   }
 });
 
-test("an update's quiesce stops the services and only the app boxes; checks, builds and sessions keep running; the apps come back after", async () => {
-  const data = mkdtempSync(join(tmpdir(), "aidenhq-quiesce-"));
-  const calls: string[][] = [];
-  const exec: Exec = async (argv) => {
-    calls.push(argv);
-    if (argv[1] === "compose" && argv.includes("config")) return { code: 0, out: "postgres\nkernel\nlauncher\n", err: "" };
-    if (argv[1] === "ps" && argv.includes("-aq")) return { code: 0, out: "app1\napp2\n", err: "" };
-    if (argv[1] === "ps" && argv.includes("label=aidenhq.kind=app")) return { code: 0, out: "app1|0|app-dash\napp2|1|app-pad\n", err: "" };
-    if (argv[1] === "ps") return { code: 0, out: "app1\napp2\ncheck1\nbuild1\nsession1\n", err: "" };
-    return { code: 0, out: "", err: "" };
-  };
+// A temp data dir for one test, removed after it.
+async function inData(prefix: string, fn: (data: string) => Promise<void>) {
+  const data = mkdtempSync(join(tmpdir(), prefix));
   try {
+    await fn(data);
+  } finally {
+    rmSync(data, { recursive: true, force: true });
+  }
+}
+// Docker's answers the quiesce tests share: the compose services, every box, the app boxes' `id|restarts|name` rows and the running ones.
+const dockerOf = (o: { all: string; apps: string; running: string; calls?: string[][]; other?: Exec }): Exec => async (argv) => {
+  o.calls?.push(argv);
+  if (argv[1] === "compose" && argv.includes("config")) return { code: 0, out: "postgres\nkernel\nlauncher\n", err: "" };
+  if (argv[1] === "ps" && argv.includes("-aq")) return { code: 0, out: o.all, err: "" };
+  if (argv[1] === "ps" && argv.includes("label=aidenhq.kind=app")) return { code: 0, out: o.apps, err: "" };
+  if (argv[1] === "ps") return { code: 0, out: o.running, err: "" };
+  return (await o.other?.(argv)) ?? { code: 0, out: "", err: "" };
+};
+
+test("an update's quiesce stops the services and only the app boxes; checks, builds and sessions keep running; the apps come back after", async () => {
+  const calls: string[][] = [];
+  const exec = dockerOf({ calls, all: "app1\napp2\n", apps: "app1|0|app-dash\napp2|1|app-pad\n", running: "app1\napp2\ncheck1\nbuild1\nsession1\n" });
+  await inData("aidenhq-quiesce-", async (data) => {
     const h = host(exec, data);
     await h.quiesce();
     expect(calls.filter((c) => c[1] === "stop")).toEqual([["docker", "stop", "app1", "app2"]]);
@@ -139,24 +150,14 @@ test("an update's quiesce stops the services and only the app boxes; checks, bui
     calls.length = 0;
     expect(await h.resumeApps()).toEqual([]);
     expect(calls.filter((c) => c[1] === "start")).toEqual([]);
-  } finally {
-    rmSync(data, { recursive: true, force: true });
-  }
+  });
 });
 
 test("an update's quiesce records the app names it stops before the stop, and a successful resume holds them through their startup grace", async () => {
-  const data = mkdtempSync(join(tmpdir(), "aidenhq-held-apps-"));
   const calls: string[][] = [];
-  const exec: Exec = async (argv) => {
-    calls.push(argv);
-    if (argv[1] === "compose" && argv.includes("config")) return { code: 0, out: "postgres\nkernel\nlauncher\n", err: "" };
-    if (argv[1] === "ps" && argv.includes("-aq")) return { code: 0, out: "app1\napp2\n", err: "" };
-    if (argv[1] === "ps" && argv.includes("label=aidenhq.kind=app")) return { code: 0, out: "app2|1|app-roadmap-keeper\napp1|0|app-velocity\n", err: "" };
-    if (argv[1] === "ps") return { code: 0, out: "app1\napp2\ncheck1\n", err: "" };
-    return { code: 0, out: "", err: "" };
-  };
-  const marker = join(data, "kernel", "held-apps.json");
-  try {
+  const exec = dockerOf({ calls, all: "app1\napp2\n", apps: "app2|1|app-roadmap-keeper\napp1|0|app-velocity\n", running: "app1\napp2\ncheck1\n" });
+  await inData("aidenhq-held-apps-", async (data) => {
+    const marker = join(data, "kernel", "held-apps.json");
     const h = host(exec, data);
     await h.quiesce();
     const held = JSON.parse(readFileSync(marker, "utf8")) as { at: number; apps: string[] };
@@ -174,35 +175,30 @@ test("an update's quiesce records the app names it stops before the stop, and a 
     expect(resolved.apps).toEqual([]);
     expect(resolved.started?.apps.sort()).toEqual(["roadmap-keeper", "velocity"]);
     expect(Number.isFinite(resolved.started?.at)).toBe(true);
-  } finally {
-    rmSync(data, { recursive: true, force: true });
-  }
+  });
 });
 
 test("an app that does not start stays held, while one that did is held only through its startup grace, even when the failed box cannot be inspected", async () => {
-  const data = mkdtempSync(join(tmpdir(), "aidenhq-held-apps-"));
-  const exec: Exec = async (argv) => {
-    if (argv[1] === "compose" && argv.includes("config")) return { code: 0, out: "postgres\nkernel\nlauncher\n", err: "" };
-    if (argv[1] === "ps" && argv.includes("-aq")) return { code: 0, out: "app1\napp2\n", err: "" };
-    if (argv[1] === "ps" && argv.includes("label=aidenhq.kind=app")) return { code: 0, out: "app2|1|app-roadmap-keeper\napp1|0|app-velocity\n", err: "" };
-    if (argv[1] === "ps") return { code: 0, out: "app1\napp2\n", err: "" };
-    // The failed box was removed by a redeploy: inspecting it now answers nothing. The names were read before the starts.
-    if (argv[1] === "inspect") return { code: 1, out: "", err: "Error: No such object: app2" };
-    if (argv[1] === "start" && argv[2] === "app2") return { code: 1, out: "", err: "No such container: app2" };
-    return { code: 0, out: "", err: "" };
-  };
-  const marker = join(data, "kernel", "held-apps.json");
-  try {
+  const exec = dockerOf({
+    all: "app1\napp2\n",
+    apps: "app2|1|app-roadmap-keeper\napp1|0|app-velocity\n",
+    running: "app1\napp2\n",
+    other: async (argv) => {
+      // The failed box was removed by a redeploy: inspecting it now answers nothing. The names were read before the starts.
+      if (argv[1] === "inspect") return { code: 1, out: "", err: "Error: No such object: app2" };
+      if (argv[1] === "start" && argv[2] === "app2") return { code: 1, out: "", err: "No such container: app2" };
+      return { code: 0, out: "", err: "" };
+    },
+  });
+  await inData("aidenhq-held-apps-", async (data) => {
     const h = host(exec, data);
     await h.quiesce();
     expect(await h.resumeApps()).toEqual(["app2 (No such container: app2)"]);
     // The box that did start is held only through its grace; the one that did not stays held until the marker ages out.
-    const held = JSON.parse(readFileSync(marker, "utf8")) as { apps: string[]; started?: { at: number; apps: string[] } };
+    const held = JSON.parse(readFileSync(join(data, "kernel", "held-apps.json"), "utf8")) as { apps: string[]; started?: { at: number; apps: string[] } };
     expect(held.apps).toEqual(["roadmap-keeper"]);
     expect(held.started?.apps).toEqual(["velocity"]);
-  } finally {
-    rmSync(data, { recursive: true, force: true });
-  }
+  });
 });
 
 test("a stop loads the AppArmor profile into the running kernel before any service stops", async () => {

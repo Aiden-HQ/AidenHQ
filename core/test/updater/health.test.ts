@@ -156,68 +156,56 @@ test("a service stopped for 5 minutes is one incident per outage, resolved only 
   expect((await w.store.alerts()).filter((a) => a.kind === "resolved")).toHaveLength(1);
 });
 
-test("a disk alert names where the disk goes, by product area, largest first; an area that cannot be read counts as other", async () => {
-  const run = async (argv: string[]) => {
+// What `du`, `stat` and `docker` say on a host: the device each path is on, Docker's storage driver, `docker system df`, and the sizes of the named folders.
+function usageRun(o: { device?: (path: string) => string; driver: string; runs: string; postgres: string; df: [string, string][] }) {
+  return async (argv: string[]) => {
     const at = argv.join(" ");
-    if (argv[0] === "stat") return { code: 0, out: "10\n", err: "" };
-    if (at === "du -sxB1 /var/lib/aidenhq/launcher/runs") return { code: 0, out: "130000000000\t/var/lib/aidenhq/launcher/runs\n", err: "" };
-    if (at === "du -sxB1 /var/lib/aidenhq/postgres") return { code: 0, out: "4000000000\t/var/lib/aidenhq/postgres\n", err: "" };
+    if (argv[0] === "stat") return { code: 0, out: `${o.device?.(argv[3] ?? "") ?? "10"}\n`, err: "" };
+    if (at === "du -sxB1 /var/lib/aidenhq/launcher/runs") return { code: 0, out: `${o.runs}\t/var/lib/aidenhq/launcher/runs\n`, err: "" };
+    if (at === "du -sxB1 /var/lib/aidenhq/postgres") return { code: 0, out: `${o.postgres}\t/var/lib/aidenhq/postgres\n`, err: "" };
     if (at.startsWith("du ")) return { code: 1, out: "", err: "du: cannot access" };
     if (at === "docker info --format {{.DockerRootDir}}") return { code: 0, out: "/var/lib/docker\n", err: "" };
-    if (at === "docker info --format {{.Driver}}") return { code: 0, out: "overlay2\n", err: "" };
-    return { code: 0, out: [{ Type: "Images", Size: "50GB" }, { Type: "Build Cache", Size: "20.5GB" }, { Type: "Local Volumes", Size: "40GB" }, { Type: "Containers", Size: "1.5GB" }].map((r) => JSON.stringify(r)).join("\n"), err: "" };
+    if (at === "docker info --format {{.Driver}}") return { code: 0, out: `${o.driver}\n`, err: "" };
+    return { code: 0, out: o.df.map(([Type, Size]) => JSON.stringify({ Type, Size })).join("\n"), err: "" };
   };
-  const where = await diskUsage(run, { "launcher run folders": "/var/lib/aidenhq/launcher/runs", Postgres: "/var/lib/aidenhq/postgres", dumps: "/var/lib/aidenhq/dumps" }, 400e9, 10);
-  expect(where).toBe("other 154 GB, launcher run folders 130 GB, images 50 GB, Docker volumes (agent workspaces, app data) 40 GB, build cache 21 GB, Postgres 4.0 GB, containers 1.5 GB");
-  const w = setup({ free: [5e9, 6e9], usage: async () => where });
-  await w.health.disk();
-  expect((await w.store.alerts())[0]?.text).toContain(`Used by: ${where}.`);
-});
+}
+const AREAS = { "launcher run folders": "/var/lib/aidenhq/launcher/runs", Postgres: "/var/lib/aidenhq/postgres", dumps: "/var/lib/aidenhq/dumps" };
+const only = (path: string) => (p: string) => (p === path ? "11" : "10");
 
-test("a disk alert keeps usage on another filesystem out of the measured disk's totals", async () => {
-  const run = async (argv: string[]) => {
-    const at = argv.join(" ");
-    if (argv[0] === "stat") return { code: 0, out: `${argv[3] === "/var/lib/docker" ? "11" : "10"}\n`, err: "" };
-    if (at === "du -sxB1 /var/lib/aidenhq/launcher/runs") return { code: 0, out: "30000000000\t/var/lib/aidenhq/launcher/runs\n", err: "" };
-    if (at === "du -sxB1 /var/lib/aidenhq/postgres") return { code: 0, out: "20000000000\t/var/lib/aidenhq/postgres\n", err: "" };
-    if (at.startsWith("du ")) return { code: 1, out: "", err: "du: cannot access" };
-    if (at === "docker info --format {{.DockerRootDir}}") return { code: 0, out: "/var/lib/docker\n", err: "" };
-    if (at === "docker info --format {{.Driver}}") return { code: 0, out: "overlay2\n", err: "" };
-    return { code: 0, out: [{ Type: "Images", Size: "50GB" }, { Type: "Local Volumes", Size: "40GB" }, { Type: "Containers", Size: "1.5GB" }].map((r) => JSON.stringify(r)).join("\n"), err: "" };
-  };
-  const where = await diskUsage(run, { "launcher run folders": "/var/lib/aidenhq/launcher/runs", Postgres: "/var/lib/aidenhq/postgres", dumps: "/var/lib/aidenhq/dumps" }, 100e9, 10);
-  expect(where).toBe("images (another filesystem) 50 GB, other 50 GB, Docker volumes (agent workspaces, app data) (another filesystem) 40 GB, launcher run folders 30 GB, Postgres 20 GB, containers (another filesystem) 1.5 GB");
-});
-
-test("Docker images in a separately mounted containerd store are not subtracted from this disk", async () => {
-  const run = async (argv: string[]) => {
-    const at = argv.join(" ");
-    if (argv[0] === "stat") return { code: 0, out: `${argv[3] === "/var/lib/containerd" ? "11" : "10"}\n`, err: "" };
-    if (at === "du -sxB1 /var/lib/aidenhq/launcher/runs") return { code: 0, out: "30000000000\t/var/lib/aidenhq/launcher/runs\n", err: "" };
-    if (at === "du -sxB1 /var/lib/aidenhq/postgres") return { code: 0, out: "20000000000\t/var/lib/aidenhq/postgres\n", err: "" };
-    if (at.startsWith("du ")) return { code: 1, out: "", err: "du: cannot access" };
-    if (at === "docker info --format {{.DockerRootDir}}") return { code: 0, out: "/var/lib/docker\n", err: "" };
-    if (at === "docker info --format {{.Driver}}") return { code: 0, out: "overlayfs\n", err: "" };
-    return { code: 0, out: [{ Type: "Images", Size: "50GB" }, { Type: "Local Volumes", Size: "40GB" }, { Type: "Containers", Size: "1.5GB" }].map((r) => JSON.stringify(r)).join("\n"), err: "" };
-  };
-  const where = await diskUsage(run, { "launcher run folders": "/var/lib/aidenhq/launcher/runs", Postgres: "/var/lib/aidenhq/postgres", dumps: "/var/lib/aidenhq/dumps" }, 100e9, 10);
-  expect(where).toBe("images (another filesystem) 50 GB, Docker volumes (agent workspaces, app data) 40 GB, launcher run folders 30 GB, Postgres 20 GB, other 10 GB, containers (another filesystem) 1.5 GB");
-});
-
-test("Docker images in the containerd store are measured where that store lives, apart from the volume root", async () => {
-  const run = async (argv: string[]) => {
-    const at = argv.join(" ");
+test.each([
+  {
+    name: "names where the disk goes, by product area, largest first; an area that cannot be read counts as other",
+    run: usageRun({ driver: "overlay2", runs: "130000000000", postgres: "4000000000", df: [["Images", "50GB"], ["Build Cache", "20.5GB"], ["Local Volumes", "40GB"], ["Containers", "1.5GB"]] }),
+    total: 400e9,
+    want: "other 154 GB, launcher run folders 130 GB, images 50 GB, Docker volumes (agent workspaces, app data) 40 GB, build cache 21 GB, Postgres 4.0 GB, containers 1.5 GB",
+  },
+  {
+    name: "keeps usage on another filesystem out of the measured disk's totals",
+    run: usageRun({ device: only("/var/lib/docker"), driver: "overlay2", runs: "30000000000", postgres: "20000000000", df: [["Images", "50GB"], ["Local Volumes", "40GB"], ["Containers", "1.5GB"]] }),
+    total: 100e9,
+    want: "images (another filesystem) 50 GB, other 50 GB, Docker volumes (agent workspaces, app data) (another filesystem) 40 GB, launcher run folders 30 GB, Postgres 20 GB, containers (another filesystem) 1.5 GB",
+  },
+  {
+    name: "does not subtract Docker images in a separately mounted containerd store from this disk",
+    run: usageRun({ device: only("/var/lib/containerd"), driver: "overlayfs", runs: "30000000000", postgres: "20000000000", df: [["Images", "50GB"], ["Local Volumes", "40GB"], ["Containers", "1.5GB"]] }),
+    total: 100e9,
+    want: "images (another filesystem) 50 GB, Docker volumes (agent workspaces, app data) 40 GB, launcher run folders 30 GB, Postgres 20 GB, other 10 GB, containers (another filesystem) 1.5 GB",
+  },
+  {
     // Docker's volume root moved to a second disk; its containerd image store stays on the measured one.
-    if (argv[0] === "stat") return { code: 0, out: `${argv[3] === "/var/lib/docker" ? "11" : "10"}\n`, err: "" };
-    if (at === "du -sxB1 /var/lib/aidenhq/launcher/runs") return { code: 0, out: "30000000000\t/var/lib/aidenhq/launcher/runs\n", err: "" };
-    if (at === "du -sxB1 /var/lib/aidenhq/postgres") return { code: 0, out: "20000000000\t/var/lib/aidenhq/postgres\n", err: "" };
-    if (at.startsWith("du ")) return { code: 1, out: "", err: "du: cannot access" };
-    if (at === "docker info --format {{.DockerRootDir}}") return { code: 0, out: "/var/lib/docker\n", err: "" };
-    if (at === "docker info --format {{.Driver}}") return { code: 0, out: "overlayfs\n", err: "" };
-    return { code: 0, out: [{ Type: "Images", Size: "40GB" }, { Type: "Build Cache", Size: "10GB" }, { Type: "Local Volumes", Size: "40GB" }, { Type: "Containers", Size: "1GB" }].map((r) => JSON.stringify(r)).join("\n"), err: "" };
-  };
-  const where = await diskUsage(run, { "launcher run folders": "/var/lib/aidenhq/launcher/runs", Postgres: "/var/lib/aidenhq/postgres", dumps: "/var/lib/aidenhq/dumps" }, 150e9, 10);
-  expect(where).toBe("other 49 GB, images 40 GB, Docker volumes (agent workspaces, app data) (another filesystem) 40 GB, launcher run folders 30 GB, Postgres 20 GB, build cache 10 GB, containers 1.0 GB");
+    name: "measures Docker images in the containerd store where that store lives, apart from the volume root",
+    run: usageRun({ device: only("/var/lib/docker"), driver: "overlayfs", runs: "30000000000", postgres: "20000000000", df: [["Images", "40GB"], ["Build Cache", "10GB"], ["Local Volumes", "40GB"], ["Containers", "1GB"]] }),
+    total: 150e9,
+    want: "other 49 GB, images 40 GB, Docker volumes (agent workspaces, app data) (another filesystem) 40 GB, launcher run folders 30 GB, Postgres 20 GB, build cache 10 GB, containers 1.0 GB",
+  },
+])("a disk alert $name", async ({ run, total, want }) => {
+  expect(await diskUsage(run, AREAS, total, 10)).toBe(want);
+});
+
+test("a disk alert carries the breakdown", async () => {
+  const w = setup({ free: [5e9, 6e9], usage: async () => "other 154 GB, images 50 GB" });
+  await w.health.disk();
+  expect((await w.store.alerts())[0]?.text).toContain("Used by: other 154 GB, images 50 GB.");
 });
 
 test("an empty breakdown reads as no breakdown", async () => {
@@ -236,38 +224,22 @@ test("a crowded disk is measured for the fleet's read whether or not it is low, 
   expect(w.health.usedBy()).toBeNull();
 });
 
-test("a disk over 80% used for 15 minutes runs the tight sweep, leaving the reserve prune alone", async () => {
-  const w = setup({ free: [19e9], total: 100e9 });
-  await w.health.disk();
-  // DiskSpaceLow's `for: 15m`: the first reading over 80% is not yet the alert.
-  expect(w.calls).not.toContain("tight");
-  await w.at(15, "disk");
-  expect(w.calls).toEqual(["tight"]);
-  expect(await w.alerts()).toEqual([]);
-});
-
-test("a disk under 80% with no forecast takes no tight sweep", async () => {
-  const w = setup({ free: [21e9], total: 100e9 });
-  await w.health.disk();
-  await w.at(15, "disk");
-  expect(w.calls).toEqual([]);
-});
-
-test("6 h of falling samples trigger the alert's forecast clause while free is under half", async () => {
-  const free = Array.from({ length: 24 }, (_, i) => 90e9 - i * 2e9);
+// The tight sweep is DiskSpaceLow's `for: 15m` over 80% used, or the alert's forecast clause (6 h of falling samples while free is under half); it never touches the reserve prune.
+test.each([
+  { name: "a disk over 80% used for 15 minutes", free: [19e9], steps: 1, tight: true },
+  { name: "a disk under 80% with no forecast", free: [21e9], steps: 1, tight: false },
+  { name: "6 h of falling samples while free is under half", free: Array.from({ length: 24 }, (_, i) => 90e9 - i * 2e9), steps: 24, tight: true },
+  { name: "a falling disk with under 6 h of samples", free: [80e9, 70e9, 60e9, 50e9, 40e9], steps: 4, tight: false },
+])("$name runs the tight sweep: $tight", async ({ free, steps, tight }) => {
   const w = setup({ free, total: 100e9 });
   await w.health.disk();
-  for (let i = 0; i < 23; i++) await w.at(15, "disk");
-  expect(w.calls).not.toContain("tight");
-  await w.at(15, "disk");
-  expect(w.calls).toContain("tight");
-});
-
-test("a falling disk with under 6 h of samples leaves the forecast clause inert", async () => {
-  const w = setup({ free: [80e9, 70e9, 60e9, 50e9, 40e9], total: 100e9 });
-  await w.health.disk();
-  for (let i = 0; i < 4; i++) await w.at(15, "disk");
-  expect(w.calls).not.toContain("tight");
+  expect(w.calls).toEqual([]);
+  for (let i = 0; i < steps; i++) {
+    expect(w.calls).toEqual([]);
+    await w.at(15, "disk");
+  }
+  expect(w.calls).toEqual(tight ? ["tight"] : []);
+  expect(await w.alerts()).toEqual([]);
 });
 
 test("a reserve prune that fails still reads the disk again and raises the low-disk alert", async () => {

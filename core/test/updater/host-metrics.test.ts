@@ -233,36 +233,29 @@ test("a running container keeps the exit facts seen before Docker reset them, an
   expect(unknown).toContain("panic: boom");
 });
 
+// The last_exit line of one crashed container whose log read answers `reply`.
+const crashedLine = async (reply: Result, exitCode = 137) =>
+  containerLine(
+    await renderContainers([inspect({ id: "c1", name: "crashed", running: true, exitCode, finishedAt: "2026-12-10T19:09:20Z", labels: compose("kernel") })], async () => reply, new Map()),
+    "aidenhq_container_last_exit",
+    "c1",
+  );
+
 test("a failed log read leaves the tail out and does not fail the round", async () => {
-  const text = await renderContainers([inspect({ id: "c1", name: "crashed", running: true, exitCode: 137, finishedAt: "2026-12-10T19:09:20Z", labels: compose("kernel") })], async () => ({ code: 1, out: "", err: "boom" }), new Map());
-  const crashed = containerLine(text, "aidenhq_container_last_exit", "c1");
+  const crashed = await crashedLine({ code: 1, out: "", err: "boom" });
   expect(crashed).toContain('exit_code="137"');
   expect(crashed).not.toContain("tail=");
 });
 
-test("the tail keeps the latest lines across stdout and stderr", async () => {
-  const text = await renderContainers([inspect({ id: "c1", name: "crashed", running: true, exitCode: 137, finishedAt: "2026-12-10T19:09:20Z", labels: compose("kernel") })], async () => ({
-    code: 0,
-    out: "2026-12-10T19:09:20Z fatal: boom\n",
-    err: `2026-12-10T19:09:19Z ${"e".repeat(800)}\n`,
-  }), new Map());
-  const crashed = containerLine(text, "aidenhq_container_last_exit", "c1");
-  expect(crashed).toContain("fatal: boom");
-});
-
-test("a later line in the same millisecond stays after an earlier one, so the fatal message survives the bounded tail", async () => {
+test("the tail keeps the latest lines across stdout and stderr, and a later line in the same millisecond stays after an earlier one", async () => {
+  expect(await crashedLine({ code: 0, out: "2026-12-10T19:09:20Z fatal: boom\n", err: `2026-12-10T19:09:19Z ${"e".repeat(800)}\n` })).toContain("fatal: boom");
   // Date.parse keeps only the milliseconds, so both stamps tie there: only the full nanoseconds put the long stderr line first.
-  const text = await renderContainers([inspect({ id: "c1", name: "crashed", running: true, exitCode: 137, finishedAt: "2026-12-10T19:09:20Z", labels: compose("kernel") })], async () => ({
-    code: 0,
-    out: "2026-12-10T19:09:20.123999999Z fatal: boom\n",
-    err: `2026-12-10T19:09:20.123000001Z ${"e".repeat(900)}\n`,
-  }), new Map());
-  const crashed = containerLine(text, "aidenhq_container_last_exit", "c1");
-  expect(crashed).toContain("fatal: boom");
+  const tied = await crashedLine({ code: 0, out: "2026-12-10T19:09:20.123999999Z fatal: boom\n", err: `2026-12-10T19:09:20.123000001Z ${"e".repeat(900)}\n` });
+  expect(tied).toContain("fatal: boom");
 });
 
 test("the log tail masks credentials and the values a SQL error repeats before it becomes a label", async () => {
-  const text = await renderContainers([inspect({ id: "c1", name: "crashed", running: true, exitCode: 137, finishedAt: "2026-12-10T19:09:20Z", labels: compose("kernel") })], async () => ({
+  const crashed = await crashedLine({
     code: 0,
     out: [
       "2026-12-10T19:09:20.100000000Z connecting to postgres://aidenhq:sup3rs3cretpw@db:5432/core",
@@ -276,8 +269,7 @@ test("the log tail masks credentials and the values a SQL error repeats before i
       "2026-12-10T19:09:20.800000000Z keeping this ordinary line",
     ].join("\n"),
     err: "",
-  }), new Map());
-  const crashed = containerLine(text, "aidenhq_container_last_exit", "c1");
+  });
   expect(crashed).toContain("[secret masked]");
   for (const secret of ["sup3rs3cretpw", "abcdefghijklmnopqrstuvwxyz123456", "hunter2", "hunter3hunter3", "alice@example.com", "Top secret", "message (draft)"]) expect(crashed).not.toContain(secret);
   expect(crashed).toContain("Key (email)=([secret masked])");
@@ -288,14 +280,13 @@ test("the log tail masks credentials and the values a SQL error repeats before i
 
 test("every vendor token shape is masked in a published log tail", async () => {
   for (const token of VENDOR_TOKEN_SAMPLES) {
-    const text = await renderContainers([inspect({ id: "c1", name: "crashed", running: true, exitCode: 1, finishedAt: "2026-12-10T19:09:20Z", labels: compose("kernel") })], async () => ({ code: 0, out: `before ${token} after`, err: "" }), new Map());
-    const tail = containerLine(text, "aidenhq_container_last_exit", "c1");
+    const tail = await crashedLine({ code: 0, out: `before ${token} after`, err: "" }, 1);
     expect([token, tail.includes(token.split(/\s/).at(-1) ?? token), tail.includes("before [secret masked] after")]).toEqual([token, false, true]);
   }
 });
 
 test("a connection string's password holding / or @ is masked, and an escaped JSON secret ends at its closing quote", async () => {
-  const text = await renderContainers([inspect({ id: "c1", name: "crashed", running: true, exitCode: 137, finishedAt: "2026-12-10T19:09:20Z", labels: compose("kernel") })], async () => ({
+  const crashed = await crashedLine({
     code: 0,
     out: [
       "2026-12-10T19:09:20.100000000Z connecting to postgres://app:sup3r/secretpw@db:5432/x",
@@ -305,8 +296,7 @@ test("a connection string's password holding / or @ is masked, and an escaped JS
       '2026-12-10T19:09:20.400000000Z member (\\"token\\":\\"tok5tok5tok5\\")&',
     ].join("\n"),
     err: "",
-  }), new Map());
-  const crashed = containerLine(text, "aidenhq_container_last_exit", "c1");
+  });
   for (const secret of ["sup3r/secretpw", "p@ssword9", "p@ss/word", "hunter4hunter4", "tok5tok5tok5"]) expect(crashed).not.toContain(secret);
   expect(crashed).toContain("postgres://app:[secret masked]@db:5432/x");
 });

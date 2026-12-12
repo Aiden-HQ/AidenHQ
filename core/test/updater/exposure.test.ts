@@ -13,10 +13,11 @@ const modes: Record<string, Exposure> = {
 const sites = (text: string) => [...text.matchAll(/^((?:https?:\/\/)[^\s{]+) \{/gm)].map((m) => m[1]);
 const block = (text: string, site: string) => text.slice(text.indexOf(`${site} {`)).split(/\n\}\n/)[0] ?? "";
 
-test("every mode compresses what the kernel serves, by an allow list of text types that cannot match an event stream; the apps' proxies are left alone", () => {
+test("every mode's Caddyfile: text-only compression the apps' proxies skip, a two-second grace, every site to the one kernel listener, the apps to the gate", () => {
   for (const [name, e] of Object.entries(modes)) {
     const text = renderCaddy(e);
     expect([name, text.match(/\bimport compress\b/g)?.length]).toEqual([name, 2]);
+    // An allow list of text types that cannot match an event stream.
     const snippet = text.slice(text.indexOf("(compress) {"), text.indexOf("(upstream) {"));
     expect(snippet).toContain("encode zstd gzip");
     expect(snippet).not.toMatch(/event-stream|text\/\*/);
@@ -25,17 +26,8 @@ test("every mode compresses what the kernel serves, by an allow list of text typ
     expect(block(text, "(outside)")).toContain("import compress");
     expect(block(text, "(gate_loop)")).not.toContain("import compress");
     expect(block(text, "(gate_outside)")).not.toContain("import compress");
-  }
-});
-
-test("every Caddy stops within two seconds of open connections: the board's event streams never hold it for Docker's kill", () => {
-  const texts = [...Object.values(modes).map((e) => renderCaddy(e)), renderFrontCaddy({ address: "100.64.0.7", port: 8445 })];
-  for (const text of texts) expect(text).toMatch(/^\tgrace_period 2s$/m);
-});
-
-test("every mode forwards every site to the one kernel listener, and keeps the two loopback sites", () => {
-  for (const [name, e] of Object.entries(modes)) {
-    const text = renderCaddy(e);
+    // The board's event streams never hold Caddy for Docker's kill.
+    expect(text).toMatch(/^\tgrace_period 2s$/m);
     expect([name, text.startsWith("# written by aidenhq-updater; edits are replaced\n")]).toEqual([name, true]);
     expect(sites(text)).toEqual(expect.arrayContaining(["http://:3121", "http://:3130"]));
     // Four snippets, two upstreams (the kernel, and the apps gate): the loopback sites keep the updater's probe header, every
@@ -45,7 +37,10 @@ test("every mode forwards every site to the one kernel listener, and keeps the t
     expect(text).toContain("reverse_proxy gate:3130");
     // The Host header is never rewritten, so the kernel dispatches the board, the sign-in names and the apps by it.
     expect(text).not.toMatch(/header_up Host|\bhost_header\b/i);
+    expect(block(text, "http://:3130")).toContain("import gate_loop");
+    expect(block(text, "http://:3121")).toContain("import upstream");
   }
+  expect(renderFrontCaddy({ address: "100.64.0.7", port: 8445 })).toMatch(/^\tgrace_period 2s$/m);
 });
 
 test("public serves the IP, the sign-in name and the app doors, certificates by TLS-ALPN only", () => {
@@ -195,9 +190,7 @@ test("a switch cut short is undone at the next start, and the marker stays until
   expect(await recoverExposure(w.ops, async () => ({ ok: true, url: "x", notes: [] }), store)).toBeNull();
 });
 
-test("the apps go to the gate and everything else to the kernel, in every mode", () => {
-  for (const e of Object.values(modes)) expect(block(renderCaddy(e), "http://:3130")).toContain("import gate_loop");
-  for (const e of Object.values(modes)) expect(block(renderCaddy(e), "http://:3121")).toContain("import upstream");
+test("the public and cloudflare modes send the apps to the gate and everything else to the kernel", () => {
   const pub = renderCaddy(modes.public!);
   expect(block(pub, "https://*.203-0-113-7.sslip.io")).toContain("import gate_outside");
   expect(block(pub, "https://203.0.113.7")).toContain("import outside");
