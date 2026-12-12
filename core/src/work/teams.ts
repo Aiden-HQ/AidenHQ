@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { AgentId, isMap, type TaskId, type WorkspaceId } from "../kinds/index.ts";
+import { AgentId, isMap, type TaskId, type WorkspaceId, OPEN_TASK } from "../kinds/index.ts";
 import type { Tx } from "../store/index.ts";
 import { agentTextProblem } from "../text/index.ts";
 
@@ -146,7 +146,7 @@ export async function rank(tx: Tx, ws: WorkspaceId, agent: AgentId, t: { title: 
   const repos = await namedRepos(tx, ws, `${t.title}\n${t.body}`);
   const { rows } = await tx.query(
     `select m.id, m.key, m.max_parallel, m.enabled,
-       (select count(*)::int from core.tasks x where x.workspace_id = m.workspace_id and x.assignee_agent_id = m.id and x.status in ('open', 'waiting_owner') and x.id is distinct from $5) as open,
+       (select count(*)::int from core.tasks x where x.workspace_id = m.workspace_id and x.assignee_agent_id = m.id and ${OPEN_TASK("x")} and x.id is distinct from $5) as open,
        ($4::uuid is not null and exists (select 1 from core.tasks x where x.workspace_id = m.workspace_id and x.assignee_agent_id = m.id and (x.id = $4 or x.parent_id = $4)
           and x.id is distinct from $5 and x.updated_at > now() - make_interval(days => $7)))
        or (cardinality($6::text[]) > 0 and exists (select 1 from core.tasks x where x.workspace_id = m.workspace_id and x.assignee_agent_id = m.id and x.status = 'done'

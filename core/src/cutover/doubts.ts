@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { TaskId, UserId, WorkspaceId, type Actor } from "../kinds/index.ts";
+import { TaskId, UserId, WorkspaceId, type Actor, CLOSED_TASK, OPEN_TASK } from "../kinds/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { close, createTask, type WorkDeps } from "../work/index.ts";
 import type { Writes } from "../writes/index.ts";
@@ -184,7 +184,7 @@ async function syncUncertain(d: { store: Store; work: WorkDeps }, tx: Tx, ws: Wo
   const open = await tx.query(
     `select t.id, t.body from core.tasks t join core.task_markers m on m.workspace_id = t.workspace_id and m.task_id = t.id
        join cutover.obligations o on o.workspace_id = t.workspace_id and o.task_id = t.id and o.disposition = 'imported' and o.key like $3
-    where t.workspace_id = $1 and m.marker = $2 and t.status not in ('done', 'cancelled') order by t.number desc limit 1 for no key update of t`,
+    where t.workspace_id = $1 and m.marker = $2 and ${OPEN_TASK("t")} order by t.number desc limit 1 for no key update of t`,
     [ws, UNCERTAIN_MARKER, `${UNCERTAIN_TASK}%`],
   );
   const current = open.rows[0] ? z.object({ id: TaskId, body: z.string().nullable() }).parse(open.rows[0]) : undefined;
@@ -205,7 +205,7 @@ async function syncUncertain(d: { store: Store; work: WorkDeps }, tx: Tx, ws: Wo
   // One closed after its writes were proven (the system closes it) lists none of the remaining ones.
   const dismissed = await tx.query(
     `select 1 from cutover.obligations o join core.tasks t on t.workspace_id = o.workspace_id and t.id = o.task_id
-     where o.workspace_id = $1 and o.key like $2 and t.status in ('done', 'cancelled') and exists (select 1 from unnest($3::text[]) w where position(w in t.body) > 0) limit 1`,
+     where o.workspace_id = $1 and o.key like $2 and ${CLOSED_TASK("t")} and exists (select 1 from unnest($3::text[]) w where position(w in t.body) > 0) limit 1`,
     [ws, `${UNCERTAIN_TASK}%`, rows.map((r) => r.id)],
   );
   if (dismissed.rows.length) return;
@@ -237,7 +237,7 @@ async function syncUncertainItems(d: { store: Store; work: WorkDeps }): Promise<
   const open = await d.store.pool.query(
     `select distinct t.workspace_id::text as workspace_id from core.tasks t join core.task_markers m on m.workspace_id = t.workspace_id and m.task_id = t.id
        join cutover.obligations o on o.workspace_id = t.workspace_id and o.task_id = t.id and o.disposition = 'imported' and o.key like $2
-     where m.marker = $1 and t.status not in ('done', 'cancelled')`,
+     where m.marker = $1 and ${OPEN_TASK("t")}`,
     [UNCERTAIN_MARKER, `${UNCERTAIN_TASK}%`],
   );
   const workspaces = new Set([...pending.rows, ...open.rows].map((r) => z.string().parse(r.workspace_id)));

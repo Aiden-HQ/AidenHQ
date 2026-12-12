@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { AgentId, maskOwnerText, refuse, TaskId, type Actor, type Refusal } from "../kinds/index.ts";
+import { AgentId, maskOwnerText, refuse, TaskId, type Actor, type Refusal, ARMED, OPEN_TASK } from "../kinds/index.ts";
 import { cutTitle } from "../text/index.ts";
 import { authorityFor, comment, createTask, emit, type W } from "./tasks.ts";
 
@@ -41,8 +41,8 @@ export async function settleChat(w: W, task: TaskId, settled: boolean, by: Actor
       // A turn that failed for good (`failed_rev`) runs again only with a retry or a new message: the chat is at rest. The
       // stalled-work checks a chat's own `task_create` schedules (marked `check:`) are no work handed out.
       `select exists (select 1 from core.attempts a where a.workspace_id = $1 and a.task_id = $2 and a.state = 'running')
-           or exists (select 1 from core.pending p where p.workspace_id = $1 and p.task_id = $2 and (p.live_run is not null or (p.revision > p.acked and (p.failed_rev is null or p.revision > p.failed_rev)))) as busy,
-              exists (select 1 from core.tasks k where k.workspace_id = $1 and k.parent_id = $2 and k.status in ('open', 'waiting_owner')
+           or exists (select 1 from core.pending p where p.workspace_id = $1 and p.task_id = $2 and ${ARMED("p")}) as busy,
+              exists (select 1 from core.tasks k where k.workspace_id = $1 and k.parent_id = $2 and ${OPEN_TASK("k")}
                 and not exists (select 1 from core.task_markers m where m.workspace_id = k.workspace_id and m.task_id = k.id and m.marker like 'check:%')) as handed`,
       [w.ws, task],
     );

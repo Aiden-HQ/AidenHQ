@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { pacedUntil } from "@aidenhq/core-sdk/adapter";
 import { effectKey, handler, isEngineControl, waitName, type Handler, type StepCtx } from "../engine/index.ts";
-import { Actor, AgentId, askForm, AttemptId, type AttemptRef, Authority, errText, Input, type Refusal, TaskId, type WorkspaceId } from "../kinds/index.ts";
+import { Actor, AgentId, askForm, AttemptId, type AttemptRef, Authority, errText, Input, type Refusal, TaskId, type WorkspaceId, OPEN_TASK } from "../kinds/index.ts";
 import { admit, boxHolds, holds, holdsUnderTaskLock, lowest, PolicyRefused, type ModelAttempt, type ModelStep } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { plan, type Priority } from "./board.ts";
@@ -355,7 +355,7 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
               `update core.attempts a set state = $5, outcome = $6, why = $7, waiting = null, ended_at = $4
                from core.tasks t, core.agents g
                where a.workspace_id = $1 and a.id = $2 and a.state = 'running' and a.fence = $3
-                 and t.workspace_id = a.workspace_id and t.id = a.task_id and t.assignee_agent_id = a.agent_id and t.status not in ('done', 'cancelled')
+                 and t.workspace_id = a.workspace_id and t.id = a.task_id and t.assignee_agent_id = a.agent_id and ${OPEN_TASK("t")}
                  and g.workspace_id = a.workspace_id and g.id = a.agent_id and g.enabled`,
               [w.ws, ref.attempt, ref.fence, w.now(), ended.kind, JSON.stringify(ended), out.unfinished?.why ?? null],
             );
@@ -525,7 +525,7 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
         // The settler (the agent of the module providing fleet_ops) moves any open agent task (a plain move; an owner-held one moves with its comment, in the tool's own locked step): it settles stuck work.
         const mine = await w.tx.query(
           `select 1 from core.tasks t where t.workspace_id = $1 and t.id = $2 and (t.id = $3 or t.parent_id = $3
-             or (t.status not in ('done', 'cancelled') and t.assignee_agent_id is not null and exists (select 1 from core.agents a where a.workspace_id = t.workspace_id and a.id = $4 and a.settler and a.enabled)))
+             or (${OPEN_TASK("t")} and t.assignee_agent_id is not null and exists (select 1 from core.agents a where a.workspace_id = t.workspace_id and a.id = $4 and a.settler and a.enabled)))
            for no key update of t`,
           [w.ws, task, i.task, i.agent],
         );
@@ -734,7 +734,7 @@ async function superseded(w: W, ref: AttemptRef): Promise<boolean> {
 export async function itemOwner(tx: Tx, ws: WorkspaceId, item: string): Promise<{ live: boolean; ref: AttemptRef | null }> {
   const { rows } = await tx.query(
     `select p.live_run, a.id as attempt, a.fence, a.authority, a.agent_id, a.task_id,
-            (t.assignee_agent_id = p.agent_id and t.status not in ('done', 'cancelled') and g.enabled) as holds
+            (t.assignee_agent_id = p.agent_id and ${OPEN_TASK("t")} and g.enabled) as holds
      from core.pending p
      join core.tasks t on t.workspace_id = p.workspace_id and t.id = p.task_id
      join core.agents g on g.workspace_id = p.workspace_id and g.id = p.agent_id
