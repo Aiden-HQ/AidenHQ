@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import type { Executor, ToolResult } from "../../src/writes/index.ts";
 import { sharedWorld } from "../shared-world.ts";
 import { world } from "../fixture.ts";
+import { seedKernelModule } from "../../src/modhost/index.ts";
 
 // A box's write is one operation of its work item. A box that lost a reply, or a recovered execution, makes the same call again under
 // a new step key (its step names carry the box generation); it is the write already recorded, never a second send.
@@ -125,13 +126,22 @@ test("a routed call made again in a later generation is answered by the second l
   const routedExecutor = (c: { connection: string }) => (c.connection === "bot" && bot++ === 0 ? { outcome: "failed" as const, error: "not_in_channel", unreached: true as const } : vendor.answer());
   const results: ToolResult[] = [];
   w.bodies.set(agent, async (a) => {
-    for (const n of [1, 2]) results.push(await a.tool(`mcp:box:${n}:r1`, { connection: "routed", tool: "send", args: { text: "hello" }, detachDecision: true, epoch: `box:${n}` }));
+    for (const n of [1, 2, 3]) {
+      // The owner turns the second leg's connection off before the third generation: its earlier post still answers, and the bot stays quiet.
+      if (n === 3) {
+        await seedKernelModule(w.core.store, w.ws, "legs", ["owner"]);
+        await w.q("update core.connections set status = 'disabled' where workspace_id = $1 and name = 'owner'", [w.ws]);
+      }
+      results.push(await a.tool(`mcp:box:${n}:r1`, { connection: "routed", tool: "send", args: { text: "hello" }, detachDecision: true, epoch: `box:${n}` }));
+    }
     return {};
   });
   route.pick = routedExecutor;
   const task = await w.task(agent);
   await w.settled(task);
   route.pick = undefined;
-  expect(results).toEqual([{ kind: "ok", result: { id: "m1" } }, { kind: "ok", result: { id: "m1" } }]);
+  await w.q("update core.connections set status = 'connected' where workspace_id = $1 and name = 'owner'", [w.ws]);
+  expect(results.slice(0, 2)).toEqual([{ kind: "ok", result: { id: "m1" } }, { kind: "ok", result: { id: "m1" } }]);
+  expect(results[2]).toMatchObject({ kind: "refused", code: "not_granted" });
   expect((await w.q("select connection, state from core.writes where task_id = $1 order by created_at", [task])).map((r) => `${String(r.connection)}:${String(r.state)}`)).toEqual(["bot:failed", "owner:delivered"]);
 });

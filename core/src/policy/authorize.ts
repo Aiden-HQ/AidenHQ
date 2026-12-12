@@ -53,9 +53,9 @@ export async function authorize(tx: Tx, ref: AttemptRef, call: BoundCall, limits
   // no grant of the leg, and a call that names a tool its route does not name is refused.
   const routed = call.via === undefined ? undefined : await routeFacts(tx, ref.ws, r.agent_id, call.via, call);
   if (routed && "kind" in routed) return routed;
-  // A route's second leg (another identity, such as the owner's own account) goes only where its first could not: never on a grant of its own.
-  if (!routed && (await tx.query("select 1 from core.tools where workspace_id = $1 and sends->'route'->>'then' = $2 limit 1", [ref.ws, `${call.connection}.${call.tool}`])).rowCount) {
-    return { kind: "refused", code: "not_granted", why: `${call.connection}.${call.tool} is sent only as a routed send's second leg` };
+  if (!routed) {
+    const only = await secondLegOnly(tx, ref.ws, call);
+    if (only) return only;
   }
   // A recipe's work is held to its scope: a tool it does not name counts as ungranted, whatever the agent holds.
   const scope = await scopeOf(tx, ref.ws, r.work_item);
@@ -78,6 +78,12 @@ export async function authorize(tx: Tx, ref: AttemptRef, call: BoundCall, limits
   return { ...v, access: tool?.access ?? "destructive", signs: tool?.signs ?? null, rule: tool?.review ?? "owner", authority, ...(call.via !== undefined ? { via: call.via } : {}) };
 }
 
+// A route's second leg (another identity, such as the owner's own account) goes only where its first could not: never on a grant of its own.
+async function secondLegOnly(tx: Tx, ws: WorkspaceId, call: { connection: string; tool: string }): Promise<Refused | undefined> {
+  const { rowCount } = await tx.query("select 1 from core.tools where workspace_id = $1 and sends->'route'->>'then' = $2 limit 1", [ws, `${call.connection}.${call.tool}`]);
+  return rowCount ? { kind: "refused", code: "not_granted", why: `${call.connection}.${call.tool} is sent only as a routed send's second leg` } : undefined;
+}
+
 /** The routed tool `via` (`<connection>.<tool>`) as it authorizes one of its legs: its connection's switch, the agent's grant of it, and a route naming this leg. */
 async function routeFacts(tx: Tx, ws: WorkspaceId, agent: AgentId, via: string, leg: { connection: string; tool: string }): Promise<Refused | { grant: boolean }> {
   const dot = via.indexOf(".");
@@ -97,6 +103,8 @@ export async function authorizeAgent(tx: Tx, ws: WorkspaceId, by: { module: stri
   if (!rows[0]) return { kind: "refused", code: "not_granted", why: `no agent ${by.agent} to make this module's calls` };
   if (rows[0].module !== by.module) return { kind: "refused", code: "not_granted", why: `agent ${by.agent} is not module ${by.module}'s own agent` };
   const agent = AgentId.parse(rows[0].id);
+  const only = await secondLegOnly(tx, ws, call);
+  if (only) return only;
   const facts = await toolFacts(tx, ws, agent, call);
   if ("kind" in facts) return facts;
   const { tool } = facts;

@@ -469,8 +469,8 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
     // first never posts the same words again.
     if (call.epoch) {
       const again = await second(`${name}:recovered`, true);
-      // Only an earlier write answers: a refusal before one was found (none recorded, the leg not usable now) leaves the call to run.
-      if (again.kind !== "refused" || ["awaiting_owner", "in_flight", "delivery_unknown", "conflict", "rejected"].includes(again.code)) return again;
+      // The lookup comes before any check of the leg today: past `not_recorded`, an earlier second leg exists, and whatever it answers stands.
+      if (!(again.kind === "refused" && (again.code === "not_recorded" || again.code === "no_account"))) return again;
     }
     const sent = await leg(name, legOf(route.first));
     return unreached(sent) ? second(`${name}:owner`) : sent;
