@@ -6,10 +6,10 @@ import type { Store, Tx } from "../store/index.ts";
 import { writeDigest } from "@aidenhq/core-sdk";
 import type { Executor, ToolCall } from "../writes/index.ts";
 import { repoParts, scopeRefusal, type CodeHost, type OpenPull } from "./codehost.ts";
-import { stagedRef, type GitCache } from "./git.ts";
-import { applyLibrary, filesOf, LIBRARY, LibraryArgs, refused, routineModule } from "./library.ts";
-import { changeRefusal, pinChange, proposeModule, ProposePrepared, runningPin } from "./propose.ts";
-import { publishApp, PublishArgs, type OwnerTickets, type PublishDeps } from "./publish-app.ts";
+import { PREFLIGHT_MS, stagedRef, type GitCache } from "./git.ts";
+import { pinAt, pinHandler, type Pinner } from "./pin.ts";
+import { proposalHandlers } from "./propose.ts";
+import { publishApp, publishAppHandler, type OwnerTickets, type PublishDeps } from "./publish-app.ts";
 import { publishParts, type Branch, type Part, type Ship } from "./publish.ts";
 import { publishScopeRefusal, type PushScope } from "./scope.ts";
 import { CODE } from "./session.ts";
@@ -22,24 +22,12 @@ import { CODE } from "./session.ts";
 
 // What a branch's open PRs say about who owns it: 3b's code host and Ship bind this from their records.
 export type PublishFacts = { facts(repo: string, branch: string, task: TaskId): Promise<{ handoff?: boolean; adopted?: boolean; ship?: Ship }> };
-// `pin`: puts the instance's local module at a landed commit (its pinned source), answering the problem when it can't.
+// `pin`: puts the instance's local module at a landed commit (pin.ts).
 // `app`: what an app's code from the owner's Claude (`code.publish_app`) needs besides the code host: the pull request side and the app starter.
-export type PushDeps = { store: Store; git: GitCache; codeHost: CodeHost; facts: PublishFacts; scope: PushScope; pin?: (name: string, sha: string, current?: () => Promise<boolean>) => Promise<string | undefined>; app?: Pick<PublishDeps, "pulls" | "starter" | "published"> & { tickets: OwnerTickets } };
-const isProposal = (tool: string) => tool === "propose_module" || tool === "library_change" || tool === "apply";
-// A library change and an apply take effect once the module is pinned at the commit that landed.
-const pins = (tool: string) => tool === "library_change" || tool === "apply";
-
-// `pin_module`: a local module put at the instance main's commit for it, landing nothing: main already holds the files (a commit
-// made straight to main, or an agent's propose_module). `change` is what the pin changes in what runs, for the reviewer.
-// A local module name as the pin loader takes one (modhost/fetch.ts).
-const PinArgs = z.object({ name: z.string().regex(/^[a-z][a-z0-9-]{0,62}$/) }).strict();
-const PinPrepared = z.object({ name: z.string(), repo: z.string(), branch: z.string(), sha: z.string(), from: z.string().nullable(), change: z.string() }).strict();
+export type PushDeps = { store: Store; git: GitCache; codeHost: CodeHost; facts: PublishFacts; scope: PushScope; pin?: Pinner; app?: Pick<PublishDeps, "pulls" | "starter" | "published"> & { tickets: OwnerTickets } };
 
 // `head`: the commit the caller uploaded; a later upload of the branch in between refuses the call rather than push that one.
 const BoxPublishArgs = z.object({ repo: z.string().min(1).max(200), branch: z.string().min(1).max(200), head: z.string().regex(/^[0-9a-f]{40}$/) }).strict();
-const PUBLISH_TOOLS = new Set(["publish", "publish_reviewed"]);
-// The retired coding session's pushes: declared until the next major, refused.
-const RETIRED = new Set(["push", "push_reviewed"]);
 // A reviewed push carries the diff it publishes, so the reviewer reads the code itself; `cut` marks one past DIFF_MAX.
 // `bases`: what the change was measured against (the default branch's merge base, null for the empty tree, and the
 // branch's tip), bound so a moved base re-decides rather than sends what nobody reviewed.
@@ -49,9 +37,45 @@ const Row = z.object({ task_id: z.string().nullable(), agent_id: z.string().null
 const WORKFLOWS = /(^|\/)\.github\/workflows\//;
 // The most diff a reviewed push carries; a larger one is refused rather than reviewed in part.
 const DIFF_MAX = 150_000;
-// Everything before the send must finish in this, so with git's own ten-minute limit no push starts or runs past the
-// write record's fifteen-minute claim recovery.
-const PREFLIGHT_MS = 4 * 60_000;
+
+type Stored = z.infer<typeof WriteRow>;
+type Write = Parameters<Executor["execute"]>[0];
+type Prepare = (ref: AttemptRef | undefined, c: ToolCall & { ws: WorkspaceId }) => Promise<{ args: unknown } | Refusal>;
+type Status = Awaited<ReturnType<NonNullable<Executor["status"]>>>;
+// One code tool's handler, over its stored arguments `A` once the write is checked. `task`: true, the write is an agent's from
+// its task; false, it has no task; unset, either.
+type Family<A> = {
+  args: z.ZodType<A>;
+  task?: boolean;
+  prepare: Prepare;
+  // `notAfter`: the preflight deadline, taken before the stored write was read.
+  send(w: Write, a: A, row: Stored, notAfter: number): ReturnType<Executor["execute"]>;
+  status(w: { ws: WorkspaceId; effectKey: string }, a: A, row: Stored): Promise<Status>;
+};
+type Handler = { prepare: Prepare; send(w: Write, row: Stored, notAfter: number): ReturnType<Executor["execute"]>; status(w: { ws: WorkspaceId; effectKey: string }, row: Stored): Promise<Status> };
+type CodeTool = "publish" | "publish_reviewed" | "push" | "push_reviewed" | "propose_module" | "library_change" | "apply" | "pin_module" | "publish_app";
+const MISMATCH = { outcome: "failed" as const, error: "the stored request no longer matches what was authorized" };
+
+// A family as the dispatcher calls it: the stored arguments decoded by the family's own schema, and the row's task as the
+// family requires; anything else is a mismatch, never sent, and proves nothing.
+function handler<A>(f: Family<A>): Handler {
+  const decoded = (row: Stored) => {
+    const a = f.args.safeParse(row.args);
+    const owned = f.task === undefined || (f.task ? Boolean(row.task_id && row.agent_id) : !row.task_id);
+    return a.success && owned ? a : undefined;
+  };
+  return {
+    prepare: f.prepare,
+    async send(w, row, notAfter) {
+      const a = decoded(row);
+      return a ? f.send(w, a.data, row, notAfter) : MISMATCH;
+    },
+    async status(w, row) {
+      const a = decoded(row);
+      return a ? f.status(w, a.data, row) : "unknown";
+    },
+  };
+}
 
 // Phase 6's default: an open PR on the branch has an owner nobody can verify until 3b binds the port, so any push onto it
 // is refused as legacy refuses it without Ship.
@@ -166,12 +190,9 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
     return store.tx((tx) => publishScopeRefusal(tx, ws, task, repo, d.scope, listed));
   };
 
-  const propose = proposeModule({ store, git, codeHost: d.codeHost, instanceRepo: d.scope.instanceRepo });
-  const publish = d.app ? publishApp({ git, codeHost: d.codeHost, ...d.app, agentsOrgs: d.scope.agentsOrgs, productRepo: d.scope.productRepo, instanceRepo: d.scope.instanceRepo }) : undefined;
-
   // The stored request as authorized, by its id or its effect key: undefined when it is gone or no longer hashes to its
   // digest (a changed row is never sent and proves nothing).
-  async function stored(ws: WorkspaceId, by: { writeId: string } | { effectKey: string }): Promise<z.infer<typeof WriteRow> | undefined> {
+  async function stored(ws: WorkspaceId, by: { writeId: string } | { effectKey: string }): Promise<Stored | undefined> {
     const [col, v] = "writeId" in by ? ["id", by.writeId] : ["effect_key", by.effectKey];
     const { rows } = await store.pool.query(`select task_id, agent_id, connection, tool, account, args, rendered, digest from core.writes where workspace_id = $1 and ${col} = $2 and connection = $3`, [ws, v, CODE]);
     const row = WriteRow.safeParse(rows[0]);
@@ -185,145 +206,17 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
   }
 
   // An agent's proposal follows its task's rules: a trusted task, and the security rule on the instance repo.
-  async function agentProposalRefusal(ws: WorkspaceId, task: string): Promise<Refusal | undefined> {
+  async function proposalRefusal(ws: WorkspaceId, task: string): Promise<Refusal | undefined> {
     const untrusted = await untrustedTask(ws, task);
     if (untrusted) return untrusted;
     const repo = d.scope.instanceRepo();
     return repo ? securityRefusal(ws, TaskId.parse(task), repo) : undefined;
   }
 
-  // An agent's skill, skill list or routine change: the `library` module at the instance's main with the change applied, as a proposal.
-  async function libraryChange(ref: AttemptRef | undefined, c: ToolCall & { ws: WorkspaceId }): Promise<{ args: unknown } | Refusal> {
-    if (!ref) return refuse("not_allowed", "a library change is an agent's, from its own task");
-    const bad = await agentProposalRefusal(c.ws, ref.task);
-    if (bad) return bad;
-    const args = LibraryArgs.safeParse(c.args);
-    if (!args.success) return refuse("bad_args", "pass { changes: [{ kind: skill | skills | routine_def, … }], why }");
-    const who = (await store.pool.query("select key, module from core.agents where workspace_id = $1 and id = $2", [c.ws, ref.agent])).rows[0];
-    if (!who) return refuse("unknown_agent", "no such agent");
-    try {
-      const repo = d.scope.instanceRepo();
-      if (!repo || !(await d.codeHost.reachable(repo, { write: true }))) return refuse("no_instance_repo", "this install has no instance repository the kernel can reach");
-      const { head } = await git.fetch(repo);
-      const caller = { key: String(who.key), module: typeof who.module === "string" ? who.module : null };
-      // A routine a local module of the caller's own declares (`<agent>-<key>`) is edited there; every other change is the library's.
-      // One module per call: a batch that mixes routine modules, or a routine with a skill, is refused rather than split.
-      const targets = new Set<string>();
-      for (const ch of args.data.changes) {
-        if (ch.kind !== "routine_def") { targets.add(LIBRARY); continue; }
-        const target = await routineDefModule(caller, ch, repo, head);
-        if (typeof target !== "string") return target;
-        targets.add(target);
-      }
-      const [module = LIBRARY] = targets;
-      if (targets.size !== 1) return refuse("one_module", "a library_change writes one module: send the routine change and the skill change as separate calls");
-      const had = filesOf(await git.tree(repo, head, `modules/${module}`, 2_000_000), `modules/${module}`);
-      if (refused(had)) return had;
-      const built = applyLibrary(had, caller, args.data, module);
-      if ("kind" in built) return built;
-      return await propose.prepare(c.ws, { name: module, base: head, files: built.files, plan: built.plan }, true);
-    } catch (e) {
-      return refuse("proposal_unavailable", `the change could not be checked, so nothing was written: ${errText(e).slice(0, 300)}`);
-    }
-  }
 
-  /** The module a routine_def change belongs to: the caller's own manifest at the instance's head decides, and nothing else of
-   * that folder is read (a large or non-text file elsewhere in it is no reason to refuse a library change). A manifest that
-   * is not YAML is refused rather than sent to the library, where a routine it declares would be duplicated. */
-  async function routineDefModule(caller: { key: string; module: string | null }, ch: { kind: "routine_def"; key: string }, repo: string, head: string): Promise<string | Refusal> {
-    if (!caller.module || caller.module === LIBRARY) return LIBRARY;
-    const text = await git.blob(repo, head, `modules/${caller.module}/manifest.yaml`, 400_000).catch(() => "absent" as const);
-    return routineModule(caller, ch.key, text === "absent" ? undefined : text.toString("utf8"));
-  }
-
-  // A local module pinned at what the instance's main holds for it, the change from its running pin bound for the reviewer.
-  async function pinModule(ref: AttemptRef | undefined, c: ToolCall & { ws: WorkspaceId }): Promise<{ args: unknown } | Refusal> {
-    if (!ref) return refuse("not_allowed", "a pin is an agent's, from its own task");
-    const bad = await agentProposalRefusal(c.ws, ref.task);
-    if (bad) return bad;
-    const args = PinArgs.safeParse(c.args);
-    if (!args.success) return refuse("bad_args", "pass { name }: the local module to pin at the instance's main");
-    const { name } = args.data;
-    try {
-      const taken = (await store.pool.query("select tier from core.modules where workspace_id = $1 and name = $2 and tier <> 'local'", [c.ws, name])).rows[0];
-      if (taken) return refuse("not_local", `${name} is a ${String(taken.tier)} module: only a local module is pinned from the instance repository`);
-      const repo = d.scope.instanceRepo();
-      if (!repo || !(await d.codeHost.reachable(repo))) return refuse("no_instance_repo", "this install has no instance repository the kernel can reach");
-      const { head, defaultBranch } = await git.fetch(repo);
-      if (!(await git.tree(repo, head, `modules/${name}`, 0))) return refuse("module_removed", `the instance's main has no modules/${name}/: a module is removed from the board's Modules page`);
-      const change = await pinChange({ store, git }, { ws: c.ws, repo, name, to: head });
-      if (!change.files.length) return refuse("nothing_to_pin", `${name} already runs what the instance's main holds for it`);
-      return changeRefusal(change) ?? { args: PinPrepared.parse({ name, repo, branch: defaultBranch, sha: head, from: change.from, change: change.diff }) };
-    } catch (e) {
-      return refuse("pin_unavailable", `the pin could not be checked, so nothing changed: ${errText(e).slice(0, 300)}`);
-    }
-  }
-
-  // The reviewed pin, sent only while the module still runs what the review measured from and the commit is on main.
-  async function sendPin(ws: WorkspaceId, p: z.infer<typeof PinPrepared>, task: string): ReturnType<Executor["execute"]> {
-    const done = { outcome: "delivered" as const, result: { module: p.name, commit: p.sha } };
-    try {
-      const bad = await agentProposalRefusal(ws, task);
-      if (bad) return { outcome: "failed", error: bad.why };
-      const now = await runningPin(store, ws, p.name);
-      if (now === p.sha) return done;
-      if (now !== p.from) return { outcome: "failed", error: `${p.name} was pinned again since this pin was read, so what it reviewed is not what would run: pin again` };
-      if (d.scope.instanceRepo() !== p.repo) return { outcome: "failed", error: "the instance repository changed since this pin was read: pin again" };
-      const { defaultBranch } = await git.fetch(p.repo);
-      const tip = await git.resolve(p.repo, `refs/heads/${p.branch}`);
-      if (defaultBranch !== p.branch || !tip || !(await git.descends(p.repo, p.sha, tip))) return { outcome: "failed", error: `${p.sha.slice(0, 12)} is no longer on the instance's main: pin again` };
-      const why = await pinAt(ws, p.name, p.sha, p.from);
-      return why ? { outcome: "failed", error: `the module could not be pinned: ${why}` } : done;
-    } catch (e) {
-      return { outcome: "failed", error: `nothing was pinned: ${errText(e).slice(0, 300)}` };
-    }
-  }
-
-  // Legacy's `aidenhq apply` of an instance-repository branch, for what core keeps there (a local module's files): the branch the run's
-  // computer uploaded, on the instance's current main, changing one module's folder; the proposal is that folder at the branch's head.
-  async function applyBranch(ref: AttemptRef | undefined, c: ToolCall & { ws: WorkspaceId }): Promise<{ args: unknown } | Refusal> {
-    if (!ref?.box) return refuse("not_in_computer", "code.apply applies a branch from an agent's own run in its computer: run `aidenhq apply <org/repo> <branch>`");
-    const args = BoxPublishArgs.safeParse(c.args);
-    if (!args.success) return refuse("bad_args", "pass { repo, branch, head }");
-    const bad = await agentProposalRefusal(c.ws, ref.task);
-    if (bad) return bad;
-    const { repo, branch, head } = args.data;
-    const instance = d.scope.instanceRepo();
-    if (!instance || repo.toLowerCase() !== instance.toLowerCase()) return refuse("not_instance_repo", `apply lands only on the instance repository${instance ? ` (${instance})` : ""}, not ${repo.slice(0, 200)}: other repositories are published`);
-    try {
-      if (!(await d.codeHost.reachable(instance, { write: true }))) return refuse("no_instance_repo", "this install has no instance repository the kernel can reach");
-      const staged = await git.resolve(instance, stagedRef(ref.box.sandbox, branch));
-      if (!staged) return refuse("nothing_uploaded", `nothing of ${instance} \`${branch.slice(0, 200)}\` was uploaded from this run: run \`aidenhq apply ${instance} <branch>\` in your computer`);
-      if (staged !== head) return refuse("state_mismatch", "the branch was uploaded again since: apply again");
-      const { head: tip } = await git.fetch(instance);
-      if (!(await git.descends(instance, tip, head))) return refuse("base_moved", `${branch.slice(0, 200)} is not on the instance's main (${tip.slice(0, 12)}): \`aidenhq clone ${instance}\`, merge origin/main in, apply again`);
-      const { files: changed } = await git.publishes(instance, head, [tip], DIFF_MAX);
-      const names = new Set(changed.map((f) => /^modules\/([^/]+)\//.exec(f)?.[1] ?? ""));
-      const [name = ""] = names;
-      if (!changed.length) return refuse("nothing_to_apply", `${branch.slice(0, 200)} changes nothing the instance's main lacks`);
-      if (names.size !== 1 || !name) return refuse("one_module", `apply lands the files of one local module (modules/<name>/…) at a time: this branch changes ${changed.slice(0, 5).join(", ").slice(0, 300)}${changed.length > 5 ? ", …" : ""}. Settings, agents, grants, routines and module switches are change_settings and change_authority`);
-      if (name === LIBRARY) return refuse("use_library_change", "the library module is changed with library_change, which checks whose skills and routines each entry is: apply is for local modules of your own");
-      // PLAN.md is generated from the apply's own plan, so a branch's edit to it would be dropped: say so rather than report success.
-      if (changed.includes(`modules/${name}/PLAN.md`)) return refuse("plan_generated", `modules/${name}/PLAN.md is written by apply from the change's own description, so a branch that changes it is refused: restore it to the instance main's version (git checkout origin/main -- modules/${name}/PLAN.md, then commit) and apply again`);
-      const had = filesOf(await git.tree(instance, head, `modules/${name}`, 2_000_000), `modules/${name}`);
-      if (refused(had)) return had;
-      if (!had) return refuse("module_removed", `modules/${name}/ is gone from the branch: a module is removed from the board's Modules page`);
-      return await propose.prepare(c.ws, { name, base: tip, files: had, plan: `Applied from \`${branch}\` at ${head} of ${instance}, task ${ref.task}.` }, true);
-    } catch (e) {
-      return refuse("proposal_unavailable", `the change could not be checked, so nothing was written: ${errText(e).slice(0, 300)}`);
-    }
-  }
-
-  async function prepare(ref: AttemptRef | undefined, c: ToolCall & { ws: WorkspaceId }): Promise<{ args: unknown } | Refusal> {
-    if (c.tool === "apply") return applyBranch(ref, c);
-    // A module proposal is the owner's (its owner tool, no task) or an agent's; an agent's task must be trusted.
-    if (c.tool === "propose_module") return (ref && (await agentProposalRefusal(c.ws, ref.task))) ?? propose.prepare(c.ws, c.args);
-    if (c.tool === "library_change") return libraryChange(ref, c);
-    if (c.tool === "pin_module") return pinModule(ref, c);
-    if (c.tool === "publish_app") return publish ? publish.prepare(ref, c.args) : refuse("not_wired", "app code can't be published on this install (no GitHub code host)");
-    if (RETIRED.has(c.tool)) return refuse("not_your_session", "coding sessions no longer exist: publish a branch from your computer with `aidenhq publish` (code.publish)");
+  // A branch the run uploaded, checked against every publish rule; `code.publish_reviewed` when its push needs the AI reviewer.
+  const preparePublish: Prepare = async (ref, c) => {
     if (!ref) return refuse("not_allowed", "a push is an agent's, from its own run");
-    if (!PUBLISH_TOOLS.has(c.tool)) return refuse("unknown_tool", `no code tool ${c.tool}`);
     const args = BoxPublishArgs.safeParse(c.args);
     if (!args.success) return refuse("bad_args", "pass { repo, branch, head }");
     if (!ref.box) return refuse("not_in_computer", "code.publish publishes a branch from an agent's own run in its computer");
@@ -351,98 +244,38 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
     if (reviewed && /^GIT binary patch$/m.test(p.diff)) return refuse("binary_in_review", "this push needs review and changes a binary file, which the review can't read: push the binary change separately, outside .github/ and the default branch");
     const workflows = p.files.some((f) => WORKFLOWS.test(f));
     return { args: Prepared.parse({ session: id, repo, branch, head, remoteBefore: p.remoteBefore, bases: p.bases, workflows, reviewed, ...(reviewed ? { diff: p.diff } : {}) }) };
-  }
+  };
 
-  // A proposal's one commit, sent only while the instance's main is at its base, never past the preflight window.
-  async function sendProposal(w: Parameters<Executor["execute"]>[0], p: ProposePrepared, task: string | null, pin = false): ReturnType<Executor["execute"]> {
-    const notAfter = Date.now() + PREFLIGHT_MS;
-    let token: string;
-    try {
-      const bad = task ? await agentProposalRefusal(w.ws, task) : undefined;
-      if (bad) return { outcome: "failed", error: bad.why };
-      const r = await propose.ready(w.ws, p, pin);
-      if ("kind" in r) return { outcome: "failed", error: r.why };
-      // Landed by an earlier try whose answer was lost: only the pin is left to do.
-      if (r.already) return { outcome: "delivered", result: await landed(w.ws, p, pin) };
-      ({ token } = await d.codeHost.as(p.repo, "write"));
-    } catch (e) {
-      return { outcome: "failed", error: `nothing was written: ${errText(e).slice(0, 300)}` };
-    }
-    const gate = async () => (task ? (await agentProposalRefusal(w.ws, task))?.why : undefined);
-    const out = await git.push(p.repo, p.expected, p.branch, token, p.base, notAfter, gate);
-    if (out !== "pushed") {
-      if ("refused" in out) return { outcome: "failed", error: out.refused };
-      if ("rejected" in out) return { outcome: "failed", error: `the instance repository refused the commit, so nothing landed (${out.rejected.slice(0, 200)}): if its main moved, propose again on the new base` };
-      if (!(await propose.landed(p).catch(() => false))) return { outcome: "unknown", why: "the commit's answer was lost" };
-    }
-    return { outcome: "delivered", result: await landed(w.ws, p, pin) };
-  }
-
-  // A proposal's landed commit as its result. Its module takes effect once pinned at that commit, the one whose pin change
-  // was reviewed (the pin is idempotent, so a try that finds the commit already landed pins too), and only while the module
-  // still runs what the review measured from: a pin moved meanwhile is never rolled back. A pin that fails is said, not hidden;
-  // whatever main holds beyond the commit is the drift check's (lifecycle/module-compat.ts), never carried in unreviewed.
-  async function landed(ws: WorkspaceId, p: ProposePrepared, pin: boolean): Promise<Record<string, string>> {
-    // A write stored before its pin change was bound has no measurement to pin by: its commit still lands, and the reviewed
-    // `code.pin_module` (or the drift check's task) applies it, so nothing unreviewed runs.
-    const unpinned = pin && d.pin
-      ? p.from === undefined
-        ? "the write was prepared before its pin change was bound: pin it with `code.pin_module` once its commit has landed"
-        : await pinAt(ws, p.name, p.expected, p.from)
-      : undefined;
-    return { repo: p.repo, branch: p.branch, commit: p.expected, ...(unpinned ? { not_applied: `landed in the instance repository, but the module could not be pinned yet: ${unpinned}` } : {}) };
-  }
-
-  // Pins `name` at `sha` while it still runs `from` (or `sha` already): the reason when it could not.
-  async function pinAt(ws: WorkspaceId, name: string, sha: string, from: string | null): Promise<string | undefined> {
-    if (!d.pin) return "this install pins no local modules";
-    const unmoved = async () => [from, sha].includes(await runningPin(store, ws, name));
-    return d.pin(name, sha, unmoved).catch((e: unknown) => (e instanceof Error ? e.message.slice(0, 300) : "the pin failed"));
-  }
-
-  const executor: Executor = {
-    async execute(w) {
-      if (w.tool === "publish_app") {
-        const r = await stored(w.ws, { writeId: w.writeId }).catch(() => undefined);
-        const a = r && r.tool === w.tool && !r.task_id ? PublishArgs.safeParse(r.args) : undefined;
-        return a?.success && publish ? publish.execute(a.data) : { outcome: "failed", error: "the stored request no longer matches what was authorized" };
-      }
-      if (w.tool === "pin_module") {
-        const r = await stored(w.ws, { writeId: w.writeId }).catch(() => undefined);
-        const p = r && r.tool === w.tool && r.task_id ? PinPrepared.safeParse(r.args) : undefined;
-        return p?.success && r?.task_id ? sendPin(w.ws, p.data, r.task_id) : { outcome: "failed", error: "the stored request no longer matches what was authorized" };
-      }
-      if (isProposal(w.tool)) {
-        const r = await stored(w.ws, { writeId: w.writeId }).catch(() => undefined);
-        const p = r && r.tool === w.tool ? ProposePrepared.safeParse(r.args) : undefined;
-        return p?.success && r ? sendProposal(w, p.data, r.task_id, pins(w.tool)) : { outcome: "failed", error: "the stored request no longer matches what was authorized" };
-      }
-      const notAfter = Date.now() + PREFLIGHT_MS;
+  // Only the remote branch at the pushed head proves delivery: a tip still where it was cannot show the push never
+  // landed (it may have landed and been reset), so anything else is unknown. A proved push gets its event too.
+  const publishFamily: Family<z.infer<typeof Prepared>> = {
+    args: Prepared,
+    task: true,
+    prepare: preparePublish,
+    // The stored request's own arguments (never the caller's copy), every fact re-read right before sending.
+    async send(w, prepared, row, notAfter) {
+      const task = row.task_id, agent = row.agent_id;
+      if (!task || !agent) return MISMATCH;
       // Until git.push runs nothing can have reached the remote, so any refusal or error before it is a definite failure.
       let ready: { p: z.infer<typeof Prepared>; task: string; token: string; owner: { task: string; agent: string }; rules: Plan["rules"] };
       try {
-        // The stored request, as authorized: its tool and digest, then its own arguments (never the caller's copy).
-        const r = await stored(w.ws, { writeId: w.writeId });
-        if (!r || r.connection !== w.connection || r.tool !== w.tool || !r.task_id || !r.agent_id) return { outcome: "failed", error: "the stored request no longer matches what was authorized" };
-        const p = Prepared.safeParse(r.args);
-        if (!p.success) return { outcome: "failed", error: "the write's arguments are not a prepared push" };
-        const { session: id, repo, branch, head, remoteBefore } = p.data;
-        const owner = { task: r.task_id, agent: r.agent_id };
+        const { session: id, repo, branch, head, remoteBefore } = prepared;
+        const owner = { task, agent };
         const s = await standing(w.ws, id, owner, { repo, branch });
         if ("kind" in s) return { outcome: "failed", error: s.why };
         if (s.repo !== repo || s.branch !== branch || s.head !== head) return { outcome: "failed", error: "the upload no longer matches the reviewed push" };
         // Immediately before sending, the whole decision again: scope, head, tip, ownership facts, bases and tier.
-        const again = await plan(s, r.agent_id);
+        const again = await plan(s, agent);
         if ("kind" in again) return { outcome: "failed", error: again.why };
         const refused = again.parts.find((x) => x.reject);
         if (refused) return { outcome: "failed", error: `the push is no longer allowed: ${refused.reason}` };
-        if (again.parts.some((x) => x.tier === 1) !== p.data.reviewed) return { outcome: "failed", error: "the push's review tier changed since it was prepared: push again" };
+        if (again.parts.some((x) => x.tier === 1) !== prepared.reviewed) return { outcome: "failed", error: "the push's review tier changed since it was prepared: push again" };
         if (again.remoteBefore !== remoteBefore) return { outcome: "failed", error: `branch moved: ${branch} is at ${again.remoteBefore ?? "nothing"}, not ${remoteBefore ?? "nothing"}: merge the remote branch in and publish again` };
-        if (JSON.stringify(again.bases) !== JSON.stringify(p.data.bases)) return { outcome: "failed", error: "what the push changes moved since it was prepared (the default branch moved): push again" };
+        if (JSON.stringify(again.bases) !== JSON.stringify(prepared.bases)) return { outcome: "failed", error: "what the push changes moved since it was prepared (the default branch moved): push again" };
         // The App where installed, else the owner's sign-in (legacy's "no App: the owner's sign-in writes everything"); never a box's.
-        const { token } = await d.codeHost.as(repo, p.data.workflows ? "workflows" : "write");
+        const { token } = await d.codeHost.as(repo, prepared.workflows ? "workflows" : "write");
         if (Date.now() > notAfter) return { outcome: "failed", error: "the checks before sending took too long, so nothing was pushed: push again" };
-        ready = { p: p.data, task: owner.task, token, owner, rules: again.rules };
+        ready = { p: prepared, task, token, owner, rules: again.rules };
       } catch (e) {
         return { outcome: "failed", error: `nothing was pushed: ${errText(e).slice(0, 300)}` };
       }
@@ -476,30 +309,44 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
       await git.unstage(repo, stagedRef(id, branch), head).catch(() => undefined);
       return { outcome: "delivered", result: { repo, branch, head } };
     },
-    // Only the remote branch at the pushed head proves delivery: a tip still where it was cannot show the push never
-    // landed (it may have landed and been reset), so anything else is unknown. A proved push gets its event too.
-    // A proposal is delivered once its expected commit is in the instance's history.
+    async status(w, p, row) {
+      if (!row.task_id) return "unknown";
+      const tip = await git.remoteTip(p.repo, p.branch).catch(() => undefined);
+      if (tip !== p.head) return "unknown";
+      await pushed(w.ws, w.effectKey, row.task_id, { repo: p.repo, branch: p.branch, head: p.head, session: p.session });
+      return { state: "delivered", result: { repo: p.repo, branch: p.branch, head: p.head } };
+    },
+  };
+  // The retired coding session's pushes: declared until the next major, refused; a stored one still resolves as a publish.
+  const retired: Family<z.infer<typeof Prepared>> = { ...publishFamily, prepare: async () => refuse("not_your_session", "coding sessions no longer exist: publish a branch from your computer with `aidenhq publish` (code.publish)") };
+
+  const pin = d.pin;
+  const proposals = proposalHandlers({ store, git, codeHost: d.codeHost, instanceRepo: d.scope.instanceRepo, proposalRefusal, ...(pin ? { pinAt: (ws: WorkspaceId, p: { name: string; sha: string; from: string | null }) => pinAt({ store, pin }, ws, p) } : {}) });
+  const publish = d.app ? publishApp({ git, codeHost: d.codeHost, ...d.app, agentsOrgs: d.scope.agentsOrgs, productRepo: d.scope.productRepo, instanceRepo: d.scope.instanceRepo }) : undefined;
+  const HANDLERS: Record<CodeTool, Handler> = {
+    publish: handler(publishFamily),
+    publish_reviewed: handler(publishFamily),
+    push: handler(retired),
+    push_reviewed: handler(retired),
+    propose_module: handler(proposals.propose_module),
+    library_change: handler(proposals.library_change),
+    apply: handler(proposals.apply),
+    pin_module: handler(pinHandler({ store, git, codeHost: d.codeHost, instanceRepo: d.scope.instanceRepo, proposalRefusal, ...(pin ? { pin } : {}) })),
+    publish_app: handler(publishAppHandler(publish)),
+  };
+  const isCodeTool = (tool: string): tool is CodeTool => Object.hasOwn(HANDLERS, tool);
+
+  const prepare: Prepare = (ref, c) => (isCodeTool(c.tool) ? HANDLERS[c.tool].prepare(ref, c) : Promise.resolve(refuse("unknown_tool", `no code tool ${c.tool}`)));
+  const executor: Executor = {
+    // The stored request, as authorized: its digest, connection and tool, then its handler over its own arguments.
+    async execute(w) {
+      const notAfter = Date.now() + PREFLIGHT_MS;
+      const r = await stored(w.ws, { writeId: w.writeId }).catch(() => undefined);
+      return r && r.connection === w.connection && r.tool === w.tool && isCodeTool(r.tool) ? HANDLERS[r.tool].send(w, r, notAfter) : MISMATCH;
+    },
     async status(w) {
       const row = await stored(w.ws, { effectKey: w.effectKey });
-      if (!row) return "unknown";
-      if (row.tool === "publish_app") {
-        const q = PublishArgs.safeParse(row.args);
-        return q.success && publish ? publish.status(q.data) : "unknown";
-      }
-      if (row.tool === "pin_module") {
-        const q = PinPrepared.safeParse(row.args);
-        return q.success && (await runningPin(store, w.ws, q.data.name)) === q.data.sha ? { state: "delivered", result: { module: q.data.name, commit: q.data.sha } } : "unknown";
-      }
-      if (isProposal(row.tool)) {
-        const q = ProposePrepared.safeParse(row.args);
-        return q.success && (await propose.landed(q.data).catch(() => false)) ? { state: "delivered", result: await landed(w.ws, q.data, pins(row.tool)) } : "unknown";
-      }
-      const p = Prepared.safeParse(row.args);
-      if (!p.success || !row.task_id) return "unknown";
-      const tip = await git.remoteTip(p.data.repo, p.data.branch).catch(() => undefined);
-      if (tip !== p.data.head) return "unknown";
-      await pushed(w.ws, w.effectKey, row.task_id, { repo: p.data.repo, branch: p.data.branch, head: p.data.head, session: p.data.session });
-      return { state: "delivered", result: { repo: p.data.repo, branch: p.data.branch, head: p.data.head } };
+      return row && isCodeTool(row.tool) ? HANDLERS[row.tool].status(w, row) : "unknown";
     },
   };
   return { prepare, executor };
