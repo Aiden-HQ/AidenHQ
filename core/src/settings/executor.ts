@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { ToolRow } from "../tool-rows/index.ts";
 import { Actor, AgentId, Authority, inputSchema, refuse, type AttemptRef, type Refusal, type WorkspaceId, ownerSaid } from "../kinds/index.ts";
 import { holds } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
@@ -255,18 +256,9 @@ const CORE_TOOLS = [
   },
 ] as const;
 
-/** Writes the core tools' rows for every workspace (idempotent): the runtime runs it at each start, so a changed row is current. */
-export async function installCoreTools(tx: Tx): Promise<void> {
-  for (const t of CORE_TOOLS) {
-    await tx.query(
-      `insert into core.tools (workspace_id, connection, tool, access, needs_owner, description, input_schema, fenced, review, sends)
-       select w.id, $1, $2, $3, $4, $5, $6, false, 'ai', $7 from core.workspaces w
-       on conflict (workspace_id, connection, tool) do update set access = excluded.access, needs_owner = excluded.needs_owner, description = excluded.description,
-         input_schema = excluded.input_schema, fenced = false, review = 'ai', sends = excluded.sends`,
-      [CORE_CONNECTION, t.tool, t.access, t.needsOwner, t.description, JSON.stringify(t.inputSchema), JSON.stringify({ none: "settings revision; recorded with Undo" })],
-    );
-  }
-}
+/** The core tools' rows (written at each start, so a changed row is current). */
+export const coreToolRows = (): ToolRow[] =>
+  CORE_TOOLS.map((t) => ({ connection: CORE_CONNECTION, tool: t.tool, access: t.access, needsOwner: t.needsOwner, description: t.description, schema: t.inputSchema, fenced: false, review: "ai", sends: { none: "settings revision; recorded with Undo" } }));
 
 /** The changes with each agent the caller named by its key read to its id; an agent that does not exist is refused by name. */
 async function withAgentIds(tx: Tx, ws: WorkspaceId, args: z.infer<typeof ChangesIn>): Promise<Changes | Refusal> {

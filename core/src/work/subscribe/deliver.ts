@@ -153,7 +153,7 @@ function selected(e: Logged, connection: string): SelectedEvent {
 }
 
 // Subscribers read only what the router has routed: no router row means nothing is delivered, never unrouted delivery.
-async function ceiling(tx: Tx, ws: WorkspaceId): Promise<bigint | undefined> {
+async function ceiling(tx: Pick<Tx, "query">, ws: WorkspaceId): Promise<bigint | undefined> {
   const { rows } = await tx.query("select position from core.subscriptions where workspace_id = $1 and owner_kind = 'router'", [ws]);
   return rows[0] ? z.coerce.bigint().parse(rows[0].position) : undefined;
 }
@@ -743,7 +743,11 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
         [ws, module],
       );
       let more = false;
+      // One plain read of the router's checkpoint for the whole lane: a subscription with nothing routed past its cursor needs no
+      // transaction. It is only a hint; a pass that goes on reads the checkpoint again inside its transaction.
+      const through = rows.length ? await ceiling(store.pool, ws) : undefined;
       for (const s of rows.map((r) => ModuleSub.parse(r))) {
+        if (through === undefined || through <= s.position) continue;
         // A subscription still behind after a full page goes again at once, rather than one page per kick.
         if (await modulePass(s).catch((err: unknown) => (log("error", "consumer", `subscription ${s.id} failed`, err), false))) more = true;
       }

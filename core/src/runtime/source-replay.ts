@@ -1,6 +1,7 @@
 // `core.source_replay`: re-read one source scope from an earlier instant without moving its live cursor. The range
 // becomes owed and the scope's recovery walk reads it back under the account's pacing, announcing what was never announced. A
 // re-read changes nothing it cannot read again, so it is an unreviewed write.
+import type { ToolRow } from "../tool-rows/index.ts";
 import { z } from "zod";
 import { AgentId, refuse, type WorkspaceId } from "../kinds/index.ts";
 import type { Store, Tx } from "../store/index.ts";
@@ -38,16 +39,8 @@ const SCHEMA = {
   },
 };
 
-/** Writes the tool's row for every workspace (idempotent, at each start), like the other `core` tools. */
-export async function installSourceReplayTools(tx: Tx): Promise<void> {
-  await tx.query(
-    `insert into core.tools (workspace_id, connection, tool, access, needs_owner, description, input_schema, fenced, review, sends)
-     select w.id, 'core', $1, 'write', false, $2, $3, false, 'none', $4 from core.workspaces w
-     on conflict (workspace_id, connection, tool) do update set access = excluded.access, needs_owner = false, description = excluded.description,
-       input_schema = excluded.input_schema, fenced = false, review = 'none', sends = excluded.sends`,
-    [SOURCE_REPLAY, DESCRIPTION, JSON.stringify(SCHEMA), JSON.stringify({ none: "a source replay owes one scope's range on this server; it sends no message" })],
-  );
-}
+/** The tool's row for every workspace (written at each start), like the other `core` tools. */
+export const sourceReplayToolRow = (): ToolRow => ({ connection: "core", tool: SOURCE_REPLAY, access: "write", needsOwner: false, description: DESCRIPTION, schema: SCHEMA, fenced: false, review: "none", sends: { none: "a source replay owes one scope's range on this server; it sends no message" } });
 
 export function sourceReplayOps(d: { store: Store; now: () => Date; sources: () => SourcesDeps | undefined }) {
   const ports: Pick<ToolPorts, "prepare"> = {

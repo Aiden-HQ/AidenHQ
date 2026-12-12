@@ -437,6 +437,9 @@ export function startRouter(d: RouterDeps, o: { backstopMs?: number; maxEvents?:
   const pass = async () => {
     const deadline = performance.now() + budgetMs;
     for (const ws of await workspaces(d.store)) {
+      // The router is at the log's head: one plain read ends the workspace's pass, with no transaction (a hint only: a pass that
+      // goes on takes the router's lock and reads again).
+      if ((await d.store.pool.query("select 1 from core.subscriptions s join events.heads h on h.workspace_id = s.workspace_id where s.workspace_id = $1 and s.owner_kind = 'router' and s.position >= h.position", [ws])).rowCount) continue;
       await d.store.pool.query("insert into core.subscriptions (workspace_id, owner_kind) values ($1, 'router') on conflict (workspace_id) where owner_kind = 'router' do nothing", [ws]);
       let routed = 0;
       // At least one event always routes: setup must not use the whole budget and leave a pending event untouched.

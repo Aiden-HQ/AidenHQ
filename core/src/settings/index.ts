@@ -15,7 +15,7 @@ export { reviewWrapper } from "./authority.ts";
 export { catalogOf, manifestFacts, type Catalog, type ModuleFacts } from "./catalog.ts";
 
 export { Subject, urlProblem, whenActive } from "./decide.ts";
-export { CORE_CONNECTION, installCoreTools } from "./executor.ts";
+export { CORE_CONNECTION, coreToolRows } from "./executor.ts";
 export { HostConfig, HostResult, startHostApply, type UpdaterClient } from "./host-apply.ts";
 export { scheduleProblem, type Organisation, type SettingsPorts } from "./kinds.ts";
 export { moduleScope, phoneDecides, signatureOf, summonsOn, startSettingsView, type LoginPolicy, type SettingsView } from "./live.ts";

@@ -163,14 +163,15 @@ export async function installCodeTools(tx: Tx, ws: WorkspaceId): Promise<void> {
   const tools = CODE_TOOLS.map((t) => t.tool);
   await tx.query("delete from core.grants where workspace_id = $1 and connection = $2 and not (tool = any($3))", [ws, CODE, tools]);
   await tx.query("delete from core.tools where workspace_id = $1 and connection = $2 and not (tool = any($3))", [ws, CODE, tools]);
-  for (const t of CODE_TOOLS) {
-    await tx.query(
-      `insert into core.tools (workspace_id, connection, tool, access, description, input_schema, fenced, review, sends) values ($1, $2, $3, $4, $5, $6, $7, 'ai', $8)
-       on conflict (workspace_id, connection, tool) do update set access = excluded.access, description = excluded.description, input_schema = excluded.input_schema,
-         fenced = excluded.fenced, review = 'ai', sends = excluded.sends`,
-      [ws, CODE, t.tool, t.access, t.description, JSON.stringify(t.schema), t.fenced, t.access === "read" ? null : JSON.stringify({ none: "a git push or commit; no message" })],
-    );
-  }
+  const sends = JSON.stringify({ none: "a git push or commit; no message" });
+  await tx.query(
+    `insert into core.tools (workspace_id, connection, tool, access, description, input_schema, fenced, review, sends)
+     select $1, $2, t.tool, t.access, t.description, t.input_schema::jsonb, t.fenced, 'ai', case when t.access = 'read' then null else $8::jsonb end
+       from unnest($3::text[], $4::text[], $5::text[], $6::text[], $7::boolean[]) as t(tool, access, description, input_schema, fenced)
+     on conflict (workspace_id, connection, tool) do update set access = excluded.access, description = excluded.description, input_schema = excluded.input_schema,
+       fenced = excluded.fenced, review = 'ai', sends = excluded.sends`,
+    [ws, CODE, CODE_TOOLS.map((t) => t.tool), CODE_TOOLS.map((t) => t.access), CODE_TOOLS.map((t) => t.description), CODE_TOOLS.map((t) => JSON.stringify(t.schema)), CODE_TOOLS.map((t) => t.fenced), sends],
+  );
 }
 
 // The owner (from the Board) or the agent that holds the box's task stops it.

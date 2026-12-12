@@ -215,6 +215,10 @@ export function createNotices(d: Deps) {
   // Follows the log from its own cursor, in the cursor's transaction: each `notice.owner` event becomes a notice, and
   // each message from the owner (attested by its connection) marks the channel module they last wrote from.
   async function intake(): Promise<boolean> {
+    // The cursor is at the log's head: one plain read, no transaction (what it reads is only a hint; a pass that goes on
+    // takes the cursor's lock and reads again).
+    const idle = await d.store.pool.query("select 1 from core.notice_cursor c join events.heads h on h.workspace_id = c.workspace_id where c.workspace_id = $1 and c.position >= h.position", [d.ws]);
+    if (idle.rowCount) return false;
     const found: Chore[] = [];
     const more = await d.store.tx(async (tx) => {
       await tx.query("insert into core.notice_cursor (workspace_id) values ($1) on conflict do nothing", [d.ws]);
@@ -257,6 +261,9 @@ export function createNotices(d: Deps) {
     const zone = d.setting("timezone");
     const local = ownerClock(zoneOr(zone), now());
     if (local.hour < DIGEST_HOUR) return;
+    // Today's digest already went: one plain read, no transaction.
+    const was = await d.store.pool.query("select 1 from core.notice_cursor where workspace_id = $1 and digest_date = $2", [d.ws, local.date]);
+    if (was.rowCount) return;
     await d.store.tx(async (tx) => {
       const c = await tx.query("select digest_date, last_channel from core.notice_cursor where workspace_id = $1 for update", [d.ws]);
       if (!c.rowCount || c.rows[0]?.digest_date === local.date) return;
@@ -412,6 +419,9 @@ async function stillWaiting(tx: Tx, ws: WorkspaceId, at: Date): Promise<string |
   // Claims due notices one at a time under a lease, so a pass that died is picked up again once its lease runs out.
   async function deliver(): Promise<void> {
     for (;;) {
+      // Nothing due: one plain read, no transaction (the claim below is the one that decides).
+      const due = await d.store.pool.query("select 1 from core.notices where workspace_id = $1 and state = 'queued' and next_at <= $2 limit 1", [d.ws, now()]);
+      if (!due.rowCount) return;
       const claimed = await d.store.tx(async (tx) => {
         const { rows } = await tx.query(
           `select id, source, kind, prefer, text, task_id, questions, channels, channel, to_channel, to_thread, to_entry, at, attempts, decision_id from core.notices where workspace_id = $1 and state = 'queued' and next_at <= $2 order by next_at limit 1 for update skip locked`,
