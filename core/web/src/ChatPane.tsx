@@ -1,7 +1,7 @@
 // The chat pane: a conversation with one agent. A chat is a task whose comments are the thread; an agent has many, and its
 // channel chat is `chat_task`. A message is a comment from the owner and the reply streams in as it is written, then the
 // journaled reply replaces it. A chat is settled out of the active list and comes back when anything is said on it. Shown on a
-// teammate's page (Teammate.tsx), in Ask Aiden (AskAiden.tsx) and as a task's side chat (Drawer.tsx).
+// agent page's Chat tab (AgentChat.tsx), in Ask Aiden (AskAiden.tsx) and as a task's side chat (Drawer.tsx).
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AnswerForm } from "./AnswerForm";
 import { ApprovalCard } from "./ApprovalCard";

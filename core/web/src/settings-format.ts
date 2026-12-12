@@ -11,9 +11,6 @@ export const cronText = (cron: string) => {
   return step && 60 % Number(step[1]) !== 0 ? cron.trim() : describeCron(cron, clockFormat());
 };
 
-/** "openrouter/~deepseek/deepseek-flash-latest" → "deepseek-flash": the part a person recognizes. */
-export const modelShort = (id: string) => (id ? id.split("/").at(-1)!.replace(/^~/, "").replace(/-latest$/, "") : "");
-
 /** What a host-applied row says about its change (the kernel's `host`, and why it failed in `hostDetail`); null when it applied. */
 export function hostWords(r: SettingRow): string | null {
   if (r.host === "pending") return "Applying…";

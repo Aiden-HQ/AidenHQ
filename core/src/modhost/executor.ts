@@ -383,7 +383,7 @@ export function createExecutor(d: Deps): Executor {
         if (group && saved && !group.every((scope) => (scopes ?? []).includes(scope))) {
           const label = auth.oauth.scopes.labels?.[need.group];
           const has = label ? `${label}; ${group.join(", ")}` : group.join(", ");
-          const link = d.board ? `${d.board}/#/settings/connections?connect=${encodeURIComponent(r.connection)}` : undefined;
+          const link = d.board ? `${d.board}/#/connections?connect=${encodeURIComponent(r.connection)}` : undefined;
           return failed(`${r.connection}'s grant for account ${account} does not include the optional ${need.group} scope group (${has}), so nothing was sent: ${need.detail}. ${link ? `Connect ${r.connection}: ${link}` : `Connect ${r.connection} in Settings → Connections`}`);
         }
       }

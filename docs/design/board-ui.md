@@ -29,11 +29,12 @@ count; Agents carries a live dot while agents work and today's spend. A door wit
 Also `#/help`, `#/sign-in` and `#/consent` (no door).
 
 - **Teammates** live in their own namespace, `#/agents/t/<key>`, so no agent key can collide with a page name; `#/agents/all/<key>`
-  is the agent's page (Overview, Activity, Handbook, Settings tabs).
-- **Redirects:** `MOVED` in `pages.tsx` rewrites, once with `replaceState`, the moved addresses agents, modules and handbooks
-  still link: `#/fleet/library`, `#/settings/connections[/add]`, `#/setup/<module>` and `#/c/<task>`. `#/t/`, `#/approvals/` and
-  `#/r/` never move. Add a row for each address a change moves while something still links it; the older board's and legacy's
-  addresses are retired.
+  is the agent's page (Overview, Activity, Handbook, Settings tabs, and Chat for a teammate).
+- **Redirects:** `MOVED` in `pages.tsx` rewrites, once with `replaceState`, the moved addresses that stored links still carry
+  (`#/fleet/library`, `#/settings/connections[/add]`, `#/setup/<module>` and `#/c/<task>`: a source's reconnect link, a chat link in a
+  message). Nothing builds them any more; the rows stay, because a link already sent cannot be rewritten. `#/t/`, `#/approvals/` and `#/r/` never move. A
+  change that moves an address repoints everything that builds it and adds a row for the links already stored; the older board's and
+  legacy's addresses are retired.
 - Settings › Skills is the list of skills every agent gets (the setting `agent_skills_all`; the Library adds more); Settings › Modules is the Modules page.
 
 ## Talking to the kernel
@@ -215,8 +216,8 @@ looked** (stacked on a phone in that order), then Your team: only teammates (an 
 A teammate is an agent with a `teammate:` block (its module's); the rest are hidden staff behind one. The owner meets
 teammates as "Name · Role" everywhere (`TeammateChip`: Home's team, Teammates, Hire, chat headers, the "@" list, the palette and the assign picker); hidden staff appear only under All agents and in a teammate's "behind" list. A module identity that takes no task (`calls.as`) is `internal: true`.
 
-- **Teammates** (`#/agents`) lists them with face and state. A **teammate's page** (`#/agents/t/<key>`) has its chat beside
-  what it does, recent work and how it is set up. Pause pauses only the teammate.
+- **Teammates** (`#/agents`) lists them with face and state. A teammate's chat is the **Chat tab** of its agent page (`#/agents/t/<key>`,
+  with the other tabs under `#/agents/all/<key>`): the chat beside its chats, how to reach it and the agents behind it. Pause pauses only the teammate.
 - **All agents** (`#/agents/all`) lists every agent; an agent's page edits its models, rules, grants, `max_parallel` and handbook
   (edit and reset; no fork or diff). "Pause every agent" is one save disabling every enabled agent, with Undo.
 - **Hire** lists every catalog teammate, official and marketplace; Add and Home's Get started run one setup sequence

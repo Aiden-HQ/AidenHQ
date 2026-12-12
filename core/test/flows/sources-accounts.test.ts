@@ -62,7 +62,7 @@ test("a saved sign-in clears a backoff only for the account it names", async () 
         await tx.query(
           `insert into core.source_scopes (workspace_id, source, account, scope, state, retire, live, live_since, history_days, every_ms, fails, last_error, next_at, auth)
            values ($1, 'test', $2, 'c1', 'needs_authorization', 'keep', '{"kind":"time","high":"2026-01-01T00:00:00.000Z"}', now(), 0, 60000, 3, 'Bad credentials',
-                   now() + interval '30 minutes', '{"cause":"expired","message":"Bad credentials","url":"https://board.example/#/settings/connections?connect=test","fails":3,"walk":"live"}')`,
+                   now() + interval '30 minutes', '{"cause":"expired","message":"Bad credentials","url":"https://board.example/#/connections?connect=test","fails":3,"walk":"live"}')`,
           [w.ws, account],
         );
       }
@@ -107,7 +107,7 @@ test("a saved sign-in clears a run of refusals before it reaches the bound", asy
       await tx.query(
         `insert into core.source_scopes (workspace_id, source, account, scope, state, retire, live, live_since, history_days, every_ms, fails, last_error, next_at, auth)
          values ($1, 'test', 'acct', 'c1', 'live', 'keep', '{"kind":"time","high":"2026-01-01T00:00:00.000Z"}', now(), 0, 60000, 2, 'Bad credentials', now() + interval '1 minute',
-                 '{"cause":"expired","message":"Bad credentials","url":"https://board.example/#/settings/connections?connect=test","fails":2,"walk":"live"}')`,
+                 '{"cause":"expired","message":"Bad credentials","url":"https://board.example/#/connections?connect=test","fails":2,"walk":"live"}')`,
         [w.ws],
       );
     });

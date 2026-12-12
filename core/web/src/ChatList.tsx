@@ -1,4 +1,4 @@
-// An agent's chats as two lists, shown on a teammate's page and in Ask Aiden: the active ones (the channel chat first, then the
+// An agent's chats as two lists, shown on the Chat tab and in Ask Aiden: the active ones (the channel chat first, then the
 // rest newest first) and, folded away, the settled and finished ones. Each row opens that chat; older ones load on request.
 import { useEffect, useRef, useState } from "react";
 import { chatApi, type ChatRow, type Chats } from "./kernel-chat";

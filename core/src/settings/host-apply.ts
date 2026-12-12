@@ -1,6 +1,6 @@
 import { Service } from "@aidenhq/core-sdk";
 import { z } from "zod";
-import { recordNotice } from "../events/index.ts";
+import { append, recordNotice } from "../events/index.ts";
 import { Actor, Authority, HostConfig, HostResult, WorkspaceId, errText, log } from "../kinds/index.ts";
 import { asEnv, connectedValue, doorService, KERNEL_DIGEST, moduleServices, SERVICE_CORE_SETTINGS } from "../modhost/index.ts";
 import { serialLane } from "../proc/index.ts";
@@ -38,8 +38,15 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
   const changesOf = async (tx: Tx, ws: WorkspaceId, id: string) =>
     (await tx.query("select subject_key, subject, after, rev from core.revision_changes where workspace_id = $1 and revision_id = $2", [ws, id])).rows.map((r) => ChangeRow.parse(r)).filter((c) => hostSubject(c.subject, ws, ports));
 
-  const mark = (tx: Tx, ws: WorkspaceId, id: string, state: "applied" | "superseded" | "failed", detail?: string) =>
-    tx.query("update core.revisions set host_state = $3, host_detail = $4 where workspace_id = $1 and id = $2 and host_state = 'pending'", [ws, id, state, detail ?? null]);
+  const mark = async (tx: Tx, ws: WorkspaceId, id: string, state: "applied" | "superseded" | "failed", detail?: string) =>
+    (await tx.query("update core.revisions set host_state = $3, host_detail = $4 where workspace_id = $1 and id = $2 and host_state = 'pending'", [ws, id, state, detail ?? null])).rowCount === 1;
+  // A settled revision is told to the Board (`settings.applied`): the Settings page shows "applying" until it hears it. Last in the
+  // transaction, so the event-head lock comes after the subject locks, the order a save takes them.
+  const told = (tx: Tx, ws: WorkspaceId, id: string, state: "applied" | "superseded" | "failed") =>
+    append(tx, ws, { source: "core", sourceId: `settings.applied:${id}`, kind: "settings.applied", actor: { kind: "system" }, body: { revision: id, state } });
+  const settledSuperseded = async (tx: Tx, r: Pending) => {
+    if (await mark(tx, r.workspace_id, r.id, "superseded")) await told(tx, r.workspace_id, r.id, "superseded");
+  };
 
   // The body for revision r: every host value as of r (its latest change at or before r), leaving out revisions whose
   // apply failed, so a newer revision is never pushed with an older failed value; nothing changed yet means the default.
@@ -146,7 +153,7 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
   async function failed(r: Pending, detail: string): Promise<void> {
     await store.tx(async (tx) => {
       const ws = r.workspace_id;
-      await mark(tx, ws, r.id, "failed", detail);
+      const marked = await mark(tx, ws, r.id, "failed", detail);
       const rollback = r.via === "updater" && r.undoes !== null;
       let current = false;
       if (!rollback) {
@@ -165,11 +172,12 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
         actor: { kind: "system" },
         notice: { kind: "alert", text: `${rollback ? "Undoing a settings change" : "A settings change"} failed on the server: ${detail.slice(0, 500)}.${current ? " It was undone." : rollback ? "" : " A newer change stands."}` },
       });
+      if (marked) await told(tx, ws, r.id, "failed");
     });
   }
 
   async function settle(r: Pending, res: HostResult): Promise<void> {
-    if (res.state === "applied") await store.tx((tx) => mark(tx, r.workspace_id, r.id, "applied"));
+    if (res.state === "applied") await store.tx(async (tx) => ((await mark(tx, r.workspace_id, r.id, "applied")) ? told(tx, r.workspace_id, r.id, "applied") : undefined));
     else await failed(r, res.detail ?? "the updater could not apply it");
   }
 
@@ -220,7 +228,7 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
       const superseded = await store.tx(async (tx) => {
         const mine = await changesOf(tx, r.workspace_id, r.id);
         // Nothing the updater applies (its module is no longer foreign): settle it rather than block the queue.
-        if (!mine.length) return (await mark(tx, r.workspace_id, r.id, "superseded"), true);
+        if (!mine.length) return (await settledSuperseded(tx, r), true);
         for (const c of mine) {
           const newer = await tx.query(
             "select 1 from core.revision_changes c join core.revisions v on v.workspace_id = c.workspace_id and v.id = c.revision_id where c.workspace_id = $1 and c.subject_key = $2 and v.seq > $3",
@@ -228,7 +236,7 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
           );
           if (!newer.rowCount) return false;
         }
-        await mark(tx, r.workspace_id, r.id, "superseded");
+        await settledSuperseded(tx, r);
         return true;
       });
       if (superseded) continue;

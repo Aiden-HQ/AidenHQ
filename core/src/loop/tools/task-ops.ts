@@ -321,7 +321,7 @@ export const TASK_OPS = {
         const r = await deliver(w, words, { to: chat, note: "Opened from the owner's chat with the chief of staff.", item: a.item });
         if (r) return r;
         const n = await infoById(w.tx, ws, chat);
-        return { text: `the owner's message opened ${p.agent}'s chat, task #${n?.number ?? "?"}: link it as [the chat](#/c/${chat})` };
+        return { text: `the owner's message opened ${p.agent}'s chat, task #${n?.number ?? "?"}: link it as [the chat](#/t/${chat})` };
       }),
     );
   }),

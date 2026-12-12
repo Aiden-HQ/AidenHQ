@@ -1,5 +1,5 @@
 // Agents › Teammates (#/agents): the agents you can talk to, each a quiet tile: face, "Name", one line on what it is doing, and
-// who works behind it. A tile opens the teammate's page (#/agents/<key>); Rename and Pause are on its menu and save at once,
+// who works behind it. A tile opens the teammate's Chat tab (#/agents/t/<key>); Rename and Pause are on its menu and save at once,
 // with Undo. Hiring is the page's one primary action.
 import { useEffect, useState } from "react";
 import { teammateNameProblem } from "../../sdk/src/setting-checks";
@@ -75,7 +75,7 @@ export function RenameDialog({ agent, roster, live, open, onClose, hire }: { age
 }
 
 /** The ⋯ menu of an agent: Rename and Pause or Resume. `live` is the page's one receipt ("Saved · Undo"). */
-export function AgentMenu({ agent, roster, live }: { agent: RosterAgent; roster: RosterAgent[]; live: ReturnType<typeof useLiveSave> }) {
+function AgentMenu({ agent, roster, live }: { agent: RosterAgent; roster: RosterAgent[]; live: ReturnType<typeof useLiveSave> }) {
   const [rename, setRename] = useState(false);
   const paused = agent.state === "paused";
   const toggle = async () => {
