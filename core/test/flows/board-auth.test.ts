@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { boardWorld, cleanups, closeBoards, cookieOf, CLIENT, nextPing, owner, setup, type Board } from "../board-world.ts";
+import { burstHeld } from "../password-gate.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -344,7 +345,7 @@ test("a credential of another workspace opens nothing on this listener", async (
 
 test("password checks in flight are capped across emails", async () => {
   const b = await setup();
-  const tries = await Promise.all(Array.from({ length: 8 }, (_, i) => b.w.core.identity.signIn({ email: `nobody${i}@example.com`, password: "a wrong password", totp: "000000" })));
+  const tries = await burstHeld(8, 4, (i) => b.w.core.identity.signIn({ email: `nobody${i}@example.com`, password: "a wrong password", totp: "000000" }));
   const codes = tries.map((t) => ("code" in t ? t.code : "ok"));
   expect(codes.filter((c) => c === "rate_limited").length).toBe(4);
   expect(codes.filter((c) => c === "invalid_credentials").length).toBe(4);
@@ -1069,7 +1070,7 @@ test("the sign-in, password and first-run doors answer the same statuses and bod
   got["sign-in from another origin"] = await ans(await json("/api/sign-in", { ...owner, totp: "000000" }, { origin: "https://evil.test" }));
   got["sign-in, malformed"] = await ans(await json("/api/sign-in", { email: owner.email }));
   got["sign-in, wrong code"] = await ans(await json("/api/sign-in", { ...owner, totp: "000000" }));
-  const burst = await Promise.all(Array.from({ length: 8 }, (_, i) => json("/api/sign-in", { email: `nobody${i}@example.com`, password: "a wrong password", totp: "000000" })));
+  const burst = await burstHeld(8, 4, (i) => json("/api/sign-in", { email: `nobody${i}@example.com`, password: "a wrong password", totp: "000000" }));
   got["sign-in, over the in-flight cap"] = await ans(burst.find((r) => r.status === 429) ?? burst[0]!);
   const signed = await json("/api/sign-in", { ...owner, totp: await b.totp() });
   const cookie = cookieOf(signed.clone());
