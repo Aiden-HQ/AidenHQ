@@ -226,15 +226,6 @@ test("an apply cut short is undone at the next start (services and front door to
   expect(await recoverHost(ok.deps)).toBeNull();
 });
 
-test("an exposure switch an older updater left unfinished is undone with the rest of the stored state", async () => {
-  const w = hostWorld();
-  w.store.write({ ...LOCAL, exposure: modes.public!, services: [svc] });
-  writeFileSync(join(w.dir, "switch.json"), JSON.stringify({ previous: modes.local, next: modes.public }));
-  expect(await recoverHost(w.deps)).toEqual({ undone: "public", restored: true });
-  expect(w.store.read()).toEqual({ ...LOCAL, services: [svc] });
-  expect(existsSync(join(w.dir, "switch.json"))).toBe(false);
-});
-
 test("public sends the apps to the gate and everything else to the kernel", () => {
   const pub = renderCaddy(modes.public!);
   expect(block(pub, "https://*.203-0-113-7.sslip.io")).toContain("import gate_outside");

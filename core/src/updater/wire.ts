@@ -255,7 +255,7 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     upgrade: async (m, x) => {
       const { runUpgrade } = await import("./run.ts");
       try {
-        return await runUpgrade(host, store, m, { origin: "kernel", manifestSha256: x.sha256, force: x.force, nightly: x.nightly ?? true });
+        return await runUpgrade(host, store, m, { origin: "kernel", manifestSha256: x.sha256, force: x.force, nightly: x.nightly });
       } catch (e) {
         if (e instanceof Restart) process.exit(EXIT_RESTART);
         throw e;

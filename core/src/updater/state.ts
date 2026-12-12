@@ -66,13 +66,6 @@ export type Incident = { cause: string; episode: string; severity?: "critical" }
 export function openEpisodes(list: Alert[]): Map<string, string> {
   const open = new Map<string, string>();
   for (const a of list) {
-    // A stopped service the updater spooled before causes existed (`service:<core|module>:<name>:<since>`) is that outage still,
-    // which the kernel's migration adopted under the same episode: its recovery resolves it.
-    const before = !a.cause ? /^service:(?:core|module):([^:]+):(\d+)$/.exec(a.id) : null;
-    if (before?.[1] && before[2]) {
-      open.set(`service:${before[1]}`, before[2]);
-      continue;
-    }
     if (!a.cause || !a.episode) continue;
     if (a.kind === "resolved") {
       if (open.get(a.cause) === a.episode) open.delete(a.cause);

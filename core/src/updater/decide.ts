@@ -83,12 +83,11 @@ const Run = z.object({
   attempt: z.string(),
   /** Onto the running release (graduation's first cut, repairs): its reopen row exists, so nothing is held and nothing rolls back. */
   force: z.boolean(),
-  /** The start was the night's own filing. The owner's Update now (`false`) never counts toward the retry cap. Absent from a
-   * state an older updater wrote: then `origin` decides (only a kernel start could be the night's). */
-  nightly: z.boolean().optional(),
+  /** The start was the night's own filing. The owner's Update now (`false`) never counts toward the retry cap. */
+  nightly: z.boolean(),
   dumpDue: z.boolean(),
-  /** Core migrations are due (preflight): the only case where the schema proves a migration ran. `dumpDue` also covers a module's
-   * migration. Absent from a state an older updater wrote, where `dumpDue` meant exactly this. */
+  /** Core migrations are due (set at preflight): the only case where the schema proves a migration ran. `dumpDue` also covers a
+   * module's migration. */
   coreDue: z.boolean().optional(),
   dumped: z.boolean(),
   /** The updater replaced its own binary for this run (a second mismatch is a failure, never a loop). */
@@ -96,8 +95,8 @@ const Run = z.object({
   why: z.string().nullable(),
   at: z.string(),
   /** When each phase of this attempt started (ISO), first entry only: a resumed phase keeps its start. `good` is the first
-   * `/ready` after reopen, so `good - stopped` is the time the board was dark. Absent from a state an older updater wrote. */
-  phases: z.record(z.string(), z.string()).optional(),
+   * `/ready` after reopen, so `good - stopped` is the time the board was dark. */
+  phases: z.record(z.string(), z.string()),
   /** The hop the route check after `good` failed on (the exposure is left as configured); null once it verified. */
   routeHop: z.string().nullable().optional(),
   /** What a person saw, read from outside while the run went on (ISO, each absent until seen): the board's last answer from the
@@ -148,9 +147,6 @@ export const NIGHT_RETRIES = 3;
 /** A retry waits this long after the failure it follows: past the same night's 05:00 close, so it lands in a later night. */
 const RETRY_BACKOFF_MS = 18 * 3_600_000;
 
-/** Whether this state is the night's own filing: an older state without the field is the night's only if the kernel started it. */
-export const nightFiling = (s: Pick<UpdaterState, "origin" | "nightly">): boolean => s.nightly ?? s.origin === "kernel";
-
 /** The run failed at the image pull, before `stop`: nothing was stopped, dumped, migrated or switched, so trying it again is safe. */
 export const pullOnlyFailure = (s: UpdaterState): boolean => s.phase === "failed" && s.last === "pulled";
 
@@ -161,7 +157,7 @@ export type Retries = z.infer<typeof Retries>;
 export type Retry = Retries[string];
 
 /** Whether `r`'s backoff has passed: the night may try it again from `after` on. */
-export const retryDue = (r: Pick<Retry, "after">, now: Date): boolean => now.getTime() >= Date.parse(r.after);
+const retryDue = (r: Pick<Retry, "after">, now: Date): boolean => now.getTime() >= Date.parse(r.after);
 
 /** The retry records after a pull-only failure of `release` at `at` (both stores write this): its backoff moves on; `counted` (the
  * night's own retry, or the first failure) adds one attempt up to the cap, else the attempt is not counted and a release with no
@@ -240,7 +236,7 @@ export function next(s: UpdaterState, r: StepResult): UpdaterState {
 /** Each recorded phase's seconds (to the next recorded start, the last to `end`), plus `total` and, once it reopened, `dark`:
  * stopped to the first `/ready`. Read by `/status` and the CLI; the durable replacement of legacy's `apply timing:` lines. */
 export function phaseSeconds(s: UpdaterState, end: string): Record<string, number> {
-  const at = Object.entries(s.phases ?? {}).map(([p, t]) => [p, Date.parse(t)] as const).sort((a, b) => a[1] - b[1]);
+  const at = Object.entries(s.phases).map(([p, t]) => [p, Date.parse(t)] as const).sort((a, b) => a[1] - b[1]);
   const out: Record<string, number> = {};
   const stop = Date.parse(end);
   at.forEach(([p, t], i) => {
@@ -248,7 +244,7 @@ export function phaseSeconds(s: UpdaterState, end: string): Record<string, numbe
   });
   const first = at[0]?.[1];
   if (first !== undefined) out.total = Math.max(0, Math.round((stop - first) / 1000));
-  const stopped = s.phases?.stopped, good = s.phases?.good;
+  const stopped = s.phases.stopped, good = s.phases.good;
   if (stopped && good) out.dark = Math.max(0, Math.round((Date.parse(good) - Date.parse(stopped)) / 1000));
   return out;
 }
@@ -282,7 +278,7 @@ export function resumeAction(s: UpdaterState, installed: number): Phase {
     // that then fails reverts as it always did. With none due the schema proves nothing, so the migrator (a no-op that still
     // checks the applied files) runs again too.
     case "migrated":
-      return coreDue(s) && installed === s.to.schema ? "started" : "migrated";
+      return s.coreDue === true && installed === s.to.schema ? "started" : "migrated";
     // Recover forward: open again and wait for /ready before the route is judged (the kernel may still be starting).
     case "good":
       return "reopening";
@@ -301,9 +297,6 @@ export function chooseRelease(promoted: CoreManifest[], running: { release: stri
   if (!pick) return null;
   return pick.upgrade === "manual" ? { manual: pick } : pick;
 }
-
-/** Core migrations were due for this run, so the installed schema says whether the migrator applied them. */
-export const coreDue = (s: UpdaterState): boolean => s.coreDue ?? s.dumpDue;
 
 /** A dump is due when the target packages a migration the database has not applied (a module's too, found after the pull). */
 export const dumpDue = (target: CoreManifest, installed: number): boolean => target.schema > installed;

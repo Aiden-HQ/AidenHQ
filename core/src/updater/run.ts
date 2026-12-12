@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { DRAIN_MS, errText } from "../kinds/index.ts";
 import { closeSync, fsyncSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import { NIGHT_RETRIES, type CoreManifest, type Phase, type Retry, type StepResult, type UpdaterState, compareCore, coreDue, dumpDue, interruption, isDev, nightFiling, next, phaseRow, phaseSeconds, preflight, pullOnlyFailure, resumeAction, runningOf, settled } from "./decide.ts";
+import { NIGHT_RETRIES, type CoreManifest, type Phase, type Retry, type StepResult, type UpdaterState, compareCore, dumpDue, interruption, isDev, next, phaseRow, phaseSeconds, preflight, pullOnlyFailure, resumeAction, runningOf, settled } from "./decide.ts";
 import { Refused, type ReleaseSource } from "./manifest.ts";
 import { ROUTE_CAUSE, routeOpen } from "./overdue.ts";
 import { Busy, type StateStore, nodeFs, openEpisodes, withLock } from "./state.ts";
@@ -181,7 +181,7 @@ async function settle(host: Host, store: StateStore, s: UpdaterState, run: Run):
   } finally {
     await apps?.stop();
   }
-  const since = s.phases?.reopening;
+  const since = s.phases.reopening;
   if (probes && since && !rec.marks.work) {
     // ignore: an unreadable claim is left out of the record; it never fails the settle.
     const at = await probes.claimed(since).catch(() => null);
@@ -202,7 +202,7 @@ async function settle(host: Host, store: StateStore, s: UpdaterState, run: Run):
     if ((await probes.board().catch(() => null)) === s.to.release && !rec.marks.board_back) rec.marks.board_back = at;
   }
   // A fresh install (no release was running before) is not an update: it announces nothing here.
-  const dark = interruption({ ...s, marks: rec.marks }).board ?? phaseSeconds(s, s.phases?.good ?? s.at).dark;
+  const dark = interruption({ ...s, marks: rec.marks }).board ?? phaseSeconds(s, s.phases.good ?? s.at).dark;
   if (s.from) await store.alert(said(s, "good"), `AidenHQ is updated to ${s.to.release}${dark !== undefined ? ` (the board was down ${dark} s)` : ""}.`, "info");
   return hop;
 }
@@ -258,7 +258,7 @@ function watchBoard(probes: Probes, run: Run, s: UpdaterState): { stop(): Promis
 // and asks again (the pause is idempotent). Nothing here fails the update: a kernel that did not take the pause is stopped at once
 // (its SIGTERM drain gets the whole grace, as before), and an unreadable count waits on to the deadline.
 async function drainKernel(host: Host, s: UpdaterState, clock: Clock): Promise<void> {
-  const started = Date.parse(s.phases?.draining ?? "");
+  const started = Date.parse(s.phases.draining ?? "");
   const by = Number.isNaN(started) ? 0 : started + DRAIN_MS;
   const left = () => by - clock.now().getTime();
   try {
@@ -331,7 +331,7 @@ async function step(host: Host, store: StateStore, s: UpdaterState, run: Run): P
           // With none due the failure stands (a still-running migrator has nothing to apply). With migrations due, a lost reply
           // is not a failed migration: once the migrator has ended the schema says whether it applied; if that cannot be read,
           // the state stays `migrated` (Uncertain) for the next start.
-          if (!coreDue(s)) throw e;
+          if (!s.coreDue) throw e;
           const installed = await host.migrationEnded().then(() => host.installedSchema()).catch((u: unknown) => {
             throw new Uncertain(`the migration's outcome is unknown (${errText(e)}; ${errText(u)})`);
           });
@@ -345,10 +345,10 @@ async function step(host: Host, store: StateStore, s: UpdaterState, run: Run): P
         await host.prepared(GATE_MS);
         await host.heldChecks(s.to.release, s.force);
         break;
-      // A lost reply from open may still have written the row: /ready decides. A run resumed after it reopened (a kill in settle,
-      // e.g. while the vault's retirement had the services stopped) starts the release's services again first.
+      // A lost reply from open may still have written the row: /ready decides. A run resumed after it reopened (a kill in settle)
+      // starts the release's services again first.
       case "reopening": {
-        if (s.phases?.good) await host.up(s.to);
+        if (s.phases.good) await host.up(s.to);
         const opened = await host.open(s.to.release).then(() => null, (e: unknown) => errText(e));
         await host.ready(GATE_MS).catch((e: unknown) => {
           throw new Error(opened ? `${opened}; /ready: ${errText(e)}` : errText(e));
@@ -401,12 +401,10 @@ async function keepRetries(store: StateStore, s: UpdaterState, now: () => Date):
   // This settled state was told already (a resume after the kill): its failure is the record's own.
   if (seen?.at === s.at) return;
   // Only the night's own retry is charged. Any other pull-only failure (Update now, the root CLI, the installer) starts or moves
-  // the schedule without using a nightly retry, so the owner's own tries never exhaust the cap. An older kernel sends no
-  // `nightly` and its request reads as the night's; a state an older updater wrote with origin "cli" is not one.
-  const night = nightFiling(s) && s.origin === "kernel";
-  // Every failure moves `after` on, even at the cap: an older kernel that sends no `nightly` field is held to the backoff, so
-  // without this it would retry hourly once the last window passed. `retryFailed` caps `attempts`, so the count stays at the
-  // cap while the due time advances.
+  // the schedule without using a nightly retry, so the owner's own tries never exhaust the cap.
+  const night = s.nightly;
+  // Every failure moves `after` on, even at the cap; `retryFailed` caps `attempts`, so the count stays at the cap while the due
+  // time advances.
   if (!night && seen) return store.retryDefer(release, s.at ? new Date(s.at) : now());
   await store.retryFailed(release, s.at ? new Date(s.at) : now());
 }
@@ -446,7 +444,7 @@ async function drive(host: Host, store: StateStore, from: UpdaterState, now: () 
       if (board && !WATCHED.has(s.phase) && s.phase !== "good") await board.stop();
       const at = now().toISOString();
       // A phase's first start stays: a resumed or retried phase keeps it, so its time covers the whole wait.
-      s = { ...s, ...seen(), at, phases: s.phases?.[s.phase] ? s.phases : { ...s.phases, [s.phase]: at } };
+      s = { ...s, ...seen(), at, phases: s.phases[s.phase] ? s.phases : { ...s.phases, [s.phase]: at } };
       await store.write(s);
       if (settled(s)) {
         await keepRetries(store, s, now);
@@ -509,9 +507,8 @@ export async function runUpgrade(host: Host, store: StateStore, target: CoreMani
   if (!force && from && (onDev || isDev(target.release) ? target.release === from.release : compareCore(target.release, from.release) <= 0)) throw new Refused(`${target.release} is not newer than the running ${from.release}`);
   const now = o.now ?? (() => new Date());
   // Only the kernel's night filing is `nightly`; the root CLI and the installer are the owner's own runs, so their failures
-  // never use up a nightly retry. An older kernel's request reads as the night's (the default), which is what holds it to the
-  // backoff.
-  const nightly = o.origin === "kernel" ? o.nightly !== false : false;
+  // never use up a nightly retry.
+  const nightly = o.origin === "kernel" && o.nightly === true;
   const start: UpdaterState = { phase: "verified", to: target, from, origin: o.origin, manifestSha256: o.manifestSha256, attempt: now().toISOString(), force, nightly, dumpDue: false, dumped: false, replaced: false, why: null, at: "", phases: {} };
   return drive(host, store, start, now, o.sleep);
 }
@@ -538,10 +535,8 @@ export async function resume(host: Host, store: StateStore, now: () => Date = ()
   const p: Phase = resumeAction(s, s.phase === "migrated" ? await host.installedSchema() : 0);
   // resumeAction maps an unsettled phase to an in-flight one; the guard only narrows the type.
   if (p === "good" || p === "failed" || p === "failed_forward" || p === "failed_hard") return s;
-  // An unsettled `good` had reopened: `reopening` starts its services again first (an older state has no phase times: its last
-  // write stands for the reopen).
-  const phases = s.phase === "good" ? { ...s.phases, good: s.phases?.good ?? s.at } : s.phases;
-  return drive(host, store, { ...s, phase: p, ...(phases ? { phases } : {}) }, now, sleep);
+  // An unsettled `good` had reopened: `reopening` starts its services again first.
+  return drive(host, store, { ...s, phase: p }, now, sleep);
 }
 
 /** An executable written whole and fsynced, so a power loss never leaves a half binary behind a later rename. */

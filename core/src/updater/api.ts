@@ -5,7 +5,7 @@
 import { chmodSync, chownSync } from "node:fs";
 import { z } from "zod";
 import type { CoreManifest, UpdaterState } from "./decide.ts";
-import { NIGHT_RETRIES, compareCore, isDev, lastRun, night, pullOnlyFailure, retryDue, runningOf, settled } from "./decide.ts";
+import { compareCore, isDev, lastRun, night, runningOf, settled } from "./decide.ts";
 import { ModuleServiceSpec } from "../kinds/index.ts";
 import { RateLimited, Refused } from "./manifest.ts";
 import { Busy, type Alert, type StateStore } from "./state.ts";
@@ -38,8 +38,8 @@ export type ConfigResult = { revision: string; state: "applied" | "failed"; deta
 const UpdateBody = z.strictObject({
   release: z.string().optional(),
   force: z.boolean().optional(),
-  /** The kernel's night filing (`true`) or the owner's Update now (`false`); absent from an older kernel, which gets the backoff only. */
-  nightly: z.boolean().optional(),
+  /** The kernel's night filing (`true`) or the owner's Update now (`false`). */
+  nightly: z.boolean(),
   review: z.strictObject({ manifest_sha256: z.string().regex(/^[0-9a-f]{64}$/), verdict: z.literal("approved") }),
 });
 const AckBody = z.strictObject({ ids: z.array(z.string()).max(200) });
@@ -56,7 +56,7 @@ export type ApiDeps = {
   /** Takes the updater's file lock for a run (null while an update or another updater command holds it); the run frees it when it settles. */
   lock(): Promise<(() => void) | null>;
   /** Runs the upgrade; the caller holds the lock. Resolves when the run settles. */
-  upgrade(m: CoreManifest, o: { sha256: string; force: boolean; nightly?: boolean }): Promise<UpdaterState>;
+  upgrade(m: CoreManifest, o: { sha256: string; force: boolean; nightly: boolean }): Promise<UpdaterState>;
   /** Looks for a newer verified release and remembers it for `status`. */
   check(): Promise<Available | null>;
   available(): Available | null;
@@ -71,7 +71,7 @@ export type ApiDeps = {
   restart(service: string): Promise<void>;
   /** The owner's auto-update and timezone as last pushed (config.json), which `/status.night` judges the night by. */
   settings(): Promise<{ auto_update: boolean; timezone: string }>;
-  /** The clock the retry gate and the night read; the real one unless a test passes its own. */
+  /** The clock the night reads; the real one unless a test passes its own. */
   now?(): Date;
   /** Where the last settings push and its result outlive this process (the hosted host keeps it in its ConfigMap); absent: memory only. */
   lastConfig?: { read(): Promise<ConfigResult | null>; write(r: ConfigResult): Promise<void> };
@@ -153,27 +153,11 @@ export function createApi(d: ApiDeps) {
       const cur = await d.store.read();
       if (!cur || runningOf(cur)?.release !== target.manifest.release) return refuse(409, "refused", { why: "force re-runs only the running release" });
     }
-    // The same retry gate the kernel applies, enforced here too so an older kernel (which sends no `nightly` field) cannot file
-    // hourly: a release refused only at the image pull is re-filed once its backoff has passed, and a kernel that says it is the
-    // night is stopped at the cap. `nightly: false` is the owner's Update now and always starts.
-    if (body.data.nightly !== false) {
-      const cur = await d.store.read();
-      const record = (await d.store.retries())[target.manifest.release];
-      // A failure after the pull stopped or switched something: no night re-files it. Only a kernel that says it is the night is
-      // refused; an absent field is an older kernel, whose Update now cannot be told apart from its night, so it is let through.
-      if (body.data.nightly === true && cur && cur.phase.startsWith("failed") && cur.to.release === target.manifest.release && !pullOnlyFailure(cur)) {
-        return refuse(409, "retry_refused", { why: `${target.manifest.release}'s last attempt failed after the pull (${cur.why}): wait for Update now` });
-      }
-      if (cur && pullOnlyFailure(cur) && cur.to.release === target.manifest.release && record) {
-        if (!retryDue(record, clock())) return refuse(409, "retry_backoff", { why: `${target.manifest.release} failed at the image pull; the night tries it again after ${record.after}` });
-        if (body.data.nightly === true && record.attempts >= NIGHT_RETRIES) return refuse(409, "retry_cap", { why: `${target.manifest.release} failed at the image pull ${NIGHT_RETRIES} times: wait for Update now` });
-      }
-    }
     const release = await d.lock();
     if (!release) return refuse(409, "busy", { why: "an update or another updater command is running" });
     refused = null;
     const run = d
-      .upgrade(target.manifest, { sha256: target.sha256, force: body.data.force === true, nightly: body.data.nightly !== false })
+      .upgrade(target.manifest, { sha256: target.sha256, force: body.data.force === true, nightly: body.data.nightly })
       // The outcome is state.json's; a run that stopped short (a database not up yet) is resumed from it.
       .catch((e: unknown) => {
         if (e instanceof Refused || e instanceof Busy) refused = errText(e);

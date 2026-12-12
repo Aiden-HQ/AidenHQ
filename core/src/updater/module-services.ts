@@ -59,9 +59,6 @@ const ModuleServices = z.strictObject({
   // The user that owns a named volume's root, for an image whose user does not own the mount point (Primer's server writes /data/blobs
   // as 1000): set when the updater first makes the volume.
   owners: z.record(z.string().regex(NAME), z.string().regex(/^\d{1,6}:\d{1,6}$/)).default({}),
-  // Accepted and ignored: a revert renders an older release's manifest, which still carries the retired cutover's `legacy`
-  // stanza, through this strict schema, and an entry that fails to parse is skipped silently (the module would be lost).
-  legacy: z.unknown().optional(),
 });
 type ModuleServices = z.infer<typeof ModuleServices>;
 

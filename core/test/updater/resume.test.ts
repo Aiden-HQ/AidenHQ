@@ -278,7 +278,7 @@ describe("recovery", () => {
 
 describe("what a person saw", () => {
   // Probes that read the run's progress from the host's call log: the running release answers until the stop, the target from its
-  // open on; the apps (stopped only with a dump) answer once the settle's route check ran; the kernel started an attempt at 00:01:00.
+  // open on; the apps (stopped only with a dump) answer once the settle resumed them; the kernel started an attempt at 00:01:00.
   function probed(w: ReturnType<typeof setup>, o: { boardThrows?: boolean } = {}) {
     const seen = (c: string) => w.hostCalls().some((x) => x.startsWith(c));
     w.host.probes = {
@@ -286,7 +286,7 @@ describe("what a person saw", () => {
         if (o.boardThrows) throw new Error("connection refused");
         return seen("open") ? TARGET.release : seen("quiesce") || seen("stop") ? null : PREVIOUS.release;
       },
-      apps: async () => (seen("quiesce") ? seen("verifyRoute") : null),
+      apps: async () => (seen("quiesce") ? seen("resumeApps") : null),
       claimed: async () => "2026-12-06T00:01:00.000Z",
     };
     w.host.stops = [{ name: "aidenhq-kernel-1", s: 0.4, code: 0 }, { name: "aidenhq-gate-1", s: 10.1, code: 137 }];
@@ -452,7 +452,7 @@ describe("resume", () => {
     [state("prepared", { dumped: true }), "good", UPGRADE.slice(AT("prepared"))],
     [state("reopening", { dumped: true }), "good", UPGRADE.slice(AT(OPEN[0] ?? ""))],
     // It had reopened: its services start again first (a kill in settle may have left them stopped).
-    [state("good", { dumped: true }), "good", [UP, ...UPGRADE.slice(AT(OPEN[0] ?? ""))]],
+    [state("good", { dumped: true, phases: { good: "2026-12-06T00:00:00.000Z" } }), "good", [UP, ...UPGRADE.slice(AT(OPEN[0] ?? ""))]],
     [state("rollback", { dumped: true, why: "prepared: x" }), "failed", [...RESTORE, ...BACK]],
     [state("restored", { dumped: true, why: "prepared: x" }), "failed", BACK],
     [state("reverting", { why: "stopped: x" }), "failed", BACK],
