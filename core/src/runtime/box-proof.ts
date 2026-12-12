@@ -9,7 +9,7 @@ import { CANARY, createTask, openIncidents, PROOF_FILER, ProofEvidence, proofCau
 // must call core__task_get on itself through the box's MCP, the way every agent's run does. Its verdict (loop/proof.ts) is the
 // canary's incident for that route (`box:<harness>:<provider>:<model>`), and what graduation reads.
 
-export const PROOF_AGENT = "core-box-proof";
+const PROOF_AGENT = "core-box-proof";
 const FILER = PROOF_FILER;
 const Evidence = ProofEvidence;
 
@@ -101,7 +101,7 @@ export async function boxInventory(d: InventoryDeps): Promise<Inventory> {
 }
 
 type Occasion = { kind: "reopen" } | { kind: "ask" } | { kind: "hour"; episode: string; hour: string };
-export type ProofRef = { cause: string; task: TaskId; number: number; verdict?: ProofVerdict["verdict"] | undefined; detail?: string | undefined };
+type ProofRef = { cause: string; task: TaskId; number: number; verdict?: ProofVerdict["verdict"] | undefined; detail?: string | undefined };
 
 const markerOf = (release: string, cause: string, occasion: string) => `box-proof:${release}|${cause}|${occasion}`;
 
@@ -197,7 +197,7 @@ export async function carryForward(run: IncidentPort, ws: WorkspaceId, inv: Inve
   });
 }
 
-export type BoxProofDeps = InventoryDeps & { release: string; run: IncidentPort; review?(): Promise<ReviewTarget[]>; log(msg: string, fields?: Record<string, unknown>): void };
+type BoxProofDeps = InventoryDeps & { release: string; run: IncidentPort; review?(): Promise<ReviewTarget[]>; log(msg: string, fields?: Record<string, unknown>): void };
 
 /** Files (or joins) one proof per route the install's agents take now. */
 export async function proveRelease(d: BoxProofDeps, occasion: Exclude<Occasion, { kind: "hour" }>): Promise<{ inventory: Inventory; proofs: ProofRef[] }> {

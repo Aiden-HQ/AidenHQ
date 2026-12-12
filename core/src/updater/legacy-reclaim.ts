@@ -27,7 +27,7 @@ export const LegacyReclaim = z.object({
 });
 export type LegacyReclaim = z.infer<typeof LegacyReclaim>;
 
-export type LegacyReclaimStep =
+type LegacyReclaimStep =
   | { kind: "none" }
   | { kind: "refused"; why: string }
   | { kind: "resolve" }
@@ -62,7 +62,7 @@ export type DiskView = { real(p: string): string | null; children(p: string): st
  * checkout, the checkout or home themselves, or anything inside a path the new core keeps (`protect`, by its name and by where it
  * really is). A folder holding a kept path goes entry by entry around it, and scratch holding rollback data waits for the window.
  */
-export function planLegacyReclaim(left: Leftovers, protect: string[], attempt: string, disk: DiskView): LegacyReclaim {
+function planLegacyReclaim(left: Leftovers, protect: string[], attempt: string, disk: DiskView): LegacyReclaim {
   const items: Item[] = [];
   const kept: LegacyReclaim["kept"] = [];
   const unresolved = left.protect.filter((p) => !isAbsolute(p) || p.includes("$"));
@@ -98,7 +98,7 @@ export function planLegacyReclaim(left: Leftovers, protect: string[], attempt: s
 
 type Run = (argv: string[], o?: { timeoutMs?: number }) => Promise<Result>;
 
-export type LegacyReclaimDeps = {
+type LegacyReclaimDeps = {
   run: Run;
   cutover(): Promise<CutoverState | null>;
   /** legacy-reclaim.json's text, or null when absent. */

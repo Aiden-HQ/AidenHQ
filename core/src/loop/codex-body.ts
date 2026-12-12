@@ -77,7 +77,7 @@ type CodexBodyDeps = ContextDeps &
   };
 
 /** How long a run waits out a provider pause that names no reset time. */
-export const PAUSE_MS = 5 * 60_000;
+const PAUSE_MS = 5 * 60_000;
 const NO_CALL_RETRIES = 1;
 const NO_CALL_STOPPED = "**Stopped before finishing:** the run stopped after only writing a message, without using a tool. Say continue to try again.";
 

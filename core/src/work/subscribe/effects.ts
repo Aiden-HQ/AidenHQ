@@ -19,7 +19,7 @@ export type Delivered = { position: string; source: string; sourceId: string; co
 
 
 // What an owner channel's button press says (the notify module decides it): one decision on its digest and the text it sat under, or every waiting one.
-export type ChannelTap = { answer: "approve" | "reject"; decision?: string | undefined; digest?: string | undefined; shown?: string | undefined; all?: boolean | undefined; before?: number | undefined; quoted?: { at: string; id: string } | undefined };
+type ChannelTap = { answer: "approve" | "reject"; decision?: string | undefined; digest?: string | undefined; shown?: string | undefined; all?: boolean | undefined; before?: number | undefined; quoted?: { at: string; id: string } | undefined };
 // Decides a channel button press as the owner, like a phone's tap; the words come back for the owner.
 export type Tap = (tx: Tx, ws: WorkspaceId, connection: string, t: ChannelTap) => Promise<string>;
 

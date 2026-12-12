@@ -23,13 +23,13 @@ import { LEGACY_VAPID, Vapid } from "./vault.ts";
 // is one function returning the problems it found, each naming its row; a check that throws fails by name too, so nothing
 // passes by not running. No vendor call and no refresh happens here.
 
-export type VerifyCheck = { name: string; ok: boolean; detail: string };
-export type VerifyReport = { ok: boolean; checks: VerifyCheck[] };
+type VerifyCheck = { name: string; ok: boolean; detail: string };
+type VerifyReport = { ok: boolean; checks: VerifyCheck[] };
 /**
  * What verification reads besides the stores: the new vault (the TOTP key, the credentials), the clock, and each carried
  * sign-in as the held kernel holds it (bound and probed through its module host: `credentialsCheck` over the control socket).
  */
-export type VerifyDeps = { vault?: { get(name: string): string | undefined }; now?: () => Date; carried?: () => Promise<CarriedState[]> };
+type VerifyDeps = { vault?: { get(name: string): string | undefined }; now?: () => Date; carried?: () => Promise<CarriedState[]> };
 
 const AUTH = "data/kernel/auth/auth.db";
 const KERNEL = "data/kernel/kernel.db";

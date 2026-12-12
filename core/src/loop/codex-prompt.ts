@@ -8,7 +8,7 @@ import { contextBlocks, label, type Context, type Line } from "./render.ts";
 // itself (facts, decisions, memory, the task, sources, connections down, why the run woke), so every run reads the same. Only the owner
 // principal's words go in raw; everything else is fenced as `render` fences it. [R:core.fence-untrusted]
 
-export type CodexPromptOptions = {
+type CodexPromptOptions = {
   agentName: string;
   taskNumber: number;
   /** The kernel's notes on the computer (a refused clone), said first. */

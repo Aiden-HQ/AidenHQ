@@ -77,7 +77,7 @@ type AppCodeDeps = {
   validate(args: unknown): Refusal | undefined;
 };
 
-export type AppChanges = { files: [string, string][]; delete: string[]; seed?: string };
+type AppChanges = { files: [string, string][]; delete: string[]; seed?: string };
 
 /**
  * The app folder the owner's Claude downloads (`start`) and a proposed tree as a change set (`changes`): against the repository's head

@@ -7,7 +7,7 @@ import { isMap, reserveBytes } from "../kinds/index.ts";
 export const CORE_NAME = /^core-\d{4}\.\d{1,2}\.\d{1,2}(\.\d+)?$/;
 /** A dev build: a product main commit the owner built on this host (`update --build`, dev-build.ts). Its manifest never leaves the
  * host, so it is only ever an installed release, never a published one. */
-export const DEV_NAME = /^dev-[0-9a-f]{12}$/;
+const DEV_NAME = /^dev-[0-9a-f]{12}$/;
 export const isDev = (release: string): boolean => DEV_NAME.test(release);
 const SHA40 = /^[0-9a-f]{40}$/;
 const DIGEST = /^sha256:[0-9a-f]{64}$/;

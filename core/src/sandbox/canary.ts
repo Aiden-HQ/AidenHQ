@@ -11,7 +11,7 @@ import { emitted, forwardModel, type BoxProvider, type GatewayDeps, type ModelRo
 // endpoint refusing the request: a problem. Anything else (a limit, a 5xx, a timeout, a stream that failed after output) says
 // nothing about the release and is not one.
 
-export type CanaryProblem = { model: string; provider: BoxProvider; route: ModelRoute; status: number; error: string };
+type CanaryProblem = { model: string; provider: BoxProvider; route: ModelRoute; status: number; error: string };
 /** A review combo's engine and the harness a `skill:` combo runs under, as the code-review module exports it. */
 export type ReviewTarget = { engine: string; model: string; harness?: string | undefined; route: ModelRoute };
 /** A model, the provider whose gateway path calls it and, for code review, the engine's route: agents' picks go through the provider in use, code review's through OpenRouter. */
@@ -98,7 +98,7 @@ const safeJson = (text: string): unknown => {
   }
 };
 
-export type CanaryDeps = {
+type CanaryDeps = {
   store: Store;
   ws: WorkspaceId;
   gateway: GatewayDeps;

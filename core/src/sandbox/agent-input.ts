@@ -18,7 +18,7 @@ export type AgentInbox = {
 };
 
 /** A long poll is held this long at most (a box asks again at once). */
-export const INPUT_WAIT_MS = 20_000;
+const INPUT_WAIT_MS = 20_000;
 const Ack = z.object({ ids: z.array(z.uuid()).max(50) });
 const status = (n: number, text: string) => new Response(text, { status: n });
 

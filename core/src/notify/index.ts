@@ -7,7 +7,7 @@ import { ownerClock, zoneOr } from "../schedule/index.ts";
 import { lockNotice, type Store, type Tx } from "../store/index.ts";
 export { NOTIFY_LIMIT, notifyBrake } from "./brake.ts";
 import { shownTexts } from "./tap.ts";
-export { tapDecision, tapFromChannel, type ChannelTap, type TapDeps } from "./tap.ts";
+export { tapDecision, tapFromChannel, type TapDeps } from "./tap.ts";
 import { decisionText } from "./text.ts";
 export { decisionText };
 import { serialPass } from "../proc/index.ts";

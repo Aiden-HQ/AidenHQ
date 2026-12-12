@@ -8,7 +8,7 @@ import { fence } from "./fence.ts";
 
 export const ACK = "On it: this needs a little longer. I'll follow up here.";
 export const ACK_AFTER_MS = 8_000;
-export const FAILED_REPLY = "I couldn't finish that one. Send it again and I'll take another run at it.";
+const FAILED_REPLY = "I couldn't finish that one. Send it again and I'll take another run at it.";
 export const CONTINUE_TRIES = 2;
 export const CONTINUE = "Answer now, or file the work with task_create and say so.";
 /** A final that may only promise the answer: the checker decides whether it does (lane `PROMISE`). */

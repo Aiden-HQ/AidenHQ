@@ -38,9 +38,9 @@ const ACCOUNT = /^[A-Za-z0-9_][A-Za-z0-9_.-]*\$?$/;
 const LOOKUP = 'u=$1; case "$u" in *[!0-9]*) u=$(id -u "$1");; esac; g=$2; if [ -z "$g" ]; then g=$(id -g "$1"); else case "$g" in *[!0-9]*) g=$(getent group "$2" | cut -d: -f3);; esac; fi; [ -n "$u" ] && [ -n "$g" ] && echo "ids=$u:$g"';
 
 /** A generation's Deployment and Service name. */
-export const appObject = (id: string, gen: number) => podName(`${APP_PREFIX}${id}-g${gen}`);
+const appObject = (id: string, gen: number) => podName(`${APP_PREFIX}${id}-g${gen}`);
 /** An app's folder on the data claim: its volumes (its `/data` and its compose volumes), removed with the app. */
-export const appFolder = (id: string) => `apps/${dnsLabel(id)}`;
+const appFolder = (id: string) => `apps/${dnsLabel(id)}`;
 
 const httpProbe = (url: string) => fetch(url, { redirect: "manual", signal: AbortSignal.timeout(2000) }).then((r) => (void r.body?.cancel(), r.ok), () => false);
 

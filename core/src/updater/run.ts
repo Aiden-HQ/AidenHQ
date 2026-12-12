@@ -377,7 +377,7 @@ export async function withSettled<T>(dir: string, store: StateStore, fn: () => P
   });
 }
 
-export type RunOpts = { origin: UpdaterState["origin"]; manifestSha256: string; force?: boolean; nightly?: boolean; now?: () => Date; sleep?: (ms: number) => Promise<void> };
+type RunOpts = { origin: UpdaterState["origin"]; manifestSha256: string; force?: boolean; nightly?: boolean; now?: () => Date; sleep?: (ms: number) => Promise<void> };
 
 /** Starts an upgrade to a verified release and runs it to a settled state. */
 export async function runUpgrade(host: Host, store: StateStore, target: CoreManifest, o: RunOpts): Promise<UpdaterState> {

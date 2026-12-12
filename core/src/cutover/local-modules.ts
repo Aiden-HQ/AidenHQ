@@ -20,7 +20,7 @@ import type { Counts, StepCtx } from "./step.ts";
 // agents gets one task to finish them. A module that already has its manifest (an instance ported by hand) is kept as it is.
 
 /** `ported`: the codemod wrote a manifest that loads; `kept`: the instance had its manifest already and it loads; `needs_agent`: neither. */
-export type LocalState = "ported" | "kept" | "needs_agent";
+type LocalState = "ported" | "kept" | "needs_agent";
 /** `written`: the codemod wrote its manifest.yaml in the scratch copy (never a hand-written one): what the cutover commits. */
 export type LocalModule = { module: string; state: LocalState; written: boolean; findings: Finding[]; problems: string[]; apps: string[]; agents: string[] };
 

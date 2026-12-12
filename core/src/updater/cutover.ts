@@ -29,7 +29,7 @@ export type CutoverDeps = {
   sleep?(ms: number): Promise<void>;
   say?(line: string): void;
 };
-export type CutoverOpts = { release: CoreManifest; manifestSha256: string; owner?: string; rollback?: boolean; connections?: Connections };
+type CutoverOpts = { release: CoreManifest; manifestSha256: string; owner?: string; rollback?: boolean; connections?: Connections };
 
 const GATE_MS = 180_000;
 /** How long the drain waits for running legacy jobs before they are ended (plan: "wait for running jobs ≤ 20 min"). */

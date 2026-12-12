@@ -53,13 +53,13 @@ export const ImportRequest = z.object({
 });
 export type ImportRequest = z.infer<typeof ImportRequest>;
 /** `/apps`: each legacy app of the staged root and what carries into the apps the held kernel loaded. */
-export const AppsRequest = z.object({ from: z.string().min(1), appHost: AppHost.default({ secrets: [], volumes: [] }) });
+const AppsRequest = z.object({ from: z.string().min(1), appHost: AppHost.default({ secrets: [], volumes: [] }) });
 
 /** `/reimport`: one module's import of its declared legacy warehouse tables, again, from a copy of legacy's warehouse (`reimportModuleWarehouse`). */
-export const ReimportRequest = z.object({ module: z.string().min(1), warehouseUrl: z.string().min(1), pcSchema: z.string().default("cutover_pc") });
+const ReimportRequest = z.object({ module: z.string().min(1), warehouseUrl: z.string().min(1), pcSchema: z.string().default("cutover_pc") });
 
 /** The held kernel's apps plan: the one the tail writes by and the cutover verb copies volumes by. */
-export async function heldAppsPlan(d: Pick<ControlDeps, "ws" | "store">, r: z.infer<typeof AppsRequest>): Promise<AppPlan[]> {
+async function heldAppsPlan(d: Pick<ControlDeps, "ws" | "store">, r: z.infer<typeof AppsRequest>): Promise<AppPlan[]> {
   return appsPlan(await loadedApps(d.store, d.ws), legacyApps(r.from), r.appHost);
 }
 

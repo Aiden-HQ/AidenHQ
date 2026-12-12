@@ -69,7 +69,7 @@ const PcRun = z.object({
 });
 
 /** The first day the import carries: 30 days before the first `final` stage began, so every stage and verification agree. */
-export async function runCutoff(store: Store, ws: WorkspaceId): Promise<Date | undefined> {
+async function runCutoff(store: Store, ws: WorkspaceId): Promise<Date | undefined> {
   const { rows } = await store.pool.query("select min(started_at) as at from cutover.runs where workspace_id = $1 and stage = 'final'", [ws]);
   const at = z.date().nullable().parse(rows[0]?.at ?? null);
   return at ? new Date(at.getTime() - RUN_DAYS * DAY) : undefined;

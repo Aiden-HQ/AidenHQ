@@ -137,7 +137,7 @@ export function cutoverPaths(paths: Paths): CutoverPaths {
 }
 
 /** The file in the core's data directory that names the cutover attempt that laid it out. */
-export const LAYOUT_MARK = "cutover-layout";
+const LAYOUT_MARK = "cutover-layout";
 const WAREHOUSE_ENV = "AIDENHQ_LEGACY_WAREHOUSE_URL";
 const POLL_MS = 2_000;
 // A held kernel loads every module before it opens its control socket (15 s on the rehearsal host).

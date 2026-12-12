@@ -21,7 +21,7 @@ const Key = z.object({ key: z.string().optional() });
 /** One vault secret through the kernel image (`aidenhq secret`): the updater holds no key. */
 export type Secrets = { get(name: string): Promise<string | undefined>; put(name: string, value: string): Promise<void> };
 
-export type GrafanaTokenDeps = {
+type GrafanaTokenDeps = {
   secrets: Secrets;
   run: Exec;
   fetch?: typeof fetch;

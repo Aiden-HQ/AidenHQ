@@ -26,7 +26,7 @@ export const VAULT_NAMES: Record<string, string> = {
 };
 
 /** Who carries a legacy table across: a core import stage, a module's `legacy_import` (Task 7), or nobody, with why. */
-export type Fate =
+type Fate =
   | { fate: "import"; into: Into }
   | { fate: "module"; module: string }
   | { fate: "dropped"; why: string }
@@ -287,7 +287,7 @@ type Target = { tool: string; omit?: readonly string[]; pending?: string } | { l
 const has = (args: unknown, key: string): boolean => z.object({ [key]: z.string().min(1) }).safeParse(args).success;
 const chat = ["action", "agent", "chat_title"] as const;
 const primer = ["by", "own", "private", "repo_key", "path"] as const;
-export const KIND_TOOLS: Record<string, Target | ((args: unknown) => Target)> = {
+const KIND_TOOLS: Record<string, Target | ((args: unknown) => Target)> = {
   // Legacy's executor sent upstream only the document's own fields; the rest is who published it and where it is filed.
   "primer.publish": (a) => (has(a, "documentId") ? { tool: "primer.primer_add_version", omit: [...primer, "title", "description"] } : { tool: "primer.primer_create_document", omit: primer }),
   // A reply carries a body; resolving a thread has none (legacy's executor chose the upstream tool the same way).
@@ -313,7 +313,7 @@ export const KIND_TOOLS: Record<string, Target | ((args: unknown) => Target)> = 
  * with why. A pending one is dropped with that reason told to the owner (nothing was sent); one that may have been sent is still
  * reconciled with the owner. Add a kind a legacy module declares to `KIND_TOOLS` or here, or cutover-kinds.test.ts fails.
  */
-export const NOT_CARRIED: Record<string, string> = {
+const NOT_CARRIED: Record<string, string> = {
   // The runner's and the merge flow's writes are bound to a legacy workspace, generation or batch of PRs; the core's GitHub tools take one repository and PR.
   ...Object.fromEntries(["push", "pr", "merge", "close", "approve", "enqueue", "retarget", "retitle", "repair", "setup", "publish_module", "publish_app"].map((k) => [`github.${k}`, "it is bound to a legacy workspace or batch the new core does not read: the work files a fresh write from its task"])),
   ...Object.fromEntries(["push", "pr", "merge", "close"].map((k) => [`codehost-local.${k}`, "it is bound to a legacy workspace or batch the new core does not read: the work files a fresh write from its task"])),

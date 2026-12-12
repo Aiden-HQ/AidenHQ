@@ -11,7 +11,7 @@ const QUIET_MS = 10 * 60_000;
 const MODULE = "module:";
 
 /** What the consumer measured of one module's delivery (in memory: since its start, or since the module's last incident closed). */
-export type DeliveryView = {
+type DeliveryView = {
   slowest(module: string): { handler: string; kind: string; ms: number; events: number; outcome: string } | undefined;
   breachAt(module: string): Date | undefined;
   settled(module: string): void;

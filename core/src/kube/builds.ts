@@ -29,7 +29,7 @@ const State = z.object({ status: z.string(), detail: z.string().optional(), imag
 export type BuildState = z.infer<typeof State>;
 
 /** Refused by the broker (a 4xx): the same on every try. */
-export class BrokerRefused extends Error {}
+class BrokerRefused extends Error {}
 
 export type Broker = {
   /** Uploads the folder as a gzip tar and submits its build; answers the broker's build id. */
