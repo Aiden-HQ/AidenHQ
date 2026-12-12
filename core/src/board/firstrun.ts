@@ -52,7 +52,7 @@ const TokenRow = z.object({ email: z.string().nullable(), name: z.string().nulla
 type Token = z.infer<typeof TokenRow>;
 const OwnerRow = z.object({ id: z.uuid(), email: z.string(), enrolled: z.boolean() });
 
-export type FirstRunDeps = {
+type FirstRunDeps = {
   store: Store;
   identity: Identity;
   ws: WorkspaceId;

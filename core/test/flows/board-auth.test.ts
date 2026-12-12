@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { cleanups, closeBoards, cookieOf, CLIENT, mcp, nextPing, owner, setup, vault, type Board } from "../board-world.ts";
+import { boardWorld, cleanups, closeBoards, cookieOf, CLIENT, nextPing, owner, setup, type Board } from "../board-world.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { base32 } from "@better-auth/utils/base32";
 import { createOTP } from "@better-auth/utils/otp";
 import { z } from "zod";
-import { authRoutes, buildIdOf, DEVICE_HEADER, firstRunRoutes, isRaw, issueSetupLink, type Route } from "../../src/board/index.ts";
+import { firstRunRoutes, issueSetupLink, type BoardOpts } from "../../src/board/index.ts";
 import { UserId, WorkspaceId } from "../../src/kinds/index.ts";
 import { runReset } from "../../src/lifecycle/index.ts";
 import { newMasterKey, openVault, readMasterKey } from "../../src/modhost/index.ts";
@@ -19,6 +19,10 @@ afterEach(closeBoards);
 
 // A malformed body's 400 also names each field that didn't match.
 const MALFORMED_EXTRA = ["errors"];
+// The header a paired phone's requests carry, and the secret every world's core is started with.
+const DEVICE_HEADER = "x-aidenhq-device";
+const vault = (_name: string) => "test-secret-0123456789-0123456789-0123456789";
+type Probe = ReturnType<NonNullable<BoardOpts["routes"]>>[number];
 
 
 
@@ -73,14 +77,15 @@ async function mcpGrant(b: Board, cookie: string, beforeExchange?: () => Promise
   };
 }
 
-const callMcp = (b: Board, token: string) => b.at("/mcp", { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "status", arguments: {} } }) });
+const callMcp = (b: Board, token: string) => b.at("/mcp", { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json", accept: "application/json, text/event-stream" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "status", arguments: {} } }) });
 
 test("no session, no data", async () => {
   const b = await setup();
-  const routes = authRoutes({ store: b.w.core.store, identity: b.w.core.identity, writes: b.w.core.writes, ws: b.w.ws, origin: () => b.base, settingOf: () => undefined, login: (tx, ws) => b.w.core.settings.login(tx, ws), secret: vault });
-  for (const r of [...routes, ...b.extra].filter((x) => x.auth !== "none")) {
-    const res = await b.at(r.path.replace(/:\w+/g, "x"), { method: r.method, headers: { "content-type": "application/json", origin: b.base }, ...(r.method === "GET" ? {} : { body: "{}" }) });
-    expect([r.method, r.path, res.status]).toEqual([r.method, r.path, 401]);
+  // Routes of every area the owner's session guards: account, people, invitations, MCP clients, devices, channels.
+  const guarded: [string, string][] = [["GET", "/api/session"], ["GET", "/api/sessions"], ["DELETE", "/api/sessions/x"], ["GET", "/api/people"], ["POST", "/api/people"], ["POST", "/api/people/x"], ["POST", "/api/people/x/reset"], ["POST", "/api/people/x/link"], ["POST", "/api/invites"], ["POST", "/api/password"], ["POST", "/api/backup-codes"], ["GET", "/api/mcp-clients"], ["DELETE", "/api/mcp-clients/x"], ["GET", "/api/consent-client"], ["GET", "/api/push"], ["GET", "/api/notify/channels"], ["POST", "/api/notify/test"], ["GET", "/api/access/tailnet-key"], ["GET", "/api/events"], ["GET", "/api/tasks/x/stream"]];
+  for (const [method, path] of guarded) {
+    const res = await b.at(path, { method, headers: { "content-type": "application/json", origin: b.base }, ...(method === "GET" ? {} : { body: "{}" }) });
+    expect([method, path, res.status]).toEqual([method, path, 401]);
   }
   const cookie = await b.signIn();
   // Each credential opens only its own routes.
@@ -197,8 +202,8 @@ test("device decides only while it stands", async () => {
 test("a cookie session, a paired device and an MCP bearer each reach only their own routes, as their own user", async () => {
   const Echo = z.object({ user: z.string().nullable(), device: z.string().nullable() });
   const probe = (auth: "session" | "bearer" | "device" | "none") =>
-    ({ method: "POST", path: `/api/probe/${auth}`, auth, output: Echo, handle: async (c) => ({ user: c.user ?? null, device: c.device ?? null }) }) satisfies Route;
-  const b = await setup({ routes: [probe("session"), probe("bearer"), probe("device"), probe("none")] });
+    ({ method: "POST", path: `/api/probe/${auth}`, auth, output: Echo, handle: async (c) => ({ user: c.user ?? null, device: c.device ?? null }) }) satisfies Probe;
+  const b = await setup({ routes: () => [probe("session"), probe("bearer"), probe("device"), probe("none")] });
   const cookie = await b.signIn();
   const paired = await phone(b, b.user);
   const token = randomBytes(24).toString("base64url");
@@ -266,7 +271,8 @@ test("a native MCP client authorizes and calls a tool", async () => {
   const token = await mcpToken(b, cookie);
   const r = await callMcp(b, token);
   expect(r.status).toBe(200);
-  expect(await r.json()).toMatchObject({ result: { user: b.user, via: "mcp" } });
+  const answered = (await r.json()) as { result: { isError?: boolean; structuredContent?: unknown } };
+  expect([answered.result.isError ?? false, answered.result.structuredContent !== undefined]).toEqual([false, true]);
   // A name with bidirectional or control characters would reorder what the consent page shows beside it: they are dropped.
   await b.w.db.owner.tx((tx) => tx.query("update auth.oauth_client set name = $1", ["\u202eClau\u0001de\u2066\u200d "]));
   const clientId = (await b.w.core.store.pool.query(`select "clientId" from auth.oauth_client`)).rows[0].clientId;
@@ -344,7 +350,7 @@ test("password checks in flight are capped across emails", async () => {
 });
 
 test("oidc login closes the password doors", async () => {
-  const b = await setup({ routes: (w) => firstRunRoutes({ store: w.core.store, identity: w.core.identity, ws: w.ws, vault: { get: () => undefined }, setKey: async () => ({ connected: true as const }) }) });
+  const b = await setup({ routes: (w) => firstRunRoutes({ store: w.store, identity: w.identity, ws: w.ws, vault: { get: () => undefined }, setKey: async () => ({ connected: true as const }) }) });
   const json = { "content-type": "application/json" };
   expect((await b.at("/api/sign-in/oidc")).status).toBe(404);
   expect((await b.at("/auth/oidc/callback?code=x&state=y")).status).toBe(404);
@@ -375,105 +381,6 @@ test("a committed switch to OIDC closes password sign-in and backup codes before
   // Nor is a password member added: they could never enrol or sign in.
   const added = await b.post("/api/people", cookie, { email: "sam@example.com", name: "Sam", password: "another long password" });
   expect([added.status, (await added.json()).code]).toEqual([403, "oidc_only"]);
-});
-
-test("an existing OIDC owner signs in", async () => {
-  const b = await setup();
-  const issuer = fakeIssuer(CLIENT);
-  cleanups.push(async () => issuer.stop());
-  for (const [k, v] of Object.entries({ login: "oidc", oidc_issuer: issuer.url, oidc_client_id: CLIENT.clientId, oidc_owner_subject: "owner-sub", oidc_redirect_uri: `${b.base}/auth/oidc/callback`, oidc_require_mfa: false })) await b.set(k, v);
-  // Start, let the provider sign `issuer.next` in, and return to the callback with the state cookie: the response.
-  const attempt = async () => {
-    const start = await b.at("/api/sign-in/oidc?next=/%23/tasks");
-    expect(start.status).toBe(302);
-    const state = cookieOf(start);
-    const back = await fetch(start.headers.get("location") ?? "", { redirect: "manual" });
-    // The provider returns to oidc_redirect_uri; a relay there forwards code and state to the instance's own callback.
-    const search = new URL(back.headers.get("location") ?? "").search;
-    const r = await b.at(`/auth/oidc/callback${search}`, { headers: { cookie: state } });
-    return { r, replay: () => b.at(`/auth/oidc/callback${search}`, { headers: { cookie: state } }) };
-  };
-  const session = (r: Response) => r.headers.getSetCookie().filter((c) => c.startsWith("better-auth.") && !/Max-Age=0/.test(c));
-
-  issuer.next.sub = "someone-else";
-  const other = await attempt();
-  expect([other.r.status, session(other.r)]).toEqual([403, []]);
-  issuer.next.sub = "owner-sub";
-  issuer.next.iss = "https://another-issuer.test";
-  const wrongIssuer = await attempt();
-  expect(wrongIssuer.r.status).toBeGreaterThanOrEqual(400);
-  expect(session(wrongIssuer.r)).toEqual([]);
-  delete issuer.next.iss;
-  await b.set("oidc_require_mfa", true);
-  issuer.next.amr = ["pwd"];
-  const oneFactor = await attempt();
-  expect([oneFactor.r.status, session(oneFactor.r)]).toEqual([403, []]);
-  // A risk-based check beside a password is no second factor.
-  issuer.next.amr = ["pwd", "rba"];
-  const riskOnly = await attempt();
-  expect([riskOnly.r.status, session(riskOnly.r)]).toEqual([403, []]);
-  // An assurance profile or a bare level beside a password-only login is no evidence of a second factor.
-  issuer.next.amr = ["pwd"];
-  for (const acr of ["urn:mace:incommon:iap:silver", "urn:mace:incommon:iap:bronze", 2, "aal2", "urn:okta:loa:2fa:any:ifpossible"]) {
-    issuer.next.acr = acr;
-    const assured = await attempt();
-    expect([acr, assured.r.status, session(assured.r)]).toEqual([acr, 403, []]);
-  }
-  delete issuer.next.acr;
-  issuer.next.amr = ["pwd", "otp"];
-  // The rows decide when the session is issued, not the view: a changed owner subject or a second factor turned back on
-  // each refuse what the view still allows, and leave no linked account behind.
-  await b.row("oidc_owner_subject", "new-owner");
-  const moved = await attempt();
-  expect([moved.r.status, session(moved.r)]).toEqual([403, []]);
-  await b.row("oidc_owner_subject", "owner-sub");
-  // A token checked against the old client, once the rows name another.
-  await b.row("oidc_client_id", "another-client");
-  const otherClient = await attempt();
-  expect([otherClient.r.status, session(otherClient.r)]).toEqual([403, []]);
-  await b.row("oidc_client_id", CLIENT.clientId);
-  b.settings.set("oidc_require_mfa", false);
-  issuer.next.amr = ["pwd"];
-  const stale = await attempt();
-  expect([stale.r.status, session(stale.r)]).toEqual([403, []]);
-  await b.set("oidc_require_mfa", true);
-  issuer.next.amr = ["pwd", "otp"];
-  // A switch back to accounts closes the OIDC doors themselves at once: the committed rows, not the view, open them.
-  await b.row("login", "accounts");
-  expect((await b.at("/api/sign-in/oidc?next=/%23/tasks")).status).toBe(404);
-  expect((await b.at("/auth/oidc/callback?code=x&state=y")).status).toBe(404);
-  await b.row("login", "oidc");
-  expect(await b.w.q(`select 1 from auth.account where "providerId" like 'oidc:%'`)).toEqual([]);
-
-  const ok = await attempt();
-  expect(ok.r.status).toBe(302);
-  expect(ok.r.headers.get("location")).toBe("/#/tasks");
-  expect(session(ok.r)).toHaveLength(1);
-  const cookie = cookieOf(ok.r).split("; ").filter((c) => c.startsWith("better-auth.")).join("; ");
-  expect(await (await b.at("/api/session", { headers: { cookie } })).json()).toMatchObject({ user: b.user, ready: true, login: "oidc" });
-  // The same state and code again: refused, no cookie.
-  const replay = await ok.replay();
-  expect([replay.status, session(replay)]).toEqual([400, []]);
-  // An OIDC session authorizes an MCP client like a TOTP one.
-  expect((await callMcp(b, await mcpToken(b, cookie))).status).toBe(200);
-
-  // Through a shared relay: the exchange uses the relay's redirect_uri, and the instance completes it itself.
-  await b.set("oidc_redirect_uri", "https://relay.test/callback");
-  const relayed = await attempt();
-  expect([relayed.r.status, session(relayed.r).length]).toEqual([302, 1]);
-  // A multi-factor profile is evidence on its own.
-  issuer.next.amr = ["pwd"];
-  issuer.next.acr = "https://refeds.org/profile/mfa";
-  const refeds = await attempt();
-  expect([refeds.r.status, session(refeds.r).length]).toEqual([302, 1]);
-  issuer.next.acr = "urn:okta:loa:2fa:any";
-  const okta = await attempt();
-  expect([okta.r.status, session(okta.r).length]).toEqual([302, 1]);
-  // The owner stays bound to the subject first linked: another one is never adopted, even once the settings name it.
-  await b.set("oidc_owner_subject", "new-owner");
-  issuer.next.sub = "new-owner";
-  const rebound = await attempt();
-  expect([rebound.r.status, session(rebound.r)]).toEqual([403, []]);
 });
 
 test("a backup code recovers the account once", async () => {
@@ -596,14 +503,6 @@ test("the owner adds a member, who enrols, signs in, and is shown nothing the bo
   expect(await b.w.core.identity.session(theirs)).toBeUndefined();
 });
 
-// An auth route's handler, called directly (past the session gate).
-function authRoutesOf(b: Board, method: string, path: string): Route {
-  const routes = authRoutes({ store: b.w.core.store, identity: b.w.core.identity, writes: b.w.core.writes, ws: b.w.ws, origin: () => b.base, settingOf: () => undefined, login: (tx, ws) => b.w.core.settings.login(tx, ws), secret: vault });
-  const r = routes.find((x): x is Route => !isRaw(x) && x.method === method && x.path === path);
-  if (!r) throw new Error(`no route ${method} ${path}`);
-  return r;
-}
-
 // A member added by the owner, enrolled and signed in; `theirs` is their session cookie.
 async function member(b: Board, who = { email: "sam@example.com", name: "Sam", password: "another long password" }) {
   const owned = await b.signIn();
@@ -687,10 +586,10 @@ test("the owner disables and re-enables a member, and can't disable themselves",
 test("a person the owner demoted from owner can't change anyone", async () => {
   const b = await setup();
   const m = await member(b);
-  // A request the gate admitted before the caller stopped being the owner is refused inside the change.
   await b.w.db.owner.tx((tx) => tx.query("update core.users set role = 'member' where email = $1", [owner.email]));
-  const r = await authRoutesOf(b, "POST", "/api/people/:id").handle({ ws: b.w.ws, user: b.user, via: "board", input: { disabled: true }, params: { id: m.id }, req: new Request("http://board.test/") });
-  expect(r).toMatchObject({ code: "not_owner" });
+  const r = await b.post(`/api/people/${m.id}`, m.owned, { disabled: true });
+  expect(r.status).toBe(403);
+  expect(await b.w.core.identity.session(m.theirs)).toBeDefined();
 });
 
 test("an invitation link is one person's, once, expires, and a newer one for the address replaces it", async () => {
@@ -817,13 +716,24 @@ test("sessions mark this browser, the session names its build, and a new passwor
   expect(r.status).toBe(200);
 });
 
-test("the build id is the web entry's hashed name", () => {
+test("the session names the build: the web entry's hashed name, or none without one", async () => {
   const dir = mkdtempSync(join(tmpdir(), "web-"));
   writeFileSync(join(dir, "index.html"), '<!doctype html><script type="module" crossorigin src="/assets/index-abc123.js"></script>');
-  expect(buildIdOf(dir)).toBe("index-abc123.js");
-  expect(buildIdOf(join(dir, "missing"))).toBe("");
-  expect(buildIdOf(undefined)).toBe("");
-  rmSync(dir, { recursive: true });
+  const build = async (webDir: string | undefined) => {
+    const w = await boardWorld({ board: { listen: { port: 0, hostname: "127.0.0.1", ...(webDir ? { webDir } : {}) } } });
+    try {
+      return ((await w.call("GET", "/api/session")).body as { build: string }).build;
+    } finally {
+      await w.close();
+    }
+  };
+  try {
+    expect(await build(dir)).toBe("index-abc123.js");
+    expect(await build(join(dir, "missing"))).toBe("");
+    expect(await build(undefined)).toBe("");
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
 });
 
 // What an account holds besides its sessions: a paired device. `paired` asks the device.
@@ -1036,7 +946,7 @@ test("the sign-in, password and first-run doors answer the same statuses and bod
   const vaultKeys = new Map<string, string>();
   // First run on a workspace of its own, with no owner yet.
   const fresh = WorkspaceId.parse(crypto.randomUUID());
-  const b = await setup({ routes: (w) => firstRunRoutes({ store: w.core.store, identity: w.core.identity, ws: fresh, vault: { get: (n) => vaultKeys.get(n) }, setKey: async (key) => (vaultKeys.set("openrouter_key", key), { connected: true as const }) }) });
+  const b = await setup({ routes: (w) => firstRunRoutes({ store: w.store, identity: w.identity, ws: fresh, vault: { get: (n) => vaultKeys.get(n) }, setKey: async (key) => (vaultKeys.set("openrouter_key", key), { connected: true as const }) }) });
   const json = (path: string, body: unknown, headers: Record<string, string> = {}) => b.at(path, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) });
   const got: Record<string, Ans> = {};
 

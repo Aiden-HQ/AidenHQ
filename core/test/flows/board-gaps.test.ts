@@ -1,21 +1,30 @@
 import { afterEach, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { type ModelsPort } from "../../src/board/index.ts";
-import { AttemptId } from "../../src/kinds/index.ts";
+import type { BoardOpts } from "../../src/board/index.ts";
+import { AgentId, AttemptId } from "../../src/kinds/index.ts";
 import { close, comment, createTask, type AttemptCtx } from "../../src/work/index.ts";
-import { boardWorld, type BoardWorld } from "../board-world.ts";
+import { boardModulesWorld, boardWorld, workerModule, type BoardWorld } from "../board-world.ts";
 import { until } from "../until.ts";
 import { channelChat } from "../chat-fixture.ts";
 
 let w: BoardWorld | undefined;
 const gates: (() => void)[] = [];
+const cleanups: (() => Promise<void>)[] = [];
 afterEach(async () => {
+  for (const c of cleanups.splice(0)) await c();
   for (const g of gates.splice(0)) g();
   await w?.close();
   w = undefined;
 });
 const open = async (o: Parameters<typeof boardWorld>[0] = {}) => (w = await boardWorld(o));
+// The connections Home's Get started reads as connected (the model provider's among them): rows, as a module host's sign-in leaves them.
+const connect = async (x: BoardWorld, ...names: string[]) => {
+  for (const name of names) {
+    await x.q("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, $2, 'official', 'd', 'loaded') on conflict do nothing", [x.ws, name]);
+    await x.q("insert into core.connections (workspace_id, name, module, transport, status) values ($1, $2, $2, '{}', 'connected') on conflict (workspace_id, name) do update set status = 'connected'", [x.ws, name]);
+  }
+};
 const Rows = z.object({ total: z.number(), rows: z.array(z.object({ kind: z.string() }).loose()) });
 
 test("an ask's form gives Home its one-tap options and questions, and plain asks are typed", async () => {
@@ -130,7 +139,8 @@ test("since offers reopen on an owner task an agent closed, and Home names today
 });
 
 test("Tips: one dismissed, all hidden and brought back, kept per user", async () => {
-  const x = await open({ ports: { status: { facts: async () => ({ model: { ready: true, state: "ready" }, reach: { set: false, transports: [], channels: [] }, connected: [] }) } } });
+  const x = await open();
+  await connect(x, "openrouter");
   const tips = async () => z.object({ getStarted: z.object({ tips: z.object({ hidden: z.boolean(), dismissed: z.array(z.string()) }) }) }).parse((await x.call("GET", "/api/home")).body).getStarted.tips;
   expect(await tips()).toEqual({ hidden: false, dismissed: [] });
   expect((await x.call("POST", "/api/get-started/tips", { input: { dismiss: "cc" } })).status).toBe(200);
@@ -147,7 +157,8 @@ test("Tips: one dismissed, all hidden and brought back, kept per user", async ()
 });
 
 test("Home says a live provider plan limit is a quota pause, from the run's own wait record", async () => {
-  const x = await open({ ports: { status: { facts: async () => ({ model: { ready: true, state: "ready" }, reach: { set: false, transports: [], channels: [] }, connected: [] }) } } });
+  const x = await open();
+  await connect(x, "openrouter");
   const agent = await x.agent("asker");
   // The agent holds its attempt, so the row is running while the test writes the pause onto its own wait record.
   const g = Promise.withResolvers<void>();
@@ -166,8 +177,12 @@ test("Home says a live provider plan limit is a quota pause, from the run's own 
 });
 
 test("Get started: a step skipped and brought back, per user, and the teammate's first look", async () => {
-  const x = await open({ ports: { status: { facts: async () => ({ model: { ready: true, state: "ready" }, reach: { set: false, transports: [], channels: [] }, connected: ["gmail"] }) } } });
-  const mailer = await x.agent("mailer", false, "mail");
+  // The teammate is a module's agent: `mail` declares it.
+  const mail = workerModule("mail", { mail_noop: "{}" }, { extra: "agents:\n  mailer:\n    name: Mailer\n    title: Reads mail.\n    description: Reads the owner's mail.\n    teammate: { job: Mail, sample: Read it. }\n" });
+  const x = await boardModulesWorld({ mail: { ...mail, files: { "agents/mailer/AGENTS.md": "Handbook.\n" } } });
+  cleanups.push(() => x.close());
+  await connect(x, "openrouter", "gmail");
+  const mailer = AgentId.parse((await x.q("select id from core.agents where key = 'mailer'"))[0]?.id);
   await x.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'gmail', 'read')", [x.ws, mailer]);
   // The routine whose trial run is its first look.
   const routine = (await x.q("insert into core.schedules (workspace_id, agent_id, task_template, next_at, module, key, trial) values ($1, $2, '{\"title\":\"First look\"}', 'infinity', 'mail', 'mail.triage', true) returning id", [x.ws, mailer]))[0].id;
@@ -324,8 +339,8 @@ test("a host setting's failure says why, and a pending one waits on the updater 
 });
 
 test("the model catalog for the role picker: listed, or not loaded yet", async () => {
-  let list: ReturnType<ModelsPort["catalog"]> = "cold";
-  const x = await open({ ports: { models: { catalog: () => list } } });
+  let list: ReturnType<BoardOpts["models"]["catalog"]> = "cold";
+  const x = await open({ board: { models: { catalog: () => list } } });
   expect((await x.call("GET", "/api/models")).body).toMatchObject({ code: "not_ready" });
   const price = { in: 0.1, cachedIn: 0.01, out: 0.4, output: 8192 };
   list = {

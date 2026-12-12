@@ -1,96 +1,98 @@
 import { expect } from "bun:test";
+import { cpSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { createHash, randomBytes } from "node:crypto";
 import { base32 } from "@better-auth/utils/base32";
 import { createOTP } from "@better-auth/utils/otp";
 import { hashPassword } from "better-auth/crypto";
-import { allowInsecureRequests } from "openid-client";
-import { boardListen, boardRoutes, connectionStatusPort, isRaw, mountBoard, mountRoutes, sseRoutes, startHub, type AnyRoute, type BoardDeps, type BoardMountDeps, type ConnectionDeps, type McpPorts, type BoardPorts, type RawRoute, type Route } from "../src/board/index.ts";
-import { EMBEDDING_MODEL } from "../src/models/index.ts";
-import { runAfterSetup } from "../src/work/index.ts";
-import { startHttp, type Http, type HttpOptions } from "../src/http/index.ts";
-import { createIdentity } from "../src/identity/index.ts";
+import { boardPart } from "../src/board/index.ts";
+import type { ToolPorts } from "../src/writes/index.ts";
 import { world, type World } from "./fixture.ts";
+import { hostWorld } from "./modhost-world.ts";
+import { until } from "./until.ts";
 
-// The Board's test worlds: its routes behind the Board's gate with no listener (`boardWorld`), a listener with only the Board on it
-// (`boardHttp`), and a signed-in owner on such a listener (`signIn`, `setup`).
+// The Board's test worlds: the kernel's own start (`startCore` with `boardPart`, as production composes it) with the owner signed in
+// for real. `boardWorld` is one core with the Board on its listener (`call` goes through the Board's one gate as the owner's page
+// would); `setup` is a fresh core whose Board a test shapes (origin, live-stream cadence, extra routes) and drives over `fetch`.
 
-type Opts = Parameters<typeof world>[0] & { ports?: Partial<BoardPorts>; summary?: BoardDeps["summary"] };
+type WorldOpts = NonNullable<Parameters<typeof world>[0]>;
+// The world's options, whose Board listens on the world's own loopback listener unless the test says otherwise.
+type Opts = Omit<WorldOpts, "board"> & { board?: Omit<NonNullable<WorldOpts["board"]>, "listen"> & { listen?: NonNullable<WorldOpts["board"]>["listen"] } };
 
-/** A part production always wires that this test only partly reaches: what `impl` gives answers; anything else throws. */
-export function stub<T extends object>(what: string, impl: Partial<T> = {}): T {
-  return new Proxy(impl, {
-    get: (t, k) => {
-      if (k in t || typeof k === "symbol" || k === "then") return Reflect.get(t, k);
-      throw new Error(`test world: ${what}.${k} isn't part of this test`);
-    },
-  }) as T;
-}
-
-/** The Board's ports as a world with no module host or runners has them: empty reads, nothing loaded; a test hands its own. */
-export function boardPorts(core: Pick<World["core"], "store" | "settings" | "billing">, work: BoardDeps["work"]): BoardPorts {
-  return {
-    search: { model: EMBEDDING_MODEL, billing: core.billing },
-    status: connectionStatusPort(core.store, core.settings),
-    afterSetup: { runAfterSetup: async (tx, ws) => void (await runAfterSetup({ ...work, tx, ws })) },
-    today: { today: async () => undefined },
-    taskLines: { lines: async () => [] },
-    flowChurn: { churn: async () => null },
-    pages: { keysOf: () => undefined },
-    sources: { resync: async () => undefined, whyNot: async () => [], resyncSubscription: async () => undefined, replay: async () => undefined },
-    modules: { registry: () => undefined, catalogue: () => [] },
-    skills: { list: () => [] },
-    models: { catalog: () => "cold" },
-    boxProof: { release: "test", ask: async () => ({ notConfigured: true, proofs: [] }), results: async () => [] },
-  };
-}
-
-/** The owner MCP's ports as a world with no module host has them: no pages; the rest throws if reached. */
-export function mcpParts(): McpPorts {
-  return { pages: stub<McpPorts["pages"]>("pages", { pages: () => [] }), appSessions: stub("appSessions") };
-}
-
-/** Connections' parts as a world with no module host has them: nothing added, the GitHub App unread; the rest throws if reached. */
-export function connectionParts(): Pick<ConnectionDeps, "signin" | "pairing" | "provider" | "setup" | "secrets" | "added" | "appState"> {
-  return { signin: stub("signin"), pairing: stub("pairing"), provider: stub("provider"), setup: stub("setup"), secrets: stub("secrets"), added: stub<ConnectionDeps["added"]>("added", { list: async () => [] }), appState: async () => undefined };
-}
+const LISTEN = { port: 0, hostname: "127.0.0.1" };
 
 /**
- * A running core with the Board's routes composed over it on a listener of their own. `call` goes through the Board's one
- * gate as the signed-in owner's page would: `signedOut` sends no cookie. A route's params fill its path; a GET's
- * input rides the query string, a POST's the JSON body.
+ * A running core with the Board on its listener. `call` goes through the Board's one gate as the signed-in owner's page would:
+ * `signedOut` sends no cookie. A route's params fill its path; a GET's input rides the query string, a POST's the JSON body.
  */
 export async function boardWorld(o: Opts = {}) {
-  const w = await world(o);
+  // The module host here is an empty one, so tools are the ones a test's `core.tools` rows name: a write prepares as it was asked.
+  const tools: ToolPorts = { prepare: async (_ref, c) => ({ args: c.args }), read: async () => ({ kind: "refused", code: "not_wired", why: "no module serves reads in this world" }) };
+  const w = await world({ tools, ...o, parts: { ...o.parts, board: boardPart }, board: { listen: LISTEN, ...o.board } });
+  return { ...w, ...boardCaller(w) };
+}
+
+/** `call` over any running core that has the Board on its listener (a `hostWorld` with fixture modules and `withBoard`, say). */
+export function boardCaller(w: Signable & Pick<World, "clock">) {
+  const http = w.core.http;
+  if (!http) throw new Error("the board option starts the listener");
   const now = () => new Date(Date.now() + w.clock.offsetMs);
-  const work = { engine: w.core.engine, now, attests: () => false };
-  const all = boardRoutes({ store: w.core.store, settings: w.core.settings, writes: w.core.writes, work, ports: { ...boardPorts(w.core, work), ...o.ports }, ...(o.summary ? { summary: o.summary } : {}) });
-  const json = all.filter((r): r is Route => !isRaw(r));
-  const http = startHttp({ port: 0, hostname: "127.0.0.1" });
-  mountRoutes(http, { identity: w.core.identity, ws: w.ws, origin: () => http.url, login: async () => "password" }, all);
   let session: Promise<string> | undefined;
   // Signs in once per world, on the first call that needs it.
   const cookie = () => (session ??= enrolOwner(w).then(({ totp }) => signInWith(w, totp)));
-  async function call(method: "GET" | "POST", path: string, c: { input?: Record<string, unknown>; params?: Record<string, string>; signedOut?: boolean } = {}): Promise<{ status: number; body: unknown }> {
-    const url = new URL(path.replace(/:(\w+)/g, (_, k: string) => encodeURIComponent(c.params?.[k] ?? "")), http.url);
+  async function call(method: "GET" | "POST" | "PUT" | "DELETE", path: string, c: { input?: Record<string, unknown>; params?: Record<string, string>; signedOut?: boolean } = {}): Promise<{ status: number; body: unknown }> {
+    const url = new URL(path.replace(/:(\w+)/g, (_, k: string) => encodeURIComponent(c.params?.[k] ?? "")), http!.url);
     const headers: Record<string, string> = c.signedOut ? {} : { cookie: await cookie() };
     let body: string | undefined;
     if (method === "GET") for (const [k, v] of Object.entries(c.input ?? {})) url.searchParams.set(k, String(v));
     else {
       body = JSON.stringify(c.input ?? {});
-      Object.assign(headers, { origin: http.url, "content-type": "application/json" });
+      Object.assign(headers, { origin: http!.url, "content-type": "application/json" });
     }
     const res = await fetch(url, { method, headers, ...(body === undefined ? {} : { body }) });
     return { status: res.status, body: await res.json() };
   }
-  return { ...w, routes: all as AnyRoute[], json, call, now, close: async () => (await http.stop(), await w.close()) };
+  return { http, call, now, cookie };
 }
 export type BoardWorld = Awaited<ReturnType<typeof boardWorld>>;
 
-// A listener with only the Board on it, for the board's own flow tests (the runtime composes the real one).
-export function boardHttp(d: BoardMountDeps & { listen: HttpOptions }): Http {
-  const { listen, ...deps } = d;
-  const http = startHttp(boardListen(listen));
-  mountBoard(http, deps);
-  return http;
+/**
+ * A module that serves read tools of one connection from a worker, as a test writes it: each `reads` entry is a tool and the JavaScript
+ * expression it answers with (`input` is the call's argument); `extra` is more manifest (its points, agents, journeys, pages); `pages` maps
+ * each page it declares to its view, which the worker serves as the frame asks for it.
+ */
+export function workerModule(name: string, reads: Record<string, string>, o: { connection?: string; extra?: string; pages?: Record<string, string>; requires?: string[] } = {}) {
+  const connection = o.connection ?? name;
+  const tools = Object.keys(reads);
+  const manifest = `protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: ${name}\ntitle: ${name}\ndescription: A module written by a test.\nrequires:\n${["board", ...(o.requires ?? [])].map((r) => `  - ${r}\n`).join("")}worker: { entry: src/main.ts }\nconnections:\n  ${connection}:\n    transport: { kind: worker }\n    returns: untrusted\n    tools: { read: [${tools.join(", ")}] }\n${o.extra ?? ""}`;
+  const described = tools.map((t) => `${t}: { description: "A read.", input_schema: { type: "object", additionalProperties: true } }`).join(", ");
+  const views = JSON.stringify(o.pages ?? {});
+  const ops = o.pages ? `ops: { page: (rest) => { const uri = ${views}[rest]; if (!uri) throw new Error("no page " + rest); return { contents: [{ uri, mimeType: "text/html;profile=mcp-app", text: "<!doctype html><title>" + rest + "</title>" }] }; } }, ` : "";
+  const worker = `import { defineModule } from "@aidenhq/core-sdk";\nexport default defineModule({ ${ops}tools: { ${JSON.stringify(connection)}: { ${tools.map((t) => `${t}: async (input) => (${reads[t]})`).join(", ")} } }, hooks: { tools: () => ({ ${JSON.stringify(connection)}: { ${described} } }) } });\n`;
+  return { manifest, worker };
+}
+
+/**
+ * A core with the Board and a module host over modules a test writes: each is a manifest (and a worker, when it serves tools, and any other files), beside the
+ * shipped `board` module that gives them the points they contribute to. `call` is `boardWorld`'s.
+ */
+export async function boardModulesWorld(mods: Record<string, { manifest: string; worker?: string; files?: Record<string, string> }>, o: Omit<Parameters<typeof hostWorld>[0], "dirs" | "withBoard" | "parts"> = {}) {
+  const dir = mkdtempSync(join(tmpdir(), "ahq-board-mods-"));
+  cpSync(new URL("../modules/board", import.meta.url).pathname, join(dir, "board"), { recursive: true });
+  for (const [name, m] of Object.entries(mods)) {
+    mkdirSync(join(dir, name, "src"), { recursive: true });
+    writeFileSync(join(dir, name, "manifest.yaml"), m.manifest);
+    if (m.worker) writeFileSync(join(dir, name, "src", "main.ts"), m.worker);
+    for (const [file, text] of Object.entries(m.files ?? {})) {
+      mkdirSync(dirname(join(dir, name, file)), { recursive: true });
+      writeFileSync(join(dir, name, file), text);
+    }
+  }
+  const w = await hostWorld({ ...o, dirs: { official: dir }, parts: { board: boardPart }, withBoard: { listen: LISTEN } });
+  const loaded = [...w.host.registry.modules.keys()];
+  for (const name of Object.keys(mods)) if (!loaded.includes(name)) throw new Error(`${name} did not load: ${JSON.stringify([...w.host.registry.refused])}`);
+  return { ...w, ...boardCaller(w) };
 }
 
 export const owner = { email: "owner@example.com", name: "Owner", password: "correct horse battery" };
@@ -130,9 +132,6 @@ export const client = (url: string, cookie: string) => ({
 });
 
 export const CLIENT = { clientId: "aidenhq", clientSecret: "issuer-client-secret" };
-export const vault = (n: string) => (n === "oidc_client_secret" ? CLIENT.clientSecret : `${n}-test-secret-0123456789abcdef0123456789`);
-// Only the bearer check in front of the owner MCP matters here.
-export const mcp: RawRoute = { method: "POST", path: "/mcp", auth: "bearer", raw: async (_req, ctx) => Response.json({ jsonrpc: "2.0", id: 1, result: { user: ctx.user, via: ctx.via } }) };
 
 export const cleanups: (() => Promise<void>)[] = [];
 /** Closes every board `setup` started (call it from `afterEach`). */
@@ -140,37 +139,21 @@ export async function closeBoards() {
   for (const c of cleanups.splice(0).reverse()) await c();
 }
 
-// A Board listener over a fresh core whose owner signs in for real. `sse`: the live streams on the listener, pinging at `pingMs`,
-// with the listener's idle cut at `idleTimeout` seconds. `idleTimeout` and `routes`: the listener's idle cut in seconds, and more routes on it.
-export async function setup(o: { origin?: string; sse?: { pingMs: number; idleTimeout?: number }; idleTimeout?: number; routes?: AnyRoute[] | ((w: World) => AnyRoute[]) } = {}) {
-  const w: World = await world();
+/** The Board's extra routes as `board.routes` takes them. */
+type BoardRoutes = NonNullable<NonNullable<Opts>["board"]>["routes"];
+type Extra = NonNullable<BoardRoutes>;
+
+// A Board listener over a fresh core whose owner signs in for real. `sse`: the live streams' ping cadence `pingMs`, with the listener's
+// idle cut at `idleTimeout` seconds; `idleTimeout` alone: the listener's idle cut in seconds. `routes`: more routes on the Board's gate.
+export async function setup(o: { origin?: string; sse?: { pingMs: number; idleTimeout?: number }; idleTimeout?: number; routes?: Extra } = {}) {
+  const idle = o.sse?.idleTimeout ?? o.idleTimeout;
+  const w: World = await world({
+    parts: { board: boardPart },
+    board: { listen: { ...LISTEN, ...(idle ? { idleTimeout: idle } : {}) }, ...(o.origin ? { origin: o.origin } : {}), ...(o.sse ? { pingMs: o.sse.pingMs } : {}), ...(o.routes ? { routes: o.routes } : {}) },
+  });
   cleanups.push(() => w.close());
   const { user, totp } = await enrolOwner(w);
-  const settings = new Map<string, unknown>();
-
-  const extra: AnyRoute[] = [mcp, ...(typeof o.routes === "function" ? o.routes(w) : (o.routes ?? []))];
-  if (o.sse) {
-    const hub = startHub(w.core.store, { pingMs: o.sse.pingMs });
-    cleanups.push(() => hub.close());
-    extra.push(...sseRoutes(w.core.store, hub, { subscribe: () => () => undefined }, w.core.identity));
-  }
-  // The runtime makes its identity https-aware from the board's origin; this listener's origin is only a label, so the same is done here.
-  const identity = o.origin?.startsWith("https:") ? createIdentity(w.core.store, () => "test-secret-0123456789-0123456789-0123456789", true) : w.core.identity;
-  const http = boardHttp({
-    store: w.core.store,
-    identity,
-    writes: w.core.writes,
-    ws: w.ws,
-    settingOf: (ws, k) => (settings.has(k) ? settings.get(k) : w.core.view.get(ws, k)),
-    login: (tx, ws) => w.core.settings.login(tx, ws),
-    secret: vault,
-    routes: extra,
-    oidcExecute: [allowInsecureRequests],
-    listen: { port: 0, hostname: "127.0.0.1", ...((o.sse?.idleTimeout ?? o.idleTimeout) ? { idleTimeout: o.sse?.idleTimeout ?? o.idleTimeout } : {}) },
-    ...(o.origin ? { origin: o.origin } : {}),
-  });
-  cleanups.push(() => http.stop());
-  const base = http.url;
+  const base = w.core.http?.url ?? "";
   // The Origin the board's own page sends.
   const origin = o.origin ?? base;
   const at = (path: string, init: RequestInit = {}) => fetch(`${base}${path}`, { redirect: "manual", ...init });
@@ -182,14 +165,15 @@ export async function setup(o: { origin?: string; sse?: { pingMs: number; idleTi
   // A JSON mutation from the board's own page.
   const post = (path: string, cookie: string, body: unknown = {}, method = "POST") =>
     at(path, { method, headers: { cookie, origin, "content-type": "application/json" }, body: JSON.stringify(body) });
-  // A setting as the view and the rows both hold it; `settings` alone is a view that lags its row.
-  const set = async (k: string, v: unknown) => {
-    settings.set(k, v);
-    await row(k, v);
-  };
   const row = (k: string, v: unknown) =>
     w.db.owner.tx((tx) => tx.query("insert into core.settings (workspace_id, key, value) values ($1, $2, $3) on conflict (workspace_id, key) do update set value = excluded.value", [w.ws, k, JSON.stringify(v)]));
-  return { w, user, base, origin, at, signIn, post, settings, set, row, totp, extra };
+  // A setting once the settings view (which follows its rows by notification) holds it too.
+  const set = async (k: string, v: unknown) => {
+    await row(k, v);
+    await w.db.owner.pool.query("select pg_notify('core_settings', $1)", [w.ws]);
+    await until(`the settings view holds ${k}`, async () => JSON.stringify(w.core.view.get(w.ws, k)) === JSON.stringify(v) || undefined);
+  };
+  return { w, user, base, origin, at, signIn, post, set, row, totp };
 }
 export type Board = Awaited<ReturnType<typeof setup>>;
 
@@ -208,4 +192,56 @@ export async function nextPing(res: Response): Promise<"ping" | "ended"> {
       return "ping";
     }
   }
+}
+
+const FENCED = /^<untrusted-data source="[^"]*">([\s\S]*)<\/untrusted-data>$/;
+// Keys whose object or array value comes back as one fence around its JSON.
+const OPAQUE = new Set(["value", "default", "before", "after", "decl"]);
+/** An owner-MCP result with its untrusted-data fences taken off, to compare with what the Board's own route answers. */
+export function unfence(v: unknown, key = ""): unknown {
+  if (typeof v === "string") {
+    const text = v.replace(FENCED, "$1").replace(/&lt;(\/?untrusted-data)/gi, "<$1");
+    return OPAQUE.has(key) && text !== v && /^[[{]/.test(text) ? JSON.parse(text) : text;
+  }
+  if (Array.isArray(v)) return v.map((x) => unfence(x, key));
+  if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, unfence(x, k)]));
+  return v;
+}
+
+/**
+ * The owner's Claude on the Board's `/mcp`: discovers from its 401, registers, authorizes as the signed-in owner (`cookie`), consents and
+ * exchanges the code, then calls tools. `tool` answers the MCP result; `data` the tool's data with its fences off, refusing an error.
+ */
+export async function mcpClient(url: string, cookie: string) {
+  const c = client(url, cookie);
+  const challenge = (await fetch(`${url}/mcp`, { method: "POST", body: "{}" })).headers.get("www-authenticate") ?? "";
+  const meta = await (await fetch(/resource_metadata="([^"]+)"/.exec(challenge)?.[1] ?? "")).json();
+  const as = await (await fetch(`${meta.authorization_servers[0]}/.well-known/oauth-authorization-server`)).json();
+  const redirect = "http://127.0.0.1:9/callback";
+  const reg = await fetch(as.registration_endpoint, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ redirect_uris: [redirect], token_endpoint_auth_method: "none", grant_types: ["authorization_code", "refresh_token"], response_types: ["code"], client_name: "Claude" }) });
+  const clientId = String((await reg.json()).client_id);
+  const verifier = randomBytes(32).toString("base64url");
+  const q = new URLSearchParams({ response_type: "code", client_id: clientId, redirect_uri: redirect, code_challenge: createHash("sha256").update(verifier).digest("base64url"), code_challenge_method: "S256", state: "s1", resource: meta.resource, scope: "offline_access" });
+  const auth = await fetch(`${as.authorization_endpoint}?${q}`, { headers: { cookie }, redirect: "manual" });
+  const consent = new URL(auth.headers.get("location") ?? "", url);
+  const ok = await c.post("/oauth2/consent", { accept: true, oauth_query: consent.hash.slice(consent.hash.indexOf("?") + 1) });
+  const code = new URL(String((await ok.json()).url)).searchParams.get("code") ?? "";
+  const tok = await fetch(as.token_endpoint, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ grant_type: "authorization_code", code, redirect_uri: redirect, client_id: clientId, code_verifier: verifier, resource: meta.resource }) });
+  expect(tok.status).toBe(200);
+  const token = String((await tok.json()).access_token);
+  let id = 0;
+  const rpc = (method: string, params: unknown, bearer = token) =>
+    fetch(`${url}/mcp`, { method: "POST", headers: { authorization: `Bearer ${bearer}`, "content-type": "application/json", accept: "application/json, text/event-stream" }, body: JSON.stringify({ jsonrpc: "2.0", id: ++id, method, params }) });
+  type Result = { content: { type: string; text?: string }[]; structuredContent?: Record<string, unknown>; isError?: boolean };
+  const tool = async (name: string, args: Record<string, unknown> = {}): Promise<Result> => {
+    const r = await rpc("tools/call", { name, arguments: args });
+    expect(r.status).toBe(200);
+    return ((await r.json()) as { result: Result }).result;
+  };
+  const data = async (name: string, args: Record<string, unknown> = {}) => {
+    const r = await tool(name, args);
+    expect([name, r.isError ?? false]).toEqual([name, false]);
+    return unfence(r.structuredContent);
+  };
+  return { token, rpc, tool, data };
 }
