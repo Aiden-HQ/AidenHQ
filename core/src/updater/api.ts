@@ -158,10 +158,15 @@ export function createApi(d: ApiDeps) {
     // The night's filing is judged again under the lock, for the release verified: a failure since the kernel read /status (the
     // owner's own try) may have put it in backoff. Update now (`false`) always starts.
     if (body.data.nightly) {
-      const cur = await d.store.read();
-      const cfg = await d.settings();
-      const rec = (await d.store.retries())[target.manifest.release];
-      const n = night({ auto: cfg.auto_update, timezone: cfg.timezone, now: clock(), available: target.manifest.release, failed: cur?.phase.startsWith("failed") ? cur.to.release : null, retry: rec ? { release: target.manifest.release, ...rec } : null });
+      const n = await (async () => {
+        const cur = await d.store.read();
+        const cfg = await d.settings();
+        const rec = (await d.store.retries())[target.manifest.release];
+        return night({ auto: cfg.auto_update, timezone: cfg.timezone, now: clock(), available: target.manifest.release, failed: cur?.phase.startsWith("failed") ? cur.to.release : null, retry: rec ? { release: target.manifest.release, ...rec } : null });
+      })().catch((e: unknown) => {
+        release();
+        throw e;
+      });
       if (!n.due) {
         release();
         return refuse(409, "not_due", { why: n.why });
