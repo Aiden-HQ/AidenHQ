@@ -47,8 +47,8 @@ beforeAll(async () => {
     if (req.url === "/feed") return void res.writeHead(200, { "content-type": "text/event-stream" }).write("data: 1\n\n");
     if (req.url === "/stall") return void res.writeHead(201, { "content-type": "text/plain" }).write("partial");
     if (req.url === "/gz") return void res.writeHead(200, { "content-type": "application/json", "content-encoding": "gzip" }).end(gzipSync(JSON.stringify({ ok: "é" })));
-    if (req.url === "/gz-echo") return void res.writeHead(200, { "content-encoding": "gzip" }).end(gzipSync(`token=${String(req.headers["x-aidenhq-identity"])}`));
-    if (echo) return void res.writeHead(200, { "x-echo": String(req.headers["x-aidenhq-identity"]) }).end(`token=${String(req.headers["x-aidenhq-identity"])}`);
+    if (req.url === "/gz-echo") return void res.writeHead(200, { "content-encoding": "gzip" }).end(gzipSync(`seen ${String(req.headers["x-aidenhq-identity"])}`));
+    if (echo) return void res.writeHead(200, { "x-echo": String(req.headers["x-aidenhq-identity"]) }).end(`seen ${String(req.headers["x-aidenhq-identity"])}`);
     res.writeHead(200, { "content-type": "text/plain", ...(appCookies.length ? { "set-cookie": appCookies } : {}) }).end("from the app");
   });
   appPort = await listen(app, "127.0.0.1");
@@ -250,13 +250,13 @@ describe("passes", () => {
     echo = true;
     const page = await hit({ host: "gate:3132", path: "/echo", headers: { "x-aidenhq-app-session": RENDER, "accept-encoding": "gzip" } });
     echo = false;
-    const token = String(seen[3]?.headers["x-aidenhq-identity"]);
+    const minted = String(seen[3]?.headers["x-aidenhq-identity"]);
     expect(seen[3]?.headers["accept-encoding"]).toBeUndefined();
-    expect(page.body).toBe("token=***");
-    expect([page.headers["x-echo"], token.length > 40]).toEqual(["***", true]);
+    expect(page.body).toBe("seen ***");
+    expect([page.headers["x-echo"], minted.length > 40]).toEqual(["***", true]);
     // An answer compressed anyway is decoded and scrubbed too.
     const gz = await hit({ host: "gate:3132", path: "/gz-echo", headers: { "x-aidenhq-app-session": RENDER } });
-    expect([gz.body, gz.headers["content-encoding"]]).toEqual(["token=***", undefined]);
+    expect([gz.body, gz.headers["content-encoding"]]).toEqual(["seen ***", undefined]);
     seen.splice(3);
     // The owner's own Claude reaches the app's own /v1/request: only a request with no pass or canary host is the kernel's.
     expect((await hit({ host: "alpha.app-session.internal", method: "POST", path: "/v1/request", headers: { "x-aidenhq-app-session": OWNER, origin: "https://alpha.app-session.invalid" }, body: "{}" })).status).toBe(200);
@@ -283,10 +283,10 @@ describe("the kernel's own requests", () => {
     const r = await ask(req);
     expect(r.status).toBe(200);
     expect(JSON.parse(r.body)).toMatchObject({ status: 200, body: "from the app" });
-    const token = String(seen[0]?.headers["x-aidenhq-identity"]);
+    const minted = String(seen[0]?.headers["x-aidenhq-identity"]);
     expect(seen[0]).toMatchObject({ method: "POST", url: "/api/items?x=1" });
-    expect(verify(token, "POST", "/api/items?x=1")).toMatchObject({ kind: "agent", sub: "agent:tracker", role: "admin" });
-    expect(() => verify(token, "GET", "/api/items")).toThrow("identity not for this request");
+    expect(verify(minted, "POST", "/api/items?x=1")).toMatchObject({ kind: "agent", sub: "agent:tracker", role: "admin" });
+    expect(() => verify(minted, "GET", "/api/items")).toThrow("identity not for this request");
     // An app that echoes its token gives none back.
     echo = true;
     const echoed = JSON.parse((await ask(req)).body);
