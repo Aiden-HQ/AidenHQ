@@ -4,6 +4,7 @@
 // own connection). `reset` (the kernel's log moved past what this stream can replay) reads every active query again; so does one shared
 // 60 s backstop while the stream is not live (nothing heard for a minute: refused, signed out, or buffered by a proxy), and every five
 // minutes for a live stream too.
+import { recordStream } from "./board-health";
 import { activeQueries, readAgain } from "./cache";
 import { frameOf } from "./util";
 
@@ -64,7 +65,7 @@ export function listen(): () => void {
   const s = new EventSource("/api/events");
   source = s;
   s.addEventListener("ping", () => (heard = Date.now()));
-  s.addEventListener("reset", () => ((heard = Date.now()), refetchMounted()));
+  s.addEventListener("reset", () => ((heard = Date.now()), recordStream("reset"), refetchMounted()));
   for (const name of NAMES)
     s.addEventListener(name, (e) => {
       heard = Date.now();
@@ -82,6 +83,7 @@ export function listen(): () => void {
     });
   // The browser reconnects a dropped stream itself; a refused one (401, 404) closes for good, so the backstop opens it again.
   s.onerror = () => {
+    recordStream("drop");
     if (s.readyState === EventSource.CLOSED && source === s) source = null;
   };
   return stop;

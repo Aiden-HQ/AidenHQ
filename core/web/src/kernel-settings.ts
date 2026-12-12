@@ -24,6 +24,10 @@ export const settingsApi = {
   updateStatus: () => api("GET /api/settings/updates/status"),
   /** Whether product telemetry is sending, why not, its last send and the next batch exactly as it would go (Settings › Privacy). */
   telemetry: () => api("GET /api/settings/telemetry"),
+  /** Report a problem: the bundle the kernel built from the owner's note and holds for Send. */
+  reportPreview: (note: string) => api("POST /api/settings/telemetry/report/preview", { input: { note } }),
+  /** Sends the held bundle exactly as it was reviewed. */
+  reportSend: (id: string) => api("POST /api/settings/telemetry/report", { input: { id } }),
   /** Update now: the loop checks at once and starts the newest approved release, whatever the hour. */
   updateNow: () => api("POST /api/settings/updates/now"),
   /** Every skill the loaded modules offer, for the every-agent list. */

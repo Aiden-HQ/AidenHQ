@@ -4,6 +4,7 @@ import { telemetryQuery } from "./queries";
 import { SettingsCard, History, pick } from "./SettingsForm";
 import { PAGE_SETTINGS } from "./settings-layout";
 import { Page, type SettingsHook } from "./settings-ui";
+import { ReportProblemCard, ReportProblemDialog } from "./ReportProblem";
 import { Disclosure, Segmented } from "./ui";
 import { agoLabel } from "./util";
 import "./settings.css";
@@ -58,6 +59,8 @@ export function PrivacyPage({ settings }: { settings: SettingsHook }) {
           </Disclosure>
         )}
       </div>
+      <ReportProblemCard />
+      <ReportProblemDialog />
       {data && <History rows={rows} revisions={data.revisions} reload={reload} />}
     </Page>
   );

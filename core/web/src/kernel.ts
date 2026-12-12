@@ -1,6 +1,7 @@
 // The kernel's Board API (core/src/board): one fetch wrapper, typed by the contract. The web imports the contract as types
 // only (dependency-cruiser `web-contract-only`), so a shape lives once, in core/src/board/contract.ts.
 import type * as C from "../../src/board/contract";
+import { actionOf, recordAction } from "./board-health";
 
 /** The value a contract schema parses to (its `z.infer`), without importing zod into the web. */
 export type Of<S extends { parse(v: unknown): unknown }> = ReturnType<S["parse"]>;
@@ -66,6 +67,12 @@ export const reconnecting = {
 const GATEWAY = new Set([502, 503, 504]);
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 const UNCONFIRMED = "Couldn't confirm. Check before sending again.";
+/** A write whose outcome is unknown; `status` is the gateway's answer when one came (product telemetry counts it as failed). */
+class Unconfirmed extends Error {
+  constructor(readonly status: number | null) {
+    super(UNCONFIRMED);
+  }
+}
 
 // When each path's outage began (its first read that failed like a restart). Reads of one path share that window, so a page polling it
 // cannot extend it, and once it is spent a later poll fails at once; a read of the path that lands ends it. Another path's reads do not touch it.
@@ -122,7 +129,7 @@ async function once<T>(method: string, path: string, body?: unknown, timeoutMs?:
     const err = e instanceof Error ? e : new Error(String(e));
     // The connection dropped: a write may or may not have committed, so it is never sent again for the person.
     if (method === "GET") throw new Restarting(err);
-    throw new Error(UNCONFIRMED);
+    throw new Unconfirmed(null);
   }
   let data: unknown;
   try {
@@ -144,7 +151,7 @@ async function once<T>(method: string, path: string, body?: unknown, timeoutMs?:
   if (updating && method === "GET") throw new Restarting(new HttpStatusError(res.status, refusal ?? { code: "http_error", why: `the board answered ${res.status}` }));
   // The held kernel refused before running anything, so unlike a dropped answer this write can simply be sent again.
   if (refusal?.code === "updating") throw new HttpStatusError(res.status, { code: "updating", why: "AidenHQ is updating. Nothing was sent; try again in a moment." });
-  if (updating) throw new Error(UNCONFIRMED);
+  if (updating) throw new Unconfirmed(res.status);
   if (!res.ok) throw new HttpStatusError(res.status, isBody(data) ? data : { code: "http_error", why: `the board answered ${res.status}` });
   return data as T; // as: the caller names the answer type; the routes' contract schemas are the source of it
 }
@@ -177,7 +184,23 @@ export function api<K extends RouteKey>(key: K, ...[o]: [Params<K>] extends [nev
   const params: Record<string, string> = o?.params ?? {};
   const path = pattern.replace(/:(\w+)/g, (_, name: string) => encodeURIComponent(params[name] ?? ""));
   const bodyless = method === "GET" || method === "DELETE";
-  return call<Output<K>>(method, bodyless ? path + query(o?.input) : path, bodyless ? undefined : (o?.input ?? {}), o?.timeoutMs);
+  const out = call<Output<K>>(method, bodyless ? path + query(o?.input) : path, bodyless ? undefined : (o?.input ?? {}), o?.timeoutMs);
+  const action = actionOf(key);
+  return action ? timed(action, out) : out;
+}
+
+/** A catalogued action's outcome and time, for product telemetry (board-health.ts); the answer passes through untouched. */
+async function timed<T>(action: NonNullable<ReturnType<typeof actionOf>>, p: Promise<T>): Promise<T> {
+  const start = performance.now();
+  try {
+    const out = await p;
+    recordAction(action, "ok", performance.now() - start);
+    return out;
+  } catch (e) {
+    const outcome = e instanceof HttpStatusError ? (e.status < 500 ? "refused" : "failed") : e instanceof SignInRequired ? "refused" : e instanceof SyntaxError || (e instanceof Unconfirmed && e.status !== null) ? "failed" : "no_answer";
+    recordAction(action, outcome, performance.now() - start);
+    throw e;
+  }
 }
 
 /** Path segments are encoded here, so a caller never builds a path from raw ids: the addresses of routes outside the table (a stream, a file). */

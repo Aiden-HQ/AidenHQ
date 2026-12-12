@@ -3,6 +3,8 @@ import { createRoot } from "react-dom/client";
 import { App } from "./App";
 import { FirstRun } from "./FirstRun";
 import { ErrorBoundary } from "./ErrorBoundary";
+import { watchBoardHealth } from "./board-health";
+import { live } from "./events";
 import { preloadBoot } from "./queries";
 import { warmPages } from "./pages";
 import { useHash } from "./route";
@@ -40,6 +42,9 @@ function Root() {
 // First run opens at /setup?token=: it needs no session, so it renders before the app and its boot queries.
 const setup = location.pathname === "/setup" ? new URLSearchParams(location.search).get("token") : null;
 if (!setup) (preloadBoot(), warmPages());
+// Product telemetry's Board health: catalogued actions' timings and the live stream's fallback time (kept only while telemetry is on).
+watchBoardHealth(live);
+
 createRoot(document.getElementById("root")!).render(
   <StrictMode>{setup ? <FirstRun token={setup} /> : <Root />}</StrictMode>,
 );

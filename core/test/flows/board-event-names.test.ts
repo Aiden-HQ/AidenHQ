@@ -32,7 +32,7 @@ const NAMED: Record<string, string[]> = {
 // and the audit log's rows, which the page reads from the event log on load rather than from a live board stream.
 const NONE = new Set([
   "account.authenticator_reset", "account.invited", "account.mcp_client_revoked", "account.member_added", "account.password_changed", "account.password_link", "account.recovery_code", "account.session_revoked",
-  "app.access", "app.role", "check.started", "child.blocked", "child.done", "child.failed", "child.needs", "child.unarmed", "code.pushed",
+  "app.access", "app.role", "board.health", "check.started", "child.blocked", "child.done", "child.failed", "child.needs", "child.unarmed", "code.pushed",
   "connection.connect_started", "connection.disconnected", "connection.removed", "delivery.resolved", "host.reboot", "import.interrupted", "import.resume",
   "import.review", "import.wake", "ops.audit", "sandbox.collected", "sandbox.requested", "sandbox.stop_requested", "subscription.missed", "tool.args_lost", "tool.over_limit", "wait.ended",
 ]);
