@@ -141,7 +141,7 @@ async function joined(tx: Tx, ws: WorkspaceId, decls: ConnectionDecl[]): Promise
  */
 export async function providerReadiness(store: Pick<Store, "pool">, ws: WorkspaceId, p: Pick<ProviderInfo, "id" | "label">): Promise<string | undefined> {
   const { rows } = await store.pool.query(`select ${STATUS_COLS} from core.connections where workspace_id = $1 and name = $2`, [ws, p.id]);
-  const row = rows[0] ? Row.parse(rows[0]) : undefined;
+  const row = rows[0] ? StatusCols.parse(rows[0]) : undefined;
   if (row?.status === "connected") return undefined;
   const v = connectionView(row ? { status: row.status, problem: row.problem, lastOkAt: row.last_ok_at } : { status: "needs_connect", problem: null, lastOkAt: null });
   return `${p.label} isn't ready: ${v.label.toLowerCase()}${v.why ? `. ${v.why}` : ""}`;
