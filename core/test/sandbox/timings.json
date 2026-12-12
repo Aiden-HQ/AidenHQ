@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "files": {
+    "test/sandbox/app-build.test.ts": 27000,
+    "test/sandbox/check.test.ts": 48000,
+    "test/sandbox/gate.test.ts": 41000,
+    "test/sandbox/job.test.ts": 4000,
+    "test/sandbox/launcher-runner.test.ts": 4000,
+    "test/sandbox/launcher.test.ts": 79000,
+    "test/sandbox/remove-box.test.ts": 10000,
+    "test/sandbox/runner.test.ts": 15000,
+    "test/sandbox/runners.test.ts": 15000,
+    "test/sandbox/security-refresh.test.ts": 15000
+  }
+}

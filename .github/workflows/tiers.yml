@@ -46,7 +46,7 @@ env:
 
 jobs:
   # The sandbox launcher's tests on real Docker (runc) and the host firewall (core/launcher/computer-net.sh, applied with sudo).
-  # Five legs, each one share of core/test/sandbox by measured time, one file at a time (they share the host's Docker and
+  # Five legs, each one share of core/test/sandbox by its measured time (test/sandbox/timings.json), one file at a time (they share the host's Docker and
   # firewall). The network test fails, never skips, on Linux without nft or sudo.
   core-sandbox:
     name: core-sandbox (${{ matrix.leg }}/5)
@@ -97,7 +97,10 @@ jobs:
           cd core && bun install --frozen-lockfile --ignore-scripts --silent
           until [ -f "$RUNNER_TEMP/pg.done" ]; do sleep 0.5; done
           [ "$(cat "$RUNNER_TEMP/pg.done")" = 0 ] || { cat "$RUNNER_TEMP/pg.log"; exit 1; }
-          bun test --timeout 180000 --shard="$LEG/5" ./test/sandbox/
+          # Dealt by the measured times in test/sandbox/timings.json; each leg prints its own new numbers to refresh that file.
+          cp test/sandbox/timings.json "$RUNNER_TEMP/timings.json"
+          bun test --timeout 180000 --timings "$RUNNER_TEMP/timings.json" --update-timings --shard="$LEG/5" ./test/sandbox/
+          echo "Measured:" && jq -c .files "$RUNNER_TEMP/timings.json"
       - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.leg == 1 && steps.bun.outcome == 'success' && steps.bun.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
