@@ -1,8 +1,8 @@
 // aidenhq-updater: the host program outside the kernel that verifies releases and runs each upgrade as a locked, resumable
 // state machine (plan p7 Tasks 2-6). It imports only zod and core/src/kinds (`updater-standalone`).
-export { CoreManifest, isDev, untrustedImage, FORMAT, NIGHT_RETRIES, Retries, UpdaterState, chooseRelease, compareCore, dumpDue, inHours, next, night, restoreRefusal, restoreSteps, runningOf, phaseSeconds, preflight, resumeAction, retryAfter, settled, type StepResult } from "./decide.ts";
+export { CoreManifest, isDev, untrustedImage, FORMAT, NIGHT_RETRIES, Retries, UpdaterState, chooseRelease, compareCore, dumpDue, inHours, next, night, restoreRefusal, restoreSteps, runningOf, lastRun, phaseSeconds, preflight, resumeAction, retryAfter, settled, type StepResult } from "./decide.ts";
 export { RateLimited, Refused, fetchPublished, github, readChannel, releaseChoice, verifyManifest, type ReleaseSource, type VerifyCtx } from "./manifest.ts";
-export { Restart, Uncertain, archKey, repair, replaceBinary, resume, runUpgrade, withSettled, type Host, type ServerSteps } from "./run.ts";
+export { Restart, Uncertain, archKey, repair, replaceBinary, resume, runUpgrade, withSettled, type Host, type ServerSteps, type Stopped } from "./run.ts";
 export { Alert, Busy, STATE_DIR, fileStore, withLock, withLockWait, type Fs, type Incident, type StateStore } from "./state.ts";
 export { HEADER, INTERNAL_NETWORK, Paths, masterKeyFile, originOf, provisionPlan, renderCompose, type Exposure, type Gateway } from "./compose.ts";
 export { renderFrontCaddy } from "./caddy.ts";

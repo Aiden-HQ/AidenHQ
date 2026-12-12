@@ -5,7 +5,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, statfsSync } from "node:fs";
 import { join } from "node:path";
-import { CORE_NAME, type CoreManifest, type UpdaterState, isDev, phaseSeconds, runningOf, settled } from "./decide.ts";
+import { CORE_NAME, type CoreManifest, type UpdaterState, interruption, isDev, phaseSeconds, runningOf, settled } from "./decide.ts";
 import { buildDev, devOnto, forward, holdsRelease, skippedStop } from "./dev-build.ts";
 import { Refused, github, readChannel } from "./manifest.ts";
 import { Restart, archKey, runUpgrade, type Host, type ServerSteps } from "./run.ts";
@@ -160,6 +160,9 @@ async function noSkippedStop(d: WorkerDeps, running: CoreManifest, target: { rel
 function report(s: UpdaterState): number {
   const t = phaseSeconds(s, s.at);
   const phases = Object.entries(t).filter(([k]) => k !== "total" && k !== "dark").map(([k, v]) => `${k} ${v} s`);
+  const seen = Object.entries(interruption(s)).map(([k, v]) => `${k} ${v} s`);
+  const stops = (s.stops ?? []).map((x) => `${x.name} ${x.s} s${x.code === 137 ? " (killed)" : ""}`);
+  if (seen.length || stops.length) console.log(`interruption: ${seen.join(", ") || "not seen"}${stops.length ? `; stops: ${stops.join(", ")}` : ""}`);
   console.log(`phase timings: ${phases.join(", ")}; total ${t.total ?? 0} s${t.dark !== undefined ? `, board dark ${t.dark} s` : ""}`);
   console.log(`${s.to.release}: ${s.phase}${s.why ? ` (${s.why})` : ""}`);
   return s.phase === "good" ? 0 : 1;
