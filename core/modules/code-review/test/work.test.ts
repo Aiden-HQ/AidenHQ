@@ -209,8 +209,9 @@ test("a stale tier stamp at an open PR's head is marked due and re-read on the t
   // The rules hash an earlier deploy wrote: no PR event, no settings change and no status drift mark this head.
   await h.db.owner.pool.query(`update ${T}.prs set tier_config = 'old-rules:owner' where repo = $1 and number = 7`, [REPO]);
   expect((await gate(h, A)).reasons.map((r) => r.code)).toEqual(["not_started"]);
-  // The tick's sweep marks the head due, and the work pass reclassifies it at that same head.
+  // The tick's sweep marks the head due; its continuation pass reclassifies it at that same head.
   await tick(h);
+  await settle(h);
   const row = (await h.db.owner.pool.query(`select tier, tier_config from ${T}.prs where repo = $1 and number = 7`, [REPO])).rows[0];
   expect(row?.tier).toBe("standard");
   expect(row?.tier_config).toBe(stamp);
@@ -223,6 +224,7 @@ test("a stale tier stamp whose re-read keeps failing writes the error status aft
   await h.db.owner.pool.query(`update ${T}.prs set tier_config = 'old-rules:owner' where repo = $1 and number = 7`, [REPO]);
   await setFilesFail(h, true);
   await tick(h);
+  await settle(h);
   const filed: unknown[] = [];
   for (let n = 0; n < 8; n++) {
     await h.db.owner.pool.query(`update ${T}.due set ready_at = now()`);
@@ -231,5 +233,8 @@ test("a stale tier stamp whose re-read keeps failing writes the error status aft
   const errors = (filed as { tool?: string; args?: { state?: string; description?: string } }[]).filter((e) => e.tool === "github_commit_status" && e.args?.state === "error");
   expect(errors).toHaveLength(1);
   expect(errors[0]?.args?.description).toContain("could not run");
+  expect((await h.db.owner.pool.query(`select 1 from ${T}.due where repo = $1 and number = 7`, [REPO])).rowCount).toBe(0);
+  // A later tick does not sweep the given-up head back in.
+  await tick(h);
   expect((await h.db.owner.pool.query(`select 1 from ${T}.due where repo = $1 and number = 7`, [REPO])).rowCount).toBe(0);
 });

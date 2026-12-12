@@ -14,7 +14,7 @@ import { stuckReviews } from "./stuck.ts";
 import { markDue, settlePost, type Tx } from "./state.ts";
 import { diffKeys, type Pr } from "./classify.ts";
 import { onComment } from "./comments.ts";
-import { asEffect, driftEvent, onEvent, type Effect } from "./events.ts";
+import { asEffect, driftEvent, onEvent, owe, type Effect } from "./events.ts";
 import { reconcile } from "./schedule.ts";
 
 const TICK = "code-review.tick";
@@ -49,7 +49,8 @@ async function work(ctx: HostApi, position: string): Promise<WorkEffect[]> {
   const giveUp = (key: readonly (string | number)[], why: string): Promise<(Effect | CallEffect)[]> => ctx.db.tx(async (tx) => {
     const [repo, number] = [text(key[0]), Number(key[1])];
     // The PR row, then its due row (the order an event takes them), so a push either lands before this reads or waits for its commit.
-    const head = (await tx.query("select head from prs where repo = $1 and number = $2 and open for update", [repo, number])).rows[0]?.head;
+    const row = (await tx.query("select head, author, association, own, fork, tier_head, tier_config from prs where repo = $1 and number = $2 and open for update", [repo, number])).rows[0];
+    const head = row?.head;
     await tx.query("select 1 from due where repo = $1 and number = $2 for update", [repo, number]);
     // Only the head that kept failing is given up: a push since has its own mark, which stays.
     const spent = await tx.query("delete from due where repo = $1 and number = $2 and failures >= $3 and failed_head is not distinct from $4", [repo, number, DUE_ATTEMPTS, typeof head === "string" ? head : null]);
@@ -57,6 +58,8 @@ async function work(ctx: HostApi, position: string): Promise<WorkEffect[]> {
     console.error(`code-review: ${repo}#${number} could not be reviewed after ${DUE_ATTEMPTS} attempts: ${why}`);
     const entry = entryOf(cfg, repo);
     if (typeof head !== "string" || !(entry && gatesAny(entry))) return [];
+    // A head given up on while its stamp was stale is not swept back in: its error status is the record until an event or an ask retries it.
+    if (row && row.tier_head === head && text(row.tier_config) !== tierStamp(entry, rowAuthorKind(row))) await tx.query("update prs set tier_head = null where repo = $1 and number = $2 and tier_head = $3", [repo, number, head]);
     const description = `the review could not run (comment "aiden review" to retry): ${why}`.replace(/\s+/g, " ").slice(0, 140);
     // No status is recorded as set: a snapshot showing another one must not mark the PR due again, whether or not GitHub takes this write.
     await tx.query("delete from status_set where repo = $1 and number = $2", [repo, number]);
@@ -191,6 +194,8 @@ async function work(ctx: HostApi, position: string): Promise<WorkEffect[]> {
 /** How many rows of one repo a tick's stale-stamp sweep reads, and how long it may hold the tick before the work pass. */
 const RESTAMP_ROWS = 200;
 const RESTAMP_BUDGET_MS = 2_000;
+/** The status a head owes while its stored tier under a changed stamp is read again. */
+const PENDING_STALE = "code review is reading the risk tier for the changed rules";
 
 /**
  * A stored tier read at a PR's current head under another stamp (the repo class or rules hash moved outside the setting, or a
@@ -214,13 +219,22 @@ async function restampDue(ctx: HostApi): Promise<void> {
     const pages = Math.ceil(total / RESTAMP_ROWS);
     const offset = (Math.floor(at / entries.length) % pages) * RESTAMP_ROWS;
     const { rows } = await ctx.db.query(
-      "select number, author, association, own, fork, tier_config from prs where repo = $1 and open and number > 0 and tier_head = head order by number limit $2 offset $3",
+      "select number, head, author, association, own, fork, tier_config from prs where repo = $1 and open and number > 0 and tier_head = head order by number limit $2 offset $3",
       [entry.repo, RESTAMP_ROWS, offset],
     );
     const stale = rows.filter((r) => text(r.tier_config) !== tierStamp(entry, rowAuthorKind(r)));
     if (!stale.length) continue;
     await ctx.db.tx(async (tx) => {
-      for (const r of stale) await markDue(tx, { repo: entry.repo, number: Number(r.number) });
+      for (const r of stale) {
+        const at = { repo: entry.repo, number: Number(r.number), head: text(r.head) };
+        // An unchanged head's own failure backoff is kept; any other mark is brought forward and owes the pending status that
+        // takes its old success down while the tier is read again.
+        const marked = await tx.query(
+          "insert into due (repo, number, ready_at) values ($1, $2, now()) on conflict (repo, number) do update set ready_at = least(due.ready_at, now()) where not (due.failures > 0 and due.failed_head is not distinct from $3) returning number",
+          [at.repo, at.number, at.head],
+        );
+        if (marked.rowCount) await owe(tx, at, { pending: PENDING_STALE });
+      }
     });
   }
 }

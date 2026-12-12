@@ -157,9 +157,10 @@ test("a pass that reclassifies a stale row never overwrites a push that landed w
   const c = await h.db.owner.pool.connect();
   try {
     await c.query("begin");
-    // Hold the stand-in's file read, so the pass has claimed the PR at head A but not yet written its tier.
+    // Hold the stand-in's file read, so the pass has claimed the PR at head A but not yet written its tier. The tick writes the
+    // stale head's pending status first; its continuation pass does the file read.
     await c.query("lock table mod_github.answers in access exclusive mode");
-    const running = tick(h);
+    const running = (async () => { await tick(h); await settle(h); })();
     await until("the pass's file read to wait on the lock", async () => (await c.query(
       "select 1 from pg_locks l join pg_class t on t.oid = l.relation join pg_namespace n on n.oid = t.relnamespace where n.nspname = 'mod_github' and t.relname = 'answers' and not l.granted limit 1",
     )).rowCount === 1 || undefined, 10_000);
