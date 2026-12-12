@@ -171,7 +171,7 @@ connections:
         - pair_stalled
       write: []
       # The agents' one post tool: the instance's bot posts where Slack lets it; where Slack proves the bot can't reach the
-      # conversation (not in it, no such conversation for it, a DM it can't open) or the bot isn't connected, the owner's own
+      # conversation (not in it, no such conversation for it, a DM it can't open) or its token is dead, or the bot isn't connected, the owner's own
       # account posts the same signed words. Each leg is its own reviewed write.
       destructive:
         - post
@@ -367,14 +367,14 @@ connections:
     # below changed nothing (an `internal_error` may have posted). A reaction that is already there is the reaction done.
     delivered: '"ok"\s*:\s*true|"error"\s*:\s*"already_reacted"'
     # The first group proves the bot can't reach the conversation at all (`user_not_found`: a DM with someone outside its
-    # workspace): a routed post (`slack_live.post`) and a summoned reply then go from the owner's account.
+    # workspace) or that its token is dead (revoked, expired, invalid, workspace inactive): a routed post (`slack_live.post`) and a summoned reply then go from the owner's account.
     no_effect:
       - status: [200]
-        error: '^(?=[\s\S]*"ok"\s*:\s*false)[\s\S]*"error"\s*:\s*"(channel_not_found|not_in_channel|cannot_dm_bot|not_allowed_token_type|user_not_found)"'
+        error: '^(?=[\s\S]*"ok"\s*:\s*false)[\s\S]*"error"\s*:\s*"(channel_not_found|not_in_channel|cannot_dm_bot|not_allowed_token_type|user_not_found|invalid_auth|not_authed|account_inactive|token_revoked|token_expired)"'
         doc: https://docs.slack.dev/reference/methods/chat.postMessage/#errors
         reach: true
       - status: [200]
-        error: '^(?=[\s\S]*"ok"\s*:\s*false)[\s\S]*"error"\s*:\s*"(is_archived|msg_too_long|no_text|invalid_blocks|restricted_action|invalid_auth|not_authed|account_inactive|token_revoked|token_expired|missing_scope)"'
+        error: '^(?=[\s\S]*"ok"\s*:\s*false)[\s\S]*"error"\s*:\s*"(is_archived|msg_too_long|no_text|invalid_blocks|restricted_action|missing_scope)"'
         doc: https://docs.slack.dev/reference/methods/chat.postMessage/#errors
     tools:
       read: []
