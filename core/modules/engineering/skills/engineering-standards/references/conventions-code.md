@@ -63,8 +63,8 @@ text (`[R:design.rules-once]`). `bun run lint` fails on an unknown id, a duplica
     `node scripts/ci-local.ts` (`--list` shows the selection; core flows need `cd core && bun run db`).
   - Main: every core flow test (`cd core && bun run test`) plus the small suites, in balanced legs.
   - Nightly, a PR or main push touching their paths (`.github/ci/areas.json` `tiers`) and every release cut, on the exact sha released:
-    `cd core && bun run test:sandbox` (gVisor sandbox), `bun run test:image` (the release image), `bun run test:restart`
-    and `bun run bench`. Run the one your change touches before pushing it.
+    `cd core && bun run test:sandbox` (gVisor sandbox), `bun run test:image` (the release image) and `bun run test:restart`;
+    `bun run bench` (the wake bench) in the nightly only. Run the one your change touches before pushing it.
   - A test that needs Linux, Docker, the dev Postgres or a browser uses `core/test/gates.ts`: it runs on CI (where a missing need
     fails it) and skips locally, saying why. Enforced by: `scripts/lint/new-test-bans.ts` (a `skipIf` on an added test line).
 - **[R:code.corrections-become-checks]** A correction made twice (by the owner or a reviewer) becomes a lint rule, type,

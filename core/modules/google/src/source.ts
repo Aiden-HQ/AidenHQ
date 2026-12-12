@@ -84,6 +84,12 @@ const gmailScope: ScopeDecl = { scope: "mail", retire: "keep", requiredBy: ["int
 
 const gmailDecl: SourceDecl = { name: "gmail", tables: [], cursor: "token", overlapMs: 120_000, historyDays: 7, everyMs: 20_000 };
 
+// The mailbox is read every 20 seconds while it is moving and less often as it sits idle (Google offers push only through a public
+// Pub/Sub endpoint, which a self-hosted install does not have). Idle is the time since a poll last found History records; the first
+// mail after a long quiet waits at most the last step, and a poll that finds anything returns to 20 seconds.
+const IDLE_STEPS: { afterMs: number; everyMs: number }[] = [{ afterMs: 2 * 3_600_000, everyMs: 120_000 }, { afterMs: 10 * 60_000, everyMs: 60_000 }];
+export const idleEveryMs = (idleMs: number): number | undefined => IDLE_STEPS.find((s) => idleMs >= s.afterMs)?.everyMs;
+
 type Label = { name: string; user: boolean };
 
 // The label names the contributions to this module's `labels` point ask to be tracked.
@@ -234,7 +240,7 @@ function gmailFns(g: Google, ctx: HostApi, { now, addresses, labels }: Deps) {
     }
   }
 
-  async function history(email: string, token: string, page: string | undefined, known: () => Promise<Map<string, Label>>, reach: Reach | undefined, watched: Watched[], tracked: Map<string, Set<string>>, synced: Set<string>): Promise<{ items: Item[]; next?: string; historyId?: string; changed: boolean }> {
+  async function history(email: string, token: string, page: string | undefined, known: () => Promise<Map<string, Label>>, reach: Reach | undefined, watched: Watched[], tracked: Map<string, Set<string>>, synced: Set<string>): Promise<{ items: Item[]; next?: string; historyId?: string; changed: boolean; moved: boolean }> {
     const r = await historyPage(token, page);
     const live = watched.filter((w) => synced.has(w.id));
     const ids = new Set(live.map((w) => w.id));
@@ -281,7 +287,7 @@ function gmailFns(g: Google, ctx: HostApi, { now, addresses, labels }: Deps) {
         }
       }
     }
-    return { items, changed, ...(r.nextPageToken ? { next: r.nextPageToken } : {}), ...(r.historyId ? { historyId: r.historyId } : {}) };
+    return { items, changed, moved: (r.history?.length ?? 0) > 0, ...(r.nextPageToken ? { next: r.nextPageToken } : {}), ...(r.historyId ? { historyId: r.historyId } : {}) };
   }
 
   // The label walk, one page of threads at a time: the threads that hold `w` at the checkpoint `rev`. With the last page in, the
@@ -406,7 +412,16 @@ function gmailFns(g: Google, ctx: HostApi, { now, addresses, labels }: Deps) {
         // A walk of a label no longer tracked ends here: the history read starts over from the committed token.
         const r = await history(email, from.token, ref ? undefined : from.page, known, reach, watched, tracked, synced);
         if (r.changed) patch.tracked = trackedJson(tracked);
-        return out({ items: r.items, next: r.next === undefined ? { kind: "token", token: r.historyId ?? from.token } : { kind: "token", token: from.token, page: r.next }, done: r.next === undefined });
+        // Any page that found History records marks the mailbox active; where a poll ends, the time since then sets how long the scope waits
+        // (the host takes the longer of this and its cadence).
+        let idleEvery: number | undefined;
+        if (r.moved) patch.activeAt = iso(now().getTime());
+        else if (r.next === undefined) {
+          const seenAt = typeof state.activeAt === "string" ? Date.parse(state.activeAt) : NaN;
+          if (Number.isNaN(seenAt)) patch.activeAt = iso(now().getTime());
+          else idleEvery = idleEveryMs(now().getTime() - seenAt);
+        }
+        return out({ ...(idleEvery === undefined ? {} : { yieldMs: idleEvery }), items: r.items, next: r.next === undefined ? { kind: "token", token: r.historyId ?? from.token } : { kind: "token", token: from.token, page: r.next }, done: r.next === undefined });
       });
     },
   };

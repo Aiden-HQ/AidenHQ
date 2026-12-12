@@ -2113,27 +2113,6 @@
     "migrations": {
       "type": "boolean"
     },
-    "legacy_import": {
-      "type": "object",
-      "properties": {
-        "files": {
-          "default": [],
-          "type": "array",
-          "items": {
-            "type": "string",
-            "minLength": 1
-          }
-        },
-        "warehouse": {
-          "type": "array",
-          "items": {
-            "type": "string",
-            "pattern": "^src_[a-z0-9_]+\\.[a-z_][a-z0-9_]*$"
-          }
-        }
-      },
-      "additionalProperties": false
-    },
     "worker": {
       "type": "object",
       "properties": {
@@ -4012,5 +3991,5 @@
     "description"
   ],
   "additionalProperties": false,
-  "title": "AidenHQ module manifest (module API 2.11.0)"
+  "title": "AidenHQ module manifest (module API 2.12.0)"
 }
