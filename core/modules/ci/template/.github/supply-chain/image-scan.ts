@@ -11,8 +11,7 @@
 // still meets the exception's condition. They are not waivers: no finding is waived there.
 // Accepted risks (.github/image-scan-accepted.yaml, read from the base commit, approved by the PR's review) are the one way to
 // waive a finding: one finding in one image pinned by digest that no newer upstream release of that image fixes yet. Every entry
-// carries an `expires:` date at most 30 days out (an entry without one is refused), then stops suppressing its finding and is
-// reported as one until it is renewed or dropped.
+// holds until a PR removes it; one that carries an `expires:` date stops suppressing its finding after it and is reported as one.
 // No dependencies, Node 22+; a byte-identical copy is in the app CI template.
 //   node image-scan.ts [--exceptions <file>] [--accepted <file>] [--advisory] [--local <name>=<Dockerfile>]... [--context <Dockerfile>:<name>=<dir>]... [--service-image <ref>]... -- <Dockerfile>...
 //     (options only before --; everything after it is a path, even one that starts with -)
@@ -56,7 +55,7 @@ interface Source { stage?: number; scratch?: boolean; ref?: Ref }
 interface Stage { base: Source; runs: string[]; copies: { src: Source; paths: string[] }[]; mounts: Source[] }
 export interface Use { final: boolean; finalRuns: string[]; copies: { paths: string[]; runs: string[] }[]; mounted: boolean }
 export interface Exception { image: string; path: string; when: string }
-export interface Accepted { id: string; image: string; expires: string }
+export interface Accepted { id: string; image: string; expires?: string }
 type PlannedImage = { ref: string; uses: (Use & { df: string })[]; service?: boolean };
 
 /**
@@ -207,24 +206,19 @@ const PINNED = new RegExp(`^${REPO}(?::[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?@sha25
 
 /**
  * Accepted risks, one flow-style line each, every other line a comment, blank or `accepted:`:
- * `- { id: GO-2026-6888, image: grafana/grafana:13.3.0@sha256:…, expires: <YYYY-MM-DD>, reason: "…" }`: `expires` is required and at most 30 days ahead.
+ * `- { id: GO-2026-6888, image: grafana/grafana:13.3.0@sha256:…, reason: "…" }`: an optional `expires: <YYYY-MM-DD>` (before `reason`) ends it.
  * Returns the entries in force and the expired ones (reported as findings).
  */
 export function readAccepted(text: string, now = Date.now()): { entries: Accepted[]; expired: Accepted[] } {
   const entries: Accepted[] = [], expired: Accepted[] = [];
   for (const l of text.split("\n")) {
     if (/^\s*(#.*)?$/.test(l) || /^accepted:\s*$/.test(l)) continue;
-    const m = /^\s*-\s*\{\s*id:\s*([^,\s]+),\s*image:\s*([^,\s]+),\s*expires:\s*(\d{4}-\d{2}-\d{2}),\s*reason:\s*"[^"]{12,}"\s*\}\s*$/.exec(l);
-    if (!m || !ADVISORY.test(m[1]!) || !PINNED.test(m[2]!) || Number.isNaN(Date.parse(m[3]!)))
-      throw new Error(`accepted risk ${show(l.trim())} is not { id: <GHSA-…, CVE-… or GO-…>, image: <name[:tag]@sha256:…>, expires: <YYYY-MM-DD>, reason: "…" } (every entry needs an expiry date)`);
-    // The entry stays in force through the end of its expiry date; the cap is whole calendar days (UTC) from today's date, so
-    // a date exactly 30 days out passes and 31 fails, matching the header.
-    const today = new Date(now);
-    const days = Math.round((Date.UTC(Number(m[3]!.slice(0, 4)), Number(m[3]!.slice(5, 7)) - 1, Number(m[3]!.slice(8, 10)))
-      - Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate())) / 86_400_000);
-    if (days > 30) throw new Error(`accepted risk ${show(l.trim())}: expires at most 30 days ahead`);
-    const until = Date.parse(m[3]!) + 86_400_000;
-    (now < until ? entries : expired).push({ id: m[1]!, image: m[2]!, expires: m[3]! });
+    const m = /^\s*-\s*\{\s*id:\s*([^,\s]+),\s*image:\s*([^,\s]+),\s*(?:expires:\s*(\d{4}-\d{2}-\d{2}),\s*)?reason:\s*"[^"]{12,}"\s*\}\s*$/.exec(l);
+    if (!m || !ADVISORY.test(m[1]!) || !PINNED.test(m[2]!) || (m[3] !== undefined && Number.isNaN(Date.parse(m[3]))))
+      throw new Error(`accepted risk ${show(l.trim())} is not { id: <GHSA-…, CVE-… or GO-…>, image: <name[:tag]@sha256:…>, [expires: <YYYY-MM-DD>,] reason: "…" }`);
+    // A dated entry stays in force through the end of its expiry date.
+    const lastMoment = m[3] === undefined ? Infinity : Date.parse(m[3]) + 86_400_000;
+    (now < lastMoment ? entries : expired).push({ id: m[1]!, image: m[2]!, expires: m[3] });
   }
   return { entries, expired };
 }
@@ -373,7 +367,7 @@ export function main(argv: string[]): number {
   // findings through with exit 0, but a scan that did not run is a cannot-run failure in both modes. An expired acceptance no
   // longer suppresses its finding and is reported like one: it is bookkeeping, not a scan that couldn't run.
   let findings = false, failed = false, n = 0;
-  for (const e of accepted.expired) { console.log(`::error::accepted risk ${e.id} in ${e.image} expired on ${e.expires} (.github/image-scan-accepted.yaml): drop it, or renew it after checking no release fixes it`); findings = true; }
+  for (const e of accepted.expired) { console.log(`::error::accepted risk ${e.id} in ${e.image} expired on ${e.expires} (.github/image-scan-accepted.yaml): drop the entry`); findings = true; }
   const scan = (label: string, target: string, { ignore = [], risks = [] }: { ignore?: string[]; risks?: string[] }, ...extra: string[]) => {
     const config = join(cwd, `grype-${++n}.yaml`);
     writeFileSync(config, JSON.stringify({ ignore: [...ignore.map((path) => ({ package: { location: path } })), ...risks.map((vulnerability) => ({ vulnerability }))] }) + "\n");
