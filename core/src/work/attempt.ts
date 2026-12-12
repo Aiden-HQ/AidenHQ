@@ -451,16 +451,32 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
   const raw: ToolStep = (name, call) => deps.tool({ ...ref, item: i.item, runId: ctx.runId, origKey: ctx.origKey, agentName: agentName, inputs: inputs, step: ctx.step, waitFor: ctx.waitFor })(name, call);
   // A routed send (`sends.route`) is its two legs, each an ordinary write under its own step and effect key, authorized through the
   // routed tool's grant (`via`). Both get the caller's arguments as given; the second goes only when `unreached` says the first did not.
+  const routeOf = async (c: { connection: string; tool: string }) => Route.nullable().parse((await tx((w) => w.tx.query("select sends->'route' as r from core.tools where workspace_id = $1 and connection = $2 and tool = $3", [w.ws, c.connection, c.tool]))).rows[0]?.r ?? null);
+  // The second leg's account (`=<account>`), `none` (it signs in and has none: that leg sends nothing) or `free` (it signs nobody in).
+  const pin = (step: string, connection: string, named?: unknown) =>
+    ctx.step(step, async () => (typeof named === "string" ? `=${named}` : await deps.accountOf?.(connection).then((a) => (a === null ? "none" : a === undefined ? "free" : `=${a}`)) ?? "free")).then((v) => z.string().parse(v));
   const tool: ToolStep = async (name, call) => {
-    if ("resume" in call || call.via !== undefined) return raw(name, call);
-    const route = Route.nullable().parse((await tx((w) => w.tx.query("select sends->'route' as r from core.tools where workspace_id = $1 and connection = $2 and tool = $3", [w.ws, call.connection, call.tool]))).rows[0]?.r ?? null);
+    if ("resume" in call) {
+      // A first leg the owner approved, then refused for reach: the route goes on to its second leg, as it would have at once.
+      const sent = await raw(name, call);
+      if (!unreached(sent)) return sent;
+      const w = z.object({ connection: z.string(), tool: z.string(), args: z.unknown(), via: z.string().nullable() }).parse((await tx((x) => x.tx.query("select connection, tool, args, rules->>'via' as via from core.writes where workspace_id = $1 and id = $2", [x.ws, call.resume]))).rows[0]);
+      const route = w.via ? await routeOf(legOf(w.via)) : null;
+      if (!w.via || route?.first !== `${w.connection}.${w.tool}`) return sent;
+      const then = legOf(route.then);
+      const pinned = await pin(`${name}:account`, then.connection);
+      if (pinned === "none") return sent;
+      // The stored arguments carry the signature already; signing them again leaves them as they are.
+      return raw(`${name}:owner`, { ...then, args: w.args, via: w.via, ...(pinned.startsWith("=") ? { account: pinned.slice(1) } : {}), detachDecision: true });
+    }
+    if (call.via !== undefined) return raw(name, call);
+    const route = await routeOf(call);
     if (!route) return raw(name, call);
     const given: Record<string, unknown> = call.args !== null && typeof call.args === "object" && !Array.isArray(call.args) ? { ...call.args } : {};
     const { account: named, ...args } = given;
     const then = legOf(route.then);
-    // The second leg's account is fixed now, before either leg is reviewed: the one the call names, else the connection's default
-    // (`none` when it signs in with no account: that leg then sends nothing, whatever is connected later; `free` when it signs nobody in).
-    const pinned = z.string().parse(await ctx.step(`${name}:account`, async () => (typeof named === "string" ? `=${named}` : await deps.accountOf?.(then.connection).then((a) => (a === null ? "none" : a === undefined ? "free" : `=${a}`)) ?? "free")));
+    // The second leg's account is fixed now, before either leg is reviewed: the one the call names, else the connection's default.
+    const pinned = await pin(`${name}:account`, then.connection, named);
     const leg = (step: string, at: { connection: string; tool: string }, o: { bind?: string; reuse?: true } = {}) =>
       raw(step, { ...at, args, via: `${call.connection}.${call.tool}`, ...(o.bind ? { account: o.bind } : {}), ...(o.reuse ? { reuse: true } : {}), ...(call.detachDecision ? { detachDecision: true } : {}), ...(call.epoch ? { epoch: call.epoch } : {}) });
     const second = (step: string, reuse?: true) =>

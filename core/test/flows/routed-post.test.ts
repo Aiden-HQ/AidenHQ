@@ -146,3 +146,14 @@ test("a grant of the second leg itself never sends: it goes only where the first
   expect(lw.calls(ada).find((c) => c.name === "owner__post")?.text).toContain("not_granted");
   await lw.q("delete from core.grants where agent_id = $1 and connection = 'owner'", [ada]);
 });
+
+test("a first leg the owner approves, then Slack turns away for reach, goes on to the second leg", async () => {
+  const { lw, ada } = await setup({ bot: "unreached", review: (t) => (t === "bot.post" ? "escalate" : "approve") });
+  post(lw, ada, {});
+  await lw.settled(await lw.task(ada));
+  const dec = (await lw.q("select id, digest, task_id from core.decisions where workspace_id = $1 and state = 'pending'", [lw.ws]))[0];
+  lw.replyAs(ada, { events: answer("NO_REPLY") });
+  await lw.tx((x) => lw.core.writes.decide(x.tx, x.ws, String(dec?.id), { digest: String(dec?.digest), decision: "approve", by: { user: lw.ownerId }, via: "board" }));
+  await lw.settled(z.string().parse(dec?.task_id) as never);
+  expect((await writes(lw)).map((w) => `${w.connection}:${w.state}:${w.text === signed}`)).toEqual(["bot:failed:true", "owner:delivered:true"]);
+});

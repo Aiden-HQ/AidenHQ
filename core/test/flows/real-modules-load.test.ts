@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
-import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { z } from "zod";
 import { coreTools } from "../../src/loop/index.ts";
 import { AgentId, applies, PromptApplies } from "../../src/kinds/index.ts";
@@ -150,23 +150,13 @@ const tags = (m: string) => {
   });
 };
 
-// Slack and a local kit; with `third`, the same kit as a third party's module under names of its own.
+// Slack with the kit module template: a local module, or with `third` a third party's.
 async function postWorld(third: boolean): Promise<HostWorld> {
   const official = mkdtempSync(join(tmpdir(), "ahq-post-"));
   for (const m of ["slack", "board"]) cpSync(join(real, m), join(official, m), { recursive: true, filter: (p) => !p.includes("node_modules") });
-  const kit = join(real, "library-hub/kits/feature");
-  const local = mkdtempSync(join(tmpdir(), "ahq-post-local-"));
-  cpSync(kit, join(local, "kit"), { recursive: true });
-  const kit3 = join(mkdtempSync(join(tmpdir(), "ahq-post-third-")), "kit3");
-  cpSync(kit, kit3, { recursive: true });
-  const f = join(kit3, "manifest.yaml");
-  renameSync(join(kit3, "agents/kit-bot"), join(kit3, "agents/kit3-bot"));
-  const skill = join(kit3, "skills/kit-howto/SKILL.md");
-  writeFileSync(skill, readFileSync(skill, "utf8").replace("kit.kit_list", "kit3.kit_list"));
-  const code = join(kit3, "src/main.ts");
-  writeFileSync(code, readFileSync(code, "utf8").replaceAll('"kit"', '"kit3"'));
-  writeFileSync(f, readFileSync(f, "utf8").replace(/^name: kit$/m, "name: kit3").replaceAll('"kit"', '"kit3"').replaceAll("kit-bot", "kit3-bot").replaceAll("kit.kit-howto", "kit3.kit-howto").replaceAll("kit.notes", "kit3.notes").replaceAll("kit-note", "kit3-note").replaceAll("kitkey_", "kit3key_"));
-  return hostWorld({ dirs: { official, local, ...(third ? { thirdParty: [kit3] } : {}) } });
+  const kit = join(mkdtempSync(join(tmpdir(), "ahq-post-kit-")), "kit");
+  cpSync(join(real, "library-hub/kits/feature"), kit, { recursive: true });
+  return hostWorld({ dirs: { official, ...(third ? { thirdParty: [kit] } : { local: dirname(kit) }) } });
 }
 const postHolders = async (h: HostWorld) => (await h.q("select a.key from core.grants g join core.agents a on a.id = g.agent_id where g.connection = 'slack_live' and g.tool = 'post' order by 1")).map((r) => String(r.key));
 
@@ -184,8 +174,9 @@ test("every official and local agent holds slack_live.post by default, and no ag
 // Third-party module code runs only in the Linux sandbox.
 linuxTest("a third-party module's agent gets no slack_live.post by default, and a save of it is above its ceiling", async () => {
   own = await postWorld(true);
-  const agent = AgentId.parse((await own.q("select id from core.agents where key = 'kit3-bot'"))[0]?.id);
-  expect(await postHolders(own)).not.toContain("kit3-bot");
+  expect((await own.q("select name, tier, state from core.modules where name = 'kit'"))[0]).toMatchObject({ tier: "third-party", state: "loaded" });
+  const agent = AgentId.parse((await own.q("select id from core.agents where key = 'kit-bot'"))[0]?.id);
+  expect(await postHolders(own)).not.toContain("kit-bot");
   const subject = { kind: "grant" as const, agent, connection: "slack_live" };
   expect(await own.core.settings.ownerSave(own.ws, own.ownerId, [{ subject, value: ["post"], base: 0 }], "board")).toMatchObject({ code: "above_ceiling" });
 }, 120_000);
