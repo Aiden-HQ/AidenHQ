@@ -6,7 +6,6 @@
 import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
-import { APPS_NODE_UNIT } from "./apps-node.ts";
 import { PROJECT } from "./compose.ts";
 import { writeWhole, type Result } from "./host.ts";
 import { moduleVolume } from "./module-services.ts";
@@ -21,7 +20,7 @@ export const HOST_METRICS_MS = 30_000;
 const RETIRED_TEXTFILES: readonly string[] = ["reclaim.prom", "http.prom", "secrets.prom"];
 
 /** The units the updater installs on the host: itself, the daily kernel-updates run with its timer, and a migrated install's apps node. */
-const UNITS = ["aidenhq-updater.service", "aidenhq-kernel-updates.service", "aidenhq-kernel-updates.timer", APPS_NODE_UNIT];
+const UNITS = ["aidenhq-updater.service", "aidenhq-kernel-updates.service", "aidenhq-kernel-updates.timer"];
 
 type Run = (argv: string[], o?: { timeoutMs?: number }) => Promise<Result>;
 

@@ -3,7 +3,7 @@
 // carried script runs against stub apt tools, so no root and no package change is needed.
 import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { aptUpdate, hostSetup, type Exec, type Paths } from "../../src/updater/index.ts";
@@ -82,4 +82,16 @@ test("a failed update logs its exit code, timedOut flag and stderr without throw
   expect(done.code).toBe(0);
   expect(good.calls).toEqual(["env DEBIAN_FRONTEND=noninteractive apt-get -y -o DPkg::Lock::Timeout=600 update (timeout 900000)"]);
   expect(logs).toHaveLength(1);
+});
+
+test("a cut-over host's apps node unit is disabled and removed at the next update, and a host without one is left alone", async () => {
+  const w = world();
+  const units = join(w.roots.etc, "systemd", "system");
+  await w.setup.unit("/usr/local/lib/aidenhq/aidenhq-updater", false);
+  expect(w.calls.some((c) => c.includes("aidenhq-apps-node"))).toBe(false);
+  mkdirSync(units, { recursive: true });
+  writeFileSync(join(units, "aidenhq-apps-node.service"), "[Unit]\n");
+  await w.setup.unit("/usr/local/lib/aidenhq/aidenhq-updater", false);
+  expect(w.calls).toContain("systemctl disable --now aidenhq-apps-node.service");
+  expect(existsSync(join(units, "aidenhq-apps-node.service"))).toBe(false);
 });

@@ -9,7 +9,7 @@ import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import type { Config, ConfigResult } from "./api.ts";
 import { parseFront, publicIPv4Problem } from "./caddy.ts";
-import { originOf, withoutFront, type Exposure, type Front } from "./compose.ts";
+import { boardPort, type Exposure, type Front } from "./compose.ts";
 import { switchExposure, type exposureStore, type ExposureOps } from "./exposure.ts";
 import { writeWhole } from "./host.ts";
 import { ModuleServiceSpec, errText } from "../kinds/index.ts";
@@ -58,7 +58,7 @@ type ApplyDeps = {
   exposure: ReturnType<typeof exposureStore>;
   ops: ExposureOps;
   verify(e: Exposure): Promise<{ ok: true; url: string; notes: string[] } | { ok: false; hop: string }>;
-  /** The Exposure for a mode the owner picked (public: this host's public address; tailscale: its tailnet name), with the addresses a migrated install kept; throws with the reason. */
+  /** The Exposure for a mode the owner picked (public: this host's public address; tailscale: its tailnet name); throws with the reason. */
   resolve(mode: string): Promise<Exposure>;
   /** Re-renders compose for these foreign-runtime modules and the local and third-party modules' own services, starting or stopping only theirs. */
   foreign(enabled: string[], env: Record<string, Record<string, string>>, services: ModuleServiceSpec[], door: boolean): Promise<void>;
@@ -119,7 +119,7 @@ export function applyConfig(d: ApplyDeps): (c: Config) => Promise<ConfigResult> 
       } catch (e) {
         return failed(errText(e));
       }
-      if (front && withoutFront(next, front).dropped.length) return failed(`app_front ${front.address}:${front.port} is an address the board or an old app URL's redirect publishes (${originOf(next)}): choose another port`);
+      if (front && next.mode === "tailscale" && front.address === next.ip && front.port === boardPort(next)) return failed(`app_front ${front.address}:${front.port} is the board's own address (${next.name}:${front.port}): choose another port`);
       const kept = cur.foreign_enabled.filter((n) => hold.has(n) && !c.foreign_enabled.includes(n));
       const enabled = [...c.foreign_enabled, ...kept].sort();
       const env: Record<string, Record<string, string>> = { ...(c.foreign_env ?? cur.foreign_env) };
@@ -133,15 +133,10 @@ export function applyConfig(d: ApplyDeps): (c: Config) => Promise<ConfigResult> 
       const changedForeign = JSON.stringify(enabled) !== JSON.stringify([...cur.foreign_enabled].sort()) || JSON.stringify(env) !== JSON.stringify(cur.foreign_env) || sortedServices(services) !== sortedServices(cur.module_services) || door !== cur.module_door;
       const stored: StoredConfig = { auto_update: bool(c.auto_update, cur.auto_update), timezone: typeof c.timezone === "string" && c.timezone ? c.timezone : cur.timezone, deadman_url: typeof c.deadman_url === "string" && c.deadman_url ? c.deadman_url : null, foreign_enabled: enabled, foreign_env: env, module_services: services, module_door: door, front, revision: c.revision };
       // A revision that reports failed leaves neither a new route nor new settings; a switch cut short is undone at the next start.
-      let movedFirst = false;
       // Putting the old front door, exposure and foreign set back; what doesn't come back is said in the revision's failure.
       const undo = async (): Promise<string> => {
         const failures: string[] = [];
         if (changedFront) await d.front(cur.front).catch((e: unknown) => void failures.push(`the old front door did not come back either (${errText(e)})`));
-        if (movedFirst) {
-          const back = await switchExposure(d.ops, d.verify, d.exposure, next, previous);
-          if (!back.ok) failures.push(`the old exposure did not come back (${back.hop})`);
-        }
         if (changedForeign) await d.foreign([...cur.foreign_enabled].sort(), cur.foreign_env, cur.module_services, cur.module_door).catch(() => undefined);
         return failures.length ? `; ${failures.join("; ")}` : "";
       };
@@ -160,22 +155,6 @@ export function applyConfig(d: ApplyDeps): (c: Config) => Promise<ConfigResult> 
           return failed(errText(e));
         }
       }
-      const moving = !sameExposure(previous, next);
-      // A front door that needs the port the board holds now waits until the switch has released it.
-      const frontNeedsRoom = changedFront && moving && withoutFront(previous, front).dropped.length > 0;
-      if (frontNeedsRoom) {
-        // The old front door may hold a port the new exposure reclaims: release it before the switch can use that port.
-        if (cur.front && withoutFront(next, cur.front).dropped.length) {
-          try {
-            await d.front(null);
-          } catch (e) {
-            return failed(`releasing the old front door failed: ${errText(e)}${await undo()}`);
-          }
-        }
-        const why = await switchTo();
-        if (why) return failed(why);
-        movedFirst = true;
-      }
       if (changedFront) {
         try {
           await d.front(front);
@@ -184,7 +163,7 @@ export function applyConfig(d: ApplyDeps): (c: Config) => Promise<ConfigResult> 
           return failed(`the front door at ${front ? `${front.address}:${front.port}` : "its old address"} did not come up: ${errText(e)}${after}`);
         }
       }
-      if (!sameExposure(previous, next) && !movedFirst) {
+      if (!sameExposure(previous, next)) {
         const why = await switchTo();
         if (why) return failed(why);
       }

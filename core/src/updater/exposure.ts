@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync
 import { isIP, isIPv4 } from "node:net";
 import { join } from "node:path";
 import { z } from "zod";
-import { DOOR_PORT, Paths, keptPorts, type Exposure, type Front } from "./compose.ts";
+import { DOOR_PORT, Paths, type Exposure, type Front } from "./compose.ts";
 import { TRUSTED_WEB, trustedOf, type TrustedWeb } from "./trusted-web.ts";
 import { checked, publicIPv4Problem, renderCaddy } from "./caddy.ts";
 import { writeWhole, type Exec } from "./host.ts";
@@ -52,14 +52,23 @@ export function chooseDefault(f: HostFacts): Exposure["mode"] {
   return "local";
 }
 
-const Ports = z.array(z.number().int()).optional();
-const AppPorts = z.array(z.object({ port: z.number().int(), app: z.string(), site: z.number().int().optional() })).optional();
 const Stored = z.union([
   z.object({ mode: z.literal("local"), lan: z.literal(false) }),
   z.object({ mode: z.literal("local"), lan: z.literal(true), ip: z.string() }),
-  z.object({ mode: z.literal("public"), ip: z.string(), redirect: Ports }),
-  z.object({ mode: z.literal("tailscale"), name: z.string(), ip: z.string(), port: z.number().int().optional(), redirect: Ports, apps: AppPorts }),
+  z.object({ mode: z.literal("public"), ip: z.string() }),
+  z.object({ mode: z.literal("tailscale"), name: z.string(), ip: z.string(), port: z.number().int().optional() }),
 ]);
+
+// The board port an install cut over from legacy kept (`kept.json`, written by the retired cutover): its other kept addresses are retired.
+const KeptPort = z.object({ mode: z.string(), host: z.string(), port: z.number().int().optional() });
+
+/** `e` with the board port this host kept, when `e` is the tailnet name it was kept on. */
+export function withKeptPort(e: Exposure, dir: string): Exposure {
+  const file = join(dir, "kept.json");
+  if (e.mode !== "tailscale" || !existsSync(file)) return e;
+  const k = KeptPort.parse(JSON.parse(readFileSync(file, "utf8")));
+  return k.mode === "tailscale" && k.host === e.name && k.port && k.port !== 443 ? { ...e, port: k.port } : e;
+}
 
 const Switching = z.object({ previous: Stored, next: Stored });
 
@@ -137,19 +146,18 @@ export async function applyExposure(ops: ExposureOps, e: Exposure): Promise<void
   await must(ops, [...ops.compose, "up", "-d", "--force-recreate", "caddy"], "starting Caddy");
 }
 
-// 443, the module door's 8447 (only while a door exists), a migrated install's kept addresses and a trusted web service's port
-// (only while its module is on) are opened in an active ufw only for public mode, and only by the updater: a marker per port
-// records a rule it added, so leaving public mode (or dropping a kept port) removes exactly those rules and never an operator's own.
+// 443, the module door's 8447 (only while a door exists) and a trusted web service's port (only while its module is on) are opened
+// in an active ufw only for public mode, and only by the updater: a marker per port records a rule it added, so leaving public mode
+// removes exactly those rules and never an operator's own.
 // A host without ufw needs nothing.
 export async function syncFirewall(ops: ExposureOps, e: Exposure): Promise<void> {
   const paths = ops.paths ?? Paths;
   const status = await ops.run(["ufw", "status"]);
   const active = status.code === 0 && /^Status: active/m.test(status.out);
-  const kept = keptPorts(e);
   const web = (ops.published?.() ?? trustedOf(ops.enabled?.())).map((t) => t.port);
   const marked = existsSync(paths.opt) ? readdirSync(paths.opt).flatMap((f) => /^ufw-(\d+)-added$/.exec(f)?.[1] ?? []).map(Number) : [];
-  const wanted = (port: number) => port === 443 || (port === DOOR_PORT ? ops.door() : kept.includes(port) || web.includes(port));
-  const ports = [...new Set([443, DOOR_PORT, ...kept, ...TRUSTED_WEB.map((t) => t.port), ...marked])];
+  const wanted = (port: number) => port === 443 || (port === DOOR_PORT ? ops.door() : web.includes(port));
+  const ports = [...new Set([443, DOOR_PORT, ...TRUSTED_WEB.map((t) => t.port), ...marked])];
   for (const port of ports) await firewallPort(ops, paths, e, port, status, active, wanted(port));
   await legacyPublicTable(ops, e.mode === "public" ? ports.filter(wanted).sort((a, b) => a - b) : []);
 }

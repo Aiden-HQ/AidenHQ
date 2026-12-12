@@ -116,7 +116,7 @@ test("Flow counts the window's attempts, not every attempt the task ever had", a
   expect(await failed(1)).toMatchObject({ attempts: 0, failed: 1 });
 });
 
-test("an imported write opens by the legacy record's id as well as its own", async () => {
+test("an imported write opens by its own id only; its legacy record's id is not found", async () => {
   const x = await boardWorld();
   cleanups.push(() => x.close());
   const agent = await x.agent("mailer");
@@ -131,9 +131,7 @@ test("an imported write opens by the legacy record's id as well as its own", asy
   );
   const own = await x.call("GET", "/api/writes/:id", { params: { id } });
   expect(own.status).toBe(200);
-  const legacy = await x.call("GET", "/api/writes/:id", { params: { id: "pc-write-7" } });
-  expect(legacy).toEqual(own);
-  expect((await x.call("GET", "/api/writes/:id", { params: { id: "pc-write-8" } })).status).toBe(404);
+  expect((await x.call("GET", "/api/writes/:id", { params: { id: "pc-write-7" } })).status).toBe(404);
 });
 
 test("a reassignment answers who held the task and where it sat, so Undo needs no earlier read", async () => {

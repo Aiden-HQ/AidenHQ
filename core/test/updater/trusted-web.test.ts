@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { HEADER, Paths, dockerHost, freeTailscalePort, renderCaddy, renderCompose, syncFirewall, trustedOf, type Exec, type Exposure, type ExposureOps, type Gateway } from "../../src/updater/index.ts";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { h, manifest } from "./world.ts";
@@ -123,4 +123,15 @@ test("the firewall follows what the render published, not what is enabled", asyn
   const ops: ExposureOps = { paths: { ...Paths, opt: mkdtempSync(join(tmpdir(), "ahq-tw-")) }, run, compose: [], rerender: async () => {}, door: () => false, enabled: () => ["monitoring"], published: () => [] };
   await syncFirewall(ops, modes.public!);
   expect(calls).not.toContain("ufw allow 8444/tcp");
+});
+
+test("a render replaces an unreadable manifest.json and keeps manifest.prev.json for a real release only", async () => {
+  const t = tailnetHost("{}");
+  writeFileSync(join(t.dir, "manifest.json"), "{ not json");
+  await t.h.render(withMonitoring);
+  expect(JSON.parse(readFileSync(join(t.dir, "manifest.json"), "utf8")).release).toBe(withMonitoring.release);
+  expect(existsSync(join(t.dir, "manifest.prev.json"))).toBe(false);
+  const next = { ...withMonitoring, release: "core-2099.1.2" };
+  await t.h.render(next);
+  expect(JSON.parse(readFileSync(join(t.dir, "manifest.prev.json"), "utf8")).release).toBe(withMonitoring.release);
 });

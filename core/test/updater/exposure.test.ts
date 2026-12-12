@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CoreManifest, untrustedImage, verifyManifest, joinWithVaultKey, renderFrontCaddy, applyExposure, checked, chooseDefault, exposureStore, sshTunnel, ancestorSshSession, Paths, publicIPv4Problem, recoverExposure, renderCaddy, switchExposure, syncFirewall, type Exec, type Exposure, type ExposureOps } from "../../src/updater/index.ts";
+import { CoreManifest, untrustedImage, verifyManifest, joinWithVaultKey, originOf, withKeptPort, renderFrontCaddy, applyExposure, checked, chooseDefault, exposureStore, sshTunnel, ancestorSshSession, Paths, publicIPv4Problem, recoverExposure, renderCaddy, switchExposure, syncFirewall, type Exec, type Exposure, type ExposureOps } from "../../src/updater/index.ts";
 import { manifest } from "./world.ts";
 
 const modes: Record<string, Exposure> = {
@@ -112,17 +112,36 @@ test("a host that kept legacy's public firewall lets the published ports through
   let listing = chain();
   const w = world({ nft: () => listing });
   const writes = () => w.calls.filter((c) => c.startsWith("nft ") && !c.startsWith("nft -a"));
-  const kept: Exposure = { mode: "public", ip: "203.0.113.7", redirect: [8446] };
-  await applyExposure(w.ops, kept);
-  expect(writes()).toEqual([`nft insert rule inet aidenhq_public forward ${rule("443,8446,8447")}`]);
+  await applyExposure(w.ops, modes.public!);
+  expect(writes()).toEqual([`nft insert rule inet aidenhq_public forward ${rule("443,8447")}`]);
   // In place: a start's sync changes nothing; a port set that changed is replaced in the same transaction.
-  listing = chain(`\t\t${rule("443,8446,8447")} # handle 18\n`);
-  await syncFirewall(w.ops, kept);
+  listing = chain(`\t\t${rule("443,8447")} # handle 17\n`);
+  await syncFirewall(w.ops, modes.public!);
   expect(writes()).toHaveLength(1);
+  listing = chain(`\t\t${rule("443,8446,8447")} # handle 18\n`);
   await syncFirewall(w.ops, modes.public!);
   expect(writes()[1]).toBe(`nft delete rule inet aidenhq_public forward handle 18; insert rule inet aidenhq_public forward ${rule("443,8447")}`);
   await applyExposure(w.ops, modes.local!);
   expect(writes()[2]).toBe("nft delete rule inet aidenhq_public forward handle 18");
+});
+
+test("a stored exposure from a migrated install keeps its board port and drops its retired redirects and old app URLs", () => {
+  const dir = mkdtempSync(join(tmpdir(), "ahq-exp-state-"));
+  writeFileSync(join(dir, "exposure.json"), JSON.stringify({ mode: "tailscale", name: "h.ts.net", ip: "100.64.0.7", port: 8443, redirect: [8446], apps: [{ port: 443, app: "dash", site: 3300 }] }));
+  writeFileSync(join(dir, "switch.json"), JSON.stringify({ previous: { mode: "public", ip: "203.0.113.7", redirect: [8446] }, next: { mode: "local", lan: false } }));
+  const store = exposureStore(dir);
+  expect(store.read()).toEqual({ mode: "tailscale", name: "h.ts.net", ip: "100.64.0.7", port: 8443 });
+  expect(store.interrupted()).toEqual({ previous: { mode: "public", ip: "203.0.113.7" }, next: { mode: "local", lan: false } });
+  expect(originOf(store.read())).toBe("https://h.ts.net:8443");
+  // The board keeps that origin and publishes it; its plain name redirects there; the retired addresses are gone.
+  const caddy = renderCaddy(store.read());
+  expect(caddy).toContain("https://h.ts.net:8443 {");
+  expect(caddy).toContain("redir https://h.ts.net:8443{uri} 308");
+  expect(caddy).not.toContain("8446");
+  expect(withKeptPort({ mode: "tailscale", name: "h.ts.net", ip: "100.64.0.7" }, dir)).toEqual({ mode: "tailscale", name: "h.ts.net", ip: "100.64.0.7" });
+  writeFileSync(join(dir, "kept.json"), JSON.stringify({ mode: "tailscale", host: "h.ts.net", port: 8443, redirect: [8446], apps: [] }));
+  expect(withKeptPort({ mode: "tailscale", name: "h.ts.net", ip: "100.64.0.7" }, dir)).toEqual({ mode: "tailscale", name: "h.ts.net", ip: "100.64.0.7", port: 8443 });
+  expect(withKeptPort({ mode: "tailscale", name: "other.ts.net", ip: "100.64.0.8" }, dir)).toEqual({ mode: "tailscale", name: "other.ts.net", ip: "100.64.0.8" });
 });
 
 test("a failed switch puts the previous mode back, verifies it, and stores nothing new", async () => {
@@ -250,4 +269,9 @@ test("a stored cloudflare exposure no longer parses", () => {
   const dir = mkdtempSync(join(tmpdir(), "ahq-exp-state-"));
   writeFileSync(join(dir, "exposure.json"), JSON.stringify({ mode: "cloudflare", domain: "example.test" }));
   expect(() => exposureStore(dir).read()).toThrow();
+});
+
+test("a kept board port never takes one of Caddy's own listeners", () => {
+  for (const port of [3121, 3130, 3132, 8447, 8444, 80]) expect(() => checked({ mode: "tailscale", name: "h.ts.net", ip: "100.64.0.7", port })).toThrow("board port");
+  expect(checked({ mode: "tailscale", name: "h.ts.net", ip: "100.64.0.7", port: 8443 })).toMatchObject({ port: 8443 });
 });

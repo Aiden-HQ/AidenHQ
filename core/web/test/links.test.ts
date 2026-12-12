@@ -21,7 +21,8 @@ function links(): Map<string, string> {
       const raw = m[1]!;
       // A link built by a template: each ${…} stands for a key, an id or a name.
       const typed = IDS.find(([prefix]) => raw.startsWith(`${prefix}\${`));
-      const path = raw.replace(/(\$\{[^}]*\})+/g, typed?.[1] ?? SAMPLE);
+      // One right after a word ("flow${…}") is an optional suffix of that page's own address, not a key.
+      const path = raw.replace(/(?<=[a-z])(\$\{[^}]*\})+/g, "").replace(/(\$\{[^}]*\})+/g, typed?.[1] ?? SAMPLE);
       // A bare prefix ("#/agents/" + key) or a bare placeholder says nothing about the page.
       // A category or sub-path made only of placeholders names no page to check; "…" is prose.
       if (path.includes("…") || path === `settings/${SAMPLE}`) continue;
