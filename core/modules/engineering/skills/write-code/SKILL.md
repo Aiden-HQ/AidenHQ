@@ -54,6 +54,16 @@ description: "Sets how code is changed in any repository: starting the branch, P
 - Before each commit, run the repo's lint and typecheck (the commands its AGENTS.md or CLAUDE.md names; in the product, `bun run aidenhq:fast-check` at the root). Fix every error, and warnings only in lines you changed.
 - The `code-review` check fails on critical and high findings: fix them. List its others in your reply under
   "Non-blocking code-review findings" with the PR link.
+- A **self-review** finding that the change could act on the wrong record — a false match, or the wrong target or
+  recipient — is not a note to publish on once the code confirms the risk. Before you ask the brief's author, take
+  every already-open PR it is on out of automatic merging: `pr_hold` it; when this task did not open it (a handed-off
+  PR whose cancelled task cannot hold it), ask its delegator — or the owner when there is none — to hold it, and ask
+  the brief's author only once `pr_state` shows the hold on. Then `ask` the brief's author to confirm or amend the
+  contract and implement the answer, or fix it inside the brief when the author has no part to play. The author's
+  reply ends only the wait, not the hold — `publish`'s lift does not apply here — and the hold stays until the
+  corrected head is published and its checks and review pass; lift only the hold this task placed. A finding the code
+  proves false is dismissed with that evidence. Other self-review findings stay non-blocking: judge each as `publish`
+  says, and list any open one in the PR body.
 - A refused check or a `Not reviewed` notice (code's refusal): fix the cause it names and publish the changed branch.
 - **An AI reviewer rejection** comes as a task comment in your next prompt. Fix the defect it names and publish the
   changed branch (the same commits stay rejected).
