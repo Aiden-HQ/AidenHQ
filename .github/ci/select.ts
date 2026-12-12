@@ -51,7 +51,7 @@ export function suitesFor(map: AreaMap, files: string[]): Selection {
   return { all: false, names };
 }
 
-/** Whether a tier (sandbox, image, restart, bench) runs: a change under its paths. `null` files (no diff) run it. */
+/** Whether a tier (sandbox, image, restart, bench, helm) runs: a change under its paths. `null` files (no diff) run it. */
 export const tierFor = (map: AreaMap, tier: string, files: string[] | null) =>
   files === null || files.some((f) => (map.tiers?.[tier] ?? []).some((p) => under(f, p)));
 

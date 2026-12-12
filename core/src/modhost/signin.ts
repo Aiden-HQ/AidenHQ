@@ -19,7 +19,7 @@ import { hasSettingRef } from "./connection.ts";
 import type { LoadedModule, Registry } from "./registry.ts";
 import { hostMatches } from "../../sdk/src/setting-checks.ts";
 import { redirectOf, resolveRoute, type Route } from "./route.ts";
-import { legacySignedOut, reportStatus } from "./status.ts";
+import { reportStatus } from "./status.ts";
 import { readModuleSecret } from "./module-secrets.ts";
 
 // Sign-ins for a module's connections, held by the kernel: the browser flow (PKCE state single use, 10 minutes, bound
@@ -638,7 +638,7 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
     },
     async resumeSignins(o: { only?: string[]; checked?: Set<string> } = {}) {
       const { rows } = await d.store.pool.query(
-        `select c.name, a.account from core.connections c
+        `select c.name from core.connections c
            join core.connection_accounts a on a.workspace_id = c.workspace_id and a.connection = c.name and a.is_default
          where c.workspace_id = $1 and c.status = 'needs_connect'
          order by c.name`,
@@ -647,13 +647,9 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
       const only = o.only ? new Set(o.only) : undefined;
       const resumed: string[] = [];
       const retry: string[] = [];
-      const signedOut = await legacySignedOut(d.store.pool, d.ws);
       for (const r of rows) {
         const name = z.string().parse(r.name);
-        const account = z.string().parse(r.account);
         if (only && !only.has(name)) continue;
-        // A connection legacy itself had signed out waits for the owner, as its import report says, whatever token it carried.
-        if (signedOut.has(`${name}/${account}`)) continue;
         const auth = d.registry.connection(name)?.auth;
         if (!auth || auth.kind === "pairing" || auth.kind === "none" || auth.kind === "secret_map") continue;
         // An outage or an unreadable token leaves the row as it is and is tried again; a refusal (no credential) waits for the owner.
