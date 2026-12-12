@@ -1714,19 +1714,22 @@ export function dockerHost(o: DockerHostOpts): DockerHost {
       },
       // The boxes the last resume started, each at its own address, as the launcher's health look reads it (its `aidenhq.port`,
       // `aidenhq.health` and `aidenhq.health-port` labels; a box whose health is another service's answers on its serving port). Any
-      // HTTP answer counts, since an app's health path may want a sign-in; a box that is gone or not running does not answer.
+      // HTTP answer counts, since an app's health path may want a sign-in; a box that is not running does not answer.
       apps: async () => {
         if (!resumed.length) return null;
         const label = (k: string) => `{{index .Config.Labels "${k}"}}`;
         const fmt = `{{.State.Running}}|${label("aidenhq.port")}|${label("aidenhq.health")}|${label("aidenhq.health-port")}|${label("aidenhq.health-service")}|{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}`;
         const r = await run(["docker", "inspect", "--format", fmt, ...resumed], { timeoutMs: PROBE_MS });
+        // A box removed since its record (a redeploy) is not inspected: it is no longer this update's to wait for.
         const lines = r.out.split("\n").filter((l) => l.trim());
-        if (lines.length < resumed.length) return false;
+        if (!lines.length) return null;
         const answers = await Promise.all(
           lines.map(async (l) => {
             const [running = "", port = "", health = "", healthPort = "", healthService = "", ips = ""] = l.trim().split("|");
             const ip = ips.trim().split(" ")[0] ?? "";
-            if (running !== "true" || !port || !ip) return false;
+            if (running !== "true") return false;
+            // A service box with no serving port (a sidecar): running is all it does.
+            if (!port || !ip) return true;
             const url = healthService ? `http://${ip}:${port}/` : `http://${ip}:${healthPort || port}${health.startsWith("/") ? health : "/"}`;
             try {
               await (await get(url, { redirect: "manual", signal: AbortSignal.timeout(2_000) })).body?.cancel();

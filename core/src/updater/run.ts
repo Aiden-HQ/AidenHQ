@@ -256,7 +256,7 @@ function watchBoard(probes: Probes, run: Run, s: UpdaterState): { stop(): Promis
         return false;
       }
       if (r !== s.from?.release) return r === s.to.release;
-      if (missed && RESTARTED.has(run.phase)) return true;
+      if (missed && r === s.to.release && RESTARTED.has(run.phase)) return true;
       rec.marks.board_last = at;
       missed = false;
       return false;
