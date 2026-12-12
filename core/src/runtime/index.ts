@@ -602,6 +602,8 @@ export async function startCore(
     const n = await cutover.retireImports({ store, writes: w, work });
     if (n) console.error(`cutover: settled ${n} writes carried from before the cutover that were never sent`);
     retired();
+    // Held by nothing else, the claim loop starts now: its failure is the start's, as it is without the cutover part.
+    if (!deps.reopen) await started.ready;
   }
   if (sd && host && runSources) await connectBuiltinSources(host, sd, runSources.ws);
   // A slow module's proof holds up no other reconciling and never overlaps itself.
