@@ -634,7 +634,8 @@ const AgentRow = z.object({ id: AgentId, key: z.string(), name: z.string(), modu
  * visible before their owner publishes, and the stored rows answer only for connections no loaded module declares.
  */
 export async function ceilingOf(tx: Tx, ws: WorkspaceId, agent: AgentId, tools: string[], all?: ReadonlyMap<string, LoadedModule>): Promise<string[]> {
-  return ceilingFor(tx, ws, (await ownersOfAgents(tx, ws, agent)).get(agent), tools, all);
+  // The row Postgres matched, whatever case the caller spelled the id in.
+  return ceilingFor(tx, ws, [...(await ownersOfAgents(tx, ws, agent)).values()][0], tools, all);
 }
 
 type AgentOwner = { tier: string; module: string };
