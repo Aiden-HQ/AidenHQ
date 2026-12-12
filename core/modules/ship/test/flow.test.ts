@@ -2,21 +2,23 @@ import { afterEach, expect, test } from "bun:test";
 import { append } from "../../../src/events/index.ts";
 import { comment } from "../../../src/work/index.ts";
 import type { Seen } from "../../../test/fakes/http-vendor.ts";
-import { githubWorld, type GithubWorld } from "../../../test/github-world.ts";
+import { sharedGithub, type GithubWorld } from "../../../test/github-world.ts";
 import { until } from "../../../test/until.ts";
 
 // Ship on the real github and code-review modules, over a fake GitHub, with its effects applied by the kernel: a member's
 // `ship` label adopts a PR, a green verdict merges it through the code host's gated pr_merge (no agent run, no review), and
 // a red check is re-run once and then becomes the Engineer's fix task. Synthetic data only.
 
+// One world per lease length, shared by the tests of that key (a booted kernel costs seconds); the lease test is last, in its own.
+const pool = sharedGithub();
 let g: GithubWorld | undefined;
-// Lets every Engineer run a test holds end, including one that starts during teardown.
+// The AI reviewer's calls, counted by the hook the world boots with.
+const reviews = { n: 0 };
+// Lets every Engineer run a test holds end, so the next test's reset finds the engine idle.
 let release = () => {};
-afterEach(async () => {
+afterEach(() => {
   release();
   release = () => {};
-  await g?.close();
-  g = undefined;
   cur = HEAD;
 }, 30_000);
 
@@ -49,11 +51,13 @@ const mergeState = (number: number, ci: string) => ({
 const noComments = { data: { repository: { pullRequest: { reviewThreads: { pageInfo: { hasPreviousPage: false }, nodes: [] }, comments: { pageInfo: { hasPreviousPage: false }, nodes: [] } } } } };
 
 // `comments`: each PR's conversation comments as GitHub lists them; `reviews` counts the AI reviewer's calls.
-async function shipWorld(ci: (n: number) => string, o: { ship?: unknown; comments?: Record<number, unknown[]>; leaseSeconds?: number } = {}) {
-  const reviews = { n: 0 };
+async function shipWorld(ci: (n: number) => string, o: { ship?: unknown; comments?: Record<number, unknown[]> } = {}) {
+  reviews.n = 0;
   // The comments posted through the fake GitHub, read back as the connection's own.
   const posted: Record<number, Record<string, unknown>[]> = {};
-  g = await githubWorld({ moduleTicks: true, publish: {}, modules: ["ship", "code-review", "tasks"], stubs: STUBS, review: async () => void reviews.n++, ...(o.leaseSeconds ? { leaseSeconds: o.leaseSeconds } : {}) });
+  g = await pool("", { moduleTicks: true, publish: {}, modules: ["ship", "code-review", "tasks"], stubs: STUBS, review: async () => void reviews.n++, leaseSeconds: 600 });
+  // The reset found the engine idle: a body scripted for the last test, or an agent its default body answered, starts clean.
+  g.h.bodies.clear();
   const w = g;
   w.vendor.state.answer = (r) => {
     const p = path(r);
@@ -260,11 +264,39 @@ test("a fix task whose run finishes with nothing armed is told to Ship by the ke
   expect(await w.h.q("select 1 from core.tasks where title = 'A delegated task has nothing to move it'")).toEqual([]);
 }, 240_000);
 
+test("a fix task left open and idle at an older head no longer holds the PR: it ends and a red newer head gets its own fix", async () => {
+  const w = await shipWorld(() => "FAILURE");
+  await feed(w, "pull_request.labeled", { number: 10, label: "ship", actor: "maya", head: HEAD });
+  await until("the re-run", async () => (sent(w, /\/actions\/runs\/77\/rerun-failed-jobs$/).length ? true : undefined), 60_000);
+  await w.h.db.owner.pool.query("update mod_ship.asks set at = now() - interval '4 minutes'");
+  await feed(w, "check_run.completed", { head: HEAD, prs: [10] });
+  const old = await until("the first fix", async () => (await w.h.q("select t.id, t.status from core.tasks t join core.task_markers m on m.workspace_id = t.workspace_id and m.task_id = t.id where m.marker like 'ship:fix:acme/api#10:%'"))[0], 60_000);
+  expect(old.status).not.toBe("done");
+  // Ship saw a run start and end on it.
+  await until("its run seen", async () => ((await w.h.db.owner.pool.query("select 1 from mod_ship.fixes where number = 10 and run in ('idle', 'capped')")).rows.length ? true : undefined), 90_000);
+  // Its run is over and nothing wakes the open task (the kernel tells Ship, `task.unarmed`); the branch moved on and is red again.
+  cur = "b".repeat(40);
+  await w.h.db.owner.pool.query("update mod_ship.asks set at = now() - interval '4 minutes'");
+  // The head's red is announced again until its fix task exists (each announcement is one round of the PR, a second apart at most).
+  let announced = 0;
+  const fresh = await until("the fix at the new head", async () => {
+    const task = (await w.h.q("select t.id from core.tasks t join core.task_markers m on m.workspace_id = t.workspace_id and m.task_id = t.id where m.marker like $1", [`ship:fix:acme/api#10:${cur}:%`]))[0]?.id;
+    if (task !== undefined || Date.now() - announced < 1_000) return task;
+    announced = Date.now();
+    await w.h.db.owner.pool.query("update mod_ship.asks set at = now() - interval '4 minutes' where head = $1", [cur]);
+    await feed(w, "check_run.completed", { head: cur, prs: [10] });
+    return undefined;
+  }, 90_000);
+  expect(fresh).not.toBe(old.id);
+  expect((await w.h.db.owner.pool.query("select run = 'ended' as ended from mod_ship.fixes where number = 10 and head = $1", [HEAD])).rows).toEqual([{ ended: true }]);
+  expect((await w.h.q("select status from core.tasks where id = $1", [old.id]))[0]?.status).toBe("cancelled");
+}, 240_000);
+
 // The race the guard closes: the owner's words wake the fix after the kernel's report, and Ship's round runs before it has read the new
 // run's start. Its close carries the reported episode (`unarmed_item`), so the core keeps the task at work.
 test("a fix woken after the kernel's report is not closed by Ship's round on that stale report", async () => {
   // Each Engineer run is held until the test lets it end, under a claim lease longer than the scenario.
-  const w = await shipWorld(() => "FAILURE", { leaseSeconds: 600 });
+  const w = await shipWorld(() => "FAILURE");
   const gates: { resolve: () => void }[] = [];
   let released = false;
   release = () => {
@@ -306,28 +338,4 @@ test("a fix woken after the kernel's report is not closed by Ship's round on tha
   } finally {
     release();
   }
-}, 240_000);
-
-test("a fix task left open and idle at an older head no longer holds the PR: it ends and a red newer head gets its own fix", async () => {
-  const w = await shipWorld(() => "FAILURE");
-  await feed(w, "pull_request.labeled", { number: 10, label: "ship", actor: "maya", head: HEAD });
-  await until("the re-run", async () => (sent(w, /\/actions\/runs\/77\/rerun-failed-jobs$/).length ? true : undefined), 60_000);
-  await w.h.db.owner.pool.query("update mod_ship.asks set at = now() - interval '4 minutes'");
-  await feed(w, "check_run.completed", { head: HEAD, prs: [10] });
-  const old = await until("the first fix", async () => (await w.h.q("select t.id, t.status from core.tasks t join core.task_markers m on m.workspace_id = t.workspace_id and m.task_id = t.id where m.marker like 'ship:fix:acme/api#10:%'"))[0], 60_000);
-  expect(old.status).not.toBe("done");
-  // Ship saw a run start and end on it.
-  await until("its run seen", async () => ((await w.h.db.owner.pool.query("select 1 from mod_ship.fixes where number = 10 and run in ('idle', 'capped')")).rows.length ? true : undefined), 90_000);
-  // Its run is over and nothing wakes the open task (the kernel tells Ship, `task.unarmed`); the branch moved on and is red again.
-  cur = "b".repeat(40);
-  await w.h.db.owner.pool.query("update mod_ship.asks set at = now() - interval '4 minutes'");
-  const fresh = await until("the fix at the new head", async () => {
-    await w.h.db.owner.pool.query("update mod_ship.asks set at = now() - interval '4 minutes' where head = $1", [cur]);
-    await feed(w, "check_run.completed", { head: cur, prs: [10] });
-    await new Promise((r) => setTimeout(r, 3000));
-    return (await w.h.q("select t.id from core.tasks t join core.task_markers m on m.workspace_id = t.workspace_id and m.task_id = t.id where m.marker like $1", [`ship:fix:acme/api#10:${cur}:%`]))[0]?.id;
-  }, 90_000);
-  expect(fresh).not.toBe(old.id);
-  expect((await w.h.db.owner.pool.query("select run = 'ended' as ended from mod_ship.fixes where number = 10 and head = $1", [HEAD])).rows).toEqual([{ ended: true }]);
-  expect((await w.h.q("select status from core.tasks where id = $1", [old.id]))[0]?.status).toBe("cancelled");
 }, 240_000);
