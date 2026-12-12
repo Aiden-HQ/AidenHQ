@@ -229,12 +229,20 @@ test("a stale generation's result is never this generation's", async () => {
   expect(await exited(b)).toEqual({ exit: "stopped" });
 });
 
-test("a stale generation's view counts as missing: the live generation is launched", async () => {
+test("a stale generation's view counts as missing: the live generation is launched, not taken for running", async () => {
   const b = await launching();
-  await b.l.q("update core.sandboxes set gen = 2, relaunches = 1 where id = $1", [b.id]);
-  stub.views.set(b.id, { gen: 1, state: "exited" });
+  // Generation 2 is the live one and the launcher shows generation 1 running: both in place before any pass reads them.
+  const lock = await b.l.core.store.pool.connect();
+  try {
+    await lock.query("select pg_advisory_lock(hashtext('sandbox-reconciler'))");
+    await b.l.q("update core.sandboxes set gen = 2, relaunches = 1 where id = $1", [b.id]);
+    stub.views.set(b.id, { gen: 1, state: "running" });
+  } finally {
+    await lock.query("select pg_advisory_unlock(hashtext('sandbox-reconciler'))");
+    lock.release();
+  }
   await driven(b, "generation 2 is asked for", async () => (b.putsOf().some((p) => p.gen === 2) ? true : undefined));
-  expect(await b.row()).toMatchObject({ gen: 2, relaunches: 1 });
+  expect(await b.row()).toMatchObject({ state: "launching", gen: 2, relaunches: 1 });
 });
 
 test("an explicit missing view on launch asks for a launch, never a relaunch", async () => {
