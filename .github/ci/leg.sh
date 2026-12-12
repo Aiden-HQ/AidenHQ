@@ -12,6 +12,11 @@ sudo apparmor_parser -r /etc/apparmor.d/bwrap
 if [ "${PW:-}" = true ]; then (cd core && bunx playwright-core install chromium-headless-shell); fi
 until [ -f "$RUNNER_TEMP/pg.done" ]; do sleep 0.5; done
 [ "$(cat "$RUNNER_TEMP/pg.done")" = 0 ] || { cat "$RUNNER_TEMP/pg.log"; exit 1; }
+# Postgres at its container address, not the published 127.0.0.1 port: every byte through that port crosses docker-proxy, which
+# took ~12% of a leg's wall on the 4-vCPU runner (lane 9.18c: 75.3/75.9 s through it, 67.1/67.3 s direct, same runner).
+pg=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$(docker compose -f core/compose.dev.yaml ps -q postgres)")
+[ -n "$pg" ] || { echo "::error::no address for core's Postgres container"; exit 1; }
+export DATABASE_URL="postgres://postgres:postgres@$pg:5432/postgres"
 cd core
 # The cached timings order the files (the slowest start first); with --shard=1/1 bun writes this leg's measured files only.
 if [ -f ~/core-timings/timings.json ]; then cp ~/core-timings/timings.json "$RUNNER_TEMP/timings.json"; fi
