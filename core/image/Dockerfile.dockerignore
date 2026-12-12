@@ -1,8 +1,5 @@
 *
 !core/image
-!.deepsec/package.json
-!.deepsec/bun.lock
-!.deepsec/bunfig.toml
 !core/launcher/protocol.ts
 !core/sdk/src/repo-name.ts
 !core/modules/ci/template/.github/supply-chain

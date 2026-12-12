@@ -6,7 +6,7 @@ import { until } from "../../../test/until.ts";
 import { entryOf, readConfig } from "../src/config.ts";
 import { POST_CONFIRM_MS } from "../src/coverage.ts";
 import { callOutcome, deliverPr, drain, finishCheck, newRuns, postOutcome, postOutcomeLogged, setLive, setMarkers, settle, tick, workPass, bootReviewWorld, resetReviewWorld, type ReviewWorld } from "./world.ts";
-import { A, B, C, REPO, WATCHED, tool, op, T, rows, nextPos, event, deliver, checked, failTwice, gate, finish, imp, headChanged, passAt, storedAt, comment, started, idsOf, ageClaim, TWO_OPENING, SETUP_FILES, deepsecRun, setupCalls, specOf } from "./review-helpers.ts";
+import { A, B, C, REPO, WATCHED, tool, op, T, rows, nextPos, event, deliver, checked, failTwice, gate, finish, imp, headChanged, passAt, storedAt, comment, started, idsOf, ageClaim, TWO_OPENING, specOf } from "./review-helpers.ts";
 
 // Code review's journeys, part 2 of 3 (one file runs its journeys one at a time, so the parts run side by side). One world for the file, emptied before each journey; journeys use their own PRs and filter what they read.
 const fresh = sharedWorld(bootReviewWorld, resetReviewWorld);
@@ -74,18 +74,10 @@ test("a work pass replay keeps a failed run's cause ahead of the review post it 
   expect(replay.filter((e) => e.tool === "github_pr_review")).toHaveLength(1);
 });
 
-test("the reviewer reads the PR's title and description as data", async () => {
-  h = await fresh({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
-  const e = event("pull_request.opened", A);
-  await deliver(h, { ...e, body: { ...e.body, text: "Fix the gate\r\n\r\nIt now waits." } });
-  const spec = (await h.core.store.pool.query("select spec->'spec'->>'intent' as intent from core.sandboxes where kind = 'check'")).rows;
-  expect(spec).toEqual([{ intent: "Fix the gate\n\nIt now waits." }]);
-});
-
 test("self-review asks which reviews gate its change, and the status is no agent's to write", async () => {
   h = await fresh({ code_review: WATCHED });
   const got = await tool(h, "code_review_combos", { repo: REPO, base: "main", files: [{ path: "src/a.ts", additions: 4, deletions: 1 }] });
-  expect(got).toMatchObject({ ok: { tier: "standard", ignore: [], on_open: [{ engine: "codex" }], on_push: [{ engine: "codex-native" }] } });
+  expect(got).toMatchObject({ ok: { tier: "standard", ignore: [], on_open: [{ engine: "codex" }], on_push: [{ engine: "claude-code" }] } });
   // The PR reviewer reads untrusted text, so it holds no grant on the commit status: only the module's subscriber writes it.
   const grants = h.host.registry.modules.get("code-review")?.manifest.agents?.["reviewer-manager"]?.connections?.github;
   expect(grants).not.toContain("github_commit_status");
@@ -235,7 +227,7 @@ test("a lost post is sent again, never reviewed again, while a different mandato
   await deliver(h, event("pull_request.opened", A));
   const runs = async () => (await rows(h, `select id, engine, status from ${T}.runs order by engine`)) as { id: string; engine: string; status: string }[];
   const codex = (await runs()).find((r) => r.engine === "codex")!;
-  const native = (await runs()).find((r) => r.engine === "codex-native")!;
+  const native = (await runs()).find((r) => r.engine === "claude-code")!;
   // One reviewer failed (its retry starts at once); the other's post is lost past the bound.
   await finishCheck(h, codex.id, {}, { verdict: "fail" });
   await finishCheck(h, native.id, { findings: [] });
@@ -258,7 +250,7 @@ test("a push queues every opening reviewer it skipped at the new head, and no se
   expect(await deliver(h, event("pull_request.synchronize", B))).toHaveLength(2);
   expect((await rows(h, `select count(*)::int as n from ${T}.runs where head = '${A}' and kind = 'command' and status = 'skipped'`))[0]).toEqual({ n: 2 });
   const atB = async () => (await rows(h, `select engine, status from ${T}.runs where head = '${B}' order by engine`)) as { engine: string; status: string }[];
-  expect(await atB()).toEqual([{ engine: "codex", status: "running" }, { engine: "codex-native", status: "running" }]);
+  expect(await atB()).toEqual([{ engine: "claude-code", status: "running" }, { engine: "codex", status: "running" }]);
   expect((await gate(h, B)).ok.reasons.map((r) => r.code)).toEqual(["running", "running"]);
   await tick(h);
   expect(await atB()).toHaveLength(2);
@@ -268,15 +260,15 @@ test("a push queues only the opening reviewer the PR lacks, never one whose revi
   h = await fresh({ code_review: TWO_OPENING }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
   await deliver(h, event("pull_request.opened", A));
   const runs = async () => (await rows(h, `select id, engine, status from ${T}.runs order by engine`)) as { id: string; engine: string; status: string }[];
-  const native = (await runs()).find((r) => r.engine === "codex-native")!;
+  const native = (await runs()).find((r) => r.engine === "claude-code")!;
   const codex = (await runs()).find((r) => r.engine === "codex")!;
-  // The codex-native opening review posts at A and stands; the codex one fails and its retry is superseded by B.
+  // The claude-code opening review posts at A and stands; the codex one fails and its retry is superseded by B.
   await finish(h, native.id, []);
   await finishCheck(h, codex.id, {}, { verdict: "fail" });
   await settle(h);
   await started(h);
   expect(await deliver(h, event("pull_request.synchronize", B))).toHaveLength(1);
-  // Only the codex reviewer is owed at B: the codex-native review of A still stands.
+  // Only the codex reviewer is owed at B: the claude-code review of A still stands.
   expect(await rows(h, `select engine, model, moment from ${T}.runs where head = '${B}'`)).toEqual([{ engine: "codex", model: "m/one", moment: "open" }]);
   expect((await gate(h, B)).ok.reasons.map((r) => r.code)).toEqual(["running"]);
   await tick(h);
@@ -335,90 +327,6 @@ test("a failed run's whole error survives the receipt summary limit, from its re
   expect(d.ok.run.why).toContain(requestId);
 });
 
-test("the catalog lists the ready-made reviewers, says which fit a repo, and an audit can run one", async () => {
-  h = await fresh({ code_review: WATCHED });
-  const all = (await tool(h, "code_review_catalog", {})) as { ok: { options: { id: string; name: string }[] } };
-  expect(all.ok.options.length).toBeGreaterThan(20);
-  expect(all.ok.options.find((o) => o.id === "sec.govulncheck")).toMatchObject({ name: "Go vulnerabilities (govulncheck)" });
-  // A Go repo fits govulncheck; a Python-less repo gets Python tools declined with what they need.
-  const fit = (await tool(h, "code_review_available", { paths: ["go.mod", "main.go"], mode: "one_off" })) as { ok: { recommended: string[]; unavailable: { id: string; why: string }[] } };
-  expect(fit.ok.recommended).toContain("sec.govulncheck");
-  expect(fit.ok.unavailable).toContainEqual({ id: "maint.vulture", why: "Needs Python files" });
-  expect(await tool(h, "code_review_available", {})).toMatchObject({ error: expect.stringContaining("paths") });
-  // An audit of one option queues one run; an option the repo cannot run, or an unknown one, queues nothing.
-  const run = await tool(h, "code_review_audit", { repo: REPO, commit: A, options: ["cor.codex-native"], paths: ["go.mod"] });
-  expect(run).toMatchObject({ ok: { runs: [{ target: "cor.codex-native" }] } });
-  // A tool or a skill needs its own recipe, not wired yet: it queues nothing.
-  expect(await tool(h, "code_review_audit", { repo: REPO, commit: A, options: ["sec.govulncheck"], paths: ["go.mod"] })).toMatchObject({ error: expect.stringContaining("can't run yet") });
-  // deepsec runs as an audit (its own engine, with the catalog's spend cap); another engine the check can't serve yet is refused.
-  expect(await tool(h, "code_review_audit", { repo: REPO, commit: A, options: ["sec.deepsec"], paths: ["go.mod"] })).toMatchObject({ ok: { runs: [{ target: "sec.deepsec" }] } });
-  expect(await tool(h, "code_review_audit", { repo: REPO, commit: A, options: ["maint.vulture"], paths: ["go.mod"] })).toMatchObject({ error: expect.stringContaining("Needs Python files") });
-  expect(await tool(h, "code_review_audit", { repo: REPO, commit: A, options: ["nope.x"] })).toMatchObject({ error: expect.stringContaining("no review option") });
-  expect((await rows(h, `select why, engine from ${T}.runs order by why`)).map((r) => [r.why, r.engine])).toEqual([["audit:cor.codex-native", "codex-native"], ["audit:sec.deepsec", "deepsec"]]);
-});
-
-test("a deepsec run's set-up files are filed once as a setup PR, only the allowed paths, and a refusal waits", async () => {
-  h = await fresh({ code_review: WATCHED });
-  // GitHub refuses the setup PR: its word, whenever it lands, never says delivered, so no later run races it.
-  await h.db.owner.pool.query("update mod_github.answers set f = jsonb_set(f, '{refuse_setup}', 'true')");
-  const run = await deepsecRun(h);
-  // deepsec runs with the catalog option's spend cap and, with no setup PR open, no files of its own.
-  const spec = (await specOf(h, run)).spec;
-  expect(JSON.parse(spec.combo ?? "{}")).toMatchObject({ engine: "deepsec", max_cost_usd: 150 });
-  expect(spec.setup_files).toBe("{}");
-  await finishCheck(h, run, { findings: [], setup: SETUP_FILES });
-  // The pass that filed it stored it: delivered again, it returns it.
-  expect(await rows(h, `select 1 from ${T}.deliveries where effects @> '[{"ref": "setup:${REPO}"}]'::jsonb`)).toHaveLength(1);
-  const filed = setupCalls(await passAt(h, await storedAt(h, `setup:${REPO}`)));
-  expect(filed).toHaveLength(1);
-  const [call] = filed;
-  expect(call).toMatchObject({ kind: "call", connection: "github", tool: "pr_setup", ref: `setup:${REPO}`, args: { repo: REPO, files: { ".deepsec/deepsec.config.ts": "export default {};\n", ".deepsec/package.json": "{}\n" } } });
-  expect(Object.keys(call.args.files)).not.toContain("src/evil.ts");
-  // A second deepsec run finishing while the first request is out asks for no second PR.
-  const again = await deepsecRun(h, B);
-  expect(setupCalls(await finishCheck(h, again, { findings: [], setup: SETUP_FILES }))).toEqual([]);
-  // The pass that filed it, delivered again, returns the same effect (the same write, never a second request).
-  const first = await storedAt(h, `setup:${REPO}`);
-  expect(setupCalls(await passAt(h, first))).toHaveLength(1);
-  // The code host refused it: kept, so the next ask waits a day rather than asking at once.
-  await callOutcome(h, { ref: `setup:${REPO}`, connection: "github", tool: "pr_setup", outcome: "refused", why: "nothing to add" });
-  expect((await rows(h, "select answer from " + T + ".setups"))[0]?.answer).toStartWith("refused");
-  const third = await deepsecRun(h, C);
-  expect(setupCalls(await finishCheck(h, third, { findings: [], setup: SETUP_FILES }))).toEqual([]);
-  await h.db.owner.pool.query(`update ${T}.setups set asked_at = now() - interval '2 days'`);
-  // The same audit asked again at the same commit is a new run once the first has settled (never a second beside one still going).
-  expect(await rows(h, `select count(*)::int as n from ${T}.runs where why = 'audit:sec.deepsec' and head = '${A}'`)).toEqual([{ n: 1 }]);
-  const same = (await tool(h, "code_review_audit", { repo: REPO, commit: A, options: ["sec.deepsec"], paths: ["go.mod"] }, "owner")) as { ok: { runs: { run: string }[] } };
-  expect(same.ok.runs[0]!.run).not.toBe(run);
-  await checked(h, same.ok.runs[0]!.run);
-  expect(((await tool(h, "code_review_audit", { repo: REPO, commit: A, options: ["sec.deepsec"], paths: ["go.mod"] }, "owner")) as typeof same).ok.runs[0]!.run).toBe(same.ok.runs[0]!.run);
-  expect(setupCalls(await finishCheck(h, same.ok.runs[0]!.run, { findings: [], setup: SETUP_FILES }))).toHaveLength(1);
-  // A run that failed (its `why` is now the failure's words) is not the answer to a new ask either.
-  const failing = (await tool(h, "code_review_audit", { repo: REPO, commit: "f".repeat(40), options: ["sec.deepsec"], paths: ["go.mod"] }, "owner")) as typeof same;
-  await checked(h, failing.ok.runs[0]!.run);
-  await finishCheck(h, failing.ok.runs[0]!.run, { findings: [] }, { verdict: "fail" });
-  const second = (await tool(h, "code_review_audit", { repo: REPO, commit: "f".repeat(40), options: ["sec.deepsec"], paths: ["go.mod"] }, "owner")) as typeof same;
-  expect(second.ok.runs[0]!.run).not.toBe(failing.ok.runs[0]!.run);
-});
-
-test("only a deepsec run's set-up files are filed: another engine's result carrying them asks for nothing", async () => {
-  h = await fresh({ code_review: WATCHED });
-  const out = (await tool(h, "code_review_audit", { repo: REPO, commit: A, lenses: ["security"] }, "owner")) as { ok: { runs: { run: string }[] } };
-  await checked(h, out.ok.runs[0]!.run);
-  expect(setupCalls(await finishCheck(h, out.ok.runs[0]!.run, { findings: [], setup: SETUP_FILES }))).toEqual([]);
-  expect(await rows(h, `select 1 from ${T}.setups`)).toEqual([]);
-});
-
-test("an open setup PR blocks a second request and its small files go to the next deepsec run", async () => {
-  const pending = { pr: { number: 9, files: { ".deepsec/deepsec.config.ts": "export default {};\n", ".deepsec/package.json": "{}\n", ".deepsec/data/api/INFO.md": "# api\n" } } };
-  h = await fresh({ code_review: WATCHED }, [], {}, pending);
-  const run = await deepsecRun(h);
-  // Only deepsec's own config, matchers and summary ride the spec: its package and lockfile stay in the PR.
-  expect(JSON.parse((await specOf(h, run)).spec.setup_files ?? "{}")).toEqual({ ".deepsec/deepsec.config.ts": "export default {};\n", ".deepsec/data/api/INFO.md": "# api\n" });
-  expect(setupCalls(await finishCheck(h, run, { findings: [], setup: SETUP_FILES }))).toEqual([]);
-  expect(await rows(h, `select 1 from ${T}.setups`)).toEqual([]);
-});
-
 test("the page shows each watched repo's open pull requests with the gate's verdict and their open findings", async () => {
   h = await fresh({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
   const [t] = await deliver(h, event("pull_request.opened", A, { author_kind: "owner" }));
@@ -431,5 +339,8 @@ test("the page shows each watched repo's open pull requests with the gate's verd
   expect(page.contents[0]).toMatchObject({ uri: "ui://code-review/page", mimeType: "text/html;profile=mcp-app" });
   expect(page.contents[0]?.text).toContain("/*kit:css*/");
   expect(page.contents[0]?.text).toContain("/*kit:js*/");
+  // Its script parses: a syntax error would leave the owner a blank page.
+  const script = /\/\*kit:js\*\/([\s\S]*?)<\/script>/.exec(page.contents[0]!.text)![1]!;
+  expect(() => new Function(script)).not.toThrow();
 });
 

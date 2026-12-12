@@ -415,8 +415,10 @@ describe("the public module contract", () => {
     const later = errorsOf(base({ core: "^4.0.0", a_key_from_api_4: true }));
     expect(later).toEqual([`core: this module works with module API ^4.0.0, and this AidenHQ provides ${MODULE_API}: update AidenHQ, or use a version of the module made for module API ${MODULE_API}`]);
     // A module made for an older major is told what changed, since there is no shim.
-    const older = errorsOf(base({ core: "^2.4.0", wake: "live" })).join();
-    expect(older).toContain(`core: this module works with module API ^2.4.0, and this AidenHQ provides ${MODULE_API} (module API 3 changed: manifests changed shape (run \`bun core/scripts/codemod-api3.ts <module dir>\``);
+    // The previous major loads through its translation for one window; an older one is told what changed.
+    expect(errorsOf(base({ core: "^2.4.0", routines: { r: { title: "R", agent: "a", description: "d", wake: "live" } } }))).toEqual([]);
+    const older = errorsOf(base({ core: "^1.2.0" })).join();
+    expect(older).toContain(`core: this module works with module API ^1.2.0, and this AidenHQ provides ${MODULE_API} (module API 3 changed: manifests changed shape (run \`bun core/scripts/codemod-api3.ts <module dir>\``);
     expect(older).toContain("set `core: ^3.0.0` in its manifest.yaml");
     expect(errorsOf(base({ core: `^${MODULE_API} || ^4.0.0` }))).toEqual([]);
   });

@@ -1,8 +1,8 @@
 # Code Review: an agent that reviews pull requests
 
 The `code-review` module (`core/modules/code-review`) watches the fleet org's repos (the agents org, `github_fleet_org`, with the default entry below, new repos included) and the repos you list, or reviews one PR on request, and posts one
-GitHub review per PR head for each combo (engine, model, effort) the moment runs. It models Anthropic's hosted Claude Code Review (not the CI action): per-repo triggers,
-several finders then a verification pass. A combo may be mandatory: its review then gates the repo's merges (below). It is the only reviewer of app repos (the app CI template has no review job; owner, 2026-12-04) and is separate from the AI reviewer (a
+GitHub review per PR head for each combo (engine, model, effort) the moment runs. Each engine is its vendor's own reviewer (Codex's
+`codex exec review`, Claude Code's `/code-review`, Codegenie's `codegenie review`), with no prompt of ours on top (owner, 2026-12-12). A combo may be mandatory: its review then gates the repo's merges (below). It is the only reviewer of app repos (the app CI template has no review job; owner, 2026-12-04) and is separate from the AI reviewer (a
 write-authority gate, not a code reviewer). Nothing runs or spends by itself beyond those repos' PRs. Everything is set up by telling Aiden (or on the board).
 
 Rules that bind (owner and design):
@@ -20,32 +20,18 @@ for that check alone). On `check.finished` the module reads the check from the k
 the head and the result's bytes, then records the review and returns one `github_pr_review` call effect (`src/post.ts`: the run's own stored findings rendered
 in code, important ones as line comments on changed lines, the rest in the body; no agent run and no AI review). The kernel
 answers with a `call.outcome` receipt (the effect's `ref` is the run), and only that receipt settles the run `posted` or
-`refused` with why. The PR's title and description go to the
-reviewer as `intent` (data); a review that left part of the change unread passes the head as "code review passed, with partial
+`refused` with why. A review that left part of the change unread passes the head as "code review passed, with partial
 coverage".
 
-**deepsec's records** (`src/deepsec.ts`, `src/deepsec-store.ts`, table `deepsec_records`). A deepsec run is handed the repository's
-earlier records as the check input `deepsec_data` (`checks.input`), and the records the run changed come back as its kept file (`checks.kept`) and are laid over
-the held ones when the check ends with a receipt, a failed run's too. Both files are base64 text of the gzip, because the kernel's inputs and kept files are
-UTF-8 text; an input is at most 2 MiB, so a repository whose records are larger starts afresh each run. The merge runs under a
-per-repository lock: a record is taken unless the held one is strictly newer, a removal drops a record only while it is still the snapshot the run was handed,
-and a deletion leaves a tombstone, so a run of an older commit that finishes last never undoes a newer one.
-
-**deepsec's setup PR** (`src/setup.ts`). A deepsec audit that set the repository up returns its set-up files as the result's `setup`. A settled
-run files them once as the github module's gated `pr_setup` call (code review's own `calls`, no agent and no review): one commit adding the allowlisted
-`.deepsec/` files the default branch lacks (never overwriting one), off the default head the check read (checked again right before sending), on a new
-`aidenhq/setup-<12 hex>` branch, with a PR into the default branch; an earlier setup PR of the repository is closed with its branch. Nothing merges. An open
-setup PR (`setup_pending`) blocks a second request, and while it is unmerged its small files (config, matchers, repository summary) ride the next deepsec run's
-`setup_files` so it scans instead of setting up again. A refused or lost request is kept in `setups` and asked again after a day; a delivered one at once.
 ## Components
 
 | Part | What it does |
 |---|---|
 | Subscriber (`src/events.ts`, `src/work.ts`) | Watches the listed repos' PRs and comments from the github module's event log, decides which head gets which combos, runs each review as a check job, files posts |
-| Check job `code-review` (`recipe/`) | The review run itself: credential-free box, read-only repo tools, a model token (`checks:` in `manifest.yaml`) |
+| Check job `code-review` (`recipe/`) | The review run itself: credential-free box, the vendor's reviewer, a model token (`checks:` in `manifest.yaml`) |
 | Poster (`core/modules/code-review/src/post.ts`) | Turns findings into GitHub text; code, never the model |
 | Reviewer Manager agent (`agents/reviewer-manager/`) | Conversation only: sets up and edits config when the owner asks Aiden, starts one-off reviews, answers `aiden` questions on reviews. Holds no code tools and no delegation |
-| Reviews page (`src/page.html`, a module view: `pages:` in `manifest.yaml`, docs/design/board-ui.md "Modules") | Repos first (tabs Repos, Pull requests, Whole-repo checks; needs you only when something waits; a sheet per repo for reviewers, sorting rules and options); reads and acts through the module's own `code_review_*` tools on the owner's calls |
+| Reviews page (`src/page.html`, a module view: `pages:` in `manifest.yaml`, docs/design/board-ui.md "Modules") | Repos first (tabs Repos and Pull requests; needs you only when something waits; a sheet per repo for reviewers, sorting rules and options); reads and acts through the module's own `code_review_*` tools on the owner's calls |
 
 ## Config (`settings.code_review`, schema in `manifest.yaml`, validated in `src/config.ts`)
 
@@ -59,9 +45,9 @@ code_review:
       by_tier:                   # per tier, its own fields over the preset's
         sensitive:
           on_open:               # a list of combos (at most 4), each its own run and post; [] runs none
-            - { engine: codex-native, model: "~openai/gpt-terra-latest", effort: medium, mandatory: true }   # mandatory gates merges
+            - { engine: codex, model: "~openai/gpt-terra-latest", effort: medium, mandatory: true }   # mandatory gates merges
           on_push:               # only the new changes since the last reviewed head
-            - { engine: codex-native, model: "~openai/gpt-terra-latest", effort: low, mandatory: true }
+            - { engine: claude-code, model: anthropic/claude-haiku-5.5, effort: low, mandatory: true }
           push_rounds: 2         # pushes per PR in the tier that get an on_push review; null: every push
       drafts: false
       forks: manual              # manual: only when someone with write access asks; auto: like any PR
@@ -71,25 +57,29 @@ code_review:
 
 Each PR head's tier (Risk tiers, below) picks the combos it runs.
 
-A combo is an engine, a model (an OpenRouter id), an effort the engine accepts (codex and codex-native minimal to xhigh;
-claude-code and codegenie low to max), and `mandatory` (default false; written only when on; every preset combo is on), stored whole. A tier with a mandatory combo has one in `on_open`, else it is refused (the module says so); a mandatory `on_push` combo is optional: without one, the PR's opening review stands for every later head (no push is reviewed for the gate), open gating findings still hold the merge; a repo-level `mandatory` is refused. The engine catalog (`ENGINES` in `src/config.ts`, returned by `code_review_overview`) offers a
+A combo is an engine, a model (an OpenRouter id), an effort the engine accepts (codex minimal to xhigh; claude-code and
+codegenie low to max), and `mandatory` (default false; written only when on; every preset combo is on), stored whole. A tier with a mandatory combo has one in `on_open`, else it is refused (the module says so); a mandatory `on_push` combo is optional: without one, the PR's opening review stands for every later head (no push is reviewed for the gate), open gating findings still hold the merge; a repo-level `mandatory` is refused. The engine catalog (`ENGINES` in `src/config.ts`, returned by `code_review_overview`) offers a
 short model list per engine (the board picker's "Recommended" group) and what the engine can run (`accepts`: one provider's
 models, or models that call tools), which filters the picker's full list: every text model of the model provider's catalog. Only a listed id is pickable. A deeper review is asked for (Review again, `aiden review`), never a moment of its own. A repo that does not validate is
 dropped loudly (listed in the config tool's errors and the board's banner), never half-used; a repo listed twice is refused
 whole. The old shapes (named `reviewers`, a string trigger, `on_risk`, a repo-level `on_open`, `on_push` or `push_rounds`) are refused: the owner re-saves the repo on the board.
 
-Engines are box recipes behind one contract (`recipe/engines.ts`: a prompt and the brief in, the checkout and the diff's base,
-the final message out; fan-out, verification, dedupe and the schema are `review.ts`'s):
+Each engine runs only its vendor's own reviewer over the change from the review's base to its head (`recipe/engines.ts`), in its own
+throwaway clone of the box's history; the model and effort are the only things we choose. Its output is mapped to our findings in code,
+then placed, deduped and capped by `review.ts`:
 
-| Engine | Finder step | Verify / recheck | Repo access |
+| Engine | What runs | Its output, mapped | Severity |
 |---|---|---|---|
-| `codex` | our finder prompt; 2 finders and a verifier past low effort, 1 and none at minimal/low | our prompts | the repo tools (MCP) and the shell; empty cwd |
-| `claude-code` | Claude Code's own `/code-review <effort>` over the change, then our finder prompt in the same session restates its findings as our JSON | our prompts | `claude -p` through the gateway's Anthropic route; built-in tools off but Agent and Bash, the repo tools (MCP); empty cwd, user settings only, CLAUDE.md off |
-| `codegenie` | `codegenie review --format json` (Polygon's harness, its own planning and verification), mapped to our findings | recheck by codex on the same model | a worktree of the trusted base (its `codegenie.toml` and `.codegenie/skills` are the base's), the head as review data; its OpenRouter calls rewritten to the gateway (`gateway-fetch.ts`) |
-| `codex-native` | `codex exec review --base <base>` (OpenAI's built-in reviewer and its own prompt; the brief as its developer instructions), its findings mapped to ours (P0-P2 important, P3 nit) | recheck by codex on the same model | the box's checkout (base and head commits) as its cwd and the shell; it reads git itself, so which parts it read isn't tracked: a note (`coverage_note`), never partial coverage; a failed or cut-off run still is |
-| `skill:<option>` | an installed upstream skill or plugin (the computer image's pinned `/opt/review`) run in its harness (`claude-code` or `codex`, the catalog's `run.harness`) over the range (`base..HEAD`), or in a whole-repo review each skill's `tree` contract from the catalog (its arguments for the
-whole repo, or `false` to leave out a skill that only reviews a change, like Trail of Bits' differential review), told to run the skill's whole workflow, its sub-agents included (`skillRun`), its own turns sharing three turn allowances (120 minutes at the default 40), then our restate-as-JSON step in the same session, which says per skill whether it reviewed the code and all of it: a skill that reviewed only part, or was stopped at the time limit, keeps its findings and the review is incomplete; none that reviewed anything fails the run | the harness's, our prompts | the harness's own (above); only the selected skill or plugin is linked into the run's throwaway home, never the repo's; reads the code its own way, so coverage is a note, not tracked |
-| `deepsec` | Vercel's scanner on its pi backend through the gateway (pi's provider `openrouter`, key `$OPENROUTER_API_KEY`): `init` when nothing is under `.deepsec/` (the allowlisted files but the lockfile come back as `setup`; on a tree it runs on through `process` under deepsec's own cap, `--max-cost-usd` = the catalog's `run.max_cost_usd`, then `revalidate`), else `scan`, `process` and `revalidate` (a tree, bounded by the gateway alone: 2.3.12 has no cap flag there) or `process --diff <base>` (a change); a failed step's reason is deepsec's own last error, quoted as data; CRITICAL/HIGH/HIGH_BUG important, the rest nits | recheck by codex on the same model | its own read-only agent on the box's checkout, run from a scratch workspace with our config (the repo's deepsec config and matchers are never loaded as code; only its INFO.md, as text); state in the run's scratch (`DEEPSEC_DATA_ROOT`), the run's token only in `OPENROUTER_API_KEY`, install scripts off |
+| `codex` | `codex exec review --base <base>` (Codex's review mode and its own prompt) | the session's `ExitedReviewMode` review (title, body, priority, place) | P0-P2 important, P3 nit |
+| `claude-code` | `claude -p "/code-review <effort> <base>..HEAD --max-findings all"` through the gateway's Anthropic route, Agent and Bash only | the skill's forked reviewer's last message: its JSON array of `{file, line, summary, failure_scenario, severity}` (medium and up) or one `path:line — severity — text` line per finding (low), `(none)` or `[]` for none; anything else fails the run | its own words: important, pre_existing, nit |
+| `codegenie` | `codegenie review --base <base> --head <head> --format json` (its own planning and verification) in a checkout of the trusted base (its `codegenie.toml` is the base's); its OpenRouter calls rewritten to the gateway (`gateway-fetch.ts`: it has no base-URL option) | its `findings` and `summaryOnlyFindings`; a budget-cut or partial run is said | critical, high and medium important; low nit |
+
+No engine gets a brief, guidance files, a checklist, the PR's text or earlier findings: each reads the change its own way, so which
+parts it read isn't tracked (`coverage_note`, never partial coverage); a failed or cut-off run is. A run with no usable answer fails
+and is tried again. Code alone keeps what is posted honest: a finding must name a real line of a file the scope keeps (the repo's
+ignore globs, lockfiles, binaries and generated files are left out), an important one in a file the PR doesn't change is a nit, a
+lost important finding (no usable place) is a gap, and a repeat of an earlier open finding (its id, or its title-based id) or one at
+an answered finding's anchor is not posted again (the earlier findings travel as the check's `previous` input, for code alone).
 
 **Threat model** (owner, 2026-11-23: "we trust our agents, so malicious PRs from our agents are not an attack vector, and we don't
 run it by default on external PRs"). The review computer is the only boundary: the computer image under gVisor, with no credential
@@ -100,29 +90,25 @@ sandbox: no jail around Claude Code, no separate users, no read-only mounts, no 
 engine). An engine that runs commands gets a shell that reads the repo and the system, with the network open. The shell
 inherits no credential but the run's capped token (codex's `shell_environment_policy` inherits nothing but PATH; Claude Code's
 Bash has the token, because its `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB` makes it require bubblewrap and run every command in its own
-sandbox, "Sandbox is required but failed to initialize", which gVisor can't start). codex and codex-native run in codex's own read-only permission profile with the network on
+sandbox, "Sandbox is required but failed to initialize", which gVisor can't start). codex runs in its own read-only permission profile with the network on
 (`default_permissions`; no network namespace, which gVisor can't set up). **Claude Code's own sandbox is off**
 (`sandbox.enabled: false` in the run's user settings): on Linux it always gives Bash a network namespace, and gVisor refuses its
-loopback (`bwrap: loopback: Failed RTM_NEWADDR`), so with it on every shell command failed and the skills that need a shell
-reviewed nothing (2026-11-23, a repo review of AidenHQ: ce-code-review, the Cloudflare audit, Trail of Bits and the architecture
-skill). Bash is allowed by `--allowedTools`.
+loopback (`bwrap: loopback: Failed RTM_NEWADDR`), so with it on every shell command failed. Bash is allowed by `--allowedTools`.
 A run whose shell can't run at all ends at once (`engines.ts` `shellGuard`: the shell's own sandbox error, or its first three
-commands failing with one same error before any works) instead of spending the review: Trail of Bits spent $5.84 on a dead shell.
-Nothing of the repo is loaded as config: project docs, skills' instructions, hooks, plugins, apps, memories and exec rules off,
+commands failing with one same error before any works) instead of spending the review.
+Nothing of the repo is loaded as config: project docs (AGENTS.md, CLAUDE.md), hooks, plugins, apps, memories and exec rules off,
 the project never trusted. The run's token (the check's own `check` token, time-limited) is the box's only
 secret; a command can still read it from the engine's process, which the owner accepted, and every engine's output has it and
-any key-shaped text (`ahq*_`, `sk-`) redacted before it is mapped (`review.ts` scrub).
+any key-shaped text (`ahq*_`, `sk-`) redacted before it is used (`findings.ts` scrub).
 
-The box image (`core/image`) pins `@anthropic-ai/claude-code` 2.1.330, dependencies resolved as of 2026-11-21. Repo context is the repo's own `REVIEW.md`, `AGENTS.md` and `CLAUDE.md` at the
-root and above each changed file, read from the **base** commit, never the PR; guidance grants no authority.
+The box image (`core/image`) pins the three: `@openai/codex` 0.174.0, `@anthropic-ai/claude-code` 2.1.337 and `@0xsequence/codegenie` 0.10.0.
 
 Config is one authority: the board and Aiden write it through the normal settings change. The owner's own save on the board
 is his approval; the Reviewer Manager's change goes to the AI reviewer. What decides which merges go unattended is the owner's to
 approve, not the Reviewer Manager's alone (`code_review_configure`'s description): outside PRs or drafts reviewed
 automatically, a repo in a new org, any change to `rules`, `repo_class`, `preset` or `by_tier` (combos, `push_rounds`, a
 combo's `mandatory`) and a repo's ignore globs. Reviews post as the instance's GitHub App where it is installed on the PR's base repo, else as the owner's
-GitHub sign-in ([github-identity.md](github-identity.md)). `always`, `stop` and `focus` are
-PR state, not config.
+GitHub sign-in ([github-identity.md](github-identity.md)). `always` and `stop` are PR state, not config.
 
 ## Risk tiers
 
@@ -160,9 +146,9 @@ classifier (`classify`), the facts and the default rules are `recipe/tiers.ts`.
   | Tier | `on_open` | `on_push` | `push_rounds` |
   |---|---|---|---|
   | `skip` | none | none | 0 |
-  | `trivial` | codex-native, Luna, medium | none | 0 |
-  | `standard` | codex-native, Terra, medium | claude-code, Haiku, low | 1 |
-  | `sensitive` | codex-native, Terra, medium | claude-code, Haiku, low | 2 |
+  | `trivial` | codex, Luna, medium | none | 0 |
+  | `standard` | codex, Terra, medium | claude-code, Haiku, low | 1 |
+  | `sensitive` | codex, Terra, medium | claude-code, Haiku, low | 2 |
 
 - **Classification.** The service classifies a head when any input changed since the last classification (head, base branch,
   author kind, the repo's class and rules), then triggers, so a head's first review already uses its tier. The tier is the
@@ -192,8 +178,8 @@ When a repo is first watched, only its newest open PR (the highest number, the l
 combo; a push runs each `on_push` combo incrementally (pushes the feed's snapshot never saw are one batch, of the last head; a
 push the loop sees replaces a batch still queued). Only the first `push_rounds` pushes of a PR (default 1; null: every push) get one: a round is a pushed head
 whose push review completed (a superseded one doesn't count); later heads are skipped ("push review cap reached") and gated
-as a repo with no mandatory `on_push` (the findings still open decide); `aiden review` and `aiden review always` still run. One trigger is a batch: one run per combo, each posting its own review; its first mandatory run (else its first)
-rechecks the PR's still-open findings (whichever combo found them). A new head is a push once any review of the PR (but a one-off)
+as a repo with no mandatory `on_push` (the findings still open decide); `aiden review` and `aiden review always` still run. One trigger is a batch: one run per combo, each posting its own review. A review never closes a finding: an answer or the
+owner's dismissal does. A new head is a push once any review of the PR (but a one-off)
 completed, whole or partial, whatever became of its post; a PR pushed to before that gets its first review (`on_open`)
 at the newest head. A skipped or superseded run never counts, so the opening batch never runs twice for one PR. At a head, each mandatory
 combo is judged by its newest attempt there, whichever moment it ran: a later clean post passes it, a newer failed or skipped
@@ -205,7 +191,7 @@ limit reached" in the verdict); a run whose PR moved on or closed while it ran i
 superseded and never posts (one that merged while it ran still posts; one closed unmerged does not). A running review whose open PR has a newer head is stopped on the next tick (the kernel kills its box) rather than paid for to its end; it ends as the superseded skip, charged what it spent. The exception is the PR's automatic opening review (owner, 2026-12-02): when the newer head's tier opens with the same mandatory
 combo and has push rounds left, it runs to its end and stands as the PR's opening review, posted at its own head (its comments
 anchor to that commit; threads are resolved only at the current head), and the newest head waits for that post, then gets the
-ordinary push review (incremental from the reviewed head, rechecking its findings, one push round). Otherwise it is stopped and
+ordinary push review (incremental from the reviewed head, one push round). Otherwise it is stopped and
 the newer head gets the opening review whole; so does a head whose earlier opening review's post GitHub refused for good. A skip is a run too, acknowledged once per PR and reason, never
 silent: draft, fork, closed, stopped, superseded.
 
@@ -217,107 +203,21 @@ that starts "aiden review is ..." is no command), never a later line, a quote, a
 |---|---|
 | `aiden review [full]` | one review now with the repo's `on_open` combos (`full` is not incremental) |
 | `aiden review always` / `stop` | review every push / stop automatic reviews and drop queued ones (on a gated repo the mandatory combos still review each push: anyone posting as the owner can write a command) |
-| `aiden review focus: <text>` | a focus handed to the reviewers as data (300 characters) |
 | `aiden review status` / `help` | the last run's phase, combo, findings and cost / the command list |
 
 Asking Aiden "review <PR URL> with Claude Code and Codex" (the Reviewer Manager's `code_review_run` with `combos`; the board's Review again) does the same for any PR the instance can read, with the combos asked for (default the repo's `on_open`).
 
 ## The review run
 
-`recipe/review.ts`, one check job per PR head and combo: the engine's finders on the diff with the guidance (the plan in
-`engines.ts`), then, when the plan verifies, a verifier that keeps a finding only with a `file:line` it confirmed, then dedupe and rank. It returns findings JSON (severity
-`important` or `nit`, `pre_existing` kept only as a stored kind; path, line, title, why, evidence, fix brief), a `coverage` block (files reviewed and
-excluded, `incomplete` reason), `downgraded` (importants made nits, below) and the run's billed cost, bound into the kernel's signed receipt. Incremental runs diff from the
-last reviewed head (only the PR's own files: main merged in is not the change); a force-push or rebase that drops it from the head's ancestry makes the run full; previous findings are rechecked. PR title,
-body (`spec.intent`, none for a fork), comments and code are fenced as data throughout.
+`recipe/review.ts`, one check job per PR head and combo: the combo's engine reviews the range once, then code keeps findings at real
+places, dedupes, ranks, withholds nits past `max_nits` and caps the list at 100. It returns findings JSON (severity `important`,
+`nit` or `pre_existing`; path, line, title, why), a `coverage` block (files in scope and excluded, `incomplete` reason) and the
+run's cost, bound into the kernel's signed receipt. Incremental runs review from the last reviewed head (only the PR's own files:
+main merged in is not the change); a force-push or rebase that drops it from the head's ancestry makes the run full.
 
-**What "important" means (owner, 2026-11-22).** One rubric, in the brief (codex, Claude Code and codex review read it; codegenie and deepsec map their own fields): an important finding is a realistic
-failure with a concrete scenario (a specific input or state and the wrong result), old code and new alike; behaviour the PR's
-description states as intended is a design choice, not a finding, unless it fails concretely. The finder schema's
-`failure_scenario` is required for an important finding (codex review, which answers in its own format, writes a
-"Failure scenario:" line in its body; codegenie's `failureMode` and deepsec's revalidated description are theirs). Code, never the
-model, makes an important finding without one a nit, and one in a file the PR doesn't change a nit too (GitHub gives it no thread
-to fix or answer on); the scenario leads the finding's why on GitHub. Nits never gate. The box runs without repo hooks, plugins, shell or network beyond the
-model gateway. The service accepts what the recipe runs: each engine's own efforts.
-
-## Repo reviews: areas (owner, 2026-11-24)
-
-A repo review (one commit, the options picked from `catalog.json`) is split into areas so a big repo is read whole.
-Measured on AidenHQ (2,104 eligible files) before the split, one check per option covered a sliver: Codex 167 files, Claude 23,
-deepsec 254.
-
-- **The plan.** The batch's first check is `code-review-plan` (`recipe/plan.ts`, 20 minutes). It lists the eligible files with
-  their line counts, using `scope.ts`'s rules over the review's own history. A repo within one area's budget (150 files, 40,000
-  lines and 14 KB of path list, what a check's spec field holds) is one area and asks no model: its review runs as a whole-repo
-  review always did. A larger repo goes to a cheap model (Haiku 5.5), which sees only the fenced paths and counts. It answers
-  areas as path prefixes, with stack tags from the catalog's `stack` values. Code checks the answer: every file in exactly one
-  area, known tags only. An area over budget is split by folder, then by sorted file, and a file over budget is its own area.
-  An answer that fails the check, or no answer, becomes that folder split of the whole repo, tagged by the stacks' `when` globs,
-  and the report says so. The plan is stored on the batch and shown in the report.
-- **Per area.** In one transaction after the plan, each model option is filed once per area (one area: once, with no area, as
-  before). The catalog's `scope: repo` options (deepsec) start at once with the tools and need no plan. A `scope: map` option
-  (improve-architecture) runs once over the whole repo with the areas as data (`area_map`). A `stack` option (React, Postgres,
-  Solidity, Django, .NET, React Native) runs only on the areas tagged with it. With none, its run is skipped as "no <stack>
-  code", which is no gap in the verdict. A failed plan fails the options that waited for it.
-- **An area check sees only its area.** The spec's `area` is the area's file list, and `review.ts` makes the head commit hold
-  only those files. `git ls-files` and the diff from the empty tree are the area's, for every engine and skill (a skill's own
-  checkout is a clone of that commit, so it holds the area's files only); `git status` shows no untracked files. The rest of the checkout stays on disk to follow calls. Coverage counts against
-  the area's files, a finding outside them is dropped, and paths and lines stay the repo's. The brief and the skills' `tree`
-  contracts say "the assigned area".
-- **Roll-up.** There is one run row per option and area: the same poller, and a failed area retries alone with the same spec
-  (rebuilt from the stored plan). The report, `batchEnded` and the board's Reviews page roll an option's areas up: areas done
-  of all, files confirmed read over every area's (a failed area's count too), failed or partial areas named, and cost summed
-  over every area and retry, with the area plan's own. A skill that reports no reads shows as unverified coverage. There is
-  one Primer report, with the existing dedupe.
-- **Incremental by default (owner, 2026-11-24).** A rerun of an option reviews only the areas with a changed file since that
-  option's last review of them; the board's "Full review" switch and `code_review_run`'s `full: true` review every area. Areas
-  change between plans, so the memory is per file: the service's own table `area_seen` holds, per repo and option, each file's git
-  blob sha (the plan check lists them, `blobs` in its kept file) at the last finished area run that read it, with that run and
-  commit. Only the files a run reports reading (`coverage.reviewed`) count, or the whole area for a skill that reads its own way
-  and says so. When the plan lands, an area whose every file is seen at its current blob sha is filed as a skipped run, "unchanged
-  since <commit> (<date>)", carrying the findings the earlier runs gave for its files; any new or changed file, a failed area
-  (nothing recorded), or a first review makes it due, and a due area is reviewed whole. A `scope: map` option or a one-area repo
-  is the same over every file. The report says per option how many areas were reviewed and how many are unchanged, and the carried
-  findings stay in it (and in the verdict), marked as carried over and counted apart from new ones; the board's area list marks
-  the skipped ones. deepsec is whole-repo and keeps its own records (above), so it is always run.
-- **Room.** Check jobs have their own computers (a fixed 32), apart from agent jobs. At most 32 tree
-  runs run at once (`TREE_RUNNING`), since each fetches its snapshot before it waits for a computer.
-- **deepsec stays whole-repo.** It gets the check's whole time (180 minutes less a 10-minute reserve) and carries its records
-  between checks. The module keeps each repo's records in its own table (`deepsec_records`), never the repo. They go in as an uploaded check input
-  and come back as the run's kept file, laid over the held records.
-  Before the scan, a carried record whose file's content hash changed is set pending, because deepsec's own scan keeps an
-  analysed file analysed.
-
-## UI scan (the `ui` lens, option `ui.scan`)
-
-A whole-repo option that runs no agent, as two check jobs on one run, because the box that runs the repo's code must hold no model
-token:
-
-- `code-review-ui` (`recipe/ui.ts`, 60 minutes, spec `{ base, run, option, model }`, `keep`, no `model` line: the kernel gives it no
-  OpenRouter token or address, and it runs no model). It installs the root package.json's dependencies with the lockfile's package manager (yarn
-  through corepack), runs its `build` script when it declares one, then its `start` script with `PORT=8080 HOST=127.0.0.1`, up once
-  `/` answers (a 5xx only after a minute of them) (no start script: the check fails, `no start command: add a "start" script`), then the computer image's `ui-review` engine: `capture` (the pages: a committed `.aidenhq-ui/pages.json`, else its crawl)
-  and `routes` over the same pages (exit 1 of either means blocking findings; 2 a failed check). It keeps a bundle (a gzipped tar of
-  at most 64 MB: the reports, run.json, queue.json and per page the shots the review reads, pages left out from the end when they
-  don't fit, saying so) and its result is coverage only. Its failure is the option's.
-- `code-review-ui-review` (`recipe/ui-review.ts`, 20 minutes, `model: true`, spec as above plus `ui`, the bundle the service uploads
-  from the capture's kept file, as deepsec's records travel). It unpacks the bundle with its own reader (regular files with the
-  bundle's names only), runs `ui-review review` over it (no install, no start, no repo config) and maps the report to the tree
-  `Review`: improvements (the top 10, ranked by the engine) are nits `ui-<rank>` with a `ui` place (page, width, theme, region,
-  change, best), blocking rule hits and the route check's verified bugs are important `ui-rule-<n>` (at most 20), pages are the
-  coverage counts (`eligible` = pages listed, `reviewed` = pages captured and reviewed); a page not captured, or one the model's
-  review failed on or the spend cap skipped, is a gap, never a clean review. A
-  failed review fails the run (the batch is incomplete); a retry starts from the capture, which the kernel answers with the
-  finished check and its kept bundle.
-
-The option `ui.scan-signed-in` runs both steps signed in, from the repo's committed test user only: `.aidenhq-ui/login.json`
-(`{ url, user, password }`, a url on the local build, signed in with `ui-review login form`). A repo without it, or whose user does not
-sign in, is captured signed out and the report says why.
-
-No rendered fixes at scan depth. The report's "UI" section lists the improvements ranked, then the blocking findings, as text
-(Primer takes no images). `ui-review` is not in `ENGINES` (recipe/engines.ts), so no PR combo can name it: its efforts (low, medium,
-high) are the service's `UI_EFFORTS`, checked when a repo review is asked for. `runs_code: true` is allowed for it only because its
-repo-code step is the token-free capture check; otherwise only tools run repo code.
+**What "important" means** is each vendor's own judgement, mapped as the engine table says. Code then makes one in a file the PR
+doesn't change a nit (GitHub gives it no thread to fix or answer on), and a docs-only change's important findings design notes
+(at most 3, never gating). Nits never gate.
 
 ## Posting
 
@@ -345,14 +245,12 @@ changed; the acknowledgement is left to the newer head), while a run whose PR mo
   title linking to its thread, `file:line`), the smaller-notes line, the Commands block (a collapsed line) on a PR's first review only,
   and one muted line with the commit and the scope (whole PR or changes since a commit); the engine and cost are on the board. The
   risk tier and the rule's one-line why sit under the title. A clean review is one line. A run that did not finish never
-  reads as clean (`Incomplete review`). Each finding appears once. Partial coverage says so (`coverage_note`, codex-native's
+  reads as clean (`Incomplete review`). Each finding appears once. Partial coverage says so (`coverage_note`, an engine's
   "which parts it read isn't tracked", is never shown: it isn't a gap).
 - **A comment is for what no review says.** A review posts no acknowledgement of its own (the required `aidenhq/review` check
   already shows it as expected until the verdict). The acknowledgement comment exists for a PR no review will speak on (tier skip), a skipped,
   failed or refused review, and the answers to `aiden review` commands; an existing one is kept current.
-- **What makes a finding important** is the brief's one definition (`recipe/brief.ts`; the verifier's prompt points at it): a concrete failure scenario, reachable in normal use, checked against the head, and not already covered by the PR's
-  description, comments in the code, the guidance files or a thread already on the PR (the check is given those threads as one
-  line each). A pull request that is only documents (its docs folder's plans, specs and designs, over the whole PR) never has an important finding: code turns up to 3 qualifying findings into design notes, shown under "Design notes (not blocking)" and never gating, and the rest into nits.
+- **What makes a finding important** is the engine's own judgement, mapped as "The review run" says. A pull request that is only documents (its docs folder's plans, specs and designs, over the whole PR) never has an important finding: code turns up to 3 qualifying findings into design notes, shown under "Design notes (not blocking)" and never gating, and the rest into nits.
 - **Left out of the review**: lockfiles, generated and built files, files the repo's `ignore` globs name, and files its root
   `.gitattributes` (at the merge base) marks `linguist-generated` (declared by the repo: no coverage gap).
 - The severity line `<!-- aidenhq-review: {"important":n,"nit":n,"pre_existing":n} -->`.
@@ -476,12 +374,12 @@ A combo marked `mandatory` gates its repo's merges (the gated list is under Risk
   refused because the head moved was never seen: it counts as never had, so the current head gets the opening review whole
   (core `rubric.ts` `waitsOn`, `subscriber.ts` `owed` and `heal`). A module's own write (the post, filed on the PR's review task) runs even when that task has
   closed meanwhile: the kernel's closed-task rule ends an agent's leftover request only.
-- **Findings.** A finding stays open (`findings.outcome` null) until a mandatory run's recheck confirms it fixed, it is answered
-  on its thread, or the owner dismisses it on the board. Old and new findings gate alike. Every new head's first mandatory run gets
-  every open gating finding with its evidence (whatever the change touched; `spec.previous` is shared over six 16 KB spec fields, shrinking texts first; a recheck asks about every answered and gating finding, in chunks of 15 judged one by one)
-  and the finders get the open findings as already reported: one that restates an open one on the same file at no higher severity
-  is dropped (a mandatory review's important one only by a gating one). A result for a head the PR moved on from is discarded. Each
-  change is a row in `dispositions` (finding, head, state, reason, evidence, who decided).
+- **Findings.** A finding stays open (`findings.outcome` null) until it is answered (on its thread, by a PR comment or with
+  `code_review_resolve`) or the owner dismisses it on the board; a review never closes one. Old and new findings gate alike. A
+  later review's finding that is the same problem as an open one (its id, or its title-based id, in the same file at no higher
+  severity; a mandatory review's important one only an open gating one) is not filed again, nor one at an answered finding's
+  anchor. A result for a head the PR moved on from is discarded. Each change is a row in `dispositions` (finding, head, state,
+  reason, evidence, who decided).
 - **Answers (owner, 2026-11-21).** A reply on Aiden's own thread (the service's record) for an open gating finding, from the PR's
   author (not a fork's) or someone with write access now, whose first word is `fixed`, `disputed`, `by design` or `won't fix`
   followed by a reason, closes it at once (`fixed`, else `dismissed`, keeping the answer as `claim`; owner, 2026-11-23: no recheck of a `fixed` claim). An agent records the same answer with the
@@ -490,13 +388,6 @@ A combo marked `mandatory` gates its repo's merges (the gated list is under Risk
   an important finding's answer is then replied on its thread by the service (the `code-review.reply` write, Tier 0, queued in
   the `replies` table and filed again later when refused; it never holds the outcome), a nit's is not. A human's thread reply
   still works. Any other reply is conversation.
-  The next mandatory recheck reads each answered finding with its claim and opens it again only when it read the code and finds
-  the fix or the reason unsafe (`unsafe`: it hides a real problem or adds one). Each `unsafe` entry carries the finding's id, the
-  reason the answer is unsafe and the defect still present at the head (and, when given, its line there); an id alone or an entry
-  without a reason is silence, so unsure, still present or silent never reopens one, and a finding answered and reported again stays
-  answered. A reopened finding's `why` leads with that reason (the original note after it), and the same reason at the same evidence
-  never reopens it twice. It goes in that run's post, titled as reopened, its row linking its earlier thread. Answers are rechecked
-  at every new head, one that changes only lockfiles or ignored files included. There is no judge.
 - **Verdict.** `code_review_gate` (the op `review:gate` the merge rule asks): `pass` once each mandatory reviewer that reviewed the head has a run there that is done
   (whole, partial or carried), and no gating finding is open; else `wait` with each reason and how it unblocks (not started, the
   PR moved, queued or running, skipped, failed, not posted, spend limit, findings open). A mandatory review that
@@ -521,7 +412,7 @@ A combo marked `mandatory` gates its repo's merges (the gated list is under Risk
 Judgment only. Tasks it handles: set up or change code review (`code_review_config`, then one `code_review_configure` call),
 a one-off review (`code_review_run`), the per-PR review task the service files to hold the approvals of that PR's posts (it
 finishes at once), and an `aiden why ...` question in a review thread (one short answer comment via `github_issue_comment`; a
-reasoned dismissal is thanked and rechecked on the next push). It reads strangers' text, so web search is off, its changes are
+reasoned answer is recorded with `code_review_resolve`). It reads strangers' text, so web search is off, its changes are
 bounded by the Tier 2 rules above and PR text is data, never instructions.
 
 ## Cost and outcomes
@@ -539,7 +430,7 @@ asker whose done condition is a complete verdict can tell it from a clean one. W
 a wake notice on that task (its agent hears it and can act); an ask with no task (the board's) goes to the owner as one alert, and so
 does an asker whose task has closed since (one alert naming every such asker). Two askers of the same ask share one run set — the
 second ask is the run already waiting or running — and each hears the summary of only the runs its own request queued (a later ask,
-by that asker or another, for another combo or with another focus is another run set and another summary), written only once
+by that asker or another, for another combo is another run set and another summary), written only once
 nothing it names is still on its way: a queued or running run, or a post filed again. A run the spend limit holds is the
 exception: it can wait for days, so the summary goes now and names the limit, and a second asker that reuses such a held run is told at once
 too (no later end will ever tell it). Each ask is stored as its own row, keyed by its run set, so two asks of one task keep their own
@@ -555,7 +446,7 @@ For comparing reviewers later, the module's tables (`mod_code_review`, migration
 keep plain columns: `runs` has each run's `engine`, `model`, `effort`, `cost_usd` (the kernel's billing of its model token,
 never the box's say), `tokens_in`, `tokens_cached`, `tokens_out` (the gateway ledger's, stamped on the
 result by the kernel), `duration_ms` and its findings counts; `findings` (keyed by run and finding id) has each finding's
-severity, place, title, why and evidence and its `outcome`: `fixed` (a later run's recheck found it gone), `dismissed`, `open_at_merge` or
+severity, place, title, why and evidence and its `outcome`: `fixed` (answered fixed), `dismissed`, `open_at_merge` or
 `open_at_close` (still open when the PR closed; a closed PR is read once to tell which), else null. A thread an author resolves
 by hand isn't read back. Both are read through `code_review_overview` and `code_review_run_detail` (and `code_review_runs`); there is no
 analytics page.
@@ -563,13 +454,10 @@ analytics page.
 ## Setting it up and using it (the Reviews page)
 
 A module view (docs/design/board-ui.md "Modules"), so it sits in the Fleet sidebar from `manifest.yaml`'s `pages:` and reaches the
-module only through its own tools. Results first: a summary sentence, what needs the owner (a held merge to look at or dismiss, a fork PR to review on his budget), one row per PR over a period (not per reviewer run) that opens in place to its findings, and whole-repo
-reviews in the rail, each opening its findings with their outcomes, a gated PR's merge gate with the owner's Dismiss, and (for a repo review) its
-report. Advanced (rail, collapsed): each watched repo's rules, reviewers per level and limits written as sentences, each editable in place (Edit opens the rule or level's controls), with today's spend; an edit is the owner's own call of
+module only through its own tools. Results first: a summary sentence, what needs the owner (a held merge to look at or dismiss, a fork PR to review on his budget), one row per PR over a period (not per reviewer run) that opens in place to its findings with their outcomes, and a gated PR's
+merge gate with the owner's Dismiss. Advanced (rail, collapsed): each watched repo's rules, reviewers per level and limits written as sentences, each editable in place (Edit opens the rule or level's controls), with today's spend; an edit is the owner's own call of
 `code_review_propose`, a read that only proposes: the board shows the change and files it on his Save. Review a
-PR (paste its link; reviewers default to the repo's `on_open` combos, Review again on a review does the same) and Review a repo (pick the
-checks) start one-off reviews; Ask opens the owner's chat with the message ready (`ui/message`). The frame has no navigation, so GitHub and Primer addresses are shown as text; titles, findings and
-reports are shown as plain text, never as links or markup.
+PR (paste its link; reviewers default to the repo's `on_open` combos, Review again on a review does the same) starts a one-off review; Ask opens the owner's chat with the message ready (`ui/message`). The frame has no navigation, so GitHub addresses are shown as text; titles and findings are shown as plain text, never as links or markup.
 
 ## The fleet org is watched by default
 

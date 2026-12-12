@@ -820,19 +820,16 @@ test("the probe's models are code review's alone, each with its engine and the e
   const list = await configuredModels({
     review: async () => [
       { engine: "claude-code", model: "vendor/claude", route: "messages" },
-      { engine: "skill:acme", model: "vendor/skill", harness: "claude-code", route: "messages" },
       { engine: "codegenie", model: "vendor/genie", route: "chat/completions" },
       { engine: "codex", model: "vendor/claude", route: "responses" },
     ],
   });
-  // Agents' routes are proved by a real run; each target is also probed on the plain Responses route.
-  expect(list).toContainEqual({ model: "vendor/claude", provider: "openrouter", engine: "claude-code", route: "messages" });
-  expect(list).toContainEqual({ model: "vendor/claude", provider: "openrouter", route: "responses" });
-  expect(list).toContainEqual({ model: "vendor/skill", provider: "openrouter", engine: "skill:acme", route: "messages" });
-  expect(list).toContainEqual({ model: "vendor/skill", provider: "openrouter", route: "responses" });
-  expect(list).toContainEqual({ model: "vendor/genie", provider: "openrouter", engine: "codegenie", route: "chat/completions" });
-  expect(list).toContainEqual({ model: "vendor/genie", provider: "openrouter", route: "responses" });
-  expect(list).toContainEqual({ model: "vendor/claude", provider: "openrouter", engine: "codex", route: "responses" });
+  // Agents' routes are proved by a real run; each review target is probed on its engine's own route only.
+  expect(list).toEqual([
+    { model: "vendor/claude", provider: "openrouter", engine: "claude-code", route: "messages" },
+    { model: "vendor/genie", provider: "openrouter", engine: "codegenie", route: "chat/completions" },
+    { model: "vendor/claude", provider: "openrouter", engine: "codex", route: "responses" },
+  ]);
 });
 
 test("the busy count and the drain are the updater's alone: nothing running reads 0, and a drain pauses the kernel", async () => {

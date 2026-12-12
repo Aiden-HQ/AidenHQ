@@ -1,7 +1,7 @@
 // Code review's rows, read as the rubric's facts and written as reviews finish. Every function takes one transaction.
 import { createHash } from "node:crypto";
 import { text, type HostApi, isMap } from "@aidenhq/core-sdk";
-import { isComboEngine } from "../recipe/engine-types.ts";
+import { isEngine } from "../recipe/engine-types.ts";
 import { label, reviewsItself, storedTier, type Combo, type Entry, type Moment } from "./config.ts";
 import type { Facts, OpenFinding, Run } from "./rubric.ts";
 
@@ -21,7 +21,7 @@ export const runId = (r: Ref & { head: string; moment: Moment; kind: string }, c
 /** The run a row holds, or undefined for an engine this build does not know: that run is not current, so the head is owed its review again. */
 function runOf(r: Record<string, unknown>): Run | undefined {
   const engine = r.engine;
-  if (!isComboEngine(engine)) return undefined;
+  if (!isEngine(engine)) return undefined;
   const posted = r.posted === "pending" || r.posted === "posted" || r.posted === "refused" ? r.posted : null;
   const status = r.status === "queued" || r.status === "running" || r.status === "done" || r.status === "failed" || r.status === "skipped" ? r.status : "failed";
   return {
@@ -91,18 +91,17 @@ const finding = (v: unknown): Finding | undefined => {
 };
 
 /**
- * A finished review: the run is done and awaiting its post, its findings filed. A finding still open stays one row; one the
- * review itself saw fixed and reports again is a regression and opens again; one a person or agent answered stays closed and
- * the new report is filed under its other id (the review's report never re-files an answered finding it restated). A review
- * that did not finish (an engine failed, or important findings were withheld) fails, so it is tried again; only then does
- * nothing close.
+ * A finished review: the run is done and awaiting its post, its findings filed. A finding still open stays one row; one an
+ * earlier review saw fixed and reports again is a regression and opens again; one a person or agent answered stays closed and
+ * the new report is filed under its other id (the review's report never re-files an answered finding it repeated). A review
+ * that did not finish (important findings were withheld) fails, so it is tried again. A review never closes a finding.
  */
-export async function recordReview(tx: Tx, run: string, review: unknown, o: { closes: boolean; check?: string } = { closes: true }): Promise<{ filed: number; fixed: number }> {
+export async function recordReview(tx: Tx, run: string, review: unknown, check?: string): Promise<{ filed: number }> {
   const r = (await tx.query("select repo, number, status, check_id, mandatory from runs where id = $1 for update", [run])).rows[0];
   if (!r) throw new Error(`no review run ${run}`);
   // Only a run still waiting on this check records it: one already done, failed, superseded by a newer head, or queued again
   // with another check (its head came back) records nothing.
-  if (r.status !== "running" || (o.check !== undefined && r.check_id !== o.check)) return { filed: 0, fixed: 0 };
+  if (r.status !== "running" || (check !== undefined && r.check_id !== check)) return { filed: 0 };
   if (!isMap(review) || !Array.isArray(review.findings)) throw new Error("a review result has a findings list");
   const failed = Array.isArray(review.failed) ? review.failed.filter((x): x is string => typeof x === "string" && x.length > 0) : [];
   const lost = isMap(review.withheld) ? num(review.withheld.important) || 0 : 0;
@@ -110,7 +109,7 @@ export async function recordReview(tx: Tx, run: string, review: unknown, o: { cl
     const why = failed.length ? `the review did not finish: ${failed.join("; ")}` : `the review withheld ${lost} important finding${lost === 1 ? "" : "s"}: it did not finish`;
     await tx.query("update runs set status = 'failed', why = $2, review = $3, ended_at = now() where id = $1", [run, why.slice(0, 500), JSON.stringify(review)]);
     await markDue(tx, { repo: text(r.repo), number: num(r.number) });
-    return { filed: 0, fixed: 0 };
+    return { filed: 0 };
   }
   const at = { repo: text(r.repo), number: num(r.number) };
   const mandatory = r.mandatory === true;
@@ -133,11 +132,8 @@ export async function recordReview(tx: Tx, run: string, review: unknown, o: { cl
   // Partial coverage is said, never waited on (legacy): the next review of the PR reads it whole.
   const partial = isMap(review.coverage) && typeof review.coverage.incomplete === "string" && review.coverage.incomplete ? review.coverage.incomplete.slice(0, 500) : null;
   await tx.query("update runs set status = 'done', posted = 'pending', partial = $2, review = $3, ended_at = now() where id = $1", [run, partial, JSON.stringify(review)]);
-  const ids = Array.isArray(review.fixed) ? review.fixed.filter((x): x is string => typeof x === "string") : [];
-  // Only a mandatory recheck closes a finding by seeing it gone: an advisory review never lifts a blocker.
-  const closed = ids.length && mandatory && o.closes ? await tx.query("update findings set outcome = 'fixed', outcome_at = now(), outcome_reason = 'the review found it gone at the head', outcome_by = 'review' where repo = $1 and number = $2 and id = any($3) and outcome is null", [at.repo, at.number, ids]) : { rowCount: 0 };
   await markDue(tx, at);
-  return { filed, fixed: closed.rowCount };
+  return { filed };
 }
 
 /** A run that could not finish, with the reason the rubric shows; its PR is reconciled (a retry after its backoff). One already settled (a newer head superseded it)
