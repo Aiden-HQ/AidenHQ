@@ -261,6 +261,7 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
       return available;
     },
     available: () => available,
+    settings: async () => cfg.read(),
     config: applyOnce(applyConfig({
       config: cfg,
       exposure: expo,

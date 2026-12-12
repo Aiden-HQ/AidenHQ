@@ -9,6 +9,7 @@ import { recoverExposure, syncFirewall } from "./exposure.ts";
 import { GRAFANA_TOKEN_MS, ensureGrafanaToken } from "./grafana-token.ts";
 import { HOST_METRICS_MS } from "./host-metrics.ts";
 import { checkPhases } from "./overdue.ts";
+import { runningOf } from "./decide.ts";
 import { EXIT_RESTART, Restart, resume, unfinished, withSettled } from "./run.ts";
 import { Busy, withLock } from "./state.ts";
 import { wire } from "./wire.ts";
@@ -36,13 +37,21 @@ function carryOn(w: ReturnType<typeof wire>): () => Promise<void> {
         if (e instanceof Busy) throw e;
         console.error("updater: syncing the firewall at the start failed", e);
       });
-      // A move of the secrets out of the old encrypted vault folder that a settled update could not finish is finished now.
+      // A move of the secrets out of the old encrypted vault folder that a settled update could not finish is finished now (whatever
+      // the last run's outcome: no further update installs until it is).
       await withSettled(w.dir, w.store, async () => {
         const s = await w.store.read();
-        if (s?.phase !== "good" || !s.settled) return;
-        const line = await w.host.tidySecrets(() => w.host.dump(s.to));
+        const running = s ? runningOf(s) : null;
+        // Only on a database that is the running release's own: a hard failure waits for the installer's repair, and a failed
+        // reopen keeps the pre-upgrade dump of the release before it (the move's backup would replace it).
+        if (!running || (s?.phase !== "good" && s?.phase !== "failed")) return;
+        const line = await w.host.tidySecrets(() => w.host.dump(running));
         if (line) console.error(`updater: ${line}`);
-      }).catch((e: unknown) => console.error("updater: moving the secrets out of the old vault folder failed", e));
+      }).catch((e: unknown) => {
+        // Busy: another command holds the lock; the next pass tries the start's work again.
+        if (e instanceof Busy) throw e;
+        console.error("updater: moving the secrets out of the old vault folder failed", e);
+      });
     }
     done = true;
   };

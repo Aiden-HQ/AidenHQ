@@ -29,8 +29,13 @@ function pair(o: { applied?: Config[]; available?: Available | null; updateStart
   if (o.retries) fs.files.set(`${DIR}/retries.json`, JSON.stringify(o.retries));
   const store = fileStore(DIR, fs);
   let avail: Available | null = o.available === undefined ? { release: TARGET.release, kernel: TARGET.kernel, manifest_sha256: SHA, upgrade: "auto", notes: [], manifest: { release: TARGET.release } } : o.available;
+  // The updater judges the night: its clock and the owner's auto-update and timezone as last pushed.
+  const clock = { t: new Date("2026-12-07T03:00:00+04:00") };
+  const host = { auto: true };
   const api = createApi({
     store,
+    settings: async () => ({ auto_update: host.auto, timezone: "Asia/Dubai" }),
+    now: () => clock.t,
     verify: async (release) => {
       if (!release || release === TARGET.release) return { manifest: TARGET, sha256: SHA };
       if (release === avail?.release) return { manifest: { ...TARGET, release }, sha256: avail.manifest_sha256 };
@@ -51,7 +56,7 @@ function pair(o: { applied?: Config[]; available?: Available | null; updateStart
     if (method === "POST" && path === "/update") sent.push(body);
     return { status: res.status, body: await res.json() };
   });
-  return { client, store, api, sent, set: (a: Available | null) => void (avail = a) };
+  return { client, store, api, sent, clock, host, set: (a: Available | null) => void (avail = a) };
 }
 
 test("saving auto_update off through the revision API pushes the host config once", async () => {
@@ -73,7 +78,9 @@ function loop(p: ReturnType<typeof pair>, o: { deployed?: Deployed[]; auto?: boo
   const told: string[] = [];
   const reviewed: UpdateTarget[] = [];
   const seen = shared;
-  const clock = { t: new Date(o.now ?? "2026-12-07T03:00:00+04:00") };
+  const clock = p.clock;
+  if (o.now) clock.t = new Date(o.now);
+  p.host.auto = o.auto ?? true;
   const l = createUpdateLoop({
     client: p.client,
     review: async (t) => (reviewed.push(t), o.order?.push("review"), o.verdict === "reject" ? { decision: "reject", reason: "posts the vault" } : { decision: "approve", reason: "clean", ...(o.failOpen ? { failOpen: true } : {}) }),
@@ -94,9 +101,7 @@ function loop(p: ReturnType<typeof pair>, o: { deployed?: Deployed[]; auto?: boo
         : undefined),
       clear: async (sha) => void seen.delete(sha),
     },
-    autoUpdate: () => o.auto ?? true,
     platform: () => o.platform ?? false,
-    timezone: () => "Asia/Dubai",
     now: () => clock.t,
   });
   return { l, told, reviewed, clock };
@@ -279,17 +284,15 @@ test("over HTTP the kernel reaches the updater with its key, read per call; with
 test("auto-update turned off while the review runs: nothing is started", async () => {
   const started: string[] = [];
   const p = pair({ updateStarted: started });
-  let auto = true;
   const l = createUpdateLoop({
     client: p.client,
-    review: async () => ((auto = false), { decision: "approve", reason: "clean" }),
+    // The owner's auto-update off reaches the updater while the review runs.
+    review: async () => ((p.host.auto = false), { decision: "approve", reason: "clean" }),
     owner: { once: async () => {} },
     incidents: { raise: async () => {}, resolve: async () => true },
     rebooted: async () => undefined,
     deployed: async () => {},
     refusals: { has: async () => false, add: async () => {}, latest: async () => undefined },
-    autoUpdate: () => auto,
-    timezone: () => "Asia/Dubai",
     now: () => new Date("2026-12-07T03:00:00+04:00"),
   });
   await l.tick();

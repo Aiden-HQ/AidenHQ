@@ -64,6 +64,9 @@ export interface Host {
   /** Once a release keeps its secrets in the database: the old encrypted vault folder retired, its files moved out of the way.
    * A line when it did something, null when there was nothing to do. */
   tidySecrets(backup: () => Promise<void>): Promise<string | null>;
+  /** Why the last move out of the old vault folder is unfinished (it failed, or stopped part-way), or null once it completed or found
+   * nothing to move. */
+  secretsUnmoved(): string | null;
   /** The reclaim ladder's reserve rung for these releases (reclaim.ts), or its settle rung with `cache: false`: images only, as an
    * update's settle does. */
   prune(keep: CoreManifest[], o?: { cache?: boolean }): Promise<void>;
@@ -136,7 +139,7 @@ async function settle(host: Host, store: StateStore, s: UpdaterState): Promise<s
   try {
     tidied = await host.tidySecrets(() => host.dump(s.to));
   } catch (e) {
-    await incident(store, s, "secrets", `${r} is installed, but moving its secrets out of the old encrypted vault folder failed (${errText(e)}): it is tried again when the updater next starts.`);
+    await incident(store, s, "secrets", `${r} is installed, but moving its secrets out of the old encrypted vault folder failed (${errText(e)}): it is tried again when the updater next starts, and no further update installs until it succeeds.`);
   }
   if (tidied) {
     console.error(`updater: ${tidied}`);
@@ -397,6 +400,16 @@ export async function runUpgrade(host: Host, store: StateStore, target: CoreMani
   if (ran && target.min_from && compareCore(ran, target.min_from) < 0) throw new Refused(`${target.release} needs ${target.min_from} installed first`);
   if (force && from?.release !== target.release) throw new Refused(`force re-runs only the running release, not ${target.release}`);
   if (!force && from && (onDev || isDev(target.release) ? target.release === from.release : compareCore(target.release, from.release) <= 0)) throw new Refused(`${target.release} is not newer than the running ${from.release}`);
+  // An onward hop waits for the secrets' move out of the old encrypted vault folder: until a settle or the updater's start finishes
+  // it, the host stays here, so no host reaches a release that no longer makes the move with it unfinished.
+  // The installer may run with no updater service to have tried the move (a reinstall onto kept state): it makes it itself, under its
+  // lock, on a database that is the running release's own (a failed reopen keeps the pre-upgrade dump the move's backup would replace).
+  if (from && !force && o.origin === "install" && (cur?.phase === "good" || cur?.phase === "failed")) {
+    const line = await host.tidySecrets(() => host.dump(from)).catch((e: unknown) => (console.error(`updater: moving the secrets out of the old vault folder failed: ${errText(e)}`), null));
+    if (line) await host.ready(GATE_MS).catch(() => undefined);
+  }
+  const unmoved = from && !force ? host.secretsUnmoved() : null;
+  if (unmoved) throw new Refused(`the secrets are not yet moved out of the old encrypted vault folder (${unmoved}): ${target.release} installs once that move succeeds, which the updater tries again at every start (and the installer before its update)`);
   const now = o.now ?? (() => new Date());
   // Only the kernel's night filing is `nightly`; the root CLI and the installer are the owner's own runs, so their failures
   // never use up a nightly retry. An older kernel's request reads as the night's (the default), which is what holds it to the

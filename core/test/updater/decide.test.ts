@@ -1,7 +1,7 @@
 // The updater's pure decisions: one row per transition of the plan's state table, the resume table, the release choice,
 // the dump rule, preflight and the night window.
 import { describe, expect, test } from "bun:test";
-import { chooseRelease, compareCore, dumpDue, inNightWindow, next, preflight, resumeAction, settled, type StepResult, type UpdaterState } from "../../src/updater/index.ts";
+import { NIGHT_RETRIES, chooseRelease, compareCore, dumpDue, next, night, preflight, resumeAction, settled, type StepResult, type UpdaterState } from "../../src/updater/index.ts";
 import { manifest, state } from "./world.ts";
 
 const ok: StepResult = { ok: true };
@@ -59,4 +59,22 @@ describe("dumpDue, preflight, night", () => {
     expect(preflight({ free: 17e9, total: 100e9, missingImages: 2e9, dbBytes: 1e12, dumpDue: false })).toEqual({ ok: true });
   });
 
+  test("the night is due 02:00-05:00 in the owner's zone with auto-update on, and a release failed here only once its pull-only retry is due", () => {
+    const at = (iso: string) => new Date(iso);
+    const base: Parameters<typeof night>[0] = { auto: true, timezone: "Asia/Dubai", now: at("2026-12-06T23:30:00Z"), available: "core-2026.12.20", failed: null, retry: null };
+    const retry = (attempts: number, after: string) => ({ release: "core-2026.12.20", attempts, after });
+    const rows: [Partial<typeof base>, boolean, string][] = [
+      [{}, true, "the night window is open"],
+      [{ auto: false }, false, "automatic updates are off"],
+      [{ now: at("2026-12-07T01:00:00Z") }, false, "waiting for the night window"],
+      [{ timezone: "Not/AZone" }, false, "waiting for the night window"],
+      [{ timezone: "Not/AZone", now: at("2026-12-07T04:59:00Z") }, true, "the night window is open"],
+      [{ failed: "core-2026.12.20" }, false, "core-2026.12.20 waits for Update now: its last attempt here failed"],
+      [{ failed: "core-2026.12.20", retry: retry(1, "2026-12-07T00:00:00Z") }, false, "waiting for the retry backoff"],
+      [{ failed: "core-2026.12.20", retry: retry(NIGHT_RETRIES, "2026-12-06T00:00:00Z") }, false, `core-2026.12.20 failed at the image pull ${NIGHT_RETRIES} times: waiting for Update now`],
+      [{ failed: "core-2026.12.20", retry: retry(1, "2026-12-06T00:00:00Z") }, true, "the night window is open"],
+      [{ failed: "core-2026.12.13" }, true, "the night window is open"],
+    ];
+    for (const [o, due, why] of rows) expect(night({ ...base, ...o })).toEqual({ due, why, window: { from: 2, to: 5 }, timezone: o.timezone ?? "Asia/Dubai" });
+  });
 });

@@ -335,7 +335,7 @@ function VersionRow() {
       {status && available && (
         <Banner>
           {available.release} is available.{" "}
-          {status.auto ? `Once the reviewer approves it, it installs overnight between ${hour(status.window.from)} and ${hour(status.window.to)} (${status.timezone}).` : "Automatic updates are off: install it when you are ready."}
+          {status.auto ? `Once the reviewer approves it, it installs overnight${status.window ? ` between ${hour(status.window.from)} and ${hour(status.window.to)} (${status.timezone})` : ""}.` : "Automatic updates are off: install it when you are ready."}
         </Banner>
       )}
       <div className="st-rows">
