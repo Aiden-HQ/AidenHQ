@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { AgentNotice, recordNotice } from "../../events/index.ts";
-import { TaskId } from "../../kinds/index.ts";
+import { TaskId, OPEN_TASK } from "../../kinds/index.ts";
 import { notifyBrake, recentNotices } from "../../notify/index.ts";
 import { holds } from "../../policy/index.ts";
 import { annotateClosedTasks, ownerGate, subjectOf } from "../../work/index.ts";
@@ -45,7 +45,7 @@ export const NOTIFY_HANDLERS = {
       store.tx(async (tx) => {
         if (!(await holds(tx, refOf(a)))) throw stale();
         // Legacy's `task`: this task, or another open one assigned to the caller that the message is about.
-        const about = p.task === undefined ? a.task : (await tx.query("select id from core.tasks where workspace_id = $1 and number = $2 and assignee_agent_id = $3 and status not in ('done', 'cancelled')", [ws, p.task, a.agent])).rows[0]?.id;
+        const about = p.task === undefined ? a.task : (await tx.query(`select id from core.tasks where workspace_id = $1 and number = $2 and assignee_agent_id = $3 and ${OPEN_TASK()}`, [ws, p.task, a.agent])).rows[0]?.id;
         if (about === undefined) return { code: "not_your_task", why: `task #${p.task} is not an open task assigned to you: pass this task or one of yours that the message is about` };
         const task = TaskId.parse(about);
         // Fleet work tells the owner something now only when the owner alone can act on it (ownerGate, as for a question).

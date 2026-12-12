@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { taskIdentifier } from "../kinds/index.ts";
+import { taskIdentifier, OPEN_TASK } from "../kinds/index.ts";
 import type { Engine } from "../engine/index.ts";
 import { recordNotice } from "../events/index.ts";
 import { TaskId, UserId, WorkspaceId } from "../kinds/index.ts";
@@ -128,7 +128,7 @@ export async function postReport(store: Store, deps?: WorkDeps): Promise<string>
   await store.tx(async (tx) => {
     // The gate's row is locked first, the order a `task_block` on it takes (the task, then the event head); the report task is filed
     // next, as any task is (its number, then the event head); the gate closes last. So no other transaction meets these locks reversed.
-    const gate = (await tx.query("select t.id from cutover.obligations o join core.tasks t on t.workspace_id = o.workspace_id and t.id = o.task_id where o.workspace_id = $1 and o.key = $2 and t.status not in ('done', 'cancelled') for no key update of t", [ws, GATE_MARKER])).rows[0];
+    const gate = (await tx.query(`select t.id from cutover.obligations o join core.tasks t on t.workspace_id = o.workspace_id and t.id = o.task_id where o.workspace_id = $1 and o.key = $2 and ${OPEN_TASK("t")} for no key update of t`, [ws, GATE_MARKER])).rows[0];
     // The owner's own copy of the list. It is filed here, before the notice, so a retried `finish` reuses the same task and
     // the notice's text names it; the effect key makes the second run return the recorded task instead of filing another.
     // The owner's copy is the only place past the cap: name its page, else say it is on the Board; with no owner at all the

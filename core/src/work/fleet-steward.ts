@@ -4,7 +4,7 @@ import type { Tx } from "../store/index.ts";
 import { DAY, HOUR } from "./fleet-detector.ts";
 import { fleetStatus, STEWARD_SKIPS } from "./fleet.ts";
 import type { ModuleGate } from "./subscribe/deliver.ts";
-import { errText } from "../kinds/index.ts";
+import { errText, CLOSED_TASK, OPEN_TASK } from "../kinds/index.ts";
 
 // The settler's own reads beyond `fleet_status`, ported from the legacy Fleet Steward (its kernel's `ownerCards`, the Coach's
 // `coach_due` / `coach_record`, and `owner_tasks_recheck`). Code decides who is due and what to recheck; judging stays with the agent.
@@ -254,7 +254,7 @@ const askLine = (title: string, body: string): string => {
 };
 
 const Recheck = z.object({ id: z.string(), number: z.coerce.number(), title: z.string(), body: z.string(), status: z.string(), updated_at: z.date(), created_at: z.date(), by_kind: z.string().nullable(), reopened_at: z.date().nullable() });
-const ELIGIBLE = `t.workspace_id = $1 and u.role = 'owner' and t.status in ('open', 'waiting_owner') and t.merged_into is null and t.schedule_id is null and t.chat_agent is null
+const ELIGIBLE = `t.workspace_id = $1 and u.role = 'owner' and ${OPEN_TASK("t")} and t.merged_into is null and t.schedule_id is null and t.chat_agent is null
   and t.updated_at < $2 and not (t.labels && $3::text[])
   and not exists (select 1 from core.snoozes z where z.workspace_id = t.workspace_id and z.user_id = u.id and z.ref = 'task:' || t.id::text and z.until > $4)`;
 
@@ -285,7 +285,7 @@ export async function ownerRecheck(tx: Tx, ws: string, now: Date): Promise<Reche
   const due = Number(rows[0]?.due ?? 0);
   const picked = rows.map((r) => Recheck.parse(r));
   // Closed tasks leave the record; the picked ones are stamped now, so the next run takes the next slice.
-  await tx.query("delete from core.owner_rechecks c using core.tasks t where c.workspace_id = $1 and t.workspace_id = c.workspace_id and t.id = c.task_id and t.status in ('done', 'cancelled')", [ws]);
+  await tx.query(`delete from core.owner_rechecks c using core.tasks t where c.workspace_id = $1 and t.workspace_id = c.workspace_id and t.id = c.task_id and ${CLOSED_TASK("t")}`, [ws]);
   if (picked.length)
     await tx.query(
       "insert into core.owner_rechecks (workspace_id, task_id, checked_at) select $1, unnest($2::uuid[]), $3 on conflict (workspace_id, task_id) do update set checked_at = excluded.checked_at",
@@ -406,7 +406,7 @@ export async function fleetDue(tx: Tx, ws: string, now: Date, o: { gate?: Module
   const status = await fleetStatus(tx, ws, now, 0, o);
   const lists = Object.entries(status).flatMap(([name, v]) => (!STEWARD_SKIPS.has(name) && typeof v === "object" && v !== null && "items" in v && Array.isArray(v.items) && v.items.length ? [name] : []));
   // A tracked incident still open is looked at too: the run that sees it recovered is what clears it.
-  const open = await tx.query("select 1 from core.effects fx join core.tasks t on t.workspace_id = fx.workspace_id and t.id::text = substr(fx.effect_key, 15) where fx.workspace_id = $1 and fx.effect_key like 'incident-task:%' and t.status in ('open', 'waiting_owner') limit 1", [ws]);
+  const open = await tx.query(`select 1 from core.effects fx join core.tasks t on t.workspace_id = fx.workspace_id and t.id::text = substr(fx.effect_key, 15) where fx.workspace_id = $1 and fx.effect_key like 'incident-task:%' and ${OPEN_TASK("t")} limit 1`, [ws]);
   if (open.rowCount) lists.push("incidents");
   return { lists, owner_due: await ownerRecheckDue(tx, ws, now) };
 }

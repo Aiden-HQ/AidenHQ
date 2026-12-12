@@ -3,7 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import { effectKey, waitName, type Engine, type StepCtx } from "../engine/index.ts";
 import { append, recordNotice } from "../events/index.ts";
-import { Actor, AgentId, AttemptId, Authority, refuse, TaskId, UserId, WorkspaceId, WriteId, type AttemptRef, type Input, type Refusal, errText } from "../kinds/index.ts";
+import { Actor, AgentId, AttemptId, Authority, refuse, TaskId, UserId, WorkspaceId, WriteId, type AttemptRef, type Input, type Refusal, errText, OPEN_TASK } from "../kinds/index.ts";
 import { holds, PolicyRefused, type Authorized, type Verdict } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { signedFieldsIn, signedPaths, withField, fieldAt } from "@aidenhq/core-sdk";
@@ -631,7 +631,7 @@ export function createWrites(d: WriteDeps) {
       // An imported write is sent only while its legacy task still holds it and any carried approval is still in date,
       // checked under the claim, not only when the resume began.
       if (w.origin?.kind === "import") {
-        const own = await tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and assignee_agent_id = $3 and status in ('open', 'waiting_owner') for share", [a.ws, w.task_id, w.agent_id]);
+        const own = await tx.query(`select 1 from core.tasks where workspace_id = $1 and id = $2 and assignee_agent_id = $3 and ${OPEN_TASK()} for share`, [a.ws, w.task_id, w.agent_id]);
         if (!own.rowCount) return refuse("stale_authority", "the task this write was approved on has been reassigned or closed");
         if (approved && approval.lapsed) return refuse("stale_authority", "the approval carried from before the cutover has expired");
       }
@@ -703,7 +703,7 @@ export function createWrites(d: WriteDeps) {
             if (w.rules && !sameRules(v, w.rules)) return changed();
             // An imported write's authority is its legacy task's: reassigned or closed since, the self-task is no authority.
             if (imported) {
-              const own = await tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and assignee_agent_id = $3 and status in ('open', 'waiting_owner')", [a.ws, w.task_id, w.agent_id]);
+              const own = await tx.query(`select 1 from core.tasks where workspace_id = $1 and id = $2 and assignee_agent_id = $3 and ${OPEN_TASK()}`, [a.ws, w.task_id, w.agent_id]);
               if (!own.rowCount) return refuse("stale_authority", "the task this write was approved on has been reassigned or closed");
             }
             const approval = await approvalOf(tx, a.ws, w);
@@ -1124,7 +1124,7 @@ export function createWrites(d: WriteDeps) {
          and (w.proved_at is null
            or (w.proved_at < now() - make_interval(secs => $1) and exists (
                 select 1 from core.fact_waits f join core.tasks t on t.workspace_id = f.workspace_id and t.id = f.task_id
-                where f.workspace_id = w.workspace_id and f.source = 'core:writes' and f.key = 'write:' || w.id and f.ended_at is null and t.status in ('open', 'waiting_owner'))
+                where f.workspace_id = w.workspace_id and f.source = 'core:writes' and f.key = 'write:' || w.id and f.ended_at is null and ${OPEN_TASK("t")})
              -- a run an earlier kernel suspended on this write's delivery waits for the same proof
              or exists (select 1 from core.tasks t where t.workspace_id = w.workspace_id and t.id = w.task_id and t.waiting_on->>'kind' = 'delivery' and t.waiting_on->>'write' = w.id::text)))
        order by coalesce(w.proved_at, '-infinity'::timestamptz) limit 100`,
@@ -1144,6 +1144,20 @@ export function createWrites(d: WriteDeps) {
   async function settleUnknown(tx: Tx, ws: WorkspaceId, id: string, outcome: "delivered" | "failed", proof: string): Promise<{ waitTask: TaskId | null } | Refusal> {
     const r = await resolve(tx, ws, id, outcome, { kind: "system" }, outcome === "delivered" ? { resolvedBy: "proof", proof } : proof);
     return "kind" in r ? r : { waitTask: r.waitTask };
+  }
+
+  // K97: an imported write still waiting to be sent (never claimed, so never sent) is settled at the upgrade that retires the
+  // cutover's resume path: its pending decision is cancelled and it is cancelled (asked about) or refused (an intent). The caller
+  // holds its tasks' locks. Null: it is no longer pending. Goes with the cutover.
+  async function retireImported(tx: Tx, ws: WorkspaceId, id: string): Promise<{ task: TaskId | null; holder: TaskId | null; call: string } | null> {
+    const w = await loadWrite(tx, ws, id);
+    if (w.origin?.kind !== "import" || (w.state !== "intent" && w.state !== "awaiting_decision")) return null;
+    const system: Actor = { kind: "system" };
+    const pending = await tx.query("update core.decisions set state = 'cancelled' where workspace_id = $1 and write_id = $2 and state = 'pending' returning id, task_id", [ws, id]);
+    if (w.state === "awaiting_decision") await move(tx, ws, w, { kind: "decided", decision: "cancelled" }, system);
+    else await move(tx, ws, w, { kind: "refuse" }, system, "not sent: a write carried from before the cutover that never went out");
+    for (const r of pending.rows) await event(tx, ws, "decision.cancelled", String(r.id), system, TaskId.parse(r.task_id), { write: id });
+    return { task: w.task_id, holder: w.wait_task, call: `${w.connection}.${w.tool}` };
   }
 
   // An attempt's write left in `intent` (its review never ran or never answered: the run ended, the kernel restarted) is refused
@@ -1205,6 +1219,6 @@ export function createWrites(d: WriteDeps) {
     }
   }
 
-  return { toolStep, systemWrite, systemResume, ownerWrite, ownerWriteOnce, moduleWrite, decide, resolveUnknown, settleUnknown, reconcileSends, proveUnknown, proveUnknowns, prepareImported, importWrite };
+  return { toolStep, systemWrite, systemResume, ownerWrite, ownerWriteOnce, moduleWrite, decide, resolveUnknown, settleUnknown, reconcileSends, proveUnknown, proveUnknowns, prepareImported, importWrite, retireImported };
 }
 export type Writes = ReturnType<typeof createWrites>;

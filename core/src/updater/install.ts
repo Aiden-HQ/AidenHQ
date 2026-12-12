@@ -3,7 +3,7 @@
 // Host or Setup call, so the whole sequence is tested with fakes. No URL is printed that was not verified on its real route.
 import { type CoreManifest, type UpdaterState, runningOf, settled } from "./decide.ts";
 import { type Exposure } from "./compose.ts";
-import { chooseDefault, type HostFacts, type Switch } from "./exposure.ts";
+import { chooseDefault, retiredMode, type HostFacts, type Switch } from "./exposure.ts";
 import { Refused } from "./manifest.ts";
 import { Restart, SelfUpdated, repair, resume, runUpgrade, type Host } from "./run.ts";
 import { CommandFailed } from "./host.ts";
@@ -141,6 +141,11 @@ async function installSteps(d: InstallDeps, f: InstallFlags, track: Track): Prom
   // A one-click caller holds the raw token: without its hash the link could never be redeemed, so nothing starts.
   if (f.oneClick && !/^[0-9a-f]{64}$/.test(f.setupTokenHash ?? "")) {
     d.say("install refused: --one-click needs --setup-token-hash <sha256 hex of the setup token>");
+    return 1;
+  }
+  const retired = retiredMode(d.exposure.read(), f.exposure);
+  if (retired) {
+    d.say(`install refused: ${retired}`);
     return 1;
   }
   const { manifest, sha256 } = await d.manifest(f.release, { selfUpdate: !f.dryRun });

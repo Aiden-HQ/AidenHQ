@@ -2,7 +2,7 @@
 // checkpoint's replay window.
 import { z } from "zod";
 import { lockHead } from "../../events/index.ts";
-import { Actor, AgentId, Authority, refuse, TaskId, WorkspaceId, type Refusal } from "../../kinds/index.ts";
+import { Actor, AgentId, Authority, refuse, TaskId, WorkspaceId, type Refusal, OPEN_TASK } from "../../kinds/index.ts";
 import type { Store, Tx } from "../../store/index.ts";
 import { routineModel } from "../routine-model.ts";
 import { Selector } from "../selector.ts";
@@ -73,7 +73,7 @@ async function adoptStandingTask(
 ): Promise<TaskId | undefined> {
   const { rows } = await tx.query(
     `select t.id, (t.created_by->>'schedule' = $4::text) as mine from core.tasks t
-      where t.workspace_id = $1 and t.assignee_agent_id = $2 and t.status in ('open', 'waiting_owner')
+      where t.workspace_id = $1 and t.assignee_agent_id = $2 and ${OPEN_TASK("t")}
         and t.title = $3 and t.body = $5 and t.schedule_id is null and t.chat_agent is null
         and t.created_by->>'kind' = 'schedule' and t.created_by->>'standing' = 'true'
         and not exists (select 1 from core.subscriptions s where s.workspace_id = t.workspace_id and s.task_id = t.id)
@@ -96,7 +96,7 @@ async function adoptStandingTask(
 // sooner than they are.
 export async function routineTask(w: W, s: { id: string; agent_id: AgentId; task_id: TaskId | null; schedule_id: string | null; due_at?: Date | null }): Promise<TaskId | undefined> {
   if (s.task_id) {
-    const open = await w.tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and assignee_agent_id = $3 and status in ('open', 'waiting_owner') for share", [w.ws, s.task_id, s.agent_id]);
+    const open = await w.tx.query(`select 1 from core.tasks where workspace_id = $1 and id = $2 and assignee_agent_id = $3 and ${OPEN_TASK()} for share`, [w.ws, s.task_id, s.agent_id]);
     if (open.rowCount) return s.task_id;
   }
   if (!s.schedule_id) return undefined;
@@ -126,7 +126,7 @@ export async function routineTask(w: W, s: { id: string; agent_id: AgentId; task
  * as cancelled. The caller decides when the new task's batch is due.
  */
 async function handOver(w: W, former: TaskId, to: { agent: AgentId; task: TaskId }, due?: Date): Promise<number> {
-  const open = await w.tx.query("select assignee_agent_id from core.tasks where workspace_id = $1 and id = $2 and status in ('open', 'waiting_owner') for no key update", [w.ws, former]);
+  const open = await w.tx.query(`select assignee_agent_id from core.tasks where workspace_id = $1 and id = $2 and ${OPEN_TASK()} for no key update`, [w.ws, former]);
   const holder = AgentId.nullable().optional().parse(open.rows[0]?.assignee_agent_id);
   if (!holder) return 0;
   const { rows } = await w.tx.query(

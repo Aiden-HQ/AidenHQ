@@ -97,7 +97,18 @@ export function exposureStore(dir: string) {
       const m = Switching.parse(JSON.parse(text));
       return { previous: checked(m.previous), next: checked(m.next) };
     },
+    /** The host runs, or is switching to or from, a Cloudflare tunnel. */
+    tunnel(): boolean {
+      const cut = this.interrupted();
+      return [this.read(), cut?.previous, cut?.next].some((e) => e?.mode === "cloudflare");
+    },
   };
+}
+
+/** The cloudflare exposure is retired: a host already on it keeps it (routes, restarts, recovery) until it switches away, but no
+ * host newly takes it. The reason to refuse `mode` for a host on `current`, else null. */
+export function retiredMode(current: Exposure, mode: string | undefined): string | null {
+  return mode === "cloudflare" && current.mode !== "cloudflare" ? "the cloudflare exposure is retired: choose tailscale or public" : null;
 }
 
 /** What applying an exposure touches. `rerender` writes the compose file for the running release and the new ports. */

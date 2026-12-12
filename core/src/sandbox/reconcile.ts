@@ -6,7 +6,7 @@ import { z } from "zod";
 import { BuildResult, CheckResult, CodeSessionSpec, CONTEXT_MAX, patchedSpec, redactTokens, SessionResult, SessionRow, sessionRowError, SessionSpec, type LaunchSpec, type Limits, type RunView } from "../../launcher/protocol.ts";
 import type { Engine } from "../engine/index.ts";
 import { append } from "../events/index.ts";
-import { SandboxId, TaskId, WorkspaceId, checkInputKey, errText } from "../kinds/index.ts";
+import { SandboxId, TaskId, WorkspaceId, checkInputKey, errText, CLOSED_TASK } from "../kinds/index.ts";
 import { claudeErrorKind } from "../models/index.ts";
 import { closeEnvelope, interruptChildren, recordPlanCost, type TrueUp } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
@@ -73,7 +73,7 @@ const PURGE_CANDIDATES = 10;
 const PURGE_DUE = `s.purged_done_at is null and s.removed_at < $1 and (
   (s.kind in ('check', 'build') and s.state = 'exited')
   or (s.kind = 'session' and s.state = 'collected' and (s.spec->>'mode' = 'agent'
-    or exists (select 1 from core.tasks t where t.workspace_id = s.workspace_id and t.id = s.task_id and t.status in ('done', 'cancelled') and t.updated_at < $1))))`;
+    or exists (select 1 from core.tasks t where t.workspace_id = s.workspace_id and t.id = s.task_id and ${CLOSED_TASK("t")} and t.updated_at < $1))))`;
 // Pages of a box's progress file one pass reads before it moves on to the next box.
 const PROGRESS_PAGES = 16;
 
@@ -148,7 +148,7 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
     const { rows } = await store.pool.query(
       `select s.workspace_id, s.id, s.kind, s.state, s.gen, s.relaunches, s.stop_reason, s.queued_at, s.deadline_at, s.spec, s.envelope::text as envelope,
               s.wait, s.task_id, s.volume, s.provider,
-              case when t.status in ('done', 'cancelled') then 'done' else wi.state end as item,
+              case when ${CLOSED_TASK("t")} then 'done' else wi.state end as item,
               t.assignee_agent_id = wi.agent_id as assigned, g.enabled, (p.live_run is not null) as live
        from core.sandboxes s
        left join core.work_items wi on wi.workspace_id = s.workspace_id and wi.id = s.work_item

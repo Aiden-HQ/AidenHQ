@@ -4,6 +4,7 @@ import type { WorkspaceId } from "../../kinds/index.ts";
 import type { Tx } from "../../store/index.ts";
 import type { Churn, Flow, Lifecycle } from "../contract.ts";
 import { Day, iso, Num, taskRef } from "./common.ts";
+import { OPEN_TASK } from "../../kinds/index.ts";
 
 const Row = z.object({
   id: z.string(),
@@ -235,7 +236,7 @@ export async function flow(tx: Tx, ws: WorkspaceId, o: { since: Date; limit: num
   const counted = await tx.query(
     `select (select count(distinct l.task_id) from events.log l where l.workspace_id = $1 and l.at >= $2 and l.kind = 'task.created') as started,
        (select count(distinct l.task_id) from events.log l where l.workspace_id = $1 and l.at >= $2 and l.kind = 'task.done') as finished,
-       (select count(*) from core.tasks t where t.workspace_id = $1 and t.status in ('open', 'waiting_owner') and exists (select 1 from events.log l where l.workspace_id = t.workspace_id and l.task_id = t.id and l.at >= $2)) as open,
+       (select count(*) from core.tasks t where t.workspace_id = $1 and ${OPEN_TASK("t")} and exists (select 1 from events.log l where l.workspace_id = t.workspace_id and l.task_id = t.id and l.at >= $2)) as open,
        (select count(*) from core.attempts a where a.workspace_id = $1 and a.ended_at >= $2 and a.state = 'failed') as failed`,
     [ws, o.since],
   );

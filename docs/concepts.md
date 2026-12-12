@@ -64,7 +64,7 @@ apps and costs inside them. Sign-in is the owner's account with a password and T
 reviewer checks each one and it lands in git (for local modules) or as a revisioned setting, so it can be rolled back.
 Official module text changes only upstream.
 
-**Trust model.** Inbound is one door, chosen at install (HTTPS on the public IP, Tailscale, a Cloudflare tunnel or an SSH
+**Trust model.** Inbound is one door, chosen at install (HTTPS on the public IP, Tailscale or an SSH
 tunnel; owner accounts with password and TOTP; Cloudflare Access for shared apps). Outbound is open by design. Untrusted text
 (Slack, email, documents, forwards) is data, never instructions. Gates live in code below the model; a send as the owner's
 own account is a write like any other.

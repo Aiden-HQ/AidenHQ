@@ -3,7 +3,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { read } from "../events/index.ts";
-import { taskIdentifier, stripHidden, TaskId, WorkspaceId, type Refusal, errText } from "../kinds/index.ts";
+import { taskIdentifier, stripHidden, TaskId, WorkspaceId, type Refusal, errText, OPEN_TASK } from "../kinds/index.ts";
 import type { KeyedBilling } from "../policy/index.ts";
 import { workspaces, type Store, type Tx } from "../store/index.ts";
 import { serialPass } from "../proc/index.ts";
@@ -259,7 +259,7 @@ async function summaryPass(store: Store, s: NonNullable<SearchPorts["summaries"]
   const { rows } = await store.pool.query(
     `select s.task_id, s.base_hash, s.summary_tries from core.task_search s join core.tasks t on t.workspace_id = s.workspace_id and t.id = s.task_id
      where s.workspace_id = $1 and (s.base_hash is null or s.base_hash is distinct from s.summary_of) and (s.summary_after is null or s.summary_after <= now())
-       and (t.status in ('open', 'waiting_owner') or t.closed_at > now() - make_interval(days => $3))
+       and (${OPEN_TASK("t")} or t.closed_at > now() - make_interval(days => $3))
      order by s.updated_at limit $2`,
     [ws, SUMMARY_BATCH, SUMMARY_DAYS],
   );
@@ -505,7 +505,7 @@ export async function search(tx: Tx, ws: WorkspaceId, q: string, o: { limit: num
          case when q.tq is not null and s.tsv @@ q.tq then ts_rank_cd(s.tsv, q.tq) end as lex,
          case when q.v is not null and s.embedding is not null and s.model = $4 then 1 - (s.embedding <=> q.v) end as cos
        from core.task_search s join core.tasks t on t.workspace_id = s.workspace_id and t.id = s.task_id, q
-       where s.workspace_id = $1 and ($8::boolean is not true or t.status not in ('done', 'cancelled'))
+       where s.workspace_id = $1 and ($8::boolean is not true or ${OPEN_TASK("t")})
          and ($9::text[] is null or t.project_id::text = any($9) or ('none' = any($9) and t.project_id is null))
          and ($10::text[] is null or t.labels && $10)
          and ($11::text[] is null or t.assignee_agent_id::text = any($11) or t.created_by->>'agent' = any($11)

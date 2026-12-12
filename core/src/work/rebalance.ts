@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { AgentId, Authority, Input, TaskId, WorkspaceId } from "../kinds/index.ts";
+import { AgentId, Authority, Input, TaskId, WorkspaceId, SLOTS } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
 import { applyPending, applyTask, enqueue, notice, type W, type WorkDeps } from "./tasks.ts";
 import { rank, recordOf } from "./teams.ts";
@@ -13,8 +13,6 @@ import { rank, recordOf } from "./teams.ts";
 const LIMIT = 100;
 // A task is looked at again no sooner than this after a pass found it better where it is.
 const RECHECK = "1 minute";
-// Slots a member holds: runs spawned and not yet started, or running (a run parked on a wait holds none), as admission counts them.
-const SLOTS = (m: string) => `(select count(*) from core.pending q join core.engine_runs er on er.run = q.live_run where q.workspace_id = ${m}.workspace_id and q.agent_id = ${m}.id and er.holds_slot)`;
 // The task is still the router's, never run, and waiting on its member's cap while a member of the same team has room.
 const MOVABLE = `
   not r.blocked and t.status = 'open' and t.assignee_agent_id = r.member

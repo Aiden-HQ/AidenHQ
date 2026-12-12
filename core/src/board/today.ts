@@ -3,7 +3,7 @@ import { z } from "zod";
 import { contributed } from "./contributions.ts";
 import type { TodayPort } from "./ports.ts";
 import { append } from "../events/index.ts";
-import { errText, taskIdentifier, type WorkspaceId } from "../kinds/index.ts";
+import { errText, taskIdentifier, type WorkspaceId, OPEN_TASK } from "../kinds/index.ts";
 import type { ModuleHost } from "../modhost/index.ts";
 import { singleFlight, within } from "../proc/index.ts";
 import { validZone } from "@aidenhq/core-sdk";
@@ -154,7 +154,7 @@ export function todayPort(store: Store, m: ModuleHost, now: () => number = Date.
       const read = { at: slot.readAt ? slot.readAt.toISOString() : null, error: slot.error ?? null };
       const { day } = view(slot, new Date(now()));
       if (!day || !day.events.length) return { read };
-      const open = await store.pool.query("select number, body from core.tasks where workspace_id = $1 and status in ('open', 'waiting_owner') and exists (select 1 from unnest($2::text[]) e where strpos(body, e) > 0)", [ws, day.events.map((e) => e.id)]);
+      const open = await store.pool.query(`select number, body from core.tasks where workspace_id = $1 and ${OPEN_TASK()} and exists (select 1 from unnest($2::text[]) e where strpos(body, e) > 0)`, [ws, day.events.map((e) => e.id)]);
       const prep = (id: string) => open.rows.find((r) => String(r.body).includes(id))?.number;
       return { read, today: { timezone: day.timezone, events: day.events.map((e) => ({ ...e, start: inZone(e.start, day.timezone), ...(prep(e.id) === undefined ? {} : { prep: taskIdentifier(Number(prep(e.id))) }) })) } };
     },
