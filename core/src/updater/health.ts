@@ -1,5 +1,5 @@
 // The host health jobs (plan p7 Task 5), each run on its own interval by `serve`'s job list: disk every 15 minutes (the reserve
-// prune, then the monitoring module's DiskSpaceLow condition runs the ladder's tight rung, then the reserve alert if still low),
+// prune, then the disk condition below runs the ladder's tight rung, then the reserve alert if still low),
 // `/live` and the services watched every minute (an alert after 5 minutes down; Docker's restart policy does the restarting) and,
 // when the owner gave a dead-man URL, a GET every 5 minutes while `/ready` is ok. They work while the kernel is down.
 import { z } from "zod";
@@ -8,13 +8,13 @@ import { publicIPv4Problem } from "./caddy.ts";
 import { openEpisodes, type StateStore } from "./state.ts";
 import { inDarkPhase } from "./overdue.ts";
 
-/** The share of the disk used from which the breakdown is measured: where the monitoring module's DiskSpaceLow also fires on a disk that is filling fast. */
+/** The share of the disk used from which the breakdown is measured: where a disk that is filling fast is also measured. */
 const CROWDED = 0.5;
-/** DiskSpaceLow's clauses: over this share used, or a 6 h fit predicting no free space in 24 h while free is under half. */
+/** The disk condition's clauses: over this share used, or a 6 h fit predicting no free space in 24 h while free is under half. */
 const DISK_USED_ALERT = 0.8;
 const FORECAST_FREE_LIMIT = 0.5;
 const FORECAST_MS = 24 * 60 * 60_000;
-/** DiskSpaceLow's `for: 15m`: the condition held that long (two disk runs in a row) before the tight sweep acts on it. */
+/** The condition's 15 minutes: the condition held that long (two disk runs in a row) before the tight sweep acts on it. */
 const DISK_ALERT_FOR_MS = 15 * 60_000;
 /** One sample per disk run (every 15 minutes); 24 cover the 6 h the alert's forecast reads. */
 const DISK_SAMPLES = 24;
@@ -45,7 +45,7 @@ export type HealthDeps = {
 };
 
 /**
- * The monitoring module's DiskSpaceLow condition for the filesystem `disk()` reports: over 80% used, or a least-squares fit
+ * The disk condition for the filesystem `disk()` reports: over 80% used, or a least-squares fit
  * over the last 6 h predicting no free space in 24 h while free is under half. Fewer than 24 samples leave the forecast inert
  * after a restart; the 80% clause needs no history.
  */
