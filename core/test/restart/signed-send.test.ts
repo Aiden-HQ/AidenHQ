@@ -8,13 +8,12 @@ import { argsDigest, SendAnswer, signSendAuth, STATUS_TOOL, StatusAnswer, type S
 import { z } from "zod";
 import { WriteId, type TaskId } from "../../src/kinds/index.ts";
 import { adapterClient, mcpCall } from "../../src/modhost/index.ts";
-import { agentSignature, DEFAULT_SIGNATURE, signText } from "../../src/writes/index.ts";
 import { until } from "../until.ts";
 import { gate, type Gate } from "./kill.ts";
 import { fileVault } from "../file-vault.ts";
 
 const fakeAdapter = new URL("../fakes/adapter.ts", import.meta.url).pathname;
-const SIG = agentSignature(DEFAULT_SIGNATURE, "Gate");
+const SIG = "Sent by Gate from [AidenHQ](https://aidenhq.ai)";
 const SIGNED = { chat_id: "42", text: `hello\n\n${SIG}` };
 
 let g: Gate | undefined;
@@ -191,13 +190,13 @@ test("adapter killed after dispatch answers unknown", async () => {
   expect(await w.g.vendorCalls()).toBe(1);
 }, 90_000);
 
-test("endsSigned is the rule signText signs by", () => {
-  for (const text of ["hello", "hello\n\n", `> quoted\n\n${SIG}`, "a\n\nb"]) expect(endsSigned(SIG, signText(DEFAULT_SIGNATURE, "Gate", text))).toBe(true);
-  expect(signText(DEFAULT_SIGNATURE, "Gate", SIGNED.text)).toBe(SIGNED.text);
+test("endsSigned: the footer is its own last paragraph, and not inside a quotation", () => {
+  for (const text of ["hello", "a\n\nb", "> quoted"]) expect(endsSigned(SIG, `${text}\n\n${SIG}`)).toBe(true);
+  expect(endsSigned(SIG, SIGNED.text)).toBe(true);
   for (const text of [`hello ${SIG}`, `hello\n${SIG}`, `<blockquote>\n\n${SIG}`, `x\n\n> ${SIG}`]) expect(endsSigned(SIG, text)).toBe(false);
   expect(endsSigned("", "hello")).toBe(false);
   // A tag shown as code is not a quotation.
-  for (const text of ["Use `<blockquote>` for quotes.", "```\n<blockquote>\n```"]) expect(endsSigned(SIG, signText(DEFAULT_SIGNATURE, "Gate", text))).toBe(true);
+  for (const text of ["Use `<blockquote>` for quotes.", "```\n<blockquote>\n```"]) expect(endsSigned(SIG, `${text}\n\n${SIG}`)).toBe(true);
   // A real opener between backtick runs that are not fences still quotes the footer.
   expect(endsSigned(SIG, `a \`\`\` <blockquote> \`\`\` b\n\n${SIG}`)).toBe(false);
 });

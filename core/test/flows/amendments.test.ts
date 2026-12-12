@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { effectKey } from "../../src/engine/index.ts";
 import { AgentId, AttemptId, TaskId, WorkspaceId, type AttemptRef } from "../../src/kinds/index.ts";
-import { billedCall, PolicyRefused, releaseUnstarted, reserveKeyed, settle, stampGeneration, type BillingDeps, type Limits } from "../../src/policy/index.ts";
+import { billedCall, PolicyRefused, releaseUnstarted, reserveKeyed, settle, stampGeneration, type Limits } from "../../src/policy/index.ts";
 import { openStore, type Store } from "../../src/store/index.ts";
 import { assign, close, comment, createTask, retry, startScheduler, type AttemptCtx } from "../../src/work/index.ts";
 import type { Executor, ReviewHook, SendGate, ToolResult } from "../../src/writes/index.ts";
@@ -47,7 +47,7 @@ async function spendFixture(store: Store, tasks = 1) {
   });
   return { ws, refs };
 }
-const deps = (store: Store, limits: Limits = { dayUsd: 1, monthUsd: 100 }): BillingDeps => ({ store, limits: () => limits, effectKey });
+const deps = (store: Store, limits: Limits = { dayUsd: 1, monthUsd: 100 }): Parameters<typeof billedCall>[3] => ({ store, limits: () => limits, effectKey });
 const paid = (usd: number, onCall: () => void = () => {}) => async () => (onCall(), { value: { say: "hi" }, receipt: { model: "m", costUsd: usd, tokens: {} } });
 const spendDb = async () => {
   const db = await withDb();

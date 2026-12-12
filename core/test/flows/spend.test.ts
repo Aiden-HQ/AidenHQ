@@ -25,7 +25,6 @@ import {
   type Limits,
   type ModelAttempt,
   type SpendRef,
-  type Totals,
 } from "../../src/policy/index.ts";
 import { openStore, type Store } from "../../src/store/index.ts";
 import { resumeCapped } from "../../src/work/index.ts";
@@ -626,7 +625,7 @@ test("a failed reconcile keeps admitting on the last total and says so", async (
   const logged: string[] = [];
   const meter = spendMeter(
     x.db.store,
-    async (tx, lim): Promise<Totals> => {
+    async (tx, lim): ReturnType<typeof readTotals> => {
       if (down) throw new Error("database unreachable");
       return readTotals(tx, lim);
     },

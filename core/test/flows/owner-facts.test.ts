@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { kernelFacts } from "../../src/lifecycle/index.ts";
 import { fitResult, fitText, resultText } from "../../src/tool-text/index.ts";
-import { close, namedTasks } from "../../src/work/index.ts";
+import { close } from "../../src/work/index.ts";
 import { answer, calls, fnCall, loopWorld, type LoopWorld } from "../loop-world.ts";
 
 // What the owner reads: the owner's name and clock in every prompt, tool answers cut at whole rows, and published text that
@@ -58,10 +58,6 @@ test("a module tool's result over the cap reaches the agent cut at a row, fenced
   expect(text).not.toMatch(/\(cut \d+ chars\)/);
 });
 
-test("every task a text names is found, except another system's number", () => {
-  expect(namedTasks("- #22970 and T-7\n- PR #3656, issue #12, #5 (done), #8.")).toEqual([22970, 7, 5, 8]);
-});
-
 let w: LoopWorld | undefined;
 afterEach(async () => {
   await w?.close();
@@ -85,7 +81,7 @@ test("a notice or an owner task that names a closed task carries its status; ope
         call("n1", "core__notify", { kind: "info", text: `Waiting on you: #${number}, and #${openNumber}; see PR #${number}` }),
         call("n3", "core__notify", { kind: "info", text: `Reopened: #${openNumber} (done)` }),
         call("n4", "core__notify", { kind: "decision", text: "Pick", questions: [{ question: `Should #${number} stay open?`, options: ["Yes", "No"] }] }),
-        call("n2", "core__task_create", { title: `Brief for #${number}`, body: `- #${number} still waiting on your decision` }),
+        call("n2", "core__task_create", { title: `Brief for #${number}`, body: `- #${number} still waiting on your decision, as T-${number}` }),
       ),
     },
     { events: answer("NO_REPLY") },
@@ -94,5 +90,5 @@ test("a notice or an owner task that names a closed task carries its status; ope
   await w.settled(task);
   expect((await w.events("notice.owner")).map((e) => (e.body as { text: string }).text)).toEqual([`Waiting on you: #${number} (done), and #${openNumber}; see PR #${number}`, `Reopened: #${openNumber}`, expect.stringContaining(`Should #${number} (done) stay open?`)]);
   const brief = await w.q("select title, body from core.tasks where title like 'Brief for%'");
-  expect(brief).toEqual([{ title: `Brief for #${number} (done)`, body: `- #${number} (done) still waiting on your decision` }]);
+  expect(brief).toEqual([{ title: `Brief for #${number} (done)`, body: `- #${number} (done) still waiting on your decision, as T-${number} (done)` }]);
 });

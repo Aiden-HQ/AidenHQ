@@ -1,7 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { z } from "zod";
 import { type AgentId, type AttemptRef } from "../../src/kinds/index.ts";
-import { classify, type Rating, type Subject } from "../../src/settings/index.ts";
 import { until } from "../until.ts";
 import { fakeVault, moduleFacts, orgPorts } from "../settings-fixture.ts";
 
@@ -156,49 +155,42 @@ test("the rating ignores what the agent claims", async () => {
   expect(box.seen[0]).not.toHaveProperty("ownerOnly");
 });
 
-const SUBJECT = {
-  setting: (key: string): Subject => ({ kind: "setting", key }),
-  agent: (field: "enabled" | "handbook" | "rules" | "models" | "name" | "max_parallel", agent = "00000000-0000-4000-8000-000000000001"): Subject => ({ kind: "agent", agent: z.uuid().brand<"AgentId">().parse(agent), field }),
-};
-test("classify follows the table", () => {
-  const me = "00000000-0000-4000-8000-000000000001";
-  const other = "00000000-0000-4000-8000-000000000002";
-  const grant: Subject = { kind: "grant", agent: z.uuid().brand<"AgentId">().parse(me), connection: "chat" };
-  const mod: Subject = { kind: "module", module: "m" };
-  const sched = (field: "paused" | "cron"): Subject => ({ kind: "schedule", schedule: "00000000-0000-4000-8000-000000000003", field });
-  const pin = (sha: string) => ({ marketplace: "x", url: "https://github.com/acme/x.git", path: "m", sha: sha.repeat(40) });
-  const local = (sha: string) => ({ repo: "a/b", path: "modules/m", sha: sha.repeat(40), digest: `sha256:${"0".repeat(64)}` });
-  const rows: [string, Parameters<typeof classify>[0], Rating | "refused"][] = [
-    ["owner setting", { subject: SUBJECT.setting("autonomy"), before: "full", after: "off", decl: { title: "A", writers: ["owner"] }, dropsSafeguard: false }, "owner_only"],
-    ["writer-tool setting", { subject: SUBJECT.setting("ship"), before: {}, after: {}, decl: { title: "S", writers: ["ship.ship_configure"] }, dropsSafeguard: false }, "refused"],
-    ["plain setting", { subject: SUBJECT.setting("summon"), before: "on", after: "off", decl: { title: "S" }, dropsSafeguard: false }, "plain"],
-    ["authority setting", { subject: SUBJECT.setting("timezone"), before: "Asia/Dubai", after: "UTC", decl: { title: "T", authority: true }, dropsSafeguard: false }, "authority"],
-    ["re-enable agent", { subject: SUBJECT.agent("enabled"), before: false, after: true, dropsSafeguard: false }, "authority"],
-    ["pause agent", { subject: SUBJECT.agent("enabled"), before: true, after: false, dropsSafeguard: false }, "plain"],
-    ["models", { subject: SUBJECT.agent("models"), before: {}, after: { openrouter: { model: "x" } }, dropsSafeguard: false }, "plain"],
-    ["max_parallel", { subject: SUBJECT.agent("max_parallel"), before: 1, after: 4, dropsSafeguard: false }, "plain"],
-    ["own rules", { subject: SUBJECT.agent("rules"), before: null, after: "x", dropsSafeguard: false, selfAgent: me }, "plain"],
-    ["another's rules", { subject: SUBJECT.agent("rules", other), before: null, after: "x", dropsSafeguard: false, selfAgent: me }, "authority"],
-    ["another's handbook", { subject: SUBJECT.agent("handbook", other), before: "", after: "x", dropsSafeguard: false, selfAgent: me }, "authority"],
-    ["grant adds", { subject: grant, before: ["a"], after: ["a", "b"], dropsSafeguard: false }, "authority"],
-    ["grant removes", { subject: grant, before: ["a", "b"], after: ["a"], dropsSafeguard: false }, "plain"],
-    ["official on", { subject: mod, before: { on: false }, after: { on: true }, tier: "official", dropsSafeguard: false }, "authority"],
-    ["third-party on", { subject: mod, before: { on: false }, after: { on: true, source: pin("a") }, tier: "third-party", dropsSafeguard: false }, "owner_only"],
-    ["local on", { subject: mod, before: { on: false }, after: { on: true, source: local("a") }, tier: "local", dropsSafeguard: false }, "authority"],
-    ["local source changed", { subject: mod, before: { on: true, source: local("a") }, after: { on: true, source: local("b") }, tier: "local", dropsSafeguard: false }, "authority"],
-    ["third-party sha changed", { subject: mod, before: { on: true, source: pin("a") }, after: { on: true, source: pin("b") }, tier: "third-party", dropsSafeguard: false }, "owner_only"],
-    ["third-party folder changed", { subject: mod, before: { on: true, source: pin("a") }, after: { on: true, source: { ...pin("a"), path: "other" } }, tier: "third-party", dropsSafeguard: false }, "owner_only"],
-    ["off drops a safeguard", { subject: mod, before: { on: true }, after: { on: false }, tier: "official", dropsSafeguard: true }, "owner_only"],
-    ["off, otherwise", { subject: mod, before: { on: true }, after: { on: false }, tier: "official", dropsSafeguard: false }, "plain"],
-    ["unpause schedule", { subject: sched("paused"), before: true, after: false, dropsSafeguard: false }, "authority"],
-    ["pause schedule", { subject: sched("paused"), before: false, after: true, dropsSafeguard: false }, "plain"],
-    ["schedule cron", { subject: sched("cron"), before: "a", after: "b", dropsSafeguard: false }, "plain"],
-  ];
-  for (const [name, input, want] of rows) {
-    const got = classify(input, { owner: false });
-    expect([name, typeof got === "string" ? got : "refused"]).toEqual([name, want]);
-    expect([name, classify(input, { owner: true })]).toEqual([name, "plain"]);
-  }
+// What an agent may change with change_settings is the plain rating: a grant or an agent's enabling is an authority change.
+test("change_settings applies what the table rates plain and refuses what it rates authority: pausing, not re-enabling; removing a grant, not adding one; another agent's rules, not its own", async () => {
+  const { x } = await open();
+  const agent = await agentWith(x);
+  const target = await x.agent("target");
+  await x.tool("chat", "send");
+  const plain = async (changes: unknown[]) => {
+    const { task, results } = await call(x, agent, "change_settings", { changes });
+    await x.settled(task);
+    return results[0];
+  };
+  const of = (field: string) => ({ kind: "agent" as const, agent: target, field });
+  expect(await plain([{ subject: of("enabled"), value: false, base: 0 }])).toMatchObject({ kind: "ok" });
+  expect(await plain([{ subject: of("enabled"), value: true, base: 1 }])).toMatchObject({ kind: "refused", code: "needs_change_authority" });
+  expect(await plain([{ subject: of("max_parallel"), value: 4, base: 0 }])).toMatchObject({ kind: "ok" });
+  expect(await plain([{ subject: of("rules"), value: "x", base: 0 }])).toMatchObject({ kind: "refused", code: "needs_change_authority" });
+  expect(await plain([{ subject: of("handbook"), value: "x", base: 0 }])).toMatchObject({ kind: "refused", code: "needs_change_authority" });
+  expect(await plain([{ subject: { kind: "agent", agent, field: "rules" }, value: "x", base: 0 }])).toMatchObject({ kind: "ok" });
+  const grant = { kind: "grant" as const, agent: target, connection: "chat" };
+  expect(await plain([{ subject: grant, value: ["send"], base: 0 }])).toMatchObject({ kind: "refused", code: "needs_change_authority" });
+  const widened = await call(x, agent, "change_authority", { changes: [{ subject: grant, value: ["send"], base: 0 }] });
+  await x.settled(widened.task);
+  expect(widened.results[0]).toMatchObject({ kind: "ok" });
+  expect(await plain([{ subject: grant, value: [], base: 1 }])).toMatchObject({ kind: "ok" });
+  // A saved marketplace is a source change; removing one is plain.
+  const market = { kind: "marketplace" as const, name: "acme-market" };
+  const pin = { url: "https://example.test/market", sha: "a".repeat(40) };
+  expect(await plain([{ subject: market, value: pin, base: 0 }])).toMatchObject({ kind: "refused", code: "needs_change_authority" });
+  const added = await call(x, agent, "change_authority", { changes: [{ subject: market, value: pin, base: 0 }] });
+  await x.settled(added.task);
+  expect(added.results[0]).toMatchObject({ kind: "ok" });
+  expect(await plain([{ subject: market, value: { ...pin, sha: "b".repeat(40) }, base: 1 }])).toMatchObject({ kind: "refused", code: "needs_change_authority" });
+  expect(await plain([{ subject: market, value: null, base: 1 }])).toMatchObject({ kind: "ok" });
+  // A setting rated authority or owner-only never goes through change_settings.
+  expect(await plain([set("channels", ["slack"])])).toMatchObject({ kind: "refused", code: "needs_change_authority" });
+  expect(await plain([set("autonomy", "off")])).toMatchObject({ kind: "refused" });
 });
 
 test("turning off a safeguard is the owner's", async () => {

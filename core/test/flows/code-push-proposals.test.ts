@@ -7,7 +7,8 @@ import { type TaskId } from "../../src/kinds/index.ts";
 
 import { codeHostFor, codePush, gitCache, localCodeHost, openPrFacts } from "../../src/sandbox/index.ts";
 import type { ToolResult } from "../../src/writes/index.ts";
-import { comment, grant, type AttemptCtx } from "../../src/work/index.ts";
+import { comment, type AttemptCtx } from "../../src/work/index.ts";
+import { grant } from "../grant.ts";
 import { world, type World } from "../fixture.ts";
 import { until } from "../until.ts";
 import { codePart } from "../../src/code/index.ts";

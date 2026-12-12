@@ -7,7 +7,7 @@ import { AgentPage, connectionRoutes, isRaw, isRefusal, type BoardDeps, type Rou
 import { append, prune, recordNotice } from "../../src/events/index.ts";
 import type { Registry } from "../../src/modhost/index.ts";
 import { AgentId, AttemptId, TaskId, UserId, WriteId } from "../../src/kinds/index.ts";
-import { close, comment, createTask, drainUnarmed, ONE_RUN, type AttemptCtx } from "../../src/work/index.ts";
+import { close, comment, createTask, ONE_RUN, startScheduler, type AttemptCtx } from "../../src/work/index.ts";
 import type { Models } from "../../src/models/index.ts";
 import type { Executor, ReviewHook } from "../../src/writes/index.ts";
 import { boardWorld, connectionParts, type BoardWorld } from "../board-world.ts";
@@ -163,7 +163,9 @@ test("needs you lists the owner's own task an agent left with nothing armed, wit
   x.bodies.set(agent, async () => ({}));
   const task = await x.task(agent, { title: "Look into it" });
   await x.settled(task);
-  await drainUnarmed(x.core.store, { engine: x.core.engine, now: () => new Date(), attests: () => false });
+  const sched = startScheduler(x.core.store, { engine: x.core.engine, now: () => new Date(), attests: () => false }, { ticks: false });
+  await sched.pass();
+  await sched.close();
   const home = z.object({ needs: z.object({ rows: z.array(z.object({ kind: z.string(), task: z.object({ id: z.string() }).nullable() })) }) }).parse((await x.call("GET", "/api/home")).body);
   expect(home.needs.rows).toEqual([expect.objectContaining({ kind: "open", task: expect.objectContaining({ id: task }) })]);
   expect((await x.events("notice.owner")).length).toBe(0);

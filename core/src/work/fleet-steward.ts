@@ -108,7 +108,7 @@ interface DueInput {
 export interface Due { agent_key: string; agent_id: string; name: string; reasons: string[]; last_reviewed: string | null }
 
 /** Who is due, at most `cap`: the oldest weekly review first (a reserved slot), then new and triggered agents (a correction or health-flag change since the last review), then more weekly ones, the caller included. An inconclusive review starts a cooldown and is never the weekly one. */
-export function dueList(i: DueInput): { due: Due[]; waiting: number } {
+function dueList(i: DueInput): { due: Due[]; waiting: number } {
   const t = i.now;
   const rows: (Due & { weekly: boolean; other: boolean; since: number; created: number })[] = [];
   for (const a of i.agents) {

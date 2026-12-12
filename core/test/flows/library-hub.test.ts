@@ -6,7 +6,6 @@ import { z } from "zod";
 import type { AgentId } from "../../src/kinds/index.ts";
 import { fetchLocal, type MarketplaceHeads, type RepoTrees } from "../../src/modhost/index.ts";
 import { gitCache, localCodeHost } from "../../src/sandbox/index.ts";
-import { classify } from "../../src/settings/index.ts";
 import type { ToolResult } from "../../src/writes/index.ts";
 import { fixtures, hostWorld, type HostWorld } from "../modhost-world.ts";
 import { until } from "../until.ts";
@@ -305,12 +304,3 @@ test("an affected module shows one advisory and nothing changes", async () => {
   const listed = await w.host.workers.invoke("library-hub", "tool:library_hub.advisories", {}, 10_000, { bound: { connection: "library_hub", account: "default" } });
   expect(listed).toMatchObject({ ok: true, value: [{ id: "acme-market:ADV-1", module: "acme", severity: "high", fixed: c3 }] });
 }, 60_000);
-
-test("a saved marketplace is reviewed as a source change; removing one is plain", () => {
-  const subject = { kind: "marketplace" as const, name: "acme-market" };
-  const at = { url: "https://example.test/market", sha: "a".repeat(40) };
-  expect(classify({ subject, before: null, after: at, dropsSafeguard: false }, { owner: false })).toBe("authority");
-  expect(classify({ subject, before: at, after: { ...at, sha: "b".repeat(40) }, dropsSafeguard: false }, { owner: false })).toBe("authority");
-  expect(classify({ subject, before: at, after: null, dropsSafeguard: false }, { owner: false })).toBe("plain");
-  expect(classify({ subject, before: null, after: at, dropsSafeguard: false }, { owner: true })).toBe("plain");
-});

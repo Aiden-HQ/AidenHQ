@@ -34,7 +34,7 @@ type Step = <T>(name: string, fn: () => Promise<T>) => Promise<T>;
 export type ModelAttempt = { ref: AttemptRef; item: string; step: Step; effectKey(name: string): string };
 // Read inside the reservation's transaction, so a committed settings save binds the next call.
 export type LimitsOf = (tx: Tx, ws: WorkspaceId) => Limits | Promise<Limits>;
-export type BillingDeps = { store: Store; limits: LimitsOf; trueUp?: TrueUp; effectKey(item: string, name: string): string };
+type BillingDeps = { store: Store; limits: LimitsOf; trueUp?: TrueUp; effectKey(item: string, name: string): string };
 
 // A model call policy refused: the attempt ends with this code, never retried.
 export class PolicyRefused extends Error {
@@ -372,7 +372,7 @@ const CENT = 0.01;
 const envelopeStepUsd = 5;
 // `since`: a standing run's window, the owner-day start; its envelope and children count toward the task's cap from then
 // (a whole-life cap when absent), the same window the loop's own calls use.
-export type EnvelopeOwner = { workItem: string; attempt: AttemptRef; since?: Date } | { ws: WorkspaceId; check: string };
+type EnvelopeOwner = { workItem: string; attempt: AttemptRef; since?: Date } | { ws: WorkspaceId; check: string };
 // A spend row, always named with its workspace.
 export type SpendRef = { ws: WorkspaceId; id: string };
 const Envelope = z.object({

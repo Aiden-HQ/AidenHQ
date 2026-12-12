@@ -1182,10 +1182,6 @@ export async function createAgent(w: Pick<W, "tx" | "ws">, b: { key: string; nam
   return AgentId.parse(rows[0]?.id);
 }
 
-export async function grant(w: W, agent: AgentId, connection: string, tool: string) {
-  await w.tx.query("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, $3, $4) on conflict do nothing", [w.ws, agent, connection, tool]);
-}
-
 // A file on a task, kept in Postgres (at most 25 MB, the column's check).
 export async function attach(w: Pick<W, "tx" | "ws">, task: TaskId, b: { name: string; mime: string; bytes: Buffer; by: Actor }): Promise<string> {
   const { rows } = await w.tx.query(

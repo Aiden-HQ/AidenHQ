@@ -2,7 +2,8 @@ import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { catalogOf, numberProblem, SettingDecl, suggestAddress, whenActive, type ModuleFacts } from "../../src/settings/index.ts";
+import { numberProblem, SettingDecl } from "@aidenhq/core-sdk";
+import { catalogOf, suggestAddress, whenActive, type ModuleFacts } from "../../src/settings/index.ts";
 import { pgTest } from "../gates.ts";
 import { hostWorld } from "../modhost-world.ts";
 
