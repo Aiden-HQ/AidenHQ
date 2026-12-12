@@ -28,7 +28,8 @@ producer (the updater or the kernel).
   connection, saving a setting), each as outcome counts (`ok`, `refused`, `failed`, `no_answer`) and latency buckets
   (`LATENCY_MS`), plus the seconds it was visible, the seconds of those it ran on the polling fallback, and live-stream resets
   and drops. A tab posts its counts to its kernel at most once a minute; the kernel (`core/src/lifecycle/telemetry-board.ts`)
-  maps any name outside the catalogue to `other`, adds them up per UTC hour in memory while telemetry is on, and logs each closed
+  maps any name outside the catalogue to `other`, adds them up per UTC hour in memory while telemetry is on (the setting, and the exporter's last pass found the server's
+  opt-out clear; nothing is counted before that first pass), and logs each closed
   hour (and the part hour on stop) as one `board.health` event-log entry, which the kernel exporter sends with `at` = the hour's
   start. Entries for one hour add up. Each post says how long ago its counts began: one begun before the exporter's last consent
   boundary (`core.telemetry.cut_at`), or held over an hour, is dropped, and the exporter drops an entry begun before the

@@ -397,9 +397,13 @@ export function startTelemetry(d: Deps) {
     return now !== null && !now.off && now.install_id === host.install_id && now.since === host.since;
   }
 
+  /** The last pass's verdict: off (the server's opt-out included) until a pass finds it on. */
+  let sending = false;
+
   async function pass(): Promise<void> {
     const started = now();
     const g = await gate();
+    sending = !("off" in g);
     const row0 = await load();
     // Off, or the owner's word moved since this cursor followed it: nothing logged so far waits (the log moves on without it).
     if ("off" in g || (row0 !== undefined && row0.consent_cut !== g.cut)) {
@@ -472,6 +476,8 @@ export function startTelemetry(d: Deps) {
     },
     /** One pass now (the tests' and the timers' entry). */
     run: () => passing.run(),
+    /** Whether the last pass found telemetry on, the server's opt-out included (the Board's health counts only then). */
+    sending: () => sending,
     /** Settings › Privacy: on or why not, the last send, and the kernel's next batch exactly as it would go (no cursor moves). */
     async privacy(): Promise<PrivacyState> {
       const g = await gate();

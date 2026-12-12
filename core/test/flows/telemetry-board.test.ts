@@ -35,7 +35,7 @@ function parts(w: World, o: { settings?: Record<string, unknown>; host?: "none" 
   const boundary = { since: null as string | null };
   const host = async () => (o.host === "none" ? null : { install_id: INSTALL, off: o.host === "off", off_reason: o.host === "off" ? ("env" as const) : null, since: boundary.since, env: ENV });
   const exporter = startTelemetry({ store: w.core.store, ws: w.ws, view, host, release: RELEASE, fetch, now: () => clock.at, random: () => 0 });
-  const board = startBoardHealth({ store: w.core.store, ws: w.ws, view, now: () => clock.at });
+  const board = startBoardHealth({ store: w.core.store, ws: w.ws, view, sending: () => exporter.sending(), now: () => clock.at });
   const reports = reportProblems({ store: w.core.store, ws: w.ws, view, host, updater: async () => o.updater ?? null, release: RELEASE, fetch, now: () => clock.at, uptime: () => 42 });
   return {
     exporter,
@@ -126,6 +126,17 @@ test("counts begun before a consent boundary (telemetry off on the server meanwh
   await p.board.flush();
   sent = healths(await p.pass());
   expect(sent.flatMap((e) => e.actions.map((a) => a.action))).toEqual(["chat.send"]);
+  await p.board.stop();
+  p.exporter.stop();
+});
+
+test("the server's opt-out (DO_NOT_TRACK) stops counting too, and counts from before it never spoil the hour after", async () => {
+  const w = await fresh();
+  const p = parts(w, { host: "off" });
+  await p.pass();
+  await p.board.add({ age_s: 0, actions: [{ action: "search", outcomes: { ok: 1 }, ms: buckets(0) }], live: { visible_s: 10, polling_s: 0, resets: 0, drops: 0 } });
+  await p.board.flush();
+  expect(await w.q("select 1 from events.log where kind = 'board.health'")).toHaveLength(0);
   await p.board.stop();
   p.exporter.stop();
 });

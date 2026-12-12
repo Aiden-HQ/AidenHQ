@@ -33,9 +33,9 @@ type Counts = { outcomes: Partial<Record<z.infer<typeof BoardOutcome>, number>>;
 const int = (n: unknown, most: number) => (typeof n === "number" && Number.isFinite(n) ? Math.min(most, Math.max(0, Math.round(n))) : 0);
 const hourOf = (ms: number) => Math.floor(ms / HOUR_MS) * HOUR_MS;
 
-export function startBoardHealth(d: { store: Store; ws: WorkspaceId; view: Pick<SettingsView, "get" | "onChange">; now?(): number }) {
+export function startBoardHealth(d: { store: Store; ws: WorkspaceId; view: Pick<SettingsView, "get" | "onChange">; /** The exporter's last verdict (the server's opt-out included). */ sending(): boolean; now?(): number }) {
   const now = d.now ?? Date.now;
-  const on = () => d.view.get(d.ws, "telemetry") !== "off";
+  const on = () => d.view.get(d.ws, "telemetry") !== "off" && d.sending();
   let hour = hourOf(now());
   let actions = new Map<Action, Counts>();
   let live = { visible_s: 0, polling_s: 0, resets: 0, drops: 0 };
@@ -85,11 +85,14 @@ export function startBoardHealth(d: { store: Store; ws: WorkspaceId; view: Pick<
       const began = now() - Math.round(p.age_s) * 1000;
       // Counts begun before the exporter's last consent boundary were taken while telemetry was off: dropped alone, so they
       // never mark the hour's other counts as stale.
-      const cut = (await d.store.pool.query("select cut_at from core.telemetry where workspace_id = $1", [d.ws])).rows[0]?.cut_at;
-      if (cut instanceof Date && began < cut.getTime()) return;
+      const found = (await d.store.pool.query("select cut_at from core.telemetry where workspace_id = $1", [d.ws])).rows[0]?.cut_at;
+      const cut = found instanceof Date ? found.getTime() : null;
+      if (cut !== null && began < cut) return;
       await rolling();
       // Turned off while this post waited: it is not counted.
       if (!on()) return;
+      // A boundary moved past what was pending (an opt-out came and went): those counts are dropped, never this hour's later ones.
+      if (cut !== null && from !== null && from < cut) clear();
       from = from === null ? began : Math.min(from, began);
       for (const a of p.actions) {
         const parsed = BoardAction.safeParse(a.action);
