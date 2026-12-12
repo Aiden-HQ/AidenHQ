@@ -261,7 +261,7 @@ const backfillAgrees = async (s: S) => {
   const stamped = await s.w.q("select id, filed_by from core.tasks order by id");
   const ids = stamped.map((r) => r.id);
   await s.w.q("update core.tasks set filed_by = null where id = any($1)", [ids]);
-  await s.w.db.owner.pool.query(readFileSync(new URL("../../migrations/202612111854_task_filed_by.sql", import.meta.url), "utf8"));
+  await s.w.db.owner.pool.query(readFileSync(new URL("../fixtures/squashed-migrations/202612111854_task_filed_by.sql", import.meta.url), "utf8"));
   expect(await s.w.q("select id, filed_by from core.tasks where id = any($1) order by id", [ids])).toEqual(stamped);
 };
 test("a code.pushed receipt reaches only the module whose own subscriber filed the task it names", () =>

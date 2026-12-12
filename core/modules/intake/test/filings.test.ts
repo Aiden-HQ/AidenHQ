@@ -131,7 +131,7 @@ test("an upgrade carries Intake's conversation tasks into core filings; a fresh 
   h = await intakeWorld();
   const x = h;
   // The carry-forward block of the core migration, run again as an upgrade would run it.
-  const sql = readFileSync(new URL("../../../migrations/202612101900_task_filings.sql", import.meta.url), "utf8");
+  const sql = readFileSync(new URL("../../../test/fixtures/squashed-migrations/202612101900_task_filings.sql", import.meta.url), "utf8");
   const migration = sql.slice(sql.indexOf("do $carry$"));
   // Fresh: the carry-forward finds nothing and writes nothing.
   await x.db.owner.pool.query(migration);

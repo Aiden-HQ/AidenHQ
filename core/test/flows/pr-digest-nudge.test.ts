@@ -5,7 +5,7 @@ import { withDb } from "../harness.ts";
 
 // The stale PR nudge folded into the PR digest: an install that ran the nudge gets the digest with the nudge's settings where
 // it has none of its own; any other install is left as it was.
-const MIGRATION = readFileSync(new URL("../../migrations/202612121700_pr_digest_takes_the_nudge.sql", import.meta.url), "utf8");
+const MIGRATION = readFileSync(new URL("../fixtures/squashed-migrations/202612121700_pr_digest_takes_the_nudge.sql", import.meta.url), "utf8");
 
 test("an install that ran the nudge gets the digest and the nudge's settings the digest lacks; others are untouched", async () => {
   const db = await withDb();

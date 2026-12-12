@@ -38,7 +38,7 @@ export const CODE = "code";
 
 /** The core's first migration: the files of a stop release squashed into one (ADR 0042); the squash script renames it each time.
  * The store's runner and the updater's schema read both name it. */
-export const BASELINE_MIGRATION = "0000_baseline.sql";
+export const BASELINE_MIGRATION = "0001_baseline.sql";
 
 /** The app boxes an update is holding down: the names the updater stopped, and when it wrote them. The kernel's health tick
  *  reads it so a stopped app is not judged as an outage; one older than its bound is ignored. `started` names the boxes the
