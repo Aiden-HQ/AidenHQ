@@ -3,10 +3,12 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { moduleRetention } from "../../src/modhost/index.ts";
-import { consumerGate } from "../../src/runtime/index.ts";
 import { lastSlot } from "../../src/schedule/index.ts";
-import { fleetStatus, startScheduler } from "../../src/work/index.ts";
+import { startScheduler } from "../../src/work/index.ts";
+import { fileVault } from "../file-vault.ts";
 import { hostWorld } from "../modhost-world.ts";
+import { answer, calls, loopWorld } from "../loop-world.ts";
+import { fnCall } from "../fake-openrouter.ts";
 import { until } from "../until.ts";
 
 type X = Awaited<ReturnType<typeof hostWorld>>;
@@ -24,9 +26,10 @@ function writeModule(dir: string, name: string, extra: string, sql: string, main
 // pass after a restart posts nothing more), with no agent and no task, and it reaches only that module's own subscriber.
 // One module host serves every test; each module is named for the test that reads it.
 let x: X;
+let modulesDir = "";
 const YEARLY = "0 3 1 1 *";
 beforeAll(async () => {
-  const dir = mkdtempSync(join(tmpdir(), "ahq-modules-"));
+  const dir = (modulesDir = mkdtempSync(join(tmpdir(), "ahq-modules-")));
   const heard = `export default { ops: { subscriber: async (_rest, input, ctx) => { for (const e of input.events) await ctx.db.query("insert into heard (kind, body) values ($1, $2)", [e.kind, JSON.stringify(e.body)]); return []; } } };`;
   const sql = "create table heard (kind text not null, body jsonb not null);\n";
   // A yearly line, so the real clock never fires it during the test.
@@ -91,21 +94,37 @@ test("a tick naming no zone moves with the install's timezone", async () => {
 // A module's `worklist:` makes a dead or wedged dispatcher visible: rows due past their grace, or asked for again and again,
 // list the module in fleet status. A module's `retention:` names a log-like table the kernel's hourly pass prunes by age.
 test("rows due past the grace list the module; a recent or null due does not; a module whose column is not timestamptz is refused", async () => {
-  const now = new Date();
-  const ago = (m: number) => new Date(now.getTime() - m * 60_000);
-  const stale = async () => (await x.core.store.tx((tx) => fleetStatus(tx, x.ws, now, 0, { gate: consumerGate(x.host) }))).stale_worklist.items;
-  await x.db.owner.pool.query('insert into "mod_chaser".items (next_at) values ($1), ($2), (null)', [ago(2), ago(15)]);
-  expect(await stale()).toEqual([{ module: "chaser", table: "items", oldest: ago(15), owed: 1, failing: 0 }]);
-  await x.db.owner.pool.query('delete from "mod_chaser".items where next_at < $1', [ago(10)]);
-  expect(await stale()).toEqual([]);
-  // A row asked for again and again lists the module however recently it fell due.
-  await x.db.owner.pool.query('update "mod_chaser".items set fails = 5 where next_at is not null');
-  expect(await stale()).toEqual([{ module: "chaser", table: "items", oldest: ago(2), owed: 0, failing: 1 }]);
-  const refused = await x.q("select state, why from core.modules where name = 'broken'");
-  expect(refused[0]?.state).not.toBe("loaded");
-  expect(String(refused[0]?.why)).toContain("worklist items.next_at is not a timestamptz column");
-});
-
+  // The Steward reads the fleet's status as an agent does: the same modules on a loop world.
+  const vault = fileVault(mkdtempSync(join(tmpdir(), "ahq-wl-vault-")));
+  await vault.put("agent_token_key", "k".repeat(48));
+  await vault.put("send_auth_key", "send-auth-key-0123456789-0123456789");
+  const l = await loopWorld({ modules: { dirs: { official: modulesDir }, runDir: mkdtempSync(join(tmpdir(), "ahq-wl-run-")), vault, livenessMs: 10_000, credentials: { headers: async () => undefined } } });
+  try {
+    const steward = await l.agent("steward", true);
+    const stale = async () => {
+      l.replyAs(steward, { events: calls(fnCall("s1", "core__fleet_status", "{}")) }, { events: answer("Read.") });
+      const task = await l.task(steward, { title: "Fleet status" });
+      await l.settled(task);
+      const text = l.calls(steward).filter((c) => c.name === "core__fleet_status").at(-1)?.text ?? "";
+      // The status arrives fenced as untrusted data: its JSON is what lies between the braces.
+      return (JSON.parse(text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1)) as { stale_worklist: { items: unknown[] } }).stale_worklist.items;
+    };
+    const now = new Date();
+    const ago = (m: number) => new Date(now.getTime() - m * 60_000).toISOString();
+    await l.db.owner.pool.query('insert into "mod_chaser".items (next_at) values ($1), ($2), (null)', [ago(2), ago(15)]);
+    expect(await stale()).toEqual([{ module: "chaser", table: "items", oldest: ago(15), owed: 1, failing: 0 }]);
+    await l.db.owner.pool.query('delete from "mod_chaser".items where next_at < $1', [ago(10)]);
+    expect(await stale()).toEqual([]);
+    // A row asked for again and again lists the module however recently it fell due.
+    await l.db.owner.pool.query('update "mod_chaser".items set fails = 5 where next_at is not null');
+    expect(await stale()).toEqual([{ module: "chaser", table: "items", oldest: ago(2), owed: 0, failing: 1 }]);
+    const refused = await l.q("select state, why from core.modules where name = 'broken'");
+    expect(refused[0]?.state).not.toBe("loaded");
+    expect(String(refused[0]?.why)).toContain("worklist items.next_at is not a timestamptz column");
+  } finally {
+    await l.close();
+  }
+}, 120_000);
 test("retention deletes a declared table's rows older than its days, across batches, and keeps the rest; a non-timestamptz column is refused", async () => {
   const now = new Date();
   await x.db.owner.pool.query(`insert into "mod_keeper".log (n, at) select i, $1::timestamptz - interval '8 days' from generate_series(1, 2500) i`, [now]);

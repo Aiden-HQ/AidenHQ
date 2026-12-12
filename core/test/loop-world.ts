@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 import { AgentId, SandboxId, TaskId, WorkspaceId } from "../src/kinds/index.ts";
-import { createLoop, loadPrompts, PROMPTS_DIR, type DeployPort, type LinkedState, type HostPorts, type StreamBus } from "../src/loop/index.ts";
+import { createLoop, loadPrompts, PROMPTS_DIR, type DeployPort, type HostPorts, type StreamBus } from "../src/loop/index.ts";
 import type { SkillIndex } from "../src/modhost/index.ts";
 import { isolatedRunner } from "../src/modhost/index.ts";
 import { createModels, createOpenRouter, type ProviderId } from "../src/models/index.ts";
@@ -72,7 +72,6 @@ export async function loopWorld(
     loaded?: string[];
     guides?: ReadonlyMap<string, string>;
     setupGuide?: HostPorts["setupGuide"];
-    linkedState?: LinkedState;
     // The push policy asked when a task is filed.
     filing?: FilingGate;
     deploy?: DeployPort;
@@ -159,7 +158,7 @@ export async function loopWorld(
     ...(o.secrets ? { secrets: o.secrets } : {}),
   };
   const w = await world({
-    loop: (x) => loop.build({ ...x, ...(o.deploy ? { deploy: o.deploy } : {}), ...(o.setupGuide || o.filing || o.linkedState ? { host: { modules: () => [], skills: () => o.skills ?? new Map(), guides: () => new Map(), ...(o.setupGuide ? { setupGuide: o.setupGuide } : {}), ...(o.linkedState ? { linkedState: o.linkedState } : {}), ...(o.filing ? { filing: o.filing } : {}) } } : {}) }),
+    loop: (x) => loop.build({ ...x, ...(o.deploy ? { deploy: o.deploy } : {}), ...(o.setupGuide || o.filing ? { host: { modules: () => [], skills: () => o.skills ?? new Map(), guides: () => new Map(), ...(o.setupGuide ? { setupGuide: o.setupGuide } : {}), ...(o.filing ? { filing: o.filing } : {}) } } : {}) }),
     ...(o.modules ? { modules: o.modules } : { tools }),
     ...(o.executor ? { executor: o.executor } : {}),
     ...(o.review ? { review: o.review } : {}),
