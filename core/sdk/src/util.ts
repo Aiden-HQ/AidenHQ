@@ -45,7 +45,7 @@ export function issueRefs(text: string): string[] {
 // Exactly once for a subscriber ([R:design.one-way]): the kernel keys every effect a handler returns `sub:<id>:<position>:<n>`, so a handler
 // whose effects are a pure function of its events keeps no table, and the same batch delivered again files nothing twice. A handler that
 // changes its own rows must give a re-delivery the effects the first returned: it uses `deliverOnce`, `deliverEach` or `deliverBatch`
-// below, in the transaction that writes its rows, never a read, replay and insert of its own.
+// below, in the transaction that writes its rows, never a read, replay and insert of its own. A module whose handlers share one `deliveries` table passes `scope: <handler>`: the receipt key is `<handler>|<position>`.
 
 /**
  * One subscriber event handled once, by its position, in the module's own `deliveries` table (`position` text primary key,
@@ -60,6 +60,10 @@ export async function deliverOnce<E>(query: HostApi["db"]["query"], position: st
   return mine;
 }
 
+/** What a batch helper takes beyond its events: `scope` names the handler when one module's handlers share the `deliveries` table (the same event may reach two of them), so a receipt is keyed `<scope>|<position>`. */
+export type DeliverOpts = { scope?: string };
+const receipt = (opts: DeliverOpts, position: string) => (opts.scope ? `${opts.scope}|${position}` : position);
+
 /** How long a subscriber call starts new events before it hands the rest back: well inside the kernel's 30 s per call. */
 export const EVENT_BUDGET_MS = 10_000;
 
@@ -73,19 +77,21 @@ export async function deliverEach<V extends { position: string }, E>(
   events: V[],
   stored: (effects: unknown) => E[],
   work: (e: V, tx: { query: HostApi["db"]["query"] }) => Promise<E[]>,
-  budgetMs = EVENT_BUDGET_MS,
+  opts: DeliverOpts & { budgetMs?: number } = {},
 ): Promise<E[]> {
+  const budgetMs = opts.budgetMs ?? EVENT_BUDGET_MS;
   const start = Date.now();
   let fresh = 0;
   const out: E[] = [];
   for (const e of events) {
     out.push(...(await ctx.db.tx(async (tx) => {
-      const prior = (await tx.query("select effects from deliveries where position = $1", [e.position])).rows[0];
+      const key = receipt(opts, e.position);
+      const prior = (await tx.query("select effects from deliveries where position = $1", [key])).rows[0];
       if (prior) return stored(prior.effects);
       if (fresh > 0 && Date.now() - start >= budgetMs) throw new RetryAt(`${fresh} events handled in ${Date.now() - start} ms: the rest run in the next call`, Date.now());
       fresh++;
       const mine = await work(e, tx);
-      await tx.query("insert into deliveries (position, effects) values ($1, $2)", [e.position, JSON.stringify(mine)]);
+      await tx.query("insert into deliveries (position, effects) values ($1, $2)", [key, JSON.stringify(mine)]);
       return mine;
     })));
   }
@@ -102,21 +108,23 @@ export async function deliverBatch<V extends { position: string }, E>(
   events: V[],
   stored: (effects: unknown) => E[],
   work: (e: V, tx: { query: HostApi["db"]["query"] }) => Promise<E[]>,
+  opts: DeliverOpts = {},
 ): Promise<E[]> {
   if (!events.length) return [];
   return ctx.db.tx(async (tx) => {
-    const prior = new Map((await tx.query("select position, effects from deliveries where position = any($1::text[])", [events.map((e) => e.position)])).rows.map((r) => [String(r.position), r.effects]));
+    const prior = new Map((await tx.query("select position, effects from deliveries where position = any($1::text[])", [events.map((e) => receipt(opts, e.position))])).rows.map((r) => [String(r.position), r.effects]));
     const out: E[] = [];
     const fresh: { position: string; effects: string }[] = [];
     for (const e of events) {
-      if (prior.has(e.position)) {
-        out.push(...stored(prior.get(e.position)));
+      const key = receipt(opts, e.position);
+      if (prior.has(key)) {
+        out.push(...stored(prior.get(key)));
         continue;
       }
       const mine = await work(e, tx);
       out.push(...mine);
-      fresh.push({ position: e.position, effects: JSON.stringify(mine) });
-      prior.set(e.position, mine);
+      fresh.push({ position: key, effects: JSON.stringify(mine) });
+      prior.set(key, mine);
     }
     if (fresh.length) await tx.query("insert into deliveries (position, effects) select p, e::jsonb from unnest($1::text[], $2::text[]) as t(p, e)", [fresh.map((f) => f.position), fresh.map((f) => f.effects)]);
     return out;

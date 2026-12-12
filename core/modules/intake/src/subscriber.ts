@@ -6,7 +6,7 @@
 // The rows and the effects of one event are recorded together under its position, so a re-run of a batch (a crash
 // before the checkpoint) returns exactly the effects it returned before, which the kernel keys by position and order.
 import { createHash } from "node:crypto";
-import type { HostApi } from "@aidenhq/core-sdk";
+import { deliverBatch, deliverEach, type HostApi } from "@aidenhq/core-sdk";
 import { conv, fromOwner, itemId, keysOf, lowValue, matchOf, objectOf, pinnedThread, settle, sourceOf, taskText, type Ctx, type Ev, type Settled } from "./rules.ts";
 import { asEv, base, find, isOpen, markers, ownFilings, sourceDecls, type Base, type Found } from "./store.ts";
 import { isMap } from "@aidenhq/core-sdk";
@@ -353,18 +353,6 @@ async function onTask(q: Query, host: HostApi["host"], b: Base, e: Delivered): P
   return owed ? [{ kind: "emit", event: DUE, body: {} }] : [];
 }
 
-/** The label clears a delivery stored as calls before they moved to the work pass: owed from there, once. */
-async function clearsOwed(q: Query, position: string, stored: Out[]): Promise<Out[]> {
-  let owed = false;
-  for (const o of stored) {
-    if (o.kind !== "call" || typeof o.args.thread_id !== "string") continue;
-    await q("insert into label_clears (source, connection, thread_id, account) values ($1, $2, $3, $4) on conflict (source, thread_id) do nothing", [position, o.connection, o.args.thread_id, typeof o.args.account === "string" ? o.args.account : null]);
-    owed = true;
-  }
-  const rest = stored.filter((o) => o.kind !== "call");
-  return owed && !rest.some((o) => o.kind === "emit") ? [...rest, { kind: "emit", event: DUE, body: {} }] : rest;
-}
-
 async function taskConnections(host: HostApi["host"], events: Delivered[]): Promise<string[]> {
   const out = new Set<string>();
   for (const e of events) {
@@ -488,35 +476,20 @@ async function noteRefused(q: Query, host: HostApi["host"], e: Delivered): Promi
 
 const KINDS = new Set(["enqueue", "create_task", "comment", "close_keyed", "emit", "call"]);
 /** A delivery's stored effects, as the kernel validated them when they were first returned. */
-const isOut = (v: unknown): v is Out => isMap(v) && typeof v.kind === "string" && KINDS.has(v.kind);
+const stored = (effects: unknown): Effect[] => (Array.isArray(effects) ? effects.filter((o): o is Effect => isMap(o) && typeof o.kind === "string" && KINDS.has(o.kind)) : []);
 
 export async function handle(handler: string, input: unknown, ctx: HostApi): Promise<Effect[]> {
   if (handler !== "batch" && handler !== "on_task" && handler !== "work") throw new Error(`intake has no subscriber ${handler}`);
   const events = isMap(input) && Array.isArray(input.events) ? input.events.filter(isDelivered) : [];
   const host = ctx.host;
-  // The directory covers each item's connection, and for an owner's reassignment, the connection of the task's sender.
-  const conns = handler === "batch" ? events.flatMap((e) => itemOf(e)?.connection ?? []) : handler === "on_task" ? await taskConnections(host, events) : [];
-  const b = handler === "work" ? undefined : await base(ctx, ctx.db.query, conns);
   // One dispatcher pass a batch, at its first wake (a retried batch keeps its position, so it replays the same answer).
   const wake = handler === "work" ? events.find((e) => e.kind === DUE || e.kind === TICK || e.kind === DECIDED)?.position : undefined;
-  return ctx.db.tx(async ({ query: q }) => {
-    const all: Effect[] = [];
-    for (const e of events) {
-      const prior = (await q("select effects from deliveries where handler = $1 and position = $2", [handler, e.position])).rows[0];
-      const fresh = async (): Promise<Out[]> => {
-        if (handler === "work") return e.kind === NOTE_OUTCOME ? noteRefused(q, host, e) : e.position === wake ? work(q, host, e.position) : [];
-        if (!b) return [];
-        return handler === "batch" ? onItem(q, host, b, e) : onTask(q, host, b, e);
-      };
-      let out = prior ? (Array.isArray(prior.effects) ? prior.effects.filter(isOut) : []) : await fresh();
-      // An event delivery returns no call: a stored one (from before they moved to the work pass) is owed from there, and dropped from the record.
-      if (prior && handler === "on_task" && out.some((o) => o.kind === "call")) {
-        out = await clearsOwed(q, e.position, out);
-        await q("update deliveries set effects = $3 where handler = $1 and position = $2", [handler, e.position, JSON.stringify(out)]);
-      }
-      if (!prior) await q("insert into deliveries (handler, position, effects) values ($1, $2, $3)", [handler, e.position, JSON.stringify(out)]);
-      all.push(...out.map((o) => ({ position: e.position, ...o })));
-    }
-    return all;
-  });
+  const tag = (position: string, out: Out[]): Effect[] => out.map((o) => ({ position, ...o }));
+  if (handler === "work") {
+    return deliverEach(ctx, events, stored, async (e, { query: q }) => tag(e.position, e.kind === NOTE_OUTCOME ? await noteRefused(q, host, e) : e.position === wake ? await work(q, host, e.position) : []), { scope: handler });
+  }
+  // The directory covers each item's connection, and for an owner's reassignment, the connection of the task's sender.
+  const conns = handler === "batch" ? events.flatMap((e) => itemOf(e)?.connection ?? []) : await taskConnections(host, events);
+  const b = await base(ctx, ctx.db.query, conns);
+  return deliverBatch(ctx, events, stored, async (e, { query: q }) => tag(e.position, handler === "batch" ? await onItem(q, host, b, e) : await onTask(q, host, b, e)), { scope: handler });
 }
