@@ -61,8 +61,10 @@ test("a file with no row is taken in at open, a row is never replaced by a file,
   writeFileSync(join(files, "kept"), "a stale file");
   writeFileSync(join(files, "auth_secret"), "from-the-installer\n");
   writeFileSync(join(files, "secrets/telegram/telegram_api_id"), "");
+  mkdirSync(join(files, "cutover-legacy"));
+  writeFileSync(join(files, "cutover-legacy/slack_bot_token"), "legacy");
   const v = await openVault({ store: db.store, ws, key, dir: files });
-  expect([v.get("auth_secret"), v.get("kept"), v.get("secrets/telegram/telegram_api_id")]).toEqual(["from-the-installer", "from-the-vault", undefined]);
+  expect([v.get("auth_secret"), v.get("kept"), v.get("secrets/telegram/telegram_api_id"), v.get("cutover-legacy/slack_bot_token")]).toEqual(["from-the-installer", "from-the-vault", undefined, undefined]);
   // A container's file: written in place on a put, emptied (kept for its mount) when unset, made by `project`.
   const ino = statSync(join(files, "secrets/telegram/telegram_api_id")).ino;
   await v.put("secrets/telegram/telegram_api_id", "12345");
