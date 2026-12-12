@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { SandboxId, TaskId } from "../../src/kinds/index.ts";
-import { OPENROUTER_PICKS } from "../../src/models/index.ts";
+import { OPENROUTER_PICKS } from "../fake-openrouter.ts";
 import { AgentPage, boardRoutes, isRaw } from "../../src/board/index.ts";
 import { sandboxCaller } from "../../src/sandbox/index.ts";
 import { assign, comment, createTask, resumeWait } from "../../src/work/index.ts";

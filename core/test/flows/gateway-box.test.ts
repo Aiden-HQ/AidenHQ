@@ -7,9 +7,10 @@ import { z } from "zod";
 import type { AddressInfo } from "node:net";
 import { LAUNCHER_HEADER } from "../../launcher/protocol.ts";
 import { AttemptId, SandboxId, type AttemptRef } from "../../src/kinds/index.ts";
-import { AppGap, codeHostFor, githubCodeHost, localCodeHost, repoScope, stagedRef, type AgentCalls, type AppGapKind, type CodeHost } from "../../src/sandbox/index.ts";
+import { AppGap, codeHostFor, githubCodeHost, localCodeHost, repoScope, type AgentCalls, type AppGapKind, type CodeHost } from "../../src/sandbox/index.ts";
 import { boxServer } from "../../launcher/forward.ts";
 import { sh } from "../box-world.ts";
+import { stagedRef } from "../staged-ref.ts";
 import { until } from "../until.ts";
 import { cleanup, closeAll, LAUNCHER_KEY, makeRepo, MODEL, world, type World } from "../gateway-world.ts";
 

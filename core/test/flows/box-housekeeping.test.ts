@@ -4,9 +4,10 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AgentId, type TaskId } from "../../src/kinds/index.ts";
-import { agentVolume, capPackageCache, codeHostFor, gitCache, launcherClient, localCodeHost, reclaimVolumes, retireRepoImages, sandboxRetention, stagedRef, storedKept, sweepStaged, trimClosedVolumes } from "../../src/sandbox/index.ts";
+import { agentVolume, capPackageCache, codeHostFor, gitCache, launcherClient, localCodeHost, reclaimVolumes, retireRepoImages, sandboxRetention, storedKept, sweepStaged, trimClosedVolumes } from "../../src/sandbox/index.ts";
 import { SandboxId } from "../../src/kinds/index.ts";
 import { world, type World } from "../fixture.ts";
+import { stagedRef } from "../staged-ref.ts";
 import { until } from "../until.ts";
 import { codePart } from "../../src/code/index.ts";
 

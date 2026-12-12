@@ -2,7 +2,10 @@ import { expect, test } from "bun:test";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { type PutRun, type RunView } from "../../launcher/protocol.ts";
-import { desiredRunners, mintRunnerToken, startRunners, type Mint, type RunnerDeps } from "../../src/sandbox/index.ts";
+import { mintRunnerToken, startRunners } from "../../src/sandbox/index.ts";
+
+type RunnerDeps = Parameters<typeof startRunners>[0];
+type Mint = Awaited<ReturnType<RunnerDeps["mint"]>>;
 import type { Store } from "../../src/store/index.ts";
 
 // The kernel's runner reconciler against a fake launcher and a fake mint: which runners start, which wait, which go, and
@@ -97,15 +100,23 @@ test("each org's runners start with their own token, group and allow list; the f
   await w.r.close();
 });
 
-test("an org the install doesn't trust, or another org without a group, gets no runner and the owner is told", () => {
+test("an org the install doesn't trust, or another org without a group, gets no runner and the owner is told", async () => {
   const plan = { runners: [{ org: "stranger", slots: 2 }, { org: "Aiden-HQ", slots: 1 }, { org: "aidenhq-alpha", slots: 1 }], group: "", repos: [] };
-  const d = desiredRunners(plan, ORGS);
-  expect(d.want.map((x) => x.id)).toEqual(["ci-aidenhq-alpha-1"]);
-  expect(d.refused.map((x) => x.org)).toEqual(["stranger", "Aiden-HQ"]);
+  const w = world({ plan: async () => plan });
+  await w.r.pass();
+  expect(w.l.puts.map((p) => p.id)).toEqual(["ci-aidenhq-alpha-1"]);
+  expect(w.needs.map((n) => n.org)).toEqual(["stranger", "Aiden-HQ"]);
+  await w.r.close();
   // Naming another org's Default group is no group of its own.
-  expect(desiredRunners({ ...plan, group: "Default" }, ORGS).refused.map((x) => x.org)).toEqual(["stranger", "Aiden-HQ"]);
+  const named = world({ plan: async () => ({ ...plan, group: "Default" }) });
+  await named.r.pass();
+  expect(named.needs.map((n) => n.org)).toEqual(["stranger", "Aiden-HQ"]);
+  await named.r.close();
   // No plan (the ci module off): nothing runs.
-  expect(desiredRunners(undefined, ORGS)).toEqual({ want: [], refused: [] });
+  const off = world({ plan: async () => undefined as never });
+  await off.r.pass();
+  expect(off.l.puts).toEqual([]);
+  await off.r.close();
 });
 
 test("a plan change replaces idle runners and leaves a busy one its job; a removed org's runners go", async () => {

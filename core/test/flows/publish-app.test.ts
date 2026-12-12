@@ -2,8 +2,11 @@ import { afterEach, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { refuse } from "../../src/kinds/index.ts";
-import { appCode, githubPulls, gitCache, ownerTickets, PublishArgs, publishApp, publishRefusal, repoRefusal, type CodeHost, type PullApi } from "../../src/sandbox/index.ts";
+import { writeDigest } from "@aidenhq/core-sdk";
+import { refuse, WorkspaceId } from "../../src/kinds/index.ts";
+import { appCode, codePush, githubPulls, gitCache, ownerTickets, PublishArgs, publishRefusal, repoRefusal, type CodeHost } from "../../src/sandbox/index.ts";
+import type { Store } from "../../src/store/index.ts";
+import type { WriteId } from "../../src/kinds/index.ts";
 import { sh } from "../box-world.ts";
 
 // An app's code from the owner's Claude (`code.publish_app`, with `appCode`) on real git: the remotes are local bare repos, the
@@ -57,7 +60,7 @@ async function rig(o: { starter?: Record<string, string>; signed?: "refused" | "
   const opened: { repo: string; branch: string; number: number; title: string; closed?: boolean }[] = [];
   const tokens: string[] = [];
   const commits: string[] = [];
-  const pulls: PullApi = {
+  const pulls: ReturnType<typeof githubPulls> = {
     async find(repo, branch) {
       return opened.find((p) => p.repo === repo && p.branch === branch && !p.closed)?.number;
     },
@@ -94,9 +97,24 @@ async function rig(o: { starter?: Record<string, string>; signed?: "refused" | "
   const tickets = ownerTickets();
   const recorded: string[] = [];
   const deps = { git, codeHost, pulls, ...scope, starter: code.starter, tickets, published: async (repo: string, branch: string, opened?: { number: number; head?: string }) => void recorded.push(`${repo} ${branch}${opened ? ` #${opened.number}` : ""}`) };
-  const publish = publishApp(deps);
+  // `code.publish_app` as the code connection runs it: the write record is the one stored row (the executor reads it back by its digest).
+  const ws = WorkspaceId.parse("00000000-0000-4000-8000-000000000001");
+  let row: Record<string, unknown> | undefined;
+  const store = { pool: { query: async () => ({ rows: row ? [row] : [], rowCount: row ? 1 : 0 }) } } as unknown as Store; // as: the app handler reads only the stored write
+  const nothing = { platform: () => false, securityPrs: () => undefined, holderTools: () => [], listed: () => false, agentsOrgs: scope.agentsOrgs, productRepo: scope.productRepo, instanceRepo: scope.instanceRepo };
+  const pushed = codePush({ store, git, codeHost, facts: { facts: async () => ({}) }, scope: nothing, app: { pulls, starter: code.starter, tickets, published: (...a) => deps.published(...a) } });
+  const stored = (args: unknown) => {
+    const w = { connection: "code", tool: "publish_app", account: null, args, rendered: null };
+    row = { task_id: null, agent_id: null, ...w, digest: writeDigest(w) };
+    return { ws, writeId: "w1" as WriteId, connection: "code", tool: "publish_app", args, effectKey: "k1" };
+  };
+  const publish = {
+    prepare: (ref: unknown, args: unknown) => pushed.prepare(ref as never, { ws, connection: "code", tool: "publish_app", args } as never),
+    execute: (args: unknown) => pushed.executor.execute(stored(args)),
+    status: async (args: unknown) => (stored(args), pushed.executor.status?.({ ws, connection: "code", effectKey: "k1" })),
+  };
   /** What the board does: a ticket for exactly these arguments, then the write's own check. */
-  const prepare = (args: unknown) => (tickets.issue(args), publish.prepare(undefined, args));
+  const prepare = async (args: unknown) => (tickets.issue(args), (await publish.prepare(undefined, args)) as { args: PublishArgs } | { kind: string; code: string; why: string });
   const remoteFiles = async (repo: string, ref: string) => sh(dir, "git", "--git-dir", codeHost.remote(repo), "ls-tree", "-r", "--name-only", ref);
   const remoteText = (repo: string, ref: string, path: string) => sh(dir, "git", "--git-dir", codeHost.remote(repo), "show", `${ref}:${path}`);
   return { dir, create, codeHost, git, code, deps, publish, prepare, opened, tokens, commits, recorded, remoteFiles, remoteText };

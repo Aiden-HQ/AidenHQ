@@ -2,8 +2,10 @@ import { afterEach, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { z } from "zod";
+import { claudeFacts } from "../../image/runner/harness-claude.ts";
+import { codexFacts } from "../../image/runner/harness-codex.ts";
 import { AttemptId, SandboxId, type Actor, type AgentId, type TaskId } from "../../src/kinds/index.ts";
-import { codeHostFor, localCodeHost, sandboxCaller, sandboxRoutes, stallJudge, WINDOW_MS, KERNEL_ANSWER, SANDBOX_ENDED, type AgentInbox } from "../../src/sandbox/index.ts";
+import { codeHostFor, localCodeHost, sandboxCaller, sandboxRoutes, type AgentInbox } from "../../src/sandbox/index.ts";
 import { comment, enqueue, resumeWait, startChat } from "../../src/work/index.ts";
 import { loopWorld, type LoopWorld } from "../loop-world.ts";
 import { until } from "../until.ts";
@@ -445,12 +447,12 @@ test("a box whose session record no longer parses is stopped as a fault at its n
   // Every answer is the kernel's own, and says so.
   const ok = await ask("good");
   expect(ok.status).toBe(200);
-  expect(ok.headers.get(KERNEL_ANSWER)).toBe("1");
+  expect(ok.headers.get("x-aidenhq-kernel")).toBe("1");
   // A token that does not verify names no box: refused, nothing touched. An old generation's: over, nothing touched.
   expect((await ask("nope")).status).toBe(401);
   const old = await ask("old");
   expect(old.status).toBe(410);
-  expect(await old.json()).toMatchObject({ error: { type: SANDBOX_ENDED } });
+  expect(await old.json()).toMatchObject({ error: { type: "sandbox_ended" } });
   expect((await r.row())?.stop_reason).toBeNull();
   // A work item with no live run now (its task handed to another agent) may get one back: the box is told to wait, not that it ended.
   // The reconciler is held off meanwhile (its pass lock taken), so it doesn't stop the box first.
@@ -483,43 +485,108 @@ test("a box whose session record no longer parses is stopped as a fault at its n
   expect(await r.l.q("select 1 from core.wakes where task_id = $1 and kind = 'retry'", [r.task])).toHaveLength(0);
 }, 40_000);
 
-// The judge over (progress signal, elapsed): the batches of progress lines fed to it (minutes after the generation's start), and
-// what it says at each minute it is checked (nothing: still making progress).
-const at = (min: number) => new Date(Date.UTC(2026, 11, 8, 12, 0, 0) + min * 60_000).toISOString();
-const start = Date.UTC(2026, 11, 8, 12, 0, 0);
-const t = (min: number) => start + min * 60_000;
-type Fact = { at: string; text: string; step?: true; busy?: true };
-const judged: { title: string; fed: Fact[][]; said: [number, string | undefined][] }[] = [
-  {
-    // Nothing at all: judged from the start, whenever it is first looked at.
-    title: "the judge: 35 minutes with no finished work or running output stops a run, counted from the generation's start",
-    fed: [],
-    said: [[36, "no progress for 35 min; last activity: none"]],
-  },
-  {
-    title: "the judge: a finished step moves it, and one fed twice or out of order changes nothing",
-    fed: [[{ at: at(10), text: "aidenhq · task_get: 4", step: true }, { at: at(2), text: "Editing src/a.ts", step: true }], [{ at: at(10), text: "aidenhq · task_get: 4", step: true }]],
-    said: [[45, undefined], [46, "no progress for 35 min; last activity: aidenhq · task_get: 4"]],
-  },
-  {
-    title: "the judge: a running command's output keeps it alive, but the words stay those of the last finished work",
-    fed: [[{ at: at(1), text: "Running git push", step: true }, { at: at(30), text: "Running bun run build", busy: true }]],
-    said: [[64, undefined], [66, "no progress for 35 min; last activity: Running git push"]],
-  },
-  {
-    // An old image wrote a command's start as a step.
-    title: "the judge: a hung `sleep` that wrote its start as a step and nothing after is judged at the window",
-    fed: [[{ at: at(5), text: "Running sleep 3600", step: true }]],
-    said: [[41, "no progress for 35 min; last activity: Running sleep 3600"]],
-  },
+// One liveness contract for both harnesses: the same episodes, in each harness's own events, give the watchdog the same verdict.
+// One old "minute" is a second here: the generation began `check` s ago, the window is 35 s, and each episode's facts are
+// placed (check - min) s ago, as the harness adapters turn its events into the progress file's lines.
+type CodexEvent = Parameters<ReturnType<typeof codexFacts>["read"]>[0];
+type ClaudeEvent = Parameters<ReturnType<typeof claudeFacts>["read"]>[0];
+type Episode = { min: number; codex: CodexEvent[]; claude: ClaudeEvent[] };
+const mcp = (n: number, status: "completed" | "failed"): Episode => ({
+  min: n,
+  codex: [
+    { method: "item/started", params: { item: { id: `m${n}`, type: "mcpToolCall", server: "aidenhq", tool: "core__task_get", arguments: { query: `${n}` }, status: "inProgress" } } },
+    { method: "item/completed", params: { item: { id: `m${n}`, type: "mcpToolCall", server: "aidenhq", tool: "core__task_get", arguments: { query: `${n}` }, status } } },
+  ],
+  claude: [
+    { type: "assistant", message: { content: [{ type: "tool_use", id: `m${n}`, name: "mcp__aidenhq__core__task_get", input: { query: `${n}` } }] } },
+    { type: "user", message: { content: [{ type: "tool_result", tool_use_id: `m${n}`, ...(status === "failed" ? { is_error: true } : {}) }] } },
+  ],
+});
+const runs = (n: number, command: string): Episode => ({
+  min: n,
+  codex: [{ method: "item/started", params: { item: { id: `c-${command}`, type: "commandExecution", command, status: "inProgress" } } }],
+  claude: [{ type: "assistant", message: { content: [{ type: "tool_use", id: `c-${command}`, name: "Bash", input: { command } }] } }],
+});
+const endsCmd = (n: number, command: string): Episode => ({
+  min: n,
+  codex: [{ method: "item/completed", params: { item: { id: `c-${command}`, type: "commandExecution", command, status: "completed" } } }],
+  claude: [{ type: "user", message: { content: [{ type: "tool_result", tool_use_id: `c-${command}` }] } }],
+});
+const readOf = (n: number, command: string, output: string): Episode => ({
+  min: n,
+  codex: [
+    { method: "item/started", params: { item: { id: `r${n}`, type: "commandExecution", command, status: "inProgress" } } },
+    { method: "item/completed", params: { item: { id: `r${n}`, type: "commandExecution", command, status: "completed", exitCode: 0, aggregatedOutput: output } } },
+  ],
+  claude: [
+    { type: "assistant", message: { content: [{ type: "tool_use", id: `r${n}`, name: "Bash", input: { command } }] } },
+    { type: "user", message: { content: [{ type: "tool_result", tool_use_id: `r${n}`, content: output }] } },
+  ],
+});
+const quick = (n: number): Episode => ({
+  min: n,
+  codex: [
+    { method: "item/started", params: { item: { id: `q${n}`, type: "commandExecution", command: "git status", status: "inProgress" } } },
+    { method: "item/commandExecution/outputDelta", params: { itemId: `q${n}`, delta: "nothing to commit" } },
+    { method: "item/completed", params: { item: { id: `q${n}`, type: "commandExecution", command: "git status", status: "completed", exitCode: 0, aggregatedOutput: "nothing to commit" } } },
+  ],
+  claude: [],
+});
+const every = (count: number, f: (n: number) => Episode, from = 1) => Array.from({ length: count }, (_, i) => f(5 * i + from));
+const GET1 = "no progress for 1 min; last activity: aidenhq · core__task_get: 1";
+
+const contract: { title: string; harnesses?: ("codex" | "claude")[]; check: number; episodes: Episode[]; stalled?: string }[] = [
+  { title: "MCP-only work is progress, a call every 5 minutes for an hour is never stopped", check: 60, episodes: every(12, (n) => mcp(n, "completed")) },
+  { title: "calls that only fail are not progress: the window runs from the last success", check: 37, episodes: [mcp(1, "completed"), mcp(10, "failed"), mcp(20, "failed"), mcp(30, "failed")], stalled: GET1 },
+  { title: "a call that only started is no progress: a silent hung sleep is stopped at the window", check: 37, episodes: [mcp(1, "completed"), runs(2, "sleep 3600")], stalled: GET1 },
+  { title: "a command that ends within the window is progress from its end", check: 60, episodes: [mcp(1, "completed"), runs(2, "bun run build"), endsCmd(40, "bun run build")] },
+  { title: "the same shell read with the same result counts once", check: 37, episodes: every(12, (n) => readOf(n, "git status", "nothing to commit")), stalled: "no progress for 1 min; last activity: Running git status" },
+  { title: "a read whose result changed is progress each time (CI polled until it finishes)", check: 60, episodes: every(12, (n) => readOf(n, "gh pr checks 7", `pending ${n}`)) },
+  { title: "a quick command's output is no sign of life, so a repeated read with output still counts once", harnesses: ["codex"], check: 37, episodes: every(12, quick), stalled: "no progress for 1 min; last activity: Running git status" },
 ];
-for (const row of judged) {
-  test(row.title, () => {
-    expect(WINDOW_MS).toBe(35 * 60_000);
-    const j = stallJudge({ start: t(0) });
-    for (const batch of row.fed) j.add(batch);
-    for (const [min, said] of row.said) expect(j.check(t(min))).toBe(said);
-  });
+for (const c of contract)
+  for (const harness of c.harnesses ?? (["codex", "claude"] as const)) {
+    test(`${harness}: ${c.title}`, async () => {
+      const r = await runningBox(c.check * 1000, 35_000);
+      const lines = r.launcher.progress.get(r.b.id) ?? [];
+      let clock = 0;
+      const codex = codexFacts(() => clock);
+      const claude = claudeFacts();
+      for (const e of c.episodes) {
+        clock = Date.now() - (c.check - e.min) * 1000;
+        const read = harness === "codex" ? e.codex.flatMap((m) => codex.read(m)) : e.claude.flatMap((m) => claude.read(m));
+        for (const f of read) lines.push(JSON.stringify({ ...f, at: new Date(Date.now() - (c.check - e.min) * 1000).toISOString() }));
+      }
+      if (c.stalled) {
+        await until("the box is stopped", async () => (await r.row())?.stop_reason === "progress");
+        expect((await r.row())?.run_state).toMatchObject({ stalled: c.stalled });
+      } else {
+        const seen = r.launcher.reads.get(r.b.id) ?? 0;
+        await until("two more passes read the box's progress", async () => (r.launcher.reads.get(r.b.id) ?? 0) >= seen + 8);
+        expect((await r.row())?.stop_reason ?? null).toBeNull();
+      }
+    }, 60_000);
+  }
+
+// The same verdict from facts written in other orders: fed twice or out of order, and an old image's start written as a step.
+const facts: { title: string; check: number; fed: { min: number; text: string; kind: "step" | "busy" }[]; stalled?: string }[] = [
+  { title: "a finished step moves it, and one fed twice or out of order changes nothing", check: 46, fed: [{ min: 10, text: "aidenhq · task_get: 4", kind: "step" }, { min: 2, text: "Editing src/a.ts", kind: "step" }, { min: 10, text: "aidenhq · task_get: 4", kind: "step" }], stalled: "no progress for 1 min; last activity: aidenhq · task_get: 4" },
+  { title: "a running command's output keeps it alive, but the words stay those of the last finished work", check: 60, fed: [{ min: 1, text: "Running git push", kind: "step" }, { min: 40, text: "Running bun run build", kind: "busy" }] },
+  { title: "a hung `sleep` that wrote its start as a step and nothing after is judged at the window", check: 41, fed: [{ min: 5, text: "Running sleep 3600", kind: "step" }], stalled: "no progress for 1 min; last activity: Running sleep 3600" },
+];
+for (const f of facts) {
+  test(`the watchdog: ${f.title}`, async () => {
+    const r = await runningBox(f.check * 1000, 35_000);
+    for (const x of f.fed) r.fact((f.check - x.min) * 1000, x.text, x.kind);
+    if (f.stalled) {
+      await until("the box is stopped", async () => (await r.row())?.stop_reason === "progress");
+      expect((await r.row())?.run_state).toMatchObject({ stalled: f.stalled });
+    } else {
+      const seen = r.launcher.reads.get(r.b.id) ?? 0;
+      await until("two more passes read the box's progress", async () => (r.launcher.reads.get(r.b.id) ?? 0) >= seen + 8);
+      expect((await r.row())?.stop_reason ?? null).toBeNull();
+    }
+  }, 60_000);
 }
 
 test("more than a batch of comments read in a run never keeps the next one from the turn", async () => {

@@ -6,7 +6,6 @@ import { join } from "node:path";
 import { AgentSessionSpec } from "../../launcher/protocol.ts";
 import { capScript, PKG_CACHE_VOLUME, runArgs, TRIM_SCRIPT } from "../../launcher/kinds.ts";
 import { claude, claudeArgv, claudeEnv, claudeStep } from "../../image/runner/harness-claude.ts";
-import { planPause } from "../../src/sandbox/index.ts";
 import { lineSink, loadSession, redact, saveSession } from "../../image/runner/harness.ts";
 
 const tmp = mkdtempSync(join(tmpdir(), "claude-harness-"));
@@ -213,10 +212,6 @@ for (const l of (limit ? ${JSON.stringify(lines(true))} : ${JSON.stringify(lines
   } finally {
     for (const [k, v] of Object.entries(saved)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
   }
-  // The kernel reads that error as the pause its run waits out.
-  expect(planPause("You've hit your session limit", "2030-01-01T00:00:00.000Z")).toEqual({ kind: "quota", message: "You've hit your session limit", resetAt: "2030-01-01T00:00:00.000Z" });
-  expect(planPause("Not logged in · Please run /login")?.kind).toBe("auth");
-  expect(planPause("something else broke")).toBeUndefined();
 });
 
 test("an agent's plan run mounts the plan login, and none before a sign-in", () => {

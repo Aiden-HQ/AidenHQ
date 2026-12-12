@@ -3,7 +3,7 @@ import { base32 } from "@better-auth/utils/base32";
 import { createOTP } from "@better-auth/utils/otp";
 import { createIdentity } from "../../src/identity/index.ts";
 import { AttemptId, SandboxId, WorkspaceId } from "../../src/kinds/index.ts";
-import { verifySandboxToken } from "../../src/sandbox/index.ts";
+import { sandboxCaller } from "../../src/sandbox/index.ts";
 import { withDb } from "../harness.ts";
 
 const vault = (n: string) => `${n}-test-secret-0123456789abcdef0123456789`;
@@ -223,7 +223,11 @@ async function sandboxWorld() {
     );
     return { agent, other, task };
   });
-  const verify = (t: string) => db.store.tx((tx) => verifySandboxToken(tx, t, id.readSandboxToken));
+  // A token that does not verify, or names a generation that is over or an item with no live run, resolves to no one (the routes answer 401, 410 and 503 for those: box-run.test.ts).
+  const verify = (t: string) => db.store.tx(async (tx) => {
+    const claim = id.readSandboxToken(t);
+    return claim ? sandboxCaller(tx, claim) : undefined;
+  });
   return { db, ws, id, attempt, sbx, verify, ...ids };
 }
 
@@ -237,24 +241,24 @@ test("sandbox token dies with its generation", async () => {
     expect(await verify(token)).toMatchObject({ ref: { attempt, fence: 2 } });
 
     const flipped = token.slice(0, -2) + (token.at(-2) === "A" ? "B" : "A") + token.slice(-1);
-    expect(await verify(flipped)).toEqual({ refused: "token" });
+    expect(await verify(flipped)).toBeUndefined();
     // Domain separation both ways: an agent token is never a sandbox token, and a sandbox token is never an agent token.
     const agentToken = id.mintAgentToken(attempt, 2);
-    expect(await verify(agentToken)).toEqual({ refused: "token" });
-    expect(await verify(`ahqs_${agentToken.slice("ahqa_".length)}`)).toEqual({ refused: "token" });
+    expect(await verify(agentToken)).toBeUndefined();
+    expect(await verify(`ahqs_${agentToken.slice("ahqa_".length)}`)).toBeUndefined();
     expect(await db.store.tx((tx) => id.verifyAgentToken(tx, `ahqa_${token.slice("ahqs_".length)}`))).toBeUndefined();
 
     await db.owner.tx((tx) => tx.query("update core.sandboxes set gen = 2"));
-    expect(await verify(token)).toEqual({ refused: "ended" });
+    expect(await verify(token)).toBeUndefined();
     const next = id.mintSandboxToken(sbx, 2);
     expect(await verify(next)).toMatchObject({ gen: 2 });
     // Reassigned (P6): the item is no longer its agent's.
     await db.owner.tx((tx) => tx.query("update core.tasks set assignee_agent_id = $1", [other]));
-    expect(await verify(next)).toEqual({ refused: "not_live" });
+    expect(await verify(next)).toBeUndefined();
     await db.owner.tx((tx) => tx.query("update core.tasks set assignee_agent_id = $1", [agent]));
     expect(await verify(next)).toMatchObject({ gen: 2 });
     await db.owner.tx((tx) => tx.query("update core.sandboxes set state = 'exited'"));
-    expect(await verify(next)).toEqual({ refused: "ended" });
+    expect(await verify(next)).toBeUndefined();
   } finally {
     await db.drop();
   }

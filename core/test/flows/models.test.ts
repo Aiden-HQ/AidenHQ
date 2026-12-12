@@ -6,7 +6,6 @@ import { providerReadiness } from "../../src/board/index.ts";
 import { markSignedOut, reportStatus } from "../../src/modhost/index.ts";
 import {
   ModelError,
-  OPENROUTER_PICKS,
   ROLES,
   Turn,
   activeFromSettings,
@@ -16,9 +15,7 @@ import {
   disposition,
   modelCall,
   type CatalogModel,
-  type CatalogStore,
   type Models,
-  type Picks,
   type Provider,
   type TurnRequest,
 } from "../../src/models/index.ts";
@@ -28,7 +25,7 @@ import type { GatewayDeps } from "../../src/sandbox/index.ts";
 import type { Change } from "../../src/settings/index.ts";
 import { billedTurn } from "../../src/loop/index.ts";
 import { modelAttempt } from "../attempt-world.ts";
-import { answer, fakeServer, listed, type Reply } from "../fake-openrouter.ts";
+import { OPENROUTER_PICKS, answer, fakeServer, listed, type Reply } from "../fake-openrouter.ts";
 import { withDb } from "../harness.ts";
 import { settingsWorld } from "../settings-fixture.ts";
 import { until } from "../until.ts";
@@ -47,7 +44,7 @@ afterAll(async () => void (await db?.drop()), 60_000);
 const MODELS = { data: ["~deepseek/deepseek-flash-latest", "~openai/gpt-luna-latest", "~openai/gpt-terra-latest", "amazon/ergo-1.0", "~moonshotai/kimi-pro-latest", "~z-ai/glm-flash-latest", "openrouter/auto", "~anthropic/claude-x"].map((id) => listed(id)) };
 const DEEPSEEK = "~deepseek/deepseek-flash-latest";
 
-function setup(o: { models?: unknown; modelsMs?: number; streamIdleMs?: number; picks?: Partial<Picks> } = {}) {
+function setup(o: { models?: unknown; modelsMs?: number; streamIdleMs?: number; picks?: Partial<ReturnType<Provider["picks"]>> } = {}) {
   const or = fakeServer({ models: o.models ?? MODELS, ...(o.modelsMs ? { modelsMs: o.modelsMs } : {}) });
   const models = createModels({
     providers: [createOpenRouter({ secret: { secret: () => "sk-test" }, upstream: or.url })],
@@ -319,7 +316,7 @@ test("a ChatGPT 403 is the request's, not a lost sign-in: nothing is marked sign
 
 test("a restart prices from the saved list while the vendor is offline; a first start fails loudly; a corrupt copy is said and ignored", async () => {
   const saved = new Map<string, unknown>();
-  const catalogs: CatalogStore = { load: async (p, a) => saved.get(`${p}/${a}`), save: async (p, a, m) => void saved.set(`${p}/${a}`, JSON.parse(JSON.stringify(m))) };
+  const catalogs: NonNullable<Parameters<typeof createModels>[0]["catalogs"]> = { load: async (p, a) => saved.get(`${p}/${a}`), save: async (p, a, m) => void saved.set(`${p}/${a}`, JSON.parse(JSON.stringify(m))) };
   const logs: string[] = [];
   const log = (m: string) => void logs.push(m);
   const or = fakeServer({ models: { data: [listed("m")] } });

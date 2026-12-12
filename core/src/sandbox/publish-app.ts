@@ -42,7 +42,7 @@ export const PublishArgs = z
 export type PublishArgs = z.infer<typeof PublishArgs>;
 
 /** The pull request side of the code host (GitHub's REST, as the App). */
-export type PullApi = {
+type PullApi = {
   /** Opens the pull request from the branch (the open one from this repository's own branch is the answer). */
   open(repo: string, o: { branch: string; base: string; title: string; body: string }): Promise<{ number: number; url: string }>;
   /** The number of this repository's own open pull request from the branch, as the publication's credential reads it (the App's, else the owner's sign-in), or none. */

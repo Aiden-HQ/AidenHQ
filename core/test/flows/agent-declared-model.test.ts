@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { OPENROUTER_PICKS } from "../../src/models/index.ts";
+import { OPENROUTER_PICKS } from "../fake-openrouter.ts";
 import { answer, loopWorld, type LoopWorld } from "../loop-world.ts";
 import { until } from "../until.ts";
 

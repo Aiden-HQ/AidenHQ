@@ -16,7 +16,7 @@ const MODELS: (CatalogModel & { id: ClaudeModel })[] = [
   { id: "opus", in: 4, cachedIn: 0.2, out: 20, output: CLAUDE_OUTPUT_MAX },
   { id: "fable", in: 8, cachedIn: 0.2, out: 40, output: CLAUDE_OUTPUT_MAX },
 ];
-export const CLAUDE_PICKS: Picks = {
+const CLAUDE_PICKS: Picks = {
   default: { model: "sonnet", effort: "medium" },
   checker: { model: "sonnet", effort: "medium" },
   advisor: { model: "opus", effort: "high" },

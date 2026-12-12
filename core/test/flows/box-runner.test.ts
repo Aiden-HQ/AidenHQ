@@ -13,7 +13,7 @@ import { mcpReady, runAgent, type AgentRunOpts } from "../../image/runner/agent.
 import { BundleUnavailable } from "../../image/runner/clone.ts";
 import { kernelInbox, kernelStream } from "../../image/runner/kernel.ts";
 import { CODEX_MODEL_CATALOG, codex, codexArgv } from "../../image/runner/harness-codex.ts";
-import { OPENROUTER_PICKS } from "../../src/models/index.ts";
+import { OPENROUTER_PICKS } from "../fake-openrouter.ts";
 import { loadSession, saveSession, type Harness, type HarnessOpts, type HarnessResult, type Inbox } from "../../image/runner/harness.ts";
 import { until } from "../until.ts";
 import { withArg } from "../../image/runner/steps.ts";

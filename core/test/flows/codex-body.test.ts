@@ -9,7 +9,7 @@ import { AttemptId, SandboxId, WorkspaceId, type AgentId, type TaskId } from "..
 import { codexOutcome, madeNoCall, madeNoChange } from "../../src/loop/index.ts";
 import type { ProviderId } from "../../src/models/index.ts";
 import { answer } from "../fake-openrouter.ts";
-import { codeHostFor, launcherClient, localCodeHost, markUntrusted, mentionedRepos, reclaimVolumes } from "../../src/sandbox/index.ts";
+import { codeHostFor, localCodeHost, markUntrusted } from "../../src/sandbox/index.ts";
 import { comment, createTask, itemOwner, resumeWait, startChat } from "../../src/work/index.ts";
 import { loopWorld, type LoopWorld } from "../loop-world.ts";
 import { until } from "../until.ts";
@@ -450,7 +450,7 @@ test("an Engineer's run brings the repos its task names in scope with the push p
   await l.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'code', 'publish')", [l.ws, eng]);
   // Its work is security work: it holds the security module's holder tool.
   await l.tool(eng, "security", "finding_verdict");
-  const text = "Fix https://github.com/local/demo/pull/3 and local/two and local/inst (see #12, acme/2, local/missing and .github/x).";
+  const text = "Fix https://github.com/local/demo/pull/3 and git@github.com:local/two.git and local/inst. Again local/DEMO, 2/3 (see #12, acme/2, local/missing and .github/x).";
   const task = await l.task(eng, { title: "Patch the scanner finding", body: text });
   const first = await box(l, task, 1);
   // Named, in scope and reachable, first mention first: no issue number, no repo the code host lacks, no dot-folder.
@@ -529,7 +529,6 @@ test("legacy's no-work rule: only an Engineer's words with no work, no close and
   expect(madeNoCall(end("Read them."), { ...s, calls: 1 })).toBe(false);
   expect(madeNoCall(end("Here."), { ...s, reported: "Report." })).toBe(false);
   expect(madeNoCall(end("NO_REPLY"), s)).toBe(false);
-  expect(mentionedRepos("see git@github.com:acme/app.git, https://github.com/Acme/App/pull/1 and acme/lib. Also 2/3 and #4")).toEqual(["acme/app", "acme/lib"]);
 });
 
 test("a chat's run carries the owner-day window, and a task whose volume was reclaimed starts a fresh thread", async () => {
@@ -553,10 +552,8 @@ test("a chat's run carries the owner-day window, and a task whose volume was rec
   await l.settled(task);
   // Idle for four days: the volume is reclaimed, and the thread it held with it.
   await l.db.owner.tx((t) => t.query("update core.sandboxes set ended_at = now() - interval '4 days', updated_at = now() - interval '4 days' where task_id = $1", [task]));
-  const launcher = Bun.serve({ port: 0, fetch: (req) => (req.method === "DELETE" ? Response.json({ ok: true }) : new Response("{}", { status: 503 })) });
-  cleanup.push(() => void launcher.stop(true));
-  await reclaimVolumes(l.core.store, launcherClient({ url: `http://127.0.0.1:${launcher.port}`, key: () => "k" }), new Date());
-  expect((await l.q("select volume from core.sandboxes where task_id = $1", [task]))[0]?.volume).toBeNull();
+  await l.core.sandbox?.retain();
+  await until("the volume is reclaimed", async () => (await l.q("select volume from core.sandboxes where task_id = $1", [task]))[0]?.volume === null);
   await l.tx((x) => comment(x, task, { body: "Again", by: l.owner }));
   const second = await box(l, task, 2);
   expect(second.spec.fresh).toBe(true);

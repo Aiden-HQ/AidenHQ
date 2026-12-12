@@ -4,7 +4,7 @@ import { join } from "node:path";
 import type { AppPort, AppSpec, AppStatus } from "../launcher/protocol.ts";
 import { keptPort } from "./fakes/app-port.ts";
 import { z } from "zod";
-import type { AppDoor, AppImages } from "../src/apps/index.ts";
+import type { AppImages, AppsPart } from "../src/apps/index.ts";
 import { identityKeys } from "../src/modhost/index.ts";
 import { mintAgent, signer } from "../modules/apps-platform/gate/src/identity.ts";
 import { appsPart } from "../src/apps/index.ts";
@@ -146,7 +146,7 @@ function defaultImages(): AppImages {
 /** A run test's build: `appsImages` at the branch's head. */
 export const runImages = (image: AppImages["image"], over: Partial<AppImages> = {}) => appsImages(image, over, () => branch.head);
 
-export async function makeRunWorld(o: { launcher?: boolean; thirdParty?: string[] }) {
+export async function makeRunWorld(o: { launcher?: boolean; thirdParty?: string[]; local?: string }) {
   branch.head = "a".repeat(40);
   const use: Use = { images: defaultImages(), review: undefined };
   const official = appsOfficial();
@@ -173,7 +173,7 @@ export async function makeRunWorld(o: { launcher?: boolean; thirdParty?: string[
     const ended = p.then(() => undefined, () => undefined).finally(() => filings.delete(ended));
     filings.add(ended);
   };
-  const w = await hostWorld({ review, livenessMs: 30_000, dirs: { official, local: join(RUN, "local"), ...(o.thirdParty ? { thirdParty: o.thirdParty } : {}) }, ...(o.launcher === false ? {} : { parts: { apps: appsPart }, apps: { port: fake.port, door: gateFor(fake.port, () => w.vault.vault), images, dataDir, toolsUrl: "http://gate:3130/apps/v1", watchMs: WATCH_MS, restoredLookMs: 500, onFiling } }) });
+  const w = await hostWorld({ review, livenessMs: 30_000, dirs: { official, local: o.local ?? join(RUN, "local"), ...(o.thirdParty ? { thirdParty: o.thirdParty } : {}) }, ...(o.launcher === false ? {} : { parts: { apps: appsPart }, apps: { port: fake.port, door: gateFor(fake.port, () => w.vault.vault), images, dataDir, toolsUrl: "http://gate:3130/apps/v1", watchMs: WATCH_MS, restoredLookMs: 500, onFiling } }) });
   const refused = [...w.host.registry.refused.entries()];
   if (refused.length) throw new Error(`refused: ${JSON.stringify(refused)}`);
   w.vault.put("apps/dash/DASH_SALT", "salt-value");
@@ -314,6 +314,7 @@ export const mod = (a: RunWorld, sql: string, params: unknown[] = []) => a.db.ow
  * The gate's pass door for a world without a gate process: the agent's token signed with the vault's apps key by the gate's own
  * mintAgent, sent on the fake launcher's request route to the generation running now, and scrubbed from the answer, as the gate does.
  */
+type AppDoor = NonNullable<NonNullable<Parameters<AppsPart["start"]>[0]["apps"]>["door"]>;
 export function gateFor(port: AppPort, vault: () => { get(name: string): string | undefined; put(name: string, value: string): unknown }): AppDoor {
   return async (app, _address, as, req, o) => {
     if (!port.request) throw new Error("this fake launcher has no request route");

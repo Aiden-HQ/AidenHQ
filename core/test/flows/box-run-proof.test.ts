@@ -1,6 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { fnCall } from "../fake-openrouter.ts";
-import { OPENROUTER_PICKS } from "../../src/models/index.ts";
+import { OPENROUTER_PICKS, fnCall } from "../fake-openrouter.ts";
 import { boxInventory, carryForward, fileProof, proofAgent, proofResults, providerConnected, type BoxRoute } from "../../src/runtime/index.ts";
 import { seedKernelModule } from "../../src/modhost/index.ts";
 import { openIncidents, proofCause, raiseIncident, CANARY, type W } from "../../src/work/index.ts";
