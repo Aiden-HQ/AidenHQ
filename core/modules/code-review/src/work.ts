@@ -57,9 +57,10 @@ async function work(ctx: HostApi, position: string): Promise<WorkEffect[]> {
     if (!spent.rowCount) return [];
     console.error(`code-review: ${repo}#${number} could not be reviewed after ${DUE_ATTEMPTS} attempts: ${why}`);
     const entry = entryOf(cfg, repo);
-    if (typeof head !== "string" || !(entry && gatesAny(entry))) return [];
+    if (typeof head !== "string" || !entry) return [];
     // A head given up on while its stamp was stale is not swept back in: its error status is the record until an event or an ask retries it.
     if (row && row.tier_head === head && text(row.tier_config) !== tierStamp(entry, rowAuthorKind(row))) await tx.query("update prs set tier_head = null where repo = $1 and number = $2 and tier_head = $3", [repo, number, head]);
+    if (!gatesAny(entry)) return [];
     const description = `the review could not run (comment "aiden review" to retry): ${why}`.replace(/\s+/g, " ").slice(0, 140);
     // No status is recorded as set: a snapshot showing another one must not mark the PR due again, whether or not GitHub takes this write.
     await tx.query("delete from status_set where repo = $1 and number = $2", [repo, number]);
@@ -227,13 +228,19 @@ async function restampDue(ctx: HostApi): Promise<void> {
     await ctx.db.tx(async (tx) => {
       for (const r of stale) {
         const at = { repo: entry.repo, number: Number(r.number), head: text(r.head) };
-        // An unchanged head's own failure backoff is kept; any other mark is brought forward and owes the pending status that
-        // takes its old success down while the tier is read again.
-        const marked = await tx.query(
-          "insert into due (repo, number, ready_at) values ($1, $2, now()) on conflict (repo, number) do update set ready_at = least(due.ready_at, now()) where not (due.failures > 0 and due.failed_head is not distinct from $3) returning number",
+        // An unchanged head's own failure backoff keeps its scheduled retry; any other mark is brought forward.
+        await tx.query(
+          "insert into due (repo, number, ready_at) values ($1, $2, now()) on conflict (repo, number) do update set ready_at = least(due.ready_at, now()) where not (due.failures > 0 and due.failed_head is not distinct from $3)",
           [at.repo, at.number, at.head],
         );
-        if (marked.rowCount) await owe(tx, at, { pending: PENDING_STALE });
+        // While the tier is read again its old success must not stand mergeable; only one pending status per head is owed.
+        const set = (await tx.query("select state from status_set where repo = $1 and number = $2 and head = $3", [at.repo, at.number, at.head])).rows[0]?.state;
+        if (set === "pending") continue;
+        await owe(tx, at, { pending: PENDING_STALE });
+        await tx.query(
+          "insert into status_set (repo, number, head, state) values ($1, $2, $3, 'pending') on conflict (repo, number) do update set head = excluded.head, state = excluded.state where (status_set.head, status_set.state) is distinct from (excluded.head, excluded.state)",
+          [at.repo, at.number, at.head],
+        );
       }
     });
   }

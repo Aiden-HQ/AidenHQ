@@ -209,8 +209,9 @@ test("a stale tier stamp at an open PR's head is marked due and re-read on the t
   // The rules hash an earlier deploy wrote: no PR event, no settings change and no status drift mark this head.
   await h.db.owner.pool.query(`update ${T}.prs set tier_config = 'old-rules:owner' where repo = $1 and number = 7`, [REPO]);
   expect((await gate(h, A)).reasons.map((r) => r.code)).toEqual(["not_started"]);
-  // The tick's sweep marks the head due; its continuation pass reclassifies it at that same head.
-  await tick(h);
+  // The tick's sweep marks the head due and takes its old success down; its continuation pass reclassifies it at that same head.
+  const effects = (await tick(h)) as { tool?: string; args?: { state?: string } }[];
+  expect(effects.filter((e) => e.tool === "github_commit_status" && e.args?.state === "pending")).toHaveLength(1);
   await settle(h);
   const row = (await h.db.owner.pool.query(`select tier, tier_config from ${T}.prs where repo = $1 and number = 7`, [REPO])).rows[0];
   expect(row?.tier).toBe("standard");
@@ -235,6 +236,24 @@ test("a stale tier stamp whose re-read keeps failing writes the error status aft
   expect(errors[0]?.args?.description).toContain("could not run");
   expect((await h.db.owner.pool.query(`select 1 from ${T}.due where repo = $1 and number = 7`, [REPO])).rowCount).toBe(0);
   // A later tick does not sweep the given-up head back in.
+  await tick(h);
+  expect((await h.db.owner.pool.query(`select 1 from ${T}.due where repo = $1 and number = 7`, [REPO])).rowCount).toBe(0);
+});
+
+test("a stale head the repo does not gate stops being swept after its attempts fail", async () => {
+  const ungated = { repos: [{ repo: REPO, rules: [{ tier: "standard" }], by_tier: { standard: { push_rounds: 0, on_open: [], on_push: [] } } }] };
+  h = await fresh({ code_review: ungated }, FILES);
+  await deliver(h, event("pull_request.opened", A));
+  await h.db.owner.pool.query(`update ${T}.prs set tier_config = 'old-rules:owner' where repo = $1 and number = 7`, [REPO]);
+  await setFilesFail(h, true);
+  await tick(h);
+  await settle(h);
+  for (let n = 0; n < 8; n++) {
+    await h.db.owner.pool.query(`update ${T}.due set ready_at = now()`);
+    await settle(h);
+  }
+  expect((await h.db.owner.pool.query(`select tier_head from ${T}.prs where repo = $1 and number = 7`, [REPO])).rows).toEqual([{ tier_head: null }]);
+  // No error status is owed on an ungated repo, but the failed head is not swept back in either.
   await tick(h);
   expect((await h.db.owner.pool.query(`select 1 from ${T}.due where repo = $1 and number = 7`, [REPO])).rowCount).toBe(0);
 });
