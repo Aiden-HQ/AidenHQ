@@ -146,7 +146,7 @@ test("a dev build runs the release's phases, holds the host from automatic updat
 
   // Nothing automatic moves it: the kernel's night (and Update now) is refused, the socket offers nothing.
   await expect(runUpgrade(w.host, w.store, RELEASE, { origin: "kernel", manifestSha256: h("9") })).rejects.toThrow(`this host runs the dev build ${s.to.release}`);
-  const api = createApi({ store: w.store, verify: async () => ({ manifest: RELEASE, sha256: h("9") }), lock: async () => () => undefined, upgrade: async () => s, check: async () => null, available: () => ({ release: RELEASE.release, kernel: LATER, manifest_sha256: h("9"), upgrade: "auto", notes: [], manifest: {} }), config: async () => ({ revision: "1", state: "applied" }), disk: async () => ({ free: 1, reserve: 1 }), moduleServices: async () => [], restart: async () => undefined });
+  const api = createApi({ store: w.store, verify: async () => ({ manifest: RELEASE, sha256: h("9") }), lock: async () => () => undefined, upgrade: async () => s, check: async () => null, settings: async () => ({ auto_update: true, timezone: "UTC" }), available: () => ({ release: RELEASE.release, kernel: LATER, manifest_sha256: h("9"), upgrade: "auto", notes: [], manifest: {} }), config: async () => ({ revision: "1", state: "applied" }), disk: async () => ({ free: 1, reserve: 1 }), moduleServices: async () => [], restart: async () => undefined });
   const status = (await (await api.fetch(new Request("http://x/status"))).json()) as { running: string; available: unknown; retry: unknown };
   expect(status).toMatchObject({ running: s.to.release, available: null, retry: null });
 

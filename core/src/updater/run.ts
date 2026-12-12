@@ -136,7 +136,7 @@ async function settle(host: Host, store: StateStore, s: UpdaterState): Promise<s
   try {
     tidied = await host.tidySecrets(() => host.dump(s.to));
   } catch (e) {
-    await incident(store, s, "secrets", `${r} is installed, but moving its secrets out of the old encrypted vault folder failed (${errText(e)}): it is tried again when the updater next starts.`);
+    await incident(store, s, "secrets", `${r} is installed, but moving its secrets out of the old encrypted vault folder failed (${errText(e)}): it is tried again when the updater next starts, and the next update waits for it.`);
   }
   if (tidied) {
     console.error(`updater: ${tidied}`);
@@ -377,6 +377,18 @@ export async function withSettled<T>(dir: string, store: StateStore, fn: () => P
 
 type RunOpts = { origin: UpdaterState["origin"]; manifestSha256: string; force?: boolean; nightly?: boolean; now?: () => Date; sleep?: (ms: number) => Promise<void> };
 
+async function moveSecrets(host: Host, running: CoreManifest, target: string): Promise<void> {
+  try {
+    const line = await host.tidySecrets(() => host.dump(running));
+    if (!line) return;
+    console.error(`updater: ${line}`);
+    // The move restarted the services on the vault's files: the running release answers again before the update drains it.
+    await host.ready(GATE_MS);
+  } catch (e) {
+    throw new Refused(`the secrets are not yet moved out of the old encrypted vault folder (${errText(e)}): ${target} installs once that move succeeds, which is tried again before each update`);
+  }
+}
+
 /** Starts an upgrade to a verified release and runs it to a settled state. */
 export async function runUpgrade(host: Host, store: StateStore, target: CoreManifest, o: RunOpts): Promise<UpdaterState> {
   const cur = await store.read();
@@ -397,6 +409,9 @@ export async function runUpgrade(host: Host, store: StateStore, target: CoreMani
   if (ran && target.min_from && compareCore(ran, target.min_from) < 0) throw new Refused(`${target.release} needs ${target.min_from} installed first`);
   if (force && from?.release !== target.release) throw new Refused(`force re-runs only the running release, not ${target.release}`);
   if (!force && from && (onDev || isDev(target.release) ? target.release === from.release : compareCore(target.release, from.release) <= 0)) throw new Refused(`${target.release} is not newer than the running ${from.release}`);
+  // An onward hop waits for the secrets' move out of the old encrypted vault folder: a host whose move is unfinished makes it now,
+  // and one it still fails on stays here, so no host reaches a release that no longer makes the move with it unfinished.
+  if (from && !force) await moveSecrets(host, from, target.release);
   const now = o.now ?? (() => new Date());
   // Only the kernel's night filing is `nightly`; the root CLI and the installer are the owner's own runs, so their failures
   // never use up a nightly retry. An older kernel's request reads as the night's (the default), which is what holds it to the

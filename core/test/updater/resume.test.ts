@@ -28,7 +28,9 @@ const UP = `up ${TARGET.release}`;
 const OPEN = [`open ${TARGET.release}`, "ready"];
 const SETTLE = [UP, "resumeApps", "verifyRoute", "tidySecrets", "prune"];
 // A running release drains first, while the board serves: the stop follows as soon as nothing runs.
-const UPGRADE = ["selfDigest", "packages", "installedSchema", "disk", "missingImageBytes", "dbBytes", "pull", "drain", "busy", "quiesce", "dump", "migrate", UP, "prepared", `heldChecks ${TARGET.release}`, ...OPEN, ...SETTLE];
+const RUN = ["selfDigest", "packages", "installedSchema", "disk", "missingImageBytes", "dbBytes", "pull", "drain", "busy", "quiesce", "dump", "migrate", UP, "prepared", `heldChecks ${TARGET.release}`, ...OPEN, ...SETTLE];
+// An onward hop first finishes the secrets' move out of the old vault folder (a resumed run does not ask again).
+const UPGRADE = ["tidySecrets", ...RUN];
 const AT = (c: string) => UPGRADE.indexOf(c);
 const BACK = [`up ${PREVIOUS.release}`, "ready", "resumeApps"];
 // Before a restore every launcher box stops too, as the manual restore does: the database is dropped under them.
@@ -56,7 +58,7 @@ describe("runUpgrade", () => {
     w.host.fail.packages = "apt-get install failed (exit 100): the pinned docker-ce is not in the archive";
     const s = await runUpgrade(w.host, w.store, TARGET, opts);
     expect(s).toMatchObject({ phase: "failed", last: "verified", from: { release: PREVIOUS.release }, why: expect.stringMatching(/^verified: apt-get install failed/) });
-    expect(w.hostCalls()).toEqual(["selfDigest", "packages"]);
+    expect(w.hostCalls()).toEqual(["tidySecrets", "selfDigest", "packages"]);
     expect(w.hostCalls()).not.toContain("stop");
     expect(w.hostCalls()).not.toContain("quiesce");
     expect(w.hostCalls()).not.toContain("restoreDump");
@@ -153,16 +155,36 @@ describe("runUpgrade", () => {
     expect(await w.alertIds()).toEqual(["route", "good"]);
   });
 
+  test("an unfinished move out of the old vault folder holds the onward hop until a retry finishes it; a stop's min_from holds the older hop", async () => {
+    const w = setup();
+    w.host.fail.tidySecrets = "the old vault could not mount at /opt/aidenhq/secrets";
+    await expect(runUpgrade(w.host, w.store, TARGET, opts)).rejects.toBeInstanceOf(Refused);
+    await expect(runUpgrade(w.host, w.store, TARGET, opts)).rejects.toThrow(new Refused(`the secrets are not yet moved out of the old encrypted vault folder (${w.host.fail.tidySecrets}): ${TARGET.release} installs once that move succeeds, which is tried again before each update`));
+    // Nothing was recorded or touched: the running release is as it was.
+    expect(w.hostCalls()).toEqual(["tidySecrets", "tidySecrets"]);
+    expect(await w.store.read()).toEqual(RUNNING);
+    // The next try makes the move (its restart answers again) and the update goes on.
+    delete w.host.fail.tidySecrets;
+    w.host.tidySecrets = async () => (w.log.push("tidySecrets"), "the secrets now live in the database");
+    expect(await runUpgrade(w.host, w.store, TARGET, opts)).toMatchObject({ phase: "good", settled: true });
+    expect(w.hostCalls().slice(2, 5)).toEqual(["tidySecrets", "ready", "selfDigest"]);
+    // A host still on the stop before the one that makes the move is never offered the release after it.
+    const old = setup(state("good", { to: manifest({ release: "core-2026.12.10.22" }), from: null, settled: true }));
+    const next = manifest({ release: "core-2026.12.21", min_from: "core-2026.12.20" });
+    await expect(runUpgrade(old.host, old.store, next, opts)).rejects.toThrow("core-2026.12.21 needs core-2026.12.20 installed first");
+    expect(old.hostCalls()).toEqual([]);
+  });
+
   test("self-update: replace, exit for restart, then the new binary carries the same run on", async () => {
     const w = setup();
     w.host.digest = `sha256:${h("0")}`;
     await expect(runUpgrade(w.host, w.store, TARGET, opts)).rejects.toBeInstanceOf(Restart);
     expect(await w.store.read()).toMatchObject({ phase: "verified", replaced: true });
-    expect(w.hostCalls()).toEqual(["selfDigest", "selfReplace"]);
+    expect(w.hostCalls()).toEqual(["tidySecrets", "selfDigest", "selfReplace"]);
     w.host.digest = TARGET.updater[archKey()];
     expect(await resume(w.host, w.store)).toMatchObject({ phase: "good", settled: true });
     // The restarted binary converges this release's pins before anything is pulled.
-    expect(w.hostCalls()).toEqual(["selfDigest", "selfReplace", ...UPGRADE]);
+    expect(w.hostCalls()).toEqual(["tidySecrets", "selfDigest", "selfReplace", ...RUN]);
     expect(w.hostCalls().indexOf("packages")).toBeLessThan(w.hostCalls().indexOf("pull"));
   });
 
@@ -244,7 +266,8 @@ describe("recovery", () => {
     let readies = 0;
     w.host.ready = async () => {
       w.log.push("ready");
-      if (++readies === 2) throw new Error("/ready did not answer within 180 s");
+      // The first answers the move the update waited for, the second the reopen; the settle's is the one that misses.
+      if (++readies === 3) throw new Error("/ready did not answer within 180 s");
     };
     await expect(runUpgrade(w.host, w.store, TARGET, opts)).rejects.toThrow(/finishing core-2026.12.20 failed/);
     expect(await w.store.read()).toMatchObject({ phase: "good", settled: false });
@@ -370,7 +393,7 @@ describe("the night's retry record", () => {
 describe("resume", () => {
   // Each recorded phase, resumed with a Host where everything succeeds: where it ends and exactly what it calls.
   const fromPhase: [UpdaterState, UpdaterState["phase"], string[]][] = [
-    [state("verified"), "good", UPGRADE],
+    [state("verified"), "good", RUN],
     [state("preflight"), "good", UPGRADE.slice(AT("installedSchema"))],
     [state("pulled", { dumpDue: true }), "good", UPGRADE.slice(AT("pull"))],
     [state("draining", { dumpDue: true }), "good", UPGRADE.slice(AT("drain"))],

@@ -34,6 +34,7 @@ function setup(o: { check?: ApiDeps["check"]; verify?: ApiDeps["verify"]; lock?:
     },
     check: o.check ?? (async () => (avail = { release: TARGET.release, kernel: TARGET.kernel, manifest_sha256: SHA, upgrade: "auto", notes: [], manifest: { release: TARGET.release } })),
     available: () => avail,
+    settings: async () => ({ auto_update: true, timezone: "UTC" }),
     config: async (c) => ({ revision: c.revision, state: "applied" }),
     disk: async () => ({ free: 100e9, reserve: 15e9 }),
     moduleServices: async () => ["code-review", "monitoring-grafana", "postgres"],
@@ -405,7 +406,7 @@ test("a spent GitHub budget answers 429 with the reset time; the kernel's loop c
   let checks = 0;
   let clock = new Date("2026-12-07T10:00:00Z");
   const stub = { ...client, state: client.state, check: async () => (checks++, checks === 1 ? Promise.reject(new CheckDeferred("spent", clock.getTime() + 20 * 60_000)) : ({ available: null } as never)) } as unknown as FullClient;
-  const loop = createUpdateLoop({ client: { ...stub, state: async () => ({ alerts: [], phase: "none", settled: false, running: null, running_kernel: null, previous: null }) as never }, review: async () => ({ decision: "approve", reason: "" }), owner: { once: async () => undefined }, incidents: { raise: async () => undefined, resolve: async () => true }, rebooted: async () => undefined, deployed: async () => undefined, refusals: { has: async () => false, add: async () => undefined, latest: async () => undefined, clear: async () => undefined }, autoUpdate: () => false, timezone: () => "UTC", now: () => clock });
+  const loop = createUpdateLoop({ client: { ...stub, state: async () => ({ alerts: [], phase: "none", settled: false, running: null, running_kernel: null, previous: null }) as never }, review: async () => ({ decision: "approve", reason: "" }), owner: { once: async () => undefined }, incidents: { raise: async () => undefined, resolve: async () => true }, rebooted: async () => undefined, deployed: async () => undefined, refusals: { has: async () => false, add: async () => undefined, latest: async () => undefined, clear: async () => undefined }, now: () => clock });
   await expect(loop.tick()).rejects.toBeInstanceOf(CheckDeferred);
   clock = new Date(clock.getTime() + 10 * 60_000);
   await loop.tick();
@@ -416,7 +417,7 @@ test("a spent GitHub budget answers 429 with the reset time; the kernel's loop c
   // A deadline past the hour is honoured: no check before it.
   checks = 0;
   const far = { ...stub, check: async () => (checks++, Promise.reject(new CheckDeferred("GitHub rate limit spent", clock.getTime() + 3 * 3_600_000))) } as unknown as FullClient;
-  const slow = createUpdateLoop({ client: { ...far, state: async () => ({ alerts: [], phase: "none", settled: false, running: null, running_kernel: null, previous: null }) as never }, review: async () => ({ decision: "approve", reason: "" }), owner: { once: async () => undefined }, incidents: { raise: async () => undefined, resolve: async () => true }, rebooted: async () => undefined, deployed: async () => undefined, refusals: { has: async () => false, add: async () => undefined, latest: async () => undefined, clear: async () => undefined }, autoUpdate: () => false, timezone: () => "UTC", now: () => clock });
+  const slow = createUpdateLoop({ client: { ...far, state: async () => ({ alerts: [], phase: "none", settled: false, running: null, running_kernel: null, previous: null }) as never }, review: async () => ({ decision: "approve", reason: "" }), owner: { once: async () => undefined }, incidents: { raise: async () => undefined, resolve: async () => true }, rebooted: async () => undefined, deployed: async () => undefined, refusals: { has: async () => false, add: async () => undefined, latest: async () => undefined, clear: async () => undefined }, now: () => clock });
   await expect(slow.tick()).rejects.toBeInstanceOf(CheckDeferred);
   clock = new Date(clock.getTime() + 2 * 3_600_000);
   await slow.tick();
