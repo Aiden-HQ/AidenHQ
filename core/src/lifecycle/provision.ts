@@ -1,7 +1,7 @@
 // `aidenhq provision [--gate] [<adapter service>...]`: the vault files a container mounts as single files must exist before Docker
 // starts it (a missing source becomes a directory), so the updater runs this on the release image before every `up`. It makes the
 // secrets that are missing, never replacing one (the kernel's own keys, the adapters' bearers and the kernel's send key with the
-// same code the kernel uses at first use, the apps gate's secret and key, module services' keys), and writes each mounted file
+// same code the kernel uses at first use, the apps gate's secret and keys, module services' keys), and writes each mounted file
 // from the vault (empty while a pasted one is unset).
 import { createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes } from "node:crypto";
 import { chmodSync, rmSync } from "node:fs";
@@ -36,9 +36,12 @@ export function runProvision(env: Env, o: { gate: boolean; adapters: string[]; g
     }
     if (o.gate) {
       await mint("gate/secret", () => randomBytes(32).toString("base64url"));
-      await mint("identity/gate.pem", () => generateKeyPairSync("ed25519").privateKey.export({ type: "pkcs8", format: "pem" }).toString());
+      // The gate's own key (people) and the apps platform's (agents): the gate is the only signer of either.
+      for (const key of ["identity/gate.pem", "identity/apps.pem"]) {
+        await mint(key, () => generateKeyPairSync("ed25519").privateKey.export({ type: "pkcs8", format: "pem" }).toString());
+        await vault.project(key);
+      }
       await vault.project("gate/secret");
-      await vault.project("identity/gate.pem");
       made.push("gate");
     }
     // A module service's keys the owner never types (a database's password, a connector's token), random hex like legacy's generated

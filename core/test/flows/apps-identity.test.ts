@@ -4,11 +4,12 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
-import { mint, signer, subOf } from "../../modules/apps-platform/gate/src/identity.ts";
-import { agentSigner, identityKeys } from "../../src/modhost/index.ts";
+import { mint, mintAgent, signer, subOf } from "../../modules/apps-platform/gate/src/identity.ts";
+import { identityKeys } from "../../src/modhost/index.ts";
 
-// The verifier every app copies (the starter's aidenhq-identity.mjs) against the platform's two real signers: the gate's mint()
-// for people and the kernel's agentSigner for agents, over the keys file the platform publishes to every app.
+// The verifier every app copies (the starter's aidenhq-identity.mjs) against the platform's one signer, the gate: mint() with its
+// own key for people and mintAgent() with the apps platform's key (the vault's identity/apps.pem) for agents, over the keys file
+// the kernel publishes to every app.
 
 type Who = { sub: string; email: string; name: string; role: string; kind: string };
 type Identity = { identify(req: { headers: Record<string, string>; method: string; url: string }): Who | null };
@@ -25,7 +26,8 @@ afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
 const { identify } = starter.createIdentity({ app: "tracker", keysFile, now: () => NOW });
 const gate = signer(vault.get("identity/gate.pem") ?? "");
-const agent = agentSigner(vault, () => NOW * 1000);
+const apps = signer(vault.get("identity/apps.pem") ?? "");
+const agent = (app: string, key: string, scope: { role: string; methods: string[]; path?: string }) => mintAgent(apps, app, { agent: key, ...scope }, NOW * 1000);
 const person = { email: "ada@example.com", name: "Ada", role: "member", idp: "access" };
 
 const ask = (token: string, method = "GET", url = "/api/read/items?x=1") => {
@@ -49,7 +51,7 @@ const agentClaims = { iss: "aidenhq-apps", aud: "tracker", sub: "agent:scout", k
 
 test("a person from the gate and an agent from the platform are both accepted", async () => {
   expect(ask(await mint(gate, "tracker", person, NOW * 1000), "POST", "/anything")).toEqual({ sub: subOf(person.email), email: person.email, name: "Ada", role: "member", kind: "person" });
-  expect(ask(agent("tracker", "scout", { role: "member", methods: ["GET"], path: "/api/read/items" }))).toEqual({ sub: "agent:scout", email: "", name: "scout", role: "member", kind: "agent" });
+  expect(ask(await agent("tracker", "scout", { role: "member", methods: ["GET"], path: "/api/read/items" }))).toEqual({ sub: "agent:scout", email: "", name: "scout", role: "member", kind: "agent" });
   // The hand signer makes exactly what the real ones do, so each refusal below differs from an accepted token in one field.
   expect(ask(raw("gate", personClaims))).toMatchObject({ kind: "person" });
   expect(ask(raw("apps", agentClaims))).toMatchObject({ kind: "agent" });
@@ -76,8 +78,8 @@ test("a blocked role, a forged signature or a bad subject is refused", async () 
   expect(ask(raw("apps", { ...agentClaims, sub: "u_x" }))).toEqual({ status: 401, message: "bad identity" });
 });
 
-test("an agent's token is good only for the method and path it names", () => {
-  const token = agent("tracker", "scout", { role: "member", methods: ["GET"], path: "/api/read/items" });
+test("an agent's token is good only for the method and path it names", async () => {
+  const token = await agent("tracker", "scout", { role: "member", methods: ["GET"], path: "/api/read/items" });
   expect(ask(token, "POST")).toEqual({ status: 403, message: "identity not for this request" });
   expect(ask(token, "GET", "/api/read/other")).toEqual({ status: 403, message: "identity not for this request" });
 });

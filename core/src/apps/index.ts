@@ -1,6 +1,6 @@
 // The apps platform's kernel side: deploys, images, previews, an app's data and requests, bound into the module host.
 import type { Http } from "../http/index.ts";
-import { appUrl, appUrls, identityKeys, type GateDeps, type ModuleHost } from "../modhost/index.ts";
+import { appUrl, appUrls, gateSecret, identityKeys, type GateDeps, type ModuleHost } from "../modhost/index.ts";
 import { authorize, type LimitsOf } from "../policy/index.ts";
 import type { GitCache } from "../sandbox/index.ts";
 import type { warehouseReader } from "../sources/index.ts";
@@ -9,13 +9,14 @@ import { moduleEffectKey, type Writes } from "../writes/index.ts";
 import { appImages, joinedPulls, launcherBuilds } from "./app-images.ts";
 import { bindPreviewHostFns } from "./app-previews.ts";
 import { mountAppRequests } from "./app-requests.ts";
-import { bindAppDataHostFns, type ExportAuthority, type WorkspaceFiles } from "./apps-data.ts";
+import { bindAppDataHostFns, gateDoor, type AppDoor, type ExportAuthority, type WorkspaceFiles } from "./apps-data.ts";
 import { bindAppHostFns, retireApps, type AppsHost } from "./apps.ts";
 
 export { confinement, Decl as AppDecl, retireApps, runOf, type AppImages } from "./apps.ts";
 export { appImages, BuildFailed, joinedPulls, launcherBuilds, type Pulls, type AppImage, type AppSource } from "./app-images.ts";
 export { CANARY_DISCOVERY, CANARY_SCRIPT } from "./canary.ts";
 export { authorize, checkRead, parseRoute, plainPath, type ApiDecl } from "./app-api.ts";
+export { type AppDoor } from "./apps-data.ts";
 
 export { identityProbes, judgeIdentity } from "./app-identity.ts";
 
@@ -24,7 +25,7 @@ export type AppsStart = {
   host: ModuleHost;
   gate: GateDeps;
   // The deploy port and its options; absent (no launcher), no `apps.*` host function is registered and no app runs.
-  apps?: Pick<AppsHost, "port" | "images" | "dataDir" | "toolsUrl" | "identityKeys" | "appUrl" | "jobs" | "renderImage" | "lookup" | "agentsOrgs" | "watchMs" | "onFiling"> & { runWaitMs?: number; workspace?: WorkspaceFiles };
+  apps?: Pick<AppsHost, "port" | "images" | "dataDir" | "toolsUrl" | "identityKeys" | "appUrl" | "jobs" | "renderImage" | "lookup" | "agentsOrgs" | "watchMs" | "onFiling"> & { runWaitMs?: number; workspace?: WorkspaceFiles; door?: AppDoor };
   limits: LimitsOf;
   reader: ReturnType<typeof warehouseReader>;
   // The kernel's writes once the engine has started them; a deploy filed before then is refused and filed again on the next tick.
@@ -76,7 +77,7 @@ async function bindApps(d: AppsStart, o: NonNullable<AppsStart["apps"]>) {
     return filing;
   };
   const filed: AppsHost["filed"] = async (module, key) => ((await store.pool.query("select 1 from core.writes where workspace_id = $1 and effect_key = $2", [ws, moduleEffectKey(module, key)])).rowCount ?? 0) > 0;
-  const appsHost: AppsHost = { identityKeys: async () => identityKeys(g.vault), appUrl: (name: string) => appUrl(g, name), appUrls: () => appUrls(g), boardOrigin: g.signin, setting: g.setting, ...o, ...(images ? { images } : {}), moduleWrite, filed, closed: d.closed, ws, store, vault: g.vault, database, pulls };
+  const appsHost: AppsHost = { passes: g.passes, identityKeys: async () => identityKeys(g.vault), appUrl: (name: string) => appUrl(g, name), appUrls: () => appUrls(g), boardOrigin: g.signin, setting: g.setting, ...o, ...(images ? { images } : {}), moduleWrite, filed, closed: d.closed, ws, store, vault: g.vault, database, pulls };
   const bound = bindAppHostFns(host, appsHost);
   bindPreviewHostFns(host, appsHost);
   // A grant revoked before the write withholds the file; one revoked during the launcher call removes it and refuses the
@@ -92,7 +93,7 @@ async function bindApps(d: AppsStart, o: NonNullable<AppsStart["apps"]>) {
   };
   // An export file has nowhere to write without a workspace (tests, or a kernel with no computers): source_new stays the path.
   const workspace = o.workspace ?? d.workspace;
-  bindAppDataHostFns(host, { ws, store, vault: g.vault, port: o.port, reader: d.reader, exportAuthority, ...(workspace ? { workspace } : {}), ...(o.runWaitMs === undefined ? {} : { runWaitMs: o.runWaitMs }) });
+  bindAppDataHostFns(host, { ws, store, vault: g.vault, port: o.port, door: o.door ?? gateDoor({ url: g.url, secret: () => gateSecret(g.vault) }), reader: d.reader, exportAuthority, ...(workspace ? { workspace } : {}), ...(o.runWaitMs === undefined ? {} : { runWaitMs: o.runWaitMs }) });
   return bound;
 }
 

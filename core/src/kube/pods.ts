@@ -67,7 +67,7 @@ const user = (u: string | null) => {
 
 const KINDS_HERE = new Set(["session", "check", "job", "claude"]);
 
-/** The box's role and network labels: a page canary's browser (its own network on a server) reaches only the gate's test door;
+/** The box's role and network labels: a page canary's browser (its own network on a server) reaches only the gate's pass door;
  * every other box is a job. */
 function roleOf(network: string): Record<string, string> {
   if (network.startsWith("aidenhq-canary-")) return { [ROLE_LABEL]: CANARY_ROLE, [NET_LABEL]: "canary" };

@@ -9,7 +9,7 @@ import type { Store } from "../store/index.ts";
 // agent whose `app_page_canary` call is in flight, at one of the named apps, for 15 minutes, in a live-app mode the gate's test
 // door enforces on every request. It is no account: there is no `core.users` row, Board session or gate session for it, so
 // no other surface holds anything to accept, and `visitorOf` refuses its email on the visitor door, My apps and Access.
-// The handoff code is spent once at the test door, and only then is the session token made. No code, token or cookie is
+// The handoff code is spent once at the pass door, and only then is the session token made. No code, token or cookie is
 // stored or logged: the rows (hashes only) are the audit.
 
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
@@ -133,7 +133,7 @@ async function redeemTestCode(d: Deps, q: { code: string; app: string; state: st
 }
 
 /**
- * The test door asking whether a cookie's token is a live test session for `app`. Re-checked on every request: the setting
+ * The pass door asking whether a cookie's token is a live test session for `app`. Re-checked on every request: the setting
  * still names the app and email, and the task is still open and assigned to the agent that minted it (else it ends here).
  */
 export async function checkTestSession(d: Deps, q: { token: string; app: string }): Promise<Live | { status: 401 | 409 }> {
@@ -161,7 +161,7 @@ export async function checkTestSession(d: Deps, q: { token: string; app: string 
   return { email: r.email, app: r.app, expires: r.expires_at.toISOString(), mode: r.mode };
 }
 
-/** The app a test door host names (`<app>.canary.localhost[:port]`), or undefined. */
+/** The app a pass door host names (`<app>.canary.localhost[:port]`), or undefined. */
 export const canaryApp = (host: string) => /^([a-z][a-z0-9-]{1,30})\.canary\.localhost(?::\d{1,5})?$/.exec(host.toLowerCase())?.[1];
 
 /** The gate's two test-session routes, behind the gate secret like every other gate route. */

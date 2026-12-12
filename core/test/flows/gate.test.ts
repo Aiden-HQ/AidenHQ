@@ -2,7 +2,7 @@ import { afterAll, expect, test } from "bun:test";
 import { join } from "node:path";
 import { startHttp, type Http } from "../../src/http/index.ts";
 import { UserId, WorkspaceId } from "../../src/kinds/index.ts";
-import { createGate, GATE_HEADER, gateSecret, gateTable, identityKeys, type GateDeps } from "../../src/modhost/index.ts";
+import { appPasses, createGate, GATE_HEADER, gateSecret, gateTable, identityKeys, PASS_DOOR, type GateDeps } from "../../src/modhost/index.ts";
 import { serviceName } from "../../src/kinds/index.ts";
 import { fixtures, hostWorld, type HostWorld } from "../modhost-world.ts";
 
@@ -37,12 +37,14 @@ async function boot() {
     store: w.core.store,
     ws: w.ws,
     vault: w.vault.vault,
+    passes: appPasses(),
+    url: PASS_DOOR,
     signin: () => "https://board.example.com",
     appOrigin: "https://{app}.apps.example.com",
     setting: (k) => settings[k],
     session: async (cookie) => (cookie === "board=ok" && who.signedIn ? { id: await boardSession(w), user: UserId.parse(await ownerId(w)), workspace: WorkspaceId.parse(w.ws), role: who.signedIn } : undefined),
     // A box's session (runtime/app-sessions.ts): one live token, for alpha.
-    boxSession: async (token, app) => (token === `ahqb_${"b".repeat(43)}` && app === "alpha" ? { identity: "signed.by.kernel", origin: "http://alpha.app-session.localhost:8200", until: 1 } : undefined),
+    boxSession: async (token, app) => (token === `ahqb_${"b".repeat(43)}` && app === "alpha" ? { agent: "ui-reviewer", origin: "http://alpha.app-session.localhost:8200", until: 1 } : undefined),
   };
   const gate = createGate(deps);
   const extra = startHttp({ port: 0 });
@@ -311,7 +313,7 @@ test("an app session reaches one running app as one role, while its owner stays 
   await g.q("update core.users set disabled_at = now() where workspace_id = $1 and role = 'owner'", [g.ws]);
   expect((await check(s.token, "alpha")).status).toBe(401);
   // A box's read-only session is answered by its own checks, never as an owner's.
-  expect((await check(`ahqb_${"b".repeat(43)}`, "alpha")).body).toEqual({ identity: "signed.by.kernel", origin: "http://alpha.app-session.localhost:8200", until: 1, read_only: true });
+  expect((await check(`ahqb_${"b".repeat(43)}`, "alpha")).body).toEqual({ app: "alpha", agent: "ui-reviewer", origin: "http://alpha.app-session.localhost:8200", until: 1, read_only: true });
   expect((await check(`ahqb_${"b".repeat(43)}`, "beta")).status).toBe(401);
   expect((await check(`ahqb_${s.token.slice(5)}`, "alpha")).status).toBe(401);
 });

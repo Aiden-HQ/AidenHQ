@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { join } from "node:path";
-import { appSchema, gateTable, identityKeys, myAppsFor, whoIs, type GateDeps } from "../../src/modhost/index.ts";
+import { appPasses, appSchema, gateTable, identityKeys, myAppsFor, PASS_DOOR, whoIs, type GateDeps } from "../../src/modhost/index.ts";
 import { appsPart } from "../../src/apps/index.ts";
 import type { AppImages } from "../../src/apps/index.ts";
 import { fixtures, hostWorld, type HostWorld } from "../modhost-world.ts";
@@ -74,7 +74,7 @@ async function previewWorld() {
     const r = await rows();
     return names.every((x) => r.some((p) => p.name === x && (p.state === "healthy" || p.state === "failed"))) && r;
   });
-  const gate = (settings: Record<string, unknown>): GateDeps => ({ store: w.core.store, ws: w.ws, vault: w.vault.vault, signin: () => "https://board.example.com", setting: (k) => settings[k], session: async () => undefined });
+  const gate = (settings: Record<string, unknown>): GateDeps => ({ store: w.core.store, ws: w.ws, vault: w.vault.vault, passes: appPasses(), url: PASS_DOOR, signin: () => "https://board.example.com", setting: (k) => settings[k], session: async () => undefined });
   return { ...w, fake, built, held, setting, share, event, pr, resync, tick, take, invoke, rows, upNow, gate };
 }
 

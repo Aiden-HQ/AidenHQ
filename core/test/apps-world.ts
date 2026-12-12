@@ -4,7 +4,9 @@ import { join } from "node:path";
 import type { AppPort, AppSpec, AppStatus } from "../launcher/protocol.ts";
 import { keptPort } from "./fakes/app-port.ts";
 import { z } from "zod";
-import type { AppImages } from "../src/apps/index.ts";
+import type { AppDoor, AppImages } from "../src/apps/index.ts";
+import { identityKeys } from "../src/modhost/index.ts";
+import { mintAgent, signer } from "../modules/apps-platform/gate/src/identity.ts";
 import { appsPart } from "../src/apps/index.ts";
 import type { ReviewHook } from "../src/writes/index.ts";
 import { fixtures, hostWorld } from "./modhost-world.ts";
@@ -171,7 +173,7 @@ export async function makeRunWorld(o: { launcher?: boolean; thirdParty?: string[
     const ended = p.then(() => undefined, () => undefined).finally(() => filings.delete(ended));
     filings.add(ended);
   };
-  const w = await hostWorld({ review, livenessMs: 30_000, dirs: { official, local: join(RUN, "local"), ...(o.thirdParty ? { thirdParty: o.thirdParty } : {}) }, ...(o.launcher === false ? {} : { parts: { apps: appsPart }, apps: { port: fake.port, images, dataDir, toolsUrl: "http://gate:3130/apps/v1", watchMs: WATCH_MS, onFiling } }) });
+  const w = await hostWorld({ review, livenessMs: 30_000, dirs: { official, local: join(RUN, "local"), ...(o.thirdParty ? { thirdParty: o.thirdParty } : {}) }, ...(o.launcher === false ? {} : { parts: { apps: appsPart }, apps: { port: fake.port, door: gateFor(fake.port, () => w.vault.vault), images, dataDir, toolsUrl: "http://gate:3130/apps/v1", watchMs: WATCH_MS, onFiling } }) });
   const refused = [...w.host.registry.refused.entries()];
   if (refused.length) throw new Error(`refused: ${JSON.stringify(refused)}`);
   w.vault.put("apps/dash/DASH_SALT", "salt-value");
@@ -307,3 +309,18 @@ export const raised = (a: RunWorld) =>
 // A look's own note that the Apps page should read again (`app_incident` kind changed) is not what a test of the pass counts.
 export const work = (c: { args?: Record<string, unknown> | undefined }) => c.args?.kind !== "changed";
 export const mod = (a: RunWorld, sql: string, params: unknown[] = []) => a.db.owner.pool.query(sql.replaceAll("<m>", '"mod_apps_platform"'), params).then((r) => r.rows);
+
+/**
+ * The gate's pass door for a world without a gate process: the agent's token signed with the vault's apps key by the gate's own
+ * mintAgent, sent on the fake launcher's request route to the generation running now, and scrubbed from the answer, as the gate does.
+ */
+export function gateFor(port: AppPort, vault: () => { get(name: string): string | undefined; put(name: string, value: string): unknown }): AppDoor {
+  return async (app, _address, as, req, o) => {
+    if (!port.request) throw new Error("this fake launcher has no request route");
+    identityKeys(vault());
+    const token = await mintAgent(signer(vault().get("identity/apps.pem") ?? ""), app, as);
+    const hide = (v: string) => v.replaceAll(token, "***");
+    const r = await port.request(app, (await port.status(app))?.gen ?? 0, { ...req, headers: { ...req.headers, "x-aidenhq-identity": token } }, o);
+    return { ...r, body: hide(r.body), headers: Object.fromEntries(Object.entries(r.headers).map(([k, v]) => [k, Array.isArray(v) ? v.map(hide) : hide(v)])) };
+  };
+}

@@ -56,8 +56,9 @@ owns cursors, repair, history and the store, one transaction per page into the `
 each checked in code. `code-review`, `ship` and the `maintainer` run on top of it ([code review](design/code-review.md)).
 
 **Apps platform** (`core/modules/apps-platform/`). Long-running services that agents deploy and maintain. Each app runs
-sandboxed and gets secrets as files; app hosts are served through the gate (`core/modules/apps-platform/gate/`), which signs
-the visitor's identity ([access](design/access.md), [app doors](design/app-doors.md)).
+sandboxed and gets secrets as files; every caller reaches an app through the gate (`core/modules/apps-platform/gate/`), which
+alone signs what the app is told: a visitor's identity at its door, an agent's at its pass door ([access](design/access.md),
+[app doors](design/app-doors.md), [app identity](design/app-identity.md)).
 
 **Board and owner MCP** ([ADR 0007](adr/0007-board-only-console.md), [ADR 0021](adr/0021-board-on-the-kernel.md)). The kernel
 serves the Board API, the web (`core/web/`), module pages, the vendor sign-in callbacks and `/mcp` on one listener. The Board

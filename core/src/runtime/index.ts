@@ -8,7 +8,7 @@ import { createIdentity, type Identity, type KeyWrapper } from "../identity/inde
 import type { HostPorts } from "../loop/index.ts";
 import { installLocalTools, installWebTools } from "../tool-rows/index.ts";
 import { CODE, onceEvery, refuse, secretValues, taskIdentifier, WorkspaceId, type Actor, type AgentId, type AttemptRef, type Refusal, type SandboxId, type TaskId, log } from "../kinds/index.ts";
-import { channelReceipts, moduleRetention, appSources, asText, createGate, gateSecret, markSignedOut, readModuleSecret, mountAppCalls, mountSignin, startModuleHost, type GateDeps, type ModuleHost, type ModuleHostOpts } from "../modhost/index.ts";
+import { channelReceipts, moduleRetention, appPasses, appSources, asText, createGate, gateSecret, PASS_DOOR, markSignedOut, readModuleSecret, mountAppCalls, mountSignin, startModuleHost, type GateDeps, type ModuleHost, type ModuleHostOpts } from "../modhost/index.ts";
 import { EMBEDDING_MODEL, type Models } from "../models/index.ts";
 import { startSearchIndexer, type SearchPorts } from "../search/index.ts";
 import { createNotices, type Channel, type Notices } from "../notify/index.ts";
@@ -124,7 +124,8 @@ type CoreDeps = {
   // they serve); absent, the host's.
   consumer?: Pick<ConsumerPorts, "subscribers" | "callsOf" | "trusted" | "dbOnly">;
   // The apps gate (core/modules/apps-platform/gate), with the module host: `appOrigin` is AIDENHQ_APP_ORIGIN (each exposed
-  // app's door, `{app}` in an origin; absent, no doors) and `url` the gate's visitor door the app-session relay reaches.
+  // app's door, `{app}` in an origin; absent, no doors) and `url` the gate's pass door (the app-session relays and the kernel's
+  // own requests to apps; default PASS_DOOR).
   appsGate?: { appOrigin?: string; doorOrigin?: string; url?: string };
   sandbox?: SandboxOpts;
   // Seconds.
@@ -299,7 +300,7 @@ export async function startCore(
   const boxPort = deps.sandbox ? new URL(deps.sandbox.launcher.boxUrl).port : "";
   const appSessions =
     host && deps.modules && kit
-      ? kit.boxAppSessions({ store, vault: deps.modules.vault, limits, gateSecret: () => gateSecret(deps.modules!.vault), gateUrl: deps.appsGate?.url ?? "http://gate:3130", origin: (app) => `http://${app}.app-session.localhost${boxPort ? `:${boxPort}` : ""}` })
+      ? kit.boxAppSessions({ store, limits, gateSecret: () => gateSecret(deps.modules!.vault), gateUrl: deps.appsGate?.url ?? PASS_DOOR, origin: (app) => `http://${app}.app-session.localhost${boxPort ? `:${boxPort}` : ""}` })
       : undefined;
   const boxOp =
     host && deps.modules
@@ -436,7 +437,7 @@ export async function startCore(
   if (host) registerSourceOps(host);
   // The apps gate's view of the install (its route table, who a visitor is): the deployed apps' keys and addresses come from it too.
   const gateDeps: GateDeps | undefined = host && deps.modules
-    ? { store, ws: host.registry.ws, vault: deps.modules.vault, ...(appSessions ? { boxSession: appSessions.check } : {}), signin: () => deps.board?.origin ?? http?.url ?? "", ...(deps.appsGate?.appOrigin ? { appOrigin: deps.appsGate.appOrigin } : {}), ...(deps.appsGate?.doorOrigin ? { doorOrigin: deps.appsGate.doorOrigin } : {}), setting: (k) => view.get(host.registry.ws, k), session: (c) => identity.session(c) }
+    ? { store, ws: host.registry.ws, vault: deps.modules.vault, passes: appPasses(), url: deps.appsGate?.url ?? PASS_DOOR, ...(appSessions ? { boxSession: appSessions.check } : {}), signin: () => deps.board?.origin ?? http?.url ?? "", ...(deps.appsGate?.appOrigin ? { appOrigin: deps.appsGate.appOrigin } : {}), ...(deps.appsGate?.doorOrigin ? { doorOrigin: deps.appsGate.doorOrigin } : {}), setting: (k) => view.get(host.registry.ws, k), session: (c) => identity.session(c) }
     : undefined;
   // `schemaDeps`, the warehouse's: the apps' data reads and every source's schema go through it.
   const schemaDeps = srcCfg ? { databaseUrl, admin: () => openStore(databaseUrl, { role: "owner" }), store, vault: srcCfg.vault } : undefined;
@@ -777,7 +778,7 @@ export async function startCore(
   const gate = http && gateDeps ? createGate(gateDeps) : undefined;
   if (http && gate) {
     gate.mount(http);
-    gate.relay(http, deps.appsGate?.url ?? "http://gate:3130");
+    gate.relay(http, deps.appsGate?.url ?? PASS_DOOR);
   }
   if (http && host) mountSignin(http, host.signin, { ws: host.registry.ws, session: identity.session, ...(deps.board?.origin ? { origin: deps.board.origin } : {}), ...(deps.probeKey ? { probeKey: deps.probeKey } : {}) });
   if (http && host && gate) {

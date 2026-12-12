@@ -79,6 +79,16 @@ test("a release with a gate image gets the apps gate: no privilege, no socket, t
   expect(render(exposures.local!).services.gate).toBeUndefined();
 });
 
+test("the gate holds the apps platform's key once its release provisioned it, and never the kernel's own keys", () => {
+  const withGate = manifest({ images: gateImages });
+  const gate = parse(renderCompose(withGate, exposures.local!, { launcher: true, appsKey: true }, Paths)).services.gate as unknown as { environment: Record<string, string>; volumes: string[] };
+  expect(gate.environment).toMatchObject({ GATE_KEY_FILE: "/run/secrets/gate_key", GATE_APPS_KEY_FILE: "/run/secrets/apps_key" });
+  expect(gate.volumes).toContain(`${Paths.secrets}/identity/apps.pem:/run/secrets/apps_key:ro`);
+  // The gate's whole config: its own key, the apps key and the gate secret; agent and kernel tokens' key is the kernel's alone.
+  expect(gate.volumes.map((v) => v.split(":")[0])).toEqual([`${Paths.secrets}/gate/secret`, `${Paths.secrets}/identity/gate.pem`, `${Paths.secrets}/identity/apps.pem`]);
+  for (const kernelOnly of ["agent_token_key", "receipt_secret", "auth_secret"]) expect(JSON.stringify(gate)).not.toContain(kernelOnly);
+});
+
 test("an adapter module gets its workspace id and only its own secret files, under its transport service's name", () => {
   const adapterManifest = manifest({
     images: { ...m.images, "telegram-adapter": `ghcr.io/aiden-hq/aidenhq-telegram@${DIGEST}` },
