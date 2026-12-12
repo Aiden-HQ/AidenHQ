@@ -4,7 +4,7 @@ export { askNotice, attemptHandler, ONE_RUN, boxAttempt, itemOwner, type Attempt
 export { pendingStep, taskStep, type Filer, type PendingState, type Requester, type TaskState, type WaitOn } from "./decide.ts";
 export { agentReview, connectionGrants, fleetCatalog, fleetCosts, fleetStatus } from "./fleet.ts";
 export { blockedCycles, deliveryTrouble, detectorLists, normalizeError, pingPong, repeatedFailures, spendSpike, type WorklistPorts } from "./fleet-detector.ts";
-export { coachDue, dueList, fleetDue, linkedAsks, linkedSaid, ownerCards, ownerRecheck, readLinked, recheckRows, RecheckSlice, recordReview, stillStale, unstampRecheck, reviewHistory } from "./fleet-steward.ts";
+export { coachDue, dueList, fleetDue, linkedAsks, linkedSaid, ownerCards, ownerRecheck, readLinked, recheckRows, RecheckSlice, recordReview, unstampRecheck, reviewHistory } from "./fleet-steward.ts";
 export { block } from "./blockers.ts";
 export { armFactWait, endFactWaits, taskWaits } from "./fact-waits.ts";
 export { readTeams, routeTo, teamsProblems, type TeamMember } from "./teams.ts";

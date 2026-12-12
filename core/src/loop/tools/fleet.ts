@@ -1,10 +1,10 @@
 import { z } from "zod";
-import { AgentId, CATALOG_SECTIONS, TaskId } from "../../kinds/index.ts";
+import { AgentId, CATALOG_SECTIONS } from "../../kinds/index.ts";
 import { view as memoryView } from "../../memory/index.ts";
 import { holds } from "../../policy/index.ts";
 import type { Tx } from "../../store/index.ts";
-import { agentReview, fleetStatus, type AttemptCtx, claimOnce, fleetCatalog, connectionGrants, fleetCosts, runNow, FRESH_MS, myChat, ownerWords, coachDue, linkedAsks, linkedSaid, readLinked, unstampRecheck, ownerCards, ownerRecheck, recheckRows, RecheckSlice, recordReview, reviewHistory, stillStale } from "../../work/index.ts";
-import { error, ok, refOf, stale, type Handlers, infoById, type SetupGuide, task, answer, isRefusal, refused } from "../core-kit.ts";
+import { agentReview, fleetStatus, type AttemptCtx, claimOnce, fleetCatalog, connectionGrants, fleetCosts, runNow, FRESH_MS, myChat, ownerWords, coachDue, linkedAsks, linkedSaid, readLinked, unstampRecheck, ownerCards, ownerRecheck, recheckRows, RecheckSlice, recordReview, reviewHistory } from "../../work/index.ts";
+import { error, ok, refOf, stale, type Handlers, infoById, infoByNumber, type SetupGuide, task, answer, isRefusal, refused } from "../core-kit.ts";
 
 // The fleet's tools: its status, cost, catalog and control, and the settler's own tools, ported from the legacy Fleet
 // Steward with its descriptions and limits (the cards that reached the owner, the review due list and record, and the owner-task
@@ -190,11 +190,13 @@ export const FLEET_HANDLERS = {
     const tasks = [];
     for (const t of rows.tasks) {
       const verdict = "close" in t ? "done" : "cancel" in t ? "cancelled" : undefined;
-      const id = verdict && mayClose ? await a.step(`${name}:fresh:${t.task}`, async () => (await store.tx((tx) => stillStale(tx, ws, t.task, slice.stamped_at))) ?? null) : undefined;
-      if (!verdict || !id) { tasks.push(t); continue; }
-      await a.close(`${name}:close:${t.task}`, TaskId.parse(id), verdict, "close" in t ? t.close : t.cancel);
-      tasks.push({ ...t, closed: verdict });
+      const info = verdict && mayClose ? await store.tx((tx) => infoByNumber(tx, ws, t.task)) : undefined;
+      if (!verdict || !info) { tasks.push(t); continue; }
+      // Closed only when still open and untouched since the slice, checked under the task lock; `closed` says what happened.
+      const closed = await a.close(`${name}:close:${t.task}`, info.id, verdict, "close" in t ? t.close : t.cancel, new Date(slice.stamped_at));
+      tasks.push(closed ? { ...t, closed: verdict } : t);
     }
     return ok(JSON.stringify({ ...rows, tasks }));
   },
 } satisfies Partial<Handlers>;
+

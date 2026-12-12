@@ -243,6 +243,8 @@ const LINKS_SHOWN = 3;
 const askOf = (title: string): "merge" | "approve" | "review" | "other" => {
   const t = title.toLowerCase();
   if (/\bmerge\b/.test(t)) return "merge";
+  // An ask that also says to do something after (a conjunction or a list) is not settled by the review or approval alone.
+  if (/\b(and|then|before|after|once)\b|[&,;]/.test(t)) return "other";
   if (/\bapprov/.test(t)) return "approve";
   return /\breviews?\b/.test(t) ? "review" : "other";
 };
@@ -326,12 +328,6 @@ export const RecheckSlice = z.object({
 });
 export type RecheckSlice = z.infer<typeof RecheckSlice>;
 const ts = (v: string | undefined) => (v ? Date.parse(v) : NaN);
-
-/** The task's id when it is still open and untouched since the slice was stamped (any edit, comment or reopen moves `updated_at`): the evidence still stands. */
-export async function stillStale(tx: Tx, ws: string, number: number, stamped: string): Promise<string | undefined> {
-  const { rows } = await tx.query(`select t.id from core.tasks t where t.workspace_id = $1 and t.number = $2 and ${OPEN_TASK("t")} and t.updated_at < $3`, [ws, number, new Date(stamped)]);
-  return rows[0]?.id as string | undefined; // as: a uuid column
-}
 
 /** What the modules said of the items a slice's tasks link to, and the task's own `close` and `cancel` it gives. */
 export function recheckRows(slice: RecheckSlice, said: { items: Map<number, LinkedFact[]>; unread?: Map<number, string[]>; unavailable?: string | undefined }) {
