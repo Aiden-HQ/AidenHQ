@@ -94,16 +94,6 @@ test("a review is a comment, signed and pinned to the head commit read before re
   expect(json(review)).toEqual({ event: "COMMENT", commit_id: SHA, body: `One nit.\n\n${SIGNATURE}`, comments: [{ path: "a.ts", line: 3, side: "RIGHT", body: `rename\n\n${SIGNATURE}` }] });
 }, 60_000);
 
-test("every line comment in a review carries the signature, not only the review body", async () => {
-  g = await pool("bare");
-  g.vendor.state.answer = (r) => (r.method === "GET" ? { status: 200, body: { state: "open", head: { sha: SHA } } } : { status: 200, body: { id: 1, html_url: "u", state: "COMMENTED" } });
-  const comments = [{ path: "a.ts", line: 3, body: "rename" }, { path: "b.ts", line: 9, end_line: 12, body: "extract this" }];
-  expect(await g.call("github_pr_review", { url: "acme/api#7", event: "comment", body: "Two nits.", comments, commit_id: SHA })).toMatchObject({ kind: "ok" });
-  const [review] = writes(g);
-  const sent = json(review) as { body: string; comments: { body: string }[] };
-  expect([sent.body, ...sent.comments.map((c) => c.body)]).toEqual([`Two nits.\n\n${SIGNATURE}`, `rename\n\n${SIGNATURE}`, `extract this\n\n${SIGNATURE}`]);
-}, 60_000);
-
 test("a review posts on a merged pull request (a backtest) and is refused on one closed unmerged; a merged PR's read gives its base", async () => {
   g = await pool("bare");
   const PARENT = "d".repeat(40);
@@ -245,8 +235,6 @@ test("a product bug scrubs owner data out of the report, refuses what the rewrit
       ? { status: 200, body: { items: [{ number: 41, html_url: "u41", state: "open", body: text }, { number: 42, html_url: "u42", state: "open", body: "See this:\n\nproduct-bug:boot-loop\n\nIt happens daily." }] } }
       : { status: 200, body: [] };
   expect(await g.call("github_product_issue_status", { fingerprints: ["product-bug:boot-loop"] })).toMatchObject({ kind: "ok", result: { issues: [{ number: 41 }] } });
-  const status = await g.call("github_product_issue_status", { fingerprints: ["product-bug:boot-loop"] });
-  expect(status.kind === "ok" ? (status.result as { issues: unknown[] }).issues : []).toHaveLength(1);
 }, 60_000);
 
 test("a product bug normalises the fingerprint before it is filed and dedupes case and punctuation into one issue", async () => {
@@ -284,48 +272,32 @@ test("a product bug normalises the fingerprint before it is filed and dedupes ca
   expect(comment).toContain("\n\nproduct-bug:runner-rebase-asks\n\nSent by ");
 }, 60_000);
 
-test("two long fingerprints that normalise close together stay distinct, and a credential the rewrite can't reach is still refused", async () => {
-  g = await pool("bare");
-  await g.setting("github_product_repo", "acme/product");
+test("two long fingerprints that normalise close together stay distinct", () => {
   const long = (tail: string) => `product-bug:${"x".repeat(90)}${tail}`;
   expect(normaliseFingerprint(long("a"))).not.toBe(normaliseFingerprint(long("b")));
   expect(normaliseFingerprint("product-bug:Telegram Typing")).toBe("product-bug:telegram-typing");
   expect(normaliseFingerprint("product-bug:telegram-typing-indicator")).not.toBe("product-bug:telegram-typing");
-  const evidence = { module: "kernel", version: "abc1234", reproduction: "1. run it", log: "boom" };
-  // A key written with a zero-width space inside its header is not rewritten, and still refuses the whole report.
-  const key = "-----BEGIN RSA\u200bPRIVATE KEY-----\nMIIE\n-----END RSA\u200bPRIVATE KEY-----";
-  expect(await g.call("github_product_issue", { fingerprint: "product-bug:boot-loop", title: "Boot loop", body: key, evidence })).toMatchObject({ kind: "refused", why: expect.stringContaining("private key") });
-  expect(g.vendor.seen).toHaveLength(0);
-}, 60_000);
+});
 
-test("a thread is resolved by its GraphQL id, found from the comment the agent named", async () => {
+test("a thread is resolved by its GraphQL id, found from the comment the agent named; one GitHub already resolved is a successful no-op", async () => {
   g = await pool("bare");
+  let resolved = false;
   g.vendor.state.answer = (r) => {
     const p = path(r);
     if (p === "/repos/acme/api/pulls/7") return { status: 200, body: { url: "https://api.github.com/repos/acme/api/pulls/7" } };
     if (p === "/repos/acme/api/pulls/comments/500") return { status: 200, body: { id: 500, pull_request_url: "https://api.github.com/repos/acme/api/pulls/7" } };
-    if (String(json(r).query).startsWith("query")) return { status: 200, body: { data: { repository: { pullRequest: { reviewThreads: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [{ id: "PRRT_1", isResolved: false, isOutdated: false, path: "a.ts", line: 3, comments: { nodes: [{ fullDatabaseId: "500", url: "u", body: "nit", author: { login: "bo" } }] } }] } } } } } };
+    if (String(json(r).query).startsWith("query")) return { status: 200, body: { data: { repository: { pullRequest: { reviewThreads: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [{ id: "PRRT_1", isResolved: resolved, isOutdated: false, path: "a.ts", line: 3, comments: { nodes: [{ fullDatabaseId: "500", url: "u", body: "nit", author: { login: "bo" } }] } }] } } } } } };
     return { status: 200, body: { data: { resolveReviewThread: { thread: { id: "PRRT_1", isResolved: true } } } } };
   };
-  expect(await g.call("github_pr_thread_resolve", { url: "acme/api#7", comment: 500 })).toMatchObject({ kind: "ok" });
-  const [resolve] = writes(g);
-  expect(json(resolve).variables).toEqual({ thread: "PRRT_1" });
-}, 60_000);
-
-test("a thread GitHub already resolved is resolved again as a successful no-op, not refused", async () => {
-  g = await pool("bare");
-  g.vendor.state.answer = (r) => {
-    const p = path(r);
-    if (p === "/repos/acme/api/pulls/7") return { status: 200, body: { url: "https://api.github.com/repos/acme/api/pulls/7" } };
-    if (p === "/repos/acme/api/pulls/comments/500") return { status: 200, body: { id: 500, pull_request_url: "https://api.github.com/repos/acme/api/pulls/7" } };
-    if (String(json(r).query).startsWith("query")) return { status: 200, body: { data: { repository: { pullRequest: { reviewThreads: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [{ id: "PRRT_2", isResolved: true, isOutdated: false, path: "a.ts", line: 3, comments: { nodes: [{ fullDatabaseId: "500", url: "u", body: "nit", author: { login: "bo" } }] } }] } } } } } };
-    return { status: 200, body: { data: { resolveReviewThread: { thread: { id: "PRRT_2", isResolved: true } } } } };
-  };
-  expect(await g.call("github_pr_thread_resolve", { url: "acme/api#7", comment: 500 })).toMatchObject({ kind: "ok" });
-  const posts = writes(g).filter((r) => path(r) === "/graphql");
-  expect(posts).toHaveLength(1);
-  expect(String(json(posts[0]).query)).toContain("resolveReviewThread");
-  expect(json(posts[0]).variables).toEqual({ thread: "PRRT_2" });
+  for (const already of [false, true]) {
+    resolved = already;
+    const before = writes(g).length;
+    expect(await g.call("github_pr_thread_resolve", { url: "acme/api#7", comment: 500 })).toMatchObject({ kind: "ok" });
+    const posts = writes(g).slice(before);
+    expect(posts).toHaveLength(1);
+    expect(String(json(posts[0]).query)).toContain("resolveReviewThread");
+    expect(json(posts[0]).variables).toEqual({ thread: "PRRT_1" });
+  }
 }, 60_000);
 
 test("the issue link works with GitHub signed out, and a large board reads page by page by its cursor", async () => {

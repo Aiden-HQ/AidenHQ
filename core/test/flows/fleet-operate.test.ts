@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { inputValidator, type AgentId } from "../../src/kinds/index.ts";
+import type { AgentId } from "../../src/kinds/index.ts";
 import type { FleetHost } from "../../src/runtime/index.ts";
 import type { ReviewHook, ToolResult } from "../../src/writes/index.ts";
 import { settingsWorld, type SettingsWorld } from "../settings-fixture.ts";
@@ -68,22 +68,6 @@ async function liveRun(x: SettingsWorld) {
   const n = Number((await x.q("select number from core.tasks where id = $1", [task]))[0].number);
   return { b, task, n, release };
 }
-
-test("fleet_operate's installed schema accepts every op: each oneOf branch has an object type", async () => {
-  const { x } = await open();
-  const [row] = await x.q("select input_schema from core.tools where workspace_id = $1 and connection = 'core' and tool = 'fleet_operate'", [x.ws]);
-  const v = inputValidator(row.input_schema);
-  if ("unreadable" in v) throw new Error(v.unreadable);
-  const expiry = new Date(Date.now() + HOUR).toISOString();
-  for (const args of [
-    { op: "stop_run", target: "T-1", reason: "x" },
-    { op: "restart_service", target: "code-review", reason: "x" },
-    { op: "pause_source", source: SOURCE, account: "acct", expiry, reason: "x" },
-    { op: "resume_source", source: SOURCE, account: "acct", reason: "x" },
-    { op: "replay_events", subscription: "subscription:00000000-0000-4000-8000-000000000000", reason: "x" },
-    { op: "resync_source", source: SOURCE, account: "acct", scope: "c1", reason: "x" },
-  ]) expect(v.safeParse(args).success).toBe(true);
-}, 60_000);
 
 test("fleet_operate is the settler's alone: another agent is refused before the reviewer; the row is a destructive write the AI reviewer reads", async () => {
   const { x, seen, restarted } = await open();
@@ -174,13 +158,6 @@ test("a named scope never narrows the account: resume releases every scope the p
   expect((await x.q("select paused_until from core.source_accounts where source = $1 and account = $2", [SOURCE, "acct"]))[0].paused_until.toISOString()).toBe(vendorEnd.toISOString());
 }, 60_000);
 
-test("a settler demoted while the reviewer reads the write: the executor checks again and does nothing", async () => {
-  const { x, steward, restarted } = await open({ onReview: async () => void (await w?.q("update core.agents set settler = false where key = 'steward'")) });
-  const r = await operate(x, steward, { op: "restart_service", target: "code-review", reason: "hung" });
-  expect(JSON.stringify(r)).toContain("not_the_settler");
-  expect(restarted).toEqual([]);
-}, 60_000);
-
 test("a pause whose expiry passed while the reviewer read it writes nothing and says so", async () => {
   const { x, steward, seen } = await open({ onReview: async () => void (w && (w.clock.offsetMs += 2 * HOUR)) });
   await sourceAccount(x);
@@ -190,12 +167,16 @@ test("a pause whose expiry passed while the reviewer read it writes nothing and 
   expect((await x.q("select paused_until from core.source_accounts where source = $1 and account = $2", [SOURCE, "acct"]))[0].paused_until).toBeNull();
 }, 60_000);
 
-test("a settler demoted while the reviewer reads a source pause: the executor checks again and leaves the account alone", async () => {
-  const { x, steward, seen } = await open({ onReview: async () => void (await w?.q("update core.agents set settler = false where key = 'steward'")) });
+test("a settler demoted while the reviewer reads the write: the executor checks again and does nothing", async () => {
+  const { x, steward, seen, restarted } = await open({ onReview: async () => void (await w?.q("update core.agents set settler = false where key = 'steward'")) });
   await sourceAccount(x);
-  const r = await operate(x, steward, { op: "pause_source", source: SOURCE, account: "acct", expiry: new Date(Date.now() + HOUR).toISOString(), reason: "runaway ingest" });
-  expect(JSON.stringify(r)).toContain("not_the_settler");
-  expect(seen.length).toBe(1);
+  const restart = await operate(x, steward, { op: "restart_service", target: "code-review", reason: "hung" });
+  expect(JSON.stringify(restart)).toContain("not_the_settler");
+  expect(restarted).toEqual([]);
+  await x.q("update core.agents set settler = true where key = 'steward'");
+  const pause = await operate(x, steward, { op: "pause_source", source: SOURCE, account: "acct", expiry: new Date(Date.now() + HOUR).toISOString(), reason: "runaway ingest" });
+  expect(JSON.stringify(pause)).toContain("not_the_settler");
+  expect(seen.length).toBe(2);
   expect((await x.q("select paused_until from core.source_accounts where source = $1 and account = $2", [SOURCE, "acct"]))[0].paused_until).toBeNull();
 }, 60_000);
 

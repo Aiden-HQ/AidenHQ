@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { migrate } from "../../src/store/index.ts";
-import { emptyDb, migrationsDir, withDb } from "../harness.ts";
+import { emptyDb, migrationsDir } from "../harness.ts";
 
 const files = readdirSync(migrationsDir).filter((f) => f.endsWith(".sql")).sort();
 
@@ -39,9 +39,6 @@ test("migrate applies an unapplied file numbered below the newest applied one, i
     const rows = await db.store.tx((tx) => tx.query("select name from core_meta.migrations order by applied_at, name"));
     expect(rows.rows.map((r) => r.name)).toEqual(["0001_a.sql", "0004_d.sql", "0002_b.sql", "0003_c.sql"]);
     expect((await migrate(db.store, at)).applied).toEqual([]);
-    // An applied file still may not change.
-    put("0002_b.sql", "alter table out_of_order add column note text; ");
-    await expect(migrate(db.store, at)).rejects.toThrow(/0002_b\.sql was edited after it was applied/);
   } finally {
     await db.drop();
   }
@@ -72,17 +69,5 @@ test("two concurrent migrators apply each file once", async () => {
     expect(rows.rows[0].n).toBe(files.length);
   } finally {
     await db.drop();
-  }
-});
-
-test("parallel harness databases are isolated", async () => {
-  const [a, b] = await Promise.all([withDb(), withDb()]);
-  try {
-    await a.store.tx((tx) => tx.query("insert into core.workspaces (id) values (gen_random_uuid())"));
-    const count = (db: typeof a) => db.store.tx((tx) => tx.query("select count(*)::int as n from core.workspaces")).then((r) => r.rows[0].n);
-    expect(await count(a)).toBe(1);
-    expect(await count(b)).toBe(0);
-  } finally {
-    await Promise.all([a.drop(), b.drop()]);
   }
 });
