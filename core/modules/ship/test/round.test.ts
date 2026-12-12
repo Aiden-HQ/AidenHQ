@@ -88,6 +88,9 @@ const ROWS: Row[] = [
   { name: "a fix that ended with nothing pushed is asked again once its wait is over", b: { fixEnded: { n: 1, agoMs: 11 * MIN } }, f: facts({ dirty: true }), is: fix(["conflicts"], 1) },
   { name: "a fix that ended with nothing pushed 4 minutes ago waits 6 more", b: { fixEnded: { n: 1, agoMs: 4 * MIN } }, f: facts({ dirty: true }), is: wait("fix_backoff", 6 * MIN) },
   { name: "the second ended fix doubles the wait", b: { fixEnded: { n: 2, agoMs: 4 * MIN } }, f: facts({ dirty: true }), is: wait("fix_backoff", 16 * MIN) },
+  { name: "a conflict fix that ended 5 times with nothing pushed is a person's, under any cap", s: settings({ caps: { wakes_per_head: null, ci_rounds: null, rounds: null } }), b: { fixEnded: { n: 5, agoMs: 4 * MIN } }, f: facts({ dirty: true }), is: wait("capped") },
+  { name: "four ended conflict fixes are still asked again", s: settings({ caps: { wakes_per_head: null, ci_rounds: null, rounds: null } }), b: { fixEnded: { n: 4, agoMs: 4 * MIN } }, f: facts({ dirty: true }), is: wait("fix_backoff", 76 * MIN) },
+  { name: "a review fix that ended many times is still asked again (findings are never capped)", b: { fixEnded: { n: 9, agoMs: 4 * MIN } }, f: facts({ open_findings: 1 }), is: wait("fix_backoff", 116 * MIN) },
   { name: "a fork's fix is a person's: no push can be verified there", b: { fork: true, landed: { fork_review: true } }, f: facts({ fork: true, dirty: true }), is: wait("fork_fix") },
 
   // Caps bound CI and conflict fixes only.

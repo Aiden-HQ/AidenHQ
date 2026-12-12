@@ -47,6 +47,13 @@ test("an open task, a legacy task's plain marker included, files nothing more on
   expect(tasks(await work(h))).toEqual([expect.objectContaining({ key: "maintainer-triage:acme/web#7", of: [reopen.position] })]);
 });
 
+test("a reopen of a pull request's number files nothing and is dropped, not retried for ever", async () => {
+  h = await fresh();
+  await deliver(h, [ev("issues.reopened", { number: 17 })]);
+  expect(tasks(await work(h))).toEqual([]);
+  expect(await rows(h, "select number from mod_maintainer.pending")).toEqual([]);
+});
+
 test("a brief files one Engineer task; a fix already in flight (an open task or an open PR) is answered instead", async () => {
   h = await fresh();
   const brief = async (number: number) => {

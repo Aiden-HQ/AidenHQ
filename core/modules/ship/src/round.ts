@@ -200,9 +200,15 @@ function again(b: Book, ask: Asked, d: Extract<Decision, { kind: "ask" | "resolv
   return left > 0 ? wait(code, waiting, left) : asking;
 }
 
+/** How many CI or conflict fixes may end at one head with nothing pushed before Ship hands the PR to a person, whatever the repo's
+ *  caps (a null cap is unlimited rounds, not unlimited rounds that produce nothing). A new head starts the count again. */
+const MAX_EMPTY_FIXES = 5;
+const emptied = (b: Pick<Book, "fixEnded">, fixes: Fix[]) => b.fixEnded !== null && b.fixEnded.n >= MAX_EMPTY_FIXES && counted(fixes);
+
 /** The repo's caps, which bound only CI and conflict fixes: findings are never capped (owner, 11-22 and 12-10). */
 function capped(s: Settings, b: Book, fixes: Fix[]): string | undefined {
   if (!fixes.some((k) => k === "ci" || k === "conflicts")) return undefined;
+  if (emptied(b, fixes)) return `the Engineer's fix ended ${b.fixEnded?.n} times at this head without a new commit`;
   if (over(s.caps.rounds, b.rounds)) return `the round cap (${s.caps.rounds}) is reached`;
   if (over(s.caps.wakes_per_head, b.wakes)) return `the fixes asked at this head reached the cap (${s.caps.wakes_per_head})`;
   if (fixes.includes("ci") && over(s.caps.ci_rounds, b.ciRounds)) return `the CI fix rounds reached the cap (${s.caps.ci_rounds})`;
@@ -245,7 +251,7 @@ export function decide(s: Settings, b: Book & { stopped: boolean }, f: Facts, pa
   const fixes = wantedAll(s, f, b);
   const fix = fixes[0];
   // A fix asked at this head that ended with nothing pushed is asked again, after a wait that doubles each time.
-  if (fix && b.fixEnded) {
+  if (fix && b.fixEnded && !emptied(b, fixes)) {
     const left = backoff(b.fixEnded.n) - b.fixEnded.agoMs;
     if (left > 0) return wait("fix_backoff", `the ${fixes.join(" and ")} fix ended without a new commit: it is asked again`, left);
   }
