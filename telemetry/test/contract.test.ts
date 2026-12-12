@@ -45,6 +45,20 @@ describe("contract", () => {
     expect(parseEvent("updater", { kind: "telemetry.gap", id: id("g"), at: "2026-12-11T00:00:00.000Z", lost: 3, pruned: false }).ok).toBe(true);
   });
 
+  test("run, model, tool and setup kinds take only literals and closed hours", () => {
+    const [run, , model, , tool, milestone] = day.kernel.slice(4);
+    for (const e of [run, model, tool, milestone]) expect(parseEvent("kernel", e).ok).toBe(true);
+    expect(parseEvent("updater", run)).toEqual({ ok: false, why: "producer" });
+    expect(parseEvent("kernel", { ...run, hour: "2026-12-11T11:30:00.000Z" })).toEqual({ ok: false, why: "shape" });
+    expect(parseEvent("kernel", { ...run, end: "the harness said: token expired" })).toEqual({ ok: false, why: "shape" });
+    expect(parseEvent("kernel", { ...model, model: "my private model; see https://x" })).toEqual({ ok: false, why: "shape" });
+    expect(parseEvent("kernel", { ...model, outcome: "rate limited" })).toEqual({ ok: false, why: "shape" });
+    expect(parseEvent("kernel", { ...tool, connection: "Acme Secret" })).toEqual({ ok: false, why: "shape" });
+    expect(parseEvent("kernel", { ...tool, tool: "list_repos" })).toEqual({ ok: false, why: "shape" });
+    expect(parseEvent("kernel", { ...tool, failures: { "vendor text": 1 } })).toEqual({ ok: false, why: "shape" });
+    expect(parseEvent("kernel", { ...milestone, milestone: "first_app" })).toEqual({ ok: false, why: "shape" });
+  });
+
   test("only a polygon.technology owner email is sent", () => {
     expect(contactEmail("Owner@Polygon.Technology ")).toBe("owner@polygon.technology");
     for (const e of ["a@polygon.technology.example.com", "a@sub.polygon.technology", "a@example.com", undefined, 7]) expect(contactEmail(e)).toBeUndefined();

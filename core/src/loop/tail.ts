@@ -1,3 +1,4 @@
+import type { ToolFailure } from "../kinds/index.ts";
 import { z } from "zod";
 import { append } from "../events/index.ts";
 import { DIRECT_TOOLS, inputSchema, modelToolName, TOOL_RESULT_MAX, type WorkspaceId } from "../kinds/index.ts";
@@ -104,11 +105,11 @@ export function namedIn(text: string, tools: readonly ToolView[]): Set<string> {
 }
 
 /** A tail tool's call: `call`, the real tool and its arguments; `answer`, find's or schema's reply; undefined: not a tail tool. */
-export function tailCall(offered: readonly ToolView[], listed: ReadonlySet<string>, name: string, args: Record<string, unknown>): { call: { view: ToolView | undefined; connection: string; tool: string; args: Record<string, unknown> } } | { answer: { text: string; isError: boolean }; miss?: string } | undefined {
+export function tailCall(offered: readonly ToolView[], listed: ReadonlySet<string>, name: string, args: Record<string, unknown>): { call: { view: ToolView | undefined; connection: string; tool: string; args: Record<string, unknown> } } | { answer: { text: string; isError: boolean; failure?: ToolFailure }; miss?: string } | undefined {
   const t = TAIL_TOOLS.find((x) => x.name === name);
   // Answered whenever asked (they reach only the run's own tools): a run whose tail went offline still reads back its retries.
   if (!t) return undefined;
-  const bad = (e: z.ZodError) => ({ answer: { text: `error: schema: ${z.prettifyError(e).slice(0, 600)}`, isError: true } });
+  const bad = (e: z.ZodError) => ({ answer: { text: `error: schema: ${z.prettifyError(e).slice(0, 600)}`, isError: true, failure: "schema" as const } });
   if (t.tool === TAIL_CALL) {
     const p = TailCall.safeParse(args);
     if (!p.success) return bad(p.error);
@@ -119,7 +120,7 @@ export function tailCall(offered: readonly ToolView[], listed: ReadonlySet<strin
     const p = TailSchema.safeParse(args);
     if (!p.success) return bad(p.error);
     const x = offered.find((o) => o.connection === p.data.connection && o.tool === p.data.tool);
-    if (!x) return { answer: { text: `error: unknown_tool: you have no tool ${head(p.data.tool, 80)} on ${head(p.data.connection, 80)}; core__tool_find searches your tools.`, isError: true } };
+    if (!x) return { answer: { text: `error: unknown_tool: you have no tool ${head(p.data.tool, 80)} on ${head(p.data.connection, 80)}; core__tool_find searches your tools.`, isError: true, failure: "unknown_tool" } };
     return { answer: { text: fence(cap(`${x.connection} ${x.tool} (${x.access})\n${x.description}\narguments: ${JSON.stringify(x.parameters)}`, TOOL_RESULT_MAX), `${x.connection}.${x.tool}`), isError: false } };
   }
   const p = TailFind.safeParse(args);

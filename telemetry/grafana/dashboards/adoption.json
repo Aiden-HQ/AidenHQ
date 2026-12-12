@@ -255,6 +255,72 @@
         "defaults": {},
         "overrides": []
       }
+    },
+    {
+      "id": 8,
+      "type": "table",
+      "title": "Setup funnel: installs reaching each step, and the median time from first start (90 days)",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse"
+      },
+      "gridPos": {
+        "w": 12,
+        "h": 8,
+        "x": 0,
+        "y": 24
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse"
+          },
+          "editorType": "sql",
+          "queryType": "table",
+          "format": 1,
+          "rawSql": "SELECT step, installs, median_after_s FROM (SELECT 0 AS n, 'installed' AS step, uniqExact(install_id) AS installs, CAST(NULL AS Nullable(Float64)) AS median_after_s FROM telemetry.events_v WHERE kind = 'update.outcome' AND JSONExtractString(data, 'trigger') = 'install' AND JSONExtractString(data, 'outcome') = 'good' AND at >= now() - INTERVAL 90 DAY UNION ALL SELECT indexOf(['onboarded', 'first_model', 'first_connection', 'first_run'], JSONExtractString(data, 'milestone')) AS n, JSONExtractString(data, 'milestone') AS step, uniqExact(install_id) AS installs, CAST(quantile(0.5)(JSONExtract(data, 'after_s', 'UInt64')) AS Nullable(Float64)) AS median_after_s FROM telemetry.events_v WHERE kind = 'setup.milestone' AND at >= now() - INTERVAL 90 DAY GROUP BY n, step) ORDER BY n"
+        }
+      ],
+      "options": {},
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      }
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "Model spend per day by provider (90 days)",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse"
+      },
+      "gridPos": {
+        "w": 12,
+        "h": 8,
+        "x": 12,
+        "y": 24
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse"
+          },
+          "editorType": "sql",
+          "queryType": "timeseries",
+          "format": 0,
+          "rawSql": "SELECT toDateTime(toStartOfDay(parseDateTime64BestEffort(JSONExtractString(data, 'hour')))) AS time, round(sumIf(JSONExtract(data, 'cost_usd', 'Float64'), JSONExtractString(data, 'provider') = 'openrouter'), 2) AS openrouter, round(sumIf(JSONExtract(data, 'cost_usd', 'Float64'), JSONExtractString(data, 'provider') = 'chatgpt'), 2) AS chatgpt, round(sumIf(JSONExtract(data, 'cost_usd', 'Float64'), JSONExtractString(data, 'provider') = 'claude'), 2) AS claude FROM telemetry.events_v WHERE kind = 'model.hourly' GROUP BY time ORDER BY time"
+        }
+      ],
+      "options": {},
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      }
     }
   ]
 }

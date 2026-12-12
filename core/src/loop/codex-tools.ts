@@ -3,6 +3,7 @@ import { z } from "zod";
 import { lockNumbering, type Tx } from "../store/index.ts";
 import { errText, inputValidator, modelToolName, type AttemptRef, log } from "../kinds/index.ts";
 import { ModelErrorKind } from "../models/index.ts";
+import type { ToolFailure } from "../kinds/index.ts";
 import { catalogDigest, patchedSpec, grantOnly, type AgentCalls, type AgentTool } from "../sandbox/index.ts";
 import { PolicyRefused } from "../policy/index.ts";
 import { OwnerCall, questionRoute, subjectOf, type AttemptCtx } from "../work/index.ts";
@@ -80,8 +81,11 @@ type Journaled = { applied: boolean; kept?: { text: string; isError: boolean } }
 type Box = { ws: string; sandbox: string; gen: number };
 type Said = { text: string; isError: boolean; images?: string[] };
 // What a call is recorded as (`core.tool_calls`): the tool it reached, by its connection when the run holds it. `step`: a call
-// answered without dispatch (a tail tool's own answer), journaled with its count.
-type Rec = { connection?: string; tool: string; args: unknown; step?: string };
+// answered without dispatch (a tail tool's own answer), journaled with its count. `failure`: why an error answer failed, named
+// where it was given (an error answer with none is the tool's own refusal); `ms`: how long a dispatched call took.
+type Rec = { connection?: string; tool: string; args: unknown; step?: string; failure?: ToolFailure; ms?: number };
+/** A call's failure as recorded: a refused repeat (no answer), the class its answer named, or the tool's own refusal. */
+const failureOf = (out: Said | undefined, rec: Rec): ToolFailure | null => (!out ? "repeated" : out.isError ? (rec.failure ?? "refused") : null);
 
 async function lookup(q: Pick<Tx, "query">, c: Box, state: RunState, step: string): Promise<Journaled> {
   const { rows } = await q.query(
@@ -224,8 +228,9 @@ export function codexCalls(d: CodexCallsDeps): AgentCalls {
         }
         const signal = "answer" in tail ? (tail.miss === undefined ? undefined : { query: tail.miss }) : { connection: tail.call.connection, tool: tail.call.tool, found: false };
         if (signal) await store.tx((tx) => tailSignal(tx, caller.ws, got.a.agent, signalStep, signal));
-        await tally(caller, call, out, { tool: asked, args: askedArgs, ...(step ? { step } : {}) });
-        return out;
+        const failure = "answer" in tail ? tail.answer.failure : "unknown_tool";
+        await tally(caller, call, out, { tool: asked, args: askedArgs, ...(step ? { step } : {}), ...(out.isError && failure ? { failure } : {}) });
+        return { text: out.text, isError: out.isError };
       }
       if (tail) {
         const c = tail.call;
@@ -263,7 +268,7 @@ export function codexCalls(d: CodexCallsDeps): AgentCalls {
       // is not the one recorded.
       if (out.counted === "applied" || (!out.counted && journaled?.applied)) await unrecorded(caller);
       // An answer given before dispatch (an unknown tool, a schema error, a failure) is journaled too, so a retry is one call.
-      else if (!out.counted) await tally(caller, call, out, { ...rec, ...(id !== undefined ? { step } : {}) });
+      else if (!out.counted) await tally(caller, call, out, { ...rec, ...(id !== undefined ? { step } : {}), ...(out.failure ? { failure: out.failure } : {}) });
       return { text: out.text, isError: out.isError, ...(out.images ? { images: out.images } : {}), ...as };
     },
   };
@@ -295,9 +300,9 @@ export function codexCalls(d: CodexCallsDeps): AgentCalls {
     await tx.query("savepoint tool_call");
     try {
       await tx.query(
-        `insert into core.tool_calls (workspace_id, sandbox, seq, gen, work_item, connection, tool, args, text, digest, is_error, images)
-         select $1, $2, $3, $4, work_item, $5, $6, $7, $8, $9, $10, $11 from core.sandboxes where workspace_id = $1 and id = $2`,
-        [caller.ws, caller.sandbox, s.calls, caller.gen, rec.connection ?? null, rec.tool, JSON.stringify(rec.args ?? {}), said.text, createHash("sha256").update(said.text).digest("hex"), said.isError, out?.images?.length ?? 0],
+        `insert into core.tool_calls (workspace_id, sandbox, seq, gen, work_item, connection, tool, args, text, digest, is_error, images, failure, ms)
+         select $1, $2, $3, $4, work_item, $5, $6, $7, $8, $9, $10, $11, $12, $13 from core.sandboxes where workspace_id = $1 and id = $2`,
+        [caller.ws, caller.sandbox, s.calls, caller.gen, rec.connection ?? null, rec.tool, JSON.stringify(rec.args ?? {}), said.text, createHash("sha256").update(said.text).digest("hex"), said.isError, out?.images?.length ?? 0, failureOf(out, rec), rec.ms ?? null],
       );
       await tx.query("release savepoint tool_call");
     } catch (e) {
@@ -319,15 +324,15 @@ export function codexCalls(d: CodexCallsDeps): AgentCalls {
     caller: Parameters<AgentCalls["call"]>[0],
     before: RunState,
     c: { name: string; args: Record<string, unknown>; id: Parameters<AgentCalls["call"]>[3]; step: string; call: string; rec: Rec },
-  ): Promise<Said & { counted?: "counted" | "applied" }> {
+  ): Promise<Said & { counted?: "counted" | "applied"; failure?: ToolFailure }> {
     const { name, args, id, step } = c;
     const { a, tools } = got;
     const tool = tools.find((t) => t.name === name);
-    if (!tool) return { text: `error: unknown_tool: no tool named ${name.slice(0, 80)} is offered here.${await didYouMean(store.pool, caller.ws, a.agent, tools, name, caller.untrusted)}`, isError: true };
+    if (!tool) return { text: `error: unknown_tool: no tool named ${name.slice(0, 80)} is offered here.${await didYouMean(store.pool, caller.ws, a.agent, tools, name, caller.untrusted)}`, isError: true, failure: "unknown_tool" };
     const v = inputValidator(tool.parameters);
-    if ("unreadable" in v) return { text: `error: schema: the input schema of ${tool.name} cannot be read`, isError: true };
+    if ("unreadable" in v) return { text: `error: schema: the input schema of ${tool.name} cannot be read`, isError: true, failure: "schema" };
     const parsed = v.safeParse(args);
-    if (!parsed.success) return { text: `error: schema: ${z.prettifyError(parsed.error).slice(0, 600)}`, isError: true };
+    if (!parsed.success) return { text: `error: schema: ${z.prettifyError(parsed.error).slice(0, 600)}`, isError: true, failure: "schema" };
     const { env } = await runEnv(d, a);
     env.counters.created = before.created;
     env.counters.advice = before.advice;
@@ -338,6 +343,7 @@ export function codexCalls(d: CodexCallsDeps): AgentCalls {
     }
     // Each call is its own step: a second call is a second action.
     let r: Awaited<ReturnType<typeof runCall>>;
+    const started = performance.now();
     try {
       r = isAsk(tool) ? await askLater(a, step, AskArgs.parse(parsed.data)) : await runCall(env, { beating: (fn) => fn(), waiting: (fn) => fn() }, { name: step, tool, args: parsed.data, detach: true, epoch: `${caller.sandbox}:${caller.gen}` });
     } catch (e) {
@@ -346,8 +352,9 @@ export function codexCalls(d: CodexCallsDeps): AgentCalls {
       // A spend limit hit inside a tool call (a write's review, a billed call a tool makes) is answered here, so it never
       // ends the attempt: the owner is paged here instead.
       if (e instanceof PolicyRefused && e.code === "spend_limit") await pageSpendLimitFor(store, a);
-      return e instanceof PolicyRefused && e.code === "stale_authority" ? STALE : { text: `error: failed: ${why.slice(0, 500)}`, isError: true };
+      return e instanceof PolicyRefused && e.code === "stale_authority" ? STALE : { text: `error: failed: ${why.slice(0, 500)}`, isError: true, failure: "failed" };
     }
+    const ms = Math.round(performance.now() - started);
     const counted = await store.tx(async (tx) => {
       // Only for the generation that asked: a relaunched box's run state is its own.
       const { rows } = await tx.query("select run_state from core.sandboxes where workspace_id = $1 and id = $2 and gen = $3 for update", [caller.ws, caller.sandbox, caller.gen]);
@@ -357,7 +364,7 @@ export function codexCalls(d: CodexCallsDeps): AgentCalls {
       // An answer carrying images is not kept: a retried one runs again, and its journaled step keeps its effect from landing twice.
       if (id !== undefined && !(await journal(tx, caller, s, step, r.images?.length ? undefined : { text: r.output, isError: !r.moved }))) return false;
       // Counted and recorded with its journal entry: a retry after a crash finds both or neither.
-      await counts(tx, caller, s, { call: c.call, out: { text: r.output, isError: !r.moved, ...(r.images?.length ? { images: r.images } : {}) }, rec: c.rec });
+      await counts(tx, caller, s, { call: c.call, out: { text: r.output, isError: !r.moved, ...(r.images?.length ? { images: r.images } : {}) }, rec: { ...c.rec, ms } });
       // The latest close stands whole: a later one with no note drops an earlier note.
       if (r.close) {
         s.close = r.close;

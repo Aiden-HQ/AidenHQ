@@ -318,6 +318,72 @@
         "defaults": {},
         "overrides": []
       }
+    },
+    {
+      "id": 9,
+      "type": "table",
+      "title": "Harnesses and providers running (7 days)",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse"
+      },
+      "gridPos": {
+        "w": 12,
+        "h": 8,
+        "x": 0,
+        "y": 21
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse"
+          },
+          "editorType": "sql",
+          "queryType": "table",
+          "format": 1,
+          "rawSql": "SELECT JSONExtractString(data, 'harness') AS harness, JSONExtractString(data, 'provider') AS provider, sum(JSONExtract(data, 'runs', 'UInt64')) AS runs, uniqExact(install_id) AS installs FROM telemetry.events_v WHERE kind = 'run.hourly' AND at >= now() - INTERVAL 7 DAY GROUP BY harness, provider ORDER BY installs DESC, runs DESC"
+        }
+      ],
+      "options": {},
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      }
+    },
+    {
+      "id": 10,
+      "type": "table",
+      "title": "Models in use (7 days)",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse"
+      },
+      "gridPos": {
+        "w": 12,
+        "h": 8,
+        "x": 12,
+        "y": 21
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse"
+          },
+          "editorType": "sql",
+          "queryType": "table",
+          "format": 1,
+          "rawSql": "SELECT JSONExtractString(data, 'provider') AS provider, JSONExtractString(data, 'model') AS model, sum(JSONExtract(data, 'calls', 'UInt64')) AS calls, uniqExact(install_id) AS installs FROM telemetry.events_v WHERE kind = 'model.hourly' AND at >= now() - INTERVAL 7 DAY GROUP BY provider, model ORDER BY installs DESC, calls DESC"
+        }
+      ],
+      "options": {},
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      }
     }
   ]
 }

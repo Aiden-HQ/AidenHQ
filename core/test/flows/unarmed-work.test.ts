@@ -87,7 +87,7 @@ test("the same item failed through both paths (a run that did not finish, then a
   const f = await family();
   let runs = 0;
   w.bodies.set(f.child, async () => {
-    if (runs++ === 0) return { unfinished: { why: "stuck", cause: "failed" as const } };
+    if (runs++ === 0) return { unfinished: { why: "stuck", code: "failed" as const, cause: "failed" as const } };
     throw new Error("poison");
   });
   const kid = await w.tx((x) => createTask(x, { title: "kid", assignee: { agent: f.child }, parent: f.ptask, by: as(f.parent), authority: "owner" }));
@@ -321,7 +321,7 @@ test("a parked failure's report carries no more authority than the task was file
   w = await world({ attempts: 1 });
   const f = await family();
   let runs = 0;
-  w.bodies.set(f.child, async () => (runs++ === 0 ? {} : { unfinished: { why: "stuck", cause: "failed" as const } }));
+  w.bodies.set(f.child, async () => (runs++ === 0 ? {} : { unfinished: { why: "stuck", code: "failed" as const, cause: "failed" as const } }));
   const kid = await w.tx((x) => createTask(x, { title: "kid", assignee: { agent: f.child }, parent: f.ptask, by: as(f.parent), authority: "external" }));
   await w.settled(kid);
   await until("the first episode is told", async () => (await heard(f.parent, f.ptask)).length === 1);

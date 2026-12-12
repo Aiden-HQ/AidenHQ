@@ -146,6 +146,171 @@
         "defaults": {},
         "overrides": []
       }
+    },
+    {
+      "id": 5,
+      "type": "table",
+      "title": "Run endings by release (hourly run counts, 30 days)",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse"
+      },
+      "gridPos": {
+        "w": 12,
+        "h": 8,
+        "x": 0,
+        "y": 24
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse"
+          },
+          "editorType": "sql",
+          "queryType": "table",
+          "format": 1,
+          "rawSql": "SELECT release, JSONExtractString(data, 'end') AS end, sum(JSONExtract(data, 'runs', 'UInt64')) AS runs, uniqExact(install_id) AS installs FROM telemetry.events_v WHERE kind = 'run.hourly' AND at >= now() - INTERVAL 30 DAY GROUP BY release, end ORDER BY release DESC, runs DESC"
+        }
+      ],
+      "options": {},
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      }
+    },
+    {
+      "id": 6,
+      "type": "table",
+      "title": "Runs by release and harness: not done and duration (30 days)",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse"
+      },
+      "gridPos": {
+        "w": 12,
+        "h": 8,
+        "x": 12,
+        "y": 24
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse"
+          },
+          "editorType": "sql",
+          "queryType": "table",
+          "format": 1,
+          "rawSql": "SELECT release, JSONExtractString(data, 'harness') AS harness, sum(JSONExtract(data, 'runs', 'UInt64')) AS runs, sumIf(JSONExtract(data, 'runs', 'UInt64'), JSONExtractString(data, 'end') NOT IN ('done', 'superseded')) AS not_done, round(100 * not_done / greatest(runs, 1), 1) AS not_done_pct, round(sum(JSONExtract(data, 'dur_p50_s', 'UInt64') * JSONExtract(data, 'runs', 'UInt64')) / greatest(runs, 1)) AS mean_p50_s, max(JSONExtract(data, 'dur_p95_s', 'UInt64')) AS worst_p95_s, uniqExact(install_id) AS installs FROM telemetry.events_v WHERE kind = 'run.hourly' AND at >= now() - INTERVAL 30 DAY GROUP BY release, harness ORDER BY release DESC, runs DESC"
+        }
+      ],
+      "options": {},
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      }
+    },
+    {
+      "id": 7,
+      "type": "table",
+      "title": "Model calls by provider, model and outcome (7 days)",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse"
+      },
+      "gridPos": {
+        "w": 24,
+        "h": 8,
+        "x": 0,
+        "y": 32
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse"
+          },
+          "editorType": "sql",
+          "queryType": "table",
+          "format": 1,
+          "rawSql": "SELECT JSONExtractString(data, 'provider') AS provider, JSONExtractString(data, 'model') AS model, JSONExtractString(data, 'outcome') AS outcome, JSONExtract(data, 'http_status', 'Nullable(UInt16)') AS http_status, sum(JSONExtract(data, 'calls', 'UInt64')) AS calls, round(sum(JSONExtract(data, 'latency_p50_ms', 'UInt64') * JSONExtract(data, 'calls', 'UInt64')) / greatest(calls, 1)) AS mean_p50_ms, max(JSONExtract(data, 'latency_p95_ms', 'Nullable(UInt64)')) AS worst_p95_ms, max(JSONExtract(data, 'first_token_p95_ms', 'Nullable(UInt64)')) AS worst_first_token_p95_ms, round(sum(JSONExtract(data, 'cost_usd', 'Float64')), 2) AS cost_usd, uniqExact(install_id) AS installs FROM telemetry.events_v WHERE kind = 'model.hourly' AND at >= now() - INTERVAL 7 DAY GROUP BY provider, model, outcome, http_status ORDER BY calls DESC"
+        }
+      ],
+      "options": {},
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      }
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "Model calls per day: ok and failed (90 days)",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse"
+      },
+      "gridPos": {
+        "w": 12,
+        "h": 8,
+        "x": 0,
+        "y": 40
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse"
+          },
+          "editorType": "sql",
+          "queryType": "timeseries",
+          "format": 0,
+          "rawSql": "SELECT toDateTime(toStartOfDay(parseDateTime64BestEffort(JSONExtractString(data, 'hour')))) AS time, sumIf(JSONExtract(data, 'calls', 'UInt64'), JSONExtractString(data, 'outcome') = 'ok') AS ok, sumIf(JSONExtract(data, 'calls', 'UInt64'), JSONExtractString(data, 'outcome') != 'ok') AS failed FROM telemetry.events_v WHERE kind = 'model.hourly' GROUP BY time ORDER BY time"
+        }
+      ],
+      "options": {},
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      }
+    },
+    {
+      "id": 9,
+      "type": "table",
+      "title": "Tool calls by connection and access (7 days)",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse"
+      },
+      "gridPos": {
+        "w": 12,
+        "h": 8,
+        "x": 12,
+        "y": 40
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse"
+          },
+          "editorType": "sql",
+          "queryType": "table",
+          "format": 1,
+          "rawSql": "SELECT JSONExtractString(data, 'connection') AS connection, JSONExtractString(data, 'access') AS access, sum(JSONExtract(data, 'calls', 'UInt64')) AS calls, sum(JSONExtract(data, 'failed', 'UInt64')) AS failed, round(100 * failed / greatest(calls, 1), 1) AS failed_pct, sum(JSONExtract(data, 'failures', 'refused', 'UInt64')) AS refused, sum(JSONExtract(data, 'failures', 'failed', 'UInt64')) AS threw, sum(JSONExtract(data, 'failures', 'schema', 'UInt64')) AS schema, sum(JSONExtract(data, 'failures', 'unknown_tool', 'UInt64')) AS unknown_tool, sum(JSONExtract(data, 'failures', 'repeated', 'UInt64')) AS repeated, max(JSONExtract(data, 'p95_ms', 'Nullable(UInt64)')) AS worst_p95_ms, uniqExact(install_id) AS installs FROM telemetry.events_v WHERE kind = 'tool.hourly' AND at >= now() - INTERVAL 7 DAY GROUP BY connection, access ORDER BY failed DESC, calls DESC"
+        }
+      ],
+      "options": {},
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      }
     }
   ]
 }

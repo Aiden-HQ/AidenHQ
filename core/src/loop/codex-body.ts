@@ -203,7 +203,7 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
           // What an earlier turn did still stands: its close, and its report or close note. A close answers the comments those turns read;
           // with none, they stay owed.
           if (carried?.close) await settleReads(turn - 1);
-          return await stopWith({ said: `**Couldn't start:** ${end.why}. ${AGAIN}`, key: `refused:${T(turn)}`, close: carried?.close, unfinished: { why: `couldn't start: ${head(end.why, 300)}`, cause: "failed" }, record: carried?.reported ?? carried?.closeNote });
+          return await stopWith({ said: `**Couldn't start:** ${end.why}. ${AGAIN}`, key: `refused:${T(turn)}`, close: carried?.close, unfinished: { why: `couldn't start: ${head(end.why, 300)}`, code: "no_start", cause: "failed" }, record: carried?.reported ?? carried?.closeNote });
         }
         const own = RunState.parse(end.runState ?? {});
         const state = mergeRunState(carried, own);
@@ -228,7 +228,7 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
             );
             return true;
           });
-          if (pause.kind === "auth") return { reply: [AUTH_STOPPED, state.reported].filter(Boolean).join("\n\n"), ...(state.close ? { close: state.close } : {}), unfinished: { why: "the model provider refused its key or sign-in", cause: "provider" as const } };
+          if (pause.kind === "auth") return { reply: [AUTH_STOPPED, state.reported].filter(Boolean).join("\n\n"), ...(state.close ? { close: state.close } : {}), unfinished: { why: "the model provider refused its key or sign-in", code: "provider", cause: "provider" as const } };
           // Until the vendor's reset time when it names one, else PAUSE_MS.
           const at = z.number().parse(
             await a.step(`${T(turn)}:paused`, async () => {
@@ -250,7 +250,7 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
             continueWith(MARKUP_CONTINUE);
             continue;
           }
-          return await stopWith({ said: `${MARKUP_STOPPED} ${AGAIN}`, key: `outcome:${T(turn)}`, close: state.close, unfinished: { why: "wrote a tool call as text instead of making it", cause: "failed" }, record: state.reported ?? state.closeNote });
+          return await stopWith({ said: `${MARKUP_STOPPED} ${AGAIN}`, key: `outcome:${T(turn)}`, close: state.close, unfinished: { why: "wrote a tool call as text instead of making it", code: "text_as_call", cause: "failed" }, record: state.reported ?? state.closeNote });
         }
         // A chat answer that only promises the answer goes back once or twice on the same thread, unless the work was filed.
         if (chat && end.exit === "done" && PROMISE.test(end.final) && state.created === 0 && turn <= CONTINUE_TRIES) {
@@ -271,24 +271,25 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
             continueWith(NO_WORK_CONTINUE);
             continue;
           }
-          return await stopWith({ said: NO_CALL_STOPPED, key: `outcome:${T(turn)}`, close: undefined, unfinished: { why: "only wrote a message, with no tool call", cause: "failed" } });
+          return await stopWith({ said: NO_CALL_STOPPED, key: `outcome:${T(turn)}`, close: undefined, unfinished: { why: "only wrote a message, with no tool call", code: "no_call", cause: "failed" } });
         }
         const out = codexOutcome(end, state, scheduled(a.inputs));
+        const code = out.code ?? "failed";
         // Lost to the machinery: the item runs again by itself, so this run answers nothing (a tool's own note still stands).
         if (out.failed && out.cause === "interrupted") {
           const closing = out.close ? { close: out.close } : {};
           // A second no-progress stop of the item in a row, with no change made in between, is a failure that repeats (owner,
           // 2026-12-10): the notice goes out and the item parks. The first resumes after the backoff.
           const repeated = end.stopReason === "progress" && !state.wrote && !state.created && (await stalledBefore(a, T(turn)));
-          if (repeated) return await stopWith({ said: out.notice ?? stalledWhy(state), key: `outcome:${T(turn)}`, close: out.close, unfinished: { why: out.failed, cause: "failed" } });
+          if (repeated) return await stopWith({ said: out.notice ?? stalledWhy(state), key: `outcome:${T(turn)}`, close: out.close, unfinished: { why: out.failed, code, cause: "failed" } });
           if (state.reported) await a.notice(`${T(turn)}:note`, state.reported);
-          return { ...closing, unfinished: { why: out.failed, cause: "interrupted" as const } };
+          return { ...closing, unfinished: { why: out.failed, code, cause: "interrupted" as const } };
         }
         // The provider's own answer ended the run: a transient or ambiguous one resumes the item unsaid, any other parks it and its
         // requester hears once (the episode's report).
         if (out.failed && out.cause === "provider") {
           const closing = out.close ? { close: out.close } : {};
-          const unfinished = { why: out.failed, cause: "provider" as const, ...(out.disposition ? { disposition: out.disposition } : {}) };
+          const unfinished = { why: out.failed, code, cause: "provider" as const, ...(out.disposition ? { disposition: out.disposition } : {}) };
           if (out.disposition === "resume") {
             if (state.reported) await a.notice(`${T(turn)}:note`, state.reported);
             return { ...closing, unfinished };
@@ -299,7 +300,7 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
         // run starts for them. A run that failed leaves them owed.
         if (end.exit === "done" && !out.failed) await settleReads(turn);
         // A chat is told how its run failed where it asked; a task gets the notice.
-        if (chat && out.failed && out.notice) return { reply: out.notice, ...(out.close ? { close: out.close } : {}), unfinished: { why: out.failed, cause: "failed" as const } };
+        if (chat && out.failed && out.notice) return { reply: out.notice, ...(out.close ? { close: out.close } : {}), unfinished: { why: out.failed, code, cause: "failed" as const } };
         // A summoned task's answer goes into its conversation; what the conversation refuses goes back, on the same thread, to fix.
         // Only the run's final words go out: never a report or a close note, and nothing for NO_REPLY.
         const words = end.final.trim();
@@ -318,7 +319,7 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
         // A finished run's note goes with its outcome (finish posts it and tells a requesting agent); a failure notice goes now.
         const note = out.notice && !out.failed ? out.notice : undefined;
         if (out.notice && !note) await a.notice(`outcome:${T(turn)}`, out.notice);
-        return { ...(out.reply ? { reply: out.reply } : {}), ...(note ? { note } : {}), ...(out.close ? { close: out.close } : {}), ...(out.failed ? { unfinished: { why: out.failed, cause: "failed" as const } } : {}), ...(answered ? { answered: true as const } : {}) };
+        return { ...(out.reply ? { reply: out.reply } : {}), ...(note ? { note } : {}), ...(out.close ? { close: out.close } : {}), ...(out.failed ? { unfinished: { why: out.failed, code, cause: "failed" as const } } : {}), ...(answered ? { answered: true as const } : {}) };
       }
     } catch (e) {
       // Waiting on the box unwinds the body; the acknowledgement stays armed across that wait.

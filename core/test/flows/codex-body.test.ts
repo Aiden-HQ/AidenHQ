@@ -269,7 +269,7 @@ test("a close a call asked for closes the task at the finish, and a timed-out bo
   await l.settled(t2);
   expect((await l.comments(t2)).map((c) => c.body).join("\n")).toContain("**Timed out.**");
   // A run that did not finish is no `done` run: its attempt is recorded failed, with why.
-  expect(await l.q("select state, why, outcome from core.attempts where task_id = $1", [t2])).toEqual([{ state: "failed", why: "timed out", outcome: { kind: "failed", why: "timed out" } }]);
+  expect(await l.q("select state, why, outcome from core.attempts where task_id = $1", [t2])).toEqual([{ state: "failed", why: "timed out", outcome: { kind: "failed", why: "timed out", code: "timeout" } }]);
   // Its notice asks for "continue": its item parks, still owed, and the owner's next word runs it again.
   expect((await l.pending(agent, t2))?.failed_rev).toBe("1");
   expect((await l.q("select state from core.attempts where task_id = $1", [task]))[0]?.state).toBe("done");
@@ -284,7 +284,7 @@ test("a run the progress watchdog stopped is the machinery's: its item resumes b
   await l.q("update core.sandboxes set stop_reason = 'progress' where id = $1", [b.id]);
   await ends(l, b, { exit: "stopped", final: "codex app-server exited (0)", harnessSession: "t" }, { stalled, worked: true, created: 0 });
   await l.settled(task);
-  expect(await l.q("select state, why from core.attempts where task_id = $1", [task])).toEqual([{ state: "failed", why: `stopped for making no progress: ${stalled}` }]);
+  expect(await l.q("select state, why, outcome->>'code' as code from core.attempts where task_id = $1", [task])).toEqual([{ state: "failed", why: `stopped for making no progress: ${stalled}`, code: "no_progress" }]);
   // Not parked and not acked: the same item is due again after its backoff, with no wake of its own.
   const p = await l.pending(agent, task);
   expect([p?.failed_rev, p?.acked, p?.item !== null, new Date(p?.due_at).getTime() > Date.now()]).toEqual([null, "0", true, true]);
@@ -388,7 +388,7 @@ test("a run that looped on a tool call fails even when a later turn of it ends o
   await ends(l, await box(l, task, 1), { exit: "done", final: leak, harnessSession: "t" }, { calls: 62, failing: 1, looped: "the same tool call got the same answer 4 times in a row and was made again" });
   await ends(l, await box(l, task, 2), { exit: "done", final: "Blocked: my arguments never arrive.", harnessSession: "t" }, { calls: 1 });
   await l.settled(task);
-  expect(await l.q("select state, why from core.attempts where task_id = $1", [task])).toEqual([{ state: "failed", why: "its tool calls looped: the same tool call got the same answer 4 times in a row and was made again" }]);
+  expect(await l.q("select state, why, outcome->>'code' as code from core.attempts where task_id = $1", [task])).toEqual([{ state: "failed", why: "its tool calls looped: the same tool call got the same answer 4 times in a row and was made again", code: "tool_loop" }]);
   expect((await l.comments(task)).map((c) => c.body).join("\n")).toContain("The agent said: Blocked: my arguments never arrive.");
 }, 30_000);
 
@@ -552,7 +552,7 @@ test("any agent's run that only wrote a message, with no tool call, goes back on
   const said = (await l.comments(task)).map((c) => c.body).join("\n");
   expect(said).toContain("without using a tool");
   expect(said).not.toContain("Reading them now.");
-  expect(await l.q("select state, why from core.attempts where task_id = $1", [task])).toEqual([{ state: "failed", why: "only wrote a message, with no tool call" }]);
+  expect(await l.q("select state, why, outcome->>'code' as code from core.attempts where task_id = $1", [task])).toEqual([{ state: "failed", why: "only wrote a message, with no tool call", code: "no_call" }]);
 }, 30_000);
 
 test("a chat's run carries the owner-day window, and a task whose volume was reclaimed starts a fresh thread", async () => {

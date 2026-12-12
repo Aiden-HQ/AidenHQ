@@ -7,6 +7,7 @@ import { lockNumbering, type Store, type Tx } from "../store/index.ts";
 import { plan, type Priority } from "./board.ts";
 import type { Recovery } from "./decide.ts";
 import type { ToolAttempt, ToolResult, ToolStep } from "../writes/index.ts";
+import type { RunEndCode } from "../kinds/index.ts";
 import type { AskRoute } from "./requester.ts";
 import { annotateClosedTasks } from "./stale-refs.ts";
 import { lockHead, recordNotice } from "../events/index.ts";
@@ -98,8 +99,9 @@ export type AttemptBody = (a: AttemptCtx) => Promise<{ reply?: string; note?: st
  * - `provider`: the model provider's error, typed by its outcome (`disposition` in models): a `transient` or `ambiguous` one resumes
  *   like an interruption, any other (quota, auth, request, model_unavailable) parks and its requester hears once.
  * - `failed`: anything repeatable or unknown. It parks: newer input or an explicit Retry runs it again, and its requester hears once.
+ * `code`: how it ended, the literal its body picked where it stopped (product telemetry counts runs by it; `why` is words).
  */
-export type Unfinished = { why: string; cause: "interrupted" | "provider" | "failed"; resumeAt?: Date; disposition?: "resume" | "park" };
+export type Unfinished = { why: string; code: RunEndCode; cause: "interrupted" | "provider" | "failed"; resumeAt?: Date; disposition?: "resume" | "park" };
 const recoveryOf = (u: Unfinished): Recovery => (u.cause === "interrupted" || (u.cause === "provider" && u.disposition === "resume") ? { kind: "resume", ...(u.resumeAt ? { at: u.resumeAt } : {}) } : { kind: "park" });
 type AttemptDeps = WorkDeps & {
   store: Store;
@@ -121,7 +123,7 @@ type AttemptDeps = WorkDeps & {
 // `lines`: the summoner's other messages on the claim, which the reply may name too (`message` moves to one when its own was deleted).
 export const ReplyTarget = z.object({ connection: z.string(), tool: z.string(), account: z.string(), conversation: z.string(), message: z.string(), lines: z.array(z.string()).optional(), chat: z.string().optional(), first: z.object({ connection: z.string(), tool: z.string() }).optional() });
 export type ReplyTarget = z.infer<typeof ReplyTarget>;
-export type Outcome = { kind: "done" } | { kind: "refused"; code: string; why: string } | { kind: "failed"; why: string };
+export type Outcome = { kind: "done" } | { kind: "refused"; code: string; why: string } | { kind: "failed"; why: string; code: RunEndCode };
 
 // Authority lost mid-run (fence moved, reassigned, closed, disabled): the run stops and is refused, never retried.
 const Snapshot = z.object({ inputs: z.array(Input), authority: Authority, item: z.string() });
@@ -198,7 +200,7 @@ async function parkItem(w: W, ref: AttemptRef, o: { item: string | null | undefi
 
 // A4 and A6: the attempt ends refused or failed. A failure parks its item (or, `interrupted`, resumes it) and a parked one is
 // reported once; a refusal tells nobody but a filing module, except an install limit the owner must raise.
-export async function end(w: W, ref: AttemptRef, o: { state: "refused" | "failed"; why: string; actor: Actor; recovery?: Recovery }): Promise<Outcome> {
+export async function end(w: W, ref: AttemptRef, o: { state: "refused" | "failed"; why: string; actor: Actor; recovery?: Recovery; code?: RunEndCode }): Promise<Outcome> {
   const { state, why, actor } = o;
   await lockTask(w.tx, ref);
   // The numbering lock before anything takes the event head: a report may file the settler's task (createTask's order). A
@@ -206,7 +208,7 @@ export async function end(w: W, ref: AttemptRef, o: { state: "refused" | "failed
   // A run that lost its box's generation while still holding the task is the machinery's to resume; anything else parks.
   const recovery: Recovery = o.recovery ?? (state === "refused" && why === "stale_authority" ? { kind: "resume" } : { kind: "park" });
   if (state === "failed" || OWNER_REFUSALS.has(why)) await lockNumbering(w.tx, w.ws);
-  const outcome: Outcome = state === "refused" ? { kind: "refused", code: why, why } : { kind: "failed", why };
+  const outcome: Outcome = state === "refused" ? { kind: "refused", code: why, why } : { kind: "failed", why, code: o.code ?? "error" };
   const done = await w.tx.query(
     "update core.attempts set state = $4, why = $5, outcome = $6, waiting = null, ended_at = $7 where workspace_id = $1 and id = $2 and state = 'running' and fence = $3 returning work_item",
     [w.ws, ref.attempt, ref.fence, state, why, JSON.stringify(outcome), w.now()],
@@ -367,7 +369,7 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
             // Read before this run's own reply lands, whether or not it closes (a one-run close is known only after the pending step).
             const said = await saidOn(w, i.task);
             const earlier = out.close || unfinished ? said : [];
-            const ended: Outcome = out.unfinished ? { kind: "failed", why: out.unfinished.why } : { kind: "done" };
+            const ended: Outcome = out.unfinished ? { kind: "failed", why: out.unfinished.why, code: out.unfinished.code } : { kind: "done" };
             const done = await w.tx.query(
               `update core.attempts a set state = $5, outcome = $6, why = $7, waiting = null, ended_at = $4
                from core.tasks t, core.agents g
@@ -421,7 +423,7 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
         if (isEngineControl(err)) throw err;
         if (err instanceof PolicyRefused && err.code === "spend_limit") return tx((w) => end(w, ref, { state: "refused", why: "spend_limit", actor }));
         // The task's own cap fails the attempt at once (a retry would be refused the same): P4 tells the requester why.
-        if (err instanceof PolicyRefused && err.code === "task_limit") return tx((w) => end(w, ref, { state: "failed", why: err.message, actor }));
+        if (err instanceof PolicyRefused && err.code === "task_limit") return tx((w) => end(w, ref, { state: "failed", why: err.message, actor, code: "task_limit" }));
         // Lost authority mid-run: superseded (closed, moved, stopped) is the new owner's to report; an agent turned off keeps its input owed.
         if (err instanceof PolicyRefused && err.code === "stale_authority") return tx(async (w) => ((await superseded(w, ref)) ? { kind: "refused", code: "superseded", why: "fenced" } : end(w, ref, { state: "refused", why: await lostWhy(w, ref), actor })));
         // A6 only after the engine's last retry: nothing retries silently, and a failed item waits for input or retry.

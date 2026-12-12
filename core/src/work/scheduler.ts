@@ -314,7 +314,7 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { ticks?: boolea
         const a = RunRow.safeParse(run.rows[0]);
         if (!a.success) return void (await parkUnclaimed(w, { agent: r.agent_id, task: r.task_id, run: r.live_run, why: "engine retries exhausted" }));
         const ref = { ws: w.ws, agent: r.agent_id, task: r.task_id, attempt: r.live_run, fence: a.data.fence, authority: a.data.authority };
-        await end(w, ref, { state: "failed", why: "engine retries exhausted", actor: { kind: "system" } });
+        await end(w, ref, { state: "failed", why: "engine retries exhausted", actor: { kind: "system" }, code: "engine_retries" });
       });
     }
   };

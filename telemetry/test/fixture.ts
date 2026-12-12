@@ -9,12 +9,19 @@ export const env: Batch["env"] = { os: "ubuntu", os_major: 24, arch: "amd64", do
 /** The kernel's and the updater's events for one install on one UTC day (`day`, at noon). */
 export function events(install: string, day: string): { kernel: TelemetryEvent[]; updater: TelemetryEvent[] } {
   const at = `${day}T12:00:00.000Z`;
+  const hour = `${day}T11:00:00.000Z`;
   return {
     kernel: [
       { kind: "connection.transition", id: id(install, day, "t1"), at, connection: "github", module: "github", scope: "connection", from: "connected", to: "problem", reason: "http_5xx", down_s: null },
       { kind: "connection.transition", id: id(install, day, "t2"), at, connection: "github", module: "github", scope: "connection", from: "problem", to: "connected", reason: null, down_s: 420 },
       { kind: "upgrade.problem", id: id(install, day, "p1"), at, check: "runs", module: "github", subject: "github", run_end: "harness_failed" },
       { kind: "usage.daily", id: id(install, day, "u"), at, day, agents_enabled: 7, official_modules: ["github", "slack"], local_modules: 1, third_party_modules: 0, connections_connected: ["github"], custom_connected: 1, runs: 40, runs_failed: 3, tasks_created: 12, tasks_by_owner: 5, tasks_by_agent: 7, apps_enabled: 2, spend_band: "1-10" },
+      { kind: "run.hourly", id: id(install, day, "r1"), at, hour, harness: "codex", provider: "openrouter", model: "deepseek/deepseek-v4-flash", end: "done", runs: 9, dur_p50_s: 95, dur_p95_s: 610, steps_p50: 6, steps_p95: 31 },
+      { kind: "run.hourly", id: id(install, day, "r2"), at, hour, harness: "codex", provider: "openrouter", model: "deepseek/deepseek-v4-flash", end: "no_progress", runs: 1, dur_p50_s: 1800, dur_p95_s: 1800, steps_p50: 40, steps_p95: 40 },
+      { kind: "model.hourly", id: id(install, day, "m1"), at, hour, provider: "openrouter", model: "deepseek/deepseek-v4-flash", outcome: "ok", http_status: 200, calls: 120, latency_p50_ms: 4200, latency_p95_ms: 21000, first_token_p50_ms: 900, first_token_p95_ms: 3100, tokens_in: 2_400_000, tokens_out: 60_000, cost_usd: 1.37 },
+      { kind: "model.hourly", id: id(install, day, "m2"), at, hour, provider: "openrouter", model: "deepseek/deepseek-v4-flash", outcome: "transient", http_status: 502, calls: 3, latency_p50_ms: 800, latency_p95_ms: 30000, first_token_p50_ms: null, first_token_p95_ms: null, tokens_in: 0, tokens_out: 0, cost_usd: 0 },
+      { kind: "tool.hourly", id: id(install, day, "c1"), at, hour, connection: "github", access: "read", calls: 40, failed: 2, failures: { refused: 1, schema: 1 }, p50_ms: 350, p95_ms: 2400 },
+      { kind: "setup.milestone", id: id(install, day, "s1"), at, milestone: "first_model", after_s: 540 },
     ],
     updater: [
       { kind: "update.outcome", id: id(install, day, "o"), at, from: "core-2026.12.10", to: "core-2026.12.11", trigger: "night", outcome: "good", failed_step: null, error_class: null, rolled_back: false, phase_s: { verified: 3, pulled: 40, good: 5 }, dark_s: 18, killed_at_grace: false, dumped: true, migrated: true },

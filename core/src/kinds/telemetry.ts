@@ -120,7 +120,84 @@ const Gap = z.strictObject({
   pruned: z.boolean(),
 });
 
-export const Event = z.discriminatedUnion("kind", [UpdateOutcome, HostDaily, ConnectionTransition, UpgradeProblem, UsageDaily, Gap]);
+// Runs, model calls, tool calls and the setup funnel (the kernel's): hourly aggregates over closed UTC hours, never one event per
+// call, and a once-only setup milestone. Every dimension is a literal the kernel records at the call site.
+/** The start of a closed UTC hour. */
+const Hour = z.iso.datetime().regex(/T\d{2}:00:00(\.000)?Z$/);
+const Ms = z.number().int().min(0).max(86_400_000);
+const Tokens = z.number().int().min(0).max(1e12);
+/** The model providers (core/src/models/types.ts `PROVIDER_IDS`; pinned equal in the kernel's tests). */
+export const ModelProvider = z.enum(["openrouter", "chatgpt", "claude"]);
+/** A model id as its provider's own catalog lists it (the producer checks the catalog before it names one); `other` otherwise. */
+const ModelId = z.union([z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,99}$/), z.literal("other")]);
+/** How a model call came to: `ok`, or its `ModelErrorKind` (core/src/models/types.ts; pinned equal in the kernel's tests). */
+export const ModelOutcome = z.enum(["ok", "quota", "auth", "request", "model_unavailable", "transient", "ambiguous", "other"]);
+/** How a run ended, as the kernel recorded it where the run ended (never read from its text); `failed`: a failure with no code. */
+export const RunEndCode = z.enum([
+  "done", "superseded", "refused", "spend_limit", "stale_authority", "agent_off", "untrusted_plan", "task_limit", "engine_retries", "error",
+  "no_start", "provider", "text_as_call", "no_call", "tool_loop", "tools_failing", "no_progress", "fault", "timeout", "harness_failed",
+  "no_computer", "signed_out", "untrusted", "lost", "stopped", "no_reply", "failed",
+]);
+export type RunEndCode = z.infer<typeof RunEndCode>;
+/** Why a tool call failed, set where it was answered: not offered, bad arguments, a repeat refused, the call threw, the tool said no. */
+export const ToolFailure = z.enum(["unknown_tool", "schema", "repeated", "failed", "refused"]);
+export type ToolFailure = z.infer<typeof ToolFailure>;
+export const Milestone = z.enum(["onboarded", "first_model", "first_connection", "first_run"]);
+
+const RunHourly = z.strictObject({
+  ...base,
+  kind: z.literal("run.hourly"),
+  hour: Hour,
+  harness: z.enum(["codex", "claude", "none"]),
+  provider: ModelProvider.nullable(),
+  model: ModelId.nullable(),
+  end: RunEndCode,
+  runs: Count,
+  dur_p50_s: Seconds,
+  dur_p95_s: Seconds,
+  // Model calls per run.
+  steps_p50: Count,
+  steps_p95: Count,
+});
+const ModelHourly = z.strictObject({
+  ...base,
+  kind: z.literal("model.hourly"),
+  hour: Hour,
+  provider: ModelProvider.nullable(),
+  model: ModelId,
+  outcome: ModelOutcome,
+  http_status: z.number().int().min(100).max(599).nullable(),
+  calls: Count,
+  latency_p50_ms: Ms.nullable(),
+  latency_p95_ms: Ms.nullable(),
+  first_token_p50_ms: Ms.nullable(),
+  first_token_p95_ms: Ms.nullable(),
+  tokens_in: Tokens,
+  tokens_out: Tokens,
+  cost_usd: z.number().min(0).max(1_000_000),
+});
+const ToolHourly = z.strictObject({
+  ...base,
+  kind: z.literal("tool.hourly"),
+  hour: Hour,
+  // The official connection, `core` (the kernel's own tools), `custom` (any other) or `none` (a tool that wasn't offered).
+  connection: z.union([OfficialName, z.literal("custom"), z.literal("none")]),
+  access: z.enum(["read", "write", "destructive", "unknown"]),
+  calls: Count,
+  failed: Count,
+  failures: z.partialRecord(ToolFailure, Count),
+  p50_ms: Ms.nullable(),
+  p95_ms: Ms.nullable(),
+});
+const SetupMilestone = z.strictObject({
+  ...base,
+  kind: z.literal("setup.milestone"),
+  milestone: Milestone,
+  // Seconds from the install's first start (its workspace's creation) to the milestone.
+  after_s: Seconds,
+});
+
+export const Event = z.discriminatedUnion("kind", [UpdateOutcome, HostDaily, ConnectionTransition, UpgradeProblem, UsageDaily, Gap, RunHourly, ModelHourly, ToolHourly, SetupMilestone]);
 export type TelemetryEvent = z.infer<typeof Event>;
 type EventKind = TelemetryEvent["kind"];
 
@@ -132,6 +209,10 @@ const PRODUCERS: Record<EventKind, readonly z.infer<typeof Producer>[]> = {
   "upgrade.problem": ["kernel"],
   "usage.daily": ["kernel"],
   "telemetry.gap": ["kernel", "updater"],
+  "run.hourly": ["kernel"],
+  "model.hourly": ["kernel"],
+  "tool.hourly": ["kernel"],
+  "setup.milestone": ["kernel"],
 };
 
 const isKind = (k: string): k is EventKind => Object.hasOwn(PRODUCERS, k);
