@@ -161,7 +161,7 @@ test("a repair whose merge is the base's own tree lands as a merge commit with n
 test("the repair is checked again right before sending: a head that moved after intent gets nothing written", async () => {
   const r = fixture();
   const x = await repairFrom(r, { key: "moves", pr: (n) => ({ head: n === 1 ? r.head : "f".repeat(40) }) });
-  const row = await until("the repair write to settle", async () => (await x.w.h.q("select state from core.writes where tool = 'pr_apply_repair' and state <> 'sending'"))[0], 30_000);
+  const row = await until("the repair write to settle", async () => (await x.w.h.q("select state from core.writes where tool = 'pr_apply_repair' and state not in ('intent', 'sending')"))[0], 30_000);
   expect(x.reads()).toBeGreaterThan(1);
   expect(row?.state).not.toBe("delivered");
   expect(sent(x.w)).toHaveLength(0);
