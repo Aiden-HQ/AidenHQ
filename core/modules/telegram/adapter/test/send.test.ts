@@ -83,6 +83,21 @@ test("delete_incoming fails closed until the owner is identified", async () => {
   expect(fake.calls.some((c) => c._ === "deleteMessages")).toBe(false);
 });
 
+test("delete_chat removes a private conversation only, and an excluded chat is refused before Telegram", async () => {
+  const { fake, send } = setup();
+  fake.on("getChat", { id: 7, type: { _: "chatTypePrivate", user_id: 5 }, can_be_deleted_for_all_users: true }).on("deleteChatHistory", {});
+  expect(await send.dispatch("delete_chat", { chat_id: "7" })).toEqual({ outcome: "delivered", result: {} });
+  expect(fake.calls.filter((c) => c._ === "deleteChatHistory")).toMatchObject([{ chat_id: 7, remove_from_chat_list: true, revoke: true }]);
+  fake.on("getChat", { id: -1, type: { _: "chatTypeSupergroup", is_channel: false } });
+  expect(await send.dispatch("delete_chat", { chat_id: "-1" })).toMatchObject({ outcome: "failed", error: expect.stringContaining("only a private chat") });
+  fake.on("getChat", { id: 8, type: { _: "chatTypePrivate", user_id: 6 }, can_be_deleted_for_all_users: false });
+  expect(await send.dispatch("delete_chat", { chat_id: "8" })).toMatchObject({ outcome: "failed", error: expect.stringContaining("both sides") });
+  expect(fake.calls.filter((c) => c._ === "deleteChatHistory")).toHaveLength(1);
+  const excluded = sender({ td: () => fake, me: () => ME, excluded: new Set([7]), confirmations: confirmations(), timeoutMs: 50 });
+  expect(await excluded.dispatch("delete_chat", { chat_id: "7" })).toMatchObject({ outcome: "failed", error: expect.stringContaining("excluded") });
+  expect(fake.calls.filter((c) => c._ === "deleteChatHistory")).toHaveLength(1);
+});
+
 test("an account's actions keep their pace: one per chat per 10 s, a draft counts too, and a refused action never reaches Telegram", async () => {
   let t = 1_800_000_000_000;
   const pacer = sendPacer(tmp("pacing.sqlite"), { capPerHour: 30, gapMs: 10_000, now: () => t });

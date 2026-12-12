@@ -25,6 +25,7 @@ export const ACTIONS = {
   telegram_edit_own: "edit",
   telegram_delete_own: "delete",
   telegram_delete_incoming: "delete_incoming",
+  telegram_delete_chat: "delete_chat",
   telegram_block_user: "block",
   telegram_save_draft: "draft",
 } as const;
@@ -120,6 +121,9 @@ export function sender(d: { td: () => TdClient | undefined; me: () => Me | undef
         }
         // Blocking is per user: a group is refused here, before it takes a place in the pace.
         if (action === "block" && chat.type._ !== "chatTypePrivate") return failed("only a private chat can be blocked here: blocking is per person, not per group or channel");
+        // A whole-conversation delete is for a private chat, and only when Telegram will delete it for both sides.
+        if (action === "delete_chat" && chat.type._ !== "chatTypePrivate") return failed("only a private chat can be deleted here: groups and channels keep per-message deletes");
+        if (action === "delete_chat" && !chat.can_be_deleted_for_all_users) return failed("this chat can't be deleted for both sides");
       } catch (e) {
         return failed(`Telegram refused: ${e instanceof Error ? e.message : String(e)}`);
       }
@@ -142,6 +146,9 @@ export function sender(d: { td: () => TdClient | undefined; me: () => Me | undef
           case "delete_incoming":
             await td.invoke({ _: "deleteMessages", chat_id: chatId, message_ids: [messageId], revoke: true });
             return { outcome: "delivered", result: { message_id: messageId } };
+          case "delete_chat":
+            await td.invoke({ _: "deleteChatHistory", chat_id: chatId, remove_from_chat_list: true, revoke: true });
+            return { outcome: "delivered", result: {} };
           case "block": {
             // Blocking is per user, so only a private chat names one. The pinned TDLib has no blockUser: its method is setMessageSenderBlockList.
             if (chat.type._ !== "chatTypePrivate") return failed("only a private chat can be blocked here: blocking is per person, not per group or channel");

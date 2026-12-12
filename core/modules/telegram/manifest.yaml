@@ -35,6 +35,7 @@ connections:
         - telegram_edit_own
         - telegram_delete_own
         - telegram_delete_incoming
+        - telegram_delete_chat
         - telegram_block_user
       # The source's own reads: unfenced text, and a read of the feed trims it. A plain `read` grant never reaches a named tool.
       named:
@@ -64,6 +65,8 @@ connections:
         none: deletes the owner's own message; it sends no text
       telegram_delete_incoming:
         none: deletes someone's message from the owner's chat; it sends no text
+      telegram_delete_chat:
+        none: a chat deletion carries no message text
       telegram_block_user:
         none: blocks a sender; it sends no message
     attests: true
