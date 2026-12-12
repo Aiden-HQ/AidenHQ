@@ -94,13 +94,6 @@ CREATE OR REPLACE FUNCTION telemetry_key AS (kind, data) -> multiIf(
   kind = 'update.outcome', concat(JSONExtractString(data, 'outcome'), ':', JSONExtractString(data, 'failed_step')),
   '');
 
--- The bucket bounds of the hourly kinds (core/src/kinds/telemetry.ts MS_BUCKETS and S_BUCKETS) and a quantile over summed
--- bucket counts: the upper bound of the bucket it falls in (NULL past the last bound, or with no counts).
-CREATE OR REPLACE FUNCTION telemetry_ms_buckets AS () -> [100, 250, 500, 1000, 2500, 5000, 10000, 30000, 60000, 120000];
-CREATE OR REPLACE FUNCTION telemetry_s_buckets AS () -> [10, 30, 60, 120, 300, 600, 1200, 1800, 3600];
-CREATE OR REPLACE FUNCTION telemetry_quantile AS (counts, bounds, q) ->
-  if(arraySum(counts) = 0, NULL, arrayElementOrNull(bounds, arrayFirstIndex(x -> x >= q * arraySum(counts), arrayCumSum(counts))));
-
 -- Readers' views: deduped raw events, and each install's latest environment.
 CREATE OR REPLACE VIEW telemetry.events_v AS SELECT * FROM telemetry.events FINAL;
 

@@ -39,8 +39,8 @@ describe("POST /v1/batch", () => {
     const w = world();
     const r = await w.post(serialize(batch(INSTALL, "kernel", day.kernel, { email: "owner@polygon.technology" })));
     expect(r.status).toBe(200);
-    expect(await r.json()).toEqual({ accepted: 10, rejected: 0 });
-    expect(w.rows.events.map((e) => e.kind)).toEqual(["connection.transition", "connection.transition", "upgrade.problem", "usage.daily", "run.hourly", "run.hourly", "model.hourly", "model.hourly", "tool.hourly", "setup.milestone"]);
+    expect(await r.json()).toEqual({ accepted: 4, rejected: 0 });
+    expect(w.rows.events.map((e) => e.kind)).toEqual(["connection.transition", "connection.transition", "upgrade.problem", "usage.daily"]);
     expect(w.rows.receipts).toHaveLength(1);
     expect(w.rows.contacts).toEqual([{ install_id: INSTALL, email: "owner@polygon.technology", seen_at: new Date(NOW).toISOString() }]);
     expect(JSON.stringify(w.rows)).not.toContain(IP);
