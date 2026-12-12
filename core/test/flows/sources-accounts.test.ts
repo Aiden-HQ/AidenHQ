@@ -1,6 +1,6 @@
 import { SourceDecl } from "@aidenhq/core-sdk";
 import { expect, test } from "bun:test";
-import { syncAccounts, type LoadedSource, type SourcesDeps } from "../../src/sources/index.ts";
+import { connectAccountScopes, type LoadedSource, type SourcesDeps } from "../../src/sources/index.ts";
 import { world } from "../fixture.ts";
 import { fakeVendor } from "../fixtures/fake-source.ts";
 import { hostSources, type DeclHost } from "../../src/runtime/index.ts";
@@ -27,7 +27,7 @@ test("more concurrent account syncs than pooled connections all finish", async (
       source: (n) => (n === src.decl.name ? src : undefined),
       loaded: () => [src],
     };
-    const syncs = Array.from({ length: 25 }, () => syncAccounts(deps, w.ws, async () => ["acct"]));
+    const syncs = Array.from({ length: 25 }, () => connectAccountScopes(deps, w.ws, async () => ["acct"]));
     const done = await Promise.race([Promise.all(syncs).then(() => "done"), Bun.sleep(30_000).then(() => "stuck")]);
     expect(done).toBe("done");
     expect(await w.q("select account, disconnected_at is null as on from core.source_accounts where workspace_id = $1", [w.ws])).toEqual([{ account: "acct", on: true }]);
@@ -69,11 +69,11 @@ test("a saved sign-in clears a backoff only for the account it names", async () 
     });
     const state = async (account: string) => (await w.q("select state, auth, next_at from core.source_scopes where account = $1", [account]))[0];
     // The start-up sync: both accounts are signed in, neither was named by an event, so both keep waiting.
-    await syncAccounts(deps, w.ws, async () => ["acct", "other"]);
+    await connectAccountScopes(deps, w.ws, async () => ["acct", "other"]);
     expect((await state("acct")).state).toBe("needs_authorization");
     expect((await state("other")).state).toBe("needs_authorization");
     // A saved sign-in for one account clears that one's wait only.
-    await syncAccounts(deps, w.ws, async () => ["acct", "other"], undefined, ["other"]);
+    await connectAccountScopes(deps, w.ws, async () => ["acct", "other"], undefined, ["other"]);
     expect((await state("acct")).state).toBe("needs_authorization");
     expect((await state("other")).state).toBe("live");
     expect((await state("other")).auth).toBeNull();
@@ -114,7 +114,7 @@ test("a saved sign-in clears a run of refusals before it reaches the bound", asy
     const state = async () => (await w.q("select state, auth, next_at from core.source_scopes where account = 'acct'"))[0];
     expect((await state()).auth).toMatchObject({ fails: 2 });
     // The owner saves a sign-in for the account: the run is cleared and the scope is due now.
-    await syncAccounts(deps, w.ws, async () => ["acct"], undefined, ["acct"]);
+    await connectAccountScopes(deps, w.ws, async () => ["acct"], undefined, ["acct"]);
     expect((await state()).state).toBe("live");
     expect((await state()).auth).toBeNull();
     expect(new Date((await state()).next_at).getTime()).toBeLessThanOrEqual(Date.now());
