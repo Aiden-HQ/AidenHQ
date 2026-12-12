@@ -5,9 +5,9 @@
 // `min_from` is `<release>` ([R:core.migrations-forward]).
 import { spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import pg from "pg";
 import { BASELINE_MIGRATION } from "../src/kinds/index.ts";
@@ -70,6 +70,21 @@ function clean(dump: string): string {
     .trim();
 }
 
+// A test that replays one squashed file reads it from the fixture now (`"../../migrations/<name>"` and the like).
+function repointTests(names: string[]) {
+  const roots = [join(core, "test"), ...readdirSync(join(core, "modules")).map((m) => join(core, "modules", m, "test")).filter((d) => existsSync(d))];
+  for (const root of roots) {
+    for (const f of readdirSync(root, { recursive: true, withFileTypes: true }).filter((e) => e.isFile() && e.name.endsWith(".ts"))) {
+      const file = join(f.parentPath, f.name);
+      const was = readFileSync(file, "utf8");
+      const now = was.replace(/"((?:\.\.\/)+)migrations\/([^"]+\.sql)"/g, (all, _up: string, name: string) =>
+        names.includes(name) ? JSON.stringify(relative(dirname(file), join(fixtures, name))) : all,
+      );
+      if (now !== was) writeFileSync(file, now);
+    }
+  }
+}
+
 async function main(release: string) {
   if (!/^core-\d{4}\.\d{1,2}\.\d{1,2}(\.\d+)?$/.test(release)) throw new Error(`${release} is not a core release tag`);
   const at = run(["git", "ls-tree", "--name-only", "--full-tree", `${release}:core/migrations`]).split("\n").filter((f) => MIGRATION_FILE.test(f)).sort();
@@ -119,6 +134,7 @@ async function main(release: string) {
     mkdirSync(fixtures, { recursive: true });
     for (const f of readdirSync(fixtures)) rmSync(join(fixtures, f));
     for (const m of replaced) renameSync(join(dir, m.name), join(fixtures, m.name));
+    repointTests(replaced.map((m) => m.name));
     const kinds = join(core, "src", "kinds", "index.ts");
     writeFileSync(kinds, readFileSync(kinds, "utf8").replace(`export const BASELINE_MIGRATION = "${BASELINE_MIGRATION}";`, `export const BASELINE_MIGRATION = "${name}";`));
     console.log(`${name}: replaces ${replaced.length} files through ${release} (${ledger})`);
