@@ -139,7 +139,7 @@ export function hostSetup(o: { run: Exec; paths?: Paths; log(line: string): void
   // A cut-over tailnet install's apps node redirected old app URLs to sites the core no longer renders: it goes at the next update.
   const removeRetired = async () => {
     if (!existsSync(join(unitDir, RETIRED_APPS_NODE))) return;
-    await o.run(["systemctl", "disable", "--now", RETIRED_APPS_NODE]);
+    await ok(["systemctl", "disable", "--now", RETIRED_APPS_NODE], "stopping the retired apps node");
     rmSync(join(unitDir, RETIRED_APPS_NODE), { force: true });
   };
   return {
