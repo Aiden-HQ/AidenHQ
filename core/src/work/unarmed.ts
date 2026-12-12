@@ -1,10 +1,10 @@
 import { z } from "zod";
 import { AgentId, Authority, TaskId, WorkspaceId, type Actor } from "../kinds/index.ts";
 import { lowest } from "../policy/index.ts";
-import { workspaces, type Store, type Tx } from "../store/index.ts";
+import { workspaces, type Store, type Tx, lockNumbering } from "../store/index.ts";
 import { episodeKey, unarmedSql } from "./unarmed-sql.ts";
 import { tellFiler, UNARMED_EVENT, unarmedFiler, type UnarmedWhy } from "./unarmed-event.ts";
-import { lockNumbering, requestUnarmed, saidOn, tellRequester, type W, type WorkDeps } from "./tasks.ts";
+import { requestUnarmed, saidOn, tellRequester, type W, type WorkDeps } from "./tasks.ts";
 import { claimOnce, recordEffect } from "../engine/index.ts";
 
 export { UNARMED_EVENT };

@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { maskVendorTokens, refuse, type AgentId, type Refusal, type WorkspaceId, CLOSED_TASK, OPEN_TASK } from "../kinds/index.ts";
 import { claimEffect, recordEffect } from "../engine/index.ts";
-import type { Tx } from "../store/index.ts";
+import { lockMemory, type Tx } from "../store/index.ts";
 
 // Agent memory as rows, with the checks and limits of kernel/src/memory.ts. The view is what a work item's context
 // shows, fenced as data; `note`, `forget` and `rewrite` are the agent's only writes, each once per effect key. Memory holds
@@ -78,7 +78,6 @@ const FULL = `memory is full (${MEMORY_MAX} characters): compact it with memory_
 
 // One agent's memory changes one at a time, so two runs never both pass the size or digest check: a transaction lock of its
 // own (the agent's row is share-locked by the authority check, and upgrading that lock would deadlock two writers).
-const lock = (tx: Tx, ws: WorkspaceId, agent: AgentId) => tx.query("select pg_advisory_xact_lock(hashtextextended('memory:' || $1 || ':' || $2, 0))", [ws, agent]);
 
 const LiveRow = z.object({ id: z.string(), fact: z.string(), src: z.string(), day: z.string(), ends_at: z.date().nullable(), ends_number: z.coerce.number().nullable() });
 /**
@@ -205,7 +204,7 @@ async function endsFor(tx: Tx, ws: WorkspaceId, ends: string, fact: string, now:
 export async function note(tx: Tx, ws: WorkspaceId, agent: AgentId, n: { fact: string; src: string; day: string; ends: string }, w: Write): Promise<{ ok: true } | Refusal> {
   const c = await claim(tx, ws, w);
   if (!c.fresh) return Answer.parse(c.result);
-  await lock(tx, ws, agent);
+  await lockMemory(tx, ws, agent);
   const { cond: ends, given } = await endsFor(tx, ws, n.ends, n.fact, w.now);
   const lines = await live(tx, ws, agent, w.now);
   const line = { day: n.day, src: redactLine(n.src), fact: redactLine(n.fact), ends: "kind" in ends ? null : shown(ends, given) };
@@ -244,7 +243,7 @@ export async function forget(tx: Tx, ws: WorkspaceId, agent: AgentId, match: str
   const c = await claim(tx, ws, w);
   const Forgot = z.union([z.object({ ok: z.literal(true), forgotten: z.number() }), Refused]);
   if (!c.fresh) return Forgot.parse(c.result);
-  await lock(tx, ws, agent);
+  await lockMemory(tx, ws, agent);
   const m = norm(match);
   let result: { ok: true; forgotten: number } | Refusal = m.length >= 3 ? { ok: true, forgotten: 0 } : refuse("bad_fact", "quote at least 3 characters of the fact to forget");
   if ("ok" in result) {
@@ -277,7 +276,7 @@ export async function rewrite(tx: Tx, ws: WorkspaceId, agent: AgentId, r: { fact
   // A receipt saved before the counts were exact has only its size: a retry still reads it.
   const Rewrote = z.union([z.object({ ok: z.literal(true), size: z.number(), lines: z.number().optional(), before: z.number().optional() }), Refused]);
   if (!c.fresh) return Rewrote.parse(c.result);
-  await lock(tx, ws, agent);
+  await lockMemory(tx, ws, agent);
   const result = await rewriteOnce(tx, ws, agent, r, w.now);
   await record(tx, ws, w, result);
   return result;

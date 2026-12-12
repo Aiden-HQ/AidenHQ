@@ -11,7 +11,7 @@ import { dirname, join } from "node:path";
 import pg from "pg";
 import type { WorkspaceId } from "../kinds/index.ts";
 import { errText } from "../kinds/index.ts";
-import type { Store } from "../store/index.ts";
+import { lockKeyWraps, type Store } from "../store/index.ts";
 import { openServerWrap, secretWrap, serverWrap, Wrap, wrapsFile, type WrapsFile } from "./keywrap.ts";
 import type { Vault } from "./moddb.ts";
 
@@ -139,7 +139,7 @@ async function keyTx<T>(pool: pg.Pool, fn: (c: pg.PoolClient) => Promise<T>): Pr
   const c = await pool.connect();
   try {
     await c.query("begin");
-    await c.query("select pg_advisory_xact_lock(hashtext('aidenhq.key_wraps'))");
+    await lockKeyWraps(c);
     const out = await fn(c);
     await c.query("commit");
     return out;

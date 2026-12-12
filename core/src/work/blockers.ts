@@ -2,6 +2,7 @@ import { z } from "zod";
 import { TaskId, refuse, type Actor, type Authority, type Refusal } from "../kinds/index.ts";
 import { lockHead } from "../events/index.ts";
 import { emit, ownerWaitStarts, type W } from "./tasks.ts";
+import { lockBlockers } from "../store/index.ts";
 
 // First-class blockers: a task waits on other open tasks and resumes by itself once the last of them closes. A row lives
 // only while its blocker is open, so "blocked" is simply "has a row".
@@ -14,7 +15,7 @@ export async function block(w: W, task: TaskId, blockers: TaskId[], by: { actor:
   if (!want.length || want.length > MAX_BLOCKERS) return refuse("bad_blockers", `block on 1 to ${MAX_BLOCKERS} tasks`);
   if (want.includes(task)) return refuse("self_block", "a task cannot wait on itself");
   // One graph change at a time per workspace: two blocks on disjoint tasks could otherwise each pass the cycle check.
-  await w.tx.query("select pg_advisory_xact_lock(hashtext('core.task_blockers:' || $1))", [w.ws]);
+  await lockBlockers(w.tx, w.ws);
   // Each blocker is share-locked so a close waits for this edge (and releases it); one being changed right now is skipped,
   // never waited on, so a block holding the graph lock never waits on a row and two blocks can't deadlock.
   const { rows } = await w.tx.query("select id, number, status from core.tasks where workspace_id = $1 and id = any($2::uuid[]) for share skip locked", [w.ws, [task, ...want]]);

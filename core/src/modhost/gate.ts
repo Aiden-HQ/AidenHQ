@@ -4,8 +4,8 @@ import { z } from "zod";
 import { readJson, type Http } from "../http/index.ts";
 import type { Session } from "../identity/index.ts";
 import { errText, type Refusal, refuse, serviceName, type WorkspaceId } from "../kinds/index.ts";
-import type { Store } from "../store/index.ts";
-import { accessView, knownRoles, lockRole, setDefault, setRole, type AccessView } from "./app-roles.ts";
+import { lockAppRole, type Store } from "../store/index.ts";
+import { accessView, knownRoles, setDefault, setRole, type AccessView } from "./app-roles.ts";
 import type { Vault } from "./moddb.ts";
 import { mountTestSessions, testUserOf } from "./test-sessions.ts";
 import { isOwner } from "../identity/index.ts";
@@ -344,7 +344,7 @@ async function accessChangeFor(d: GateDeps, q: AccessWho, app: string, c: { emai
   if ("status" in pre) return pre;
   const subject = "default" in c ? "(default)" : c.email.trim().toLowerCase();
   return d.store.tx(async (tx) => {
-    for (const s of [...new Set([pre.email, subject])].sort()) await lockRole(tx, d.ws, app, s);
+    for (const s of [...new Set([pre.email, subject])].sort()) await lockAppRole(tx, d.ws, app, s);
     const a = await adminOf(d, q, app, t, tx);
     if ("status" in a) return a;
     const known = await knownRoles(tx, d.ws, app);

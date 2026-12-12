@@ -1,11 +1,11 @@
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
-import type { Tx } from "../store/index.ts";
+import { lockNumbering, type Tx } from "../store/index.ts";
 import { errText, inputValidator, modelToolName, type AttemptRef } from "../kinds/index.ts";
 import { ModelErrorKind } from "../models/index.ts";
 import { catalogDigest, patchedSpec, suspends, type AgentCalls, type AgentTool } from "../sandbox/index.ts";
 import { PolicyRefused } from "../policy/index.ts";
-import { lockNumbering, OwnerCall, questionRoute, subjectOf, type AttemptCtx } from "../work/index.ts";
+import { OwnerCall, questionRoute, subjectOf, type AttemptCtx } from "../work/index.ts";
 import { readContext } from "./context.ts";
 import { callKind, pageSpendLimitFor, runCall } from "./dispatch.ts";
 import { runEnv, type EnvDeps } from "./env.ts";

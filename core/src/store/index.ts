@@ -5,6 +5,8 @@ import { z } from "zod";
 import { BASELINE_MIGRATION, WorkspaceId } from "../kinds/index.ts";
 
 export { cut, LIMIT, list, type List } from "./list.ts";
+export * from "./locks.ts";
+import { lockMigrations } from "./locks.ts";
 export { setBySql } from "./set-by.ts";
 export { RESERVED_TABLES, scopesEmpty, sourceEmpty, type RowsQuery } from "./source-probe.ts";
 export type Tx = pg.PoolClient;
@@ -154,7 +156,6 @@ export async function loginPool(databaseUrl: string, user: string, password: str
   return pool;
 }
 
-const MIGRATE_LOCK = 7_204_118_001;
 
 /** A migration file: `NNNN_name.sql` (in the product only `0000_baseline.sql`) or `YYYYMMDDHHMM_name.sql`, a UTC timestamp.
  * Both sort by full file name, the numbered ones first. */
@@ -167,7 +168,7 @@ const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
 export async function migrate(store: Store, dir: URL): Promise<{ applied: string[] }> {
   const files = (await readdir(dir)).filter((f) => MIGRATION_FILE.test(f)).sort();
   return store.tx(async (tx) => {
-    await tx.query("select pg_advisory_xact_lock($1)", [MIGRATE_LOCK]);
+    await lockMigrations(tx);
     await tx.query("create schema if not exists core_meta");
     await tx.query(
       "create table if not exists core_meta.migrations (name text primary key, sha256 text not null, applied_at timestamptz not null default now())",

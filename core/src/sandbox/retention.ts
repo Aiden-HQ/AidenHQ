@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { reserveBytes, CLOSED_TASK } from "../kinds/index.ts";
-import type { Store, Tx } from "../store/index.ts";
+import { lockVolume, tryLockVolume, type Store, type Tx } from "../store/index.ts";
 import { RECORD_DAYS } from "../kinds/index.ts";
 import type { LauncherClient } from "./client.ts";
 import type { GitCache } from "./git.ts";
@@ -64,7 +64,7 @@ export async function reclaimVolumes(store: Store, launcher: LauncherClient, now
     try {
       return await store.tx(async (tx) => {
         // A volume a trim or a launch holds is left for the next pass: waiting here would hold the reconciler's lock.
-        if (!(await tx.query("select pg_try_advisory_xact_lock(hashtextextended($1, 0)) as ok", [volume])).rows[0]?.ok) return false;
+        if (!(await tryLockVolume(tx, volume))) return false;
         // The task row stays as read until the removal commits: a reopen waits for it, then finds the volume gone and starts afresh.
         if (r.task_id) await tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 for share", [r.workspace_id, r.task_id]);
         if (!(await due(tx, ages, volume, 1)).rowCount) return false;
@@ -130,7 +130,7 @@ export async function trimClosedVolumes(store: Store, launcher: LauncherClient, 
     try {
       const volume = z.string().parse(r.volume);
       await store.tx(async (tx) => {
-        await tx.query("select pg_advisory_xact_lock(hashtextextended($1, 0))", [volume]);
+        await lockVolume(tx, volume);
         // A task reopened or a box queued since the read keeps its dependencies. A run admitted after this check waits on the lock
         // above and finds the volume trimmed, with the note to install again.
         if (!(await due(tx, volume, 1)).rowCount) return;

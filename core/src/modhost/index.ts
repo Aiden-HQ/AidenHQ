@@ -5,7 +5,7 @@ import { read as readEvents, recordNotice, type OwnerNotice } from "../events/in
 import { notifyBrake } from "../notify/index.ts";
 import type { AttemptRef, Authority, Refusal, WorkspaceId } from "../kinds/index.ts";
 import { authorize, authorizeAgent, holds, type LimitsOf } from "../policy/index.ts";
-import type { Store } from "../store/index.ts";
+import { lockDeclarations, type Store } from "../store/index.ts";
 import type { Executor, ReviewHook, ToolPorts, ToolResult } from "../writes/index.ts";
 import { addedConnections, type Added } from "./added.ts";
 import { ADDED_MODULE } from "./module.ts";
@@ -24,7 +24,7 @@ import { loadSkills, type SkillIndex } from "./skills.ts";
 import { rezoneRoutines, uncoveredRequiredConnection, type Seed } from "./declarations.ts";
 import { TIER } from "./module.ts";
 import { claimPass } from "./claims.ts";
-import { codeRefused, KERNEL_DIGEST, lockDeclarations, publishOrder, readModules, readNamed, refuseModule, publishModule, registryOf, retractModule, seedKernelModule, settleDeclarations, type LoadedModule, type ModuleDirs, type PinnedDir, type Registry, type SettingsView } from "./registry.ts";
+import { codeRefused, KERNEL_DIGEST, publishOrder, readModules, readNamed, refuseModule, publishModule, registryOf, retractModule, seedKernelModule, settleDeclarations, type LoadedModule, type ModuleDirs, type PinnedDir, type Registry, type SettingsView } from "./registry.ts";
 import { dropParked } from "../work/index.ts";
 import { fetchLocal, marketplacesOf, pinnedRoots, savedMarketplaces, type FetchOpts, type InstanceAt, type Marketplace } from "./fetch.ts";
 import type { AdapterPairing } from "./adapter-client.ts";
@@ -50,7 +50,7 @@ export { adapterClient, adapterKeys, mcpCall, type AdapterAt, type AdapterCall, 
 export { ADDED_MODULE } from "./module.ts";
 export { ADDED_CALLBACK, propose, type Added, type AddedAuth, type AddedDef, type AddedTool } from "./added.ts";
 export { appLogin, appSchema, appSources, appTokenSecret, mountAppCalls, type Apps } from "./apps.ts";
-export { accessView, knownRoles, log as logRole, lockRole, setRole } from "./app-roles.ts";
+export { accessView, knownRoles, log as logRole, setRole } from "./app-roles.ts";
 export { canaryApp, checkTestSession, endTestSession, mintTestSession, TestUser } from "./test-sessions.ts";
 export { AppIdentity, MyApps, appUrl, appUrls, createGate, doorService, gateSecret, gateTable, identityKeys, whoIs, myAppsFor, GATE_HEADER, type Gate, type GateDeps } from "./gate.ts";
 export { agentSigner, IDENTITY_HEADER, keyId, READ_ONLY_MEMBER } from "./app-identity.ts";

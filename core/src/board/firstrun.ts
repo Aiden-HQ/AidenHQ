@@ -9,7 +9,7 @@ import { z } from "zod";
 import type { Identity } from "../identity/index.ts";
 import { UserId, type Refusal, type WorkspaceId } from "../kinds/index.ts";
 import { refuse } from "../kinds/index.ts";
-import type { Store, Tx } from "../store/index.ts";
+import { lockSetupLink, type Store, type Tx } from "../store/index.ts";
 import { setCookies } from "./cookies.ts";
 
 import { on, WithCookies, type AnyRoute } from "./route.ts";
@@ -27,7 +27,7 @@ export async function issueSetupLink(store: Store, ws: WorkspaceId, o: { now?: D
   const expiresAt = new Date((o.now ?? new Date()).getTime() + TTL_MS);
   await store.tx(async (tx) => {
     // Replacing is serialised per workspace; the partial unique index backs it.
-    await tx.query("select pg_advisory_xact_lock(hashtextextended($1, 0))", [`setup-link:${ws}`]);
+    await lockSetupLink(tx, ws);
     // An owner whose first run was never finished (a password account with no authenticator, and no recovery link names it) goes
     // with the old link, in the same transaction, so a forgotten first-run password starts over, also after a crash between the
     // account and its link. An enrolled owner, a recovered one and an identity-provider owner (no password account) stay.

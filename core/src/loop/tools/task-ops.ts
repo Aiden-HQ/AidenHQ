@@ -3,10 +3,11 @@ import { CODE, CODING_TOOLS } from "../../sandbox/index.ts";
 import { AgentId, TaskId, Actor, type Authority, type Refusal, ownerSaid, CLOSED_TASK, OPEN_TASK } from "../../kinds/index.ts";
 
 
-import { assign, comment, ownerGate, questionRoute, subjectOf, block, chatTask, claimOnce, createTask, claimEffect, edit, lockNumbering, merge, onePart, plan, recordEffect, recur, runNow, snooze, tellRequester, askNotice, waitOn, type AskRoute, type W, myChat, ownerWords } from "../../work/index.ts";
+import { assign, comment, ownerGate, questionRoute, subjectOf, block, chatTask, claimOnce, createTask, claimEffect, edit, merge, plan, recordEffect, recur, runNow, snooze, tellRequester, askNotice, waitOn, type AskRoute, type W, myChat, ownerWords } from "../../work/index.ts";
 import { cap } from "../fence.ts";
 import { error, formMarker, ok, infoByNumber, type Handlers, choicesText, infoById, type Info, task, answer, isRefusal, refused, LIST_MAX } from "../core-kit.ts";
 import { ownerId } from "../../identity/index.ts";
+import { lockNumbering, lockPart } from "../../store/index.ts";
 
 // The task tools that act through the work module's own ops: editing and planning a task, blockers and hand-backs, joining
 // the owner's task, the cards filed on it, recurring work, merges and passing on the owner's own words. Each acts in one
@@ -153,7 +154,7 @@ export const TASK_OPS = {
       act(async (w, by) => {
         const parent = await infoByNumber(w.tx, ws, p.parent);
         if (!parent || !parent.owner_held) return refused("owner_task_only", "you join one of the owner's tasks");
-        await onePart(w, parent.id, a.agent);
+        await lockPart(w.tx, parent.id, a.agent);
         const { rows } = await w.tx.query(
           `select number from core.tasks where workspace_id = $1 and parent_id = $2 and assignee_agent_id = $3 order by ${CLOSED_TASK()}, number desc limit 1`,
           [ws, parent.id, a.agent],
@@ -292,7 +293,7 @@ export const TASK_OPS = {
         const source = await infoById(w.tx, ws, words.task);
         const owners = source?.owner_held ? source : source?.parent_id ? await infoById(w.tx, ws, source.parent_id) : undefined;
         if (!owners?.owner_held || closed(owners)) return refused("owner_task_only", "a comment passes on to an agent's part of the owner's open task");
-        await onePart(w, owners.id, AgentId.parse(to));
+        await lockPart(w.tx, owners.id, AgentId.parse(to));
         // Its part, or (for a team's address) the part one of its members already holds; a new one goes to a member.
         const { rows } = await w.tx.query(
           `select t.id from core.tasks t where t.workspace_id = $1 and t.parent_id = $2 and ${OPEN_TASK("t")}

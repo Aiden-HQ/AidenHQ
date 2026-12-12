@@ -4,7 +4,7 @@ import { z } from "zod";
 import { NOTICE_EVENT, NOTICE_KINDS, OwnerNotice, read } from "../events/index.ts";
 import { isMap, NOTICE_CHANNELS, TaskId, type WorkspaceId, OPEN_TASK } from "../kinds/index.ts";
 import { ownerClock, zoneOr } from "../schedule/index.ts";
-import type { Store, Tx } from "../store/index.ts";
+import { lockNotice, type Store, type Tx } from "../store/index.ts";
 export { NOTIFY_LIMIT, notifyBrake } from "./brake.ts";
 import { shownTexts } from "./tap.ts";
 export { tapDecision, tapFromChannel, type ChannelTap, type TapDeps } from "./tap.ts";
@@ -154,7 +154,7 @@ export function createNotices(d: Deps) {
     // Within one task: the same key (or, without one, the same words) on another task is a different notice.
     const key = sha256(`${n.task ?? ""}\n${n.dedupe_key === undefined ? `text:${n.text}` : `key:${n.dedupe_key}`}`);
     // One writer per key at a time, so two notices with the same words can't both pass the dedupe.
-    await tx.query("select pg_advisory_xact_lock(hashtextextended($1, 0))", [`core.notices:${d.ws}:${key}`]);
+    await lockNotice(tx, d.ws, key);
     // A notice with one-tap answers asks the owner something: muting news never hides it (legacy kept actions unmuted).
     const muted = n.kind === "info" && !n.questions && d.setting("notify_fyi") === "mute";
     // A notice with options waits for no digest: the owner is asked something.

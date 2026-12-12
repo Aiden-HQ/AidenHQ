@@ -2,7 +2,7 @@ import { z } from "zod";
 import { clip } from "@aidenhq/core-sdk";
 import { recordNotice } from "../events/index.ts";
 import { AgentId, TaskId, UserId, type WorkspaceId, OPEN_TASK } from "../kinds/index.ts";
-import type { Tx } from "../store/index.ts";
+import { lockIncident, type Tx } from "../store/index.ts";
 import { close, createTask, notice, type W, type WorkDeps } from "./tasks.ts";
 import { ownerId } from "../identity/index.ts";
 
@@ -55,7 +55,7 @@ export function incidentPort(tx: <T>(fn: (tx: Tx) => Promise<T>) => Promise<T>, 
 }
 
 async function lock(w: W, producer: string, cause: string) {
-  await w.tx.query("select pg_advisory_xact_lock(hashtextextended($1, 0))", [`${w.ws}:${marker(producer, cause)}`]);
+  await lockIncident(w.tx, w.ws, marker(producer, cause));
 }
 
 /** The open task of this producer's cause: carrying its marker and its own incident record (never an agent's look-alike). */

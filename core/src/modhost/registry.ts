@@ -7,7 +7,7 @@ import { Kind, OperationTypeNode, parse, type DefinitionNode } from "graphql";
 import { z } from "zod";
 import type { WorkspaceId } from "../kinds/index.ts";
 import type { Channel } from "../notify/index.ts";
-import type { Store, Tx } from "../store/index.ts";
+import { lockDeclarations, type Store, type Tx } from "../store/index.ts";
 import { buildModule } from "./bundle.ts";
 import { TIER, type LoadedModule } from "./module.ts";
 import { byTrust, contested, ownersOf } from "./claims.ts";
@@ -255,7 +255,6 @@ export async function publishModule(store: Store, ws: WorkspaceId, m: LoadedModu
 const BUILT_IN_CONNECTIONS = new Set(["core", "code", "web"]);
 
 // Revisions of one workspace publish one at a time: each seeds every module agent's grants.
-export const lockDeclarations = (tx: Tx, ws: WorkspaceId) => tx.query("select pg_advisory_xact_lock(hashtext('core.declarations:' || $1))", [ws]);
 
 function publishTx(store: Store, ws: WorkspaceId, m: LoadedModule, o: PublishOpts): Promise<{ ok: true } | Refused> {
   return store.tx(async (tx) => {
