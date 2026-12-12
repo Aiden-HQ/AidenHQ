@@ -25,7 +25,9 @@ export type TaskEvent =
   // `fromRoutine`: written from a routine's run of another task (a check-in): new input even from the assignee.
   // `operator`: the owner's operator posted it for them (set in code, see `comment`).
   // `attach`: context only, recorded on the task and waking nothing.
-  | { kind: "comment"; id?: string; from: Actor; fromTask?: TaskId; fromRoutine?: boolean; authority: Authority; ownerPrincipal: boolean; body: string; operator?: boolean; starts?: boolean; attach?: boolean }
+  // `oneRunClosed`: the task was closed by the one-run rule and this system comment is a module's wait ending on it, so it reopens
+  // rather than losing the news the run waited on (a module wait ends in the module's transaction, before the kernel applies its comment).
+  | { kind: "comment"; id?: string; from: Actor; fromTask?: TaskId; fromRoutine?: boolean; authority: Authority; ownerPrincipal: boolean; body: string; operator?: boolean; starts?: boolean; attach?: boolean; oneRunClosed?: boolean }
   // `quiet`: a task parked on a team address no member can take wakes nobody.
   | { kind: "assign"; to: Assignee; by: Actor; authority: Authority; quiet?: boolean }
   | { kind: "wait"; on: WaitOn }
@@ -73,7 +75,8 @@ export function taskStep(t: TaskState, e: TaskEvent): { state: TaskState; effect
       }
       const quiet = e.starts === false && e.from.kind === "agent" && !own;
       if (closed(t.status)) {
-        if (e.authority !== "owner" || quiet) return { state: t, effects: [] };
+        const reopens = e.authority === "owner" || (e.oneRunClosed === true && e.from.kind === "system");
+        if (!reopens || quiet) return { state: t, effects: [] };
         return { state: { ...t, status: "open" }, effects: [...(t.parked ? [] : enqueue(input, e.id)), { kind: "event", event: "task.reopened" }] };
       }
       if (quiet && e.from.kind === "agent") return { state: t, effects: [{ kind: "redirect", agent: e.from.agent }] };

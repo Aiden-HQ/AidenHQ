@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { AttemptId, type Actor, type AgentId, type TaskId } from "../../src/kinds/index.ts";
 import { engineUpkeep } from "../../src/engine/index.ts";
-import { assign, comment, createTask, fleetStatus, ONE_RUN, retry, startScheduler, stop, type AttemptCtx } from "../../src/work/index.ts";
+import { assign, comment, createTask, fleetStatus, ONE_RUN, reopen, retry, startScheduler, stop, type AttemptCtx } from "../../src/work/index.ts";
 import { external, world, type World } from "../fixture.ts";
 import { until } from "../until.ts";
 
@@ -549,8 +549,10 @@ test("missed schedule slots fire once", async () => {
     `select s.id, s.last_slot,
        (select coalesce(array_agg(i.key order by i.key), '{}') from core.inputs i where i.key like 'schedule:%') as keys,
        (select count(*)::int from core.tasks t where t.title = 'daily') as tasks,
-       (select count(*)::int from core.tasks t where t.title = 'daily' and t.schedule_id = s.id) as linked
+       (select count(*)::int from core.tasks t where t.title = 'daily' and t.schedule_id = s.id) as linked,
+       (select count(*)::int from core.tasks t where t.title = 'daily' and $1 = any(t.labels)) as labelled
      from core.schedules s`,
+    [ONE_RUN],
   );
   const last = new Date(snap.last_slot).getTime();
   // The cursor stops at the current real minute: a slot filed early would move it past.
@@ -560,6 +562,114 @@ test("missed schedule slots fire once", async () => {
   expect(snap.keys).toEqual(slots.map((slot) => `schedule:${snap.id}:${slot}`).sort());
   expect(snap.tasks).toBe(slots.length);
   expect(snap.linked).toBe(slots.length);
+  expect(snap.labelled).toBe(slots.length);
+});
+
+test("a scheduled fire that ends done without closing closes its task, while one that files a child stays open", async () => {
+  w = await world();
+  const a = await w.agent("a");
+  const b = await w.agent("b");
+  // A fire whose body files an open child has something armed on its task; a plain fire ends with nothing armed and closes.
+  w.bodies.set(a, async (ctx) => {
+    if ((await w.q("select title from core.tasks where id = $1", [ctx.task]))[0]?.title === "holds") {
+      await w.tx((x) => createTask(x, { title: "child", body: "Help.", assignee: { agent: b }, parent: ctx.task, by: w.owner, authority: "owner" }));
+    }
+    return {};
+  });
+  w.bodies.set(b, async () => ({}));
+  // An hour ahead, so the world's own scheduler (on the real clock) never sees these slots as due.
+  const at = new Date(Math.floor(Date.now() / 60_000) * 60_000 + 3_600_000);
+  const add = (title: string) =>
+    w.q("insert into core.schedules (workspace_id, agent_id, task_template, cron, tz, next_at) values ($1, $2, $3, '* * * * *', 'UTC', $4)", [w!.ws, a, JSON.stringify({ title }), at]);
+  await add("closes");
+  await add("holds");
+  const s = startScheduler(w.core.store, { engine: w.core.engine, now: () => at, attests: () => false });
+  try {
+    // The schedule lane files in parallel with the due lane, and the agent runs one at a time: pass until both have run.
+    await until(
+      "both scheduled fires to finish",
+      async () => {
+        await s.pass();
+        const [r] = await w.q("select count(*)::int as n from core.attempts a join core.tasks t on t.id = a.task_id where t.title in ('closes', 'holds') and a.state <> 'running'");
+        return r.n === 2;
+      },
+      20_000,
+    );
+  } finally {
+    await s.close();
+  }
+  const idOf = async (title: string) => {
+    const row = (await w.q("select id, labels from core.tasks where title = $1", [title]))[0];
+    return row as { id: TaskId; labels: string[] } | undefined;
+  };
+  const attemptOf = async (title: string) => (await w.q("select a.state from core.attempts a join core.tasks t on t.id = a.task_id where t.title = $1 order by a.started_at desc limit 1", [title]))[0]?.state;
+  const closes = (await until("the closing fire's task", () => idOf("closes")))!.id;
+  const holds = (await until("the holding fire's task", () => idOf("holds")))!.id;
+  expect(await attemptOf("closes")).toBe("done");
+  expect(await attemptOf("holds")).toBe("done");
+  expect(await status(closes)).toBe("done");
+  expect(await status(holds)).toBe("open");
+  expect((await idOf("closes"))!.labels).toContain(ONE_RUN);
+  expect((await idOf("holds"))!.labels).toContain(ONE_RUN);
+  expect(await w.q("select 1 from core.tasks where title = 'child'")).toHaveLength(1);
+});
+
+test("a one-run task with a requester stays open when its run ends done, so its close cannot race a later wait", async () => {
+  w = await world();
+  const a = await w.agent("a");
+  const b = await w.agent("b");
+  w.bodies.set(a, async () => ({}));
+  w.bodies.set(b, async () => ({}));
+  const parent = await w.task(b, { title: "asks" });
+  const child = await w.tx((x) => createTask(x, { title: "child", assignee: { agent: a }, parent, by: w.owner, authority: "owner", labels: [ONE_RUN] }));
+  await w.settled(child);
+  expect(await status(child)).toBe("open");
+  expect(await w.q("select 1 from core.effects where effect_key = $1", [`one-run-close:${child}`])).toHaveLength(0);
+});
+
+test("a module wait's system comment on a one-run task its run auto-closed reopens it, while an unrelated system comment does not", async () => {
+  w = await world();
+  const a = await w.agent("a");
+  const gate = latch();
+  let runs = 0;
+  w.bodies.set(a, async () => {
+    runs++;
+    if (runs === 2) await gate.promise;
+    return {};
+  });
+  const task = await w.tx((x) => createTask(x, { title: "fires", assignee: { agent: a }, by: w.owner, authority: "owner", labels: [ONE_RUN] }));
+  await w.settled(task);
+  expect(await status(task)).toBe("done");
+  // Ship's merge note on a task that never armed a wait is not a wake: the task stays closed.
+  await w.tx((x) => comment(x, task, { body: "the PR merged", by: { kind: "system" } }));
+  expect(await status(task)).toBe("done");
+  // A module's wait ending can land after the one-run close: it reopens the task and is owed as its next input.
+  await w.tx((x) => comment(x, task, { body: "the waited-on PR merged", by: { kind: "system" }, wake: true }));
+  expect(await status(task)).toBe("open");
+  await until("the reopened run", async () => runs === 2);
+  gate.resolve();
+  await w.settled(task, 2);
+});
+
+test("an explicit reopen clears the one-run close marker, so the next finished run closes the task again", async () => {
+  w = await world();
+  const a = await w.agent("a");
+  let runs = 0;
+  w.bodies.set(a, async () => {
+    runs++;
+    return {};
+  });
+  const task = await w.tx((x) => createTask(x, { title: "reopened", assignee: { agent: a }, by: w.owner, authority: "owner", labels: [ONE_RUN] }));
+  await w.settled(task);
+  expect(await status(task)).toBe("done");
+  expect(await w.q("select 1 from core.effects where effect_key = $1", [`one-run-close:${task}`])).toHaveLength(1);
+  await w.tx((x) => reopen(x, task, { by: w.owner, authority: "owner" }));
+  expect(await status(task)).toBe("open");
+  expect(await w.q("select 1 from core.effects where effect_key = $1", [`one-run-close:${task}`])).toHaveLength(0);
+  await w.settled(task, 2);
+  expect(await status(task)).toBe("done");
+  expect(await w.q("select 1 from core.effects where effect_key = $1", [`one-run-close:${task}`])).toHaveLength(1);
+  expect(runs).toBe(2);
 });
 
 test("a wedged earlier step never holds a due routine: its lane files and starts it, and steps record their duration", async () => {

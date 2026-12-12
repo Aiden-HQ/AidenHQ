@@ -757,6 +757,13 @@ export const UNARMED = `not exists (select 1 from core.wakes k where k.workspace
   and not exists (select 1 from core.subscriptions s where s.workspace_id = t.workspace_id and s.task_id = t.id)
   and not exists (select 1 from core.fact_waits f where f.workspace_id = t.workspace_id and f.task_id = t.id and f.ended_at is null)`;
 
+export const ONE_RUN = "one-run";
+
+/** SQL over task `t`: the one-run close may end it: open, labelled one run, no requester or dependent, nothing armed. */
+export const ONE_RUN_IDLE = `t.status = 'open' and t.parent_id is null
+  and not exists (select 1 from core.task_blockers b where b.workspace_id = t.workspace_id and b.blocker_id = t.id)
+  and ${UNARMED}`;
+
 export async function authorityFor(w: W, actor: Actor): Promise<Authority> {
   let role: "owner" | "member" | undefined;
   let attempt: Authority = "external";
@@ -771,8 +778,11 @@ export async function authorityFor(w: W, actor: Actor): Promise<Authority> {
 }
 
 // A comment's authority comes from its verified author, never from its caller.
-/** `operator`: the owner's operator (their own Claude, through the owner MCP) posted it for them; only code that knows how it came in sets it. */
-export async function comment(w: W, task: TaskId, b: { body: string; by: Actor; operator?: boolean; effect?: { key: string; item: string }; due?: Date; hold?: boolean; attach?: boolean }): Promise<string> {
+/**
+ * `operator`: the owner's operator (their own Claude, through the owner MCP) posted it for them; only code that knows how it came in sets it.
+ * `wake`: a module's own wait ended on this task, so a one-run task its run auto-closed reopens rather than losing the news.
+ */
+export async function comment(w: W, task: TaskId, b: { body: string; by: Actor; operator?: boolean; effect?: { key: string; item: string }; due?: Date; hold?: boolean; attach?: boolean; wake?: boolean }): Promise<string> {
   if (b.effect) {
     const c = await claimEffect(w, b.effect.key, b.effect.item, "comment");
     if (!c.fresh) return c.ref;
@@ -821,7 +831,11 @@ export async function comment(w: W, task: TaskId, b: { body: string; by: Actor; 
   const scheduled = fromTask && fromTask !== task ? (await w.tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and created_by->>'kind' = 'schedule'", [w.ws, fromTask])).rowCount === 1 : false;
   // The work it wakes keeps the authority it was asked with: a check-in lends it none.
   const resumed = scheduled ? z.object({ created_authority: Authority }).parse((await w.tx.query("select created_authority from core.tasks where workspace_id = $1 and id = $2", [w.ws, task])).rows[0]).created_authority : undefined;
-  await applyTask(w, task, { kind: "comment", id, from: b.by, ...(fromTask ? { fromTask } : {}), ...(scheduled ? { fromRoutine: true } : {}), authority: resumed === "external" ? "external" : authority, ownerPrincipal, body, ...(operator ? { operator } : {}), ...(starts ? {} : { starts: false }), ...(b.attach ? { attach: true } : {}) }, b.by, b.due, b.hold);
+  const oneRunMarker = (await w.tx.query("select 1 from core.effects where workspace_id = $1 and effect_key = $2", [w.ws, `one-run-close:${task}`])).rowCount === 1;
+  const oneRunWake = oneRunMarker && b.wake === true;
+  const after = await applyTask(w, task, { kind: "comment", id, from: b.by, ...(fromTask ? { fromTask } : {}), ...(scheduled ? { fromRoutine: true } : {}), authority: resumed === "external" ? "external" : authority, ownerPrincipal, body, ...(operator ? { operator: true } : {}), ...(starts ? {} : { starts: false }), ...(b.attach ? { attach: true } : {}), ...(oneRunWake ? { oneRunClosed: true } : {}) }, b.by, b.due, b.hold);
+  // Any reopen ends the one-run close, so a later wake cannot reopen a task the owner has since taken over or cancelled.
+  if (oneRunMarker && after.status === "open") await w.tx.query("delete from core.effects where workspace_id = $1 and effect_key = $2", [w.ws, `one-run-close:${task}`]);
   if (b.effect) await recordEffect(w, b.effect.key, id);
   return id;
 }
@@ -907,7 +921,12 @@ async function userRole(w: W, user: UserId) {
   return z.enum(["owner", "member"]).optional().parse(rows[0]?.role);
 }
 
-export const reopen = (w: W, task: TaskId, b: { by: Actor; authority: Authority }) => applyTask(w, task, { kind: "reopen", ...b }, b.by);
+export async function reopen(w: W, task: TaskId, b: { by: Actor; authority: Authority }) {
+  const after = await applyTask(w, task, { kind: "reopen", ...b }, b.by);
+  // The marker belongs to that one-run close only: an explicit reopen ends it, so the next finish closes afresh.
+  await w.tx.query("delete from core.effects where workspace_id = $1 and effect_key = $2", [w.ws, `one-run-close:${task}`]);
+  return after;
+}
 /**
  * `withNote`: a note follows in the same transaction (the Board's reassignment), so the assignment's input is held for it: the note is
  * the request. `needsRequest`: an entry point handed it over, so an empty task is greeted (its asker told) and the input held until
@@ -1016,6 +1035,12 @@ export async function close(w: W, task: TaskId, as: "done" | "cancelled", by: Ac
     await enqueue(w, { agent: f.agent, task: f.task, key: `unblocked:${f.task}:${task}:${f.since.toISOString()}`, input: { sender: by, authority: f.authority, body: { kind: "unblocked", last: number } } });
   }
   if (effect) await recordEffect(w, effect.key, task);
+}
+
+/** The one-run close, with the marker a module's wait wake consumes to reopen it. */
+export async function closeOneRun(w: W, task: TaskId, by: Actor, said?: { reply?: string; earlier: { body: string; authority: Authority; by: Actor }[] }): Promise<void> {
+  await claimOnce(w, `one-run-close:${task}`, task, "one_run_close");
+  await close(w, task, "done", by, undefined, said);
 }
 
 const parentOf = async (w: Pick<W, "tx" | "ws">, task: TaskId): Promise<TaskId[]> =>

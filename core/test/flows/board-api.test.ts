@@ -7,7 +7,7 @@ import { AgentPage, connectionRoutes, isRaw, isRefusal, type BoardDeps, type Rou
 import { append, prune, recordNotice } from "../../src/events/index.ts";
 import type { Registry } from "../../src/modhost/index.ts";
 import { AgentId, AttemptId, TaskId, UserId, WriteId } from "../../src/kinds/index.ts";
-import { close, comment, createTask, drainUnarmed, type AttemptCtx } from "../../src/work/index.ts";
+import { close, comment, createTask, drainUnarmed, ONE_RUN, type AttemptCtx } from "../../src/work/index.ts";
 import type { Models } from "../../src/models/index.ts";
 import type { Executor, ReviewHook } from "../../src/writes/index.ts";
 import { boardWorld, connectionParts, type BoardWorld } from "../board-world.ts";
@@ -490,6 +490,7 @@ test("Run now is idempotent per click", async () => {
   const click = randomUUID();
   const first = z.object({ task: z.string() }).parse((await run(click)).body).task;
   expect(z.object({ task: z.string() }).parse((await run(click)).body).task).toBe(first);
+  expect((await x.q("select labels from core.tasks where id = $1", [first]))[0].labels).toContain(ONE_RUN);
   expect(await x.q("select 1 from core.tasks where title = 'Daily report' and id <> $1", [template])).toHaveLength(1);
   expect(await x.q("select 1 from core.inputs where task_id = $1", [first])).toHaveLength(1);
   const second = z.object({ task: z.string() }).parse((await run(randomUUID())).body).task;
