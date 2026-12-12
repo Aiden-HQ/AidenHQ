@@ -249,14 +249,25 @@ test("turned off while a page is out: its next request never goes; an opt-out on
   await connection(w, "hubspot", "hubspot");
   let x: ReturnType<typeof exporter> | undefined;
   x = exporter(w, { onSend: () => void (x && x.r.bodies.length === 0 && x.host({ install_id: INSTALL, off: true, off_reason: "env", since: null, env: ENV })) });
+  // More than one request's worth (500 events a batch): the server turns telemetry off while the first is out.
+  await w.core.store.tx(async (tx) => {
+    for (let i = 0; i < 600; i++) await append(tx, w.ws, { source: "connections", sourceId: `hubspot:${i}`, kind: "connection.status", actor: { kind: "system" }, body: { connection: "hubspot", module: "hubspot", status: i % 2 ? "connected" : "problem", from: i % 2 ? "problem" : "connected", reason: null, scope: "connection" } });
+  });
   await x.pass();
-  // The first request went with the server still on; nothing after it.
   expect(x.r.bodies).toHaveLength(1);
-  // The server was off (DO_NOT_TRACK) and on again between two passes: the updater says since when, and what came before is skipped.
+  // The server was off (DO_NOT_TRACK) and on again between two passes: the updater says since when. The change before it is
+  // skipped, the one after it is sent, and the outage that began before it gets no recovery time.
   await report(w, "hubspot", "problem", { outage: true });
-  const since = new Date(Date.now() + 1000).toISOString();
-  x.host({ install_id: INSTALL, off: false, off_reason: null, since, env: ENV });
+  const since = new Date(Date.now() + 1000);
+  await w.q("update events.log set at = $2 where workspace_id = $1 and position = (select max(position) from events.log where workspace_id = $1)", [w.ws, new Date(since.getTime() - 500)]);
+  x.host({ install_id: INSTALL, off: false, off_reason: null, since: since.toISOString(), env: ENV });
+  await report(w, "hubspot", "connected");
+  await w.q("update events.log set at = $2 where workspace_id = $1 and position = (select max(position) from events.log where workspace_id = $1)", [w.ws, new Date(since.getTime() + 500)]);
+  const preview = await x.t.privacy();
   const before = x.r.events().length;
   await x.pass();
-  expect(kinds(x.r.events().slice(before), "connection.transition")).toHaveLength(0);
+  const sent = kinds(x.r.events().slice(before), "connection.transition");
+  expect(sent.map((e) => e.kind === "connection.transition" && [e.from, e.to, e.down_s])).toEqual([["problem", "connected", null]]);
+  // The page showed exactly that next batch.
+  expect(preview.preview?.events.map((e) => e.id)).toEqual(x.r.events().slice(before).map((e) => e.id));
 });

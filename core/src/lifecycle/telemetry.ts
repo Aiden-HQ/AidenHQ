@@ -41,7 +41,7 @@ type Deps = {
 };
 
 // `usage_through` is read as its calendar text: a SQL date decoded into a JS Date lands at local midnight and moves the day.
-const COLS = "install_id, position, usage_through::text as usage_through, lost, failures, gen, next_at, last_at, last_ok, host_since";
+const COLS = "install_id, position, usage_through::text as usage_through, lost, failures, gen, next_at, last_at, last_ok, host_since, cut_at";
 const Row = z.object({
   install_id: z.string().nullable(),
   position: z.coerce.bigint(),
@@ -53,6 +53,7 @@ const Row = z.object({
   last_at: z.date().nullable(),
   last_ok: z.boolean().nullable(),
   host_since: z.date().nullable(),
+  cut_at: z.date().nullable(),
 });
 type Row = z.infer<typeof Row>;
 
@@ -106,49 +107,53 @@ export function startTelemetry(d: Deps) {
       await tx.query(
         `insert into core.telemetry (workspace_id, install_id, position, usage_through) values ($1, $2, $3, $4)
          on conflict (workspace_id) do update set position = excluded.position, usage_through = excluded.usage_through, install_id = coalesce(excluded.install_id, core.telemetry.install_id),
-           lost = 0, failures = 0, next_at = null, gen = core.telemetry.gen + 1`,
-        [d.ws, installId, at.toString(), utcDay(now())],
+           lost = 0, failures = 0, next_at = null, gen = core.telemetry.gen + 1, cut_at = $5`,
+        [d.ws, installId, at.toString(), utcDay(now()), new Date(now())],
       );
     });
   }
 
   /**
-   * A new install's cursor, read only (the preview uses it before the first pass writes it): at the first log row of the last
-   * day (an existing install sends the current release's day, never the 14 days the log keeps), with yesterday's usage next.
+   * The cursor the next send reads from, computed without writing (the sender writes it; the Privacy preview only reads it):
+   * - none yet: at the first log row of the last day (an existing install sends the current release's day, never the 14 days the
+   *   log keeps), with yesterday's usage next;
+   * - the updater's id changed (a cloned host re-rolled it): at the head, today skipped: nothing the original logged is this install's;
+   * - the updater's consent boundary moved (an opt-out on the server that came and went between two passes): past what was logged
+   *   before it, and its day.
    */
-  async function initial(db: Db, host: Host): Promise<Row> {
-    const first = (await rowsOf(db, "select min(position) - 1 as p from events.log where workspace_id = $1 and at >= $2", [d.ws, new Date(now() - DAY_MS)]))[0]?.p;
-    const position = first === null || first === undefined ? await head(db) : z.coerce.bigint().parse(first);
-    return { install_id: host.install_id, position, usage_through: addDays(utcDay(now()), -2), lost: 0, failures: 0, gen: 0, next_at: null, last_at: null, last_ok: null, host_since: null };
+  async function plan(db: Db, host: Host, row: Row | undefined): Promise<{ row: Row; changed: boolean }> {
+    const at = new Date(now());
+    let r: Row;
+    let changed = !row || row.install_id !== host.install_id;
+    if (!row) {
+      const first = (await rowsOf(db, "select min(position) - 1 as p from events.log where workspace_id = $1 and at >= $2", [d.ws, new Date(now() - DAY_MS)]))[0]?.p;
+      const position = first === null || first === undefined ? await head(db) : z.coerce.bigint().parse(first);
+      r = { install_id: host.install_id, position, usage_through: addDays(utcDay(now()), -2), lost: 0, failures: 0, gen: 0, next_at: null, last_at: null, last_ok: null, host_since: null, cut_at: null };
+    } else if (row.install_id !== null && row.install_id !== host.install_id) {
+      r = { ...row, install_id: host.install_id, position: await head(db), usage_through: utcDay(now()), lost: 0, failures: 0, next_at: null, cut_at: at };
+    } else r = { ...row, install_id: host.install_id };
+    const since = host.since ? new Date(host.since) : null;
+    if (since && r.host_since?.getTime() !== since.getTime()) {
+      changed = true;
+      // Never backwards: only what was logged before the boundary is skipped, with the day it fell in.
+      const before = (await rowsOf(db, "select max(position) as p from events.log where workspace_id = $1 and at < $2", [d.ws, since]))[0]?.p;
+      const skip = before === null || before === undefined ? r.position : z.coerce.bigint().parse(before);
+      r = { ...r, host_since: since, position: skip > r.position ? skip : r.position, usage_through: laterDay(r.usage_through, utcDay(since.getTime())), cut_at: r.cut_at && r.cut_at > since ? r.cut_at : since };
+    }
+    return { row: r, changed };
   }
 
-  /**
-   * The cursor for this install, written: made on the first pass (`initial`); started again at the head when the updater's id
-   * changed (a cloned host re-rolled it: nothing the original logged, nor its day so far, is this install's); and moved past the
-   * updater's newest consent boundary (an opt-out on the server that came and went between two passes).
-   */
+  /** The cursor for this install, as `plan` says, written (a clone or a moved boundary voids a send in flight). */
   async function cursor(host: Host): Promise<Row> {
-    const row = await load();
-    const since = host.since ? new Date(host.since) : null;
-    const moved = since !== null && row?.host_since?.getTime() !== since.getTime();
-    if (row?.install_id === host.install_id && !moved) return row;
-    await d.store.tx(async (tx) => {
-      const at = await head(tx);
-      if (!row) {
-        const r = await initial(tx, host);
-        await tx.query("insert into core.telemetry (workspace_id, install_id, position, usage_through) values ($1, $2, $3, $4) on conflict (workspace_id) do nothing", [d.ws, host.install_id, r.position.toString(), r.usage_through]);
-      } else if (row.install_id !== null && row.install_id !== host.install_id) {
-        await tx.query("update core.telemetry set install_id = $2, position = $3, usage_through = $4, lost = 0, failures = 0, next_at = null, gen = gen + 1 where workspace_id = $1", [d.ws, host.install_id, at.toString(), utcDay(now())]);
-      } else if (row.install_id === null) await tx.query("update core.telemetry set install_id = $2 where workspace_id = $1", [d.ws, host.install_id]);
-      if (since) {
-        // Never backwards: only what was logged before the boundary is skipped, with the day it fell in.
-        await tx.query(
-          `update core.telemetry set host_since = $2, usage_through = greatest(usage_through, $3::date),
-             position = greatest(position, coalesce((select max(position) from events.log where workspace_id = $1 and at < $2), position)) where workspace_id = $1`,
-          [d.ws, since, utcDay(since.getTime())],
-        );
-      }
-    });
+    const p = await plan(d.store.pool, host, await load());
+    if (!p.changed) return p.row;
+    const r = p.row;
+    await d.store.pool.query(
+      `insert into core.telemetry (workspace_id, install_id, position, usage_through, lost, failures, next_at, host_since, cut_at) values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+       on conflict (workspace_id) do update set install_id = excluded.install_id, position = excluded.position, usage_through = excluded.usage_through, lost = excluded.lost,
+         failures = excluded.failures, next_at = excluded.next_at, host_since = excluded.host_since, cut_at = excluded.cut_at, gen = core.telemetry.gen + 1`,
+      [d.ws, r.install_id, r.position.toString(), r.usage_through, r.lost, r.failures, r.next_at, r.host_since, r.cut_at],
+    );
     const fresh = await load();
     if (!fresh) throw new Error("the telemetry cursor was not written");
     return fresh;
@@ -180,7 +185,7 @@ export function startTelemetry(d: Deps) {
    * Recovery is measured from the transition that took this outage down (the first move out of connected since the last
    * recovery), never from the last successful probe; unknown when that transition is not in the log.
    */
-  async function downSeconds(db: Db, e: Logged, connection: string): Promise<number | null> {
+  async function downSeconds(db: Db, e: Logged, connection: string, cut: Date | null): Promise<number | null> {
     const rows = await rowsOf(
       db,
       `select at from events.log l where workspace_id = $1 and kind = 'connection.status' and source = 'connections' and position < $2 and body->>'connection' = $3
@@ -191,10 +196,11 @@ export function startTelemetry(d: Deps) {
       [d.ws, e.position.toString(), connection],
     );
     const at = rows[0]?.at;
-    return at instanceof Date ? seconds(e.at.getTime() - at.getTime()) : null;
+    // An outage that began before the last consent boundary is not this install's to measure: its start was never sent.
+    return at instanceof Date && (!cut || at >= cut) ? seconds(e.at.getTime() - at.getTime()) : null;
   }
 
-  async function project(db: Db, rows: Logged[], batchRelease: string | null): Promise<unknown[]> {
+  async function project(db: Db, rows: Logged[], batchRelease: string | null, cut: Date | null): Promise<unknown[]> {
     const n = await names(db);
     const releaseAt = await releases(db);
     const out: unknown[] = [];
@@ -214,7 +220,7 @@ export function startTelemetry(d: Deps) {
           continue;
         }
         if (b.data.from === undefined || b.data.from === b.data.status) continue;
-        const down = b.data.status === "connected" && (b.data.from === "problem" || b.data.from === "needs_connect") ? await downSeconds(db, e, b.data.connection) : null;
+        const down = b.data.status === "connected" && (b.data.from === "problem" || b.data.from === "needs_connect") ? await downSeconds(db, e, b.data.connection, cut) : null;
         out.push({ ...base, ...release, kind: "connection.transition", connection: n.connection(b.data.module, b.data.connection), module: n.module(b.data.module), scope: "connection", from: b.data.from, to: b.data.status, reason: isReason(b.data.reason) ? b.data.reason : null, down_s: down });
       } else if (e.kind === "upgrade.problem") {
         const b = ProblemBody.safeParse(e.body);
@@ -295,7 +301,7 @@ export function startTelemetry(d: Deps) {
       const page = await read(tx, d.ws, row.position, { kinds: ["connection.status", "upgrade.problem"], limit: PAGE, through: top });
       const more = page.rows.length === PAGE;
       const through = more ? (page.rows.at(-1)?.position ?? top) : top;
-      const projected = await project(tx, page.rows, batchRelease);
+      const projected = await project(tx, page.rows, batchRelease, row.cut_at);
       const days = withUsage ? await usage(tx, host.install_id, row.usage_through, batchRelease) : { events: [], through: row.usage_through };
       // What is known lost (a rejected batch, an invalid projection) and a log pruned past the cursor: one gap event, whose id
       // holds while the cursor does, so a retried batch carries the same one.
@@ -417,9 +423,8 @@ export function startTelemetry(d: Deps) {
       const row = await load();
       const last = row?.last_at ? { at: row.last_at.toISOString(), ok: row.last_ok === true } : null;
       if ("off" in g) return { on: false, off_reason: g.off, last, preview: null };
-      // Before the first pass (or after a clone) the page shows what that pass will send, from the cursor it will make.
-      const cur = row?.install_id === g.host.install_id ? row : await initial(d.store.pool, g.host);
-      const n = await next(cur, g.host, true);
+      // The same cursor the next pass will send from (before the first pass, after a clone or a server opt-out), never written.
+      const n = await next((await plan(d.store.pool, g.host, row)).row, g.host, true);
       const preview = n.events.length ? (chunk(n.events, envelope(g.host), new Date(now()))[0] ?? null) : null;
       return { on: true, off_reason: null, last, preview };
     },

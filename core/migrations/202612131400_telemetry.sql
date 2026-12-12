@@ -14,5 +14,7 @@ create table core.telemetry (
   last_at timestamptz,
   last_ok boolean,
   -- The updater's last consent boundary this cursor was moved past (`TelemetryHost.since`).
-  host_since timestamptz
+  host_since timestamptz,
+  -- The last consent boundary of any kind: nothing before it is sent, nor measured (an outage's start, for its recovery time).
+  cut_at timestamptz
 );

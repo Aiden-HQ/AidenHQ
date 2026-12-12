@@ -243,8 +243,12 @@ export function productTelemetry(d: TelemetryDeps) {
     }
     if (envOff(d.env)) id = { ...id, env_off: true };
     else if (envOn(d.env)) id = { ...id, env_off: false };
-    // The server's own opt-out turned on or off: what waits goes, and nothing from before this moment is ever sent.
-    if (was && was.env_off !== id.env_off) goOff(j);
+    // The server's own opt-out turned on or off: what waits goes, and nothing from before this moment is ever sent. The boundary is
+    // durable before the identity says on, so no reader (an unlocked /status, a crash between the writes) sees on with the old one.
+    if (was && was.env_off !== id.env_off) {
+      goOff(j);
+      save(jPath, j);
+    }
     const kind = d.env.AIDENHQ_HOST_KIND?.trim();
     if (kind) id = { ...id, host_kind: kind === "mac-vm" ? "mac-vm" : "server" };
     if (JSON.stringify(id) !== JSON.stringify(was)) save(idPath, id);
