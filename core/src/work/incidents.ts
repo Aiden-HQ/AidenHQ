@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { clip } from "@aidenhq/core-sdk";
 import { recordNotice } from "../events/index.ts";
-import { AgentId, TaskId, UserId, type WorkspaceId } from "../kinds/index.ts";
+import { AgentId, TaskId, UserId, type WorkspaceId, OPEN_TASK } from "../kinds/index.ts";
 import type { Tx } from "../store/index.ts";
 import { close, createTask, notice, type W, type WorkDeps } from "./tasks.ts";
 
@@ -61,7 +61,7 @@ async function lock(w: W, producer: string, cause: string) {
 async function openTask(w: W, producer: string, cause: string): Promise<{ id: TaskId; record: Rec } | undefined> {
   const { rows } = await w.tx.query(
     `select t.id, fx.result from core.task_markers m
-     join core.tasks t on t.workspace_id = m.workspace_id and t.id = m.task_id and t.status in ('open', 'waiting_owner')
+     join core.tasks t on t.workspace_id = m.workspace_id and t.id = m.task_id and ${OPEN_TASK("t")}
      join core.effects fx on fx.workspace_id = t.workspace_id and fx.effect_key = 'incident-task:' || t.id::text
      where m.workspace_id = $1 and m.marker = $2 and fx.result->>'producer' = $3 and fx.result->>'cause' = $4
      order by t.created_at desc limit 1 for no key update of t`,
@@ -168,7 +168,7 @@ export async function rekeyIncident(w: W, producer: string, from: string, to: st
 export async function openIncidents(w: Pick<W, "tx" | "ws">, producer: string): Promise<OpenIncident[]> {
   const { rows } = await w.tx.query(
     `select fx.result, t.created_at from core.task_markers m
-     join core.tasks t on t.workspace_id = m.workspace_id and t.id = m.task_id and t.status in ('open', 'waiting_owner')
+     join core.tasks t on t.workspace_id = m.workspace_id and t.id = m.task_id and ${OPEN_TASK("t")}
      join core.effects fx on fx.workspace_id = t.workspace_id and fx.effect_key = 'incident-task:' || t.id::text
      where m.workspace_id = $1 and m.marker = $2 and fx.result->>'producer' = $3
      order by t.created_at`,

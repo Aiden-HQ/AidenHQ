@@ -3,7 +3,7 @@ import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import { OnlyIf, toolsOf, type AgentDecl, type Manifest } from "@aidenhq/core-sdk";
 import { z } from "zod";
-import { AgentId, errText, type WorkspaceId } from "../kinds/index.ts";
+import { AgentId, errText, type WorkspaceId, OPEN_TASK } from "../kinds/index.ts";
 import { AgentModels } from "../models/index.ts";
 import { applies } from "../kinds/index.ts";
 import { loadSkills, type SkillIndex } from "./skills.ts";
@@ -329,7 +329,7 @@ async function narrowOpen(c: Load, schedule: string, tools: string[], whole = fa
   if (!c.settled) return;
   await c.tx.query(
     `update core.tasks t set tools = case when $4::boolean then $3::text[] else array(select x from unnest(coalesce(t.tools, $3::text[])) x where x = any($3::text[])) end
-      where t.workspace_id = $1 and t.status in ('open', 'waiting_owner') and t.created_by->>'kind' = 'schedule'
+      where t.workspace_id = $1 and ${OPEN_TASK("t")} and t.created_by->>'kind' = 'schedule'
         and (t.created_by->>'schedule' = $2::text
           or t.id in (select s.task_id from core.subscriptions s where s.workspace_id = $1 and s.schedule_id = $2::uuid and s.task_id is not null))`,
     [c.ws, schedule, tools, whole],

@@ -3,7 +3,7 @@ import { NEVER_RUNS, nextSlot } from "../schedule/index.ts";
 import { z } from "zod";
 import { claimEffect, claimOnce, recordEffect, type Engine } from "../engine/index.ts";
 import { append, lockHead, NOTICE_EVENT, recordNotice } from "../events/index.ts";
-import { Actor as ActorSchema, AgentId, Authority, maskOwnerText, refuse, stripHidden, TaskId, UserId, WorkspaceId, WriteId, type Actor, type AttemptRef, type Input, type Refusal } from "../kinds/index.ts";
+import { Actor as ActorSchema, AgentId, Authority, maskOwnerText, refuse, stripHidden, TaskId, UserId, WorkspaceId, WriteId, type Actor, type AttemptRef, type Input, type Refusal, ELIGIBLE_SQL, OPEN_TASK, SLOTS } from "../kinds/index.ts";
 import { authorityOf, isOwnerPrincipal, lowest, scopeOf } from "../policy/index.ts";
 import { taskTitle } from "../text/index.ts";
 import type { Tx } from "../store/index.ts";
@@ -102,11 +102,9 @@ async function loadPending(w: W, agent: AgentId, task: TaskId): Promise<PendingS
   // run parked on a reply, decision, delivery or timer is sleeping and holds none, as a waiting job held none before.
   // Every spawn transition holds the event head (above), so this count and the spawn it allows are serialised.
   const cap = await w.tx.query(
-    `select (select count(*) from core.pending p join core.engine_runs r on r.run = p.live_run
-             where p.workspace_id = $1 and p.agent_id = $2 and p.task_id <> $3 and r.holds_slot)
-            >= (select max_parallel from core.agents where workspace_id = $1 and id = $2) as at_cap,
+    `select (select ${SLOTS("g", "q.task_id <> $3")} >= g.max_parallel from core.agents g where g.workspace_id = $1 and g.id = $2) as at_cap,
            not coalesce((select enabled from core.agents where workspace_id = $1 and id = $2), false) as agent_off,
-           not exists (select 1 from core.tasks where workspace_id = $1 and id = $3 and assignee_agent_id = $2 and status not in ('done', 'cancelled')) as target_gone`,
+           not exists (select 1 from core.tasks where workspace_id = $1 and id = $3 and assignee_agent_id = $2 and ${OPEN_TASK()}) as target_gone`,
     [w.ws, agent, task],
   );
   const r = PendingRow.parse({ ...locked.rows[0], ...held.rows[0], ...cap.rows[0] });
@@ -154,7 +152,7 @@ export async function applyPending(w: W, row: { agent: AgentId; task: TaskId }, 
     const now = w.now();
     const { rows } = await w.tx.query(
       `select task_id from core.pending where workspace_id = $1 and agent_id = $2 and task_id <> $3
-         and live_run is null and revision > acked and due_at <= $4 and (failed_rev is null or revision > failed_rev)
+         and ${ELIGIBLE_SQL(undefined, "$4")}
        order by due_at, task_id limit 1`,
       [w.ws, agent, task, now],
     );
@@ -325,7 +323,7 @@ async function applyTaskEffect(w: W, task: TaskId, fx: TaskEffect, actor?: Actor
       // Lock the part before reading it: a close or reassignment that ran first has retired its pending row, so this
       // transaction sees the new state and makes a fresh part instead of enqueuing into a retired one.
       const found = await w.tx.query(
-        "select id from core.tasks where workspace_id = $1 and parent_id = $2 and assignee_agent_id = $3 and status not in ('done', 'cancelled') order by number limit 1 for no key update",
+        `select id from core.tasks where workspace_id = $1 and parent_id = $2 and assignee_agent_id = $3 and ${OPEN_TASK()} order by number limit 1 for no key update`,
         [w.ws, task, fx.agent],
       );
       const part = TaskId.optional().parse(found.rows[0]?.id)
@@ -752,7 +750,7 @@ export async function createTask(
  */
 export async function ownerWaitStarts(w: Pick<W, "tx" | "ws">, task: TaskId): Promise<void> {
   const { rows } = await w.tx.query(
-    `select t.number, t.title from core.tasks t where t.workspace_id = $1 and t.id = $2 and t.assignee_user_id is not null and t.status in ('open', 'waiting_owner')
+    `select t.number, t.title from core.tasks t where t.workspace_id = $1 and t.id = $2 and t.assignee_user_id is not null and ${OPEN_TASK("t")}
        and exists (select 1 from core.task_blockers b where b.workspace_id = t.workspace_id and b.blocker_id = t.id)`,
     [w.ws, task],
   );
@@ -768,7 +766,7 @@ export async function ownerWaitStarts(w: Pick<W, "tx" | "ws">, task: TaskId): Pr
 /** SQL over task `t`: nothing is armed to wake it (no reminder, blocker, open child task, subscription or open fact wait). A wait a module holds is not here. */
 export const UNARMED = `not exists (select 1 from core.wakes k where k.workspace_id = t.workspace_id and k.task_id = t.id)
   and not exists (select 1 from core.task_blockers b where b.workspace_id = t.workspace_id and b.task_id = t.id)
-  and not exists (select 1 from core.tasks c where c.workspace_id = t.workspace_id and c.parent_id = t.id and c.status not in ('done', 'cancelled'))
+  and not exists (select 1 from core.tasks c where c.workspace_id = t.workspace_id and c.parent_id = t.id and ${OPEN_TASK("c")})
   and not exists (select 1 from core.subscriptions s where s.workspace_id = t.workspace_id and s.task_id = t.id)
   and not exists (select 1 from core.fact_waits f where f.workspace_id = t.workspace_id and f.task_id = t.id and f.ended_at is null)`;
 
@@ -813,7 +811,7 @@ export async function comment(w: W, task: TaskId, b: { body: string; by: Actor; 
     // then the number, so waiting for the row after taking either would deadlock with it. A close or reassignment that
     // ran first has retired its pending row, so the effect below sees the new state and makes a fresh part.
     await w.tx.query(
-      "select 1 from core.tasks where workspace_id = $1 and parent_id = $2 and assignee_agent_id = $3 and status not in ('done', 'cancelled') order by number limit 1 for no key update",
+      `select 1 from core.tasks where workspace_id = $1 and parent_id = $2 and assignee_agent_id = $3 and ${OPEN_TASK()} order by number limit 1 for no key update`,
       [w.ws, task, filed.agent],
     );
     await w.tx.query("select pg_advisory_xact_lock(hashtext('core.tasks.number:' || $1))", [w.ws]);
@@ -1312,7 +1310,7 @@ export async function stopRecurring(w: W, task: TaskId, by: Actor): Promise<bool
 export async function filed(w: Pick<W, "tx" | "ws">, d: { key: string; closed: boolean; filer?: string }): Promise<{ id: TaskId; number: number; status: string } | undefined> {
   const { rows } = await w.tx.query(
     `select t.id, t.number, t.status from core.task_markers m join core.tasks t on t.workspace_id = m.workspace_id and t.id = m.task_id
-     where m.workspace_id = $1 and m.marker = $2 and m.filer is not null and ($4::text is null or m.filer = $4) and ($3::boolean or t.status not in ('done', 'cancelled'))
+     where m.workspace_id = $1 and m.marker = $2 and m.filer is not null and ($4::text is null or m.filer = $4) and ($3::boolean or ${OPEN_TASK("t")})
      order by t.number desc limit 1`,
     [w.ws, d.key, d.closed, d.filer ?? null],
   );
@@ -1374,7 +1372,7 @@ export async function priorFiling(w: W, d: { marker: string; related: string[]; 
   const marker = filingKey(d.marker);
   const { rows } = await w.tx.query(
     `select t.id, t.number, t.status, t.created_by, m.marker from core.task_markers m join core.tasks t on t.workspace_id = m.workspace_id and t.id = m.task_id
-     where m.workspace_id = $1 and m.marker = any($2) and ($3::boolean or t.status not in ('done', 'cancelled'))
+     where m.workspace_id = $1 and m.marker = any($2) and ($3::boolean or ${OPEN_TASK("t")})
      order by (m.marker = $4) desc, t.number desc limit 1`,
     [w.ws, [marker, ...d.related.map(filingKey)], d.closed, marker],
   );

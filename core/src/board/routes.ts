@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { AgentId, RECORD_DAYS, refuse, TaskId, type Actor, type Refusal, type UserId, type WorkspaceId } from "../kinds/index.ts";
+import { AgentId, RECORD_DAYS, refuse, TaskId, type Actor, type Refusal, type UserId, type WorkspaceId, FAILED } from "../kinds/index.ts";
 import type { Tx } from "../store/index.ts";
 import { scheduleProblem } from "../settings/index.ts";
 import { facts } from "../memory/index.ts";

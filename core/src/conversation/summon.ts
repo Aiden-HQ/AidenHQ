@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { handler, isEngineControl, type Engine, type StepCtx } from "../engine/index.ts";
 import { append, read, type Logged } from "../events/index.ts";
-import { AgentId, TaskId, WorkspaceId, type Actor } from "../kinds/index.ts";
+import { AgentId, TaskId, WorkspaceId, type Actor, OPEN_TASK } from "../kinds/index.ts";
 import type { LoadedSource, SourceCalls, Summon } from "../sources/index.ts";
 import { workspaces, type Store, type Tx } from "../store/index.ts";
 import { authorityFor, comment, conversationChat, conversationKey, createTask, eventConversation, type Conversation, type ReplyTarget, type W, type WorkDeps } from "../work/index.ts";
@@ -375,7 +375,7 @@ async function echoed(d: RouterDeps, tx: Tx, ws: WorkspaceId, connection: string
 async function openClaims(tx: Tx, ws: WorkspaceId, connection: string, keys: string[], loose: string[]) {
   const { rows } = await tx.query(
     `select c.id, c.agent_id, c.state, c.message, c.conversation, c.task_id,
-            coalesce(t.status in ('open', 'waiting_owner') and t.assignee_agent_id = c.agent_id, false) as task_open,
+            coalesce(${OPEN_TASK("t")} and t.assignee_agent_id = c.agent_id, false) as task_open,
             coalesce((select array_agg(e.body->>'id') filter (where e.body->>'id' is not null)
                       from events.log e where e.workspace_id = c.workspace_id and e.position = any(c.events)), '{}') as lines
      from core.summon_claims c left join core.tasks t on t.workspace_id = c.workspace_id and t.id = c.task_id
@@ -611,7 +611,7 @@ async function file(d: RouterDeps, w: W, id: string, c: Claim, reacted: boolean)
   const reuse = await tx.query(
     `select t.id from core.summon_claims p join core.tasks t on t.workspace_id = p.workspace_id and t.id = p.task_id
      where p.workspace_id = $1 and p.connection = $2 and p.conversation = $3 and p.agent_id = $4 and p.id <> $5
-       and t.assignee_agent_id = $4 and t.status in ('open', 'waiting_owner') order by p.opened_at desc limit 1`,
+       and t.assignee_agent_id = $4 and ${OPEN_TASK("t")} order by p.opened_at desc limit 1`,
     [ws, c.connection, c.conversation, c.agent_id, id],
   );
   // Every line's input is due together, after the debounce, so the assignee's first attempt holds them all.
