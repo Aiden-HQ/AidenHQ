@@ -6,6 +6,7 @@
 // ships it. Anything else is `other` or `custom`.
 import { z } from "zod";
 import { type WorkspaceId } from "../kinds/index.ts";
+import { KERNEL_DIGEST } from "../modhost/index.ts";
 import { MS_BUCKETS, ModelOutcome, ModelProvider, RunEndCode, STEP_BUCKETS, S_BUCKETS, ToolFailure, eventId, wireName } from "../kinds/telemetry.ts";
 import type { Tx } from "../store/index.ts";
 
@@ -22,7 +23,7 @@ const MAX_SECONDS = 86_400 * 366;
 
 const floorHour = (ms: number) => Math.floor(ms / HOUR_MS) * HOUR_MS;
 /** The end of the hours that may be sent now (exclusive). */
-export const closedThrough = (now: number): Date => new Date(floorHour(now - SETTLE_MS));
+const closedThrough = (now: number): Date => new Date(floorHour(now - SETTLE_MS));
 /** The first hour a consent boundary at `at` leaves sendable: the hour it fell in overlaps the off period, so it is skipped. */
 export const hourAfter = (at: Date): Date => new Date(floorHour(at.getTime()) + HOUR_MS);
 
@@ -79,11 +80,8 @@ async function roles(db: Db, ws: WorkspaceId, n: Names): Promise<(agent: unknown
 
 type Stamp = (at: Date) => { release?: string };
 type Window = { ws: WorkspaceId; installId: string; from: Date; to: Date; cut: Date | null; names: Names; stamp: Stamp };
-/**
- * An hourly event's id: its kind, hour and the raw grouping it counts (salted with the workspace id, which never leaves the box),
- * so a retry re-sends the same id however a catalog or a module's tier changed meanwhile; the receiver keeps the latest.
- */
-const hourlyId = (w: Window, kind: string, hour: Date, raw: unknown[]) => eventId([kind, w.installId, w.ws, hour.toISOString(), JSON.stringify(raw)]);
+/** An hourly event's id: its kind, hour and dimensions (a retry resends the page as first built, so the same ids). */
+const hourlyId = (w: Window, kind: string, hour: Date, dims: Record<string, unknown>) => eventId([kind, w.installId, hour.toISOString(), JSON.stringify(dims)]);
 
 async function runs(db: Db, w: Window, role: (a: unknown) => string, model: Awaited<ReturnType<typeof catalogs>>): Promise<unknown[]> {
   // One row per ended run: its latest session box and how many model calls it made (both by indexed lookups). A run that began
@@ -92,7 +90,7 @@ async function runs(db: Db, w: Window, role: (a: unknown) => string, model: Awai
     db,
     `select date_trunc('hour', a.ended_at, 'UTC') as hour, a.agent_id, a.state, a.outcome->>'kind' as kind, a.outcome->>'code' as code,
             extract(epoch from a.ended_at - a.started_at)::float8 as dur,
-            (select count(*) from core.spend s where s.workspace_id = a.workspace_id and s.attempt_id = a.id and s.parent_id is not null) as steps,
+            (select count(*) from core.spend s where s.workspace_id = a.workspace_id and s.attempt_id = a.id and s.outcome is not null) as steps,
             b.harness, b.provider, b.model
        from core.attempts a
        left join lateral (select x.spec->>'harness' as harness, x.provider, x.spec->>'model' as model from core.sandboxes x
@@ -100,7 +98,7 @@ async function runs(db: Db, w: Window, role: (a: unknown) => string, model: Awai
       where a.workspace_id = $1 and a.ended_at >= $2 and a.ended_at < $3 and ($4::timestamptz is null or a.started_at >= $4)`,
     [w.ws, w.from, w.to, w.cut],
   );
-  type G = { hour: Date; raw: unknown[]; dims: Record<string, unknown>; durs: number[]; steps: number[] };
+  type G = { hour: Date; dims: Record<string, unknown>; durs: number[]; steps: number[] };
   const groups = new Map<string, G>();
   for (const r of rows) {
     const hour = z.date().parse(r.hour);
@@ -108,16 +106,15 @@ async function runs(db: Db, w: Window, role: (a: unknown) => string, model: Awai
     const harness = r.harness === "codex" || r.harness === "claude" ? r.harness : "none";
     const m = harness === "none" ? { provider: null, model: null } : model(r.provider === null ? null : String(r.provider), r.model === null ? null : String(r.model));
     const dims = { agent: role(r.agent_id), harness, provider: m.provider, model: m.model, end };
-    const raw = [r.agent_id, r.harness, r.provider, r.model, r.state, r.code ?? r.kind];
-    const k = JSON.stringify([hour.toISOString(), raw]);
-    const fresh: G = { hour, raw, dims, durs: [], steps: [] };
+    const k = JSON.stringify([hour.toISOString(), dims]);
+    const fresh: G = { hour, dims, durs: [], steps: [] };
     const g = groups.get(k) ?? fresh;
     g.durs.push(Math.min(MAX_SECONDS, Math.max(0, num(r.dur))));
     g.steps.push(num(r.steps));
     groups.set(k, g);
   }
   return [...groups.values()].map((g) => ({
-    id: hourlyId(w, "run.hourly", g.hour, g.raw),
+    id: hourlyId(w, "run.hourly", g.hour, g.dims),
     at: new Date(g.hour.getTime() + HOUR_MS).toISOString(),
     ...w.stamp(g.hour),
     kind: "run.hourly",
@@ -141,19 +138,19 @@ async function models(db: Db, w: Window, role: (a: unknown) => string, model: Aw
        left join core.attempts a on a.workspace_id = s.workspace_id and a.id = s.attempt_id
        left join core.sandboxes b on b.workspace_id = s.workspace_id and b.envelope = s.parent_id
       where s.workspace_id = $1 and s.at >= $2 and s.at < $3 and s.outcome is not null and s.status <> 'reserved'
+        and ($4::timestamptz is null or a.started_at is null or a.started_at >= $4)
       group by 1, 2, 3, 4, 5, 6`,
-    [w.ws, w.from, w.to],
+    [w.ws, w.from, w.to, w.cut],
   );
-  type G = { hour: Date; raw: unknown[]; dims: Record<string, unknown>; calls: number; lat: number[]; ft: number[]; tin: number; tcached: number; tout: number; usd: number };
+  type G = { hour: Date; dims: Record<string, unknown>; calls: number; lat: number[]; ft: number[]; tin: number; tcached: number; tout: number; usd: number };
   const groups = new Map<string, G>();
   for (const r of rows) {
     const hour = z.date().parse(r.hour);
     const m = model(r.provider === null ? null : String(r.provider), r.model === null ? null : String(r.model));
     const status = z.number().int().min(100).max(599).nullable().catch(null).parse(r.http_status);
     const dims = { agent: role(r.agent_id), provider: m.provider, model: m.model, outcome: ModelOutcome.catch("other").parse(r.outcome), http_status: status };
-    const raw = [r.agent_id, r.provider, r.model, r.outcome, r.http_status];
-    const k = JSON.stringify([hour.toISOString(), raw]);
-    const fresh: G = { hour, raw, dims, calls: 0, lat: [], ft: [], tin: 0, tcached: 0, tout: 0, usd: 0 };
+    const k = JSON.stringify([hour.toISOString(), dims]);
+    const fresh: G = { hour, dims, calls: 0, lat: [], ft: [], tin: 0, tcached: 0, tout: 0, usd: 0 };
     const g = groups.get(k) ?? fresh;
     g.calls += num(r.calls);
     g.lat.push(...ints(r.lat));
@@ -165,7 +162,7 @@ async function models(db: Db, w: Window, role: (a: unknown) => string, model: Aw
     groups.set(k, g);
   }
   return [...groups.values()].map((g) => ({
-    id: hourlyId(w, "model.hourly", g.hour, g.raw),
+    id: hourlyId(w, "model.hourly", g.hour, g.dims),
     at: new Date(g.hour.getTime() + HOUR_MS).toISOString(),
     ...w.stamp(g.hour),
     kind: "model.hourly",
@@ -195,15 +192,14 @@ async function tools(db: Db, w: Window): Promise<unknown[]> {
       group by 1, 2, 3, 4, 5`,
     [w.ws, w.from, w.to],
   );
-  type G = { hour: Date; raw: unknown[]; dims: { connection: string; access: string }; calls: number; failed: number; failures: Record<string, number>; ms: number[] };
+  type G = { hour: Date; dims: { connection: string; access: string }; calls: number; failed: number; failures: Record<string, number>; ms: number[] };
   const groups = new Map<string, G>();
   for (const r of rows) {
     const hour = z.date().parse(r.hour);
     const connection = r.connection === null ? "none" : r.connection === CORE && r.module === null ? CORE : r.module === null ? "custom" : w.names.connection(String(r.module), String(r.connection));
     const dims = { connection, access: r.access === "read" || r.access === "write" || r.access === "destructive" ? String(r.access) : "unknown" };
-    const raw = [r.connection, r.access];
-    const k = JSON.stringify([hour.toISOString(), raw]);
-    const fresh: G = { hour, raw, dims, calls: 0, failed: 0, failures: {}, ms: [] };
+    const k = JSON.stringify([hour.toISOString(), dims]);
+    const fresh: G = { hour, dims, calls: 0, failed: 0, failures: {}, ms: [] };
     const g = groups.get(k) ?? fresh;
     g.calls += num(r.calls);
     // Every error counts as failed; its class only where the call recorded one (a call from before they were recorded has none).
@@ -216,7 +212,7 @@ async function tools(db: Db, w: Window): Promise<unknown[]> {
     groups.set(k, g);
   }
   return [...groups.values()].map((g) => ({
-    id: hourlyId(w, "tool.hourly", g.hour, g.raw),
+    id: hourlyId(w, "tool.hourly", g.hour, g.dims),
     at: new Date(g.hour.getTime() + HOUR_MS).toISOString(),
     ...w.stamp(g.hour),
     kind: "tool.hourly",
@@ -242,14 +238,15 @@ export async function recordMilestones(db: Db, ws: WorkspaceId, now: Date): Prom
        -- A connection's own row keeps only its latest connect; the log keeps one that went again since the last pass.
        ('first_connection', least(
          (select min(c.connected_at) from core.connections c where c.workspace_id = $1 and c.transport->>'kind' <> 'kernel'),
-         (select min(l.at) from events.log l join core.connections c on c.workspace_id = l.workspace_id and c.name = l.body->>'connection'
+         (select min(l.at) from events.log l
            where l.workspace_id = $1 and l.at >= $2::timestamptz - interval '1 day' and l.kind = 'connection.status' and l.source = 'connections'
-             and l.body->>'status' = 'connected' and c.transport->>'kind' <> 'kernel'))),
+             and l.body->>'status' = 'connected'
+             and not exists (select 1 from core.modules k where k.workspace_id = l.workspace_id and k.name = l.body->>'module' and k.digest = $3)))),
        ('first_run', (select min(a.ended_at) from core.attempts a where a.workspace_id = $1 and a.state = 'done'))
      ) as m(name, at)
      where m.at is not null and (select count(*) from core.milestones where workspace_id = $1) < 4
      on conflict do nothing`,
-    [ws, now],
+    [ws, now, KERNEL_DIGEST],
   );
 }
 
@@ -279,7 +276,7 @@ export async function hourly(db: Db, o: { ws: WorkspaceId; installId: string; th
   const from = [o.through, o.cut && hourAfter(o.cut)].reduce<Date>((a, b) => (b && b > a ? b : a), earliest);
   if (from >= to) return { events: [], through: o.through };
   // A milestone is a moment, not an hour's total: one recorded after the boundary in the hour the boundary skipped still goes.
-  const milestonesFrom = o.cut && o.through && o.through.getTime() === hourAfter(o.cut).getTime() && o.cut > earliest ? o.cut : from;
+  const milestonesFrom = o.cut && (o.through === null || o.through.getTime() === hourAfter(o.cut).getTime()) ? (o.cut > earliest ? o.cut : earliest) : from;
   const w: Window = { ws: o.ws, installId: o.installId, from, to, cut: o.cut, names: o.names, stamp: o.stamp };
   const role = await roles(db, o.ws, o.names);
   const model = await catalogs(db, o.ws);

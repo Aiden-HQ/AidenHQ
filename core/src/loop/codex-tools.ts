@@ -230,7 +230,10 @@ export function codexCalls(d: CodexCallsDeps): AgentCalls {
         const signal = "answer" in tail ? (tail.miss === undefined ? undefined : { query: tail.miss }) : { connection: tail.call.connection, tool: tail.call.tool, found: false };
         if (signal) await store.tx((tx) => tailSignal(tx, caller.ws, got.a.agent, signalStep, signal));
         const failure = "answer" in tail ? tail.answer.failure : "unknown_tool";
-        await tally(caller, call, out, { tool: asked, args: askedArgs, ...(step ? { step } : {}), ...(out.isError && failure ? { failure } : {}) });
+        // Recorded as the offered tail tool it is (the core's find, schema or call), whatever it named.
+        const own = got.tools.find((t) => t.name === asked);
+        const as = own ? { connection: own.connection, tool: own.tool, access: own.access } : { tool: asked };
+        await tally(caller, call, out, { ...as, args: askedArgs, ...(step ? { step } : {}), ...(out.isError && failure ? { failure } : {}) });
         return { text: out.text, isError: out.isError };
       }
       if (tail) {
