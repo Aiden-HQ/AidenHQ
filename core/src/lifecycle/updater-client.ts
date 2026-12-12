@@ -9,6 +9,7 @@ import type { FleetHost } from "../runtime/index.ts";
 import type { NextRelease } from "./module-compat.ts";
 import { reviewUpdate, type OwnerNotice, type RefusedUpdate, type Refusals, type UpdateReviewer } from "./review.ts";
 import { compareCore, log } from "../kinds/index.ts";
+import { TelemetryHost } from "../kinds/telemetry.ts";
 
 const Available = z.object({ release: z.string(), kernel: z.string(), manifest_sha256: z.string(), upgrade: z.enum(["auto", "manual"]), notes: z.array(z.string()), manifest: z.record(z.string(), z.unknown()) });
 // With `cause` and `episode` an entry is the fleet's incident (raised, or `resolved` on the recovery the updater saw); without, the owner's notice.
@@ -36,6 +37,9 @@ const UpdaterStatus = z.object({
   alerts: z.array(Alert),
   // What this updater supports beyond the base contract; absent from an older one.
   capabilities: z.array(z.string()).default([]),
+  // Product telemetry's install id, the server's opt-out and host facts (lifecycle/telemetry.ts); a shape this kernel can't read is
+  // none, never a status that fails to parse.
+  telemetry: TelemetryHost.nullable().catch(null).default(null),
 });
 type UpdaterStatus = z.infer<typeof UpdaterStatus>;
 

@@ -51,11 +51,14 @@ export type InstallDeps = {
   sshTunnel(): Promise<string>;
   /** Where a failed install appends the step's untruncated output (default INSTALL_LOG); tests point it at a temp dir. */
   logFile?: string;
+  /** Product telemetry (telemetry.ts): the identity and the installer's opt-out recorded first, and a failure no settled run reports. */
+  telemetry?: { ensure(): Promise<void>; installFailed(o: { from: string | null; to: string; started: string }): Promise<void> };
 };
 
 const STEPS = ["host packages", "directories and keys", "release", "route", "setup link"];
-/** The step install() is in, so a failure names it: a step from STEPS, or the work before the first or outside them. */
-type Track = { enter(n: number): void; at(label: string): void; name(): string };
+/** The step install() is in, so a failure names it: a step from STEPS, or the work before the first or outside them. `target`:
+ *  the release this install is taking and what ran before, until a run settles (its outcome is then the settled run's). */
+type Track = { enter(n: number): void; at(label: string): void; name(): string; target: { to: string; from: string | null } | null };
 /** The work before the first step: the release is fetched and verified, then the host is inspected. */
 const BEFORE = "fetching the release";
 const progress = (say: InstallDeps["say"], n: number) => say(`AIDENHQ_PROGRESS=${n + 1}/${STEPS.length} ${Math.round(((n + 1) / STEPS.length) * 100)}% ${STEPS[n]}`);
@@ -114,7 +117,9 @@ export async function install(d: InstallDeps, f: InstallFlags): Promise<number> 
       step = label;
     },
     name: () => step,
+    target: null,
   };
+  const started = new Date().toISOString();
   try {
     return await installSteps(d, f, track);
   } catch (e) {
@@ -123,6 +128,9 @@ export async function install(d: InstallDeps, f: InstallFlags): Promise<number> 
       return 1;
     }
     if (e instanceof Restart || e instanceof SelfUpdated) throw e;
+    // A failure no settled run reports (packages, the bootstrap, a resume cut short): told once, as this install's own outcome.
+    const t = track.target;
+    if (t) await d.telemetry?.installFailed({ ...t, started }).catch((x: unknown) => console.error("updater: journaling the failed install failed:", errText(x)));
     const path = d.logFile ?? INSTALL_LOG;
     const logged = appendInstallLog(`${new Date().toISOString()} ${step}: ${failureDetail(e)}`, path);
     const where = logged === null ? path : `${path} (could not write it: ${logged})`;
@@ -156,6 +164,9 @@ async function installSteps(d: InstallDeps, f: InstallFlags, track: Track): Prom
   }
   const before = await d.store.read();
   const fresh = before === null;
+  // Before the service can start and send: an opt-out in the installer's environment is recorded first.
+  await d.telemetry?.ensure().catch((e: unknown) => console.error("updater: recording the telemetry identity failed:", errText(e)));
+  track.target = { to: manifest.release, from: before ? (runningOf(before)?.release ?? null) : null };
 
   track.enter(0);
   if (fresh) await d.daemon(await d.setup.packages());
@@ -185,6 +196,7 @@ async function installSteps(d: InstallDeps, f: InstallFlags, track: Track): Prom
     let end: UpdaterState;
     try {
       end = await runUpgrade(host, d.store, manifest, { origin: "install", manifestSha256: sha256, force: same });
+      track.target = null;
     } catch (e) {
       if (e instanceof Refused) {
         d.say(`install refused: ${e.message}`);
@@ -204,6 +216,8 @@ async function installSteps(d: InstallDeps, f: InstallFlags, track: Track): Prom
       return 1;
     }
   }
+  // Settled or already running: what fails after this is no update outcome.
+  track.target = null;
   await d.setup.unit(true);
 
   track.enter(3);

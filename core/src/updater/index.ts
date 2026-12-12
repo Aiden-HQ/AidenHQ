@@ -1,6 +1,7 @@
 // aidenhq-updater: the host program outside the kernel that verifies releases and runs each upgrade as a locked, resumable
 // state machine (plan p7 Tasks 2-6). It imports only zod and core/src/kinds (`updater-standalone`).
 export { CoreManifest, untrustedImage, FORMAT, Retries, UpdaterState, compareCore, runningOf, retryAfter, settled } from "./decide.ts";
+export { InFlight } from "./decide.ts"; // test seam: the telemetry contract's in-flight phases are pinned equal to the updater's
 export { Refused } from "./manifest.ts";
 export { Restart, archKey, repair, resume, runUpgrade, type Host } from "./run.ts";
 export { Alert, Busy, STATE_DIR, fileStore, withLock, type Incident, type StateStore } from "./state.ts";

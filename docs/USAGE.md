@@ -89,7 +89,7 @@ OAuth sign-in is the supported path. When the sign-in expires, the banner return
 
 Every agent of an official or local module posts with one tool, `slack_live.post`, which it holds by default. A
 third-party module's agent never holds it: its writes stay on its own module's connections. The instance's Slack bot posts where Slack lets it, under the agent's name; where Slack turns the bot away (a
-private channel or group DM it isn't in, a DM it can't open, or no bot connected), your own account posts the same words.
+private channel or group DM it isn't in, a DM it can't open, a bot token Slack says is dead (revoked, expired or invalid, or the app uninstalled), or no bot connected), your own account posts the same words.
 Every post is signed as the agent in code and read by the AI reviewer, and none pages @channel or @here. A post refused by
 the reviewer, held for you, or with an unknown delivery is never sent again from your account.
 

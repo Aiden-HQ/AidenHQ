@@ -11,6 +11,8 @@ import { join } from "node:path";
 // A short name: a module worker's socket path sits below it, and a Unix socket path has about 104 bytes.
 const scratch = mkdtempSync(join(tmpdir(), "t"));
 process.env["TMPDIR"] = scratch;
+// No test ever sends product telemetry: a telemetry test passes its own environment and fetch.
+process.env["AIDENHQ_TELEMETRY"] = "off";
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 
 // Better Auth hashes every password with scrypt (N=16384, r=16: 60-90 ms a check, and a sign-up/enrol/sign-in flow makes five or six),

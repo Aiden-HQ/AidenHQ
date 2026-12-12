@@ -25,6 +25,22 @@ type Pending = z.infer<typeof Pending>;
  * and settles each: `applied`, `superseded` when newer revisions changed all its host subjects first, or `failed`, whose
  * undo is appended only while the revision is still current. With no updater the revisions stay pending.
  */
+/**
+ * Product telemetry consent: the owner's latest saved word on the `telemetry` setting, whatever became of its host apply, and
+ * when it was said (`cut`, an ISO time: the updater takes a change only when it is newer than the one it holds). A failed
+ * settings apply never rolls it back (`failed` leaves it out), and the rollbacks it made before are not the owner's word.
+ */
+export async function telemetryConsent(db: Pick<Tx, "query">, ws: WorkspaceId): Promise<{ on: boolean; cut: string | null }> {
+  const { rows } = await db.query(
+    `select v.at, c.after from core.revision_changes c join core.revisions v on v.workspace_id = c.workspace_id and v.id = c.revision_id
+      where c.workspace_id = $1 and c.subject_key = 'setting:telemetry' and not (v.via = 'updater' and v.undoes is not null) order by v.at desc, v.seq desc limit 1`,
+    [ws],
+  );
+  const r = rows[0];
+  // No change saved: the declared default (on). A reset journals no value: the default again.
+  return { on: r?.after !== "off", cut: r?.at instanceof Date ? r.at.toISOString() : null };
+}
+
 export function startHostApply(store: Store, ports: SettingsPorts, updater: UpdaterClient | undefined, o: { pollMs?: number; now?: () => Date; startup?: boolean } = {}) {
   const now = o.now ?? (() => new Date());
   let closed = false;
@@ -130,7 +146,10 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
     const loaded = new Set(ports.modules(ws).map((m) => m.name));
     const hold = (await tx.query("select name from core.modules where workspace_id = $1 and enabled and digest <> $2 order by name", [ws, KERNEL_DIGEST])).rows.map((r) => String(r.name)).filter((n) => !loaded.has(n));
     const opt = (k: string) => (out[k] === null || out[k] === undefined ? {} : { [k]: out[k] });
-    return HostConfig.parse({ revision: r.id, auto_update: out.auto_update ?? null, timezone: out.timezone ?? null, exposure: out.exposure === "cloudflare" ? null : (out.exposure ?? null), ...opt("app_front"), ...opt("deadman_url"), ...(caps.has("telemetry") ? { telemetry: out.telemetry !== "off" } : {}), foreign_enabled: foreign, module_door: moduleDoor, foreign_env: foreignEnv, module_services: services, foreign_hold: hold });
+    // Telemetry consent is the owner's latest saved word, not this revision's: an older revision still waiting to be pushed, or a
+    // failed apply's rollback, never turns it back on.
+    const consent = caps.has("telemetry") ? await telemetryConsent(tx, ws) : undefined;
+    return HostConfig.parse({ revision: r.id, auto_update: out.auto_update ?? null, timezone: out.timezone ?? null, exposure: out.exposure === "cloudflare" ? null : (out.exposure ?? null), ...opt("app_front"), ...opt("deadman_url"), ...(consent ? { telemetry: consent.on, ...(consent.cut ? { telemetry_cut: consent.cut } : {}) } : {}), foreign_enabled: foreign, module_door: moduleDoor, foreign_env: foreignEnv, module_services: services, foreign_hold: hold });
   }
 
   // What the host last ran for a subject: its latest change applied before r, else its value before the first change.
@@ -164,7 +183,8 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
         // first, in the one order every save takes, so no save moves one between this check and the rollback.
         const held = await changesOf(tx, ws, r.id);
         const locks = await lockSubjects(tx, ws, held.map((c) => c.subject));
-        for (const c of held) if (locks.get(c.subject_key)?.rev === c.rev) changes.push({ subject: c.subject, value: await lastApplied(tx, ws, c.subject_key, r.seq), base: c.rev });
+        // Telemetry consent is not host state: a failed apply never undoes the owner's opt-out (or opt-in).
+        for (const c of held) if (c.subject_key !== "setting:telemetry" && locks.get(c.subject_key)?.rev === c.rev) changes.push({ subject: c.subject, value: await lastApplied(tx, ws, c.subject_key, r.seq), base: c.rev });
         const u = changes.length ? await save(tx, ws, { changes, by: { kind: "system" }, authority: r.authority, via: "updater" }, ctxOf(ws, ports, now()), { undoes: r.id }) : undefined;
         current = u !== undefined && !("kind" in u);
       }

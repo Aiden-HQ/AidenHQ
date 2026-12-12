@@ -22,6 +22,8 @@ export const settingsApi = {
   refusedUpdate: () => api("GET /api/settings/updates/refused"),
   /** What runs, what the updater found and its last error (null without an updater). */
   updateStatus: () => api("GET /api/settings/updates/status"),
+  /** Whether product telemetry is sending, why not, its last send and the next batch exactly as it would go (Settings › Privacy). */
+  telemetry: () => api("GET /api/settings/telemetry"),
   /** Update now: the loop checks at once and starts the newest approved release, whatever the hour. */
   updateNow: () => api("POST /api/settings/updates/now"),
   /** Every skill the loaded modules offer, for the every-agent list. */
