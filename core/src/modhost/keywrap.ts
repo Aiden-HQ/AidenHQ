@@ -1,5 +1,5 @@
 // The vault's data key, wrapped (docs/design/master-key.md): by the server key (`master.key`), by a key derived from the owner's
-// password, and by one derived from a recovery code. The kernel wraps; the updater unwraps at restore with no database.
+// password, and by one derived from a recovery code. Only the kernel image runs it: restore's unwrap is its one-shot too.
 import { createCipheriv, createDecipheriv, randomBytes, scrypt } from "node:crypto";
 import { z } from "zod";
 import { recoveryBytes } from "../identity/index.ts";

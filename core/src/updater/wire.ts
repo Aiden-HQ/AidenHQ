@@ -568,7 +568,6 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
   };
   const installDeps = (f: { release?: string; openrouterKey?: string; tailscale?: boolean; tsKeyFile?: string }): InstallDeps => ({
     say,
-    tty: process.stdout.isTTY === true,
     store,
     host,
     manifest: async (release, x) => {

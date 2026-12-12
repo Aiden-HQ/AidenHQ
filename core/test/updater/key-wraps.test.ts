@@ -56,6 +56,8 @@ test("restore's unwrap: the backup's file is copied for the kernel to read, the 
   expect(await w.k.open(backup, "a".repeat(64), "CODE")).toEqual({ kind: "server" });
   expect(await w.k.open(backup, "a".repeat(64), "wrong")).toBeUndefined();
   expect(w.calls.every((c) => !c.argv.join(" ").includes("CODE"))).toBe(true);
+  // It needs no database: a refused restore starts no service.
+  expect(w.calls[0]?.argv).toContain("--no-deps");
   expect(readdirSync(join(w.run, "updater"))).toEqual([]);
   await w.k.server({ kind: "server" });
   expect(w.calls.at(-1)?.argv).toEqual([...COMPOSE, "run", "--rm", "-T", "kernel", "key-wraps", "--server"]);

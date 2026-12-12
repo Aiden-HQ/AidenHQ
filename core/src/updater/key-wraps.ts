@@ -43,10 +43,11 @@ export function keyWraps(exec: Exec, compose: string[], paths: Pick<Paths, "run"
     if (process.getuid?.() === 0) chownSync(file, UID, UID);
     return file;
   };
-  const run = async (args: string[], stdin?: string): Promise<unknown> => {
+  // `deps: false` for the unwrap, which needs no database: a refused restore never starts a service.
+  const run = async (args: string[], stdin?: string, deps = true): Promise<unknown> => {
     const out = kernelFile("key-wraps");
     try {
-      const r = await exec([...compose, "run", "--rm", "-T", "kernel", "key-wraps", ...args, "--out", out], { ...(stdin !== undefined ? { stdin } : {}), timeoutMs: 180_000 });
+      const r = await exec([...compose, "run", "--rm", "-T", ...(deps ? [] : ["--no-deps"]), "kernel", "key-wraps", ...args, "--out", out], { ...(stdin !== undefined ? { stdin } : {}), timeoutMs: 180_000 });
       if (r.code === 2) throw new NoKeyWraps("this release's kernel predates password-opened backups");
       if (r.code !== 0) throw new Error(`aidenhq key-wraps failed (exit ${r.code}): ${r.err.trim().slice(-300)}`);
       return JSON.parse(readFileSync(out, "utf8"));
@@ -59,7 +60,7 @@ export function keyWraps(exec: Exec, compose: string[], paths: Pick<Paths, "run"
     async open(wrapsFile, dump, secret) {
       const copy = kernelFile("wraps", readFileSync(wrapsFile, "utf8"));
       try {
-        return z.object({ wrap: z.unknown().optional() }).parse(await run(["--open", copy, "--dump", dump], secret)).wrap;
+        return z.object({ wrap: z.unknown().optional() }).parse(await run(["--open", copy, "--dump", dump], secret, false)).wrap;
       } finally {
         rmSync(copy, { force: true });
       }

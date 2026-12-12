@@ -1,7 +1,7 @@
 # Master key: one data key, wrapped by the server key and by the owner's password
 
-Status: design, reviewed by Codex Astra (high) before the build (`master-key-review.md`, beside this note), then reconciled
-with OD4b's server wrap for N19c and reviewed again (round 5 there). Built by N19c.
+Status: built by N19c (#4567, #4570). Reviewed by Codex Astra (high) before the build (`master-key-review.md`, beside this
+note), reconciled with OD4b's server wrap and reviewed again (round 5), and the build reviewed against it (round 6).
 
 ## Goal
 
@@ -313,3 +313,9 @@ should-fixes, route 3 now passes only a wrap, never the raw key, and the unwrap 
 updater never holds either key. Not taken: an integrity tag on each stored wrap (a damaged
 row is caught by the GCM tag at restore; database corruption is out of scope); dev builds keep the installed updater, so a
 backup needs an updater from N19 on to carry `key-wraps.json`, and one without it restores with `master.key` (routes 1-2).
+
+**Round 6 (the build).** Astra reviewed the code of #4567 and #4570 against this note. Fixed in #4570: `restore-dump` refuses a
+dump whose record names another master key, before anything stops; `restored()` (which lets the app boxes start) moves past the
+key write, the rollback dump and the file cleanup; the recovery-code routes read the committed sign-in policy; restore's route 2
+requires a canonical key file; the unwrap one-shot runs with `--no-deps`. Answered: a concurrent `backup` replacing the backup
+folder's `current` between restore's checks and its drop is outside normal use (one owner runs both verbs) and predates N19.

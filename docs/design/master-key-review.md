@@ -128,3 +128,31 @@ Reviewed the edit that makes `master.key` the server key and the data key new an
 - Fix “a key that does not fits” at [line 212](docs/design/master-key.md:212).
 
 I found no additional direct raw-key disclosure in the proposed paths after the listed installer removals. This was a static review of the supplied design diff against `origin/main`.
+# Round 6 (N19c build review, gpt-6.3-astra high, 2026-12-12)
+
+Reviewed the code of #4567 (merged) and #4570 against the final note. Outcome in the note's "Review history".
+
+## Verdict
+
+**Revise before merging.** The envelope encryption, transactional re-seal, old-schema rollback compatibility, password binding, K5 transaction, two-export backup protocol and pending recovery-code rotation look sound. I found no direct raw-key disclosure or non-owner/MCP path to the recovery code or wraps.
+
+## Must-fix
+
+1. **Restore still switches generations after verification.** `core/src/updater/verbs.ts:159–175,213` · `core/src/updater/host.ts:1553–1565`. Restore verifies generation A, obtains its key and restores its repositories, then resolves `current` again. A backup refresh can substitute generation B before the database drop. Pass the verified generation and record through the entire restore, including adoption. Round 5’s fix is incomplete.
+
+2. **Manual `restore-dump` still ignores the key fingerprint.** `core/src/updater/verbs.ts:73–85`. A route-1 restore interrupted after replacing `master.key` but before adoption leaves the previous rollback dump paired with the wrong key. Manual restore will drop the database and install an unreadable one. Check `rec.key` against the local key before stopping anything, preserving compatibility with older records lacking a fingerprint.
+
+3. **App writers can restart after an incomplete restore.** `core/src/updater/verbs.ts:216–230` · `core/src/updater/host.ts:774–789`. Route 3 correctly re-wraps before `restored()`, but a failed fresh dump, or route 1’s failed key installation, still triggers app restart. Retrying restore discards intervening writes. Move `restored()` past successful key installation, rollback-dump publication and file cleanup.
+
+## Should-fix
+
+- **Use committed OIDC policy.** `core/src/board/auth-routes.ts:183,192,359`. Recovery eligibility uses the potentially stale settings view. Use `door: "oidc"` on both mutations and recheck committed policy when confirming.
+- **Validate the local key canonically.** `core/src/updater/verbs.ts:193` · `core/src/updater/compose.ts:23`. I verified that removing base64 padding preserves the fingerprint while `readMasterKey` rejects the file. Route 2 can consequently pass preflight and fail after replacement.
+- **Keep unwrap independent of Postgres.** `core/src/updater/key-wraps.ts:49` · `core/src/updater/compose.ts:373`. Use `--no-deps` for `--open` so even a refused restore cannot start a stopped dependency. [Compose run documentation](https://docs.docker.com/reference/cli/docker/compose/run/)
+- Add an updater-level restore test covering generation replacement, failed key installation, failed fresh dump and retry. Current tests exercise the individual pieces.
+
+## Nits
+
+`core/src/updater/install.ts:20,34–35` and `core/src/modhost/keywrap.ts:2` still describe the removed key display/return and updater-side unwrap.
+
+**Verification:** 75 focused tests passed. The actual kernel `--open` command passed password, recovery-code, wrong-password and mismatched-dump checks with synthetic keys and empty stdout/stderr. Terminal echo and Ctrl+C restoration passed. Full Compose and Kubernetes rollback were reviewed statically.

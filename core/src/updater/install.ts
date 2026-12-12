@@ -17,8 +17,6 @@ export type InstallFlags = { exposure: "auto" | Mode; domain?: string; oneClick:
 
 export type InstallDeps = {
   say(line: string): void;
-  /** Output goes to a person's terminal: the only place the master key is ever written out. */
-  tty: boolean;
   store: StateStore;
   host: Host & { bootstrap(release: CoreManifest): Promise<void> };
   /** The verified manifest for the named release, or the stable channel's newest. */
@@ -31,8 +29,7 @@ export type InstallDeps = {
   };
   /** Registers runsc and writes Docker's caps. */
   daemon(runscPath: string): Promise<void>;
-  /** postgres.env, kernel.env, the master key and the secrets made before the database: each created once, never replaced. Returns
-   * the master key when this call made it, and where it lives. */
+  /** postgres.env, kernel.env, the master key and the secrets made before the database: each created once, never replaced. */
   seed(o: { firstRun: boolean }): Promise<void>;
   exposure: {
     read(): Exposure;

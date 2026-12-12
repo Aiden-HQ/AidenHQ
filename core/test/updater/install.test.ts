@@ -17,7 +17,6 @@ function world(o: { exposure?: Exposure; routeFail?: string; running?: boolean; 
   let live: Exposure = o.exposure ?? { mode: "local", lan: false };
   const deps: InstallDeps = {
     say: (l) => out.push(l),
-    tty: true,
     store,
     host: Object.assign(host, { bootstrap: async () => void log.push("bootstrap") }),
     manifest: async (_r, x) => (log.push(`manifest selfUpdate=${x.selfUpdate}`), { manifest: manifest(), sha256: SHA }),

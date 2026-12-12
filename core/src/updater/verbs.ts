@@ -18,6 +18,9 @@ import { WORKER, launch, updateRequest, updateWorker, workerDeps } from "./updat
 import { errText } from "../kinds/index.ts";
 
 /** The container files go; the release's next start writes each one again from the vault. */
+/** 32 bytes in canonical base64, as the kernel reads a master key (`readMasterKey`). */
+const canonicalKey = (text: string) => Buffer.from(text, "base64").length === 32 && Buffer.from(text, "base64").toString("base64") === text;
+
 /** What a backup needs first, said to the owner. */
 const NEEDS: Record<"first-run" | "signin" | "password" | "wrong-password" | "recovery", string> = {
   "first-run": "first run has not finished (the owner has not signed in for the first time, or a setup link is open): finish it, then back up",
@@ -80,6 +83,8 @@ export async function ownerVerb(cmd: string, args: string[]): Promise<number> {
           // again before the drop): a newer roles file than the one recorded can drop a role the dump's grants name. A record
           // written before roles were kept has none: this cluster's own roles are the ones the dump expects.
           await checkGeneration(g, rec);
+          // The dump's vault opens only with the master key it was made under (an interrupted `restore` may have written another).
+          if (rec.key && !(existsSync(masterKeyFile(w.paths)) && canonicalKey(readFileSync(masterKeyFile(w.paths), "utf8").trim()) && keyFingerprint(readFileSync(masterKeyFile(w.paths), "utf8")) === rec.key)) throw new Error(`${masterKeyFile(w.paths)} is not the master key this dump was made with: restoring it would leave its secrets unreadable`);
           const haveRoles = rec.roles !== undefined;
           const notStarted = await w.host.withAppsStopped(async (restored) => {
             await w.host.restoreDump({ roles: haveRoles });
@@ -167,7 +172,7 @@ export async function ownerVerb(cmd: string, args: string[]): Promise<number> {
         if (!rec.key) throw new Error("this dump records no master key: it was made before the install had one");
         const recKey = rec.key;
         const kept = existsSync(join(from, KEY)) ? readFileSync(join(from, KEY), "utf8").trim() : undefined;
-        if (kept !== undefined && (Buffer.from(kept, "base64").length !== 32 || Buffer.from(kept, "base64").toString("base64") !== kept)) throw new Error(`${KEY} is not a master key`);
+        if (kept !== undefined && !canonicalKey(kept)) throw new Error(`${KEY} is not a master key`);
         if (kept !== undefined && keyFingerprint(kept) !== recKey) throw new Error(`${KEY} is not the master key this dump was made with`);
         const wrapsFile = g.name ? join(dirname(g.record), KEY_WRAPS_FILE) : undefined;
         const dumped = rec.from;
@@ -190,7 +195,7 @@ export async function ownerVerb(cmd: string, args: string[]): Promise<number> {
           // kept in the folder (an older backup, or the old server's key), else this server's own when the dump was made here, else the
           // owner's password or recovery code over the backup's wraps, opened in a one-shot of this release's kernel image that answers
           // only a wrap under this server's master key. A wrong one is refused here, before anything stops.
-          const own = existsSync(masterKeyFile(w.paths)) && keyFingerprint(readFileSync(masterKeyFile(w.paths), "utf8")) === recKey;
+          const own = existsSync(masterKeyFile(w.paths)) && canonicalKey(readFileSync(masterKeyFile(w.paths), "utf8").trim()) && keyFingerprint(readFileSync(masterKeyFile(w.paths), "utf8")) === recKey;
           const asked = kept === undefined && !own;
           if (asked && !(wrapsFile && existsSync(wrapsFile))) throw new Error(`${from} has no ${KEY_WRAPS_FILE} (a backup made before an owner's password could open it): copy the old server's ${KEY} into the folder`);
           const keys = keyWraps(exec, w.compose, w.paths);
@@ -214,8 +219,6 @@ export async function ownerVerb(cmd: string, args: string[]): Promise<number> {
             // Opened by the password: the data key is wrapped under this server's master key before anything may write to the
             // restored database (a failure leaves the app boxes stopped, and a rerun starts over).
             if (wrap !== undefined) await keys.server(wrap);
-            // From here the database is whole again: a start below this line writes to the restored one.
-            restored();
             // A kept key as soon as the database it opens is restored, written whole while every container is stopped, before
             // anything else can fail.
             if (kept !== undefined) {
@@ -228,6 +231,9 @@ export async function ownerVerb(cmd: string, args: string[]): Promise<number> {
             else adopt(w.paths.dumps, g, running);
             // This server's own container files go; the release's start writes each one again from the restored vault.
             clearFolder(w.paths.secrets);
+            // From here the restore is whole (database, key, rollback dump): a start below this line writes to it. A failure above
+            // leaves the app boxes stopped, so a rerun drops nothing they wrote.
+            restored();
             // The installed manifest, not the record's copy, and every container recreated: none keeps a single-file mount of the
             // old vault after the files and key changed.
             await w.host.up(running, { force: true });

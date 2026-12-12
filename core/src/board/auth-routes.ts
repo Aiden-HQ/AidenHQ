@@ -80,6 +80,8 @@ export function authRoutes(d: AuthDeps): AnyRoute[] {
   const audit = (ws: WorkspaceId, user: UserId, a: { kind: string; target: string; detail: string }) =>
     d.store.tx((tx) => recordUserAction(tx, ws, user, a));
   const oidcMode = (ws: WorkspaceId) => d.settingOf(ws, "login") === "oidc";
+  // The committed sign-in policy, not the settings view (which follows a save a moment later): a recovery code is minted only for it.
+  const committedOidc = async (ws: WorkspaceId) => (await d.store.tx((tx) => d.login(tx, ws))).oidc;
   const oidcSettings = (): OidcSettings | undefined => {
     const s = (k: string) => Str.safeParse(d.settingOf(d.ws, k)).data;
     const issuer = s("oidc_issuer");
@@ -180,7 +182,7 @@ export function authRoutes(d: AuthDeps): AnyRoute[] {
       input: NoInput,
       output: RecoveryCode,
       // A password owner's backups open with the password: the code is for an owner the identity provider signs in.
-      handle: async ({ ws, user }) => (oidcMode(ws) ? d.identity.offerRecovery(ws, user) : NO_RECOVERY),
+      handle: async ({ ws, user }) => ((await committedOidc(ws)) ? d.identity.offerRecovery(ws, user) : NO_RECOVERY),
     }),
     route({
       method: "POST",
@@ -189,7 +191,7 @@ export function authRoutes(d: AuthDeps): AnyRoute[] {
       input: RecoveryConfirm,
       output: Ok,
       handle: async ({ ws, user, input }) => {
-        if (!oidcMode(ws)) return NO_RECOVERY;
+        if (!(await committedOidc(ws))) return NO_RECOVERY;
         const r = await d.identity.confirmRecovery(ws, user, input.code);
         if ("kind" in r) return r;
         await audit(ws, user, { kind: "account.recovery_code", target: "recovery code", detail: "New recovery code saved" });
