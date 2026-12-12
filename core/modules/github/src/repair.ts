@@ -129,6 +129,24 @@ function treeOf(changes: z.infer<typeof Change>[], upload: { sha: string; conten
   return { blobs, tree };
 }
 
+/** The write's requests: the new binary blobs, the tree over the base's, the merge commit, the branch's fast-forward. A merge whose
+ *  tree is the base's own (the PR's change already sits in the base) makes no tree request: GitHub refuses an empty one ("Invalid
+ *  tree info"), and the commit names the tree that exists. */
+function repairRequests(a: Apply, branch: string, tree: string, baseTree: string, changes: z.infer<typeof Change>[], upload: { sha: string; content?: string | undefined }[], message: string, owner: string, name: string) {
+  const { blobs, tree: entries } = treeOf(changes, upload, a.entries);
+  const at = `/repos/${owner}/${name}/git`;
+  const requests = [
+    ...blobs.map((b) => request("POST", `${at}/blobs`, { content: b.b64, encoding: "base64" })),
+    ...(entries.length ? [request("POST", `${at}/trees`, { base_tree: baseTree, tree: entries })] : []),
+    // The commit names the tree the kernel checked, not the tree request's answer: a tree GitHub built otherwise makes no commit.
+    request("POST", `${at}/commits`, { message, tree, parents: [a.head, a.base] }),
+  ];
+  // Only a fast-forward: the new commit's first parent is the head, so a branch that moved past it refuses the move and
+  // nothing else changes. (REST keeps the whole write on the repository, where the install's GitHub App may send it.)
+  requests.push(request("PATCH", `${at}/refs/heads/${encodeRef(branch)}`, { sha: { $ref: `${requests.length - 1}#/sha` }, force: false }));
+  return requests;
+}
+
 export const repairWrites: Record<string, Write> = {
   pr_apply_repair: write(
     "Ship's conflict repair: write the files Ship's `ship-repair` check kept as one merge commit of the PR's head and its base's tip onto the PR's branch. Only generated paths and the paths git couldn't merge take the check's files; everything else is git's own merge. The branch moves only from the head you name, never on a fork. Refused when the PR moved, was closed or retargeted, merges cleanly (`noop:`), or the check's files reach past those paths.",
@@ -136,18 +154,7 @@ export const repairWrites: Record<string, Write> = {
     async (a) => {
       const { owner, name } = splitRepo(a.repo);
       if (!a.branch || !a.tree || !a.base_tree || !a.changes || !a.upload || !a.message) throw new Refused("the repair was not checked: ask for it again");
-      const { blobs, tree: entries } = treeOf(a.changes, a.upload, a.entries);
-      const at = `/repos/${owner}/${name}/git`;
-      const requests = [
-        ...blobs.map((b) => request("POST", `${at}/blobs`, { content: b.b64, encoding: "base64" })),
-        request("POST", `${at}/trees`, { base_tree: a.base_tree, tree: entries }),
-        // The commit names the tree the kernel checked, not the tree request's answer: a tree GitHub built otherwise makes no commit.
-        request("POST", `${at}/commits`, { message: a.message, tree: a.tree, parents: [a.head, a.base] }),
-      ];
-      // Only a fast-forward: the new commit's first parent is the head, so a branch that moved past it refuses the move and
-      // nothing else changes. (REST keeps the whole write on the repository, where the install's GitHub App may send it.)
-      requests.push(request("PATCH", `${at}/refs/heads/${encodeRef(a.branch)}`, { sha: { $ref: `${requests.length - 1}#/sha` }, force: false }));
-      return { requests };
+      return { requests: repairRequests(a, a.branch, a.tree, a.base_tree, a.changes, a.upload, a.message, owner, name) };
     },
     async (a, { gh, ctx }) => {
       const { owner, name } = splitRepo(a.repo);

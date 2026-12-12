@@ -476,7 +476,9 @@ export async function feedPass(gh: Gh, repo: string, saved: RepoState | undefine
           rs.closed = [...rs.closed, p.n].slice(-200);
         }
       }
-    } else if (event === "closed" || event === "reopened") {
+    } else if (!pr && (event === "closed" || event === "reopened")) {
+      // A pull request's close and reopen are `pull_request.*` events (the open-list diff and the branch above): an `issues.*` one for
+      // its number would be read as an issue's, which the issue reads refuse for ever.
       emit({ ...base, kind: `issues.${event}`, data: { number: n, actor, state_reason: dig(e, "state_reason") ? short(dig(e, "state_reason")) : null, ...(event === "closed" ? { closed_at: str(dig(e, "created_at")) } : {}) } });
     }
   }
