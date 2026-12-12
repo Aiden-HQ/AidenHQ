@@ -1,4 +1,3 @@
-import { backoff } from "@aidenhq/core-sdk";
 import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -129,7 +128,8 @@ async function assertMigrated(databaseUrl: string, dir: URL) {
 }
 
 /** The checkpoint's settle (K96): stored state only an older kernel wrote, put in today's shape so the release after the checkpoint can
- * drop the code that reads the old one. Idempotent; each part is logged when it changed something. */
+ * drop the code that reads the old one. Idempotent; each part is logged when it changed something. It runs while held: every release
+ * a rollback can reach (the stop's `min_from` and later) already reads the shapes it writes. */
 async function settleCheckpoint(writes: Pick<Writes, "releaseParked">, creds: Pick<ModuleHost["credentials"], "restampAll"> | undefined): Promise<void> {
   const parked = await writes.releaseParked();
   if (parked) kernelLog("error", "kernel", `released ${parked} runs parked on a delivery`);
@@ -306,13 +306,10 @@ export async function runKernel(env: Env): Promise<void> {
     results: () => proofCore().store.tx((tx) => proofResults(tx, ws, release)),
   };
   const ownerUpdatesNow = () => ownerUpdates({ store: lcStore, ws, incidents: startedCore!.incidents, models, billing: startedCore!.billing, view: startedCore!.view, client: updater! });
-  // Set once the checkpoint's settle has run (below): until then no update starts.
-  let settled = false;
-  const unsettled = "This release is still converting what older releases stored. Update again in a few minutes.";
   const ownerUpdateEntry = updater
     ? {
-        updateNow: async () => (settled ? ownerUpdatesNow().updateNow() : unsettled),
-        retryRefused: async (manifestSha256?: string) => (settled ? ownerUpdatesNow().retryRefused(manifestSha256) : unsettled),
+        updateNow: () => ownerUpdatesNow().updateNow(),
+        retryRefused: (manifestSha256?: string) => ownerUpdatesNow().retryRefused(manifestSha256),
         refused: () => ownerUpdatesNow().refused(),
         status: () => ownerUpdatesNow().status(),
       }
@@ -402,6 +399,10 @@ export async function runKernel(env: Env): Promise<void> {
   }
   const host = core.modules;
   boot.lap("parts");
+  // The checkpoint's settle (K96), before the release reports prepared: an update onto it never ends good without it, so no
+  // later hop (the kernel's, the operator's CLI or a hosted rollout) can start from an unsettled host. A failure fails the start.
+  await settleCheckpoint(core.writes, host?.credentials);
+  boot.lap("checkpoint settle");
   lifecycle.markPrepared();
   kernelLog("error", "lifecycle", `kernel ${release}: prepared${lifecycle.isOpen() ? ", open" : ", held until reopened"}`);
   kernelLog("error", "kernel", `boot stages, ${boot.summary()}`);
@@ -428,21 +429,7 @@ export async function runKernel(env: Env): Promise<void> {
       if (host) await resume().catch((err: unknown) => kernelLog("error", "kernel", "re-checking the saved sign-ins failed", err));
       if (stopping) return;
       const added = () => [...(host?.registry.modules.values() ?? [])].flatMap((m) => (m.tier === "official" ? [] : [{ name: m.name, tier: m.tier, core: m.manifest.core }]));
-      // The checkpoint's settle (K96), once open (a rollback still reads what the held release wrote) and retried until it succeeds:
-      // no update, automatic or the owner's, leaves this release before it has.
-      void (async () => {
-        for (let i = 0; !stopping; i++) {
-          try {
-            await settleCheckpoint(core.writes, host?.credentials);
-            settled = true;
-            break;
-          } catch (err) {
-            kernelLog("error", "kernel", "settling the stored state from before the checkpoint failed; trying again", err);
-            await new Promise((r) => setTimeout(r, backoff(i, { firstMs: 5_000, maxMs: 300_000 })));
-          }
-        }
-        if (updater && !stopping) updates = startUpdates({ store: core.store, ws, incidents: core.incidents, models, billing: core.billing, view: core.view, settings: core.settings, client: updater, added });
-      })();
+      if (updater) updates = startUpdates({ store: core.store, ws, incidents: core.incidents, models, billing: core.billing, view: core.view, settings: core.settings, client: updater, added });
       // A carried adapter session (Telegram, WhatsApp) starts `needs_connect` and only the adapter knows it is signed in: asked every minute
       // once the core is open, so the first update after a move reconnects it with no owner step. Never overlaps itself.
       if (!host) return;
