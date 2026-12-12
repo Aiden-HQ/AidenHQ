@@ -117,6 +117,11 @@
   // The leaf paths a patch sets (caps, tiers and unwatched field by field; generated and the rest whole): a reset of one of them is over.
   const flat = (at, o) => Object.entries(o ?? {}).flatMap(([k, v]) => (v && typeof v === "object" && !Array.isArray(v) ? flat(`${at}.${k}`, v) : [`${at}.${k}`]));
   const leaves = (patch) => Object.entries(patch).flatMap(([k, v]) => (["caps", "by_tier", "unwatched"].includes(k) ? flat(k, v) : [k]));
+  // A preview that came back while a field was being typed in draws once the cursor leaves it.
+  let owed = false;
+  addEventListener("focusout", () => setTimeout(() => { if (owed && !editing()) { owed = false; soon(redraw); } }, 0));
+  // A text field has the cursor: a redraw would replace what is being typed before its debounce commits it, so a preview that returns then draws nothing.
+  const editing = () => document.activeElement?.matches?.("input:not([type=radio]):not([type=checkbox]), textarea");
   // An empty call takes the last edit back: the board's bar clears.
   function propose() {
     const quiet = typing;
@@ -124,7 +129,7 @@
     const has = Object.keys(pending.repos).length > 0 || pending.paused !== null;
     const args = has ? { edits: { repos: pending.repos, ...(pending.paused === null ? {} : { paused: pending.paused }) } } : {};
     inOrder(async () => {
-      try { const r = await tool("ship_propose", args); preview = r.preview ?? null; if (!quiet) soon(redraw); if ((r.changes ?? []).length) proposed(r); else say(""); }
+      try { const r = await tool("ship_propose", args); preview = r.preview ?? null; if (!quiet) { if (editing()) owed = true; else soon(redraw); } if ((r.changes ?? []).length) proposed(r); else say(""); }
       catch (e) { say(e.message, true); }
     });
   }

@@ -28,11 +28,19 @@ const config = {
 };
 
 /** The page in a frame of a stub host that answers its `tools/call` here; the proposals it makes are recorded. */
-async function open(): Promise<{ page: Frame; host: Page; proposals: unknown[] }> {
+async function open(hold?: Promise<void>): Promise<{ page: Frame; host: Page; proposals: unknown[]; answered: () => boolean }> {
   const host = await browser!.newPage({ viewport: { width: 1512, height: 982 } });
   const proposals: unknown[] = [];
-  await host.exposeFunction("hostCall", (name: string, args: unknown) => {
-    if (name === "ship_propose") proposals.push(args);
+  let answered = false;
+  await host.exposeFunction("hostCall", async (name: string, args: unknown) => {
+    if (name === "ship_propose") {
+      proposals.push(args);
+      // The first proposal's answer can be held, to return while the owner is typing.
+      if (hold && proposals.length === 1) {
+        await hold;
+        answered = true;
+      }
+    }
     return name === "ship_config" ? config : name === "ship_status" ? { holds: [] } : proposal(args, setting, false, []);
   });
   await host.route("http://ship.test/frame", (r) => r.fulfill({ contentType: "text/html", body: assembled() }));
@@ -49,7 +57,7 @@ async function open(): Promise<{ page: Frame; host: Page; proposals: unknown[] }
   await host.goto("http://ship.test/");
   const page = host.frames().find((f) => f.url().endsWith("/frame"))!;
   await page.getByRole("heading", { name: "Approval by risk tier" }).waitFor();
-  return { page, host, proposals };
+  return { page, host, proposals, answered: () => answered };
 }
 
 const row = (page: Frame, tier: string) => page.getByRole("radiogroup", { name: `Approval of ${tier} PRs (${REPO})` });
@@ -73,6 +81,28 @@ browserTest("choosing the Full preset previews the tiers it sets, keeping the re
   // Standard follows the preset (report only to on); sensitive has its own override and stays off.
   await until("the preview is drawn", async () => ((await picked(page, "standard")) === "On" ? true : undefined));
   expect(await picked(page, "sensitive")).toBe("Off");
+  await host.close();
+});
+
+browserTest("a preview that returns while the owner types a protected path leaves the typed text alone", async () => {
+  let release!: () => void;
+  const { page, host, proposals, answered } = await open(new Promise<void>((r) => (release = r)));
+  await page.locator("[data-f=\"acme/api|preset:Full\"]").click();
+  await until("the preset is proposed", async () => (proposals.length >= 1 ? true : undefined));
+  const box = page.locator(`[data-f="${REPO}|protected"]`);
+  await box.click();
+  await box.pressSequentially("secrets/**");
+  release();
+  await until("the held preview is answered", async () => (answered() ? true : undefined));
+  // The page has had the answer and its redraw turn: the text and the cursor are still in the field.
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => setTimeout(r, 50))));
+  expect(await box.inputValue()).toBe("secrets/**");
+  expect(await page.evaluate(() => document.activeElement?.getAttribute("data-f"))).toBe(`${REPO}|protected`);
+  // Leaving the field commits the typed path and draws the preview that came back meanwhile.
+  await box.evaluate((el) => (el as HTMLElement).blur());
+  await until("the held preview is drawn", async () => ((await picked(page, "standard")) === "On" ? true : undefined));
+  await until("the typed path is proposed", async () => (JSON.stringify(proposals.at(-1)).includes("secrets/**") ? true : undefined));
+  expect(await page.locator("body").innerText()).toContain("secrets/**");
   await host.close();
 });
 
