@@ -6,6 +6,7 @@ import { providerReadiness } from "../../src/board/index.ts";
 import { markSignedOut, reportStatus } from "../../src/modhost/index.ts";
 import {
   ModelError,
+  OPENROUTER_PICKS,
   ROLES,
   Turn,
   activeFromSettings,
@@ -43,7 +44,7 @@ let db: Awaited<ReturnType<typeof withDb>>;
 beforeAll(async () => void (db = await withDb()), 120_000);
 afterAll(async () => void (await db?.drop()), 60_000);
 
-const MODELS = { data: ["~deepseek/deepseek-flash-latest", "~openai/gpt-luna-latest", "amazon/ergo-1.0", "~moonshotai/kimi-pro-latest", "~z-ai/glm-flash-latest", "openrouter/auto", "~anthropic/claude-x"].map((id) => listed(id)) };
+const MODELS = { data: ["~deepseek/deepseek-flash-latest", "~openai/gpt-luna-latest", "~openai/gpt-terra-latest", "amazon/ergo-1.0", "~moonshotai/kimi-pro-latest", "~z-ai/glm-flash-latest", "openrouter/auto", "~anthropic/claude-x"].map((id) => listed(id)) };
 const DEEPSEEK = "~deepseek/deepseek-flash-latest";
 
 function setup(o: { models?: unknown; modelsMs?: number; streamIdleMs?: number; picks?: Partial<Picks> } = {}) {
@@ -97,6 +98,12 @@ const errorOf = async (m: Models, r: TurnRequest, x: ReturnType<typeof ports>["x
 const kindOf = (e: unknown) => (e instanceof ModelError ? e.kind : "none");
 
 describe("the OpenRouter wire", () => {
+  test("the checker pick is terra at medium and resolves by role", () => {
+    const { models } = setup();
+    expect(OPENROUTER_PICKS.checker).toEqual({ model: "~openai/gpt-terra-latest", effort: "medium" });
+    expect(models.resolve("role:checker")).toEqual(OPENROUTER_PICKS.checker);
+  });
+
   test("every OpenRouter request carries ZDR and the ignore list", async () => {
     const { or, models } = setup();
     for (const role of ROLES) {

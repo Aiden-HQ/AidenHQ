@@ -18,7 +18,7 @@ export const OPENROUTER_WEB_SEARCH_USD = (OPENROUTER_WEB_SEARCH.parameters.max_u
 export const OPENROUTER_WEB_SEARCH_TOKENS = OPENROUTER_WEB_SEARCH.parameters.max_uses * OPENROUTER_WEB_SEARCH.parameters.max_results * 2000;
 export const OPENROUTER_PICKS: Picks = {
   default: { model: "~deepseek/deepseek-flash-latest", effort: "high" },
-  checker: { model: "~openai/gpt-luna-latest", effort: "" },
+  checker: { model: "~openai/gpt-terra-latest", effort: "medium" },
   advisor: { model: "amazon/ergo-1.0", effort: "medium" },
   vision: { model: "~moonshotai/kimi-pro-latest", effort: "high" },
   chat: { model: "~z-ai/glm-flash-latest", effort: "high" },
