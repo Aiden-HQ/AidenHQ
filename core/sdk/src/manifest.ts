@@ -271,7 +271,7 @@ const Tools = z.strictObject({
   answer: z.array(ToolName).optional(),
   review: z.record(z.string(), z.union([z.enum(["owner", "none"]), settingsRef])).optional(),
   // Destructive tools gated in code by their own deterministic check, made again right before sending (product-only;
-  // `sends.<tool>.recheck: true`): a module that lists one under its own `calls` may make it with no agent and no review.
+  // `sends.<tool>.recheck: true`): a module that lists one under its own `calls.tools` may make it with no agent and no review.
   gated: z.array(ToolName).optional(),
   // Action values only the owner may set through a write or destructive tool (github's `agent-build` label), named as
   // the `need` an owner call carries. The module still refuses those values to agents; owner routing reads this
@@ -294,7 +294,7 @@ const Connection = z
     transport: Transport,
     // `compute`: a worker connection whose read tools only compute on what they are given, on this server, and keep
     // nothing (Voice notes' transcribe). Another official or local module's source may then call them, as itself, from
-    // its `calls`, with no agent grant.
+    // its `calls.tools`, with no agent grant.
     compute: z.literal(true).optional(),
     accounts: z.enum(["one", "many"]).default("one"),
     hosts: z.array(Host).optional(),
@@ -487,53 +487,82 @@ const Signin = z.strictObject({
   if (s.callback_path === "/live" || s.callback_path === "/ready") ctx.addIssue({ code: "custom", path: ["callback_path"], message: `${s.callback_path} is the kernel's own health probe: pick another path` });
 });
 
+// One step of a setup flow, its keys by kind. What the Board shows for any step: a heading and markdown instructions (where to
+// click, what to copy). Text is data, never run: the host fills `{redirect_url}`, `{callback_note}` and `{scopes}` and marks a
+// step's list items `{#id}`.
+const stepText = { id: name, title: text.max(120).optional(), text: z.string().min(1).max(6000).optional() };
+// An action's or a redirect's inputs the owner types before pressing it (each sent as the press's input under that name).
+const ask = z.array(name).max(4).optional();
+// An action's (or a redirect's `finish`) answer fields saved as the module's settings ({ app_id: slack_app_id }), as the owner's own change.
+const remember = z.record(name, name).optional();
+const SetupStep = z.discriminatedUnion("kind", [
+  z
+    .strictObject({
+      ...stepText,
+      kind: z.literal("paste"),
+      // The secret the pasted value is saved as.
+      secret: text.optional(),
+      // A paste needed only while its secret is unsaved (Slack's bot token, which an https Allow saves): done once saved.
+      if_unsaved: z.literal(true).optional(),
+    })
+    .refine((st) => !st.if_unsaved || st.secret !== undefined, { path: ["if_unsaved"], message: "if_unsaved is for a paste step that names its secret" }),
+  // The owner picks one of `values`; the pick is the press's input to `op`.
+  z.strictObject({ ...stepText, kind: z.literal("choose"), values: z.array(z.string()).optional(), op: text.optional() }),
+  z.strictObject({
+    ...stepText,
+    kind: z.literal("action"),
+    op: text.optional(),
+    ask,
+    remember,
+    /** An action's fixed arguments; the press's own input adds to them. A string `{signin_url}` becomes the board's sign-in address (dropped when the board has no https address). */
+    args: z.record(z.string(), z.unknown()).optional(),
+    // Secrets an action makes stale (a new app's bot token): cleared when it succeeds, so their paste steps ask again.
+    forget: z.array(name).max(8).optional(),
+  }),
+  z
+    .strictObject({
+      ...stepText,
+      kind: z.literal("wait"),
+      // `pairs: <attesting connection>` shows that connection's owner pairing: a code to send from the owner's own account (with
+      // `pair_link`, its link and QR code); the step ends when the pairing lands.
+      pairs: text.optional(),
+      // `pending_on`, with `pairs`: the connection whose tile reads "Finish pairing" until this pairing lands (default: the attesting
+      // connection itself). Slack's owner pairs on the sign-in connection, but it is the bot's tile that waits for the pairing.
+      pending_on: text.optional(),
+      // What the owner can check themselves when nothing has paired after a minute (a list of short lines the module cannot see for
+      // them); shown with what `pair_stalled` observed.
+      check: z.array(text.max(300)).max(8).optional(),
+      // A wait that does not pair, for something the module cannot see happen: `link` opens a Board page where the owner does it (a
+      // phone's settings), and `confirm` is a button the owner presses once they have (the words on it: "I reinstalled it"); it ends the step.
+      link: z.strictObject({ label: text.max(60), href: z.string().regex(/^#\/[\w./?=&-]{1,200}$/) }).optional(),
+      confirm: text.max(60).optional(),
+    })
+    .superRefine((st, ctx) => {
+      if (st.pairs === undefined && (st.pending_on !== undefined || st.check !== undefined)) ctx.addIssue({ code: "custom", path: [], message: "pending_on and check belong to a step that pairs" });
+      if (st.pairs !== undefined && (st.link !== undefined || st.confirm !== undefined)) ctx.addIssue({ code: "custom", path: [], message: "link and confirm belong to a wait step that does not pair" });
+    }),
+  // The press sends the owner's browser to the vendor (`op` answers where, given `return_url` and the asked inputs) and the vendor
+  // sends it back to `return_url`, where `finish` (an op given the vendor's `query`) reads the answer; the browser then returns to
+  // this flow's next step. The kernel binds the round trip to the owner, once.
+  z.strictObject({ ...stepText, kind: z.literal("redirect"), op: text, finish: text, ask, remember }),
+]);
+
 const SetupFlow = z.strictObject({
   id: name,
   label: text,
   // The settings this way fits (`slack_events: socket` vs `http`): a way whose `when` does not hold for the module's settings now
   // is not offered, and a connection whose secret several ways paste opens the one that fits.
   when: z.record(name, SettingScalar).optional(),
-  steps: z.array(z.strictObject({
-    id: name,
-    // `redirect`: the press sends the owner's browser to the vendor (`op` answers where, given `return_url` and the asked inputs) and
-    // the vendor sends it back to `return_url`, where `finish` reads the answer; the kernel binds the round trip to the owner, once.
-    kind: z.enum(["paste", "choose", "action", "wait", "redirect"]),
-    // What the Board shows for the step: a heading and markdown instructions (where to click, what to copy). Text is data, never
-    // run: the host fills `{redirect_url}`, `{callback_note}` and `{scopes}` and marks a step's list items `{#id}`.
-    title: text.max(120).optional(),
-    text: z.string().min(1).max(6000).optional(),
-    // A wait step with `pairs: <attesting connection>` shows that connection's owner pairing: a code to send from the owner's own account (with `pair_link`, its link and QR code); the step ends when the pairing lands.
-    pairs: text.optional(),
-    // `pending_on`, with `pairs`: the connection whose tile reads "Finish pairing" until this pairing lands (default: the attesting
-    // connection itself). Slack's owner pairs on the sign-in connection, but it is the bot's tile that waits for the pairing.
-    pending_on: text.optional(),
-    // What the owner can check themselves when nothing has paired after a minute (a list of short lines the module cannot see for them);
-    // shown with what `pair_stalled` observed.
-    check: z.array(text.max(300)).max(8).optional(),
-    // A wait step's way out of the Board, for something the module cannot see happen: `link` opens a Board page where the owner does it
-    // (a phone's settings), and `confirm` is a button the owner presses once they have (the words on it: "I reinstalled it"); it ends the step.
-    link: z.strictObject({ label: text.max(60), href: z.string().regex(/^#\/[\w./?=&-]{1,200}$/) }).optional(),
-    confirm: text.max(60).optional(),
-    // An action's inputs the owner types before pressing it (each sent as the press's input under that name).
-    ask: z.array(name).max(4).optional(),
-    // A redirect's op on the way back: given the vendor's `query`; the browser then returns to this flow's next step.
-    finish: text.optional(),
-    // An action's (or a redirect's `finish`) answer fields saved as the module's settings ({ app_id: slack_app_id }), as the owner's own change.
-    remember: z.record(name, name).optional(),
-    // Secrets an action makes stale (a new app's bot token): cleared when it succeeds, so their paste steps ask again.
-    forget: z.array(name).max(8).optional(),
-    // A paste needed only while its secret is unsaved (Slack's bot token, which an https Allow saves): done once saved.
-    if_unsaved: z.literal(true).optional(),
-    secret: text.optional(), values: z.array(z.string()).optional(), op: text.optional(), /** An action's fixed arguments; the press's own input adds to them. A string `{signin_url}` becomes the board's sign-in address (dropped when the board has no https address). */ args: z.record(z.string(), z.unknown()).optional() })).min(1),
+  steps: z.array(SetupStep).min(1),
 });
 
-// `paused_by`: one of the module's own boolean settings; while it is true the kernel refuses the module's own writes, when they
-// are decided and again right before they are sent (a kill switch that holds work already filed).
-const Calls = z.record(z.string(), z.union([z.string(), z.array(z.string())])).superRefine((c, ctx) => {
-  for (const [k, v] of Object.entries(c)) {
-    const one = k === "as" || k === "paused_by";
-    if (one ? typeof v !== "string" : !Array.isArray(v)) ctx.addIssue({ code: "custom", path: [k], message: one ? `calls.${k} is one name` : `calls.${k} is a list of tool names` });
-  }
+// The module's own calls outside an attempt. `as`: the agent they run as, through its grants. `paused_by`: one of the module's
+// own boolean settings; while it is true the kernel refuses the module's own writes, when they are decided and again right
+// before they are sent (a kill switch that holds work already filed). `tools`: per connection, the tools its code calls.
+const Calls = z.strictObject({
+  as: z.string().optional(),
+  paused_by: z.string().optional(),
+  tools: z.record(z.string(), z.array(z.string())).optional(),
 });
 
 // A source the module's code implements (phase 4): the one connection of this module whose credential and attestation
@@ -576,6 +605,17 @@ const SourceEntry = z.strictObject({
 const GrantKey = z.string().regex(/^[a-z0-9][a-z0-9_-]*\??$/, "a connection name, with ? when optional");
 const Grant = z.union([z.literal("read"), z.literal("write"), z.array(ToolName).min(1)]);
 const Grants = z.record(GrantKey, Grant);
+
+// A recipe (the block makes the module one): one routine on an existing agent, held to the tools in `uses` (plus the web search
+// when `web_search`). `needs`: connections, or connection modules, its slots wait on; a `name?` one is never waited on. `group`
+// and `sample`: its Library grouping and a sample of what it sends (the install consent shows it).
+const Recipe = z.strictObject({
+  needs: z.array(z.string().regex(/^[a-z0-9][a-z0-9_-]*\??$/, "a connection or module name, with ? when optional")).optional(),
+  uses: Grants.refine((u) => Object.keys(u).length > 0, "a recipe lists the tools its run calls under uses"),
+  web_search: z.literal(true).optional(),
+  group: z.string().optional(),
+  sample: z.string().max(400).optional(),
+});
 
 // A prompt's or default grant's selectors (`when` holds and `unless` doesn't): tools as `<connection>.<tool>`, loaded
 // module names, the agent's fields. The loop reads the same shape from core.module_prompts.
@@ -675,7 +715,7 @@ const Routine = z.strictObject({
   // A slot files a run only while its pre-check finds something to do (`OnlyIf`); otherwise the slot passes with one
   // `schedule.skipped` event saying so, so a routine that has nothing to do costs no model run.
   only_if: OnlyIf.optional(),
-  // The tools its runs are held to, as a recipe's `uses` (resolved against its agent's grants): what a run of this routine
+  // The tools its runs are held to, as a recipe's `recipe.uses` (resolved against its agent's grants): what a run of this routine
   // may call, whatever else its agent holds.
   uses: Grants.optional(),
 });
@@ -976,14 +1016,7 @@ export const Manifest = z.strictObject({
   labels: z.array(Label).optional(),
   points: z.record(name, Point).optional(),
   contributes: z.record(ContributionKey, z.array(Entry)).optional(),
-  // A recipe: one routine on an existing agent, held to the tools in `uses` (plus the web search when `web_search`).
-  kind: z.literal("recipe").optional(),
-  // Connections, or connection modules, a recipe's slots wait on; a `name?` one is never waited on.
-  needs: z.array(z.string().regex(/^[a-z0-9][a-z0-9_-]*\??$/, "a connection or module name, with ? when optional")).optional(),
-  uses: Grants.optional(),
-  web_search: z.literal(true).optional(),
-  group: z.string().optional(),
-  sample: z.string().max(400).optional(),
+  recipe: Recipe.optional(),
   sources: z.record(z.string(), SourceEntry).optional(),
   // Host powers only an official module holds: `hub`, the module library's (export an instance module's tree for sharing, read
   // marketplace advisories); `apps_host`, the apps platform's (run the declared apps on the launcher: start, stop, status, logs,
@@ -1008,18 +1041,15 @@ export const Manifest = z.strictObject({
   if (m.worklist?.length && m.migrations !== true) fail(["worklist"], "a worklist names a table of the module's own schema: it needs migrations: true");
   if (m.retention?.length && m.migrations !== true) fail(["retention"], "a retention names a table of the module's own schema: it needs migrations: true");
   const pausedBy = m.calls?.paused_by;
-  if (typeof pausedBy === "string" && typeof m.settings?.[pausedBy]?.default !== "boolean") fail(["calls", "paused_by"], `${pausedBy} must be one of this module's own settings, with a boolean default`);
+  if (pausedBy !== undefined && typeof m.settings?.[pausedBy]?.default !== "boolean") fail(["calls", "paused_by"], `${pausedBy} must be one of this module's own settings, with a boolean default`);
   for (const [i, s] of (m.signins ?? []).entries()) {
     const under = s.route.callback_under;
     if (under !== undefined && (!s.route.loopback_only || !m.settings?.[under])) fail(["signins", i, "route", "callback_under"], `callback_under lifts loopback_only: it needs loopback_only: true and names one of this module's own settings (${under})`);
   }
-  if (m.kind === "recipe") {
+  if (m.recipe) {
     for (const k of ["agents", "connections", "worker"] as const) if (m[k] !== undefined) fail([k], `a recipe has no ${k} of its own: it runs one routine as an existing agent`);
     if (Object.keys(m.routines ?? {}).length !== 1) fail(["routines"], "a recipe has exactly one routine");
-    if (!m.uses || !Object.keys(m.uses).length) fail(["uses"], "a recipe lists the tools its run calls under uses");
-    for (const [r, x] of Object.entries(m.routines ?? {})) if (x.uses !== undefined) fail(["routines", r, "uses"], "a recipe's run is held to its top-level uses: its routine names none of its own");
-  } else {
-    for (const k of ["needs", "uses", "web_search", "group", "sample"] as const) if (m[k] !== undefined) fail([k], `${k} is a recipe's (kind: recipe)`);
+    for (const [r, x] of Object.entries(m.routines ?? {})) if (x.uses !== undefined) fail(["routines", r, "uses"], "a recipe's run is held to its recipe.uses: its routine names none of its own");
   }
   // A module is one channel in the owner's `channels` order, so it names one connection to deliver through.
   const channels = Object.entries(m.connections ?? {}).filter(([, c]) => c.channel).map(([n]) => n);
@@ -1044,21 +1074,13 @@ export const Manifest = z.strictObject({
       else if (d.values !== undefined && !d.values.some((v) => v === want)) fail(["setup_flows", fi, "when", k], `when ${k}: ${String(want)} is not one of its values (${d.values.map(String).join(", ")})`);
     }
     for (const [si, st] of f.steps.entries()) {
-      for (const k of Object.values(st.remember ?? {})) if ((st.kind !== "action" && st.kind !== "redirect") || !m.settings?.[k]) fail(["setup_flows", fi, "steps", si, "remember"], `remember is an action's or a redirect's, into one of this module's settings: ${k}`);
-      if ((st.kind === "redirect") !== (st.finish !== undefined) || (st.kind === "redirect" && !st.op)) fail(["setup_flows", fi, "steps", si, "finish"], "a redirect step names its op and its finish op, and only a redirect has a finish");
-      if (st.if_unsaved && (st.kind !== "paste" || !st.secret)) fail(["setup_flows", fi, "steps", si, "if_unsaved"], "if_unsaved is for a paste step");
-      if (st.forget) {
-        if (st.kind !== "action") fail(["setup_flows", fi, "steps", si, "forget"], "forget is an action's");
+      if (st.kind === "action" || st.kind === "redirect") for (const k of Object.values(st.remember ?? {})) if (!m.settings?.[k]) fail(["setup_flows", fi, "steps", si, "remember"], `remember saves into one of this module's settings: ${k}`);
+      if (st.kind === "action" && st.forget) {
         const asked = new Set((m.setup_flows ?? []).flatMap((x) => x.steps.flatMap((y) => (y.kind === "paste" && y.secret ? [y.secret] : []))));
         for (const k of st.forget) if (!asked.has(k)) fail(["setup_flows", fi, "steps", si, "forget"], `forget ${k} has no paste step in this module's setup flows, so nothing would ask for it again`);
       }
-      if ((st.link !== undefined || st.confirm !== undefined) && (st.kind !== "wait" || st.pairs !== undefined)) fail(["setup_flows", fi, "steps", si], "link and confirm belong to a wait step that does not pair");
-      if (st.pairs === undefined) {
-        if (st.pending_on !== undefined || st.check !== undefined) fail(["setup_flows", fi, "steps", si], "pending_on and check belong to a step that pairs");
-        continue;
-      }
-      if (st.kind !== "wait") fail(["setup_flows", fi, "steps", si, "pairs"], "pairs is for a wait step");
-      else if (m.connections?.[st.pairs]?.attests !== true) fail(["setup_flows", fi, "steps", si, "pairs"], `${st.pairs} must be one of this module's attesting connections`);
+      if (st.kind !== "wait" || st.pairs === undefined) continue;
+      if (m.connections?.[st.pairs]?.attests !== true) fail(["setup_flows", fi, "steps", si, "pairs"], `${st.pairs} must be one of this module's attesting connections`);
       if (st.pending_on !== undefined && !Object.hasOwn(m.connections ?? {}, st.pending_on)) fail(["setup_flows", fi, "steps", si, "pending_on"], `${st.pending_on} must be one of this module's connections`);
     }
   }

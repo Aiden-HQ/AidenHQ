@@ -110,7 +110,7 @@ describe("the host API", () => {
     writeIn(official, "appread", appConnection("gh", false), appMain("gh"));
     writeIn(official, "apponly", appConnection("ghonly", true), appMain("ghonly"));
     // Sources: one runs the host calls it is given as its own source; the others are what it may read.
-    write("hearer", "connections:\n  hearer:\n    transport: { kind: worker }\n    tools: { read: [look] }\nsources:\n  heard: { connection: hearer }\ncalls:\n  calc: [add]\n  leaky: [peek]\n  gone: [any]\n  plain: [peek]\n", `const isMap = (v) => typeof v === "object" && v !== null;
+    write("hearer", "connections:\n  hearer:\n    transport: { kind: worker }\n    tools: { read: [look] }\nsources:\n  heard: { connection: hearer }\ncalls:\n  tools:\n    calc: [add]\n    leaky: [peek]\n    gone: [any]\n    plain: [peek]\n", `const isMap = (v) => typeof v === "object" && v !== null;
   export default { tools: { hearer: { look: () => "looked" } }, ops: { source: async (rest, input, ctx) => {
     if (rest.endsWith(".decl")) return { decl: { name: "heard", tables: [], cursor: "token", historyDays: 0, everyMs: 0 }, listen: true };
     const out = [];
@@ -396,7 +396,7 @@ describe("the host API", () => {
     expect(r[0]).toEqual({ ok: { kind: "ok", result: { peeked: { n: 1 } } } });
     expect(r[1]).toEqual({ ok: expect.objectContaining({ kind: "refused", code: "not_granted" }) });
     expect(r[2]).toEqual({ ok: expect.objectContaining({ kind: "refused", code: "needs_owner_authority" }) });
-    expect(r[3]).toEqual({ error: "probe hidden is not in module probe's calls" });
+    expect(r[3]).toEqual({ error: "probe hidden is not in module probe's calls.tools" });
     // The owner's off switch on a connection holds for every grant on it.
     await h.db.owner.pool.query("update core.connections set status = 'disabled' where workspace_id = $1 and name = 'probe'", [h.ws]);
     expect(await results(probe(h, [call("peek")]))).toEqual([{ ok: expect.objectContaining({ kind: "refused", why: "the owner disabled this connection" }) }]);

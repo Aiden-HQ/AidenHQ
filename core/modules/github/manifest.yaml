@@ -815,7 +815,8 @@ ticks:
     schedule: "* * * * *"
 calls:
   as: flow-churn
-  github: [flow_churn_merge, github_rerun_state, github_product_issue, github_rerun_run, pr_rerun]
+  tools:
+    github: [flow_churn_merge, github_rerun_state, github_product_issue, github_rerun_run, pr_rerun]
 agents:
   flow-churn:
     name: Flow churn

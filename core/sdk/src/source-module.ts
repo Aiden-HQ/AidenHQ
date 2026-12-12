@@ -78,7 +78,6 @@ const From = z.union([
 ]);
 const Fetch = Scoped.extend({ from: From, mode: z.enum(["live", "history"]), state: z.record(z.string(), JsonSchema).default({}), now: z.iso.datetime({ offset: true }).exactOptional() });
 
-const REJECTED_TOKEN = /(invalid|expired|unknown|malformed|bad)[^.]{0,30}(cursor|page ?token|continuation)|(cursor|page ?token|continuation)[^.]{0,30}(invalid|expired|not (valid|recognized)|malformed)/i;
 
 const nameOf = (rest: string) => {
   const dot = rest.indexOf(".");
@@ -118,11 +117,9 @@ export function sourceOps(sources: Record<string, SourceImpl>): NonNullable<Modu
           const fetch = () => impl.fetch({ account: a.account, scope: a.scope, ...(a.now === undefined ? {} : { now: new Date(a.now) }) }, a.from, a.mode, a.state, ctx);
           return { page: await (a.now === undefined ? fetch() : kernelNow.run(new Date(a.now), fetch)) } satisfies FetchResult;
         } catch (err) {
-          // A vendor that refuses the page token it handed out is a dead cursor, which the runner replaces; any other failure retries.
+          // A page token the vendor refuses is a dead cursor, which the module says by throwing `CursorInvalid` and the runner replaces; any other failure retries.
           const need = authNeedOf(err);
           if (need) return { needsAuthorization: need } satisfies FetchResult;
-          const sent = a.from.page;
-          if (sent !== undefined && err instanceof Error && REJECTED_TOKEN.test(err.message)) return { cursorInvalid: true } satisfies FetchResult;
           if (err instanceof CursorInvalid) return { cursorInvalid: true } satisfies FetchResult;
           if (err instanceof RateLimited) return { rateLimited: { ...(err.retryAfterMs === undefined ? {} : { retryAfterMs: err.retryAfterMs }), why: err.message.slice(0, 500) } } satisfies FetchResult;
           throw err;
@@ -159,9 +156,6 @@ export class RetryAt extends Error {
 /** Whether `err` is a `RetryAt`, by name as well as class: a module's bundle may carry its own copy of the SDK. */
 export const retryAtOf = (err: unknown): number | undefined => (err instanceof Error && err.name === "RetryAt" && "at" in err && typeof err.at === "number" ? err.at : undefined);
 
-// A tool's rate-limit failure names its reset on its first line as `rate_limited: <what>; <whose> rate limit resets at <ISO time>` (the github module's own words; a hint may follow on later lines).
-const RATE_LIMITED = /^rate_limited:[^\n]*\bresets at (\d{4}-\d{2}-\d{2}T[\d:.]+Z)(?:\s|$)/;
-
 export async function readTool(ctx: Pick<HostApi, "tools">, connection: string, tool: string, args: unknown): Promise<unknown> {
   const r = z
     .union([z.object({ kind: z.literal("ok"), result: z.unknown() }), z.object({ kind: z.literal("failed"), error: z.string(), unauthorized: z.literal(true).optional(), retryAt: z.number().finite().optional() }), z.object({ kind: z.literal("refused"), why: z.string() }), z.object({ kind: z.literal("unknown") })])
@@ -172,10 +166,8 @@ export async function readTool(ctx: Pick<HostApi, "tools">, connection: string, 
   // The connection holds no usable credential for the account, or the vendor answered 401: only the owner can fix it.
   if (r.kind === "failed" && r.unauthorized) throw new NeedsAuthorization({ cause: "expired", message: `${tool} failed: ${said.slice(0, 300)}` });
   const message = `${tool} failed: ${said.slice(0, 300)}`;
-  // The module said structurally when the read can be tried again (`RetryAt`): that is read first; the words below are the fallback.
+  // The module says when the read can be tried again (`RetryAt`), never in its words.
   if (r.kind === "failed" && r.retryAt !== undefined && r.retryAt > Date.now()) throw new RetryAt(message, r.retryAt);
-  const reset = RATE_LIMITED.exec(said)?.[1];
-  if (reset !== undefined && Date.parse(reset) > Date.now()) throw new RetryAt(message, Date.parse(reset));
   throw new Error(message);
 }
 

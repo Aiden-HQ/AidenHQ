@@ -1,9 +1,11 @@
 import { insertAfter, nodeAt, replaceNode, type Transform, valueAt } from "./edit.ts";
 import { authKind } from "./auth.ts";
+import { callsTools } from "./calls.ts";
 import { deadKeys } from "./dead-keys.ts";
 import { namedImpliesRead } from "./named.ts";
+import { recipeBlock } from "./recipe.ts";
 
-export const TRANSFORMS: Transform[] = [namedImpliesRead, deadKeys, authKind];
+export const TRANSFORMS: Transform[] = [namedImpliesRead, deadKeys, authKind, callsTools, recipeBlock];
 
 /** `core:` set to `range` (written after `protocol:` with `version: 1.0.0` when the manifest names neither). */
 export function setCore(src: string, range: string): string {

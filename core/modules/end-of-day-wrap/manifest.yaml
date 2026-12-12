@@ -6,23 +6,23 @@ title: End-of-day wrap
 description: Every weekday evening, what got done today, what slipped, and tomorrow's top three.
 requires:
   - chief-of-staff
-kind: recipe
-needs:
-  - google
-  - slack?
-uses:
-  google_workspace:
-    - calendar_list_events
-  slack?:
-    - slack_search_public_and_private
-    - slack_read_user_profile
-  core:
-    - notify
-    - task_get
-    - task_list
-    - task_search
-group: week
-sample: "**Today: 6 done, 2 slipped.** Done: contract redline, Q1 hiring plan, 4 reviews. Slipped: TASK-231 (vendor call), TASK-240. Tomorrow's top 3: board deck (due Thu), 10:00 Priya 1:1, TASK-231. You told Lee you'd send the draft."
+recipe:
+  needs:
+    - google
+    - slack?
+  uses:
+    google_workspace:
+      - calendar_list_events
+    slack?:
+      - slack_search_public_and_private
+      - slack_read_user_profile
+    core:
+      - notify
+      - task_get
+      - task_list
+      - task_search
+  group: week
+  sample: "**Today: 6 done, 2 slipped.** Done: contract redline, Q1 hiring plan, 4 reviews. Slipped: TASK-231 (vendor call), TASK-240. Tomorrow's top 3: board deck (due Thu), 10:00 Priya 1:1, TASK-231. You told Lee you'd send the draft."
 settings:
   end_of_day_brief_title:
     title: Daily brief title

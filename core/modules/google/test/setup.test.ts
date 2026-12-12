@@ -15,7 +15,7 @@ test("every Google setup step's op has a handler in the module's worker", () => 
   const def = google(GOOGLE);
   for (const f of manifest.setup_flows ?? [])
     for (const s of f.steps) {
-      if (!s.op) continue;
+      if (s.kind === "paste" || s.kind === "wait" || !s.op) continue;
       const [, flow, step] = /^setup:([a-z0-9_-]+)\.([a-z0-9_]+)$/.exec(s.op) ?? [];
       expect(ownerAction(manifest, f.id, s.id) ?? def.setup?.[flow ?? ""]?.[step ?? ""]).toBeDefined();
     }

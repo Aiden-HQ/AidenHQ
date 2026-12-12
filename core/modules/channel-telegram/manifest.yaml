@@ -87,7 +87,8 @@ sources:
   telegram_bot: { connection: telegram_bot }
 # A voice note the owner records is turned into text on this server by the Voice notes module, when it is on.
 calls:
-  voice: [transcribe]
+  tools:
+    voice: [transcribe]
 subscribes:
   telegram_bot:
     handler: owner_chat

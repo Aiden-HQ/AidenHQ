@@ -6,18 +6,18 @@ title: Weekly review
 description: "Every Friday afternoon, your week in review: wins, open loops, and how heavy next week's calendar is."
 requires:
   - chief-of-staff
-kind: recipe
-needs:
-  - google
-uses:
-  google_workspace:
-    - calendar_list_events
-  core:
-    - notify
-    - task_get
-    - task_list
-group: week
-sample: "**Week in review: 14 tasks done.** Wins: vendor contract signed, Q1 plan approved. Open loops: 5, oldest is Sam's quote (9 days). Next week: 17 hours of meetings, Wednesday is the heaviest (5 meetings)."
+recipe:
+  needs:
+    - google
+  uses:
+    google_workspace:
+      - calendar_list_events
+    core:
+      - notify
+      - task_get
+      - task_list
+  group: week
+  sample: "**Week in review: 14 tasks done.** Wins: vendor contract signed, Q1 plan approved. Open loops: 5, oldest is Sam's quote (9 days). Next week: 17 hours of meetings, Wednesday is the heaviest (5 meetings)."
 settings:
   weekly_review_heavy_hours:
     title: Heavy week (hours of meetings)

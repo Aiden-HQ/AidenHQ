@@ -8,7 +8,8 @@ requires:
   - board
 # `doc_summaries_due` lists recent Drive files as the calling agent, which holds that read for the doc-summaries recipe.
 calls:
-  google_workspace: [drive_list_recent_files]
+  tools:
+    google_workspace: [drive_list_recent_files]
 worker:
   entry: src/main.ts
 # Its own schema holds the Docs and Slides summaries (migrations/, read through the `summaries` view).

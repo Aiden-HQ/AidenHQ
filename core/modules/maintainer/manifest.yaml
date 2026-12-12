@@ -43,7 +43,8 @@ pages:
 # the code decides (a merged fix's citation, a quiet issue's notice or close) as a github_issue_verdict call.
 calls:
   as: maintainer
-  github: [github_maintained_repos, github_maintained_issues, github_label_events, github_decision_comment, github_issue_fixes, github_pr_fixes, github_issue_verdict]
+  tools:
+    github: [github_maintained_repos, github_maintained_issues, github_label_events, github_decision_comment, github_issue_fixes, github_pr_fixes, github_issue_verdict]
 agents:
   maintainer:
     name: Mia

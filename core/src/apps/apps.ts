@@ -426,13 +426,13 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): { deployBranches(
   // watches otherwise: each auto-deploying app's repository and branch.
   // The local code host announces its own merges: only the other repositories' branches are named.
   const deployBranches = async () => [...new Map((await autoDeploying()).filter((a) => a.auto && !a.repo.startsWith("local/")).map((a) => [`${a.repo}@${a.branch}`, { repo: a.repo, branch: a.branch }])).values()];
-  // Files one of the module's own `apps` calls in the background, as its `calls.as` agent, once per key: a subscriber pass
+  // Files one of the module's own `calls.tools.apps` calls in the background, as its `calls.as` agent, once per key: a subscriber pass
   // never waits on a deploy's build and health checks. Filed before and not in flight now: that filing ended, or a restart
   // cut it off mid-send (never sent again).
   const watching = new Set<string>();
   const fileLater = async (call: { module: { name: string; manifest: { calls?: unknown } } }, tool: string, args: Record<string, unknown>, key: string, o: { resumed: boolean; before?: () => Promise<boolean> }) => {
-    const calls = z.object({ as: z.string(), apps: z.array(z.string()).optional() }).loose().safeParse(call.module.manifest.calls);
-    if (!calls.success || !calls.data.apps?.includes(tool) || !d.moduleWrite) throw new HostRefused(`module ${call.module.name} files no ${tool} of its own on this install`);
+    const calls = z.object({ as: z.string(), tools: z.object({ apps: z.array(z.string()).optional() }).loose().optional() }).loose().safeParse(call.module.manifest.calls);
+    if (!calls.success || !calls.data.tools?.apps?.includes(tool) || !d.moduleWrite) throw new HostRefused(`module ${call.module.name} files no ${tool} of its own on this install`);
     if (watching.has(key)) return { watching: true };
     if (await d.filed?.(call.module.name, key)) return { filed: true };
     watching.add(key);

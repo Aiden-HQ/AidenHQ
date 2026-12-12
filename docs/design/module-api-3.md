@@ -16,7 +16,20 @@ A module made for module API 2 (`core: ^2.x`) is refused by a 3.0.0 kernel, with
 
 ## Manifest changes (the codemod makes these)
 
-<!-- API3-MANIFEST -->
+- **A connection's `auth` is a union on `kind`.** The forms are:
+  - `{ kind: none }`;
+  - `{ kind: oauth, register, scopes, ... }`, with what sat under `oauth:` lifted one level;
+  - `{ kind: header, header, secret }`;
+  - `{ kind: secret_map, ... }`;
+  - `{ kind: path_token, path_token, ... }`;
+  - `{ kind: credential, credential }`.
+
+  `auth: none` is now `auth: { kind: none }`.
+- **`calls` is `{ as?, paused_by?, tools? }`.** The tool lists that sat beside `as` and `paused_by` move under
+  `calls.tools.<connection>`.
+- **A recipe is a `recipe:` block.** `needs`, `uses`, `web_search`, `group` and `sample` move under `recipe:`, and
+  `kind: recipe` goes: the block's presence is what makes a recipe.
+- **`setup_flows` steps are a union on `kind`.** Each kind takes only its own keys. A valid step needs no change.
 - **`tools.named` implies read.** A named tool is listed once, under `named`. It no longer also goes under `read`. Listing
   it in both lists is still accepted.
 - **Dead keys are gone:** a routine's `wake`, `when` and `webhook`, and a setting's `editable`. Nothing read them.
@@ -68,7 +81,11 @@ These were accepted before but did nothing, or failed later at runtime. Module A
   worker protocol itself sees the new name.
 - **The `health` hook is gone.** No module implemented it and the kernel never called it. A connection's
   `health: { tool }` check is a different key and stays.
-<!-- API3-CODE -->
+- **The SDK no longer reads vendor error text.**
+  - A source whose vendor refuses a page token it handed out must throw `CursorInvalid` itself. An error that merely says
+    "invalid cursor" is now an ordinary failure, retried.
+  - A tool that is rate limited ends its read with `RetryAt` (the module's own error, which reaches the caller as the tool
+    result's `retryAt`). `readTool` no longer parses `rate_limited: … resets at …` from the words.
 
 ## Tools removed
 

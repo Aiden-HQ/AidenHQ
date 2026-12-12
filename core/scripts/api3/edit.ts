@@ -190,3 +190,28 @@ export function liftKey(src: string, path: Path, line: string): string {
   const end = lineEnd(src, Math.max(first, rangeOf(value)[1] - 1));
   return head + indentBlock(src.slice(keyLineEnd, end), col - (first - lineStart(src, first))) + src.slice(end);
 }
+
+/** The source text of the node at `path`, as written. */
+export function textOf(src: string, path: Path): string {
+  const n = nodeAt(src, path);
+  if (!n) throw new Error(`no node at ${path.join(".")}`);
+  const [from, to] = rangeOf(n);
+  return src.slice(from, to);
+}
+
+/** The source offsets of the whole lines a block key spans, comments above it included (what `keyLines` returns). */
+export function entrySpan(src: string, path: Path): [number, number] {
+  const at = pairOf(src, path);
+  if (!at || at.flow) throw new Error(`no block key at ${path.join(".")}`);
+  const end = at.pair.value ? rangeOf(at.pair.value)[1] : rangeOf(at.pair.key)[1];
+  return blockLines(src, rangeOf(at.pair.key)[0], end);
+}
+
+/** Replaces the whole lines of the block key at `path` (not the comments above it) with `lines`. */
+export function replaceEntry(src: string, path: Path, lines: string): string {
+  const at = pairOf(src, path);
+  if (!at || at.flow) throw new Error(`no block key at ${path.join(".")}`);
+  const end = at.pair.value ? rangeOf(at.pair.value)[1] : rangeOf(at.pair.key)[1];
+  const s = rangeOf(at.pair.key)[0];
+  return splice(src, lineStart(src, s), lineEnd(src, Math.max(s, end - 1)), lines.endsWith("\n") ? lines : `${lines}\n`);
+}

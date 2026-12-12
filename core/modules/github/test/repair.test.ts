@@ -86,7 +86,7 @@ const keptOf = (r: ReturnType<typeof conflicted>, extra: { path: string; mode: s
 
 // A module that repairs from its own code (Ship): `pr_apply_repair` is the code host's gated write, made with no agent run.
 const repairer = (listed: boolean, args: unknown) => ({
-  manifest: `calls:\n  as: repairer\n${listed ? "  github: [pr_apply_repair]\n" : ""}agents:\n  repairer:\n    name: repairer\n    connections:\n      github: [pr_apply_repair]\nworker: { entry: src/main.ts }\nsubscribes:\n  core:\n    handler: on_task\n    filter:\n      kind: [task.created]`,
+  manifest: `calls:\n  as: repairer\n${listed ? "  tools:\n    github: [pr_apply_repair]\n" : ""}agents:\n  repairer:\n    name: repairer\n    connections:\n      github: [pr_apply_repair]\nworker: { entry: src/main.ts }\nsubscribes:\n  core:\n    handler: on_task\n    filter:\n      kind: [task.created]`,
   main: `export default { ops: { subscriber: (_rest, input) => input.events.map((e) => ({ position: e.position, kind: "call", connection: "github", tool: "pr_apply_repair", args: ${JSON.stringify(args)} })) } };`,
   agent: "repairer",
 });
