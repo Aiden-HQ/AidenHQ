@@ -318,9 +318,18 @@ export function startTelemetry(d: Deps) {
       const r = runs.get(day);
       const t = tasks.get(day);
       // Owner interactions, work quality and apps for the day (lifecycle/telemetry-work.ts); the newest day carries the snapshot.
-      const roll = await dayRollups(db, { ws: d.ws, now: now(), cut: u.cut, recipe: d.recipe ?? (() => false) }, day, day === sent.at(-1));
+      // Under a savepoint: a rollup that fails (its deadline, a bad row) loses only its own events, never the day's usage or the pass.
+      await db.query("savepoint rollups");
+      const roll = await dayRollups(db, { ws: d.ws, now: now(), cut: u.cut, recipe: d.recipe ?? (() => false) }, day, day === sent.at(-1)).then(
+        async (r) => (await db.query("release savepoint rollups"), r),
+        async (err: unknown) => {
+          await db.query("rollback to savepoint rollups");
+          kernelLog("error", "telemetry", `the rollups of ${day} failed; that day's are not sent`, err);
+          return null;
+        },
+      );
       const head = (kind: string) => ({ id: eventId([kind, installId, day]), at: to.toISOString(), ...(own && own !== batchRelease ? { release: own } : {}), kind, day });
-      events.push({ ...head("owner.daily"), ...roll.owner }, { ...head("work.daily"), ...roll.work }, ...(roll.apps ? [{ ...head("apps.daily"), ...roll.apps }] : []));
+      if (roll) events.push({ ...head("owner.daily"), ...roll.owner }, { ...head("work.daily"), ...roll.work }, ...(roll.apps ? [{ ...head("apps.daily"), ...roll.apps }] : []));
       events.push({
         id: eventId(["usage.daily", installId, day]),
         at: to.toISOString(),
@@ -334,7 +343,7 @@ export function startTelemetry(d: Deps) {
         tasks_by_owner: num(t?.owner),
         tasks_by_agent: num(t?.agent),
         spend_band: spendBand(num(spend.get(day)?.usd)),
-        modules_on: roll.modulesOn,
+        ...(roll ? { modules_on: roll.modulesOn } : {}),
       });
     }
     return { events, through: yesterday };

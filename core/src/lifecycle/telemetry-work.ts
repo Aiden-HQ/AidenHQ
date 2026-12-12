@@ -73,10 +73,12 @@ async function asks(db: Db, c: Ctx, w: Window, channelOf: (a: unknown) => Channe
   const out = { opened: 0, unanswered_15m: 0, answered: 0 };
   for (const r of found) {
     const at = Time.parse(r.at);
-    const replied = r.next === "task.replied" ? Time.parse(r.next_at) : null;
+    const ended = r.next_at ? Time.parse(r.next_at) : null;
+    const replied = r.next === "task.replied" ? ended : null;
     if (within(at, w)) out.opened++;
+    // Unanswered 15 minutes in: still waiting then (a wait withdrawn before that is no miss).
     const due = new Date(at.getTime() + MIN15_MS);
-    if (within(due, w) && due.getTime() <= c.now && (!replied || replied > due)) out.unanswered_15m++;
+    if (within(due, w) && due.getTime() <= c.now && (!ended || ended > due)) out.unanswered_15m++;
     if (replied && within(replied, w)) {
       out.answered++;
       waits.push(secs(replied.getTime() - at.getTime()));
@@ -91,10 +93,12 @@ const Via = z.enum(["board", "mcp", "device", "channel"]).catch("board");
 async function approvals(db: Db, c: Ctx, w: Window) {
   const found = await rows(
     db,
-    `select o.at as opened, o.body->>'by' as by, d.state, d.stale, d.expires_at, m.at as made, m.body->>'decision' as decision, m.body->>'via' as via, x.at as cancelled
+    `select o.at as opened, o.body->>'by' as by, d.state, d.stale, e.at as expired, m.at as made, m.body->>'decision' as decision, m.body->>'via' as via, x.at as cancelled
      from events.log o join core.decisions d on d.workspace_id = o.workspace_id and d.id = split_part(o.source_id, ':', 2)::uuid
      left join events.log m on m.workspace_id = o.workspace_id and m.source = 'core' and m.source_id = 'decision.made:' || d.id::text
      left join events.log x on x.workspace_id = o.workspace_id and x.source = 'core' and x.source_id = 'decision.cancelled:' || d.id::text
+     -- An expiry when it was processed: the notice the owner gets of it (writes/record.ts, expire).
+     left join events.log e on e.workspace_id = o.workspace_id and e.source = 'core' and e.source_id = 'decision.expired:' || d.id::text
      where o.workspace_id = $1 and o.source = 'core' and o.kind = 'decision.opened' and o.at >= $2 and o.at < $3`,
     [c.ws, w.since, w.to],
   );
@@ -106,7 +110,7 @@ async function approvals(db: Db, c: Ctx, w: Window) {
     const at = Time.parse(r.opened);
     const made = r.made ? Time.parse(r.made) : null;
     const cancelled = r.cancelled ? Time.parse(r.cancelled) : null;
-    const expired = r.state === "expired" ? Time.parse(r.expires_at) : null;
+    const expired = r.state === "expired" && r.expired ? Time.parse(r.expired) : null;
     const settled = made ?? cancelled ?? expired;
     const byReviewer = r.by === "reviewer";
     if (within(at, w)) {
@@ -183,11 +187,13 @@ async function replies(db: Db, c: Ctx, w: Window, channelOf: (a: unknown) => Cha
   return Object.fromEntries(Object.entries(out).map(([k, r]) => [k, { ...r, reply_s: buckets(WAIT_BUCKETS, r.reply_s) }]));
 }
 
+/** The notices made the day before `w`'s day, by kind and delivery: a day later each has settled (retries end within the hour). */
 async function notices(db: Db, c: Ctx, w: Window) {
   const out: Record<string, Record<string, number>> = {};
-  const from = c.cut && c.cut > w.from ? c.cut : w.from;
+  const before = new Date(w.from.getTime() - DAY_MS);
+  const from = c.cut && c.cut > before ? c.cut : before;
   // Kinds and states the contract lists only: one added later is left out rather than lose the day's event.
-  for (const r of await rows(db, "select kind, state, count(*) as n from core.notices where workspace_id = $1 and created_at >= $2 and created_at < $3 group by 1, 2", [c.ws, from, w.to])) {
+  for (const r of await rows(db, "select kind, state, count(*) as n from core.notices where workspace_id = $1 and created_at >= $2 and created_at < $3 group by 1, 2", [c.ws, from, w.from])) {
     const k = NoticeKind.safeParse(r.kind);
     const st = NoticeState.safeParse(r.state);
     if (k.success && st.success) (out[k.data] ??= {})[st.data] = N.parse(r.n);

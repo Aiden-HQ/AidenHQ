@@ -131,6 +131,8 @@ test("destructive write waits for the owner, then runs once", async () => {
   const { v, task, results } = await setup({ access: "destructive", review: async () => ({ decision: "escalate", reason: "deletes data" }) });
   const dec = await decisionOf(task);
   expect((await w.q("select status, waiting_on from core.tasks where id = $1", [task]))[0]).toMatchObject({ status: "waiting_owner", waiting_on: { kind: "decision" } });
+  // The reviewer opened it: said in a fixed code on the log, for telemetry's override rate.
+  expect((await w.q("select body->>'by' as by from events.log where source_id = $1", [`decision.opened:${dec.id}`]))[0]?.by).toBe("reviewer");
   expect(await decide(dec.id, { digest: "not-the-digest", decision: "approve" })).toMatchObject({ code: "digest_mismatch" });
   expect(await decide(dec.id, { digest: dec.digest, decision: "approve" })).toEqual({ id: dec.id, state: "approved" });
   await done(task);

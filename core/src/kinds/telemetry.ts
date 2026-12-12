@@ -184,7 +184,7 @@ const OwnerDaily = z.strictObject({
   day: Day,
   asks: Asks,
   approvals: Approvals,
-  // Notices made this day, by kind and where their delivery stands.
+  // Notices made the day before `day`, by kind and how their delivery settled (a day on, every retry has ended).
   notices: z.partialRecord(NoticeKind, z.partialRecord(NoticeState, Count)),
   replies: z.partialRecord(OwnerChannel, Replies),
 });

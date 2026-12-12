@@ -80,8 +80,11 @@ export async function close(ctx: HostApi, app: string, kinds?: string[], seen?: 
   if (!row) return null;
   // A serving outage ended, however it closed (a healthy look, deploy, restart or rollback): said once with how long it was down
   // and when it began, for product telemetry's time to recovery. The recovered look's own event has this same key.
+  // A fact for telemetry only: failing to say it never fails the deploy, restart or rollback that closed the outage.
   if (row.kind === "unhealthy" || row.kind === "exited")
-    await ctx.events.append({ kind: "app.recovered", sourceId: `recovered:${app}:${Number(row.id)}`, body: { app, down_s: Number(row.down_s), opened_at: new Date(String(row.opened_at)).toISOString() } });
+    await ctx.events
+      .append({ kind: "app.recovered", sourceId: `recovered:${app}:${Number(row.id)}`, body: { app, down_s: Number(row.down_s), opened_at: new Date(String(row.opened_at)).toISOString() } })
+      .catch((err: unknown) => console.error(`apps: saying ${app}'s recovery failed`, err));
   return Number(row.id);
 }
 

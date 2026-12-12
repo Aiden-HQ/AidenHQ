@@ -84,6 +84,8 @@ test("a closed day's owner asks, approvals, chat replies, work outcomes, routine
   // The reply's notice as the notice intake records it (source `<event source>:<key>`, the key the chat reply's run gives it),
   // delivered. The intake itself runs with a module host (notify.test.ts).
   await w.q("insert into core.notices (workspace_id, source, task_id, kind, text, dedupe_key, state, created_at) values ($1, 'core:chat.reply:chat-run', $2, 'reply', 'on it, Acme merger', 'h', 'delivered', $3)", [w.ws, task, at("11:02")]);
+  // A notice made the day before, settled since: the day's rollup reports the day before's notices.
+  await w.q("insert into core.notices (workspace_id, source, task_id, kind, text, dedupe_key, state, created_at) values ($1, 'core:earlier', $2, 'decision', 'Acme merger', 'h2', 'unknown', $3)", [w.ws, task, new Date(at("11:00").getTime() - DAY)]);
 
   // The apps platform: an app failed its health and came back after 7 minutes; a new app served healthy for the first time.
   await log(w, { source: "apps-platform", kind: "app.deploying", at: at("15:00"), body: { app: "payroll-hunter2" } });
@@ -103,7 +105,7 @@ test("a closed day's owner asks, approvals, chat replies, work outcomes, routine
   expect(owner?.asks.wait_s).toEqual([0, 0, 0, 1, 0, 0, 0, 0, 0]);
   expect(owner?.approvals).toMatchObject({ opened: 1, approved: 1, rejected: 0, unanswered_15m: 0, via: { board: 1 } });
   expect(owner?.replies.slack).toMatchObject({ messages: 1, replied: 1, unanswered_15m: 0, delivered: 1, delivery_unknown: 0 });
-  expect(owner?.notices.reply).toEqual({ delivered: 1 });
+  expect(owner?.notices).toEqual({ decision: { unknown: 1 } });
 
   expect(work?.reopened).toEqual({ owner: 1, agent: 1 });
   expect(work?.writes).toEqual({ delivered: 1, refused: 2 });
