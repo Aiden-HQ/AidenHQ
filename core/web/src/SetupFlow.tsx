@@ -2,6 +2,7 @@
 // (`GET/POST /api/connections/setup/:module`). A step is a value to paste (saved as the module's secret), a choice, an action,
 // or a wait for the sign-in to land: the `connections` event for this module's connection finishes it.
 import { useCallback, useEffect, useRef, useState } from "react";
+import { hashQuery, useHash } from "./route";
 import { HttpStatusError } from "./kernel";
 import { connectionsApi, type SetupFlows } from "./kernel-connections";
 import { uuid } from "./kernel-chat";
@@ -18,11 +19,11 @@ import "./setup-flow.css";
 type Flow = SetupFlows["flows"][number];
 type StepDecl = Flow["steps"][number];
 
-const requestedStep = () => new URLSearchParams(location.hash.split("?")[1] ?? "").get("step");
+const requestedStep = () => hashQuery(location.hash).get("step");
 /** A link that names the way (`?flow=slack-app-update`, from Aiden's chat walk-through) opens that way. */
-const requestedFlow = () => new URLSearchParams(location.hash.split("?")[1] ?? "").get("flow");
+const requestedFlow = () => hashQuery(location.hash).get("flow");
 /** A redirect step's return (`?done=create_app`, or `?error=` when the vendor's answer was refused). */
-const returned = () => new URLSearchParams(location.hash.split("?")[1] ?? "");
+const returned = () => hashQuery(location.hash);
 /** Whether a step's instructions hold the list item a link or an error named (`{#id}`): it stays readable once the step is done. */
 const names = (step: StepDecl, id: string | null) => id !== null && step.text?.includes(`{#${id}}`) === true;
 const words = (id: string) => id.replace(/[_-]+/g, " ").replace(/^./, (c) => c.toUpperCase());
@@ -75,7 +76,8 @@ export function SetupFlow({ module, inline, onDone }: { module: string; inline?:
 
 function Ways({ module, flows, connect, onPressed, done, pairings, inline, onDone }: { module: string; flows: Flow[]; connect?: Connectable; onPressed: () => void; done: boolean; pairings: { paired: boolean; connection: string }[]; inline?: boolean; onDone: () => void }) {
   // `?pair=<connection>` ("Pair again", "Finish pairing") names the pairing to open; the module's only unpaired one stands in for it.
-  const asked = new URLSearchParams(location.hash.split("?")[1] ?? "").get("pair");
+  const hash = useHash();
+  const asked = hashQuery(hash).get("pair");
   const pairing = pairings.find((p) => p.connection === asked) ?? (asked === null ? pairings.find((p) => !p.paired) : undefined) ?? pairings[0];
   const wantsPair = asked !== null || pairing?.paired === false;
   // A link or an error that names a step (`?step=audience`) opens the way whose instructions hold it; a pairing link opens a way that pairs
@@ -84,18 +86,15 @@ function Ways({ module, flows, connect, onPressed, done, pairings, inline, onDon
   const [way, setWay] = useState((flows.find((f) => f.id === requestedFlow()) ?? flows.find((f) => f.steps.some((s) => names(s, requestedStep()))) ?? (wantsPair ? (pairingWays.find((f) => f.steps.every((s) => s.kind !== "paste" || s.saved)) ?? pairingWays[0]) : undefined) ?? flows[0])?.id ?? "");
   const flow = flows.find((f) => f.id === way) ?? flows[0];
   // A recovery link inside the page (`?step=audience`) keeps this page mounted: it switches to the way holding the step and shows it.
-  const [, jumped] = useState(0);
+  const shown = useRef(hash);
   useEffect(() => {
-    const go = () => {
-      const id = requestedStep();
-      // A link that names the way opens it; one that names a step opens the way holding it.
-      const to = flows.find((f) => f.id === requestedFlow()) ?? flows.find((f) => f.id === way && f.steps.some((s) => names(s, id))) ?? flows.find((f) => f.steps.some((s) => names(s, id)));
-      if (to) setWay(to.id);
-      jumped((n) => n + 1);
-    };
-    addEventListener("hashchange", go);
-    return () => removeEventListener("hashchange", go);
-  }, [flows, way]);
+    if (shown.current === hash) return;
+    shown.current = hash;
+    const id = requestedStep();
+    // A link that names the way opens it; one that names a step opens the way holding it.
+    const to = flows.find((f) => f.id === requestedFlow()) ?? flows.find((f) => f.id === way && f.steps.some((s) => names(s, id))) ?? flows.find((f) => f.steps.some((s) => names(s, id)));
+    if (to) setWay(to.id);
+  }, [hash, flows, way]);
   // The connection works, so the page opens at its pairing step (to finish pairing, or to pair again), or at the first secret still
   // to be saved after the last one saved before it: an earlier one-off left unsaved (Slack's 12-hour setup token) is behind the owner.
   const resume = (f: Flow) => {
@@ -149,7 +148,7 @@ function Ways({ module, flows, connect, onPressed, done, pairings, inline, onDon
   const complete = done || n >= flow.steps.length;
   return (
     <div className="setup-ways">
-      {done && new URLSearchParams(location.hash.split("?")[1] ?? "").get("change") === "1" && <Banner>Changing setup: your current choices are shown. Pasting a secret replaces the saved one (its value is never shown).</Banner>}
+      {done && returned().get("change") === "1" && <Banner>Changing setup: your current choices are shown. Pasting a secret replaces the saved one (its value is never shown).</Banner>}
       {saveWarning && <Banner tone="danger">{saveWarning}</Banner>}
       {vendorError && <Banner tone="danger">{vendorError}</Banner>}
       {flows.length > 1 && <Segmented label="Way to set up" options={flows.map((f) => [f.id, f.label] as const)} value={way} onChange={setWay} />}
