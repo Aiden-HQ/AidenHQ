@@ -385,8 +385,15 @@ test("the updater refuses a night filing before the backoff and at the cap, and 
   expect(w.started).toEqual([TARGET.release, TARGET.release, TARGET.release]);
 });
 
+/** A host that already runs the tunnel (the cloudflare exposure is retired: none newly takes it, a stored one keeps working). */
+function onTunnel(o: Parameters<typeof applier>[0] = {}) {
+  const a = applier(o);
+  a.exposure.write({ mode: "cloudflare", domain: "example.test" });
+  return a;
+}
+
 test("app hostnames in other zones change only the tunnel's routes: no exposure switch, and a failure keeps the old routes", async () => {
-  const a = applier({ routesOk: true });
+  const a = onTunnel({ routesOk: true });
   const cf = { exposure: "cloudflare", domain: "example.test" };
   expect((await a.push({ ...cf, app_hosts: ["roadmap.other.test", "roadmap.other.test"] })).state).toBe("applied");
   expect(a.exposure.read()).toEqual({ mode: "cloudflare", domain: "example.test", hosts: ["roadmap.other.test"], apps: ["roadmap.other.test"] });
@@ -404,14 +411,14 @@ test("app hostnames in other zones change only the tunnel's routes: no exposure 
   expect((await a.push({ ...cf, revision: "r5", app_hosts: [] })).state).toBe("applied");
   expect(a.exposure.read()).toEqual({ mode: "cloudflare", domain: "example.test", apps: [] });
   // A connector that started but doesn't serve: the new routes are not kept and the old ones come back.
-  const dead = applier({ verifyOk: (e) => !(e.mode === "cloudflare" && (e.hosts ?? []).length > 0) });
+  const dead = onTunnel({ verifyOk: (e) => !(e.mode === "cloudflare" && (e.hosts ?? []).length > 0) });
   await dead.push(cf);
   const dr = await dead.push({ ...cf, revision: "r2", app_hosts: ["a.other.test"] });
   expect(dr.state).toBe("failed");
   expect(dr.detail).toContain("did not answer with the new routes");
   expect(dead.exposure.read()).toEqual({ mode: "cloudflare", domain: "example.test", apps: [] });
   expect(dead.calls.filter((c) => c.startsWith("routes"))).toEqual(["routes a.other.test", "routes "]);
-  const down = applier({ routesOk: false });
+  const down = onTunnel({ routesOk: false });
   await down.push(cf);
   const r = await down.push({ ...cf, revision: "r2", app_hosts: ["a.other.test"] });
   expect(r.state).toBe("failed");
@@ -420,18 +427,18 @@ test("app hostnames in other zones change only the tunnel's routes: no exposure 
   // The old routes were put back (the config and the tunnel), not left half changed.
   expect(down.calls.filter((c) => c.startsWith("routes"))).toEqual(["routes a.other.test", "routes "]);
   // A name the domain's wildcard covers is no change at all, and a name that can't be routed fails only a tunnel.
-  const quiet = applier();
+  const quiet = onTunnel();
   await quiet.push(cf);
   const n = quiet.calls.length;
   expect((await quiet.push({ ...cf, revision: "r2", app_hosts: ["roadmap.example.test"] })).state).toBe("applied");
   expect(quiet.calls.length).toBe(n);
-  expect((await quiet.push({ revision: "r3", exposure: "local", app_hosts: ["bad host", "xn--80ak6aa92e.xn--p1ai"] })).state).toBe("applied");
-  expect((await quiet.push({ ...cf, revision: "r4", app_hosts: ["xn--80ak6aa92e.xn--p1ai"] })).state).toBe("applied");
+  expect((await quiet.push({ ...cf, revision: "r4", app_hosts: ["bad host", "xn--80ak6aa92e.xn--p1ai"] })).state).toBe("failed");
+  expect((await quiet.push({ ...cf, revision: "r5", app_hosts: ["xn--80ak6aa92e.xn--p1ai"] })).state).toBe("applied");
   expect(quiet.exposure.read()).toEqual({ mode: "cloudflare", domain: "example.test", hosts: ["xn--80ak6aa92e.xn--p1ai"], apps: ["xn--80ak6aa92e.xn--p1ai"] });
 });
 
 test("a module's own tunnel name never takes an app's: the shared name changes the site, and moving it off gives the site back", async () => {
-  const a = applier();
+  const a = onTunnel();
   const cf = { exposure: "cloudflare" as const, domain: "example.test", foreign_enabled: ["monitoring"] };
   await a.push({ ...cf, app_hosts: [] });
   const before = a.calls.length;
@@ -446,13 +453,29 @@ test("a module's own tunnel name never takes an app's: the shared name changes t
 });
 
 test("a failed site change for a shared module name puts the old site back and stores nothing", async () => {
-  const a = applier({ rerenderFails: (e) => e.mode === "cloudflare" && (e.apps ?? []).includes("grafana.example.test") });
+  const a = onTunnel({ rerenderFails: (e) => e.mode === "cloudflare" && (e.apps ?? []).includes("grafana.example.test") });
   const cf = { exposure: "cloudflare" as const, domain: "example.test", foreign_enabled: ["monitoring"] };
   await a.push({ ...cf, app_hosts: [] });
   const r = await a.push({ ...cf, revision: "r2", app_hosts: ["grafana.example.test"] });
   expect(r.state).toBe("failed");
   expect(r.detail).toContain("caddy did not start");
   expect(a.exposure.read()).toEqual({ mode: "cloudflare", domain: "example.test", apps: [] });
+});
+
+test("the retired cloudflare exposure is refused for a host not on it, naming tailscale and public; a tunnel host switches away and the tunnel goes", async () => {
+  const a = applier();
+  const r = await a.push({ exposure: "cloudflare", domain: "example.test" });
+  expect(r.state).toBe("failed");
+  expect(r.detail).toMatch(/retired.*tailscale or public/);
+  expect(a.exposure.read()).toEqual({ mode: "local", lan: false });
+  expect(a.config.read().revision).not.toBe("r1");
+  const t = onTunnel();
+  expect((await t.push({ exposure: "tailscale" })).state).toBe("applied");
+  expect(t.exposure.read()).toMatchObject({ mode: "tailscale" });
+  expect(t.exposure.tunnel()).toBe(false);
+  // Stored on the tunnel, the same setting pushed again is no new selection.
+  const same = onTunnel();
+  expect((await same.push({ exposure: "cloudflare", domain: "example.test" })).state).toBe("applied");
 });
 
 test("a spent GitHub budget answers 429 with the reset time; the kernel's loop checks again then, not an hour later", async () => {

@@ -1,7 +1,7 @@
 // The updater's pure decisions: the release manifest and state-file shapes, the upgrade reducer, resume, the release choice,
 // the dump rule, preflight and the night window. The shell (run.ts) records the state, calls the Host and feeds results back.
 import { z } from "zod";
-import { reserveBytes } from "../kinds/index.ts";
+import { isMap, reserveBytes } from "../kinds/index.ts";
 
 // The new-core release line's names and manifest rules, as aidenhq-distro's .github/core/names.ts and manifest.ts define them.
 export const CORE_NAME = /^core-\d{4}\.\d{1,2}\.\d{1,2}(\.\d+)?$/;
@@ -18,7 +18,9 @@ const OFFICIAL_IMAGES = "ghcr.io/aiden-hq/";
  * registry namespace. */
 // Postgres is pgvector's image (task search needs the extension); a release still pinning the stock image installs until the migration runs.
 const UPSTREAM: Record<string, string[]> = { postgres: ["docker.io/pgvector/pgvector@", "docker.io/library/postgres@"], caddy: ["docker.io/library/caddy@"], cloudflared: ["docker.io/cloudflare/cloudflared@"] };
-const UPSTREAM_PINS = Object.keys(UPSTREAM);
+// cloudflared is allowed but no longer required: the cloudflare mode is retired, so a release may drop its pin (the updater refuses
+// that release while the host still runs the tunnel: `tunnelHold`).
+const UPSTREAM_PINS = Object.keys(UPSTREAM).filter((k) => k !== "cloudflared");
 /** The manifest format this updater reads. A higher one is read by a newer updater: self-update first. */
 export const FORMAT = 1;
 
@@ -67,6 +69,11 @@ export const CoreManifest = z
     if (m.min_from !== null && !isDev(m.release) && compareCore(m.min_from, m.release) >= 0) bad("min_from must be a core release strictly earlier than this one");
   });
 export type CoreManifest = z.infer<typeof CoreManifest>;
+
+/** Whether a release (its manifest's `images`, parsed or not) still ships the cloudflared image. */
+export const shipsTunnel = (images: unknown): boolean => isMap(images) && typeof images.cloudflared === "string";
+/** Why a release without cloudflared is refused on a host whose exposure is (or is being switched to or from) cloudflare. */
+export const TUNNEL_HOLD = "this host still serves the board through a Cloudflare tunnel, and this release no longer carries it: switch the exposure to tailscale or public first (the Board access setting, or `aidenhq-updater install --exposure tailscale`), then update";
 
 /** The first image a release names outside the official namespace that is not its key's pinned upstream repository. */
 export function untrustedImage(m: CoreManifest): string | null {

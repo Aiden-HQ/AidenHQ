@@ -116,6 +116,7 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
   const host = dockerHost({
     paths,
     exec,
+    tunnel: () => expo.tunnel(),
     disabled: (module, service, reason) => store.alert(`module-service:${module}/${service}`, `The ${module} module's ${service} service is not running: ${reason}.`),
     told: (id, text) => store.alert(id, text),
     state: async () => {
@@ -205,6 +206,7 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     source,
     running,
     arch: archKey(),
+    tunnel: () => expo.tunnel(),
     // The caller runs the same command again, by the binary that can read this release, once its own lock is released.
     selfUpdate: async (release, sha256) => {
       await replaceBinary({ source, release, sha256, bin: BIN, stateDir: dir });
