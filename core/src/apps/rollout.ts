@@ -135,7 +135,7 @@ export async function failed(o: Judging, detail: string, x: { open?: boolean; un
   const until = Date.now() + (o.restoredLookMs ?? RESTORED_LOOK_S * 1000);
   let s = await o.port.status(o.name).catch(() => null);
   while (!up(s) && Date.now() < until) {
-    await Bun.sleep(POLL_MS);
+    await Bun.sleep(Math.min(POLL_MS, Math.max(until - Date.now(), 0)));
     s = await o.port.status(o.name).catch(() => null);
   }
   const ok = up(s);

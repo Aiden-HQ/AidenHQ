@@ -1,25 +1,19 @@
 import { afterEach, expect, test } from "bun:test";
 import { join } from "node:path";
-import { AgentId, TaskId } from "../../src/kinds/index.ts";
 import { search } from "../../src/search/index.ts";
 import { forget, note, read, rewrite } from "../../src/memory/index.ts";
 import { close, comment, createTask } from "../../src/work/index.ts";
 import { external } from "../fixture.ts";
-import { answer, calls, fnCall, loopWorld, type LoopWorld } from "../loop-world.ts";
+import { answer, calls, loopWorld, type LoopWorld } from "../loop-world.ts";
 import { sharedWorld } from "../shared-world.ts";
 import { until } from "../until.ts";
-import { channelChat } from "../chat-fixture.ts";
-
+import { settle, call, outputs, childrenOf, chatAgent, say } from "../fixtures/core-tools.ts";
 // The core tools on the loop: tasks, reports, reminders, memory, skills, the advisor, fan-out and recipe scope.
 
 // One world serves every test that wants the default (a test names its own agents and tasks; the core's tables go back to how the
 // world booted before each); a test with its own wiring boots its own, closed after it.
 let w: LoopWorld | undefined;
 let own: LoopWorld | undefined;
-// A run still waiting (on a reminder, an answer) when its test ends is cancelled: it would wake into the next test's tables.
-const settle = async (l: LoopWorld) => {
-  for (const r of await l.q("select task_id from absurd.t_runs where state not in ('completed', 'failed', 'cancelled')")) await l.core.store.tx((tx) => l.core.engine.cancel(tx, String(r.task_id)));
-};
 const fresh = sharedWorld(() => loopWorld(), async (l) => l.forget(), { settle });
 const alone = async (o: Parameters<typeof loopWorld>[0]) => (own = w = await loopWorld(o));
 afterEach(async () => {
@@ -27,27 +21,6 @@ afterEach(async () => {
   own = undefined;
   w = undefined;
 });
-
-const call = (id: string, name: string, args: unknown) => fnCall(id, name, JSON.stringify(args));
-// What the boxes' tool calls answered, in order (an agent's only, from its n-th call on).
-const outputs = (l: LoopWorld, agent?: AgentId, from = 0) => l.calls(agent).slice(from).map((c) => c.text);
-// What each box was launched with, from its n-th launch on.
-const launched = async (l: LoopWorld, agent: AgentId, from = 0) => (await l.specs(agent)).slice(from).map((s) => `${s.prompt}\n${s.fullPrompt ?? ""}`);
-const childrenOf = async (l: LoopWorld, parent: TaskId) => l.q("select id, number, tools, status, assignee_agent_id, assignee_user_id from core.tasks where parent_id = $1 order by number", [parent]);
-
-// An agent with a chat task: created, its first run silent, then named its chat.
-async function chatAgent(l: LoopWorld, key: string): Promise<{ agent: AgentId; chat: TaskId }> {
-  const agent = await l.agent(key);
-  l.replyAs(agent, { events: answer("NO_REPLY") });
-  const chat = await l.task(agent, { title: "chat" });
-  await l.settled(chat);
-  await channelChat(l.q, agent, chat);
-  return { agent, chat };
-}
-const say = (l: LoopWorld, task: TaskId, body: string) => {
-  const by = l.owner;
-  return l.tx((x) => comment(x, task, { body, by }));
-};
 
 test("an agent's notices about one task stop at five until the owner writes there; a decision always goes", async () => {
   w = await fresh();

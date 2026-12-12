@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { SignInUnavailable } from "../../src/modhost/index.ts";
 import { z } from "zod";
@@ -116,10 +116,10 @@ test("a malformed token answer never reaches the owner", async () => {
 test("an expired sign-in whose refresh answer can't be read is kept and reads as the vendor unavailable, never as signed out", async () => {
   const s = await setup({ expiresIn: 1 });
   await s.connect("sgn-dyn");
-  const held = readFileSync(tokenFile(s.w, "sgn-dyn", "default"), "utf8");
-  // The grant's 1 s lifetime, which the credential store reads on the real clock.
-  const issued = Date.now();
-  await until("the grant has expired", async () => Date.now() - issued > 1_100);
+  // The saved grant has run out, as a held kernel leaves it.
+  const file = tokenFile(s.w, "sgn-dyn", "default");
+  writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), expires_at: Date.now() - 1000 }));
+  const held = readFileSync(file, "utf8");
   s.v.cfg.tokenBody = JSON.stringify({ ok: true });
   expect(await s.w.host.credentials.get("sgn-dyn").catch((err: unknown) => err)).toBeInstanceOf(SignInUnavailable);
   // The check says so and asks for no reconnect; the saved grant and the connected status stay for the next refresh.
