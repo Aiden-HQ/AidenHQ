@@ -8,10 +8,10 @@ import { z } from "zod";
 import type { Config } from "./config.ts";
 import { type Box, docker, exec, EXTRA, RUN_MS } from "./docker.ts";
 import { type Apps, type AppBuilder, type LaunchInputs, Problem, type Runners, type Runtime, RuntimeFailed } from "./runtime.ts";
-import { addressesOf, checkServices, dockerApps, forgetKept, noAddress } from "./apps-docker.ts";
+import { checkServices, dockerApps, forgetKept } from "./apps-docker.ts";
 import { beginPreparing } from "./preparing.ts";
 import { listConfined, Missing, openConfined, readConfined, readConfinedJson } from "./confined.ts";
-import { APP_ADDRESSES, claimAddresses, NoRoom, ensureAppNetwork, ensureCanaryNetwork, memberHosts, removeAppNetwork, removeCanaryNetwork, sweepCanaryNetworks } from "./appnet.ts";
+import { APP_ADDRESSES, NoRoom, ensureAppNetwork, ensureCanaryNetwork, memberHosts, removeAppNetwork, removeCanaryNetwork, sweepCanaryNetworks } from "./appnet.ts";
 import { appNetwork, appVolume, composeVolume, type Ctx, imagesDir, inDir, JOB_KEEP_MS, loginDir, outDir, outRoot, Refused, launchInputs, runDir, secretsDir, serviceInputs, capScript, PKG_CACHE, PKG_CACHE_VOLUME, serviceContainer, sessionSecrets, TRIM_SCRIPT } from "./kinds.ts";
 import { APP_BODY_CAP, AppBuildOptions, APP_REQUEST_MAX, APP_REQUEST_TIMEOUT_MS, AppRequest, type AppResponse, type AppSpec, type AppStats, type AppStatus, AppVolume, PinnedImage, type RunnerSpec, appRunId, BuildId, CheckResult, containerName, CONTEXT_MAX, ImageApp, JobResult, PutRun, type RunResult, RunId, type RunView, SYFT_IMAGE, HOST_SKIP, LABEL, PRODUCT_OUT_OF_SCOPE, SAMPLE_FILE } from "./protocol.ts";
 import { claudeBox, EXEC_ROUTE } from "./claude-box.ts";
@@ -397,11 +397,8 @@ export function controlServer(cfg: Config, rt: Runtime) {
       return view(made);
     }
     // A missing image is pulled, and a failed pull is retried.
-    // A job joins an app's network only while the app has one: the launcher never makes one for it.
-    const onApp = spec.kind === "job" && spec.network !== "boxes" ? ("app" in spec.network ? spec.network.app : spec.network.canary) : undefined;
-    // A server gives a job on an app's network that app alone; a Kubernetes namespace's static policies cannot pair one job with
-    // one app, so such a job is refused there (a page canary goes through the gate's test door, which works everywhere).
-    if (spec.kind === "job" && spec.network !== "boxes" && "app" in spec.network && rt.networks === false) throw new Problem(400, "refused", "rendering an app at its own address does not run on this host: render its shared address instead");
+    // A page canary runs only while its app does.
+    const onApp = spec.kind === "job" && spec.network !== "boxes" ? spec.network.canary : undefined;
     if (onApp !== undefined && !(rt.networks === false ? (await rt.list(appRunId(onApp))).some((b) => b.kind === "app" && b.state === "running") : (await docker(["network", "inspect", appNetwork(appRunId(onApp))])).exitCode === 0))
       throw new Problem(409, "no_app_network", `app ${onApp} has no network: it isn't running`);
     // A volume being trimmed is not mounted: the kernel asks again.
@@ -426,7 +423,7 @@ export function controlServer(cfg: Config, rt: Runtime) {
       if (!staging.has(id)) startStaging(id, (t) => stageImages(id, spec.image, spec.scanProduct === true, t), "images");
       throw new Problem(503, "busy", "staging the images to scan");
     }
-    const canary = spec.kind === "job" && spec.network !== "boxes" && "canary" in spec.network ? { hosts: rt.canaryHosts ? await rt.canaryHosts() : [`gate:${await ensureCanaryNetwork(id, cfg.apps.pool, cfg.apps.members)}`] } : undefined;
+    const canary = spec.kind === "job" && spec.network !== "boxes" ? { hosts: rt.canaryHosts ? await rt.canaryHosts() : [`gate:${await ensureCanaryNetwork(id, cfg.apps.pool, cfg.apps.members)}`] } : undefined;
     for (const b of have) await rmBox(b.name);
     const out = freshOut(id, gen, spec.kind);
     if (spec.kind === "job") {
@@ -452,11 +449,6 @@ export function controlServer(cfg: Config, rt: Runtime) {
       mkdirSync(join(cfg.state, "env"), { recursive: true, mode: 0o700 });
       writeFileSync(envFile, Object.entries(sessionSecrets(token)).map(([k, v]) => `${k}=${v}\n`).join(""), { mode: 0o600 });
     }
-    // A job on an app's network takes an address none of the app's containers holds, so a stopped service gets its own back.
-    const onAppNet = spec.kind === "job" && spec.network !== "boxes" && "app" in spec.network ? appRunId(spec.network.app) : undefined;
-    const claim = onAppNet && rt.networks !== false ? await claimAddresses(appNetwork(onAppNet), 1, { reserved: [...(await addressesOf(await rt.list(onAppNet), appNetwork(onAppNet), true)).values()] }).catch((e: unknown) => {
-      throw noAddress(e);
-    }) : undefined;
     // A session mounting the shared cache joins the launches a cap waits for; a cap already running is waited out first.
     const cacheHeld = spec.kind === "session" && !spec.ownCache ? await holdCacheLaunch() : undefined;
     const made: string[] = [];
@@ -468,13 +460,12 @@ export function controlServer(cfg: Config, rt: Runtime) {
           throw e instanceof RuntimeFailed ? new Problem(500, "docker_run_failed", e.message) : e;
         });
       };
-      const i = launchInputs(id, gen, spec, { ...base, ...(canary ? { hosts: canary.hosts } : {}), ...(claim ? { ip: claim.ips[0] ?? "" } : {}) });
+      const i = launchInputs(id, gen, spec, { ...base, ...(canary ? { hosts: canary.hosts } : {}) });
       await run(i);
     } catch (e) {
       for (const n of made) await rt.remove(n).catch(() => undefined);
       throw e instanceof Refused ? new Problem(400, "refused", e.message) : e;
     } finally {
-      claim?.release();
       cacheHeld?.();
       if (envFile) rmSync(envFile, { force: true });
       // The generation's containers exist now, so the sweep may take its images once it no longer needs them.

@@ -129,11 +129,11 @@ export function launchInputs(id: string, gen: number, spec: LaunchSpec, c: Ctx):
     // with a small /tmp; no capability, as nobody. A canary's job runs on its own internal network, where `hosts` names the
     // gate, with a resolver that answers nothing: no name it looks up ever leaves the box.
     const [cmd, ...rest] = spec.command;
-    const canary = spec.network !== "boxes" && "canary" in spec.network;
-    const network = spec.network === "boxes" ? c.network : "canary" in spec.network ? canaryNetwork(id) : appNetwork(appRunId(spec.network.app));
+    const canary = spec.network !== "boxes";
+    const network = canary ? canaryNetwork(id) : c.network;
     return {
       ...box(JOB_LIMITS, { user: JOB_USER, network, extra: { [EXTRA.deadline]: String(c.now + spec.timeoutMs) } }), image: spec.image,
-      ...(c.ip ? { ip: c.ip } : {}), capDrop: ["ALL"], readOnly: true, tmpfs: ["/tmp:rw,nosuid,nodev,size=512m"], env: { HOME: "/tmp" }, workdir: "/tmp",
+      capDrop: ["ALL"], readOnly: true, tmpfs: ["/tmp:rw,nosuid,nodev,size=512m"], env: { HOME: "/tmp" }, workdir: "/tmp",
       hosts: canary ? (c.hosts ?? []) : [],
       binds: [canary ? bind(join(c.state, "resolv-none.conf"), "/etc/resolv.conf", true) : resolv, bind(inn, "/aidenhq-in", true), bind(out, "/aidenhq-out")],
       entrypoint: [cmd ?? ""], command: rest,

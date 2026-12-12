@@ -270,6 +270,18 @@ const Problem = z.looseObject({ message: z.string().optional() });
 const CREATE_COMMIT = "mutation($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { oid tree { oid } } } }";
 const Commit = z.looseObject({ data: z.looseObject({ createCommitOnBranch: z.looseObject({ commit: z.looseObject({ oid: z.string(), tree: z.looseObject({ oid: z.string() }) }) }).nullish() }).nullish(), errors: z.array(z.looseObject({ message: z.string().optional() })).optional() });
 
+/** `code.publish_app`'s handler: the owner's own, so its write has no task; refused on an install with no GitHub code host. */
+export function publishAppHandler(publish: ReturnType<typeof publishApp> | undefined) {
+  const unwired = "app code can't be published on this install (no GitHub code host)";
+  return {
+    args: PublishArgs,
+    task: false,
+    prepare: async (ref: unknown, c: { args: unknown }) => (publish ? publish.prepare(ref, c.args) : refuse("not_wired", unwired)),
+    send: async (_w: unknown, a: PublishArgs) => (publish ? publish.execute(a) : { outcome: "failed" as const, error: unwired }),
+    status: async (_w: unknown, a: PublishArgs) => (publish ? publish.status(a) : ("unknown" as const)),
+  };
+}
+
 // The pull request side over GitHub's REST, as the App (its token narrowed to the repository): a pull request is opened, earlier
 // `build/` ones closed. The same token path as a push (`codeHost.token`), never a second one.
 export function githubPulls(d: { codeHost: Pick<CodeHost, "as">; fetchImpl?: typeof fetch; api?: string }): PullApi {

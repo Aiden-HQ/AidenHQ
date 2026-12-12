@@ -44,10 +44,10 @@ export function forgetKept(state: string, id: string, gen: number) {
   if (kept.success && kept.data.gen <= gen) writeRetained(state, id, null);
 }
 
-export const noAddress = (e: unknown) => new Problem(503, "busy", e instanceof Error ? e.message : String(e));
+const noAddress = (e: unknown) => new Problem(503, "busy", e instanceof Error ? e.message : String(e));
 
 // Each container's address on `network`: the one it holds now, or (`fixed`) the one it was given to keep (a stopped one too).
-export async function addressesOf(list: Box[], network: string, fixed = false): Promise<Map<string, string>> {
+async function addressesOf(list: Box[], network: string, fixed = false): Promise<Map<string, string>> {
   const out = new Map<string, string>();
   if (!list.length) return out;
   const r = await docker(["inspect", ...list.map((b) => b.name)]);

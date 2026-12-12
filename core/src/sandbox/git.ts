@@ -14,6 +14,9 @@ const STAGED = /^refs\/aidenhq\/box\/[a-z0-9_-]{1,64}\/[0-9a-f]{64}$/;
 
 /** Who the platform's own commits (a proposed module, a published app) are by. */
 export const AIDENHQ_COMMITTER = { name: "AidenHQ", email: "aidenhq@users.noreply.github.com" };
+// Everything before a write's push must finish in this, so with git's own ten-minute limit no push starts or runs past the
+// write record's fifteen-minute claim recovery.
+export const PREFLIGHT_MS = 4 * 60_000;
 
 export type GitCache = {
   // `want`: a commit the session is pinned to that no branch may hold (a PR's head), fetched by its sha if missing.
