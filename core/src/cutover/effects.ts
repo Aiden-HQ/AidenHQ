@@ -3,7 +3,7 @@ import { writeDigest } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import { waitName } from "../engine/index.ts";
 import { NOTICE_KINDS, recordNotice } from "../events/index.ts";
-import { AgentId, TaskId, WriteId, type Actor, type Authority, type WorkspaceId } from "../kinds/index.ts";
+import { AgentId, isMap, TaskId, WriteId, type Actor, type Authority, type WorkspaceId } from "../kinds/index.ts";
 import type { Tx } from "../store/index.ts";
 import { createTask, enqueue, remind, wake, type W, type WorkDeps } from "../work/index.ts";
 import type { ImportedWrite, PreparedWrite } from "../writes/index.ts";
@@ -480,7 +480,6 @@ type NoticeKind = (typeof NOTICE_KINDS)[number];
 const OUTBOX = z.object({ id: z.number(), text: z.string() });
 const WAITING = "data/modules/owner-channel/notify/notify.sqlite";
 
-const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
 /**
  * What a `waiting` row says. The legacy notifier parks `{ m, to, at, keep }` with the message in `m` (its words, urgency and

@@ -1,7 +1,7 @@
 // aidenhq-updater: the host program outside the kernel that verifies releases and runs each upgrade as a locked, resumable
 // state machine (plan p7 Tasks 2-6). It imports only zod and core/src/kinds (`updater-standalone`).
 export { CoreManifest, DEV_NAME, isDev, untrustedImage, FORMAT, NIGHT_RETRIES, NIGHT_WINDOW, Phase, RETRY_BACKOFF_MS, Retries, UpdaterState, chooseRelease, compareCore, dumpDue, inNightWindow, next, nightFiling, restoreRefusal, restoreSteps, runningOf, phaseSeconds, preflight, pullOnlyFailure, resumeAction, retryDue, settled, type Retry, type Sizes, type StepResult } from "./decide.ts";
-export { Channel, RateLimited, Refused, fetchPublished, github, readChannel, releaseChoice, verifyManifest, type ReleaseSource, type VerifyCtx } from "./manifest.ts";
+export { Channel, Held, RateLimited, Refused, fetchPublished, github, readChannel, releaseChoice, verifyManifest, type ReleaseSource, type VerifyCtx } from "./manifest.ts";
 export { EXIT_RESTART, Restart, Uncertain, archKey, repair, replaceBinary, resume, runUpgrade, unfinished, withSettled, type Host, type RunOpts } from "./run.ts";
 export { Alert, Busy, STATE_DIR, cutoverStore, fileStore, withLock, withLockWait, type Fs, type Incident, type StateStore } from "./state.ts";
 export { HEADER, INTERNAL_NETWORK, PROJECT, Paths, UID, masterKeyFile, adaptersOf, appSitePort, appsNodeSites, originOf, provisionPlan, renderCompose, withoutFront, type AppPort, type Exposure, type Front } from "./compose.ts";
@@ -9,7 +9,7 @@ export { renderFrontCaddy } from "./caddy.ts";
 export { adapterLine, adapterPlans, type AdapterFacts, type AdapterPlan } from "./adapters-plan.ts";
 export { CI_NET_ENV, CommandFailed, dockerHost, exec, failure, readSecretsCutover, reason, restorableRoles, ROLES_SQL, secretsCutoverFile, type DockerHostOpts, type Exec, type Result, type SecretsCutoverState } from "./host.ts";
 export { buildCacheCeilingGb, mergeDaemon } from "./daemon.ts";
-export { ancestorSshSession, applyExposure, applyRoutes, chooseDefault, exposureStore, joinWithVaultKey, recoverExposure, sshTunnel, switchExposure, syncFirewall, type ExposureOps, type Switch } from "./exposure.ts";
+export { ancestorSshSession, applyExposure, applyRoutes, chooseDefault, exposureStore, joinWithVaultKey, recoverExposure, retiredMode, sshTunnel, switchExposure, syncFirewall, type ExposureOps, type Switch } from "./exposure.ts";
 export { checked, publicIPv4Problem, renderCaddy, renderCloudflared, tunnelHosts } from "./caddy.ts";
 export { verifyRoute, type Probe, type Reply } from "./route.ts";
 export { Kept, carriedAddresses, carryExposure, keptStore, serveOff, servedRules, withKept, type LegacyAddresses, type Served } from "./kept-addresses.ts";

@@ -53,7 +53,7 @@ export { appLogin, appSchema, appSources, appTokenSecret, mountAppCalls, type Ap
 export { accessView, knownRoles, log as logRole, lockRole, setRole } from "./app-roles.ts";
 export { canaryApp, checkTestSession, endTestSession, mintTestSession, TestUser } from "./test-sessions.ts";
 export { AppIdentity, MyApps, appUrl, appUrls, createGate, doorService, gateSecret, gateTable, identityKeys, whoIs, myAppsFor, GATE_HEADER, type Gate, type GateDeps } from "./gate.ts";
-export { agentSigner, IDENTITY_HEADER, READ_ONLY_MEMBER } from "./app-identity.ts";
+export { agentSigner, IDENTITY_HEADER, keyId, READ_ONLY_MEMBER } from "./app-identity.ts";
 export { connectionDir, credentialStore } from "./credentials.ts";
 export { createExecutor } from "./executor.ts";
 export type { AppMint, AppMints } from "./app-account.ts";

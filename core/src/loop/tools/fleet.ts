@@ -1,9 +1,9 @@
 import { z } from "zod";
-import { AgentId } from "../../kinds/index.ts";
+import { AgentId, CATALOG_SECTIONS } from "../../kinds/index.ts";
 import { view as memoryView } from "../../memory/index.ts";
 import { holds } from "../../policy/index.ts";
 import type { Tx } from "../../store/index.ts";
-import { agentReview, fleetStatus, type AttemptCtx, CATALOG_SECTIONS, claimOnce, fleetCatalog, connectionGrants, fleetCosts, runNow, FRESH_MS, myChat, ownerWords, coachDue, linkedAsks, linkedSaid, readLinked, unstampRecheck, ownerCards, ownerRecheck, recheckRows, RecheckSlice, recordReview, reviewHistory } from "../../work/index.ts";
+import { agentReview, fleetStatus, type AttemptCtx, claimOnce, fleetCatalog, connectionGrants, fleetCosts, runNow, FRESH_MS, myChat, ownerWords, coachDue, linkedAsks, linkedSaid, readLinked, unstampRecheck, ownerCards, ownerRecheck, recheckRows, RecheckSlice, recordReview, reviewHistory } from "../../work/index.ts";
 import { error, ok, refOf, stale, type Handlers, infoById, type SetupGuide, task, answer, isRefusal, refused } from "../core-kit.ts";
 
 // The fleet's tools: its status, cost, catalog and control, and the settler's own tools, ported from the legacy Fleet

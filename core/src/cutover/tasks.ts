@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import { z } from "zod";
-import { AgentId, TaskId, UserId, type Actor, type WorkspaceId } from "../kinds/index.ts";
+import { AgentId, TaskId, UserId, type Actor, type WorkspaceId, errText } from "../kinds/index.ts";
 import type { Tx } from "../store/index.ts";
 import { createAgent, filingKey, importHistory, routeTo, type HistoricalAttachment, type HistoricalComment, type HistoricalTask } from "../work/index.ts";
 import { agentKey, commentAuthor, IMPORTED_ATTEMPT, legacyAgentKey, openOwnerWait, parentsFirst, taskStatus, type LegacyFact } from "./decide.ts";
@@ -203,7 +203,7 @@ async function importTasks(ctx: StepCtx): Promise<Counts> {
         try {
           await upsertMapped(tx, ws, KIND.task, issue.id, () => importIssue(tx, issue, threads.get(issue.id) ?? [], files.get(issue.id) ?? []));
         } catch (e) {
-          throw new Error(`Paperclip issue ${ref(issue)}: ${e instanceof Error ? e.message : String(e)}`, { cause: e });
+          throw new Error(`Paperclip issue ${ref(issue)}: ${errText(e)}`, { cause: e });
         }
       }
     });

@@ -357,7 +357,7 @@ test("a stale failure never undoes a newer save", async () => {
   u.box.answer = async (b) => {
     if (b.exposure === "tailscale") {
       // A newer save lands while the updater is still applying r1.
-      r2 = await save("exposure", "cloudflare");
+      r2 = await save("exposure", "local");
       return { revision: b.revision, state: "failed" };
     }
     return { revision: b.revision, state: "applied" };
@@ -370,7 +370,7 @@ test("a stale failure never undoes a newer save", async () => {
     { id: r1, state: "failed", undoes: null },
     { id: r2, state: "applied", undoes: null },
   ]);
-  expect(await x.value("exposure")).toBe("cloudflare");
+  expect(await x.value("exposure")).toBe("local");
   expect((await x.events("notice.owner"))[0]?.body).toMatchObject({ kind: "alert" });
 });
 

@@ -1,7 +1,7 @@
 import { Service } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import { recordNotice } from "../events/index.ts";
-import { Actor, Authority, HostConfig, HostResult, WorkspaceId } from "../kinds/index.ts";
+import { Actor, Authority, HostConfig, HostResult, WorkspaceId, errText } from "../kinds/index.ts";
 import { asEnv, connectedValue, doorService, KERNEL_DIGEST, moduleServices, SERVICE_CORE_SETTINGS } from "../modhost/index.ts";
 import { serialLane } from "../proc/index.ts";
 import type { Store, Tx } from "../store/index.ts";
@@ -262,7 +262,7 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
   const lane = serialLane("settings: host apply", () =>
     pass().then(
       () => false,
-      (err: unknown) => (console.error("settings: host apply waits for the updater:", err instanceof Error ? err.message : err), false),
+      (err: unknown) => (console.error("settings: host apply waits for the updater:", errText(err)), false),
     ),
   );
   const kick = lane.kick;

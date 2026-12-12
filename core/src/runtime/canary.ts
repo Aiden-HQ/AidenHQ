@@ -7,6 +7,7 @@ import type { CanaryReport, CanaryTarget, ReviewTarget } from "../sandbox/index.
 import { CANARY, openIncidents, raiseIncident, resolveIncident, type IncidentPort } from "../work/index.ts";
 import type { Store } from "../store/index.ts";
 import type { WorkspaceId } from "../kinds/index.ts";
+import { errText } from "../kinds/index.ts";
 
 // The post-update model canary's wiring (`sandbox/canary.ts` sends the requests): which models to probe, when, and how what it finds
 // becomes the fleet's incidents.
@@ -96,7 +97,7 @@ export async function openCanaryTargets(run: IncidentPort, ws: WorkspaceId): Pro
 
 /** Runs the canary once the release is open, then hourly over the models still refusing; each report settles its incidents. */
 export function startCanary(d: { run(targets?: CanaryTarget[]): Promise<CanaryReport>; settle(r: CanaryReport): Promise<void>; open(): Promise<CanaryTarget[]>; log(msg: string, fields?: Record<string, unknown>): void; everyMs?: number }): { stop(): void } {
-  const fail = (e: unknown) => d.log("model canary: failed to run", { err: String(e instanceof Error ? e.message : e).slice(0, 300) });
+  const fail = (e: unknown) => d.log("model canary: failed to run", { err: errText(e).slice(0, 300) });
   const pass = singleFlight(async (targets?: CanaryTarget[]) => {
     if (targets && !targets.length) return;
     await d.settle(await d.run(targets));

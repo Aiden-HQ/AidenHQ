@@ -7,10 +7,9 @@ import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/
 import { z } from "zod";
 import { CONNECTION_LABELS } from "./connections.ts";
 import { AgentState, Bucket, DecisionState, Lane, Priority, SettingsSave, UPLOAD_MAX, WriteState } from "./contract.ts";
-import { type Actor, errText, type Refusal, refuse, type UserId, type WorkspaceId } from "../kinds/index.ts";
-import { FENCE_CLOSE, FENCE_OPEN } from "../loop/index.ts";
+import { type Actor, errText, RECORD_DAYS, type Refusal, refuse, type UserId, type WorkspaceId } from "../kinds/index.ts";
+import { FENCE_CLOSE, FENCE_OPEN } from "@aidenhq/core-sdk/fence";
 import { scheduleProblem, Subject, type Settings } from "../settings/index.ts";
-import { RECORD_DAYS } from "../work/index.ts";
 import type { Store } from "../store/index.ts";
 import { isRefusal, ownerCaller, rawRoute, refusalBody, type AnyRoute, type OwnerCall, type RawRoute } from "./route.ts";
 

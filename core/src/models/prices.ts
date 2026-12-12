@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { CatalogModel, type Log, type Provider } from "./types.ts";
+import { errText } from "../kinds/index.ts";
 
 /** Reserved for a model whose list names no smaller ceiling: some lists run to 943,718, and one such call would hold a whole limit's room. */
 export const MAX_OUTPUT = 131_072;
@@ -38,9 +39,9 @@ export function createPriceCache(p: Provider, log: Log, store?: CatalogStore): P
         if (p.catalogKey?.() !== at) throw new Error("the provider's login changed while its list loaded");
         list = new Map(rows.map((m) => [m.id, m]));
         key = at;
-        await store?.save(p.id, at ?? "", rows).catch((e: unknown) => log("saving the model prices failed", { provider: p.id, err: String(e instanceof Error ? e.message : e).slice(0, 200) }));
+        await store?.save(p.id, at ?? "", rows).catch((e: unknown) => log("saving the model prices failed", { provider: p.id, err: errText(e).slice(0, 200) }));
       } catch (e) {
-        log("model prices refresh failed", { provider: p.id, err: String(e instanceof Error ? e.message : e).slice(0, 200) });
+        log("model prices refresh failed", { provider: p.id, err: errText(e).slice(0, 200) });
       }
     })().finally(() => {
       pending = undefined;
@@ -65,7 +66,7 @@ export function createPriceCache(p: Provider, log: Log, store?: CatalogStore): P
           key = p.catalogKey?.();
         }
       } catch (e) {
-        log("reading the saved model prices failed", { provider: p.id, err: String(e instanceof Error ? e.message : e).slice(0, 200) });
+        log("reading the saved model prices failed", { provider: p.id, err: errText(e).slice(0, 200) });
       }
     },
     lookup(id) {
