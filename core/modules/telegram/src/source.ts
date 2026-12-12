@@ -40,7 +40,10 @@ export const decl: SourceDecl = {
   ],
   changes: { scope: "chat_id", url: false, comment: "Edits (entity message, field text: old_value is the previous revision), deletes (field deleted) and reaction changes (entity reaction, field reactions.<emoji>) of Telegram messages, and chat title and mute changes, with observed_at. entity_id is <chat_id>/<message_id>." },
   // The messages of a chat the policy now skips that the warehouse holds: a delete reaches those, and only those.
-  reads: { held: "SELECT message_id FROM src_telegram.message WHERE workspace_id = $1 AND chat_id = $2 AND message_id = ANY($3::text[])" },
+  reads: {
+    held: "SELECT message_id FROM src_telegram.message WHERE workspace_id = $1 AND chat_id = $2 AND message_id = ANY($3::text[])",
+    purged: "SELECT message_id FROM src_telegram.message WHERE workspace_id = $1 AND chat_id = $2 AND deleted = false",
+  },
   cursor: "token",
   overlapMs: 0,
   historyDays: 30,
@@ -65,6 +68,12 @@ export const telegram = (now: () => Date = callNow): SourceImpl =>
       const pending = new Set<string>();
       const updates: Update[] = [];
       for (const u of ok) {
+        // A conversation deleted for both sides is tombstoned whole, not only the messages TDLib still held: its delete updates miss the rest.
+        if (u.kind === "purge") {
+          const held = (await readOwn(ctx, "purged", [u.chat.id])).map((x) => String(x.message_id));
+          if (held.length) updates.push({ seq: u.seq, kind: "delete", chat: u.chat, message_ids: held });
+          continue;
+        }
         if (u.kind === "message" && stores(u.chat, muted)) pending.add(`${u.chat.id}:${u.message_id}`);
         if (u.kind === "delete" && !stores(u.chat, muted)) {
           const held = new Set((await readOwn(ctx, "held", [u.chat.id, u.message_ids])).map((x) => String(x.message_id)));
