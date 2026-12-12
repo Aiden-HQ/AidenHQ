@@ -4,9 +4,9 @@
 # suites whose paths it touches, and core's flow tests Bun's import graph links to it (`bun test --changed`) plus select.ts's
 # rules for what is no import (a module's manifest and handbooks, migrations, the SDK workspace, lockfiles, CI itself: those run
 # every flow test). A push to main runs every suite and flow test (the release cut reads its `ci-required`). The slow,
-# environment-heavy tiers (the sandbox on real Docker, the release image, restart, bench: areas.json `tiers`) run only for a
-# change under their own paths, in the nightly (which posts `nightly-required`) and in a manual run. A diff that can't be
-# computed runs everything.
+# environment-heavy tiers (areas.json `tiers`) start only when the `images` job finds a change under their own paths: the release
+# image and restart on any event, the sandbox on real Docker on main only, the wake bench in the nightly only; all of them in the
+# nightly (which posts `nightly-required`) and in a manual run. A diff that can't be computed runs everything.
 # Nothing is ever re-run: a flaky test is removed (owner, 2026-11-20). Offline: no secrets are used. Every job runs on
 # GitHub-hosted runners (the organization's Team plan runs 60 at once).
 name: ci
@@ -109,14 +109,13 @@ jobs:
 
   # core's flow tests (package.json's `test` roots) on real Postgres 18 (core/compose.dev.yaml, the one image pin, started from its ghcr mirror by .github/ci/mirror.sh). Every leg
   # computes the same file list (select.ts core) and runs its share (`--shard=k/N`, balanced by the timings main cached before today:
-  # .github/actions/timings, so every leg deals the same way), each file on its own database cloned from the migrated template
-  # (core/test/harness.ts). Postgres starts in the background, so it overlaps the install.
+  # .github/actions/timings, so every leg deals the same way), four files at a time, each on its own database cloned from the
+  # migrated template (core/test/harness.ts). Postgres starts in the background, so it overlaps the install.
   # Runs PR code with no token or secret, like `suites`. Each leg measures its files (`--update-timings`) and main's `timings` job
   # saves the merged result as the next `core-timings-` cache entry.
-  # 12 legs, eight files at a time each (the files mostly wait on Postgres and timers, not the CPU); the count is written in `name`,
-  # `matrix` and `LEGS`.
+  # Legs: 24 on a pull request (a wide selection spreads thin; a narrow one leaves legs empty, which end in seconds), 16 on main (every file); the count is written in `name`, `matrix` and `LEGS`.
   core-pg:
-    name: core-pg (${{ matrix.leg }}/12)
+    name: core-pg (${{ matrix.leg }}/${{ github.event_name == 'pull_request' && 24 || 16 }})
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -124,10 +123,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        leg: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+        leg: ${{ fromJSON(github.event_name == 'pull_request' && '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24]' || '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16]') }}
     env:
       LEG: ${{ matrix.leg }}
-      LEGS: 12
+      LEGS: ${{ github.event_name == 'pull_request' && 24 || 16 }}
       DATABASE_URL: postgres://postgres:postgres@127.0.0.1:54318/postgres
     steps:
       # The checkout, in shell: actions/checkout is a Node action whose start-up costs ~4 s around a 1 s fetch, and it is the first
@@ -201,7 +200,7 @@ jobs:
           # Every leg deals from the cached timings and measures its own share into a copy (--update-timings writes the first
           # --timings file: this shard's files only), for the `timings` job. No cache entry: bun starts the copy empty.
           if [ -f ~/core-timings/timings.json ]; then cp ~/core-timings/timings.json "$RUNNER_TEMP/timings.json"; echo "Dealing by $(jq '.files | length' "$RUNNER_TEMP/timings.json") cached timings"; else echo "No cached timings: dealing by file count"; fi
-          bun test --parallel=8 --timeout 30000 --timings "$RUNNER_TEMP/timings.json" --update-timings --shard="$LEG/$LEGS" $(cat "$RUNNER_TEMP/files")
+          bun test --parallel=4 --timeout 30000 --timings "$RUNNER_TEMP/timings.json" --update-timings --shard="$LEG/$LEGS" $(cat "$RUNNER_TEMP/files")
           mkdir -p "$RUNNER_TEMP/measured" && cp "$RUNNER_TEMP/timings.json" "$RUNNER_TEMP/measured/" # only a finished run's numbers
           # What this leg ran (bun writes the shard's files only), the list it dealt from and, from leg 1, the whole list: ci-required
           # fails a planned file that no leg ran.
@@ -649,7 +648,7 @@ jobs:
           # In parallel: `gh run download` fetches the legs' artifacts one after the other (10 s).
           mkdir -p "$RUNNER_TEMP/cov"
           gh api --paginate "repos/$REPO/actions/runs/$RUN_ID/artifacts" --jq '.artifacts[] | select(.name | startswith("core-ran-")) | .id' \
-            | xargs -P 12 -I{} sh -c 'gh api "repos/$REPO/actions/artifacts/{}/zip" > "$RUNNER_TEMP/cov/{}.zip" && unzip -q "$RUNNER_TEMP/cov/{}.zip" -d "$RUNNER_TEMP/cov/{}"'
+            | xargs -P 24 -I{} sh -c 'gh api "repos/$REPO/actions/artifacts/{}/zip" > "$RUNNER_TEMP/cov/{}.zip" && unzip -q "$RUNNER_TEMP/cov/{}.zip" -d "$RUNNER_TEMP/cov/{}"'
       - env:
           RESULTS: ${{ toJSON(needs) }}
           COVERAGE_DIR: ${{ runner.temp }}/cov
