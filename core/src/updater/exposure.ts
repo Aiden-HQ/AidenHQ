@@ -32,7 +32,7 @@ export function ancestorSshSession(pid: number, read: (path: string) => string |
   return undefined;
 }
 
-/** The tunnel a laptop opens to reach a local-only board, as a command that works when pasted (legacy setup's `ssh_tunnel`): the
+/** The tunnel a laptop opens to reach a local-only board, as a command that works when pasted): the
  *  public address the operator's own SSH session reached (`SSH_CONNECTION`), else the host's public IPv4, else the private address
  *  the session reached (an operator on the same LAN or VPN), else the hostname. A session's port goes only with its own address. */
 export function sshTunnel(o: { user: string; sshConnection?: string | undefined; publicIPv4: string | null; hostname: string }): string {
@@ -59,7 +59,7 @@ export const StoredExposure = z.union([
   z.object({ mode: z.literal("tailscale"), name: z.string(), ip: z.string(), port: z.number().int().optional() }),
 ]);
 
-// The board port an install cut over from legacy kept (`kept.json`, written by the retired cutover): its other kept addresses are retired.
+// The board port a cut-over install kept (`kept.json`): its other kept addresses are retired.
 const KeptPort = z.object({ mode: z.string(), host: z.string(), port: z.number().int().optional() });
 
 /** `e` with the board port this host kept, when `e` is the tailnet name it was kept on. */
@@ -135,7 +135,7 @@ const MARK = "aidenhq-updater";
  */
 async function legacyPublicTable(ops: ExposureOps, ports: number[]): Promise<void> {
   const list = await ops.run(["nft", "-a", "list", "chain", "inet", "aidenhq_public", "forward"]);
-  // No nft or no such table: not a host legacy's firewall is on.
+  // No nft or no such table: not a host the public firewall is on.
   if (list.code !== 0 || !/\bchain forward\b/.test(list.out)) return;
   const want = ports.length ? `${MARK} ${ports.join(",")}` : null;
   const ours = [...list.out.matchAll(new RegExp(`comment "(${MARK}[^"]*)" # handle (\\d+)`, "g"))];

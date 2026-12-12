@@ -16,7 +16,7 @@ import type { Executor } from "../../src/writes/index.ts";
 import { moduleFacts, settingsWorld, type SettingsWorld } from "../settings-fixture.ts";
 import { fileVault } from "../file-vault.ts";
 
-// Typed out, not imported: the frame's policy is the legacy board's, byte for byte.
+// Typed out, not imported: the frame's policy, byte for byte.
 const CSP =
   "sandbox allow-scripts allow-forms; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; media-src data:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'";
 const HTML = "<!doctype html><title>kit</title><script>parent.postMessage({},'*')</script>";

@@ -129,7 +129,7 @@ export async function recordReview(tx: Tx, run: string, review: unknown, check?:
     );
     filed += n.rowCount;
   }
-  // Partial coverage is said, never waited on (legacy): the next review of the PR reads it whole.
+  // Partial coverage is said, never waited on: the next review of the PR reads it whole.
   const partial = isMap(review.coverage) && typeof review.coverage.incomplete === "string" && review.coverage.incomplete ? review.coverage.incomplete.slice(0, 500) : null;
   await tx.query("update runs set status = 'done', posted = 'pending', partial = $2, review = $3, ended_at = now() where id = $1", [run, partial, JSON.stringify(review)]);
   await markDue(tx, at);
@@ -180,7 +180,7 @@ export async function settlePost(tx: Tx, ref: string, outcome: "delivered" | "re
 }
 
 /**
- * Records `head` covered (legacy `cover`) when each mandatory review the head owes at its own moment is done, posted, whole
+ * Records `head` covered when each mandatory review the head owes at its own moment is done, posted, whole
  * (no partial coverage) and reviewed a range starting at the merge base or another covered head; a partial one revokes it.
  * The only place an incremental review starts from.
  */

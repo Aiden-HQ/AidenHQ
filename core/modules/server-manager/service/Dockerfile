@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1.28@sha256:bb22d9815c728170f72750f4e5b0d672e06176142e1d602c7e66c050100b7e5b
 # The server-manager SSH service: Node runs its TypeScript directly and it has no npm dependency. The release builds this image from
 # core/modules/server-manager/service (release-core.yml `server-manager-ssh`) on the same runtime as before.
-# The runtime legacy's services/service-base gave this image (Debian sid with the glibc and openssl fixes, Node without npm), inlined: the release
+# The runtime this image carries (Debian sid with the glibc and openssl fixes, Node without npm), inlined: the release
 # builds this Dockerfile alone, and that base is no image any registry serves.
 FROM node:24.23.0-bookworm-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f AS node
 # No npm at run time (a service runs node alone): drop the bundled npm, npx and corepack. Node's npm carries advisories in

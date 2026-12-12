@@ -42,7 +42,7 @@ export async function retireRepoImages(store: Store, launcher: LauncherClient, b
   }
 }
 
-// Agent volumes (legacy's engine homes, workspaces.ts): a task's volume goes 1 hour after its task closed with no run started
+// Agent volumes: a task's volume goes 1 hour after its task closed with no run started
 // since (a reopen usually comes within minutes), or after 3 idle days (its last box's end) whatever the task's state. Never while any of its boxes is launching,
 // running or stopping: each is checked again under the volume's lock, which a launch on the volume takes too. The rows
 // then lose their `volume`, so the task's next run starts a fresh thread (agent-run.ts threadOf).
@@ -171,8 +171,7 @@ export async function capPackageCache(store: Store, launcher: LauncherClient, im
   return true;
 }
 
-// The branches agent boxes uploaded for `code.publish` and left staged in the kernel's cache go with the box's volume (legacy's bundles lived
-// in the workspace): those of a box whose volume is gone, or that has no row. Read from the rows each pass, so a pass lost to a restart is made up.
+// The branches agent boxes uploaded for `code.publish` and left staged in the kernel's cache go with the box's volume: those of a box whose volume is gone, or that has no row. Read from the rows each pass, so a pass lost to a restart is made up.
 export async function sweepStaged(store: Store, git: Pick<GitCache, "sweepStaged">): Promise<void> {
   // Asked per ref after it was found, so a box that started and uploaded during the walk is never taken for gone.
   await git.sweepStaged(async (id) => (await store.pool.query("select 1 from core.sandboxes where id = $1 and volume is not null and spec->>'mode' = 'agent'", [id])).rowCount !== 0);

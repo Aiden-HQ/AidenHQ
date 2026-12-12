@@ -75,7 +75,7 @@ function moduleServicesOf(m: CoreManifest, module: string): ModuleServices {
   return f.data;
 }
 
-/** The compose name of a module's network and of one named volume. Never legacy's key for it (`mod-<module>`): the two installs
+/** The compose name of a module's network and of one named volume. Never the old install's key for it (`mod-<module>`): the two installs
  * share the compose project while a cutover runs, compose matches a project's networks by key, and on a shared key the held
  * kernel's `up` would remove legacy's network as if renamed (failing on one in use, deleting an idle one). */
 export const moduleNetwork = (module: string) => `module-${module}`;

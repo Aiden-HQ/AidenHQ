@@ -165,7 +165,7 @@ export function WaitingDetail({ w, timezone, onClose, close, later }: { w: Waiti
  * when it still waits on the owner (its own read, not Home's ten). A write whose delivery is unknown is resolved here too. */
 export function CardAlone({ write, onClose }: { write: string; onClose: () => void }) {
   const [shown, setShown] = useState<string | null>(null);
-  // The explanation's own row, so a card opened by a legacy id, or older than Needs you's newest, still has its buttons.
+  // The explanation's own row, so a card opened by an imported id, or older than Needs you's newest, still has its buttons.
   const [row, setRow] = useState<DecisionRow | null>(null);
   const [resolved, setResolved] = useState<"delivered" | "failed" | null>(null);
   const [busy, setBusy] = useState(false);

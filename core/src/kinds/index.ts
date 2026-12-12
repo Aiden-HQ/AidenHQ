@@ -30,7 +30,7 @@ export function onceEvery(ms: number, clock: () => number = Date.now): () => boo
 export const RECORD_DAYS = 62;
 /** The catalog's sections, as `fleet_catalog` takes them. */
 export const CATALOG_SECTIONS = ["agents", "modules", "apps", "connections"] as const;
-// `filed`: task references as legacy took them (an identifier, a number with or without its hash).
+// `filed`: task references (an identifier, a number with or without its hash).
 export const REF_ID = /^[A-Za-z0-9_.#/-]{1,80}$/;
 
 // The coding tools' connection, served by the core itself (its sandbox), not a module.
@@ -313,7 +313,7 @@ export function ownerDecisions(profile: string): string[] {
   return lines.slice(head + 1, end < 0 ? undefined : end).map((l) => l.trim()).filter((l) => /^-\s/.test(l));
 }
 
-// The block every agent run carries (legacy handbooks carried the decisions in every crew agent's text). The decisions are
+// The block every agent run carries. The decisions are
 // the owner's own words (record_decision takes nothing else), so a runtime places it unfenced; the newest are kept when
 // they run long, and `owner_profile` has the rest.
 export const DECISIONS_MAX = 6_000;

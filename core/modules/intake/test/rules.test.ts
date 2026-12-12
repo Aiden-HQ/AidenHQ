@@ -1,4 +1,4 @@
-// The legacy rule cases (modules/intake/test/intake.test.ts), on the copied pure helpers.
+// The rule cases, on the copied pure helpers.
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { z } from "zod";

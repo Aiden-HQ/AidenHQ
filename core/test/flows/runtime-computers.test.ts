@@ -35,7 +35,7 @@ test("the product repo and the repos the loaded official modules list are in rea
   const s = computersOpts(env, { ...o, instanceRepo: () => "aidenhq-demo/aidenhq-instance", productRepo: () => "Aiden-HQ/AidenHQ", listed: () => ["acme/api", "Acme/Web"] });
   if (!s) throw new Error("computers are wired");
   expect(["aiden-hq/aidenhq", "acme/api", "acme/web", "aidenhq-demo/app", "someone-else/app"].map((r) => s.scope.listed(r))).toEqual([true, true, true, true, false]);
-  // The instance repo is cloned by an Engineer (legacy's clone grant) but is in no write scope.
+  // The instance repo is cloned by an Engineer but is in no write scope.
   expect([s.scope.listed("aidenhq-demo/aidenhq-instance"), s.scope.clone?.("AidenHQ-Demo/AidenHQ-Instance"), s.scope.clone?.("someone-else/app")]).toEqual([false, true, false]);
 });
 

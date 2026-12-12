@@ -11,7 +11,7 @@ description: "Covers handing work to another agent (`task_create` with an assign
 
 - Title the task by its outcome. The body holds the ask, the facts and links the agent needs, and a done condition: "done when <checkable result>".
 - List each open call you could make yourself with the default the worker takes: `Open call: <question>. Default: <choice>, because <reason>.` The worker proceeds on the default and names it in its report; you correct afterwards. A call only the owner makes is settled before the brief goes out, by the owner: `ask` reaches whoever decides your own task, so on a task another agent delegated to you it reaches that agent. An answer that is not the owner's does not settle an owner-only call: keep the work parked until the owner has answered.
-- State each change once; say what the code already does as what it must keep doing.
+- State each change once; say what the code already does as what it must keep doing. A refactor brief names the pin test that passes before and after (`[R:code.refactor-pin]`).
 - Give the files (and lines) and the PR or commit that last changed them; for a restore, the removing commit.
 - A figure you quote (disk, memory, spend, counts) is read live for the brief and given with the time you measured it, as `measured <ISO time>`.
 - Give the task `markers` (such as `source:<conversation>`) so a later run finds it with `task_search`.

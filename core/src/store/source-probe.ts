@@ -6,7 +6,7 @@ import { z } from "zod";
 export type RowsQuery = { query(sql: string, values?: unknown[]): Promise<{ rows: Record<string, unknown>[] }> };
 
 const ident = pg.escapeIdentifier;
-// The reserved table names: the host's own (`change`) and the legacy writer's per-scope state (`scope`, which an upgraded
+// The reserved table names: the host's own (`change`) and the old writer's per-scope state (`scope`, which an upgraded
 // schema may still hold). A source's declaration may not use them, and they say nothing about its data: a feed declares no
 // data table at all, and an emptied entity table must still read as empty beside a populated change log.
 export const RESERVED_TABLES = new Set<string>([...HOST_TABLES, "scope"]);

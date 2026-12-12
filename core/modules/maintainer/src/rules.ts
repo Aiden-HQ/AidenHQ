@@ -1,4 +1,4 @@
-// The Maintainer's per-author triage cap, as pure rules over one repo's runs of the last day (ported from the legacy watcher).
+// The Maintainer's per-author triage cap, as pure rules over one repo's runs of the last day.
 // A stranger's spam takes no verdict, so two bounds apply to a non-member author: the cap on runs that ended rejected, and a
 // ceiling on runs still unanswered. A productive author is never held; members are never capped.
 

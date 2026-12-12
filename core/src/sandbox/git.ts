@@ -60,7 +60,7 @@ export type GitCache = {
   // Drops a staged ref while it still holds `sha` (a later upload of the branch is kept).
   unstage(repo: string, ref: string, sha: string): Promise<void>;
   // Drops every staged branch (`stagedRef`), in every cached repo, whose box `alive` does not name: a run's bundles went with its
-  // workspace in legacy, so a box whose volume is reclaimed keeps none.
+  // workspace, so a box whose volume is reclaimed keeps none.
   sweepStaged(alive: (sandbox: string) => Promise<boolean>): Promise<void>;
   // Whether `head` descends from `base` (both full shas).
   descends(repo: string, base: string, head: string): Promise<boolean>;

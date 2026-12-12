@@ -15,7 +15,7 @@ export const SHARED: Record<string, string[]> = {
   "core/modules/approval-carry/recipe/responses.ts": ["core/modules/ship/recipe/responses.ts", "core/image/ui-review/responses.ts"],
   // The engineering rules every agent reads, in the standards skill (agents in other repositories have no product checkout). The
   // only copies of rule text outside docs/conventions-*.md; the rule-ids check skips them.
-  ...Object.fromEntries(["code", "design", "core-store", "core-runtime", "core-modules", "core-sandbox"].map((p) => [`docs/conventions-${p}.md`, [`core/modules/engineering/skills/engineering-standards/references/conventions-${p}.md`]])),
+  ...Object.fromEntries(["code", "design", "web", "core-store", "core-runtime", "core-modules", "core-sandbox"].map((p) => [`docs/conventions-${p}.md`, [`core/modules/engineering/skills/engineering-standards/references/conventions-${p}.md`]])),
   // A stored login's bounded vocabulary (spellings, unwrapping): the kernel's session check reads it by path, and the sign-in
   // job's request guard ships in the computer image (its own build context, so it holds a copy).
   "core/src/text/hidden.ts": ["core/image/ui-review/hidden.ts"],

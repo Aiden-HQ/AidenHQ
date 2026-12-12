@@ -9,8 +9,7 @@ afterEach(async () => {
   w = undefined;
 });
 
-// An agent's manifest `model` and `effort` (core.agents.model/effort) run its tasks where it has no pick of its own, as
-// legacy's admission ran them; a routine's role on the task resolves the same way.
+// An agent's manifest `model` and `effort` (core.agents.model/effort) run its tasks where it has no pick of its own; a routine's role on the task resolves the same way.
 test("an agent's declared model and effort run its tasks; its own pick and the task's model still win", async () => {
   w = await loopWorld();
   const reviewer = await w.agent("ui-reviewer");

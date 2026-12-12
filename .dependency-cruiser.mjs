@@ -143,7 +143,7 @@ export default {
       name: "no-circular",
       severity: "error",
       comment: "Break the cycle: move the shared part into a third module both import, or pass it in as a parameter. [R:code.module-entries]",
-      // The web's own component cycles and the ui-review engine's are the copied legacy code's, judged by its own lint.
+      // The web's own component cycles and the ui-review engine's are the copied code's, judged by its own lint.
       from: { pathNot: "^core/(web|image/ui-review)/" },
       to: { circular: true },
     },
@@ -163,8 +163,8 @@ export default {
     },
   ],
   options: {
+    // swc reads type-only imports itself; `tsPreCompilationDeps` would need a TypeScript the tool supports (not 7.0).
     parser: "swc",
-    tsPreCompilationDeps: true,
     doNotFollow: { path: "node_modules" },
     enhancedResolveOptions: { extensions: [".ts", ".tsx", ".js", ".mjs", ".json"] },
   },

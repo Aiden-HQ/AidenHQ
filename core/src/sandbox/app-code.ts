@@ -5,8 +5,7 @@ import { join } from "node:path";
 import { refuse, secretIn, type Refusal } from "../kinds/index.ts";
 import type { GitCache } from "./git.ts";
 
-// An app's code as the owner's Claude gets it and sends it back (build_kit's `app/` folder, propose_module's `app_base`), ported
-// from legacy `kernel/src/app-repo.ts`. One tree, three uses: what a download serves, what a new repository is seeded with, and what
+// An app's code as the owner's Claude gets it and sends it back (build_kit's `app/` folder, propose_module's `app_base`). One tree, three uses: what a download serves, what a new repository is seeded with, and what
 // a proposal is measured against, so each is made by `served` and nothing the download withheld is ever deleted by a proposal.
 
 /** A file's bound in a proposal (the apps' own: `publish-app.ts` LIMITS.file). */

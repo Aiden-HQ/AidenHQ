@@ -43,7 +43,7 @@ const UpdateBody = z.strictObject({
   review: z.strictObject({ manifest_sha256: z.string().regex(/^[0-9a-f]{64}$/), verdict: z.literal("approved") }),
 });
 const AckBody = z.strictObject({ ids: z.array(z.string()).max(200) });
-// The Fleet Steward's restart (legacy fleet_operate restart_service): one service this host can restart by its compose name, as GET /services lists it.
+// The Fleet Steward's restart: one service this host can restart by its compose name, as GET /services lists it.
 /** A restart cut off by its deadline: the service may have been recreated, so the answer is "unknown", never "refused". */
 export class RestartUnknown extends Error {}
 const RestartBody = z.strictObject({ service: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,99}$/) });

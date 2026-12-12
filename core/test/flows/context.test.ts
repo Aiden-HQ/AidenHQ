@@ -281,7 +281,7 @@ test("a task's thread is the newest comments within a character budget, each cut
     return {};
   });
   const task = await w.task(agent);
-  // The earlier conversation, written while the first run waits: 62 short comments (legacy threads' median), oldest first.
+  // The earlier conversation, written while the first run waits: 62 short comments, oldest first.
   const add = (bodies: string[], minutesAgo: number) =>
     w.q(
       `insert into core.comments (workspace_id, task_id, author, authority, body, at)

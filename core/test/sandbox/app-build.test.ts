@@ -40,7 +40,7 @@ function write(file: string, text: string) {
 function makeRepo() {
   git(data, "init", "-q", "-b", "main", work);
   write("app/server.ts", `Bun.serve({ port: 8080, hostname: "0.0.0.0", fetch: () => new Response("ok") });\n`);
-  // Only the app's folder, its `.dockerignore` honoured and its links kept as links (as legacy's checkout).
+  // Only the app's folder, its `.dockerignore` honoured and its links kept as links.
   write("app/Dockerfile", `FROM ${BASE}\nCOPY . /app\nRUN test ! -e /app/other && test -f /app/server.ts && test ! -e /app/notes.txt && test -L /app/main.ts\nUSER 1000\nCMD ["bun", "/app/server.ts"]\n`);
   write("app/.dockerignore", "notes.txt\n");
   write("app/notes.txt", "kept out of the image\n");
@@ -153,7 +153,7 @@ test("a build reaches no Docker socket, launcher state or entitlement, and a fai
     // Nothing of the host but the context: no Docker socket, no launcher state (its key), no launcher environment.
     `RUN test ! -e /var/run/docker.sock && test ! -e ${state} && ! env | grep -q LAUNCHER_ && echo isolated-ok`,
     // On the release topology the launcher's box listener is on the computers network's gateway, a host address the default
-    // build network reaches as legacy's did: without a box's credential it answers nothing a build could use.
+    // build network reaches: without a box's credential it answers nothing a build could use.
     ...(linux ? [`RUN bun -e 'const r = await fetch("http://${net.gateway}:8200/api/v1/models", { signal: AbortSignal.timeout(5000) }).catch(() => undefined); console.log("box listener", r?.status ?? "unreachable"); if (r?.ok) process.exit(1)'`] : []),
     "",
   ].join("\n"));
@@ -243,7 +243,7 @@ test("an app's compose file builds its stage with its args and runs its one serv
   git(work, "push", "-q", bare, "main");
   const img = await built({ ...app, name: `${RUN}-web`, path: "composed" });
 
-  // Legacy's own reading (`docker compose config --env-file /dev/null`, nothing in the environment) is the oracle; its JSON
+  // Docker's own reading (`docker compose config --env-file /dev/null`, nothing in the environment) is the oracle; its JSON
   // keeps `$$` escaped and lists a value-less key as null (the container gets neither). The platform's AIDENHQ_* are its own.
   const oracle = JSON.parse(execFileSync("docker", ["compose", "-f", join(work, "composed/compose.yaml"), "--env-file", "/dev/null", "config", "--format", "json"], { encoding: "utf8", env: { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "" } })) as { services: { web: Record<string, unknown> } };
   const web = oracle.services.web as { environment: Record<string, string | null>; command: string[]; user: string; working_dir: string; read_only: boolean; tmpfs: string[]; ports: { target: number }[] };

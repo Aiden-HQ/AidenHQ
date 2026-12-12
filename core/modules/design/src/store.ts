@@ -1,4 +1,4 @@
-// Runs, evidence and issue notes in mod_design (ported from modules/design/service/src/store.ts: SQLite and a volume became tables).
+// Runs, evidence and issue notes in mod_design.
 import { randomBytes } from "node:crypto";
 import type { HostApi } from "@aidenhq/core-sdk";
 import { isMap, repoArg } from "@aidenhq/core-sdk";

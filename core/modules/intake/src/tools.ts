@@ -16,7 +16,7 @@ export const KINDS = ["needs-response", "todo"] as const;
 type Kind = (typeof KINDS)[number];
 export const BATCH_ITEMS = 20;
 const PAGE_CHARS = 6000;
-// One alert per conversation in this window (the legacy notify's alert window); a later message that changes the ask alerts again.
+// One alert per conversation in this window; a later message that changes the ask alerts again.
 const ALERT_WINDOW_MS = 60 * 60_000;
 const ALERT_TEXT_MAX = 1_000;
 const KEY = /^[\w.-]+\|(author|resource)\|.{1,200}$/;
@@ -319,7 +319,7 @@ async function alert(q: Query, ctx: HostApi, out: { quiet?: string[] }, a: { ite
 }
 
 async function status(q: Query) {
-  // `deciding`: queued items the dispatcher has asked the agent about (claimed), the legacy page's "being decided".
+  // `deciding`: queued items the dispatcher has asked the agent about (claimed).
   const s = (await q("select count(*)::int as pending, count(*) filter (where claim is not null)::int as deciding, min(at) filter (where claim is null) as oldest from items where state = 'queued'")).rows[0];
   const today = (await q("select action, count(*)::int as n from processed where at >= date_trunc('day', now()) group by action")).rows;
   const rejected = (await q("select key, target, reason, at from rejections order by at desc limit 10")).rows.map((r) => ({ key: String(r.key), target: String(r.target), reason: String(r.reason), at: new Date(ms(r.at)).toISOString() }));

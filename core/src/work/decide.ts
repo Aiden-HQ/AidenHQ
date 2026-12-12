@@ -6,7 +6,7 @@ import { backoff } from "../../sdk/src/backoff.ts";
 
 export type Requester = { kind: "agent"; agent: AgentId; task: TaskId } | { kind: "owner" };
 // A wait with no `run` is detached: no suspended run waits on it, so its end enqueues the assignee instead of resuming a
-// run. A detached decision wait is a self-task holding a write made elsewhere; a detached reply wait is an imported legacy
+// run. A detached decision wait is a self-task holding a write made elsewhere; a detached reply wait is an imported
 // owner wait (E8-6). A delivery wait is always a run's (an earlier kernel's).
 export type WaitOn =
   | { kind: "reply"; run?: string | undefined; wait: string; requester: Requester }

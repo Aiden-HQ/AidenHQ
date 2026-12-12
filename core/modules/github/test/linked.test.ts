@@ -4,7 +4,7 @@ import type { GitHub } from "../src/client.ts";
 import { linkedState, ownReviews } from "../src/linked.ts";
 import { reads } from "../src/reads.ts";
 
-// `linked:state`: the pull requests a task links to, as the connected account sees them. Legacy's review guards: only a submitted
+// `linked:state`: the pull requests a task links to, as the connected account sees them. Review guards: only a submitted
 // review counts, only the account's own, and never one the code review module posted through that account.
 
 const PR12 = "https://github.com/acme/app/pull/12";

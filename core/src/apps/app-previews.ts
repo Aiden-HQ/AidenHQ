@@ -11,7 +11,7 @@ import { forgedIdentity, identityProbes } from "./app-identity.ts";
 import { rollout } from "./rollout.ts";
 import { errText, log } from "../kinds/index.ts";
 
-// Pull request previews (ported from legacy apps-mcp previews.ts): an open PR on a shared app's repository runs at its head
+// Pull request previews: an open PR on a shared app's repository runs at its head
 // as `<app>-pr-<n>` (a name no declared app may take), at https://pr-<n>.<the app's host> through the gate with the app's own
 // access. The apps platform says which previews should run (it follows the code host's PR events); the kernel runs, routes and
 // removes each here, in the background, so a build never holds a tool call or a production deploy. PR heads are unmerged code,

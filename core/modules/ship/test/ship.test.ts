@@ -148,7 +148,7 @@ test("the agents org is Ship's with no entry of its own, so a publication in a f
   // Nothing names the repository yet: Ship leaves its PR alone.
   await feed(h, event("pull_request.opened", { number: 90, head: "h1" }, { author: "mudit" }));
   expect(await rows(h, "select number from mod_ship.adoptions where number = 90")).toEqual([]);
-  // The fleet's org is the github module's setting: its repositories are Ship's (legacy's `SHIP_FLEET_ORG`).
+  // The fleet's org is the github module's setting: its repositories are Ship's.
   await h.setting("github_fleet_org", "acme");
   await feed(h, event("pull_request.opened", { number: 91, head: "h1" }, { author: "mudit" }));
   expect(await rows(h, "select number, via from mod_ship.adoptions where number = 91")).toEqual([{ number: 91, via: "task" }]);

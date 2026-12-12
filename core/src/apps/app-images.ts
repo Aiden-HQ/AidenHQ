@@ -7,13 +7,13 @@ import { HostRefused } from "../modhost/index.ts";
 import type { GitCache } from "../sandbox/index.ts";
 import { errText, log } from "../kinds/index.ts";
 
-// Where an app's image comes from (legacy apps-mcp's checkout and `compose up --build`): the app's folder at one commit of
+// Where an app's image comes from: the app's folder at one commit of
 // its repository, built by the launcher on the host daemon's BuildKit (core/launcher/appbuild.ts). A deploy takes its
 // branch's head or a commit on that branch; a preview its pull request's head as the code host names it now. The image is
 // the build's local id (`sha256:…`), which the deploy pins.
 
-// `untrusted`: the app runs only under gVisor, so it may build from any repository (legacy checkOrg). `compose`: its compose
-// file's name in the folder (legacy's registry default, compose.yaml).
+// `untrusted`: the app runs only under gVisor, so it may build from any repository. `compose`: its compose
+// file's name in the folder (default compose.yaml).
 // `thirdParty`: a third-party module's app, which builds nothing here: it deploys digest-pinned images only (ADR 0023).
 // `healthHost`: the host its health.url names (the main service of a compose file that publishes no port).
 export type AppSource = { name: string; repo?: string; path?: string; branch?: string; pr?: number; untrusted?: boolean; thirdParty?: boolean; compose?: string; healthHost?: string };
@@ -85,7 +85,7 @@ type LauncherBuilds = ReturnType<typeof launcherBuilds>;
 const buildId = (ws: WorkspaceId, app: AppSource & { repo: string }, context: string, sha: string, opts: AppBuildOptions) =>
   `ab-${createHash("sha256").update([ws, app.name, app.repo, context, sha, JSON.stringify(opts)].join("\n")).digest("hex").slice(0, 40)}`;
 const COMPOSE_MAX = 256 * 1024;
-// The most of a deploy's diff the reviewer reads (legacy's card cap); a larger change is deployed in smaller steps.
+// The most of a deploy's diff the reviewer reads; a larger change is deployed in smaller steps.
 const CHANGE_MAX = 60_000;
 
 /** The apps platform's one image pull path: a deploy's image and a compose file's other services both come here. */
@@ -113,7 +113,7 @@ export function appImages(d: { ws: WorkspaceId; git: GitCache; builds: LauncherB
     if (app.thirdParty) throw new HostRefused(`app ${app.name} is a third-party module's: a third-party module deploys digest-pinned images only`);
     const repo = app.repo;
     if (!repo) throw new HostRefused(`app ${app.name} names no repository to build from: deploy a digest-pinned image`);
-    // The instance repo changes only through apply, and no app builds from it (legacy `reach`).
+    // The instance repo changes only through apply, and no app builds from it.
     if (d.never?.(repo)) throw new HostRefused(`app ${app.name} may not build from ${repo}: it is the instance repository`);
     // Outside the install's orgs only an untrusted app builds, read anonymously (never with the install's credential).
     const anonymous = !d.buildable(repo);
@@ -123,7 +123,7 @@ export function appImages(d: { ws: WorkspaceId; git: GitCache; builds: LauncherB
     return { ...app, repo, path, anonymous };
   };
 
-  // The commit to build: a preview's PR head now; a deploy's branch head, or a commit on that branch (legacy checkout).
+  // The commit to build: a preview's PR head now; a deploy's branch head, or a commit on that branch.
   async function commitOf(app: AppSource & { repo: string; anonymous: boolean }, sha?: string): Promise<string> {
     if (sha !== undefined && !SHORT.test(sha)) throw new HostRefused("sha is 7-40 hex characters");
     if (app.pr !== undefined) {
@@ -134,7 +134,7 @@ export function appImages(d: { ws: WorkspaceId; git: GitCache; builds: LauncherB
       return sha;
     }
     await d.git.fetch(app.repo, sha?.length === 40 ? sha : undefined, { anonymous: app.anonymous });
-    // An app's branch is `main` unless it names one (legacy's registry default, and the previews').
+    // An app's branch is `main` unless it names one.
     const branch = app.branch ?? "main";
     const tip = await d.git.resolve(app.repo, `refs/heads/${branch}`);
     if (!tip) throw new HostRefused(`branch ${branch} not found in ${app.repo}`);
@@ -221,8 +221,7 @@ export function appImages(d: { ws: WorkspaceId; git: GitCache; builds: LauncherB
           const s = sending ? ({ state: "building" } as const) : await d.builds.status(app.name, id);
           if (s.state === "ready") return s.image;
           if (s.state === "building") joined = true;
-          // A failure seen before this call sent or joined anything is an earlier attempt's: this call builds again (legacy rebuilt
-          // on every deploy).
+          // A failure seen before this call sent or joined anything is an earlier attempt's: this call builds again.
           if (s.state === "failed" && (sent || joined || o.retry === false)) throw failed(app, full, s.log, s.deterministic === true);
           if (s.state === "missing" || s.state === "failed") {
             // Sent once per call: a launcher that restarts mid-build is joined again by the next call.

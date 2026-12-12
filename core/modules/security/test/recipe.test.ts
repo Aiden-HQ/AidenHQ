@@ -36,7 +36,7 @@ test("the SBOM batch index names each target's file, error, commit and out-of-sc
   expect(readSbomBatch("/definitely/not/here")).toEqual({ finishedAt: null, targets: [], imagesComplete: false });
 });
 
-// The handle is read through /proc/<pid>/fd, as the legacy scanner did.
+// The handle is read through /proc/<pid>/fd.
 linuxTest("a batch read through its handle gives its targets, completeness and time", () => {
   const dir = mkdtempSync(join(tmpdir(), "ahq-sbom-"));
   writeFileSync(join(dir, "targets.tsv"), "host\thost.json\t\t\t\n");

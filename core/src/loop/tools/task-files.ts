@@ -7,7 +7,7 @@ import { isPdf, pdfText } from "../pdf.ts";
 // A task's attached files: the list, a file read as text, an image or a PDF's text, and a file attached.
 
 const FILE_MAX = 10 * 1024 * 1024;
-// The images a model can look at, as legacy: these four types, up to 5 MB.
+// The images a model can look at: these four types, up to 5 MB.
 const IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
 const IMAGE_MAX = 5 * 1024 * 1024;
 // An uploader's name or type in an unfenced error: plain characters only, short.

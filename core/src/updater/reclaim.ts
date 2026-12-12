@@ -1,4 +1,4 @@
-// The one disk-reclaim ladder (legacy ops/prune-docker.sh and its timer): one-off containers, unused images and the build cache,
+// The one disk-reclaim ladder: one-off containers, unused images and the build cache,
 // each step as hard as its level says (LADDER). An update's settle and the reserve prune run through `Host.prune`, the 4-hourly
 // routine and the disk alert's tight sweep through the health loop. Volumes are never pruned and nothing is forced: `docker rm`
 // takes no `-f` and no `-v`. A step that fails is a problem with its cause and never stops the others.
@@ -111,7 +111,7 @@ const LADDER: Record<Level, Rung> = {
   settle: { oneoffAgeMs: null, imageAgeMs: 0, cache: "none" },
   // Free disk below the reserve an update needs.
   reserve: { oneoffAgeMs: null, imageAgeMs: 0, cache: "ceiling" },
-  // Every four hours, as legacy's prune-docker.timer.
+  // Every four hours.
   routine: { oneoffAgeMs: ONEOFF_STOPPED_MS, imageAgeMs: 48 * HOUR, cache: "ceiling" },
   // The disk alert's condition held for its 15 minutes: no age window at all.
   tight: { oneoffAgeMs: 0, imageAgeMs: 0, cache: "all" },

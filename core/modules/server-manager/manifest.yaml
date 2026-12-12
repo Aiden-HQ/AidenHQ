@@ -6,9 +6,9 @@ title: Server manager
 description: Keeps the Linux servers you list (Ubuntu LTS and Debian stable) patched over SSH inside a quiet window, with one approval per maintenance run. It runs only fixed maintenance steps, never free-form commands.
 requires:
   - board
-# Ported from modules/server-manager/module.yaml. SSH runs only in the module's own service (services.ssh), which holds its key files
+# SSH runs only in the module's own service (services.ssh), which holds its key files
 # and host-key pins in its own volume and nothing else: no vault, no credential. The worker reaches it through services.call and keeps
-# the module's state (status rows, the due-slot records, a pending reboot, every run) in its own schema. The legacy src_servers
+# the module's state (status rows, the due-slot records, a pending reboot, every run) in its own schema. The src_servers
 # warehouse source is not ingested: the status rows live in the module's own table and server_manager_status serves them.
 connections:
   server_manager:
@@ -23,7 +23,7 @@ connections:
         - server_manager_due
       write:
         - server_manager_host_key_reset
-      # A patch or a reboot changes a machine: it runs through fixed steps with no review by default (legacy's floor 0); the owner may choose to approve each run in settings.
+      # A patch or a reboot changes a machine: it runs through fixed steps with no review by default; the owner may choose to approve each run in settings.
       destructive:
         - maintenance_run
       # A check uses a key and reaches a private host, so only a grant that names it gets it.
@@ -91,7 +91,7 @@ services:
     limits:
       memory: 256m
       cpus: 1
-# Upkeep runs in code, as legacy's service did (src/upkeep.ts): the `due` source asks the schedule every 15 minutes, and only a
+# Upkeep runs in code (src/upkeep.ts): the `due` source asks the schedule every 15 minutes, and only a
 # pass with a run due or a note for the owner files a task, so the model runs only when there is something to do.
 sources:
   due: { connection: server_manager, reads: [server_manager_status] }

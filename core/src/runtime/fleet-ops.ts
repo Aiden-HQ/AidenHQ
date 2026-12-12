@@ -1,4 +1,4 @@
-// The Fleet Steward's operations (legacy kernel/src/fleet-ops.ts, `fleet_steward.fleet_operate`): one destructive `core` write the AI
+// The Fleet Steward's operations (`fleet_steward.fleet_operate`): one destructive `core` write the AI
 // reviewer reads first, filed only by the fleet's settler (the agent of the module providing `fleet_ops`), checked at prepare and
 // again right before it acts, since an approved write runs later. The ops core keeps:
 //   stop_run <task>                       the task's live run stops; the task stays open, with a note that wakes nobody
@@ -31,7 +31,7 @@ const OPS = ["stop_run", "restart_service", "pause_source", "resume_source", "re
 /** Most set-aside events one replay op delivers again (oldest first); the rest wait for the next op. */
 const REPLAY_MAX = 200;
 const DAY_MS = 24 * 60 * 60_000;
-// Legacy's argument limits, verbatim: a target is a name or an identifier, never a command; a reason is one line.
+// Argument limits: a target is a name or an identifier, never a command; a reason is one line.
 const Target = z.string().min(1).max(100).regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]*$/);
 const Reason = z.string().min(1).max(500).regex(/^[^\p{Cc}]+$/u);
 // A source, account or scope name: real source names carry "/" and ":" (`default/feed:0xpolygon`), so only control characters are out.
@@ -108,7 +108,7 @@ const liveRuns = async (tx: Tx, ws: WorkspaceId, task: TaskId) =>
     )
   ).rows.map((r) => z.string().parse(r.live_run));
 
-// Each op's sentence from the live state, or a refusal (nothing to do is one too: legacy's `satisfied`, said to the settler).
+// Each op's sentence from the live state, or a refusal (nothing to do is one too, said to the settler).
 async function stopCheck(tx: Tx, ws: WorkspaceId, target: string): Promise<{ sentence: string; runs: string[]; task: TaskId } | Refusal> {
   const n = /^(?:T-)?(\d{1,12})$/i.exec(target)?.[1];
   if (n === undefined) return refuse("bad_args", "a stop's target is a task, such as T-12 or 12");
@@ -255,7 +255,7 @@ export function fleetOps(d: { store: Store; work: () => WorkDeps | undefined; no
           const w: W = { ...work, tx, ws: who.ws };
           const task = a.bound.task;
           if (!task) return { outcome: "failed" as const, error: "bad_args: a stop names its task" };
-          // Bound to the runs on its card: a run that started since is never the one reviewed. [legacy fleet-ops stop_run]
+          // Bound to the runs on its card: a run that started since is never the one reviewed.
           const now = await liveRuns(tx, who.ws, task);
           const reviewed = a.bound.runs ?? [];
           if (!now.some((r) => reviewed.includes(r))) {

@@ -12,7 +12,7 @@ import { RateLimitedRead } from "./rate.ts";
 import { sweepable, sweepView } from "./sweep.ts";
 import { read, write, type Ctx, type Read, type Write } from "./tool.ts";
 
-// The code host's pull request writes on the github connection, ported from the legacy github service's PR, merge, close
+// The code host's pull request writes on the github connection: the PR, merge, close
 // and branch kinds. Each is a plan the kernel checks against the manifest's `verify` and sends with the connection's
 // credential. A PR opens only from a branch the task may publish (the kernel's `codehost.publish_check`), and records its
 // task, so a later push onto it is verified (`codehost:facts`). A merge is decided by the merge rule (merge-rule.ts) at

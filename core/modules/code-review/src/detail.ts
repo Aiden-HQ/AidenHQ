@@ -6,7 +6,7 @@ import { verdict } from "./rubric.ts";
 import { loadConfig } from "./settings.ts";
 import { factsFor } from "./state.ts";
 
-// 12 to 16 hex digits (an id the carried-over legacy engine made may end in `-again`).
+// 12 to 16 hex digits (an id may end in `-again`).
 const RUN_ID = /^cr-[0-9a-f]{12,64}(-again)?$/;
 
 /** A reply page's size: replies stay small and page with a cursor. */
@@ -31,7 +31,7 @@ export async function runDetail(input: unknown, ctx: HostApi) {
     "select rf.id, rf.severity, rf.path, rf.line, rf.title, rf.why, rf.evidence, f.outcome, f.outcome_reason from run_findings rf left join findings f on f.repo = $2 and f.number = $3 and f.id = rf.id where rf.run = $1 order by case rf.severity when 'important' then 0 when 'nit' then 1 else 2 end, rf.id",
     [id, repo, number],
   )).rows;
-  // A run carried over from the legacy engine has no snapshot of what it reported: its findings are the rows attributed to it.
+  // A run with no snapshot of what it reported has its findings as the rows attributed to it.
   const filed = snapshot.length ? snapshot : (await ctx.db.query("select id, severity, path, line, title, why, evidence, outcome, outcome_reason from findings where repo = $1 and number = $2 and run = $3 order by case severity when 'important' then 0 when 'nit' then 1 else 2 end, id", [repo, number, id])).rows;
   // Each finding with the end line its review reported beyond the filed row.
   const ends = new Map((rev && Array.isArray(rev.findings) ? rev.findings.filter(isMap) : []).map((f) => [text(f.id), num(f.end_line)]));

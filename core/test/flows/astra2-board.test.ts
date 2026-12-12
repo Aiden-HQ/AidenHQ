@@ -120,7 +120,7 @@ afterEach(async () => {
   w = undefined;
 });
 
-// E6: the explanation carries the write's own decision row, so a card opened by any id it resolves from (a legacy one too) is decided from it.
+// E6: the explanation carries the write's own decision row, so a card opened by any id it resolves from (an older id too) is decided from it.
 test("a write explains with its own decision row", async () => {
   const calls: unknown[] = [];
   w = await boardWorld({ executor: { execute: async (c) => (calls.push(c.args), { outcome: "delivered", result: {} }) }, review: async () => ({ decision: "escalate", reason: "deletes data" }) });

@@ -8,7 +8,7 @@ import { fixtures, hostWorld } from "../modhost-world.ts";
 import { eventsBase, sharedWorld } from "../shared-world.ts";
 import { appsImages, appsOfficial, appsPort } from "../apps-world.ts";
 
-// app_page_canary (legacy apps-mcp canary.ts, kernel test-session.ts): the kernel mints a test-user session for the calling
+// app_page_canary: the kernel mints a test-user session for the calling
 // agent's own open task, runs its own renderer on the canary's network with the one-time handoff code only in the job's
 // input, and revokes the session after, whatever happened. The fake job plays the browser against the kernel's own gate
 // routes, as the gate's pass door would: the handoff, the session check and the page's feedback signal.

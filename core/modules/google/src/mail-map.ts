@@ -1,8 +1,7 @@
 import { automatedMail, SEND_HEADER } from "@aidenhq/core-sdk";
 import { header, messageText, type GmailMessage, type GmailPart } from "./mail.ts";
 
-// What a Gmail message becomes as an event: the pure mapping half of the mail source, ported unchanged from the legacy
-// mail feed (mailfeed.ts, reach.ts, inbox.ts). Message shapes and body text are the tools' (`mail.ts`); no state, no calls.
+// What a Gmail message becomes as an event: the pure mapping half of the mail source. Message shapes and body text are the tools' (`mail.ts`); no state, no calls.
 
 export type GmailRef = { id: string; threadId: string; labelIds?: string[] | undefined };
 

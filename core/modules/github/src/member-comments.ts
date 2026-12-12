@@ -2,7 +2,7 @@ import { z, type HostApi } from "@aidenhq/core-sdk";
 import { MEMBERS, Refused, type GitHub } from "./client.ts";
 import { signatureOf, signer as signerOf } from "./signed.ts";
 
-// What members asked of a PR that nobody has answered (ported from legacy member-comments.ts; owner, 2026-11-26): Ship fixes
+// What members asked of a PR that nobody has answered (owner, 2026-11-26): Ship fixes
 // them like open findings.
 //   - A review thread is open when unresolved, its first comment is a member's, and unanswered: no reply, or the latest
 //     member's reply isn't AidenHQ-signed (the fixer's `fixed in <sha>` or `declined`).
@@ -20,7 +20,7 @@ const MAX_PAGES = 10;
 // A command, not an ask: a slash command (`/ship`) or one to AidenHQ's code review (`aiden review`, `aiden recheck`).
 const COMMAND = /^\s*(\/|aiden\s+(review|recheck)\b)/i;
 
-/** Whether a text ends with the workspace's agent signature (any agent), the kernel's default, or legacy's footer. */
+/** Whether a text ends with the workspace's agent signature (any agent), the kernel's default, or the generated-by footer. */
 async function signer(ctx: HostApi): Promise<(text: string) => boolean> {
   const template = await signatureOf(ctx);
   return signerOf(template ? [template] : [], "end");

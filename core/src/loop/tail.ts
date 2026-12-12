@@ -6,7 +6,7 @@ import type { Tx } from "../store/index.ts";
 import { cap, fence, head } from "./fence.ts";
 import { oneLine, type ToolView } from "./render.ts";
 
-// The hybrid tool offering (legacy Code Mode V1's surface as tools of the run): a run lists its DIRECT_TOOLS most used tools
+// The hybrid tool offering (a Code Mode surface as tools of the run): a run lists its DIRECT_TOOLS most used tools
 // and reaches the rest, its tail, by name through three tools of its own. A tail call is the same call as a listed one
 // (codex-tools.ts resolves it to the real tool before anything else sees it), so grants, fencing, approvals and the write
 // gates hold whichever way it came.

@@ -32,7 +32,7 @@ const privateIPv4 = (ip: string) => {
   return a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127);
 };
 
-/** The setting app_front (`<private IPv4>:<port>`, as legacy's edge.front) as a Front, or the reason it is not one. */
+/** The setting app_front (`<private IPv4>:<port>`) as a Front, or the reason it is not one. */
 export function parseFront(v: string): Front | { problem: string } {
   const m = /^(\d{1,3}(?:\.\d{1,3}){3}):(\d{1,5})$/.exec(v);
   // A private address only (a tailnet's or a private network's): the front door reaches it there, and nothing listens on a public

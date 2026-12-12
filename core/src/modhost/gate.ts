@@ -45,7 +45,7 @@ export function gateSecret(vault: Vault): string {
 }
 
 /**
- * The public keys every app verifies X-AidenHQ-Identity with (`AIDENHQ_IDENTITY_KEYS`, the legacy keys.json): the gate's
+ * The public keys every app verifies X-AidenHQ-Identity with (`AIDENHQ_IDENTITY_KEYS`): the gate's
  * (iss aidenhq-gate, people) and the apps platform's (iss aidenhq-apps, agents), each with the kid both signers compute:
  * the first 16 characters of base64url(sha256(raw public key)). Missing keys are created.
  */
@@ -70,10 +70,10 @@ export function appsKeyId(vault: KeyVault): string {
 
 // ---- The route table ----
 
-// https only, as legacy: a front door's keys and issuer over plain http could be swapped on the way. The setting is checked
+// https only: a front door's keys and issuer over plain http could be swapped on the way. The setting is checked
 // against it when saved (settings/kinds.ts), so a value here that doesn't parse is never the owner's.
 export const AppIdentity = z.object({ header: z.string().regex(/^[a-z0-9-]+$/), issuer: z.url({ protocol: /^https$/ }), jwks_url: z.url({ protocol: /^https$/ }), auth_method: z.string().min(1).optional() });
-/** The My apps host (setting my_apps): a lowercase DNS name as legacy's compile checked, and its audience under Access or the front door. */
+/** The My apps host (setting my_apps): a lowercase DNS name, and its audience under Access or the front door. */
 export const MyApps = z.object({ host: z.string().regex(/^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/), aud: z.string().min(1).optional() }).strict();
 // `parent`: a pull request preview's host (pr-<n>.<the parent's host>), opened with the parent's access (apps/app-previews.ts).
 type Host = { app: string; origin: string; aud?: string; door?: true; module?: true; frame?: string[]; parent?: string };
@@ -313,7 +313,7 @@ type AccessWho = { host: string; email?: string; session?: string };
 type Failure = { status: 400 | 401 | 403 | 404; why: string };
 
 /**
- * The Access page's gate on the My apps host (legacy's /access): the visitor is named as on My apps, and must be an admin of this
+ * The Access page's gate on the My apps host: the visitor is named as on My apps, and must be an admin of this
  * app now (the owner is one of every app; anyone else by their own `admin` role; a disabled account is nobody). The app must be
  * shared at a host of its own.
  */

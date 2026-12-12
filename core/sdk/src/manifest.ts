@@ -638,7 +638,7 @@ export const Selector = z.strictObject({
 });
 export type Selector = z.infer<typeof Selector>;
 // A routine's `event:`: the selector its runs wake on, `history` to start from the oldest retained event instead of the head. One
-// kind or one resource may be written bare, as legacy manifests did (`resource: velocity`); "*" stays every resource.
+// kind or one resource may be written bare (`resource: velocity`); "*" stays every resource.
 const bare = z.string().transform((s) => [s]);
 const RoutineEvent = Selector.extend({
   kind: z.union([z.array(z.string()), bare]).optional(),
@@ -678,7 +678,7 @@ const Routine = z.strictObject({
   // A slot files a run only while its pre-check finds something to do (`OnlyIf`); otherwise the slot passes with one
   // `schedule.skipped` event saying so, so a routine that has nothing to do costs no model run.
   only_if: OnlyIf.optional(),
-  // Deprecated, read by nothing: live vs scheduled wake, its run/not-run selector and legacy webhook.
+  // Deprecated, read by nothing: live vs scheduled wake, its run/not-run selector and webhook.
   wake: z.string().optional(),
   when: z.record(z.string(), z.unknown()).optional(),
   webhook: z.union([z.boolean(), z.string()]).optional(),
@@ -763,7 +763,7 @@ export const Service = z.strictObject({
 });
 export type Service = z.infer<typeof Service>;
 
-// An app the module declares (the apps platform runs it), open to every tier. Ported from the legacy registry entry
+// An app the module declares (the apps platform runs it), open to every tier.
 // (apps-mcp registry.ts) less what the compiler or the owner set: its name is also its database schema `app_<name>`.
 const PLAIN_PATH = /^\/[A-Za-z0-9._~/-]*$/;
 const plainPath = (p: string) => PLAIN_PATH.test(p) && !p.includes("//") && !p.split("/").some((s) => s === "." || s === "..");
@@ -789,7 +789,7 @@ const App = z
     repo: Repo.optional(),
     path: z.string().refine((p) => !p.startsWith("/") && !p.split(/[\\/]/).includes(".."), "a folder relative to the repository or module, without ..").optional(),
     branch: z.string().min(1).optional(),
-    // Its compose file in the folder (legacy's registry field; default compose.yaml): the service's build and container settings.
+    // Its compose file in the folder (default compose.yaml): the service's build and container settings.
     compose: z.string().regex(/^[A-Za-z0-9._-]{1,100}$/, "a file name in the app's folder").refine((n) => n !== "." && n !== "..", "a file name").optional(),
     port: z.number().int().min(1024).max(65535).optional(),
     expose: z.boolean().optional(),
@@ -913,7 +913,7 @@ const Provides = z.array(z.enum(["publish_facts", "review_gate", "security_prs",
 // agent granted `holder_tool` publishes only where the install's security fix PRs may go (product-only).
 const PublishScope = z.strictObject({ holder_tool: z.string().regex(/^[a-z0-9][a-z0-9_-]*\.\S+$/, "connection.tool") });
 
-// How a check's spec field is written (legacy `checkjobs.ts` KINDS): a commit, a repo, a policy hash, a folder in the
+// How a check's spec field is written: a commit, a repo, a policy hash, a folder in the
 // workspace, a whole number, dollars, short text, a JSON object, an uploaded input's sha256. `merge_base`: a commit the head
 // is compared against, or a branch (its tip read from the code host when the check is laid, so a PR's base is never stale);
 // the kernel lays the merge base of it and the head.

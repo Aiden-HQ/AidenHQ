@@ -128,7 +128,7 @@ test("a third-party pin names an https repository or a local path and a folder i
   expect(MarketplacePin.safeParse({ ...ok, path: "/abs" }).success).toBe(false);
 });
 
-// Legacy fleet_pauses: the fleet's settler resumes only a pause it made itself. Read from the journal of revisions, at prepare and
+// fleet_pauses: the fleet's settler resumes only a pause it made itself. Read from the journal of revisions, at prepare and
 // again at execute; another agent's resume and the owner's are not held to it.
 test("the settler resumes only the pauses it made: the owner's, a seeded one and one the owner changed since are refused", async () => {
   const { x } = await open();
@@ -182,7 +182,7 @@ test("the settler resumes only the pauses it made: the owner's, a seeded one and
   expect(await runAgent("change_authority", enabled(theirs, true, 1))).toMatchObject({ kind: "refused", code: "not_your_pause" });
 }, 60_000);
 
-// Legacy fleet-ops UNPAUSABLE: no agent's settings change pauses the chief of staff (found by its fleet_control grant) or the settler; the owner's save does.
+// UNPAUSABLE: no agent's settings change pauses the chief of staff (found by its fleet_control grant) or the settler; the owner's save does.
 test("an agent never pauses the chief of staff or the settler; the owner can", async () => {
   const { x } = await open();
   const [chief, steward, plain, other] = [await agentWith(x, "chief"), await agentWith(x, "steward"), await agentWith(x, "plain"), await agentWith(x, "other")];

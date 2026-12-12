@@ -1,4 +1,4 @@
-// The host metrics the monitoring module's rules and dashboards join on (legacy's ops/host-metrics.sh, a user timer every 30 s), as
+// The host metrics the monitoring module's rules and dashboards join on (refreshed every 30 s), as
 // node-exporter textfiles: `units.prom` (systemd units), `containers.prom` (every container on the host, its running state, restart
 // count and health, and the cgroup id cAdvisor names it by) and `docker.prom` (whether the Docker daemon answered). Only the
 // updater holds the host's Docker and systemd, so it writes them into the monitoring module's textfile volume (the one node-exporter

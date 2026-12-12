@@ -9,7 +9,7 @@ const HOUR = 60 * 60_000;
 const SOURCE_FAILS = 3;
 /** A source scope whose newest pass failed (a rate limit is not counted in a row) and that has had no good poll this long, or none since its account connected (a history walk counts from when the scope started: its live polls say nothing of the walk). */
 const SOURCE_STALL_MS = HOUR;
-// A shortfall or a cut is listed while it is this recent (the legacy detector's window).
+// A shortfall or a cut is listed while it is this recent.
 const INCOMPLETE_MS = 8 * 24 * HOUR;
 /** No finished pass from any connected source for this long, with a poll overdue, is a fleet-wide stop: `all-sources-silent`. */
 const SILENT_MS = 10 * 60_000;

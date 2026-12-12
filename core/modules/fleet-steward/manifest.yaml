@@ -1,6 +1,5 @@
-# Ported from modules/fleet-steward/module.yaml (owner, 2026-12-07: the Steward is critical and stays an agent). The core's
-# journal, leases and wait expiry keep the mechanical unsticking; the agent keeps the judgment. The legacy service (detector,
-# Alertmanager webhook, Coach, scorecard, MCP) is gone: the agent reads the core's own state with `core.fleet_status`, which
+# The Steward is critical and stays an agent (owner, 2026-12-07). The core's
+# journal, leases and wait expiry keep the mechanical unsticking; the agent keeps the judgment. The agent reads the core's own state with `core.fleet_status`, which
 # the core offers only to the agent of the module providing `fleet_ops`.
 protocol: 2
 version: 1.0.0

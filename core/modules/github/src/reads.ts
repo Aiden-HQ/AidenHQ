@@ -4,7 +4,7 @@ import { SAML_SEARCH } from "./needs.ts";
 import { configOf } from "./source-op.ts";
 import { read, type Ctx, type Read } from "./tool.ts";
 
-// The github connection's reads, ported from the legacy service's github.ts and projects.ts: replies held to a budget so
+// The github connection's reads: replies held to a budget so
 // nothing is cut silently, and every continuation named.
 
 type User = { login: string };

@@ -2,7 +2,7 @@ import kit from "./canary/kit.cjs" with { type: "text" };
 import discovery from "./canary/discovery.cjs" with { type: "text" };
 import canary from "./canary/canary.cjs" with { type: "text" };
 
-// app_page_canary's renderer (ported from legacy apps-mcp canary.ts and its scripts): the kernel's own program, never a
+// app_page_canary's renderer: the kernel's own program, never a
 // module's, because its input carries the test user's one-time handoff code. It runs as one launcher job on the canary's own
 // internal network, whose one other member is the gate's pass door.
 

@@ -1,7 +1,6 @@
 // settings.code_review as the module reads it: the watched repos, each with its class, risk-tier rules and the combos each
 // tier runs at each moment (a preset with by_tier over it). A repo that does not validate is dropped loudly (its error is
-// listed), never half-used. Ported from the legacy service's config.ts; the model-provider fitting and the catalog options
-// went with the service (core's model roles resolve a combo's model at run time).
+// listed), never half-used. A combo's model resolves at run time through core's model roles.
 import { createHash } from "node:crypto";
 import { authorKind, DEFAULT_RULES, parseRules, REPO_CLASSES, TIERS, type AuthorKind, type RepoClass, type Rule, type Tier } from "../recipe/tiers.ts";
 import { isMap, REPO_NAME, text } from "@aidenhq/core-sdk";
@@ -34,7 +33,7 @@ export type Entry = {
   /** A hash of the repo class and rules: with the author kind, `tierStamp` keys a stored tier. */
   hash: string;
 };
-/** `fleet`: the fleet's GitHub org (lower case, or ""): a repo in it is reviewed with the default entry unless the setting lists it (legacy). */
+/** `fleet`: the fleet's GitHub org (lower case, or ""): a repo in it is reviewed with the default entry unless the setting lists it. */
 export type Config = { repos: Entry[]; errors: string[]; fleet: string; named: string[] };
 
 /** Whether the module reviews a head by itself: a draft only when the entry reviews drafts, a fork only when it reviews forks automatically. */

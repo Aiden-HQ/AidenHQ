@@ -629,7 +629,7 @@ test("a replacement that does not start leaves the running generation serving", 
 
 test("a multi-service app runs each service as a container of its generation: they name each other, keep their volumes and are read, replaced and removed together", async () => {
   const name = `${RUN}m`, img = appImage(7), port = apps(), id = `app-${name}`;
-  // A volume legacy compose left for this app (its project and key): the new generation mounts it where it is.
+  // A volume an earlier compose left for this app (its project and key): the new generation mounts it where it is.
   sh("docker", ["volume", "create", "--label", `com.docker.compose.project=${id}`, "--label", "com.docker.compose.volume=old", `${id}_old`]);
   const spec = (services: AppSpec["services"]) => appSpec(img, { needs: [{ service: "migrate", condition: "completed" }], service: "web", stateful: true, volumes: [{ name: "store", target: "/data" }, { name: "old", target: "/old" }], env: { PROBE: "cache:9100,gate:7000", PROBE_RETRY: "1" }, services });
   const sidecars = (cacheImage = img): AppSpec["services"] => [

@@ -587,7 +587,7 @@ export async function onOutcome(q: Query, raw: unknown): Promise<Effect[]> {
   }
   const why = said.replace(refused, "").slice(0, 300);
   // GitHub queues a PR that is part of a stack only through its async merge API: the next round (every gate it has: the switch, the
-  // approval check, the merge rule) asks at this head that way, as the owner's sign-in, the way legacy queued stacks.
+  // approval check, the merge rule) asks at this head that way, as the owner's sign-in.
   if (/part of a stack/i.test(why) && !asStack) {
     await q("update adoptions set stack_head = $3, merge_asked = null, merge_asked_at = null where repo = $1 and number = $2", [repo, n, head]);
     await due(q, repo, n);
@@ -642,7 +642,7 @@ export async function workPr(q: Query, ctx: HostApi, position: string, pr: { rep
   const s = cfg.of(pr.repo);
   const e: Ev = { position, kind: "ship.again", repo: pr.repo, author: "", text: "", bot: false, data: {} };
   if (!s?.enabled) {
-    // Ship no longer works this repo: the row is kept only until GitHub says the PR closed (a legacy row included).
+    // Ship no longer works this repo: the row is kept only until GitHub says the PR closed.
     const f = await rd.facts();
     if (f.state !== "open") {
       await q("update adoptions set state = 'closed' where repo = $1 and number = $2", [pr.repo, pr.number]);

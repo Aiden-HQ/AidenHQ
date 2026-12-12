@@ -8,7 +8,7 @@ import { until } from "../until.ts";
 import { z } from "zod";
 import { appsOfficial, appsPort } from "../apps-world.ts";
 
-// Pull request previews (legacy apps-mcp previews.ts): the real apps platform says which PRs of a shared app preview, from the
+// Pull request previews: the real apps platform says which PRs of a shared app preview, from the
 // change feed's events; the kernel builds and runs each at its head in the background, as `<app>-pr-<n>` with its parent's
 // declaration and the preview overrides, and the gate opens it at pr-<n>.<host> with the parent's access.
 
@@ -228,7 +228,7 @@ test("a note carried from legacy waits for its repository's baseline, then rewri
   // Before the feed's first read nothing says PR 4 closed: the note stays.
   expect(await a.take()).toEqual([]);
   expect((await a.db.owner.pool.query(`select name from "mod_apps_platform".previews`)).rows).toEqual([{ name: "dash-pr-4" }]);
-  // The baseline has it closed: legacy's own comment says the preview is gone.
+  // The baseline has it closed: the preview's own comment says it is gone.
   await a.resync();
   const gone = await a.take();
   expect(gone.map((x) => [x.args.number, x.args.comment, x.args.body])).toEqual([[4, 4242, "<!-- aidenhq-preview-dash -->\n**Preview** of `444444444444` removed."]]);

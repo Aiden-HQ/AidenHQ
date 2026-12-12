@@ -37,7 +37,7 @@ export function configOf(ctx: HostApi): Config {
     const repos = z.object({ repos: z.record(z.string(), z.object({ enabled: z.boolean().optional(), mode: z.string().optional(), model: z.string().optional() }).loose()) }).safeParse(row);
     return repos.success ? Object.fromEntries(Object.entries(repos.data.repos).filter(([, v]) => v.enabled === true).map(([k, v]) => [k.toLowerCase(), `${v.mode ?? ""}:${v.model ?? ""}`])) : {};
   };
-  // The repos the install's features name (legacy watched them as the code host's managed repos and the subscribers' resources):
+  // The repos the install's features name:
   // the product repo, the Maintainer's, and those code review and Ship list.
   const named = async (): Promise<string[]> => {
     const [product, maintained, review, ship] = await Promise.all(["github_product_repo", "maintainer_repos", "code_review", "ship"].map(one));

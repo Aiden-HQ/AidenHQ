@@ -28,7 +28,7 @@ export type Exposure =
   /** The LAN variant publishes the board on this host's own LAN address as well as loopback (sign-ins there finish by paste-back). */
   | { mode: "local"; lan: true; ip: string }
   | { mode: "public"; ip: string }
-  /** `port`: the board's https port when it is not 443 (an install cut over from legacy whose board was `https://<name>:8443`). It stays
+  /** `port`: the board's https port when it is not 443 (a board kept at `https://<name>:8443`). It stays
    * the origin, so the callbacks registered with identity providers and vendors keep working; 443 sends the browser there. */
   | { mode: "tailscale"; name: string; ip: string; port?: number | undefined };
 

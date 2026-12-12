@@ -1,5 +1,5 @@
 import { isMap } from "@aidenhq/core-sdk";
-// app_check's judges (ported from apps-mcp checks.ts and quality.ts): a light look at a running app, not QA.
+// app_check's judges: a light look at a running app, not QA.
 //   health    the launcher's own probe of the app's health path (or, with none, that it runs).
 //   identity  a security gate: the app's own door refuses a request with a forged identity or none: the kernel's
 //             (core/src/apps/app-identity.ts), read through apps.identity.

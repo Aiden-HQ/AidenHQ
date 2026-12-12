@@ -3,7 +3,7 @@ import type { Store } from "../store/index.ts";
 import type { SandboxCaller } from "./token.ts";
 import { log } from "../kinds/index.ts";
 
-// What reaches an agent's run while it runs (ADR 0024, legacy's engine inbox): the comments that arrived on its task after
+// What reaches an agent's run while it runs (ADR 0024): the comments that arrived on its task after
 // the run's snapshot, which the run's Codex takes into its live turn (`turn/steer`). A box asks for them (`GET /input`, held
 // open a while) and says which its turn has read (`POST /input/ack`); a comment read is part of the run's work item and starts
 // no second run. Handing a comment out consumes nothing: only an ack does, for ids the kernel itself would hand this box.

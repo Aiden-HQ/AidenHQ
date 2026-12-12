@@ -373,7 +373,7 @@ test("an app deploys itself once declared and whenever its branch moves; a commi
   });
   const a = await runWorld({ images });
   const tick = await healthTicks(a);
-  // A stateful app gets no first deploy, even with auto_deploy on (legacy): dash waits. Made stateless, its first deploy is filed once.
+  // A stateful app gets no first deploy, even with auto_deploy on: dash waits. Made stateless, its first deploy is filed once.
   await a.q(`update core.apps set decl = decl || '{"auto_deploy": true}'::jsonb where workspace_id = $1 and name = 'dash'`, [a.ws]);
   expect(await tick()).toEqual([]);
   await a.q(`update core.apps set decl = decl || '{"stateful": false}'::jsonb where workspace_id = $1 and name = 'dash'`, [a.ws]);
@@ -391,7 +391,7 @@ test("an app deploys itself once declared and whenever its branch moves; a commi
   expect(await pushed(a, 2002, "b".repeat(40))).toEqual([deploy]);
   expect(await tick()).toEqual([]);
   expect((await mod(a, "select sha from <m>.deploys order by gen desc limit 1"))[0]?.sha).toBe("b".repeat(40));
-  // A commit that never builds: tried at the push, then again at each tick, three tries in all (legacy's cap), then one incident.
+  // A commit that never builds: tried at the push, then again at each tick, three tries in all, then one incident.
   failing.add("c".repeat(40));
   expect(await pushed(a, 2003, "c".repeat(40))).toEqual([deploy]);
   for (let i = 1; i <= 3; i++) {
@@ -413,7 +413,7 @@ test("an app deploys itself once declared and whenever its branch moves; a commi
   expect(await pushed(a, 1999, "e".repeat(40))).toEqual([]);
   branch.head = "d".repeat(40);
   expect(await tick()).toEqual([]);
-  // A branch reset to a commit that ran before deploys nothing (legacy: that commit's deploys settle it); one reset to a commit
+  // A branch reset to a commit that ran before deploys nothing (that commit's deploys settle it); one reset to a commit
   // that never ran is deployed.
   expect(await pushed(a, 2006, "b".repeat(40))).toEqual([]);
   expect(await mod(a, "select sha from <m>.auto_deploys")).toEqual([]);

@@ -70,7 +70,7 @@ export type ExportAuthority = (ref: AttemptRef, write: () => Promise<void>) => P
 const SESSION_HEADERS = new Set(["set-cookie", "set-cookie2"]);
 const HEADER_CAP = 4096;
 const SCRIPT = /^[a-z0-9][a-z0-9:_-]{0,63}$/;
-// A script may run up to 10 minutes (legacy's limit), but one tool call lasts at most 300 s (the manifest's `timeout_s` cap): a call waits
+// A script may run up to 10 minutes, but one tool call lasts at most 300 s (the manifest's `timeout_s` cap): a call waits
 // RUN_WAIT_MS for the run, then answers `running` with the run's handle, and `app_run_result` with that handle waits again.
 const RUN_LIMIT_MS = 600_000;
 const RUN_WAIT_MS = 240_000;

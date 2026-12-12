@@ -206,7 +206,7 @@ test("a task no member can take stays on the address, parked, and the requester 
   expect(await saveTeams(settings, x.ws, ENGINEERING({ kenji: { name: "Kenji" }, amara: { name: "Amara" } }))).toMatchObject({ revision: expect.any(String) });
   await x.q("update core.agents set enabled = false where key in ('kenji', 'amara')");
   const parked = await x.tx((t) => createTask(t, { title: "Nobody home", assignee: { agent: engineer }, by: system, authority: "owner", route: true }));
-  // It stays on the address and wakes nobody: legacy parked it blocked and never ran the team record.
+  // It stays on the address and wakes nobody.
   expect(await assignee(x, parked)).toBe(engineer);
   expect(await x.q("select 1 from core.inputs where task_id = $1", [parked])).toHaveLength(0);
   const record = String((await x.q("select body from core.comments where task_id = $1 and kind = 'notice'", [parked]))[0]?.body);

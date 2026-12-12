@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// The operator's helper for the new AidenHQ core: the legacy aiden-msg, tick, approvals, forms and
+// The operator's helper for the new AidenHQ core: aiden-msg, tick, approvals, forms and
 // owner-alerts behaviour over the owner MCP (POST <board>/mcp), the one machine door the core has. No dependencies.
 //
 //   aidenhq-ops.mjs login [--url <board url>] [--no-open]   one-time owner sign-in (OAuth, PKCE; paste the redirect URL back on a headless host)
@@ -223,7 +223,7 @@ async function login(argv) {
   process.exit(0);
 }
 
-// --- Task references: legacy WOR-n ids became T-n (the cutover keeps each issue's number). ---
+// --- Task references: WOR-n ids are T-n (each issue keeps its number). ---
 const taskRef = (a) => (/^(?:WOR|T)-(\d{1,12})$/i.test(a) ? `T-${/(\d+)$/.exec(a)[1]}` : /^[0-9a-f-]{36}$/i.test(a) ? a : undefined);
 
 async function readStdin() {
@@ -233,7 +233,7 @@ async function readStdin() {
 }
 
 // aiden-msg: the post is the owner's comment, labelled the operator's by the door it comes through; a comment on a closed chat
-// reopens it and queues the agent's input (work/decide.ts), so the legacy reopen and direct wake are one call.
+// reopens it and queues the agent's input (work/decide.ts).
 async function msg(argv) {
   const target = argv[0];
   const text = (await readStdin()).replace(/\s+$/, "");
@@ -252,7 +252,7 @@ async function msg(argv) {
 
 const roster = async () => (await mcp("fleet")).roster ?? [];
 
-// approvals: legacy read the record table; the core's records are writes with a decision.
+// approvals: the core's records are writes with a decision.
 async function approvals(argv) {
   if (argv[0]) {
     const d = await mcp("approvals", { id: argv[0] }).catch((e) => (e.refused ? undefined : Promise.reject(e)));
@@ -292,7 +292,7 @@ async function forms(argv, headersOnly = false) {
   }
 }
 
-// owner-alerts: what reached the owner, plus failures and unhealthy apps. Host-level checks of the legacy script (the
+// owner-alerts: what reached the owner, plus failures and unhealthy apps. Host-level checks (the
 // generations file, compose logs, the Slack DM read with the bot token) have no API; the updater and the monitoring module own them.
 async function alerts(argv) {
   const minutes = Number(argv[0] ?? 30);

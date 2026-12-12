@@ -1,4 +1,4 @@
-# Ported from modules/grafana/module.yaml: Grafana Cloud through Grafana's hosted MCP server, signed in on the board. The
+# Grafana Cloud through Grafana's hosted MCP server, signed in on the board. The
 # local Grafana on this host is the monitoring module's mcp_grafana connection (the same mcp-grafana server), so it is not
 # declared again here. The sign-in asks only read and query access, so Grafana's write tools (alert routing, raw API
 # requests) are not listed.
