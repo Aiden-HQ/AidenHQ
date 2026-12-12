@@ -12,6 +12,8 @@ description: Runs your repositories' GitHub Actions checks on this server, each 
 requires:
   - github
 provides: [ci_runners]
+# A new app's repository is seeded from this folder.
+app_seed: template
 settings:
   # How many runners each org keeps ready, one job each (space-separated org:count, e.g. "my-org:2 other-org:1"). Empty
   # (the default) runs none. The org must be the fleet org, a synced organization (github_orgs) or the product repo's.

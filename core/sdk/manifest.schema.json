@@ -1531,6 +1531,11 @@
                   "type": "string",
                   "minLength": 1
                 }
+              },
+              "order": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 1000
               }
             },
             "required": [
@@ -3111,6 +3116,10 @@
         ]
       }
     },
+    "app_seed": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9_-]*$"
+    },
     "services": {
       "type": "object",
       "propertyNames": {
@@ -4003,5 +4012,5 @@
     "description"
   ],
   "additionalProperties": false,
-  "title": "AidenHQ module manifest (module API 2.9.0)"
+  "title": "AidenHQ module manifest (module API 2.10.0)"
 }

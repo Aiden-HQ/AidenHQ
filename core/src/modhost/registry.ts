@@ -33,7 +33,10 @@ export type Registry = {
   resolve(): void;
   // Every loaded module's notice transports (a connection's `channel`), read live so a channel turned on can send at once.
   channels(): Channel[];
+  // The loaded module holding a host power (`powers:`, official modules only), or none.
+  holder(power: Power): LoadedModule | undefined;
 };
+type Power = NonNullable<LoadedModule["manifest"]["powers"]>[number];
 
 /**
  * What the kernel sends through notice channels as system writes: each transport, typing and unpaired tool, and each
@@ -408,12 +411,16 @@ export type SettingsView = { get(module: string, key: string): string | undefine
 /** The registry over a live module map: its connections are resolved again by `resolve()`. */
 export function registryOf(ws: WorkspaceId, modules: Map<string, LoadedModule>, refused: Map<string, string>, setting: (m: LoadedModule, key: string) => string | undefined): Registry {
   let connections = resolveConnections(modules.values(), setting);
+  // In the modules' declared order (`channel.order`, then name): the owner's order while the `channels` setting is unsaved.
+  const orderOf = (m: LoadedModule) => Object.values(m.manifest.connections ?? {}).find((c) => c.channel)?.channel?.order ?? Infinity;
   const channels = (): Channel[] =>
-    [...modules.values()].flatMap((m) =>
-      Object.entries(m.manifest.connections ?? {}).flatMap(([connection, c]) =>
-        c.channel ? [{ module: m.name, connection, tool: c.channel.send, silent: c.channel.silent === true, ...(c.channel.typing ? { typing: c.channel.typing } : {}), ...(c.channel.unpaired ? { unpaired: c.channel.unpaired } : {}), ...(c.channel.by_entry ? { byEntry: c.channel.by_entry } : {}) }] : [],
-      ),
-    );
+    [...modules.values()]
+      .sort((a, b) => orderOf(a) - orderOf(b) || (a.name < b.name ? -1 : 1))
+      .flatMap((m) =>
+        Object.entries(m.manifest.connections ?? {}).flatMap(([connection, c]) =>
+          c.channel ? [{ module: m.name, connection, tool: c.channel.send, silent: c.channel.silent === true, ...(c.channel.typing ? { typing: c.channel.typing } : {}), ...(c.channel.unpaired ? { unpaired: c.channel.unpaired } : {}), ...(c.channel.by_entry ? { byEntry: c.channel.by_entry } : {}) }] : [],
+        ),
+      );
   return {
     ws,
     modules,
@@ -424,6 +431,7 @@ export function registryOf(ws: WorkspaceId, modules: Map<string, LoadedModule>, 
       connections = resolveConnections(modules.values(), setting);
     },
     channels,
+    holder: (power) => [...modules.values()].find((m) => m.manifest.powers?.includes(power) === true),
   };
 }
 

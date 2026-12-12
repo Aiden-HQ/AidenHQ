@@ -72,6 +72,7 @@ connections:
             /text: "This bot is private: it answers only its owner. If it's yours, pair it from the Board (Settings, Connections, Telegram)."
     channel:
       send: send_notice
+      order: 20
       typing: send_typing
       unpaired: send_unpaired
     # The owner's paired private chat is the owner: pairing (`/start <code>`) records which chat that is.

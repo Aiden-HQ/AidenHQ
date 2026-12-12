@@ -26,7 +26,7 @@ cite them) for any change under `core/` that touches them; the other areas are `
   recipes, skills, prompts, labels and points become rows in the module revision's own transaction, and no module's
   name appears in kernel code. A local module has exactly an official module's powers apart from `PRODUCT_ONLY`; a
   third-party module's agents keep writes only on their own module's connections. Enforced by:
-  `core/test/flows/declarations.test.ts`.
+  `core/test/flows/declarations.test.ts` and the `no-module-name-lookup` lint.
 - **[R:core.module-retention]** A module's log-like table (event receipts, run history) declares its age limit in its
   manifest: `retention: [{ table, time_column, days }]`, up to 10 entries, with `migrations: true`. `table` is in the
   module's own schema and `time_column` a `timestamptz` column of it (a module that lacks one adds it in a migration, with

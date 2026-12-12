@@ -229,7 +229,7 @@ test("a module's declared journey reads as subjects in progress and finished, ov
   const mods = new Map([["ghfeed", { name: "ghfeed", tier: "official", dir: "/nonexistent", digest: "d", manifest, graphql: new Map() }], ["gitlab", { name: "gitlab", tier: "official", dir: "/nonexistent", digest: "d", manifest: { journeys: Journeys.parse({ pull_request: { label: "Merge request", start: "merge_request.opened", end: "merge_request.closed" } }), connections: { gitlab: {} } }, graphql: new Map() }]]);
   let reg: Registry | undefined;
   const x = await open({ ports: { modules: { registry: () => reg, catalogue: () => [] } } });
-  reg = { ws: x.ws, modules: mods as unknown as Registry["modules"], refused: new Map(), attests: () => false, connection: () => undefined, resolve: () => undefined, channels: () => [] };
+  reg = { ws: x.ws, modules: mods as unknown as Registry["modules"], refused: new Map(), attests: () => false, connection: () => undefined, resolve: () => undefined, channels: () => [], holder: () => undefined };
   const now = Date.now();
   const at = (minutes: number) => new Date(now - minutes * 60_000);
   // Each event carries its own id in its body, as a source's events do; an account's events are keyed under the account.
