@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { refuse, type Refusal, type UserId, type WorkspaceId } from "../kinds/index.ts";
+import { refuse, reportBoardError, type Refusal, type UserId, type WorkspaceId } from "../kinds/index.ts";
 import { Subject, suggestAddress, whenActive, type Change } from "../settings/index.ts";
 import type { Tx } from "../store/index.ts";
 import { on, type Route } from "./route.ts";
@@ -37,6 +37,11 @@ export function settingsRoutes(d: BoardDeps): Route[] {
   const { store, settings } = d;
 
   return [
+    // A Board error, counted only while telemetry runs; the counter keeps only a known class name and shipped bundle frames.
+    on("POST /api/telemetry/board-error", async (ctx) => {
+      reportBoardError(ctx.input.name, ctx.input.frames);
+      return { ok: true as const };
+    }),
     on("GET /api/settings", async (ctx) => {
       const user = ctx.user;
       const catalog = settings.catalog(ctx.ws);

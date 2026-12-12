@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { log } from "./log.ts";
 
-export { log } from "./log.ts";
+export { log, onErrorReport, reportBoardError, type ErrorReport } from "./log.ts";
 export { ARMED, CLOSED_TASK, ELIGIBLE_SQL, FAILED, OPEN_TASK, OWED, PARKED, SLOTS, STANDING } from "./sql.ts";
 export { MASK, literalCredential, maskAssignments, maskLog, maskOwnerText, maskValues, maskVendorTokens, secretIn, secretValues } from "./secrets.ts";
 

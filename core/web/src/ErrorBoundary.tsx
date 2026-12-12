@@ -2,6 +2,7 @@
 // usable, and changing the route (resetKey) drops the error. main.tsx keeps one around <App/> as the last resort.
 import { Component, type ErrorInfo, type ReactNode } from "react";
 import { Button } from "./ui";
+import { reportError } from "./error-report";
 
 interface Props {
   children: ReactNode;
@@ -25,6 +26,7 @@ export class ErrorBoundary extends Component<Props, State> {
 
   componentDidCatch(error: Error, info: ErrorInfo) {
     console.error("Page failed to render", error, info.componentStack);
+    reportError(error);
     this.setState({ stack: info.componentStack ?? "" });
   }
 

@@ -838,6 +838,8 @@ export type RefusedUpdate = z.infer<typeof RefusedUpdate>;
 const UpdateRetry = z.object({ manifestSha256: z.string().regex(/^[0-9a-f]{64}$/) });
 /** What the update loop answered to Retry (started, or why not). */
 const UpdateRetried = z.object({ said: z.string() });
+/** An error the Board's browser caught: the error's class name and its bundle frames (`assets/<file>.js:<line>:<col>`), never its message. */
+const BoardErrorInput = z.strictObject({ name: z.string().max(60), frames: z.array(z.string().max(200)).max(10) });
 /** Every skill the loaded modules offer. */
 const SkillList = z.object({ skills: z.array(z.object({ id: z.string(), summary: z.string() })) });
 /**
@@ -1482,6 +1484,8 @@ export const ROUTES = {
   "GET /api/settings/updates/refused": { auth: "session", input: NoInput, output: RefusedUpdate },
   "GET /api/skills": { auth: "session", input: NoInput, output: SkillList },
   "GET /api/settings/updates/status": { auth: "session", input: NoInput, output: UpdateStatus },
+  // Product telemetry's count of the Board's own errors (lifecycle/telemetry-health.ts re-checks every field against the contract).
+  "POST /api/telemetry/board-error": { auth: "session", input: BoardErrorInput, output: Ok, boardOnly: true },
   // The update review's two bounded checker calls (120 s each), then the updater starts it.
   "POST /api/settings/updates/now": { auth: "session", input: NoInput, output: UpdateRetried, seconds: 255 },
   // The update review's two bounded checker calls (120 s each), then the updater starts it.

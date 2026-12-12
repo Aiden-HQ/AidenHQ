@@ -1,0 +1,158 @@
+import { expect, test } from "bun:test";
+import { createHash } from "node:crypto";
+import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { log, reportBoardError } from "../../src/kinds/index.ts";
+import { Component, Event, parseEvent } from "../../src/kinds/telemetry.ts";
+import { HOUR_KIND, errorRow, hourEvents, startHealthTelemetry, tableName } from "../../src/lifecycle/index.ts";
+import { hostHealth } from "../../src/updater/index.ts";
+import { world } from "../fixture.ts";
+import { sharedWorld } from "../shared-world.ts";
+
+// Product telemetry's health families: error fingerprints, kernel liveness and host health, from their seams to contract events.
+// Synthetic data; the private-looking values are made up and must never come out.
+
+const fresh = sharedWorld(() => world());
+const id = (parts: string[]) => createHash("sha256").update(parts.join("\0")).digest("hex").slice(0, 32);
+const ROOT = "/opt/aidenhq/core/";
+const HOUR = "2026-12-11T11:00:00.000Z";
+
+test("every literal component the kernel logs errors under is in the contract's list", () => {
+  const src = join(import.meta.dir, "../../src");
+  const files: string[] = [];
+  const walk = (dir: string) => {
+    for (const f of readdirSync(dir)) {
+      const p = join(dir, f);
+      if (statSync(p).isDirectory()) walk(p);
+      else if (p.endsWith(".ts")) files.push(p);
+    }
+  };
+  walk(src);
+  const used = new Set(files.flatMap((f) => [...readFileSync(f, "utf8").matchAll(/\b(?:log|kernelLog)\(\s*"error",\s*"([^"]+)"/g)].map((m) => m[1]!)));
+  expect(used.size).toBeGreaterThan(20);
+  for (const c of used) expect(Component.options).toContain(c as never);
+});
+
+test("a server error is its class, a fixed code and shipped frames; nothing it says or names leaves", () => {
+  const e = Object.assign(new TypeError("cannot read secret of acme-payroll.example.com"), {
+    stack: ["TypeError: cannot read secret", `    at pass (${ROOT}src/sources/pass.ts:412:9)`, "    at x (/home/owner/local-modules/acme/index.ts:3:1)", `    at y (${ROOT}node_modules/zod/index.js:9:1)`, `    at z (${ROOT}src/sources/index.ts:88:2)`].join("\n"),
+    cause: Object.assign(new Error("connect"), { code: "ECONNREFUSED" }),
+  });
+  const site = Object.assign(new Error("log site"), { stack: ["Error: log site", `    at log (${ROOT}src/kinds/log.ts:47:5)`, `    at run (${ROOT}src/work/scheduler.ts:300:7)`].join("\n") });
+  const r = errorRow({ origin: "server", component: "sources", fields: { err: e }, site }, { root: ROOT, assets: new Set() });
+  expect(r).toMatchObject({ origin: "server", component: "sources", name: "TypeError", code: "ECONNREFUSED", frames: ["core/src/sources/pass.ts:412", "core/src/sources/index.ts:88", "core/src/work/scheduler.ts:300"] });
+  expect(JSON.stringify(r)).not.toMatch(/acme|owner|secret|node_modules/);
+  // A vendor's own code, a component outside the list and a non-error value carry nothing of theirs.
+  const vendor = errorRow({ origin: "server", component: "acme-crm", fields: Object.assign(new Error("x"), { code: "ACME_TOKEN_EXPIRED" }), site }, { root: ROOT, assets: new Set() });
+  expect(vendor).toMatchObject({ component: "other", name: "Error", code: null });
+  expect(errorRow({ origin: "server", component: "kernel", fields: "plain text", site }, { root: ROOT, assets: new Set() })).toMatchObject({ name: "none", frames: ["core/src/work/scheduler.ts:300"] });
+  const pg = Object.assign(new Error("duplicate key"), { name: "error", severity: "ERROR", code: "23505" });
+  expect(errorRow({ origin: "server", component: "store", fields: pg, site }, { root: ROOT, assets: new Set() })).toMatchObject({ name: "DatabaseError", code: "23505" });
+});
+
+test("a Board frame counts only when this release built its file", () => {
+  const assets = new Set(["assets/index-Bx9_k2.js"]);
+  const r = errorRow({ origin: "board", name: "TypeError", frames: ["assets/index-Bx9_k2.js:1:48211", "assets/acme-payroll.js:1:2", "https://acme.example.com/assets/index-Bx9_k2.js:1:3", "assets/../index-Bx9_k2.js:1:4"] }, { assets });
+  expect(r).toMatchObject({ origin: "board", component: "board", name: "TypeError", code: null, frames: ["assets/index-Bx9_k2.js:1:48211"] });
+  expect(errorRow({ origin: "board", name: "AcmeQuotaError", frames: [] }, { assets }).name).toBe("other");
+});
+
+test("a table is named only from the literal list", () => {
+  expect(tableName("events", "log")).toBe("events.log");
+  expect(tableName("src_acme_payroll", "salaries")).toBe("src");
+  expect(tableName("app_acme", "customers")).toBe("other");
+  expect(tableName("core", "secrets")).toBe("other");
+});
+
+test("an hour row becomes contract events; a bad row is one lost", () => {
+  const body = {
+    hour: HOUR,
+    lost: 2,
+    errors: [{ origin: "server", component: "sources", name: "TypeError", code: null, frames: ["core/src/sources/pass.ts:412"], fingerprint: "0123456789abcdef", count: 14 }],
+    liveness: { uptime_s: 3600, wake_wait_s: null, steps: { count: 3, overran: 0, max_ms: 120, buckets: [1, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0] }, loop_lag: { max_ms: 4, buckets: [7200, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] }, dead_events: { poison: 1 }, feeds: [{ source: "slack", scopes: 2, poll_age_s: 60, finished: 30, failed: { rate_limited: 1 }, gaps: 0 }], db_bytes: 1_000_000, largest_tables: [{ table: "events.log", bytes: 500_000 }] },
+  };
+  const out = hourEvents({ sourceId: `${HOUR_KIND}:${HOUR}:1:0`, body }, id);
+  expect(out.lost).toBe(2);
+  expect(out.events.map((e) => Event.safeParse(e).success)).toEqual([true, true]);
+  expect(out.events.map((e) => parseEvent("kernel", e).ok)).toEqual([true, true]);
+  expect(parseEvent("updater", out.events[0]).ok).toBe(false);
+  expect(hourEvents({ sourceId: "x", body: { hour: "soon" } }, id)).toEqual({ events: [], lost: 1 });
+});
+
+test("the kernel counts an hour in memory and writes it to the event log once, only while telemetry is on", async () => {
+  const w = await fresh();
+  const web = join(tmpdir(), `web-${process.pid}`);
+  mkdirSync(join(web, "assets"), { recursive: true });
+  writeFileSync(join(web, "assets", "index-Bx9_k2.js"), "");
+  const settings: Record<string, unknown> = {};
+  const clock = { at: Date.parse("2026-12-11T11:10:00Z") };
+  const h = startHealthTelemetry({ store: w.core.store, ws: w.ws, view: { get: (_ws, k) => settings[k] }, officialSource: (s) => (s === "slack" ? "slack" : null), webDir: web, now: () => clock.at });
+  const rows = async () => (await w.q("select source_id, body from events.log where workspace_id = $1 and kind = $2 order by position", [w.ws, HOUR_KIND])) as { source_id: string; body: unknown }[];
+  h.start();
+  try {
+    log("error", "scheduler", "the pass failed", new RangeError("acme-payroll overflow"));
+    log("error", "scheduler", "the pass failed", new RangeError("acme-payroll overflow"));
+    reportBoardError("TypeError", ["assets/index-Bx9_k2.js:1:48211"]);
+    reportBoardError("TypeError", ["assets/acme-payroll.js:1:2"]);
+    await h.tick();
+    expect(await rows()).toEqual([]);
+    clock.at = Date.parse("2026-12-11T12:01:00Z");
+    await h.tick();
+    const [row] = await rows();
+    const out = hourEvents({ sourceId: row!.source_id, body: row!.body }, id);
+    expect(out.events.map((e) => Event.parse(e).kind).sort()).toEqual(["error.fingerprint", "error.fingerprint", "kernel.liveness"]);
+    const counts = out.events.flatMap((e) => (Event.parse(e).kind === "error.fingerprint" ? [(e as { origin: string; count: number }).origin + ":" + (e as { count: number }).count] : []));
+    expect(counts.sort()).toEqual(["board:1", "server:2"]);
+    expect(JSON.stringify(row!.body)).not.toMatch(/acme/);
+    // Off: nothing is counted or written, and what waited is dropped.
+    settings.telemetry = "off";
+    log("error", "scheduler", "the pass failed", new RangeError("again"));
+    clock.at = Date.parse("2026-12-11T13:01:00Z");
+    await h.tick();
+    expect(await rows()).toHaveLength(1);
+    // On again: a stop writes the hour so far as a partial row (its errors, no liveness).
+    settings.telemetry = "on";
+    log("error", "store", "a write failed", new Error("x"));
+  } finally {
+    await h.stop();
+  }
+  const all = await rows();
+  expect(all).toHaveLength(2);
+  expect(hourEvents({ sourceId: all[1]!.source_id, body: all[1]!.body }, id).events.map((e) => Event.parse(e).kind)).toEqual(["error.fingerprint"]);
+});
+
+test("host health carries only AidenHQ's containers by role, the disk forecast and a stalled update", async () => {
+  const container = (o: { project?: string; service?: string; app?: boolean; running: boolean; exit?: number; oom?: boolean; restarts?: number }) => ({
+    Id: "c".repeat(64),
+    Name: "/acme-payroll-db",
+    RestartCount: o.restarts ?? 0,
+    State: { Running: o.running, Restarting: false, ExitCode: o.exit ?? 0, OOMKilled: o.oom ?? false, FinishedAt: o.running ? "0001-01-01T00:00:00Z" : "2026-12-11T10:00:00Z" },
+    Config: { Image: "acme/payroll:1", Labels: { ...(o.project ? { "com.docker.compose.project": o.project, "com.docker.compose.service": o.service ?? "" } : {}), ...(o.app ? { "aidenhq.kind": "app", "aidenhq.sandbox": "app-acme-payroll" } : {}) } },
+  });
+  // Docker's filtered listings return ours; the inspect also carries a foreign one, which is still left out.
+  const inspected = [
+    container({ project: "aidenhq", service: "kernel", running: true, restarts: 2 }),
+    container({ project: "aidenhq", service: "acme-crm-sync", running: false, exit: 137, oom: true }),
+    container({ app: true, running: true }),
+    container({ project: "acme-payroll", service: "db", running: true }),
+  ];
+  const argv: string[][] = [];
+  const run = async (a: string[]) => (argv.push(a), { code: 0, out: a[1] === "inspect" ? JSON.stringify(inspected) : "a\nb\n", err: "" });
+  const at = Date.parse("2026-12-11T12:00:30Z");
+  const state = { phase: "migrated", phases: { migrated: "2026-12-11T09:00:00.000Z" } } as never;
+  const e = await hostHealth({ now: () => at, disk: () => ({ free: 180e9, total: 480e9, forecast: -5e9 }), live: async () => false, state: async () => state, run, readFile: (p) => (p === "/proc/vmstat" ? "pgfault 1\noom_kill 3\n" : null) });
+  expect(Event.safeParse({ ...e, id: id(["h"]) }).success).toBe(true);
+  expect(e).toMatchObject({ hour: HOUR, disk_free_pct: 38, disk_free_gb: 180, disk_forecast_gb: -5, kernel_live: false, update: { phase: "migrated", overdue: true }, oom_kills: 3 });
+  expect(e?.containers).toEqual([
+    { role: "kernel", running: true, restarts: 2, exit_code: null, oom_killed: false },
+    { role: "module", running: false, restarts: 0, exit_code: 137, oom_killed: true },
+    { role: "app", running: true, restarts: 0, exit_code: null, oom_killed: false },
+  ]);
+  expect(argv.filter((a) => a[1] === "ps").map((a) => a.at(-1))).toEqual(["label=com.docker.compose.project=aidenhq", "label=aidenhq.kind=app"]);
+  expect(JSON.stringify(e)).not.toMatch(/acme/);
+  const quiet = await hostHealth({ now: () => at, disk: () => null, live: async () => true, state: async () => null, run, readFile: () => null });
+  expect(quiet).toBeNull();
+  const down = await hostHealth({ now: () => at, disk: () => ({ free: 1, total: 2, forecast: null }), live: async () => true, state: async () => null, run: async () => ({ code: 1, out: "", err: "" }), readFile: () => null });
+  expect(down).toMatchObject({ containers: [], oom_kills: null, update: null, disk_forecast_gb: null });
+});

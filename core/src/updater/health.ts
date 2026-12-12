@@ -45,17 +45,12 @@ type HealthDeps = {
 };
 
 /**
- * The disk condition for the filesystem `disk()` reports: over 80% used, or a least-squares fit
- * over the last 6 h predicting no free space in 24 h while free is under half. Fewer than 24 samples leave the forecast inert
- * after a restart; the 80% clause needs no history.
+ * Free bytes 24 h from now on a least-squares fit over the last 6 h of samples; null with fewer than 24 samples (after a restart)
+ * or no spread in time.
  */
-function diskAlerting(samples: { at: number; free: number; total: number }[], now: number): boolean {
-  const last = samples[samples.length - 1];
-  if (!last || last.total <= 0) return false;
-  if (1 - last.free / last.total > DISK_USED_ALERT) return true;
-  if (samples.length < DISK_SAMPLES || last.free / last.total >= FORECAST_FREE_LIMIT) return false;
+function forecastFree(samples: { at: number; free: number }[], now: number): number | null {
   const first = samples[0];
-  if (!first) return false;
+  if (samples.length < DISK_SAMPLES || !first) return null;
   const n = samples.length;
   let sumX = 0;
   let sumY = 0;
@@ -72,10 +67,21 @@ function diskAlerting(samples: { at: number; free: number; total: number }[], no
     cov += x * (s.free - meanY);
     varX += x * x;
   }
-  if (varX === 0) return false;
-  const slope = cov / varX;
-  const predicted = meanY + slope * ((now - first.at) / 3_600_000 + FORECAST_MS / 3_600_000 - meanX);
-  return predicted <= 0;
+  if (varX === 0) return null;
+  return meanY + (cov / varX) * ((now - first.at) / 3_600_000 + FORECAST_MS / 3_600_000 - meanX);
+}
+
+/**
+ * The disk condition for the filesystem `disk()` reports: over 80% used, or the 6 h fit (`forecastFree`) predicting no free space in
+ * 24 h while free is under half. Fewer than 24 samples leave the forecast inert after a restart; the 80% clause needs no history.
+ */
+function diskAlerting(samples: { at: number; free: number; total: number }[], now: number): boolean {
+  const last = samples[samples.length - 1];
+  if (!last || last.total <= 0) return false;
+  if (1 - last.free / last.total > DISK_USED_ALERT) return true;
+  if (last.free / last.total >= FORECAST_FREE_LIMIT) return false;
+  const predicted = forecastFree(samples, now);
+  return predicted !== null && predicted <= 0;
 }
 
 export function createHealth(d: HealthDeps) {
@@ -128,6 +134,11 @@ export function createHealth(d: HealthDeps) {
   const mb = (n: number) => `${Math.round(n / 1e6)} MB`;
   return {
     usedBy: (): string | null => usedBy,
+    /** The last disk reading and its 24 h forecast, for product telemetry (null before the first disk run). */
+    diskNow(): { free: number; total: number; forecast: number | null } | null {
+      const last = diskSamples[diskSamples.length - 1];
+      return last ? { free: last.free, total: last.total, forecast: forecastFree(diskSamples, last.at) } : null;
+    },
     async disk(): Promise<void> {
       const t = d.now();
       let disk = await d.disk();

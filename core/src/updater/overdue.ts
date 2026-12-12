@@ -13,6 +13,15 @@ export const inDarkPhase = (s: UpdaterState | null): boolean => Boolean(s && !se
 
 const cause = (phase: string) => `phase:${phase}`;
 
+/** An update in flight: its phase, how long it has been there, and whether that is past the phase's deadline (it is stuck); null once settled. */
+export function inFlight(s: UpdaterState | null, now: number): { phase: UpdaterState["phase"]; ms: number; overdue: boolean } | null {
+  if (!s || settled(s)) return null;
+  const at = s.phases?.[s.phase];
+  const ms = at ? Math.max(0, now - Date.parse(at)) : 0;
+  const limit = phaseRow(s.phase)?.deadlineMs;
+  return { phase: s.phase, ms, overdue: Boolean(at) && limit !== undefined && ms > limit };
+}
+
 /** One look at state.json: raise the current phase when it is overdue, and resolve every open phase incident whose phase has ended
  * (this attempt's, recorded in `phases`) or whose attempt a newer one replaced. */
 export async function checkPhases(store: StateStore, now: number): Promise<void> {
@@ -34,9 +43,8 @@ export async function checkPhases(store: StateStore, now: number): Promise<void>
   }
   if (done) return;
   const at = s.phases?.[s.phase];
-  const limit = phaseRow(s.phase)?.deadlineMs;
   const id = `${cause(s.phase)}:${s.attempt}`;
-  if (!at || limit === undefined || !(now - Date.parse(at) > limit) || all.some((a) => a.id === id)) return;
+  if (!at || !inFlight(s, now)?.overdue || all.some((a) => a.id === id)) return;
   await store.alert(id, `The update to ${s.to.release} has been at ${s.phase} for ${Math.round((now - Date.parse(at)) / MIN)} minutes (since ${at}), longer than it ever should: it may be stuck. \`journalctl -u aidenhq-updater\` on the host shows where.`, "alert", { cause: cause(s.phase), episode: s.attempt });
 }
 
