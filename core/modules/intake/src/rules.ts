@@ -274,6 +274,57 @@ export function messageAt(ev: Ev): number {
   return ev.at ? Date.parse(ev.at) : NaN;
 }
 
+// The earlier messages an item is judged with: a few, each clipped, and a DM's or group's lines only from a short window before it.
+const EARLIER_MAX = 2;
+const EARLIER_CHARS = 300;
+const EARLIER_WINDOW_MS = 12 * 3_600_000;
+export type Earlier = { from: string; owner?: true; at: string; text: string };
+const threadOf = (ev: Ev) => ev.thread ?? str(ev.data?.thread);
+
+/**
+ * Where an item's earlier messages come from: its thread, or for an unthreaded line in a direct or group chat, the chat's own
+ * unthreaded lines from the window before it. A channel's top-level line has none: its neighbours are other conversations.
+ * The owner's own message has none: it is judged on the owner's words (the eval measured earlier lines costing the owner's
+ * promises and asks), and a run with the owner's authority reads nobody else's.
+ */
+export function earlierScope(ev: Ev, ctx: Pick<Ctx, "sources">): { conv: string } | { chat: string; since: number } | undefined {
+  if (ev.kind !== "message" || ev.deleted || fromOwner(ev)) return undefined;
+  if (threadOf(ev)) return { conv: conv(ev, ctx) };
+  const at = messageAt(ev);
+  const chat = ev.addressing?.conversation === "direct" || ev.addressing?.conversation === "group";
+  return chat && Number.isFinite(at) ? { chat: `${ev.connection}|${ev.resource}`, since: at - EARLIER_WINDOW_MS } : undefined;
+}
+
+/** A message's identity across its revisions: its `object`, or the id its revisions keep. */
+export const messageKey = (e: Ev) => `${e.connection}:${e.object ?? e.id}`;
+
+/**
+ * The last `EARLIER_MAX` messages of an item's scope strictly before it, oldest first, out of what Intake has seen (`seen`, in the
+ * order it logged them, its deleted messages already left out). Each reads as it stands now: its first row (who, where, when)
+ * with the text of its last logged revision (a Slack edit keeps its message's time, so only the log order says which is newest).
+ */
+export function earlierOf(ev: Ev, ctx: Pick<Ctx, "sources">, seen: readonly Ev[]): Earlier[] {
+  const scope = earlierScope(ev, ctx);
+  if (!scope) return [];
+  const at = messageAt(ev);
+  const rows = new Map<string, Ev[]>();
+  for (const e of seen) if (e.kind === "message" && !e.deleted && messageKey(e) !== messageKey(ev)) rows.set(messageKey(e), [...(rows.get(messageKey(e)) ?? []), e]);
+  const current = [...rows.values()].flatMap((l) => {
+    const first = l.find((e) => !e.revision) ?? [...l].sort((a, b) => messageAt(a) - messageAt(b))[0];
+    const text = l.at(-1)?.text ?? first?.text;
+    return first && text ? [{ ...first, text }] : [];
+  });
+  const inScope = (e: Ev) => ("conv" in scope ? conv(e, ctx) === scope.conv : `${e.connection}|${e.resource}` === scope.chat && !threadOf(e) && messageAt(e) >= scope.since);
+  return current
+    .filter((e) => e.text?.trim() && messageAt(e) < at && inScope(e))
+    .sort((a, b) => messageAt(a) - messageAt(b))
+    .slice(-EARLIER_MAX)
+    .map((e) => {
+      const text = (e.text ?? "").trim();
+      return { from: e.author_name ?? e.author ?? "unknown", ...(fromOwner(e) ? { owner: true as const } : {}), at: new Date(messageAt(e)).toISOString(), text: text.length > EARLIER_CHARS ? `${text.slice(0, EARLIER_CHARS)}…` : text };
+    });
+}
+
 /**
  * Why a `needs-response` task for the owner is refused for this item, or undefined when one may be filed: a message in a
  * channel or group conversation of `GROUP_GATE` or more members (a channel of unknown size counts as wide), that neither names the owner, nor answers the owner's

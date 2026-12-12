@@ -9,13 +9,15 @@
 // scored against an owner `todo` task, and the owner's concrete ask of someone against `waiting`.
 // The pre-fix scoring is reported beside it as `before_fix` (one release), and every table carries weighted and unweighted rates,
 // a within-stratum bootstrap interval, and a list of the single items that move weighted recall by more than `INFLUENCE`.
-// Arms: today's recorded filings; today's filings minus what the gate refuses; and, with `--arms`, the agent's
-// model judging each item on the shipped skill (`--skill-a`, today's) versus the new one with the facts shown and the gate on.
+// Arms: today's recorded filings; today's filings minus what the gate refuses; and, with `--arms`, the agent's model deciding
+// each item as its judgment run does: it reads the item as `intake_items` returns it and answers with its `intake_decide`
+// arguments, which Intake's own validation and filing logic decide (a refusal is answered once more, as the skill says).
+// `model_main` reads the bare item on `--skill-a` (main's); `model_context` reads it with its `earlier` messages on `--skill-b`.
 // It runs only on the owner's Mac, by hand: model calls go to OpenRouter (ZDR) on the capped eval key, and it prints and writes
 // counts only (`textFree`); message text stays in the store.
 //
 // bun run evals/intake-addressing.ts --dir <store>/intake-addressing --owner <slack user id> [--not-human <id,…>] [--label]
-//   [--arms --skill-a <dir> --skill-b <dir>] [--model <role|id>] [--labeler <role|id>]
+//   [--arms --skill-a <dir> --skill-b <dir> [--only dev] [--samples n]] [--model <role|id>] [--labeler <role|id>]
 //   [--second-labeler <role|id>] [--adjudicate]   (a second labeler reads the two heavy strata; `--adjudicate` prints the
 //   disagreements' context to the terminal, and the hand-made verdicts go in `<dir>/label-overrides.json`, id → {asked, promised_to_owner})
 //
@@ -32,12 +34,16 @@ import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { z } from "zod";
 import { fence } from "../src/loop/index.ts";
-import { addressingOf, conversationKind } from "../modules/slack/src/map.ts";
-import { GROUP_GATE, unaddressed, type Ev } from "../modules/intake/src/rules.ts";
+import { resultText } from "../src/tool-text/index.ts";
+import { addressingOf, conversationKind, mentionedUsers } from "../modules/slack/src/map.ts";
+import { conv, earlierOf, earlierScope, GROUP_GATE, unaddressed, type Earlier, type Ev } from "../modules/intake/src/rules.ts";
+import { decisionsOf, filingOf } from "../modules/intake/src/tools.ts";
+import { DECLARED } from "../modules/intake/src/worker.ts";
+import { inputValidator } from "../src/kinds/index.ts";
 import { evalKey, evalModels, pool, STORE_DIR } from "./run.ts";
 import { textFree } from "./report.ts";
 import type { Addressing } from "@aidenhq/core-sdk";
-import type { Models } from "../src/models/index.ts";
+import type { Item as Input, Models } from "../src/models/index.ts";
 
 const Msg = z.object({ channel: z.string(), type: z.string().nullable(), ts: z.string(), thread: z.string().nullable(), user: z.string().nullable(), bot: z.string().nullable(), subtype: z.string().nullable(), text: z.string(), members: z.number().nullable() });
 const Task = z.object({ number: z.number(), status: z.string(), labels: z.array(z.string()), created: z.number(), closed: z.number().nullable(), markers: z.array(z.string()) });
@@ -61,7 +67,7 @@ const share = (s: string) => (hash(s).readUInt32BE(0) % 10_000) / 10_000;
 /** Every item: the message, its addressing as the product computes it, what was recorded, and its stratum. */
 /** An open owner task covering a conversation: the message it was filed from (null where unknown), whether a pin made it, and whether the gate could have refused it. */
 export type Cover = { origin: string | null; pin: boolean; refuse: boolean };
-export type Item = { id: string; channel: string; kind: Bucket; addressing: Addressing; /** The shipped gate refuses a needs-response task for it. */ gated: boolean; /** The same with every channel's size unknown. */ gatedUnsized: boolean; replied: boolean; /** The owner answered within `ANSWERED_WITHIN`. */ answeredFast: boolean; /** An owner task was open in the message's conversation when it arrived; and one the shipped gate (the unsized gate) would have let be filed. */ covered: boolean; coveredGate: boolean; coveredGateUnsized: boolean; covers: Cover[]; today: boolean; /** A recorded filing that is an owner task / one that is a `waiting-on` task / a `todo` task. */ todayOwner: boolean; todayWaiting: boolean; todayTodo: boolean; /** The owner wrote it. */ fromOwner: boolean; stratum: string; heldOut: boolean; m: M; context: { owner: boolean; text: string }[]; reply?: string };
+export type Item = { id: string; channel: string; kind: Bucket; /** The event as the Slack source maps it, and the earlier messages `intake_items` shows with it. */ ev: Ev; earlier: Earlier[]; /** Intake would hold it as an item (the Slack source emits it): the earlier messages are drawn from these. */ held: boolean; addressing: Addressing; /** The shipped gate refuses a needs-response task for it. */ gated: boolean; /** The same with every channel's size unknown. */ gatedUnsized: boolean; replied: boolean; /** The owner answered within `ANSWERED_WITHIN`. */ answeredFast: boolean; /** An owner task was open in the message's conversation when it arrived; and one the shipped gate (the unsized gate) would have let be filed. */ covered: boolean; coveredGate: boolean; coveredGateUnsized: boolean; covers: Cover[]; today: boolean; /** A recorded filing that is an owner task / one that is a `waiting-on` task / a `todo` task. */ todayOwner: boolean; todayWaiting: boolean; todayTodo: boolean; /** The owner wrote it. */ fromOwner: boolean; stratum: string; heldOut: boolean; m: M; context: { owner: boolean; text: string }[]; reply?: string };
 type Bucket = "direct" | "group≤5" | "group6+" | "group?" | "channel";
 
 function load(dir: string) {
@@ -98,6 +104,8 @@ export function build(dir: string, owner: string, notHuman: Set<string>, gate = 
   // seen writing there (a lower bound, so the gate is if anything under-applied here: a large channel few people write in reads
   // as small). The product reads a channel's `num_members` from Slack, which the store does not hold.
   const seen = new Map([...byChannel].map(([ch, l]) => [ch, new Set(l.filter((m) => !m.bot && m.user).map((m) => m.user)).size]));
+  // A DM's members as the people seen writing there (the source's member list).
+  const people = new Map([...byChannel].map(([ch, l]) => [ch, [...new Set(l.flatMap((m) => (!m.bot && m.user ? [m.user] : [])))]]));
   const isOwner = (m: M) => m.user === owner && !m.bot && (!m.subtype || OWN_SUBTYPES.has(m.subtype));
   const human = (m: M) => !m.bot && m.user !== null && m.user !== owner && !notHuman.has(m.user) && (!m.subtype || OWN_SUBTYPES.has(m.subtype));
   // Every owner task filed from a Slack message (Intake's filings, its agent's, and the Slack triage agents' before it), each
@@ -152,7 +160,12 @@ export function build(dir: string, owner: string, notHuman: Set<string>, gate = 
       const dm = m.type === "im" || m.type === "mpim";
       const after = l.slice(i + 1).filter((x) => x.t <= m.t + DAY && isOwner(x) && (x.root === m.root || dm));
       const ownerReply = after[0];
-      const ev: Ev = { connection: "slack", resource: channel, id: `${channel}:${m.ts}`, kind: "message", author: m.user ?? "", addressing };
+      // The event as the Slack source maps it: a channel message is its own thread's root, a DM line threads only as a reply.
+      const parties = [...new Set([...mentionedUsers(m.text), ...(dm ? (people.get(channel) ?? []) : [])])].filter((u) => u !== m.user);
+      const evThread = dm ? (reply ? m.root : undefined) : m.root;
+      const ev: Ev = { connection: "slack", resource: channel, id: `${channel}:${m.ts}`, kind: "message", author: m.user ?? "", text: m.text.slice(0, 2000), ...(m.text.length > 2000 ? { truncated: true } : {}), ...(evThread ? { thread: evThread } : {}), from_owner: mine, ...(parties.length ? { parties } : {}), at: new Date(m.t * 1000).toISOString(), addressing };
+      const small = addressing.conversation === "channel" && addressing.conversation_size !== null && addressing.conversation_size < GROUP_GATE;
+      const held = dm || mine || addressing.mentions_owner === true || addressing.reply_to_owner === true || addressing.owner_in_thread === true || small;
       const tk = (mine ? filedOwner : filed).get(`${channel}:${m.ts}`) ?? [];
       const topDm = dm && m.thread === null;
       const covers = (open.get(channel) ?? []).filter((x) => x.from <= m.t && m.t < x.to && (x.root === m.root || (topDm && (x.author === null || x.author === m.user))));
@@ -165,7 +178,7 @@ export function build(dir: string, owner: string, notHuman: Set<string>, gate = 
       // sample does not move with the channel-size estimate.
       const gatedUnsized = !mine && gateWith({ ...ev, addressing: { ...addressing, conversation_size: addressing.conversation === "channel" ? null : addressing.conversation_size } }, gate);
       const item: Item = {
-        id: `${channel}:${m.ts}`, channel, kind, addressing, gated, gatedUnsized, replied: ownerReply !== undefined || thread.some((x) => x.t > m.t && isOwner(x)), answeredFast: answered !== undefined && answered.t - m.t <= ANSWERED_WITHIN, covered: covers.length > 0, coveredGate: false, coveredGateUnsized: false, covers: covers.map((x) => x.cover),
+        id: `${channel}:${m.ts}`, channel, kind, ev, earlier: [], held, addressing, gated, gatedUnsized, replied: ownerReply !== undefined || thread.some((x) => x.t > m.t && isOwner(x)), answeredFast: answered !== undefined && answered.t - m.t <= ANSWERED_WITHIN, covered: covers.length > 0, coveredGate: false, coveredGateUnsized: false, covers: covers.map((x) => x.cover),
         today: tk.length > 0, todayOwner: !mine && tk.some((x) => !x.labels.includes("waiting-on")), todayWaiting: tk.some((x) => x.labels.includes("waiting-on")), todayTodo: mine && tk.some((x) => x.labels.includes("todo")), fromOwner: mine,
         stratum: "", heldOut: share(`split:${channel}`) < 0.5, m, context: ctx, ...(ownerReply ? { reply: ownerReply.text.slice(0, 600) } : {}),
       };
@@ -180,8 +193,22 @@ export function build(dir: string, owner: string, notHuman: Set<string>, gate = 
     i.coveredGate = i.covers.some((c) => kept(c, "gated"));
     i.coveredGateUnsized = i.covers.some((c) => kept(c, "gatedUnsized"));
   }
+  // Each item's earlier messages, as `intake_items` draws them from the items Intake holds: indexed by scope, then picked by the product's own rule.
+  const scoped = new Map<string, Ev[]>();
+  const keyOf = (s: NonNullable<ReturnType<typeof earlierScope>>) => ("conv" in s ? `conv:${s.conv}` : `chat:${s.chat}`);
+  const chatKey = (e: Ev) => `chat:${e.connection}|${e.resource}`;
+  for (const i of out) {
+    if (!i.held) continue;
+    for (const k of [`conv:${conv(i.ev, SLACK)}`, ...(i.ev.thread ? [] : [chatKey(i.ev)])]) scoped.set(k, [...(scoped.get(k) ?? []), i.ev]);
+  }
+  for (const i of out) {
+    const s = earlierScope(i.ev, SLACK);
+    if (s) i.earlier = earlierOf(i.ev, SLACK, scoped.get(keyOf(s)) ?? []);
+  }
   return out;
 }
+
+const SLACK = { sources: [{ connection: "slack", prefix: "slack", label: "Slack" }] };
 
 /** The gate at a group-size boundary other than the shipped one (the eval's sweep); the shipped one is `unaddressed` itself. */
 function gateWith(ev: Ev, size: number): boolean {
@@ -277,17 +304,88 @@ async function ask<S extends z.ZodType>(models: Models, model: string, instructi
 
 // ---- the model arms: the agent's model judging one item on the skill as it ships ----
 
-const Decision = z.object({ outcome: z.enum(["nothing", "owner", "agent", "alert", "note", "waiting", "closed"]), kind: z.string().optional() });
 function skillPrompt(dir: string): string {
   const read = (f: string) => readFileSync(join(dir, f), "utf8");
   // The agent's handbook rides with its skill, as the product loads both.
   const handbook = join(dir, "../../agents/inbox-agent/AGENTS.md");
   return [
     ...(existsSync(handbook) ? [readFileSync(handbook, "utf8")] : []),
-    "You are Intake. Judge the one item below as your skill says, and answer with JSON only: {\"outcome\": \"nothing|owner|agent|alert|note|waiting|closed\", \"kind\": \"needs-response|todo\" (owner only)}. You cannot read anything more; the item carries its thread so far.",
+    "You are Intake, in your judgment run. The page of intake_items below holds one item, and you can call no other tool now: answer with JSON only, the arguments of your intake_decide call for it ({\"decisions\": [...]}, as your skill describes them).",
     read("SKILL.md"),
     read("references/slack.md"),
   ].join("\n\n---\n\n");
+}
+
+const Judged = z.object({ owner: z.boolean(), waiting: z.boolean(), todo: z.boolean(), refused: z.number() });
+type Judged = z.infer<typeof Judged>;
+const SLACK_ITEM = (i: Item) => `slack:${i.ev.id}`;
+/** The item as `intake_items` returns it to the agent: its row, with its `earlier` messages when the arm shows them. */
+export function itemRow(i: Item, earlier: boolean): Record<string, unknown> {
+  return { item: SLACK_ITEM(i), conversation: conv(i.ev, SLACK), ...i.ev, ...(earlier && i.earlier.length ? { earlier: i.earlier } : {}) };
+}
+
+// intake_decide's input schema as the module declares it: the arms' arguments are checked against it as a live call's are.
+const decideSchema = (() => {
+  const v = inputValidator(DECLARED.intake.intake_decide.input_schema);
+  if ("unreadable" in v) throw new Error(`intake_decide ${v.unreadable}`);
+  return v;
+})();
+
+/** What Intake's own `intake_decide` logic files for the model's arguments: the owner task's kind set in code, a refusal with why. */
+export function decidedOf(i: Item, args: unknown): { judged: Omit<Judged, "refused"> } | { refused: string } {
+  const checked = decideSchema.safeParse(args);
+  if (!checked.success) return { refused: `invalid arguments for intake_decide: ${checked.error.message.slice(0, 500)}` };
+  let all: ReturnType<typeof decisionsOf>;
+  try {
+    all = decisionsOf(args !== null && typeof args === "object" && !Array.isArray(args) ? Object.fromEntries(Object.entries(args)) : {});
+  } catch (e) {
+    return { refused: e instanceof Error ? e.message : String(e) };
+  }
+  const d = all.find((x) => x.item === SLACK_ITEM(i));
+  if (!d) return { refused: `no decision names item ${SLACK_ITEM(i)}` };
+  if ("why" in d) return { refused: d.why };
+  // Judged before the owner's later reply, with no open waiting entries offered.
+  const f = filingOf(d, i.ev, { answered: false, open: new Map() });
+  if ("refused" in f) return { refused: f.refused };
+  return { judged: { owner: f.kept === "owner" && f.kind === "needs-response", todo: f.kept === "owner" && f.kind === "todo", waiting: (f.waiting?.length ?? 0) > 0 } };
+}
+
+// The answer is the call's arguments and nothing else (a model's JSON fence is the one wrapper taken off): never repaired.
+const parsed = (raw: string): unknown => {
+  try {
+    return JSON.parse(raw.trim().replace(/^```(?:json)?\n([\s\S]*)\n```$/, "$1"));
+  } catch {
+    return undefined;
+  }
+};
+
+/** One item decided as the judgment run does: the page, the model's call, and one more answer to a refusal; still refused, it files nothing. */
+async function decideArm(arm: { models: Models; model: string; instructions: string }, i: Item, o: { earlier: boolean; key: string; sample: number }): Promise<Judged | undefined> {
+  const { models, instructions } = arm;
+  const { earlier, key } = o;
+  const pick = models.resolve(arm.model);
+  const page = resultText({ kind: "ok", result: { items: [itemRow(i, earlier)], done: true } }, { connection: "intake", tool: "intake_items", fenced: true });
+  const input: Input[] = [{ role: "user", content: `intake_items returned:\n${page}` }];
+  let refused = 0;
+  for (const round of [0, 1]) {
+    let raw: string;
+    try {
+      const r = await models.turn(
+        { model: pick.model, effort: pick.effort, instructions, input, tools: [], affinity: o.sample ? `eval-intake-addressing:s${String(o.sample)}` : "eval-intake-addressing", maxOutput: 8_000 },
+        { signal: AbortSignal.timeout(300_000), effectKey: `${key}:${String(round)}`, stamp: async () => undefined, release: async () => undefined },
+      );
+      raw = r.value.text;
+    } catch {
+      return undefined;
+    }
+    const args = parsed(raw);
+    const got = args === undefined ? { refused: "the answer is not the call's JSON arguments alone: answer with the JSON object only" } : decidedOf(i, args);
+    if ("judged" in got) return { ...got.judged, refused };
+    refused++;
+    const answer = resultText({ kind: "ok", result: { decided: 0, already: [], unknown: [], refused: [{ item: SLACK_ITEM(i), why: got.refused }] } }, { connection: "intake", tool: "intake_decide", fenced: true });
+    input.push({ role: "assistant", content: raw }, { role: "user", content: `intake_decide returned:\n${answer}` });
+  }
+  return { owner: false, waiting: false, todo: false, refused };
 }
 
 // ---- scoring: pure over rows, so every rule is testable on invented items ----
@@ -430,40 +528,67 @@ export function table(rows: readonly Row[], arms: readonly string[], mode: Mode)
 }
 
 /** What each policy did with an item: today's recorded filings, the gate on them, and the model arms' decisions. */
-export function predsOf(i: Item, d?: Decided, modelCovers: (which: "today" | "facts", gate: boolean) => boolean = () => false): Record<string, Pred | undefined> {
-  const model = (which: "today" | "facts", gate: boolean): Pred | undefined => {
+export function predsOf(i: Item, d?: Decided, modelCovers: (which: ModelArm) => boolean = () => false): Record<string, Pred | undefined> {
+  const model = (which: ModelArm): Pred | undefined => {
     const x = d?.[which];
-    return x ? { owner: x.owner && !(gate && i.gated), waiting: x.waiting, any_filing: x.owner && !(gate && i.gated), covered: modelCovers(which, gate), todo: x.todo === true } : undefined;
+    return x ? { owner: x.owner, waiting: x.waiting, any_filing: x.owner, covered: modelCovers(which), todo: x.todo } : undefined;
   };
   return {
     today: { owner: i.todayOwner, waiting: i.todayWaiting, any_filing: i.today, covered: i.covered, todo: i.todayTodo },
     today_gate: { owner: i.todayOwner && !i.gated, waiting: i.todayWaiting, any_filing: i.today && !i.gated, covered: i.coveredGate, todo: i.todayTodo },
     today_gate_unsized: { owner: i.todayOwner && !i.gatedUnsized, waiting: i.todayWaiting, any_filing: i.today && !i.gatedUnsized, covered: i.coveredGateUnsized, todo: i.todayTodo },
-    model_today: model("today", false),
-    model_facts: model("facts", false),
-    model_facts_gate: model("facts", true),
+    model_main: model("main"),
+    model_context: model("context"),
   };
 }
-/** The cover a model arm would have had in an item's conversation: a pin (the owner's own), or a task whose own message that arm would have filed (an owner task unless the gate refuses it, or a waiting one). A message with no decision of that arm gives none. */
-export function modelCovers(i: Item, decided: Record<string, Decided>, byId: ReadonlyMap<string, Item>): (which: "today" | "facts", gate: boolean) => boolean {
-  return (which, gate) =>
+/** The cover a model arm would have had in an item's conversation: a pin (the owner's own), or a task that arm filed from its own message (owner or waiting). */
+export function modelCovers(i: Item, decided: Record<string, Decided>): (which: ModelArm) => boolean {
+  return (which) =>
     i.covers.some((c) => {
       if (c.pin) return true;
       const x = c.origin === null ? undefined : decided[c.origin]?.[which];
-      return x !== undefined && (x.waiting || (x.owner && !(gate && byId.get(c.origin ?? "")?.gated)));
+      return x !== undefined && (x.waiting || x.owner);
     });
 }
 const ARMS = ["today", "today_gate", "today_gate_unsized"];
-const MODEL_ARMS = ["model_today", "model_facts", "model_facts_gate"];
-
-const Judged = z.object({ owner: z.boolean(), waiting: z.boolean(), todo: z.boolean().optional() });
-const Decided = z.object({ today: Judged, facts: Judged });
+const MODEL_ARMS = ["model_main", "model_context"];
+type ModelArm = "main" | "context";
+const Decided = z.object({ main: Judged, context: Judged });
 type Decided = z.infer<typeof Decided>;
+
+/** The context arm against main on the same rows: items it newly catches or misses, filings it adds or drops, and a bootstrap 95% interval of the weighted differences. */
+export function paired(rows: readonly Row[], mode: Mode, reps = BOOTSTRAPS) {
+  const [a, b] = ["model_main", "model_context"];
+  const both = rows.filter((r) => outcomeOf(r, a, mode) && outcomeOf(r, b, mode));
+  const o = (r: Row, arm: string) => outcomeOf(r, arm, mode)?.o;
+  const count = (x: Outcome, y: Outcome) => both.filter((r) => o(r, a) === x && o(r, b) === y).length;
+  const by = new Map<string, Row[]>();
+  for (const r of both) by.set(r.stratum, [...(by.get(r.stratum) ?? []), r]);
+  const rand = prng(0x5eed);
+  const dr: number[] = [];
+  const dp: number[] = [];
+  const rates = (rs: Row[], arm: string) => {
+    const z = sums(rs, arm, mode);
+    return { r: z.wtp + z.wfn ? z.wtp / (z.wtp + z.wfn) : undefined, p: z.wtp + z.wfp ? z.wtp / (z.wtp + z.wfp) : undefined };
+  };
+  for (let k = 0; k < reps; k++) {
+    const pick = [...by.values()].flatMap((l) => l.map(() => l[Math.floor(rand() * l.length)]).filter((r): r is Row => r !== undefined));
+    const [x, y] = [rates(pick, a), rates(pick, b)];
+    if (x.r !== undefined && y.r !== undefined) dr.push(y.r - x.r);
+    if (x.p !== undefined && y.p !== undefined) dp.push(y.p - x.p);
+  }
+  const band = (xs: number[]): [number, number] | null => {
+    if (xs.length < reps / 2) return null;
+    xs.sort((m, n) => m - n);
+    return [Number((xs[Math.floor(xs.length * 0.025)] ?? 0).toFixed(3)), Number((xs[Math.min(xs.length - 1, Math.floor(xs.length * 0.975))] ?? 0).toFixed(3))];
+  };
+  return { n: both.length, caught: count("fn", "tp"), lost: count("tp", "fn"), added_fp: count("tn", "fp"), dropped_fp: count("fp", "tn"), recall_delta_ci95: band(dr), precision_delta_ci95: band(dp) };
+}
 
 // ---- the run ----
 
 async function main() {
-  const { values } = parseArgs({ options: { dir: { type: "string" }, owner: { type: "string" }, "not-human": { type: "string" }, label: { type: "boolean" }, arms: { type: "boolean" }, "skill-a": { type: "string" }, "skill-b": { type: "string" }, model: { type: "string" }, labeler: { type: "string" }, "second-labeler": { type: "string" }, adjudicate: { type: "boolean" }, concurrency: { type: "string" }, sweep: { type: "boolean" }, limit: { type: "string" } } });
+  const { values } = parseArgs({ options: { dir: { type: "string" }, owner: { type: "string" }, "not-human": { type: "string" }, label: { type: "boolean" }, arms: { type: "boolean" }, "skill-a": { type: "string" }, "skill-b": { type: "string" }, model: { type: "string" }, labeler: { type: "string" }, "second-labeler": { type: "string" }, adjudicate: { type: "boolean" }, concurrency: { type: "string" }, only: { type: "string" }, samples: { type: "string" }, sweep: { type: "boolean" }, limit: { type: "string" } } });
   const dir = values.dir ?? join(STORE_DIR, "intake-addressing");
   const owner = values.owner ?? "";
   if (!owner) throw new Error("--owner is the owner's Slack user id");
@@ -531,34 +656,39 @@ async function main() {
     const b = values["skill-b"] ?? join(import.meta.dirname, "../modules/intake/skills/triage");
     const [pa, pb] = [skillPrompt(a), skillPrompt(b)];
     const model = values.model ?? "role:default";
-    // The model's answers per configuration (model and both prompts): another skill or model is judged afresh.
-    const armsFile = join(dir, `arms-v2-${sha(JSON.stringify([model, pa, pb]))}.json`);
+    // The model's decisions per configuration (model and both prompts): another skill or model is decided afresh.
+    const samples = Number(values.samples ?? 3);
+    if (!Number.isSafeInteger(samples) || samples < 1) throw new Error("--samples is a whole number of 1 or more");
+    // Bump the version when the arms' decision logic changes: its cached decisions are then decided afresh.
+    const armsFile = join(dir, `arms-decide-${sha(JSON.stringify(["v3", model, pa, pb, samples]))}.json`);
     const prior = readJson(armsFile, Decided);
-    // Each item's answers are kept by what both arms read: changed evidence is judged afresh.
-    const armKey = (i: Item) => `${i.id}:${sha(describe(i, owner, { facts: true, reply: false }))}`;
-    await pool(picked, conc, async (i) => {
+    // Each item's decisions are kept by what both arms read: changed evidence is decided afresh.
+    const armKey = (i: Item) => `${i.id}:${sha(JSON.stringify(itemRow(i, true)))}`;
+    // `--only dev`: the arms decide the dev half alone (to compare changes there before the held-out half is read).
+    const judged = values.only === "dev" ? picked.filter((i) => !i.heldOut) : picked;
+    await pool(judged, conc, async (i) => {
       const had = prior[armKey(i)];
       if (had) {
         decided[i.id] = had;
         return;
       }
-      const [da, db] = await Promise.all([
-        ask(models, model, pa, describe(i, owner, { facts: false, reply: false }), `arm-a:${i.id}`, Decision),
-        ask(models, model, pb, describe(i, owner, { facts: true, reply: false }), `arm-b:${i.id}`, Decision),
-      ]);
-      if (!da || !db) return;
-      // Today's code files the kind the model names (a todo only on the owner's own message); the new code sets it from whose message it is.
-      const today = (d: z.infer<typeof Decision>) => ({ owner: d.outcome === "owner" && d.kind !== "todo" && !i.fromOwner, waiting: d.outcome === "waiting", todo: d.outcome === "owner" && d.kind === "todo" && i.fromOwner });
-      const facts = (d: z.infer<typeof Decision>) => ({ owner: d.outcome === "owner" && !i.fromOwner, waiting: d.outcome === "waiting", todo: d.outcome === "owner" && i.fromOwner });
-      decided[i.id] = { today: today(da), facts: facts(db) };
+      // Each arm decides the item `--samples` times (the model is not deterministic) and each filing counts when most samples make it.
+      const runs = await Promise.all(Array.from({ length: samples }, (_, n) => Promise.all([decideArm({ models, model, instructions: pa }, i, { earlier: false, key: `decide-a:${i.id}:${String(n)}`, sample: n }), decideArm({ models, model, instructions: pb }, i, { earlier: true, key: `decide-b:${i.id}:${String(n)}`, sample: n })])));
+      const vote = (js: (Judged | undefined)[]): Judged | undefined => {
+        const got = js.filter((j): j is Judged => j !== undefined);
+        if (got.length < samples) return undefined;
+        const most = (f: (j: Judged) => boolean) => got.filter(f).length * 2 > got.length;
+        return { owner: most((j) => j.owner), waiting: most((j) => j.waiting), todo: most((j) => j.todo), refused: got.reduce((n, j) => n + j.refused, 0) };
+      };
+      const [main, context] = [vote(runs.map((r) => r[0])), vote(runs.map((r) => r[1]))];
+      if (main && context) decided[i.id] = { main, context };
     });
     const keyed = Object.fromEntries(picked.flatMap((i) => (decided[i.id] ? [[armKey(i), decided[i.id]]] : [])));
     writeFileSync(armsFile, JSON.stringify({ ...prior, ...keyed }), { mode: 0o600 });
   }
   const verdicts = new Map(others.flatMap((i) => { const v = verdictOf(i); return v ? [[i.id, v] as const] : []; }));
-  const byId = new Map(items.map((i) => [i.id, i]));
   const rows: Row[] = picked.flatMap((i): Row[] => {
-    const base = { id: i.id, kind: i.kind, stratum: i.stratum, heldOut: i.heldOut, weight: weight.get(i.stratum) ?? 1, fast: i.answeredFast, covered: i.covered, arms: predsOf(i, decided[i.id], modelCovers(i, decided, byId)) };
+    const base = { id: i.id, kind: i.kind, stratum: i.stratum, heldOut: i.heldOut, weight: weight.get(i.stratum) ?? 1, fast: i.answeredFast, covered: i.covered, arms: predsOf(i, decided[i.id], modelCovers(i, decided)) };
     if (i.fromOwner) {
       const o = ownerVerdict(i);
       return o ? [{ ...base, asked: false, promised: false, fromOwner: true, ownerPromised: o.promised, ownerAsked: o.asked_someone }] : [];
@@ -574,6 +704,7 @@ async function main() {
     todo: table(rs, arms, "todo"),
     owner_waiting: table(rs, arms, "owner_waiting"),
     influence: { needs_task: influential(rs, arms, "needs_task"), waiting: influential(rs, arms, "waiting"), todo: influential(rs, arms, "todo") },
+    ...(values.arms ? { paired: Object.fromEntries((["needs_task", "waiting", "todo", "owner_waiting"] as const).map((m) => [m, paired(rs, m)])) } : {}),
   });
   // The gate's own cost, where it could cost an ask: wide, unaddressed messages labelled asked that the owner did not answer fast.
   const gatedAsked = others.filter((i) => i.gated && verdicts.get(i.id)?.asked && !i.answeredFast).map((i) => ({ kind: i.kind, today: i.today, replied: i.replied }));
@@ -600,9 +731,13 @@ async function main() {
         return [String(g), { dev: metrics(dev, "today_gate", "needs_task", false), dev_today: metrics(dev, "today", "needs_task", false) }];
       }))
     : undefined;
-  const full = { ...report, ...(sweep ? { sweep } : {}) };
+  // How often Intake's own logic refused the model's call, per arm: the refused rounds over every sample, and the items with any.
+  const refusals = values.arms ? Object.fromEntries((["main", "context"] as const).map((k) => { const ds = Object.values(decided).map((d) => d[k]); return [k, { decided: ds.length, refused_rounds: ds.reduce((n, d) => n + d.refused, 0), items_refused: ds.filter((d) => d.refused > 0).length }]; })) : undefined;
+  // How many items carry earlier messages, by kind: what the context arm could read.
+  const shown = Object.fromEntries(KINDS.filter((k) => k !== "all").map((k) => { const l = picked.filter((i) => i.kind === k); return [k, { n: l.length, with_earlier: l.filter((i) => i.earlier.length > 0).length }]; }));
+  const full = { ...report, earlier_shown: shown, ...(refusals ? { refusals } : {}), ...(sweep ? { sweep } : {}) };
   if (!textFree(full)) throw new Error("the report carries text");
-  const out = join(STORE_DIR, "reports", `intake-addressing-${new Date().toISOString().slice(0, 10)}${values.limit ? "-partial" : ""}.json`);
+  const out = join(STORE_DIR, "reports", `intake-addressing-${values.arms ? "decide-" : ""}${new Date().toISOString().slice(0, 10)}${values.only === "dev" ? "-dev" : ""}${values.limit ? "-partial" : ""}.json`);
   writeFileSync(out, JSON.stringify(full, null, 2));
   console.log(JSON.stringify(full, null, 2));
   models.close();

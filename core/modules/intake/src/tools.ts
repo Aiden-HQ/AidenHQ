@@ -2,7 +2,7 @@
 // and intake_rule_undo, from Intake's page or an owner-authority run (Aiden asked by the owner); any other attempt is refused.
 import { createHash } from "node:crypto";
 import type { HostApi } from "@aidenhq/core-sdk";
-import { alertScope, fromOwner, matchOf, messageAt, unaddressed, type Ev } from "./rules.ts";
+import { alertScope, earlierOf, earlierScope, fromOwner, matchOf, messageAt, messageKey, unaddressed, type Ev } from "./rules.ts";
 import { asEv, base, sourceDecls, teammateGap, find, isOpen, markers, storedRules, type Found, type Row } from "./store.ts";
 import { chatTask, DECIDED, evidenceOf, filingMarkers, findingMarkers, itemKey, obKey, owe, relatedTask, type Op } from "./subscriber.ts";
 import { isMap, Refused } from "@aidenhq/core-sdk";
@@ -15,7 +15,8 @@ type Outcome = (typeof OUTCOMES)[number];
 export const KINDS = ["needs-response", "todo"] as const;
 type Kind = (typeof KINDS)[number];
 export const BATCH_ITEMS = 20;
-const PAGE_CHARS = 6000;
+// Under the ~8k a tool reply keeps to, with room for the up to two `earlier` messages an item now carries.
+const PAGE_CHARS = 7_000;
 // One alert per conversation in this window (the legacy notify's alert window); a later message that changes the ask alerts again.
 const ALERT_WINDOW_MS = 60 * 60_000;
 const ALERT_TEXT_MAX = 1_000;
@@ -73,6 +74,26 @@ async function waitingOn(host: HostApi["host"], ev: Ev): Promise<{ key: string; 
 // Each open obligation's key with the party who owes it: `same` names one, and the same party.
 const waitingOnKeys = async (host: HostApi["host"], ev: Ev) => new Map((await waitingOn(host, ev)).map((w) => [w.key, w.party]));
 
+/**
+ * The messages Intake has seen in the scopes of a page's items (their threads, and their chats' recent lines), in one read and in
+ * the order Intake logged them: `earlierOf` picks each item's own from them. Intake's rows hold what reached it (a bot's line or
+ * an ignored sender's never does); a message deleted since is left out.
+ */
+async function seenAround(q: Query, evs: Ev[], c: Parameters<typeof earlierScope>[1]): Promise<Ev[]> {
+  const scopes = evs.map((e) => earlierScope(e, c)).filter((s) => s !== undefined);
+  const convs = scopes.flatMap((s) => ("conv" in s ? [s.conv] : []));
+  const chats = scopes.flatMap((s) => ("chat" in s ? [s] : []));
+  if (!convs.length && !chats.length) return [];
+  // A chat line is logged when it arrives, never before it was sent: the window's start bounds the read.
+  const since = chats.length ? new Date(Math.min(...chats.map((s) => s.since))) : new Date();
+  const { rows } = await q("select ev from items where conv = any($1) or ((ev->>'connection') || '|' || (ev->>'resource') = any($2) and at >= $3) order by seq", [convs, chats.map((s) => s.chat), since]);
+  const seen = rows.map((r) => asEv(r.ev)).filter((e): e is Ev => e !== undefined);
+  // A deletion is recorded under the message's own key (`objectOf`): with no revision, or as its `deleted` revision.
+  const keys = [...new Set(seen.map(messageKey))];
+  const gone = new Set((await q("select object from processed where action = 'deleted' and object = any($1)", [keys.flatMap((k) => [`${k}:deleted`, `${k}:rev:deleted:deleted`])])).rows.map((r) => String(r.object).replace(/(:rev:deleted)?:deleted$/, "")));
+  return seen.filter((e) => !gone.has(messageKey(e)));
+}
+
 async function items(a: Record<string, unknown>, ctx: HostApi) {
   const after = typeof a.after === "string" && /^\d+$/.test(a.after) ? a.after : "0";
   const run = runOf(ctx);
@@ -90,9 +111,11 @@ async function items(a: Record<string, unknown>, ctx: HostApi) {
     let next: string | undefined;
     const channels = new Map<string, Promise<Found[]>>();
     const sources = { sources: await sourceDecls(ctx.host) };
+    const seen = await seenAround(q, rows.map((r) => asEv(r.ev)).filter((e): e is Ev => e !== undefined), sources);
     for (const r of rows) {
       const ev = asEv(r.ev);
       if (!ev) continue;
+      const earlier = earlierOf(ev, sources, seen);
       // The owner's later word answers an ask of the owner, never the owner's own promise or ask.
       const answered_at = fromOwner(ev) ? undefined : await answeredAfter(q, String(r.conv), ev);
       // Its conversation's open task (the core's), else for a direct-message line with no thread its chat's newest open task:
@@ -105,7 +128,7 @@ async function items(a: Record<string, unknown>, ctx: HostApi) {
       const open_waiting = await waitingOn(ctx.host, ev);
       // Another thread's open task in the same channel for the same people (a duplicate ask, a sign-off on the same subject): advisory.
       const related = await relatedTask(ctx.host, ev, sources, { cache: channels });
-      const item: Row = { item: String(r.id), conversation: String(r.conv), ...ev, ...(answered_at ? { answered: true, answered_at } : {}), ...(task ? { open_task: String(task) } : {}), ...(closed ? { closed_task: String(closed) } : {}), ...(missed ? { missed } : {}), ...(open_waiting.length ? { open_waiting } : {}), ...(related ? { related_task: { number: String(related.number), title: related.title } } : {}) };
+      const item: Row = { item: String(r.id), conversation: String(r.conv), ...ev, ...(answered_at ? { answered: true, answered_at } : {}), ...(task ? { open_task: String(task) } : {}), ...(closed ? { closed_task: String(closed) } : {}), ...(missed ? { missed } : {}), ...(open_waiting.length ? { open_waiting } : {}), ...(related ? { related_task: { number: String(related.number), title: related.title } } : {}), ...(earlier.length ? { earlier } : {}) };
       const n = JSON.stringify(item).length;
       if (out.length && (chars + n > PAGE_CHARS || out.length >= BATCH_ITEMS)) break;
       out.push(item);
@@ -151,7 +174,7 @@ function partyOf(ev: Ev): string {
 type Bad = { item: string; why: string };
 
 /** Each decision checked on its own: one that is malformed comes back refused, with why, and the others stand. */
-function decisionsOf(a: Record<string, unknown>): (Decision | Bad)[] {
+export function decisionsOf(a: Record<string, unknown>): (Decision | Bad)[] {
   const ds = Array.isArray(a.decisions) ? a.decisions : fail("decisions is required: an array of { item, outcome } with at least one entry");
   if (!ds.length) fail("decisions is required: an array of { item, outcome } with at least one entry");
   if (ds.length > BATCH_ITEMS) fail(`decisions holds at most ${BATCH_ITEMS} entries; got ${ds.length}`);
@@ -186,6 +209,34 @@ function decisionsOf(a: Record<string, unknown>): (Decision | Bad)[] {
   });
 }
 
+type Owed = Waiting & { party: string; text: string };
+/**
+ * What code files for one well-formed decision, or why it is refused: the outcome it keeps (an ask the owner already answered
+ * files nothing), the owner task's kind (from whose message it is), and who owes each waiting entry. `answered`: the owner
+ * wrote in the item's conversation after it; `open`: the item's `open_waiting` keys, each with who owes it.
+ */
+export function filingOf(d: Decision, ev: Ev, o: { answered: boolean; open: ReadonlyMap<string, string> }): { refused: string } | { kept: Outcome; kind?: Kind; waiting?: Owed[] } {
+  const kept: Outcome = (d.outcome === "owner" || d.outcome === "alert") && !fromOwner(ev) && o.answered ? "nothing" : d.outcome;
+  // An owner task on the owner's own message is their promise (`todo`); on anyone else's, an ask of the owner
+  // (`needs-response`), which what the item's connection says of who it is addressed to may refuse: an ask in a channel
+  // or a large group that does not reach the owner.
+  const kind: Kind | undefined = kept === "owner" ? (fromOwner(ev) ? "todo" : "needs-response") : d.kind;
+  const refusal = kind === "needs-response" && kept === "owner" ? unaddressed(ev) : undefined;
+  if (refusal) return { refused: refusal };
+  if (kept !== "waiting" || !d.waiting) return { kept, ...(kind ? { kind } : {}) };
+  const known = new Set([ev.author, ...(ev.parties ?? [])].filter((p): p is string => typeof p === "string"));
+  const owed = d.waiting.map((w) => ({ ...w, party: w.party ?? partyOf(ev), text: w.text ?? w.title }));
+  const why = (w: Owed) =>
+    fromOwner(ev) && w.party === ev.author ? "the owner owes nothing they wait on: name who owes it, or leave party out"
+    : w.party !== "unknown" && !known.has(w.party) ? `${w.party} is not one of this item's parties: name its author, one of its parties, or "unknown"`
+    : w.same === undefined ? undefined
+    : !o.open.has(w.same) ? `${w.same} is not one of this item's open_waiting keys: decide the item again`
+    : o.open.get(w.same) !== w.party ? `${w.same} is owed by ${o.open.get(w.same)}, not ${w.party}: name its own party, or file it as new`
+    : undefined;
+  const bad = owed.map(why).find((x) => x !== undefined);
+  return bad ? { refused: bad } : { kept, waiting: owed };
+}
+
 async function decide(a: Record<string, unknown>, ctx: HostApi) {
   const all = decisionsOf(a);
   const ds = all.filter((d): d is Decision => "outcome" in d);
@@ -216,20 +267,16 @@ async function decide(a: Record<string, unknown>, ctx: HostApi) {
         continue;
       }
       // An ask the owner already answered in the thread files nothing: only the owner's own word settles it.
-      const stale = (d.outcome === "owner" || d.outcome === "alert") && !fromOwner(ev) && (await answeredAfter(q, cv, ev)) !== undefined;
-      const kept: Outcome = stale ? "nothing" : d.outcome;
-      // An owner task on the owner's own message is their promise (`todo`); on anyone else's, an ask of the owner
-      // (`needs-response`), which what the item's connection says of who it is addressed to may refuse: an ask in a channel
-      // or a large group that does not reach the owner.
-      const kind: Kind | undefined = kept === "owner" ? (fromOwner(ev) ? "todo" : "needs-response") : d.kind;
-      const refusal = kind === "needs-response" && kept === "owner" ? unaddressed(ev) : undefined;
-      if (refusal) {
-        (out.refused ??= []).push({ item: d.item, why: refusal });
+      const answered = (d.outcome === "owner" || d.outcome === "alert") && !fromOwner(ev) && (await answeredAfter(q, cv, ev)) !== undefined;
+      const f = filingOf(d, ev, { answered, open: d.outcome === "waiting" ? await waitingOnKeys(ctx.host, ev) : new Map() });
+      if ("refused" in f) {
+        (out.refused ??= []).push({ item: d.item, why: f.refused });
         continue;
       }
+      const { kept, kind } = f;
       const outcome = kept === "agent" && d.agent ? `agent:${d.agent}` : kept;
       // The alert goes first: one the owner's notice limit refuses leaves its item waiting, and the others stand.
-      if (!stale && d.outcome === "alert" && d.text) {
+      if (!answered && d.outcome === "alert" && d.text) {
         const refused = await alert(q, ctx, out, { item: d.item, conv: alertScope(ev, c), ev, text: d.text, changed: d.changed === true });
         if (refused) {
           (out.refused ??= []).push({ item: d.item, why: refused });
@@ -255,24 +302,9 @@ async function decide(a: Record<string, unknown>, ctx: HostApi) {
         }
         ops.push({ op: "note", task: target.task, body: d.text });
       }
-      if (kept === "waiting" && d.waiting) {
-        const known = new Set([ev.author, ...(ev.parties ?? [])].filter((p): p is string => typeof p === "string"));
-        const open = await waitingOnKeys(ctx.host, ev);
-        const owed = d.waiting.map((w) => ({ ...w, party: w.party ?? partyOf(ev), text: w.text ?? w.title }));
-        const why = (w: (typeof owed)[number]) =>
-          fromOwner(ev) && w.party === ev.author ? "the owner owes nothing they wait on: name who owes it, or leave party out"
-          : w.party !== "unknown" && !known.has(w.party) ? `${w.party} is not one of this item's parties: name its author, one of its parties, or "unknown"`
-          : w.same === undefined ? undefined
-          : !open.has(w.same) ? `${w.same} is not one of this item's open_waiting keys: decide the item again`
-          : open.get(w.same) !== w.party ? `${w.same} is owed by ${open.get(w.same)}, not ${w.party}: name its own party, or file it as new`
-          : undefined;
-        const bad = owed.map(why).find((x) => x !== undefined);
-        if (bad) {
-          (out.refused ??= []).push({ item: d.item, why: bad });
-          continue;
-        }
+      if (f.waiting) {
         const origin = evidenceOf(ev, c, cv);
-        for (const [i, w] of owed.entries()) {
+        for (const [i, w] of f.waiting.entries()) {
           const key = obKey(d.item, i + 1);
           const evidence = { ...origin, ...(w.party === "unknown" ? {} : { counterparty: { address: w.party, ...(w.party === ev.author && ev.author_name ? { name: ev.author_name } : {}) } }), action: w.text, action_id: i + 1 };
           ops.push(w.same ? { op: "attach", key, onto: w.same, position, title: w.title, evidence } : { op: "create", key, position, owner: true, title: w.title, body: w.text, labels: ["waiting-on"], markers: filingMarkers(ev, [cv], c), evidence });

@@ -1,6 +1,6 @@
 // The adapter's normalized updates (adapter/src/updates.ts) as the source reads them, and the rows and events each one becomes. Which messages wake
 // triage is a fixed rule here: a muted group only when it tags or replies to the owner; DMs and the owner's own words always.
-import { capText, z, clipTruncated, type Item, type Row } from "@aidenhq/core-sdk";
+import { capText, z, clipTruncated, type Addressing, type Item, type Row } from "@aidenhq/core-sdk";
 
 const Chat = z.object({ jid: z.string(), key: z.string(), type: z.enum(["dm", "group"]), name: z.string().nullable(), muted: z.boolean(), archived: z.boolean(), member_count: z.number().int().nullable() });
 const seq = { seq: z.number().int() };
@@ -26,6 +26,19 @@ const OWNER_LINE_MAX = 3_900;
 
 /** What one update becomes. `at` is the time of an update that carries none: the pass's own. */
 /** `read`: a history read, where the owner's line is stamped with its own time (a live pass stamps its own, since a line older than the first read would be taken for baseline). */
+/** Who a message is addressed to, as WhatsApp says it: a DM or a group (its member count), the owner mentioned or replied to; the rest unknown (null), never guessed. */
+const addressingOf = (c: z.infer<typeof Chat>, u: { mentions_me: boolean; replies_to_me: boolean }): Addressing => ({
+  conversation: c.type === "dm" ? "direct" : "group",
+  conversation_size: c.type === "dm" ? 2 : c.member_count && c.member_count > 0 ? c.member_count : null,
+  mentions_owner: u.mentions_me,
+  mentions_others: null,
+  group_mention: null,
+  reply_to_owner: u.replies_to_me,
+  owner_in_thread: null,
+  owner_active_recent: null,
+  external: null,
+});
+
 export function items(u: Update, o: { at: string; read?: true }): Item[] {
   // A gap marker is the source's to act on (it tells core); it is no row and no event.
   if (u.kind === "gap") return [];
@@ -55,7 +68,7 @@ export function items(u: Update, o: { at: string; read?: true }): Item[] {
         at: u.at, table: "message",
         row: { ...key(u.message_id), sender_jid: u.sender, outgoing: u.outgoing, sent_at: u.at, text: t.text, text_truncated: t.truncated, reply_to_message_id: u.reply_to_message_id, thread_root_id: u.thread_root_id, mentions_me: u.mentions_me, replies_to_me: u.replies_to_me, media_kind: u.media_kind, edited_at: null, deleted: false },
         ...(event ? { events: [{
-          resource: c.jid, id: `${c.key}:${u.message_id}`, kind: "message", parties: parties(u), ...(u.sender ? { author: u.sender } : {}), ...clipTruncated(u.text ?? `[${kind}]`, 2000), from_owner: u.from_owner, labels,
+          resource: c.jid, id: `${c.key}:${u.message_id}`, kind: "message", parties: parties(u), ...(u.sender ? { author: u.sender } : {}), ...clipTruncated(u.text ?? `[${kind}]`, 2000), from_owner: u.from_owner, labels, addressing: addressingOf(c, u),
           data: { chat_type: c.type, ...(c.name ? { resource_name: c.name.slice(0, 120) } : {}), mentions_me: u.mentions_me, replies_to_me: u.replies_to_me, outgoing: u.outgoing, ...(u.thread_root_id ? { thread: u.thread_root_id } : {}) },
         }] } : {}),
       }];
