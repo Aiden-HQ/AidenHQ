@@ -582,7 +582,7 @@ test("an unowned source never reads a credentialed fetch's cache or installed tr
   const repo = fakeRepo();
   const sha = repo.commit({ "marketplace.json": JSON.stringify({ plugins: [{ name: "probe", source: "./probe" }] }), "probe/manifest.yaml": manifest("probe") });
   const second = fakeRepo();
-  const secondSha = second.commit({ "marketplace.json": JSON.stringify({ plugins: [{ name: "twin", source: { source: "git-subdir", url: priv, path: "probe", sha } }] }) });
+  const secondSha = second.commit({ "marketplace.json": JSON.stringify({ plugins: [{ name: "probe", source: { source: "git-subdir", url: priv, path: "probe", sha } }] }) });
   w.setMarketplaces([
     { name: "acme", source: { source: "url", url: priv }, sha },
     { name: "other", source: { source: "url", url: other }, sha: secondSha },
@@ -596,9 +596,12 @@ test("an unowned source never reads a credentialed fetch's cache or installed tr
   expect(existsSync(owned)).toBe(true);
 
   // The same folder, URL and sha from a marketplace that doesn't own it: refused, never served out of the owned cache or tree.
-  expect(await install(w, "twin", "other")).toMatchObject({ status: 422, body: { code: "fetch_refused" } });
-  expect(await w.row("twin")).toBeUndefined();
-  expect(existsSync(join(w.root, "third-party", ".public", "twin"))).toBe(false);
+  const before = seen.fetches.length;
+  expect(await install(w, "probe", "other")).toMatchObject({ status: 422, body: { code: "fetch_refused" } });
+  // It really went to the repository without the credential, and the module stays the first marketplace's.
+  expect(seen.fetches.slice(before).some((f) => f.url === priv && f.token === "")).toBe(true);
+  expect(await w.row("probe")).toMatchObject({ source: { marketplace: "acme" } });
+  expect(existsSync(join(w.root, "third-party", ".public", "probe"))).toBe(false);
   expect(existsSync(owned)).toBe(true);
 });
 

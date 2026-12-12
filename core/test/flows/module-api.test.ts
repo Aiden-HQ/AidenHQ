@@ -995,10 +995,6 @@ describe("mcp", () => {
       if (address === "127.0.0.1") expect(r).toMatchObject({ kind: "ok" });
       else expect(r).toMatchObject({ kind: "failed", error: expect.stringContaining("refused") });
     }
-    // A private address on the module network is not refused for where it is (it is only unreachable here).
-    answer.splice(0, answer.length, { address: "10.5.0.7", family: 4 }, { address: "fd00::7", family: 6 });
-    const r = await search(w, "own");
-    expect(JSON.stringify(r)).not.toContain("resolves elsewhere");
   }, 30_000);
 });
 

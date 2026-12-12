@@ -211,6 +211,13 @@ test("account.identify records the login of the account the call is bound to, an
     // A call bound to no account, or to one that was never signed in, records nothing; neither may a name be longer than 200, or no field at all.
     expect(JSON.stringify(await identify({ identity: "x" }, null))).toContain("has none");
     expect(await identify({ identity: "x" }, { connection: "probe", account: "default" })).toEqual({ ok: true, value: [{ ok: { recorded: false } }] });
+    // A call bound to another module's connection never records on it, even for an account that is signed in there.
+    const foreign = [...w.host.registry.modules.values()].filter((m) => m.name !== "probe").flatMap((m) => Object.keys(m.manifest.connections ?? {}))[0];
+    if (!foreign) throw new Error("the world has no other module's connection");
+    await w.host.credentials.put(foreign, "a", { access_token: "t".repeat(24) });
+    const mine = await identify({ identity: "intruder" }, { connection: foreign, account: "a" });
+    expect(JSON.stringify(mine)).not.toContain('"recorded":true');
+    expect((await w.q("select identity from core.connection_accounts where workspace_id = $1 and connection = $2 and account = 'a'", [w.ws, foreign]))[0]?.identity ?? null).toBeNull();
     expect(JSON.stringify(await identify({ identity: "x".repeat(201) }))).toContain("bad arguments for account.identify");
     expect(JSON.stringify(await identify({}))).toContain("bad arguments for account.identify");
     expect(await identity()).toBe("octo-owner");

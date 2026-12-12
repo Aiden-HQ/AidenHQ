@@ -79,7 +79,7 @@ for (const row of skipped) {
 }
 
 // The verdict is read from the box's record, never the model's words: each row is a proof whose box the test ends by hand.
-type Ended = { exit?: string; why?: string | null; stop?: string; gen?: number; catalog?: boolean; called?: boolean; open?: boolean; outcomes?: string[] };
+type Ended = { exit?: string; why?: string | null; stop?: string; gen?: number; readGen?: number; catalog?: boolean; called?: boolean; open?: boolean; outcomes?: string[] };
 const verdicts: { title: string; end: Ended; verdict: string; detail: string }[] = [
   { title: "a listener fault fails it whatever followed", end: { exit: "timeout", stop: "fault" }, verdict: "failed", detail: "fault" },
   { title: "a pass stands over a refusal the gateway corrected within the turn", end: { outcomes: ["request"] }, verdict: "pass", detail: "called" },
@@ -92,7 +92,7 @@ const verdicts: { title: string; end: Ended; verdict: string; detail: string }[]
   { title: "a harness failure fails it", end: { exit: "harness_failed", why: "boom", called: false }, verdict: "failed", detail: "harness_failed" },
   { title: "a run whose first turn never listed its tools fails as a missing catalog", end: { catalog: false }, verdict: "failed", detail: "catalog_missing" },
   { title: "an envelope still open is inconclusive", end: { open: true }, verdict: "inconclusive", detail: "envelope_open" },
-  { title: "a read an earlier generation made does not prove the one that finished", end: { gen: 2 }, verdict: "failed", detail: "model_skipped_call" },
+  { title: "a read an earlier generation made does not prove the one that finished", end: { gen: 2, readGen: 1 }, verdict: "failed", detail: "model_skipped_call" },
 ];
 for (const row of verdicts) {
   test(`the proof's verdict: ${row.title}`, async () => {
@@ -102,7 +102,7 @@ for (const row of verdicts) {
     const e = row.end;
     const sbx = await until("the proof's box waits", async () => (await l.q("select id, wait from core.sandboxes where task_id = $1", [p.task]))[0]);
     const gen = e.gen ?? 1;
-    const released = e.called === false || gen !== 1 ? [] : [{ tool: "core__task_get", args: { task: n }, gen }];
+    const released = e.called === false ? [] : [{ tool: "core__task_get", args: { task: n }, gen: e.readGen ?? gen }];
     await l.tx(async (t) => {
       const spec = e.catalog === false ? {} : { toolCatalogGen: gen };
       const ended = await t.tx.query(
