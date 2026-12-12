@@ -1251,6 +1251,31 @@ test("a post owed when GitHub's head moved is settled superseded before GitHub i
   expect((await specOf(h, live!.id)).spec.previous).toBe("");
 });
 
+test("a skipped run revived at its head drops the findings its post never showed", async () => {
+  h = await fresh({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
+  const [open] = idsOf(await deliver(h, event("pull_request.opened", A)));
+  // A review finished at A, but its post is still owed when GitHub moves to B: the post settles it skipped.
+  await finishCheck(h, open!, { findings: [imp("f1")] }, { settle: false });
+  await setLive(h, { 7: { head: B } });
+  await settle(h);
+  expect(await rows(h, `select status from ${T}.runs where id = '${open}'`)).toEqual([{ status: "skipped" }]);
+  expect(await rows(h, `select id from ${T}.run_findings where run = '${open}'`)).toEqual([{ id: "f1" }]);
+  // Force-pushed back to A before B's review posts: the same run is queued again, and its unposted findings are dropped.
+  await setLive(h, { 7: { head: A } });
+  // The first attempt's cached previous input is stale now: read it again, so the new review sees what it is handed.
+  await rows(h, `delete from ${T}.pass_cache where key = 'spec:${open}:previous'`);
+  await deliver(h, event("pull_request.synchronize", A));
+  expect(await rows(h, `select status, posted from ${T}.runs where id = '${open}'`)).toEqual([{ status: "running", posted: null }]);
+  expect(await rows(h, `select count(*)::int as n from ${T}.run_findings where run = '${open}'`)).toEqual([{ n: 0 }]);
+  // The finding never reached the PR, so the revived review is handed no previous input that says it was shown.
+  expect((await specOf(h, open!)).spec.previous).toBe("");
+  // The new review reports nothing: its post is empty, never the old attempt's finding.
+  const filed = (await finishCheck(h, open!, { findings: [] })) as { tool?: string; args?: { body: string } }[];
+  const post = filed.find((e) => e.tool === "github_pr_review");
+  expect(post?.args?.body).toContain("No important findings");
+  expect(post?.args?.body).not.toContain("bug f1");
+});
+
 test("a tick with too little of its call left starts no review: the queued one waits unclaimed and the next tick starts it", async () => {
   h = await fresh({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
   await deliver(h, event("pull_request.opened", A));

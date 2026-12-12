@@ -5,7 +5,7 @@ import { entryOf, type Entry } from "./config.ts";
 import { loadConfig } from "./settings.ts";
 import { CONTEXT, isCall, type CallEffect } from "./status.ts";
 import { wake, type Emit } from "./delivery.ts";
-import { markDue, type Ref, type Tx } from "./state.ts";
+import { forgetUnposted, markDue, type Ref, type Tx } from "./state.ts";
 import { authorFacts, liveFacts, prOf, type Pr } from "./classify.ts";
 
 const OPENS = new Set(["pull_request.opened", "pull_request.ready_for_review", "pull_request.reopened"]);
@@ -56,8 +56,11 @@ async function queue(tx: Tx, entry: Entry | undefined, e: Delivered, overtaken: 
     }
     return { retargeted: false, authorChanged: false };
   }
-  // A PR reopened at the head its close cut short gets those reviews again.
-  if (e.kind === "pull_request.reopened") await tx.query("update runs set status = 'queued', why = null, check_id = null, check_hash = null, receipt = null, posted = null, partial = null, post_position = null, post_claimed_at = null, cause_position = null, started_at = null, ended_at = null, created_at = now() where repo = $1 and number = $2 and head = $3 and kind <> 'oneoff' and status = 'skipped' and why in ('the PR was closed', 'the PR was merged')", [p.repo, p.number, p.head]);
+  // A PR reopened at the head its close cut short gets those reviews again; the findings their cut-short attempt filed never reached the PR.
+  if (e.kind === "pull_request.reopened") {
+    const revived = await tx.query("update runs set status = 'queued', why = null, check_id = null, check_hash = null, receipt = null, posted = null, partial = null, post_position = null, post_claimed_at = null, cause_position = null, started_at = null, ended_at = null, created_at = now() where repo = $1 and number = $2 and head = $3 and kind <> 'oneoff' and status = 'skipped' and why in ('the PR was closed', 'the PR was merged') returning id", [p.repo, p.number, p.head]);
+    for (const r of revived.rows) await forgetUnposted(tx, text(r.id));
+  }
   const closed = e.kind === "pull_request.closed" || !p.open;
   const done = await tx.query(
     `with before as (select head, base_ref from prs where repo = $1 and number = $2),
