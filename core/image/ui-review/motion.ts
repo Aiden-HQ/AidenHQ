@@ -81,7 +81,7 @@ export async function measureMotion(page: PwPage, opts: { click?: string } = {})
     if (hovered > 0) shifts.push(Math.round(hovered * 10000) / 10000);
     // Only buttons (a link would navigate), never one in a form or named like a write.
     const label = ((await c.innerText().catch(() => "")) || (await c.getAttribute("aria-label").catch(() => "")) || "").trim();
-    if (opts.click && new URL(page.url()).origin === opts.click && (await c.evaluate((e) => !(e instanceof HTMLButtonElement && e.form) && (e.tagName === "BUTTON" || e.getAttribute("role") === "button")).catch(() => false)) && !RISKY.test(label)) {
+    if (opts.click && new URL(page.url()).origin === opts.click && (await c.evaluate((e) => !("form" in e && e.form) && (e.tagName === "BUTTON" || e.getAttribute("role") === "button")).catch(() => false)) && !RISKY.test(label)) {
       // ignore: a control that vanished or won't take the action is skipped
       await c.click({ timeout: 1000 }).catch(() => {});
       await page.waitForTimeout(250);

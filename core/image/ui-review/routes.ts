@@ -204,7 +204,7 @@ export async function routesCommand(argv: string[]): Promise<number> {
               await prep(s);
               const pick: [number, string, string] = [k.i, k.kind, k.label];
               // ignore: a control that can't take focus is still clicked
-              const ok = await s.page.evaluate(([i, kind, label]) => { const all = window.__uiRoutes.controls(); const e = all.find((x) => window.__uiRoutes.kindOf(x) === kind && window.__uiRoutes.label(x) === label) ?? all[i]; if (e) { e.scrollIntoView({ block: "center" }); try { if (e instanceof HTMLElement) e.focus({ preventScroll: true }); } catch {} } return window.__uiRoutes.mark("data-ui-review-click", e); }, pick);
+              const ok = await s.page.evaluate(([i, kind, label]) => { const all = window.__uiRoutes.controls(); const e = all.find((x) => window.__uiRoutes.kindOf(x) === kind && window.__uiRoutes.label(x) === label) ?? all[i]; if (e) { e.scrollIntoView({ block: "center" }); try { if (e instanceof HTMLElement || e instanceof SVGElement) e.focus({ preventScroll: true }); } catch {} } return window.__uiRoutes.mark("data-ui-review-click", e); }, pick);
               if (!ok) return null;
               const { start, polling } = await readState(s);
               s.errs.length = 0;

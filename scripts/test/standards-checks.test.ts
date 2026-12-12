@@ -53,7 +53,7 @@ test("the whole tree is judged by the root lint: core and the scripts alike", ()
   fails(lint("scripts"), /\[R:code\.as-at-boundaries\]/);
   reset();
   // The zones inside core that once had their own exemption.
-  for (const zone of ["core/modules/ci/template/.github/supply-chain"]) {
+  for (const zone of ["core/modules/ci/template/.github/supply-chain", "core/image/ui-review"]) {
     put(`${zone}/t.ts`, "export const a = 1 as number\n");
     fails(lint(zone), /\[R:code\.as-at-boundaries\]/);
     put(`${zone}/t.ts`, "export const a: any = 1\n");
