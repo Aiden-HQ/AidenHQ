@@ -67,6 +67,7 @@ test("the whole tree is judged by the root lint: core and the scripts alike", ()
   fails(webLint("export const a: any = 1\n"), /Unexpected `any`/);
   fails(webLint("// oxlint-disable-next-line no-debugger\nexport const a = 1\n"), /no-lint-suppress/);
   fails(webLint("// TODO: later\nexport const a = 1\n"), /no-todo-comments/);
+  fails(webLint("// @ts-ignore\nexport const a: number = 'x'\n"), /ban-ts-comment/);
   reset();
   put("core/src/b/index.ts", "export const b = 1\n"); put("core/src/b/internal.ts", "export const x = 1\n");
   put("core/src/a/index.ts", "import { x } from '../b/internal.ts'\nexport const a = x\n"); git("add", "-A");

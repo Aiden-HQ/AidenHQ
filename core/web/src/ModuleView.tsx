@@ -31,8 +31,8 @@ const ENVELOPE_KEYS = new Set(["content", "structuredContent", "isError", "_meta
 const PART_TYPES = new Set(["text", "image", "audio", "resource", "resource_link"]);
 /** An upstream MCP CallToolResult: MCP part types in `content`, a structured answer or an error flag, and no other keys. A tool's own data with a `content` field is not one. */
 const isEnvelope = (v: unknown): boolean =>
-  typeof v === "object" && v !== null && !Array.isArray(v) && "content" in v && Array.isArray(v.content)
-  && v.content.every((c) => typeof c === "object" && c !== null && PART_TYPES.has(String(c.type)))
+  isRecord(v) && Array.isArray(v.content)
+  && v.content.every((c: unknown) => isRecord(c) && PART_TYPES.has(String(c.type)))
   && ("structuredContent" in v || "isError" in v || v.content.length > 0) && Object.keys(v).every((k) => ENVELOPE_KEYS.has(k));
 const callResult = (v: unknown) =>
   isEnvelope(v)
@@ -240,7 +240,8 @@ export function ModuleView({ page, sub }: { page: PageRow | undefined; /** The p
       // A message the view asks to send (MCP Apps ui/message): Ask Aiden opens with its text ready, the owner sends it.
       if (m.method === "ui/message") {
         const content = m.params?.content;
-        const text = Array.isArray(content) ? content.find((c) => c?.type === "text")?.text : undefined;
+        const part: unknown = Array.isArray(content) ? content.find((c: unknown) => isRecord(c) && c.type === "text") : undefined;
+        const text = isRecord(part) ? part.text : undefined;
         if (typeof text !== "string" || !text.trim()) return answer(m, { error: { code: -32602, message: "a message has text" } });
         // Aiden's composer appends it to the unsent draft it already holds (AskAiden's seed).
         openAsk({ text: text.slice(0, 4000) });
