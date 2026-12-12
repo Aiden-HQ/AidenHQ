@@ -22,19 +22,22 @@ services() { docker compose -f "$file" config --format json | jq -r '.services |
 case "${1:-}" in
   ref) ref "${2:?an image reference}" ;;
   copy)
+    rows=$(services) # not a process substitution: a failed discovery stops here, not as an empty loop
+    [ -n "$rows" ] || { echo "::error::$file names no image"; exit 1; }
     while read -r _ img; do
       to=$(ref "$img") want=${img##*@}
       tagged="${to%@*}:${want#sha256:}"
       # One source, no changes: the index is copied as it is, so its digest is the pin's. Checked, not assumed.
-      docker buildx imagetools create --tag "$tagged" "$img"
+      docker buildx imagetools create --prefer-index=false --tag "$tagged" "$img"
       got=$(docker buildx imagetools inspect "$tagged" --format '{{.Manifest.Digest}}')
       [ "$got" = "$want" ] || { echo "::error::$tagged is $got, not the pin $want"; exit 1; }
       echo "mirrored $img -> $to"
-    done < <(services)
+    done <<< "$rows"
     ;;
   up)
     override=$(mktemp "${RUNNER_TEMP:-/tmp}/mirror-override.XXXXXX")
-    while read -r svc img; do echo "$svc $(ref "$img")"; done < <(services) \
+    rows=$(services)
+    while read -r svc img; do echo "$svc $(ref "$img")"; done <<< "$rows" \
       | jq -Rn '{services: ([inputs | split(" ") | {(.[0]): {image: .[1]}}] | add)}' > "$override"
     if docker compose -f "$file" -f "$override" up -d --wait; then exit 0; fi
     echo "the mirror could not serve the images (not copied yet, or ghcr is down): Docker Hub"

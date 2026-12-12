@@ -30,7 +30,9 @@ function up(failMirror: boolean) {
   const fake = `#!/usr/bin/env bash
 case " $* " in
   *" config "*) echo '{"services":{"postgres":{"image":"${PIN}"}}}' ;;
-  *" up "*) echo "up $*" >> "${log}"; case " $* " in *" -f "*" -f "*) [ -z "$FAIL_MIRROR" ] ;; *) true ;; esac ;;
+  *" up "*) echo "up $*" >> "${log}"
+    n=0 prev=; for a in "$@"; do if [ "$prev" = -f ]; then n=$((n+1)); [ $n = 2 ] && echo "override $(jq -r .services.postgres.image "$a")" >> "${log}"; fi; prev=$a; done
+    [ $n -lt 2 ] || [ -z "$FAIL_MIRROR" ] ;;
 esac
 `;
   writeFileSync(join(bin, "docker"), fake);
@@ -42,11 +44,12 @@ esac
 test("up starts Postgres from the mirror, and from Docker Hub when the mirror cannot serve it", () => {
   const ok = up(false);
   assert.equal(ok.status, 0);
-  assert.equal(ok.ups.length, 1);
+  assert.equal(ok.ups.length, 2);
   assert.match(ok.ups[0]!, /^up compose -f core\/compose\.dev\.yaml -f \S+ up -d --wait$/);
+  assert.equal(ok.ups[1], `override ghcr.io/aiden-hq/mirror-pgvector-pgvector@${D}`, "the override names the mirror at the pin's digest");
 
   const down = up(true);
   assert.equal(down.status, 0);
-  assert.equal(down.ups.length, 2);
-  assert.equal(down.ups[1], "up compose -f core/compose.dev.yaml up -d --wait", "the retry is the plain file: Hub");
+  assert.equal(down.ups.length, 3);
+  assert.equal(down.ups[2], "up compose -f core/compose.dev.yaml up -d --wait", "the retry is the plain file: Hub");
 });
