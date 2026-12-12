@@ -1,10 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import { z } from "zod";
-import { Batch, BatchEnvelope, chunk, contactEmail, envOff, Event, MAX_BYTES, parseEvent, serialize, TelemetryHost } from "../../core/src/kinds/telemetry.ts";
-import { batch, env, events, id } from "./fixture.ts";
+import { createHash } from "node:crypto";
+import { exampleBatches, exampleEnv as env, telemetryExamples } from "../../src/kinds/telemetry-examples.ts";
+import { Batch, BatchEnvelope, chunk, contactEmail, envOff, Event, MAX_BYTES, parseEvent, serialize, TelemetryHost, type TelemetryEvent } from "../../src/kinds/telemetry.ts";
 
 const INSTALL = "8a6f2c1e-4b7d-4e2a-9c3f-1d2e3f4a5b6c";
-const day = events(INSTALL, "2026-12-11");
+const day = telemetryExamples("2026-12-11");
+const id = (...parts: string[]) => createHash("sha256").update(parts.join("\0")).digest("hex").slice(0, 32);
+const batch = (install: string, producer: Batch["producer"], events: TelemetryEvent[]): Batch => ({ v: 1, install_id: install, producer, release: "core-2026.12.11", sent_at: new Date().toISOString(), env, events });
 
 // Every string the contract admits is a pattern or a format: free text has no field to travel in.
 function unbounded(s: z.ZodType, path: string): string[] {
@@ -23,6 +26,18 @@ function unbounded(s: z.ZodType, path: string): string[] {
 }
 
 describe("contract", () => {
+  test("every kind has an example for exactly the producers allowed to send it, and the example batches are valid", () => {
+    const producers = ["kernel", "updater"] as const;
+    const all = [...day.kernel, ...day.updater];
+    for (const option of Event.options) {
+      const kind = option.shape.kind.value;
+      const sample = all.find((e) => e.kind === kind);
+      expect(sample, `no example of ${kind}`).toBeDefined();
+      for (const p of producers) expect(day[p].some((e) => e.kind === kind), `${p} and ${kind}`).toBe(parseEvent(p, sample).ok);
+    }
+    for (const b of exampleBatches(INSTALL, "2026-12-11", "2026-12-12T00:00:00.000Z")) expect(() => serialize(b)).not.toThrow();
+  });
+
   test("every string field is bounded", () => {
     expect(unbounded(Event, "event")).toEqual([]);
     expect(unbounded(BatchEnvelope, "batch")).toEqual([]);
