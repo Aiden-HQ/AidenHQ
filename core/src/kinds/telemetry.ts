@@ -1,7 +1,7 @@
 // Product telemetry's contract: exactly what an install may send (docs/operations/telemetry.md). Shared by the producers (the
-// updater, the kernel) and the receiver (telemetry/ingest), which imports this file on its own: zod only, no I/O. Every field is
-// an enum, a number, a boolean or a bounded pattern: nothing here can carry free text, and every object is strict, so a field
-// that is not listed can't be sent.
+// updater, the kernel) and the receiver (the private Aiden-HQ/aidenhq-telemetry vendors this file at a pinned commit): zod only,
+// no I/O. Every field is an enum, a number, a boolean or a bounded pattern: nothing here can carry free text, and every object is
+// strict, so a field that is not listed can't be sent.
 import { z } from "zod";
 
 export const MAX_EVENTS = 500;
