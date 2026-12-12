@@ -1,7 +1,6 @@
 import { z, type HostApi, isMap, Refused, repoArg } from "@aidenhq/core-sdk";
 import { auditStep, type App, type Call, type Step } from "./auditor.ts";
 import { recordRound } from "./rounds.ts";
-import { seedState } from "./seed.ts";
 
 const SEVERITIES: readonly string[] = ["critical", "high", "medium", "low"];
 const VERDICTS: readonly string[] = ["confirmed", "not-affected"];
@@ -73,18 +72,15 @@ export async function recordScan(input: unknown, ctx: HostApi): Promise<unknown>
 export async function scanStatus(_input: unknown, ctx: HostApi): Promise<unknown> {
   const pass = (await ctx.db.query("select recorded_at, finished_at, written, failure, notes from passes order by id desc limit 1")).rows[0];
   const counts = (await ctx.db.query("select severity, count(*)::int as n from findings where present and out_of_scope_reason is null and (verdict is distinct from 'not-affected') group by severity order by severity")).rows;
-  const seed = await seedState(ctx.db.query);
   const round = (await ctx.db.query("select r.started_at, r.recorded_at, count(s.*)::int as total, count(s.*) filter (where s.status in ('done', 'failed'))::int as ended from rounds r left join scans s on s.round = r.id group by r.id order by r.id desc limit 1")).rows[0];
   const last = pass ? { recorded_at: pass.recorded_at, finished_at: pass.finished_at, written: pass.written, failure: pass.failure, notes: pass.notes } : null;
-  const [state, why] = !seed.done
-    ? ["seeding", `legacy's findings are still being carried into this store (${seed.rows} so far); no scan starts until that is done`]
-    : round && !round.recorded_at
-      ? ["running", `a scan round started ${String(round.started_at)}: ${round.ended} of ${round.total} checks have ended`]
-      : !pass
-        ? ["not_started", "no scan has been recorded yet: a round starts at the next hourly tick, and its pass is recorded when its last check ends"]
-        : pass.failure
-          ? ["failed", String(pass.failure)]
-          : ["idle", "the last round was recorded; the next starts about 20 hours after it began"];
+  const [state, why] = round && !round.recorded_at
+    ? ["running", `a scan round started ${String(round.started_at)}: ${round.ended} of ${round.total} checks have ended`]
+    : !pass
+      ? ["not_started", "no scan has been recorded yet: a round starts at the next hourly tick, and its pass is recorded when its last check ends"]
+      : pass.failure
+        ? ["failed", String(pass.failure)]
+        : ["idle", "the last round was recorded; the next starts about 20 hours after it began"];
   return { state, why, last_pass: last, open: Object.fromEntries(counts.map((c) => [String(c.severity), c.n])) };
 }
 
@@ -135,9 +131,6 @@ export async function findingVerdict(input: unknown, ctx: HostApi): Promise<{ fi
   const verdict = need(a, "verdict", 20);
   if (!VERDICTS.includes(verdict)) throw new Refused(`verdict is ${VERDICTS.join(" or ")}`);
   const reason = need(a, "reason", 2000);
-  // Rows still being carried in from legacy can't hold a verdict yet: stop at the door, naming what the store waits on.
-  const seed = await seedState(ctx.db.query);
-  if (!seed.done) throw new Refused(`module_not_ready: finding_verdict waits for the seed of legacy's findings (${seed.rows} carried so far); no verdict can be saved until it is done, so stop judging rows and ask again later`);
   const ids = await resolveFindings(a, ctx);
   const evidence = evidenceVersion(a, ids);
   const zerowire = zerowireVersion(a, ids);

@@ -1,10 +1,8 @@
 // Ship's per-repo settings (the one `ship` setting): presets, a repo's effective settings, validation, and what a change
-// loosens. Every knob is per repo with no floor in code; a `null` cap is unlimited. Ported from the legacy service's
-// settings.ts. Not carried over: the repo's own workflow `actions` and the caps `same_check_heads`, `usd` and `requeue_on_timeout`; a saved value is read without them.
+// loosens. Every knob is per repo with no floor in code; a `null` cap is unlimited.
 import { z, isMap, REPO_NAME, type HostApi } from "@aidenhq/core-sdk";
 
 export const CAP_KEYS = ["wakes_per_head", "ci_rounds", "rounds"] as const;
-const RETIRED_CAPS = ["same_check_heads", "usd", "requeue_on_timeout"];
 export const TIERS = ["skip", "trivial", "standard", "sensitive"] as const;
 export const FIX = ["conflicts", "ci", "review"] as const;
 const HANDOFF = ["none", "label", "all"] as const;
@@ -42,13 +40,7 @@ const Entry = z.strictObject({
   dependabot: z.enum(DEPENDABOT).optional(),
   quiet_pr_days: z.union([z.null(), z.number().int().min(1).max(365)]).optional(),
 });
-// A value saved before the cut keeps working: its retired keys are dropped before it is read.
-const retired = (e: unknown): unknown => {
-  if (!isMap(e)) return e;
-  const { actions: _actions, ...rest } = e;
-  return isMap(rest.caps) ? { ...rest, caps: Object.fromEntries(Object.entries(rest.caps).filter(([k]) => !RETIRED_CAPS.includes(k))) } : rest;
-};
-const EntryOrPreset = z.preprocess(retired, z.union([z.enum(["cautious", "full"]), Entry]));
+const EntryOrPreset = z.union([z.enum(["cautious", "full"]), Entry]);
 const Raw = z.strictObject({ defaults: EntryOrPreset.optional(), repos: z.record(z.string(), EntryOrPreset).optional() });
 
 export type Tier = (typeof TIERS)[number];

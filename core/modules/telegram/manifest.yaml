@@ -111,8 +111,6 @@ setup_flows:
           2. If your account has a two-step password, enter it when asked.
           3. AidenHQ now shows in Telegram's Devices list, where you can end it any time. **Disconnect** here signs it out too.
 # The warehouse source: its code reads the connection's feed and history walk, and an agent holding one of `reads` may read its events.
-legacy_import:
-  files: [data/modules/telegram/telegram-live/telegram-live.sqlite]
 worker: { entry: src/worker.ts }
 sources:
   # `cc <agent>` from the owner's own chats is acknowledged with 👀 on the message and files the agent's task at once (`check: false`: the

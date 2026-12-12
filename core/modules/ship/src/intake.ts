@@ -217,7 +217,7 @@ export async function onPr(q: Query, rd: Reads, e: Ev, n: number, cfg: Cfg, at?:
           // Kept with the fixes, so the task filed under it is one the push gate lets push to the PR.
           const marker = `ship:dependabot:${repo}#${n}`;
           const g = (await adoption(q, repo, n))?.generation ?? 1;
-          if ((await q("insert into fixes (marker, repo, number, head, generation, filed) values ($1, $2, $3, $4, $5, true) on conflict do nothing returning marker", [marker, repo, n, e.data.head ?? "", g])).rowCount)
+          if ((await q("insert into fixes (marker, repo, number, head, generation) values ($1, $2, $3, $4, $5) on conflict do nothing returning marker", [marker, repo, n, e.data.head ?? "", g])).rowCount)
             out.push({ position: e.position, kind: "create_task", agent: ENGINEER, title: `Ship: take the Dependabot bump ${e.repo}#${n}`, body: `Dependabot opened ${url(e.repo, n)}. Follow your dependabot skill to get it green and published.`, markers: [marker, `dependabot:${repo}/${n}`] });
         }
       } else if (s.handoff === "all" && !e.bot && e.data.fork !== true) await adopt(q, e, n, "label");
@@ -320,7 +320,7 @@ export async function onTask(q: Query, raw: unknown): Promise<Effect[]> {
   if (e.data.kind === "task.reopened") {
     // Only when no newer fix is at work on the same PR: the push gate admits one task at a time, so an older reopened task stays ended.
     // A newer row filed but not yet linked is at work too: the round waits for it in its first minutes.
-    const { rows } = await q("update fixes set run = 'idle', ended_at = null, at = now(), unarmed_item = null where task = $1 and run = 'ended' and not exists (select 1 from fixes o where o.repo = fixes.repo and o.number = fixes.number and o.filed and o.run <> 'ended' and (o.task <> $1 or o.task is null and o.at > now() - interval '10 minutes')) returning repo, number", [id]);
+    const { rows } = await q("update fixes set run = 'idle', ended_at = null, at = now(), unarmed_item = null where task = $1 and run = 'ended' and not exists (select 1 from fixes o where o.repo = fixes.repo and o.number = fixes.number and o.run <> 'ended' and (o.task <> $1 or o.task is null and o.at > now() - interval '10 minutes')) returning repo, number", [id]);
     return dueAll(q, rows);
   }
   // A run started: the task is at work. Its PR is due, so one closed meanwhile (the close not yet heard) ends the task before it works.
@@ -353,10 +353,10 @@ export async function onTask(q: Query, raw: unknown): Promise<Effect[]> {
     const reason = typeof e.data.body["reason"] === "string" ? e.data.body["reason"] : "";
     // A task parked at its spend cap is not unarmed: its own resume wakes it, and a fresh fix would spend past that cap.
     if (reason.startsWith(CAP_REFUSAL)) {
-      const { rows } = await q("update fixes set run = 'capped', unarmed_item = null where task = $1 and filed and run <> 'ended' returning repo, number", [id]);
+      const { rows } = await q("update fixes set run = 'capped', unarmed_item = null where task = $1 and run <> 'ended' returning repo, number", [id]);
       return dueAll(q, rows);
     }
-    const { rows } = await q("update fixes set unarmed_item = $2, run = case when run = 'working' then 'idle' else run end where task = $1 and filed and run not in ('ended', 'capped') returning repo, number", [id, item.data]);
+    const { rows } = await q("update fixes set unarmed_item = $2, run = case when run = 'working' then 'idle' else run end where task = $1 and run not in ('ended', 'capped') returning repo, number", [id, item.data]);
     return dueAll(q, rows);
   }
   if (e.data.kind !== "task.done" && e.data.kind !== "task.cancelled") return [];

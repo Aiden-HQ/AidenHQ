@@ -1,5 +1,4 @@
 import { defineModule, objectSchema } from "@aidenhq/core-sdk";
-import legacyImport from "./legacy-import.ts";
 import page from "./page.html" with { type: "text" };
 import { KEYS } from "./settings.ts";
 import { ariaTools, checkArgs, validate } from "./tools.ts";
@@ -38,7 +37,6 @@ export default defineModule({
   tools: { aria: ariaTools },
   hooks: { tools: () => DECLARED, args: checkArgs, validate },
   ops: {
-    legacy_import: legacyImport,
     // `page:aria`, the Aria page as an MCP Apps resource (phase 5's frame inlines the shared page kit at its markers).
     page: (rest) => {
       if (rest !== "aria") throw new Error(`aria has no page ${rest}`);

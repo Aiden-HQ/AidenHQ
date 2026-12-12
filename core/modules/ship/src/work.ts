@@ -69,12 +69,12 @@ async function settleFixes(q: Query, ctx: HostApi, e: Ev, repo: string, n: numbe
   };
   // A task the kernel refused to create (no enabled Engineer) would keep the PR waiting forever: drop it so the fix is asked again.
   // Filing a counted fix spent a wake and a round; a row no task ever linked gives them back.
-  const dropped = await q("delete from fixes where repo = $1 and number = $2 and filed and task is null and run <> 'ended' and at < now() - interval '10 minutes' returning kinds && array['ci', 'conflicts'] as counted", [repo, n]);
+  const dropped = await q("delete from fixes where repo = $1 and number = $2 and task is null and run <> 'ended' and at < now() - interval '10 minutes' returning kinds && array['ci', 'conflicts'] as counted", [repo, n]);
   const back = dropped.rows.filter((r) => r.counted === true).length;
   if (back) await q("update adoptions set wakes = greatest(wakes - $1, 0), rounds = greatest(rounds - $1, 0) where repo = $2 and number = $3", [back, repo, n]);
   // A fix whose own push landed (the kernel's receipt, at this PR's branch) and whose run ended has done its job: it ends now, and the
   // threads it answered are Ship's to resolve, unless its head is gone (a force-push): then they stay open for the next fix.
-  const pushed = await q("update fixes set run = 'ended', ended_at = now(), threads = case when pushed = $3 then threads else '[]'::jsonb end where repo = $1 and number = $2 and filed and run in ('queued', 'idle', 'capped') and task is not null and pushed is not null returning marker, pushed, intent", [repo, n, head]);
+  const pushed = await q("update fixes set run = 'ended', ended_at = now(), threads = case when pushed = $3 then threads else '[]'::jsonb end where repo = $1 and number = $2 and run in ('queued', 'idle', 'capped') and task is not null and pushed is not null returning marker, pushed, intent", [repo, n, head]);
   for (const r of [...pushed.rows].sort((a, b) => String(a.marker).localeCompare(String(b.marker)))) {
     // A conflict fix keeps the PR's own change: its merge is checked against what the PR added and deleted when it was asked. One
     // that undid any of it is no repair: the fix is asked again at this head with what it undid.
@@ -92,7 +92,7 @@ async function settleFixes(q: Query, ctx: HostApi, e: Ev, repo: string, n: numbe
   // read at once, so the fix knows before it publishes again. Any other push ends it, and the round goes on from the new head. A
   // few minutes let the receipt of a fix's own push arrive first.
   {
-    const others = (await q("select marker, kinds, coalesce(moved_to, head) as from from fixes where repo = $1 and number = $2 and filed and run <> 'ended' and task is not null and head <> $3 and moved_to is distinct from $3 and pushed is distinct from $3", [repo, n, head])).rows;
+    const others = (await q("select marker, kinds, coalesce(moved_to, head) as from from fixes where repo = $1 and number = $2 and run <> 'ended' and task is not null and head <> $3 and moved_to is distinct from $3 and pushed is distinct from $3", [repo, n, head])).rows;
     for (const r of others) {
       if (!dirty && z.array(z.string()).parse(r.kinds).join("+") === "conflicts") continue;
       // A read that fails keeps the move unclassified: past the grace the fix ends, as for any other push.
@@ -104,13 +104,13 @@ async function settleFixes(q: Query, ctx: HostApi, e: Ev, repo: string, n: numbe
       if (only) await q("update fixes set moved_to = $2 where marker = $1", [r.marker, head]);
     }
   }
-  const moved = headAgeMs > OWN_PUSH_MS ? await q("update fixes set run = 'ended', ended_at = now(), threads = '[]'::jsonb where repo = $1 and number = $2 and filed and run <> 'ended' and task is not null and head <> $3 and moved_to is distinct from $3 and pushed is distinct from $3 returning marker", [repo, n, head]) : { rows: [] };
+  const moved = headAgeMs > OWN_PUSH_MS ? await q("update fixes set run = 'ended', ended_at = now(), threads = '[]'::jsonb where repo = $1 and number = $2 and run <> 'ended' and task is not null and head <> $3 and moved_to is distinct from $3 and pushed is distinct from $3 returning marker", [repo, n, head]) : { rows: [] };
   close(moved.rows.map((r) => String(r.marker)).sort(), `Ship ended this task: another push moved ${url(repo, n)} to a new head, so Ship takes the PR on from there.`);
   // The kernel said the fix task has nothing left to wake it (`task.unarmed`, recorded by `onTask`). The close names that episode's
   // item, so the kernel closes the task only while it is still the newest work item and still unarmed; a run or input that arrived
   // since keeps it, and the round waits for the run's next event. When the close lands, the task's `task.cancelled` ends the fix. One
   // whose push landed was ended above.
-  const unarmed = await q("select marker, unarmed_item from fixes where repo = $1 and number = $2 and filed and run not in ('ended', 'capped') and task is not null and unarmed_item is not null and pushed is null", [repo, n]);
+  const unarmed = await q("select marker, unarmed_item from fixes where repo = $1 and number = $2 and run not in ('ended', 'capped') and task is not null and unarmed_item is not null and pushed is null", [repo, n]);
   for (const r of [...unarmed.rows].sort((a, b) => String(a.marker).localeCompare(String(b.marker)))) {
     const item = z.string().min(1).max(500).safeParse(r.unarmed_item);
     // The guard is the close's whole point: a row with no episode item waits out `STALE_MS` instead of closing blind.
@@ -120,18 +120,17 @@ async function settleFixes(q: Query, ctx: HostApi, e: Ev, repo: string, n: numbe
   // something (a reminder, a child, a question, a hook wait such as `github_wait`) is armed, so it is never reported. The one clock is
   // `STALE_MS`: a fix quiet that long ends, for what the kernel does not report (a reopen that starts no run on a blocked team route)
   // and a report that was missed. The threads it was asked are no answer: they stay open for the next fix.
-  const idle = await q("update fixes set run = 'ended', ended_at = now(), threads = '[]'::jsonb where repo = $1 and number = $2 and filed and run in ('working', 'idle') and task is not null and at < now() - $3 * interval '1 millisecond' returning marker", [repo, n, STALE_MS]);
+  const idle = await q("update fixes set run = 'ended', ended_at = now(), threads = '[]'::jsonb where repo = $1 and number = $2 and run in ('working', 'idle') and task is not null and at < now() - $3 * interval '1 millisecond' returning marker", [repo, n, STALE_MS]);
   close(idle.rows.map((r) => String(r.marker)).sort(), `Ship ended this task: it was quiet for hours and ${url(repo, n)} needs its fix asked afresh at the PR's head.`);
   // A fix whose run never started within the hour (its wake may have been dropped, or no Engineer was free): it ends and is asked afresh.
-  const queued = await q(`update fixes set run = 'ended', ended_at = now(), threads = '[]'::jsonb where repo = $1 and number = $2 and filed and run = 'queued' and task is not null and at < now() - interval '${QUEUED_MS / 60_000} minutes' returning marker`, [repo, n]);
+  const queued = await q(`update fixes set run = 'ended', ended_at = now(), threads = '[]'::jsonb where repo = $1 and number = $2 and run = 'queued' and task is not null and at < now() - interval '${QUEUED_MS / 60_000} minutes' returning marker`, [repo, n]);
   close(queued.rows.map((r) => String(r.marker)).sort(), `Ship ended this task: its run did not start within an hour, so ${url(repo, n)} asks its fix afresh.`);
   // One fix at a time on a PR's branch, whatever it covers and at whatever head or hand-off it was asked (any push moves the head).
-  // Only a row Ship filed counts, never an import (not `filed`).
-  const open = (await q("select task is null as unlinked, run, (extract(epoch from now() - at) * 1000)::float8 as age from fixes where repo = $1 and number = $2 and filed and run <> 'ended'", [repo, n])).rows;
+  const open = (await q("select task is null as unlinked, run, (extract(epoch from now() - at) * 1000)::float8 as age from fixes where repo = $1 and number = $2 and run <> 'ended'", [repo, n])).rows;
   const ms = (x: Record<string, unknown>) => Number(x.age);
   const working = open.find((x) => x.run === "working");
   // A push that is not yet known as the fix's own: the round comes back when its grace ends, to end the fix if it was someone else's.
-  const foreign = headAgeMs <= OWN_PUSH_MS && (await q("select 1 from fixes where repo = $1 and number = $2 and filed and run <> 'ended' and task is not null and head <> $3 and moved_to is distinct from $3 and pushed is distinct from $3 limit 1", [repo, n, head])).rows.length > 0;
+  const foreign = headAgeMs <= OWN_PUSH_MS && (await q("select 1 from fixes where repo = $1 and number = $2 and run <> 'ended' and task is not null and head <> $3 and moved_to is distinct from $3 and pushed is distinct from $3 limit 1", [repo, n, head])).rows.length > 0;
   const grace = foreign ? OWN_PUSH_MS - headAgeMs + 1_000 : Infinity;
   if (working) return { out, busy: { kind: "working", ...(foreign ? { leftMs: grace } : {}) } };
   const queuedRow = open.find((x) => x.unlinked === true || x.run === "queued");
@@ -216,12 +215,12 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
     else if (f.dirty && !(await q("select 1 from fixes where marker like $1 and 'conflicts' = any(kinds)", [`${markerPrefix(e.repo, n, at)}%`])).rowCount) return [...out, ...(await finish(q, e, n, r, f, s, { kind: "wait", code: "repair", why: rep.why, ...(rep.in === undefined ? {} : { in: rep.in }) }))];
   }
   // The threads a fix task was asked to answer: Ship resolves them once that task ended at an earlier head; until then they wait for it.
-  const taken = (await q("select head, run = 'ended' as ended, threads, pushed is not null as pushed, filed from fixes where repo = $1 and number = $2 and generation = $3 and threads <> '[]'::jsonb", [repo, n, r.generation])).rows;
+  const taken = (await q("select head, run = 'ended' as ended, threads, pushed is not null as pushed from fixes where repo = $1 and number = $2 and generation = $3 and threads <> '[]'::jsonb", [repo, n, r.generation])).rows;
   const ids = (rs: Record<string, unknown>[]) => rs.flatMap((x) => z.array(z.number()).catch([]).parse(x.threads));
   // `waiting`: asked of a task that has not ended (a push that came meanwhile is not its answer). An ended task answered its threads
-  // only if its push landed (the kernel's receipt; an imported row's push is not known, so it counts as legacy did).
+  // only if its push landed (the kernel's receipt).
   const waiting = taken.filter((x) => x.ended !== true);
-  const answered = taken.filter((x) => x.ended === true && x.head !== f.head && (x.pushed === true || x.filed !== true));
+  const answered = taken.filter((x) => x.ended === true && x.head !== f.head && x.pushed === true);
   // A passing check ends the retry: the next failure gets its own smaller retry first.
   if (f.holds === "pass" && r.carry_head !== null) {
     await q("update adoptions set carry_head = null where repo = $1 and number = $2", [repo, n]);
@@ -230,10 +229,9 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
   const partial = { carry, carryHead: r.carry_head, intentBroken: r.intent_head === f.head ? r.intent_broken : null, threads: { before: ids(answered), here: waiting.length ? { ids: ids(waiting), ended: waiting.every((x) => x.ended === true) } : null } };
   const facts = leftover ? { ...f, dirty: true } : f;
   const wantedFixes = f.state === "open" ? wantedAll(s, facts, partial) : [];
-  // The Ship-filed fixes asked at this head for any of what is wanted now, all ended with nothing pushed: asked again after a backoff
-  // (an imported row's task may have closed before the import, so it never counts).
+  // The Ship-filed fixes asked at this head for any of what is wanted now, all ended with nothing pushed: asked again after a backoff.
   const prefix = markerPrefix(e.repo, n, at);
-  const covering = wantedFixes.length ? (await q("select (extract(epoch from now() - coalesce(ended_at, at)) * 1000)::float8 as ago from fixes where repo = $1 and number = $2 and head = $3 and generation = $4 and filed and run = 'ended' and marker like 'ship:fix:%' and kinds && $5::text[]", [repo, n, f.head, r.generation, wantedFixes])).rows : [];
+  const covering = wantedFixes.length ? (await q("select (extract(epoch from now() - coalesce(ended_at, at)) * 1000)::float8 as ago from fixes where repo = $1 and number = $2 and head = $3 and generation = $4 and run = 'ended' and marker like 'ship:fix:%' and kinds && $5::text[]", [repo, n, f.head, r.generation, wantedFixes])).rows : [];
   const fixEnded = covering.length ? { n: covering.length, agoMs: Math.min(...covering.map((x) => Number(x.ago))) } : null;
   const asks = (await q("select kind, tries, landed, refused, (extract(epoch from now() - at) * 1000)::float8 as age from asks where repo = $1 and number = $2 and head = $3", [repo, n, f.head])).rows;
   // A fork's review lands once code review began a run at this head (a delivered call whose runs none could start is no review).
@@ -319,8 +317,7 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
     // A conflict fix carries the PR's own change as it stands now (what its merge must keep); a fix of a merge that undid it carries
     // the change from before that merge.
     const intent = d.fixes.includes("conflicts") ? await intentOf(ctx, e.repo, n) : d.fixes.includes("intent") ? r.intent : null;
-    // An imported row at the same marker is superseded: the fix is filed afresh, so its task is created and linked again.
-    const first = await q("insert into fixes (marker, repo, number, head, generation, threads, filed, intent, kinds) values ($1, $2, $3, $4, $5, $6, true, $7, $8) on conflict (marker) do update set filed = true, task = null, run = 'queued', ended_at = null, at = now(), threads = excluded.threads, intent = excluded.intent where fixes.filed = false returning marker", [task.markers[0], repo, n, f.head, r.generation, JSON.stringify(d.fixes.includes("review") ? f.threads.map((t) => t.comment) : []), intent === null || intent === undefined ? null : JSON.stringify(intent), d.fixes]);
+    const first = await q("insert into fixes (marker, repo, number, head, generation, threads, intent, kinds) values ($1, $2, $3, $4, $5, $6, $7, $8) on conflict (marker) do nothing returning marker", [task.markers[0], repo, n, f.head, r.generation, JSON.stringify(d.fixes.includes("review") ? f.threads.map((t) => t.comment) : []), intent === null || intent === undefined ? null : JSON.stringify(intent), d.fixes]);
     if (first.rowCount) {
       // The caps count CI and conflict work only (findings are never capped).
       if (counted(d.fixes)) await q("update adoptions set wakes = wakes + 1, rounds = rounds + 1 where repo = $1 and number = $2", [repo, n]);

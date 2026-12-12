@@ -1,5 +1,4 @@
 import { defineModule } from "@aidenhq/core-sdk";
-import legacyImport from "./legacy-import.ts";
 import page from "./page.html" with { type: "text" };
 import { onCore, onGithub, onOwn } from "./subscriber.ts";
 import { FIELDS, maintainerBriefFix, maintainerConfig, maintainerConfigure } from "./tools.ts";
@@ -25,7 +24,6 @@ export default defineModule({
     }),
   },
   ops: {
-    legacy_import: legacyImport,
     // `page:maintainer`, the board's page as an MCP Apps resource (the frame inlines the shared page kit at its markers).
     page: (rest) => {
       if (rest !== "maintainer") throw new Error(`maintainer has no page ${rest}`);
