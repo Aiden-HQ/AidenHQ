@@ -28,7 +28,7 @@ function exporter(w: World, recipe: (m: string) => boolean = () => false) {
   const t = startTelemetry({
     store: w.core.store,
     ws: w.ws,
-    view: { get: () => undefined, onChange: () => () => undefined },
+    view: { get: () => undefined },
     host: async () => ({ install_id: INSTALL, off: false, off_reason: null, since: null, env: ENV }),
     release: "core-2026.12.13.1",
     fetch: (async (_u: string | URL | Request, init?: RequestInit) => (bodies.push(String(init?.body)), new Response("{}", { status: 200 }))) as typeof fetch,

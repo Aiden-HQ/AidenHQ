@@ -19,8 +19,6 @@ const MIN15_MS = 15 * 60_000;
 const LOOKBACK_MS = 14 * DAY_MS;
 /** A chat turn is matched to replies within a day. */
 const TURN_MS = DAY_MS;
-/** One statement's limit: a slow rollup gives up (the pass retries later) rather than load a small host. */
-export const STATEMENT_MS = 10_000;
 
 /** Counts per bucket: index i holds values <= bounds[i] (above the previous bound); the last holds everything above. */
 export function buckets(bounds: readonly number[], values: number[]): number[] {
@@ -322,7 +320,6 @@ async function modulesOn(db: Db, c: Ctx, w: Window) {
 export async function dayRollups(db: Db, c: Ctx, day: string, snap: boolean) {
   const from = new Date(`${day}T00:00:00Z`);
   const w: Window = { from, to: new Date(from.getTime() + DAY_MS), since: since(c, from, LOOKBACK_MS) };
-  await db.query(`set local statement_timeout = ${STATEMENT_MS}`);
   const channelOf = await channels(db, c.ws);
   const a = await approvals(db, c, w);
   const wk = await work(db, c, w);
