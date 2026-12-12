@@ -121,12 +121,6 @@ export function envFor(ctx: Host, account: string): Env {
       return id;
     },
     home: () => bot(ctx),
-    async fed() {
-      const team = await bot(ctx);
-      if (!team) return false;
-      const q = `select 1 from mod_slack.pair_watch w where w.socket_up and exists (select 1 from mod_slack.socket_holder h where h.team = $1 and h.beat_at > now() - interval '${HOLD_SECONDS} seconds')`;
-      return (await ctx.db.query(q, [team])).rowCount > 0;
-    },
     owner: () => pairedOwner(ctx),
     now: () => Date.now(),
   };
