@@ -22,10 +22,6 @@ connections:
         - whatsapp_get_message
         - whatsapp_chat_info
         - whatsapp_owner
-        - whatsapp_notices
-        - whatsapp_updates
-        - whatsapp_wait
-        - whatsapp_history
       write:
         - send_notice
         # The kernel's 👀 on a summoning message (sources.whatsapp.summon.react): its acknowledgement, never an agent's reaction.

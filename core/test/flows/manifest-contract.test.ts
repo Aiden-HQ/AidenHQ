@@ -36,7 +36,7 @@ const EXCEPTIONS: Record<string, string[]> = {
   linear: ["extract_images"],
   notion: ["notion-ai-search", "notion-connector-search", "notion-memory-search", "notion-view-version", "notion-wait-session", "notion-calendar-list-calendars", "notion-calendar-list-events", "notion-calendar-list-coworkers-events", "notion-calendar-list-contacts", "notion-calendar-list-calendar-resources"],
 };
-const ReadManifest = z.object({ connections: z.record(z.string(), z.object({ transport: z.object({ kind: z.string() }).loose().optional(), tools: z.object({ read: z.array(z.string()).optional() }).loose().optional() }).loose()).optional() }).loose();
+const ReadManifest = z.object({ connections: z.record(z.string(), z.object({ transport: z.object({ kind: z.string() }).loose().optional(), tools: z.object({ read: z.array(z.string()).optional(), named: z.array(z.string()).optional() }).loose().optional() }).loose()).optional() }).loose();
 
 test("every read tag of every vendor MCP connection is a reading verb or a reviewed exception", () => {
   const bad: string[] = [];
@@ -46,7 +46,7 @@ test("every read tag of every vendor MCP connection is a reading verb or a revie
     if (!existsSync(file)) continue;
     for (const [conn, def] of Object.entries(ReadManifest.parse(Bun.YAML.parse(readFileSync(file, "utf8"))).connections ?? {})) {
       if (def.transport?.kind !== "mcp") continue;
-      for (const tool of def.tools?.read ?? []) {
+      for (const tool of [...(def.tools?.read ?? []), ...(def.tools?.named ?? [])]) {
         checked += 1;
         const words = tool.replace(/([a-z])([A-Z])/g, "$1_$2").toLowerCase().split(/[_-]/).filter((w) => !PREFIX.includes(w));
         if (conn.endsWith("grafana") && /exec|patch|handler|sql|investigation|assistant|gcx/i.test(tool)) bad.push(`${conn}.${tool} (a refused family)`);
@@ -152,7 +152,7 @@ test("every tool a worker connection lists is declared with a description and a 
     const declared: unknown = hook ? await hook({}, {}) : {};
     for (const [connection, c] of Object.entries(isObj(manifest.connections) ? manifest.connections : {})) {
       if (!isObj(c) || !isObj(c.transport) || c.transport.kind !== "worker") continue;
-      const tools = isObj(c.tools) ? [...names(c.tools.read), ...names(c.tools.write), ...names(c.tools.destructive)] : [];
+      const tools = isObj(c.tools) ? [...names(c.tools.read), ...names(c.tools.named), ...names(c.tools.write), ...names(c.tools.destructive)] : [];
       const mine = isObj(declared) && isObj(declared[connection]) ? declared[connection] : {};
       for (const tool of tools) {
         checked++;

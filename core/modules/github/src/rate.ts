@@ -1,4 +1,4 @@
-import { backoff, retryAfterMs, type HttpRequest, type HttpResponse } from "@aidenhq/core-sdk";
+import { backoff, RetryAt, retryAfterMs, type HttpRequest, type HttpResponse } from "@aidenhq/core-sdk";
 import { dig, list, parse, str } from "./json.ts";
 
 // GitHub's rate limits as this worker last saw them, one record per identity and resource (the owner's sign-in, or the
@@ -67,10 +67,10 @@ export class Rates {
 export const rates = new Rates();
 
 /** GitHub's budget can't serve a read before its reset: refused at once, never waited out (the caller has a deadline). */
-export class RateLimitedRead extends Error {
+export class RateLimitedRead extends RetryAt {
   readonly resetAt: number;
   constructor(resetAt: number, what: string) {
-    super(`rate_limited: ${what}; GitHub's rate limit resets at ${new Date(resetAt).toISOString()}`);
+    super(`rate_limited: ${what}; GitHub's rate limit resets at ${new Date(resetAt).toISOString()}`, resetAt);
     this.resetAt = resetAt;
   }
 }

@@ -54,23 +54,6 @@ connections:
         - get_dashboard_panel_queries
         - get_dashboard_by_uid
         - alerting_rules_read
-        - alerting_silences_read
-        - check_datasources_health
-        - generate_deeplink
-        - get_annotation_tags
-        - get_annotations
-        - get_dashboard_property
-        - get_datasource
-        - get_doc
-        - get_plugin
-        - get_snapshot
-        - list_dashboard_versions
-        - list_snapshots
-        - render_grafana_app
-        - search_docs
-        - search_folders
-        - search_plugin_information
-        - user_info
       write: []
       destructive:
         - alerting_manage_routing

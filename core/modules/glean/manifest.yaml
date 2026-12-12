@@ -27,8 +27,6 @@ connections:
         - meeting_lookup
         - code_search
         - chat
-        - user_activity
-        - memory_schema
       write: []
       destructive:
         - memory

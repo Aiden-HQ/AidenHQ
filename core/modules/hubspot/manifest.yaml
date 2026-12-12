@@ -35,18 +35,6 @@ connections:
         - get_properties
         - search_owners
         - tool_guidance
-        - get_aeo_metrics
-        - get_campaign_attribution_reports
-        - read_campaign_data
-        - get_content_analytics_report
-        - get_conversation_channel_metadata
-        - search_conversations
-        - get_marketing_email_analytics
-        - search_intent_signals
-        - query_segments
-        - get_social_channels
-        - get_social_post_analytics
-        - read_social_posts
       write:
         - manage_crm_objects
       destructive:

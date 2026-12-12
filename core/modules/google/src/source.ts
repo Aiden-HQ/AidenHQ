@@ -58,6 +58,15 @@ const Drives = z.looseObject({ drives: z.array(z.looseObject({ id: z.string() })
 const Changes = z.looseObject({ changes: z.array(z.looseObject({ fileId: z.string().optional(), removed: z.boolean().optional(), changeType: z.string().optional(), file: DriveFile.optional() })).optional(), nextPageToken: z.string().optional(), newStartPageToken: z.string().optional() });
 
 const gone = (err: unknown, status: number) => err instanceof GoogleApiError && err.status === status;
+// Gmail answers 400 for a `pageToken` it does not recognise (its list calls take no other client-built input a token could be confused with).
+const gmailPage = async <T>(token: string | undefined, read: () => Promise<T>): Promise<T> => {
+  try {
+    return await read();
+  } catch (err) {
+    if (token !== undefined && gone(err, 400)) throw new CursorInvalid("Gmail no longer knows the page token");
+    throw err;
+  }
+};
 const limited = (err: unknown) => err instanceof GoogleApiError && (err.status === 429 || (err.status === 403 && /rateLimitExceeded|quotaExceeded/i.test(err.message)));
 
 // A vendor answer the kernel acts on: a rate limit (with the wait Google named), or a refusal only the owner can clear. A 401 is
@@ -230,10 +239,11 @@ function gmailFns(g: Google, ctx: HostApi, { now, addresses, labels }: Deps) {
     }
   }
 
-  // One page of History from `token`; only this call's 404 means the history id is dead.
+  // One page of History from `token`; only this call's 404 means the history id is dead. A page token Gmail refuses is a dead
+  // cursor too: the kernel owes the gap and recovers it by listing the window.
   async function historyPage(token: string, page: string | undefined): Promise<z.infer<typeof History>> {
     try {
-      return await g.get(History, `${GMAIL}/history`, { startHistoryId: token, maxResults: 500, pageToken: page });
+      return await gmailPage(page, () => g.get(History, `${GMAIL}/history`, { startHistoryId: token, maxResults: 500, pageToken: page }));
     } catch (err) {
       if (gone(err, 404)) throw new CursorInvalid("Google no longer knows the history id");
       throw err;
@@ -294,7 +304,7 @@ function gmailFns(g: Google, ctx: HostApi, { now, addresses, labels }: Deps) {
   // stored set becomes what was listed and each difference is one crossing (none when `silent`: the live walk announced those
   // threads already).
   async function snapshot(email: string, w: Watched, tracked: Map<string, Set<string>>, seen: string[], token: string | undefined, rev: string, silent: false | (() => Promise<Set<string>>)): Promise<{ items: Item[]; seen: string[]; next?: string }> {
-    const r = await g.get(Threads, `${GMAIL}/threads`, { labelIds: w.id, maxResults: 500, pageToken: token });
+    const r = await gmailPage(token, () => g.get(Threads, `${GMAIL}/threads`, { labelIds: w.id, maxResults: 500, pageToken: token }));
     const all = [...new Set([...seen, ...(r.threads ?? []).map((t) => t.id)])];
     if (r.nextPageToken) return { items: [], seen: all, next: r.nextPageToken };
     const was = tracked.get(w.id) ?? new Set<string>();
@@ -309,7 +319,7 @@ function gmailFns(g: Google, ctx: HostApi, { now, addresses, labels }: Deps) {
   // One page of the mail in a history window, newest first; every page is read.
   async function listing(email: string, since: string, token: string | undefined, known: Map<string, Label>, reach: Reach | undefined, until?: string): Promise<{ items: Item[]; next?: string }> {
     const q = `after:${Math.max(0, Math.floor(Date.parse(since) / 1000))}${until === undefined ? "" : ` before:${Math.ceil(Date.parse(until) / 1000)}`} -in:drafts`;
-    const r = await g.get(Listed, `${GMAIL}/messages`, { q, maxResults: LIST_PAGE, pageToken: token });
+    const r = await gmailPage(token, () => g.get(Listed, `${GMAIL}/messages`, { q, maxResults: LIST_PAGE, pageToken: token }));
     const ids = (r.messages ?? []).map((m) => m.id).reverse();
     const got = await messages(ids);
     const items: Item[] = [];
