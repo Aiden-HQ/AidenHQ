@@ -1,4 +1,5 @@
 import type { ModelErrorKind } from "./types.ts";
+import { backoff } from "@aidenhq/core-sdk";
 
 /**
  * What an attempt-ending provider error means for the work: `resume` is a machinery interruption (the same work goes on
@@ -10,11 +11,10 @@ export const disposition = (kind: ModelErrorKind): Disposition => (kind === "tra
 /** Only a call proven to have run nothing is replayed, and only by its one owner (the gateway, `billedTurn`). */
 export const retryable = (kind: ModelErrorKind): boolean => kind === "transient";
 
-const BACKOFF_FIRST_MS = 1_000;
-const BACKOFF_MAX_MS = 30_000;
+const BACKOFF = { firstMs: 1_000, maxMs: 30_000 };
 /** How long to wait before try `n` (1 is the first retry): exponential with jitter, never shorter than the upstream's own ask. */
 export function backoffMs(n: number, retryAfterMs?: number, random = Math.random): number {
-  const own = Math.min(BACKOFF_MAX_MS, BACKOFF_FIRST_MS * 2 ** Math.min(n - 1, 10));
+  const own = backoff(Math.min(n - 1, 10), BACKOFF);
   return Math.max(retryAfterMs ?? 0, Math.round(own * (0.5 + random() / 2)));
 }
 
