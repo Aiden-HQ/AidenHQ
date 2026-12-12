@@ -10,7 +10,7 @@ export function TailnetKey() {
   const [key, setKey] = useState("");
   const [busy, setBusy] = useState(false);
   const [said, setSaid] = useState("");
-  // A read that lands after a save never takes the saved state back.
+  // A key is only ever added here, so a read that lands late never takes the set state back.
   useEffect(() => void accessApi.tailnetKey().then((r) => setKept((k) => k || r.set), () => setKept((k) => k)), []);
   async function save() {
     setBusy(true);
@@ -23,7 +23,7 @@ export function TailnetKey() {
     } catch (e) {
       // A refusal and a lost answer read alike here: the status beside the field says what is kept.
       setSaid(errText(e));
-      void accessApi.tailnetKey().then((r) => setKept(r.set), () => {});
+      void accessApi.tailnetKey().then((r) => setKept((k) => k || r.set), () => {});
     } finally {
       setBusy(false);
     }
