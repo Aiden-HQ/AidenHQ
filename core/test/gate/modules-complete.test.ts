@@ -34,6 +34,7 @@ const INVENTORY: Record<string, Row> = {
   "pr-digest": recipe,
   "release-notes-draft": recipe,
   "slack-catchup": recipe,
+  "stale-pr-nudge": row("M44: folded into pr-digest", "retired"),
   "standup-draft": recipe,
   "topic-watch": recipe,
   "weekly-review": recipe,
