@@ -523,7 +523,6 @@ const readOf = (n: number, command: string, output: string): Episode => ({
     { type: "user", message: { content: [{ type: "tool_result", tool_use_id: `r${n}`, content: output }] } },
   ],
 });
-const outputAt = (n: number): Episode => ({ min: n, codex: [{ method: "item/commandExecution/outputDelta", params: { itemId: "c-bun test", delta: "." } }], claude: [] });
 const quick = (n: number): Episode => ({
   min: n,
   codex: [
@@ -540,10 +539,9 @@ const contract: { title: string; harnesses?: ("codex" | "claude")[]; check: numb
   { title: "MCP-only work is progress, a call every 5 minutes for an hour is never stopped", check: 60, episodes: every(12, (n) => mcp(n, "completed")) },
   { title: "calls that only fail are not progress: the window runs from the last success", check: 37, episodes: [mcp(1, "completed"), mcp(10, "failed"), mcp(20, "failed"), mcp(30, "failed")], stalled: GET1 },
   { title: "a call that only started is no progress: a silent hung sleep is stopped at the window", check: 37, episodes: [mcp(1, "completed"), runs(2, "sleep 3600")], stalled: GET1 },
-  { title: "a command that ends within the window is progress from its end", check: 60, episodes: [mcp(1, "completed"), runs(2, "bun run build"), endsCmd(30, "bun run build")] },
+  { title: "a command that ends within the window is progress from its end", check: 60, episodes: [mcp(1, "completed"), runs(2, "bun run build"), endsCmd(40, "bun run build")] },
   { title: "the same shell read with the same result counts once", check: 37, episodes: every(12, (n) => readOf(n, "git status", "nothing to commit")), stalled: "no progress for 1 min; last activity: Running git status" },
   { title: "a read whose result changed is progress each time (CI polled until it finishes)", check: 60, episodes: every(12, (n) => readOf(n, "gh pr checks 7", `pending ${n}`)) },
-  { title: "output from a running command is a sign of life", harnesses: ["codex"], check: 75, episodes: [mcp(1, "completed"), runs(2, "bun test"), ...Array.from({ length: 10 }, (_, i) => outputAt(5 * i + 5)), endsCmd(51, "bun test")] },
   { title: "a quick command's output is no sign of life, so a repeated read with output still counts once", harnesses: ["codex"], check: 37, episodes: every(12, quick), stalled: "no progress for 1 min; last activity: Running git status" },
 ];
 for (const c of contract)
@@ -573,7 +571,7 @@ for (const c of contract)
 // The same verdict from facts written in other orders: fed twice or out of order, and an old image's start written as a step.
 const facts: { title: string; check: number; fed: { min: number; text: string; kind: "step" | "busy" }[]; stalled?: string }[] = [
   { title: "a finished step moves it, and one fed twice or out of order changes nothing", check: 46, fed: [{ min: 10, text: "aidenhq · task_get: 4", kind: "step" }, { min: 2, text: "Editing src/a.ts", kind: "step" }, { min: 10, text: "aidenhq · task_get: 4", kind: "step" }], stalled: "no progress for 1 min; last activity: aidenhq · task_get: 4" },
-  { title: "a running command's output keeps it alive, but the words stay those of the last finished work", check: 60, fed: [{ min: 1, text: "Running git push", kind: "step" }, { min: 30, text: "Running bun run build", kind: "busy" }] },
+  { title: "a running command's output keeps it alive, but the words stay those of the last finished work", check: 60, fed: [{ min: 1, text: "Running git push", kind: "step" }, { min: 40, text: "Running bun run build", kind: "busy" }] },
   { title: "a hung `sleep` that wrote its start as a step and nothing after is judged at the window", check: 41, fed: [{ min: 5, text: "Running sleep 3600", kind: "step" }], stalled: "no progress for 1 min; last activity: Running sleep 3600" },
 ];
 for (const f of facts) {

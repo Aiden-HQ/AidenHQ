@@ -187,6 +187,8 @@ async function instanceRepo(files: Record<string, string | Uint8Array>, exec: st
 
 type WriteRecord = Parameters<ReviewHook>[0]["write"];
 async function rig(opts: { files?: Record<string, string | Uint8Array>; exec?: string[]; review?: (r: { write: WriteRecord }) => Promise<{ decision: "approve"; reason: string }>; holderTools?: string[] } = {}) {
+  // One world at a time: a test that rigs again closes the one before.
+  await w?.close();
   const { dir, remotes, inst, base } = await instanceRepo(opts.files ?? {}, opts.exec);
   const server = Bun.serve({ port: 0, fetch: (req) => (new URL(req.url).pathname === "/runs" ? Response.json([]) : new Response("{}", { status: 503 })) });
   cleanup.push(() => void server.stop(true));
