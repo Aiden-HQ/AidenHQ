@@ -48,9 +48,9 @@ test("a library an older kernel wrote (a module API range this one refuses) take
   if ("kind" in kept) throw new Error(kept.why);
   expect(Bun.YAML.parse(kept.files["manifest.yaml"] ?? "")).toMatchObject({ version: "1.4.0", core: "^3.0.0 || ^4.0.0" });
   // A prerelease version is the library's own; a range for a newer major stays, so the change is refused saying so.
-  const newer = applyLibrary({ ...stale, "manifest.yaml": stale["manifest.yaml"].replace("version: 1.0.0", "version: 1.4.0-beta.1").replace("core: ^1.0.0", "core: ^3.0.0") }, caller, args([{ kind: "skills", add: ["library.owner-taste"] }]));
+  const newer = applyLibrary({ ...stale, "manifest.yaml": stale["manifest.yaml"].replace("version: 1.0.0", "version: 1.4.0-beta.1").replace("core: ^1.0.0", "core: ^4.0.0") }, caller, args([{ kind: "skills", add: ["library.owner-taste"] }]));
   if ("kind" in newer) throw new Error(newer.why);
-  expect(Bun.YAML.parse(newer.files["manifest.yaml"] ?? "")).toMatchObject({ version: "1.4.0-beta.1", core: "^3.0.0" });
+  expect(Bun.YAML.parse(newer.files["manifest.yaml"] ?? "")).toMatchObject({ version: "1.4.0-beta.1", core: "^4.0.0" });
   expect(proposalRefusal({ name: "library", base: "a".repeat(40), files: newer.files, plan: newer.plan })?.why).toContain("update AidenHQ");
 });
 

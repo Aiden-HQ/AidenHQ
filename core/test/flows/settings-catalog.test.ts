@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { catalogOf, numberProblem, SettingDecl, suggestAddress, whenActive, type ModuleFacts } from "../../src/settings/index.ts";
+import { MANIFEST_HEADER, parseManifest } from "../../sdk/src/manifest.ts";
 import { pgTest } from "../gates.ts";
 import { hostWorld } from "../modhost-world.ts";
 
@@ -74,11 +75,10 @@ test("a key declared twice fails the load naming both modules", () => {
   expect(catalog.decl("mode")?.module).toBe("one");
 });
 
-test("a secret-looking key is refused at load", () => {
-  const { errors, catalog } = catalogOf([facts("kit", { api_token: { title: "Token" } })]);
-  expect(errors).toHaveLength(1);
-  expect(errors[0]?.why).toContain("api_token");
-  expect(catalog.decl("api_token")).toBeUndefined();
+test("a secret-looking key is refused at load, naming it", () => {
+  const r = parseManifest({ ...MANIFEST_HEADER, name: "kit", title: "Kit", description: "A kit.", settings: { api_token: { title: "Token" } } }, "local");
+  expect(r.ok).toBe(false);
+  if (!r.ok) expect(r.errors.join("\n")).toContain("api_token");
 });
 
 const PATTERN = "^https://[a-z0-9-]+\\.lightdash\\.cloud/api/v1/mcp/?$";
@@ -99,17 +99,17 @@ test("an address is guessed from a company's email domain, never a free mail one
   expect(suggestAddress(T, undefined, "dana@acme.com")).toBe("https://acme.lightdash.cloud/api/v1/mcp");
 });
 
-pgTest("the catalog is built once per module set, and a declaration it leaves out is a problem, not a refusal", async () => {
+pgTest("the catalog is built once per module set", async () => {
   const dir = mkdtempSync(join(tmpdir(), "ahq-catalog-"));
   mkdirSync(join(dir, "keyed"), { recursive: true });
-  writeFileSync(join(dir, "keyed", "manifest.yaml"), ["protocol: 2", "version: 1.0.0", "core: ^3.0.0", "name: keyed", "title: Keyed", "description: A module whose setting looks like a secret.", "settings:", "  keyed_api_token:", "    title: Token", ""].join("\n"));
+  writeFileSync(join(dir, "keyed", "manifest.yaml"), ["protocol: 2", "version: 1.0.0", "core: ^3.0.0", "name: keyed", "title: Keyed", "description: A module with one setting.", "settings:", "  keyed_mode:", "    title: Mode", ""].join("\n"));
   const h = await hostWorld({ dirs: { local: dir } });
   try {
     const first = h.core.settings.catalog(h.ws);
     expect(h.core.settings.catalog(h.ws)).toBe(first);
     expect(h.host.registry.modules.has("keyed")).toBe(true);
-    expect(h.core.settings.catalogErrors(h.ws)).toEqual([{ module: "keyed", why: expect.stringContaining("keyed_api_token looks like a secret") }]);
-    expect(first.decl("keyed_api_token")).toBeUndefined();
+    expect(h.core.settings.catalogErrors(h.ws)).toEqual([]);
+    expect(first.decl("keyed_mode")?.module).toBe("keyed");
     // A new revision is a new module set: the catalog is built again.
     const m = h.host.registry.modules.get("keyed");
     if (!m) throw new Error("keyed did not load");

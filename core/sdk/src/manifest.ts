@@ -1198,11 +1198,12 @@ export type Manifest = z.infer<typeof Manifest>;
 
 /**
  * A local module's manifest written before manifests named their version (module API 1.0.0): version 1.0.0 working with
- * the current major's base range (MANIFEST_HEADER), until their manifests name the keys; the `^1` default ended with module
- * API 2.0.0 ([R:design.module-api]). A manifest that names either key keeps it.
+ * the previous major's base range, so a module API 2 shape in it is read through its translation (`fromApi2`) like any
+ * other module API 2 manifest; one already in the new form reads unchanged ([R:design.module-api]). A manifest that names
+ * either key keeps it.
  */
 export function withLegacyLocalHeader(raw: unknown): unknown {
-  return isMap(raw) && raw.protocol === 2 ? { version: MANIFEST_HEADER.version, core: MANIFEST_HEADER.core, ...raw } : raw;
+  return isMap(raw) && raw.protocol === 2 ? { version: MANIFEST_HEADER.version, core: `^${triple(MODULE_API).major - 1}.0.0`, ...raw } : raw;
 }
 
 const connections = (m: Manifest) => Object.entries(m.connections ?? {});

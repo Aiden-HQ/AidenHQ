@@ -18,7 +18,10 @@ A 3.0.0 kernel still loads a module made for module API 2 (`core: ^2.x`), for on
   This covers:
   - a bad settings declaration;
   - an official-only rule set by a module that is not official;
+  - a sign-in route's `https_only: true`;
   - a `core:` range older than module API 2.
+
+  A local module that names no `core:` range reads as `^2.0.0`, so its old shapes are translated too.
 - **Fails visibly at runtime:** an event handler that calls out. Event deliveries are database work only, so the delivery
   fails, and the module's incident names the handler.
 
@@ -54,7 +57,7 @@ To move a module for good, for module API 4:
 - **`setup_flows` steps are a union on `kind`.** Each kind takes only its own keys. A valid step needs no change.
 - **`tools.named` implies read.** A named tool is listed once, under `named`. It no longer also goes under `read`. Listing
   it in both lists is still accepted.
-- **Dead keys are gone:** a routine's `wake`, `when` and `webhook`, and a setting's `editable`. Nothing read them.
+- **Dead keys are gone:** a routine's `wake`, `when` and `webhook`, a setting's `editable`, and a sign-in route's `https_only: false`. Nothing read them.
 - **`core:`** is `^3.0.0`.
 
 ## Now refused at load (fix by hand)
@@ -74,7 +77,7 @@ These were accepted before but did nothing, or failed later at runtime. Module A
   - `closes_labelled` on a third-party module.
 
   Before, each was ignored at runtime.
-- **`signins[].route.https_only`** is removed. No manifest used it.
+- **`signins[].route.https_only`** is removed. `https_only: false` is dropped at load and by the codemod. `https_only: true` is refused: remove it, and sign in to that vendor from the Board's https address.
 
 ## Module code
 

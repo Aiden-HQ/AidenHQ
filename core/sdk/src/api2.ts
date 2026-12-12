@@ -44,10 +44,11 @@ export function fromApi2(raw: Obj): Obj {
     delete m.kind;
     m.recipe = recipe;
   }
-  // Keys nothing read: a routine's wake, when and webhook, a setting's editable, a sign-in route's https_only.
+  // Keys nothing read: a routine's wake, when and webhook, a setting's editable, and a sign-in route's `https_only: false`.
+  // `https_only: true` held a sign-in off a plain-http Board, which module API 3 doesn't do: it stays, so the module is refused naming it.
   if (isMap(m.routines)) m.routines = Object.fromEntries(entries(m.routines).map(([k, r]) => [k, isMap(r) ? omit(r, ["wake", "when", "webhook"]) : r]));
   if (isMap(m.settings)) m.settings = Object.fromEntries(entries(m.settings).map(([k, s]) => [k, isMap(s) ? omit(s, ["editable"]) : s]));
-  if (Array.isArray(m.signins)) m.signins = m.signins.map((s) => (isMap(s) && isMap(s.route) ? { ...s, route: omit(s.route, ["https_only"]) } : s));
+  if (Array.isArray(m.signins)) m.signins = m.signins.map((s) => (isMap(s) && isMap(s.route) && s.route.https_only === false ? { ...s, route: omit(s.route, ["https_only"]) } : s));
   return m;
 }
 

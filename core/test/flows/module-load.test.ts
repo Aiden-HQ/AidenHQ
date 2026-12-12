@@ -156,7 +156,7 @@ test("a refused local module, and one the waiting release would refuse, are the 
        ($1, 'fresh', 'local', 'd', 'refused', 'pinned: loading')`,
     [stale],
   );
-  const next: NextRelease = { release: "core-2026.12.11", api: "4.0.0" };
+  const next: NextRelease = { release: "core-2026.12.11", api: "5.0.0" };
   const refusals = () => checkRefusedModules({ store: w.core.store, ws: w.ws, run });
   const waiting = (added: AddedModule[], n: NextRelease | undefined = next) => checkNextRelease({ ws: w.ws, run, added, ...(n ? { next: n } : {}) });
   const velocity: AddedModule = { name: "velocity", tier: "local", core: "^3.0.0" };
@@ -181,9 +181,9 @@ test("a refused local module, and one the waiting release would refuse, are the 
   expect(library?.body).toContain("runs only once a reviewed write pins it (`code.pin_module`");
   const ahead = all.find((t) => t.marker.endsWith("next-api:velocity"));
   expect(ahead?.title).toBe("The local module velocity will be refused after the update to core-2026.12.11");
-  expect(ahead?.body).toContain("provides module API 4.0.0");
+  expect(ahead?.body).toContain("provides module API 5.0.0");
   // A range the running kernel still loads: it can be pinned before the update.
-  expect(ahead?.body).toContain("set `core: ^3.0.0 || ^4.0.0`");
+  expect(ahead?.body).toContain("set `core: ^3.0.0 || ^5.0.0`");
   // A third-party module, and a folder using an official name, only the owner can replace or rename: news, once a day.
   const news = async () => (await w.db.owner.pool.query("select body->>'text' as text from events.log where workspace_id = $1 and kind = 'notice.owner' and body->>'kind' = 'info' order by position", [w.ws])).rows.map((r) => String(r.text));
   expect(await news()).toEqual([
@@ -201,7 +201,7 @@ test("a refused local module, and one the waiting release would refuse, are the 
   // closes on the next pass.
   await owner("update core.modules set state = 'loaded', why = null where workspace_id = $1 and name = 'library'");
   await refusals();
-  await waiting([{ ...velocity, core: "^3.0.0 || ^4.0.0" }]);
+  await waiting([{ ...velocity, core: "^3.0.0 || ^5.0.0" }]);
   all = await tasks();
   expect(all.map((t) => t.status)).toEqual(["done", "done"]);
   // The same refusal, word for word, coming back after the fix is a new task, not a replay of the closed one.
@@ -209,10 +209,10 @@ test("a refused local module, and one the waiting release would refuse, are the 
   await refusals();
   expect((await tasks()).filter((t) => t.marker.endsWith("refused:library")).map((t) => t.status)).toEqual(["done", "open"]);
   // A range that names the new major at a later minor still misses it: the fix keeps the running major's terms.
-  await waiting([{ name: "later", tier: "local", core: "^2.0.0 || ^4.1.0" }]);
-  expect((await tasks()).find((t) => t.marker.endsWith("next-api:later") && t.status === "open")?.body).toContain("set `core: ^2.0.0 || ^4.0.0`");
+  await waiting([{ name: "later", tier: "local", core: "^3.0.0 || ^5.1.0" }]);
+  expect((await tasks()).find((t) => t.marker.endsWith("next-api:later") && t.status === "open")?.body).toContain("set `core: ^3.0.0 || ^5.0.0`");
   // A range for the major just before the new one still loads there, through its translation: nothing to fix ahead.
-  await waiting([{ name: "previous", tier: "local", core: "^2.0.0 || ^3.0.0" }]);
+  await waiting([{ name: "previous", tier: "local", core: "^3.0.0 || ^4.0.0" }]);
   expect((await tasks()).filter((t) => t.marker.endsWith("next-api:previous"))).toEqual([]);
   // A release within the running major never refuses a module that loads now.
   await waiting([{ name: "minor", tier: "local", core: "^3.1.0" }], { release: "core-2026.12.12", api: "3.0.0" });

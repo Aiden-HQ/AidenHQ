@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { parse } from "yaml";
-import { parseManifest } from "@aidenhq/core-sdk";
+import { parseManifest, withLegacyLocalHeader } from "@aidenhq/core-sdk";
 import { currentManifest, migrate, setCore } from "../../src/modhost/api3/index.ts";
 
 const OLD = `# A module written for module API 2.
@@ -123,4 +123,23 @@ test("a module API 2 manifest reads the same through the loader's translation as
     if (!loaded.ok || !moved.ok) throw new Error(JSON.stringify([loaded, moved]));
     expect({ ...loaded.manifest, core: "" }).toEqual({ ...moved.manifest, core: "" });
   }
+});
+
+test("a sign-in route's https_only: false is dropped as nothing read it, by the codemod and the loader alike; true stays, refused naming it", () => {
+  const signin = (v: boolean) => `protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: demo\ntitle: Demo\ndescription: A demo.\nconnections:\n  vendor:\n    transport:\n      kind: http\n      base: https://api.example.com\n      auth: none\nsignins:\n  - id: vendor\n    label: Vendor\n    connection: vendor\n    missing: Sign in to Vendor.\n    stopped: Vendor stopped.\n    route:\n      named_host: true\n      https_only: ${v}\n`;
+  const off = migrate(signin(false), "^3.0.0").src;
+  expect(off).not.toContain("https_only");
+  const loaded = parseManifest(parse(signin(false)), "local");
+  const moved = parseManifest(parse(off), "local");
+  expect(loaded.ok && moved.ok ? loaded.manifest : loaded).toEqual(moved.ok ? moved.manifest : moved);
+  expect(migrate(signin(true), "^3.0.0").src).toContain("https_only: true");
+  const held = parseManifest(parse(signin(true)), "local");
+  expect(held.ok).toBe(false);
+  if (!held.ok) expect(held.errors.join("\n")).toContain("https_only");
+});
+
+test("a local manifest that names no core range reads as the previous major's, so its old shapes load through the translation", () => {
+  const raw = parse("protocol: 2\nname: demo\ntitle: Demo\ndescription: A demo.\nconnections:\n  vendor:\n    transport:\n      kind: http\n      base: https://api.example.com\n      auth: none\n    tools:\n      read: [list]\n");
+  const r = parseManifest(withLegacyLocalHeader(raw), "local");
+  expect(r.ok && r.manifest.connections?.vendor?.transport).toMatchObject({ auth: { kind: "none" } });
 });
