@@ -32,24 +32,12 @@ The core: Postgres 18 and TypeScript on Bun. A standalone package with its own `
   letters, digits and `-`; official names are reserved, and a local or third-party module using one refuses that name until
   it is renamed. A module's data lives in `mod_<name>` with each `-` written `_` (`mod_code_review`), with no `workspace_id`
   (ADR 0026).
-- `core/modules/<m>/manifest.yaml` is a protocol 2 module. Port a legacy `modules/<m>/module.yaml` (a checkout of the `legacy`
-  branch) with `bun core/scripts/port-module.ts <module> --root <checkout>` (`--all`, `--check`, `--force`): it writes only under `core/modules/<m>/`, keeps a
-  manifest you have edited, and prints every unmapped key, step left for a person (a `TODO(port):` value the loader refuses) and
-  retired key with the file, line and fix. The codemod itself is `core/src/cutover/port-module.ts`: the cutover runs it on every
-  install's own local modules (`core/src/cutover/local-modules.ts`: committed to the instance repository, pinned when they port
-  clean, left off with one task to the Architect when not), so it stays until every install has passed the checkpoint release.
-  Legacy's plain-English schedules become the cron lines legacy ran there (`core/src/cutover/port-schedule.ts`, checkpoint code:
-  the core itself takes cron only).
-  `bun run test:modules` runs it and the completeness gate
-  (`test/gate/modules-complete.test.ts`: every legacy module has a row, ported, owned or retired; `core/modules/defaults.json`
-  is the default bundle).
+- `core/modules/<m>/manifest.yaml` is a protocol 2 module; `core/modules/defaults.json` is the default bundle.
 - `core/modules/<m>/adapter/` is a foreign-runtime adapter: its own package, a member of core's Bun workspace beside `sdk` (one
   `bun.lock`; `bun run test` and `bun run typecheck` in its folder) and its own image, built by the distro's `release-core.yml` from this `core/` directory as the context
   (`docker buildx build --file core/modules/<m>/adapter/Dockerfile core`). The release places it from `release-pins.json`'s `foreign.<m>` (the image key `<m>-adapter`, the transport's service name, the pasted `secrets` mounted
-  from where the board's paste writes them, `secrets/<m>/<name>` in the vault, the `generated` ones flat, and `legacy`: where the legacy install kept the session). The telegram image loads
-  libtdjson in its build (`smoke.cjs`), so a release never ships an adapter that cannot open a session. A cutover carries the legacy session: `src/updater/adapters-plan.ts` is the one plan
-  (dry run and carry): each `legacy.copy` folder into the adapter's `aidenhq_<m>-data` volume, owned by its user, and each `generated` key (TDLib's) into the vault, after legacy's adapter stopped
-  (one client per session); the module's `adapter_env` (`NAME: ${settings.<key>}`, e.g. the chat exclusion lists) reaches the container through the host-apply body's `foreign_env` and the release's `adapter.env` allow-list, and the kernel pushes the current host state to the updater once at start so an enabled adapter is placed with no setting change; the approved chats keep the account the owner's own stored messages name (`adapterAccount`), and a sign-in made at another address saves that address as the connection's setting (`carryAddress`). It depends on `core/sdk` as a workspace package, every write
+  from where the board's paste writes them, `secrets/<m>/<name>` in the vault, the `generated` ones flat). The telegram image loads
+  libtdjson in its build (`smoke.cjs`), so a release never ships an adapter that cannot open a session (one client per session); the module's `adapter_env` (`NAME: ${settings.<key>}`, e.g. the chat exclusion lists) reaches the container through the host-apply body's `foreign_env` and the release's `adapter.env` allow-list, and the kernel pushes the current host state to the updater once at start so an enabled adapter is placed with no setting change; the approved chats keep the account the owner's own stored messages name (`adapterAccount`), and a sign-in made at another address saves that address as the connection's setting (`carryAddress`). It depends on `core/sdk` as a workspace package, every write
   goes through `adapterGuard` ([R:core.adapter-signed-sends]) (`@aidenhq/core-sdk/adapter-serve`: `serveAdapter` owns the bearer, `/healthz`, `/mcp` and shutdown; `registerAdapterTools` the feed, history, status and write tools; `pairing` the sign-in tools), and it holds only its vendor session: secrets arrive as files under
   `SECRETS_DIR`. Telegram (TDLib) is the first; its tests run against a scripted TDLib, never the network.
 - `core/modules/apps-platform/gate/` is the apps gate: its own package and image (like an adapter: `bun run test` and
@@ -108,8 +96,7 @@ The core: Postgres 18 and TypeScript on Bun. A standalone package with its own `
   `/v1/gate/app-request/{new,one,mine}`, `src/apps/app-requests.ts`: one child task per viewer under the app's durable task; the owner's own request is the chief of staff's `app_request_from_owner` tool),
   people roles (`core.app_roles`), `app_run_request` (`AppPort.run`, the launcher's `/runs/<id>/exec`), build records and the people
   tables (`src/people.ts`: the hourly `people` tick proposes a link where every source's open `users` table gives the same email,
-  legacy's rules; `person_identity_decide` settles one; the cutover hands it legacy's `src_meta.person*` rows through
-  `legacy_import.warehouse`). The apps connection opens no tool to apps (`tools.app: []`): an app reads sources through its own login only.
+  legacy's rules; `person_identity_decide` settles one). The apps connection opens no tool to apps (`tools.app: []`): an app reads sources through its own login only.
 - Pull request previews (setting `app_previews`): the apps platform's subscriber (`core/modules/apps-platform/src/previews.ts`) keeps the
   open PRs from the change feed's events and, on each event and its minute tick, asks the kernel to run the newest 3 same-repository PRs
   into each eligible app's deploy branch (a shared app whose `own_repo`/`repo` is in an agents org and in `github_repos`) and to remove the rest. The kernel
@@ -145,7 +132,7 @@ The core: Postgres 18 and TypeScript on Bun. A standalone package with its own `
   `restart` (compose's default `no`; the main service is always `unless-stopped`); each
   takes a fixed address on the app network claimed beside the page-render jobs (`launcher/appnet.ts` `claimAddresses`) and
   every container names every service with `--add-host` (Docker's DNS fails under gVisor). Named volumes are the Docker volumes
-  `<run id>_<key>` (legacy compose's own names, so a cutover keeps them in place), anonymous ones (the file's and the image's
+  `<run id>_<key>` (legacy compose's own names), anonymous ones (the file's and the image's
   `VOLUME`s) the service's own across generations, all removed with the app; a compose volume at `/data` takes the place of a
   stateful app's platform volume. A replacement never takes the replaced main's address. `health.url` naming another service probes that service (`healthService`); status is the generation's (running
   only when every service runs, restarts summed, `services` listed), `app_logs` takes `service` and `tail`.
@@ -201,7 +188,7 @@ The core: Postgres 18 and TypeScript on Bun. A standalone package with its own `
   continuity on the parent or the repo, then load), with the decision as a notice on it; its own chat and standing routine
   tasks stay its own. With no enabled member the task stays on the address, quiet, with a "Blocked: no member of team X can take this task"
   notice, and the requester is told (`tellRequester`); a router-placed task (`core.team_routes`) that never ran and waits on a busy member
-  moves to a free member that scores strictly higher (`rebalance` in `src/work/rebalance.ts`, from the scheduler's due pass). The cutover saves instance.yaml `teams` before the agents, so members keep their open tasks.
+  moves to a free member that scores strictly higher (`rebalance` in `src/work/rebalance.ts`, from the scheduler's due pass).
 - Dispatch rules the loop keeps from the legacy dispatcher (`src/work/decide.ts`, `src/work/tasks.ts`): an agent's comment starts work only for the
   task's own asker or a fleet overseer (the settler, or the lead nobody manages that others report to; `mayStartWork`), any other agent is told once
   whom to ask (a notice), and a task handed to its agent with no description and nothing said on it starts nothing: the owner's gets one "what would
@@ -223,11 +210,10 @@ The core: Postgres 18 and TypeScript on Bun. A standalone package with its own `
   10 minutes, beside the loop and never failing it. Each problem its tables show (an enabled official module refused at load, a connection
   connected under the release before and not after, half an hour in (`core.upgrade_baseline`, kept by every pass; on the first
   release with the check, the last status events), a schedule that should run two hours past its slot, five or more failed or refused
-  runs of one kind in one module (a refusal for changed authority is not one), and on the release a cutover opened, the import
-  report's rows legacy ran differently) is one
+  runs of one kind in one module (a refusal for changed authority is not one)) is one
   `upgrade.problem` event, kept once per fingerprint (`product-bug:upgrade-<kind>-<subject>`) per release in
   `core.upgrade_problems`. Its words are built from a closed vocabulary: official modules, connections, settings and routines
-  by name, an official module's load error with quoted text taken out, and an import row's reason only as a class. An enabled
+  by name, and an official module's load error with quoted text taken out. An enabled
   official module refused at load is filed; a local or third-party one (or one using an official name) is the install's own
   code, so the owner is told (one info notice naming it and its Modules page, where its loader text stays), never filed. A
   local or third-party agent or routine is counted, never named. The github module files it on the repository the release came from
@@ -251,38 +237,14 @@ The core: Postgres 18 and TypeScript on Bun. A standalone package with its own `
   does, at the derived `serviceName`. The kernel is
   never attached to a placed network in compose (that would recreate it mid-push): `joinModuleNetworks` (`src/updater/host.ts`) runs
   `docker network connect --gw-priority -1` (a plain join moves the kernel's default route onto the module's bridge) after every `up` and on each health tick. An official module's services are the release's `foreign.<module>.services` in `release-pins.json`
-  (`src/updater/module-services.ts`: images, vault files, read-only host mounts, loopback ports, volume owners, and what a cutover
-  carries from legacy, `src/updater/services-carry.ts`); `test/updater/module-services.test.ts` keeps them in step with the manifests.
-- A cutover's end and its owed work are state, not chat (`src/cutover/finish.ts`, `effects.ts`, `doubts.ts`): the tail opens a gate task ("The move to the new core is
-  finishing") that the post-good report step (`import --report --post`, run by the held kernel over its control socket) closes, so a task blocks on it with `task_block`
-  instead of polling for "done"; a timed wake or reminder more than the legacy week overdue at import is history and listed in the report, never run; a write that
-  may have been sent before the cutover is held for the owner, then settled from GitHub or the imported tasks by the kernel's hourly pass (`settleDoubts`), and only
-  a doubt no proof settles stays the owner's.
-- The cutover's census (`src/cutover/census.ts` over the map in `src/cutover/map.ts`) refuses only real hazards: a store handed to a module
-  with no `legacy_import`, a value the import cannot map, an undelivered event queue. Legacy data no official module owns (a local or
-  third-party module's folder, a store, table or file the map does not name) is copied untouched into `<data>/legacy-archive/` (local
-  modules under `local-modules/<name>/`) by `import --archive` as root once legacy is stopped (`src/cutover/archive.ts`), kept there,
-  listed in the import report and reported once by the chief of staff; a module's `legacy_import` may read it from there later.
-  What of the warehouse the import cannot carry (a schema neither `src_*` nor `app_*`, a keyless `src_*` table) is dumped whole
-  (custom format) into `legacy-archive/warehouse/` the same way. A legacy `src_*` table with no table of its name in the new core that a
-  module declares in `legacy_import.warehouse` is left by the warehouse copy and handed to that module's import as rows; one of a source a
-  module serves that it does not declare is counted lost, and a declared table missing from its module's own source while that source
-  holds other tables stops the import. A legacy install with no warehouse container and no warehouse volume (its warehouse app declared,
-  never deployed) cuts over too: `checked` records none (a volume left without its container is refused), the importer is passed `--no-warehouse` instead of a URL, both warehouse steps count zero rows with
-  one `warehouse` report row, and a warehouse that appears or goes after `checked` rolls the cutover back. On an install already moved, `aidenhq import --module <m>` runs that import again from a copy of
-  legacy's warehouse (a module whose import reads warehouse tables alone; `reimportModuleWarehouse`). Every import step, and every
-  module's `legacy_import` per kind (the SDK's `LegacyCount`: `read`, `carried` written or matched, `skipped` by reason; `tally()` counts
-  it), accounts for each legacy row it read: verification's `counts` check fails the move on any shortfall, and every skip is a
-  `skipped` row of the report with how many rows it left out. Live data is carried, never archived: the local code host's bare
-  repositories go whole into the kernel's (`carryLocalRepos`), the server manager's state folder into its service's volume.
-  `test/flows/cutover-census.test.ts` checks the map names every store, table and file legacy's official modules and kernel can create.
+  (`src/updater/module-services.ts`: images, vault files, read-only host mounts, loopback ports and volume owners); `test/updater/module-services.test.ts` keeps them in step with the manifests.
 - The vault (`src/modhost/vault.ts`, ADR 0029): every secret is a `core.secrets` row sealed with AES-256-GCM under the install's
   master key (`/var/lib/aidenhq/master.key`, made and shown once by the installer, mounted read-only into the kernel), each row's
   workspace, name and key version bound in. Every row decrypts at open (a wrong key stops the open, never reads as unset); reads
   come from memory and a write is committed in order, with a notification another process's vault reloads the name from. The
   files folder (`/var/lib/aidenhq/secrets`) holds only what containers mount: `aidenhq provision` writes each from the vault before
   every `up` and, with `--prune`, removes the folder's other files the vault holds; a file with no row is taken in at open, after
-  every row has decrypted (the installer's `auth_secret` and model key, a cutover's files); a link is never followed out of the folder. The updater holds no key: it reads and writes a secret through
+  every row has decrypted (the installer's `auth_secret` and model key); a link is never followed out of the folder. The updater holds no key: it reads and writes a secret through
   `aidenhq secret get|put` (`compose run` of the kernel's own definition). An install that had the gocryptfs vault is moved once,
   after its first good update (`tidySecrets`), which first dumps the database with the imported rows. Backup and restore: `docs/operations/restore.md`.
 - The release image and the kernel's lifecycle (phase 7): `Dockerfile` (build context: the repository root; `bun run build:image`) holds the

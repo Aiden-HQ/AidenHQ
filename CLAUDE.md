@@ -28,8 +28,7 @@ module is `core/modules/<m>/`, and its handbooks, skills and prompts live under 
 - `core/`: the product (its layout is in `core/AGENTS.md`).
 - `scripts/`: the repo-wide checks (`lint/`, run by `bun run lint`), `ci-local.ts` (`--fast`: typecheck and lint), `sync-shared.ts`, the
   community PR checks (`community.ts`) and the supply-chain and CI tests (`test/`).
-- `ops/`: `lib/bun.sh` (the pinned Bun), `operator/` (the owner's helper scripts: `ops/operator/README.md`) and
-  `retire-cutover-data.sh` (a one-off cleanup after a host's legacy cutover).
+- `ops/`: `lib/bun.sh` (the pinned Bun) and `operator/` (the owner's helper scripts: `ops/operator/README.md`).
 - `deploy/helm/core/`: the hosted core chart. `.github/`: CI (`workflows/ci.yml`, `ci/`), the release tiers (`workflows/tiers.yml`).
 - `docs/`: see "Docs" below.
 

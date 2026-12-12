@@ -24,8 +24,6 @@ const SERVER_VERSION = 1;
 type Keys = { server: Buffer; data?: Buffer };
 export const MASTER_KEY_FILE = "/var/lib/aidenhq/master.key";
 const CHANNEL = "aidenhq_secrets";
-/** Legacy's vault in transit during a cutover, read as files by the tail stage: never taken in. */
-const STAGED = "cutover-legacy";
 const NAME = /^[A-Za-z0-9_][A-Za-z0-9_./-]*$/;
 
 export type DbVault = Vault & {
@@ -88,7 +86,6 @@ function filesIn(dir: string): [string, string][] {
   const walk = (rel: string) => {
     for (const e of readdirSync(join(dir, rel), { withFileTypes: true })) {
       const name = rel ? `${rel}/${e.name}` : e.name;
-      if (name === STAGED) continue;
       if (e.isDirectory()) walk(name);
       else if (e.isFile() && valid(name)) out.push([name, readFileSync(join(dir, name), "utf8")]);
     }

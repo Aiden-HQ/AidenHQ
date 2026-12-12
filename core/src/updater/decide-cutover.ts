@@ -74,7 +74,7 @@ export type CutoverState = z.infer<typeof CutoverState>;
 // ---- the legacy host's units
 
 /** Every legacy unit the cutover stops at `ingress_stopped`, disables at reopen and deletes at `good`. `@` matches a template's instances. */
-export const LEGACY_UNITS: readonly string[] = [
+const LEGACY_UNITS: readonly string[] = [
   "aidenhq-kernel.service",
   "aidenhq-computers.service",
   // The canary's browser network: the launcher makes one internal network per app_page_canary run (core/launcher/appnet.ts).
@@ -122,7 +122,7 @@ export const LEGACY_UNITS: readonly string[] = [
  * distro's graduation VM (`/usr/local/bin/aidenhq-graduation`, a release-testing host's own unit, not part of the legacy
  * install).
  */
-export const KEPT_UNITS: readonly string[] = [
+const KEPT_UNITS: readonly string[] = [
   // Legacy's vault stays mounted (Docker requires it until reopen) and the new core's has its own name.
   "aidenhq-vault.service",
   "aidenhq-core-vault.service",

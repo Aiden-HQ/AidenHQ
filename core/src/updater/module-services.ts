@@ -69,7 +69,7 @@ type ModuleServices = z.infer<typeof ModuleServices>;
 export const isModuleServices = (raw: unknown): boolean => typeof raw === "object" && raw !== null && "services" in raw;
 
 /** The module's services entry, checked; throws with the release and module named. */
-export function moduleServicesOf(m: CoreManifest, module: string): ModuleServices {
+function moduleServicesOf(m: CoreManifest, module: string): ModuleServices {
   const f = ModuleServices.safeParse(m.foreign[module]);
   if (!f.success) throw new Error(`foreign module ${module} has no valid services in ${m.release}: ${f.error.issues[0]?.path.join(".") ?? ""} ${f.error.issues[0]?.message ?? "unknown shape"}`);
   return f.data;

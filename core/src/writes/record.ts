@@ -114,7 +114,6 @@ const Verdict = z.object({ decision: z.enum(["approve", "escalate", "reject"]), 
 // `signed`: the field signed and the exact signature appended, recorded so the executor checks the text it sends against
 // the signature it was signed with, whatever the template is by then.
 type Signed = { field: string; signature: string };
-export type PreparedWrite = Request;
 type Request = { kind: "request"; call: ToolCall; account: string | undefined; args: unknown; rendered: unknown; digest: string; signed: Signed | null };
 // The rules a write was recorded under; the claim refuses if the tool's rules changed since. A write recorded before
 // tools carried a `rule` (migration 0011) has none, and was made under what every tool then had: 'ai', 0011's default.

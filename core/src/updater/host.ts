@@ -376,9 +376,9 @@ const PACKAGES_RETRY_MS = 60 * 60_000;
 
 /** The old vault's last cutover outcome, for an operator reading the host. */
 const SecretsCutoverState = z.object({ state: z.enum(["running", "complete", "failed", "none"]), detail: z.string(), at: z.number() });
-export type SecretsCutoverState = z.infer<typeof SecretsCutoverState>;
+type SecretsCutoverState = z.infer<typeof SecretsCutoverState>;
 /** Where `tidySecrets` records its outcome. */
-export const secretsCutoverFile = (paths: Pick<Paths, "opt">) => join(paths.opt, "secrets-cutover.json");
+const secretsCutoverFile = (paths: Pick<Paths, "opt">) => join(paths.opt, "secrets-cutover.json");
 const Services = z.object({ services: z.object({ kernel: z.object({ image: z.string(), environment: z.object({ AIDENHQ_RELEASE: z.string() }) }) }) });
 
 /** The Host, plus `installProfiles` (what `up` does first), which the worker-boundary test calls on its own. */

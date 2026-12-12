@@ -3,8 +3,8 @@
 The core's rules for tool policy and delivery, the model request and the agent loop. Read it with [conventions-code.md](conventions-code.md) (rule ids and how to
 cite them) for any change under `core/` that touches them; the other areas are `conventions-core-*.md`.
 
-- **[R:core.parts-opt-in]** The Board, the apps, the cutover and the code part (computers, code sessions, pushes, checks,
-  CI runners) are optional parts, handed to the runtime as values (`parts: { board, apps, cutover, code }`; the loop comes as
+- **[R:core.parts-opt-in]** The Board, the apps and the code part (computers, code sessions, pushes, checks,
+  CI runners) are optional parts, handed to the runtime as values (`parts: { board, apps, code }`; the loop comes as
   `loop`); `core/src/runtime/index.ts` and `core/test/fixture.ts` import them, the sandbox and the loop as types only, so a
   flow's import graph reaches only the parts it boots. Enforced by: dependency-cruiser `parts-opt-in`.
 - **[R:core.policy-one-check]** Every tool call goes through `policy.authorize`, the only caller of `check`, inside the
@@ -26,13 +26,12 @@ cite them) for any change under `core/` that touches them; the other areas are `
 - **[R:core.delivery-unknown]** A write is an intent row under its effect key, then one claim to `sending`, then the vendor
   call. A process that dies after the claim leaves the write `unknown` unless the executor's `status` proves the outcome;
   a claim no run will replay (any origin) is reconciled once it is older than any vendor call, and a retry that is not
-  the claim's own run leaves a recent claim alone. Nothing re-sends, and only the owner resolves `unknown`, bar a doubt a cutover
-  imported that the system of record proves (a pull request or merge on GitHub, a closed task: `core/src/cutover/doubts.ts`). Sending
+  the claim's own run leaves a recent claim alone. Nothing re-sends, and only the owner or the owning module's proof (`hook:status`) resolves `unknown`. Sending
   again is a new write. A write that has not settled outlives retention, with the attempt that resolving it reads. An attempt's write
   never stays in `intent`: a review the task's or the install's spend cap refuses leaves it `refused` with the cap's words, and one
   still in `intent` an hour after its run ended, with no decision, no self-task and no live run of its item, is refused by the
   reconciler (`core/test/flows/writes.test.ts`).
-  Enforced by: `core/test/restart/gate-*.test.ts`, `core/test/flows/amendments.test.ts`, `core/test/flows/cutover-effects.test.ts`.
+  Enforced by: `core/test/restart/gate-*.test.ts`, `core/test/flows/amendments.test.ts`.
 - **[R:core.zdr-one-builder]** One provider-neutral builder, `models` `buildRequest`, makes every model request body,
   for every caller; a provider's `send` only finishes that body for its vendor. The routing every OpenRouter body carries
   is one value, `models` `ZDR_ROUTING` (`{ zdr: true }`): the OpenRouter provider writes it last, and the sandbox gateway,
