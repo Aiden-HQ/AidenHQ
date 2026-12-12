@@ -110,9 +110,14 @@ const refused: { title: string; changes: unknown[]; code: string; files?: Record
   { title: "an executable file in the library", changes: [ADD_SKILL], code: "library_unreadable", files: { "modules/library/manifest.yaml": STALE, "modules/library/run.sh": "x" }, exec: ["modules/library/run.sh"] },
   { title: "a binary file in the library", changes: [ADD_SKILL], code: "library_unreadable", files: { "modules/library/manifest.yaml": STALE, "modules/library/a.bin": Uint8Array.from([0xff, 0xfe, 0x00]) } },
 ];
-for (const row of refused) {
+// A refusal leaves the repository as it was, so the rows that need no files of their own share one rig.
+test("a library change is refused: another agent's list, a skill that is not the library's, a bad skill file, deleting a routine that is not there", async () => {
+  const r = await libraryRig();
+  for (const row of refused.filter((x) => !x.files)) expect([row.title, refusal(await r.change(...row.changes))]).toEqual([row.title, row.code]);
+}, 90_000);
+for (const row of refused.filter((x) => x.files)) {
   test(`a library change is refused: ${row.title}`, async () => {
-    const r = await libraryRig({ ...(row.files ? { files: row.files } : {}), ...(row.exec ? { exec: row.exec } : {}) });
+    const r = await libraryRig({ files: row.files ?? {}, ...(row.exec ? { exec: row.exec } : {}) });
     expect(refusal(await r.change(...row.changes))).toBe(row.code);
   }, 60_000);
 }
