@@ -123,6 +123,9 @@ test("github_label_events says whether the number is a pull request's", async ()
   await maintained();
   serve(g, { timeline: [], issue: issue({ pr: true, labels: [] }) });
   expect(await g.call("github_label_events", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { pull_request: true, events: [] } });
+  // A trusted human's agent-build on a pull request would read its edit time as an issue's: the classification still answers.
+  serve(g, { timeline: [labeled("agent-build", "owner")], issue: issue({ pr: true }), permission: { status: 200, body: { permission: "admin", role_name: "admin" } } });
+  expect(await g.call("github_label_events", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { pull_request: true, events: [] } });
   serve(g, { timeline: [], issue: issue({ labels: [] }) });
   expect(await g.call("github_label_events", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { pull_request: false } });
 });

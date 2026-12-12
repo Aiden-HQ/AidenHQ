@@ -231,10 +231,14 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
   const wantedFixes = f.state === "open" ? wantedAll(s, facts, partial) : [];
   // The Ship-filed fixes asked at this head for any of what is wanted now, all ended with nothing pushed: asked again after a backoff.
   const prefix = markerPrefix(e.repo, n, at);
-  const covering = wantedFixes.length ? (await q("select (extract(epoch from now() - coalesce(ended_at, at)) * 1000)::float8 as ago, kinds && array['ci', 'conflicts'] as counted, kinds && $6::text[] as other from fixes where repo = $1 and number = $2 and head = $3 and generation = $4 and run = 'ended' and marker like 'ship:fix:%' and kinds && $5::text[]", [repo, n, f.head, r.generation, wantedFixes, wantedFixes.filter((k) => k !== "ci" && k !== "conflicts")])).rows : [];
-  const stat = (rows: typeof covering) => (rows.length ? { n: rows.length, agoMs: Math.min(...rows.map((x) => Number(x.ago))) } : null);
+  // Every ended Ship fix at this head, whatever is wanted now: the empty-fix bound counts CI and conflict tasks even when only
+  // one of those is wanted again (CI turned green, then a conflict came); the backoff reads the ones that cover what is wanted.
+  const endedFixes = wantedFixes.length ? (await q("select (extract(epoch from now() - coalesce(ended_at, at)) * 1000)::float8 as ago, kinds && $5::text[] as wanted, kinds && array['ci', 'conflicts'] as counted, kinds && $6::text[] as other from fixes where repo = $1 and number = $2 and head = $3 and generation = $4 and run = 'ended' and marker like 'ship:fix:%'", [repo, n, f.head, r.generation, wantedFixes, wantedFixes.filter((k) => k !== "ci" && k !== "conflicts")])).rows : [];
+  const stat = (rows: typeof endedFixes) => (rows.length ? { n: rows.length, agoMs: Math.min(...rows.map((x) => Number(x.ago))) } : null);
   // `counted`: the ended tasks that held CI or conflict work, which the empty-fix bound counts; `rest`: those that held other work.
-  const fixEnded = covering.length ? { ...stat(covering)!, counted: covering.filter((x) => x.counted === true).length, rest: stat(covering.filter((x) => x.other === true)) } : null;
+  const covering = endedFixes.filter((x) => x.wanted === true);
+  const heldEnded = endedFixes.filter((x) => x.counted === true).length;
+  const fixEnded = covering.length || heldEnded ? { ...(stat(covering) ?? { n: 0, agoMs: Number.MAX_SAFE_INTEGER }), counted: heldEnded, rest: stat(covering.filter((x) => x.other === true)) } : null;
   const asks = (await q("select kind, tries, landed, refused, base_sha, (extract(epoch from now() - at) * 1000)::float8 as age from asks where repo = $1 and number = $2 and head = $3", [repo, n, f.head])).rows;
   const updateAsk = asks.find((a) => a.kind === "update");
   // A fork's review lands once code review began a run at this head (a delivered call whose runs none could start is no review).

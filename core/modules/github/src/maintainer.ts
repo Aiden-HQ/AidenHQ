@@ -220,6 +220,8 @@ export const maintainerReads: Record<string, Read> = {
         return { repo: r.repo, number: a.number, pull_request, events: await labelEvents(gh, r, a.number, { ...(a.label ? { only: a.label } : {}), isPr: async () => pull_request }) };
       } catch (err) {
         if (err instanceof Unreadable) return { repo: r.repo, number: a.number, pull_request, events: [], unreadable: err.message };
+        // A pull request's label history is no issue's (its edit time is read as an issue's and isn't there): the classification is the answer.
+        if (pull_request) return { repo: r.repo, number: a.number, pull_request, events: [] };
         throw err;
       }
     },
