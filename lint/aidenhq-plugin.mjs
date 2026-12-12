@@ -58,6 +58,12 @@ const rules = {
     { selector: "Literal[value=/advisory_xact_lock/i]", message: "Take an advisory lock through its function in core/src/store/locks.ts (add one there, with its place in the lock order), not an inline `pg_advisory_xact_lock` call." },
     { selector: "TemplateElement[value.raw=/advisory_xact_lock/i]", message: "Take an advisory lock through its function in core/src/store/locks.ts (add one there, with its place in the lock order), not an inline `pg_advisory_xact_lock` call." },
   ]),
+  // The kernel finds a module by what it declares, never by its folder name.
+  "no-module-name-lookup": restricted([
+    { selector: "CallExpression[callee.object.property.name='modules'][callee.property.name=/^(get|has)$/] > Literal", message: "Find a module by what it declares (`powers:`, `provides:`, its tier), not by its name ([R:design.generic-core]): a renamed or third-party module then works too." },
+    { selector: "CallExpression[callee.name='moduleSecretName'][arguments.0.type='Literal']", message: "Find a module by what it declares (`powers:`, `provides:`, its tier), not by its name ([R:design.generic-core]): a renamed or third-party module then works too." },
+    { selector: "BinaryExpression[operator=/^[!=]==?$/][left.property.name='name'][left.object.property.name='module'][right.type='Literal']", message: "Find a module by what it declares (`powers:`, `provides:`, its tier), not by its name ([R:design.generic-core]): a renamed or third-party module then works too." },
+  ]),
   // A spread call argument puts every element on the stack: a few hundred thousand rows throw RangeError.
   "no-spread-args": restricted([
     { selector: "CallExpression[callee.property.name='push'] > SpreadElement[argument.type!='ArrayExpression']", message: "Spreading a list into push() overflows the stack on a large list: loop with `for (const x of list) out.push(x)`, or build the array with concat/flatMap." },

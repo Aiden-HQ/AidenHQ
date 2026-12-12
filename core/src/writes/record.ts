@@ -868,7 +868,7 @@ export function createWrites(d: WriteDeps) {
     ws: WorkspaceId,
     id: string,
     // `stale`: a reject that clears a stale or duplicate decision, never the owner's veto.
-    b: { digest: string; decision: "approve" | "reject"; by: Decider; via: "board" | "mcp" | "telegram" | "device" | "channel"; reason?: string; stale?: boolean },
+    b: { digest: string; decision: "approve" | "reject"; by: Decider; via: "board" | "mcp" | "device" | "channel"; reason?: string; stale?: boolean },
   ): Promise<{ id: string; state: "approved" | "rejected" } | Refusal> {
     const user = await ownerOf(tx, ws, b.by);
     if (!user) return refuse("not_owner", "only the owner or the owner's paired device decides");

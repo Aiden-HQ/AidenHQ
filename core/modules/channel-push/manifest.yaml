@@ -48,4 +48,5 @@ connections:
             clip: 2400
     channel:
       send: send_notice
+      order: 30
       silent: false

@@ -1,5 +1,5 @@
 import { availableParallelism, totalmem } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname } from "node:path";
 import { effectKey, startEngine, type Engine } from "../engine/index.ts";
 import type { BoardOpts, BoardPart, OwnerUpdates } from "../board/index.ts";
 import type { AppsPart, AppsStart } from "../apps/index.ts";
@@ -320,7 +320,7 @@ export async function startCore(
     sb && git && host
       ? sb.kit.appCode({
           git,
-          folders: () => [join(host.registry.modules.get("apps-platform")?.dir ?? "/nonexistent", "starter"), ...(host.registry.modules.has("ci") ? [join(host.registry.modules.get("ci")?.dir ?? "/nonexistent", "template")] : [])],
+          folders: () => sb.kit.seedFolders(host.registry.modules.values()),
           head: async (repo) => ((await sb.codeHost.reachable(repo, { fresh: true }).catch(() => false)) ? (await git.fetch(repo)).head : undefined),
           destination: (repo, existing) => sb.kit.repoRefusal(repo, publishScope, { existing: existing === true }),
           validate: (args) => {

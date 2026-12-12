@@ -52,7 +52,7 @@ export default defineModule({ plans: { CONN: { send_notice: (a) => ({ requests: 
 `;
 
 // A channel module of the test's own: one http connection whose notice posts its text to /<name> on the fake.
-function channelModule(root: string, name: string, base: string, silent = false) {
+function channelModule(root: string, name: string, base: string, silent = false, order?: number) {
   const dir = join(root, name);
   mkdirSync(join(dir, "src"), { recursive: true });
   const conn = name.replace(/-/g, "_");
@@ -71,7 +71,7 @@ connections:
     tools: { write: [send_notice] }
     sends:
       send_notice: { none: "notices to the owner's own test channel", verify: { format: json, content: { arg: text, at: /text } } }
-    channel: { send: send_notice, silent: ${silent} }
+    channel: { send: send_notice, silent: ${silent}${order === undefined ? "" : `, order: ${order}`} }
 `,
   );
   writeFileSync(join(dir, "src", "main.ts"), CHANNEL_WORKER.replaceAll("/CONN", `/${name}`).replaceAll("CONN", conn));
@@ -91,8 +91,9 @@ async function boot(o: { http?: boolean; review?: boolean; origin?: string } = {
   const host = `127.0.0.1:${vendor.port}`;
   const root = mkdtempSync(join(tmpdir(), "ahq-notify-"));
   realModules(root, vendor.url, host);
-  for (const m of ["ch-a", "ch-b"]) channelModule(root, m, vendor.url);
-  channelModule(root, "ch-s", vendor.url, true);
+  channelModule(root, "ch-a", vendor.url, false, 2);
+  channelModule(root, "ch-b", vendor.url, false, 1);
+  channelModule(root, "ch-s", vendor.url, true, 3);
   const x = await hostWorld({
     dirs: { official: root },
     livenessMs: 10_000,
@@ -159,6 +160,18 @@ test("notify falls through on failure and stops on unknown", async () => {
   await pass(x);
   expect(paths()).toEqual(["/ch-a", "/ch-b", "/ch-a", "/ch-b", "/ch-s"]);
   expect((await notices(x)).map((r) => r.state)).toEqual(["unknown", "delivered"]);
+});
+
+test("with no channels saved, a notice tries every channel in the order the modules declare", async () => {
+  const { x, v } = await world();
+  await x.db.owner.pool.query("delete from core.settings where workspace_id = $1 and key = 'channels'", [x.ws]);
+  await x.db.owner.pool.query("select pg_notify('core_settings', $1)", [x.ws]);
+  await until("the channels setting is unsaved", async () => x.core.view.get(x.ws, "channels") === undefined);
+  v.state.answer = (r) => (r.path === "/ch-b" ? { status: 403, body: { error: "no" } } : { status: 200, body: {} });
+  await notice(x, { kind: "alert", text: "The build is red." });
+  await pass(x);
+  // ch-b declares 1 and ch-a 2: declared order, not the folder names'.
+  expect(paths()).toEqual(["/ch-b", "/ch-a"]);
 });
 
 test("identical text on two tasks reaches the owner twice", async () => {

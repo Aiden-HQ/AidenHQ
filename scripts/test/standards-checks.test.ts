@@ -66,6 +66,17 @@ test("core code logs through log() and never writes to the console", () => {
   reset();
 });
 
+test("core code finds a module by what it declares, never by its name", () => {
+  const lint = () => run("node_modules/.bin/oxlint", ["--disable-nested-config", "-c", ".oxlintrc.json", "core/src"]);
+  for (const line of ['r.modules.get("apps-platform")', 'r.modules.has("ci")', 'c.module.name !== "github"', 'moduleSecretName("github", "key")']) {
+    put("core/src/a/index.ts", `export const a = ${line};\n`);
+    fails(lint(), /what it declares/);
+  }
+  put("core/src/a/index.ts", 'export const a = r.modules.get(name) ?? r.holder("apps_host");\n');
+  assert.ok(lint().ok);
+  reset();
+});
+
 test("core code takes an advisory lock through store/locks.ts", () => {
   const lint = () => run("node_modules/.bin/oxlint", ["--disable-nested-config", "-c", ".oxlintrc.json", "core/src"]);
   // The planted lines are split so this file holds none itself.

@@ -341,8 +341,9 @@ const Connection = z
     // private (`{ chat_id }`), sent for each `unpaired` event the connection logs (its module limits how often).
     // `by_entry`: a notice into a thread that came in through another of the module's identities sends through that one
     // (`slack:app:<id>`: the agent's own app, the only bot in that DM), named `<connection>.<tool>`: it is a write tool of
-    // the module, and its plan routes to the credential that identity's own account names.
-    channel: z.strictObject({ send: text, silent: z.boolean().optional(), typing: text.optional(), unpaired: text.optional(), by_entry: z.record(text, text).optional() }).optional(),
+    // the module, and its plan routes to the credential that identity's own account names. `order`: its place in the owner's
+    // channel order while the `channels` setting is unsaved (lower first; none last).
+    channel: z.strictObject({ send: text, silent: z.boolean().optional(), typing: text.optional(), unpaired: text.optional(), by_entry: z.record(text, text).optional(), order: z.number().int().min(0).max(1000).optional() }).optional(),
     // A vendor that answers every call with a success status and says in the body whether it acted (Slack's `"ok":
     // true`): a 2xx answer whose body does not match is not proof of delivery, so it is `unknown` unless a `no_effect`
     // entry names it.
@@ -1002,6 +1003,9 @@ export const Manifest = z.strictObject({
   // images); `owner_words`, reading the owner's own comment a tool carries (`owner.words`: a tool that files something in the
   // owner's words); `local_repos`, the local code host's (create repos of org `local`, open and merge their change requests).
   powers: z.array(z.enum(["hub", "apps_host", "owner_words", "local_repos"])).min(1).optional(),
+  // The folder at the module's root a new app's repository is seeded from: the apps platform's (`apps_host`) first, then the
+  // other modules' by name (the ci template).
+  app_seed: z.string().regex(/^[a-z0-9][a-z0-9_-]*$/, "a folder at the module's root").optional(),
   services: z.record(name, Service).optional(),
   // An official adapter's environment from its module's settings (`NAME: ${settings.<key>}`): the host-apply body carries the values and the updater puts them in the adapter's container (a chat exclusion list).
   adapter_env: z.record(z.string().regex(ENV_NAME, "an environment name is letters, digits and _"), z.string().regex(/^\$\{settings\.[A-Za-z0-9_.-]+\}$/, "a single ${settings.<key>}")).optional(),
@@ -1182,7 +1186,7 @@ export function withLegacyLocalHeader(raw: unknown): unknown {
 
 const connections = (m: Manifest) => Object.entries(m.connections ?? {});
 const onConnection = (field: string, holds: (c: Connection) => boolean) => (m: Manifest) => connections(m).flatMap(([c, def]) => (holds(def) ? [`connections.${c}.${field}`] : []));
-const declared = (key: "provides" | "publish_scope" | "adapter_env" | "legacy_import") => (m: Manifest) => (m[key] === undefined ? [] : [key]);
+const declared = (key: "provides" | "publish_scope" | "adapter_env" | "legacy_import" | "app_seed") => (m: Manifest) => (m[key] === undefined ? [] : [key]);
 const reaching = (k: "prompts" | "default_grants") => (m: Manifest) => {
   const entries: { id?: string | undefined; when?: { fields?: Record<string, unknown> | undefined } | undefined }[] = m[k] ?? [];
   return entries.flatMap((e, i) => (e.when?.fields?.module === m.name ? [] : [`${k}.${e.id ?? i}: reaches other modules' agents`]));
@@ -1200,6 +1204,7 @@ export const PRODUCT_ONLY = [
   "provides",
   "publish_scope",
   "powers",
+  "app_seed",
   "adapter_env",
   "legacy_import",
   "checks.<name>.images: true",
@@ -1218,6 +1223,7 @@ const productOnlyUses: Record<(typeof PRODUCT_ONLY)[number], (m: Manifest) => st
   provides: declared("provides"),
   publish_scope: declared("publish_scope"),
   powers: (m) => (m.powers ?? []).map((p) => `powers: ${p}`),
+  app_seed: declared("app_seed"),
   adapter_env: declared("adapter_env"),
   legacy_import: declared("legacy_import"),
   "checks.<name>.images: true": (m) => Object.entries(m.checks ?? {}).flatMap(([id, c]) => (c.images ? [`checks.${id}.images: true`] : [])),

@@ -215,12 +215,12 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
   const mcp = ownerMcp({ store, routes, origin: () => origin, settings, ports: { appSessions: p.appSessions, ...(updates ? { updater: { update: async (_ws, to, _by, manifestSha256) => ({ said: to === "main" ? await updates.updateNow() : await updates.retryRefused(manifestSha256) }) } } : {}), pages: mcpPagesPort(routes, pages, () => origin) } });
   // The apps tools: their text is the apps platform's own files (its folder, wherever the loader found it), the base the instance's main.
   for (const t of appsOwnerTools({
-    dir: () => m.registry.modules.get("apps-platform")?.dir,
+    dir: () => m.registry.holder("apps_host")?.dir,
     ...(p.instanceBase ? { base: p.instanceBase } : {}),
     // Only the apps platform's own `apps` connection: another module that claims the name never gets these calls.
     tool: async (ws, user, c) =>
       ws !== m.registry.ws ? { kind: "refused" as const, code: "not_found", why: "no such workspace" }
-      : m.registry.connection("apps")?.module.name !== "apps-platform" ? { kind: "refused" as const, code: "not_wired", why: "the apps platform is not running" }
+      : m.registry.connection("apps")?.module !== m.registry.holder("apps_host") ? { kind: "refused" as const, code: "not_wired", why: "the apps platform is not running" }
       : c.key ? p.writes.ownerWrite(ws, { connection: "apps", tool: c.tool, args: c.args, user, key: c.key })
       : m.readOwner({ connection: "apps", tool: c.tool, args: c.args }),
   }))
@@ -229,7 +229,7 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
   // `code.propose_module` write. The kits are the library hub's, the local module's files the loaded folder.
   const kit = buildKit({
     kit: (kind, name) => {
-      const dir = m.registry.modules.get("library-hub")?.dir;
+      const dir = m.registry.holder("hub")?.dir;
       const k = KIT_KINDS.find((x) => x === kind);
       const org = p.agentsOrgs?.()[0];
       return dir && k ? kitFiles(dir, k, name, org ? { org } : {}) : { refused: "this instance has no build kits (the library-hub module is off)" };
