@@ -8,8 +8,10 @@ afterEach(forgetPace);
 const waits = (n: number, lane = "a|user", method = "conversations.history") => Array.from({ length: n }, () => slot(lane, method, 1000)).map((s) => s.waitMs);
 
 test("calls of a limited method are spaced to its budget, so a burst waits instead of being refused", () => {
-  // 45 a minute is one slot every 1.33 s; a wait is whole milliseconds (a retry delay the kernel accepts).
-  expect(perFetch(() => waits(4))).toEqual([0, 1334, 2667, 4000]);
+  // A burst of 16 goes at once; after it, 45 a minute is one slot every 1.33 s, and a wait is whole milliseconds (a retry delay the kernel accepts).
+  const got = perFetch(() => waits(20));
+  expect(got.slice(0, 16)).toEqual(Array(16).fill(0));
+  expect(got.slice(16)).toEqual([1334, 2667, 4000, 5334]);
   // A quiet minute later the budget is whole again.
   expect(slot("a|user", "conversations.history", 61_000)).toEqual({ waitMs: 0, refused: false });
 });
@@ -22,17 +24,19 @@ test("each method, credential and account has its own budget; an unlisted method
 
 test("a fetch may wait only so long in all; past it the call is refused without taking a slot, and a call outside a fetch waits less still", () => {
   perFetch(() => {
-    const got = Array.from({ length: 8 }, () => slot("a|user", "conversations.history", 1000));
-    // Waits of 0, 1.3, 2.7 and 4 s add to 8 s; the next 5.3 s would pass the 10 s the fetch may spend.
-    expect(got.map((g) => g.refused)).toEqual([false, false, false, false, true, true, true, true]);
-    expect(got[4]?.waitMs).toBe(5334);
+    const got = Array.from({ length: 24 }, () => slot("a|user", "conversations.history", 1000));
+    // After the burst, waits of 1.3, 2.7, 4 and 5.3 s add to 13.3 s; the 6.7 s after that would pass the 20 s the fetch may spend.
+    const refused = got.findIndex((g) => g.refused);
+    expect(refused).toBe(16 + 4);
+    expect(got.slice(refused).every((g) => g.refused)).toBe(true);
+    expect(got[refused]?.waitMs).toBe(6667);
     // A refused call reserved nothing: asking again gives the same answer, not a longer one.
-    expect(slot("a|user", "conversations.history", 1000)).toEqual(got[4]!);
+    expect(slot("a|user", "conversations.history", 1000)).toEqual(got[refused]!);
   });
-  expect(FETCH_WAIT_MS).toBe(10_000);
+  expect(FETCH_WAIT_MS).toBe(20_000);
   forgetPace();
-  const outside = Array.from({ length: 3 }, () => slot("a|user", "conversations.history", 0)).map((s) => s.refused);
-  expect(outside).toEqual([false, false, true]);
+  const outside = Array.from({ length: 19 }, () => slot("a|user", "conversations.history", 0)).map((s) => s.refused);
+  expect(outside.indexOf(true)).toBe(17);
   expect(slot("a|user", "conversations.history", 0).waitMs).toBeGreaterThan(OTHER_WAIT_MS);
 });
 
