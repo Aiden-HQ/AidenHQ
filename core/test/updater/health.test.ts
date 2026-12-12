@@ -224,7 +224,7 @@ test("a crowded disk is measured for the fleet's read whether or not it is low, 
   expect(w.health.usedBy()).toBeNull();
 });
 
-// The tight sweep is DiskSpaceLow's `for: 15m` over 80% used, or the alert's forecast clause (6 h of falling samples while free is under half); it never touches the reserve prune.
+// The tight sweep is the 15-minute hold over 80% used, or the forecast clause (6 h of falling samples while free is under half); it never touches the reserve prune.
 test.each([
   { name: "a disk over 80% used for 15 minutes", free: [19e9], steps: 1, tight: true },
   { name: "a disk under 80% with no forecast", free: [21e9], steps: 1, tight: false },

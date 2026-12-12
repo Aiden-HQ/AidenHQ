@@ -1,8 +1,7 @@
 # Community pull requests: the CLA check (CONTRIBUTING.md, "For agent contributors"; scripts/community.ts). Plain `pull_request`,
 # GitHub's recommended event for anything that needs no secret or write token: a fork's PR gets a read-only token, and the job
-# only reads the PR body from the event payload. The label and triage comment need a write token, so they live in
-# community-triage.yml (workflow_run), which never checks out PR code. (`pull_request_target` is blocked by GitHub's default
-# event policy for public repos since 2026-12-02: every run of the old version ended startup_failure.)
+# only reads the PR body from the event payload. (`pull_request_target` is blocked by GitHub's default event policy for
+# public repos since 2026-12-02: every run of the old version ended startup_failure.)
 # The cost is tamper resistance: a PR's own copy of this file and script is the one that runs, so a PR could edit its check.
 # Accepted: the check is a reminder to sign, and the maintainer reads every community PR. Always a GitHub-hosted runner.
 name: community
@@ -32,4 +31,4 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24.x
-      - run: node scripts/community.ts cla
+      - run: node scripts/community.ts

@@ -1,24 +1,9 @@
 # Alerts. Prometheus fires them and the monitoring module raises each as the fleet's incident (a critical one also tells the owner once);
 # it closes only once Prometheus, scraping every target and evaluating every group, no longer fires it.
-# Disk is never critical: the kernel's disk sweep tightens itself over 80% and Aiden works the rest. Names are identifiers (the board shows no other).
+# The data disk is the updater's: its own check sweeps, tightens and alerts, so no disk rule is here. Names are identifiers (the board shows no other).
 groups:
   - name: host
     rules:
-      - alert: DiskSpaceLow
-        expr: |
-          (1 - node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs|fuse.*"} / node_filesystem_size_bytes) > 0.80
-          or (predict_linear(node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs|fuse.*"}[6h], 24 * 3600) < 0
-              and node_filesystem_avail_bytes / node_filesystem_size_bytes < 0.5)
-        for: 15m
-        labels: { severity: warning }
-        annotations:
-          summary: "filesystem {{ $labels.mountpoint }} is over 80% full or on course to fill within 24 hours ({{ $value | humanize }}); inspect that mount (du -x), and for the data disk /var/lib/aidenhq fleet_status deploy.disk_used_by says where it goes"
-      - alert: DiskNearlyFull
-        expr: (1 - node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs|fuse.*"} / node_filesystem_size_bytes) > 0.95
-        for: 5m
-        labels: { severity: warning }
-        annotations:
-          summary: "filesystem {{ $labels.mountpoint }} is over 95% full; inspect that mount (du -x), and for the data disk /var/lib/aidenhq fleet_status deploy.disk_used_by says where it goes"
       - alert: MemoryPressure
         expr: |
           node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes < 0.10

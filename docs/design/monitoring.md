@@ -1,6 +1,6 @@
 # Monitoring
 
-The `monitoring` module (`core/modules/monitoring/`) watches the host and the fleet for degradation: disks filling, memory
+The `monitoring` module (`core/modules/monitoring/`) watches the host and the fleet for degradation: memory
 pressure and OOM kills, containers restarting, a systemd unit down, deployed apps starved of CPU. External pings already cover
 "host down"; this covers everything short of it. Every alert opens an incident task for the fleet's operator; only the critical
 ones also tell the owner.
@@ -27,8 +27,7 @@ No secrets or ids in labels.
 
 ## Alerts and routing
 
-Rules are `core/modules/monitoring/prometheus/rules.yml`: `DiskSpaceLow` (over 80%, or on course to fill in 24 h),
-`DiskNearlyFull` (over 95%), `MemoryPressure`, `OomKill`, `HostMetricsStale`, `ContainerRestarting`, `UnitFailed` and
+Rules are `core/modules/monitoring/prometheus/rules.yml`: `MemoryPressure`, `OomKill`, `HostMetricsStale`, `ContainerRestarting`, `UnitFailed` and
 `AppsCpuStarved` (an `app-*` container's own CPU pressure over 20% while the host's is over 15%; host pressure alone never fires
 it). The rules' test is `prometheus/rules.test.yml`. Recording rules `aidenhq:cpu_cores:by_source` split CPU by CI runners,
 computer boxes, apps, builds and the rest.
