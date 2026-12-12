@@ -128,7 +128,8 @@ test("one listener serves many streams", async () => {
 
 test("progress deltas reach only that task's stream", async () => {
   const bus = createStream();
-  const w = await boardWorld({ board: { stream: bus } });
+  // A task's stream sends nothing until a delta or a ping, and the fetch resolves on that first byte: a short ping opens it at once.
+  const w = await boardWorld({ board: { stream: bus, pingMs: 50 } });
   const cookie = await w.cookie();
   const open = async (path: string) => {
     const ac = new AbortController();
