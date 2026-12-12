@@ -508,7 +508,7 @@ export async function search(tx: Tx, ws: WorkspaceId, q: string, o: { limit: num
 
 // The query's own embedding, billed under `embed:q:<request id>` (a retried request never pays twice). Null when no
 // provider embeds, the spend limit refuses, or the call fails: the query then runs on keywords only.
-export async function queryVector(store: Store, p: SearchPorts, ws: WorkspaceId, q: string, requestId: string): Promise<number[] | null> {
+async function queryVector(store: Store, p: SearchPorts, ws: WorkspaceId, q: string, requestId: string): Promise<number[] | null> {
   if (!p.embed || p.ready?.("embed") === false || !q.trim()) return null;
   const text = q.slice(0, 2000);
   const key = `embed:q:${requestId}`;

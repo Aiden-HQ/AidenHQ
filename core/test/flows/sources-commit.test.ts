@@ -2,11 +2,13 @@ import type { Cursor, ParsedSourceDecl } from "@aidenhq/core-sdk";
 import { expect, test } from "bun:test";
 import { read } from "../../src/events/index.ts";
 import type { SourceKey } from "../../src/kinds/index.ts";
-import { commitPage, loadScope, sourceReader, type CommitInput, type Guard } from "../../src/sources/index.ts";
+import { commitPage, loadScope, sourceReader } from "../../src/sources/index.ts";
 import type { Tx } from "../../src/store/index.ts";
 import { MESSAGE, objectOf, sourcesDb, testDecl } from "../fixtures/source-world.ts";
 import { until } from "../until.ts";
 
+type CommitInput = Parameters<typeof commitPage>[3];
+type Guard = Parameters<typeof commitPage>[4];
 const HOUR = 3_600_000;
 const T = new Date("2026-12-01T12:00:00Z");
 const at = (ms: number) => new Date(T.getTime() + ms).toISOString();

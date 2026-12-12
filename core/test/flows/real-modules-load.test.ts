@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { z } from "zod";
 import { coreTools } from "../../src/loop/index.ts";
 import { applies, PromptApplies } from "../../src/kinds/index.ts";
-import { replyFor } from "../../src/conversation/index.ts";
+import { reactTarget } from "../../src/conversation/index.ts";
 import { validateDecl } from "../../src/sources/index.ts";
 import { seedFolders } from "../../src/sandbox/index.ts";
 import { hostWorld, type HostWorld } from "../modhost-world.ts";
@@ -240,13 +240,16 @@ describe("on the real modules' boot", () => {
   test("Slack, Telegram and WhatsApp each name a signed, reviewed reply for their summons", async () => {
     const h = shared();
     expect(await notLoaded(h, ["slack", "telegram", "whatsapp"])).toEqual([]);
-    const cases = [["slack", "slack", "slack:bot", "slack_bot.summon_reply"], ["slack", "slack", "slack:app:A1", "slack_app.summon_reply"], ["telegram", "telegram", "", "telegram_account.telegram_summon_reply"], ["whatsapp", "whatsapp", "", "whatsapp_account.whatsapp_summon_reply"]] as const;
-    for (const [module, source, entry, want] of cases) {
+    // The reply tools each source's summons can take (`reply`, the first try and one per entry point), as the kernel resolves them.
+    const cases = [["slack", "slack", ["slack_user.summon_reply", "slack_bot.summon_reply", "slack_app.summon_reply"]], ["telegram", "telegram", ["telegram_account.telegram_summon_reply"]], ["whatsapp", "whatsapp", ["whatsapp_account.whatsapp_summon_reply"]]] as const;
+    for (const [module, source, want] of cases) {
       const s = h.host.registry.modules.get(module)?.manifest.sources?.[source];
-      const to = s?.summon ? replyFor(s.connection, s.summon, entry || undefined) : undefined;
-      expect(to && `${to.connection}.${to.tool}`).toBe(want);
-      const row = (await h.q("select access, signs from core.tools where workspace_id = $1 and connection = $2 and tool = $3", [h.ws, to?.connection, to?.tool]))[0];
-      expect(row).toEqual({ access: "destructive", signs: "text" });
+      const replies = s?.summon ? [s.summon.reply, ...Object.values(s.summon.reply_by_entry ?? {})].flatMap((r) => (r === undefined ? [] : [reactTarget(s.connection, r)])) : [];
+      expect(replies.map((to) => `${to.connection}.${to.tool}`).sort()).toEqual([...want].sort());
+      for (const to of replies) {
+        const row = (await h.q("select access, signs from core.tools where workspace_id = $1 and connection = $2 and tool = $3", [h.ws, to.connection, to.tool]))[0];
+        expect(row).toEqual({ access: "destructive", signs: "text" });
+      }
     }
   }, 120_000);
 

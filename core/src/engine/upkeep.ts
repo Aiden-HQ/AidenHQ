@@ -6,7 +6,7 @@ import { log } from "../kinds/index.ts";
 const LAG_ALERT_SECONDS = 6 * 3600;
 
 /** Seconds the oldest finished run has outlived the `runs` queue's TTL: 0 when nothing is due, so a cleanup that keeps pace reads 0. */
-export async function cleanupLag(store: Store): Promise<number> {
+async function cleanupLag(store: Store): Promise<number> {
   const { rows } = await store.pool.query(
     `select coalesce(extract(epoch from absurd.current_time() - min(case t.state when 'completed' then r.completed_at when 'failed' then r.failed_at else t.cancelled_at end)
              - (select cleanup_ttl from absurd.queues where queue_name = 'runs')), 0) as behind

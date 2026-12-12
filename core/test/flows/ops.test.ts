@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { z } from "zod";
-import { mountOps, readAgents, startMetrics, type OpsDeps } from "../../src/ops/index.ts";
+import { mountOps, readAgents, startMetrics } from "../../src/ops/index.ts";
 import { AgentId } from "../../src/kinds/index.ts";
 import { closeSignin, setup } from "../signin-world.ts";
 import { until } from "../until.ts";
@@ -31,6 +31,7 @@ function shaped(example: unknown, got: unknown, at = ""): string | undefined {
   return typeof example === typeof got ? undefined : `${at} is a ${typeof got}, the fixture's is a ${typeof example}`;
 }
 
+type OpsDeps = Parameters<typeof mountOps>[1];
 type Updater = NonNullable<OpsDeps["updater"]>;
 const stubUpdater = (calls: string[], o: { hold?: { refused: string } } = {}): Updater => ({
   hold: async (reason) => (calls.push(`hold ${reason}`), o.hold ?? { revision: 7 }),

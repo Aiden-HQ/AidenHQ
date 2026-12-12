@@ -1,7 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { TaskId, type AgentId } from "../../src/kinds/index.ts";
 import { comment, conversationChat, createTask, resumeWait, settleChat, sideChat, startChat, type Conversation } from "../../src/work/index.ts";
-import { TITLE_MAX } from "../../src/text/index.ts";
 import { answer, calls, fnCall, loopWorld, type LoopWorld } from "../loop-world.ts";
 import { until } from "../until.ts";
 
@@ -35,6 +34,8 @@ async function ends(l: LoopWorld, b: { id: string; wait: string }, result: Recor
 const say = (l: LoopWorld, task: TaskId, body: string) => l.tx((x) => comment(x, task, { body, by: l.owner }));
 const replies = async (l: LoopWorld, task: TaskId) => (await l.comments(task)).filter((c) => c.author.kind === "agent" && c.kind === "comment").map((c) => c.body);
 const chatModel = "~z-ai/glm-flash-latest";
+// A task title is cut at 120 characters.
+const TITLE_MAX = 120;
 
 test("two chats with one agent stay separate, and each run answers in its own chat", async () => {
   w = await loopWorld();

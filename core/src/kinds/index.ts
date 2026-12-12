@@ -1,9 +1,9 @@
 import { z } from "zod";
 import { log } from "./log.ts";
 
-export { log, type LogLevel } from "./log.ts";
+export { log } from "./log.ts";
 export { ARMED, CLOSED_TASK, ELIGIBLE_SQL, FAILED, OPEN_TASK, OWED, PARKED, SLOTS, STANDING } from "./sql.ts";
-export { MASK, TRACKED, literalCredential, maskAssignments, maskLog, maskOwnerText, maskValues, maskVendorTokens, secretIn, secretValues } from "./secrets.ts";
+export { MASK, literalCredential, maskAssignments, maskLog, maskOwnerText, maskValues, maskVendorTokens, secretIn, secretValues } from "./secrets.ts";
 
 /**
  * The JSON Schema a tool publishes for its input, generated from its zod type so a union (a discriminated `kind`) lists each

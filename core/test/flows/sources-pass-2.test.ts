@@ -1,9 +1,9 @@
 import { HISTORY_ALL_DAYS } from "@aidenhq/core-sdk";
 import { expect, test } from "bun:test";
 import { type AgentId } from "../../src/kinds/index.ts";
-import { accountLimit, backoff } from "../../src/sources/index.ts";
 import { fleetStatus } from "../../src/work/index.ts";
 import { type FakeVendor } from "../fixtures/fake-source.ts";
+import type { FetchResult } from "@aidenhq/core-sdk";
 import { until } from "../until.ts";
 import type { ToolResult } from "../../src/writes/index.ts";
 import { MIN, HOUR, DAY, type S, run, account, duePassOf } from "../fixtures/sources-pass.ts";
@@ -200,30 +200,82 @@ test("a rate limit never waits on a sibling's scope row", () =>
     }
   }), 30_000);
 
-test("an account's wait: the vendor's Retry-After, else a backoff per limit in a row; one decrease per pause", () => {
-  const now = new Date("2026-12-09T04:00:00Z");
-  const at = (ms: number) => new Date(now.getTime() + ms);
-  const first = accountLimit({ pausedUntil: null, limitedUntil: null, limits: 0, maxPasses: null }, { now, retryAfterMs: undefined, slow: true, running: 30 });
-  expect(first).toEqual({ pausedUntil: at(30_000), limitedUntil: at(30_000), limits: 1, maxPasses: 15 });
-  // Passes already in flight meet the same limit inside the pause: the wait stands, nothing more is halved or counted.
-  expect(accountLimit(first, { now: at(1000), retryAfterMs: undefined, slow: true, running: 29 })).toEqual(first);
-  // One met inside the pause with a longer Retry-After extends the same window: a later answer inside it is still that limit.
-  const longer = accountLimit(first, { now: at(1000), retryAfterMs: 2 * MIN, slow: true, running: 29 });
-  expect(longer).toEqual({ pausedUntil: at(121_000), limitedUntil: at(121_000), limits: 1, maxPasses: 15 });
-  expect(accountLimit(longer, { now: at(60_000), retryAfterMs: undefined, slow: true, running: 20 })).toEqual(longer);
-  // The next limit after the pause doubles the wait and halves again.
-  const second = accountLimit(first, { now: at(40_000), retryAfterMs: undefined, slow: true, running: 15 });
-  expect(second).toEqual({ pausedUntil: at(100_000), limitedUntil: at(100_000), limits: 2, maxPasses: 7 });
-  // The vendor's own wait wins, and a pause asked on a good page neither counts nor narrows, but its end is kept.
-  expect(accountLimit(second, { now: at(200_000), retryAfterMs: 5 * MIN, slow: true, running: 7 })).toEqual({ pausedUntil: at(200_000 + 5 * MIN), limitedUntil: at(200_000 + 5 * MIN), limits: 3, maxPasses: 3 });
-  const polite = accountLimit({ pausedUntil: null, limitedUntil: null, limits: 0, maxPasses: null }, { now, retryAfterMs: 2 * HOUR, slow: false, running: 4 });
-  expect(polite).toEqual({ pausedUntil: at(2 * HOUR), limitedUntil: at(2 * HOUR), limits: 0, maxPasses: null });
-  // A real limit inside a pause asked on a good page is still the first limit: it counts and narrows, and the vendor's
-  // longer window stands rather than being shortened to this limit's backoff.
-  expect(accountLimit(polite, { now: at(1000), retryAfterMs: undefined, slow: true, running: 4 })).toEqual({ pausedUntil: at(2 * HOUR), limitedUntil: at(2 * HOUR), limits: 1, maxPasses: 2 });
-  // A vendor answer shorter than the window already running never shortens it.
-  expect(accountLimit(polite, { now: at(1000), retryAfterMs: 30_000, slow: false, running: 4 })).toEqual(polite);
-});
+test("an account's wait: a backoff per limit in a row, the vendor's Retry-After when it names one, and a pause asked on a good page is not a limit", () =>
+  run({}, async (s, v) => {
+    await s.connect();
+    await s.idle();
+    // How long the account stays paused, from now, within the real time a loaded machine spends between the pass and this read.
+    const paused = async (wantMs: number) => {
+      const wait = new Date((await account(s)).paused_until).getTime() - s.now().getTime();
+      expect(wait).toBeGreaterThan(wantMs / 2);
+      expect(wait).toBeLessThanOrEqual(wantMs);
+    };
+    // No Retry-After: 30 seconds, doubling with each limit in a row.
+    v.script.push(() => ({ rateLimited: {} }));
+    await s.nextPass();
+    expect(await account(s)).toMatchObject({ limits: 1 });
+    await paused(30_000);
+    v.script.push(() => ({ rateLimited: {} }));
+    await s.nextPass();
+    expect(await account(s)).toMatchObject({ limits: 2 });
+    await paused(60_000);
+    // The vendor's own wait wins.
+    v.script.push(() => ({ rateLimited: { retryAfterMs: 5 * MIN } }));
+    await s.nextPass();
+    expect(await account(s)).toMatchObject({ limits: 3 });
+    await paused(5 * MIN);
+    // A pause the vendor asks for on a good page holds the account without counting as a limit.
+    s.w.clock.offsetMs += 6 * MIN;
+    v.script.push(() => ({ page: { items: [], done: true, next: { kind: "time", high: s.now().toISOString() }, retryAfterMs: 2 * HOUR } }));
+    await s.nextPass();
+    await paused(2 * HOUR);
+    expect((await account(s)).limits).toBe(3);
+  }), 30_000);
+
+// Two passes of one account in flight together each meet the vendor's answer (the 12-09 storm: a burst of answers to one limit).
+// The answers are held until both have been asked, so both are in flight whichever commits first.
+const together = (v: FakeVendor, first: FetchResult, second: FetchResult) => {
+  const both = Promise.withResolvers<void>();
+  let asked = 0;
+  const answer = (r: FetchResult) => async () => (++asked === 2 && both.resolve(), await both.promise, r);
+  v.script.push(answer(first), answer(second));
+};
+// The account as it was before any limit: both passes may run at once again.
+const reopen = (s: S) => s.w.q("update core.source_accounts set limits = 0, max_passes = null, paused_until = null, limited_until = null where source = 'test'");
+const togetherPass = async (s: S) => {
+  await Promise.all([s.idle("c1"), s.idle("c2")]);
+  const before = Number((await s.scope("c1")).runs) + Number((await s.scope("c2")).runs);
+  s.w.clock.offsetMs += 2 * MIN;
+  await s.api.due();
+  await until("both passes finished", async () => Number((await s.scope("c1")).runs) + Number((await s.scope("c2")).runs) >= before + 2 && (await s.scope("c1")).live_run === null && (await s.scope("c2")).live_run === null);
+};
+const two = ["c1", "c2"].map((scope) => ({ scope, retire: "keep" as const, requiredBy: ["intake"] }));
+
+test("limits met by passes in flight together are one limit: one decrease, the longest wait stands, and a pause from a good page does not hide a real limit", () =>
+  run({ scopes: two }, async (s, v) => {
+    await s.connect();
+    await Promise.all([s.idle("c1"), s.idle("c2")]);
+    // Two limits at once: counted once, the bound on passes halved once.
+    together(v, { rateLimited: {} }, { rateLimited: {} });
+    await togetherPass(s);
+    expect(await account(s)).toMatchObject({ limits: 1, max_passes: 1 });
+    // A shorter Retry-After met in the same burst never shortens the longer one, whichever answer lands first.
+    s.w.clock.offsetMs += HOUR;
+    await reopen(s);
+    together(v, { rateLimited: { retryAfterMs: 5 * MIN } }, { rateLimited: { retryAfterMs: 30_000 } });
+    await togetherPass(s);
+    const wait = new Date((await account(s)).paused_until).getTime() - s.now().getTime();
+    expect(wait).toBeGreaterThan(2 * MIN);
+    expect(wait).toBeLessThanOrEqual(5 * MIN);
+    // A good page's long pause beside a real limit: the limit still counts, and the vendor's longer window stands.
+    s.w.clock.offsetMs += HOUR;
+    await reopen(s);
+    const polite: FetchResult = { page: { items: [], done: true, next: { kind: "time", high: s.now().toISOString() }, retryAfterMs: 2 * HOUR } };
+    together(v, polite, { rateLimited: {} });
+    await togetherPass(s);
+    expect((await account(s)).limits).toBe(1);
+    expect(new Date((await account(s)).paused_until).getTime() - s.now().getTime()).toBeGreaterThan(HOUR);
+  }), 60_000);
 
 test("a module holding its own scope back (yieldMs) delays that scope only, never the account's others", () =>
   run({ scopes: ["c1", "c2"].map((scope) => ({ scope, retire: "keep" as const, requiredBy: ["intake"] })) }, async (s, v) => {
