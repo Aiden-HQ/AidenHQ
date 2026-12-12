@@ -27,10 +27,12 @@ const Stored = z.object({
   module_door: z.boolean().default(false),
   // Where a front door reaches the gate (app_front), null when none does.
   front: z.object({ address: z.string(), port: z.number() }).nullable().default(null),
+  // The owner's telemetry setting as last applied; the gate reads the journal's record first (telemetry.ts `consent`).
+  telemetry: z.boolean().default(true),
   revision: z.string(),
 });
 type StoredConfig = z.infer<typeof Stored>;
-export const DEFAULTS: StoredConfig = { auto_update: true, timezone: "UTC", deadman_url: null, foreign_enabled: [], foreign_env: {}, module_services: [], module_door: false, front: null, revision: "" };
+export const DEFAULTS: StoredConfig = { auto_update: true, timezone: "UTC", deadman_url: null, foreign_enabled: [], foreign_env: {}, module_services: [], module_door: false, front: null, telemetry: true, revision: "" };
 
 export function configStore(dir: string) {
   const file = join(dir, "config.json");
@@ -244,7 +246,7 @@ export function applyConfig(d: ApplyDeps): (c: Config) => Promise<ConfigResult> 
       // with the last of them when the owner turns them off.
       const door = (c.module_door ?? (hold.size ? false : cur.module_door)) || (cur.module_door && (kept.length > 0 || services.some((s) => hold.has(s.module))));
       const next: HostState = { exposure, enabled, env, services, door, front };
-      const commit = () => d.config.write({ auto_update: bool(c.auto_update, cur.auto_update), timezone: typeof c.timezone === "string" && c.timezone ? c.timezone : cur.timezone, deadman_url: typeof c.deadman_url === "string" && c.deadman_url ? c.deadman_url : null, foreign_enabled: enabled, foreign_env: env, module_services: services, module_door: door, front, revision: c.revision });
+      const commit = () => d.config.write({ auto_update: bool(c.auto_update, cur.auto_update), timezone: typeof c.timezone === "string" && c.timezone ? c.timezone : cur.timezone, deadman_url: typeof c.deadman_url === "string" && c.deadman_url ? c.deadman_url : null, foreign_enabled: enabled, foreign_env: env, module_services: services, module_door: door, front, telemetry: c.telemetry ?? cur.telemetry, revision: c.revision });
       if (sameHost(previous, next)) commit();
       else {
         // A revision that reports failed leaves neither new host state nor new settings.

@@ -23,6 +23,7 @@ import { singleFlight } from "../proc/index.ts";
 import { ownerNotice, ownerUpdates, startUpdates, updaterFor } from "./updates.ts";
 import { upgradeProblems } from "./problems.ts";
 import { deployPort, PRODUCT_REPO } from "./updater-client.ts";
+import { startTelemetry } from "./telemetry.ts";
 import { envVault } from "./links.ts";
 
 type Env = Record<string, string | undefined>;
@@ -308,6 +309,8 @@ export async function runKernel(env: Env): Promise<void> {
     },
     results: () => proofCore().store.tx((tx) => proofResults(tx, ws, release)),
   };
+  // Product telemetry's kernel half, made once the core runs and started once it opens; only beside an updater (which owns the install id and the opt-out).
+  let telemetry: ReturnType<typeof startTelemetry> | undefined;
   const ownerUpdatesNow = () => ownerUpdates({ store: lcStore, ws, incidents: startedCore!.incidents, models, billing: startedCore!.billing, view: startedCore!.view, client: updater! });
   const ownerUpdateEntry = updater
     ? {
@@ -315,6 +318,7 @@ export async function runKernel(env: Env): Promise<void> {
         retryRefused: (manifestSha256?: string) => ownerUpdatesNow().retryRefused(manifestSha256),
         refused: () => ownerUpdatesNow().refused(),
         status: () => ownerUpdatesNow().status(),
+        privacy: () => (telemetry ? telemetry.privacy() : Promise.resolve({ on: false, off_reason: "no_updater" as const, last: null, preview: null })),
       }
     : undefined;
   const core = await startCore(databaseUrl, {
@@ -356,6 +360,7 @@ export async function runKernel(env: Env): Promise<void> {
     modules: { ws, adapter, mints: installApps(github.app, vault), pins: library, ...(env.AIDENHQ_BOARD_ORIGIN?.startsWith("https://") ? { board: env.AIDENHQ_BOARD_ORIGIN } : {}), dirs: { official: env.AIDENHQ_MODULES_DIR ?? new URL("../../modules/", import.meta.url).pathname }, runDir, vault, sandbox: sandbox.sandbox },
   });
   startedCore = core;
+  if (updater) telemetry = startTelemetry({ store: core.store, ws, view: core.view, host: async () => (await updater.state()).telemetry, release, fetch });
   boot.lap("core and modules");
   started = { registry: core.modules?.registry };
   view = core.view;
@@ -445,6 +450,7 @@ export async function runKernel(env: Env): Promise<void> {
       if (host) await resume().catch((err: unknown) => kernelLog("error", "kernel", "re-checking the saved sign-ins failed", err));
       if (stopping) return;
       const added = () => [...(host?.registry.modules.values() ?? [])].flatMap((m) => (m.tier === "official" ? [] : [{ name: m.name, tier: m.tier, core: m.manifest.core }]));
+      telemetry?.start();
       if (updater) updates = startUpdates({ store: core.store, ws, incidents: core.incidents, models, billing: core.billing, view: core.view, settings: core.settings, client: updater, added, ...(problems ? { problems } : {}) });
       // A carried adapter session (Telegram, WhatsApp) starts `needs_connect` and only the adapter knows it is signed in: asked every minute
       // once the core is open, so the first update after a move reconnects it with no owner step. Never overlaps itself.
@@ -480,6 +486,7 @@ export async function runKernel(env: Env): Promise<void> {
     stopping = true;
     clearInterval(attesting);
     updates?.stop();
+    telemetry?.stop();
     canary?.stop();
     proofs?.stop();
     void metrics?.stop();

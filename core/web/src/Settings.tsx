@@ -5,6 +5,7 @@ import { accountApi } from "./kernel-account";
 import { PoweredBy } from "./components";
 import { ModelProviderPage } from "./ModelProvider";
 import { pushApi } from "./kernel-push";
+import { PrivacyPage } from "./Privacy";
 import { PhoneApp } from "./PhoneApp";
 import { TailnetKey } from "./TailnetKey";
 import { QUERIES, channelsQuery, updateQuery } from "./queries";
@@ -149,12 +150,14 @@ function Pane({ cat, settings }: { cat: Category; settings: SettingsHook }) {
     case "updates":
       return (
         <Page title="Updates" sub="Whether new releases install by themselves.">
-          {card("updates", { auto_update: { sub: "New releases install overnight; turn it off to install when you choose.", labels: { on: "On", off: "Off" } }, telemetry: { sub: "Health, update and usage counts under a random install id (plus a polygon.technology owner email); never content or secrets.", labels: { on: "On", off: "Off" } } })}
+          {card("updates", { auto_update: { sub: "New releases install overnight; turn it off to install when you choose.", labels: { on: "On", off: "Off" } } })}
           {owner && <VersionRow />}
           {owner && <RefusedUpdateRow />}
           {history("updates")}
         </Page>
       );
+    case "privacy":
+      return <PrivacyPage settings={settings} />;
     case "access":
       return (
         <Page title="Board access" sub="How this board is reached from outside the server.">

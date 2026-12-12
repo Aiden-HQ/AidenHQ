@@ -120,6 +120,11 @@ export function settingsRoutes(d: BoardDeps): Route[] {
     on("GET /api/settings/updates/status", async (ctx) => {
       return d.ports.updates ? d.ports.updates.status() : null;
     }),
+    // Settings › Privacy: product telemetry's state and the kernel's next batch. An install with no updater sends nothing.
+    on("GET /api/settings/telemetry", async () => {
+      const privacy = d.ports.updates?.privacy;
+      return privacy ? privacy() : { on: false, off_reason: "no_updater" as const, last: null, preview: null };
+    }),
     // Update now: the loop checks at once and takes the newest approved release whatever the hour or the auto_update setting.
     on("POST /api/settings/updates/now", async (ctx) => {
       const port = d.ports.updates;

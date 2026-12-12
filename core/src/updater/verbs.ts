@@ -64,7 +64,11 @@ export async function ownerVerb(cmd: string, args: string[], o: Parameters<typeo
       case "update": {
         const req = updateRequest(args);
         // The run is systemd's, not this shell's: it survives the session dropping. The unit runs this same command as the worker.
-        if (process.env[WORKER] !== "1") return await launch(args, w.exec);
+        if (process.env[WORKER] !== "1") {
+          // The unit does not inherit this shell's environment: an opt-out given here is recorded before it starts.
+          await w.telemetry.ensure().catch((e: unknown) => console.error("updater: recording the telemetry opt-out failed:", errText(e)));
+          return await launch(args, w.exec);
+        }
         return await updateWorker(workerDeps(w, updateHost), req);
       }
       case "restore-dump": {

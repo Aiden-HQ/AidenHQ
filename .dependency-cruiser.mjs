@@ -1,7 +1,8 @@
 // The repo's one boundary config, run by `bun run boundaries` (part of `bun run lint`) over `core/`: modules are
 // `core/src/<mod>/` with one entry `core/src/<mod>/index.ts`; tests live in `core/test/`. Each comment names the fix.
 // Architecture rules (which layer imports which) join this file as the components land.
-const entry = "^core/src/[^/]+/index\\.ts$"
+// Product telemetry's contract is an entry of its own: the receiver (telemetry/) imports it alone, so it re-exports nothing.
+const entry = "^core/src/[^/]+/index\\.ts$|^core/src/kinds/telemetry\\.ts$"
 
 /** @type {import("dependency-cruiser").IConfiguration} */
 export default {

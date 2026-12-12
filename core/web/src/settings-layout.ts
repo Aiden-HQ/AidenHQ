@@ -10,6 +10,7 @@ export const CATEGORIES = [
   { key: "spend", name: "Spend", group: "Agents" },
   { key: "skills", name: "Skills", group: "Agents" },
   { key: "updates", name: "Updates", group: "System" },
+  { key: "privacy", name: "Privacy", group: "System" },
   { key: "access", name: "Board access", group: "System" },
   { key: "audit", name: "Audit log", group: "System" },
 ] as const;
@@ -24,7 +25,8 @@ export const PAGE_SETTINGS = {
   autonomy: ["autonomy"],
   spend: ["spend_day_usd", "spend_month_usd", "task_usd"],
   skills: ["agent_skills_all"],
-  updates: ["auto_update", "telemetry"],
+  updates: ["auto_update"],
+  privacy: ["telemetry"],
   access: ["exposure"],
 } as const satisfies Partial<Record<Category, readonly string[]>>;
 /** The settings kept under a page's collapsed Advanced row. */
