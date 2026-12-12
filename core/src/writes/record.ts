@@ -518,10 +518,10 @@ export function createWrites(d: WriteDeps) {
     const key = (name: string) => effectKey(a.item, name);
 
     // Authorizes the call, then runs a read through the read port or records a write's intent.
-    const first = (name: string, call: ToolCall & { epoch?: string; reuse?: true; pin?: string }) =>
+    const first = (name: string, call: ToolCall & { epoch?: string; reuse?: true; pin?: string; op?: string }) =>
       a.step(name, async (): Promise<First> => {
         const raw = call.epoch === undefined ? undefined : { item: a.item, epoch: call.epoch, call: createHash("sha256").update(canonicalJson({ connection: call.connection, tool: call.tool, args: call.args })).digest("hex") };
-        if (call.reuse && raw && !(await store.tx((tx) => madeBefore(tx, ref.ws, key(name), raw)))) return refuse("not_recorded", "no earlier epoch of this work made this call");
+        if (call.reuse && raw && !(await store.tx((tx) => madeBefore(tx, ref.ws, key(call.op ?? name), raw)))) return refuse("not_recorded", "no earlier epoch of this work made this call");
         const v = await store.tx(async (tx) => (await lockTask(tx, ref.ws, ref.task), d.authorize(tx, ref, call)));
         if (v.kind === "refused") return v;
         if (v.access === "read") {
@@ -539,7 +539,7 @@ export function createWrites(d: WriteDeps) {
           if (now.kind === "refused") return now;
           if (!sameRules(now, v)) return changed();
           const route: Route = d.route && now.access !== "read" ? await d.route(tx, ref.ws, now.access) : v.review === "destructive" ? "review" : "run";
-          const out = await recordOp(tx, ref.ws, { kind: "attempt", ref, authority: now.authority }, key(name), r, { ...v, ...(call.pin ? { pin: call.pin } : {}) }, raw === undefined ? undefined : { ...raw, ...(call.reuse ? { reuse: true as const } : {}) });
+          const out = await recordOp(tx, ref.ws, { kind: "attempt", ref, authority: now.authority }, key(call.op ?? name), r, { ...v, ...(call.pin ? { pin: call.pin } : {}) }, raw === undefined ? undefined : { ...raw, ...(call.reuse ? { reuse: true as const } : {}) });
           return out.kind === "write" ? { ...out, route } : out;
         });
         return rec.kind === "write" ? { ...rec, review: v.review, rule: v.rule, access: v.access, signs: v.signs, ...(v.via ? { via: v.via } : {}) } : rec;

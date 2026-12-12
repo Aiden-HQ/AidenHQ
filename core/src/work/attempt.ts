@@ -477,17 +477,16 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
     // The second leg's account is fixed now, before either leg is reviewed: the one the call names, else the connection's default.
     const pinned = await pin(`${name}:account`, then.connection, named);
     const bind = pinned.startsWith("=") ? { account: pinned.slice(1) } : {};
-    const leg = (step: string, at: { connection: string; tool: string }, o: { account?: string; reuse?: true; pin?: string } = {}) =>
+    const leg = (step: string, at: { connection: string; tool: string }, o: { account?: string; reuse?: true; pin?: string; op?: string } = {}) =>
       raw(step, { ...at, args, via: `${call.connection}.${call.tool}`, ...o, ...(call.detachDecision ? { detachDecision: true } : {}), ...(call.epoch ? { epoch: call.epoch } : {}) });
     // The first leg records the pin, so a resume after the owner's approval sends its second leg as this same account.
-    const first = (step: string, reuse?: true) => leg(step, legOf(route.first), { pin: pinned, ...(reuse ? { reuse } : {}) });
+    const first = (step: string, reuse?: true) => leg(reuse ? `${step}:history` : step, legOf(route.first), { pin: pinned, ...(reuse ? { reuse, op: step } : {}) });
     const second = (step: string, p = pinned) => (p === "none" ? Promise.resolve<ToolResult>({ kind: "refused", code: "no_account", why: `${then.connection} had no account to send as when this call was made` }) : leg(step, then, p.startsWith("=") ? { account: p.slice(1) } : {}));
     const notRecorded = (r: ToolResult) => r.kind === "refused" && r.code === "not_recorded";
     // A box that lost a call's answer makes it again in a later epoch. Its first leg an earlier epoch made answers as it stands (one
     // the vendor proved could not reach goes on to the second leg as that leg pinned it, which finds its own earlier write); else a
     // second leg an earlier epoch sent with no first leg recorded answers. Each lookup comes before any check of the leg today.
-    // A box's calls are not journaled (their write ops are): the lookup and the send of the first leg share one step key, so a
-    // retried request finds whichever of them recorded the write.
+    // The lookup and the send of the first leg record under one key (`op`), so a retried request finds whichever of them recorded the write.
     if (call.epoch) {
       const made = await first(name, true);
       if (!notRecorded(made)) {

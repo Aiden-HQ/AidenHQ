@@ -30,7 +30,8 @@ export type ToolResult = { kind: "ok"; result: unknown } | { kind: "refused"; co
 // `epoch`: the box generation a call came from; a write made again in a later epoch of the same work item is the same operation.
 // `reuse` (with `epoch`): only the write an earlier epoch of the item made for this call answers; with none, `not_recorded` and nothing is recorded.
 // `pin` (a route's first leg): the second leg's account as the call pinned it, recorded with the write.
-export type ToolStep = (name: string, call: (ToolCall & { detachDecision?: boolean; epoch?: string; reuse?: true; pin?: string }) | { resume: WriteId }) => Promise<ToolResult>;
+// `op` (with `epoch`): the step whose key the write is recorded under, when a lookup runs as its own step before that one.
+export type ToolStep = (name: string, call: (ToolCall & { detachDecision?: boolean; epoch?: string; reuse?: true; pin?: string; op?: string }) | { resume: WriteId }) => Promise<ToolResult>;
 export type WaitOn = { kind: "decision"; run: string; wait: string; decision: string } | { kind: "delivery"; run: string; wait: string; write: WriteId };
 // A wait a self-task holds for a write made on another task: no run waits on it.
 type DetachedWait = { kind: "decision"; wait: string; decision: string; write: WriteId };
