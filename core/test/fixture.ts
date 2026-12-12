@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -19,9 +19,8 @@ import { until } from "./until.ts";
 import { fileVault } from "./file-vault.ts";
 
 // Module bundles are keyed by content, so every world of this test process shares one private cache: a module is bundled once
-// per file, not once per world.
+// per file, not once per world. It lives in the run's temporary folder (test/preload.ts), removed with it.
 const BUNDLES = mkdtempSync(join(tmpdir(), "ahq-bundles-"));
-process.on("exit", () => rmSync(BUNDLES, { recursive: true, force: true }));
 
 // An event as a module subscriber receives it.
 export type Delivered = Parameters<NonNullable<ConsumerPorts["subscribers"]>["handle"]>[2][number];
