@@ -86,7 +86,7 @@ function linesOf(root: string, path: string, reviewed: Set<string>, head?: strin
 
 const sha = (t: string) => createHash("sha256").update(t).digest("hex").slice(0, 16);
 
-/** Findings at a real place (an existing file, a line in range). `anchor`: the place an answer is matched by (path and the line's trimmed text, so an edit elsewhere in the file never moves it); `id`: stable from the anchor and how many earlier lines of the file read the same; `alt`: the older id, hash(path, title, anchor line text), for when `id` collides. Any line of a changed file counts, old code as much as new; a finding in an unchanged file (outside `own`, the PR's files the scope keeps) is a nit since GitHub gives it no thread; one in a file the scope leaves out (`left`) is dropped. `lost`: the important ones in the PR's own files with no such place (a line past the end); elsewhere they would be nits. `head`: read files from that commit, not the work tree. */
+/** Findings at a real place (an existing file, a line in range). `anchor`: the place an answer is matched by (path and the line's trimmed text, so an edit elsewhere in the file never moves it); `id`: stable from the anchor and how many earlier lines of the file read the same; `alt`: the older id, hash(path, title, anchor line text), for when `id` collides. Any line of a changed file counts, old code as much as new; a finding in an unchanged file (outside `own`, the PR's files the scope keeps) is a nit since GitHub gives it no thread; one in a file the scope leaves out (`left`) is dropped. `lost`: the important ones with no such place, a file that isn't there or a line past the end of one of the PR's files (past the end of an unchanged file it would be a nit). `head`: read files from that commit, not the work tree. */
 export function place(findings: Cleaned[], root: string, reviewed: Set<string>, own: Set<string> = reviewed, left = new Set<string>(), head?: string | undefined) {
   const out: Placed[] = [];
   let lost = 0;
@@ -102,7 +102,7 @@ export function place(findings: Cleaned[], root: string, reviewed: Set<string>, 
       out.push({ id, anchor: sha(`${f.path}\n(file)`), alt: id, ...rest, line: 1, why: `[on a file this change deletes or makes a link] ${f.why}`, severity });
       continue;
     }
-    if (!lines || f.line > lines.length) { if (f.severity === "important" && own.has(f.path)) lost++; continue; }
+    if (!lines || f.line > lines.length) { if (f.severity === "important" && (!lines || own.has(f.path))) lost++; continue; }
     const severity = f.severity === "important" && !own.has(f.path) ? "nit" : f.severity;
     const text = lines[f.line - 1]!.trim();
     const k = lines.slice(0, f.line - 1).filter((l) => l.trim() === text).length;
