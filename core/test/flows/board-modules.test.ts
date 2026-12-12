@@ -357,6 +357,8 @@ test("a pinned module installs from its sha", async () => {
   expect(fetched()).toEqual([expect.stringMatching(new RegExp(`^${sha}-[0-9a-f]{16}$`))]);
   const reg = await w.reload();
   expect(reg.modules.get("gadget")?.tier).toBe("third-party");
+  // The running host starts it on its own, from the install's event.
+  await until("the host runs gadget", async () => ((await w.call("GET", "/api/modules")).body as { modules: { name: string; running: boolean }[] }).modules.find((m) => m.name === "gadget")?.running === true || undefined);
   expect(await w.call("GET", "/api/modules")).toMatchObject({ body: { modules: [{ name: "gadget", on: true, running: true, tier: "third-party", requires: [], neededBy: [], advisories: [], newer: null }], library: [] } });
 
 
@@ -486,6 +488,10 @@ test("a branch or commit of a marketplace resolves to the commit it names and it
   expect((await resolve({ url, ref: "--upload-pack=x" })).status).toBe(400);
 
   // A name saved and removed earlier keeps its revision: the resolve answers it, and an add based on it lands (one based on 0 conflicts).
+  // A marketplace is pinned at a commit: a branch name is refused and nothing is stored.
+  const named = (sha: string) => w.core.settings.ownerSave(w.ws, w.ownerId, [{ subject: { kind: "marketplace", name: "branchy" }, value: { url, sha }, base: 0 }], "board");
+  expect(await named("main")).toMatchObject({ code: expect.any(String) });
+  expect((await w.q("select 1 from core.marketplaces where workspace_id = $1 and name = 'branchy'", [w.ws])).length).toBe(0);
   const save = (value: { url: string; sha: string } | null, base: number) => w.core.settings.ownerSave(w.ws, w.ownerId, [{ subject: { kind: "marketplace", name: "acme" }, value, base }], "board");
   expect(await save({ url, sha: first }, 0)).toMatchObject({ revision: expect.any(String) });
   expect(await save(null, 1)).toMatchObject({ revision: expect.any(String) });
@@ -704,6 +710,9 @@ test("an agent turning on an installed third-party module waits for the owner, b
   expect((await install(w, "gadget")).status).toBe(200);
   const source: unknown = (await w.row("gadget"))?.source;
   await w.pin("gadget", { on: false, source: (await w.row("gadget"))?.source });
+  // Off, the host has let it go: the owner's decision rests on its row's tier alone.
+  await w.host.converge();
+  expect(w.host.registry.modules.has("gadget")).toBe(false);
 
   const agent = await w.agent("aiden");
   for (const t of ["change_settings", "change_authority"]) await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'core', $3)", [w.ws, agent, t]);
