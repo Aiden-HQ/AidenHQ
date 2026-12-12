@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { CODE, CODING_TOOLS } from "../../sandbox/index.ts";
-import { AgentId, TaskId, Actor, UserId, type Authority, type Refusal } from "../../kinds/index.ts";
+import { AgentId, TaskId, Actor, UserId, type Authority, type Refusal, CLOSED_TASK, OPEN_TASK } from "../../kinds/index.ts";
 
 
 import { assign, comment, ownerGate, questionRoute, subjectOf, block, chatTask, claimOnce, createTask, claimEffect, edit, lockNumbering, merge, onePart, plan, recordEffect, recur, runNow, snooze, tellRequester, askNotice, waitOn, type AskRoute, type W, myChat, ownerWords } from "../../work/index.ts";
@@ -154,7 +154,7 @@ export const TASK_OPS = {
         if (!parent || !parent.owner_held) return refused("owner_task_only", "you join one of the owner's tasks");
         await onePart(w, parent.id, a.agent);
         const { rows } = await w.tx.query(
-          "select number from core.tasks where workspace_id = $1 and parent_id = $2 and assignee_agent_id = $3 order by status in ('done', 'cancelled'), number desc limit 1",
+          `select number from core.tasks where workspace_id = $1 and parent_id = $2 and assignee_agent_id = $3 order by ${CLOSED_TASK()}, number desc limit 1`,
           [ws, parent.id, a.agent],
         );
         if (rows[0]) return { text: `your part is task #${Number(rows[0].number)} (already there)` };
@@ -199,7 +199,7 @@ export const TASK_OPS = {
       (
         await tx.query(
           `select t.number, left(t.title, 120) as title, floor(extract(epoch from ($2::timestamptz - t.updated_at)) / 86400) as idle from core.tasks t
-           where t.workspace_id = $1 and t.stale_at is not null and t.status in ('open', 'waiting_owner')
+           where t.workspace_id = $1 and t.stale_at is not null and ${OPEN_TASK("t")}
              and not exists (select 1 from core.snoozes z where z.workspace_id = t.workspace_id and z.user_id = t.assignee_user_id and z.ref = 'task:' || t.id::text and z.until > $2)
            order by t.number limit ${LIST_MAX}`,
           [ws, e.now()],
@@ -262,7 +262,7 @@ export const TASK_OPS = {
         if (from.schedule_id) return refused("recurring", `task #${from.number} repeats; stop its schedule first`);
         // A coding agent's work (its workspace and branches) doesn't move: an open part held by an agent granted a coding tool.
         const working = await w.tx.query(
-          "select 1 from core.tasks t where t.workspace_id = $1 and t.parent_id = $2 and t.status not in ('done', 'cancelled') and exists (select 1 from core.grants g where g.workspace_id = t.workspace_id and g.agent_id = t.assignee_agent_id and g.connection = $3 and g.tool = any($4::text[]))",
+          `select 1 from core.tasks t where t.workspace_id = $1 and t.parent_id = $2 and ${OPEN_TASK("t")} and exists (select 1 from core.grants g where g.workspace_id = t.workspace_id and g.agent_id = t.assignee_agent_id and g.connection = $3 and g.tool = any($4::text[]))`,
           [ws, from.id, CODE, CODING_TOOLS],
         );
         if (working.rowCount) return refused("agent_work", `an Engineer still works under task #${from.number}: merge the other task into it instead`);
@@ -294,7 +294,7 @@ export const TASK_OPS = {
         await onePart(w, owners.id, AgentId.parse(to));
         // Its part, or (for a team's address) the part one of its members already holds; a new one goes to a member.
         const { rows } = await w.tx.query(
-          `select t.id from core.tasks t where t.workspace_id = $1 and t.parent_id = $2 and t.status not in ('done', 'cancelled')
+          `select t.id from core.tasks t where t.workspace_id = $1 and t.parent_id = $2 and ${OPEN_TASK("t")}
              and (t.assignee_agent_id = $3 or t.assignee_agent_id in (select m.id from core.agents m join core.agents a on a.workspace_id = m.workspace_id and a.id = $3 where m.workspace_id = $1 and m.template = a.key and m.module = a.module))
            order by t.number limit 1`,
           [ws, owners.id, to],

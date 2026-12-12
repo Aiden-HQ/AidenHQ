@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { append } from "../events/index.ts";
-import { AgentId, TaskId, type Actor, type WorkspaceId } from "../kinds/index.ts";
+import { AgentId, TaskId, type Actor, type WorkspaceId, OPEN_TASK } from "../kinds/index.ts";
 import { spawnSettle } from "../conversation/index.ts";
 import { canonicalKey } from "../sources/index.ts";
 import type { Tx } from "../store/index.ts";
@@ -343,7 +343,7 @@ export async function routingTail(ctx: StepCtx): Promise<Counts> {
       // A task finished since the summons was filed takes no follow-up (legacy's `forward` closes the row and hands it back).
       for (const h of held) {
         if (h.state !== "filed" || !h.task) continue;
-        const open = await tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and status in ('open', 'waiting_owner')", [ws, h.task]);
+        const open = await tx.query(`select 1 from core.tasks where workspace_id = $1 and id = $2 and ${OPEN_TASK()}`, [ws, h.task]);
         if (!open.rowCount) {
           await tx.query("update core.summon_claims set state = 'closed' where workspace_id = $1 and id = $2", [ws, h.id]);
           h.state = "closed";
