@@ -6,14 +6,14 @@ import type { GitCache } from "../sandbox/index.ts";
 import type { warehouseReader } from "../sources/index.ts";
 import type { WorkDeps } from "../work/index.ts";
 import { moduleEffectKey, type Writes } from "../writes/index.ts";
-import { appImages, launcherBuilds } from "./app-images.ts";
+import { appImages, joinedPulls, launcherBuilds } from "./app-images.ts";
 import { bindPreviewHostFns } from "./app-previews.ts";
 import { mountAppRequests } from "./app-requests.ts";
 import { bindAppDataHostFns, gateDoor, type AppDoor, type ExportAuthority, type WorkspaceFiles } from "./apps-data.ts";
 import { bindAppHostFns, retireApps, type AppsHost } from "./apps.ts";
 
 export { confinement, Decl as AppDecl, retireApps, runOf, type AppImages } from "./apps.ts";
-export { appImages, BuildFailed, launcherBuilds, type AppImage, type AppSource } from "./app-images.ts";
+export { appImages, BuildFailed, joinedPulls, launcherBuilds, type Pulls, type AppImage, type AppSource } from "./app-images.ts";
 export { CANARY_DISCOVERY, CANARY_SCRIPT } from "./canary.ts";
 export { authorize, checkRead, parseRoute, plainPath, type ApiDecl } from "./app-api.ts";
 export { type AppDoor } from "./apps-data.ts";
@@ -64,10 +64,11 @@ async function bindApps(d: AppsStart, o: NonNullable<AppsStart["apps"]>) {
   const store = g.store;
   const database = String((await store.pool.query("select current_database() as db")).rows[0]?.db);
   const owner = (repo: string) => repo.split("/")[0]?.toLowerCase() ?? "";
+  const pulls = joinedPulls((ref) => o.port.pull(ref));
   const images =
     o.images ??
     (d.build
-      ? appImages({ ws, git: d.build.git, builds: launcherBuilds(d.build.launcher), buildable: (repo) => owner(repo) === "local" || d.build!.orgs().map((x) => x.toLowerCase()).includes(owner(repo)), never: d.build.never })
+      ? appImages({ ws, git: d.build.git, builds: launcherBuilds(d.build.launcher), pulls, buildable: (repo) => owner(repo) === "local" || d.build!.orgs().map((x) => x.toLowerCase()).includes(owner(repo)), never: d.build.never })
       : undefined);
   const moduleWrite: AppsHost["moduleWrite"] = (w) => {
     const writes = d.writes();
@@ -76,7 +77,7 @@ async function bindApps(d: AppsStart, o: NonNullable<AppsStart["apps"]>) {
     return filing;
   };
   const filed: AppsHost["filed"] = async (module, key) => ((await store.pool.query("select 1 from core.writes where workspace_id = $1 and effect_key = $2", [ws, moduleEffectKey(module, key)])).rowCount ?? 0) > 0;
-  const appsHost: AppsHost = { passes: g.passes, identityKeys: async () => identityKeys(g.vault), appUrl: (name: string) => appUrl(g, name), appUrls: () => appUrls(g), boardOrigin: g.signin, setting: g.setting, ...o, ...(images ? { images } : {}), moduleWrite, filed, closed: d.closed, ws, store, vault: g.vault, database };
+  const appsHost: AppsHost = { passes: g.passes, identityKeys: async () => identityKeys(g.vault), appUrl: (name: string) => appUrl(g, name), appUrls: () => appUrls(g), boardOrigin: g.signin, setting: g.setting, ...o, ...(images ? { images } : {}), moduleWrite, filed, closed: d.closed, ws, store, vault: g.vault, database, pulls };
   const bound = bindAppHostFns(host, appsHost);
   bindPreviewHostFns(host, appsHost);
   // A grant revoked before the write withholds the file; one revoked during the launcher call removes it and refuses the

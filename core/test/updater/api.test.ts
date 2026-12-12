@@ -161,6 +161,8 @@ test("status reports the running release, what is available, the last run, the d
   const w = setup();
   await w.store.alert("a1", "told once");
   expect((await w.call("GET", "/status")).body).toMatchObject({ running: PREVIOUS.release, available: null, disk: { free: 100e9, reserve: 15e9 }, alerts: [{ id: "a1", text: "told once" }] });
+  // The last run keeps `phases` numbers only (an older kernel reads it so); what a person saw and each stop sit beside it.
+  expect((await w.call("GET", "/status")).body.last_run).toMatchObject({ phases: expect.any(Object), interruption: {}, stops: [] });
   const checked = (await w.call("POST", "/check")).body;
   expect(checked.available).toMatchObject({ release: TARGET.release, manifest_sha256: SHA });
   expect((await w.call("POST", "/alerts/ack", { ids: ["a1"] })).status).toBe(200);

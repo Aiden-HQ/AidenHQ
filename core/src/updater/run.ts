@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { DRAIN_MS, errText } from "../kinds/index.ts";
 import { closeSync, fsyncSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import { NIGHT_RETRIES, type CoreManifest, type Phase, type Retry, type StepResult, type UpdaterState, compareCore, coreDue, dumpDue, isDev, nightFiling, next, phaseRow, phaseSeconds, preflight, pullOnlyFailure, resumeAction, runningOf, settled } from "./decide.ts";
+import { NIGHT_RETRIES, type CoreManifest, type Phase, type Retry, type StepResult, type UpdaterState, compareCore, coreDue, dumpDue, interruption, isDev, nightFiling, next, phaseRow, phaseSeconds, preflight, pullOnlyFailure, resumeAction, runningOf, settled } from "./decide.ts";
 import { Refused, type ReleaseSource } from "./manifest.ts";
 import { ROUTE_CAUSE, routeOpen } from "./overdue.ts";
 import { Busy, type StateStore, nodeFs, openEpisodes, withLock } from "./state.ts";
@@ -18,12 +18,13 @@ export interface Host {
   drain(timeoutMs: number): Promise<void>;
   /** The running kernel's work in flight (`GET /v1/busy`), bounded by `timeoutMs`; undefined when it cannot be read. */
   busy(timeoutMs: number): Promise<number | undefined>;
-  /** Stop `kernel` and `launcher` (SIGTERM, 30 s grace; a kernel drained first spends only what is left of its DRAIN_MS). */
-  stop(): Promise<void>;
+  /** Stop `kernel` and `launcher` (SIGTERM, 30 s grace; a kernel drained first spends only what is left of its DRAIN_MS). A host that
+   * can read them returns each container's stop time. */
+  stop(): Promise<Stopped[] | void>;
   /** Every database writer stops before a dump a rollback may restore: every service but Postgres and the app boxes, the running
    * apps recorded first (`resumeApps` starts them again); `all` stops every launcher box too, before a restore drops the database
-   * under them. Idempotent. */
-  quiesce(o?: { all?: boolean }): Promise<void>;
+   * under them. Idempotent. Like `stop`, it may return each container's stop time. */
+  quiesce(o?: { all?: boolean }): Promise<Stopped[] | void>;
   /** The apps `quiesce` stopped, started again; the ones that did not start, with Docker's reason. The record stays until all did. */
   resumeApps(): Promise<string[]>;
   /** Postgres accepts connections within the time (false when it does not). */
@@ -65,6 +66,20 @@ export interface Host {
   /** What only a server's updater does (a platform's host has none: the platform updates it, so no night retries a failed update
    * and no Update now exists). */
   server?: ServerSteps;
+  /** Reads of what a person sees, for the run's record only: never a step's outcome. */
+  probes?: Probes;
+}
+
+export type Stopped = { name: string; s: number; code: number };
+
+/** Read from outside the kernel, the way a person meets it. */
+export interface Probes {
+  /** The release the board's `/ready` answers as ready, or null (no answer, held, down). */
+  board(): Promise<string | null>;
+  /** Every app the last `resumeApps` started answers on its health path (any HTTP answer); null when it started none. */
+  apps(): Promise<boolean | null>;
+  /** When the kernel first started an agent attempt at or after `since` (ISO), or null when it has not. */
+  claimed(since: string): Promise<string | null>;
 }
 
 /** A server's own steps: replacing its updater binary and the host's packages before an update, and after one the route check, the old
@@ -100,6 +115,8 @@ const DB_WAIT_MS = 120_000;
 const GATE_MS = 180_000;
 /** How often `draining` reads the kernel's work in flight. */
 const BUSY_POLL_MS = 250;
+/** How often the board and the apps are read for the run's record. */
+const WATCH_MS = 500;
 
 export const archKey = (): "linux-amd64" | "linux-arm64" => (process.arch === "arm64" ? "linux-arm64" : "linux-amd64");
 const images = (m: CoreManifest) => Object.values(m.images);
@@ -143,7 +160,8 @@ async function serverSettle(host: Host, server: ServerSteps, store: StateStore, 
 }
 
 // After mark-good: the writers a dump-bearing run held start again, then a server settles its own (`serverSettle`).
-async function settle(host: Host, store: StateStore, s: UpdaterState): Promise<string | null> {
+async function settle(host: Host, store: StateStore, s: UpdaterState, run: Run): Promise<string | null> {
+  const { rec } = run;
   const r = s.to.release;
   if (s.dumpDue) {
     // The release is open and ready: a module service or an app that will not start is its own problem, raised for the fleet,
@@ -158,7 +176,35 @@ async function settle(host: Host, store: StateStore, s: UpdaterState): Promise<s
   // restart them, such as a failed_forward its repair now fixes) starts once the release answers.
   const failed = await host.resumeApps().catch((e: unknown) => [errText(e)]);
   if (failed.length) await incident(store, s, "app-start", `${r} is installed, but ${failed.length} app${failed.length === 1 ? "" : "s"} stopped for an update did not start again: ${failed.join("; ")}.`);
-  const hop = host.server ? await serverSettle(host, host.server, store, s) : null;
+  // The apps the update stopped are read until they answer, alongside the rest of the settle and never past it.
+  const probes = host.probes;
+  let none = false;
+  const apps =
+    probes && !rec.marks.apps
+      ? watchFor(
+          run,
+          async () => {
+            const r = await probes.apps();
+            none = r === null;
+            return r !== false;
+          },
+          (at) => {
+            if (!none) rec.marks.apps = at;
+          },
+        )
+      : undefined;
+  let hop: string | null;
+  try {
+    hop = host.server ? await serverSettle(host, host.server, store, s) : null;
+  } finally {
+    await apps?.stop();
+  }
+  const since = s.phases?.reopening;
+  if (probes && since && !rec.marks.work) {
+    // ignore: an unreadable claim is left out of the record; it never fails the settle.
+    const at = await probes.claimed(since).catch(() => null);
+    if (at) rec.marks.work = at;
+  }
   // This run settled the release: a failure an earlier attempt raised is over (and an app or module start an earlier attempt could not
   // make, once this run's own starts went through).
   const open = openEpisodes(await store.alerts());
@@ -167,13 +213,63 @@ async function settle(host: Host, store: StateStore, s: UpdaterState): Promise<s
     if (episode === undefined || episode === s.attempt) continue;
     await store.alert(`update:${what}:${episode}:resolved`, `${r} is installed and answering.`, "resolved", { cause: `update:${what}`, episode });
   }
+  // The board's first answer, if the watch's last read came just before it: the notice and the record name the real interruption.
+  if (probes && s.from && !rec.marks.board_back) {
+    const at = run.now().toISOString();
+    // ignore: an unread board leaves the phase-based dark time in the notice.
+    if ((await probes.board().catch(() => null)) === s.to.release && !rec.marks.board_back) rec.marks.board_back = at;
+  }
   // A fresh install (no release was running before) is not an update: it announces nothing here.
-  const dark = phaseSeconds(s, s.phases?.good ?? s.at).dark;
+  const dark = interruption({ ...s, marks: rec.marks }).board ?? phaseSeconds(s, s.phases?.good ?? s.at).dark;
   if (s.from) await store.alert(said(s, "good"), `AidenHQ is updated to ${s.to.release}${dark !== undefined ? ` (the board was down ${dark} s)` : ""}.`, "info");
   return hop;
 }
 
 type Clock = { now: () => Date; sleep: (ms: number) => Promise<void> };
+/** What this process saw of the run, merged into the state at its next write (drive is the only writer). */
+type Seen = { marks: NonNullable<UpdaterState["marks"]>; stops?: Stopped[] };
+/** `phase`: the one drive is on now. */
+type Run = Clock & { rec: Seen; phase: Phase };
+
+// Reads `ok` every WATCH_MS until it holds (then `seen` gets the time of that read) or `stop` is called. A read that throws is a no.
+function watchFor(clock: Clock, ok: () => Promise<boolean>, seen: (at: string) => void): { stop(): Promise<void> } {
+  let on = true;
+  const loop = (async () => {
+    while (on) {
+      const at = clock.now().toISOString();
+      // ignore: a read that fails is a no; the next one asks again.
+      if (await ok().catch(() => false)) return seen(at);
+      if (on) await clock.sleep(WATCH_MS);
+    }
+  })();
+  return { stop: () => ((on = false), loop) };
+}
+
+// The board as a person meets it, from `draining` on: the last read the running release answered, and the first the target
+// answered after it. A force run's release is both, so there an answer counts as the target's only after a miss once the new
+// containers started.
+function watchBoard(probes: Probes, run: Run, s: UpdaterState): { stop(): Promise<void> } {
+  const { rec } = run;
+  let missed = false;
+  return watchFor(
+    run,
+    async () => {
+      const at = run.now().toISOString();
+      // ignore: no answer is what a miss is.
+      const r = await probes.board().catch(() => null);
+      if (r === null) {
+        missed = true;
+        return false;
+      }
+      if (r !== s.from?.release) return r === s.to.release;
+      if (missed && r === s.to.release && RESTARTED.has(run.phase)) return true;
+      rec.marks.board_last = at;
+      missed = false;
+      return false;
+    },
+    (at) => (rec.marks.board_back = at),
+  );
+}
 
 // The kernel finishes its work in flight while the board still serves: it is paused, then the stop follows once nothing runs or
 // the phase's one deadline (its first start, persisted before this step, plus DRAIN_MS) has passed. A resume keeps that deadline
@@ -196,7 +292,7 @@ async function drainKernel(host: Host, s: UpdaterState, clock: Clock): Promise<v
   }
 }
 
-async function step(host: Host, store: StateStore, s: UpdaterState, clock: Clock): Promise<StepResult> {
+async function step(host: Host, store: StateStore, s: UpdaterState, run: Run): Promise<StepResult> {
   // A database that does not answer yet (a boot, a restarting Postgres) is not this step failing: it waits, and if Postgres stays
   // down the phase is kept for the resume loop's next try.
   const dbDown = async () => phaseRow(s.phase)?.needsDb === true && !(await host.dbReady(DB_WAIT_MS));
@@ -235,13 +331,14 @@ async function step(host: Host, store: StateStore, s: UpdaterState, clock: Clock
         }
         break;
       case "draining":
-        await drainKernel(host, s, clock);
+        await drainKernel(host, s, run);
         break;
       // A dump a rollback may restore is taken with every writer stopped, and they stay stopped until the reopen decision.
-      case "stopped":
-        if (s.dumpDue) await host.quiesce();
-        else await host.stop();
+      case "stopped": {
+        const stops = s.dumpDue ? await host.quiesce() : await host.stop();
+        if (stops) run.rec.stops = stops;
         break;
+      }
       case "dumped":
         await host.dump();
         break;
@@ -277,7 +374,7 @@ async function step(host: Host, store: StateStore, s: UpdaterState, clock: Clock
         break;
       }
       case "good":
-        return { ok: true, routeHop: await settle(host, store, s) };
+        return { ok: true, routeHop: await settle(host, store, s, run) };
       // Every writer stopped again (a replay after a kill), and any restore a killed attempt left running has ended, before the
       // database is dropped and restored.
       case "rollback":
@@ -349,26 +446,44 @@ async function tell(host: Host, store: StateStore, s: UpdaterState) {
   return Promise.resolve();
 }
 
+// The phases the target's containers run in.
+const RESTARTED = new Set<Phase>(["started", "prepared", "reopening", "good"]);
+// The phases the board is read through: from the drain to the reopen, on the way forward only.
+const WATCHED = new Set<Phase>(["draining", "stopped", "dumped", "migrated", "started", "prepared", "reopening"]);
+
 async function drive(host: Host, store: StateStore, from: UpdaterState, now: () => Date, sleep: (ms: number) => Promise<void> = Bun.sleep): Promise<UpdaterState> {
   let s = from;
-  for (;;) {
-    const at = now().toISOString();
-    // A phase's first start stays: a resumed or retried phase keeps it, so its time covers the whole wait.
-    s = { ...s, at, phases: s.phases?.[s.phase] ? s.phases : { ...s.phases, [s.phase]: at } };
-    await store.write(s);
-    if (settled(s)) {
-      await keepRetries(store, s, now);
-      await tell(host, store, s);
-      return s;
-    }
-    const r = await step(host, store, s, { now, sleep });
-    // A finish that could not record its alert is left unsettled for the next start, never retried in a loop.
-    if (s.phase === "good" && !r.ok) throw new Error(`finishing ${s.to.release} failed: ${r.why}`);
-    s = next(s, r);
-    if (r.ok && r.restart) {
+  const rec: Seen = { marks: { ...s.marks }, ...(s.stops ? { stops: s.stops } : {}) };
+  const seen = () => ({ ...(Object.keys(rec.marks).length ? { marks: { ...rec.marks } } : {}), ...(rec.stops ? { stops: rec.stops } : {}) });
+  const run: Run = { now, sleep, rec, phase: s.phase };
+  let board: { stop(): Promise<void> } | undefined;
+  try {
+    for (;;) {
+      run.phase = s.phase;
+      if (!board && WATCHED.has(s.phase) && s.from && host.probes && !rec.marks.board_back) board = watchBoard(host.probes, run, s);
+      if (board && !WATCHED.has(s.phase) && s.phase !== "good") await board.stop();
+      const at = now().toISOString();
+      // A phase's first start stays: a resumed or retried phase keeps it, so its time covers the whole wait.
+      s = { ...s, ...seen(), at, phases: s.phases?.[s.phase] ? s.phases : { ...s.phases, [s.phase]: at } };
       await store.write(s);
-      throw new Restart(`the updater replaced itself for ${s.to.release}`);
+      if (settled(s)) {
+        await keepRetries(store, s, now);
+        await tell(host, store, s);
+        return s;
+      }
+      const r = await step(host, store, s, run);
+      // A finish that could not record its alert is left unsettled for the next start, never retried in a loop.
+      if (s.phase === "good" && !r.ok) throw new Error(`finishing ${s.to.release} failed: ${r.why}`);
+      // The board's first answer is part of the run's record, so the watch ends before the settled state is written.
+      if (s.phase === "good") await board?.stop();
+      s = next(s, r);
+      if (r.ok && r.restart) {
+        await store.write({ ...s, ...seen() });
+        throw new Restart(`the updater replaced itself for ${s.to.release}`);
+      }
     }
+  } finally {
+    await board?.stop();
   }
 }
 
