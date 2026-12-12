@@ -138,6 +138,7 @@ test("a green head waits while a fix task works; once it ends, a merge GitHub re
   // The Engineer's run stays at work until the test lets it end (a run that ends with nothing armed would end the fix: task.unarmed).
   const working = Promise.withResolvers<void>();
   const engineer = String((await w.h.q("select id from core.agents where key = 'engineer'"))[0]?.id);
+  release = () => working.resolve();
   w.h.bodies.set(engineer, async () => (await working.promise, {}));
   await feed(w, "pull_request.labeled", { number: 9, label: "ship", actor: "maya", head: HEAD });
   await until("the re-run", async () => (sent(w, /\/actions\/runs\/77\/rerun-failed-jobs$/).length ? true : undefined), 60_000);

@@ -71,8 +71,8 @@ test("a finding reply on a later thread page is found across passes instead of r
   );
   const page = (comment: number, finding: string, first = "") => ({ threads: [{ comment, finding, first, at: "src/a.ts:1", author: "aidenhq-alpha", last: {} }], more: String(comment + 1) });
   await setThreadPages(h, [page(1, ""), page(2, ""), { threads: [{ comment: root, finding: "f1", first: "<!-- aidenhq-review-run: cr-thread -->", at: "src/a.ts:1", author: "aidenhq-alpha", last: {} }] }]);
-  // Each thread page takes 0.4 s: two fit a 6.2 s call's 1.2 s of room (after the 5 s reserve), a third does not.
-  await setThreadSlow(h, 400);
+  // The first two pages answer at once and the third takes 4 s: the first pass (a 6.2 s call, 1.2 s of room after the 5 s reserve) keeps two and cuts the third.
+  await setThreadSlow(h, 4_000, 2);
   const event = {
     position: "910001",
     kind: "pull_request_review_comment.created",

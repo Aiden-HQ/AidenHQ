@@ -102,7 +102,8 @@ test("a PR whose reads outlast the pass is cut, not failed: the PRs behind it ar
   expect(emits(first.value)).toBe(1);
   expect(await dueRow(h, 600)).toEqual({ tries: 0, cuts: 1, due: true });
   // The next pass rounds the PRs behind it first, and the cut PR again: cut twice, it backs off.
-  const second = await due(h, 71_001, deadlineMs);
+  // The continuation has its own budget (3 s of room), so a loaded runner still rounds 601 and 602 before the slow read is cut again.
+  const second = await due(h, 71_001, 8_000);
   if (!("ok" in second)) throw new Error(second.why);
   expect((await h.db.owner.pool.query("select number from mod_ship.due where next_at <= now() order by number")).rows).toEqual([]);
   expect(await dueRow(h, 600)).toEqual({ tries: 0, cuts: 2, due: false });
