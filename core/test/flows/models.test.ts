@@ -857,6 +857,7 @@ test("a stream's failure event is read as a refusal that ran nothing only withou
     ["a typed rate limit", JSON.stringify({ type: "error", error: { type: "rate_limit_error" } }), true],
     ["a 429 that reports usage", fail({ code: 429 }, { input_tokens: 5 }), false],
     ["a 429 that reports a cost", fail({ code: 429 }, { cost: 0.01 }), false],
+    ["a 429 that reports tokens beside a null cost", fail({ code: 429 }, { input_tokens: 12, cost: null }), false],
     ["a timeout", fail({ code: 408 }), false],
     ["a 502", fail({ code: 502 }), false],
     ["a code that is not a status", fail({ code: "rate_limit_exceeded" }), false],

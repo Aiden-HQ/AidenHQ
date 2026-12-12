@@ -1,4 +1,3 @@
-import { z } from "zod";
 import type { ModelErrorKind } from "./types.ts";
 
 /**
@@ -31,11 +30,13 @@ export function retryAfterMs(v: string | null | undefined, now = Date.now()): nu
 /** A status the vendor answers a call it refused, and never ran, with: a 4xx other than a timeout. The one such rule. */
 export const refusalStatus = (status: number): boolean => Number.isInteger(status) && status >= 400 && status <= 499 && status !== 408;
 
-const Spent = z.looseObject({ input_tokens: z.number().optional(), output_tokens: z.number().optional(), cost: z.number().optional() });
-/** Whether a failure event reports work done (tokens or a cost): a failure that does is never a refusal that ran nothing. */
+/** Whether a failure event reports work done (tokens or a cost): a failure that does is never a refusal that ran nothing. Each field is read on its own, so a null or malformed one never hides another. */
 export const spent = (usage: unknown): boolean => {
-  const u = Spent.safeParse(usage);
-  return u.success && ((u.data.input_tokens ?? 0) > 0 || (u.data.output_tokens ?? 0) > 0 || (u.data.cost ?? 0) > 0);
+  if (typeof usage !== "object" || usage === null) return false;
+  return ["input_tokens", "output_tokens", "cost"].some((k) => {
+    const v: unknown = Reflect.get(usage, k);
+    return typeof v === "number" && v > 0;
+  });
 };
 
 /**
