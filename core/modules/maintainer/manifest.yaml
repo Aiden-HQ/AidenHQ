@@ -15,12 +15,12 @@ connections:
     tools:
       read:
         - maintainer_config
-      write:
+        # The owner's page proposes a change to the repos (the Board's Save applies it); no agent is granted it.
         - maintainer_configure
+      write:
         - maintainer_brief_fix
       destructive: []
     sends:
-      maintainer_configure: { none: "proposes a settings change for the owner's Save; nothing leaves the workspace" }
       maintainer_brief_fix: { none: "files an Engineer's task in the workspace; nothing leaves it" }
 migrations: true
 retention:

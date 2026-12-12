@@ -1,5 +1,5 @@
-// Aria's tools on her worker connection `aria`. The owner's page reads (`aria_config`) and proposes (`aria_configure`
-// with no attempt: a typed change the Board shows in its Save bar); an agent's `aria_configure` saves through the
+// Aria's tools on her worker connection `aria`. The owner's page reads (`aria_config`) and proposes (`aria_propose`, a read:
+// a typed change the Board shows in its Save bar); an agent's `aria_configure` saves through the
 // kernel's `settings.save`, which holds it to the settings that name it as their writer. `aria_suggest` keeps the
 // proposal Aria made from the owner's calendar in mod_aria.
 import type { HostApi } from "@aidenhq/core-sdk";
@@ -36,22 +36,22 @@ export const ariaTools = {
     return { settings, defaults: DEFAULTS, problems: problems(settings), timezone: env.timezone, time_format: env.time_format, owner_team_domain: teamDomainOf(env.owner_email) ?? null, suggestion: await suggestion(ctx) };
   },
 
-  aria_configure: async (input: unknown, ctx: HostApi) => {
-    // An agent's call runs in its attempt; the owner's page has none.
-    if (ctx.call.ref) {
-      // Exactly what `hook:args` pinned and review saw: every value whole, each with the revision it was computed from,
-      // so a change made since to any of them refuses the whole save instead of being overwritten or skipped.
-      const changes = isMap(input) && isMap(input.changes) ? input.changes : {};
-      const base = isMap(input) && isMap(input.base) ? input.base : {};
-      const keys = KEYS.filter((k) => k in changes);
-      const saved = await ctx.host("settings.save", { changes: keys.map((k) => ({ key: k, value: changes[k], ...(typeof base[k] === "number" ? { base: base[k] } : {}) })) });
-      return { saved, changes: keys.map((k) => `${k} changed`) };
-    }
+  aria_propose: async (input: unknown, ctx: HostApi) => {
     const { out, invalid, altered } = planChange(input, (await read(ctx)).settings, true);
     const trouble = Object.keys(invalid).length ? { problems: invalid } : {};
     if (altered) return { changes: Object.values(invalid), ...trouble, _aidenhq: { settings_change: [] } };
     if (!out.length) return { changes: ["no changes"], ...trouble, _aidenhq: { settings_change: [] } };
     return { changes: out.map((o) => `${o.key} changed`), ...trouble, _aidenhq: { settings_change: out.map((o) => ({ kind: "setting", ...o })) } };
+  },
+
+  aria_configure: async (input: unknown, ctx: HostApi) => {
+    // Exactly what `hook:args` pinned and review saw: every value whole, each with the revision it was computed from,
+    // so a change made since to any of them refuses the whole save instead of being overwritten or skipped.
+    const changes = isMap(input) && isMap(input.changes) ? input.changes : {};
+    const base = isMap(input) && isMap(input.base) ? input.base : {};
+    const keys = KEYS.filter((k) => k in changes);
+    const saved = await ctx.host("settings.save", { changes: keys.map((k) => ({ key: k, value: changes[k], ...(typeof base[k] === "number" ? { base: base[k] } : {}) })) });
+    return { saved, changes: keys.map((k) => `${k} changed`) };
   },
 
   aria_suggest: async (input: unknown, ctx: HostApi) => {

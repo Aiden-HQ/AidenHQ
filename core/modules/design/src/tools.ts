@@ -89,8 +89,8 @@ export const designTools: Record<string, (input: unknown, ctx: HostApi) => Promi
   },
   design_configure: async (i, ctx) => {
     const a = Inputs.design_configure.parse(i);
-    // The apps are the owner's: their page proposes (no attempt), or an agent doing the owner's own work.
-    if (ctx.call.ref && ctx.call.ref.authority !== "owner") throw new Error("the apps under UI testing are the owner's: they set them on the UI testing page");
+    // The apps are the owner's: their page proposes (it has no attempt).
+    if (ctx.call.ref) throw new Error("the apps under UI testing are the owner's: they set them on the UI testing page");
     // A repo is kept as owner/name, whatever form it was given in (an address that isn't one stays as given and is refused below).
     const apps = a.apps.map((x) => (typeof x.repo === "string" ? { ...x, repo: repoName(x.repo) ?? x.repo } : x));
     const { errors } = readApps({ apps });

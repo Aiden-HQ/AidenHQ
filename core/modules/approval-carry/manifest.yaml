@@ -18,17 +18,15 @@ connections:
         - approval_carry_verify
         # The board page's view: each enabled repository's open pull requests with their verdicts.
         - approval_carry_overview
+        # The owner's page proposes a change to the setting (the Board's Save applies it); no agent is granted it.
+        - approval_carry_configure
       write:
         # Dismisses the approvals the failing check could not carry and asks their reviewers again (enforce mode only).
         - approval_carry_dismiss
-        # The owner's page proposes a change to the setting (the Board's Save applies it); no agent is granted it.
-        - approval_carry_configure
       destructive: []
     sends:
       approval_carry_dismiss:
         none: records a dismissal request in approval-carry's own store; its own subscriber dismisses through the checker App's gated write
-      approval_carry_configure:
-        none: changes approval-carry's own setting in the kernel's settings store; nothing leaves the workspace
 settings:
   # repos: { "<owner/name>": { enabled, mode: observe | enforce, model } }. A newly enabled repo starts in observe: its check is
   # posted under `aidenhq/approval-holds (observe)`, always neutral, and nothing is repaired or dismissed on it. `model` is any model

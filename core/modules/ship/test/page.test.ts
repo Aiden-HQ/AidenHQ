@@ -28,7 +28,7 @@ async function open(): Promise<{ page: Frame; host: Page; proposals: unknown[] }
   const host = await browser!.newPage({ viewport: { width: 1512, height: 982 } });
   const proposals: unknown[] = [];
   await host.exposeFunction("hostCall", (name: string, args: unknown) => {
-    if (name === "ship_configure") proposals.push(args);
+    if (name === "ship_propose") proposals.push(args);
     return name === "ship_config" ? config : name === "ship_status" ? { holds: [] } : { changes: ["changed"] };
   });
   await host.route("http://ship.test/frame", (r) => r.fulfill({ contentType: "text/html", body: assembled() }));

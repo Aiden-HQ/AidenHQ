@@ -1,7 +1,7 @@
 <!doctype html>
 <!-- The Ship page: an MCP Apps view (text/html;profile=mcp-app) the ship connection serves as ui://ship/page.
      Its own parts only: the shared kit (core/src/board/page-kit.css and .js) is inlined where the markers sit.
-     Calls only ship_config and ship_status (reads) and ship_configure, which only proposes: the board files it on the owner's Save.
+     Calls only ship_config and ship_status (reads) and ship_propose, a read that only proposes: the board files it on the owner's Save.
      The page holds one draft for every repo it changes (and the kill switch) and sends it whole as `edits` on each change.
      Layout rules: modules/AGENTS.md "Settings pages". -->
 <html lang="en">
@@ -137,7 +137,7 @@
     const has = Object.keys(pending.repos).length > 0 || pending.paused !== null;
     const args = has ? { edits: { repos: pending.repos, ...(pending.paused === null ? {} : { paused: pending.paused }) } } : {};
     inOrder(async () => {
-      try { const r = await tool("ship_configure", args); if ((r.changes ?? []).length) proposed(r); else say(""); }
+      try { const r = await tool("ship_propose", args); if ((r.changes ?? []).length) proposed(r); else say(""); }
       catch (e) { say(e.message, true); }
     });
   }

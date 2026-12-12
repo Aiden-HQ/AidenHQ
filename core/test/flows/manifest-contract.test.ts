@@ -58,6 +58,27 @@ test("every read tag of every vendor MCP connection is a reading verb or a revie
   expect(bad).toEqual([]);
 });
 
+// A page's settings proposal makes no write: the tool the page calls to propose a change for the Board's Save is read-class
+// (a write would record the owner's write on every edit of the draft); only an agent's own `*_configure` saves, as a write.
+test("every settings proposal a shipped page calls is a read", () => {
+  const bad: string[] = [];
+  let checked = 0;
+  for (const m of readdirSync(MODULES)) {
+    if (!existsSync(join(MODULES, m, "manifest.yaml"))) continue;
+    const manifest = manifestOf(m);
+    for (const page of Object.values(manifest.pages ?? {})) {
+      const conn = manifest.connections?.[page.connection];
+      const tools = conn ? toolsOf(conn) : [];
+      for (const name of page.tools.filter((t) => /_(configure|propose)$/.test(t))) {
+        checked += 1;
+        if (tools.find((t) => t.tool === name)?.access !== "read") bad.push(`${m}.${name}`);
+      }
+    }
+  }
+  expect(checked).toBeGreaterThanOrEqual(6);
+  expect(bad).toEqual([]);
+});
+
 // Legacy read every irreversible send (an email, a Slack message or DM as the owner, a Telegram or WhatsApp message) at Tier 1, the AI
 // reviewer's, with no owner card; only a label or a read mark went unreviewed. The declarations keep that: each send is destructive
 // and its review is `ai` (a `${settings.*}` review resolves to ai or the owner's switch, never to none).

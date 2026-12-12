@@ -1,7 +1,7 @@
 <!doctype html>
 <!-- The Aria page: an MCP Apps view (text/html;profile=mcp-app) the aria connection serves as ui://aria/page.
      Its own parts only: the shared kit (core/src/board/page-kit.css and .js) is inlined where the markers sit.
-     Calls only aria_config and aria_configure; aria_configure only proposes (the board files it on the owner's Save).
+     Calls only aria_config and aria_propose; aria_propose only proposes (the board files it on the owner's Save).
      Layout rules: modules/AGENTS.md "Settings pages". -->
 <html lang="en">
 <head>
@@ -61,7 +61,7 @@
   // Every edit is sent at once (the board numbers them and keeps the newest, and its Save waits for them all), never queued behind an answer.
   function propose() {
     const sent = structuredClone(draft), rev = ++sentRev;
-    tool("aria_configure", { changes: sent }).then(
+    tool("aria_propose", { changes: sent }).then(
       (out) => {
         if (rev !== sentRev) return;
         // A field the tool leaves out is named, never silently dropped: the rest of the draft is still proposed, so the fix is the
