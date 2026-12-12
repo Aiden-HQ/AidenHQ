@@ -3,7 +3,7 @@ import { AgentId, type UserId, type WorkspaceId, CLOSED_TASK, FAILED, OWED } fro
 import type { Facts, Registry } from "../../modhost/index.ts";
 import { COUNTED, isEnvelope } from "../../policy/index.ts";
 import { trialRuns, unarmedSql } from "../../work/index.ts";
-import { validZone } from "../../settings/index.ts";
+import { zoneOr } from "../../schedule/index.ts";
 import type { Tx } from "../../store/index.ts";
 import type { AgentPage, AgentRun, Attention, BehindRow, ChatRow, GrantConnection, RosterAgent, Scorecard, TeammateCard, TeammateRow, Teammates, TeammateTrial } from "../contract.ts";
 import { agentRef, identifier, iso, isoOrNull, Num, revsOf, revsSql, taskRef } from "./common.ts";
@@ -394,7 +394,7 @@ const addDays = (day: string, n: number) => new Date(Date.parse(`${day}T00:00:00
 /** One agent's last 7 days in the owner's zone against the 7 before: tasks done (when their latest `task.done` event
  * landed), cards filed and rejected, failed runs, and its spend. */
 export async function scorecard(tx: Tx, ws: WorkspaceId, agent: AgentId, o: { now: Date; tz: string }): Promise<Scorecard> {
-  await tx.query("select set_config('timezone', $1, true)", [validZone(o.tz) ? o.tz : "UTC"]);
+  await tx.query("select set_config('timezone', $1, true)", [zoneOr(o.tz)]);
   const day = z.object({ today: z.string(), from: z.date() }).parse((await tx.query("select ($1::timestamptz)::date::text as today, (($1::timestamptz)::date - 6)::timestamptz as from", [o.now])).rows[0]);
   const week = addDays(day.today, -6);
   const prior = addDays(day.today, -13);

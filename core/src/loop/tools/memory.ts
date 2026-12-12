@@ -3,6 +3,7 @@ import { dirname, join } from "node:path";
 import { z } from "zod";
 import { forget, note, read as memoryRead, rewrite } from "../../memory/index.ts";
 import { holds } from "../../policy/index.ts";
+import { dayIn } from "../../schedule/index.ts";
 import { error, ok, refOf, stale, type Handlers } from "../core-kit.ts";
 
 // What an agent knows: its memory, its skills and the owner's profile.
@@ -12,7 +13,7 @@ const MEMORY_PAGE = 12_000;
 
 export const MEMORY_HANDLERS = {
   memory_note: async ({ e, a, ws, name, read }, p) => {
-    const day = new Intl.DateTimeFormat("en-CA", { timeZone: e.facts().timezone }).format(e.now());
+    const day = dayIn(e.facts().timezone, e.now());
     const r = await read(async (tx) => {
       if (!(await holds(tx, refOf(a)))) throw stale();
       return note(tx, ws, a.agent, { fact: p.fact, src: p.src, day, ends: p.ends }, { attempt: a.attempt, effectKey: a.effectKey(name), item: a.item, now: e.now() });

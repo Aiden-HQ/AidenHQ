@@ -6,8 +6,8 @@ import type { Registry } from "../../modhost/index.ts";
 import { Bucket, type Assignee, type Board, type Card, type IssueView, type Label, type Lane, type Lineage, type LineageRow, type SpendNow, type WorkCard } from "../contract.ts";
 import { jobOf } from "./agents.ts";
 import { decisionRows } from "./decisions.ts";
-import { validZone } from "../../settings/index.ts";
-import { agentRef, dayIn, identifier, iso, isoOrNull, modelPauseOf, Num, revsOf, revsSql, taskRef, taskRefOf, waitingSql, workdaysBetween } from "./common.ts";
+import { dayIn, zoneOr } from "../../schedule/index.ts";
+import { agentRef, identifier, iso, isoOrNull, modelPauseOf, Num, revsOf, revsSql, taskRef, taskRefOf, waitingSql, workdaysBetween } from "./common.ts";
 
 type TaskFacts = { status: "open" | "waiting_owner" | "done" | "cancelled"; needsOwner: boolean };
 
@@ -189,7 +189,7 @@ const MINE_MAX = 1000;
 const WORK_MAX = 500;
 
 export async function boardRead(tx: Tx, i: BoardIn): Promise<Board> {
-  const tz = validZone(i.tz) ? i.tz : "UTC";
+  const tz = zoneOr(i.tz);
   const today = dayIn(tz, i.now);
   const labels = await labelColors(tx, i.ws);
   const c: Ctx = { today, labels: new Map(labels.map((l) => [l.name, l.color])) };
@@ -352,7 +352,7 @@ const CommentRow = z.object({ id: z.string(), body: z.string(), kind: z.enum(["c
 
 // The task as the drawer shows it. Everything not the owner's own words is marked untrusted.
 export async function issueRead(tx: Tx, i: BoardIn, id: string): Promise<IssueView | undefined> {
-  const tz = validZone(i.tz) ? i.tz : "UTC";
+  const tz = zoneOr(i.tz);
   const labels = await labelColors(tx, i.ws);
   const c: Ctx = { today: dayIn(tz, i.now), labels: new Map(labels.map((l) => [l.name, l.color])) };
   const got = await tx.query(`${cardSql(true)} where t.workspace_id = $1 and t.id = $3`, [i.ws, i.user, id]);

@@ -1,5 +1,4 @@
 import { z } from "zod";
-import { ianaZone } from "../../sdk/src/setting-checks.ts";
 
 export { ARMED, CLOSED_TASK, ELIGIBLE_SQL, FAILED, OPEN_TASK, OWED, PARKED, SLOTS } from "./sql.ts";
 export { MASK, TRACKED, literalCredential, maskAssignments, maskLog, maskOwnerText, maskValues, maskVendorTokens, secretIn, secretValues } from "./secrets.ts";
@@ -199,8 +198,6 @@ export const MarketplacePin = z.strictObject({
   sha: z.string().regex(/^[0-9a-f]{40}$/),
 });
 export type MarketplacePin = z.infer<typeof MarketplacePin>;
-
-export const validZone = ianaZone;
 
 /** A tool's name as a model calls it: `<connection>__<tool>`, 1-64 of a-z, A-Z, 0-9, _ and -. */
 export const TOOL_NAME = /^[a-zA-Z0-9_-]{1,64}$/;
