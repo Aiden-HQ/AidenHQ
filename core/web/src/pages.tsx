@@ -60,6 +60,32 @@ const splitQuery = (h: string): [string, string] => {
   return i < 0 ? [h, ""] : [h.slice(0, i), h.slice(i + 1)];
 };
 
+/**
+ * The addresses this port moved that stored links still carry (a source's reconnect link, a chat link in a message): the path after
+ * `#/` → where it lives now, first match wins; the query rides along. Nothing builds these addresses any more: drop each row at the
+ * next checkpoint. `#/t/`, `#/approvals/` and `#/r/` never move.
+ */
+export const MOVED: { from: RegExp; to: (m: RegExpExecArray) => string }[] = [
+  { from: /^fleet\/library$/, to: () => "agents/library" },
+  { from: /^settings\/connections(\/add)?$/, to: (m) => `connections${m[1] ?? ""}` },
+  { from: /^setup\/([a-z0-9-]{1,63})$/, to: (m) => `connections/setup/${m[1]}` },
+  // A chat link an agent sends (#/c/<task>) opens that task.
+  { from: /^c\/([A-Za-z0-9-]{1,40})$/, to: (m) => `t/${m[1]}` },
+];
+
+/** Where a moved address (the hash after `#/`) lives now, or null when it hasn't moved. */
+export function movedTo(h: string): string | null {
+  const [path, query] = splitQuery(h);
+  for (const row of MOVED) {
+    const m = row.from.exec(path);
+    if (m) {
+      const to = row.to(m);
+      return `${to}${query ? `${to.includes("?") ? "&" : "?"}${query}` : ""}`;
+    }
+  }
+  return null;
+}
+
 type PageRow = Of<typeof C.PageRow>;
 /** What a page draws from: the page's route, and the frame's own state (the board's inventory, the phone, the pages modules serve). */
 type PageCtx = { page: Route; front: boolean; mobile: boolean; name?: string; timezone: string; tasks: TasksState; creating: boolean; created: () => void; pages: PageRow[] };
@@ -320,9 +346,14 @@ export type View = Page["view"];
 /** A page with a place in the nav. */
 export type NavView = Extract<Page, { nav: object }>["view"];
 
-/** The route an address reads as; an address no page claims is Home. */
+/** The route an address reads as; an address no page claims is Home. A moved address is rewritten to where it lives now. */
 export function parseRoute(): Route {
-  const h = hashPath();
+  let h = hashPath();
+  const moved = movedTo(h);
+  if (moved !== null) {
+    history.replaceState(null, "", `#/${moved}`);
+    h = hashPath();
+  }
   const [path, query] = splitQuery(h);
   const params = new URLSearchParams(query);
   for (const row of ROWS) {

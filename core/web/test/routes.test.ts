@@ -1,18 +1,31 @@
-// The addresses the board once moved are retired (an address no page claims is Home), closing
+// Every address this port moved lands on its new door once (App.tsx MOVED), the addresses agents link never move, closing
 // an overlay goes back to the page under it, and the Agents door's sidebar lists the module pages after its own.
 import { describe, expect, it } from "bun:test";
 import { act } from "react";
-import { parseRoute, type Route } from "../src/pages";
+import { MOVED, movedTo, parseRoute, type Route } from "../src/pages";
 import { sidebarOf } from "../src/Shell";
 import { answer, home, key, mountApp, settle } from "./app-fixture";
 
+// [old address, where it lands, the page it opens]
+const CASES: [string, string, Route["kind"]][] = [
+  ["fleet/library?entry=pr-digest", "agents/library?entry=pr-digest", "library"],
+  ["settings/connections", "connections", "connections"],
+  ["settings/connections/add?name=Linear", "connections/add?name=Linear", "connections"],
+  ["setup/google?return=scheduled", "connections/setup/google?return=scheduled", "setup"],
+  ["c/WOR-7", "t/WOR-7", "task"],
+];
+
 describe("routes", () => {
-  it("an address the board once moved is retired: no redirect, Home (or Settings' own list for a settings path)", () => {
-    for (const [old, route] of [["fleet/library?entry=pr-digest", { kind: "home" }], ["setup/google", { kind: "home" }], ["c/WOR-7", { kind: "home" }], ["settings/connections", { kind: "settings", cat: null }]] as const) {
-      location.hash = `#/${old}`;
-      expect({ old, route: parseRoute() }).toEqual({ old, route });
-      expect(location.hash).toBe(`#/${old}`);
+  it("every moved address still linked lands on its new door; a retired one is not rewritten", () => {
+    // Every row of the table is exercised.
+    for (const row of MOVED) expect(CASES.some(([from]) => row.from.test(from.split("?")[0]!))).toBe(true);
+    for (const [from, to, kind] of CASES) {
+      expect(movedTo(from)).toBe(to);
+      location.hash = `#/${from}`;
+      expect(parseRoute().kind).toBe(kind);
+      expect(location.hash).toBe(`#/${to}`);
     }
+    for (const old of ["team/agents", "reviews", "board", "c/?text=hello", "apps/roadmap-keeper"]) expect(movedTo(old)).toBeNull();
   });
 
   it("opens Planning and All by their own addresses", () => {
@@ -98,6 +111,15 @@ describe("the page table reads every address", () => {
     for (const [address, route] of PARSED) {
       location.hash = `#/${address}`;
       expect({ address, route: parseRoute() }).toEqual({ address, route });
+    }
+  });
+
+  it("a moved address parses as the address it moved to", () => {
+    for (const [from, to] of CASES) {
+      location.hash = `#/${to}`;
+      const target = parseRoute();
+      location.hash = `#/${from}`;
+      expect({ from, route: parseRoute() }).toEqual({ from, route: target });
     }
   });
 });
