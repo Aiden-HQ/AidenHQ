@@ -115,6 +115,7 @@ test("a plan run's reported cost is billed, and a login Claude Code refused need
   await until("the claude connection to need a reconnect", async () => (await x.q("select status from core.connections where workspace_id = $1 and name = 'claude'", [x.ws]))[0]?.status === "needs_connect" || undefined, 10_000);
   const spent = await x.q("select status, cost_usd::float8 as cost, model from core.spend where parent_id = $1", [row.envelope]);
   expect(spent).toEqual([{ status: "settled", cost: 0.42, model: "sonnet" }]);
+  expect((await x.q("select run_state->'paused' as paused from core.sandboxes where id = $1", [row.id]))[0]?.paused).toMatchObject({ kind: "auth" });
 });
 
 test("a plan run that failed for another reason leaves the login alone", async () => {
@@ -153,6 +154,8 @@ test("a box can't bill a plan run past its budget", async () => {
   results.set(row.id, failed("You've hit your session limit", 900));
   await until("the run billed", async () => (await x.q("select cost_usd::float8 as cost from core.spend where parent_id = $1", [row.envelope]))[0], 30_000);
   expect((await x.q("select cost_usd::float8 as cost from core.spend where parent_id = $1", [row.envelope])).map((s) => s.cost)).toEqual([5]);
+  // The kernel reads the plan's limit as the pause the run waits out.
+  expect((await x.q("select run_state->'paused' as paused from core.sandboxes where id = $1", [row.id]))[0]?.paused).toMatchObject({ kind: "quota", message: "You've hit your session limit" });
 });
 
 test("a task holding code from outside its repositories never gets a box with the plan login", async () => {

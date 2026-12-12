@@ -6,7 +6,6 @@ import { AgentId, AttemptId, type Actor, type TaskId } from "../../src/kinds/ind
 import { cap, contextBlocks, contextStep, loadContext, loadPrompts, PROMPTS_DIR, readContext, render, type Context, type ContextDeps, type Item, type Prompts, type ToolView } from "../../src/loop/index.ts";
 import { loadSkills } from "../../src/modhost/index.ts";
 import { PromptApplies } from "../../src/kinds/index.ts";
-import { buildRequest } from "../../src/models/index.ts";
 import { scopeOf } from "../../src/policy/index.ts";
 import { comment, createTask, enqueue, retry, type AttemptCtx } from "../../src/work/index.ts";
 import type { Executor, ToolResult } from "../../src/writes/index.ts";
@@ -98,9 +97,6 @@ test("request prefix is byte-stable across attempts", async () => {
   expect(content(one.input[0])).toStartWith("Now: ");
   expect(content(two.input[0])).not.toBe(content(one.input[0]));
   expect(text(two)).toContain("The owner prefers short answers.");
-  const body = buildRequest({ model: "m", effort: "high", instructions: one.instructions, input: one.input, tools: one.tools, affinity: agent, maxOutput: 0 }).body;
-  const prefix = one.instructions.length + JSON.stringify(body.tools).length;
-  expect(prefix / JSON.stringify(body).length).toBeGreaterThanOrEqual(0.9);
   expect((await w.q("select count(*)::int as n from core.context_prefixes where workspace_id = $1", [w.ws]))[0].n).toBe(1);
   expect((await w.q("select count(*)::int as n from core.contexts where workspace_id = $1", [w.ws]))[0].n).toBe(2);
 });

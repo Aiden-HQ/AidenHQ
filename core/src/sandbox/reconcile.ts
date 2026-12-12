@@ -695,7 +695,7 @@ async function contextTar(skills: string[], dirOf: (id: string) => string | unde
 }
 
 /** Claude Code's own error for a plan limit or a lost sign-in (models' `claudeErrorKind`), as the pause its agent run waits out. */
-export function planPause(error: string, resetAt?: string): Pause | undefined {
+function planPause(error: string, resetAt?: string): Pause | undefined {
   const kind = claudeErrorKind(error);
   return kind === "quota" || kind === "auth" ? { kind, message: error.slice(0, 300), ...(kind === "quota" && resetAt ? { resetAt } : {}) } : undefined;
 }

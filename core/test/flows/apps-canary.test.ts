@@ -2,11 +2,14 @@ import { expect, test } from "bun:test";
 import { join } from "node:path";
 import { GATE_HEADER, gateSecret } from "../../src/modhost/index.ts";
 import { appsPart } from "../../src/apps/index.ts";
-import type { JobOutcome, JobPort, JobRun } from "../../src/sandbox/index.ts";
+import type { JobPort } from "../../src/sandbox/index.ts";
 import { until } from "../until.ts";
 import { fixtures, hostWorld } from "../modhost-world.ts";
 import { eventsBase, sharedWorld } from "../shared-world.ts";
 import { appsImages, appsOfficial, appsPort } from "../apps-world.ts";
+
+type JobRun = Parameters<JobPort["run"]>[0];
+type JobOutcome = Awaited<ReturnType<JobPort["run"]>>;
 
 // app_page_canary: the kernel mints a test-user session for the calling
 // agent's own open task, runs its own renderer on the canary's network with the one-time handoff code only in the job's
@@ -126,6 +129,16 @@ test("a canary signs in for its own task, submits through the page, proves the s
   const run = w.fake.runs[0];
   // The kernel's own renderer, on the canary's own network; the code and state are only in the job's input.
   expect(run).toMatchObject({ image: IMAGE, network: { canary: "site" }, command: ["node", "-e", expect.stringContaining("--host-resolver-rules=MAP *.canary.localhost")] });
+  // The renderer is built by string concatenation, so only running it shows a stray quote: it must parse, and it submits nothing
+  // before a feedback field and a submit control are found.
+  const script = String(run?.command[2]);
+  expect(() => new Function(script)).not.toThrow();
+  const clickAt = script.indexOf('await ab("click", "[data-aidenhq-canary-submit]")');
+  expect(clickAt).toBeGreaterThan(-1);
+  for (const guard of ['if (!field) return out({ error: "no feedback field on the page"', 'if (!submit) return out({ error: "no submit control in the feedback form', 'if (!marked.result) return out({ error: "no submit control in the feedback form']) {
+    expect(script.indexOf(guard)).toBeGreaterThan(-1);
+    expect(script.indexOf(guard)).toBeLessThan(clickAt);
+  }
   expect(JSON.parse(run?.input ?? "{}")).toMatchObject({ listener: "http://site.canary.localhost:3132", path: "/?intake=feedback", text: "The roadmap is out of date", width: 1280 });
   expect(r.value).toMatchObject({ app: "site", ok: true, status: 201, notify: "fired", notifyStatus: 200, reference: "FB-17", session: { revoked: true } });
   const text = JSON.stringify(r.value);

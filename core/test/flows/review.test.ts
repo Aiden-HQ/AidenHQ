@@ -1,9 +1,9 @@
 import { afterEach, expect, test } from "bun:test";
 import { createReviewer, FENCE_OPEN, loadPrompts, PROMPTS_DIR } from "../../src/loop/index.ts";
-import { createModels, createOpenRouter, OPENROUTER_PICKS } from "../../src/models/index.ts";
+import { createModels, createOpenRouter } from "../../src/models/index.ts";
 import { retry } from "../../src/work/index.ts";
 import type { Executor, ReviewHook, ToolResult } from "../../src/writes/index.ts";
-import { answer, fakeServer } from "../fake-openrouter.ts";
+import { OPENROUTER_PICKS, answer, fakeServer } from "../fake-openrouter.ts";
 import { world, type World } from "../fixture.ts";
 import { until } from "../until.ts";
 

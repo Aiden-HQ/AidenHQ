@@ -64,7 +64,7 @@ export type AgentRunEnd = {
  * Every owner/name a task's text names (a GitHub URL or bare org/repo token), first mention first.
  * An all-digit name is an issue or board number, not a repo.
  */
-export function mentionedRepos(text: string): string[] {
+function mentionedRepos(text: string): string[] {
   const found = new Map<string, string>();
   const re = /(?:https?:\/\/github\.com\/|git@github\.com:|(?<![\w./@:-]))([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?(?=[\s/#?)\]>,;:'"`]|\.(?:[\s)\]>,;:'"`]|$)|$)/g;
   for (const m of text.matchAll(re)) {

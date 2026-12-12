@@ -1,7 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { recordNotice } from "../../src/events/index.ts";
-import { OPENROUTER_PICKS } from "../../src/models/index.ts";
-import { answer, fakeServer } from "../fake-openrouter.ts";
+import { OPENROUTER_PICKS, answer, fakeServer } from "../fake-openrouter.ts";
 import { until } from "../until.ts";
 import { gate, type Gate } from "./kill.ts";
 

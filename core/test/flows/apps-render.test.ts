@@ -4,11 +4,14 @@ import { join } from "node:path";
 import type { AppPort } from "../../launcher/protocol.ts";
 import { appsPart, identityProbes } from "../../src/apps/index.ts";
 import { GATE_HEADER, gateSecret } from "../../src/modhost/index.ts";
-import type { JobOutcome, JobPort, JobRun } from "../../src/sandbox/index.ts";
+import type { JobPort } from "../../src/sandbox/index.ts";
 import { fixtures, hostWorld } from "../modhost-world.ts";
 import { eventsBase, sharedWorld } from "../shared-world.ts";
 import { until } from "../until.ts";
 import { appsImages, appsOfficial, appsPort, gateFor } from "../apps-world.ts";
+
+type JobRun = Parameters<JobPort["run"]>[0];
+type JobOutcome = Awaited<ReturnType<JobPort["run"]>>;
 
 // Phase 3b Task 9, the page tools: app_view, web_view and app_check through the real apps-platform module and the
 // kernel's `apps.render`, on a fake launcher (its `job` kind recorded, its answers scripted). The kernel picks the network

@@ -388,7 +388,7 @@ export function codeHostFor(o: { local: CodeHost; github?: CodeHost }): CodeHost
 /** `gap`: the App itself is what fails (GitHub refuses its key), which only the owner fixes. */
 type ScopeRefusal = { code: "out_of_scope" | "no_access" | "unavailable"; why: string; gap?: AppGapKind };
 /** Where the owner lists the repositories agents work on, as words with the Board link to it. */
-export const SCOPE_SETTING = "the GitHub module's settings (Fleet's GitHub org, or the Maintainer's or Ship's repositories) at #/agents/modules/github";
+const SCOPE_SETTING = "the GitHub module's settings (Fleet's GitHub org, or the Maintainer's or Ship's repositories) at #/agents/modules/github";
 export async function scopeRefusal(repo: string, d: { codeHost: CodeHost; listed(repo: string): boolean }, o: { write?: boolean } = {}): Promise<ScopeRefusal | undefined> {
   try {
     repoParts(repo);

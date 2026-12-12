@@ -9,7 +9,7 @@ export const METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE"] as const;
 export type Method = (typeof METHODS)[number];
 const isMethod = (m: string): m is Method => METHODS.some((x) => x === m);
 
-export type ApiDecl = {
+type ApiDecl = {
   name: string;
   api?: { callers: (string | { agent: string; paths: string[] })[]; paths: string[]; member_paths?: string[] | undefined; reads?: string[] | undefined };
 };

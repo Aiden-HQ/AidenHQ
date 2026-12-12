@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseManifest } from "@aidenhq/core-sdk";
 import { appTokenSecret, identityKeys } from "../../src/modhost/index.ts";
-import { BuildFailed, appImages, retireApps, type Pulls } from "../../src/apps/index.ts";
+import { BuildFailed, appImages, type Pulls } from "../../src/apps/index.ts";
 import type { GitCache } from "../../src/sandbox/index.ts";
 import { replaceAsk } from "../../modules/apps-platform/src/main.ts";
 import type { ReviewHook } from "../../src/writes/index.ts";
@@ -262,14 +262,6 @@ test("a missing secret or a disabled app starts nothing, a switched-off app stop
   await a.db.owner.pool.query("update core.modules set enabled = false where workspace_id = $1 and name = 'dash'", [a.ws]);
   expect(await a.write("app_deploy", { name: "dash" })).toMatchObject({ ok: false, detail: expect.stringContaining("no enabled app dash") });
   expect(a.fake.starts).toEqual([]);
-  // A running app whose module is switched off is stopped and leaves the gate (its data kept).
-  await a.db.owner.pool.query("update core.modules set enabled = true where workspace_id = $1 and name = 'dash'", [a.ws]);
-  await a.write("app_deploy", { name: "dash" });
-  await a.db.owner.pool.query("update core.modules set enabled = false where workspace_id = $1 and name = 'dash'", [a.ws]);
-  await retireApps({ ws: a.ws, store: a.db.owner, port: a.fake.port });
-  // Generation 1 was the refused start above (it never ran, so nothing stopped it).
-  expect(a.fake.stops).toEqual([{ name: "dash", gen: 2, remove: false }]);
-  expect(await a.q("select address from core.apps where workspace_id = $1 and name = 'dash'", [a.ws])).toEqual([{ address: null }]);
   // The apps_host power is product-only.
   const r = parseManifest({ protocol: 2, version: "1.0.0", core: "^2.0.0", name: "m", title: "M", description: "A module.", powers: ["apps_host"] }, "local");
   expect(r.ok ? [] : r.errors).toEqual(["powers: apps_host is on the product-only list (PRODUCT_ONLY): only an official module may declare it, so remove it"]);
@@ -289,6 +281,8 @@ test("the owner turns a running app's module off: the app stops at once, not at 
     // Well inside the minute between the scheduler's checks: only the module's own change can have stopped it.
     const retired = async () => a.fake.stops.some((s) => s.name === "dash") && (await a.q("select address from core.apps where workspace_id = $1 and name = 'dash'", [a.ws]))[0]?.address === null;
     await until("the app stops and leaves the gate", retired, 10_000);
+    // Stopped, not removed: its data is kept.
+    expect(a.fake.stops).toEqual([{ name: "dash", gen: 1, remove: false }]);
   } finally {
     await save(true);
     await until("the module runs again", async () => a.host.registry.modules.has("dash"));
@@ -755,8 +749,32 @@ test("a third-party module's app deploys a digest-pinned image, untrusted, and n
     const pinned = `example.test/tp@sha256:${"7".repeat(64)}`;
     expect(await a.write("app_deploy", { name: "tp-app", image: pinned, grace_sec: 1 })).toMatchObject({ ok: true, app: "tp-app", gen: 1, image: pinned });
     expect(a.fake.starts.at(-1)?.spec).toMatchObject({ image: pinned, untrusted: true });
+    // Nor does the previews pass build a preview of its repository's branches.
+    expect(await a.tick()).toEqual([]);
     // Only the image cleanup after a deploy reaches the launcher's builds; nothing reads git or builds.
     expect(touched.filter((t) => t !== "builds.prune")).toEqual([]);
+  } finally {
+    await a.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 120_000);
+
+test("a local module's app gets the capabilities and isolation it declares, and no more", async () => {
+  const root = mkdtempSync(join(tmpdir(), "ahq-apps-caps-"));
+  const mod = join(root, "caps-mod");
+  mkdirSync(join(mod, "agents/caps-bot"), { recursive: true });
+  writeFileSync(join(mod, "agents/caps-bot/AGENTS.md"), "Owns caps-app.\n");
+  const decl = (name: string, extra: string) => `  - name: ${name}\n    description: An app that declares its confinement.\n    owner: caps-bot\n    port: 8080\n${extra}`;
+  writeFileSync(join(mod, "manifest.yaml"), `protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: caps-mod\ntitle: Caps\ndescription: A local module whose apps declare their confinement.\nagents:\n  caps-bot:\n    name: Caps bot\n    description: Owns the apps.\napps:\n${decl("caps-app", "    caps: [NET_ADMIN]\n    isolation: untrusted\n")}${decl("plain-app", "")}`);
+  const a = await makeRunWorld({ local: root });
+  try {
+    const pinned = `example.test/caps@sha256:${"8".repeat(64)}`;
+    expect(await a.write("app_deploy", { name: "caps-app", image: pinned, grace_sec: 1 })).toMatchObject({ ok: true, app: "caps-app" });
+    expect(a.fake.starts.at(-1)?.spec).toMatchObject({ image: pinned, caps: ["NET_ADMIN"], untrusted: true });
+    expect(await a.write("app_deploy", { name: "plain-app", image: pinned, grace_sec: 1 })).toMatchObject({ ok: true, app: "plain-app" });
+    const plain = a.fake.starts.at(-1)?.spec;
+    expect(plain?.caps).toBeUndefined();
+    expect(plain?.untrusted).toBeUndefined();
   } finally {
     await a.close();
     rmSync(root, { recursive: true, force: true });

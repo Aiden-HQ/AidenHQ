@@ -1,62 +1,11 @@
 import { describe, expect, it } from "bun:test";
-import { CANARY_DISCOVERY, CANARY_SCRIPT } from "../../src/apps/index.ts";
+import { readFileSync } from "node:fs";
 
-// app_page_canary's renderer: the kernel's own program, string-built, so it must
-// parse; the feedback form discovery runs here on the very snapshot outline the browser reads, from the same source.
+// app_page_canary's feedback form discovery (ported with legacy apps-mcp's canary tests), run on the very snapshot outline the
+// browser reads, from the same source file the renderer is built from (apps-canary.test.ts checks the built program parses).
+const CANARY_DISCOVERY = readFileSync(new URL("../../src/apps/canary/discovery.cjs", import.meta.url), "utf8");
 
 describe("app_page_canary's renderer", () => {
-  it("maps every *.canary.localhost name to the gate, follows the handoff, and reads the page's own notify", () => {
-    const script = CANARY_SCRIPT;
-    // The renderer is a JavaScript program built by string concatenation: a stray semicolon or an unescaped quote would
-    // break the canary only at run time, where no typecheck sees it. It must parse.
-    expect(() => new Function(script)).not.toThrow();
-    expect(script).toContain('"/.auth/handoff?"');
-    expect(script).toContain("--host-resolver-rules=MAP *.canary.localhost");
-    expect(script).toContain("document.body.innerText");
-    expect(script).toContain('new URL(n.url).pathname === "/.aidenhq/ask"');
-    // The feedback form is chosen by its own wording, never "the first textbox and the first button"; the discovery rule is
-    // exercised on the real snapshot outline in the tests below.
-    expect(script).toContain("const FEEDBACK =");
-    // "message" and bare "comment" are not feedback wording: a chat composer must never be taken for the intake.
-    expect(script).not.toMatch(/const FEEDBACK = \/[^/]*message/);
-    // The submit is chosen from the form that owns the filled field (the DOM form property, so a footer button linked by
-    // form="…" counts), never from the page at large, and the send rule runs in Node (the tests exercise it directly).
-    expect(script).toContain("data-aidenhq-canary-scope");
-    expect(script).toContain("const scope = document.querySelector('[data-aidenhq-canary-scope]')");
-    expect(script).toContain("const own = (b) => f ? true : dialogOf(b) === dlg;");
-    expect(script).toContain("const inScope = (b) => f ? b.form === f : !!scope && scope.contains(b) && !b.form;");
-    expect(script).toContain("const submit = canarySubmit(scopeOf && scopeOf.list, scopeOf && scopeOf.form);");
-    // A dialog that is not a <form> scopes the submit to the field's own dialog, and only there may a type=button button send.
-    expect(script).toContain("const SEL = \"'[role=dialog],[role=alertdialog],dialog'\"");
-    // The scope is pinned to the field that was filled, not to whatever has focus when the controls are listed.
-    expect(script.indexOf('data-aidenhq-canary-scope')).toBeLessThan(script.indexOf("const controls = await within"));
-    expect(script).toContain("no submit control in the feedback form");
-    // The fill is tied to the element that was marked, never to whatever has focus after a re-render, and the control's
-    // accessible name is read the same way when it is listed and when it is marked (an icon-only button has no text).
-    expect(script).toContain("data-aidenhq-canary-field");
-    expect(script).toContain("the feedback field did not keep the text");
-    // Evidence starts at the click: a POST a fill triggered is never read as the submission's intake.
-    expect(script.indexOf("const submittedAt = Date.now();")).toBeLessThan(script.indexOf('await ab("click", "[data-aidenhq-canary-submit]")'));
-    // The handoff's code and state never come back in a URL or an error the tool returns.
-    expect(script).toContain("const scrub =");
-    expect(script).toContain("finalUrl: scrub(finalUrl)");
-    // The intake is the POST before notify that carries the reference, not whatever the page posts last.
-    expect(script).toContain("x.at <= notify.at");
-    expect(script).toContain("intakeAnswer ?? (intake.length === 1 ? intake[0] : null)");
-    // Service workers are bypassed: the gate's own answer is what the canary sees, never a cached or synthesized one.
-    expect(script).toContain("Network.setBypassServiceWorker");
-    expect(script).toContain("notify && !notify.synthetic ? (notify.hop ?? notify.status) : null");
-    // The notify's own answer is waited for, and it is the POST's first hop.
-    expect(script).toContain("notify.status == null && Date.now() - tn < 10000");
-    // The intake is the POST whose reference the page shows, not any POST with an id.
-    // A whole token only: a body's id 42 is not shown by "142" or "4200" the page prints for something else.
-    expect(script).toContain("shows(shown, v) && !shows(beforeShown, v)");
-    expect(script).toContain("t.replace(/[.:]+$/, '')");
-    expect(script).toContain("intake.some((x) => x.status == null)");
-    // The listener's address is the gate's host entry on the canary's own network, looked up before the browser starts.
-    expect(script).toContain('lookup("gate"');
-    expect(script.indexOf('lookup("gate"')).toBeLessThan(script.indexOf('await ab("open"); // the launch'));
-  });
   // The discovery rules run here on the very snapshot outline the canary reads, so the dialog shape that broke the live run is
   // covered without Chrome: the same source string is what the renderer executes.
   describe("feedback form discovery", () => {
@@ -136,17 +85,6 @@ describe("app_page_canary's renderer", () => {
   - button "Save" [ref=e3]`);
       expect(canaryField(profile)).toBeNull();
       expect(await canaryFindField(async () => ({ tree: profile }), async () => { throw new Error("clicked a control that is not a feedback entry"); })).toBeNull();
-      // No filled field means pageCanary returns before any fill or submit (the renderer's own guard).
-      expect(CANARY_SCRIPT).toContain('if (!field) return out({ error: "no feedback field on the page"');
-      expect(CANARY_SCRIPT.indexOf('if (!field) return out({ error: "no feedback field on the page"')).toBeLessThan(CANARY_SCRIPT.indexOf('await ab("fill", "@" + box, r.text);'));
-      // Both real guards exist, and each comes before the click that submits.
-      const clickAt = CANARY_SCRIPT.indexOf('await ab("click", "[data-aidenhq-canary-submit]")');
-      const noSubmit = CANARY_SCRIPT.indexOf('if (!submit) return out({ error: "no submit control in the feedback form');
-      const noMark = CANARY_SCRIPT.indexOf('if (!marked.result) return out({ error: "no submit control in the feedback form');
-      expect(noSubmit).toBeGreaterThan(-1);
-      expect(noMark).toBeGreaterThan(-1);
-      expect(noSubmit).toBeLessThan(clickAt);
-      expect(noMark).toBeLessThan(clickAt);
     });
 
     it("does not take a send-named control for the entry point, nor a feedback-named button that destroys data", () => {
