@@ -299,8 +299,9 @@ export function chooseRelease(promoted: CoreManifest[], running: { release: stri
   return pick.upgrade === "manual" ? { manual: pick } : pick;
 }
 
-/** A dump is due when the target packages a migration the database has not applied (a module's too, found after the pull). */
-export const dumpDue = (target: CoreManifest, installed: number): boolean => target.schema > installed;
+/** A dump is due when the target's ledger differs from the database's: a migration it has not applied, or a squash that rewrites
+ * the ledger to fewer rows (a module's migration too, found after the pull). */
+export const dumpDue = (target: CoreManifest, installed: number): boolean => target.schema !== installed;
 
 export type Sizes = { free: number; total: number; missingImages: number; dbBytes: number; dumpDue: boolean };
 
