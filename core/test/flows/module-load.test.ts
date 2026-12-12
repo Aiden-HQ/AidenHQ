@@ -217,3 +217,20 @@ test("a refused local module, and one the waiting release would refuse, are the 
   // The local modules never reached the owner.
   expect((await news()).length).toBe(2);
 });
+
+test("a module's tools are written as declared, again unchanged by the next start, and a tool it drops goes", async () => {
+  h = await hostWorld({ dirs: { official: probeDir() } });
+  const w = h;
+  const rows = async () => w.q("select tool, access, signs, review, sends, fenced, owner_actions from core.tools where workspace_id = $1 and connection = 'probe' order by tool", [w.ws]);
+  const first = await rows();
+  expect(first.map((r) => [r.tool, r.access])).toEqual([["forward", "write"], ["guarded", "read"], ["hidden", "read"], ["note", "write"], ["peek", "read"], ["run", "read"]]);
+  expect(first.find((r) => r.tool === "note")).toMatchObject({ review: "ai", sends: { none: "a test write with no message text" }, fenced: true, owner_actions: [] });
+  expect(first.find((r) => r.tool === "forward")?.sends).toEqual({ refuse: "forwarding is not offered" });
+  expect(first.find((r) => r.tool === "peek")?.sends).toBeNull();
+  // A stale row, then the next start: the declared rows are as before and the one the module no longer declares is gone.
+  await w.q("insert into core.tools (workspace_id, connection, tool, access) values ($1, 'probe', 'dropped', 'read')", [w.ws]);
+  await w.q("update core.tools set review = 'none' where workspace_id = $1 and connection = 'probe' and tool = 'note'", [w.ws]);
+  const again = await w.restart();
+  extra.push(again);
+  expect(await rows()).toEqual(first);
+}, 60_000);
