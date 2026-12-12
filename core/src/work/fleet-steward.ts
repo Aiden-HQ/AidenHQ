@@ -238,13 +238,13 @@ const PR_LINE = /^PR:\s*(https?:\/\/[^\s<>"'`\])]+)/m;
 const LINKS_ASKED = 12;
 /** The items shown per task at most. */
 const LINKS_SHOWN = 3;
-/** What finishes the task's ask, given its title: a merge ask only the merge, an approve ask an approval, else (a review ask) any
- * owner review. When the title names more than one, the strictest wins ("Review and merge" closes only on the merge). */
-const askOf = (title: string): "merge" | "approve" | "review" => {
+/** What finishes the task's ask, given its title: a merge ask only the merge, an approve ask an approval, a review ask any
+ * owner review, and any other ask (`other`) only the item's merge or withdrawal. When the title names more than one, the strictest wins ("Review and merge" closes only on the merge). */
+const askOf = (title: string): "merge" | "approve" | "review" | "other" => {
   const t = title.toLowerCase();
   if (/\bmerge\b/.test(t)) return "merge";
   if (/\bapprov/.test(t)) return "approve";
-  return "review";
+  return /\breview/.test(t) ? "review" : "other";
 };
 
 /** The ask's own line: the title, or the first line of the body when the title is a cut of it (a long first line leads the body whole, see `taskTitle`). */
@@ -319,13 +319,19 @@ export async function ownerRecheck(tx: Tx, ws: string, now: Date): Promise<Reche
 
 /** The slice as the step journal gives it back. */
 export const RecheckSlice = z.object({
-  tasks: z.array(z.object({ task: z.number(), title: z.string(), status: z.string(), idle_days: z.number(), filed_by: z.string(), reopened_at: z.string().optional(), asked_at: z.string().nullable(), finishes: z.enum(["merge", "approve", "review"]).catch("review"), asks: z.string().optional(), links: z.array(z.string()).catch([]) })),
+  tasks: z.array(z.object({ task: z.number(), title: z.string(), status: z.string(), idle_days: z.number(), filed_by: z.string(), reopened_at: z.string().optional(), asked_at: z.string().nullable(), finishes: z.enum(["merge", "approve", "review", "other"]).catch("other"), asks: z.string().optional(), links: z.array(z.string()).catch([]) })),
   due: z.number(),
   stamped_at: z.string().catch(""),
   owner_accounts: z.array(z.object({ connection: z.string(), account: z.string(), identity: z.string(), default: z.boolean().optional() })).catch([]),
 });
 export type RecheckSlice = z.infer<typeof RecheckSlice>;
 const ts = (v: string | undefined) => (v ? Date.parse(v) : NaN);
+
+/** The task's id when it is still open and untouched since the slice was stamped (any edit, comment or reopen moves `updated_at`): the evidence still stands. */
+export async function stillStale(tx: Tx, ws: string, number: number, stamped: string): Promise<string | undefined> {
+  const { rows } = await tx.query(`select t.id from core.tasks t where t.workspace_id = $1 and t.number = $2 and ${OPEN_TASK("t")} and t.updated_at < $3`, [ws, number, new Date(stamped)]);
+  return rows[0]?.id as string | undefined; // as: a uuid column
+}
 
 /** What the modules said of the items a slice's tasks link to, and the task's own `close` and `cancel` it gives. */
 export function recheckRows(slice: RecheckSlice, said: { items: Map<number, LinkedFact[]>; unread?: Map<number, string[]>; unavailable?: string | undefined }) {
@@ -338,7 +344,7 @@ export function recheckRows(slice: RecheckSlice, said: { items: Map<number, Link
     const asked = ts(t.asked_at ?? undefined);
     const reopened = ts(t.reopened_at);
     // The latest review the ask accepts: an approve ask takes the owner's latest approval even when a comment came after it, a review ask the owner's latest of any kind, a merge ask none.
-    const reviewed = own && !Number.isNaN(asked) && t.finishes !== "merge" ? own.reviews?.find((r) => (t.finishes === "approve" ? r.state === "approved" : true) && ts(r.at) >= asked) : undefined;
+    const reviewed = own && !Number.isNaN(asked) && (t.finishes === "approve" || t.finishes === "review") ? own.reviews?.find((r) => (t.finishes === "approve" ? r.state === "approved" : true) && ts(r.at) >= asked) : undefined;
     const merged = own?.state === "merged" && own.merged_at && !Number.isNaN(asked) && ts(own.merged_at) >= asked && (Number.isNaN(reopened) || ts(own.merged_at) > reopened) ? own : undefined;
     const withdrawn = own?.state === "closed" && own.closed_at && !merged && !reviewed && !Number.isNaN(asked) && ts(own.closed_at) >= asked ? own : undefined;
     const { links: _links, asks: _asks, finishes, ...row } = t;

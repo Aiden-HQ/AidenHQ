@@ -518,6 +518,9 @@ test("owner_tasks_recheck closes in code a task whose ask's own PR merged after 
   // Filed by an agent: its `PR:` line is the ask. Another agent-filed task has no link, so no hint.
   await l.q("update core.tasks set created_by = $2 where id = $1", [merge, JSON.stringify({ kind: "agent", agent: steward, attempt: "a1" })]);
   const none = await make("Look at the deck", "No links here.");
+  // An ask that names no merge, approval or review: the owner's review would not settle it, and the merge still does.
+  const other = await make("Land the retry fix", `PR: ${URL}`);
+  await l.q("update core.tasks set created_by = $2 where id = $1", [other, JSON.stringify({ kind: "agent", agent: steward, attempt: "a1" })]);
   l.replyAs(steward, { events: calls(call("r1", "core__owner_tasks_recheck", {})) }, { events: answer("Checked.") });
   const run = await l.task(steward, { title: "Owner tasks: re-triage" });
   await l.settled(run);
