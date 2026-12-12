@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { z } from "zod";
+import type { TaskId } from "../../src/kinds/index.ts";
 import type { ToolResult } from "../../src/writes/index.ts";
 import { googleWorld, type GoogleWorld } from "../google-world.ts";
 import { until } from "../until.ts";
@@ -79,6 +80,9 @@ test("the hourly run's pre-check lists in code as the routine's own agent: due w
   const modifiedTime = new Date(Date.now() - 5 * 3_600_000).toISOString();
   vendor.state.answer = () => ({ status: 200, body: { files: [{ id: "workDocA00001", name: "plan", mimeType: DOC, modifiedTime, version: "7" }] } });
   const check = { tool: "google_docs.doc_summaries_due", nonempty: ["files"] };
+  // The agent's body is in place before any task is filed: the routine's own runs do nothing, and the test's save runs what it sets.
+  let script: Parameters<Parameters<typeof h.bodies.set>[1]>[0] extends infer A ? ((a: A) => Promise<unknown>) | undefined : never;
+  h.bodies.set(agent, async (a) => (await script?.(a), {}));
   // The routine's slot, as the scheduler takes it: a run is filed unless its pre-check says nothing is due.
   let n = 0;
   const due = async (only_if: unknown): Promise<boolean> => {
@@ -86,12 +90,15 @@ test("the hourly run's pre-check lists in code as the routine's own agent: due w
     const before = await filed();
     await h.q("insert into core.schedules (workspace_id, agent_id, task_template, cron, tz, next_at, module, key) values ($1, $2, $3, '0 * * * *', 'UTC', now() - interval '1 minute', 'chief-of-staff', $4)", [h.ws, agent, JSON.stringify({ title: "summaries", only_if }), `chief-of-staff.summaries-${n++}`]);
     await h.core.pass();
+    const made = (await h.q("select id from core.tasks where title = 'summaries' order by created_at desc limit 1"))[0]?.id;
+    // A run it filed finishes before the test scripts the agent for anything else.
+    if ((await filed()) > before) await h.settled(made as TaskId);
     return (await filed()) > before;
   };
   expect(await due(check)).toBe(true);
   const call = async (tool: string, args: unknown): Promise<ToolResult> => {
     let result: ToolResult | undefined;
-    h.bodies.set(agent, async (a) => ((result = await a.tool(tool, { connection: "google_docs", tool, args })), {}));
+    script = async (a) => (result = await a.tool(tool, { connection: "google_docs", tool, args }));
     await h.task(agent);
     return until(`${tool} to answer`, async () => result, 20_000);
   };

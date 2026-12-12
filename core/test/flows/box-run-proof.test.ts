@@ -38,15 +38,15 @@ async function world(o: { manualBoxes?: true } = {}) {
   await l.q("update core.agents set internal = true where id = $1", [agent]);
   return { l, agent };
 }
-// What the kernel hands the proofs: the install's picks. Every role and agent takes the default pick; `gone` names ids no provider lists.
-function deps(l: LoopWorld, o: { provider?: ProviderId; gone?: string[]; review?: () => Promise<ReviewTarget[]> } = {}) {
+// What the kernel hands the proofs: the install's picks. Every role and agent takes the default pick (`advisor`: the advisor role its own); `gone` names ids no provider lists.
+function deps(l: LoopWorld, o: { provider?: ProviderId; gone?: string[]; advisor?: boolean; review?: () => Promise<ReviewTarget[]> } = {}) {
   const provider = o.provider ?? "openrouter";
   const refuse = (id: string) => {
     if (o.gone?.includes(id)) throw new ModelError("request", `${id} is not listed`);
   };
   const models = {
     provider: () => provider,
-    resolve: (id: string) => (refuse(id), PICK),
+    resolve: (id: string) => (refuse(id), o.advisor && id === "role:advisor" ? { model: OPENROUTER_PICKS.advisor.model, effort: "high" } : PICK),
     resolveAgent: (m: { openrouter?: { model: string } }) => (refuse(m.openrouter?.model ?? ""), { model: m.openrouter?.model ?? PICK.model, effort: "high" }),
   };
   return { store: l.core.store, ws: l.ws, models, release: RELEASE, configured: (p: ProviderId) => providerConnected(l.core.store, l.ws, p), run: l.core.incidents, log: () => undefined, ...(o.review ? { review: o.review } : {}) };
@@ -199,9 +199,9 @@ test("the inventory is every route agents take on the provider in use, each once
   const declared = OPENROUTER_PICKS.checker.model;
   await l.q("insert into core.agents (workspace_id, key, name, model) values ($1, 'a', 'A', $2)", [l.ws, declared]);
   await l.q("insert into core.agents (workspace_id, key, name, model, enabled) values ($1, 'off', 'Off', 'vendor/disabled', false)", [l.ws]);
-  const { inventory: inv, proofs } = await proveRelease(deps(l), { kind: "reopen" });
+  const { inventory: inv, proofs } = await proveRelease(deps(l, { advisor: true }), { kind: "reopen" });
   expect(inv.notConfigured).toBe(false);
-  expect(inv.routes.map((x) => x.model).sort()).toEqual([declared, PICK.model].sort());
+  expect(inv.routes.map((x) => x.model).sort()).toEqual([OPENROUTER_PICKS.advisor.model, declared, PICK.model].sort());
   expect(inv.routes.every((x) => x.harness === "codex" && x.provider === "openrouter")).toBe(true);
   expect(proofs.map((p) => p.cause).sort()).toEqual(inv.routes.map((x) => proofCause(x)).sort());
   // The Claude plan's agents run Claude Code; never connected, there is nothing to prove.
@@ -242,10 +242,10 @@ test("an open model incident of an agent route becomes its box incident whole; a
 });
 
 // An open box incident of a route is rechecked every hour by a fresh proof of that route, once per hour and episode.
-const hourly = async (l: LoopWorld, episode = "1") => {
+const hourly = async (l: LoopWorld, episode = "1", everyMs = 20) => {
   const r = route();
   await l.tx((t) => raiseIncident(t, CANARY, { cause: proofCause(r), episode, title: "t", body: "b", facts: { harness: "codex", provider: "openrouter", model: r.model } }));
-  const p = startBoxProof({ ...deps(l), everyMs: 20, now: () => new Date("2026-12-10T10:30:00Z") });
+  const p = startBoxProof({ ...deps(l), everyMs, now: () => new Date("2026-12-10T10:30:00Z") });
   stops.push(p.stop);
   await p.ready;
   return p;
@@ -254,8 +254,8 @@ const markers = async (l: LoopWorld) => (await l.q("select marker from core.task
 
 test("proofs of one route never overlap: a restart's reopen and an ask join the proof still running", async () => {
   const { l } = await world({ manualBoxes: true });
-  // The release's start files its proof; the hourly recheck of the open incident finds it running.
-  await hourly(l);
+  // The release's start files its proof (no hourly recheck runs in this test).
+  await hourly(l, "1", 3_600_000);
   const first = await until("the start's proof is filed", async () => (await l.tx((t) => proofResults(t.tx, t.ws, RELEASE)))[0]);
   await until("the proof's box waits", async () => (await l.q("select 1 from core.sandboxes where task_id = $1", [first.task])).length === 1);
   expect((await proveOne(l, { kind: "ask" })).task).toBe(first.task);

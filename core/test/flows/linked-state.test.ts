@@ -15,16 +15,19 @@ const merged = (url: string) => `{ url: ${JSON.stringify(url)}, state: "merged",
 const URL_A = "https://github.com/acme/app/pull/12";
 const URL_B = "https://github.com/acme/app/pull/13";
 // A module's worker: the `linked:state` op, answering with `body` over the links asked (`links`).
-function writeModule(dir: string, name: string, o: { provides: boolean; body: string }) {
+// `connections`: it declares two, and the call is its first one's default account: any other binding is a failure of its own.
+function writeModule(dir: string, name: string, o: { provides: boolean; body: string; connections?: boolean }) {
   mkdirSync(join(dir, name, "src"), { recursive: true });
-  writeFileSync(join(dir, name, "manifest.yaml"), `protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: ${name}\ntitle: ${name}\ndescription: A test module.\nworker: { entry: src/main.ts }\n${o.provides ? "provides: [linked_state]\n" : ""}`);
-  writeFileSync(join(dir, name, "src", "main.ts"), `export default { ops: { linked: async (_rest, input) => { const links = input.tasks.flatMap((t) => t.links); const task = input.tasks[0].task; return ${o.body}; } } };`);
+  const connections = o.connections ? "connections:\n  first:\n    transport: { kind: worker }\n    tools: { read: [look] }\n  second:\n    transport: { kind: worker }\n    tools: { read: [look] }\n" : "";
+  writeFileSync(join(dir, name, "manifest.yaml"), `protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: ${name}\ntitle: ${name}\ndescription: A test module.\nworker: { entry: src/main.ts }\n${o.provides ? "provides: [linked_state]\n" : ""}${connections}`);
+  const bound = o.connections ? `const b = ctx.call.bound; if (b?.connection !== "first" || b.account !== "default") throw new Error("bound to " + JSON.stringify(b));` : "";
+  writeFileSync(join(dir, name, "src", "main.ts"), `export default { ops: { linked: async (_rest, input, ctx) => { ${bound} const links = input.tasks.flatMap((t) => t.links); const task = input.tasks[0].task; return ${o.body}; } } };`);
 }
 
 test("only modules that provide linked_state are asked, a link no one was sent is dropped, a module that fails or answers out of shape is named, and the first to state a link wins", async () => {
   const dir = mkdtempSync(join(tmpdir(), "ahq-linked-"));
   // Asked first (modules load in name order): states the first link, and one that was never sent.
-  writeModule(dir, "a-code", { provides: true, body: `{ tasks: [{ task, items: [${merged(URL_A)}, ${merged("https://elsewhere.test/9")}] }] }` });
+  writeModule(dir, "a-code", { provides: true, connections: true, body: `{ tasks: [{ task, items: [${merged(URL_A)}, ${merged("https://elsewhere.test/9")}] }] }` });
   // Asked second: says the same link is closed, which loses to the first; and states the second link.
   writeModule(dir, "b-code", { provides: true, body: `{ tasks: [{ task, items: [{ url: ${JSON.stringify(URL_A)}, state: "closed", closed_at: "2026-12-02T09:00:00Z" }, ${merged(URL_B)}] }] }` });
   writeModule(dir, "c-fails", { provides: true, body: `(() => { throw new Error("the host is down"); })()` });
