@@ -213,18 +213,24 @@ test("the daily sweep files only what changed since the last look, never sweeps 
   h = await fresh();
   const tick = () => invoke(h, "on_own", [own("maintainer.tick", { name: "daily", slot: String(pos) })]);
   const first = await tick();
-  // One resolved-check task for the day; triage for 21, 40, 42 and 44 (no fix label yet, never looked at); the labelled-issue task for
-  // the trusted 23; a review of the decision issue 25 (someone wrote since); the bundle 27 gets both its fix and its review; nothing
-  // for 31 (its newest change is the Maintainer's own comment); a no-reply proposal for the quiet 40 and none for 42 (protected) or
-  // 44 (its history carries a removed needs-decision, which the verdict would refuse).
+  // One resolved-check task for the day; triage for 21, 40, 42, 44 and 46 (no fix label yet, never looked at); the labelled-issue task
+  // for the trusted 23; a review of the decision issue 25 (someone wrote since); the bundle 27 gets both its fix and its review;
+  // nothing for 31 (its newest change is the Maintainer's own comment); a no-reply proposal for the quiet 40, whose newest comment is
+  // the Maintainer's old ask, and none for 42 (protected), 44 (its history carries a removed needs-decision, which the verdict would
+  // refuse) or 46 (quiet and unlabelled, but its newest comment is the reporter's, so the verdict would refuse it for good).
   // On acme/web (new issues only) the reply to the Maintainer's request on 33 is triaged again; 34 still waits on its reporter.
-  expect(tasks(first).map((t) => t.key)).toEqual([`maintainer-resolved:${new Date().toISOString().slice(0, 10)}`, "maintainer-triage:acme/api#21", "maintainer-issue:acme/api#23", "maintainer-review:acme/api#25", "maintainer-issue:acme/api#27", "maintainer-review:acme/api#27", "maintainer-triage:acme/api#40", "maintainer-triage:acme/api#42", "maintainer-triage:acme/api#44", "maintainer-triage:acme/web#33"]);
+  expect(tasks(first).map((t) => t.key)).toEqual([`maintainer-resolved:${new Date().toISOString().slice(0, 10)}`, "maintainer-triage:acme/api#21", "maintainer-issue:acme/api#23", "maintainer-review:acme/api#25", "maintainer-issue:acme/api#27", "maintainer-review:acme/api#27", "maintainer-triage:acme/api#40", "maintainer-triage:acme/api#42", "maintainer-triage:acme/api#44", "maintainer-triage:acme/api#46", "maintainer-triage:acme/web#33"]);
   expect(first.filter((e) => e.kind === "call").map((e) => e.args)).toEqual([{ repo: "acme/api", number: 40, verdict: "no_reply" }]);
   expect(first.some((e) => e.kind === "call" && e.args?.number === 44)).toBe(false);
+  expect(first.some((e) => e.kind === "call" && e.args?.number === 46)).toBe(false);
+  // The ineligible revision is settled as a refusal would, so a repo with inactive-issue days on still reaches its quiet verdict.
+  expect(await rows(h, "select number, no_reply_at from mod_maintainer.seen where number in (40, 46) order by number")).toEqual([{ number: 40, no_reply_at: null }, { number: 46, no_reply_at: "2026-11-01T00:00:00Z" }]);
   expect(await rows(h, "select number from mod_maintainer.decisions order by number")).toEqual([{ number: 25 }, { number: 27 }]);
-  // Nothing changed: the next day files nothing new on the issues (40 is proposed again until a refusal for good says otherwise).
+  // Nothing changed: the next day files nothing new on the issues, and 40 is proposed again (its ask can be overtaken before the
+  // verdict's own re-read) while 46 stays out of the call.
   const again = await tick();
   expect(tasks(again).map((t) => t.key)).toEqual([`maintainer-resolved:${new Date().toISOString().slice(0, 10)}`]);
+  expect(again.filter((e) => e.kind === "call").map((e) => e.args)).toEqual([{ repo: "acme/api", number: 40, verdict: "no_reply" }]);
   const ref = z.string().parse(again.find((e) => e.kind === "call")?.["ref" as keyof Eff]);
   await invoke(h, "on_own", [own("call.outcome", { ref, outcome: "refused", why: "#40's last comment is not the Maintainer's request for details" })]);
   expect((await tick()).filter((e) => e.kind === "call")).toEqual([]);
