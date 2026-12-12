@@ -11,9 +11,8 @@ import type { CutoverState } from "./decide-cutover.ts";
 import type { Result } from "./host.ts";
 import type { Leftovers } from "./legacy-host.ts";
 
-/** How long legacy's databases stay after the cutover settled `good`: none. The legacy line is closed, so no host rolls back to
- *  legacy and its databases go with the rest at the first start of this release (the cutover's removal ships after it). */
-export const ROLLBACK_WINDOW_MS = 0;
+/** How long legacy's databases stay after the cutover settled `good`: the new core's 5-day soak plus two days' margin. */
+export const ROLLBACK_WINDOW_MS = 7 * 24 * 60 * 60_000;
 
 const Stage = z.enum(["final", "window"]);
 type Stage = z.infer<typeof Stage>;
@@ -205,14 +204,15 @@ async function remove(d: LegacyReclaimDeps, i: Item, kept: LegacyReclaim["kept"]
 const size = (b: number | null | undefined) => (b === null || b === undefined ? "size unknown" : b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : `${Math.max(1, Math.round(b / 1e6))} MB`);
 const total = (items: Item[]) => size(items.reduce((n, i) => n + (i.bytes ?? 0), 0));
 const listed = (items: Item[]) => items.filter((i) => i.bytes !== 0 || i.link).map((i) => `${i.ref} (${i.link ? "a link: its target stays" : size(i.bytes)})`).join(", ") || "nothing was left";
+const day = (d: Date) => d.toISOString().slice(0, 10);
 
-function notice(stage: Stage, rec: LegacyReclaim): string {
+function notice(stage: Stage, rec: LegacyReclaim, until: Date): string {
   const of = (s: Stage) => rec.items.filter((i) => i.stage === s && !rec.kept.some((k) => k.ref === i.ref));
   const left = rec.kept.filter((k) => k.stage === stage);
   const kept = left.length ? ` Left in place: ${left.map((k) => `${k.ref} (${k.why})`).join("; ")}.` : "";
   if (stage === "final")
-    return `The move to the new core is final, so legacy's runtime and scratch data is removed (${total(of("final"))}): ${listed(of("final"))}. Legacy's databases (${total(of("window"))}) go next.${kept}`;
-  return `No host goes back to legacy any more, so legacy's databases are removed (${total(of("window"))}): ${listed(of("window"))}.${kept}`;
+    return `The move to the new core is final, so legacy's runtime and scratch data is removed (${total(of("final"))}): ${listed(of("final"))}. Legacy's databases (${total(of("window"))}) stay until ${day(until)} in case a rollback needs them, then go too.${kept}`;
+  return `The rollback window after the move to the new core has ended, so legacy's databases are removed (${total(of("window"))}): ${listed(of("window"))}.${kept}`;
 }
 
 /** One round from the health loop: refuses (throws) unless the cutover settled `good`; otherwise runs every stage that is due. */
@@ -248,7 +248,7 @@ export async function reclaimLegacy(d: LegacyReclaimDeps): Promise<void> {
       d.write(`${JSON.stringify(rec, null, 2)}\n`);
       continue;
     }
-    await d.alert(`legacy-reclaim:${rec.attempt}:${stage}`, notice(stage, rec), "info");
+    await d.alert(`legacy-reclaim:${rec.attempt}:${stage}`, notice(stage, rec, windowEnd(cut)), "info");
     rec.done[stage] = d.now().toISOString();
     d.write(`${JSON.stringify(rec, null, 2)}\n`);
   }

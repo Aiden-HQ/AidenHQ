@@ -524,6 +524,9 @@ export async function startCore(
   // The accounts signed in to a connection, for the sources on it; undefined when it signs nobody in.
   const signedIn: SignedIn = async (c) => (host?.credentials.signsIn(c) ? (await host.credentials.accounts(c)).map((a) => a.account) : await host?.pairedAccounts(c));
   const opened = deps.reopen ? deps.reopen.whenOpen() : Promise.resolve();
+  // With the cutover part, no run is claimed until the imported writes still waiting to be sent are settled (K97, below).
+  let retired!: () => void;
+  const engineOpen = cutover ? Promise.all([opened, new Promise<void>((r) => (retired = r))]).then(() => undefined) : deps.reopen ? opened : undefined;
   const started = await startEngine(
     store,
     (engine) => {
@@ -565,7 +568,7 @@ export async function startCore(
       const summon = settleSummon({ ...work, store, summonOf, summonsOn, signature: (ws) => signatureOf(view, ws, DEFAULT_SIGNATURE), calls: { summonCheck }, systemWrite: (ws, x) => w.systemWrite(ws, x) });
       return { attempt, summon, ...(sd ? { accounts: accountsHandler(sd, signedIn) } : {}) };
     },
-    { leaseSeconds: deps.leaseSeconds ?? LEASE_SECONDS, retry: deps.retry ?? ATTEMPT_RETRY, ...(deps.reopen ? { open: opened } : {}) },
+    { leaseSeconds: deps.leaseSeconds ?? LEASE_SECONDS, retry: deps.retry ?? ATTEMPT_RETRY, ...(engineOpen ? { open: engineOpen } : {}) },
   );
   if (!writes) throw new Error("runtime: the engine started without building its handlers");
   // Owner notices: the intake follows the log's `notice.owner` events and delivers each through a channel's system write.
@@ -594,6 +597,12 @@ export async function startCore(
   const work: WorkDeps = { ...base, engine: started.engine };
   if (host) bindFactWaits(host, { store, ws: host.registry.ws, work });
   const w = writes;
+  // Before the engine claims any run (its open waits on this), so no carried write's self-task resumes one (K97).
+  if (cutover) {
+    const n = await cutover.retireImports({ store, writes: w, work });
+    if (n) console.error(`cutover: settled ${n} writes carried from before the cutover that were never sent`);
+    retired();
+  }
   if (sd && host && runSources) await connectBuiltinSources(host, sd, runSources.ws);
   // A slow module's proof holds up no other reconciling and never overlaps itself.
   const proving = singleFlight(() => w.proveUnknowns());
@@ -652,11 +661,6 @@ export async function startCore(
       ? sb.kit.startPrebuilder(store, { launcher, git, baseImage: sb.image, listed: sb.scope.listed, now, whenOpen: () => opened }, { everyMs: sb.prebuildEveryMs ?? 30 * 60_000 })
       : undefined;
   if (host) await syncSubscribers(store, host.registry.ws, host);
-  // Before anything can run a carried write's self-task: the imported writes still waiting to be sent are settled (K97).
-  if (cutover) {
-    const retired = await cutover.retireImports({ store, writes: w, work });
-    if (retired) console.error(`cutover: settled ${retired} writes carried from before the cutover that were never sent`);
-  }
   // Each source connection's accounts against its sign-ins (a sign-in saved or removed while no source ran), as retried runs.
   const queueAccountSync = async (sources: LoadedSource[], tag: string) => {
     if (!host) return;
