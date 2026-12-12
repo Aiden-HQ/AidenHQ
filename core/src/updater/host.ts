@@ -566,10 +566,12 @@ export function dockerHost(o: DockerHostOpts): DockerHost {
     const digest = (t: string) => createHash("sha256").update(t).digest("hex");
     const dataBytes = dataFsBytes();
     const compose_ = renderCompose(release, exposure, { launcher, moduleDoor: door, caddyfile: digest(caddy), ...(frontCaddy ? { frontCaddyfile: digest(frontCaddy) } : {}), foreignEnabled: enabled, foreignEnv: env, web, moduleServices: modules, runsc, memoryBytes: totalmem(), ...(dataBytes ? { dataBytes } : {}), ...(workspace ? { workspace } : {}), ...(front ? { front } : {}) }, paths);
+    const current = join(paths.opt, "manifest.json");
+    if (existsSync(current) && JSON.parse(readFileSync(current, "utf8")).release !== release.release) writeWhole(join(paths.opt, "manifest.prev.json"), readFileSync(current, "utf8"));
     writeWhole(join(paths.opt, "Caddyfile"), caddy);
     if (frontCaddy) writeWhole(join(paths.opt, "Caddyfile.front"), frontCaddy);
     writeWhole(composeFile, compose_);
-    writeWhole(join(paths.opt, "manifest.json"), `${JSON.stringify(release)}\n`);
+    writeWhole(current, `${JSON.stringify(release)}\n`);
     for (const d of placed.disabled) await o.disabled?.(d.module, d.service, d.reason);
   }
 

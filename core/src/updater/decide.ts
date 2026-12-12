@@ -202,7 +202,7 @@ const PHASES: Record<Running | "good", Row> = {
   reverting: { next: "failed", onFail: "failed_hard", needsDb: true, dark: true, deadlineMs: 10 * MIN },
 };
 /** The recorded phase's row; a settled failure has none. */
-export const phaseRow = (p: Phase): Row | undefined => (p in PHASES ? PHASES[p as keyof typeof PHASES] : undefined);
+export const phaseRow = (p: Phase): Row | undefined => (p === "failed" || p === "failed_forward" || p === "failed_hard" ? undefined : PHASES[p]);
 
 /** The state after the current phase's step returned `r`. */
 export function next(s: UpdaterState, r: StepResult): UpdaterState {

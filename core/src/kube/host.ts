@@ -5,7 +5,7 @@
 import { chownSync, mkdirSync, readFileSync, renameSync, rmSync, statfsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
-import { CoreManifest, type Host, planCompose, provisionPlan, ROLES_SQL, restorableRoles, volumeOwners } from "../updater/index.ts";
+import { CoreManifest, archKey, type Host, planCompose, provisionPlan, ROLES_SQL, restorableRoles, volumeOwners } from "../updater/index.ts";
 import { BASELINE_MIGRATION, readyState, until, errText } from "../kinds/index.ts";
 import { probeReady } from "../lifecycle/index.ts";
 import { apply, type KubeClient, type Obj } from "./client.ts";
@@ -444,6 +444,8 @@ export function kubeHost(o: KubeHostOpts): KubeHost {
     missingImageBytes: async () => 0,
     // This host cannot run the other release's image to compare: it counts as changed, so the dump is taken.
     moduleMigrationsChanged: async () => true,
+    // The platform rolls out the host's image: the release it runs names this binary.
+    selfDigest: async () => o.desired().updater[archKey()],
     async pause() {
       const stopped = (await deployments()).filter((n) => n !== "postgres");
       await store.setHost((h) => ({ ...h, paused: [...new Set([...h.paused, ...stopped])] }));

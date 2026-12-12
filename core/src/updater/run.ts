@@ -60,12 +60,14 @@ export interface Host {
   /** Whether the target image packages other official-module migrations than the running one (they run at the kernel's start, so
    * they need the pre-upgrade dump as core migrations do). An image that cannot say counts as different. */
   moduleMigrationsChanged(from: CoreManifest, to: CoreManifest): Promise<boolean>;
+  /** `sha256:<hex>` of the running updater binary (a platform's: its release's own). */
+  selfDigest(): Promise<string>;
   /** What only a server's updater does (a platform's host has none: the platform updates it, so no night retries a failed update
    * and no Update now exists). */
   server?: ServerSteps;
 }
 
-/** A server's own steps: its updater binary and the host's packages before an update, and after one the route check, the old
+/** A server's own steps: replacing its updater binary and the host's packages before an update, and after one the route check, the old
  * vault's move and the images' prune. */
 export interface ServerSteps {
   verifyRoute(): Promise<{ ok: true } | { ok: false; hop: string }>;
@@ -78,8 +80,6 @@ export interface ServerSteps {
   /** The reclaim ladder's reserve rung for these releases (reclaim.ts), or its settle rung with `cache: false`: images only, as an
    * update's settle does. */
   prune(keep: CoreManifest[], o?: { cache?: boolean }): Promise<void>;
-  /** `sha256:<hex>` of the running updater binary. */
-  selfDigest(): Promise<string>;
   /** Converge the host's Docker, containerd, compose plugins and runsc to this release's pins (tailscale only where it is
    * already installed). Throws on any apt failure; with sandbox work live the restart would stop it, so it records the
    * convergence as pending and returns, and a later idle pass runs it. */
@@ -204,15 +204,15 @@ async function step(host: Host, store: StateStore, s: UpdaterState, clock: Clock
   try {
     switch (s.phase) {
       case "verified": {
-        // A platform's host runs the release's own updater image: nothing to replace or converge.
-        const server = host.server;
-        if (!server) return { ok: true };
         const want = s.to.updater[archKey()];
-        if ((await server.selfDigest()) === want) {
+        if ((await host.selfDigest()) === want) {
           // The release's own binary carries its pins; a first install has already converged them.
-          if (s.from) await server.packages();
+          if (s.from) await host.server?.packages();
           return { ok: true };
         }
+        // A platform's host is the release the platform rolled out: a run for another release never goes on.
+        const server = host.server;
+        if (!server) return { ok: false, why: `the platform runs another release than ${s.to.release}: it replaces this host's image, never the host itself` };
         // Nothing publishes an updater for a dev build: it runs the installed one (update-cli.ts binds it).
         if (isDev(s.to.release)) return { ok: false, why: `${s.to.release} runs the installed updater, not ${want}` };
         if (s.replaced) return { ok: false, why: `the updater replaced itself but is still not ${s.to.release}'s binary` };
