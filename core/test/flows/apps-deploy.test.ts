@@ -753,7 +753,7 @@ test("a third-party module's app deploys a digest-pinned image, untrusted, and n
     expect(await (await healthTicks(a))()).toEqual([]);
     expect(await a.write("app_deploy", { name: "tp-app" })).toMatchObject({ ok: false, detail: expect.stringContaining("digest-pinned images only") });
     const pinned = `example.test/tp@sha256:${"7".repeat(64)}`;
-    expect(await a.write("app_deploy", { name: "tp-app", image: pinned })).toMatchObject({ ok: true, app: "tp-app", gen: 1, image: pinned });
+    expect(await a.write("app_deploy", { name: "tp-app", image: pinned, grace_sec: 1 })).toMatchObject({ ok: true, app: "tp-app", gen: 1, image: pinned });
     expect(a.fake.starts.at(-1)?.spec).toMatchObject({ image: pinned, untrusted: true });
     // Only the image cleanup after a deploy reaches the launcher's builds; nothing reads git or builds.
     expect(touched.filter((t) => t !== "builds.prune")).toEqual([]);

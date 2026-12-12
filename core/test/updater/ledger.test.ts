@@ -88,7 +88,7 @@ pgTest("a dump restored gives back the same schema, rows, ledger and database AC
   const before = await snapshot(name);
   await host.dump();
   await psql(name, "create table public.after_dump (id int)");
-  // Cluster roles stay: dump.test.ts covers their replay, and two replays at once on the shared cluster collide.
+  // Cluster roles stay: dump-roles.test.ts covers their replay, and two replays at once on the shared cluster collide.
   await host.restoreDump({ roles: false });
   expect(await snapshot(name)).toEqual(before);
   expect(await host.installedSchema()).toBe(all.length);

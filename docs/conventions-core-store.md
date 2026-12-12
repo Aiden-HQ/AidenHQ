@@ -45,10 +45,10 @@ cite them) for any change under `core/` that touches them; the other areas are `
 - **[R:core.history-silent]** An item older than its scope's `live_since` (its account's, when pushed) is written as
   baseline with no change row and no event, and a resync walk is silent whatever its items' times; the live cursor is
   taken before any history page is read. Enforced by: `core/test/flows/sources-commit.test.ts`,
-  `core/test/flows/sources-pass.test.ts`.
+  `core/test/flows/sources-pass.test.ts` (and `sources-pass-2` to `-4`).
 - **[R:core.one-live-consumer]** Each source account has one live consumer, owned by its module, and nothing reads it
   while its `source_accounts.live` flag is false; reconcile never writes that flag. A pushed envelope is acknowledged
-  only after its page commits. Enforced by: `core/test/flows/sources-pass.test.ts`, `core/test/flows/sources-push.test.ts`.
+  only after its page commits. Enforced by: `core/test/flows/sources-pass.test.ts` (and `sources-pass-2` to `-4`), `core/test/flows/sources-push.test.ts`.
 - **[R:core.routed-before-delivered]** Subscribers read only up to the router's position: no router row means nothing is
   delivered. Owner fields (`from_owner`, `to_agent`, `entry`) count only from a connection that attests, and readers never
   see them otherwise; a summoned conversation's lines reach its task, never triage, until a host-marked release hands
@@ -66,7 +66,7 @@ cite them) for any change under `core/` that touches them; the other areas are `
   fails the write with the same words. An agent's change is rated from the effective change read under those locks, the rating is bound into the write's
   digest and rechecked at execute; no agent tool refuses a request for its sender, except `record_decision`, which records only the owner's own words from a message in the run's input. Reads that gate money or authority (spend limits, autonomy) read the row in their own
   transaction, never the in-memory view. Enforced by: `core/test/flows/settings-revisions.test.ts`,
-  `core/test/flows/settings-authority.test.ts`, `core/test/flows/settings-live.test.ts`, `core/test/flows/autonomy.test.ts`.
+  `core/test/flows/settings-authority.test.ts` (and `settings-authority-2`), `core/test/flows/settings-live.test.ts`, `core/test/flows/autonomy.test.ts`.
 - **[R:core.migration-order]** The migrator applies every unapplied migration in file-name order, even one that sorts below the
   newest applied (lanes merge in parallel), and refuses one whose applied file was edited. New migrations are  files in `core/migrations/` named `YYYYMMDDHHMM_name.sql` (UTC, when you create the file), so two lanes never take the same name;
   `0000_baseline.sql`, the squash of every file up to core-2026.12.10.1 (ADR 0031), sorts first. A migration that needs
