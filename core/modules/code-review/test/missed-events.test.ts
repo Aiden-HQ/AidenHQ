@@ -224,6 +224,22 @@ test("an answer in a finding's own thread closes it, from the PR's author or a m
   expect(out).toContainEqual(expect.objectContaining({ tool: "github_commit_status", args: expect.objectContaining({ sha: A, state: "success" }) }));
   expect((await gate(h, 7, A)).verdict).toBe("pass");
 });
+// GitHub's comment ids passed 2^31 long ago; a reply in a thread whose root has one (a 32-bit column once held the lookup's page) closes its finding.
+test("an answer in the thread of a comment whose id is past 32 bits closes the finding", async () => {
+  const run = runId({ repo: REPO, number: 7, head: A, moment: "open", kind: "auto:main" }, GATE);
+  const root = 4_890_138_380;
+  const ours = { comment: root, finding: "f1", first: `<!-- aidenhq-review-run: ${run} -->\n<!-- aidenhq-finding: f1 -->\nbug` };
+  h = await fresh({ code_review: WATCHED }, FILES, {}, { pr: null }, { threads: [ours] });
+  await deliver(h, event("pull_request.opened", pr(7, A)));
+  await newRuns(h);
+  await finishCheck(h, run, { findings: [{ id: "f1", severity: "important", path: "src/a.ts", line: 3, title: "bug", why: "w", evidence: "e" }] });
+  await postOutcome(h, run);
+  const reply = (author: string, kind: string, text: string) => event("pull_request_review_comment.created", { number: 7, in_reply_to: root, author_kind: kind }, { author, text });
+  await deliver(h, reply("rando", "outside", "fixed: trust me"));
+  expect(await rows(h, `select outcome from ${T}.findings`)).toEqual([{ outcome: null }]);
+  await deliver(h, reply("dev", "outside", "fixed: moved the check"));
+  expect(await rows(h, `select outcome, outcome_by from ${T}.findings`)).toEqual([{ outcome: "fixed", outcome_by: "reply:dev" }]);
+});
 // One PR comment may answer several findings, and an answer that names its finding by title (after a sha) still closes it.
 test("a PR comment holding several answers closes each, and a title names a finding when the id is no id", async () => {
   h = await fresh({ code_review: WATCHED }, FILES, {}, { pr: null });
