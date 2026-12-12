@@ -705,6 +705,66 @@ test("skip_if_active: an overlapping slot is skipped and recorded, a slot after 
   expect(await w.events("schedule.skipped")).toHaveLength(5);
 });
 
+test("skip_if_active: a routine's subscription standing task holds its cron slot, which files once that run ends", async () => {
+  w = await world();
+  const a = await w.agent("a");
+  // The standing task's run holds the gate; a cron run (schedule_id set) ends at once.
+  const entered = latch();
+  const gate = latch();
+  w.bodies.set(a, async (ctx) => {
+    const [row] = await w.q("select schedule_id from core.tasks where id = $1", [ctx.task]);
+    if (row?.schedule_id == null) {
+      entered.resolve();
+      await gate.promise;
+    }
+    return {};
+  });
+  // An hour on, so the world's own scheduler (on the real clock) never sees the slot as due.
+  const minute = Math.floor((Date.now() + 3_600_000) / 60_000) * 60_000;
+  const schedule = z.object({ id: z.string() }).parse(
+    (
+      await w.q(
+        `insert into core.schedules (workspace_id, agent_id, task_template, cron, tz, next_at, module, key)
+         values ($1, $2, '{"title": "daily", "body": "events", "concurrency": "skip_if_active"}', '* * * * *', 'UTC', $3, 't', 't.daily') returning id`,
+        [w.ws, a, new Date(minute)],
+      )
+    )[0],
+  );
+  // The routine's event subscription, held by a standing task of its own (no schedule_id), with no events of its own to read.
+  const filter = JSON.stringify({ connection: "t.none", resource: "*" });
+  const standing = await w.tx((x) =>
+    createTask(x, { title: "daily", body: "events", assignee: { agent: a }, by: { kind: "schedule", schedule: schedule.id, standing: true }, authority: "owner" }),
+  );
+  await w.q(
+    `insert into core.subscriptions (workspace_id, owner_kind, agent_id, routine, schedule_id, task_id, filter, position, kinds)
+     values ($1, 'agent', $2, 't.daily', $3, $4, $5, (select coalesce(max(position), 0) from events.log where workspace_id = $1), '{t.none}')`,
+    [w.ws, a, schedule.id, standing, filter],
+  );
+  await entered.promise;
+  let at = new Date(minute);
+  const s = startScheduler(w.core.store, { engine: w.core.engine, now: () => at, attests: () => false });
+  const cronRuns = async () => (await w.q("select id from core.tasks where title = 'daily' and schedule_id is not null")).map((r) => r.id as TaskId);
+  await s.pass();
+  // The cron slot found the standing task live: it filed nothing and said why.
+  expect(await cronRuns()).toHaveLength(0);
+  expect(await w.events("schedule.skipped")).toHaveLength(1);
+  // Once the standing run ends and answers its input, the next slot files a run of its own.
+  gate.resolve();
+  await until(
+    "the standing run answers its input",
+    async () => {
+      const p = await w.pending(a, standing);
+      return p !== undefined && BigInt(p.revision) === BigInt(p.acked);
+    },
+    5_000,
+  );
+  at = new Date(minute + 60_000);
+  await s.pass();
+  await s.close();
+  expect(await cronRuns()).toHaveLength(1);
+  expect(await w.events("schedule.skipped")).toHaveLength(1);
+});
+
 test("only_if open_work: a slot passes unrun, with its reason, until the agent has an open task of its own", async () => {
   w = await world();
   const a = await w.agent("a");

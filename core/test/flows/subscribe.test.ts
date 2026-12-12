@@ -1102,6 +1102,10 @@ test("an event routine wakes its agent with the matching events", () =>
     expect(await routineIds(s, batched)).toEqual(["i3"]);
     expect(new Date((await s.w.pending(later.agent, batched)).due_at).getTime()).toBeGreaterThanOrEqual(slot.getTime() - 1000);
     expect(await s.w.attempts(batched)).toEqual([]);
+    // An input batched to a slot says its run is one a schedule started; one that runs now does not.
+    const marks = async (t: TaskId) => (await inputsOf(s, t)).map((i) => z.object({ scheduled: z.boolean().optional() }).parse(i.body).scheduled);
+    expect(await marks(task)).toEqual([undefined]);
+    expect(await marks(batched)).toEqual([true]);
   }));
 
 test("a renamed routine carries its open standing task to the successor instead of filing a second", () =>
