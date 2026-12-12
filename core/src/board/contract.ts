@@ -1097,7 +1097,7 @@ const ProviderTile = z.object({ id: z.enum(["openrouter", "chatgpt", "claude"]),
 // --- Connections the owner adds (an MCP server or an HTTP API) ---
 const AddedName = z.string().regex(/^[a-z][a-z0-9_]{1,30}$/);
 /** How it signs in: nothing, a key sent in one header, or OAuth (`client`: with a client id the vendor issued). */
-export const AddedAuth = z.discriminatedUnion("mode", [
+const AddedAuth = z.discriminatedUnion("mode", [
   z.object({ mode: z.literal("none") }),
   z.object({ mode: z.literal("header"), header: z.string().regex(/^[A-Za-z][A-Za-z0-9-]{0,63}$/) }),
   z.object({ mode: z.literal("oauth"), client: z.boolean().optional() }),

@@ -105,7 +105,7 @@ export async function readerPositions(ctx: StepCtx): Promise<Counts> {
 
 /** A source scope's carried state, as a module's `legacy_import` returns it (Task 7) with its declaration's cadence. */
 export type SourceScopeState = { scope: string; cursor: Cursor; liveSince: Date; everyMs: number; historyDays: number; retire: "keep" | "purge" };
-export type SourceState = { source: string; account: string; approved?: string[]; liveSince: Date; scopes?: SourceScopeState[] };
+type SourceState = { source: string; account: string; approved?: string[]; liveSince: Date; scopes?: SourceScopeState[] };
 
 /**
  * One account and its scopes, not live: each scope keeps its cursor and `live_since`, and is due at `reopenAt`, so the first

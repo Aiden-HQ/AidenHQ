@@ -6,14 +6,14 @@ import { JOB_STATES } from "./runs.ts";
 import { openSqlite, jsonFiles, sqliteFiles, type LegacySources, type Sqlite } from "./legacy.ts";
 
 /** What stops the cutover: a store handed to a module that does not import it, a value the import cannot map, an undelivered queue (`why`). */
-export type Unclassified = { store: string; table: string; why?: string };
+type Unclassified = { store: string; table: string; why?: string };
 /**
  * What no official module owns, kept untouched in the archive: a whole store or file, the named `tables` of a store the map
  * names, or (`local`) a local module's whole data folder.
  */
 export type Archived = { rel: string; tables?: string[]; local?: true };
 export type Owed = { store: string; state: string; count: number };
-export type Census = { unclassified: Unclassified[]; archive: Archived[]; obligations: Owed[] };
+type Census = { unclassified: Unclassified[]; archive: Archived[]; obligations: Owed[] };
 
 const Count = z.object({ n: z.number() });
 

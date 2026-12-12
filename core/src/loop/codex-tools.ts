@@ -134,7 +134,7 @@ const listedTools = (tools: readonly ToolView[]): ToolView[] => {
 export const catalogTools = (tools: readonly ToolView[], untrusted: boolean): string[] => listedTools(codexTools(tools, untrusted)).map((t) => t.name);
 const asMcp = (t: ToolView): AgentTool => ({ name: t.name, description: t.description, inputSchema: t.parameters, ack: t.connection === "core" && t.access !== "read" });
 
-export type CodexCallsDeps = EnvDeps & {
+type CodexCallsDeps = EnvDeps & {
   // The attempt as a box's call acts for it (work's `boxAttempt`).
   attempt(ref: AttemptRef, item: string, sandbox: string): Promise<AttemptCtx | undefined>;
 };

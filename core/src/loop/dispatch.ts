@@ -17,7 +17,7 @@ import { TOOL_RESULT_MAX } from "../kinds/index.ts";
 // One granted tool call, as a Codex box's MCP call runs it: grants, fencing, the write record's gates and the signature apply
 // whoever asks. [R:core.fence-untrusted]
 
-export type CallOutcome = {
+type CallOutcome = {
   // What the model reads back: capped, fenced when the tool's output is untrusted, errors typed.
   output: string;
   // The call went through (a refused or failed one is no progress).
@@ -79,7 +79,7 @@ export async function pageSpendLimitFor(store: Store, a: AttemptCtx): Promise<vo
   }
 }
 
-export type DispatchDeps = {
+type DispatchDeps = {
   // Keeps the run's lease while a long call runs.
   beating<T>(fn: () => Promise<T>): Promise<T>;
   // Time a write spends on the owner's decision or its delivery is not idle time.

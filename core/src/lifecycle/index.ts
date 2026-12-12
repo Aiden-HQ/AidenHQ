@@ -5,13 +5,13 @@ export { kernelRunDir, libraryCredential, libraryFetch, migrationsDir, runKernel
 export { watchKernel } from "./watchdog.ts";
 export { createLifecycle, moduleMigrations, mountLifecycle, packagedSchema, probeReady, recordOpen } from "./open.ts";
 export { reviewUpdate, type OwnerNotice, type RefusedUpdate, type Refusals, type UpdateTarget } from "./review.ts";
-export { CheckDeferred, createUpdateLoop, deployPort, httpCall, PLATFORM_MANAGED, PRODUCT_REPO, updaterClient, type Deployed, type FullClient } from "./updater-client.ts";
+export { CheckDeferred, createUpdateLoop, httpCall, PLATFORM_MANAGED, PRODUCT_REPO, updaterClient, type Deployed, type FullClient } from "./updater-client.ts";
 export { createUpdateReviewer, githubDiff } from "./update-reviewer.ts";
 export { ownerNotice, ownerUpdates, refusedUpdate, startUpdates, updateRefusals } from "./updates.ts";
 export { upgradeProblems } from "./problems.ts";
-export { checkNextRelease, checkPinDrift, checkRefusedModules, type AddedModule, type NextRelease, type PinDrift } from "./module-compat.ts";
+export { checkNextRelease, checkPinDrift, checkRefusedModules, type AddedModule, type NextRelease } from "./module-compat.ts";
 export { runProvision } from "./provision.ts";
-export { envVault, runReset, runSetupLink, withVault } from "./links.ts";
-export { runKeyWraps, runOpenWraps, runServerRewrap, type KeyWrapsAnswer } from "./key-wraps.ts";
+export { runReset, runSetupLink, withVault } from "./links.ts";
+export { runKeyWraps, runOpenWraps, runServerRewrap } from "./key-wraps.ts";
 export { bootStages, kernelFacts, upgradeVector, type VectorDb, type VectorRow } from "./kernel.ts";
 export { bundledManifests, modulesDir, seedSettings } from "./seed-settings.ts";

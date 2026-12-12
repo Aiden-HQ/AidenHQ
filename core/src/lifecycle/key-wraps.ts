@@ -8,7 +8,7 @@ import { openServerWrap, openWrapsFile, parseWrapsFile, readMasterKey, rewrapSer
 import { envVault, withWorkspace, type Env } from "./links.ts";
 
 /** What a backup asks for: the owner's portable wraps with a stamp of what they were read from, or what must happen first. */
-export type KeyWrapsAnswer =
+type KeyWrapsAnswer =
   | { need: "first-run" | "signin" | "password" | "wrong-password" | "recovery" }
   | { stamp: string; wraps: Wrap[]; file?: WrapsFile };
 

@@ -13,7 +13,7 @@ import { defaultPorts, type Executor, type ReviewHook, type SendGate, type TaskW
 import { isOwner, ownerId } from "../identity/index.ts";
 
 type Refused = Extract<Verdict, { kind: "refused" }>;
-export type WriteDeps = {
+type WriteDeps = {
   store: Store;
   engine: Engine;
   taskWaits: TaskWaits;

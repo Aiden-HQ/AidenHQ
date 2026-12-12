@@ -12,8 +12,8 @@ import { legacyAppsNode, readOptional, type LegacyAppsNode } from "./apps-node.t
 import { serveOff, servedRules, type LegacyAddresses, type Served } from "./kept-addresses.ts";
 
 /** `ops/aidenhq-freeze status`: what the drain waits on. */
-export const FreezeStatus = z.object({ frozen: z.boolean(), running_jobs: z.number(), running_checks: z.number(), claimed_records: z.number(), event_head: z.number() });
-export type FreezeStatus = z.infer<typeof FreezeStatus>;
+const FreezeStatus = z.object({ frozen: z.boolean(), running_jobs: z.number(), running_checks: z.number(), claimed_records: z.number(), event_head: z.number() });
+type FreezeStatus = z.infer<typeof FreezeStatus>;
 export type LegacyRecord = { units: LegacyUnit[]; containers: LegacyContainer[] };
 /** What a one-shot on the release image mounts read-only, and the user it runs as: the checkout's owner, who can read every legacy
  * store and file (the new core's uid cannot). `instance` is `AIDENHQ_INSTANCE_DIR` from legacy's `.env`; `logs` the runner's job logs;
@@ -28,7 +28,7 @@ export type LocalRepo = { name: string; dir: string };
 const REPO_NAME = /^[A-Za-z0-9][\w.-]*$/;
 export type LegacyMounts = { root: string; uid: number; gid: number; instance: string | null; logs: string | null; data: string | null; notes: string | null };
 /** How the held kernel reaches legacy's warehouse: the Docker network it joins and the URL (it carries the password: env only). */
-export type WarehouseAccess = { network: string; url: string };
+type WarehouseAccess = { network: string; url: string };
 /** Legacy's warehouse Postgres container. A legacy install whose warehouse app was declared but never deployed has none. */
 export const isWarehouse = (c: LegacyContainer) => c.project === "app-warehouse" && c.service === "postgres";
 /** Whether `checked` found a warehouse: the record's warehouse steps go by it, and a live host that disagrees stops the cutover. */
@@ -159,12 +159,12 @@ const isPaperclip = (c: LegacyContainer) => c.project === "aidenhq" && c.service
 const isComputer = (c: LegacyContainer) => c.project === "";
 
 /** The warehouse quiesce and its reset, as SQL on the warehouse's own database (named by the session, never quoted by hand). */
-export const QUIESCE_SQL = "DO $$BEGIN EXECUTE format('ALTER DATABASE %I SET default_transaction_read_only = on', current_database()); END$$";
-export const TERMINATE_SQL = "SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid()";
-export const OPEN_SQL = "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() AND (xact_start IS NOT NULL OR state <> 'idle')";
-export const RESET_SQL = "DO $$BEGIN EXECUTE format('ALTER DATABASE %I RESET default_transaction_read_only', current_database()); END$$";
+const QUIESCE_SQL = "DO $$BEGIN EXECUTE format('ALTER DATABASE %I SET default_transaction_read_only = on', current_database()); END$$";
+const TERMINATE_SQL = "SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid()";
+const OPEN_SQL = "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() AND (xact_start IS NOT NULL OR state <> 'idle')";
+const RESET_SQL = "DO $$BEGIN EXECUTE format('ALTER DATABASE %I RESET default_transaction_read_only', current_database()); END$$";
 /** The reset's session is never read-only, even when the database's default already is. */
-export const WRITABLE_SESSION = "-c default_transaction_read_only=off";
+const WRITABLE_SESSION = "-c default_transaction_read_only=off";
 /**
  * Paperclip's reset on its stopped database files, in its own image: Paperclip writes as it boots, so read-only it exits at once
  * and its restart policy loops it, and a database reached through the running app may be gone mid-reset. Its embedded Postgres

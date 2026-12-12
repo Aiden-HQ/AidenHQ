@@ -512,7 +512,7 @@ export type NewTask = { title: string; body?: string; assignee: Assignee; parent
 // 'evidence' (attached to another producer's task). `closed`: a closed task carrying the key also counts, so nothing the owner
 // closed is filed again. The key is opaque to the kernel; its evidence (origin, counterparty, due, action) is the producer's.
 export type Filing = { key: string; filer: string; closed?: boolean; evidence?: Record<string, unknown> };
-export type FilingRef = { key: string; filer: string; role: "owner" | "evidence" };
+type FilingRef = { key: string; filer: string; role: "owner" | "evidence" };
 
 // The recipe scope of the run an agent acts in: work it starts (a task, a comment's input) is narrowed the same way.
 const delivered = (body: unknown): boolean => {
