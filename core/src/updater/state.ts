@@ -123,6 +123,8 @@ export interface StateStore {
   retryDefer(release: string, at: Date): Promise<void>;
   /** The release installed (or no longer worth retrying): forget its record. */
   retryClear(release: string): Promise<void>;
+  /** A run settled (or a settled one was resumed): wire.ts journals its outcome for product telemetry. */
+  settled?(s: UpdaterState): Promise<void>;
 }
 
 /** How long a write to alerts.json or retries.json waits for another updater process's write (each lasts milliseconds). */

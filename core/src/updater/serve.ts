@@ -101,6 +101,8 @@ export async function serve(): Promise<void> {
     every("updater: checking the route", 15 * MIN, () => w.route(Date.now())),
     every("updater: the dead-man ping", MIN, w.health.deadman),
     every("updater: writing the host metrics", HOST_METRICS_MS, w.hostMetrics),
+    // Takes no update lock: the journal has its own, and the send runs outside it with its own timeout.
+    every("updater: product telemetry", 10 * MIN, () => w.telemetry.tick()),
   ];
   const stop = () => {
     for (const job of jobs) job.stop();

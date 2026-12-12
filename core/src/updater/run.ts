@@ -409,6 +409,15 @@ async function keepRetries(store: StateStore, s: UpdaterState, now: () => Date):
   await store.retryFailed(release, s.at ? new Date(s.at) : now());
 }
 
+/** The settled run's outcome journaled for product telemetry: a failure there never fails or holds the update. */
+async function journal(store: StateStore, s: UpdaterState): Promise<void> {
+  try {
+    await store.settled?.(s);
+  } catch (e) {
+    console.error(`updater: journaling the outcome for product telemetry failed: ${errText(e)}`);
+  }
+}
+
 async function tell(host: Host, store: StateStore, s: UpdaterState) {
   const running = s.from?.release ?? "nothing";
   if (s.phase === "failed" && s.force) return incident(store, s, "failed", `Re-running ${s.to.release} failed (${s.why}). It stays installed but may not be serving: run the installer again to repair.`);
@@ -447,6 +456,7 @@ async function drive(host: Host, store: StateStore, from: UpdaterState, now: () 
       s = { ...s, ...seen(), at, phases: s.phases?.[s.phase] ? s.phases : { ...s.phases, [s.phase]: at } };
       await store.write(s);
       if (settled(s)) {
+        await journal(store, s);
         await keepRetries(store, s, now);
         await tell(host, store, s);
         return s;
@@ -527,7 +537,7 @@ export async function resume(host: Host, store: StateStore, now: () => Date = ()
   if (!s) return s;
   // A failure's alert may not have been recorded before the kill: its id makes telling again a no-op, and its retry record
   // names this attempt already.
-  if (settled(s)) return (await keepRetries(store, s, now), await tell(host, store, s), s);
+  if (settled(s)) return (await journal(store, s), await keepRetries(store, s, now), await tell(host, store, s), s);
   if (s.phase === "migrated") {
     if (!(await host.dbReady(DB_WAIT_MS))) throw new Uncertain(`the database did not answer within ${DB_WAIT_MS / 1000} s`);
     await host.migrationEnded();

@@ -98,6 +98,8 @@ export const decisionsQuery = (limit: number) => q(`decisions.${limit}`, () => o
 /** The running release, a newer one, and the updater's last run (Settings > Updates). Saving the automatic-updates setting changes
  * what it promises; a release that settled or a problem an update found changes it too. */
 export const updateQuery = q("updates.status", settingsApi.updateStatus, { on: ["settings", "updates"] });
+/** Product telemetry as Settings › Privacy shows it; a saved setting changes it. */
+export const telemetryQuery = q("settings.telemetry", settingsApi.telemetry, { on: ["settings"] });
 /** Which installed channels can send now (Notifications). */
 export const channelsQuery = q("notify.channels", pushApi.channels, { on: ["connections"] });
 

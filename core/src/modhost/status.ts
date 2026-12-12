@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { append, recordNotice } from "../events/index.ts";
 import { refuse, type Refusal, type WorkspaceId } from "../kinds/index.ts";
+import type { Reason } from "../kinds/telemetry.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { needSubject } from "../work/index.ts";
 
@@ -16,7 +17,7 @@ export const StatusAccount = z.object({ id: z.string(), label: z.string(), state
 type Line = z.infer<typeof StatusLine>;
 
 /** `lines`/`account` left out keep what the row holds; null clears. "Expired" is `needs_connect` once it had worked. */
-type StatusReport = { status: Status; /** Given, it is stored whatever the status (a tool-list drift beside a working connection); left out, only `problem` carries one. */ problem?: string | null; account?: string | null; lines?: Line[] | null; at?: Date; /** When the observation behind this report began: older than the row's newest observation, it changes nothing. */ observedAt?: number; /** A write that only changes lines (a tool-list drift): the success timestamps stay as they are, and it orders nothing. */ keepSuccess?: true; /** An explicit disconnect: the connection reads as never connected. */ forget?: true; /** Signed out only because the saved accounts no longer fit the destination; any other report clears it. */ unbound?: true; /** A `problem` that is the vendor not answering: `outage_since` keeps when it began; any other report clears it. */ outage?: true; /** Signed out because the vendor refused the sign-in app (its client id or secret): kept by a later `needs_connect` report. */ appRefused?: true };
+type StatusReport = { status: Status; /** Given, it is stored whatever the status (a tool-list drift beside a working connection); left out, only `problem` carries one. */ problem?: string | null; account?: string | null; lines?: Line[] | null; at?: Date; /** When the observation behind this report began: older than the row's newest observation, it changes nothing. */ observedAt?: number; /** A write that only changes lines (a tool-list drift): the success timestamps stay as they are, and it orders nothing. */ keepSuccess?: true; /** An explicit disconnect: the connection reads as never connected. */ forget?: true; /** Signed out only because the saved accounts no longer fit the destination; any other report clears it. */ unbound?: true; /** A `problem` that is the vendor not answering: `outage_since` keeps when it began; any other report clears it. */ outage?: true; /** Signed out because the vendor refused the sign-in app (its client id or secret): kept by a later `needs_connect` report. */ appRefused?: true; /** Why it moved, when the caller knows better than the report's own flags (`reasonOf`). */ reason?: Reason };
 
 export const StatusRow = z.object({
   status: z.enum(["connected", "needs_connect", "problem", "disabled"]),
@@ -64,6 +65,18 @@ export const statusWriter = (store: Store, now: () => number = Date.now) => (ws:
  * shows changed (a probe that finds it still connected moves `last_ok_at` and nothing else). A connection the owner
  * turned off stays off: only a `disabled` report touches it.
  */
+/** Why a report moved a connection, from its own typed flags: never from a problem's text. */
+function reasonOf(s: StatusReport): Reason | null {
+  if (s.reason) return s.reason;
+  if (s.forget || s.status === "disabled") return "owner";
+  if (s.status === "connected") return null;
+  if (s.outage) return "unavailable";
+  // Signed out only because the saved accounts no longer fit the destination: the sign-in app changed, nothing refused it.
+  if (s.unbound) return "app_changed";
+  if (s.status === "needs_connect") return "unauthorized";
+  return "unknown";
+}
+
 export async function reportStatus(tx: Tx, ws: WorkspaceId, connection: string, s: StatusReport): Promise<{ changed: boolean } | Refusal> {
   const got = await tx.query(`select module, ${STATUS_COLS} from core.connections where workspace_id = $1 and name = $2 for update`, [ws, connection]);
   if (!got.rows[0]) return refuse("unknown_connection", `no connection ${connection}`);
@@ -99,7 +112,8 @@ export async function reportStatus(tx: Tx, ws: WorkspaceId, connection: string, 
   // The same eligibility `connectedValue` (services.ts) reads: connected, or a problem of a connection that worked.
   const serves = (status: string, ok: unknown) => status === "connected" || (status === "problem" && ok != null);
   if (serves(next.status, lastOk) !== serves(was.status, was.last_ok_at)) await tx.query("select pg_notify('core_settings', $1)", [ws]);
-  if (changed) await append(tx, ws, { source: "connections", sourceId: `${connection}:${randomUUID()}`, kind: "connection.status", actor: { kind: "system" }, body: { connection, module: z.string().parse(got.rows[0].module), status: next.status } });
+  // `from`, `reason` and `scope` are product telemetry's (lifecycle/telemetry.ts): what moved, from what, and why as a literal.
+  if (changed) await append(tx, ws, { source: "connections", sourceId: `${connection}:${randomUUID()}`, kind: "connection.status", actor: { kind: "system" }, body: { connection, module: z.string().parse(got.rows[0].module), status: next.status, from: was.status, reason: reasonOf(s), scope: "connection" } });
   return { changed };
 }
 
