@@ -139,10 +139,13 @@ const tags = (m: string) => {
   const conns = typeof y === "object" && y !== null && "connections" in y && typeof y.connections === "object" && y.connections ? Object.entries(y.connections) : [];
   return conns.flatMap(([c, def]) => {
     const t = typeof def === "object" && def !== null && "tools" in def && typeof def.tools === "object" && def.tools ? def.tools : {};
-    return (["read", "write", "destructive"] as const).flatMap((a) => {
-      const list: unknown = Reflect.get(t, a);
-      return Array.isArray(list) ? list.map((tool) => `${c}.${String(tool)}:${a}`) : [];
-    });
+    // A `named` tool is a read tool listed once (M35).
+    const list = (k: string): unknown[] => {
+      const v: unknown = Reflect.get(t, k);
+      return Array.isArray(v) ? v : [];
+    };
+    const reads = [...new Set([...list("read"), ...list("named")])];
+    return [...reads.map((tool) => `${c}.${String(tool)}:read`), ...(["write", "destructive"] as const).flatMap((a) => list(a).map((tool) => `${c}.${String(tool)}:${a}`))];
   });
 };
 

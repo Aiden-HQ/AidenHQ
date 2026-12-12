@@ -167,7 +167,7 @@ async function discoverFields(ctx: HostApi, state: Record<string, Json>, nowMs: 
 const Packed = z.object({ t: z.string().optional(), m: z.number() });
 const pack = (t: string | undefined, m: number) => JSON.stringify({ ...(t === undefined ? {} : { t }), m });
 // What Jira says of a `nextPageToken` it no longer accepts (invalid, expired or malformed).
-const TOKEN_REFUSED = /(invalid|expired|unknown|malformed)[^.]{0,40}(next ?page ?token|page ?token)|(next ?page ?token|page ?token)[^.]{0,40}(invalid|expired|malformed)/i;
+const PAGE_REFUSED = /\bnextPageToken\b.{0,40}\b(?:invalid|expired|malformed)\b|\b(?:invalid|expired|unknown|malformed)\b.{0,40}\bnextPageToken\b/i;
 const unpack = (page: string | undefined) => (page === undefined ? undefined : Packed.parse(JSON.parse(page)));
 
 type JiraOptions = { now?: () => Date; paceMs?: number };
@@ -213,7 +213,7 @@ export function jira(o: JiraOptions = {}): SourceImpl {
       raw = await call(ctx, "searchJiraIssuesUsingJql", { jql: `${o.jqlPrefix}updated >= -${w.minutes}m ORDER BY updated ASC`, fields: fieldsFor(ids), maxResults: PAGE, view: "full", ...(w.token ? { nextPageToken: w.token } : {}) });
     } catch (err) {
       // A nextPageToken Jira no longer accepts is a dead page token: the walk restarts from its checkpoint.
-      if (w.token && err instanceof Error && TOKEN_REFUSED.test(err.message)) throw new CursorInvalid(`Jira no longer accepts the nextPageToken: ${err.message.slice(0, 200)}`);
+      if (w.token && err instanceof Error && PAGE_REFUSED.test(err.message)) throw new CursorInvalid(`Jira no longer accepts the page token it handed out (${err.message.slice(0, 200)})`);
       throw err;
     }
     const p = searchPage(raw);

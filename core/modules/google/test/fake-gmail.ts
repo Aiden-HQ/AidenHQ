@@ -53,8 +53,6 @@ export class FakeGmail {
   }
   /** A page token Gmail no longer accepts: a list call that sends it is answered 400 as Gmail does. */
   badPage: string | undefined;
-  /** The page token every History answer hands back, as a vendor stuck on one token would. */
-  historyNext: string | undefined;
   expire() {
     // Every id before the mailbox's current one is gone; the current one (what a fresh profile read names) still serves.
     this.oldest = this.head;
@@ -85,7 +83,7 @@ export class FakeGmail {
       const start = Number(u.searchParams.get("startHistoryId"));
       if (start < this.oldest) return this.json(404, { error: { code: 404, message: "Requested entity was not found." } });
       const recs = this.records.filter((r) => r.id > start).map((r) => r.body);
-      return this.json(200, { history: recs.length ? recs : undefined, historyId: String(this.head), ...(this.historyNext ? { nextPageToken: this.historyNext } : {}) });
+      return this.json(200, { history: recs.length ? recs : undefined, historyId: String(this.head) });
     }
     const one = /^\/messages\/(.+)$/.exec(p);
     if (one) {
