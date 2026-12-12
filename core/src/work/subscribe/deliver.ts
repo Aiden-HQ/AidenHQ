@@ -8,7 +8,7 @@ import type { Store, Tx } from "../../store/index.ts";
 import type { ToolResult } from "../../writes/index.ts";
 import { serialLane, serialPass } from "../../proc/index.ts";
 import { openIncidents, raiseIncident } from "../incidents.ts";
-import { matches, Selector, type SelectedEvent } from "../selector.ts";
+import { matches, Selector, type SelectedEvent } from "@aidenhq/core-sdk";
 import { applyPending, authorityFor, enqueue, type W, type WorkDeps } from "../tasks.ts";
 import { applyEffects, CALL_RECEIPT, COMMENT_RECEIPT, effectAuthority, Effect, RECEIPT, refusedResult, STOP_RECEIPT, type ApplyCtx, type Delivered, type Tap, type Keyed, type KeyOf } from "./effects.ts";
 import { AGENT_COLS, AgentSub, behind, routineInput, ROUTINE_DUE, ROUTINE_HELD, ROUTINE_TOOLS, routineTask, subscriptionDisposition, withinWindow } from "./routines.ts";

@@ -9,7 +9,7 @@ export { block } from "./blockers.ts";
 export { armFactWait, endFactWaits, taskWaits } from "./fact-waits.ts";
 export { readTeams, routeTo, teamsProblems, type TeamMember } from "./teams.ts";
 export { runAfterSetup, retryTrial, runNow, runTrial, trialRuns, startScheduler } from "./scheduler.ts";
-export { matches, Selector } from "./selector.ts";
+export { matches, Selector } from "@aidenhq/core-sdk";
 export { connectionOf, moduleOwnsEvent, moduleSelects, DELIVERY, HandlerBreach, HandlerRetry, startConsumer, type ConsumerPorts, type ModuleGate } from "./subscribe/deliver.ts";
 export { Effect, type Delivered } from "./subscribe/effects.ts";
 export { closeRetiredRoutineTasks, enqueueRoutineWork, resync, subscriptionDisposition, dropParked, parkSubscriptions, resumeRoutineSubscriptions, retractRoutineSubscriptions, syncModuleSubscriptions, syncRoutineSubscription } from "./subscribe/routines.ts";

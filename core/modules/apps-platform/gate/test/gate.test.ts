@@ -4,7 +4,8 @@ import { createServer, request, type IncomingHttpHeaders, type Server } from "no
 import type { AddressInfo } from "node:net";
 import { createLocalJWKSet, exportJWK, jwtVerify, SignJWT } from "jose";
 import { createAppDoor, createGate, framedBy, parsePool, SESSION_COOKIE, target, type Table } from "../src/gate.ts";
-import { signer, subOf } from "../src/identity.ts";
+import { signer } from "../src/identity.ts";
+import { subOf } from "../src/person-id.ts";
 import { kernelClient } from "../src/kernel.ts";
 
 // The gate against a fake kernel and a real app on loopback. The pool is 127.0.0.0/16, so the app (127.0.0.1) is inside it;

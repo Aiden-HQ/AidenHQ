@@ -57,3 +57,8 @@ export function repoValue(v: unknown): unknown {
   if (typeof v === "string") return v.trim().split(/\s+/).filter(Boolean).map(one).join(" ");
   return Array.isArray(v) ? v.map((x) => (typeof x === "string" ? one(x.trim()) : x)) : v;
 }
+
+/** The owner (an org or a user) of an `owner/name`, lowercased: GitHub's names ignore case. */
+export const orgOf = (repo: string): string => (repo.split("/")[0] ?? "").toLowerCase();
+/** Whether `repo` is in one of `orgs`, case ignored. */
+export const inOrgs = (repo: string, orgs: readonly string[]): boolean => orgs.some((o) => o.toLowerCase() === orgOf(repo));

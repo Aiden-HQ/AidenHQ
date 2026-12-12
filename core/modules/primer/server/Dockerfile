@@ -45,7 +45,7 @@ ENV NODE_ENV=production SERVE_STATIC=1 STATIC_ROOT=/app/web/dist PORT=3000 STORA
 WORKDIR /app
 COPY --from=build --chown=root:root /out/api /app/api
 COPY --from=build --chown=root:root /out/web /app/web
-COPY start.ts /app/start.ts
+COPY start.ts person-id.ts /app/
 USER 1000:1000
 EXPOSE 3000
 WORKDIR /app/api
