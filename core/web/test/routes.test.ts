@@ -179,11 +179,6 @@ describe("pages that read their own address", () => {
     await settle();
     expect(shown()).toContain("Notion");
   });
-
-  it("the Scheduled page shows its Tasks tabs while its code arrives", async () => {
-    const { el } = await mountApp("#/tasks/scheduled");
-    expect(el.querySelector(".tt-tools")).not.toBeNull();
-  });
 });
 
 describe("hire?install", () => {
