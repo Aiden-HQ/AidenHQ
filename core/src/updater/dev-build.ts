@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import { CoreManifest, compareCore, isDev, preflight, untrustedImage } from "./decide.ts";
-import { Refused, fetchPublished, github, rateLimited } from "./manifest.ts";
+import { Refused, fetchPublished, github, rateLimited, readChannel } from "./manifest.ts";
 import { writeWhole, type Exec } from "./host.ts";
 import bundledImages from "./release-images.json" with { type: "json" };
 
@@ -31,6 +31,8 @@ type DevDeps = {
   /** Where the commit's source is unpacked (removed after) and its manifest written. */
   dir: string;
   selfDigest(): Promise<string>;
+  /** The binary at the updater's path now (host.ts `installedDigest`), which differs from `selfDigest()` after a replacement. */
+  installedDigest(): Promise<string>;
   arch: "linux-amd64" | "linux-arm64";
   disk(): Promise<{ free: number; total: number }>;
   say(line: string): void;
@@ -49,6 +51,79 @@ async function api(get: typeof fetch, path: string): Promise<unknown> {
 export async function contains(get: typeof fetch, base: string, head: string): Promise<boolean> {
   const c = z.object({ status: z.string() }).parse(await api(get, `repos/${PRODUCT}/compare/${base}...${head}`));
   return c.status === "ahead" || c.status === "identical";
+}
+
+/** The sources compiled into the updater binary (`core/bin/updater.ts`, `core/src/updater/index.ts`, plus the launcher script
+ *  `host.ts` embeds): the target's own `release-images.json` is read from its unpacked source, so a change there needs no new binary. */
+const Tree = z.object({ truncated: z.boolean(), tree: z.array(z.object({ path: z.string(), type: z.string(), sha: z.string() })) });
+const ReleasePin = z.object({ release: z.string(), kernel: z.string().regex(SHA), updater: z.record(z.string(), z.string()) });
+const compiled = (path: string): boolean =>
+  path === "core/bin/updater.ts" ||
+  path === "core/launcher/computer-net.sh" ||
+  (path !== INVENTORY && (path.startsWith("core/src/updater/") || path.startsWith("core/src/kinds/")));
+
+/** The product commit the installed updater binary was built from. Its digest names the release whose manifest pins it, so a
+ *  binary replaced without changing the running release (restore step 3, a self-update) still resolves to its own source; a dev
+ *  manifest written before `updater_kernel` falls back to its base release's kernel. `recorded` is the last run's target from
+ *  state: after a rollback the installed binary can be the failed target's, which no channel or release name may still list. */
+export async function installedUpdater(get: typeof fetch, running: CoreManifest, digest: string, arch: DevDeps["arch"], recorded?: CoreManifest | null): Promise<string> {
+  if (running.updater[arch] === digest) {
+    if (!isDev(running.release)) return running.kernel;
+    if (running.updater_kernel) return running.updater_kernel;
+  }
+  // A dev target never installs its own binary (run.ts `verified` refuses a mismatch), so the running release already names it.
+  if (recorded && !isDev(recorded.release) && recorded.updater[arch] === digest) return recorded.kernel;
+  const source = github(get);
+  const from = async (name: string | undefined): Promise<string | null> => {
+    if (!name || isDev(name)) return null;
+    const bytes = await source.manifest(name);
+    if (!bytes) return null;
+    let raw: unknown;
+    try {
+      raw = JSON.parse(new TextDecoder().decode(bytes));
+    } catch {
+      return null;
+    }
+    const m = ReleasePin.safeParse(raw);
+    return m.success && m.data.release === name && m.data.updater[arch] === digest ? m.data.kernel : null;
+  };
+  for (const name of [running.release, running.base]) {
+    const kernel = await from(name);
+    if (kernel) return kernel;
+  }
+  const channel = await readChannel(source);
+  for (const name of [channel.newest ?? undefined, ...channel.stops]) {
+    const kernel = await from(name);
+    if (kernel) return kernel;
+  }
+  throw new Refused(`cannot tell which ${PRODUCT} commit the installed updater was built from (${digest}): install an updater from a published release (docs/operations/restore.md step 3), then run the build again`);
+}
+
+/** Each compiled source's blob sha at `sha`; a truncated tree cannot be compared, so it is refused rather than read as empty. */
+async function updaterSources(get: typeof fetch, sha: string): Promise<Map<string, string>> {
+  const tree = Tree.parse(await api(get, `repos/${PRODUCT}/git/trees/${sha}?recursive=1`));
+  if (tree.truncated) throw new Refused(`GitHub's tree for ${PRODUCT}@${sha.slice(0, 12)} is truncated: cannot compare the updater's source`);
+  return new Map(tree.tree.filter((e) => e.type === "blob" && compiled(e.path)).map((e) => [e.path, e.sha]));
+}
+
+/** A dev build runs the installed updater and never rebuilds it: refuse when the target's updater source needs a binary this host
+ *  lacks. A target the installed binary is newer than (the restore path) is rendered by it, so that build proceeds. */
+export async function updaterCheck(get: typeof fetch, running: CoreManifest, sha: string, digest: string, arch: DevDeps["arch"], recorded?: CoreManifest | null): Promise<string> {
+  const installed = await installedUpdater(get, running, digest, arch, recorded);
+  const [have, want] = await Promise.all([updaterSources(get, installed), updaterSources(get, sha)]);
+  if (have.size === want.size && [...have].every(([path, blob]) => want.get(path) === blob)) return installed;
+  if (!(await contains(get, installed, sha))) return installed;
+  const target = sha.slice(0, 12);
+  const binary = installed.slice(0, 12);
+  throw new Refused(`${PRODUCT}@${target} changes the updater's source from ${binary}, which this host's updater was built from: a dev build runs the installed updater and never rebuilds it. Install an updater built at or after ${target} (docs/operations/restore.md step 3 replaces the binary without changing the running release), then run \`aidenhq-updater update --build ${sha}\`; if ${target} is the build already running, re-run it with \`aidenhq-updater update --build ${sha} --force\``);
+}
+
+/** A dev manifest is bound to the binary this process runs. If another update replaced the installed binary while this build
+ *  ran, the service that resumes the run would no longer match that digest: refuse before the run is bound and name the re-run. */
+export function replacedUpdater(self: string, installed: string, sha: string): void {
+  if (self === installed) return;
+  const short = (d: string) => d.replace(/^sha256:/, "").slice(0, 12);
+  throw new Refused(`the installed updater was replaced while this dev build ran (${short(self)} ran, ${short(installed)} is installed): run \`aidenhq-updater update --build ${sha}\` again so the installed updater checks and runs it`);
 }
 
 /** The release cut's own check (aidenhq-distro .github/core/cut.ts `kernelOk`): on product main, with `ci-required` green on it. */
@@ -79,10 +154,12 @@ export async function forward(get: typeof fetch, running: CoreManifest | null, t
   throw new Refused(`${target.release} (${target.kernel.slice(0, 12)}) does not contain the running ${running.release} (${running.kernel.slice(0, 12)}): an update only moves forward along ${PRODUCT} main${isDev(running.release) ? `; take a release cut at or after ${running.kernel.slice(0, 12)}, or restore the pre-upgrade dump first (aidenhq-updater restore-dump)` : ""}`);
 }
 
-/** A dev manifest bound to what runs now: its base release (which stands for it in a later release's `min_from`) and this host's
- *  updater, the running binary (a dev build does not rebuild the updater, and nothing publishes one for it). */
+/** A dev manifest bound to what runs now: its base release (which stands for it in a later release's `min_from`), this host's
+ *  updater, the running binary (a dev build does not rebuild the updater, and nothing publishes one for it), and the product
+ *  commit that binary was built from. */
 export function devOnto(m: CoreManifest, running: CoreManifest, digest: string, arch: DevDeps["arch"]): CoreManifest {
-  return CoreManifest.parse({ ...m, base: isDev(running.release) ? running.base : running.release, updater: { ...running.updater, [arch]: digest } });
+  const builtFrom = m.updater_kernel ?? (isDev(running.release) ? running.updater_kernel : running.kernel);
+  return CoreManifest.parse({ ...m, base: isDev(running.release) ? running.base : running.release, updater: { ...running.updater, [arch]: digest }, ...(builtFrom ? { updater_kernel: builtFrom } : {}) });
 }
 
 /** A required stop of the release line past the release the host has reached that `target` would jump: every one for a dev build,
@@ -106,10 +183,13 @@ function foreignImages(foreign: Record<string, unknown>): string[] {
  * Build `sha` on this host and write its manifest. `running` is the release the host runs (its updater digests are carried, this
  * host's slot set to the running binary: a dev build does not rebuild the updater). Checks first, then the source, then each image.
  */
-export async function buildDev(d: DevDeps, sha: string, running: CoreManifest): Promise<{ manifest: CoreManifest; sha256: string }> {
+export async function buildDev(d: DevDeps, sha: string, running: CoreManifest, recorded?: CoreManifest | null): Promise<{ manifest: CoreManifest; sha256: string }> {
+  const digest = await d.selfDigest();
+  replacedUpdater(digest, await d.installedDigest(), sha);
   await onGreenMain(d.get, sha);
   const name = `dev-${sha.slice(0, 12)}`;
   await forward(d.get, running, { release: name, kernel: sha });
+  const installed = await updaterCheck(d.get, running, sha, digest, d.arch, recorded);
   // About the room the running images take, on top of the disk's reserve: a build that fills the disk stops the running release too.
   const sizes = await Promise.all(Object.values(running.images).map(async (ref) => Number((await d.run(["docker", "image", "inspect", "--format", "{{.Size}}", ref])).out.trim()) || 0));
   const room = preflight({ ...(await d.disk()), missingImages: sizes.reduce((a, b) => a + b, 0), dbBytes: 0, dumpDue: false });
@@ -158,7 +238,7 @@ export async function buildDev(d: DevDeps, sha: string, running: CoreManifest): 
     const images = { ...pins.images, ...built };
     const missing = foreignImages(pins.foreign).filter((k) => !images[k]);
     if (missing.length) throw new Error(`${name} names module images it neither builds nor pins: ${missing.join(", ")} (release-images.json lacks them)`);
-    const manifest = devOnto({ release: name, format: 1, kernel: sha, images, foreign: pins.foreign, updater: running.updater, schema, min_from: null, upgrade: "auto", notes: [`dev build of ${PRODUCT}@${sha}`] }, running, await d.selfDigest(), d.arch);
+    const manifest: CoreManifest = { ...devOnto({ release: name, format: 1, kernel: sha, images, foreign: pins.foreign, updater: running.updater, schema, min_from: null, upgrade: "auto", notes: [`dev build of ${PRODUCT}@${sha}`] }, running, digest, d.arch), updater_kernel: installed };
     const outside = untrustedImage(manifest);
     if (outside) throw new Refused(`${name}'s ${outside} is outside the official registry`);
     const bytes = `${JSON.stringify(manifest, null, 2)}\n`;
