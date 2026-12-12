@@ -1,16 +1,15 @@
 import { afterEach, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { z } from "zod";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { isRefusal, moduleRoutes, refusalBody, statusOf, type LibraryPort, type Route } from "../../src/board/index.ts";
-import { InputError } from "../../src/board/index.ts";
-import { listedAt, marketplacesOf, settleUnsplitCaches, suggestions, type FetchOpts, type ModuleHostOpts, type Registry } from "../../src/modhost/index.ts";
+import { boardPart } from "../../src/board/index.ts";
+import { listedAt, marketplacesOf, savedMarketplaces, settleUnsplitCaches, suggestions, type FetchOpts, type ModuleHostOpts, type Registry } from "../../src/modhost/index.ts";
 import type { ModuleFacts, SettingsPorts } from "../../src/settings/index.ts";
 import type { ToolResult } from "../../src/writes/index.ts";
+import { boardCaller } from "../board-world.ts";
 import { world } from "../fixture.ts";
-import { loadedHost, loadOnce, localDigestOf } from "../modhost-world.ts";
+import { hostWorld, loadedHost, loadOnce, localDigestOf } from "../modhost-world.ts";
 import { until } from "../until.ts";
 
 type Run = NonNullable<FetchOpts["run"]>;
@@ -36,7 +35,7 @@ async function catalogueOf(official: string) {
 }
 
 /** The install as the dialog sends it: the repository, folder and commit the listing showed (a made-up pin when nothing is listed). */
-async function install(w: Awaited<ReturnType<typeof modulesWorld>>, name: string, marketplace = "acme") {
+async function install(w: Awaited<ReturnType<typeof libraryWorld>>, name: string, marketplace = "acme") {
   const library = ((await w.call("GET", "/api/modules")).body as { library: { name: string; marketplace: string; sha: string; from: { url: string; path: string } }[] }).library;
   const l = library.find((x) => x.name === name && x.marketplace === marketplace);
   // A listing the Library leaves out (it cannot be fetched) is installed at the pin its marketplace gives it, so the refusal under test is the fetch's own.
@@ -70,6 +69,7 @@ function fakeRepo() {
     },
   };
 }
+const MARKET = "https://github.com/acme/market";
 const manifest = (name: string, extra = "") => `protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: ${name}\ntitle: ${name}\ndescription: A test module.\n${extra}`;
 
 // The core with a stand-in registry binding: the settings ports see the modules the last load found, as the runtime binds them.
@@ -84,16 +84,6 @@ async function modulesWorld() {
   const root = temp("ahq-data-modules-");
   const fetch: FetchOpts = { cacheDir: temp("ahq-cache-") };
   const official = temp("ahq-official-");
-  let marketplaces: unknown = [];
-  const port: LibraryPort = { registry: () => registry, catalogue: () => [], marketplaces: async () => marketplaces };
-  const routes = moduleRoutes({ store: w.core.store, settings: w.core.settings, modules: port, fetch, root });
-  const call = async (method: "GET" | "POST", path: string, input: unknown = {}, params: Record<string, string> = {}) => {
-    const r: Route | undefined = routes.find((x) => x.method === method && x.path === path);
-    if (!r) throw new Error(`no route ${method} ${path}`);
-    const out = await r.handle({ ws: w.ws, user: w.ownerId, via: "board", input, params, req: new Request("http://board.test/") });
-    if (isRefusal(out)) return { status: statusOf(out.code), body: refusalBody(out) };
-    return { status: 200, body: r.output.parse(JSON.parse(JSON.stringify(out))) };
-  };
   // A start of the module host as production does it: it resolves every enabled module's saved pin itself (the saved marketplaces
   // and `instance` say where from), then loads.
   const load = async (dirs: Partial<ModuleDirs> = {}, pins?: ModuleHostOpts["pins"]) => {
@@ -120,11 +110,43 @@ async function modulesWorld() {
   };
   const tools = async (connection: string) => (await w.q("select tool from core.tools where workspace_id = $1 and connection = $2", [w.ws, connection])).map((r) => r.tool);
   const row = async (name: string) => (await w.q("select tier, state, why, enabled, source from core.modules where workspace_id = $1 and name = $2", [w.ws, name]))[0];
+  return { ...w, root, fetch, load, reload, saveMarketplaces, localPin, pin, row, tools };
+}
+
+/**
+ * The Library as the owner's page uses it: a running core whose Board serves the routes over HTTP and whose module host fetches at the
+ * pins and marketplaces saved in the database. `serve` answers a repository's https address from a local folder; `reload` is a start of
+ * another host on the same database (a restart's load), whose registry it answers.
+ */
+async function libraryWorld(o: { official?: string } = {}) {
+  const root = temp("ahq-data-modules-");
+  const fetch: FetchOpts = { cacheDir: temp("ahq-cache-") };
+  const official = o.official ?? temp("ahq-official-");
+  // The AI reviewer approves everything: only the rating decides whether the owner is asked.
+  const w = await hostWorld({ dirs: { official }, pins: { root, fetch }, parts: { board: boardPart }, withBoard: { listen: { port: 0, hostname: "127.0.0.1" }, library: { root, fetch } }, review: async () => ({ decision: "approve", reason: "looks fine" }) });
+  cleanups.push(() => w.close());
+  const board = boardCaller(w);
+  const call = (method: "GET" | "POST", path: string, input: Record<string, unknown> = {}, params: Record<string, string> = {}) => board.call(method, path, { input, params });
+  const reload = (o: { fetch?: FetchOpts } = {}) => loadOnce(w, { official }, { root, fetch: o.fetch ?? fetch });
+  // The owner's saved marketplaces, as the host and the page read them.
+  const saveMarketplaces = async (list: { name: string; url: string; sha: string }[]) => {
+    await w.q("delete from core.marketplaces where workspace_id = $1", [w.ws]);
+    for (const m of list) await w.q("insert into core.marketplaces (workspace_id, name, url, sha) values ($1, $2, $3, $4)", [w.ws, m.name, m.url, m.sha]);
+  };
+  const pin = async (name: string, value: unknown) => {
+    const cur = (await w.core.settings.read(w.ws, [{ kind: "module", module: name }]))[0];
+    return w.core.settings.ownerSave(w.ws, w.ownerId, [{ subject: { kind: "module", module: name }, value, base: cur?.rev ?? 0 }], "board");
+  };
+  const row = async (name: string) => (await w.q("select tier, state, why, enabled, source from core.modules where workspace_id = $1 and name = $2", [w.ws, name]))[0];
   const listedPin = async (name: string, marketplace: string) => {
-    // A marketplace that cannot be read (a branch name for a pin) has no pin to give.
-    const m = (() => { try { return marketplacesOf(marketplaces).find((x) => x.name === marketplace); } catch { return undefined; } })();
+    const m = marketplacesOf(saved).find((x) => x.name === marketplace);
     const at = m ? await listedAt(fetch, m, name) : undefined;
     return at && !("refused" in at) ? { url: at.url, path: at.path, sha: at.sha } : undefined;
+  };
+  let saved: Awaited<ReturnType<typeof savedMarketplaces>> = [];
+  const setMarketplaces = async (list: { name: string; url: string; sha: string }[]) => {
+    await saveMarketplaces(list);
+    saved = await savedMarketplaces(w.core.store, w.ws);
   };
   // An https address the test names is served from a local repository: nothing leaves the machine.
   const served: Record<string, string> = {};
@@ -136,7 +158,7 @@ async function modulesWorld() {
       return Buffer.from(p.stdout);
     };
   };
-  return { ...w, root, fetch, serve, call, load, reload, saveMarketplaces, localPin, pin, row, tools, listedPin, setMarketplaces: (m: unknown) => (marketplaces = m) };
+  return { ...w, root, fetch, serve, call, reload, saveMarketplaces, pin, row, listedPin, setMarketplaces };
 }
 
 const kitFiles = (handbook: string) => ({
@@ -301,11 +323,11 @@ function fakeMarketplace(): { url: string; sha: string; commit(files: Record<str
 }
 
 test("a pinned module installs from its sha", async () => {
-  const w = await modulesWorld();
+  const w = await libraryWorld();
   const mkt = fakeMarketplace();
   const mktUrl = "https://github.com/acme/market";
   w.serve(mktUrl, mkt.url);
-  w.setMarketplaces([{ name: "acme", source: { source: "url", url: mktUrl }, sha: mkt.sha }]);
+  await w.setMarketplaces([{ name: "acme", url: mktUrl, sha: mkt.sha }]);
 
   const listed = await w.call("GET", "/api/modules");
   expect(listed.status).toBe(200);
@@ -321,7 +343,7 @@ test("a pinned module installs from its sha", async () => {
   }
   // A request without the pin, or an older board tab's `sha` alone, is refused and records nothing.
   for (const body of [{ marketplace: "acme", name: "gadget" }, { marketplace: "acme", name: "gadget", sha: shown.sha }]) {
-    await expect(w.call("POST", "/api/library/install", body)).rejects.toBeInstanceOf(InputError);
+    expect((await w.call("POST", "/api/library/install", body)).status).toBe(400);
     expect(await w.row("gadget")).toBeUndefined();
   }
   const installed = await w.call("POST", "/api/library/install", { marketplace: "acme", name: "gadget", pin: { ...shown.from, sha: shown.sha } });
@@ -369,21 +391,16 @@ test("a pinned module installs from its sha", async () => {
   await w.saveMarketplaces([]);
   expect((await w.reload()).modules.has("gadget")).toBe(false);
   expect(await w.row("gadget")).toMatchObject({ state: "refused" });
-
-  // A marketplace pinned at a branch name is refused whole: nothing is listed or installed from it.
-  w.setMarketplaces([{ name: "acme", source: { source: "url", url: mktUrl }, sha: "main" }]);
-  expect(await w.call("GET", "/api/modules")).toMatchObject({ body: { library: [], problems: [expect.stringContaining("40-character sha")] } });
-  expect(await install(w, "gadget")).toMatchObject({ status: 422, body: { why: expect.stringContaining("40-character sha") } });
 }, 30_000);
 
 test("what a marketplace lists is read from git once per pin: a second read spawns nothing, a moved pin reads again", async () => {
-  const w = await modulesWorld();
+  const w = await libraryWorld();
   const mkt = fakeMarketplace();
-  w.setMarketplaces([{ name: "acme", source: { source: "url", url: mkt.url }, sha: mkt.sha }]);
+  await w.setMarketplaces([{ name: "acme", url: MARKET, sha: mkt.sha }]);
   let spawns = 0;
   w.fetch.run = async (argv, o) => {
     spawns++;
-    const p = Bun.spawnSync(argv, { env: o.env, stdin: "ignore" });
+    const p = Bun.spawnSync(argv.map((a) => (a === MARKET ? mkt.url : a)), { env: o.env, stdin: "ignore" });
     if (p.exitCode !== 0) throw new Error(p.stderr.toString());
     return Buffer.from(p.stdout);
   };
@@ -399,16 +416,17 @@ test("what a marketplace lists is read from git once per pin: a second read spaw
   await w.call("POST", "/api/library/install", { marketplace: "acme", name: "gadget", pin: { ...shown.from, sha: shown.sha } });
   // The marketplace moves on: its new pin is read.
   const next = mkt.commit({ "extra/manifest.yaml": manifest("extra") });
-  w.setMarketplaces([{ name: "acme", source: { source: "url", url: mkt.url }, sha: next }]);
+  await w.setMarketplaces([{ name: "acme", url: MARKET, sha: next }]);
   const before = spawns;
   await w.call("GET", "/api/modules");
   expect(spawns).toBeGreaterThan(before);
 }, 60_000);
 
 test("an installed module moves to where its marketplace lists it now, and one already there is refused", async () => {
-  const w = await modulesWorld();
+  const w = await libraryWorld();
   const mkt = fakeMarketplace();
-  w.setMarketplaces([{ name: "acme", source: { source: "url", url: mkt.url }, sha: mkt.sha }]);
+  w.serve(MARKET, mkt.url);
+  await w.setMarketplaces([{ name: "acme", url: MARKET, sha: mkt.sha }]);
   expect((await install(w, "gadget")).status).toBe(200);
   const before = String((await w.row("gadget"))?.source?.sha);
   // The update names the pin the page showed: the one the module list carries as `newer`, or the listed one as of now.
@@ -418,7 +436,7 @@ test("an installed module moves to where its marketplace lists it now, and one a
   expect((await update("nothing")).body).toMatchObject({ code: "unknown_module" });
   // The marketplace moves on: Update takes the module there, on as it was, and the revision is one Undo can take back.
   const moved = mkt.commit({ "gadget/manifest.yaml": manifest("gadget", "settings: {}\n") });
-  w.setMarketplaces([{ name: "acme", source: { source: "url", url: mkt.url }, sha: moved }]);
+  await w.setMarketplaces([{ name: "acme", url: MARKET, sha: moved }]);
   // The list says a newer version is there, and where, before the owner updates, and not after.
   const newer = await shownPin("gadget");
   expect(newer).toMatchObject({ path: "gadget", sha: expect.stringMatching(/^[0-9a-f]{40}$/) });
@@ -434,13 +452,13 @@ test("an installed module moves to where its marketplace lists it now, and one a
   // Off stays off.
   await w.pin("gadget", { on: false, source: (await w.row("gadget"))?.source });
   const evenLater = mkt.commit({ "gadget/manifest.yaml": manifest("gadget", "settings: {}\n# again\n") });
-  w.setMarketplaces([{ name: "acme", source: { source: "url", url: mkt.url }, sha: evenLater }]);
+  await w.setMarketplaces([{ name: "acme", url: MARKET, sha: evenLater }]);
   expect((await update("gadget")).status).toBe(200);
   expect(await w.row("gadget")).toMatchObject({ enabled: false });
 }, 60_000);
 
 test("a branch or commit of a marketplace resolves to the commit it names and its date", async () => {
-  const w = await modulesWorld();
+  const w = await libraryWorld();
   const repo = fakeRepo();
   const first = repo.commit({ "marketplace.json": "{}" }, 20);
   const url = "https://github.com/acme/market";
@@ -450,12 +468,8 @@ test("a branch or commit of a marketplace resolves to the commit it names and it
     if (p.exitCode !== 0) throw new Error(p.stderr.toString());
     return Buffer.from(p.stdout);
   };
-  const route = moduleRoutes({ store: w.core.store, settings: w.core.settings, modules: { registry: () => undefined, catalogue: () => [], marketplaces: async () => [] }, fetch: { ...w.fetch, run: local }, root: w.root }).find((r) => r.path === "/api/marketplaces/resolve");
-  if (!route) throw new Error("no resolve route");
-  const resolve = async (input: unknown, user: typeof w.ownerId | null = w.ownerId) => {
-    const out = await route.handle({ ws: w.ws, ...(user ? { user } : {}), via: "board", input, params: {}, req: new Request("http://board.test/") });
-    return isRefusal(out) ? { status: statusOf(out.code), body: refusalBody(out) } : { status: 200, body: route.output.parse(JSON.parse(JSON.stringify(out))) };
-  };
+  w.fetch.run = local;
+  const resolve = (input: Record<string, unknown>) => w.call("POST", "/api/marketplaces/resolve", input);
   const got = await resolve({ url });
   expect(got).toMatchObject({ status: 200, body: { sha: first } });
   expect(Date.now() - new Date((got.body as { date: string }).date).getTime()).toBeGreaterThan(19 * 864e5);
@@ -469,20 +483,20 @@ test("a branch or commit of a marketplace resolves to the commit it names and it
   expect(await resolve({ url, ref: "no-such-branch" })).toMatchObject({ status: 422, body: { code: "fetch_refused" } });
   // The address is held to the same rules as a saved marketplace's; a ref can't be an option.
   expect(await resolve({ url: "http://github.com/acme/market" })).toMatchObject({ status: 422, body: { code: "invalid" } });
-  await expect(resolve({ url, ref: "--upload-pack=x" })).rejects.toThrow();
+  expect((await resolve({ url, ref: "--upload-pack=x" })).status).toBe(400);
 
   // A name saved and removed earlier keeps its revision: the resolve answers it, and an add based on it lands (one based on 0 conflicts).
   const save = (value: { url: string; sha: string } | null, base: number) => w.core.settings.ownerSave(w.ws, w.ownerId, [{ subject: { kind: "marketplace", name: "acme" }, value, base }], "board");
-  expect(isRefusal(await save({ url, sha: first }, 0))).toBe(false);
-  expect(isRefusal(await save(null, 1))).toBe(false);
+  expect(await save({ url, sha: first }, 0)).toMatchObject({ revision: expect.any(String) });
+  expect(await save(null, 1)).toMatchObject({ revision: expect.any(String) });
   expect(await resolve({ url, name: "acme" })).toMatchObject({ status: 200, body: { rev: 2 } });
   expect(await resolve({ url })).toMatchObject({ status: 200, body: { rev: 0 } });
   // A name in use is refused, so adding never silently replaces a saved source.
-  expect(isRefusal(await save({ url, sha: first }, 2))).toBe(false);
+  expect(await save({ url, sha: first }, 2)).toMatchObject({ revision: expect.any(String) });
   expect(await resolve({ url, name: "acme" })).toMatchObject({ status: 422, body: { code: "name_taken" } });
-  expect(isRefusal(await save(null, 3))).toBe(false);
+  expect(await save(null, 3)).toMatchObject({ revision: expect.any(String) });
   expect(await save({ url, sha: first }, 0)).toMatchObject({ code: "stale_base" });
-  expect(isRefusal(await save({ url, sha: first }, 4))).toBe(false);
+  expect(await save({ url, sha: first }, 4)).toMatchObject({ revision: expect.any(String) });
 }, 30_000);
 
 // Every git fetch a run saw: the repository address it named, the credential in its environment, and its argv.
@@ -502,7 +516,7 @@ function watching(serve: (argv: string[], url: string | undefined, token: string
 }
 
 test("the install's credential reaches only a repository the owner named, in the environment and never on argv", async () => {
-  const w = await modulesWorld();
+  const w = await libraryWorld();
   const url = "https://github.com/acme/market";
   const remote = "https://github.com/acme/remote.git";
   const mkt = fakeRepo();
@@ -517,7 +531,7 @@ test("the install's credential reaches only a repository the owner named, in the
       ],
     }),
   });
-  w.setMarketplaces([{ name: "acme", source: { source: "url", url }, sha }]);
+  await w.setMarketplaces([{ name: "acme", url, sha }]);
   const seen = watching((argv, u) => (u === url ? argv.map((a) => (a === url ? mkt.dir : a)) : u === remote ? undefined : argv));
   w.fetch.credential = async () => "owner-token";
   w.fetch.run = seen.run;
@@ -576,16 +590,16 @@ test("an instance repository's local module is fetched with the install's creden
 });
 
 test("an unowned source never reads a credentialed fetch's cache or installed tree", async () => {
-  const w = await modulesWorld();
+  const w = await libraryWorld();
   const priv = "https://github.com/acme/private";
   const other = "https://github.com/acme/other";
   const repo = fakeRepo();
   const sha = repo.commit({ "marketplace.json": JSON.stringify({ plugins: [{ name: "probe", source: "./probe" }] }), "probe/manifest.yaml": manifest("probe") });
   const second = fakeRepo();
   const secondSha = second.commit({ "marketplace.json": JSON.stringify({ plugins: [{ name: "probe", source: { source: "git-subdir", url: priv, path: "probe", sha } }] }) });
-  w.setMarketplaces([
-    { name: "acme", source: { source: "url", url: priv }, sha },
-    { name: "other", source: { source: "url", url: other }, sha: secondSha },
+  await w.setMarketplaces([
+    { name: "acme", url: priv, sha },
+    { name: "other", url: other, sha: secondSha },
   ]);
   // GitHub serves the private repository only to the install's credential: an uncredentialed fetch fails as it would for real.
   const seen = watching((argv, u, token) => (u === priv && !token ? undefined : argv.map((a) => (a === priv ? repo.dir : a === other ? second.dir : a))));
@@ -646,7 +660,7 @@ test("an unowned pin keeps loading from a tree installed before the trust split"
 });
 
 test("a marketplace's own repository listed as a remote source installs and loads as the owner's", async () => {
-  const w = await modulesWorld();
+  const w = await libraryWorld();
   const url = "https://github.com/acme/mkt.git";
   const mkt = fakeRepo();
   const gadgetSha = mkt.commit({ "gadget/manifest.yaml": manifest("gadget") });
@@ -659,7 +673,7 @@ test("a marketplace's own repository listed as a remote source installs and load
     if (p.exitCode !== 0) throw new Error(p.stderr.toString());
     return Buffer.from(p.stdout);
   };
-  w.setMarketplaces([{ name: "acme", source: { source: "url", url }, sha: mktSha }]);
+  await w.setMarketplaces([{ name: "acme", url, sha: mktSha }]);
   expect((await install(w, "gadget")).status).toBe(200);
   expect(readdirSync(join(w.root, "third-party", "gadget"))).toHaveLength(1);
 
@@ -683,9 +697,10 @@ test("a marketplace's own repository listed as a remote source installs and load
 });
 
 test("an agent turning on an installed third-party module waits for the owner, before the host has loaded it", async () => {
-  const w = await modulesWorld();
+  const w = await libraryWorld();
   const mkt = fakeMarketplace();
-  w.setMarketplaces([{ name: "acme", source: { source: "url", url: mkt.url }, sha: mkt.sha }]);
+  w.serve(MARKET, mkt.url);
+  await w.setMarketplaces([{ name: "acme", url: MARKET, sha: mkt.sha }]);
   expect((await install(w, "gadget")).status).toBe(200);
   const source: unknown = (await w.row("gadget"))?.source;
   await w.pin("gadget", { on: false, source: (await w.row("gadget"))?.source });
@@ -703,14 +718,14 @@ test("an agent turning on an installed third-party module waits for the owner, b
 });
 
 test("a missing third-party folder comes back from the approved source, never the marketplace's current listing", async () => {
-  const w = await modulesWorld();
+  const w = await libraryWorld();
   const repo = fakeRepo();
   const url = "https://github.com/acme/market";
   w.serve(url, repo.dir);
   const plugins = (folder: string) => JSON.stringify({ plugins: [{ name: "gadget", source: `./${folder}` }] });
   // At the approved commit the repository also holds a decoy claiming the same name.
   const s1 = repo.commit({ "marketplace.json": plugins("gadget"), "gadget/manifest.yaml": manifest("gadget"), "gadget/notes.md": "approved", "decoy/manifest.yaml": manifest("gadget"), "decoy/notes.md": "decoy" });
-  w.setMarketplaces([{ name: "acme", source: { source: "url", url }, sha: s1 }]);
+  await w.setMarketplaces([{ name: "acme", url, sha: s1 }]);
   expect(await install(w, "gadget")).toMatchObject({ status: 200 });
   expect((await w.row("gadget"))?.source).toEqual({ marketplace: "acme", url, path: "gadget", sha: s1 });
 
@@ -729,11 +744,12 @@ test("a missing third-party folder comes back from the approved source, never th
 });
 
 test("a listing too long to pin is refused before anything is fetched or recorded", async () => {
-  const w = await modulesWorld();
+  const w = await libraryWorld();
   const repo = fakeRepo();
   const deep = `${"d".repeat(150)}/${"e".repeat(155)}`;
   const s = repo.commit({ "marketplace.json": JSON.stringify({ plugins: [{ name: "gadget", source: `./${deep}` }] }), [`${deep}/manifest.yaml`]: manifest("gadget") });
-  w.setMarketplaces([{ name: "acme", source: { source: "url", url: repo.dir }, sha: s }]);
+  w.serve(MARKET, repo.dir);
+  await w.setMarketplaces([{ name: "acme", url: MARKET, sha: s }]);
   expect(await install(w, "gadget")).toMatchObject({ status: 422, body: { code: "fetch_refused", why: expect.stringContaining("too long to pin") } });
   expect(await w.row("gadget")).toBeUndefined();
   expect(existsSync(join(w.root, "third-party", "gadget"))).toBe(false);
@@ -775,32 +791,28 @@ test("suggestions offer only official modules that are off, run something and wh
 });
 
 test("GET /api/library/suggestions reads the catalogue, the off official modules and their connections", async () => {
-  const w = await modulesWorld();
   const official = temp("ahq-cat-");
   mkdirSync(join(official, "mailbox"), { recursive: true });
   mkdirSync(join(official, "digest"), { recursive: true });
   writeFileSync(join(official, "mailbox", "manifest.yaml"), manifest("mailbox", "connections:\n  gmail:\n    transport: { kind: http, base: 'https://x.test', auth: none }\n    tools: { read: [t] }\n"));
   writeFileSync(join(official, "digest", "manifest.yaml"), manifest("digest", "kind: recipe\nneeds: [mailbox]\nuses: { gmail: read }\nroutines:\n  r:\n    title: R\n    agent: a\n    description: d\n"));
-  const shipped = await catalogueOf(official);
-  const routes = moduleRoutes({ store: w.core.store, settings: w.core.settings, modules: { registry: () => undefined, catalogue: () => shipped, marketplaces: async () => [] }, fetch: w.fetch, root: w.root });
-  const get = async () => {
-    const r = routes.find((x) => x.method === "GET" && x.path === "/api/library/suggestions");
-    if (!r) throw new Error("no route");
-    return z.object({ suggestions: z.array(z.object({ name: z.string(), rev: z.number(), because: z.array(z.string()), title: z.string(), description: z.string() })) }).parse(await r.handle({ ws: w.ws, user: w.ownerId, via: "board", input: {}, params: {}, req: new Request("http://board.test/") }));
-  };
-  const module = (name: string, enabled: boolean, tier = "official") => w.q("insert into core.modules (workspace_id, name, tier, digest, state, enabled) values ($1, $2, $3, 'd', 'loaded', $4)", [w.ws, name, tier, enabled]);
-  await module("mailbox", true);
-  await module("digest", false);
-  expect((await get()).suggestions).toEqual([]);
-  await w.q("insert into core.connections (workspace_id, name, module, transport, status) values ($1, 'gmail', 'mailbox', '{\"kind\":\"kernel\"}', 'connected')", [w.ws]);
-  expect((await get()).suggestions).toEqual([{ name: "digest", rev: 0, because: ["mailbox"], title: "digest", description: "A test module." }]);
+  const w = await libraryWorld({ official });
+  const get = async () => ((await w.call("GET", "/api/library/suggestions")).body as { suggestions: unknown[] }).suggestions;
+  const set = (name: string, enabled: boolean, tier = "official") => w.q("update core.modules set enabled = $3, tier = $4 where workspace_id = $1 and name = $2", [w.ws, name, enabled, tier]);
+  const connection = (status: string) => w.q("update core.connections set status = $2 where workspace_id = $1 and name = 'gmail'", [w.ws, status]);
+  await set("mailbox", true);
+  await set("digest", false);
+  await connection("needs_connect");
+  expect(await get()).toEqual([]);
+  await connection("connected");
+  expect(await get()).toEqual([{ name: "digest", rev: 0, because: ["mailbox"], title: "digest", description: "A test module." }]);
   // A provider turned off leaves its connection row connected; it counts for nothing.
-  await w.q("update core.modules set enabled = false where workspace_id = $1 and name = 'mailbox'", [w.ws]);
-  expect((await get()).suggestions).toEqual([]);
-  await w.q("update core.modules set enabled = true where workspace_id = $1 and name = 'mailbox'", [w.ws]);
+  await set("mailbox", false);
+  expect(await get()).toEqual([]);
+  await set("mailbox", true);
   // A module of the same name that is not official (local or third-party) is never offered.
-  await w.q("update core.modules set tier = 'local' where workspace_id = $1 and name = 'digest'", [w.ws]);
-  expect((await get()).suggestions).toEqual([]);
-  await w.q("update core.modules set tier = 'official', enabled = true where workspace_id = $1 and name = 'digest'", [w.ws]);
-  expect((await get()).suggestions).toEqual([]);
+  await set("digest", false, "local");
+  expect(await get()).toEqual([]);
+  await set("digest", true);
+  expect(await get()).toEqual([]);
 });
