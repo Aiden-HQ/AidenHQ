@@ -4,13 +4,15 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { z } from "zod";
 import type { AgentId } from "../../src/kinds/index.ts";
-import { fetchLocal, type MarketplaceHeads, type RepoTrees } from "../../src/modhost/index.ts";
+import type { ModuleHostOpts } from "../../src/modhost/index.ts";
 import { gitCache, localCodeHost } from "../../src/sandbox/index.ts";
 import type { ToolResult } from "../../src/writes/index.ts";
 import { fixtures, hostWorld, type HostWorld } from "../modhost-world.ts";
 import { until } from "../until.ts";
 import { linuxTest } from "../gates.ts";
 
+type RepoTrees = NonNullable<ModuleHostOpts["repos"]>;
+type MarketplaceHeads = NonNullable<ModuleHostOpts["marketplaces"]>;
 const worlds: HostWorld[] = [];
 afterEach(async () => {
   for (const w of worlds.splice(0)) await w.close();
@@ -99,15 +101,14 @@ function localRoot(files: Record<string, string> = {}): string {
 }
 // Pins `notes` at an instance commit with that folder's digest, as phase 5's local fetch saves it.
 async function pin(w: HostWorld, inst: Instance, sha: string, path = "modules/notes") {
-  const scratch = mkdtempSync(join(tmpdir(), "ahq-pin-"));
-  const fetched = await fetchLocal({ cacheDir: join(scratch, "cache") }, join(scratch, "root"), { url: join(inst.root, "bare", "instance.git") }, path.split("/")[1] ?? "", sha).finally(() => rmSync(scratch, { recursive: true, force: true }));
+  const fetched = await w.host.localDigest(path.split("/")[1] ?? "", sha, join(inst.root, "bare", "instance.git"));
   const digest = "refused" in fetched ? fail(fetched.refused) : fetched.digest;
   await w.q("update core.modules set source = $2 where workspace_id = $1 and name = 'notes'", [w.ws, JSON.stringify({ repo: "local/instance", path, sha, digest })]);
 }
 
 async function start(o: { repos?: RepoTrees; marketplaces?: MarketplaceHeads; local?: string; thirdParty?: string[] } = {}) {
   // A slow git read in this process must not pass for a hung worker.
-  const w = await hostWorld({ livenessMs: 5_000, dirs: { official: officialRoot(), ...(o.local ? { local: o.local } : {}), ...(o.thirdParty ? { thirdParty: o.thirdParty } : {}) }, ...(o.repos ? { repos: o.repos } : {}), ...(o.marketplaces ? { marketplaces: o.marketplaces } : {}) });
+  const w = await hostWorld({ livenessMs: 5_000, pins: { root: mkdtempSync(join(tmpdir(), "ahq-pins-")), fetch: { cacheDir: mkdtempSync(join(tmpdir(), "ahq-pin-cache-")) } }, dirs: { official: officialRoot(), ...(o.local ? { local: o.local } : {}), ...(o.thirdParty ? { thirdParty: o.thirdParty } : {}) }, ...(o.repos ? { repos: o.repos } : {}), ...(o.marketplaces ? { marketplaces: o.marketplaces } : {}) });
   worlds.push(w);
   for (const m of ["library-hub", ...(o.local ? ["notes"] : [])]) if (!w.host.registry.modules.has(m)) fail(`${m} did not load: ${JSON.stringify([...w.host.registry.refused])}`);
   return w;
@@ -223,6 +224,12 @@ test("a share reads only the pinned module's own package", async () => {
   const right = (await w.q("select source from core.modules where name = 'notes'"))[0]?.source;
   await w.q("update core.modules set source = $2 where workspace_id = $1 and name = 'notes'", [w.ws, JSON.stringify({ ...right, sha: tidy })]);
   await expect(preview(w, "notes")).rejects.toThrow("not the ones its pin was reviewed with");
+}, 60_000);
+
+test("a manifest written before manifests named their version is refused for sharing", async () => {
+  const inst = (current = instance({ "manifest.yaml": "protocol: 2\nname: notes\ntitle: Notes\ndescription: Written before version and core.\n" }));
+  await pin(hubWorld, inst, inst.sha);
+  expect(refused(await preview(hubWorld, "notes")).findings).toEqual([{ file: "manifest.yaml", rule: "not-portable", detail: "it names no version or core: add both before sharing, as a shared module loads as third-party, where they are required" }]);
 }, 60_000);
 
 // The shared files written into a fresh folder, as an install from the marketplace would extract them.

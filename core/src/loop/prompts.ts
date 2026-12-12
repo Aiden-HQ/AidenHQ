@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
-export const PROMPT_IDS = ["rules", "loop", "chat", "reviewer", "advisor", "fanout", "deferred"] as const;
+const PROMPT_IDS = ["rules", "loop", "chat", "reviewer", "advisor", "fanout", "deferred"] as const;
 type PromptId = (typeof PROMPT_IDS)[number];
 export type Prompts = Record<PromptId, { text: string; rev: string }>;
 

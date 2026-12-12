@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { afterEach, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { mkdtempSync, writeFileSync } from "node:fs";
@@ -7,7 +8,7 @@ import { base32 } from "@better-auth/utils/base32";
 import { createOTP } from "@better-auth/utils/otp";
 import { boardPart, firstRunRoutes, issueSetupLink } from "../../src/board/index.ts";
 import { PROVIDER_CONNECTIONS, providerSignin } from "../../src/models/index.ts";
-import { newMasterKey, seedKernelModule, statusWriter } from "../../src/modhost/index.ts";
+import { seedKernelModule, statusWriter } from "../../src/modhost/index.ts";
 import { world } from "../fixture.ts";
 
 const EMAIL = "owner@example.com";
@@ -330,7 +331,7 @@ async function cli(db: { url: string }, args: string[]) {
   const secrets = mkdtempSync(join(tmpdir(), "ahq-secrets-"));
   for (const n of ["auth_secret", "agent_token_key"]) writeFileSync(join(secrets, n), `${n}-test-secret-0123456789abcdef0123456789`);
   const key = join(secrets, "..", `${secrets.split("/").pop()}.key`);
-  writeFileSync(key, newMasterKey());
+  writeFileSync(key, randomBytes(32).toString("base64"));
   const bin = new URL("../../bin/aidenhq.ts", import.meta.url).pathname;
   const p = Bun.spawn(["bun", bin, ...args], { env: { ...process.env, DATABASE_URL: db.url, AIDENHQ_SECRETS: secrets, AIDENHQ_MASTER_KEY_FILE: key }, stdout: "pipe", stderr: "pipe" });
   const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);

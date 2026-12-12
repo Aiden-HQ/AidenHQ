@@ -5,7 +5,6 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { until } from "../../src/kinds/index.ts";
-import { PDFTOTEXT_ARGS } from "../../src/loop/index.ts";
 import { dockerHost, exec, renderCompose } from "../../src/updater/index.ts";
 import { tinyPdf } from "../tiny-pdf.ts";
 import { manifest } from "../updater/world.ts";
@@ -153,7 +152,7 @@ linuxTest("the kernel process reads the vault and connects to the updater socket
 linuxTest("the image's poppler reads a PDF inside the worker sandbox", async () => {
   await prepared(60_000);
   // task_file_read's extraction, as the kernel runs it: /usr/bin/pdftotext in the sandbox, the PDF on stdin and its text on stdout.
-  const code = `const p = Bun.spawn(${JSON.stringify(["/usr/bin/pdftotext", ...PDFTOTEXT_ARGS])}, { stdin: Buffer.from(${JSON.stringify(tinyPdf("Quarterly numbers").toString("base64"))}, "base64"), stdout: "pipe" }); console.log(await new Response(p.stdout).text());`;
+  const code = `const p = Bun.spawn(${JSON.stringify(["/usr/bin/pdftotext", ..."-layout -enc UTF-8 - -".split(" ")])}, { stdin: Buffer.from(${JSON.stringify(tinyPdf("Quarterly numbers").toString("base64"))}, "base64"), stdout: "pipe" }); console.log(await new Response(p.stdout).text());`;
   const argv = z.array(z.string()).parse(JSON.parse((await inKernel(["aidenhq", "sandbox-args", "official", "--", "/bun", "-e", code])).trim()));
   expect(await inKernel(["env", "-i", ...argv])).toContain("Quarterly numbers");
 }, 60_000);
