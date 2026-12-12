@@ -838,7 +838,9 @@ export function dockerHost(o: DockerHostOpts): DockerHost {
     busy: o.busy,
 
     async selfDigest() {
-      return `sha256:${createHash("sha256").update(readFileSync(process.execPath)).digest("hex")}`;
+      // /proc/self/exe is the file this process runs, even after a replacement renamed another binary over the path.
+      const exe = existsSync("/proc/self/exe") ? "/proc/self/exe" : process.execPath;
+      return `sha256:${createHash("sha256").update(readFileSync(exe)).digest("hex")}`;
     },
 
     // One image at a time, each attempt a whole pull: containerd keeps the layers it already has, so a retry resumes rather

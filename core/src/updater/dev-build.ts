@@ -63,7 +63,7 @@ const compiled = (path: string): boolean =>
 /** The product commit the installed updater binary was built from. Its digest names the release whose manifest pins it, so a
  *  binary replaced without changing the running release (restore step 3, a self-update) still resolves to its own source; a dev
  *  manifest written before `updater_kernel` falls back to its base release's kernel. */
-async function installedUpdater(get: typeof fetch, running: CoreManifest, digest: string, arch: DevDeps["arch"]): Promise<string> {
+export async function installedUpdater(get: typeof fetch, running: CoreManifest, digest: string, arch: DevDeps["arch"]): Promise<string> {
   if (running.updater[arch] === digest) {
     if (!isDev(running.release)) return running.kernel;
     if (running.updater_kernel) return running.updater_kernel;
