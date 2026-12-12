@@ -300,6 +300,7 @@ async function codegenie({ model, effort, root, base, head, trusted, minutes, sc
   try { v = JSON.parse(r.stdout); } catch {}
   if (r.code !== 0 || !v || !Array.isArray(v.findings)) return failed(stopped(r));
   const b = v.budgetSummary, cov = v.coverage;
+  if (cov?.totalHunks && !cov.reviewedHunks) return { findings: [], cause: `codegenie reviewed none of the change's ${cov.totalHunks} hunks` };
   const partial = b?.completeness && b.completeness !== "complete" ? `codegenie's review was ${b.completeness}` : cov?.totalHunks && (cov.reviewedHunks ?? 0) < cov.totalHunks ? `codegenie reviewed ${cov.reviewedHunks ?? 0} of ${cov.totalHunks} hunks` : undefined;
   return { findings: genieFindings(v, relTo(rootsOf(cwd))), ...(partial ? { incomplete: partial } : {}) };
 }

@@ -271,7 +271,7 @@ echo '${JSON.stringify({ type: "result", subtype: "success", is_error: false, re
   });
 });
 
-test("codegenie runs its own review on the trusted base's tree: severities mapped, a partial run said", async () => {
+test("codegenie runs its own review on the trusted base's tree: severities mapped, a partial run said, none reviewed fails", async () => {
   const r0 = twoCommits();
   const out = { findings: [{ title: "t", severity: "high", path: "a.js", anchor: { line: 2 }, whyThisMatters: "w", failureMode: "f" }, { title: "low one", severity: "low", path: "a.js", anchor: { line: 1 } }, { title: "hidden", severity: "high", path: "a.js", anchor: { line: 1 }, publication: "suppressed" }], budgetSummary: { completeness: "partial" } };
   await withBin("codegenie", `#!/bin/sh
@@ -285,6 +285,11 @@ echo '${JSON.stringify(out)}'
     const seen = readFileSync(join(bin, "seen"), "utf8").split("\n");
     assert.deepEqual(seen.slice(0, 5), ["review", "--base", r0.base, "--head", r0.head]);
     assert.equal(seen.at(-2), r0.base, "its working tree is the base");
+  });
+  await withBin("codegenie", `#!/bin/sh
+echo '${JSON.stringify({ findings: [], coverage: { totalHunks: 3, reviewedHunks: 0 } })}'
+`, {}, async () => {
+    assert.equal((await runEngine("codegenie", input(r0))).cause, "codegenie reviewed none of the change's 3 hunks");
   });
   assert.deepEqual(genieFindings({ findings: [{ severity: "medium", path: "x", anchor: { line: 3 }, title: "m" }] }, (p) => p).map((f) => f.severity), ["important"]);
   assert.deepEqual(nativeFindings({ findings: [{ priority: 0, title: "[P0] x", code_location: { absolute_file_path: "/r/a", line_range: { start: 1, end: 3 } } }] }, (p) => p.replace("/r/", "")), [{ severity: "important", path: "a", line: 1, end_line: 3, title: "x", why: "" }]);
@@ -300,7 +305,7 @@ test("a review: one engine run over the range, findings kept only at real places
   assert.equal(r.addressed, true);
   assert.deepEqual(r.coverage.excluded, ["docs/notes.md (ignored)", "generated/evil.js (generated, changed by this PR)", "img.bin (binary)"]);
   assert.match(r.coverage.incomplete!, /1 changed file got no findings pass \(generated\/evil\.js: generated, changed by this PR\)/);
-  assert.match(r.coverage.incomplete!, /1 important finding without a usable file and line/);
+  assert.match(r.coverage.incomplete!, /2 important findings without a usable file and line/, "one with no place, one past the end");
   assert.deepEqual(r.findings.map((f) => [f.path, f.line, f.severity]), [["a.js", 2, "important"]], "an absolute path is the same file; ignored files and lines past the end are dropped");
   assert.match(r.coverage_note, /codex reads the change its own way/);
   // An engine that gave no review fails the run: nothing is clean.

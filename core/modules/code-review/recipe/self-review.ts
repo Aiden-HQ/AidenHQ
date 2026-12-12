@@ -11,9 +11,10 @@
 // Output: first the evidence line (`self-review: branch, base, head, outcome, model, effort`, one line of values this script made), then,
 // apart and labelled as data, the reviewer's findings. Exit 0: clean (no important finding, the whole diff read, the turn
 // completed, the verdict parsed). 1: important findings. 2: incomplete, whatever was found (nothing counts as clean).
-// What the reviewer's Codex gets: an env of PATH (the job's, without its /opt/aidenhq wrappers), its own empty HOME and CODEX_HOME, and
-// the box's sandbox token as its model key (CI_REVIEW_KEY, for model calls through the gateway); its shell inherits none of it (the engine's
-// shell_environment_policy) and runs read-only. No other credential or variable of the job is passed on.
+// What each reviewer gets: an env of PATH (the job's, without its /opt/aidenhq wrappers), its own empty HOME, and the box's sandbox
+// token as its model key (for model calls through the gateway). Codex's shell inherits none of it (its shell_environment_policy) and
+// runs read-only; Claude Code's Bash runs with that env in a throwaway clone, the same authority the Engineer's own shell has here.
+// No other credential or variable of the job is passed on.
 import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -159,8 +160,10 @@ async function main(): Promise<{ out: string[]; code: number }> {
         const { kept, dropped } = clean(r.findings, root);
         // What the PR check counts: findings at a real place in the files its scope keeps (a finding in a file the scope leaves out is dropped,
         // one in a file the change doesn't touch is a nit).
-        const lost = dropped ? `${dropped} important finding${dropped === 1 ? "" : "s"} without a usable file and line` : undefined;
-        return { incomplete: [r.incomplete, lost].filter(Boolean).join("; ") || undefined, findings: place(kept, root, new Set(reviewed), new Set(mine.reviewed), left, head) };
+        const { placed, lost } = place(kept, root, new Set(reviewed), new Set(mine.reviewed), left, head);
+        const unplaced = dropped + lost;
+        const gap = unplaced ? `${unplaced} important finding${unplaced === 1 ? "" : "s"} without a usable file and line` : undefined;
+        return { incomplete: [r.incomplete, gap].filter(Boolean).join("; ") || undefined, findings: placed };
       } catch (e) { return { bad: errText(e), findings: [] }; }
     }));
     const findings = done.flatMap((d) => d.findings);

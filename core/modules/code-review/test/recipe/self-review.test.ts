@@ -75,8 +75,8 @@ test("findings are validated against the reviewed commit's tree, not the work tr
   const head = sh(repo, "rev-parse", "HEAD");
   writeFileSync(join(repo, "a.txt"), "1\n"); // the work tree moved on: one line
   const f = { severity: "nit" as const, path: "a.txt", line: 3, title: "t", why: "w" };
-  assert.equal(place([f], repo, new Set(["a.txt"])).length, 0, "against the work tree line 3 is gone");
-  assert.equal(place([f], repo, new Set(["a.txt"]), undefined, undefined, head).length, 1, "against the commit it is there");
+  assert.equal(place([f], repo, new Set(["a.txt"])).placed.length, 0, "against the work tree line 3 is gone");
+  assert.equal(place([f], repo, new Set(["a.txt"]), undefined, undefined, head).placed.length, 1, "against the commit it is there");
 });
 
 const lineZero = (path: string, body: string) => ({ findings: [{ title: "[P1] at line zero", body, confidence_score: 0.9, priority: 1, code_location: { absolute_file_path: path, line_range: { start: 0, end: 0 } } }], overall_correctness: "patch is incorrect", overall_explanation: "x", overall_confidence_score: 0.9 });
@@ -176,13 +176,13 @@ test("a finding on a file the change deletes, or makes a link, is kept file-leve
   const f = { severity: "important" as const, path: "gone.txt", line: 7, title: "t", why: "Failure scenario: x", end_line: 9 };
   const reviewed = new Set(["gone.txt", "l"]);
   for (const [p, head_] of [["gone.txt", head], ["l", head], ["gone.txt", undefined]] as const) {
-    const kept = place([{ ...f, path: p }], repo, reviewed, undefined, undefined, head_);
+    const kept = place([{ ...f, path: p }], repo, reviewed, undefined, undefined, head_).placed;
     assert.equal(kept.length, 1, `${p} at ${head_ ? "the commit" : "the work tree"}`);
     assert.equal(kept[0]!.line, 1);
     assert.equal(kept[0]!.end_line, undefined);
     assert.match(kept[0]!.why, /^\[on a file this change deletes or makes a link\] /);
     assert.equal(kept[0]!.severity, "important");
   }
-  assert.equal(place([{ ...f, path: "other.txt" }], repo, reviewed, undefined, undefined, head).length, 0, "a path outside the change is dropped");
-  assert.equal(place([{ ...f, path: "other.txt" }], repo, new Set(["gone.txt"]), undefined, undefined, undefined).length, 0, "also at the work tree");
+  assert.equal(place([{ ...f, path: "other.txt" }], repo, reviewed, undefined, undefined, head).placed.length, 0, "a path outside the change is dropped");
+  assert.equal(place([{ ...f, path: "other.txt" }], repo, new Set(["gone.txt"]), undefined, undefined, undefined).placed.length, 0, "also at the work tree");
 });

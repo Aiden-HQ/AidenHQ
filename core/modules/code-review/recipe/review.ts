@@ -186,7 +186,9 @@ export async function review({ spec, ws, out, run: engine = runEngine }: { spec:
   if (r.incomplete) gaps.push(r.incomplete);
   const root = ws.replace(/\/$/, "");
   const { kept: cleaned, dropped } = clean(r.findings, root);
-  if (dropped) gaps.push(`${dropped} important finding${dropped === 1 ? "" : "s"} without a usable file and line`);
+  const { placed, lost } = place(cleaned, ws, reviewedSet, own, left, h.head);
+  const unplaced = dropped + lost;
+  if (unplaced) gaps.push(`${unplaced} important finding${unplaced === 1 ? "" : "s"} without a usable file and line`);
   // A candidate is the same problem as an open finding only on the same file at no higher severity (a new important one of a mandatory
   // review only a gating one), when its id or title-based id (`alt`) is that finding's. An answered finding's anchor stays answered.
   const restates = (f: Placed, id: string) => {
@@ -195,7 +197,7 @@ export async function review({ spec, ws, out, run: engine = runEngine }: { spec:
   };
   const norm = (t: string) => t.toLowerCase().replace(/\W+/g, " ").trim();
   const repeats = (f: Placed) => restates(f, f.alt) || (restates(f, f.id) && norm(reported.get(f.id)?.title ?? "") === norm(f.title)) || answered.some((a) => (a.anchor ? a.anchor === f.anchor : a.path === f.path && norm(a.title) === norm(f.title)));
-  let candidates = dedupe(place(cleaned, ws, reviewedSet, own, left, h.head)).filter((f) => !repeats(f));
+  let candidates = dedupe(placed).filter((f) => !repeats(f));
   // A candidate's id is its alt where it collides with another candidate of this run, or with an earlier finding it does not repeat.
   const count = new Map<string, number>();
   for (const f of candidates) count.set(f.id, (count.get(f.id) ?? 0) + 1);
