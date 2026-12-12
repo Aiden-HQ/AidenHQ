@@ -397,6 +397,10 @@ test("past the direct cap a run lists its most used tools and reaches the rest b
   expect((await ac.call(caller(), "core__tool_schema", { connection: "gh", tool: "t58" })).text).toContain("arguments:");
   // A call naming a tool the run does not have says so, and is no missing-tool signal.
   expect((await ac.call(caller(), "core__tool_call", { connection: "fleet_steward", tool: "fleet_detector" })).text).toContain("unknown_tool");
+  // Each is recorded as the core's own tail tool it is, read-only, with the class of any failure.
+  const tails = await l.q("select connection, tool, access, failure from core.tool_calls where tool in ('tool_find', 'tool_schema', 'tool_call') order by seq");
+  expect(new Set(tails.map((r) => `${r.connection}:${r.access}`))).toEqual(new Set(["core:read"]));
+  expect(tails.map((r) => r.failure).filter(Boolean)).toContain("unknown_tool");
   const review = await l.core.store.tx((tx) => agentReview(tx, l.ws, "aiden", { memory: async () => "" }));
   expect(review?.tool_signals).toEqual({
     tail_calls: [

@@ -223,16 +223,16 @@ export function codexCalls(d: CodexCallsDeps): AgentCalls {
         const out = "answer" in tail ? tail.answer : { text: `error: unknown_tool: you have no tool ${tail.call.tool.slice(0, 80)} on ${tail.call.connection.slice(0, 80)}; core__tool_find searches your tools.${await didYouMean(store.pool, caller.ws, got.a.agent, got.tools, tail.call.tool, caller.untrusted)}`, isError: true };
         const call = hashOf([asked, askedArgs]);
         const step = id === undefined ? undefined : signalStep;
+        // Recorded as the core's tail tool it is (find, schema or call), whatever it named.
+        const own = TAIL_TOOLS.find((t) => t.name === asked);
+        const as = own ? { connection: own.connection, tool: own.tool, access: own.access } : { tool: asked };
         if (before.streak?.call === call && before.streak.n >= REPEAT_MAX - 1) {
-          await tally(caller, call, undefined, { tool: asked, args: askedArgs });
+          await tally(caller, call, undefined, { ...as, args: askedArgs });
           return { text: REPEATED, isError: true };
         }
         const signal = "answer" in tail ? (tail.miss === undefined ? undefined : { query: tail.miss }) : { connection: tail.call.connection, tool: tail.call.tool, found: false };
         if (signal) await store.tx((tx) => tailSignal(tx, caller.ws, got.a.agent, signalStep, signal));
         const failure = "answer" in tail ? tail.answer.failure : "unknown_tool";
-        // Recorded as the offered tail tool it is (the core's find, schema or call), whatever it named.
-        const own = got.tools.find((t) => t.name === asked);
-        const as = own ? { connection: own.connection, tool: own.tool, access: own.access } : { tool: asked };
         await tally(caller, call, out, { ...as, args: askedArgs, ...(step ? { step } : {}), ...(out.isError && failure ? { failure } : {}) });
         return { text: out.text, isError: out.isError };
       }

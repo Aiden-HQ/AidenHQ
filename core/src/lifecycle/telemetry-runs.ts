@@ -6,7 +6,7 @@
 // ships it. Anything else is `other` or `custom`.
 import { z } from "zod";
 import { type WorkspaceId } from "../kinds/index.ts";
-import { KERNEL_DIGEST } from "../modhost/index.ts";
+import { PROVIDER_CONNECTIONS } from "../models/index.ts";
 import { MS_BUCKETS, ModelOutcome, ModelProvider, RunEndCode, STEP_BUCKETS, S_BUCKETS, ToolFailure, eventId, wireName } from "../kinds/telemetry.ts";
 import type { Tx } from "../store/index.ts";
 
@@ -241,12 +241,12 @@ export async function recordMilestones(db: Db, ws: WorkspaceId, now: Date): Prom
          (select min(l.at) from events.log l
            where l.workspace_id = $1 and l.at >= $2::timestamptz - interval '1 day' and l.kind = 'connection.status' and l.source = 'connections'
              and l.body->>'status' = 'connected'
-             and not exists (select 1 from core.modules k where k.workspace_id = l.workspace_id and k.name = l.body->>'module' and k.digest = $3)))),
+             and l.body->>'connection' <> all($3::text[])))),
        ('first_run', (select min(a.ended_at) from core.attempts a where a.workspace_id = $1 and a.state = 'done'))
      ) as m(name, at)
      where m.at is not null and (select count(*) from core.milestones where workspace_id = $1) < 4
      on conflict do nothing`,
-    [ws, now, KERNEL_DIGEST],
+    [ws, now, PROVIDER_CONNECTIONS],
   );
 }
 
