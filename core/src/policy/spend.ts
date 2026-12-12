@@ -13,10 +13,13 @@ export const TASK_USD = 20;
 // The start of the refusal a task's attempt fails with at its cap; `cappedTasks` finds those attempts by it.
 export const CAP_REFUSAL = "Task spend cap reached";
 export type TrueUp = (generationId: string) => Promise<number | undefined>;
-/** What one model call is recorded as beside its cost: its time, its time to first output, what it came to and the HTTP status. */
-export type CallRecord = { latencyMs?: number | undefined; firstTokenMs?: number | undefined; outcome?: string | undefined; httpStatus?: number | undefined };
-const recordSet = (n: number) => `latency_ms = coalesce($${n}, latency_ms), first_token_ms = coalesce($${n + 1}, first_token_ms), outcome = coalesce($${n + 2}, outcome), http_status = coalesce($${n + 3}, http_status)`;
-const recordArgs = (c?: CallRecord) => [c?.latencyMs === undefined ? null : Math.round(c.latencyMs), c?.firstTokenMs === undefined ? null : Math.round(c.firstTokenMs), c?.outcome ?? null, c?.httpStatus ?? null];
+/**
+ * What one model call is recorded as beside its cost: its time, its time to first output, what it came to, the HTTP status and
+ * the provider that served it (a box's review call may go to another provider than its session's).
+ */
+export type CallRecord = { latencyMs?: number | undefined; firstTokenMs?: number | undefined; outcome?: string | undefined; httpStatus?: number | undefined; provider?: string | undefined };
+const recordSet = (n: number) => `latency_ms = coalesce($${n}, latency_ms), first_token_ms = coalesce($${n + 1}, first_token_ms), outcome = coalesce($${n + 2}, outcome), http_status = coalesce($${n + 3}, http_status), provider = coalesce($${n + 4}, provider)`;
+const recordArgs = (c?: CallRecord) => [c?.latencyMs === undefined ? null : Math.round(c.latencyMs), c?.firstTokenMs === undefined ? null : Math.round(c.firstTokenMs), c?.outcome ?? null, c?.httpStatus ?? null, c?.provider ?? null];
 export type Receipt = { generationId?: string; costUsd?: number; model: string; tokens: object; call?: CallRecord };
 export type BilledOpts<T> = {
   schema: z.ZodType<T>;
@@ -510,9 +513,9 @@ export async function recordPlanCost(tx: Tx, env: SpendRef, costUsd: number, mod
   // A zero or unreported cost still leaves its outcome row (one per CLI invocation); a call with neither says nothing.
   if (!Number.isFinite(costUsd) || costUsd < 0 || (costUsd === 0 && !call)) return;
   await tx.query(
-    `insert into core.spend (workspace_id, attempt_id, effect_key, step, try, status, reserved_usd, cost_usd, model, parent_id, component, tokens, latency_ms, first_token_ms, outcome, http_status)
+    `insert into core.spend (workspace_id, attempt_id, effect_key, step, try, status, reserved_usd, cost_usd, model, parent_id, component, tokens, latency_ms, first_token_ms, outcome, http_status, provider)
      select e.workspace_id, e.attempt_id, e.effect_key || ':plan', e.step, (select count(*) + 1 from core.spend where workspace_id = $1 and parent_id = $2),
-            'settled', $3, $3, $4, e.id, 'sandbox', '{}', $5, $6, $7, $8
+            'settled', $3, $3, $4, e.id, 'sandbox', '{}', $5, $6, $7, $8, $9
      from core.spend e where e.workspace_id = $1 and e.id = $2 and e.parent_id is null and e.status = 'reserved'`,
     [env.ws, env.id, costUsd, model, ...recordArgs(call)],
   );

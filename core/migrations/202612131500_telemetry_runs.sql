@@ -4,6 +4,8 @@
 alter table core.tool_calls add column failure text, add column ms integer, add column access text;
 -- The exporter reads each closed hour of runs and tool calls, and a run's latest box (the spend ledger has its index on `at`).
 create index tool_calls_at on core.tool_calls (workspace_id, at);
+-- A model call records the provider that served it.
+alter table core.spend add column provider text;
 create index attempts_ended on core.attempts (workspace_id, ended_at) where ended_at is not null;
 create index sandboxes_launched_by on core.sandboxes (workspace_id, launched_by) where launched_by is not null;
 

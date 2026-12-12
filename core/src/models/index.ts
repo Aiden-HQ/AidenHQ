@@ -260,7 +260,7 @@ export function createModels(o: ModelsOptions): Models {
   async function turn(r: TurnRequest, x: TurnPorts): Promise<{ value: Turn; receipt: Receipt }> {
     const startedAt = Date.now();
     const { p, prices } = current();
-    const rec = (outcome: string, status?: number): CallRecord => ({ latencyMs: Date.now() - startedAt, ...(firstAt === undefined ? {} : { firstTokenMs: firstAt - startedAt }), outcome, ...(status === undefined ? {} : { httpStatus: status }) });
+    const rec = (outcome: string, status?: number): CallRecord => ({ latencyMs: Date.now() - startedAt, ...(firstAt === undefined ? {} : { firstTokenMs: firstAt - startedAt }), outcome, ...(status === undefined ? {} : { httpStatus: status }), provider: p.id });
     let firstAt: number | undefined;
     const why = await o.ready?.(p.id);
     if (why) {
