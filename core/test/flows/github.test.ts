@@ -88,10 +88,14 @@ test("a review is a comment, signed and pinned to the head commit read before re
   g = await pool("bare");
   g.vendor.state.answer = (r) => (r.method === "GET" ? { status: 200, body: { state: "open", head: { sha: SHA } } } : { status: 200, body: { id: 1, html_url: "u", state: "COMMENTED" } });
   expect(await g.call("github_pr_review", { url: "acme/api#7", event: "comment", body: "Old view.", commit_id: "b".repeat(40) })).toMatchObject({ kind: "refused", why: expect.stringContaining("moved") });
-  expect(await g.call("github_pr_review", { url: "acme/api#7", event: "comment", body: "One nit.", comments: [{ path: "a.ts", line: 3, body: "rename" }] })).toMatchObject({ kind: "ok" });
+  expect(await g.call("github_pr_review", { url: "acme/api#7", event: "comment", body: "One nit.", comments: [{ path: "a.ts", line: 3, body: "rename" }, { path: "b.ts", line: 9, end_line: 12, body: "extract this" }] })).toMatchObject({ kind: "ok" });
   const [review] = writes(g);
   expect(path(review!)).toBe("/repos/acme/api/pulls/7/reviews");
-  expect(json(review)).toEqual({ event: "COMMENT", commit_id: SHA, body: `One nit.\n\n${SIGNATURE}`, comments: [{ path: "a.ts", line: 3, side: "RIGHT", body: `rename\n\n${SIGNATURE}` }] });
+  const sent = json(review) as { event: string; commit_id: string; body: string; comments: { path: string; line: number; side: string; body: string }[] };
+  expect([sent.event, sent.commit_id]).toEqual(["COMMENT", SHA]);
+  expect(sent.comments[0]).toEqual({ path: "a.ts", line: 3, side: "RIGHT", body: `rename\n\n${SIGNATURE}` });
+  // Every line comment carries the signature, not only the review body.
+  expect([sent.body, ...sent.comments.map((c) => c.body)]).toEqual([`One nit.\n\n${SIGNATURE}`, `rename\n\n${SIGNATURE}`, `extract this\n\n${SIGNATURE}`]);
 }, 60_000);
 
 test("a review posts on a merged pull request (a backtest) and is refused on one closed unmerged; a merged PR's read gives its base", async () => {

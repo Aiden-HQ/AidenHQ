@@ -615,6 +615,16 @@ test("source_export holds no lock across the write, and a grant revoked during i
   expect(await a.mod("select 1 from <m>.served_cursors where agent = 'reader-bot' and view = 'src_test.messages'")).toEqual([]);
 }, 120_000);
 
+test("source_export withholds the file when the grant was revoked before the write", async () => {
+  const a = await dataWorld();
+  const reader = await exportBox(a, "reader-bot", "sbx-export-d", "ws-dddddddddddd");
+  await message(a, "C13", "6000", "revoked-grant");
+  await a.q("delete from core.grants where workspace_id = $1 and agent_id = $2 and connection = 'apps' and tool = 'source_export'", [a.ws, reader.agent]);
+  const refused = await reader.invoke(reader.ref, { view: "src_test.messages", channels: ["C13"] });
+  expect(refused).toMatchObject({ error: "failed", why: expect.stringContaining("no grant") });
+  expect(a.files.size).toBe(0);
+}, 120_000);
+
 test("source_export writes a row over 200,000 characters, or over 200,000 bytes, whole, so one big row never stalls the backlog", async () => {
   const a = await dataWorld();
   const reader = await exportBox(a, "reader-bot", "sbx-export-e", "ws-eeeeeeeeeeee");
