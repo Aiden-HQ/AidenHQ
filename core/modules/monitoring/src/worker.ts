@@ -1,5 +1,4 @@
 import { defineModule, isMap, objectSchema, str, z, type HostApi } from "@aidenhq/core-sdk";
-import legacyImport from "./legacy-import.ts";
 import { parseAlerts, taskFor, type Alert } from "./alerts.ts";
 
 // The monitoring module's worker: the `alerts` source (Prometheus's own alerts, polled through the module's own service), which raises each
@@ -172,7 +171,6 @@ export default defineModule({
     },
   },
   ops: {
-    legacy_import: legacyImport,
     source,
   },
 });

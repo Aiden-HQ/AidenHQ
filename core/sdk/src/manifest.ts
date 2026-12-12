@@ -1248,58 +1248,12 @@ function tierErrors(m: Manifest, tier: Tier): string[] {
   return errors;
 }
 
-type Home = { to: string } | { retired: string };
-export const KEY_HOMES: Record<string, Home> = {
-  // Same key in the new manifest.
-  name: { to: "name" }, title: { to: "title" }, description: { to: "description" }, requires: { to: "requires" },
-  connections: { to: "connections" }, secrets: { to: "secrets" }, settings: { to: "settings" }, calls: { to: "calls" },
-  license: { to: "license" }, replaces: { to: "replaces" }, points: { to: "points" }, contributes: { to: "contributes" },
-  // Owned by Task 7b, phase 4, phase 5 and the apps-platform port; stored in `later`.
-  agents: { to: "agents" }, routines: { to: "routines" }, ticks: { to: "ticks" }, worklist: { to: "worklist" }, closes_labelled: { to: "closes_labelled" }, prompts: { to: "prompts" }, default_grants: { to: "default_grants" }, agent_skills: { to: "agent_skills" },
-  labels: { to: "labels" }, kind: { to: "kind" }, needs: { to: "needs" }, uses: { to: "uses" }, web_search: { to: "web_search" },
-  group: { to: "group" }, sample: { to: "sample" }, subscribes: { to: "subscribes" }, summon: { to: "sources.<name>.summon" }, apps: { to: "apps" },
-  provides: { to: "provides (product-only, feeds a push gate)" },
-  // Renamed or folded into another key.
-  data_version: { to: "migrations: true" },
-  optional_secrets: { to: "secrets" },
-  validate: { to: "worker hook:validate" },
-  services: { to: "services (a foreign runtime with a pinned image and limits, every tier) or worker code (a Node service)" },
-  setup: { to: "connections.<name>.guide" },
-  tool_timeout_sec: { to: "connections.<name>.timeout_s" },
-  roles: { to: "grants on the module's own tools (phase 5); roles.requests are core" },
-  kernel: { to: "core ReviewHook (phase 2)" },
-  // Core providers and the dev-fleet ports (phase 2, phase 6), product-only as today.
-  providers: { to: "core providers (phase 2)" },
-  codehost: { retired: "the code host's tools are granted like any connection's" },
-  check_jobs: { to: "checks (the check recipes phase 6's runCheck runs)" },
-  checks: { to: "checks is now the recipe map: a write.filed or task.rubric hook becomes a merge rule or an event routine" },
-  jobtools: { to: "phase 6 dev-fleet port (product-only)" },
-  engines: { to: "phase 6 harness (product-only)" },
-  isolation: { retired: "the grant ceiling follows the module's tier" },
-  // Retired with the trust model or their consumer.
-  jobcaps: { retired: "phase 1 trust model" },
-  model_as_caller: { retired: "phase 1 trust model" },
-  remote: { retired: "service keys: no module service to reach" },
-  url: { retired: "service keys: no module service to reach" },
-  auth: { retired: "service keys: no module service to authenticate" },
-  writes: { retired: "write kinds (floor, panel, card, filer, stale, binds): phase 1 Task 8's not-ported list" },
-  facts: { retired: "Flow's Stages tab (roadmap R14)" },
-  stages: { retired: "Flow's Stages tab (roadmap R14)" },
-  journeys: { to: "journeys" },
-  privileged: { retired: "product-only host power with no new-core counterpart" },
-  board_env: { retired: "product-only board power with no new-core counterpart" },
-  generated_secrets: { retired: "no module service to authenticate" },
-};
-
 function issueMessages(issue: z.core.$ZodIssue): string[] {
   const path = issue.path.join(".") || "manifest";
   if (issue.code === "unrecognized_keys") {
     return issue.keys.map((k) => {
       const where = issue.path.length ? `${path}.${k}` : k;
-      const home = KEY_HOMES[k];
       if (k === "tier") return `${where}: tier is set by the loader, never written: remove it`;
-      if (home && "to" in home) return `${where}: not a protocol 2 key here: it moves to ${home.to}`;
-      if (home) return `${where}: retired (${home.retired}): remove it`;
       return `${where}: unknown key: remove it`;
     });
   }

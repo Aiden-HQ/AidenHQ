@@ -4,7 +4,7 @@ import { entryOf, gatesAny } from "./config.ts";
 import { backoffSecs } from "./coverage.ts";
 import { loadConfig } from "./settings.ts";
 import { LINE, postOwed, unplacedOf } from "./post.ts";
-import { CONTEXT, isCall, pendingStatus, statusCall, type CallEffect } from "./status.ts";
+import { CONTEXT, pendingStatus, statusCall, type CallEffect } from "./status.ts";
 import { DUE, statusFor, storeTail, wake, type Emit } from "./delivery.ts";
 import { resolveThreads } from "./threads.ts";
 import { settleFinished, startQueued } from "./checks.ts";
@@ -68,18 +68,6 @@ async function work(ctx: HostApi, position: string): Promise<WorkEffect[]> {
   if (out.some((x) => x.kind === "call")) return [...out, ...(await wake(ctx, position))];
   // Ended checks first: settling one marks its PR due, which this pass then reconciles.
   await settleFinished(ctx, roomy);
-  // Calls an earlier version's event deliveries stored (`handOver`), sent once, at this pass's position.
-  while (roomy()) {
-    const sent = await ctx.db.tx(async (tx) => {
-      const rows = (await tx.query("delete from owed_calls where id in (select id from owed_calls order by id limit 50 for update skip locked) returning id, effect")).rows.sort((a, b) => Number(a.id) - Number(b.id));
-      const calls = rows.flatMap((r) => (isCall(r.effect) ? [r.effect] : []));
-      // A cause comment's claim (`runs.cause_position`) moves with it, so the kernel's word on a refusal releases it.
-      for (const c of calls) if (c.ref?.startsWith("cause:")) await tx.query("update runs set cause_position = $3 where id = $1 and cause_position = $2", [c.ref.slice("cause:".length), c.position, position]);
-      return kept(tx, calls.map((c) => ({ ...c, position })));
-    });
-    if (!sent.length) break;
-    out.push(...sent);
-  }
   // The statuses events owe, in their own commits before any PR is read: a pending state (a retarget or a re-judged author
   // clears a head's tier), and the verdict of a PR with no due row left (it closed meanwhile).
   const ready = "pending is not null or (verdict and not exists (select 1 from due d where d.repo = owed_status.repo and d.number = owed_status.number))";

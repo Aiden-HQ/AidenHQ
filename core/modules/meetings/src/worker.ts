@@ -1,5 +1,4 @@
 import { defineModule, objectSchema } from "@aidenhq/core-sdk";
-import legacyImport from "./legacy-import.ts";
 import { sourceOps } from "./source.ts";
 import { handle } from "./subscriber.ts";
 import { meetingsTools } from "./tools.ts";
@@ -120,7 +119,6 @@ export default defineModule({
   hooks: { tools: () => DECLARED },
   ops: {
     ...sourceOps,
-    legacy_import: legacyImport,
     // `subscriber:meetings.<handler>`, the handler each `subscribes` entry names.
     subscriber: (rest, input, ctx) => handle(rest.startsWith("meetings.") ? rest.slice("meetings.".length) : rest, input, ctx),
   },

@@ -88,8 +88,6 @@ setup_flows:
       - id: app_auditor_cf_client_secret
         kind: paste
         secret: app_auditor_cf_client_secret
-legacy_import:
-  warehouse: [src_security.verdict, src_security.scan_attempt]
 worker:
   entry: src/worker.ts
 # The round's record is the module's own settle, made as `security-status`, an identity no task is ever filed for.

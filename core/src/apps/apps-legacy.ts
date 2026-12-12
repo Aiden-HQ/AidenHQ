@@ -32,7 +32,7 @@ const Args = z.strictObject({
 type LegacyGate = Record<string, { declared: boolean; calls: boolean; stateful: boolean; roles: number; refused_roles: number; default: number; refused_default: number; task: number }>;
 
 /** What the import writes for each named app; refused for any call but the apps platform's own legacy import. */
-export async function legacyGate(d: { ws: WorkspaceId; store: Store }, call: Pick<LiveCall, "op"> & { module: Pick<LiveCall["module"], "name"> }, raw: unknown): Promise<LegacyGate> {
+async function legacyGate(d: { ws: WorkspaceId; store: Store }, call: Pick<LiveCall, "op"> & { module: Pick<LiveCall["module"], "name"> }, raw: unknown): Promise<LegacyGate> {
   if (call.op !== LEGACY_GATE_OP || call.module.name !== "apps-platform") throw new HostRefused("apps.legacy_gate answers only the apps platform's own legacy import");
   const { apps } = Args.parse(raw);
   const out: LegacyGate = {};

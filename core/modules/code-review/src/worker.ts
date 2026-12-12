@@ -4,7 +4,6 @@ import { audit } from "./audit.ts";
 import { oneoff, runsOf } from "./oneoff.ts";
 import { configure, propose } from "./configure.ts";
 import { report, runDetail } from "./detail.ts";
-import legacyImport from "./legacy-import.ts";
 import { overview } from "./overview.ts";
 import page from "./page.html" with { type: "text" };
 import { codeReviewAvailable, codeReviewCatalog, codeReviewCombos, codeReviewConfig, codeReviewRepoOptions, codeReviewDismiss, codeReviewFindings, codeReviewResolve, gate, reviewModels, reviewTargets } from "./tools.ts";
@@ -142,7 +141,6 @@ export default defineModule({
   },
   hooks: { tools: () => DECLARED },
   ops: {
-    legacy_import: legacyImport,
     // The merge rule's one read: has the review gate passed for this repo, PR and head.
     review: (rest, input, ctx) => {
       if (rest === "models") return reviewModels(ctx);

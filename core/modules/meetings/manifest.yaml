@@ -33,8 +33,6 @@ calls:
   google_workspace: [drive_read_file]
 migrations: true
 worker: { entry: src/worker.ts }
-legacy_import:
-  files: [data/modules/meetings/ops-mcp/state.sqlite, data/modules/meetings/notes/state.json]
 sources:
   meetings: { connection: meetings, reads: [meeting_actions] }
 # Drive documents the log announced (lane G's `drive_file`), the publications the `meetings` source announces, and the module's own

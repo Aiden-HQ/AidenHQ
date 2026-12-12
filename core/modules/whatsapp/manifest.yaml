@@ -91,8 +91,6 @@ setup_flows:
           3. AidenHQ creates a WhatsApp group called **Aiden** that holds only you. Notices from Aiden arrive there, and what you write there is your message to Aiden. To decide an approval, quote its message and write yes or no (or decide it on the board).
           4. AidenHQ shows in WhatsApp's Linked devices list, where you can end it any time. **Disconnect** here ends it too. If WhatsApp ends the link (it does when the phone hasn't opened WhatsApp for about 14 days), a notice tells you and the board offers Connect again.
 # The warehouse source: its code reads the connection's feed, and an agent holding one of `reads` may read its events.
-legacy_import:
-  files: [data/modules/whatsapp/whatsapp-live/whatsapp-live.sqlite]
 worker: { entry: src/worker.ts }
 sources:
   # `cc <agent>` from the owner's own chats is acknowledged with 👀 on the message and files the agent's task at once (`check: false`: the

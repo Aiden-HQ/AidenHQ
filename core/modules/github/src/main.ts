@@ -4,7 +4,6 @@ import { approveWrites } from "./approve.ts";
 import { checkerReads, checkerWrites } from "./checker.ts";
 import { canonicalArgs, client, GITHUB, Refused, type Api } from "./client.ts";
 import { codehostReads, codehostWrites, proveWrite, publishFacts, recordDelivered, recordPublication } from "./codehost.ts";
-import legacyImport from "./legacy-import.ts";
 import { maintainerReads, maintainerWrites, securityPrRepos, validateRepos } from "./maintainer.ts";
 import { repoOf, unknownRepoHint } from "./known.ts";
 import { noteAnswer } from "./needs.ts";
@@ -73,7 +72,6 @@ export function github(api: Api, rates: Rates = shared): ModuleDef {
     // `setup:app.*`: the install's GitHub App from the board (app-setup.ts).
     setup: { app: appSetup },
     ops: {
-      legacy_import: legacyImport,
       // The security-PRs push gate's reader: the repos whose Maintainer entry sets `security_prs` (a malformed list throws, so the gate fails closed).
       maintained: async (rest, _input, ctx) => (rest === "security_prs" ? securityPrRepos(ctx) : Promise.reject(new Error(`github has no op maintained:${rest}`))),
       // `linked:state`: the pull requests a task links to, as the owner's account sees them (linked.ts).
