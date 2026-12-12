@@ -34,7 +34,6 @@ export type WorldOpts = {
   executor?: Executor;
   review?: ReviewHook;
   tools?: ToolPorts;
-  systemTools?: { connection?: string; tool: string }[];
   limits?: Limits;
   gate?: SendGate;
   settings?: SettingsPorts;
@@ -43,6 +42,7 @@ export type WorldOpts = {
   hostStartup?: boolean;
   // The scheduler posts the modules' cron ticks (default off: a test sends the ticks it means, so a minute boundary never adds one).
   moduleTicks?: boolean;
+  // The reply posted after the last retry, as the loop gives it, over the scripted bodies.
   failedReply?: (tx: Tx, ref: AttemptRef) => Promise<string | undefined>;
   // The agent loop instead of scripted bodies.
   loop?: (x: { store: Store; billing: Billing; runs?: AgentRuns; host?: HostPorts }) => { body: AttemptBody; failedReply?: (tx: Tx, ref: AttemptRef) => Promise<string | undefined>; review?: ReviewHook; agentCalls?: ReturnType<ReturnType<typeof createLoop>["build"]>["agentCalls"] };
@@ -121,6 +121,7 @@ export async function world(o: WorldOpts = {}) {
       await tx.query("create table public.marks (name text primary key, n int not null); grant all on public.marks to aidenhq_app");
     });
   }
+  const failedReply = o.failedReply;
   const core = await startCore(db.url, {
     parts: o.parts ?? {},
     body,
@@ -128,7 +129,7 @@ export async function world(o: WorldOpts = {}) {
     now,
     attests: o.attests ?? ((c) => c === "attesting"),
     leaseSeconds: o.leaseSeconds ?? 30,
-    ...(o.loop ? { loop: o.loop } : {}),
+    ...(o.loop ? { loop: o.loop } : failedReply ? { loop: () => ({ body, failedReply }) } : {}),
     retry: { attempts: o.attempts ?? 2, baseSeconds: 0 },
     ...(o.replyExpiryMs ? { replyExpiryMs: o.replyExpiryMs } : {}),
     // Absent, the settings rows decide (their declared defaults until a save).
@@ -138,11 +139,9 @@ export async function world(o: WorldOpts = {}) {
     ...(o.updater ? { updater: o.updater, hostStartup: o.hostStartup ?? false } : {}),
     ...(o.fleetHost ? { fleetHost: o.fleetHost } : {}),
     ...(o.gate ? { gate: o.gate } : {}),
-    ...(o.failedReply ? { failedReply: o.failedReply } : {}),
     ...(o.executor ? { executor: o.executor } : {}),
     ...(o.review ? { review: o.review } : {}),
     ...(o.tools ? { tools: o.tools } : {}),
-    ...(o.systemTools ? { systemTools: o.systemTools } : {}),
     // The Board runs beside a module host: a world with a Board and no modules gets one over an empty official folder.
     ...(o.modules ? { modules: { bundleDir: BUNDLES, ...o.modules, ws } } : o.board ? { modules: { ...boardHost(), ws } } : {}),
     ...(o.sources ? { sources: { ...o.sources, ws } } : {}),

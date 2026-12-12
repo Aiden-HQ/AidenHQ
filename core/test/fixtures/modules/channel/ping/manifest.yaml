@@ -1,0 +1,12 @@
+protocol: 2
+version: 1.0.0
+core: ^2.0.0
+name: ping
+title: Ping
+description: A test module whose one connection is a notice channel, so its send is a kernel receipt.
+connections:
+  ping:
+    transport: { kind: http, base: "https://ping.invalid", auth: none }
+    tools: { write: [send_notice, post] }
+    sends: { send_notice: { none: "a test notice" }, post: { none: "a test post" } }
+    channel: { send: send_notice }

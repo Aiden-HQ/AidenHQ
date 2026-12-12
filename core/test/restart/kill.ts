@@ -1,11 +1,14 @@
 import { randomUUID } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import pg from "pg";
 import { startEngine, type Engine } from "../../src/engine/index.ts";
 import { AgentId, TaskId, UserId, WorkspaceId, type Actor } from "../../src/kinds/index.ts";
 import type { Store } from "../../src/store/index.ts";
 import { createTask, taskWaits, type W } from "../../src/work/index.ts";
 import { createWrites } from "../../src/writes/index.ts";
-import { withDb } from "../harness.ts";
+import { dropModuleRoles, withDb } from "../harness.ts";
 import { until } from "../until.ts";
 import { hold } from "./latch.ts";
 
@@ -53,7 +56,9 @@ export async function gate() {
   const q = async (sql: string, params: unknown[] = []) => (await db.store.pool.query(sql, params)).rows;
   const tx = <T>(fn: (w: W) => Promise<T>) => db.store.tx((t) => fn({ ...work, tx: t, ws }));
   const owner: Actor = { kind: "user", user: ownerId };
-  const workerEnv = (env: Record<string, string>) => ({ ...process.env, DATABASE_URL: db.url, VENDOR_URL: `http://127.0.0.1:${port}/`, OWNER: ownerId, ...env });
+  // A notice worker's module host folders, removed with the gate (a killed worker cleans up nothing).
+  const noticeDir = mkdtempSync(join(tmpdir(), "ahq-notices-"));
+  const workerEnv = (env: Record<string, string>) => ({ ...process.env, DATABASE_URL: db.url, VENDOR_URL: `http://127.0.0.1:${port}/`, OWNER: ownerId, NOTICE_DIR: noticeDir, ...env });
   return {
     db,
     ws,
@@ -99,6 +104,8 @@ export async function gate() {
       await latches.end();
       await engine.close();
       await db.drop();
+      await dropModuleRoles(db.url);
+      rmSync(noticeDir, { recursive: true, force: true });
     },
   };
 }

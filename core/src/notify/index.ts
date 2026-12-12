@@ -47,8 +47,6 @@ type Deps = {
   phoneDecides(tx: Tx, call: { connection: string; tool: string }): Promise<boolean>;
   now?: () => Date;
   backstopMs?: number;
-  // How long a claimed notice is held before another pass may take it up (one that died mid-delivery).
-  leaseMs?: number;
 };
 
 // An ask's notice is the question the task waits on: its source names that wait.
@@ -432,7 +430,7 @@ async function stillWaiting(tx: Tx, ws: WorkspaceId, at: Date): Promise<string |
           [d.ws, now()],
         );
         if (!rows[0]) return undefined;
-        await tx.query("update core.notices set next_at = $3 where workspace_id = $1 and id = $2", [d.ws, rows[0].id, new Date(now().getTime() + (d.leaseMs ?? LEASE_MS))]);
+        await tx.query("update core.notices set next_at = $3 where workspace_id = $1 and id = $2", [d.ws, rows[0].id, new Date(now().getTime() + LEASE_MS)]);
         return Row.parse(rows[0]);
       });
       if (!claimed) return;
