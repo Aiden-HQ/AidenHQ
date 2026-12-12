@@ -336,16 +336,19 @@ test("a quiet repo is declared slow through the warehouse read and returns to th
     const put = (t: number) => s.w.db.owner.pool.query("update src_github.pr_stat set source_updated_at = $2 where workspace_id = $1", [s.w.ws, new Date(t)]);
     await s.connect();
     await s.idle("velocity:o/r");
-    await s.w.db.owner.pool.query("delete from src_github.issue");
+    for (const t of ["issue", "repo_commit", "gh_release", "deployment", "wf_run"]) await s.w.db.owner.pool.query(`delete from src_github.${t}`);
     await put(T - 20 * 86_400_000);
     await s.connect();
-    // Its newest row (some other table's, or the one set above) is days old.
-    expect(Number((await s.scope("velocity:o/r")).every_ms)).toBeGreaterThan(3_600_000);
-    await put(T - 10 * MIN);
+    // Its newest row is 20 days old.
+    expect(Number((await s.scope("velocity:o/r")).every_ms)).toBe(24 * 3_600_000);
+    // A release published now (created long ago) is activity: the newest of its two times counts.
+    await s.w.db.owner.pool.query("insert into src_github.gh_release (workspace_id, repo, release_id, created_at_src, published_at) values ($1, 'o/r', 'rel-1', $2, $3)", [s.w.ws, new Date(T - 90 * 86_400_000), new Date(T - 10 * MIN)]);
     await s.connect();
     const after = await s.scope("velocity:o/r");
     expect(Number(after.every_ms)).toBe(15 * MIN);
-    expect(new Date(String(after.next_at)).getTime()).toBeLessThanOrEqual(T + 15 * MIN + 5_000);
+    // Its next poll was pulled forward, not left at the slow cadence's date.
+    const at = Date.now() + s.ref.offsetMs;
+    expect(new Date(String(after.next_at)).getTime()).toBeLessThanOrEqual(at + 15 * MIN);
   }));
 
 test("the declared activity read answers each repo's newest activity from what the warehouse holds, and not-baselined ones as such", () =>
