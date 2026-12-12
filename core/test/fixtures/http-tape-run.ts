@@ -5,7 +5,6 @@ import { basename, join } from "node:path";
 import pg from "pg";
 import { z } from "zod";
 import { netPolicy, type NetPolicy } from "../../src/modhost/index.ts";
-import { schemaOf } from "../../src/sources/index.ts";
 import { openTape, withTape, type Tape, type TapeMode } from "./tape.ts";
 import { dropModuleRoles } from "../harness.ts";
 import { hostWorld } from "../modhost-world.ts";
@@ -134,7 +133,7 @@ export async function runSourceTape(o: RunOpts): Promise<{ output: Output; unuse
       h.clock.frozenAt = next;
       rows = await passed(next, new Set(rows.flatMap((s, i) => (s.next_at === null ? [] : [i]))));
     }
-    const tables = await tableRows(h.db.owner.pool, schemaOf(o.source), decl.tables.map((t) => ({ name: t.name, key: t.key })), h.ws);
+    const tables = await tableRows(h.db.owner.pool, `src_${o.source}`, decl.tables.map((t) => ({ name: t.name, key: t.key })), h.ws);
     const output = { tables, events: await eventKeys(h.db.owner.pool, h.ws, connection) };
     // How many events of each kind it wrote: what a tape exercised, without its text.
     const kinds = Object.fromEntries((await h.q("select kind, count(*)::int as n from events.log where workspace_id = $1 and source = $2 group by kind order by kind", [h.ws, connection])).map((r) => [String(r.kind), Number(r.n)]));

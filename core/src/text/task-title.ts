@@ -1,4 +1,4 @@
-export const TITLE_MAX = 120;
+const TITLE_MAX = 120;
 const LINE_BREAK = /\r\n|[\n\r\u2028\u2029]/;
 
 /** A line cut to TITLE_MAX characters, never inside a character, with "..." marking the cut. */

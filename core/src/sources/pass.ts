@@ -871,7 +871,7 @@ export type SignedIn = (connection: string) => Promise<string[] | undefined>;
 const syncing = keyedSerial<string>();
 // `reconnected` names the accounts a `connection.account` event reported signed in: only those clear an authorization
 // backoff (a fresh credential is the owner's own fix). A start-up sync, or another account's sign-in, is not one.
-export async function connectAccountScopes(deps: SourcesDeps, ws: WorkspaceId, signedIn: SignedIn, only?: string, reconnected: readonly string[] = []): Promise<void> {
+async function connectAccountScopes(deps: SourcesDeps, ws: WorkspaceId, signedIn: SignedIn, only?: string, reconnected: readonly string[] = []): Promise<void> {
   const failed: string[] = [];
   for (const src of deps.loaded().filter((l) => only === undefined || l.connection === only)) {
     // One sync per source at a time, so an older one never disconnects an account a newer sign-in brought back. Queued in

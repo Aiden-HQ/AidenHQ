@@ -3,7 +3,7 @@ import { z } from "zod";
 import type { WorkspaceId } from "../kinds/index.ts";
 import type { Tx } from "../store/index.ts";
 
-export { cleanupLag, engineUpkeep } from "./upkeep.ts";
+export { engineUpkeep } from "./upkeep.ts";
 export { handler, isEngineControl, startEngine, waitName, type Engine, type Handler, type StepCtx } from "./bind.ts";
 
 // The logical identity of an effect: the work item and the step name, never the run, so every retry and contract

@@ -17,13 +17,13 @@ import { until } from "../until.ts";
 // source declared as its module's manifest does.
 setDefaultTimeout(40_000);
 const SOURCES = [
-  { module: "slack", connection: "slack", decl: testDecl({ name: "slackt", views: [], reads: {} }), reads: [], chats: true, summon: { react: "slack_user.add_reaction", reply: "slack_user.summon_reply", by_entry: { "slack:bot": "slack_bot.add_reaction" }, reply_by_entry: { "slack:bot": "slack_bot.summon_reply" } } },
+  { module: "slack", connection: "slack", decl: testDecl({ name: "slackt", views: [], reads: {} }), reads: [], chats: true, summon: { react: "slack_user.add_reaction", reply: "slack_user.summon_reply", by_entry: { "slack:bot": "slack_bot.add_reaction", "slack:app:*": "slack_app.add_reaction" }, reply_by_entry: { "slack:bot": "slack_bot.summon_reply", "slack:app:*": "slack_app.summon_reply" } } },
   { module: "telegram", connection: "telegram_account", decl: testDecl({ name: "tgt", views: [], reads: {} }), reads: [], summon: { react: "telegram_summon_react", check: false, reply: "telegram_summon_reply" } },
   { module: "whatsapp", connection: "whatsapp_account", decl: testDecl({ name: "wat", views: [], reads: {} }), reads: [], summon: { react: "whatsapp_summon_react", check: false, reply: "whatsapp_summon_reply" } },
   { module: "google", connection: "google_workspace", decl: testDecl({ name: "gmailt", views: [], reads: {} }), reads: [], summon: { reply: "gmail_summon_reply" } },
 ];
-const REACT_TOOLS = [["slack_bot", "add_reaction"], ["telegram_account", "telegram_summon_react"], ["whatsapp_account", "whatsapp_summon_react"]];
-const REPLY_TOOLS = [["slack_bot", "summon_reply"], ["slack_user", "summon_reply"], ["telegram_account", "telegram_summon_reply"], ["whatsapp_account", "whatsapp_summon_reply"], ["google_workspace", "gmail_summon_reply"]];
+const REACT_TOOLS = [["slack_bot", "add_reaction"], ["slack_app", "add_reaction"], ["telegram_account", "telegram_summon_react"], ["whatsapp_account", "whatsapp_summon_react"]];
+const REPLY_TOOLS = [["slack_bot", "summon_reply"], ["slack_app", "summon_reply"], ["slack_user", "summon_reply"], ["telegram_account", "telegram_summon_reply"], ["whatsapp_account", "whatsapp_summon_reply"], ["google_workspace", "gmail_summon_reply"]];
 
 // `botRefuses`: the Slack source declares `reply_first` (the Aiden app answers first) and Slack turns the bot away from these channels.
 // `fails`: the vendor's refusal of a send, by tool and arguments (undefined: delivered).
@@ -138,6 +138,18 @@ test("WhatsApp: the owner's `cc Ada` in a group is answered in that group as a r
   expect(rows).toHaveLength(1);
   expect(rows[0]).toMatchObject({ connection: "whatsapp_account", state: "delivered", agent_id: s.ada });
   expect(replyOf(rows)).toEqual({ conversation: "whatsapp_account|acct|12036@g.us|", message: "12036@g.us:3EB0AB", text: signed("Booked for 3pm.") });
+});
+
+test("Slack: a colleague who reaches Ada through an agent's own app is answered through that app, by the entry's wildcard", async () => {
+  const s = await setup();
+  s.lw.replyAs(s.ada, { events: answer("Checked: the build is green.") });
+  await s.post({ connection: "slack", id: "C0TEAM:112.1", resource: "C0TEAM", thread: "112.1", text: "can you check the build?", owner: false, author: "U9", to_agent: "ada", entry: "slack:app:A0ADA" });
+  const task = await s.filed();
+  await s.lw.settled(task);
+  const rows = await s.writes("summon_reply");
+  expect(rows).toHaveLength(1);
+  expect(rows[0]).toMatchObject({ connection: "slack_app", state: "delivered", agent_id: s.ada });
+  expect(replyOf(rows)).toEqual({ conversation: "slack|acct|C0TEAM|112.1|slack:app:A0ADA", message: "C0TEAM:112.1", text: signed("Checked: the build is green.") });
 });
 
 test("Slack: a colleague who reaches Ada through the bot is answered in that thread, as Ada, through the bot", async () => {

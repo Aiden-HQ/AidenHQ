@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { refuse } from "../../src/kinds/index.ts";
-import { backoff, sourcesRetention } from "../../src/sources/index.ts";
+import { sourcesRetention } from "../../src/sources/index.ts";
 import { scopesEmpty } from "../../src/store/index.ts";
 import { world } from "../fixture.ts";
 import { testDecl } from "../fixtures/source-world.ts";

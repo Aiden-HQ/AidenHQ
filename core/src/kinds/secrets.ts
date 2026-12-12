@@ -5,7 +5,7 @@ export const MASK = "[secret masked]";
 
 // Values shorter than this are never tracked as secrets: they are ordinary words ("false", "none") as often as not, and
 // a short secret sent back by a replayed mapper misses its recorded answer loudly.
-export const TRACKED = 8;
+const TRACKED = 8;
 
 const JWT = /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g; // found by jwtSpans, in linear time
 const PRIVATE_KEY = /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g;

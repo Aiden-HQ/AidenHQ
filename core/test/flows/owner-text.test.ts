@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { MASK, maskOwnerText, type Actor } from "../../src/kinds/index.ts";
 import { redact } from "../../src/memory/index.ts";
-import { TITLE_MAX, taskTitle } from "../../src/text/index.ts";
+import { taskTitle } from "../../src/text/index.ts";
 import { comment } from "../../src/work/index.ts";
 import { boardWorld, type BoardWorld } from "../board-world.ts";
 import { VENDOR_TOKEN_SAMPLES, repeatTo } from "../vendor-tokens.ts";
@@ -13,6 +13,8 @@ afterEach(async () => {
 });
 
 const KEY = `ghp_${"a1B2c3D4e5".repeat(4)}`;
+// A task title is cut at 120 characters.
+const TITLE_MAX = 120;
 const attested: Actor = { kind: "connector", connection: "attesting", externalId: "owner", attestedOwner: true };
 const bodies = async (x: BoardWorld) => (await x.q("select body from core.comments order by id")).map((r) => String(r.body));
 

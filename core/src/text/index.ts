@@ -2,4 +2,4 @@
 export { agentTextProblem, type AgentTextField } from "./agent-text.ts";
 export { hiddenMatcher, spellings } from "./hidden.ts";
 export { reassembles } from "./reassemble.ts";
-export { cutTitle, TITLE_MAX, taskTitle } from "./task-title.ts";
+export { cutTitle, taskTitle } from "./task-title.ts";
