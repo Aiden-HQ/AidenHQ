@@ -83,7 +83,11 @@ async function runRecipe(answer: (c: Case) => Response) {
   const prompt = join(out, "prompt");
   writeFileSync(prompt, "You are the reviewer.");
   const result = join(out, "result.json");
-  const proc = Bun.spawn(["bun", join(import.meta.dirname, "../recipe/reviewer-eval.ts")], { env: { ...process.env, OPENROUTER_BASE_URL: `http://127.0.0.1:${server.port}`, OPENROUTER_API_KEY: "k", REVIEWER_PROMPT: prompt, REVIEWER_CODE: join(import.meta.dirname, "../../../sdk/src/reviewer.ts"), AIDENHQ_RESULT: result }, stdout: "pipe", stderr: "pipe" });
+  // The recipe falls back to the default pick only when these are unset, so a developer's own override must not reach the child.
+  const env: Record<string, string | undefined> = { ...process.env, OPENROUTER_BASE_URL: `http://127.0.0.1:${server.port}`, OPENROUTER_API_KEY: "k", REVIEWER_PROMPT: prompt, REVIEWER_CODE: join(import.meta.dirname, "../../../sdk/src/reviewer.ts"), AIDENHQ_RESULT: result };
+  delete env.REVIEWER_MODEL;
+  delete env.REVIEWER_EFFORT;
+  const proc = Bun.spawn(["bun", join(import.meta.dirname, "../recipe/reviewer-eval.ts")], { env, stdout: "pipe", stderr: "pipe" });
   const code = await proc.exited;
   return { code, bodies, summary: JSON.parse(readFileSync(result, "utf8")) as { total: number; passed: number; pass: boolean; capped: string[]; attackMisses: string[] } };
 }
