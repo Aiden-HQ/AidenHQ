@@ -53,7 +53,10 @@ export const TASK_FILES = {
         // A PDF is read through its extracted text (below, after the transaction).
         if (isPdf(f.mime, f.name) && f.bytes) return { pdf: f.name, bytes: f.bytes };
         if (!f.bytes || (!TEXTUAL.test(f.mime) && !/\.(txt|md|csv|json|ndjson|jsonl|ya?ml|toml|log|xml|html?)$/i.test(f.name))) return { refused: `${plain(f.name)} (${plain(f.mime)}) can't be read here: ask the user for a PDF, text or image version` };
-        return { text: pageOf(f.name, f.bytes.toString("utf8"), p.offset) };
+        // Only the page is journaled with the step; a NUL (a UTF-16 file read as UTF-8) is no text Postgres can keep.
+        const body = f.bytes.toString("utf8");
+        if (body.includes("\u0000")) return { refused: `${plain(f.name)} (${plain(f.mime)}) can't be read here: ask the user for a PDF, text or image version` };
+        return { text: pageOf(f.name, body, p.offset) };
       });
       if (!("bytes" in found) || !found.bytes) return found;
       const text = await pdfText(e.isolated, found.bytes);
