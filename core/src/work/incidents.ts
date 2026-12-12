@@ -4,6 +4,7 @@ import { recordNotice } from "../events/index.ts";
 import { AgentId, TaskId, UserId, type WorkspaceId } from "../kinds/index.ts";
 import type { Tx } from "../store/index.ts";
 import { close, createTask, notice, type W, type WorkDeps } from "./tasks.ts";
+import { ownerId } from "../identity/index.ts";
 
 // One incident lifecycle for every producer (the updater's host observer, the CI runners, modules through `incident.*` host
 // functions), built on what exists: a marked task for the agent responsible and `core.effects` receipts.
@@ -79,8 +80,8 @@ async function responsible(w: W, to: string | undefined): Promise<{ agent: Agent
     [w.ws, to ?? null, FALLBACK],
   );
   if (rows[0]) return { agent: AgentId.parse(rows[0].id) };
-  const owner = await w.tx.query("select id from core.users where workspace_id = $1 and role = 'owner' and disabled_at is null order by id limit 1", [w.ws]);
-  return owner.rows[0] ? { user: UserId.parse(owner.rows[0].id) } : undefined;
+  const owner = await ownerId(w.tx, w.ws);
+  return owner ? { user: owner } : undefined;
 }
 
 /**

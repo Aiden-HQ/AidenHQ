@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { pacedUntil } from "@aidenhq/core-sdk/adapter";
 import { effectKey, handler, isEngineControl, waitName, type Handler, type StepCtx } from "../engine/index.ts";
-import { Actor, AgentId, askForm, AttemptId, type AttemptRef, Authority, errText, Input, type Refusal, TaskId, type WorkspaceId } from "../kinds/index.ts";
+import { Actor, AgentId, askForm, AttemptId, type AttemptRef, Authority, errText, Input, type Refusal, TaskId, type WorkspaceId, ownerSaid, OWNER_AUTHOR_SQL } from "../kinds/index.ts";
 import { admit, boxHolds, holds, holdsUnderTaskLock, lowest, PolicyRefused, type ModelAttempt, type ModelStep } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { plan, type Priority } from "./board.ts";
@@ -760,7 +760,7 @@ const OwnerRow = z.object({
 // A chat run answering the owner's word from a channel says it started (the kernel's `chat.working`, naming that
 // connection), so the notice queue shows the owner "typing…" there. Once per run.
 function askedOn(inputs: Input[]): string | undefined {
-  const asked = inputs.findLast((n) => n.authority === "owner" && ownerWord(n.sender))?.sender;
+  const asked = inputs.findLast((n) => n.authority === "owner" && ownerSaid(n.sender))?.sender;
   return asked?.kind === "connector" ? asked.connection : undefined;
 }
 
@@ -777,7 +777,6 @@ const NOTICE_MAX = 4_000;
 // through a channel (an attested connection), the answer is a `reply` notice to that connection's channel first, sent at
 // once (a run no word of theirs started answers where they last wrote there). A chat the owner keeps on the Board stays there.
 // One notice per run.
-const ownerWord = (a: Actor) => a.kind === "user" || (a.kind === "connector" && a.attestedOwner === true);
 // The owner's word this run answers, as a channel's actor: their answer to its `ask` (the stored answer's sender), else the last of
 // the inputs it answers, else where they last wrote on the chat. Undefined when the Board is where they spoke.
 async function askedBy(w: W, r: { task: TaskId; origKey: string }, inputs: Input[]): Promise<Actor | undefined> {
@@ -785,13 +784,13 @@ async function askedBy(w: W, r: { task: TaskId; origKey: string }, inputs: Input
   const answer = Actor.safeParse(answered.rows[0]?.sender);
   // A run the owner's word did not start (their reminder, a wait's answer) answers where they last wrote on this chat.
   const { rows } = await w.tx.query(`select author, at from core.comments where workspace_id = $1 and task_id = $2 and kind = 'comment' and authority = 'owner'
-       and (author->>'kind' = 'user' or (author->>'kind' = 'connector' and author->>'attestedOwner' = 'true')) order by at desc, id desc limit 1`, [w.ws, r.task]);
+       and ${OWNER_AUTHOR_SQL("author")} order by at desc, id desc limit 1`, [w.ws, r.task]);
   const wrote = Actor.safeParse(rows[0]?.author);
-  const last = wrote.success && ownerWord(wrote.data) ? wrote.data : undefined;
+  const last = wrote.success && ownerSaid(wrote.data) ? wrote.data : undefined;
   // A wait's answer leads unless the owner wrote since (a resumed item keeps its key, so an older answer can be on it).
   const newer = rows[0] && answered.rows[0] && new Date(rows[0].at) > new Date(answered.rows[0].at);
-  if (answer.success && ownerWord(answer.data)) return newer ? last : answer.data;
-  return inputs.findLast((n) => n.authority === "owner" && ownerWord(n.sender))?.sender ?? last;
+  if (answer.success && ownerSaid(answer.data)) return newer ? last : answer.data;
+  return inputs.findLast((n) => n.authority === "owner" && ownerSaid(n.sender))?.sender ?? last;
 }
 async function replyToChannel(w: W, r: { agent: AgentId; task: TaskId; attempt: string; origKey: string }, inputs: Input[], reply: string, actor: Actor, asked: Actor | undefined) {
   if (asked?.kind !== "connector") return;

@@ -9,6 +9,7 @@ import { coreTools } from "./executor.ts";
 import type { SettingsPorts } from "./kinds.ts";
 import { autonomyIn, limitsIn, loginIn } from "./live.ts";
 import { ctxOf, hostStates, read, revisions, save, undo, type Change, type SaveInput, type Via } from "./revisions.ts";
+import { isOwner } from "../identity/index.ts";
 
 export { reviewWrapper } from "./authority.ts";
 export { catalogOf, manifestFacts, type Catalog, type ModuleFacts } from "./catalog.ts";
@@ -60,8 +61,7 @@ export function createSettings(store: Store, ports: SettingsPorts, now: () => Da
     // Undo is the owner's: an agent reverts by saving the earlier values, rated like any change.
     undo: (ws: WorkspaceId, revision: string, user: UserId, via: Via = "board") =>
       store.tx(async (tx) => {
-        const owner = await tx.query("select 1 from core.users where workspace_id = $1 and id = $2 and role = 'owner' and disabled_at is null", [ws, user]);
-        if (!owner.rowCount) return refuse("not_owner", "only the owner undoes a revision");
+        if (!(await isOwner(tx, ws, user))) return refuse("not_owner", "only the owner undoes a revision");
         return undo(tx, ws, revision, { by: { kind: "user", user }, authority: "owner", via }, ctx(ws));
       }),
     async moduleSave(ws: WorkspaceId, invoke: { module: string; tool: string; ref?: AttemptRef }, changes: Change[]) {

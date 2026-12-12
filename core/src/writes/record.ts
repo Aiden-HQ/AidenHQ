@@ -10,6 +10,7 @@ import { signedFieldsIn, signedPaths, withField, fieldAt } from "@aidenhq/core-s
 import { writeStep, type WriteEvent, type WriteState } from "./decide.ts";
 import { agentSignature, signText, SYSTEM_SIGNER } from "./signature.ts";
 import { defaultPorts, type Executor, type ReviewHook, type SendGate, type TaskWaits, type ToolCall, type ToolPorts, type ToolResult, type ToolStep, type WriteRecord } from "./types.ts";
+import { isOwner, ownerId } from "../identity/index.ts";
 
 type Refused = Extract<Verdict, { kind: "refused" }>;
 export type WriteDeps = {
@@ -983,16 +984,13 @@ export function createWrites(d: WriteDeps) {
 
   // The owner, by identity: an enabled owner user, or a paired device of one that is not revoked.
   async function ownerOf(tx: Tx, ws: WorkspaceId, by: Decider): Promise<UserId | undefined> {
-    const { rows } =
-      "user" in by
-        ? await tx.query("select id from core.users where workspace_id = $1 and id = $2 and role = 'owner' and disabled_at is null for share", [ws, by.user])
-        : "channel" in by
-          ? await tx.query("select id from core.users where workspace_id = $1 and role = 'owner' and disabled_at is null order by created_at limit 1 for share", [ws])
-          : await tx.query(
-            `select u.id from core.devices dv join core.users u on u.workspace_id = dv.workspace_id and u.id = dv.user_id
-             where dv.workspace_id = $1 and dv.id = $2 and dv.revoked_at is null and u.role = 'owner' and u.disabled_at is null for share of dv, u`,
-            [ws, by.device],
-          );
+    if ("user" in by) return (await isOwner(tx, ws, by.user, { lock: "share" })) ? by.user : undefined;
+    if ("channel" in by) return ownerId(tx, ws, { lock: "share" });
+    const { rows } = await tx.query(
+      `select u.id from core.devices dv join core.users u on u.workspace_id = dv.workspace_id and u.id = dv.user_id
+       where dv.workspace_id = $1 and dv.id = $2 and dv.revoked_at is null and u.role = 'owner' and u.disabled_at is null for share of dv, u`,
+      [ws, by.device],
+    );
     return rows[0] ? UserId.parse(rows[0].id) : undefined;
   }
 

@@ -83,6 +83,11 @@ export const Actor = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("system") }),
 ]);
 export type Actor = z.infer<typeof Actor>;
+/** Whether an actor is the owner speaking by shape: a user, or a connector the connection attests as the owner. Who the user is
+ *  (and that the connection may attest) is `policy.isOwnerPrincipal`'s to check; `OWNER_AUTHOR_SQL` is this rule over a JSON column. */
+export const ownerSaid = (a: Actor): boolean => a.kind === "user" || (a.kind === "connector" && a.attestedOwner === true);
+/** `ownerSaid` over an `Actor` JSON column (`col` is the column's SQL name). */
+export const OWNER_AUTHOR_SQL = (col: string): string => `(${col}->>'kind' = 'user' or (${col}->>'kind' = 'connector' and ${col}->>'attestedOwner' = 'true'))`;
 
 export const Input = z.object({ sender: Actor, authority: Authority, body: z.unknown() });
 export type Input = z.infer<typeof Input>;
