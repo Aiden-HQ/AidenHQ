@@ -13,6 +13,7 @@ const PIN_KEYS = ["docker", "tailscale", "gvisor"] as const;
 /** Where the setup writes: `etc` for /etc (tests point it at a temp dir). */
 type Roots = { etc: string };
 const ROOTS: Roots = { etc: "/etc" };
+const RETIRED_APPS_NODE = "aidenhq-apps-node.service";
 
 const UPDATER_UNIT = (bin: string) => `# The host program that installs, verifies and updates AidenHQ.
 [Unit]
@@ -135,6 +136,12 @@ export function hostSetup(o: { run: Exec; paths?: Paths; log(line: string): void
     writeFileSync("/etc/apt/sources.list.d/tailscale.list", `deb [signed-by=/usr/share/keyrings/tailscale-archive-keyring.gpg] ${pins.repos.tailscale.replace("{distro}", distro).replace("{codename}", cn)}\n`);
   }
 
+  // A cut-over tailnet install's apps node redirected old app URLs to sites the core no longer renders: it goes at the next update.
+  const removeRetired = async () => {
+    if (!existsSync(join(unitDir, RETIRED_APPS_NODE))) return;
+    await o.run(["systemctl", "disable", "--now", RETIRED_APPS_NODE]);
+    rmSync(join(unitDir, RETIRED_APPS_NODE), { force: true });
+  };
   return {
     /** Tailscale alone, at its pin from its pinned repository: a host installed without it that later switches to the tailnet. */
     async tailscale(): Promise<void> {
@@ -237,6 +244,7 @@ export function hostSetup(o: { run: Exec; paths?: Paths; log(line: string): void
     /** The updater's own unit: installed, enabled and started (it replaces this process on a rerun). */
     async unit(bin: string, start: boolean): Promise<void> {
       mkdirSync(unitDir, { recursive: true });
+      await removeRetired();
       writeFileSync(join(unitDir, "aidenhq-updater.service"), UPDATER_UNIT(bin));
       await ok(["systemctl", "daemon-reload"], "reloading systemd");
       await ok(["systemctl", "enable", "aidenhq-updater.service"], "enabling the updater");
@@ -245,6 +253,7 @@ export function hostSetup(o: { run: Exec; paths?: Paths; log(line: string): void
     },
 
     async removeUnit(): Promise<void> {
+      await removeRetired();
       await o.run(["systemctl", "disable", "--now", "aidenhq-updater.service"]);
       rmSync(join(unitDir, "aidenhq-updater.service"), { force: true });
       await o.run(["systemctl", "daemon-reload"]);
