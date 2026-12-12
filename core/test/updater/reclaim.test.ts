@@ -58,6 +58,12 @@ function world(boxes: Box[], o: { fail?: string[]; restarted?: string[]; deleted
   return { calls, run: () => reclaim(o.level ?? "routine", deps), order: () => calls.map((c) => c.join(" ")) };
 }
 
+// No sweep prunes a volume, system or container wholesale, nor removes one by force.
+const expectNothingForced = (order: string[]) => {
+  expect(order.some((c) => /volume\s+prune|system\s+prune|container\s+prune/.test(c))).toBe(false);
+  expect(order.some((c) => c.startsWith("docker rm") && / -[a-z]*[fv]/.test(c))).toBe(false);
+};
+
 // The ladder, row by row: what each level removes and what it asks of the build cache. The rows match the four paths it
 // replaced (an update's settle, the reserve prune, the 4-hourly reclaim with its cache cap, the disk alert's tight sweep).
 test("each level of the ladder removes what its row says, and keeps the release images at every level", async () => {
@@ -143,8 +149,7 @@ test("unused images over 48 h old go, keeping the current and previous releases'
   expect(w.order().filter((c) => c.startsWith("docker image rm"))).toEqual(["docker image rm img-old", "docker image rm img-old2"]);
   expect(out.removedImages).toBe(2);
   expect(w.order().some((c) => c.includes("image prune"))).toBe(false);
-  expect(w.order().some((c) => /volume\s+prune|system\s+prune|container\s+prune/.test(c))).toBe(false);
-  expect(w.order().some((c) => c.startsWith("docker rm") && / -[a-z]*[fv]/.test(c))).toBe(false);
+  expectNothingForced(w.order());
 });
 
 test("the no-age sweep removes a one-off stopped a minute ago, keeps owned and running ones, and keeps release and aidenhq.keep images", async () => {
@@ -174,8 +179,7 @@ test("the no-age sweep removes a one-off stopped a minute ago, keeps owned and r
   expect(out.removedImages).toBe(1);
   expect(w.order().some((c) => c.includes("image prune"))).toBe(false);
   expect(out.problems).toEqual([]);
-  expect(w.order().some((c) => /volume\s+prune|system\s+prune|container\s+prune/.test(c))).toBe(false);
-  expect(w.order().some((c) => c.startsWith("docker rm") && / -[a-z]*[fv]/.test(c))).toBe(false);
+  expectNothingForced(w.order());
 });
 
 test("a sweep with no manifest keep set keeps every image and tells it", async () => {
