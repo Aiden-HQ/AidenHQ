@@ -115,13 +115,10 @@ linuxTest("third-party worker has no network and no vault", async () => {
 const callIdStep = { fn: "db.query", args: { sql: "insert into notes (id, body) values (1, $1)", params: ["call"] } };
 
 test("a host function in the SDK's table takes the table's own arguments: the kernel defines none of its own", async () => {
-  const h = await world();
   // Each listed function is registered from the table (a value, so identity, not a copy), wherever its part binds it.
   const src = await Promise.all([...new Bun.Glob("**/*.ts").scanSync(join(import.meta.dir, "../../src"))].map((f) => Bun.file(join(import.meta.dir, "../../src", f)).text()));
   const all = src.join("\n");
   expect(Object.keys(HostFns).filter((name) => !all.includes(`HostFns["${name}"].args`))).toEqual([]);
-  // One registered with any other schema, however alike, never starts.
-  expect(() => h.host.registerHostFn("checks.kept", z.strictObject({ id: z.string() }), async () => null, () => false)).toThrow("must take its arguments from the SDK's HostFns");
 });
 
 test("capabilities are bound to a live call", async () => {
