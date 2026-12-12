@@ -6,6 +6,7 @@ import { join, relative } from "node:path";
 import { Kind, OperationTypeNode, parse, type DefinitionNode } from "graphql";
 import { z } from "zod";
 import type { WorkspaceId } from "../kinds/index.ts";
+import type { Channel } from "../notify/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { buildModule } from "./bundle.ts";
 import { TIER, type LoadedModule } from "./module.ts";
@@ -30,7 +31,23 @@ export type Registry = {
   connection(name: string): ResolvedConnection | undefined;
   // Builds every connection again from `modules` and the settings: after a publish, an unpublish or a setting change.
   resolve(): void;
+  // Every loaded module's notice transports (a connection's `channel`), read live so a channel turned on can send at once.
+  channels(): Channel[];
 };
+
+/**
+ * What the kernel sends through notice channels as system writes: each transport, typing and unpaired tool, and each
+ * entry's own tool (`slack:app:<id>`), so a notice into a thread that came in by another identity is a kernel receipt.
+ */
+export function channelReceipts(channels: readonly Channel[]): { connection: string; tool: string }[] {
+  return channels.flatMap((c) => [
+    ...[c.tool, c.typing, c.unpaired].flatMap((tool) => (tool ? [{ connection: c.connection, tool }] : [])),
+    ...Object.values(c.byEntry ?? {}).map((ref) => {
+      const dot = ref.indexOf(".");
+      return dot > 0 ? { connection: ref.slice(0, dot), tool: ref.slice(dot + 1) } : { connection: c.connection, tool: ref };
+    }),
+  ]);
+}
 /** A module folder fetched at its pinned source (fetch.ts `pinnedRoots`), its manifest naming `name`; or why its source can't be had. */
 export type PinnedDir = { name: string; tier: "local" | "third-party" } & ({ dir: string } | { refused: string; /** The source could not be reached or identified yet (a fetch failed, a setting is not loaded): the host tries the pin again, unlike a refusal about what the pin names. */ retry?: true });
 export type ModuleDirs = { official: string; local?: string; thirdParty?: string[]; pinned?: PinnedDir[] };
@@ -379,6 +396,12 @@ export type SettingsView = { get(module: string, key: string): string | undefine
 /** The registry over a live module map: its connections are resolved again by `resolve()`. */
 export function registryOf(ws: WorkspaceId, modules: Map<string, LoadedModule>, refused: Map<string, string>, setting: (m: LoadedModule, key: string) => string | undefined): Registry {
   let connections = resolveConnections(modules.values(), setting);
+  const channels = (): Channel[] =>
+    [...modules.values()].flatMap((m) =>
+      Object.entries(m.manifest.connections ?? {}).flatMap(([connection, c]) =>
+        c.channel ? [{ module: m.name, connection, tool: c.channel.send, silent: c.channel.silent === true, ...(c.channel.typing ? { typing: c.channel.typing } : {}), ...(c.channel.unpaired ? { unpaired: c.channel.unpaired } : {}), ...(c.channel.by_entry ? { byEntry: c.channel.by_entry } : {}) }] : [],
+      ),
+    );
   return {
     ws,
     modules,
@@ -388,6 +411,7 @@ export function registryOf(ws: WorkspaceId, modules: Map<string, LoadedModule>, 
     resolve() {
       connections = resolveConnections(modules.values(), setting);
     },
+    channels,
   };
 }
 

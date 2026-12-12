@@ -73,7 +73,7 @@ export { type LoadedModule, type ModuleDirs, type Registry, type SettingsView } 
 export { TIER } from "./module.ts";
 export { callbackOrigin, redirectOf, resolveRoute, signinOrigin, SIGNIN_LOOPBACK, type Route, type RouteInput } from "./route.ts";
 export { authOf, hasSettingRef, resolveConnections, signingSecret, type ConnectionAuth, type ResolvedConnection } from "./connection.ts";
-export { KERNEL_DIGEST, notReadOnly, readNamed, refuseModule, reservedNameClaim, seedKernelModule } from "./registry.ts";
+export { channelReceipts, KERNEL_DIGEST, notReadOnly, readNamed, refuseModule, reservedNameClaim, seedKernelModule } from "./registry.ts";
 export { browse, fetchListed, fetchLocal, fetchThirdParty, libraryListings, listedAt, placeLocal, marketplacesOf, pinnedRoots, resolveRef, savedMarketplaces, SHA, sourceOf, type FetchOpts, type Instance, type Listing, type Marketplace, type Run, type Where } from "./fetch.ts";
 export { bwrapSandbox, detectSandbox, isolatedRunner, type IsolatedRun, type Sandbox } from "./sandbox.ts";
 export { catalogue, suggestions, type Facts, type Suggestion } from "./suggest.ts";
