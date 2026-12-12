@@ -15,6 +15,8 @@ const A = sha("a"), H = sha("b"), H2 = sha("c"), M = sha("1"), B1 = sha("2");
 const CONTEXT = "aidenhq/approval-holds";
 const OBSERVE = "aidenhq/approval-holds (observe)";
 const MODEL = "~test/judge";
+/** A call deadline 2.5 s past the work pass's 15 s reserve (room.ts): the smallest pass that still has room to start a read under load. */
+const SHORT_PASS = 17_500;
 const MINUTE = 60_000, HOUR = 60 * MINUTE;
 const setRepo = (x: ApprovalCarryWorld, mode: "observe" | "enforce") => x.setting("approval_carry", { repos: { [REPO]: { enabled: true, mode, model: MODEL } } });
 const enable = (x: ApprovalCarryWorld) => x.deliver("on_core", "settings.changed", { revision: "r", keys: ["approval_carry"] });
@@ -211,15 +213,16 @@ test("enabling a repo, or switching it to enforce, judges its open PRs at once",
 test("a slow GitHub read keeps the pass inside its deadline and defers the item, a minute for a cut and not as a failure", async () => {
   const x = await open();
   await x.github("pull_request.synchronize", { number: 7, head: H, base_ref: "main" });
-  await x.slow(10_000);
+  // The pass's room for a read is its deadline less the 15 s reserve: a 2.5 s room, and a read that takes longer.
+  await x.slow(3_000);
   const started = Date.now();
   const cut = { kind: "approval_carry.due", position: "900001" };
   // Nothing else is due, so the continuation is empty: the minute tick works the deferred item again.
-  expect(await x.duePass([cut], 20_000)).toEqual([]);
-  expect(Date.now() - started).toBeLessThan(20_000);
+  expect(await x.duePass([cut], SHORT_PASS)).toEqual([]);
+  expect(Date.now() - started).toBeLessThan(SHORT_PASS);
   expect(await x.runs()).toEqual([]);
   // The same event delivered again returns the stored effects and reads nothing.
-  expect(await x.duePass([cut], 20_000)).toEqual([]);
+  expect(await x.duePass([cut], SHORT_PASS)).toEqual([]);
   expect(await x.reads("checker_pr")).toBe(1);
   // Not slow any more, the item still waits its minute; then the judge starts normally.
   await x.slow(0);
@@ -236,15 +239,15 @@ test("a multi-event batch under a short deadline defers the events after its fir
   await x.compare({ [`${A}>${H2}`]: { status: "ahead", merge_base: A }, [`main>${H2}`]: { status: "ahead", merge_base: B1 } });
   await x.github("pull_request.synchronize", { number: 7, head: H, base_ref: "main" });
   await x.github("pull_request.synchronize", { number: 8, head: H2, base_ref: "main" });
-  await x.slow(10_000);
+  await x.slow(3_000);
   const started = Date.now();
   const batch = [{ kind: "approval_carry.due", position: "900011" }, { kind: "approval_carry.due", position: "900012" }];
-  const out = await x.duePass(batch, 20_000);
-  expect(Date.now() - started).toBeLessThan(20_000);
+  const out = await x.duePass(batch, SHORT_PASS);
+  expect(Date.now() - started).toBeLessThan(SHORT_PASS);
   // Only the first event started an item; both events owe a continuation, and replaying them returns the same.
   expect(out).toEqual([expect.objectContaining(due), expect.objectContaining(due)]);
   expect(await x.reads("checker_pr")).toBe(1);
-  expect(await x.duePass(batch, 20_000)).toEqual(out);
+  expect(await x.duePass(batch, SHORT_PASS)).toEqual(out);
   expect(await x.runs()).toEqual([]);
   // The continuation takes the other PR, not the cut one again.
   await x.slow(0);
@@ -255,11 +258,12 @@ test("a multi-event batch under a short deadline defers the events after its fir
 
 test("a verify read has its tool call's whole time, not the work pass's reserve", async () => {
   const x = await open();
-  await x.slow(10_000);
+  await x.slow(2_000);
   const started = Date.now();
-  const out = (await x.tool("approval_carry_verify", { repo: REPO, number: 7, head: H }, 20_000)) as { pass: boolean; why: string };
-  // The read ran well past the work pass's 15 s reserve and still answered: a tool is not held to that reserve.
-  expect(Date.now() - started).toBeGreaterThanOrEqual(9_000);
+  // A deadline 1 s past the reserve: a work pass would have 1 s for the read, a tool has the whole call.
+  const out = (await x.tool("approval_carry_verify", { repo: REPO, number: 7, head: H }, 16_000)) as { pass: boolean; why: string };
+  // The read ran past the room a work pass would have had in this call (its deadline less the 15 s reserve, 1 s) and still answered: a tool is not held to that reserve.
+  expect(Date.now() - started).toBeGreaterThanOrEqual(1_900);
   expect(out).toEqual({ pass: false, why: expect.stringContaining("judged again") });
 }, 40_000);
 
