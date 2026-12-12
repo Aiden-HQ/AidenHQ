@@ -41,7 +41,7 @@ routines:
       Today is {{date}}, now {{timestamp}}. Prepare the owner's pull request digest.
       Repositories to cover: ${settings.pr_digest_repos} (empty: every repository, with no `repo:` filter). A review is stale after ${settings.pr_digest_stale_days} days.
 
-      Read with `github_search_issues` (add `repo:<name>` for each listed repository):
+      Read with `github_search_issues` (add `repo:<name>` for each listed repository; a query over 256 characters is split into several, their results joined):
       1. `is:pr is:open review-requested:@me draft:false`: waiting on the owner. Note the age from each result's last update.
       2. `is:pr is:open author:@me draft:false`: the owner's own pull requests. `github_issue_read` on each (at most 10, newest first) for `check_runs` and `statuses` with a failing conclusion, and reviews that requested changes.
       3. `is:pr is:open author:@me draft:false updated:<T`, with T the time ${settings.pr_digest_stale_days} days before now as an ISO timestamp (for example `2026-12-09T08:30:00Z`): the owner's own that went quiet (no commit, comment or review since). `github_issue_read` on each not already read (at most 5, oldest update first) for its checks and reviews.
