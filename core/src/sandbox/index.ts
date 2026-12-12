@@ -13,7 +13,7 @@ export { launcherClient, type LauncherClient } from "./client.ts";
 export { launcherJobs, type JobOutcome, type JobPort, type JobRun } from "./job.ts";
 export { CODE, CODING_TOOLS, fromComputer, grantOnly, installCodeTools, markUntrusted, sandboxIdOf, stopSandbox } from "./session.ts";
 export { planPause, startReconciler } from "./reconcile.ts";
-export { capPackageCache, reclaimVolumes, sandboxRetention, sweepStaged, trimClosedVolumes } from "./retention.ts";
+export { capPackageCache, reclaimVolumes, retireRepoImages, sandboxRetention, sweepStaged, trimClosedVolumes } from "./retention.ts";
 export { checkResult, CheckSpec, KEPT_MAX, runCheck, storedKept, type CheckRequest, type CheckView } from "./check.ts";
 export { Receipt, resultHash, signReceipt, verifyReceipt, type Binding } from "./receipts.ts";
 export { changeRefusal, MODULE_BOUNDS, pinChange, proposalRefusal } from "./propose.ts";

@@ -17,7 +17,7 @@ import { CheckSpec, KEPT_MAX } from "./check.ts";
 import type { Pause } from "./gateway.ts";
 import { checkVerdict, desiredRun, queuedExpiryMs, sandboxStep, type Completion, type ItemOwner, type SandboxEffect, type SandboxState, type StopReason } from "./decide.ts";
 import { SHA, type GitCache } from "./git.ts";
-import { capPackageCache, CAP_EVERY_MS, reclaimVolumes, sandboxRetention, sweepStaged, trimClosedVolumes } from "./retention.ts";
+import { capPackageCache, CAP_EVERY_MS, reclaimVolumes, retireRepoImages, sandboxRetention, sweepStaged, trimClosedVolumes } from "./retention.ts";
 import { stallJudge, WINDOW_MS } from "./stall.ts";
 import { resultHash, signReceipt, type Receipt } from "./receipts.ts";
 
@@ -67,8 +67,12 @@ const PURGE_AFTER_MS = 60 * 60_000;
 const PURGE_PER_PASS = 1;
 const PURGE_ATTEMPTS = 2;
 const PURGE_CANDIDATES = 10;
-// A finished run whose folder nothing reads again ($1: removed before this).
-const PURGE_DUE = `s.purged_done_at is null and s.removed_at < $1 and ((s.kind = 'check' and s.state = 'exited') or (s.kind = 'session' and s.state = 'collected'))`;
+// A finished run whose folder nothing reads again ($1: removed before this). A retired build's goes like a check's. A retired coding
+// session's folder may hold the only copy of unpublished work (its state bundle): it stays until its task closed.
+const PURGE_DUE = `s.purged_done_at is null and s.removed_at < $1 and (
+  (s.kind in ('check', 'build') and s.state = 'exited')
+  or (s.kind = 'session' and s.state = 'collected' and (s.spec->>'mode' = 'agent'
+    or exists (select 1 from core.tasks t where t.workspace_id = s.workspace_id and t.id = s.task_id and ${CLOSED_TASK("t")} and t.updated_at < $1))))`;
 // Pages of a box's progress file one pass reads before it moves on to the next box.
 const PROGRESS_PAGES = 16;
 
@@ -503,6 +507,7 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
   let sweeping: Promise<void> | undefined;
   let trimming: Promise<void> | undefined;
   let reclaiming: Promise<void> | undefined;
+  let retiring: Promise<void> | undefined;
   let reclaimAgain = false;
   let draining: Promise<void> | undefined;
   let cappedAt = 0;
@@ -565,6 +570,12 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
         })
         .catch((e: unknown) => log("error", "sandbox", "volumes could not be trimmed", e))
         .finally(() => (trimming = undefined));
+    }
+    // Apart from the launcher lock too: an image removal may be slow, and launches and stops must not wait on it. One at a time.
+    if (!retiring) {
+      retiring = retireRepoImages(store, d.launcher)
+        .catch((e: unknown) => log("error", "sandbox", "retired repo images could not be removed", e))
+        .finally(() => (retiring = undefined));
     }
     // Apart from the pass and the launcher lock: a repo's git queue may be slow, and nothing waits on it. One sweep at a time.
     if (!sweeping) {

@@ -10,15 +10,14 @@ import type { GitCache } from "./git.ts";
 const RUN_DAYS = 14;
 const DAY = 86_400_000;
 
-// Retention (E7): a terminal work item's session rows go with its metadata (62 days), check rows after 14 days
+// Retention (E7): a terminal work item's session rows go with its metadata (62 days), check rows (and retired builds') after 14 days
 // (their folders went when they finished), and the launcher purges any run folder left first.
 export async function sandboxRetention(store: Store, launcher: LauncherClient, now: Date, batch = 500): Promise<boolean> {
-  await retireRepoImages(store, launcher, batch);
   const { rows } = await store.pool.query(
     `select s.workspace_id, s.id, s.gen from core.sandboxes s left join core.work_items wi on wi.workspace_id = s.workspace_id and wi.id = s.work_item
      where s.state in ('exited', 'collected') and s.volume is null and (
        (s.kind = 'session' and wi.state in ('done', 'abandoned') and wi.ended_at < $1 and s.ended_at < $1)
-       or (s.kind = 'check' and s.ended_at < $2))
+       or (s.kind in ('check', 'build') and s.ended_at < $2))
      limit $3`,
     [new Date(now.getTime() - RECORD_DAYS * DAY), new Date(now.getTime() - RUN_DAYS * DAY), batch],
   );
@@ -31,7 +30,7 @@ export async function sandboxRetention(store: Store, launcher: LauncherClient, n
 
 // Repo images went with coding sessions: each one recorded is removed from Docker (they carry the base image's keep label, so no
 // prune takes them) and its record goes. One a container still uses stays for the next pass. The table is dropped by a later release.
-async function retireRepoImages(store: Store, launcher: LauncherClient, batch: number): Promise<void> {
+export async function retireRepoImages(store: Store, launcher: LauncherClient, batch = 25): Promise<void> {
   const { rows } = await store.pool.query("select workspace_id, repo, cache_key, image from core.repo_images limit $1", [batch]);
   for (const r of rows) {
     try {
