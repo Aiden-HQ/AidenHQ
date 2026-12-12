@@ -111,16 +111,17 @@ test("every recipe loads and its run is held to its uses", async () => {
     expect([r, row?.agent]).toEqual([r, "assistant"]);
     const tools = strings(row?.task_template.tools);
     expect([r, tools.length > 0]).toEqual([r, true]);
-    const uses = isObj(man.uses) ? man.uses : {};
+    const recipe = isObj(man.recipe) ? man.recipe : {};
+    const uses = isObj(recipe.uses) ? recipe.uses : {};
     const allowed = (t: string) => {
       const [c = "", tool = ""] = t.split(/\.(.*)/s);
-      if (t === "web.search" || t === "web.fetch") return man.web_search === true;
+      if (t === "web.search" || t === "web.fetch") return recipe.web_search === true;
       const g = uses[c] ?? uses[`${c}?`];
       return c === "core" ? strings(g).includes(tool) : typeof g === "string" ? assistant.has(t) : strings(g).includes(tool);
     };
     // Nothing the assistant holds outside the recipe's uses reaches its run.
     expect([r, tools.filter((t) => !allowed(t))]).toEqual([r, []]);
-    if (man.web_search === true) expect(tools).toEqual(expect.arrayContaining(["web.search", "web.fetch"]));
+    if (recipe.web_search === true) expect(tools).toEqual(expect.arrayContaining(["web.search", "web.fetch"]));
   }
 }, 60_000);
 

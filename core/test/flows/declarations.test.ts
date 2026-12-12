@@ -184,9 +184,9 @@ describe("on a world with the kit and its peer", () => {
   test("a module's calls.as agent must hold every tool its calls list", async () => {
     const m = mod(h, "kit");
     const kitBot = m.manifest.agents?.["kit-bot"] ?? fail("no agent");
-    const withCalls = (calls: Record<string, string | string[]>) => h.host.publish({ ...m, manifest: { ...m.manifest, calls, agents: { "kit-bot": { ...kitBot, connections: { kit: ["kit_list"] } } } } });
-    expect(await withCalls({ as: "kit-bot", kit: ["kit_list", "kit_note"] })).toEqual({ refused: "calls.kit lists kit_note, which agent kit-bot (calls.as) is not granted: grant it under the agent's connections" });
-    expect(await withCalls({ as: "kit-bot", kit: ["kit_list"] })).toEqual({ ok: true });
+    const withCalls = (calls: { as: string; tools: Record<string, string[]> }) => h.host.publish({ ...m, manifest: { ...m.manifest, calls, agents: { "kit-bot": { ...kitBot, connections: { kit: ["kit_list"] } } } } });
+    expect(await withCalls({ as: "kit-bot", tools: { kit: ["kit_list", "kit_note"] } })).toEqual({ refused: "calls.tools.kit lists kit_note, which agent kit-bot (calls.as) is not granted: grant it under the agent's connections" });
+    expect(await withCalls({ as: "kit-bot", tools: { kit: ["kit_list"] } })).toEqual({ ok: true });
   }, 60_000);
 
   test("a failed reload leaves the previous revision whole", async () => {
