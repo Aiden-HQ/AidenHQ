@@ -9,7 +9,7 @@ import { checkExpected } from "../../../test/fixtures/source-suite.ts";
 import { slack } from "../../../test/fixtures/expected-slack.ts";
 import { forgetAll } from "../src/cache.ts";
 import { eventOf, isObj, tsAt, type Obj } from "../src/map.ts";
-import { APP_EVENTS, decl, fetchScope, RateLimited, scopes, SlackError, summonCheck, webhook, type Env, type From, type Paired, type Push } from "../src/source.ts";
+import { APP_EVENTS, decl, feedGapScopes, fetchScope, RateLimited, scopes, SlackError, summonCheck, webhook, type Env, type From, type Paired, type Push } from "../src/source.ts";
 
 const tapes = (name: string): unknown => JSON.parse(readFileSync(join(import.meta.dir, "tapes", name), "utf8"));
 const GAP = z0(tapes("gap.json"));
@@ -70,6 +70,7 @@ function tapeEnv(o: { stored?: (name: string, params: unknown[]) => Obj[]; fail?
     async home() {
       return "T0";
     },
+    fed: async () => false,
     now: () => NOW,
   };
 }
@@ -944,6 +945,31 @@ test("the steady polls of 4,000 conversations take under a fifth of Slack's conv
   expect(list.find((s) => s.scope === "C3999")?.everyMs).toBe(86_400_000);
   // However many there are.
   expect(perHour(await scopes(wideEnv(60_000, 400)))).toBeLessThanOrEqual(TIER3_PER_HOUR / 5);
+});
+
+test("while the socket feeds the bot's workspace the hot conversations are polled every 6 hours; without it, hourly", async () => {
+  const hot = async (env: Env) => (await scopes(env)).find((s) => s.scope === "C0")?.everyMs;
+  const wide = wideEnv(400, 100);
+  // The bot's workspace with its socket up: the live feed carries messages, the poll is a backstop.
+  expect(await hot({ ...wide, home: async () => "T1", fed: async () => true })).toBe(6 * 3_600_000);
+  // The feed down: today's cadence.
+  expect(await hot({ ...wide, home: async () => "T1", fed: async () => false })).toBe(3_600_000);
+  // A workspace without the bot has no live feed, whatever the bot's own socket is doing.
+  expect(await hot({ ...wide, home: async () => "T0", fed: async () => true })).toBe(3_600_000);
+  // The quiet ones and the weekly re-reads keep their cadence either way.
+  const fedList = await scopes({ ...wide, home: async () => "T1", fed: async () => true });
+  expect(fedList.find((s) => s.scope === "C399")?.everyMs).toBe(86_400_000);
+  expect(fedList.find((s) => s.scope === "week:C0")?.everyMs).toBe(7 * 86_400_000);
+});
+
+test("a gap in the live feed owes the pins and the conversations active in the last week, not the directory or the weekly re-reads", () => {
+  const stored = [
+    { channel_id: "C1", last_at: ISO(NOW - 60_000) },
+    { channel_id: "D2", last_at: ISO(NOW - 6 * 86_400_000) },
+    { channel_id: "C3", last_at: ISO(NOW - 8 * 86_400_000) },
+    { channel_id: "C4", last_at: null },
+  ];
+  expect(feedGapScopes("T1", stored, NOW)).toEqual(["reactions:T1", "C1", "D2"]);
 });
 
 test("a quiet conversation's poll is one conversations.history call", async () => {

@@ -1,9 +1,9 @@
-import { Envelope, z, type HostApi } from "@aidenhq/core-sdk";
+import { Envelope, sourceGap, z, type HostApi } from "@aidenhq/core-sdk";
 import { conversationKind, isObj, retryAfterMs, str, type Obj } from "./map.ts";
 import { forgetAll, recall, remember } from "./cache.ts";
 import { closedFor, hold, perFetch, slot } from "./pace.ts";
 import { APP_ENTRY } from "./map.ts";
-import { channelSizeOf, conversationOf, decl, fetchScope, RateLimited, scopes, SlackError, start, summonCheck, webhook, type Env, type Paired, type Push } from "./source.ts";
+import { channelSizeOf, conversationOf, decl, feedGapScopes, fetchScope, RateLimited, scopes, SlackError, start, summonCheck, webhook, type Env, type Paired, type Push } from "./source.ts";
 
 // What the Slack calls use of the host.
 export type Host = { http: Pick<HostApi["http"], "fetch">; db: Pick<HostApi["db"], "query">; host: HostApi["host"] };
@@ -121,9 +121,23 @@ export function envFor(ctx: Host, account: string): Env {
       return id;
     },
     home: () => bot(ctx),
+    async fed() {
+      const team = await bot(ctx);
+      if (!team) return false;
+      const q = `select 1 from mod_slack.pair_watch w where w.socket_up and exists (select 1 from mod_slack.socket_holder h where h.team = $1 and h.beat_at > now() - interval '${HOLD_SECONDS} seconds')`;
+      return (await ctx.db.query(q, [team])).rowCount > 0;
+    },
     owner: () => pairedOwner(ctx),
     now: () => Date.now(),
   };
+}
+
+// The `sources.gap` of the live feed: the scopes `feedGapScopes` names, in the host's batches of at most a thousand.
+export async function feedGap(ctx: HostApi): Promise<void> {
+  const team = await bot(ctx);
+  if (!team) return;
+  const scopes = feedGapScopes(team, await readOf(ctx, "stored", [team]), Date.now());
+  for (let i = 0; i < scopes.length; i += 1000) await sourceGap(ctx, { scopes: scopes.slice(i, i + 1000) });
 }
 
 // The paired owner is the kernel's (pairing.owner on `slack`); their command DM is the one they paired in. No Slack call,

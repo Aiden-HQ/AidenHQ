@@ -122,6 +122,8 @@ export type Env = {
   identity(refresh?: boolean): Promise<{ team: string; domain: string; user: string }>;
   // The team the bot is installed in (the one with the live feed), if there is a bot.
   home(): Promise<string | undefined>;
+  // Whether that team's Socket Mode feed is connected now.
+  fed(): Promise<boolean>;
   // The paired owner (the kernel's pairing), their command DM, the bot's own user id and the agents' apps.
   owner(): Promise<Paired>;
   now(): number;
@@ -294,9 +296,11 @@ function nextOf(r: Obj, method: string, key: string): string {
 // tier applies only to commercially distributed non-Marketplace apps, and every install creates its own internal app
 // (https://docs.slack.dev/changelog/2025/05/29/rate-limit-changes-for-non-marketplace-apps). An account's steady polls stay under a
 // fifth of that, leaving the rest to agents' reads and recoveries: the HOT most recently active conversations hourly, the rest
-// daily, and the weekly re-reads weekly, each spread wider as the list grows.
+// daily, and the weekly re-reads weekly, each spread wider as the list grows. While the socket is connected the live feed carries
+// them and a lost delivery or a reconnect owes its own gap (`feedGapScopes`), so the hot ones are only a backstop, every FED_HOT_MS.
 const HOUR = 3_600_000;
 const HOT = 50;
+const FED_HOT_MS = 6 * HOUR;
 // Passes an hour the rest of the conversations and the weekly re-reads may take, each.
 const REST_PER_HOUR = 250;
 const WEEK_PER_HOUR = 100;
@@ -311,6 +315,7 @@ export async function scopes(env: Env) {
   // The sign-in's team is learned here, as soon as the account connects, so its live events find their account.
   const { team } = await env.identity(true);
   const [paired, home] = await Promise.all([env.owner(), env.home()]);
+  const hotMs = home === team && (await env.fed()) ? FED_HOT_MS : HOUR;
   const listed = new Map<string, { id: string; created?: string | undefined }>();
   const add = (c: Obj) => {
     const id = String(c.id);
@@ -349,9 +354,17 @@ export async function scopes(env: Env) {
     { scope: pinsScope(team), retire: "purge", historyDays: 0, everyMs: DAY, requiredBy: needed },
   ];
   ranked.forEach(({ id, created }, rank) => {
-    out.push({ scope: id, retire: "purge", everyMs: rank < HOT ? HOUR : restMs, requiredBy: needed, ...(created ? { created } : {}) }, { scope: `week:${id}`, retire: "purge", historyDays: 0, everyMs: weekMs, requiredBy: needed });
+    out.push({ scope: id, retire: "purge", everyMs: rank < HOT ? hotMs : restMs, requiredBy: needed, ...(created ? { created } : {}) }, { scope: `week:${id}`, retire: "purge", historyDays: 0, everyMs: weekMs, requiredBy: needed });
   });
   return out;
+}
+
+// What a gap in the live feed (a reconnect, a delivery that was not stored) owes: the conversations active in the last week and the
+// pins listing. A quieter conversation's own poll reads the gap from its cursor, which only a poll moves; the directory and the weekly
+// re-reads have nothing a live event carries, and owing them would only run them early.
+export function feedGapScopes(team: string, stored: Obj[], now: number): string[] {
+  const active = stored.filter((r) => Date.parse(String(r.last_at)) >= now - WEEK_DAYS * DAY).map((r) => String(r.channel_id));
+  return [pinsScope(team), ...active];
 }
 
 export const start = (since: Date | "now", now: number): StartResult => ({ kind: "time", high: new Date(since === "now" ? now : since.getTime()).toISOString() });

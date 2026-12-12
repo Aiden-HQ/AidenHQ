@@ -1,6 +1,7 @@
 import { backoff, sourceGap, z, type HostApi } from "@aidenhq/core-sdk";
 import { deliveryFailed, deliveryStored } from "./health.ts";
 import { isObj, retryAfterMs, str } from "./map.ts";
+import { feedGap } from "./live.ts";
 import { pinsScope } from "./source.ts";
 
 // One Socket Mode connection kept up for as long as it is wanted: ask Slack for an address, connect, store each envelope through
@@ -174,7 +175,7 @@ export async function connectLoop(ctx: HostApi, signal: AbortSignal, link: Link)
       await deliveryFailed(ctx, link.name, why || "no reason given").catch(() => undefined);
       // Slack retries it a few times and then drops it: the conversation is owed, so a poll reads it back whatever happens.
       const channel = channelOf(payload);
-      await sourceGap(ctx, channel ? { scopes: [channel] } : {}).catch((err: unknown) => console.error(`slack: the gap of a delivery (${link.name}) was not recorded`, errText(err)));
+      await (channel ? sourceGap(ctx, { scopes: [channel] }) : feedGap(ctx)).catch((err: unknown) => console.error(`slack: the gap of a delivery (${link.name}) was not recorded`, errText(err)));
       return false;
     };
 
@@ -209,8 +210,8 @@ export async function connectLoop(ctx: HostApi, signal: AbortSignal, link: Link)
             rejected = "the app this connection is for was not proven";
             return ended(rejected);
           }
-          // Nothing arrived while it was down: owed from the kernel's own coverage, so a quiet reconnect reads back nothing new.
-          if (!(smooth && Date.now() - endedAt < SMOOTH_MS)) await sourceGap(ctx).catch((err: unknown) => console.error(`slack: the gap of a reconnect (${link.name}) was not recorded`, errText(err)));
+          // What may have arrived while it was down is owed from the kernel's own coverage, so a quiet reconnect reads back nothing new.
+          if (!(smooth && Date.now() - endedAt < SMOOTH_MS)) await feedGap(ctx).catch((err: unknown) => console.error(`slack: the gap of a reconnect (${link.name}) was not recorded`, errText(err)));
         });
         return;
       }
