@@ -419,9 +419,9 @@ linuxTest("the untrusted ceiling holds after expansion", async () => {
   await h.db.owner.tx((t) => installCodeTools(t, ws));
   const m = mod(h, "kit");
   const kitBot = m.manifest.agents?.["kit-bot"] ?? fail("no agent");
-  const wide = { ...m, manifest: { ...m.manifest, agents: { "kit-bot": { ...kitBot, connections: { kit: "write" as const, peer: "write" as const, code: ["code_session", "push"] } } } } };
+  const wide = { ...m, manifest: { ...m.manifest, agents: { "kit-bot": { ...kitBot, connections: { kit: "write" as const, peer: "write" as const, code: ["code_session", "publish"] } } } } };
   expect(await h.host.publish(wide)).toEqual({ ok: true });
-  expect(await grantsOf(h, "kit-bot")).toEqual(["code.code_session", "code.push", "kit.kit_list", "kit.kit_note", "kit.kit_points", "peer.peer_points", "peer.peer_read", "peer.peer_write"]);
+  expect(await grantsOf(h, "kit-bot")).toEqual(["code.code_session", "code.publish", "kit.kit_list", "kit.kit_note", "kit.kit_points", "peer.peer_points", "peer.peer_read", "peer.peer_write"]);
   // As a third-party module: writes only on its own connection, reads elsewhere, never the coding tools.
   expect(await h.host.publish({ ...wide, tier: "third-party" })).toEqual({ ok: true });
   expect(await grantsOf(h, "kit-bot")).toEqual(["kit.kit_list", "kit.kit_note", "kit.kit_points", "peer.peer_points", "peer.peer_read"]);
