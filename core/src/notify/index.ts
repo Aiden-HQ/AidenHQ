@@ -25,6 +25,8 @@ import type { ToolCall, ToolResult } from "../writes/index.ts";
 
 type NoticeKind = (typeof NOTICE_KINDS)[number];
 type Notice = OwnerNotice & { source: string; task?: TaskId };
+/** A held notice re-checked as the digest promotes it: its rebuilt text, `drop` when it no longer stands, undefined when it is not its kind. */
+export type HeldReview = (notice: { subject: string | null; source: string; text: string }) => Promise<{ text: string } | { drop: true } | undefined>;
 /** A channel module's notice transport: its connection's declared `channel.send` tool, and its optional `typing` and
  *  `unpaired` tools. */
 export type Channel = { module: string; connection: string; tool: string; silent: boolean; typing?: string; unpaired?: string; byEntry?: Record<string, string> };
@@ -47,6 +49,8 @@ type Deps = {
   phoneDecides(tx: Tx, call: { connection: string; tool: string }): Promise<boolean>;
   now?: () => Date;
   backstopMs?: number;
+  // Re-checks a held notice before the digest sends it (`upgradeProblems`); absent, each held row goes as recorded.
+  review?: HeldReview;
 };
 
 // An ask's notice is the question the task waits on: its source names that wait.
@@ -267,10 +271,10 @@ export function createNotices(d: Deps) {
     await d.store.tx(async (tx) => {
       const c = await tx.query("select digest_date, last_channel from core.notice_cursor where workspace_id = $1 for update", [d.ws]);
       if (!c.rowCount || c.rows[0]?.digest_date === local.date) return;
-      const all = await tx.query("select id, text, dedupe_key from core.notices where workspace_id = $1 and state = 'digest' order by created_at, id for update", [d.ws]);
+      const all = await tx.query("select id, source, text, dedupe_key, subject from core.notices where workspace_id = $1 and state = 'digest' order by created_at, id for update", [d.ws]);
       // One line per notice key: a later line with the same key replaces the earlier (a brief's "updated" is the "ready" line's
       // successor), and a key the owner was already told another way (delivered, or on its way, as an alert) is not told again.
-      const rows = all.rows.map((r) => z.object({ id: z.string(), text: z.string(), dedupe_key: z.string() }).parse(r));
+      const rows = all.rows.map((r) => z.object({ id: z.string(), source: z.string(), text: z.string(), dedupe_key: z.string(), subject: z.string().nullable() }).parse(r));
       // Told: a notice of the same key sent or queued at or after the held line, so a recovery after an alert is still news; or
       // an alert or decision delivered about the same subject (a connection's need), from a day before the line on.
       const told = new Set(
@@ -285,10 +289,27 @@ export function createNotices(d: Deps) {
         ).rows.map((r) => String(r.id)),
       );
       const newest = new Map(rows.map((r) => [r.dedupe_key, r.id]));
-      const kept = rows.filter((r) => !told.has(r.id) && newest.get(r.dedupe_key) === r.id);
+      let kept = rows.filter((r) => !told.has(r.id) && newest.get(r.dedupe_key) === r.id);
+      // A held notice whose content can go stale before the flush is re-checked here, not only when it was recorded: what no
+      // longer stands is dropped, and what remains is rewritten before it becomes a line.
+      const review = d.review;
+      const rebuilt = new Map<string, string>();
+      if (review) {
+        const gone: string[] = [];
+        for (const r of kept) {
+          const v = await review({ subject: r.subject, source: r.source, text: r.text });
+          if (v === undefined) continue;
+          if ("drop" in v) gone.push(r.id);
+          else {
+            rebuilt.set(r.id, v.text);
+            await tx.query("update core.notices set text = $3 where workspace_id = $1 and id = $2", [d.ws, r.id, v.text]);
+          }
+        }
+        if (gone.length) kept = kept.filter((r) => !gone.includes(r.id));
+      }
       const dropped = rows.filter((r) => !kept.includes(r));
       if (dropped.length) await tx.query("update core.notices set state = 'duplicate' where workspace_id = $1 and id = any($2::uuid[])", [d.ws, dropped.map((r) => r.id)]);
-      const lines = kept.map((r) => `- ${clip(r.text.replace(/\s+/g, " ").trim(), LINE_MAX)}`);
+      const lines = kept.map((r) => `- ${clip((rebuilt.get(r.id) ?? r.text).replace(/\s+/g, " ").trim(), LINE_MAX)}`);
       const owed = await stillWaiting(tx, d.ws, now());
       if (owed) lines.push(`- ${owed}`);
       const batches: string[][] = [];
