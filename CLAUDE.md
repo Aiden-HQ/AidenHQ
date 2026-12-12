@@ -51,6 +51,9 @@ line here. Docs say how the product works now: no history notes; history goes to
   and releases (`guided-setup.md`, `build-in-claude.md`, `connections-simple.md`, `core-releases.md`, `dev-deploy.md`, `featureful-start.md`,
   `minimal-core-install.md`), connections (`microsoft-365.md`, `public-contract.md`), data (`flow.md`, `monitoring.md`,
   `sources.md`, `task-search.md`), UI (`board-ui.md`, `agent-and-module-pages.md`, `design-system.md`).
+- Core internals (the areas `core/AGENTS.md` indexes): `apps-platform.md`, `app-deploys.md`, `models-and-tools.md`, `work.md`,
+  `events-and-delivery.md`, `fleet-settler.md`, `sandbox-and-checks.md`, `code-review-module.md`, `code-and-ship-modules.md`,
+  `sign-in-and-build-handover.md`, `updater-and-release.md`, `vault.md`.
 - Decisions as made: `docs/adr/` (one numbered record each; the live docs above describe how things work now).
 - Designs in flight: `docs/superpowers/specs/`. Once built, the design goes into the live doc above and the spec moves to
   the instance repo's `docs/product-history/superpowers/`.

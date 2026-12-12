@@ -1,6 +1,6 @@
 # Apps platform: gate, health, pages, data, previews
 
-How the apps platform module (`core/modules/apps-platform/`) serves, watches and previews apps. Paths are relative to `core/` unless they start with `core/`, `docs/` or `scripts/`. The index is `core/AGENTS.md`.
+How the apps platform module (`core/modules/apps-platform/`) serves, watches and previews apps. Paths are relative to `core/` unless they start with `core/`, `docs/` or `scripts/`; a bare `src/...` or file name inside a section about a module is that module's own (`core/modules/<module>/`). The index is `core/AGENTS.md`.
 
 ## The apps gate
 

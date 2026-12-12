@@ -1,6 +1,6 @@
 # Repository sharing, Ship repair, flow churn, approval carry-forward
 
-Smaller code-host modules: github, ship, maintainer, design, approval-carry and the flow metrics. Paths are relative to `core/` unless they start with `core/`, `docs/` or `scripts/`. The index is `core/AGENTS.md`.
+Smaller code-host modules: github, ship, maintainer, design, approval-carry and the flow metrics. Paths are relative to `core/` unless they start with `core/`, `docs/` or `scripts/`; a bare `src/...` or file name inside a section about a module is that module's own (`core/modules/<module>/`). The index is `core/AGENTS.md`.
 
 ## Creating and sharing repositories
 

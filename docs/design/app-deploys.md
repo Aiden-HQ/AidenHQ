@@ -1,6 +1,6 @@
 # App deploys: post-deploy checks, images from source, compose apps
 
-How an app deploy is checked, built and run by the apps platform and its launcher. Paths are relative to `core/` unless they start with `core/`, `docs/` or `scripts/`. The index is `core/AGENTS.md`.
+How an app deploy is checked, built and run by the apps platform and its launcher. Paths are relative to `core/` unless they start with `core/`, `docs/` or `scripts/`; a bare `src/...` or file name inside a section about a module is that module's own (`core/modules/<module>/`). The index is `core/AGENTS.md`.
 
 ## Post-deploy checks
 

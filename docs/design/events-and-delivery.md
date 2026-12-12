@@ -28,4 +28,6 @@ How module handlers receive events and how sources and search are fed. Paths are
 
 ## Task search
 
+The canonical guide is [task-search](task-search.md); this is the kernel-side summary.
+
 - Task search (`src/search/`, started by the runtime whether or not a Board runs): one `core.task_search` row per task, rebuilt from the document-changing events of the log (a rebuild that changes nothing writes nothing; tasks no event names are found once per process and after a log gap); `models.embed` (wired in `lifecycle/kernel.ts`) embeds each changed row, and a row whose vector is another model's is embedded anew under that model's spend key (`content_hash` carries no model). The core setting `search_summaries` (`on`/`off`, default off) has the default-role model write a summary and tags per open task, or one closed in the last 30 days (`tasks.closed_at`, set on close, cleared on reopen), whose own words changed (`summaryPass` rebuilds a row that fell behind its task, billed by key, a failure backs off); the summary joins the keyword text and the embedding, and turning it off drops each stored summary at the next pass.
