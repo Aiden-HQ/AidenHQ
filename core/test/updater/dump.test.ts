@@ -122,6 +122,8 @@ pgTest("a fresh install's empty database dumps and restores: its table of conten
   const host = hostFor();
   await host.dump();
   await published();
+  // A table made after the dump: the restore brings back the empty database without it.
+  await psql("create table public.probe (id int primary key)");
   await host.restoreDump();
   expect(await psql("select count(*) from pg_class where relnamespace = 'public'::regnamespace")).toBe("0");
 }, 60_000);
