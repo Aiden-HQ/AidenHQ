@@ -6,9 +6,11 @@
 set -euo pipefail
 if [ "${WEB:-}" = true ]; then (cd core/web && bun install --frozen-lockfile --ignore-scripts --silent); fi
 # Hosted Ubuntu restricts unprivileged user namespaces: bubblewrap (on the runner image; the module sandbox tests fail, never skip,
-# without it) needs its AppArmor profile.
-printf 'abi <abi/4.0>,\ninclude <tunables/global>\nprofile bwrap /usr/bin/bwrap flags=(unconfined) {\n  userns,\n}\n' | sudo tee /etc/apparmor.d/bwrap > /dev/null
-sudo apparmor_parser -r /etc/apparmor.d/bwrap
+# without it) needs its AppArmor profile. A self-hosted runner has no bwrap and takes only legs that don't need it (select.ts).
+if [ -x /usr/bin/bwrap ]; then
+  printf 'abi <abi/4.0>,\ninclude <tunables/global>\nprofile bwrap /usr/bin/bwrap flags=(unconfined) {\n  userns,\n}\n' | sudo tee /etc/apparmor.d/bwrap > /dev/null
+  sudo apparmor_parser -r /etc/apparmor.d/bwrap
+fi
 if [ "${PW:-}" = true ]; then (cd core && bunx playwright-core install chromium-headless-shell); fi
 until [ -f "$RUNNER_TEMP/pg.done" ]; do sleep 0.5; done
 [ "$(cat "$RUNNER_TEMP/pg.done")" = 0 ] || { cat "$RUNNER_TEMP/pg.log"; exit 1; }
