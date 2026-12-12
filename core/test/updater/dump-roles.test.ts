@@ -133,7 +133,7 @@ pgTest("restoring the roles never touches another database's logins, so their wr
     const restored = host.restoreRoles().finally(() => (settled = true));
     restored.catch(() => undefined);
     // Commit once the restore has finished or is waiting on the login's lock (the replay that touches it).
-    await until("the restore to finish or wait on the login's lock", async () => settled || (await psql("select count(*) from pg_stat_activity where datname = 'postgres' and wait_event_type = 'Lock'", "postgres")) !== "0", 30_000);
+    await until("the restore to finish or wait on the login's lock", async () => settled || (await psql("select count(*) from pg_stat_activity where datname = 'postgres' and wait_event_type = 'Lock' and wait_event <> 'advisory'", "postgres")) !== "0", 30_000);
     await writer.query("commit");
     await restored;
   } finally {
