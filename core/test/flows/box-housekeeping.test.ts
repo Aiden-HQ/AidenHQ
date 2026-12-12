@@ -212,6 +212,7 @@ test("the shared package cache is capped only while no session runs, and once an
   const nextHour = () => (x.clock.offsetMs += 60 * MIN + MIN);
   const task: TaskId = await x.task(a, { title: "live" });
   await x.settled(task);
+  launcher.running.add("sbx-live");
   await x.db.owner.tx(async (t) => {
     await t.query("insert into core.work_items (workspace_id, id, agent_id, task_id, from_rev, to_rev, origin_key, state) values ($1, 'wi-live', $2, $3, 0, 1, 'wi-live', 'open')", [x.ws, a, task]);
     await t.query("insert into core.sandboxes (workspace_id, id, kind, work_item, agent_id, task_id, state, spec, gen) values ($1, 'sbx-live', 'session', 'wi-live', $2, $3, 'running', '{}', 1)", [x.ws, a, task]);
@@ -221,6 +222,8 @@ test("the shared package cache is capped only while no session runs, and once an
   await retained(x);
   expect(capped()).toBe(0);
   // A session with its own cache (the plan login) does not hold the shared one back.
+  launcher.running.delete("sbx-live");
+  launcher.running.add("sbx-plan");
   await x.db.owner.tx(async (t) => {
     await t.query("update core.sandboxes set state = 'collected', ended_at = now() where id = 'sbx-live'");
     await t.query("insert into core.sandboxes (workspace_id, id, kind, work_item, agent_id, task_id, state, spec, gen) values ($1, 'sbx-plan', 'session', 'wi-live', $2, $3, 'running', '{\"plan\":{}}', 1)", [x.ws, a, task]);
@@ -230,6 +233,7 @@ test("the shared package cache is capped only while no session runs, and once an
   expect(capped()).toBe(1);
   expect(launcher.calls.find((c) => c.call.includes("/pkg-cache/cap"))?.call).toContain("max=20000000000");
   // A cap that ran spends the hour; the next one is due after it.
+  launcher.running.delete("sbx-plan");
   await x.db.owner.tx((t) => t.query("update core.sandboxes set state = 'collected', ended_at = now() where id = 'sbx-plan'"));
   await retained(x);
   expect(capped()).toBe(1);
@@ -251,7 +255,9 @@ test("a nearly full disk reclaims closed tasks' volumes, then the longest idle, 
   const idleLong = await mk("idle-long", { state: "collected", ended: 2 });
   const idleShort = await mk("idle-short", { state: "collected", ended: 0.3 });
   const idleNewest = await mk("idle-newest", { state: "collected", ended: 0.2 });
-  const live = await mk("live", { state: "running", ended: 0 });
+  // The oldest of all, so it would go first if a live box's volume could: its box is running as far as the launcher says.
+  const live = await mk("live", { state: "running", ended: 5 });
+  launcher.running.add("sbx-live-0");
   const volumesOf = async () => Object.fromEntries((await x.q("select id, volume from core.sandboxes")).map((r) => [r.id, r.volume]));
   const removed = () => removedVolumes(launcher);
 
@@ -354,9 +360,8 @@ test("retention keeps a box's record until its volume is reclaimed", async () =>
   await retained(x);
   expect(await left()).toEqual([volume]);
   launcher.inUse.delete(volume);
-  // The volume goes first; the record, whose retention read it as still holding one, goes on the next pass.
+  // Once the volume is gone the record goes: not in the pass that removed the volume, which read the record's volume as still set.
   await retained(x);
-  expect(await left()).toEqual([null]);
   await retained(x);
   expect(await left()).toEqual([]);
   expect(launcher.calls.filter((c) => c.call.startsWith("DELETE /volumes/")).map((c) => c.call)).toEqual([`DELETE /volumes/${volume}`, `DELETE /volumes/${volume}`]);

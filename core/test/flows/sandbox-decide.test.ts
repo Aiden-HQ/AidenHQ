@@ -13,6 +13,7 @@ const stub = {
   views: new Map<string, View>(),
   results: new Map<string, unknown>(),
   puts: [] as { id: string; gen: number }[],
+  stops: [] as string[],
   // Whether a launch is taken: false, the launcher answers busy and the box stays launching. `held` boxes are always refused.
   accept: true,
   held: new Set<string>(),
@@ -48,7 +49,10 @@ async function world() {
       if (u.pathname.endsWith("/context")) return Response.json({ ok: true });
       if (req.method === "DELETE") {
         // The container goes with a stop; the removal of a box that ended leaves the views alone.
-        if (!u.search.includes("remove") && !u.search.includes("purge")) stub.views.delete(id);
+        if (!u.search.includes("remove") && !u.search.includes("purge")) {
+          stub.stops.push(id);
+          stub.views.delete(id);
+        }
         return Response.json({ ok: true });
       }
       if (req.method === "PUT") {
@@ -84,9 +88,15 @@ async function startBox(agent = "aiden") {
   return { l, task, id, row, putsOf };
 }
 type Box = Awaited<ReturnType<typeof startBox>>;
-const running = (b: Box, gen = 1) => until(`generation ${gen} runs`, async () => ((await b.row())?.state === "running" && Number((await b.row())?.gen) === gen ? true : undefined));
+// What the launcher shows changes without telling the reconciler: each look drives a pass first.
+const driven = <T>(b: Box, what: string, fn: () => Promise<T | undefined>) =>
+  until(what, async () => {
+    await b.l.core.sandbox?.pass();
+    return fn();
+  });
+const running = (b: Box, gen = 1) => driven(b, `generation ${gen} runs`, async () => ((await b.row())?.state === "running" && Number((await b.row())?.gen) === gen ? true : undefined));
 const exited = async (b: Box) => {
-  const r = await until("the box exits", async () => {
+  const r = await driven(b, "the box exits", async () => {
     const x = await b.row();
     return x?.state === "exited" || x?.state === "collected" ? x : undefined;
   });
@@ -168,7 +178,10 @@ test("a verdict-only check finishes on its first exit and is never relaunched", 
   await l.q("insert into core.sandboxes (workspace_id, id, kind, state, spec, gen, queued_at, started_at, deadline_at) values ($1, 'chk-verdict', 'check', 'running', $2, 1, now(), now(), now() + interval '1 hour')", [l.ws, JSON.stringify(checkSpec)]);
   stub.views.set("chk-verdict", { gen: 1, state: "exited", exitCode: 0, hasResult: true });
   stub.results.set("chk-verdict", check);
-  await until("the check ends", async () => (await l.q("select 1 from core.sandboxes where id = 'chk-verdict' and state = 'exited'"))[0]);
+  await until("the check ends", async () => {
+    await l.core.sandbox?.pass();
+    return (await l.q("select 1 from core.sandboxes where id = 'chk-verdict' and state = 'exited'"))[0];
+  });
   expect((await l.q("select result, gen from core.sandboxes where id = 'chk-verdict'"))[0]).toEqual({ result: check, gen: 1 });
   expect(stub.puts.some((p) => p.id === "chk-verdict")).toBe(false);
 });
@@ -201,10 +214,10 @@ test("queued too long ends with no computer", async () => {
 test("a stale generation's result is never this generation's", async () => {
   const b = await startBox();
   await running(b);
-  // Generation 2 is the live one and is stopping; the launcher still shows generation 1, finished, with its result.
+  // Generation 2 is the live one and is stopping; only then does the launcher show generation 1, finished, with its result.
+  await b.l.q("update core.sandboxes set gen = 2, relaunches = 1, state = 'stopping', stop_reason = 'stopped' where id = $1", [b.id]);
   stub.views.set(b.id, { gen: 1, state: "exited", hasResult: true });
   stub.results.set(b.id, done);
-  await b.l.q("update core.sandboxes set gen = 2, relaunches = 1, state = 'stopping', stop_reason = 'stopped' where id = $1", [b.id]);
   expect(await exited(b)).toEqual({ exit: "stopped" });
 });
 
@@ -212,7 +225,7 @@ test("a stale generation's view counts as missing: the live generation is launch
   const b = await launching();
   await b.l.q("update core.sandboxes set gen = 2, relaunches = 1 where id = $1", [b.id]);
   stub.views.set(b.id, { gen: 1, state: "running" });
-  await until("generation 2 is asked for", async () => (b.putsOf().some((p) => p.gen === 2) ? true : undefined));
+  await driven(b, "generation 2 is asked for", async () => (b.putsOf().some((p) => p.gen === 2) ? true : undefined));
   expect(await b.row()).toMatchObject({ gen: 2, relaunches: 1 });
 });
 
@@ -242,7 +255,11 @@ for (const c of desired) {
     const b = await startBox(c.agent);
     await running(b);
     await c.change(b);
-    if (c.why) await until(`the box stops for ${c.why}`, async () => ((await b.row())?.stop_reason === c.why ? true : undefined));
+    if (c.why) {
+      await driven(b, `the box stops for ${c.why}`, async () => ((await b.row())?.stop_reason === c.why ? true : undefined));
+      // The launcher is told to stop it.
+      await driven(b, "the launcher is sent the stop", async () => (stub.stops.includes(b.id) ? true : undefined));
+    }
     else {
       // The passes since have looked at it.
       await b.l.core.sandbox?.pass();
@@ -255,5 +272,8 @@ for (const c of desired) {
 test("a check past its deadline is stopped for the deadline", async () => {
   const l = await world();
   await l.q("insert into core.sandboxes (workspace_id, id, kind, state, spec, gen, queued_at, started_at, deadline_at) values ($1, 'chk-late', 'check', 'running', $2, 1, now(), now(), now() - interval '1 minute')", [l.ws, JSON.stringify(checkSpec)]);
-  await until("the check is stopped", async () => ((await l.q("select stop_reason from core.sandboxes where id = 'chk-late'"))[0]?.stop_reason === "deadline" ? true : undefined));
+  await until("the check is stopped for its deadline", async () => {
+    await l.core.sandbox?.pass();
+    return (await l.q("select stop_reason from core.sandboxes where id = 'chk-late'"))[0]?.stop_reason === "deadline" ? true : undefined;
+  });
 });
