@@ -708,17 +708,17 @@ test("a turn the provider paused waits the pause out and goes on, on the same th
   expect((await l.comments(task)).map((c) => c.body)).toEqual(["Finished after the pause."]);
 }, 30_000);
 
-test("a chat turn sent back for only promising keeps what it already closed", async () => {
+test("a chat turn sent back for only promising keeps what it already learned of its tool calls: a loop in it still fails the run", async () => {
   const l = await codexWorld();
   const agent = await l.agent("aiden");
   l.replyAs(agent, { events: answer("DEFERRED") });
   const made = await l.tx((x) => startChat(x, agent, l.owner, "how did revenue do?"));
   if ("code" in made) throw new Error(made.why);
-  const first = await box(l, made.task, 1);
-  await ends(l, first, { exit: "done", final: "On it, I will get back to you.", harnessSession: "thread-k" }, { close: "done", closeNote: "Revenue question handled.", worked: true, created: 0 });
+  const looped = "the same tool call got the same answer 4 times in a row and was made again";
+  await ends(l, await box(l, made.task, 1), { exit: "done", final: "On it, I will get back to you.", harnessSession: "thread-k" }, { calls: 62, failing: 1, looped });
   const second = await box(l, made.task, 2);
   expect(second.spec.prompt).toContain("Answer now, or file the work with task_create");
-  await ends(l, second, { exit: "done", final: "Revenue was up 12%.", harnessSession: "thread-k" });
+  await ends(l, second, { exit: "done", final: "Revenue was up 12%.", harnessSession: "thread-k" }, { calls: 1 });
   await l.settled(made.task);
-  expect((await l.q("select status from core.tasks where id = $1", [made.task]))[0]?.status).toBe("done");
+  expect(await l.q("select state, why from core.attempts where task_id = $1", [made.task])).toEqual([{ state: "failed", why: `its tool calls looped: ${looped}` }]);
 }, 30_000);

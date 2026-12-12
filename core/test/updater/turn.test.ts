@@ -5,26 +5,26 @@ import { join } from "node:path";
 import { wire } from "../../src/updater/index.ts";
 import { source } from "./world.ts";
 
-// The updater's background jobs that take its lock take turns in this process: one at a time, first come first served, and a job
+// The updater's background jobs (settledJob) that take its lock take turns in this process: one at a time, first come first served, and a job
 // that threw hands the turn on like any other.
 
 test("jobs take their turns one at a time in the order they asked, and a job that threw does not hold the line", async () => {
   const dir = mkdtempSync(join(tmpdir(), "turn-"));
   try {
-    const { inTurn } = wire({ source: source(), dir, say: () => {} });
+    const { settledJob } = wire({ source: source(), dir, say: () => {} });
     const log: string[] = [];
     let open!: () => void;
     const gate = new Promise<void>((r) => (open = r));
-    const first = inTurn(async () => {
+    const first = settledJob(async () => {
       log.push("first in");
       await gate;
       log.push("first out");
     });
-    const second = inTurn(async () => {
+    const second = settledJob(async () => {
       log.push("second in");
       throw new Error("second broke");
     });
-    const third = inTurn(async () => {
+    const third = settledJob(async () => {
       log.push("third in");
       return 3;
     });
@@ -37,7 +37,7 @@ test("jobs take their turns one at a time in the order they asked, and a job tha
     expect(await third).toBe(3);
     expect(log).toEqual(["first in", "first out", "second in", "third in"]);
     // The line is empty again: a new job starts at once.
-    expect(await inTurn(async () => "free")).toBe("free");
+    expect(await settledJob(async () => "free")).toBe("free");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
