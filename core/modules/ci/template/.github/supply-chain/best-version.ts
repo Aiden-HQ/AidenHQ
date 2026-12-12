@@ -47,7 +47,7 @@ export const errText = (e: unknown): string => (e instanceof Error ? e.message :
 /** A caught value read as a FetchError: every extra field is optional, so any Error fits. */
 export const fetchError = (e: unknown): FetchError => (e instanceof Error ? e : new Error(String(e)));
 
-// Registry JSON is untyped: the caller names the fields it reads.
+// Registry JSON is untyped and this template has no schema library: the caller names the fields it reads, and the one place a reply's type is taken on trust is here.
 export async function getJson<T>(url: string, headers: Record<string, string> = {}): Promise<T> {
   return (await fetchRetry(url, { headers: { accept: "application/json", ...headers } })).json();
 }
@@ -256,7 +256,7 @@ const decodeXz = (raw: Buffer): string => {
 };
 function aptPackages(text: string, url: string): AptPackage[] {
   return text.split(/\n\n+/).filter((s) => /^Package: /m.test(s)).map((s) => Object.fromEntries(s.split("\n").filter((l) => /^\S+: /.test(l)).map((l) => [l.slice(0, l.indexOf(":")), l.slice(l.indexOf(":") + 2)])))
-    .map((p): AptPackage => ({ ...p, url, Package: p.Package ?? "", Version: p.Version ?? "", Filename: p.Filename ?? "" }));
+    .flatMap((p) => (p.Package && p.Version && p.Filename ? [{ ...p, url, Package: p.Package, Version: p.Version, Filename: p.Filename }] : []));
 }
 
 const debPublished = async (p: AptPackage): Promise<string> => {
