@@ -15,7 +15,7 @@ connections:
     returns: untrusted
     guide: "Aria's own settings and the proposal she made from your calendar. Built in: nothing to connect."
     tools:
-      read: [aria_config]
+      read: [aria_config, aria_propose]
       write: [aria_configure, aria_suggest]
     sends:
       aria_configure: { none: "changes Aria's own settings; nothing leaves the workspace" }
@@ -135,5 +135,5 @@ pages:
     connection: aria
     static: true
     view: ui://aria/page
-    tools: [aria_config, aria_configure]
+    tools: [aria_config, aria_propose]
     settings: [aria_working_hours, aria_stretch_hours, aria_blocking_calendars, aria_preferences, aria_optimizer_prompt]

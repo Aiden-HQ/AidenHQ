@@ -18,7 +18,7 @@ connections:
     transport: { kind: worker }
     returns: untrusted
     tools:
-      read: [ship_config, ship_status]
+      read: [ship_config, ship_status, ship_propose]
       write: [ship_configure]
     sends:
       ship_configure: { none: "changes Ship's own settings; nothing leaves the workspace" }
@@ -78,7 +78,7 @@ pages:
     connection: ship
     static: true
     view: ui://ship/page
-    tools: [ship_config, ship_configure, ship_status]
+    tools: [ship_config, ship_propose, ship_status]
     settings: [ship, ship_paused]
 # Ship's own calls outside an attempt. The merge, the conflict repair and its upkeep writes are the code host's gated writes
 # (`tools.gated`): each is bound to the head Ship names and checked at intent and again right before sending, so they go with

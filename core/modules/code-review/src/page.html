@@ -2,7 +2,7 @@
 <!-- The Code review page: an MCP Apps view (text/html;profile=mcp-app) the code_review connection serves as ui://code-review/page.
      Its own parts only: the shared kit is inlined where the markers sit. It reads code_review_overview, _runs, _run_detail, _report, _catalog and
      _repo_options, starts reviews with code_review_run and code_review_audit, dismisses a finding with code_review_dismiss (the owner's own write),
-     and only proposes changes to who is watched and how (code_review_configure: the Board's Save bar applies them). The page keeps its place in the
+     and only proposes changes to who is watched and how (code_review_propose: the Board's Save bar applies them). The page keeps its place in the
      address (ui/navigate): repos, repos/<owner>/<name>, repos/defaults, prs, checks, review, check, r/<run>, b/<owner>/<name>/<sha>.
      Pull request, finding and author text is data written by others: it is set as text, never as markup. -->
 <html lang="en">
@@ -293,13 +293,13 @@
     const watch = Object.entries(pending.watch).map(([repo, f]) => { const { __new, ...rest } = f; return { repo, ...rest }; }), unwatch = [...pending.unwatch];
     render();
     // Each edit goes to the board at once (it keeps the newest answer and makes Save wait for every call), so a Save pressed right after an edit carries it.
-    return inOrder(() => tool("code_review_configure", { ...(watch.length ? { watch } : {}), ...(unwatch.length ? { unwatch } : {}) }).then(proposed, fail));
+    return inOrder(() => tool("code_review_propose", { ...(watch.length ? { watch } : {}), ...(unwatch.length ? { unwatch } : {}) }).then(proposed, fail));
   }
   function discard(quiet) {
     cancelSoon();   // a field edit deferred by its blur (a click on Discard) must not bring the draft back
     pending = { watch: {}, unwatch: [] }; render();
     // Everything put back clears the board's bar too.
-    return inOrder(() => tool("code_review_configure", {}).then(() => say(quiet ? "" : "Changes discarded."), fail));
+    return inOrder(() => tool("code_review_propose", {}).then(() => say(quiet ? "" : "Changes discarded."), fail));
   }
   const names2 = (list) => list.map((c) => modelName(c.model)).join(", ").replace(/, ([^,]*)$/, " and $1");
   function describe() {

@@ -562,7 +562,7 @@ A module view (docs/design/board-ui.md "Modules"), so it sits in the Fleet sideb
 module only through its own tools. Results first: a summary sentence, what needs the owner (a held merge to look at or dismiss, a fork PR to review on his budget), one row per PR over a period (not per reviewer run) that opens in place to its findings, and whole-repo
 reviews in the rail, each opening its findings with their outcomes, a gated PR's merge gate with the owner's Dismiss, and (for a repo review) its
 report. Advanced (rail, collapsed): each watched repo's rules, reviewers per level and limits written as sentences, each editable in place (Edit opens the rule or level's controls), with today's spend; an edit is the owner's own call of
-`code_review_configure`, which only proposes: the board shows the change and files it on his Save. Review a
+`code_review_propose`, a read that only proposes: the board shows the change and files it on his Save. Review a
 PR (paste its link; reviewers default to the repo's `on_open` combos, Review again on a review does the same) and Review a repo (pick the
 checks) start one-off reviews; Ask opens the owner's chat with the message ready (`ui/message`). The frame has no navigation, so GitHub and Primer addresses are shown as text; titles, findings and
 reports are shown as plain text, never as links or markup.

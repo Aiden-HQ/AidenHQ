@@ -2,7 +2,7 @@ import { defineModule, objectSchema } from "@aidenhq/core-sdk";
 import { COMBO_ENGINES } from "../recipe/engine-types.ts";
 import { audit } from "./audit.ts";
 import { oneoff, runsOf } from "./oneoff.ts";
-import { configure } from "./configure.ts";
+import { configure, propose } from "./configure.ts";
 import { report, runDetail } from "./detail.ts";
 import legacyImport from "./legacy-import.ts";
 import { overview } from "./overview.ts";
@@ -65,6 +65,10 @@ const DECLARED = {
       description: "The owner's dismissal of an open finding, with the owner's reason (it no longer holds the PR's merge): { repo, number, id, reason }. The owner's own call; an agent answers a finding with code_review_resolve.",
       input_schema: objectSchema({ repo: REPO, number: { type: "integer", description: "the pull request's number; optional when repo is its full address" }, id: { type: "string" }, reason: { type: "string" } }, ["repo", "id", "reason"]),
     },
+    code_review_propose: {
+      description: "The owner's page proposes a change to who is watched and how, for the Board's Save to apply (nothing is saved here): the same { watch?, unwatch? } as code_review_configure, or {} to put the draft down. No agent is granted it.",
+      input_schema: objectSchema({ watch: { type: "array", items: { type: "object" } }, unwatch: { type: "array", items: { type: "string" } } }),
+    },
     code_review_configure: {
       description:
         "Watch or unwatch repos, or tune one: { watch?: [{ repo: owner/name, preset?, repo_class?, drafts?, forks?, rules?, by_tier?, ignore?, max_nits? }], unwatch?: [owner/name] }. A field left out keeps the repo's value (a repo not watched yet starts from the defaults); by_tier merges per tier (a tier's given fields replace those, null drops the tier's own fields) and rules: null returns to the default rules. Each PR head gets a risk tier (skip, trivial, standard, sensitive) from the repo's rules; each tier runs its own combos when a PR opens or enters it (on_open) and on each push (on_push, up to push_rounds). Refused whole when the result wouldn't validate. Watching or unwatching changes what gates a repo's merges, so only a request from the owner may: an agent's call is refused otherwise. A deeper look at one PR is code_review_run with the combos wanted, never a setting. Spend is bounded by the install-wide spend limits in Settings, not by code review.",
@@ -118,6 +122,7 @@ export default defineModule({
     code_review: {
       code_review_config: codeReviewConfig,
       code_review_overview: overview,
+      code_review_propose: propose,
       code_review_configure: configure,
       code_review_catalog: codeReviewCatalog,
       code_review_available: codeReviewAvailable,

@@ -1413,7 +1413,7 @@ test("the Ship page is a served view over tools and settings Ship declares, and 
   expect(await call("ship_config")).toMatchObject({ paused: false, problems: [], repos: { [REPO]: { enabled: true } } });
   expect(await call("ship_status")).toMatchObject({ paused: false, holds: [], defaults: { preset: "cautious" }, repos: [{ repo: REPO, removable: true, preset: "cautious", enabled: true, handoff: expect.any(String), inherits: false }] });
   // The owner's page takes its last edit back with an empty call: the proposal clears.
-  expect(await call("ship_configure")).toEqual({ changes: [], _aidenhq: { settings_change: [] } });
+  expect(await call("ship_propose")).toEqual({ changes: [], _aidenhq: { settings_change: [] } });
 });
 
 test("ship_configure's owner-only forms: the owner's page proposes add, remove, edits and reset; an agent's check refuses add and remove and loosening, and pins what it tightens", async () => {
@@ -1422,7 +1422,7 @@ test("ship_configure's owner-only forms: the owner's page proposes add, remove, 
   await x.setting("ship", { defaults: "cautious", repos: { [REPO]: { caps: { rounds: 5 } }, "acme/web": "cautious" } });
   // The owner's own page call (no attempt) only proposes, as one typed settings change.
   const page = async (args: unknown) => {
-    const r = await x.host.workers.invoke("ship", "tool:ship.ship_configure", args, 20_000, { bound: { connection: "ship", account: "default" } });
+    const r = await x.host.workers.invoke("ship", "tool:ship.ship_propose", args, 20_000, { bound: { connection: "ship", account: "default" } });
     return "ok" in r ? (r.value as { changes: string[]; _aidenhq: { settings_change: { key: string; value: Record<string, unknown> & { repos: Record<string, unknown> } }[] } }) : r.why;
   };
   const added = await page({ repo: "acme/new", add: true, change: "full" });

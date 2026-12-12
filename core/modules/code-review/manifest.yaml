@@ -38,10 +38,12 @@ connections:
         # One run with its review, findings and the PR's merge gate; a finished repo review's markdown report.
         - code_review_run_detail
         - code_review_report
+        # The owner's page proposes a change to who is watched (the Board's Save applies it); no agent is granted it.
+        - code_review_propose
       write:
         # An agent's answer to an open finding (fixed, disputed, by design, won't fix, with a reason): closes it at once.
         - code_review_resolve
-        # Watch or unwatch a repo, or tune one: the one change to settings.code_review. The owner's page only proposes it; an agent's call is saved, held to the setting's writers.
+        # Watch or unwatch a repo, or tune one: the one change to settings.code_review. An agent's call is saved, held to the setting's writers.
         - code_review_configure
         # The owner's dismissal of an open finding; no agent is granted it.
         - code_review_dismiss
@@ -96,7 +98,7 @@ pages:
     connection: code_review
     static: true
     view: ui://code-review/page
-    tools: [code_review_overview, code_review_findings, code_review_configure, code_review_dismiss, code_review_catalog, code_review_available, code_review_repo_options, code_review_run_detail, code_review_report, code_review_runs, code_review_run, code_review_review_fork, code_review_audit]
+    tools: [code_review_overview, code_review_findings, code_review_propose, code_review_dismiss, code_review_catalog, code_review_available, code_review_repo_options, code_review_run_detail, code_review_report, code_review_runs, code_review_run, code_review_review_fork, code_review_audit]
     settings: [code_review]
 migrations: true
 # Event receipts: the log keeps 14 days, so a position is never delivered again after that.

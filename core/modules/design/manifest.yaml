@@ -21,6 +21,8 @@ connections:
         - design_image
         - design_apps
         - design_overview
+        # The owner's page proposes the apps list (the Board's Save applies it); no agent is granted it.
+        - design_configure
       write:
         - design_run_start
         - design_evidence_put
@@ -28,7 +30,6 @@ connections:
         - design_run_finish
         - design_issue_note
         - design_pass_start
-        - design_configure
         - design_pass_stop
       destructive: []
       app:
@@ -50,8 +51,6 @@ connections:
         none: records a run's report in Design's own store; nothing leaves the workspace
       design_issue_note:
         none: remembers an issue number in Design's own store; nothing leaves the workspace
-      design_configure:
-        none: proposes the apps list for the owner's Save; nothing is sent
       design_pass_stop:
         none: frees an app's pass in Design's own store; nothing leaves the workspace
 secrets:

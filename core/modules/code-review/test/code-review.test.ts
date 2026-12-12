@@ -989,25 +989,25 @@ test("the page shows each watched repo's open pull requests with the gate's verd
 
 test("watching a repo is proposed to the owner's Save bar, whole and valid, never applied by the page", async () => {
   h = await fresh({ code_review: WATCHED });
-  const added = (await tool(h, "code_review_configure", { watch: [{ repo: "Acme/Web", preset: "thorough" }], unwatch: [] }, "owner")) as { ok: { changes: string[]; _aidenhq: { settings_change: { key: string; value: { repos: { repo: string; preset?: string }[] }; base: number }[] } } };
+  const added = (await tool(h, "code_review_propose", { watch: [{ repo: "Acme/Web", preset: "thorough" }], unwatch: [] }, "owner")) as { ok: { changes: string[]; _aidenhq: { settings_change: { key: string; value: { repos: { repo: string; preset?: string }[] }; base: number }[] } } };
   expect(added.ok.changes).toEqual(["watch Acme/Web"]);
   const [change] = added.ok._aidenhq.settings_change;
   expect(change).toMatchObject({ key: "code_review", base: expect.any(Number) });
   expect(change?.value.repos.map((r) => [r.repo, r.preset])).toEqual([[REPO, undefined], ["acme/web", "thorough"]]);
   // Unwatching drops it; changing nothing proposes nothing; a value the setting would refuse is refused with why.
-  const gone = (await tool(h, "code_review_configure", { unwatch: [REPO] }, "owner")) as { ok: { _aidenhq: { settings_change: { value: { repos: unknown[] } }[] } } };
+  const gone = (await tool(h, "code_review_propose", { unwatch: [REPO] }, "owner")) as { ok: { _aidenhq: { settings_change: { value: { repos: unknown[] } }[] } } };
   expect(gone.ok._aidenhq.settings_change[0]?.value.repos).toEqual([]);
-  const same = (await tool(h, "code_review_configure", { watch: [{ repo: REPO }] }, "owner")) as { ok: { changes: string[]; _aidenhq: { settings_change: unknown[] } } };
+  const same = (await tool(h, "code_review_propose", { watch: [{ repo: REPO }] }, "owner")) as { ok: { changes: string[]; _aidenhq: { settings_change: unknown[] } } };
   expect(same.ok).toMatchObject({ changes: ["no changes"], _aidenhq: { settings_change: [] } });
-  expect(await tool(h, "code_review_configure", { watch: [{ repo: REPO, preset: "extreme" }] }, "owner")).toMatchObject({ error: expect.stringContaining("preset is one of") });
+  expect(await tool(h, "code_review_propose", { watch: [{ repo: REPO, preset: "extreme" }] }, "owner")).toMatchObject({ error: expect.stringContaining("preset is one of") });
   // The owner's page puts its draft down with an empty ask, which clears the Save bar; an agent is told to say what to change.
-  expect(await tool(h, "code_review_configure", {}, "owner")).toMatchObject({ ok: { _aidenhq: { settings_change: [] } } });
+  expect(await tool(h, "code_review_propose", {}, "owner")).toMatchObject({ ok: { _aidenhq: { settings_change: [] } } });
   expect(await tool(h, "code_review_configure", {}, "agent")).toMatchObject({ error: expect.stringContaining("say what to change") });
 });
 
 test("the sheet's edits merge per tier, null puts a tier or the rules back to the defaults, and a bad rule is refused", async () => {
   h = await fresh({ code_review: { repos: [{ repo: REPO, rules: [{ tier: "standard" }], by_tier: { standard: { push_rounds: 1 } } }] } });
-  const ask = async (watch: unknown) => ((await tool(h, "code_review_configure", { watch }, "owner")) as { ok?: { _aidenhq: { settings_change: { value: { repos: Record<string, unknown>[] } }[] } }; error?: string });
+  const ask = async (watch: unknown) => ((await tool(h, "code_review_propose", { watch }, "owner")) as { ok?: { _aidenhq: { settings_change: { value: { repos: Record<string, unknown>[] } }[] } }; error?: string });
   const own = { on_open: [{ engine: "codex", model: "~deepseek/deepseek-flash-latest", effort: "high", mandatory: true }], push_rounds: 2 };
   const one = await ask([{ repo: REPO, by_tier: { standard: own }, rules: [{ when: { lines_max: 5 }, tier: "trivial" }, { tier: "standard" }], ignore: ["**/*.lock"], max_nits: 3 }]);
   expect(one.ok?._aidenhq.settings_change[0]?.value.repos[0]).toMatchObject({ repo: REPO, by_tier: { standard: own }, rules: [{ when: { lines_max: 5 }, tier: "trivial" }, { tier: "standard" }], ignore: ["**/*.lock"], max_nits: 3 });

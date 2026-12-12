@@ -85,12 +85,12 @@ test("aria settings are written only through her tools: the page proposes, her c
   const [dollar] = await run(x, [{ connection: "aria", tool: "aria_configure", args: { changes: { aria_preferences: { lines: ["Prioritize deals over $10,000"] } } } }]);
   expect(dollar).toMatchObject({ kind: "refused", code: "hook_refused", why: expect.stringContaining("dollar") });
   // The owner's page only proposes: nothing is saved until the owner's Save.
-  const proposed = await page(x, "aria_configure", { changes: { aria_working_hours: { sat: "10:00-14:00" } } });
+  const proposed = await page(x, "aria_propose", { changes: { aria_working_hours: { sat: "10:00-14:00" } } });
   expect(proposed._aidenhq).toEqual({ settings_change: [{ kind: "setting", key: "aria_working_hours", value: { ...(DEFAULTS.aria_working_hours as object), sat: "10:00-14:00" } }] });
   expect((await setting(x, "aria_working_hours"))?.value).toEqual(DEFAULTS.aria_working_hours);
   // An altered field Aria can't hold refuses the draft whole; a reset stays a reset, so the default applies again.
-  expect((await page(x, "aria_configure", { changes: { aria_stretch_hours: 9 } }))._aidenhq).toEqual({ settings_change: [] });
-  expect((await page(x, "aria_configure", { changes: { aria_stretch_hours: null } }))._aidenhq).toEqual({ settings_change: [{ kind: "setting", key: "aria_stretch_hours", value: null }] });
+  expect((await page(x, "aria_propose", { changes: { aria_stretch_hours: 9 } }))._aidenhq).toEqual({ settings_change: [] });
+  expect((await page(x, "aria_propose", { changes: { aria_stretch_hours: null } }))._aidenhq).toEqual({ settings_change: [{ kind: "setting", key: "aria_stretch_hours", value: null }] });
   // Her own call saves, held to the settings that name aria_configure as their writer.
   const [saved, bad] = await run(x, [
     { connection: "aria", tool: "aria_configure", args: { changes: { aria_stretch_hours: 1, aria_working_hours: { sat: "10:00-12:00" } } } },
@@ -161,7 +161,7 @@ test("the Board frames Aria's page and her proposal reaches the Save bar", async
   expect(frame.status).toBe(200);
   expect(frame.headers.get("content-type")).toStartWith("text/html;profile=mcp-app");
   expect(await frame.text()).toContain("<");
-  const out = await c.post("/api/pages/aria/tools/aria_configure", { arguments: { changes: { aria_working_hours: { sat: "10:00-14:00" } } }, request: "press-0001" });
+  const out = await c.post("/api/pages/aria/tools/aria_propose", { arguments: { changes: { aria_working_hours: { sat: "10:00-14:00" } } }, request: "press-0001" });
   expect(out.status).toBe(200);
   expect(await out.json()).toMatchObject({ proposal: [{ kind: "setting", key: "aria_working_hours" }] });
   // The page only proposes: nothing is saved until the owner's Save.
