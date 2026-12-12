@@ -7,7 +7,6 @@ import { labelNames } from "./reads.ts";
 import { cleaned, outside, publicText } from "./scrub.ts";
 import { endsLinkingUs } from "./signed.ts";
 import { publicTerms } from "./product.ts";
-import { graduate } from "./graduate.ts";
 import { read, write, type Ctx, type Read, type Write } from "./tool.ts";
 
 // The Maintainer's GitHub tools: the repos in `maintainer_repos` and no other, each trusting a label only from a collaborator
@@ -689,23 +688,6 @@ export const maintainerWrites: Record<string, Write> = {
       const body = cleaned(publicText(verdictBody(a, sweep), terms, "comment"));
       signedClean(body, terms, "comment");
       return { ...a, repo: r.repo, body };
-    },
-  ),
-  github_release_graduate: write(
-    "LAST RESORT, only in an emergency or when the owner asks: the default is to fix what broke graduation (the harness or baseline bug: file it or fix it as its owner) and run graduate again. Graduates a maintained repo's pre-release by hand when graduation stalled on something other than it: code checks that the tag is the next one graduation tests, that its release run passed, and that the latest graduation run failed before the candidate stage (the baseline, the runner, a bootstrap), then makes it a full release and latest, closes the graduation issues it settles and publishes the product repo's release for it (called again on a release it graduated, it finishes what is missing). The product side is checked before anything is sent, so a tag on another commit or a private distro's notes heading to a public product repo is refused before the distro release moves; a private distro's notes are published to a public product repo only with publish_notes. Anything else is refused with the reason.",
-    z.object({ repo, tag: z.string().min(1).max(40), publish_notes: z.boolean().optional(), plan: z.string().regex(/^[0-9a-f]{64}$/).optional().describe("Set by the code host") }),
-    async (a, { gh, ctx }) => {
-      const r = await target(ctx, a.repo);
-      const product = (await publicTerms(ctx)).repo;
-      return graduate(gh, r.repo, a.tag, product, a.publish_notes === true);
-    },
-    // The plan is bound by its digest: right before sending, after any wait for approval, it is made again from GitHub as it
-    // is then (graduation may have judged the tag, or a newer release taken latest), and anything different is refused.
-    async (a, { gh, ctx }, recheck) => {
-      const r = await target(ctx, a.repo);
-      const fresh = createHash("sha256").update(JSON.stringify(await graduate(gh, r.repo, a.tag, (await publicTerms(ctx)).repo, a.publish_notes === true))).digest("hex");
-      if (recheck && fresh !== a.plan) throw new Refused(`${a.tag}'s graduation changed on GitHub since it was decided: ask again`);
-      return { ...a, plan: fresh };
     },
   ),
 };
