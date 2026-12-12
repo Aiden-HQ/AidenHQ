@@ -117,6 +117,5 @@ be committed (the instance repo's `baselines/`).
 | --- | --- | --- |
 | Any agent that runs in a box (Aiden, the crew, local-module agents) | run replay + pairwise judge | `bun run eval --agent <key>` |
 | Intake | its items, scored against today's corrected outcomes (above) | `bun run eval --agent inbox-agent` |
-| Engineers (coding) | `coding/` (a throwaway VM) | `coding/README.md` |
 | Intake's addressing rule | `intake-addressing.ts` | `bun run evals/intake-addressing.ts` |
 | Code review findings, Ship | not replayed: findings need the reviewer engines in a computer box; Ship's rounds read live PR state (mergeability, the merge verdict) that no capture records | |

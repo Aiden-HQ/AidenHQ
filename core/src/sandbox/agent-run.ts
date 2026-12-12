@@ -332,8 +332,8 @@ export function agentRuns(d: { store: Store; limits: LimitsOf; launcher: Launche
         // A task already marked untrusted asks for no hosted search (the gateway would refuse its every call): ADR 0022.
         const untrusted = Boolean((await tx.query("select 1 from core.code_untrusted where workspace_id = $1 and task_id = $2", [a.ws, a.task])).rowCount);
         const plan = ask.provider === "claude";
-        // The plan login never goes to a box whose task holds code from outside its repositories (ADR 0022), as it never goes to
-        // such a coding session: on the plan, such a task's agent can't run.
+        // The plan login never goes to a box whose task holds code from outside its repositories (ADR 0022): on the plan, such a
+        // task's agent can't run.
         if (plan && untrusted) return refuse("untrusted_plan", "this task holds code from outside its repositories, and the Claude plan's login never goes to such a computer");
         const env = await reserveEnvelope(tx, { workItem: a.item, attempt: refOf(a), ...(ask.since ? { since: ask.since } : {}) }, step, envelopeUsd, limits);
         if ("kind" in env) return env;
@@ -393,7 +393,7 @@ export function agentRuns(d: { store: Store; limits: LimitsOf; launcher: Launche
           steps = r.data?.steps ?? 0;
         } else {
           // Unobserved past both waits: lost, and its spend settles here.
-          await tx.query("update core.sandboxes set stop_reason = coalesce(stop_reason, 'deadline'), result = $3, ended_at = now() where workspace_id = $1 and id = $2", [a.ws, id, JSON.stringify({ exit: "lost", why: "unobserved", checkpoint: null })]);
+          await tx.query("update core.sandboxes set stop_reason = coalesce(stop_reason, 'deadline'), result = $3, ended_at = now() where workspace_id = $1 and id = $2", [a.ws, id, JSON.stringify({ exit: "lost", why: "unobserved" })]);
           if (row.envelope) await closeEnvelope(tx, { ws: a.ws, id: row.envelope }, d.trueUp ? { trueUp: d.trueUp } : {});
           why = "unobserved";
         }

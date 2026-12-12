@@ -4,7 +4,7 @@ import { recordNotice } from "../events/index.ts";
 import { refuse, SandboxId, WriteId, ownerSaid, CLOSED_TASK } from "../kinds/index.ts";
 import { AgentModels, PROVIDER_IDS, type ProviderId } from "../models/index.ts";
 import { PolicyRefused, scopeOf } from "../policy/index.ts";
-import { fromComputer, sandboxIdOf, suspends, thirdPartyAgent, type AgentRunAsk, type AgentRuns } from "../sandbox/index.ts";
+import { fromComputer, sandboxIdOf, grantOnly, thirdPartyAgent, type AgentRunAsk, type AgentRuns } from "../sandbox/index.ts";
 import type { Store } from "../store/index.ts";
 import type { AttemptBody, AttemptCtx, Unfinished } from "../work/index.ts";
 import { ACK, CONTINUE, CONTINUE_TRIES, deferred, PROMISE, REPLY_TRIES, replyFixable, replyNotPosted, replyRefused } from "./chat.ts";
@@ -28,7 +28,7 @@ import { backoff } from "@aidenhq/core-sdk";
 const OwnerComment = z.object({ kind: z.literal("comment") });
 
 // An agent's run on the new kernel as legacy ran it (ADR 0024): one Codex turn in its computer, on the task's own thread.
-// The attempt launches the box and waits on it durably, as `code_session` does; the box's tool calls act as this attempt
+// The attempt launches the box and waits on it durably; the box's tool calls act as this attempt
 // (codex-tools.ts). What the run posts follows legacy's `outcome()`: the final words are the reply, exactly NO_REPLY posts
 // nothing, and a run that did not finish says how it stopped.
 
@@ -155,7 +155,7 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
     // An Engineer (one that codes and publishes) gets the repos its task names, the instance repo included; every other run gets
     // the listed ones its task names, unless a recipe scope or a third-party module holds it to a narrower boundary (which covers
     // the credential-free bundle too). `spec.repos` enables only the read-only bundle and a read token.
-    const engineer = ctx.tools.some((t) => suspends(t) || fromComputer(t));
+    const engineer = ctx.tools.some((t) => grantOnly(t) || fromComputer(t));
     // A recipe scope or a third-party module keeps even an Engineer's run from any bundle or read token.
     const bounded = (await store.tx((tx) => scopeOf(tx, a.ws, a.item))) !== null || (await thirdPartyAgent(store, a));
     const named = bounded ? { repos: [], notes: [] } : Named.parse(await a.step("codex:repos", () => d.runs.named(a, engineer ? "clone" : "listed")));

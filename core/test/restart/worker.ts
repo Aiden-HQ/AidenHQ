@@ -6,7 +6,8 @@ import { pingParent } from "../../src/proc/index.ts";
 import { UserId, WorkspaceId } from "../../src/kinds/index.ts";
 import { adapterClient } from "../../src/modhost/index.ts";
 import { startCore } from "../../src/runtime/index.ts";
-import { codeHostFor, localCodeHost } from "../../src/sandbox/index.ts";
+import { codeHostFor, localCodeHost, type AgentCalls, type AgentRuns } from "../../src/sandbox/index.ts";
+import { SandboxId } from "../../src/kinds/index.ts";
 import type { AttemptBody } from "../../src/work/index.ts";
 import { createLifecycle, drain, migrationsDir, mountLifecycle } from "../../src/lifecycle/index.ts";
 import { createReviewer, loadPrompts, PROMPTS_DIR } from "../../src/loop/index.ts";
@@ -104,6 +105,12 @@ const tools: ToolPorts = {
   },
 };
 
+// The kernel's agent runs, bound when the core starts; a box's MCP serves no tools here (the gate's runs call none).
+let runs: AgentRuns | undefined;
+const noTools: AgentCalls = { tools: async () => [], listed: async () => {}, released: async () => {}, unrecorded: async () => {}, offers: async () => false, call: async () => ({ text: "no tools here", isError: true }) };
+const Launched = z.union([z.object({ id: SandboxId, deadline: z.string() }), z.object({ kind: z.literal("refused"), code: z.string(), why: z.string() })]);
+const Exited = z.object({ exited: z.literal(true) });
+
 const scripts: Record<string, AttemptBody> = {
   async steps5(a) {
     for (const [i, name] of ["model#1", "read#1", "model#2", "read#2", "model#3"].entries()) {
@@ -167,22 +174,23 @@ const scripts: Record<string, AttemptBody> = {
     await a.createTask("after", { title: "after the block", assignee: { user: UserId.parse(process.env.OWNER) } });
     return {};
   },
-  // The sessions listed under the task's second word, in order, each pushed when it asks; every result is kept by name.
-  async code(a) {
-    const { rows } = await pool.query("select c.calls::text as calls, t.number from core.tasks t join public.test_code c on c.name = split_part(t.title, ' ', 2) where t.id = $1", [a.task]);
-    // `{n}`: the task's number, so each session's branch is in its task's namespace (agent/<n>/...).
-    const raw = rows[0] ? String(rows[0].calls).replaceAll("{n}", String(rows[0].number)) : "[]";
-    const calls = z.array(z.object({ name: z.string(), args: z.record(z.string(), z.unknown()), push: z.boolean().optional() })).parse(JSON.parse(raw));
-    const code = core.sandbox?.code;
-    if (!code) throw new Error("no sandbox wired");
-    for (const c of calls) {
-      const r = await code.run(a, c.name, c.args);
-      await pool.query("insert into public.test_results (task, name, result) values ($1, $2, $3) on conflict (task, name) do update set result = $3", [a.task, c.name, JSON.stringify(r)]);
-      if (c.push && "session" in r) {
-        const p = await a.tool(`push:${c.name}`, { connection: "code", tool: "push", args: { session: r.session } });
-        await pool.query("insert into public.test_results (task, name, result) values ($1, $2, $3) on conflict (task, name) do update set result = $3", [a.task, `push:${c.name}`, JSON.stringify(p)]);
-      }
+  // An agent run (ADR 0024) in a real computer: the prompt kept under the task's second word, launched, waited on and collected
+  // as the loop's Codex body does it (codex-body.ts); how it ended is kept under that name.
+  async box(a) {
+    const r = runs;
+    if (!r) throw new Error("no sandbox wired");
+    const { rows } = await pool.query("select c.name, c.prompt from core.tasks t join public.test_boxes c on c.name = split_part(t.title, ' ', 2) where t.id = $1", [a.task]);
+    const { name, prompt } = z.object({ name: z.string(), prompt: z.string() }).parse(rows[0]);
+    const ask = { prompt, fullPrompt: prompt, handbook: "# Gate\n", model: env.SANDBOX_MODEL, effort: "high", skills: [], repos: [], notes: [], tools: [], catalog: { all: [], core: [] }, web: false, agentName: "Gate", provider: "openrouter" as const };
+    const keep = (result: unknown) => pool.query("insert into public.test_results (task, name, result) values ($1, $2, $3) on conflict (task, name) do update set result = $3", [a.task, name, JSON.stringify(result)]);
+    const launched = Launched.parse(await a.step("box:launch", () => r.launch(a, ask, "box")));
+    if ("kind" in launched) return (await keep(launched), {});
+    const deadline = Date.parse(launched.deadline);
+    const first = await a.waitOn(launched.id, { kind: "sandbox", expiresAt: new Date(deadline + r.lateMs), schema: Exited });
+    if (first === "expired" && z.boolean().parse(await a.step("box:deadline", () => r.late(a, launched.id)))) {
+      await a.waitOn(`${launched.id}:late`, { kind: "sandbox", expiresAt: new Date(deadline + r.lateMs + r.stopWaitMs), schema: Exited });
     }
+    await keep(await a.step("box:collect", () => r.collect(a, launched.id)));
     return {};
   },
   async intake(a) {
@@ -228,7 +236,7 @@ const lifecycle = env.AIDENHQ_RELEASE ? createLifecycle(openStore(env.DATABASE_U
 const core = await startCore(env.DATABASE_URL, {
   // A kernel restart resumes carried (imported) work, as the kernel does.
   parts: { ...(sandbox ? { code: codePart } : {}) },
-  body,
+  loop: (x) => ((runs = x.runs), { body, agentCalls: () => noTools }),
   ...(models ? { trueUp: (gen: string) => models.trueUp(gen) } : {}),
   secret: () => "test-secret-0123456789-0123456789-0123456789",
   leaseSeconds: env.LEASE_SECONDS,

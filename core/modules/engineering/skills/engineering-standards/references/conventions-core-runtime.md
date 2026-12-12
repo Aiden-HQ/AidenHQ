@@ -3,7 +3,7 @@
 The core's rules for tool policy and delivery, the model request and the agent loop. Read it with [conventions-code.md](conventions-code.md) (rule ids and how to
 cite them) for any change under `core/` that touches them; the other areas are `conventions-core-*.md`.
 
-- **[R:core.parts-opt-in]** The Board, the apps and the code part (computers, code sessions, pushes, checks,
+- **[R:core.parts-opt-in]** The Board, the apps and the code part (computers, agent runs, pushes, checks,
   CI runners) are optional parts, handed to the runtime as values (`parts: { board, apps, code }`; the loop comes as
   `loop`); `core/src/runtime/index.ts` and `core/test/fixture.ts` import them, the sandbox and the loop as types only, so a
   flow's import graph reaches only the parts it boots. Enforced by: dependency-cruiser `parts-opt-in`.

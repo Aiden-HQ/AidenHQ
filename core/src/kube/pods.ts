@@ -107,7 +107,7 @@ export function containerOf(i: LaunchInputs, o: { name: string; registry: string
 /** The launch's labels Kubernetes accepts (a comma list is kept as an annotation only). */
 export const keptLabels = (labels: Record<string, string>) => Object.fromEntries(Object.entries(labels).flatMap(([k, v]) => (labelValue(v) !== null ? [[k, v]] : [])));
 
-/** The pod of one box. `build` and `app` are the host's own (the build broker, Deployments); a runner is runnerPod. */
+/** The pod of one box. An app is the host's own (Deployments); a runner is runnerPod. */
 export function podFor(i: LaunchInputs, o: PodOpts & { envSecret?: string }): Obj {
   const kind = i.labels["aidenhq.kind"] ?? "";
   if (!KINDS_HERE.has(kind)) throw new Error(`${kind || "this kind of"} box is not started as a pod`);

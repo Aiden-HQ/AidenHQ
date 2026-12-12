@@ -4,7 +4,7 @@ import { z } from "zod";
 import { Actor, Input, isMap, modelToolName, ownerDecisionsBlock, PromptApplies, TOOL_NAME, toolUnavailable, withoutGoalArg, type AttemptRef, type UserId } from "../kinds/index.ts";
 import { view as memoryView } from "../memory/index.ts";
 import { isOwnerPrincipal, scopeOf } from "../policy/index.ts";
-import { suspends } from "../sandbox/index.ts";
+import { grantOnly } from "../sandbox/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { AttemptCtx } from "../work/index.ts";
 import type { Prompts } from "./prompts.ts";
@@ -133,9 +133,9 @@ export async function loadContext(tx: Tx, ref: Ref, d: ContextDeps, at: Date): P
     return [toolView(t.connection, t.tool, { description: t.description, parameters: withoutGoalArg(t.input_schema), access: t.access, fenced: t.fenced })];
   });
   const scope = await scopeOf(tx, ref.ws, item.work_item);
-  // A recipe run is offered what its scope names plus its outcome tools; owner chat is never offered a destructive tool or
-  // the coding tool (that work goes to a self-task, so the chat never waits on a decision or a box). [R:core.no-chat-suspension]
-  const waits = (t: ToolView) => t.access === "destructive" || suspends(t);
+  // A recipe run is offered what its scope names plus its outcome tools; owner chat is never offered a destructive tool (that
+  // work goes to a self-task, so the chat never waits on a decision) nor holds the computer grant. [R:core.no-chat-suspension]
+  const waits = (t: ToolView) => t.access === "destructive" || grantOnly(t);
   const inScope = (t: ToolView) => scope === null || scope.includes(`${t.connection}.${t.tool}`);
   // A granted local core tool comes with the grants above; the settler's own tools also come to the settler.
   const held = new Set(granted.map((t) => `${t.connection}.${t.tool}`));

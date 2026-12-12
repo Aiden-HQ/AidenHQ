@@ -40,14 +40,14 @@ export async function ensureImage(image: string, timeoutMs: number, onFail: (std
  *  CLI says "failed to connect to the docker API", older ones "Cannot connect to the Docker daemon". */
 export const daemonGone = (err: unknown): boolean => /Cannot connect to the Docker daemon|failed to connect to the docker API/i.test(err instanceof Error ? err.message : String(err));
 
-// The label names the launcher adds beside protocol.ts's: when a check or build must be killed, and what a build tags.
+// The label names the launcher adds beside protocol.ts's: `deadline` is when a check or job must be killed.
 // `app` marks an app's own network (appnet.ts); `port` and `health` are where an app's health is probed.
 // `config` and `image` are a runner's: the plan it was started under and the runner image it runs.
 // An app's other services carry `service` (their name); its main container `services` (its own first, then theirs, so a
 // missing one is seen), and
 // `health-port` / `health-service` when its health is probed elsewhere than its serving port. `order`: an app container's
 // place in its generation's start order; `oneshot`: a service another waits on to finish, so its clean exit is done, not down.
-export const EXTRA = { deadline: "aidenhq.deadline", tag: "aidenhq.tag", app: "aidenhq.app", port: "aidenhq.port", health: "aidenhq.health", canary: "aidenhq.canary", config: "aidenhq.config", image: "aidenhq.image", service: "aidenhq.service", services: "aidenhq.services", healthPort: "aidenhq.health-port", healthService: "aidenhq.health-service", order: "aidenhq.order", oneshot: "aidenhq.oneshot" } as const;
+export const EXTRA = { deadline: "aidenhq.deadline", app: "aidenhq.app", port: "aidenhq.port", health: "aidenhq.health", canary: "aidenhq.canary", config: "aidenhq.config", image: "aidenhq.image", service: "aidenhq.service", services: "aidenhq.services", healthPort: "aidenhq.health-port", healthService: "aidenhq.health-service", order: "aidenhq.order", oneshot: "aidenhq.oneshot" } as const;
 
 const Inspect = z.array(
   z.object({
@@ -90,7 +90,6 @@ export async function boxes(sandbox?: string): Promise<Box[]> {
         gen,
         kind: l[LABEL.kind] ?? "",
         deadline: l[EXTRA.deadline] ? Number(l[EXTRA.deadline]) : null,
-        tag: l[EXTRA.tag] ?? null,
         config: l[EXTRA.config] ?? null,
         image: l[EXTRA.image] ?? null,
         service: l[EXTRA.service] ?? null,
@@ -256,10 +255,6 @@ export function dockerRuntime(o: { runtimeClass: string; state: string; startMs:
       return r.stdout.split("\n").filter((x) => x && !x.includes("<none>"));
     },
     async ensureImage(ref, x) {
-      if (!x.pull) {
-        if ((await docker(["image", "inspect", ref])).exitCode !== 0) throw new RuntimeFailed(`${ref} is not in Docker`);
-        return;
-      }
       await ensureImage(ref, x.timeoutMs, (e) => new RuntimeFailed(e));
     },
   };

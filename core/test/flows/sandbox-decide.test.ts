@@ -1,20 +1,10 @@
 import { expect, test } from "bun:test";
-import { ComputerYaml, declaredEvidence, SessionSpec, type Evidence, type RunView, type SessionResult } from "../../launcher/protocol.ts";
-import { codeStatus, desiredRun, sandboxIdOf, sandboxStep, whyText, type ItemOwner, type SandboxEvent, type SandboxState } from "../../src/sandbox/index.ts";
+import type { RunView, SessionResult } from "../../launcher/protocol.ts";
+import { desiredRun, sandboxIdOf, sandboxStep, whyText, type ItemOwner, type SandboxEvent, type SandboxState } from "../../src/sandbox/index.ts";
 
-const HEAD = "b".repeat(40);
-const OTHER = "c".repeat(40);
-const ev = (name: Evidence["name"], at = HEAD, exitCode = 0): Evidence => ({ name, command: name, at, exitCode, ms: 1, output: "", files: [] });
 const result = (o: Partial<SessionResult> = {}): SessionResult => ({
   exit: "done",
-  base: "a".repeat(40),
-  head: HEAD,
-  dirty: false,
-  commits: 2,
-  diffstat: { files: 1, added: 1, removed: 0 },
   final: "ok",
-  evidence: [],
-  checkpoint: 1,
   harnessSession: null,
   steered: [],
   ...o,
@@ -50,22 +40,6 @@ const run = (s: SandboxState, events: SandboxEvent[]) => {
   return { s, effects };
 };
 
-test("codeStatus never passes missing evidence", () => {
-  expect(codeStatus(result({ evidence: [ev("test")] }), ["typecheck", "test"])).toBe("checks_failed");
-  expect(codeStatus(result({ evidence: [ev("test", OTHER)] }), ["test"])).toBe("checks_failed");
-  expect(codeStatus(result({ evidence: [ev("test", HEAD, 1)] }), ["test"])).toBe("checks_failed");
-  expect(codeStatus(result({ evidence: [ev("test"), ev("typecheck")] }), ["typecheck", "test"])).toBe("done");
-  expect(codeStatus(result(), [])).toBe("unverified");
-  expect(codeStatus(result({ dirty: true, evidence: [ev("test")] }), ["test"])).toBe("uncommitted");
-  expect(codeStatus(result({ commits: 0 }), ["test"])).toBe("no_changes");
-  expect(codeStatus({ exit: "lost", why: "missing", checkpoint: null }, [])).toBe("lost");
-  expect(codeStatus(result({ exit: "timeout" }), [])).toBe("timed_out");
-});
-
-test("codeStatus judges every declared check", () => {
-  expect(codeStatus(result({ evidence: [ev("test")] }), ["typecheck", "test"])).toBe("checks_failed");
-});
-
 test("lost relaunches at most three times", () => {
   let s = row();
   const gens: number[] = [];
@@ -79,16 +53,12 @@ test("lost relaunches at most three times", () => {
     expect(s.state).toBe("running");
   }
   expect(gens).toEqual([2, 3, 4]);
-  const last = run(s, [{ kind: "observed", view: undefined, checkpoint: 7 }]);
+  const last = run(s, [{ kind: "observed", view: undefined }]);
   expect(last.s.state).toBe("exited");
-  expect(last.effects).toContainEqual({ kind: "exited", result: { exit: "lost", why: "missing", checkpoint: 7 } });
+  expect(last.effects).toContainEqual({ kind: "exited", result: { exit: "lost", why: "missing" } });
 });
 
-test("a build and a verdict-only check finish on their first exit", () => {
-  const build = { exitCode: 0, tag: "img:1", log: "" };
-  const b = run(row({ kind: "build" }), [{ kind: "observed", view: view(1, "exited"), result: build }]);
-  expect(b.effects).toContainEqual({ kind: "exited", result: build });
-  expect(b.effects.some((e) => e.kind === "relaunch")).toBe(false);
+test("a verdict-only check finishes on its first exit", () => {
   const check = { exitCode: 0, timedOut: false, verdict: '{"ok":true}', result: null, log: "" };
   const c = run(row({ kind: "check" }), [{ kind: "observed", view: view(1, "exited"), result: check }]);
   expect(c.effects).toContainEqual({ kind: "exited", result: check });
@@ -101,49 +71,15 @@ test("the sandbox id survives a retry", () => {
   expect(sandboxIdOf("item-1", "code:b")).not.toBe(sandboxIdOf("item-1", "code:a"));
 });
 
-test("computer.yaml rejects unknown keys", () => {
-  const r = ComputerYaml.safeParse({ setup: "bun install", evidence: { test: "bun test", lint: "x" } });
-  expect(r.success).toBe(false);
-  expect(JSON.stringify(r.error?.issues)).toContain("lint");
-  const top = ComputerYaml.safeParse({ setupp: "x" });
-  expect(JSON.stringify(top.error?.issues)).toContain("setupp");
-  expect(declaredEvidence(ComputerYaml.parse({ evidence: { test: "bun test", app: { start: "s", url: "http://x", pages: ["/"] } } }))).toEqual(["test", "screenshots"]);
-});
-
-test("a session spec declares every check its computer.yaml has", () => {
-  const spec = {
-    sandbox: "sbx_x",
-    repo: "o/r",
-    branch: "b",
-    base: HEAD,
-    also: [],
-    prompt: "p",
-    preamble: "",
-    agent: "Engineer",
-    harness: "codex",
-    model: "m",
-    effort: "high",
-    models: ["m"],
-    skills: [],
-    computer: { evidence: { test: "bun test", typecheck: "tsc" } },
-    computerFrom: HEAD,
-    declared: ["test"],
-    deadlineAt: "2026-12-06T12:00:00Z",
-    kernelUrl: "http://10.231.10.1:8200",
-  };
-  expect(SessionSpec.safeParse(spec).success).toBe(false);
-  expect(SessionSpec.safeParse({ ...spec, declared: ["typecheck", "test"] }).success).toBe(true);
-});
-
 // An observation that ends the box: the result it exits with, and the effects it must never ask for.
 const ends: { title: string; start?: Partial<SandboxState>; events: SandboxEvent[]; result: unknown; never?: ("relaunch" | "ensure")[]; state?: Partial<SandboxState> }[] = [
   { title: "a finished session whose container Docker removed is collected, not relaunched (running)", start: { state: "running" }, events: [{ kind: "observed", view: undefined, result: result() }], result: result(), never: ["relaunch", "ensure"] },
   { title: "a finished session whose container Docker removed is collected, not relaunched (launching)", start: { state: "launching" }, events: [{ kind: "observed", view: undefined, result: result() }], result: result(), never: ["relaunch", "ensure"] },
-  { title: "oom is a failure, not a relaunch", events: [{ kind: "observed", view: view(1, "exited", { oom: true, exitCode: 137 }), checkpoint: 2 }], result: { exit: "harness_failed", why: "oom", checkpoint: 2 }, never: ["relaunch"] },
+  { title: "oom is a failure, not a relaunch", events: [{ kind: "observed", view: view(1, "exited", { oom: true, exitCode: 137 }) }], result: { exit: "harness_failed", why: "oom" }, never: ["relaunch"] },
   {
     title: "an oom names the processes the runner sampled",
-    events: [{ kind: "observed", view: view(1, "exited", { oom: true, exitCode: 137, topProcesses: ["4242 4242 3145728 node /workspace/repo/build.js", "17 17 90000 bun test"] }), checkpoint: 2 }],
-    result: { exit: "harness_failed", why: "oom", checkpoint: 2, top: ["4242 4242 3145728 node /workspace/repo/build.js", "17 17 90000 bun test"] },
+    events: [{ kind: "observed", view: view(1, "exited", { oom: true, exitCode: 137, topProcesses: ["4242 4242 3145728 node /workspace/repo/build.js", "17 17 90000 bun test"] }) }],
+    result: { exit: "harness_failed", why: "oom", top: ["4242 4242 3145728 node /workspace/repo/build.js", "17 17 90000 bun test"] },
   },
   {
     title: "a runner that survived the kill keeps its result, with the sampled processes beside its words",
@@ -151,9 +87,9 @@ const ends: { title: string; start?: Partial<SandboxState>; events: SandboxEvent
     result: { ...result({ exit: "harness_failed", why: "the harness failed" }), why: expect.stringContaining("the harness failed; oom: the box was killed for memory") },
   },
   { title: "a session result ends the session", events: [{ kind: "observed", view: view(1, "exited", { hasResult: true }), result: result() }], result: result() },
-  { title: "stop while launching never spawns afterwards", start: { state: "launching" }, events: [{ kind: "desired", run: false, why: "stopped" }, { kind: "observed", view: undefined, checkpoint: null }], result: { exit: "stopped", checkpoint: null }, never: ["ensure"], state: { stopReason: "stopped" } },
-  { title: "queued too long ends with no computer", start: { state: "launching" }, events: [{ kind: "queued_expired" }], result: { exit: "lost", why: "no_computer", checkpoint: null } },
-  { title: "a stale generation's result is never this generation's", start: { state: "stopping", gen: 2, relaunches: 1 }, events: [{ kind: "observed", view: view(1, "exited", { hasResult: true }), result: result() }], result: { exit: "stopped", checkpoint: null } },
+  { title: "stop while launching never spawns afterwards", start: { state: "launching" }, events: [{ kind: "desired", run: false, why: "stopped" }, { kind: "observed", view: undefined }], result: { exit: "stopped" }, never: ["ensure"], state: { stopReason: "stopped" } },
+  { title: "queued too long ends with no computer", start: { state: "launching" }, events: [{ kind: "queued_expired" }], result: { exit: "lost", why: "no_computer" } },
+  { title: "a stale generation's result is never this generation's", start: { state: "stopping", gen: 2, relaunches: 1 }, events: [{ kind: "observed", view: view(1, "exited", { hasResult: true }), result: result() }], result: { exit: "stopped" } },
 ];
 for (const e of ends) {
   test(e.title, () => {

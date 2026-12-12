@@ -1,4 +1,4 @@
-export { checkVerdict, codeStatus, desiredRun, sandboxStep, whyText, type ItemOwner, type SandboxEvent, type SandboxState } from "./decide.ts";
+export { checkVerdict, desiredRun, sandboxStep, whyText, type ItemOwner, type SandboxEvent, type SandboxState } from "./decide.ts";
 
 export { sandboxCaller, verifySandboxToken } from "./token.ts";
 export { AppGap, codeHostFor, githubCodeHost, localCodeHost, repoScope, SCOPE_SETTING, scopeRefusal, type AppGapKind, type CodeHost } from "./codehost.ts";
@@ -6,18 +6,16 @@ export { gitCache, stagedRef, type GitCache } from "./git.ts";
 export { globRe, KeptEntry } from "./repair.ts";
 export { type GatewayDeps } from "./gateway.ts";
 export { runCanary, type CanaryReport, type CanaryTarget, type ReviewTarget } from "./canary.ts";
-export { readTools } from "./tools.ts";
 export { launcherApps } from "./apps.ts";
 export { desiredRunners, mintRunnerToken, RunnerPlan, startRunners, type Mint, type RunnerDeps } from "./runners.ts";
 export { sandboxRoutes, APP_GAP, APP_SETUP } from "./listener.ts";
 export { launcherClient, type LauncherClient } from "./client.ts";
 export { launcherJobs, type JobOutcome, type JobPort, type JobRun } from "./job.ts";
-export { CODE, CODING_TOOLS, CodeResult, codeSession, fromComputer, installCodeTools, markUntrusted, sandboxIdOf, stopSandbox, suspends, type CodeSession, type SessionHarness } from "./session.ts";
+export { CODE, CODING_TOOLS, fromComputer, grantOnly, installCodeTools, markUntrusted, sandboxIdOf, stopSandbox } from "./session.ts";
 export { planPause, startReconciler } from "./reconcile.ts";
 export { capPackageCache, reclaimVolumes, sandboxRetention, sweepStaged, trimClosedVolumes } from "./retention.ts";
 export { checkResult, CheckSpec, KEPT_MAX, runCheck, storedKept, type CheckRequest, type CheckView } from "./check.ts";
 export { Receipt, resultHash, signReceipt, verifyReceipt, type Binding } from "./receipts.ts";
-export { startPrebuilder } from "./prebuild.ts";
 export { changeRefusal, MODULE_BOUNDS, pinChange, proposalRefusal } from "./propose.ts";
 export { APP_BOUNDS, appCode, digestOf, ownApp, ownRepo, type AppCode } from "./app-code.ts";
 export { githubPulls, ownerTickets, PublishArgs, publishApp, publishRefusal, repoRefusal, type OwnerTickets, type PullApi } from "./publish-app.ts";

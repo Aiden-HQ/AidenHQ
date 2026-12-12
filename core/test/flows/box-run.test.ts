@@ -111,8 +111,6 @@ function inputRoutes(l: LoopWorld, read: (token: string) => { id: SandboxId; gen
     git: {} as never,
     listed: () => false,
     tokenRefusal: async () => undefined,
-    tools: {} as never,
-    render: () => "",
     gateway: {} as never,
     wake: o.wake ?? (() => {}),
     ...(agentInbox ? { agentInbox } : {}),
@@ -293,12 +291,12 @@ test("the box's input routes answer only an agent box of the live attempt, for t
   expect(((await (await ask("good", "?wait=1")).json()) as { comments: unknown[] }).comments).toEqual([]);
   expect(Date.now() - idle).toBeGreaterThanOrEqual(900);
 
-  // A box that is not an agent's run asks for nothing.
+  // A box whose record is not an agent's run (a retired coding session's) is told its session is over.
   await l.q("update core.sandboxes set spec = $2 where id = $1", [
     b.id,
     JSON.stringify({ sandbox: b.id, repo: "acme/demo", branch: "agent/t1", base: "0".repeat(40), also: [], prompt: "p", preamble: "", agent: "Engineer", harness: "codex", model: "m", effort: "high", models: ["m"], skills: [], computer: {}, computerFrom: "0".repeat(40), declared: [], deadlineAt: new Date(Date.now() + 60_000).toISOString(), kernelUrl: "http://k:8200" }),
   ]);
-  expect((await ask("good")).status).toBe(403);
+  expect((await ask("good")).status).toBe(410);
 }, 30_000);
 
 test("a held input ask looks once, waits for a comment on its own task, and looks again at the deadline", async () => {

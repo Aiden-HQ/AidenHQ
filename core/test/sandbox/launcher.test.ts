@@ -86,6 +86,8 @@ const env = () => ({
   ...net.env,
   // The sweep (a check past its limit killed, a recreated gate rejoined) every second, not every five.
   LAUNCHER_SWEEP_MS: "1000",
+  // A staging job saves images whatever this disk has free.
+  LAUNCHER_SBOM_MIN_FREE_GB: "0",
   LAUNCHER_FORWARD_RETRY_MS: "100",
   LAUNCHER_APP_MEMBERS: `gate=${GATE},postgres=${PG}`,
   LAUNCHER_APP_POOL: POOL,
@@ -126,14 +128,15 @@ function killHard() {
 }
 
 const iso = () => new Date(Date.now() + 3_600_000).toISOString();
-const session = (id: string, prompt: string, gen = 1, resumeFrom?: { sandbox: string; checkpoint: number }) =>
+// An agent run whose `prompt` is the fake box's steps (test/sandbox/fake/box.ts).
+const session = (id: string, prompt: string, gen = 1) =>
   PutRun.parse({
     gen,
     spec: {
       kind: "session", image: IMAGE, token: `token-${id}`, limits: { memoryMb: 256, cpus: 1, pids: 256 }, deadlineAt: iso(),
       sessionJson: {
-        sandbox: id, repo: "o/r", branch: "b", base: "a".repeat(40), also: [], prompt, preamble: "", agent: "Engineer", harness: "codex", model: "m", effort: "high",
-        models: ["m"], skills: [], computer: {}, computerFrom: "b".repeat(40), declared: [], deadlineAt: iso(), kernelUrl: "http://kernel.invalid", ...(resumeFrom ? { resumeFrom } : {}),
+        sandbox: id, mode: "agent", prompt, handbook: "", fresh: true, web: false, repos: [], agent: "Aiden", harness: "codex", model: "m", effort: "high",
+        models: ["m"], skills: [], deadlineAt: iso(), kernelUrl: "http://kernel.invalid",
       },
     },
   });
@@ -238,7 +241,7 @@ test("a container that never started is not running, and the same generation rec
 
 test("launcher restart forgets nothing it needs", async () => {
   const id = `${RUN}b`;
-  await put(id, session(id, "progress;wait=r;checkpoint;result"));
+  await put(id, session(id, "progress;wait=r;result"));
   await until("the box at its latch", async () => (await file(id, "at-r")).status === 200 || undefined, 60_000);
   killHard();
   await startLauncher();
@@ -248,7 +251,6 @@ test("launcher restart forgets nothing it needs", async () => {
   expect(done).toMatchObject({ exitCode: 0, hasResult: true });
   const r = await resultOf(id);
   expect(r.result).toMatchObject({ exit: "done" });
-  expect(r.checkpoint).toMatchObject({ n: 1 });
   const progress = z.object({ lines: z.array(z.string()), next: z.number() }).parse(await (await api(`/runs/${id}/progress?after=0`)).json());
   expect(progress.lines).toHaveLength(1);
   expect(progress.next).toBeGreaterThan(10);
@@ -286,10 +288,11 @@ test("forwarder holds through a kernel restart", async () => {
   expect(await (await file(id, "model.json")).json()).toMatchObject({ status: 200 });
 }, 120_000);
 
-// [R:core.box-no-credentials] for the Claude harness: the owner's plan login lives in the launcher's claude-login folder, which
-// only the claude box mounts. A session box running the claude harness, and a model check, see their sandbox token and nothing of
-// the login, the launcher's key or a vendor key in the launcher's environment: not in their environment, not in any mount. The harness's calls go to the kernel with that token.
-test("a claude-harness session and a model check hold no credential but their own sandbox token", async () => {
+// [R:core.box-no-credentials]: the owner's plan login lives in the launcher's claude-login folder, which only the claude box (and a
+// run on the plan, below) mounts. An agent run off the plan, and a model check, see their sandbox token and nothing of the login, the
+// launcher's key or a vendor key in the launcher's environment: not in their environment, not in any mount. A Claude Code call (as
+// harness-claude.ts makes one) goes to the kernel with that token.
+test("an agent run and a model check hold no credential but their own sandbox token", async () => {
   const canary = `plan-login-canary-${RUN}`;
   const login = join(state, "claude-login");
   mkdirSync(login, { recursive: true, mode: 0o700 });
@@ -322,7 +325,7 @@ test("a claude-harness session and a model check hold no credential but their ow
   const before = kernel.seen.length;
   const run = session(id, "env;messages;sleep=60");
   if (run.spec.kind !== "session") throw new Error("not a session");
-  await put(id, { ...run, spec: { ...run.spec, sessionJson: { ...run.spec.sessionJson, harness: "claude", kernelUrl: loadConfig(env()).boxUrl } } });
+  await put(id, { ...run, spec: { ...run.spec, sessionJson: { ...run.spec.sessionJson, kernelUrl: loadConfig(env()).boxUrl } } });
   await until("the session's messages call", async () => (await file(id, "messages.json")).status === 200 || undefined, 60_000);
   clean(await (await file(id, "env.json")).json(), id);
   mounts(id, { "/etc/resolv.conf": resolv, "/aidenhq-out": outDir(state, id, 1), "/aidenhq-in": inDir(state, id), "/aidenhq-cache": `${VOLUME}${PKG_CACHE_VOLUME}` });
@@ -344,10 +347,10 @@ test("a claude-harness session and a model check hold no credential but their ow
   rmSync(join(login, ".credentials.json"));
 }, 180_000);
 
-// [R:core.box-no-credentials]'s one exception: a session on the owner's Claude plan mounts the claude box's login folder at
+// [R:core.box-no-credentials]'s one exception: a run on the owner's Claude plan mounts the claude box's login folder at
 // /claude-login, read-write, so the unmodified CLI refreshes the login where the claude box keeps it. Only such a session, and
-// only once someone has signed in (the test above: a session without a plan mounts nothing of it).
-test("a plan session mounts the plan login read-write, and none is mounted before a sign-in", async () => {
+// only once someone has signed in (the test above: a run without a plan mounts nothing of it).
+test("a plan run mounts the plan login read-write, and none is mounted before a sign-in", async () => {
   const login = join(state, "claude-login");
   mkdirSync(login, { recursive: true, mode: 0o700 });
   rmSync(join(login, ".credentials.json"), { force: true });
@@ -372,7 +375,7 @@ test("a plan session mounts the plan login read-write, and none is mounted befor
 
 test("files never escape the run folder", async () => {
   const id = `${RUN}f`;
-  // A result.json that is a link to a valid result on the host is no result, and no checkpoint or progress is read through a link.
+  // A result.json that is a link to a valid result on the host is no result, and no progress is read through a link.
   const hostResult = join(state, "host-result.json");
   writeFileSync(hostResult, JSON.stringify({ exit: "done" }));
   await put(id, session(id, `progress;symlink;linkresult=${hostResult}`));
@@ -394,30 +397,6 @@ test("files never escape the run folder", async () => {
     const status = await new Promise<number>((resolve) => http.get({ host: "127.0.0.1", port: controlPort, path: `/runs/${id}/files/${path}`, headers: { authorization: `Bearer ${KEY}` } }, (r) => (r.resume(), resolve(r.statusCode ?? 0))));
     expect(status).toBe(404);
   }
-});
-
-test("a relaunch resumes the checkpoint of its own earlier generation, and no result carries over", async () => {
-  const id = `${RUN}r`;
-  await put(id, session(id, "checkpoint;result"));
-  await exited(id);
-  await put(id, session(id, "resumed;sleep=30", 2, { sandbox: id, checkpoint: 1 }));
-  await until("the resumed manifest", async () => (await file(id, "resumed.json")).status === 200 || undefined);
-  expect(await (await file(id, "resumed.json")).json()).toMatchObject({ n: 1 });
-  // Generation 2 starts with none of generation 1's files.
-  expect(await view(id)).toMatchObject({ gen: 2, hasResult: false });
-  expect((await resultOf(id)).checkpoint).toBeNull();
-  const none = await put(id, session(id, "result", 3, { sandbox: id, checkpoint: 9 }));
-  expect(none.status).toBe(409);
-});
-
-test("a ttyd credential comes from term.json and the control key never reaches the box", async () => {
-  const id = `${RUN}t`;
-  await put(id, session(id, "term;sleep=30"));
-  await until("term.json", async () => (await file(id, "term.json")).status === 200 || undefined);
-  // The Docker VM's boxes are not routable from this host.
-  if (!linux) return;
-  const r = await api(`/runs/${id}/term/`);
-  expect([r.status, await r.text()]).toEqual([200, "terminal"]);
 });
 
 test("the launcher refuses a network that is not the one computer-net.sh makes, and a kernel address with a path", async () => {
@@ -476,11 +455,15 @@ test("a check writes its verdict", async () => {
 
 test("removing a run stops its staging job: nothing is published and no temp folder is left", async () => {
   const id = `${RUN}s`;
-  const build = PutRun.parse({ gen: 1, spec: { kind: "build", builder: "unused", tag: `t-${RUN}`, timeoutMs: 60_000, base: IMAGE } });
-  const [base, next] = ["base", "base.next"].map((d) => join(state, "runs", id, d));
+  const ctx = mkdtempSync(join(tmpdir(), "ahq-ctx-"));
+  mkdirSync(join(ctx, "ws"));
+  expect((await api(`/runs/${id}/context`, { method: "PUT", body: tarOf(ctx) })).status).toBe(200);
+  rmSync(ctx, { recursive: true, force: true });
+  const scan = PutRun.parse({ gen: 1, spec: { kind: "check", image: IMAGE, command: ["true"], timeoutMs: 60_000, readOnly: true, images: true } });
+  const [base, next] = ["images", "images.next"].map((d) => join(state, "runs", id, d));
   writeFileSync(HOLD, "");
-  // The first launch starts staging the base and answers busy; the job stops at its `docker save`.
-  expect((await put(id, build)).status).toBe(503);
+  // The first launch starts staging the images to scan and answers busy; the job stops at its first `docker save`.
+  expect((await put(id, scan)).status).toBe(503);
   await until("the job reaches docker save", async () => existsSync(`${HOLD}.held`));
   expect((await api(`/runs/${id}?gen=1&remove=1`, { method: "DELETE" })).status).toBe(200);
   // Released after the removal, the job ends without publishing and takes its temp folder with it.
@@ -787,7 +770,7 @@ test("a canary's job reaches the gate on its own internal network and nothing el
 }, 180_000);
 
 test("the sweep removes a job long past its deadline and keeps a fresh one", async () => {
-  const box = (id: string, deadline: number) => ({ name: `aidenhq-sbx-${id}-g1`, cid: id, id, gen: 1, kind: "job", deadline, tag: null, state: "exited" as const, exitCode: 0, oom: false, restarts: 0, startedAt: null, finishedAt: null, config: null, image: null, service: null });
+  const box = (id: string, deadline: number) => ({ name: `aidenhq-sbx-${id}-g1`, cid: id, id, gen: 1, kind: "job", deadline, state: "exited" as const, exitCode: 0, oom: false, restarts: 0, startedAt: null, finishedAt: null, config: null, image: null, service: null });
   const old = `${RUN}js`, fresh = `${RUN}jf`;
   for (const id of [old, fresh]) mkdirSync(join(state, "runs", id, "in"), { recursive: true });
   await sweepJobs(dockerRuntime({ runtimeClass: "runc", state, startMs: 60_000 }), state, [box(old, Date.now() - 11 * 60_000), box(fresh, Date.now() - 60_000)], Date.now());

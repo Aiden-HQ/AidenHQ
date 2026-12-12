@@ -23,7 +23,7 @@ import { installSourceReplayTools, sourceReplayOps, SOURCE_REPLAY } from "./sour
 import { zoneOr } from "../schedule/index.ts";
 import { isSummonReply, reactions, reactTarget, settleSummon, spawnSettle, startRouter, summonReplyTo } from "../conversation/index.ts";
 import { applySchema, recordConnection, accountsHandler, connectAccount, disconnectAccount, owe, oweAccountTx, drainPasses, dueNow, pausePasses, wake, spawnAccountsSync, mountWebhooks, push, reconcileAll, reconcileScopes, replay, replayEnvelopes, resync, scopesRowsGone, sourceReader, sourcesRetention, warehouseReader, startListeners, type LoadedSource, type SourceCalls, type SourceNeeds, type SourcesDeps, type Listeners, type SignedIn, type SourceWebhook, type Vault, type Via , type Summon } from "../sources/index.ts";
-import type { AgentCalls, AgentInbox, AgentRuns, CodeSession, GatewayDeps, GitCache } from "../sandbox/index.ts";
+import type { AgentCalls, AgentInbox, AgentRuns, GatewayDeps, GitCache } from "../sandbox/index.ts";
 import { migrate, openStore, workspaces, type Store, type Tx } from "../store/index.ts";
 import { appEffectKey, createWrites, DEFAULT_SIGNATURE, type Executor, type ReviewHook, type SendGate, type ToolPorts, type Writes } from "../writes/index.ts";
 import { attemptHandler, boxAttempt, incidentPort, resumeCapped, startConsumer, startDeliveryHealth, startScheduler, taskWaits, type AttemptBody, type IncidentPort, type AttemptCtx, type ConsumerPorts, type WorkDeps } from "../work/index.ts";
@@ -186,7 +186,7 @@ export async function startCore(
   subscriptions: SubscriptionsApi;
   /** What the instance's main holds for each named local module beyond its running pin (the kernel's minute drift check). */
   pinDrift?: (ws: WorkspaceId, names: string[]) => Promise<Map<string, { from: string | null; files: string[]; removed: boolean }> | undefined>;
-  sandbox?: { code: CodeSession; stop: CodePart["stopSandbox"]; pass(): Promise<void>; wake(): void; retain(): Promise<void>; checks: Checks; prebuild(): Promise<void> };
+  sandbox?: { stop: CodePart["stopSandbox"]; pass(): Promise<void>; wake(): void; retain(): Promise<void>; checks: Checks };
   pass(): Promise<void>;
   pause(): void;
   close(): Promise<void>;
@@ -343,10 +343,6 @@ export async function startCore(
     sb.kit.bindCheckFns(host, { store, ws: host.registry.ws, checks, codeHost: sb.codeHost, listed: sb.scope.listed, ...(git ? { git } : {}) });
     if (sb.localRepos) sb.kit.bindLocalRepoFns(host, { store, ws: host.registry.ws, changes: sb.kit.localChanges(sb.localRepos), checks, scope: sb.publish ? { ...sb.publish, holderTools, agentsOrgs: sb.scope.agentsOrgs } : undefined });
   }
-  const code =
-    sb && git && launcher
-      ? sb.kit.codeSession({ store, codeHost: sb.codeHost, git, listed: sb.scope.listed, agentsOrgs: sb.scope.agentsOrgs, limits, launcher, boxUrl: sb.launcher.boxUrl, baseImage: sb.image, now, ...(sb.harness ? { harness: sb.harness } : {}), ...(deps.trueUp ? { trueUp: deps.trueUp } : {}) })
-      : undefined;
   // An agent's run as a Codex turn in its computer (ADR 0024), wherever the core runs a launcher.
   // An Engineer's run brings the repos its task names that sessions may reach (the instance repo too); every other run only the listed ones.
   const namedFacts = sb ? { codeHost: sb.codeHost, agentsOrgs: sb.scope.agentsOrgs, holderTools, securityPrs: publish?.securityPrs ?? (() => undefined) } : undefined;
@@ -363,8 +359,8 @@ export async function startCore(
   // The `core` connection (settings changes) beside the module host's tools and the vendor executor.
   const hostTools = deps.tools ?? host?.tools;
   const push =
-    sb?.publish && git && launcher
-      ? sb.kit.codePush({ store, git, codeHost: sb.codeHost, launcher, facts: sb.facts ?? (host ? sb.kit.moduleFacts(host, sb.codeHost, sb.kit.shipMarkersFor(store, host.registry.ws)) : sb.kit.openPrFacts(sb.codeHost)), scope: { listed: sb.scope.listed, agentsOrgs: sb.scope.agentsOrgs, ...sb.publish, ...(publish ? { securityPrs: publish.securityPrs } : {}), holderTools }, ...(host && deps.modules ? { pin: pinLocal(store, host, settings, deps.modules.ws, sb.publish.instanceRepo, (repo) => sb.codeHost.remote(repo)) } : {}), ...(appCodeApi && appTickets ? { app: { pulls: sb.kit.githubPulls({ codeHost: sb.codeHost }), starter: appCodeApi.starter, tickets: appTickets, published: host ? sb.kit.publicationRecorder(host) : async () => undefined } } : {}) })
+    sb?.publish && git
+      ? sb.kit.codePush({ store, git, codeHost: sb.codeHost, facts: sb.facts ?? (host ? sb.kit.moduleFacts(host, sb.codeHost, sb.kit.shipMarkersFor(store, host.registry.ws)) : sb.kit.openPrFacts(sb.codeHost)), scope: { listed: sb.scope.listed, agentsOrgs: sb.scope.agentsOrgs, ...sb.publish, ...(publish ? { securityPrs: publish.securityPrs } : {}), holderTools }, ...(host && deps.modules ? { pin: pinLocal(store, host, settings, deps.modules.ws, sb.publish.instanceRepo, (repo) => sb.codeHost.remote(repo)) } : {}), ...(appCodeApi && appTickets ? { app: { pulls: sb.kit.githubPulls({ codeHost: sb.codeHost }), starter: appCodeApi.starter, tickets: appTickets, published: host ? sb.kit.publicationRecorder(host) : async () => undefined } } : {}) })
       : undefined;
   const noCode = { kind: "refused" as const, code: "not_wired", why: "pushes need the computers launcher and the install's publish settings" };
   const attests = host ? host.registry.attests : (deps.attests ?? (() => false));
@@ -639,11 +635,6 @@ export async function startCore(
       : undefined;
   // The self-hosted CI runners, behind the same reopen gate: a held core never registers runners beside legacy's.
   const runners = host && launcher && sb ? sb.kit.startCiRunners({ store, host, ws: host.registry.ws, incidents, view, launcher, whenOpen: () => opened, productRepo: () => sb.publish?.productRepo?.() ?? undefined, ...(sb.githubApi ? { api: sb.githubApi } : {}) }) : undefined;
-  // Repo images on their schedule, behind the same reopen gate; the computer image is every repo image's base.
-  const prebuilder =
-    sb && launcher && git
-      ? sb.kit.startPrebuilder(store, { launcher, git, baseImage: sb.image, listed: sb.scope.listed, now, whenOpen: () => opened }, { everyMs: sb.prebuildEveryMs ?? 30 * 60_000 })
-      : undefined;
   if (host) await syncSubscribers(store, host.registry.ws, host);
   // Each source connection's accounts against its sign-ins (a sign-in saved or removed while no source ran), as retried runs.
   const queueAccountSync = async (sources: LoadedSource[], tag: string) => {
@@ -830,8 +821,6 @@ export async function startCore(
       ...(host ? { scopeNeed: sb.kit.scopeNeed(store, host.registry.ws) } : {}),
       ...(sb.scope.clone ? { clone: sb.scope.clone } : {}),
       ...(sb.publish ? { instanceRepo: sb.publish.instanceRepo } : {}),
-      tools: sb.kit.readTools(store, tools, limits),
-      render: sb.kit.resultText,
       gateway,
       // A box's container ended: the sandbox reconciler looks, and a runner's slot starts its next runner.
       wake: () => {
@@ -871,15 +860,13 @@ export async function startCore(
     ...(deps.updates ? { updates: deps.updates } : {}),
     ...(sd && listeners ? { sources: sourcesApi(sd, listeners, started.engine) } : {}),
     ...(http ? { http } : {}),
-    ...(code && reconciler && sb
+    ...(reconciler && sb
       ? {
           sandbox: {
-            code,
             stop: sb.kit.stopSandbox,
             pass: reconciler.pass,
             wake: reconciler.wake,
             retain: reconciler.retain,
-            prebuild: async () => await prebuilder?.pass(),
             checks: checks ?? { run: (b) => sb.kit.runCheck(store, b, { now: now(), limits }), result: sb.kit.checkResult, verify: (receipt, binding) => sb.kit.verifyReceipt(deps.secret("receipt_secret"), receipt, binding), kept: async () => undefined },
           },
         }
@@ -936,7 +923,6 @@ export async function startCore(
       await stage("listeners", () => listeners?.stop());
       await stage("board", () => board?.close());
       await stage("search", () => indexer?.close());
-      await stage("prebuilder", () => prebuilder?.close());
       await stage("reconciler", () => reconciler?.close());
       await stage("runners", () => runners?.close());
       await stage("host apply", () => writers?.hostApply.close());

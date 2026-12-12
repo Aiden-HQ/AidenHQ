@@ -1,19 +1,17 @@
 // Image builds on Kubernetes go to the platform's build broker (aidenhq-provisioner): the host shows its projected
 // ServiceAccount token (audience aidenhq-builds), uploads the context as a gzip tar, submits it with the same Dockerfile, target
 // and build-arg options a server's build takes, and reads the pushed image back (`<repo>/<tenant>/<service>@sha256:…`). A lost
-// answer is simply asked again: a second identical build only costs its minutes. Two users: app images (the launcher's
-// /app-builds, `kubeAppBuilds`) and the `build` kind's repo images (`kubeRepoBuilds`), each keeping a small record beside its
-// context so a host restart picks a running build up again.
+// answer is simply asked again: a second identical build only costs its minutes. Its user is app images (the launcher's
+// /app-builds, `kubeAppBuilds`), keeping a small record beside each context so a host restart picks a running build up again.
 import { spawn } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 import { securityRefresh } from "../../launcher/appbuild.ts";
-import { BuildId, containerName, type AppBuildOptions, type AppBuildView } from "../../launcher/protocol.ts";
-import type { AppBuilder, Box } from "../../launcher/runtime.ts";
+import { BuildId, type AppBuildOptions, type AppBuildView } from "../../launcher/protocol.ts";
+import type { AppBuilder } from "../../launcher/runtime.ts";
 import { dnsLabel } from "./names.ts";
-import { boxImage } from "./pods.ts";
 import { errText, log as kernelLog } from "../kinds/index.ts";
 
 /** Where the chart projects the host's build token (audience aidenhq-builds); the kubelet rotates it, so it is read per call. */
@@ -171,89 +169,5 @@ export function kubeAppBuilds(o: { state: string; broker: Broker; held?: () => P
     // The images live in the platform's registry, which the platform keeps.
     prune: async () => [],
     settled: () => Promise.all([...running.values()].map((r) => r.done)),
-  };
-}
-
-/** The `build` kind (a repo image on the computer image) through the broker. Each run's record is its box. */
-export function kubeRepoBuilds(o: { state: string; broker: Broker; registry: string; now?: () => number; pollMs?: number }) {
-  const now = o.now ?? Date.now;
-  const root = join(o.state, "broker-builds");
-  mkdirSync(root, { recursive: true, mode: 0o700 });
-  const Rec = z.object({ name: z.string(), id: z.string(), gen: z.number(), tag: z.string(), base: z.string().optional(), build: z.string().optional(), image: z.string().optional(), exitCode: z.number().nullable().optional(), log: z.string().default(""), startedAt: z.string(), finishedAt: z.string().optional(), context: z.string() });
-  type R = z.infer<typeof Rec>;
-  const file = (name: string) => join(root, `${dnsLabel(name)}.json`);
-  const read = (name: string): R | undefined => {
-    try {
-      return Rec.parse(JSON.parse(readFileSync(file(name), "utf8")));
-    } catch {
-      return undefined;
-    }
-  };
-  const save = (r: R) => writeFileSync(file(r.name), JSON.stringify(r));
-  const tracking = new Set<string>();
-
-  function track(r: R) {
-    if (tracking.has(r.name)) return;
-    tracking.add(r.name);
-    void (async () => {
-      let build = r.build;
-      if (!build) {
-        // The kernel's Dockerfile starts `FROM base` (a server gives it the computer image as a named context): here the base is
-        // named outright, as the registry holds it.
-        const ctx = mkdtempSync(join(tmpdir(), "ahq-bld-"));
-        try {
-          cpSync(r.context, ctx, { recursive: true });
-          const df = join(ctx, "Dockerfile");
-          if (r.base) writeFileSync(df, readFileSync(df, "utf8").replace(/^FROM base\b/m, `FROM ${boxImage(r.base, o.registry)}`));
-          build = await o.broker.submit(ctx, `repo-${dnsLabel(r.tag.split("/").pop()?.split(":")[0] ?? "image").slice(0, 40)}`, { args: {} }, now());
-        } finally {
-          rmSync(ctx, { recursive: true, force: true });
-        }
-        // A run removed meanwhile stays removed.
-        const live = read(r.name);
-        if (!live) return;
-        save({ ...live, build });
-      }
-      const out = outcome(await finish(o.broker, build, o.pollMs ?? 5000));
-      const cur = read(r.name);
-      if (cur) save({ ...cur, build, exitCode: "image" in out ? 0 : 1, ...("image" in out ? { image: out.image } : { log: out.log }), finishedAt: new Date(now()).toISOString() });
-    })()
-      // A build that never ran (the broker unreachable or refusing) is no verdict on the repo's setup: its run is gone, so the
-      // reconciler starts it again rather than marking the cache key failed.
-      .catch((e: unknown) => {
-        kernelLog("error", "host", `repo build ${r.name} could not run:`, errText(e));
-        rmSync(file(r.name), { force: true });
-      })
-      .finally(() => tracking.delete(r.name));
-  }
-
-  const boxOf = (r: R): Box => ({
-    name: r.name, cid: `build-${r.name}`, id: r.id, gen: r.gen, kind: "build", deadline: null,
-    // The tag is the pushed image once the build succeeded (the run's result names it).
-    tag: r.image ?? null, config: null, image: null, service: null,
-    state: r.exitCode === undefined ? "running" : "exited", exitCode: r.exitCode ?? null, oom: false, restarts: 0, startedAt: r.startedAt, finishedAt: r.finishedAt ?? null,
-  });
-
-  return {
-    async start(id: string, gen: number, x: { context: string; tag: string; base?: string }) {
-      const r: R = { name: containerName(id, gen), id, gen, tag: x.tag, ...(x.base ? { base: x.base } : {}), log: "", startedAt: new Date(now()).toISOString(), context: x.context };
-      save(r);
-      track(r);
-    },
-    /** Every build as a box; a build a restarted host left running is picked up again. */
-    boxes(sandbox?: string): Box[] {
-      const list = readdirSync(root).filter((f) => f.endsWith(".json")).flatMap((f) => {
-        try {
-          return [Rec.parse(JSON.parse(readFileSync(join(root, f), "utf8")))];
-        } catch {
-          return [];
-        }
-      });
-      for (const r of list) if (r.exitCode === undefined) track(r);
-      return list.filter((r) => !sandbox || r.id === sandbox).map(boxOf);
-    },
-    has: (name: string) => existsSync(file(name)),
-    log: (name: string) => read(name)?.log ?? "",
-    remove: (name: string) => rmSync(file(name), { force: true }),
   };
 }
