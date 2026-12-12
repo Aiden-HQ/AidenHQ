@@ -18,10 +18,10 @@ export const Config = z.strictObject({
   auto_update: z.unknown(),
   timezone: z.unknown(),
   exposure: z.unknown(),
+  // Sent by the previous release's kernel (the retired tunnel's domain and app hostnames): accepted and ignored, so a push from a kernel the updater is ahead of is not refused.
   domain: z.unknown().optional(),
+  app_hosts: z.unknown().optional(),
   app_front: z.unknown().optional(),
-  // Every hostname an app or My apps is shared at (the tunnel routes each, whatever its zone).
-  app_hosts: z.array(z.string()).optional(),
   deadman_url: z.unknown().optional(),
   foreign_enabled: z.array(z.string().regex(/^[a-z][a-z0-9-]{0,40}$/)),
   foreign_env: z.record(z.string(), z.record(z.string(), z.string())).optional(),

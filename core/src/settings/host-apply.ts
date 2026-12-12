@@ -16,8 +16,6 @@ export type UpdaterClient = { config(body: HostConfig): Promise<HostResult>; sta
 const Pending = z.object({ workspace_id: WorkspaceId, id: z.string(), seq: z.coerce.number(), by: Actor, authority: Authority, via: z.string(), undoes: z.string().nullable() });
 // One driver pushes at a time across every kernel process sharing the database.
 const HOST_LOCK = 7_204_118_005;
-// A name a tunnel can route (the updater's check): lower-case labels of 1 to 63 characters. A shared name that isn't one is never pushed.
-const DNS_NAME = /^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
 const On = z.object({ on: z.boolean() }).catch({ on: false });
 const ChangeRow = z.object({ subject_key: z.string(), subject: Subject, after: z.unknown(), rev: z.number() });
 type Pending = z.infer<typeof Pending>;
@@ -32,10 +30,10 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
   let closed = false;
   // The updater has been told the current state once since this kernel started.
   let started = false;
-  // What the host state that follows no settings revision (app hostnames, the foreign modules and their derived values) was when the updater last took
+  // What the host state that follows no settings revision (the foreign modules and their derived values) was when the updater last took
   // it (null: not yet since this kernel started, so the startup push carries it).
   let lastSent: string | null = null;
-  const signature = (b: HostConfig) => JSON.stringify([b.app_hosts ?? [], b.foreign_enabled, b.foreign_env, b.module_services, b.module_door, b.foreign_hold]);
+  const signature = (b: HostConfig) => JSON.stringify([b.foreign_enabled, b.foreign_env, b.module_services, b.module_door, b.foreign_hold]);
 
   const changesOf = async (tx: Tx, ws: WorkspaceId, id: string) =>
     (await tx.query("select subject_key, subject, after, rev from core.revision_changes where workspace_id = $1 and revision_id = $2", [ws, id])).rows.map((r) => ChangeRow.parse(r)).filter((c) => hostSubject(c.subject, ws, ports));
@@ -119,23 +117,11 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
       }
     }
     const moduleDoor = Boolean(await doorService(tx, ws, (k) => doorValues.get(k) ?? "", foreign));
-    // Every hostname an enabled app (or My apps) is shared at, but never the Board's own: the tunnel routes each, whatever its zone.
-    const mine = z.object({ host: z.string() }).safeParse(out.my_apps);
-    const hosts = await tx.query(
-      `select x.host from core.app_access x join core.apps a on a.workspace_id = x.workspace_id and a.name = x.app
-         join core.modules m on m.workspace_id = a.workspace_id and m.name = a.module and m.state = 'loaded' and m.enabled
-        where x.workspace_id = $1 and a.enabled and x.host is not null`,
-      [ws],
-    );
-    const board = new Set(typeof out.domain === "string" ? [`board.${out.domain}`] : []);
-    const appHosts = [...new Set([...hosts.rows.map((r) => String(r.host)), ...(mine.success ? [mine.data.host] : [])])].filter((h) => !board.has(h) && DNS_NAME.test(h)).sort();
-    // Pull request previews answer at pr-<n>.<host> of each shared app (apps/app-previews.ts): one wildcard rule per app.
-    const previews = out.app_previews === true ? hosts.rows.map((r) => String(r.host)).filter((h) => DNS_NAME.test(h)).map((h) => `*.${h}`).sort() : [];
     // An enabled module the registry doesn't hold (loading, or refused) is unknown, not off: the updater keeps what it runs of it.
     const loaded = new Set(ports.modules(ws).map((m) => m.name));
     const hold = (await tx.query("select name from core.modules where workspace_id = $1 and enabled and digest <> $2 order by name", [ws, KERNEL_DIGEST])).rows.map((r) => String(r.name)).filter((n) => !loaded.has(n));
     const opt = (k: string) => (out[k] === null || out[k] === undefined ? {} : { [k]: out[k] });
-    return HostConfig.parse({ revision: r.id, auto_update: out.auto_update ?? null, timezone: out.timezone ?? null, exposure: out.exposure ?? null, ...opt("domain"), ...opt("app_front"), app_hosts: [...appHosts, ...previews], ...opt("deadman_url"), foreign_enabled: foreign, module_door: moduleDoor, foreign_env: foreignEnv, module_services: services, foreign_hold: hold });
+    return HostConfig.parse({ revision: r.id, auto_update: out.auto_update ?? null, timezone: out.timezone ?? null, exposure: out.exposure === "cloudflare" ? null : (out.exposure ?? null), ...opt("app_front"), ...opt("deadman_url"), foreign_enabled: foreign, module_door: moduleDoor, foreign_env: foreignEnv, module_services: services, foreign_hold: hold });
   }
 
   // What the host last ran for a subject: its latest change applied before r, else its value before the first change.
@@ -201,8 +187,8 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
 
   // With nothing pending, the current host state goes to the updater as it stands; it changes nothing that is the same.
   // The first push after a start (the startup push) is unconditional: it places an adapter enabled by default, or by an import that
-  // changed no setting, after a cutover or an updater reinstall. Later pushes follow what is not a settings revision: an app shared
-  // at another hostname (a change of the tunnel's routes) or a connection coming or going (which services run), sent only when it differs.
+  // changed no setting, after a cutover or an updater reinstall. Later pushes follow what is not a settings revision: a connection coming
+  // or going (which services run), sent only when it differs.
   async function pushHostState(): Promise<void> {
     const startup = !started;
     if (!updater || (startup ? o.startup === false : lastSent === null)) return;

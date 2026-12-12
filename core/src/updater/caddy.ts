@@ -1,8 +1,8 @@
-// The Caddyfile and cloudflared config for each exposure mode (plan p7 Task 4), and the checks nothing a name or an address carries
+// The Caddyfile for each exposure mode (plan p7 Task 4), and the checks nothing a name or an address carries
 // passes without. A leaf both the host's render and the exposure switch use.
 import { isIPv4 } from "node:net";
 import { APPS_NODE_MAX, DOOR_PORT, appOriginOf, appSitePort, originOf, redirectPorts, type AppPort, type Exposure, type Front } from "./compose.ts";
-import { TRUSTED_WEB, appOwns, type TrustedWeb } from "./trusted-web.ts";
+import type { TrustedWeb } from "./trusted-web.ts";
 
 const dashes = (ip: string) => ip.replaceAll(".", "-");
 /** The name a vendor that refuses an IP as its redirect host returns to: `0-signin.<ip-dashes>.sslip.io`. */
@@ -10,13 +10,10 @@ export const signinHost = (ip: string) => `0-signin.${dashes(ip)}.sslip.io`;
 export const KERNEL = "kernel:3000";
 // The apps gate is its own official container: app and door hosts, the loopback 3130 and the certificate question go to it.
 export const GATE = "gate:3130";
-const CLOUDFLARE_PORT = 8080;
 
 // A DNS name: dot-separated labels of 1 to 63 letters, digits and inner hyphens, 253 characters at most.
 const isHostname = (h: string) => h.length <= 253 && h.split(".").every((l) => /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(l));
 const HOST = { test: isHostname };
-// An app hostname the tunnel routes: a DNS name, or `*.<name>` for a shared app's pull request previews (one label under it).
-const APP_HOST = { test: (h: string) => isHostname(h.startsWith("*.") ? h.slice(2) : h) };
 const bad = (what: string, v: string) => new Error(`${what} ${JSON.stringify(v)} is not valid`);
 
 /** The reason an address is not a public unicast IPv4 (private, carrier-grade NAT, loopback, multicast), or null. */
@@ -104,8 +101,6 @@ export function checked(e: Exposure): Exposure {
     if (!isIPv4(e.ip)) throw bad("tailnet address", e.ip);
   }
   if (e.mode === "local" && e.lan && !isIPv4(e.ip)) throw bad("LAN address", e.ip);
-  if (e.mode === "cloudflare" && !HOST.test(e.domain)) throw bad("domain", e.domain);
-  if (e.mode === "cloudflare") for (const h of [...(e.hosts ?? []), ...(e.apps ?? [])]) if (!APP_HOST.test(h) || h !== h.toLowerCase()) throw bad("app hostname", h);
   return e;
 }
 
@@ -178,7 +173,7 @@ const GLOBAL = `{
 		header_up X-Forwarded-Proto {scheme}
 	}
 }
-# From outside (a public name, the tailnet, the tunnel) the probe header is dropped; the loopback sites keep it, for the updater.
+# From outside (a public name, the tailnet) the probe header is dropped; the loopback sites keep it, for the updater.
 (outside) {
 	import compress
 	reverse_proxy ${KERNEL} {
@@ -299,7 +294,7 @@ ${tls}	@task path_regexp task ^/[A-Za-z0-9_-]+/issues/([A-Za-z0-9]+-[0-9]+)/?$
 /** The Caddyfile for one mode. Every site forwards to the one kernel listener with the Host header kept. */
 export function renderCaddy(e: Exposure, door = false, web: TrustedWeb[] = []): string {
   checked(e);
-  // Each trusted service: an https site on the board's host in public and tailscale, the tunnel's own name in cloudflare, none in local.
+  // Each trusted service: an https site on the board's host in public and tailscale, none in local.
   const site = (t: TrustedWeb, host: string, tls = "") => `# ${t.module}'s own web service, which signs people in itself (never an app behind the gate).
 ${host} {
 ${tls}	reverse_proxy ${t.upstream} {
@@ -363,33 +358,6 @@ https://${e.name}:${DOOR_PORT} {
 	import response
 }
 ` : ""}${redirectPorts(e).map((p) => redirectSite(p === 443 ? e.name : `${e.name}:${p}`, originOf(e))).join("")}${web.map((t) => site(t, `https://${e.name}:${t.port}`)).join("")}${(e.apps ?? []).map((a, i) => appsNodeRedirect(a, i, appOriginOf(e))).join("")}`;
-    case "cloudflare":
-      // The tunnel reaches Caddy over the compose network: no inbound port, and the Host the visitor used is what the upstream sees.
-      // The board and sign-in names go to the kernel; apps, doors and every other name under the domain go to the gate.
-      return `${HEAD}${off(GLOBAL)}${LOOPBACK}http://:${CLOUDFLARE_PORT} {
-	@kernel host board.${e.domain} signin.${e.domain}
-	handle @kernel {
-		import outside
-	}
-${(e.apps === undefined ? [] : web.filter((t) => !appOwns(t, e.domain, e.apps))).map((t) => `	@${t.module} host ${t.label}.${e.domain}
-	handle @${t.module} {
-		reverse_proxy ${t.upstream} {
-			import trusted
-		}
-	}
-`).join("")}	handle {
-		import gate_outside
-	}
-	# Only the board's own names get the reconnect page: the apps' and services' failures stay theirs.
-	handle_errors 502 503 504 {
-		@boardhost host board.${e.domain} signin.${e.domain}
-		handle @boardhost {
-			import down_reply
-		}
-	}
-	import response
-}
-`;
   }
 }
 
@@ -408,30 +376,4 @@ export function renderFrontCaddy(f: Front): string {
 	}
 }
 `;
-}
-
-/** The hostnames that need a rule of their own: not the domain's fixed names, nor any name the one-label wildcard already covers. */
-export function tunnelHosts(domain: string, hosts: string[]): string[] {
-  const fixed = new Set([...["board", "signin", "apps", "door", ...TRUSTED_WEB.map((t) => t.label)].map((n) => `${n}.${domain}`), `*.${domain}`]);
-  const covered = (h: string) => h.endsWith(`.${domain}`) && !h.slice(0, -domain.length - 1).includes(".");
-  return [...new Set(hosts)].filter((h) => !fixed.has(h) && !covered(h)).sort();
-}
-
-/** cloudflared's config for a domain: every public name goes to Caddy. The tunnel id comes from the credentials the owner linked. */
-export function renderCloudflared(domain: string, tunnelId: string, hosts: string[] = []): string {
-  if (!HOST.test(domain)) throw bad("domain", domain);
-  for (const h of hosts) if (!APP_HOST.test(h) || h !== h.toLowerCase()) throw bad("app hostname", h);
-  if (!/^[0-9a-f-]{36}$/.test(tunnelId)) throw bad("tunnel id", tunnelId);
-  const rule = (hostname: string) => `  - hostname: ${hostname}\n    service: http://caddy:${CLOUDFLARE_PORT}\n`;
-  return [
-    `tunnel: ${tunnelId}`,
-    "credentials-file: /etc/cloudflared/credentials.json",
-    "ingress:",
-    ...["board", "signin", "apps", "door"].map((n) => rule(`${n}.${domain}`).trimEnd()),
-    // Every app and My apps hostname, whatever its zone (as legacy's compile routed each exact name): the gate's own 404 answers an unknown one.
-    ...tunnelHosts(domain, hosts).map((h) => rule(h.startsWith("*.") ? `"${h}"` : h).trimEnd()),
-    rule(`"*.${domain}"`).trimEnd(),
-    "  - service: http_status:404",
-    "",
-  ].join("\n");
 }

@@ -8,7 +8,6 @@ import { lockAppRole, type Store } from "../store/index.ts";
 import { AppAccess, AppNameParam } from "./contract.ts";
 import { logRole, setRole } from "../modhost/index.ts";
 import { on, type AnyRoute } from "./route.ts";
-import { TRUSTED_WEB } from "../updater/index.ts";
 
 type AppAccessDeps = { store: Store; origin(): string };
 
@@ -40,12 +39,6 @@ export function appAccessRoutes(d: AppAccessDeps): AnyRoute[] {
       return "";
     }
   };
-  // The domain the Board is reached under (`board.<domain>` in cloudflare): where a module's own web service has its name.
-  const domain = () => {
-    const b = board();
-    return b.startsWith("board.") ? b.slice("board.".length) : "";
-  };
-
   const list = on("GET /api/app-access", async (ctx) => {
     const bad = await owner(ctx.ws, ctx.user);
     if (bad) return bad;
@@ -67,20 +60,8 @@ export function appAccessRoutes(d: AppAccessDeps): AnyRoute[] {
     const name = await app(ctx.ws, ctx.params.app ?? "");
     if (typeof name !== "string") return name;
     const { host, aud, default_role: role } = ctx.input;
-    // The address this app already has: keeping it is not a new assignment (a module's name it holds stays the app's).
-    const kept = String((await pool.query("select host from core.app_access where workspace_id = $1 and app = $2", [ctx.ws, name])).rows[0]?.host ?? "") || null;
     if (host && host === board()) return refuse("host_taken", "that is the Board's own address");
     if (host && /^pr-\d+\./.test(host)) return refuse("host_taken", "pr-<n>.<host> addresses are pull request previews': pick another");
-    // A module's own web service (monitoring's Grafana) is reached at its own name, as the Board is: while the module is on,
-    // an app cannot be shared there. An app already there keeps it, because the updater never takes an app's name.
-    const under = domain();
-    if (host && under) {
-      for (const t of TRUSTED_WEB) {
-        if (host !== `${t.label}.${under}` || host === kept) continue;
-        const { rows } = await pool.query("select 1 from core.modules where workspace_id = $1 and name = $2 and enabled", [ctx.ws, t.module]);
-        if (rows[0]) return refuse("host_taken", `that is the ${t.module} module's own address`);
-      }
-    }
     const shared = [host !== undefined ? `host ${host ?? "none"}` : "", aud !== undefined ? `audience ${aud ?? "none"}` : "", role !== undefined ? `default role ${role}` : ""].filter(Boolean).join(" · ");
     const by = role === undefined ? "" : await emailOf(ctx.ws, user);
     try {
@@ -107,8 +88,6 @@ export function appAccessRoutes(d: AppAccessDeps): AnyRoute[] {
       if (typeof err === "object" && err !== null && "code" in err && err.code === "23505") return refuse("host_taken", "another app is shared at that address");
       throw err;
     }
-    // The tunnel routes every app hostname: the host apply is told to look again.
-    if (host !== undefined) await pool.query("select pg_notify('core_settings', $1)", [ctx.ws]);
     return read(ctx.ws, name);
   });
 

@@ -310,12 +310,14 @@ test("every unit a legacy installer or setup leaves on a host is known: the cuto
 
 describe("carrying legacy's exposure", () => {
   const local: Exposure = { mode: "local", lan: false };
+  // The core no longer has a cloudflare exposure; the cutover (deleted with its tests) still names legacy's.
+  const cloud = (domain: string) => ({ mode: "cloudflare", domain }) as unknown as Exposure;
   const deps = (o: { mode: string | null; domain?: string | null; current?: Exposure; resolve?: (mode: string, domain?: string) => Promise<Exposure>; switch?: (previous: Exposure, next: Exposure) => Promise<Switch> }) => ({
     mode: o.mode,
     current: o.current ?? local,
     addresses: async () => ({ served: [] }),
     domain: async () => o.domain ?? null,
-    resolve: o.resolve ?? (async (mode: string, domain?: string) => ({ mode: "cloudflare", domain: domain ?? "" }) as Exposure),
+    resolve: o.resolve ?? (async (mode: string, domain?: string) => cloud(domain ?? "")),
     kept: { read: () => null, write: () => undefined },
     front: null,
     retire: async () => undefined,
@@ -333,7 +335,7 @@ describe("carrying legacy's exposure", () => {
         domain: "example.test",
         resolve: async (mode, domain) => {
           calls.push(`resolve ${mode} ${domain}`);
-          return { mode: "cloudflare", domain: domain ?? "" };
+          return cloud(domain ?? "");
         },
         switch: async (previous, next) => {
           switched.push({ previous, next });
@@ -342,7 +344,7 @@ describe("carrying legacy's exposure", () => {
       }),
     );
     expect(calls).toEqual(["resolve cloudflare example.test"]);
-    expect(switched).toEqual([{ previous: local, next: { mode: "cloudflare", domain: "example.test" } }]);
+    expect(switched).toEqual([{ previous: local, next: cloud("example.test") }]);
   });
 
   test("a failed cloudflare switch names the domain its retry needs", async () => {
@@ -351,7 +353,7 @@ describe("carrying legacy's exposure", () => {
         deps({
           mode: "cloudflare",
           domain: "example.test",
-          resolve: async (mode, domain) => ({ mode: "cloudflare", domain: domain ?? "" }),
+          resolve: async (mode, domain) => cloud(domain ?? ""),
           switch: async () => ({ ok: false, hop: "certificate still issuing", restored: true }),
         }),
       ),
@@ -364,10 +366,10 @@ describe("carrying legacy's exposure", () => {
       deps({
         mode: "cloudflare",
         domain: "example.test",
-        current: { mode: "cloudflare", domain: "example.test" },
+        current: cloud("example.test"),
         resolve: async () => {
           calls.push("resolve");
-          return { mode: "cloudflare", domain: "example.test" };
+          return cloud("example.test");
         },
         switch: async () => {
           calls.push("switch");

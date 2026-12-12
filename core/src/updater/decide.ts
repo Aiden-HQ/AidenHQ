@@ -18,9 +18,8 @@ const OFFICIAL_IMAGES = "ghcr.io/aiden-hq/";
  * registry namespace. */
 // Postgres is pgvector's image (task search needs the extension); a release still pinning the stock image installs until the migration runs.
 const UPSTREAM: Record<string, string[]> = { postgres: ["docker.io/pgvector/pgvector@", "docker.io/library/postgres@"], caddy: ["docker.io/library/caddy@"], cloudflared: ["docker.io/cloudflare/cloudflared@"] };
-// cloudflared is allowed but no longer required: the cloudflare mode is retired, so a release may drop its pin (the updater refuses
-// that release while the host still runs the tunnel: `tunnelHold`).
-const UPSTREAM_PINS = Object.keys(UPSTREAM).filter((k) => k !== "cloudflared");
+// The pins every release carries. cloudflared is only an older release's (a manifest that still names it verifies; none requires it).
+const REQUIRED_PINS = ["postgres", "caddy"];
 /** The manifest format this updater reads. A higher one is read by a newer updater: self-update first. */
 export const FORMAT = 1;
 
@@ -61,7 +60,7 @@ export const CoreManifest = z
     const bad = (message: string) => ctx.addIssue({ code: "custom", message });
     if (!m.images.aidenhq?.startsWith(`${IMAGE_REPO}@`)) bad(`images.aidenhq must be ${IMAGE_REPO}@sha256:<digest>`);
     for (const [k, v] of Object.entries(m.images)) if (k !== "aidenhq" && v.startsWith(`${IMAGE_REPO}@`)) bad(`images.${k} reuses the aidenhq image`);
-    for (const k of UPSTREAM_PINS) if (!m.images[k]) bad(`images.${k} (a pinned upstream digest) is missing`);
+    for (const k of REQUIRED_PINS) if (!m.images[k]) bad(`images.${k} (a pinned upstream digest) is missing`);
     if (isDev(m.release)) {
       if (m.release !== `dev-${m.kernel.slice(0, 12)}`) bad("a dev build is named dev-<the first 12 of its kernel sha>");
       if (!m.base || m.min_from !== null) bad("a dev build names its base release and no min_from");
@@ -69,11 +68,6 @@ export const CoreManifest = z
     if (m.min_from !== null && !isDev(m.release) && compareCore(m.min_from, m.release) >= 0) bad("min_from must be a core release strictly earlier than this one");
   });
 export type CoreManifest = z.infer<typeof CoreManifest>;
-
-/** Whether a release (its manifest's `images`, parsed or not) still ships the cloudflared image. */
-export const shipsTunnel = (images: unknown): boolean => isMap(images) && typeof images.cloudflared === "string";
-/** Why a release without cloudflared is refused on a host whose exposure is (or is being switched to or from) cloudflare. */
-export const TUNNEL_HOLD = "this host still serves the board through a Cloudflare tunnel, and this release no longer carries it: switch the exposure to tailscale or public first (the Board access setting), then update";
 
 /** The first image a release names outside the official namespace that is not its key's pinned upstream repository. */
 export function untrustedImage(m: CoreManifest): string | null {

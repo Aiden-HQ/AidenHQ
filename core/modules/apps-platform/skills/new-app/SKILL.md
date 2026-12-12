@@ -58,8 +58,7 @@ publishes the port. A service with `image:` is pulled and pinned at deploy; one 
 
 **Exposure.** `expose: true` (the default) gives an app a door of its own behind the platform's sign-in, at a name of its own in
 every install: `http://<app>.localhost:3130` on a local install, `http://<app>.<address-with-dashes>.sslip.io:3130` on a LAN or
-tailnet install (the host's address there), `https://<app>.<ip-with-dashes>.sslip.io` on a public one and `https://<app>.<domain>`
-behind Cloudflare. Only the owner opens a door until the app is shared. `app_list` gives its `url` once the platform saw it open,
+tailnet install (the host's address there) and `https://<app>.<ip-with-dashes>.sslip.io` on a public one and `https://<app>.<handle>.<domain>` on a hosted one. Only the owner opens a door until the app is shared. `app_list` gives its `url` once the platform saw it open,
 else `door` says why not. `internet` is the app's outbound internet access, not its exposure; `internet: false` with a `port` is
 refused, because Docker can't publish a port from an internal network. **Shared apps** (the owner's `apps.<name>.share` in
 instance.yaml) are reached by people through the gate at `https://<share.host>` (signed in through Cloudflare Access or their

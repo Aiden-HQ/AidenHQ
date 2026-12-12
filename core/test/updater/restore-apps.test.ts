@@ -331,7 +331,7 @@ test("an update's quiesce leaves the front services running; a rollback's quiesc
   const calls: string[][] = [];
   const exec: Exec = async (argv) => {
     calls.push(argv);
-    if (argv[1] === "compose" && argv.includes("config")) return { code: 0, out: "postgres\nkernel\nlauncher\ncaddy\ncloudflared\nfront\nprimer\n", err: "" };
+    if (argv[1] === "compose" && argv.includes("config")) return { code: 0, out: "postgres\nkernel\nlauncher\ncaddy\nfront\nprimer\n", err: "" };
     return { code: 0, out: "", err: "" };
   };
   try {
@@ -341,7 +341,7 @@ test("an update's quiesce leaves the front services running; a rollback's quiesc
     expect(stops()).toEqual([["kernel"], ["launcher", "primer"]]);
     calls.length = 0;
     await h.quiesce({ all: true });
-    expect(stops()).toEqual([["kernel"], ["launcher", "caddy", "cloudflared", "front", "primer"]]);
+    expect(stops()).toEqual([["kernel"], ["launcher", "caddy", "front", "primer"]]);
   } finally {
     rmSync(data, { recursive: true, force: true });
   }

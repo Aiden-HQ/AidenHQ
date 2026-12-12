@@ -7,7 +7,7 @@ through the gate, and the host opens only SSH plus what its exposure mode needs.
 ## Overview
 
 ```
-browser -> Cloudflare Access (optional per login mode) -> Tunnel -> cloudflared (outbound only)
+browser -> Cloudflare Access (optional per login mode) -> the exposure's front door
         -> gate -> the app
 owner   -> the exposure mode's front door -> board -> Better Auth session on every route
 ```
@@ -36,9 +36,9 @@ box gets only its snapshot and out folder.
 
 ## Exposure modes
 
-How the owner reaches the board is one setting, `exposure` (`local`, `public`, `tailscale`, `cloudflare` (retired), or `gateway` on a
+How the owner reaches the board is one setting, `exposure` (`local`, `public`, `tailscale`, or `gateway` on a
 hosted instance). Every host change goes through the updater: the kernel only asks for a mode, and the updater renders Caddy's
-config, cloudflared's, the firewall and the compose file (`core/src/updater/exposure.ts`). A new install takes `tailscale` on a
+config, the firewall and the compose file (`core/src/updater/exposure.ts`). A new install takes `tailscale` on a
 tailnet, else `public` with a public IPv4 of its own, else `local`. A later switch to `tailscale` on a host not on a tailnet joins
 it with the vault secret `tailscale_authkey` when the vault holds one (through a root-only file, never argv), so it needs no shell on
 the host; the owner sets that key on the Board (Settings, Board access, Tailnet key), which writes it to the vault and never shows it again. A switch interrupted in the middle is put back at the updater's next start.
@@ -47,7 +47,6 @@ the host; the owner sets that key on the Board (Settings, Board access, Tailnet 
 |---|---|---|
 | `public` | Caddy with a Let's Encrypt certificate for the host's public IPv4: the board on 443, the module door on 8447 only while a module door exists | tcp 22, 443, and 8447 while a module door exists |
 | `tailscale` | Caddy at the host's tailnet name, with the `*.ts.net` certificate from tailscaled | tcp 22, udp 41641 |
-| `cloudflare` (retired) | a host that already runs it keeps its Cloudflare tunnel (`cloudflared`) on the owner's domain (`domain`) until it switches to `tailscale` or `public`; no host newly takes it. The host opens nothing inbound. The board at `board.<domain>` and the sign-in at `signin.<domain>`, behind board sign-in (password and authenticator) with no Cloudflare Access in front, the same exposure as public mode; My apps at `apps.<domain>`, the module door at `door.<domain>` and every app's door at `<app>.<domain>`, through the gate | tcp 22 |
 | `local` | none: an SSH tunnel to the board on 127.0.0.1:3121 | tcp 22 |
 | `gateway` | a hosted instance ([ADR 0033](../adr/0033-hosted-on-core.md)): the platform's ingress routes the instance's host and the app hosts to the gate | none on a host: the cluster's ingress and network policy |
 
@@ -59,9 +58,7 @@ the host; the owner sets that key on the Board (Settings, Board access, Tailnet 
 - **Public certificate.** Let's Encrypt over TLS-ALPN-01 on 443 (the HTTP challenge is off, so there is no listener on 80);
   `default_sni` names the IP for clients that send no SNI. An app door's name (`<app>.<ip-with-dashes>.sslip.io`) is ordered on
   demand, only for names the gate approves ([app-doors.md](app-doors.md)).
-- **Cloudflare (retired).** Selecting it is refused with a message pointing to `tailscale` or `public`, by the updater (so a board save of it fails and is undone) and the installer alike; only a host already on it keeps its stored exposure (routes and restarts work, and the way out is a switch to `tailscale` or `public`, which removes the tunnel). An update to a release that no longer ships cloudflared is refused on such a host until it has switched ([updates](../operations/updates.md)). The tunnel's credentials are that secret; every hostname (`board`, `signin`,
-  `apps`, `door` and `*` under the domain, plus any shared app's own host) goes to Caddy on the compose network, which sends the
-  board and sign-in names to the kernel and everything else to the gate. The gate makes every proxied answer
+- **Cloudflare in front.** An app host behind Cloudflare (Access, or its proxy): the gate makes every proxied answer
   `Cache-Control: private` and drops `CDN-Cache-Control` and `Cloudflare-CDN-Cache-Control`: Cloudflare caches by file extension
   and ignores cookies.
 
@@ -144,7 +141,7 @@ app's access:
 - The gate takes a preview's host only when its parent is a shared host; the visitor's role is the parent's (blocked stays
   blocked), and the identity token's `aud` is the preview's own name, so preview code can't replay a visitor's token at the live
   app. My apps doesn't list previews.
-- On a host still in `cloudflare` mode the tunnel routes `*.<share.host>` of each shared app; that name needs a DNS record (and, with Cloudflare
+- `*.<share.host>` of each shared app must reach the gate like the host itself: it needs a DNS record (and, with Cloudflare
   Access, a place in the app's Access application).
 - A preview runs unreviewed code under its parent's host, so the gate makes every cookie an app sets host-only (drops its
   `Domain`): a preview can't toss cookies at the live app or any sibling, and a live app's cookies never reach its previews.
