@@ -314,7 +314,7 @@ describe("recovery", () => {
 
 describe("what a person saw", () => {
   // Probes that read the run's progress from the host's call log: the running release answers until the stop, the target from its
-  // open on; the apps answer once the settle's route check ran; the kernel claimed work at 00:01:00.
+  // open on; the apps (stopped only with a dump) answer once the settle's route check ran; the kernel started an attempt at 00:01:00.
   function probed(w: ReturnType<typeof setup>, o: { boardThrows?: boolean } = {}) {
     const seen = (c: string) => w.hostCalls().some((x) => x.startsWith(c));
     w.host.probes = {
@@ -322,7 +322,7 @@ describe("what a person saw", () => {
         if (o.boardThrows) throw new Error("connection refused");
         return seen("open") ? TARGET.release : seen("quiesce") || seen("stop") ? null : PREVIOUS.release;
       },
-      apps: async () => seen("verifyRoute"),
+      apps: async () => (seen("quiesce") ? seen("verifyRoute") : null),
       claimed: async () => "2026-12-06T00:01:00.000Z",
     };
     w.host.stops = [{ name: "aidenhq-kernel-1", s: 0.4, code: 0 }, { name: "aidenhq-gate-1", s: 10.1, code: 137 }];
@@ -362,6 +362,19 @@ describe("what a person saw", () => {
     expect(s.marks?.board_last).toBeUndefined();
     expect(s.marks?.board_back).toBeUndefined();
     expect(lastRun(s).interruption).toEqual({});
+  });
+
+  test("a force run counts its own release as back only after a miss once its containers started", async () => {
+    const w = setup();
+    probed(w);
+    let reads = 0;
+    const seen = (c: string) => w.hostCalls().some((x) => x.startsWith(c));
+    // A blip at the first read, while the old kernel still serves.
+    w.host.probes = { ...w.host.probes!, board: async () => (reads++ === 0 ? null : seen("up") ? PREVIOUS.release : seen("stop") || seen("quiesce") ? null : PREVIOUS.release) };
+    const s = await runUpgrade(w.host, w.store, PREVIOUS, { ...opts2(), force: true });
+    expect(s).toMatchObject({ phase: "good", settled: true });
+    expect(Date.parse(s.marks?.board_back ?? "")).toBeGreaterThan(Date.parse(s.phases?.started ?? ""));
+    expect(Date.parse(s.marks?.board_last ?? "")).toBeLessThan(Date.parse(s.phases?.started ?? ""));
   });
 
   test("a run without a dump reads no apps (none were stopped)", async () => {

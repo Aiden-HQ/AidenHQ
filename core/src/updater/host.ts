@@ -351,6 +351,8 @@ const ident = (s: string) => {
   return s;
 };
 const POLL_MS = 250;
+/** The bound on each read taken only for the run's record (stop times, the apps, the first claim): it never holds an update. */
+const PROBE_MS = 5_000;
 // A dump folder decoded in full by `$1` pg_restore processes at once: its table of contents dealt round-robin into that many lists,
 // each restored to /dev/null (which reads and decompresses every data file the list names). An empty database (a fresh install's,
 // dumped before its first migration) lists no entry, so no list is written and the unmatched glob stays literal: it is skipped.
@@ -393,13 +395,18 @@ export function dockerHost(o: DockerHostOpts): DockerHost {
   const now = o.now ?? (() => Date.now());
   const sleep = o.sleep ?? ((ms: number) => Bun.sleep(ms));
   const get = o.fetch ?? fetch;
+  // The app boxes this process's last `resumeApps` started again: the ones `probes.apps` reads.
+  let resumed: string[] = [];
   // The board's `/ready` through Caddy's loopback site (127.0.0.1:3121, in every mode): what a browser reaches, not only the kernel.
   const board = async (timeoutMs = 5_000) => {
-    // ignore: no answer is a state of its own (the reply names why), never a throw.
-    const r = await get("http://127.0.0.1:3121/ready", { redirect: "manual", signal: AbortSignal.timeout(Math.max(1, Math.min(5_000, timeoutMs))) }).then(
-      async (x) => ({ status: x.status, body: (await x.text()).trim() }),
-      (e: unknown) => ({ status: 0, body: errText(e) }),
-    );
+    let r = { status: 0, body: "no answer" };
+    try {
+      const x = await get("http://127.0.0.1:3121/ready", { redirect: "manual", signal: AbortSignal.timeout(Math.max(1, Math.min(5_000, timeoutMs))) });
+      r = { status: x.status, body: (await x.text()).trim() };
+    } catch (e) {
+      // A reply cut short is no answer too (the reply names why): the wait reads again.
+      r = { status: 0, body: errText(e) };
+    }
     return { ...r, state: readyState(r.status, r.body) };
   };
   const composeFile = join(paths.opt, "compose.yaml");
@@ -606,7 +613,7 @@ export function dockerHost(o: DockerHostOpts): DockerHost {
     await loadApparmor();
     const times: Stopped[] = [];
     const stop = async (group: string[], what: string) => {
-      const ids = (await run([...compose, "ps", "-q", ...group])).out.split("\n").map((l) => l.trim()).filter(Boolean);
+      const ids = (await run([...compose, "ps", "-q", ...group], { timeoutMs: PROBE_MS })).out.split("\n").map((l) => l.trim()).filter(Boolean);
       const at = now();
       await ok([...compose, "stop", ...group], what);
       times.push(...(await stopTimes(ids, at)));
@@ -620,7 +627,7 @@ export function dockerHost(o: DockerHostOpts): DockerHost {
   // Seconds from `at` to each container's exit, to the tenth, with its exit code; a container Docker cannot read is left out.
   async function stopTimes(ids: string[], at: number): Promise<Stopped[]> {
     if (!ids.length) return [];
-    const r = await run(["docker", "inspect", "--format", "{{.Name}} {{.State.FinishedAt}} {{.State.ExitCode}}", ...ids]);
+    const r = await run(["docker", "inspect", "--format", "{{.Name}} {{.State.FinishedAt}} {{.State.ExitCode}}", ...ids], { timeoutMs: PROBE_MS });
     return r.out
       .split("\n")
       .map((l) => l.trim().split(" "))
@@ -1033,6 +1040,7 @@ export function dockerHost(o: DockerHostOpts): DockerHost {
     // The apps the record holds, started again once the release (or the restored one) answers /ready. Nothing recorded: nothing to do.
     async resumeApps() {
       const ids = pendingApps();
+      resumed = ids;
       return ids.length ? restoreApps(ids, true) : [];
     },
 
@@ -1704,31 +1712,36 @@ export function dockerHost(o: DockerHostOpts): DockerHost {
         const s = (await board()).state;
         return s.state === "ready" ? s.release : null;
       },
-      // Each running app box at its own address, as the launcher's health look reads it (its `aidenhq.port` and `aidenhq.health`
-      // labels): any HTTP answer counts, since an app's health path may want a sign-in.
+      // The boxes the last resume started, each at its own address, as the launcher's health look reads it (its `aidenhq.port`,
+      // `aidenhq.health` and `aidenhq.health-port` labels; a box whose health is another service's answers on its serving port). Any
+      // HTTP answer counts, since an app's health path may want a sign-in; a box that is gone or not running does not answer.
       apps: async () => {
-        const ids = (await ok(["docker", "ps", "-q", "--no-trunc", "--filter", "label=aidenhq.kind=app"], "listing the app boxes")).out.split("\n").map((l) => l.trim()).filter(Boolean);
-        if (!ids.length) return true;
-        const fmt = '{{index .Config.Labels "aidenhq.port"}}|{{index .Config.Labels "aidenhq.health"}}|{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}';
-        const lines = (await ok(["docker", "inspect", "--format", fmt, ...ids], "reading the app boxes")).out.split("\n").filter((l) => l.trim());
+        if (!resumed.length) return null;
+        const label = (k: string) => `{{index .Config.Labels "${k}"}}`;
+        const fmt = `{{.State.Running}}|${label("aidenhq.port")}|${label("aidenhq.health")}|${label("aidenhq.health-port")}|${label("aidenhq.health-service")}|{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}`;
+        const r = await run(["docker", "inspect", "--format", fmt, ...resumed], { timeoutMs: PROBE_MS });
+        const lines = r.out.split("\n").filter((l) => l.trim());
+        if (lines.length < resumed.length) return false;
         const answers = await Promise.all(
           lines.map(async (l) => {
-            const [port = "", path = "", ips = ""] = l.trim().split("|");
+            const [running = "", port = "", health = "", healthPort = "", healthService = "", ips = ""] = l.trim().split("|");
             const ip = ips.trim().split(" ")[0] ?? "";
-            if (!port || !ip) return true;
-            // ignore: no answer is the box not answering yet.
-            return get(`http://${ip}:${port}${path.startsWith("/") ? path : "/"}`, { redirect: "manual", signal: AbortSignal.timeout(2_000) }).then(
-              async (r) => (await r.body?.cancel(), true),
-              () => false,
-            );
+            if (running !== "true" || !port || !ip) return false;
+            const url = healthService ? `http://${ip}:${port}/` : `http://${ip}:${healthPort || port}${health.startsWith("/") ? health : "/"}`;
+            try {
+              await (await get(url, { redirect: "manual", signal: AbortSignal.timeout(2_000) })).body?.cancel();
+              return true;
+            } catch {
+              // No answer yet: the next read asks again.
+              return false;
+            }
           }),
         );
         return answers.every(Boolean);
       },
-      // The first agent attempt the kernel started or woke since then.
+      // The first agent attempt the kernel started since then.
       claimed: async (since) => {
-        const at = new Date(since).toISOString();
-        const r = await inPg(`psql -U ${USER} -d ${DB} -tAc "select extract(epoch from min(t)) from (select started_at t from core.attempts where started_at >= '${at}' union all select woke_at from core.attempts where woke_at >= '${at}') x"`, "reading the first claim");
+        const r = await inPg(`psql -U ${USER} -d ${DB} -tAc "select extract(epoch from min(started_at)) from core.attempts where started_at >= '${new Date(since).toISOString()}'"`, "reading the first attempt", { timeoutMs: PROBE_MS });
         const t = Number(r.out.trim());
         return r.out.trim() && Number.isFinite(t) ? new Date(t * 1000).toISOString() : null;
       },

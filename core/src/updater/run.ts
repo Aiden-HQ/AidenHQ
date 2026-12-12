@@ -76,9 +76,9 @@ export type Stopped = { name: string; s: number; code: number };
 export interface Probes {
   /** The release the board's `/ready` answers as ready, or null (no answer, held, down). */
   board(): Promise<string | null>;
-  /** Every running app answers on its health path (any HTTP answer). */
-  apps(): Promise<boolean>;
-  /** When the kernel first started or woke an agent attempt at or after `since` (ISO), or null when it has not. */
+  /** Every app the last `resumeApps` started answers on its health path (any HTTP answer); null when it started none. */
+  apps(): Promise<boolean | null>;
+  /** When the kernel first started an agent attempt at or after `since` (ISO), or null when it has not. */
   claimed(since: string): Promise<string | null>;
 }
 
@@ -176,11 +176,29 @@ async function settle(host: Host, store: StateStore, s: UpdaterState, run: Run):
   // restart them, such as a failed_forward its repair now fixes) starts once the release answers.
   const failed = await host.resumeApps().catch((e: unknown) => [errText(e)]);
   if (failed.length) await incident(store, s, "app-start", `${r} is installed, but ${failed.length} app${failed.length === 1 ? "" : "s"} stopped for an update did not start again: ${failed.join("; ")}.`);
-  // The apps a dump stopped are read until they answer, alongside the rest of the settle and never past it.
+  // The apps the update stopped are read until they answer, alongside the rest of the settle and never past it.
   const probes = host.probes;
-  const apps = probes && s.dumpDue && !rec.marks.apps ? watchFor(run, () => probes.apps(), (at) => (rec.marks.apps = at)) : undefined;
-  const hop = host.server ? await serverSettle(host, host.server, store, s) : null;
-  await apps?.stop();
+  let none = false;
+  const apps =
+    probes && !rec.marks.apps
+      ? watchFor(
+          run,
+          async () => {
+            const r = await probes.apps();
+            none = r === null;
+            return r !== false;
+          },
+          (at) => {
+            if (!none) rec.marks.apps = at;
+          },
+        )
+      : undefined;
+  let hop: string | null;
+  try {
+    hop = host.server ? await serverSettle(host, host.server, store, s) : null;
+  } finally {
+    await apps?.stop();
+  }
   const since = s.phases?.reopening;
   if (probes && since && !rec.marks.work) {
     // ignore: an unreadable claim is left out of the record; it never fails the settle.
@@ -204,7 +222,8 @@ async function settle(host: Host, store: StateStore, s: UpdaterState, run: Run):
 type Clock = { now: () => Date; sleep: (ms: number) => Promise<void> };
 /** What this process saw of the run, merged into the state at its next write (drive is the only writer). */
 type Seen = { marks: NonNullable<UpdaterState["marks"]>; stops?: Stopped[] };
-type Run = Clock & { rec: Seen };
+/** `phase`: the one drive is on now. */
+type Run = Clock & { rec: Seen; phase: Phase };
 
 // Reads `ok` every WATCH_MS until it holds (then `seen` gets the time of that read) or `stop` is called. A read that throws is a no.
 function watchFor(clock: Clock, ok: () => Promise<boolean>, seen: (at: string) => void): { stop(): Promise<void> } {
@@ -221,7 +240,8 @@ function watchFor(clock: Clock, ok: () => Promise<boolean>, seen: (at: string) =
 }
 
 // The board as a person meets it, from `draining` on: the last read the running release answered, and the first the target
-// answered after it. A force run's release is both, so there the target's answer counts only after a miss.
+// answered after it. A force run's release is both, so there an answer counts as the target's only after a miss once the new
+// containers started.
 function watchBoard(probes: Probes, run: Run, s: UpdaterState): { stop(): Promise<void> } {
   const { rec } = run;
   let missed = false;
@@ -235,11 +255,10 @@ function watchBoard(probes: Probes, run: Run, s: UpdaterState): { stop(): Promis
         missed = true;
         return false;
       }
-      if (r === s.to.release && (missed || r !== s.from?.release)) return true;
-      if (r === s.from?.release) {
-        rec.marks.board_last = at;
-        missed = false;
-      }
+      if (r !== s.from?.release) return r === s.to.release;
+      if (missed && RESTARTED.has(run.phase)) return true;
+      rec.marks.board_last = at;
+      missed = false;
       return false;
     },
     (at) => (rec.marks.board_back = at),
@@ -421,6 +440,8 @@ async function tell(host: Host, store: StateStore, s: UpdaterState) {
   return Promise.resolve();
 }
 
+// The phases the target's containers run in.
+const RESTARTED = new Set<Phase>(["started", "prepared", "reopening", "good"]);
 // The phases the board is read through: from the drain to the reopen, on the way forward only.
 const WATCHED = new Set<Phase>(["draining", "stopped", "dumped", "migrated", "started", "prepared", "reopening"]);
 
@@ -428,10 +449,11 @@ async function drive(host: Host, store: StateStore, from: UpdaterState, now: () 
   let s = from;
   const rec: Seen = { marks: { ...s.marks }, ...(s.stops ? { stops: s.stops } : {}) };
   const seen = () => ({ ...(Object.keys(rec.marks).length ? { marks: { ...rec.marks } } : {}), ...(rec.stops ? { stops: rec.stops } : {}) });
-  const run: Run = { now, sleep, rec };
+  const run: Run = { now, sleep, rec, phase: s.phase };
   let board: { stop(): Promise<void> } | undefined;
   try {
     for (;;) {
+      run.phase = s.phase;
       if (!board && WATCHED.has(s.phase) && s.from && host.probes && !rec.marks.board_back) board = watchBoard(host.probes, run, s);
       if (board && !WATCHED.has(s.phase) && s.phase !== "good") await board.stop();
       const at = now().toISOString();
