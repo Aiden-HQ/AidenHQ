@@ -1,6 +1,7 @@
 import { Envelope, z, type HostApi } from "@aidenhq/core-sdk";
 import { conversationKind, isObj, retryAfterMs, str, type Obj } from "./map.ts";
 import { forgetAll, recall, remember } from "./cache.ts";
+import { closedFor, hold, perFetch, slot } from "./pace.ts";
 import { APP_ENTRY } from "./map.ts";
 import { channelSizeOf, conversationOf, decl, fetchScope, RateLimited, scopes, SlackError, start, summonCheck, webhook, type Env, type Paired, type Push } from "./source.ts";
 
@@ -27,9 +28,23 @@ const parse = (body: string): Obj => {
 
 // The Web API as the invoke's bound account (the owner's sign-in), or with the bot's token. Slack's rate limits and
 // refusals are the source's own error types; the kernel decides the backoff.
-async function call(ctx: Host, method: string, params: Record<string, string>, as: { secret: string; secret_key?: string; secret_field?: string } | { credential: true }): Promise<Obj> {
+// `who` is the account of a sign-in's calls: Slack's budget is its own per method, workspace and credential (src/pace.ts).
+async function call(ctx: Host, who: string, method: string, params: Record<string, string>, as: { secret: string; secret_key?: string; secret_field?: string } | { credential: true }): Promise<Obj> {
+  const lane = `${who}|${"secret" in as ? `${as.secret}:${as.secret_key ?? ""}` : "user"}`;
+  const { waitMs, refused } = slot(lane, method);
+  if (refused) throw new RateLimited(waitMs, method);
+  if (waitMs > 0) {
+    await new Promise((done) => setTimeout(done, waitMs));
+    // A refusal that came while this call slept closed the method to it too.
+    const shut = closedFor(lane, method);
+    if (shut > 0) throw new RateLimited(shut, method);
+  }
   const res = await ctx.http.fetch({ url: `${API}${method}?${new URLSearchParams(params)}`, method: "GET", ...as });
-  if (res.status === 429) throw new RateLimited(retryAfterMs(res.headers));
+  if (res.status === 429) {
+    const after = retryAfterMs(res.headers);
+    hold(lane, method, after);
+    throw new RateLimited(after, method);
+  }
   const json = parse(res.body);
   if (json.ok !== true) throw new SlackError(method, str(json.error) ?? String(res.status));
   return json;
@@ -40,7 +55,7 @@ const botOf = async (ctx: Host): Promise<{ team: string; user: string } | undefi
   if (known) return known;
   let found: { team: string; user: string } | undefined;
   try {
-    const me = await call(ctx, "auth.test", {}, { secret: BOT_VAULT_NAME });
+    const me = await call(ctx, "", "auth.test", {}, { secret: BOT_VAULT_NAME });
     const team = str(me.team_id);
     if (team) found = { team, user: str(me.user_id) ?? "" };
   } catch (err) {
@@ -58,7 +73,7 @@ const botOf = async (ctx: Host): Promise<{ team: string; user: string } | undefi
 export const bot = async (ctx: Host): Promise<string | undefined> => (await botOf(ctx))?.team;
 // The instance bot's workspace and user, and one Web API call with its token.
 export const botIdentity = botOf;
-export const botCall = (ctx: Host, method: string, params: Record<string, string> = {}): Promise<Obj> => call(ctx, method, params, { secret: BOT_VAULT_NAME });
+export const botCall = (ctx: Host, method: string, params: Record<string, string> = {}): Promise<Obj> => call(ctx, "", method, params, { secret: BOT_VAULT_NAME });
 
 // The address Slack serves this sign-in's workspace under, as `auth.test` reports it: `acme.slack.com` for a workspace,
 // `acme.enterprise.slack.com` for an Enterprise Grid organization, or whatever host Slack gives.
@@ -78,8 +93,8 @@ async function readOf(ctx: Host, name: string, params: unknown[]): Promise<Obj[]
 
 export function envFor(ctx: Host, account: string): Env {
   return {
-    api: (method, params = {}) => call(ctx, method, params, { credential: true }),
-    botApi: (method, params = {}) => call(ctx, method, params, { secret: BOT_VAULT_NAME }),
+    api: (method, params = {}) => call(ctx, account, method, params, { credential: true }),
+    botApi: (method, params = {}) => call(ctx, "", method, params, { secret: BOT_VAULT_NAME }),
     async entryApi(entry, method, params = {}) {
       const agent = (await ctx.db.query("select agent from mod_slack.agent_apps where app_id = $1", [entry.slice(APP_ENTRY.length)])).rows[0]?.agent;
       if (typeof agent !== "string") throw new SlackError(method, "channel_not_found");
@@ -89,7 +104,7 @@ export function envFor(ctx: Host, account: string): Env {
     async identity(refresh = false) {
       const known = recall<{ team: string; domain: string; user: string }>(`identity:${account}`);
       if (known && !refresh) return known;
-      const me = await call(ctx, "auth.test", {}, { credential: true });
+      const me = await call(ctx, account, "auth.test", {}, { credential: true });
       const host = workspaceHost(str(me.url));
       if (!host) throw new Error(`slack: workspace ${account} has no known address yet`);
       const team = str(me.team_id) ?? fail(`slack: workspace ${account} has no team id`);
@@ -132,7 +147,7 @@ async function pairedOwner(ctx: Host): Promise<Paired> {
 // The Web API as an agent's own app (the bot token of its entry in the secret `slack_agent_apps`).
 export const AGENT_APPS = "slack_agent_apps";
 export const asApp = (agent: string, field: "bot_token" | "app_token" = "bot_token") => ({ secret: AGENT_APPS, secret_key: agent, secret_field: field });
-export const appApi = (ctx: Host, agent: string, method: string, params: Record<string, string> = {}): Promise<Obj> => call(ctx, method, params, asApp(agent));
+export const appApi = (ctx: Host, agent: string, method: string, params: Record<string, string> = {}): Promise<Obj> => call(ctx, "", method, params, asApp(agent));
 
 export const pushFor = (ctx: Host): Push => ({
   home: () => bot(ctx),
@@ -182,7 +197,7 @@ export function sourceOp(rest: string, input: unknown, ctx: HostApi): unknown {
   if (op === "start") return start(field(input, "since") === "now" ? "now" : new Date(String(field(input, "since"))), Date.now());
   if (op === "fetch") {
     const a = FetchInput.parse(input);
-    return fetchScope(envFor(ctx, account), a.scope, a.from, a.state);
+    return perFetch(() => fetchScope(envFor(ctx, account), a.scope, a.from, a.state));
   }
   if (op === "webhook") return webhook(pushFor(ctx), Envelope.parse(field(input, "envelope")));
   if (op === "summon_check") return summonCheck(envFor(ctx, account), String(field(input, "conversation")));

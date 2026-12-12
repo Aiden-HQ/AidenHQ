@@ -41,9 +41,6 @@ or `--password-stdin`), to wrap the key; a wrong one writes nothing. An owner wh
 has no recovery code yet is sent to the board first. Copy the whole backup folder (`sudo cp -a` or `rsync -a`, keeping
 `current` beside the folder it names) off the server. `backup` refuses while a failed rollback awaits repair, and after an update whose release never started.
 
-On an install that had the old encrypted vault folder, the first update that moves its secrets into the database makes a new
-dump holding them before it deletes that folder, so `restore-dump` never returns to a database without its secrets.
-
 ## Restore onto a new server
 
 1. Install the release the dump belongs to. Read `from` in the record (`<folder>/$(cat <folder>/current)/release.json`):

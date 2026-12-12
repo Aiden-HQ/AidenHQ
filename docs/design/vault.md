@@ -8,6 +8,4 @@ How secrets are sealed, provisioned and read. Paths are relative to `core/` unle
   files folder (`/var/lib/aidenhq/secrets`) holds only what containers mount: `aidenhq provision` writes each from the vault before
   every `up` and, with `--prune`, removes the folder's other files the vault holds; a file with no row is taken in at open, after
   every row has decrypted (the installer's `auth_secret` and model key); a link is never followed out of the folder. The updater holds no key: it reads and writes a secret through
-  `aidenhq secret get|put` (`compose run` of the kernel's own definition). An install that had the gocryptfs vault is moved once,
-  after its first good update (`tidySecrets`), which first dumps the database with the imported rows. Until that move succeeds, the
-  updater refuses every onward update (`secretsUnmoved` in `runUpgrade`) and tries the move again at every start. Backup and restore: `docs/operations/restore.md`.
+  `aidenhq secret get|put` (`compose run` of the kernel's own definition). Backup and restore: `docs/operations/restore.md`.

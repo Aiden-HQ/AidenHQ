@@ -65,6 +65,14 @@ export function ownApp(manifest: string | undefined): { repo: string; branch?: s
 /** The app's repository named by a module's manifest. */
 export const ownRepo = (manifest: string | undefined): string | undefined => ownApp(manifest)?.repo;
 
+type Seeding = { name: string; dir: string; manifest: { app_seed?: string | undefined; powers?: readonly string[] | undefined } };
+/** The folders a new app is seeded from, in order: the apps platform's (`apps_host`) first, its starter holding package.json, then every other module's `app_seed` by name. */
+export function seedFolders(modules: Iterable<Seeding>): string[] {
+  const all = [...modules].filter((m) => m.manifest.app_seed !== undefined).sort((a, b) => (a.name < b.name ? -1 : 1));
+  const host = all.filter((m) => m.manifest.powers?.includes("apps_host"));
+  return [...host, ...all.filter((m) => !host.includes(m))].map((m) => join(m.dir, m.manifest.app_seed ?? ""));
+}
+
 type AppCodeDeps = {
   git: GitCache;
   /** The folders a new app is seeded from, as the applied product holds them: the app starter and, with the ci module on, its template. */

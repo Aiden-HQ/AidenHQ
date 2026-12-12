@@ -128,14 +128,9 @@ checks.
 
 ### How community PRs are reviewed
 
-`.github/workflows/community.yml` checks the CLA box on every fork PR (a plain `pull_request` run with no write token), and
-`.github/workflows/community-triage.yml` reconciles every open PR that does not come from a maintainer
-branch or a bot, after each CLA run (it never checks out PR code). Triage labels the
-PR `community` and posts one triage comment (updated in place) listing facts: Conventional Commit title, CLA box,
-origin, evidence, why, and whether gate or CI files are touched. It never approves or merges anything. Our own AI
-reviewer, which runs on the maintainer's instance and not in CI, picks up open PRs labelled `community`, reads them
-through read-only GitHub tools and comments with findings; it never approves a merge either. The maintainer reviews and
-squash-merges separately.
+`.github/workflows/community.yml` checks the CLA box on every fork PR (a plain `pull_request` run with no write token). Our own AI
+reviewer, which runs on the maintainer's instance and not in CI, reads open community PRs through read-only GitHub tools
+and comments with findings; it never approves a merge. The maintainer reviews and squash-merges separately.
 
 ## Questions and bugs
 

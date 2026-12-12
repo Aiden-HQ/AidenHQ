@@ -7,6 +7,7 @@ import { coreTools } from "../../src/loop/index.ts";
 import { applies, PromptApplies } from "../../src/kinds/index.ts";
 import { replyFor } from "../../src/conversation/index.ts";
 import { validateDecl } from "../../src/sources/index.ts";
+import { seedFolders } from "../../src/sandbox/index.ts";
 import { hostWorld, type HostWorld } from "../modhost-world.ts";
 
 // The product's real core/modules on a fresh database. A module's optional grant on a connection another module
@@ -169,6 +170,13 @@ describe("on the real modules' boot", () => {
     const notLoaded = rows.filter((r) => r.state !== "loaded").map((r) => `${String(r.name)}: ${String(r.why ?? r.state)}`);
     expect(notLoaded).toEqual([]);
     expect(rows.map((r) => String(r.name)).sort()).toEqual(folders);
+    // A new app is seeded from the apps platform's starter, then the ci template; with ci off, the starter alone.
+    const loaded = [...h.host.registry.modules.values()];
+    const dirOf = (name: string) => h.host.registry.modules.get(name)?.dir ?? "";
+    expect(seedFolders(loaded)).toEqual([join(dirOf("apps-platform"), "starter"), join(dirOf("ci"), "template")]);
+    expect(seedFolders(loaded.filter((m) => m.name !== "ci"))).toEqual([join(dirOf("apps-platform"), "starter")]);
+    // The owner's channel order while the `channels` setting is unsaved, as the channel modules declare it.
+    expect(h.host.registry.channels().map((c) => c.module)).toEqual(["slack", "channel-telegram", "channel-push", "whatsapp"]);
     // The 4-hourly check-ins are gone: unarmed work is reported by code, once.
     expect(await h.q("select 1 from core.schedules where key like '%-check-in%'")).toEqual([]);
     // Only a required need holds a routine: owner-triage's `slack?` is never waited on, the slack module loaded or not.

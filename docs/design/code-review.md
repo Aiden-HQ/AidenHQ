@@ -310,6 +310,10 @@ token:
   failed review fails the run (the batch is incomplete); a retry starts from the capture, which the kernel answers with the
   finished check and its kept bundle.
 
+The option `ui.scan-signed-in` runs both steps signed in, from the repo's committed test user only: `.aidenhq-ui/login.json`
+(`{ url, user, password }`, a url on the local build, signed in with `ui-review login form`). A repo without it, or whose user does not
+sign in, is captured signed out and the report says why.
+
 No rendered fixes at scan depth. The report's "UI" section lists the improvements ranked, then the blocking findings, as text
 (Primer takes no images). `ui-review` is not in `ENGINES` (recipe/engines.ts), so no PR combo can name it: its efforts (low, medium,
 high) are the service's `UI_EFFORTS`, checked when a repo review is asked for. `runs_code: true` is allowed for it only because its

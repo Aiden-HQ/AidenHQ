@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// The operator's helper for the new AidenHQ core: the legacy ~/aiden-msg.sh, tick.sh, approvals.sh, forms.sh and
-// owner-alerts.sh behaviour over the owner MCP (POST <board>/mcp), the one machine door the core has. No dependencies.
+// The operator's helper for the new AidenHQ core: the legacy aiden-msg, tick, approvals, forms and
+// owner-alerts behaviour over the owner MCP (POST <board>/mcp), the one machine door the core has. No dependencies.
 //
 //   aidenhq-ops.mjs login [--url <board url>] [--no-open]   one-time owner sign-in (OAuth, PKCE; paste the redirect URL back on a headless host)
 //   aidenhq-ops.mjs msg [<T-n|WOR-n|agent>]  < message      a labelled operator post that wakes the agent
@@ -232,12 +232,12 @@ async function readStdin() {
   return Buffer.concat(chunks).toString("utf8");
 }
 
-// aiden-msg.sh: the post is the owner's comment, labelled the operator's by the door it comes through; a comment on a closed chat
+// aiden-msg: the post is the owner's comment, labelled the operator's by the door it comes through; a comment on a closed chat
 // reopens it and queues the agent's input (work/decide.ts), so the legacy reopen and direct wake are one call.
 async function msg(argv) {
   const target = argv[0];
   const text = (await readStdin()).replace(/\s+$/, "");
-  if (!text) die("usage: aiden-msg.sh [<T-n|WOR-n|agent key>] < message (the message is empty)");
+  if (!text) die("usage: aidenhq-ops.mjs msg [<T-n|WOR-n|agent key>] < message (the message is empty)");
   const body = `${text}\n\n${SIGNATURE}`;
   const ref = target ? taskRef(target) : undefined;
   if (ref) {
@@ -252,7 +252,7 @@ async function msg(argv) {
 
 const roster = async () => (await mcp("fleet")).roster ?? [];
 
-// approvals.sh: legacy read the record table; the core's records are writes with a decision.
+// approvals: legacy read the record table; the core's records are writes with a decision.
 async function approvals(argv) {
   if (argv[0]) {
     const d = await mcp("approvals", { id: argv[0] }).catch((e) => (e.refused ? undefined : Promise.reject(e)));
@@ -278,7 +278,7 @@ async function needsRows() {
   return { rows, home };
 }
 
-// forms.sh: an agent's open question is a needs-you `answer` row (the reply wait it opened), already limited to the unanswered.
+// forms: an agent's open question is a needs-you `answer` row (the reply wait it opened), already limited to the unanswered.
 async function forms(argv, headersOnly = false) {
   // Every open question, unless the caller names a number of days.
   const days = argv[0] === undefined ? undefined : Number(argv[0]);
@@ -292,7 +292,7 @@ async function forms(argv, headersOnly = false) {
   }
 }
 
-// owner-alerts.sh: what reached the owner, plus failures and unhealthy apps. Host-level checks of the legacy script (the
+// owner-alerts: what reached the owner, plus failures and unhealthy apps. Host-level checks of the legacy script (the
 // generations file, compose logs, the Slack DM read with the bot token) have no API; the updater and the monitoring module own them.
 async function alerts(argv) {
   const minutes = Number(argv[0] ?? 30);
@@ -316,7 +316,7 @@ async function alerts(argv) {
   }
 }
 
-// tick.sh
+// tick
 async function tick(argv) {
   const ids = [...new Set([...(process.env.AIDENHQ_TICK_TASKS ?? "").split(/[\s,]+/).filter(Boolean), ...argv].map(taskRef).filter(Boolean))];
   const agents = await roster();
@@ -349,12 +349,12 @@ async function find(argv) {
   for (const t of rows.slice(0, 6)) say(`  ${plain(t.identifier)} ${plain(t.status)} ${plain(t.updatedAt ?? t.activityAt ?? "").slice(11, 16)} ${shown(t.title, 60)}`);
 }
 
-// attach.sh: each file is one attach_file call (25 MB at most).
+// attach: each file is one attach_file call (25 MB at most).
 const MIME = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", pdf: "application/pdf", txt: "text/plain", md: "text/plain", html: "text/html" };
 async function attach(argv) {
   const [target, ...files] = argv;
   const id = target ? taskRef(target) : undefined;
-  if (!id || !files.length) die("usage: attach.sh <T-n|WOR-n> <file>...");
+  if (!id || !files.length) die("usage: aidenhq-ops.mjs attach <T-n|WOR-n> <file>...");
   for (const f of files) {
     const name = f.split("/").pop();
     const bytes = readFileSync(f);

@@ -63,12 +63,12 @@ export class Killed extends Error {}
 
 /** `dbDown`: how many more `dbReady` asks Postgres refuses; `appsFailed`: what `resumeApps` reports did not start. */
 /** `busyReads`: what each `busy` read answers, in turn (the last one repeats; empty: 0). */
-type FakeHost = Host & ServerSteps & { server: ServerSteps; calls: string[]; fail: Partial<Record<string, string>>; installed: number; digest: string; modules: boolean; route: { ok: true } | { ok: false; hop: string }; dbDown: number; appsFailed: string[]; busyReads: (number | undefined)[]; unmoved: string | null; stops?: Stopped[] };
+type FakeHost = Host & ServerSteps & { server: ServerSteps; calls: string[]; fail: Partial<Record<string, string>>; installed: number; digest: string; modules: boolean; route: { ok: true } | { ok: false; hop: string }; dbDown: number; appsFailed: string[]; busyReads: (number | undefined)[]; stops?: Stopped[] };
 
 /** A Host whose every method succeeds and logs its name (and the release for up/open), unless `fail[name]` holds a reason. */
 export function fakeHost(log: string[], o: { installed?: number; digest?: string } = {}): FakeHost {
   const host: Omit<FakeHost, "server"> = {
-    calls: log, fail: {}, unmoved: null, modules: false, dbDown: 0, appsFailed: [], busyReads: [], installed: o.installed ?? 17, digest: o.digest ?? manifest().updater[process.arch === "arm64" ? "linux-arm64" : "linux-amd64"], route: { ok: true },
+    calls: log, fail: {}, modules: false, dbDown: 0, appsFailed: [], busyReads: [], installed: o.installed ?? 17, digest: o.digest ?? manifest().updater[process.arch === "arm64" ? "linux-arm64" : "linux-amd64"], route: { ok: true },
     pull: async () => rec("pull"),
     drain: async () => rec("drain"),
     busy: async () => (rec("busy"), host.busyReads.length > 1 ? host.busyReads.shift() : host.busyReads.length ? host.busyReads[0] : 0),
@@ -94,8 +94,6 @@ export function fakeHost(log: string[], o: { installed?: number; digest?: string
     missingImageBytes: async () => (rec("missingImageBytes"), 2e9),
     prune: async () => rec("prune"),
     moduleMigrationsChanged: async () => (rec("moduleMigrationsChanged"), host.modules),
-    tidySecrets: async () => (rec("tidySecrets"), null),
-    secretsUnmoved: () => host.unmoved,
     selfDigest: async () => (rec("selfDigest"), host.digest),
     packages: async () => rec("packages"),
     selfReplace: async () => rec("selfReplace"),
@@ -113,7 +111,7 @@ export const TARGET = manifest({ release: "core-2026.12.20", schema: 19 });
 
 type Extra = { settled?: boolean; last?: "rollback" | "restored" | "reverting" | "prepared" | "reopening" | "pulled" };
 export function state(phase: UpdaterState["phase"], { settled = false, last = "prepared", ...o }: Partial<Omit<UpdaterState, "phase">> & Extra = {}): UpdaterState {
-  const base = { to: TARGET, from: PREVIOUS, origin: "kernel" as const, manifestSha256: h("9"), attempt: "2026-12-06T00:00:00.000Z", force: false, nightly: true, dumpDue: true, dumped: false, replaced: false, why: null, at: "2026-12-06T00:00:00.000Z", ...o };
+  const base = { to: TARGET, from: PREVIOUS, origin: "kernel" as const, manifestSha256: h("9"), attempt: "2026-12-06T00:00:00.000Z", force: false, nightly: true, dumpDue: true, coreDue: true, dumped: false, replaced: false, why: null, at: "2026-12-06T00:00:00.000Z", phases: {}, ...o };
   if (phase === "good") return { ...base, phase, settled };
   if (phase === "failed" || phase === "failed_forward" || phase === "failed_hard") return { ...base, phase, why: base.why ?? "x", last };
   return { ...base, phase };

@@ -40,7 +40,7 @@ type UpdaterStatus = z.infer<typeof UpdaterStatus>;
 export type FullClient = UpdaterClient & {
   state(): Promise<UpdaterStatus>;
   check(): Promise<UpdaterStatus>;
-  update(o: { release?: string; force?: boolean; nightly?: boolean; review: { manifest_sha256: string; verdict: "approved" } }): Promise<{ started: string } | { refused: string }>;
+  update(o: { release?: string; force?: boolean; nightly: boolean; review: { manifest_sha256: string; verdict: "approved" } }): Promise<{ started: string } | { refused: string }>;
   ack(ids: string[]): Promise<void>;
   /** The instance pause a platform's operator asks for: the host's `operator` hold (its private API), which stops the kernel once it answered. */
   hold(reason: string): Promise<{ revision: number } | { refused: string }>;
@@ -279,8 +279,7 @@ export function createUpdateLoop(d: UpdateLoopDeps) {
       const again = (await d.client.state()).night;
       if (!again?.due) return again?.why ?? "waiting for the updater to judge the night";
     }
-    // `nightly` is the updater's own gate for an older kernel: the night's filing can be refused before its backoff or at the
-    // cap; Update now (`false`) always starts it.
+    // `nightly`: the night's filing uses up a retry when it fails; Update now (`false`) never does.
     const r = await d.client.update({ release: a.release, nightly: !now && !asked, review: { manifest_sha256: digest, verdict: "approved" } });
     // The owner's request settled the refusal: Settings offers no Retry for a release the updater has started.
     if ("started" in r) await d.refusals.clear?.(digest);

@@ -10,7 +10,7 @@ Usage and migration live in `core/modules/apps-platform/design-system/README.md`
   server (`server.mjs`) serves the build, `/api/health` and the app's API; its one runtime dependency is `pg`, for the data
   helpers in `src/server/` (the app's own database and the sources it declares), so the image carries only the production
   `node_modules`.
-- **Theme:** `tokens.css` (Radix Colors: four palettes, light and dark, all AA) is the only source of colour. `shadcn.css`
+- **Theme:** `tokens.css` (Radix Colors: the neutral palette, each colour written once as `light-dark()`, all AA) is the only source of colour; every other palette, `warm`, `contrast` and `data` included, is a preset (`presets.json`). `shadcn.css`
   maps it onto shadcn's variables and Tailwind's colour names, so components need no edits; `presets/` are optional themes
   and an instance re-themes by overriding tokens or shadcn variables. Two names collide: the tokens' `--accent` (brand
   fill) and `--border` (a width), so Tailwind's `accent` maps to `--surface-hover` and `border` to `--line`. `dark:`

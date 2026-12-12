@@ -195,6 +195,7 @@ describe("manifest", () => {
       provides: ["provides", { provides: ["fleet_ops"] }],
       publish_scope: ["publish_scope", { publish_scope: { holder_tool: "demo.list" } }],
       powers: ["powers: local_repos", { powers: ["local_repos", "owner_words"] }],
+      app_seed: ["app_seed", { app_seed: "starter" }],
       adapter_env: ["adapter_env", { adapter_env: { X: "${settings.x}" }, settings: { x: { title: "X", type: "string" } } }],
       "checks.<name>.images: true": ["checks.scan.images: true", { checks: { scan: { recipe: "recipe", argv: ["bun", "/aidenhq-judge/scan.ts"], timeout_min: 30, title: "the scan", images: true } } }],
       "prompts that reach other modules' agents": ["prompts", { prompts: [{ id: "p", text: "Be brief.", when: { fields: { module: "other" } } }] }],

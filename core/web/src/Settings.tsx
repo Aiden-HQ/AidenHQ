@@ -254,7 +254,9 @@ function NotificationsPage({ core, owner }: { core: SettingsHook; owner: boolean
   const up = owner && channels ? Object.fromEntries(channels.channels.map((c) => [c.module, c.up])) : undefined;
   const ready = (id: string) => (up ? (up[id] ?? false) : undefined);
   const transports = rows.find((r) => r.key === "setting:channels");
-  const candidates = [...new Set([transports?.default, transports?.value].flat().filter((x): x is string => typeof x === "string"))];
+  // Every installed channel, in the order the modules declare: what an unsaved list tries.
+  const installed = channels?.channels.map((c) => c.module) ?? [];
+  const candidates = [...new Set([installed, transports?.value].flat().filter((x): x is string => typeof x === "string"))];
   return (
     <Page title="Notifications" sub="Where Aiden and the agents reach you, and where you can tap approvals.">
       <PhoneApp owner={owner} />
@@ -265,7 +267,7 @@ function NotificationsPage({ core, owner }: { core: SettingsHook; owner: boolean
             reload={core.reload}
            
             opts={{
-              channels: { wide: true, sub: "Tried in this order: the first one set up that delivers a message gets it.", control: (v, set) => <OrderControl value={Array.isArray(v) ? v.map(String) : []} set={set} candidates={candidates} ready={ready} owner={owner} /> },
+              channels: { wide: true, sub: "Tried in this order: the first one set up that delivers a message gets it.", control: (v, set) => <OrderControl value={Array.isArray(v) ? v.map(String) : installed} set={set} candidates={candidates} ready={ready} owner={owner} /> },
               notify_fyi: { sub: "News to read later. Decisions, results and alerts always reach you.", labels: { send: "Send", mute: "Mute" } },
               summon: { sub: "Let your own chats summon an agent.", labels: { on: "On", off: "Off" } },
               agent_signature: { sub: "The line every message an agent sends ends with; {agent} is its name.", required: true },

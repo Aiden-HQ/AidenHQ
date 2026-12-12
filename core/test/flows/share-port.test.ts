@@ -15,11 +15,11 @@ const FILES = [{ path: "manifest.yaml", bytes: 12, text: "protocol: 2\nversion: 
 const ws = "ws" as WorkspaceId, user = "u" as UserId;
 
 type Call = { connection: string; tool: string; args: Record<string, unknown> };
-function setup(o: { exported?: unknown; tip?: unknown; write?: ToolResult } = {}) {
+function setup(o: { exported?: unknown; tip?: unknown; write?: ToolResult; tier?: string } = {}) {
   const reads: Call[] = [];
   const writes: (Call & { key: string; user: UserId })[] = [];
   const host = {
-    registry: { connection: (c: string) => ({ module: { name: c === "github" ? "github" : "library-hub" } }) },
+    registry: { connection: (c: string) => ({ module: { tier: c === "github" ? (o.tier ?? "official") : "official" } }) },
     async readOwner(c: Call) {
       reads.push(c);
       return { kind: "ok", result: c.tool === "share_preview" ? (o.exported ?? { module: "notes", sha: SHA, digest: DIGEST, files: FILES }) : (o.tip ?? { tip: TIP, removes: ["notes/old.md"], conflict: null }) };
@@ -84,4 +84,10 @@ test("the routes answer the owner's Board session only, and Save never through t
   expect(await call("/api/library/share/preview", input)).toMatchObject({ source: SHA });
   expect(s.writes).toEqual([]);
   expect(await call("/api/library/share", save)).toEqual({ ok: true, commit: "d".repeat(40) });
+});
+
+test("only official modules attest: a local module that holds the github connection gets no preview", async () => {
+  const { port, reads } = setup({ tier: "local" });
+  expect(await port.preview(ws, input)).toMatchObject({ kind: "refused", code: "not_wired" });
+  expect(reads).toEqual([]);
 });

@@ -26,7 +26,7 @@ const opts = { origin: "kernel" as const, manifestSha256: h("9") };
 // module services and apps start again only after /ready.
 const UP = `up ${TARGET.release}`;
 const OPEN = [`open ${TARGET.release}`, "ready"];
-const SETTLE = [UP, "resumeApps", "verifyRoute", "tidySecrets", "prune"];
+const SETTLE = [UP, "resumeApps", "verifyRoute", "prune"];
 // A running release drains first, while the board serves: the stop follows as soon as nothing runs.
 const UPGRADE = ["selfDigest", "packages", "installedSchema", "disk", "missingImageBytes", "dbBytes", "pull", "drain", "busy", "quiesce", "dump", "migrate", UP, "prepared", `heldChecks ${TARGET.release}`, ...OPEN, ...SETTLE];
 const AT = (c: string) => UPGRADE.indexOf(c);
@@ -153,30 +153,7 @@ describe("runUpgrade", () => {
     expect(await w.alertIds()).toEqual(["route", "good"]);
   });
 
-  test("an unfinished move out of the old vault folder holds the onward hop until a retry finishes it; a stop's min_from holds the older hop", async () => {
-    const w = setup();
-    w.host.unmoved = "the old vault could not mount at /var/lib/aidenhq/secrets";
-    const refused = await runUpgrade(w.host, w.store, TARGET, opts).catch((e: unknown) => e);
-    expect(refused).toBeInstanceOf(Refused);
-    expect((refused as Error).message).toBe(`the secrets are not yet moved out of the old encrypted vault folder (${w.host.unmoved}): ${TARGET.release} installs once that move succeeds, which the updater tries again at every start (and the installer before its update)`);
-    // Nothing was recorded or touched: the running release is as it was.
-    expect(w.hostCalls()).toEqual([]);
-    expect(await w.store.read()).toEqual(RUNNING);
-    // A repair of the running release is not an onward hop.
-    expect(await runUpgrade(w.host, w.store, PREVIOUS, { ...opts, force: true })).toMatchObject({ phase: "good", settled: true });
-    // The installer tries the move itself first: one that fails again is refused the same way, one that succeeds goes on.
-    w.host.tidySecrets = async () => (w.log.push("tidySecrets"), null);
-    await expect(runUpgrade(w.host, w.store, TARGET, { ...opts, origin: "install" })).rejects.toBeInstanceOf(Refused);
-    w.host.tidySecrets = async () => (w.log.push("tidySecrets"), (w.host.unmoved = null), "the secrets now live in the database");
-    expect(await runUpgrade(w.host, w.store, TARGET, { ...opts, origin: "install" })).toMatchObject({ phase: "good", settled: true });
-    // The repair's settle, the two installer tries, the update's settle.
-    expect(w.hostCalls().filter((c) => c === "tidySecrets")).toHaveLength(4);
-    w.host.unmoved = "it stopped part-way";
-    await w.store.write(RUNNING);
-    // Once a retry finished the move, the update goes on.
-    w.host.unmoved = null;
-    expect(await runUpgrade(w.host, w.store, TARGET, opts)).toMatchObject({ phase: "good", settled: true });
-    // A host still on the stop before the one that holds the move is never offered the release after it.
+  test("a stop's min_from holds the older hop", async () => {
     const old = setup(state("good", { to: manifest({ release: "core-2026.12.10.22" }), from: null, settled: true }));
     const next = manifest({ release: "core-2026.12.21", min_from: "core-2026.12.20" });
     await expect(runUpgrade(old.host, old.store, next, opts)).rejects.toThrow("core-2026.12.21 needs core-2026.12.20 installed first");
@@ -245,7 +222,7 @@ describe("recovery", () => {
     expect(w.hostCalls()).not.toContain("quiesce");
     expect(w.hostCalls().filter((c) => c === UP)).toHaveLength(1);
     // Apps an earlier attempt left stopped (a failed_forward this run repairs) are still started once the release answers.
-    expect(w.hostCalls().slice(-4)).toEqual(["resumeApps", "verifyRoute", "tidySecrets", "prune"]);
+    expect(w.hostCalls().slice(-3)).toEqual(["resumeApps", "verifyRoute", "prune"]);
   });
 
   test("apps that would not start again after a dump-bearing update are raised; the release stays good", async () => {
@@ -266,19 +243,6 @@ describe("recovery", () => {
     expect(await runUpgrade(w.host, w.store, TARGET, opts)).toMatchObject({ phase: "good", settled: true });
     expect(w.hostCalls()).toContain("resumeApps");
     expect(await w.alertIds()).toEqual(["module-start", "good"]);
-  });
-
-  test("a vault retirement whose restart does not answer leaves the run unsettled, and the next pass finishes it", async () => {
-    const w = setup();
-    w.host.tidySecrets = async () => (w.log.push("tidySecrets"), "the secrets now live in the database");
-    let readies = 0;
-    w.host.ready = async () => {
-      w.log.push("ready");
-      if (++readies === 2) throw new Error("/ready did not answer within 180 s");
-    };
-    await expect(runUpgrade(w.host, w.store, TARGET, opts)).rejects.toThrow(/finishing core-2026.12.20 failed/);
-    expect(await w.store.read()).toMatchObject({ phase: "good", settled: false });
-    expect(await resume(w.host, w.store)).toMatchObject({ phase: "good", settled: true });
   });
 
   test("a later successful update resolves the failure an earlier attempt raised", async () => {
@@ -314,7 +278,7 @@ describe("recovery", () => {
 
 describe("what a person saw", () => {
   // Probes that read the run's progress from the host's call log: the running release answers until the stop, the target from its
-  // open on; the apps (stopped only with a dump) answer once the settle's route check ran; the kernel started an attempt at 00:01:00.
+  // open on; the apps (stopped only with a dump) answer once the settle resumed them; the kernel started an attempt at 00:01:00.
   function probed(w: ReturnType<typeof setup>, o: { boardThrows?: boolean } = {}) {
     const seen = (c: string) => w.hostCalls().some((x) => x.startsWith(c));
     w.host.probes = {
@@ -322,7 +286,7 @@ describe("what a person saw", () => {
         if (o.boardThrows) throw new Error("connection refused");
         return seen("open") ? TARGET.release : seen("quiesce") || seen("stop") ? null : PREVIOUS.release;
       },
-      apps: async () => (seen("quiesce") ? seen("verifyRoute") : null),
+      apps: async () => (seen("quiesce") ? seen("resumeApps") : null),
       claimed: async () => "2026-12-06T00:01:00.000Z",
     };
     w.host.stops = [{ name: "aidenhq-kernel-1", s: 0.4, code: 0 }, { name: "aidenhq-gate-1", s: 10.1, code: 137 }];
@@ -488,7 +452,7 @@ describe("resume", () => {
     [state("prepared", { dumped: true }), "good", UPGRADE.slice(AT("prepared"))],
     [state("reopening", { dumped: true }), "good", UPGRADE.slice(AT(OPEN[0] ?? ""))],
     // It had reopened: its services start again first (a kill in settle may have left them stopped).
-    [state("good", { dumped: true }), "good", [UP, ...UPGRADE.slice(AT(OPEN[0] ?? ""))]],
+    [state("good", { dumped: true, phases: { good: "2026-12-06T00:00:00.000Z" } }), "good", [UP, ...UPGRADE.slice(AT(OPEN[0] ?? ""))]],
     [state("rollback", { dumped: true, why: "prepared: x" }), "failed", [...RESTORE, ...BACK]],
     [state("restored", { dumped: true, why: "prepared: x" }), "failed", BACK],
     [state("reverting", { why: "stopped: x" }), "failed", BACK],

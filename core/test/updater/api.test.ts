@@ -171,7 +171,7 @@ test("status reports the running release, what is available, the last run, the d
 
 test("an update whose release fails verification gets 409 with the reason and starts no run", async () => {
   const w = setup();
-  const r = await w.call("POST", "/update", { release: "core-2099.1.1", review });
+  const r = await w.call("POST", "/update", { release: "core-2099.1.1", review, nightly: true });
   expect(r.status).toBe(409);
   expect(r.body).toMatchObject({ error: "refused", why: "core-2099.1.1 is not a published release" });
   expect(w.started).toEqual([]);
@@ -180,7 +180,7 @@ test("an update whose release fails verification gets 409 with the reason and st
 test("an update without a review, or whose review names another manifest, gets 409 and starts no run", async () => {
   const w = setup();
   expect((await w.call("POST", "/update", { release: TARGET.release })).status).toBe(400);
-  const other = await w.call("POST", "/update", { release: TARGET.release, review: { manifest_sha256: h("8"), verdict: "approved" } });
+  const other = await w.call("POST", "/update", { release: TARGET.release, nightly: true, review: { manifest_sha256: h("8"), verdict: "approved" } });
   expect(other.status).toBe(409);
   expect(other.body.error).toBe("review_mismatch");
   expect(w.started).toEqual([]);
@@ -190,17 +190,17 @@ test("a reviewed update starts the run; a second one during it is busy; force ru
   let release: () => void = () => undefined;
   const gate = new Promise<void>((r) => (release = r));
   const w = setup({ run: () => gate });
-  const first = await w.call("POST", "/update", { review });
+  const first = await w.call("POST", "/update", { review, nightly: false });
   expect([first.status, first.body]).toEqual([202, { started: TARGET.release }]);
-  const second = await w.call("POST", "/update", { review });
+  const second = await w.call("POST", "/update", { review, nightly: false });
   expect([second.status, second.body.error]).toEqual([409, "busy"]);
   release();
   await w.api.idle();
   expect(w.started).toEqual([TARGET.release]);
-  expect((await w.call("POST", "/update", { review, force: true })).body).toMatchObject({ error: "refused", why: "force re-runs only the running release" });
+  expect((await w.call("POST", "/update", { review, nightly: false, force: true })).body).toMatchObject({ error: "refused", why: "force re-runs only the running release" });
   // Another updater command holding the file lock is busy too.
   const locked = setup({ lock: async () => null });
-  expect((await locked.call("POST", "/update", { review })).body.error).toBe("busy");
+  expect((await locked.call("POST", "/update", { review, nightly: false })).body.error).toBe("busy");
   expect(locked.started).toEqual([]);
 });
 
@@ -315,32 +315,24 @@ test("the socket takes only the closed spec: a mount, an unpinned image or an ex
   expect((await push([spec("svc", "echo")])).status).toBe(200);
 });
 
-test("the updater refuses a night filing before the backoff and at the cap, and always starts Update now", async () => {
-  const clock = { t: new Date("2026-12-06T12:00:00Z") };
+test("the night's filing is judged again under the lock for the verified release; Update now always starts", async () => {
+  const clock = { t: new Date("2026-12-06T03:00:00Z") };
   const w = setup({ now: () => clock.t });
   w.fs.files.set(`${DIR}/state.json`, JSON.stringify(state("failed", { to: TARGET, from: PREVIOUS, last: "pulled" })));
-  await w.store.retryFailed(TARGET.release, new Date("2026-12-06T00:00:00Z")); // after 18:00
-  // Before `after`: the night is refused with the reason, an older kernel (no field) too; Update now starts.
-  const early = await w.call("POST", "/update", { release: TARGET.release, review, nightly: true });
-  expect([early.status, early.body.error]).toEqual([409, "retry_backoff"]);
-  expect((await w.call("POST", "/update", { release: TARGET.release, review })).body.error).toBe("retry_backoff");
+  await w.store.retryFailed(TARGET.release, new Date("2026-12-06T00:00:00Z"));
+  // A pull-only failure in its backoff: the night waits; the owner's Update now starts.
+  expect((await w.call("POST", "/update", { release: TARGET.release, review, nightly: true })).body).toMatchObject({ error: "not_due", why: "waiting for the retry backoff" });
   expect(w.started).toEqual([]);
   expect((await w.call("POST", "/update", { release: TARGET.release, review, nightly: false })).status).toBe(202);
   await w.api.idle();
-  expect(w.started).toEqual([TARGET.release]);
-
-  // At the cap, after `after`: the night is refused; an older kernel is only held to the backoff, and Update now starts.
-  clock.t = new Date("2026-12-09T12:00:00Z");
-  for (const at of ["2026-12-07T00:00:00Z", "2026-12-08T00:00:00Z", "2026-12-09T00:00:00Z"]) await w.store.retryFailed(TARGET.release, new Date(at));
-  expect((await w.store.retries())[TARGET.release]).toMatchObject({ attempts: 3, after: "2026-12-09T18:00:00.000Z" });
-  clock.t = new Date("2026-12-09T19:00:00Z");
-  const capped = await w.call("POST", "/update", { release: TARGET.release, review, nightly: true });
-  expect([capped.status, capped.body.error]).toEqual([409, "retry_cap"]);
-  expect((await w.call("POST", "/update", { release: TARGET.release, review })).status).toBe(202);
+  // Past the backoff, inside the window: the night files it.
+  clock.t = new Date("2026-12-07T03:00:00Z");
+  expect((await w.call("POST", "/update", { release: TARGET.release, review, nightly: true })).status).toBe(202);
   await w.api.idle();
-  expect((await w.call("POST", "/update", { release: TARGET.release, review, nightly: false })).status).toBe(202);
-  await w.api.idle();
-  expect(w.started).toEqual([TARGET.release, TARGET.release, TARGET.release]);
+  expect(w.started).toEqual([TARGET.release, TARGET.release]);
+  // Outside the window the night never files.
+  clock.t = new Date("2026-12-07T12:00:00Z");
+  expect((await w.call("POST", "/update", { release: TARGET.release, review, nightly: true })).body).toMatchObject({ error: "not_due", why: "waiting for the night window" });
 });
 
 test("a spent GitHub budget answers 429 with the reset time; the kernel's loop checks again then, not an hour later", async () => {

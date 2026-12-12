@@ -1531,6 +1531,11 @@
                   "type": "string",
                   "minLength": 1
                 }
+              },
+              "order": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 1000
               }
             },
             "required": [
@@ -3089,6 +3094,10 @@
           "local_repos"
         ]
       }
+    },
+    "app_seed": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9_-]*$"
     },
     "services": {
       "type": "object",

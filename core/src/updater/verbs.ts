@@ -178,8 +178,9 @@ export async function ownerVerb(cmd: string, args: string[]): Promise<number> {
         const dumped = rec.from;
         // An archive from another dump would put repositories missing commits the restored database names.
         const repos = await pairedLocalRepos(from, g, rec);
-        // The old encrypted vault, still mounted there, is the running release's own: its files are never cleared for a restore.
-        if ((await exec(["mountpoint", "-q", w.paths.secrets])).code === 0) throw new Error(`${w.paths.secrets} is still the old encrypted vault: finish an update first, then restore`);
+        // An old encrypted vault whose move never finished (its secrets are in the database already) is still mounted there: its files are
+        // never cleared for a restore.
+        if ((await exec(["mountpoint", "-q", w.paths.secrets])).code === 0) throw new Error(`${w.paths.secrets} is still the old encrypted vault: stop and remove its unit (aidenhq-core-vault or aidenhq-vault), then restore`);
         await withLock(w.dir, async () => {
           const s = await w.store.read();
           const running = s && settled(s) ? runningOf(s) : null;

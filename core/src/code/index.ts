@@ -1,6 +1,7 @@
 import {
   agentRuns,
   appCode,
+  seedFolders,
   checkResult,
   codePush,
   filingGate,
@@ -34,6 +35,7 @@ import { bindCodeHostFns, bindCreateCheckFn, bindRepairFn, moduleFacts, publicat
 export const codePart = {
   agentRuns,
   appCode,
+  seedFolders,
   appNeed,
   appState,
   bindAppSetup,

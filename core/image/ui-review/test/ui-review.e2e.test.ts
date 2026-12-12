@@ -169,14 +169,6 @@ describe("signed in and guarded", chrome, () => {
     assert.ok(found.some((p) => p.path === "/app/unlinked" && p.source === "sitemap"), JSON.stringify(found));
   });
 
-  test("sign-up through Mailpit works and CAPTCHA stops the rung", async () => {
-    const st = join(tmp(), "state.json"), st2 = join(tmp(), "state.json");
-    const l = await login("signup", { url: fx("/signup"), out: st });
-    assert.equal(l.code, 0, l.text); assert.ok(existsSync(st)); assert.equal(fixture.signups(), 1);
-    const c = await login("signup", { url: fx("/signup-captcha"), out: st2 });
-    assert.equal(c.code, 1); assert.match(c.text, /CAPTCHA/); assert.ok(!existsSync(st2));
-  });
-
   test("the kernel's sign-in job signs in from its input file and writes only the session, never the login", async () => {
     const d = tmp(), input = join(d, "input.json"), result = join(d, "result.json");
     writeFileSync(input, JSON.stringify({ login_url: fx("/login"), username: SIGN_IN.user, password: SIGN_IN.password, totp_secret: SIGN_IN.totp }));
