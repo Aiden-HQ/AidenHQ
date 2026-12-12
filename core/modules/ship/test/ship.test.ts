@@ -107,25 +107,15 @@ test("an adopted PR's red checks are re-run once, then fixed through `aidenhq pu
   expect((await rows(h, "select state from mod_ship.adoptions"))[0]?.state).toBe("closed");
 }, 60_000);
 
-// pr_state pages a head's checks: Ship judges red only on a list it read whole, at one head, to its end.
-const rq = (name: string, status: string) => ({ name, status, required: true });
-const PAGING: { name: string; facts: Record<string, unknown>; rerun: boolean }[] = [
-  { name: "a red required check on the second page is still a CI failure", facts: { checksPages: [[rq("ci", "success")], [rq("ci-late", "failure")]] }, rerun: true },
-  { name: "a cut rollup asks for no CI work, however red its first page looks", facts: { checks: { state: "red", failing: 1 }, checksCut: true }, rerun: false },
-  { name: "pages at two heads are never joined: a moving head leaves the checks unread", facts: { checksPages: [[rq("ci", "failure")], [rq("job", "success")]], checksPagesMove: true }, rerun: false },
-  { name: "a cut page after the first leaves the checks unread, so a red one on it asks no CI work", facts: { checksPages: [[rq("ci", "success")], [rq("job", "failure")]], checksCutAt: 1 }, rerun: false },
-  { name: "a cursor that comes back unchanged ends the walk as unread, never as a green head", facts: { checksPages: [[rq("ci", "failure")], [rq("job", "failure")]], checksStuck: true }, rerun: false },
-];
-for (const row of PAGING) {
-  test(`check pages: ${row.name}`, async () => {
-    h = await fresh();
-    await h.setting("ship", ship);
-    await h.facts(row.facts);
-    const out = await feed(h, event("pull_request.labeled", { number: 7, label: "ship", actor: "maya" }));
-    expect(calls(out, "pr_rerun")).toEqual(row.rerun ? [{ repo: REPO, number: 7, head: "h1" }] : []);
-    expect(tasks(out)).toEqual([]);
-  }, 60_000);
-}
+// The code host judges the head's checks whole (`check_summary`); a rollup it could not read to its end is no CI failure to work.
+test("a cut rollup asks for no CI work, however red its readable part looks", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  await h.facts({ checks: { state: "red", failing: 1 }, checksCut: true });
+  const out = await feed(h, event("pull_request.labeled", { number: 7, label: "ship", actor: "maya" }));
+  expect(calls(out, "pr_rerun")).toEqual([]);
+  expect(tasks(out)).toEqual([]);
+}, 60_000);
 
 test("an incomplete check list never makes a quiet PR the author's work to nudge or close", async () => {
   h = await fresh();

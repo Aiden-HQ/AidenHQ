@@ -57,23 +57,16 @@ worker: { entry: src/main.ts }`,
       await ctx.db.query("update facts set f = jsonb_set(f, '{readFails}', to_jsonb(($1::int) - 1))", [f.readFails]);
       throw new Error("the read failed: a transient outage");
     }
-    // A read the test makes slow: the first facts page by readDelayMs, a check page by pageDelayMs.
-    const delay = a.checks_from === undefined ? f.readDelayMs : f.pageDelayMs;
+    // A read the test makes slow by readDelayMs.
+    const delay = f.readDelayMs;
     if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
     const names = f.failingNames ?? Array.from({ length: f.checks.failing }, (_, i) => "ci" + i);
-    const base = f.checks.state === "red" ? names.map((name) => ({ name, status: "failure" })) : [{ name: "ci", status: f.checks.state === "pending" ? "in_progress" : "success" }];
-    // The approval check, as the code host lists it: the required context, or its neutral observe twin.
-    const holds = f.holds === "observe" ? [{ name: "aidenhq/approval-holds (observe)", status: "neutral" }] : f.holds ? [{ name: "aidenhq/approval-holds", status: f.holds === "pass" ? "success" : f.holds === "fail" ? "failure" : "in_progress" }] : [];
-    // checksPages plays pr_state's paging: each page is answered from the name cursor the previous one ended at.
-    const pages = f.checksPages;
-    const start = pages === undefined ? 0 : a.checks_from === undefined ? 0 : pages.findIndex((pg) => pg.some((c) => c.name === String(a.checks_from).replace(/^run:/, ""))) + 1;
-    const checks = pages === undefined ? [...base, ...holds] : (pages[start] ?? []);
-    const cut = f.checksCut === true || f.checksCutAt === start;
-    const stuck = f.checksStuck === true && a.checks_from !== undefined ? a.checks_from : undefined;
-    const next_checks_from = !cut && pages !== undefined && start + 1 < pages.length ? \`run:\${checks.at(-1)?.name}\` : undefined;
-    const head = f.checksPagesMove && a.checks_from !== undefined ? "h2" : f.head;
+    // The code host's judgement of the whole list: checksCut plays a rollup it could not read to its end.
+    const check_summary = { state: f.checks.state, failing: f.checks.state === "red" ? names : [], complete: f.checksCut !== true };
+    // The approval check, as the code host judges it: the observe twin is never a result, so it reads as absent.
+    const approval_check = f.holds === "pass" || f.holds === "fail" || f.holds === "pending" ? f.holds : "absent";
     const ready = f.review.passed && f.checks.state === "green" && !f.retarget && !f.needsApproval && !f.settling;
-    return { state: f.state.toUpperCase(), head, head_ref: f.headRef ?? "agent/1/x", title: f.title ?? "feat: a change", author: f.author ?? "zed", draft: f.draft, fork: f.fork, head_repo: f.fork ? "zed/api" : "acme/api", can_modify: f.canModify ?? false, labels: f.labels, merge_state: f.dirty ? "DIRTY" : f.behind ? "BEHIND" : f.settling ? "BLOCKED" : null, ...(f.base ? { base_ref: f.base } : {}), review_requested: f.reviewRequested ?? false, changes_requested: f.changesRequested ?? false, task: f.task ?? null, published: f.published ?? false, author_bot: f.authorBot ?? false, checks, ...((stuck ?? next_checks_from) ? { next_checks_from: stuck ?? next_checks_from } : {}), ...(cut ? { checks_cut: true } : {}), open_findings: f.review.open_findings, tier: f.tier ?? null, member_comments: f.member_comments, approved: f.approved ?? false, stale_app_approval: f.staleApproval ?? false, app_approved_here: f.appApproved ?? false, open_threads: (f.threads ?? []).map((t) => ({ id: t.id, comment: t.comment, path: t.path ?? "a.ts", author: "maya", can_resolve: t.canResolve ?? true })), merge: f.mergeFail ? { do: "fail", why: f.mergeFail } : ready ? (f.queue ? { do: "merge", via: "queue" } : { do: "merge" }) : f.retarget ? { do: "wait", retarget: "main" } : f.needsApproval ? { do: "wait", approval: true, ...(f.appMayApprove === false ? { appApprove: false } : {}) } : f.settling ? { do: "wait", why: "GitHub has not said it can merge it yet (it reads BLOCKED)", settling: true } : { do: "wait" } };
+    return { state: f.state.toUpperCase(), head, head_ref: f.headRef ?? "agent/1/x", title: f.title ?? "feat: a change", author: f.author ?? "zed", draft: f.draft, fork: f.fork, head_repo: f.fork ? "zed/api" : "acme/api", can_modify: f.canModify ?? false, labels: f.labels, merge_state: f.dirty ? "DIRTY" : f.behind ? "BEHIND" : f.settling ? "BLOCKED" : null, ...(f.base ? { base_ref: f.base } : {}), review_requested: f.reviewRequested ?? false, changes_requested: f.changesRequested ?? false, task: f.task ?? null, published: f.published ?? false, author_bot: f.authorBot ?? false, check_summary, approval_check, open_findings: f.review.open_findings, tier: f.tier ?? null, member_comments: f.member_comments, approved: f.approved ?? false, stale_app_approval: f.staleApproval ?? false, app_approved_here: f.appApproved ?? false, open_threads: (f.threads ?? []).map((t) => ({ id: t.id, comment: t.comment, path: t.path ?? "a.ts", author: "maya", can_resolve: t.canResolve ?? true })), merge: f.mergeFail ? { do: "fail", why: f.mergeFail } : ready ? (f.queue ? { do: "merge", via: "queue" } : { do: "merge" }) : f.retarget ? { do: "wait", retarget: "main" } : f.needsApproval ? { do: "wait", approval: true, ...(f.appMayApprove === false ? { appApprove: false } : {}) } : f.settling ? { do: "wait", why: "GitHub has not said it can merge it yet (it reads BLOCKED)", settling: true } : { do: "wait" } };
   },
   // The PR's net change: \`changes\` in the facts (none by default), with what the base changed since \`since_base\`.
   pr_changes: async (a, ctx) => { const c = (await ctx.db.query("select f from facts")).rows[0].f.changes ?? { base: "b".repeat(40), files: [] }; return { base: c.base, files: c.files, cut: false, ...(a.since_base ? { base_changed: c.base_changed ?? [] } : {}) }; },
@@ -107,7 +100,7 @@ worker: { entry: src/main.ts }`,
 /** The facts a test sets: the reduced shape the stand-in turns into pr_state. `failingNames` names the red checks. */
 type WorldFacts = {
   state: "open" | "closed" | "merged"; head: string; headRef: string; title?: string; author?: string; draft: boolean; fork: boolean; canModify?: boolean; labels: string[];
-  task: string | null; published?: boolean; authorBot?: boolean; dirty: boolean; behind?: boolean; retarget?: boolean; queue?: boolean; reviewRequested?: boolean; changesRequested?: boolean; checks: { state: "green" | "red" | "pending"; failing: number }; failingNames?: string[]; mergeFail?: string; settling?: boolean; base?: string; readDelayMs?: number; pageDelayMs?: number; sweepDelayMs?: number; checksPages?: { name: string; status: string; required?: boolean }[][]; checksCut?: boolean; checksCutAt?: number; checksStuck?: boolean; checksPagesMove?: boolean; readFails?: number; rateLimitedUntil?: string; slowFor?: number; slowMs?: number;
+  task: string | null; published?: boolean; authorBot?: boolean; dirty: boolean; behind?: boolean; retarget?: boolean; queue?: boolean; reviewRequested?: boolean; changesRequested?: boolean; checks: { state: "green" | "red" | "pending"; failing: number }; failingNames?: string[]; mergeFail?: string; settling?: boolean; base?: string; readDelayMs?: number; sweepDelayMs?: number; checksCut?: boolean; readFails?: number; rateLimitedUntil?: string; slowFor?: number; slowMs?: number;
   tier: "skip" | "trivial" | "standard" | "sensitive" | null; review: { passed: boolean; open_findings: number }; member_comments: number; approved?: boolean; needsApproval?: boolean; appMayApprove?: boolean; staleApproval?: boolean; appApproved?: boolean; threads?: { id: string; comment: number; path?: string; canResolve?: boolean }[]; holds?: "pass" | "fail" | "pending" | "observe"; regenRun?: "none" | "running" | "done" | "failed"; mergesOnly?: boolean;
   changes?: { base: string; files: { path: string; status: string }[]; base_changed?: string[] };
 };

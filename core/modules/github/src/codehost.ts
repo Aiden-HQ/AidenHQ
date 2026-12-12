@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { AUTHORITIES, closedIssues, DECISION_LABEL, RepoInput, z, type HostApi, REPO_NAME } from "@aidenhq/core-sdk";
 import { branchArg, errorDetail, HttpError, Refused, request, SHA, splitRepo, UNTRUSTED, writtenBy, type GitHub } from "./client.ts";
 import { parse } from "./json.ts";
-import { checksOf, decide, HOLD_LABEL, isHold, MergeState, UNCHECKED, type Path, type Review, type Rollup } from "./merge-rule.ts";
+import { checkSummary, checksOf, decide, HOLD_LABEL, isHold, MergeState, UNCHECKED, type Path, type Review, type Rollup } from "./merge-rule.ts";
 import { openMemberComments } from "./member-comments.ts";
 import { reviewCommentId, threads } from "./reads.ts";
 import { MUTATIONS } from "./writes.ts";
@@ -599,7 +599,7 @@ export const codehostReads: Record<string, Read> = {
     },
   ),
   pr_state: read(
-    "A pull request you know by number, read first (before any search): as the merge rule sees it: open, merged or closed, title, author (and `author_bot`: whether an App or bot opened it), head commit and branch, draft, from a fork or not (its head repository, and whether maintainers may push to it), labels, whether a review is requested or changes are, whether a person with write access approved it (`approved`), its review threads still open (`open_threads`: id, `comment` for pr_resolve_thread, file, author, `can_resolve`), the task that opened it (`task`, null for a PR no task opened), whether the kernel opened it for the owner's own app code (`published`), GitHub's merge state, its checks by name (newest run each; ask again with `checks_from: next_checks_from` for the rest), code review's open important findings and risk tier (null when unknown), and `merge`: what pr_merge would do at its head now (merge, with `via` direct or the merge queue; wait, with `retarget` when the PR it was stacked on merged; fail or done; each with why). With `comments`, also `member_comments`: the members' review threads and conversation comments nobody has answered, and their ids.",
+    "A pull request you know by number, read first (before any search): as the merge rule sees it: open, merged or closed, title, author (and `author_bot`: whether an App or bot opened it), head commit and branch, draft, from a fork or not (its head repository, and whether maintainers may push to it), labels, whether a review is requested or changes are, whether a person with write access approved it (`approved`), its review threads still open (`open_threads`: id, `comment` for pr_resolve_thread, file, author, `can_resolve`), the task that opened it (`task`, null for a PR no task opened), whether the kernel opened it for the owner's own app code (`published`), GitHub's merge state, its checks by name (newest run each; ask again with `checks_from: next_checks_from` for the rest), `check_summary` over all of them (red, pending or green; the failing names; `complete` false when not every check could be read), the approval check's result (`approval_check`: pass, fail, pending or absent), code review's open important findings and risk tier (null when unknown), and `merge`: what pr_merge would do at its head now (merge, with `via` direct or the merge queue; wait, with `retarget` when the PR it was stacked on merged; fail or done; each with why). With `comments`, also `member_comments`: the members' review threads and conversation comments nobody has answered, and their ids.",
     z.object({ repo: repoArg, number, comments: commentsArg.optional(), checks_from: z.string().min(1).optional().describe("The `next_checks_from` of the previous page: the last check's key, so a page boundary stays put when an earlier check drops out") }),
     async (a, { gh, ctx }) => {
       const { owner, name } = splitRepo(a.repo);
@@ -666,6 +666,8 @@ export const codehostReads: Record<string, Read> = {
         ...(end < shown.length && end > 0 ? { next_checks_from: named[end - 1]?.key } : {}),
         // The rollup was left cut by a page GitHub would not answer (or kept moving): these checks are a part, never the whole.
         ...(pr.commits?.nodes[0]?.commit.statusCheckRollup?.contexts.pageInfo?.hasNextPage === true ? { checks_cut: true } : {}),
+        // The whole list judged once, for a reader that acts on CI (Ship): `checks` above is a page for an agent to read.
+        ...checkSummary(pr, path.required),
         open_findings: seen.findings,
         tier: seen.tier,
         ...(comments ? { member_comments: comments.length, open_comments: comments.slice(0, 50) } : {}),

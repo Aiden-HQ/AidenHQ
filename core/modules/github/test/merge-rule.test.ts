@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { checksOf, decide, MergeState, type Decision, type Path, type Review } from "../src/merge-rule.ts";
+import { checkSummary, checksOf, decide, MergeState, type Decision, type Path, type Review } from "../src/merge-rule.ts";
 import { mergeState } from "./merge-state.ts";
 
 // The merge rule, judged from GitHub's view of a PR at the head the caller bound: one row per situation, each the rule's own answer.
@@ -90,4 +90,25 @@ test("the checks a PR shows are each name's judged run; an informational one is 
   const cancelled = shown({ checks: [{ name: "github.event_name == 'schedule' && 'nightly-required' || 'ci-required'", conclusion: "CANCELLED", required: false }, { name: "build", conclusion: "SUCCESS", required: false }] }, ["ci-required"]);
   expect(cancelled).toContainEqual({ name: "ci-required", status: "EXPECTED" });
   expect(shown({ checks: [] })).toEqual([]);
+});
+
+// What a reader that acts on CI (Ship) gets of the whole list: the checks that gate judged once, the approval check apart.
+const SUMMARY: { name: string; o: Opts; required?: string[]; cut?: boolean; is: ReturnType<typeof checkSummary> }[] = [
+  { name: "every check green", o: {}, is: { check_summary: { state: "green", failing: [], complete: true }, approval_check: "absent" } },
+  { name: "a failed check is red, by name", o: { checks: [...ci("SUCCESS"), { name: "lint", conclusion: "FAILURE" }] }, is: { check_summary: { state: "red", failing: ["lint"], complete: true }, approval_check: "absent" } },
+  { name: "a check still running is pending", o: { checks: ci(null) }, is: { check_summary: { state: "pending", failing: [], complete: true }, approval_check: "absent" } },
+  { name: "red outranks pending", o: { checks: [{ name: "lint", conclusion: "FAILURE" }, { name: "test", conclusion: null }] }, is: { check_summary: { state: "red", failing: ["lint"], complete: true }, approval_check: "absent" } },
+  { name: "an informational red check is no CI failure", o: { checks: [{ name: "ci-required", conclusion: "SUCCESS", required: true }, { name: "legacy-tree", conclusion: "FAILURE", required: false }] }, required: ["ci-required"], is: { check_summary: { state: "green", failing: [], complete: true }, approval_check: "absent" } },
+  { name: "a required check not yet reported is pending", o: { checks: [{ name: "build", conclusion: "SUCCESS", required: false }] }, required: ["ci-required"], is: { check_summary: { state: "pending", failing: [], complete: true }, approval_check: "absent" } },
+  { name: "a cancelled run under a later green one is green; a name only cancelled is red", o: { checks: [{ name: "build", conclusion: "CANCELLED" }, { name: "build", conclusion: "SUCCESS" }, { name: "e2e", conclusion: "CANCELLED" }] }, is: { check_summary: { state: "red", failing: ["e2e"], complete: true }, approval_check: "absent" } },
+  { name: "a failed approval check is no CI failure: it is judged apart", o: { checks: [...ci("SUCCESS"), { name: "aidenhq/approval-holds", conclusion: "FAILURE" }] }, is: { check_summary: { state: "green", failing: [], complete: true }, approval_check: "fail" } },
+  { name: "an approval check still judging is pending apart from CI", o: { checks: [...ci("SUCCESS"), { name: "aidenhq/approval-holds", conclusion: null }] }, is: { check_summary: { state: "green", failing: [], complete: true }, approval_check: "pending" } },
+  { name: "a passing approval check passes", o: { checks: [...ci("SUCCESS"), { name: "aidenhq/approval-holds", conclusion: "SUCCESS" }] }, is: { check_summary: { state: "green", failing: [], complete: true }, approval_check: "pass" } },
+  { name: "the observe twin is never a result, nor CI work", o: { checks: [...ci("SUCCESS"), { name: "aidenhq/approval-holds (observe)", conclusion: null }] }, is: { check_summary: { state: "green", failing: [], complete: true }, approval_check: "absent" } },
+  { name: "a rollup cut short is incomplete", o: { checks: ci("FAILURE") }, cut: true, is: { check_summary: { state: "red", failing: ["ci"], complete: false }, approval_check: "absent" } },
+];
+test.each(SUMMARY)("the check summary: $name", ({ o, required, cut, is }) => {
+  const data = mergeState(o).data;
+  if (cut) data.repository.pullRequest.commits.nodes[0]!.commit.statusCheckRollup.contexts.pageInfo.hasNextPage = true;
+  expect(checkSummary(MergeState.parse(data).repository?.pullRequest as never, required)).toEqual(is);
 });
