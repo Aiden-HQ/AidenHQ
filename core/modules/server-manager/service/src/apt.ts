@@ -61,7 +61,7 @@ interface Inst {
 /**
  * `apt-get -s upgrade`, which decides what would upgrade (a held package is not in it). Each `Inst` line carries what the set needs:
  * `Inst libc6 [2.39-0ubuntu8.3] (2.39-0ubuntu8.5 Ubuntu:24.04/noble-updates, Ubuntu:24.04/noble-security [amd64])` is the installed version, the candidate and the
- * suites (the archive after the last `/`; an origin that names none has no suite) of every source that candidate comes from. A foreign architecture's package keeps its `:arch` qualifier in the name; what apt prints after the closing parenthesis (the packages that depend on it) is not read.
+ * suites (apt prints each as `Label:Version/Archive`, `Label:Archive` when the release has no version, or the host's name when it has no release file: the suite is what follows the last `/` or `:`) of every source that candidate comes from. A foreign architecture's package keeps its `:arch` qualifier in the name; what apt prints after the closing parenthesis (the packages that depend on it) is not read.
  */
 export function parseSimulatedUpgrade(text: string): Inst[] {
   const out: Inst[] = [];
@@ -69,7 +69,7 @@ export function parseSimulatedUpgrade(text: string): Inst[] {
     const m = /^Inst (\S+) (?:\[([^\]]*)\] )?\((\S+?),?(?: ([^)]*))?\)/.exec(line.trim());
     if (!m) continue;
     const origins = (m[4] ?? "").replace(/\s*\[[^\]]*\]$/, "").split(",").map((o) => o.trim()).filter(Boolean);
-    out.push({ name: m[1]!, installed: m[2], version: m[3]!, suites: origins.flatMap((o) => (o.includes("/") ? [o.slice(o.lastIndexOf("/") + 1)] : [])) });
+    out.push({ name: m[1]!, installed: m[2], version: m[3]!, suites: origins.map((o) => o.slice(Math.max(o.lastIndexOf("/"), o.lastIndexOf(":")) + 1)) });
   }
   return out;
 }
