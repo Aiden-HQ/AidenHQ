@@ -171,6 +171,8 @@ export const HostConfig = z.strictObject({
   auto_update: z.enum(["on", "off"]).nullable(),
   timezone: z.string().nullable(),
   exposure: z.enum(["public", "tailscale", "local", "gateway"]).nullable(),
+  // Sent only to an updater that lists the "telemetry" capability: an older one refuses a body with an unknown key.
+  telemetry: z.boolean().optional(),
   app_front: z.string().optional(),
   deadman_url: z.string().optional(),
   // Official modules' foreign runtimes on (the release's `foreign`), by module name.

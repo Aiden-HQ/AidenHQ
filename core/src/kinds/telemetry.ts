@@ -1,0 +1,212 @@
+// Product telemetry's contract: exactly what an install may send (docs/operations/telemetry.md). Shared by the producers (the
+// updater, the kernel) and the receiver (telemetry/ingest), which imports this file on its own: zod only, no I/O. Every field is
+// an enum, a number, a boolean or a bounded pattern: nothing here can carry free text, and every object is strict, so a field
+// that is not listed can't be sent.
+import { z } from "zod";
+
+export const MAX_EVENTS = 500;
+export const MAX_BYTES = 262_144;
+
+export const Release = z.string().regex(/^core-\d{4}\.\d{1,2}\.\d{1,2}(\.\d+)?$|^dev-[0-9a-f]{12}$/);
+/** An official module's or connection's shipped name; the producer checks the tier before it names one. */
+const OfficialName = z.string().regex(/^[a-z][a-z0-9-]{0,40}$/);
+const EventId = z.string().regex(/^[0-9a-f]{32}$/);
+/** A UTC day. */
+export const Day = z.iso.date();
+const At = z.iso.datetime();
+const Count = z.number().int().min(0).max(10_000_000);
+const Seconds = z.number().int().min(0).max(86_400 * 366);
+
+const Producer = z.enum(["kernel", "updater"]);
+export const Status = z.enum(["connected", "needs_connect", "problem", "disabled"]);
+/** Why a connection's status moved: a literal the producer picks at the call site, never parsed from text. */
+export const Reason = z.enum(["unauthorized", "unavailable", "timeout", "http_5xx", "http_429", "refresh_refused", "no_refresh_token", "parse_error", "owner", "app_changed", "module_refused", "unknown"]);
+// The updater's in-flight phases (core/src/updater/decide.ts `InFlight`); the updater producer pins them equal in its tests.
+const InFlightPhase = z.enum(["verified", "preflight", "pulled", "draining", "stopped", "dumped", "migrated", "started", "prepared", "reopening", "rollback", "restored", "reverting"]);
+export const Phase = z.union([InFlightPhase, z.enum(["good", "failed", "failed_forward", "failed_hard", "none"])]);
+const ErrorClass = z.enum(["timeout", "disk", "network", "docker", "migrate", "health", "other"]);
+/** Which of the kernel's after-update checks found an upgrade problem (core/src/lifecycle/problems.ts). */
+const ProblemCheck = z.enum(["module", "settings", "connection", "schedule", "runs"]);
+/** How a run that counts as a problem ended: refusal codes are folded into `refused`, so no code text leaves. */
+const RunEnd = z.enum(["failed", "harness_failed", "refused"]);
+const SpendBand = z.enum(["0", "lt1", "1-10", "10-50", "50-200", "gt200"]);
+
+const HostEnv = z.strictObject({
+  os: z.enum(["ubuntu", "debian", "other"]),
+  os_major: z.number().int().min(0).max(99).nullable(),
+  arch: z.enum(["amd64", "arm64", "other"]),
+  docker_major: z.number().int().min(0).max(999).nullable(),
+  host_kind: z.enum(["server", "mac-vm"]),
+  exposure: z.enum(["public", "tailscale", "local", "gateway"]).nullable(),
+  install_age_days: z.number().int().min(0).max(36_500),
+  tz_offset_min: z.number().int().min(-720).max(840),
+});
+type HostEnv = z.infer<typeof HostEnv>;
+
+// Common to every event: a stable id (resends dedupe on it), when it happened, and the release it happened under when that
+// differs from the batch's (a backlog sent after an update).
+const base = { id: EventId, at: At, release: Release.optional() };
+
+const UpdateOutcome = z.strictObject({
+  ...base,
+  kind: z.literal("update.outcome"),
+  from: Release.nullable(),
+  to: Release,
+  trigger: z.enum(["night", "update_now", "install", "cli"]),
+  outcome: z.enum(["good", "failed", "failed_forward", "failed_hard"]),
+  failed_step: InFlightPhase.nullable(),
+  error_class: ErrorClass.nullable(),
+  rolled_back: z.boolean(),
+  phase_s: z.partialRecord(z.union([InFlightPhase, z.literal("good")]), Seconds),
+  dark_s: Seconds.nullable(),
+  killed_at_grace: z.boolean(),
+  dumped: z.boolean(),
+  migrated: z.boolean(),
+});
+const HostDaily = z.strictObject({
+  ...base,
+  kind: z.literal("host.daily"),
+  day: Day,
+  running: Release.nullable(),
+  latest_seen: Release.nullable(),
+  auto_update: z.boolean(),
+  phase: Phase,
+  retry_pending: z.boolean(),
+});
+const ConnectionTransition = z.strictObject({
+  ...base,
+  kind: z.literal("connection.transition"),
+  connection: z.union([OfficialName, z.literal("custom")]),
+  module: z.union([OfficialName, z.literal("custom")]),
+  // `account`: one account of a multi-account connection moved (a secondary account's refresh refused), never which one.
+  scope: z.enum(["connection", "account"]),
+  from: Status.nullable(),
+  to: Status,
+  reason: Reason.nullable(),
+  down_s: Seconds.nullable(),
+});
+const UpgradeProblem = z.strictObject({
+  ...base,
+  kind: z.literal("upgrade.problem"),
+  check: ProblemCheck,
+  module: z.union([OfficialName, z.literal("kernel")]),
+  // The official module, connection or routine owner the check names; `local` for one that is not official.
+  subject: z.union([OfficialName, z.literal("local")]).nullable(),
+  run_end: RunEnd.nullable(),
+});
+const UsageDaily = z.strictObject({
+  ...base,
+  kind: z.literal("usage.daily"),
+  day: Day,
+  agents_enabled: Count,
+  official_modules: z.array(OfficialName).max(200),
+  local_modules: Count,
+  third_party_modules: Count,
+  connections_connected: z.array(OfficialName).max(200),
+  custom_connected: Count,
+  runs: Count,
+  runs_failed: Count,
+  tasks_created: Count,
+  tasks_by_owner: Count,
+  tasks_by_agent: Count,
+  apps_enabled: Count,
+  spend_band: SpendBand,
+});
+const Gap = z.strictObject({
+  ...base,
+  kind: z.literal("telemetry.gap"),
+  // Events the producer knows it dropped, and whether the kernel's event log was pruned past its cursor.
+  lost: Count,
+  pruned: z.boolean(),
+});
+
+export const Event = z.discriminatedUnion("kind", [UpdateOutcome, HostDaily, ConnectionTransition, UpgradeProblem, UsageDaily, Gap]);
+export type TelemetryEvent = z.infer<typeof Event>;
+type EventKind = TelemetryEvent["kind"];
+
+/** Which producer may send each kind: an event is judged by where it came from before its shape. */
+const PRODUCERS: Record<EventKind, readonly z.infer<typeof Producer>[]> = {
+  "update.outcome": ["updater"],
+  "host.daily": ["updater"],
+  "connection.transition": ["kernel"],
+  "upgrade.problem": ["kernel"],
+  "usage.daily": ["kernel"],
+  "telemetry.gap": ["kernel", "updater"],
+};
+
+const isKind = (k: string): k is EventKind => Object.hasOwn(PRODUCERS, k);
+
+const envelope = {
+  v: z.literal(1),
+  install_id: z.uuid(),
+  producer: Producer,
+  release: Release.nullable(),
+  sent_at: At,
+  env: HostEnv,
+  // Only an owner email at exactly polygon.technology (contactEmail), for contacting the user; never verified.
+  contact_email: z.string().regex(/^[a-z0-9._%+-]{1,64}@polygon\.technology$/).optional(),
+};
+/** A whole batch as a producer builds it: every event valid and its producer's own. */
+export const Batch = z.strictObject({ ...envelope, events: z.array(Event).min(1).max(MAX_EVENTS) }).superRefine((b, ctx) => {
+  b.events.forEach((e, i) => {
+    if (!PRODUCERS[e.kind].includes(b.producer)) ctx.addIssue({ code: "custom", path: ["events", i, "kind"], message: `${b.producer} may not send ${e.kind}` });
+  });
+});
+export type Batch = z.infer<typeof Batch>;
+/** The envelope alone: the receiver parses this, then each event on its own (parseEvent), so one bad event loses only itself. */
+export const BatchEnvelope = z.strictObject({ ...envelope, events: z.array(z.unknown()).min(1).max(MAX_EVENTS) });
+
+type EventVerdict = { ok: true; event: TelemetryEvent } | { ok: false; why: "kind" | "producer" | "shape" };
+/** One event as the receiver judges it: a known kind first, then whether this producer may send it, then its shape. */
+export function parseEvent(producer: z.infer<typeof Producer>, raw: unknown): EventVerdict {
+  const kind = z.object({ kind: z.string() }).safeParse(raw);
+  if (!kind.success || !isKind(kind.data.kind)) return { ok: false, why: "kind" };
+  if (!PRODUCERS[kind.data.kind].includes(producer)) return { ok: false, why: "producer" };
+  const e = Event.safeParse(raw);
+  return e.success ? { ok: true, event: e.data } : { ok: false, why: "shape" };
+}
+
+/** What the updater tells the kernel about telemetry on `GET /status` (added by the updater producer). */
+export const TelemetryHost = z.strictObject({ install_id: z.uuid(), off: z.boolean(), off_reason: z.enum(["env", "setting"]).nullable(), env: HostEnv });
+
+/** The owner email sent with a batch: only an address at exactly polygon.technology, lowercased. */
+export function contactEmail(ownerEmail: unknown): string | undefined {
+  if (typeof ownerEmail !== "string") return undefined;
+  const e = ownerEmail.trim().toLowerCase();
+  return envelope.contact_email.safeParse(e).success ? e : undefined;
+}
+
+/** `DO_NOT_TRACK=1` or `AIDENHQ_TELEMETRY=off` turns telemetry off, whatever the setting says. */
+export function envOff(env: Record<string, string | undefined>): boolean {
+  return ["1", "true"].includes((env.DO_NOT_TRACK ?? "").trim().toLowerCase()) || ["off", "0", "false"].includes((env.AIDENHQ_TELEMETRY ?? "").trim().toLowerCase());
+}
+
+/** A batch as sent: parsed first, so nothing outside the contract is serialized; throws past either limit. */
+export function serialize(b: Batch): string {
+  const body = JSON.stringify(Batch.parse(b));
+  if (new TextEncoder().encode(body).length > MAX_BYTES) throw new Error(`a telemetry batch is over ${MAX_BYTES} bytes`);
+  return body;
+}
+
+/** Events split greedily into batches that each fit both limits (sizes summed per event, as JSON joins them). */
+export function chunk(events: TelemetryEvent[], head: Omit<Batch, "events" | "sent_at">, now: Date): Batch[] {
+  const sent_at = now.toISOString();
+  const bytes = (v: unknown) => new TextEncoder().encode(JSON.stringify(v)).length;
+  const empty = bytes({ ...head, sent_at, events: [] });
+  const out: Batch[] = [];
+  let cur: TelemetryEvent[] = [];
+  let size = empty;
+  for (const e of events) {
+    const n = bytes(e);
+    // Each event after the first adds a comma.
+    if (cur.length && (cur.length === MAX_EVENTS || size + 1 + n > MAX_BYTES)) {
+      out.push({ ...head, sent_at, events: cur });
+      cur = [];
+      size = empty;
+    }
+    size += n + (cur.length ? 1 : 0);
+    cur.push(e);
+  }
+  if (cur.length) out.push({ ...head, sent_at, events: cur });
+  return out;
+}

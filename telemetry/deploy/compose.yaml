@@ -1,0 +1,59 @@
+# The telemetry VM's services (deploy.sh copies this to /opt/aidenhq-telemetry and runs it with /etc/aidenhq-telemetry/env).
+# Only Caddy publishes on the public interface (443, Cloudflare's authenticated pulls only); ClickHouse and Grafana answer on
+# the host's loopback, reached through SSH. Data sits on the VM's own disk, so Hetzner's server backups hold it.
+name: aidenhq-telemetry
+services:
+  caddy:
+    image: caddy:2.11.9@sha256:4851e54a46b206517c574821bb5cc67f170d2156041e9fbc4c9193b45e84a75b
+    restart: unless-stopped
+    ports: ["443:443"]
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - /etc/aidenhq-telemetry/tls:/etc/caddy/tls:ro
+      - caddy-data:/data
+    depends_on: [ingest, grafana]
+  ingest:
+    # Built from this repo by deploy.sh and loaded by commit (aidenhq-telemetry-ingest:<sha>).
+    image: ${INGEST_IMAGE:?deploy.sh sets INGEST_IMAGE}
+    restart: unless-stopped
+    environment:
+      CLICKHOUSE_INGEST_PASSWORD: ${CLICKHOUSE_INGEST_PASSWORD:?}
+      BLOCKED_INSTALLS: ${BLOCKED_INSTALLS:-}
+    depends_on: [clickhouse]
+  clickhouse:
+    image: clickhouse/clickhouse-server:26.8.56.12@sha256:553c9f5c4aff857ebc2bbb092b5ede8fa817c8c82fc2dcd64cdbe2473ccc614b
+    restart: unless-stopped
+    ports: ["127.0.0.1:8123:8123"]
+    environment:
+      CLICKHOUSE_ADMIN_PASSWORD: ${CLICKHOUSE_ADMIN_PASSWORD:?}
+      CLICKHOUSE_INGEST_PASSWORD: ${CLICKHOUSE_INGEST_PASSWORD:?}
+      CLICKHOUSE_GRAFANA_PASSWORD: ${CLICKHOUSE_GRAFANA_PASSWORD:?}
+      CLICKHOUSE_AGENT_PASSWORD: ${CLICKHOUSE_AGENT_PASSWORD:?}
+    volumes:
+      - ./clickhouse/users.xml:/etc/clickhouse-server/users.d/telemetry.xml:ro
+      - ./clickhouse/config.xml:/etc/clickhouse-server/config.d/telemetry.xml:ro
+      - /var/lib/aidenhq-telemetry/clickhouse:/var/lib/clickhouse
+    ulimits:
+      nofile: { soft: 262144, hard: 262144 }
+  grafana:
+    image: grafana/grafana:12.4.16@sha256:982fa6bf18cc38280a30bf08c3b673486067d4805b25a9d4756688a689a993c7
+    restart: unless-stopped
+    ports: ["127.0.0.1:3000:3000"]
+    environment:
+      GF_SERVER_ROOT_URL: https://telemetry-grafana.aidenhq.ai/
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?}
+      GF_SECURITY_COOKIE_SECURE: "true"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_PLUGINS_PREINSTALL_SYNC: grafana-clickhouse-datasource@4.25.0
+      GF_PLUGINS_PREINSTALL_AUTO_UPDATE: "false"
+      CLICKHOUSE_GRAFANA_PASSWORD: ${CLICKHOUSE_GRAFANA_PASSWORD:?}
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - /var/lib/aidenhq-telemetry/grafana:/var/lib/grafana
+volumes:
+  caddy-data:

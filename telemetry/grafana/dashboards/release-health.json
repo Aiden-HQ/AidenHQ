@@ -1,0 +1,151 @@
+{
+  "uid": "telemetry-release-health",
+  "title": "Release health",
+  "description": "Update outcomes, failed steps and run failures per release.",
+  "tags": [
+    "telemetry"
+  ],
+  "timezone": "utc",
+  "schemaVersion": 41,
+  "version": 1,
+  "editable": false,
+  "refresh": "15m",
+  "time": {
+    "from": "now-30d",
+    "to": "now"
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "table",
+      "title": "Update outcomes by target release (30 days)",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse"
+      },
+      "gridPos": {
+        "w": 24,
+        "h": 8,
+        "x": 0,
+        "y": 0
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse"
+          },
+          "editorType": "sql",
+          "queryType": "table",
+          "format": 1,
+          "rawSql": "SELECT JSONExtractString(data, 'to') AS release, countIf(JSONExtractString(data, 'outcome') = 'good') AS good, countIf(JSONExtractString(data, 'outcome') != 'good') AS failed, round(100 * failed / count(), 1) AS failed_pct, countIf(JSONExtract(data, 'rolled_back', 'Bool')) AS rollbacks, quantile(0.5)(JSONExtract(data, 'dark_s', 'Nullable(Int64)')) AS median_dark_s, uniqExact(install_id) AS installs FROM telemetry.events_v WHERE kind = 'update.outcome' AND at >= now() - INTERVAL 30 DAY GROUP BY release ORDER BY release DESC"
+        }
+      ],
+      "options": {},
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      }
+    },
+    {
+      "id": 2,
+      "type": "table",
+      "title": "Failed updates by step and error class (30 days)",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse"
+      },
+      "gridPos": {
+        "w": 12,
+        "h": 8,
+        "x": 0,
+        "y": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse"
+          },
+          "editorType": "sql",
+          "queryType": "table",
+          "format": 1,
+          "rawSql": "SELECT JSONExtractString(data, 'to') AS release, JSONExtractString(data, 'outcome') AS outcome, JSONExtractString(data, 'failed_step') AS step, JSONExtractString(data, 'error_class') AS error_class, count() AS updates, uniqExact(install_id) AS installs FROM telemetry.events_v WHERE kind = 'update.outcome' AND JSONExtractString(data, 'outcome') != 'good' AND at >= now() - INTERVAL 30 DAY GROUP BY release, outcome, step, error_class ORDER BY updates DESC"
+        }
+      ],
+      "options": {},
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      }
+    },
+    {
+      "id": 3,
+      "type": "table",
+      "title": "Run failures by release (daily usage, 30 days)",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse"
+      },
+      "gridPos": {
+        "w": 12,
+        "h": 8,
+        "x": 12,
+        "y": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse"
+          },
+          "editorType": "sql",
+          "queryType": "table",
+          "format": 1,
+          "rawSql": "SELECT release, sum(JSONExtract(data, 'runs', 'UInt64')) AS runs, sum(JSONExtract(data, 'runs_failed', 'UInt64')) AS failed, round(100 * failed / greatest(runs, 1), 2) AS failed_pct, uniqExact(install_id) AS installs FROM telemetry.events_v WHERE kind = 'usage.daily' AND at >= now() - INTERVAL 30 DAY GROUP BY release ORDER BY release DESC"
+        }
+      ],
+      "options": {},
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      }
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Updates per day (13 months)",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse"
+      },
+      "gridPos": {
+        "w": 24,
+        "h": 8,
+        "x": 0,
+        "y": 16
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse"
+          },
+          "editorType": "sql",
+          "queryType": "timeseries",
+          "format": 0,
+          "rawSql": "SELECT toDateTime(day) AS time, sumIf(n, startsWith(key, 'good:')) AS good, sumIf(n, NOT startsWith(key, 'good:')) AS failed FROM telemetry.daily_events FINAL WHERE kind = 'update.outcome' GROUP BY time ORDER BY time"
+        }
+      ],
+      "options": {},
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      }
+    }
+  ]
+}

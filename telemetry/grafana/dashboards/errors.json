@@ -1,0 +1,85 @@
+{
+  "uid": "telemetry-errors",
+  "title": "Errors",
+  "description": "Problems the kernel's own after-update check found, by check and module.",
+  "tags": [
+    "telemetry"
+  ],
+  "timezone": "utc",
+  "schemaVersion": 41,
+  "version": 1,
+  "editable": false,
+  "refresh": "15m",
+  "time": {
+    "from": "now-30d",
+    "to": "now"
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "table",
+      "title": "Upgrade problems",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse"
+      },
+      "gridPos": {
+        "w": 24,
+        "h": 8,
+        "x": 0,
+        "y": 0
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse"
+          },
+          "editorType": "sql",
+          "queryType": "table",
+          "format": 1,
+          "rawSql": "SELECT JSONExtractString(data, 'check') AS check, JSONExtractString(data, 'module') AS module, JSONExtractString(data, 'subject') AS subject, JSONExtractString(data, 'run_end') AS run_end, release, count() AS reports, uniqExact(install_id) AS installs, min(at) AS first_seen, max(at) AS last_seen FROM telemetry.events_v WHERE kind = 'upgrade.problem' GROUP BY check, module, subject, run_end, release ORDER BY installs DESC, reports DESC"
+        }
+      ],
+      "options": {},
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      }
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Upgrade problems per day (13 months)",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse"
+      },
+      "gridPos": {
+        "w": 24,
+        "h": 8,
+        "x": 0,
+        "y": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse"
+          },
+          "editorType": "sql",
+          "queryType": "timeseries",
+          "format": 0,
+          "rawSql": "SELECT toDateTime(day) AS time, sum(n) AS problems, uniqExact(install_id) AS installs FROM telemetry.daily_events FINAL WHERE kind = 'upgrade.problem' GROUP BY time ORDER BY time"
+        }
+      ],
+      "options": {},
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      }
+    }
+  ]
+}

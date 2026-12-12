@@ -1,0 +1,118 @@
+{
+  "uid": "telemetry-connections",
+  "title": "Connections",
+  "description": "Official connections failing and recovering, by reason.",
+  "tags": [
+    "telemetry"
+  ],
+  "timezone": "utc",
+  "schemaVersion": 41,
+  "version": 1,
+  "editable": false,
+  "refresh": "15m",
+  "time": {
+    "from": "now-30d",
+    "to": "now"
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "table",
+      "title": "Connections that broke (7 days)",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse"
+      },
+      "gridPos": {
+        "w": 12,
+        "h": 8,
+        "x": 0,
+        "y": 0
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse"
+          },
+          "editorType": "sql",
+          "queryType": "table",
+          "format": 1,
+          "rawSql": "SELECT JSONExtractString(data, 'connection') AS connection, JSONExtractString(data, 'scope') AS scope, JSONExtractString(data, 'to') AS became, JSONExtractString(data, 'reason') AS reason, count() AS times, uniqExact(install_id) AS installs FROM telemetry.events_v WHERE kind = 'connection.transition' AND JSONExtractString(data, 'to') IN ('problem', 'needs_connect') AND at >= now() - INTERVAL 7 DAY GROUP BY connection, scope, became, reason ORDER BY installs DESC, times DESC"
+        }
+      ],
+      "options": {},
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      }
+    },
+    {
+      "id": 2,
+      "type": "table",
+      "title": "Time to recover (30 days)",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse"
+      },
+      "gridPos": {
+        "w": 12,
+        "h": 8,
+        "x": 12,
+        "y": 0
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse"
+          },
+          "editorType": "sql",
+          "queryType": "table",
+          "format": 1,
+          "rawSql": "SELECT JSONExtractString(data, 'connection') AS connection, count() AS recoveries, quantile(0.5)(JSONExtract(data, 'down_s', 'Nullable(Int64)')) AS median_down_s, max(JSONExtract(data, 'down_s', 'Nullable(Int64)')) AS max_down_s FROM telemetry.events_v WHERE kind = 'connection.transition' AND JSONExtract(data, 'down_s', 'Nullable(Int64)') IS NOT NULL AND at >= now() - INTERVAL 30 DAY GROUP BY connection ORDER BY recoveries DESC"
+        }
+      ],
+      "options": {},
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      }
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Breaks per day by reason (13 months)",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse"
+      },
+      "gridPos": {
+        "w": 24,
+        "h": 8,
+        "x": 0,
+        "y": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse"
+          },
+          "editorType": "sql",
+          "queryType": "timeseries",
+          "format": 0,
+          "rawSql": "SELECT toDateTime(day) AS time, splitByChar(':', key)[3] AS reason, sum(n) AS breaks FROM telemetry.daily_events FINAL WHERE kind = 'connection.transition' AND splitByChar(':', key)[2] IN ('problem', 'needs_connect') GROUP BY time, reason ORDER BY time"
+        }
+      ],
+      "options": {},
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      }
+    }
+  ]
+}

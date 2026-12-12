@@ -21,6 +21,7 @@ export const Config = z.strictObject({
   // Sent by the previous release's kernel (the retired tunnel's domain and app hostnames): accepted and ignored, so a push from a kernel the updater is ahead of is not refused.
   domain: z.unknown().optional(),
   app_hosts: z.unknown().optional(),
+  telemetry: z.boolean().optional(),
   app_front: z.unknown().optional(),
   deadman_url: z.unknown().optional(),
   foreign_enabled: z.array(z.string().regex(/^[a-z][a-z0-9-]{0,40}$/)),

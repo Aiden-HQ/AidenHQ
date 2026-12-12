@@ -34,6 +34,8 @@ const UpdaterStatus = z.object({
   last_run: z.object({ phases: z.record(z.string(), z.number()), error: z.string().optional() }),
   disk: z.object({ free: z.number(), reserve: z.number(), used_by: z.string().nullable().default(null) }),
   alerts: z.array(Alert),
+  // What this updater supports beyond the base contract; absent from an older one.
+  capabilities: z.array(z.string()).default([]),
 });
 type UpdaterStatus = z.infer<typeof UpdaterStatus>;
 
@@ -93,7 +95,7 @@ export function updaterClient(call: (method: string, path: string, body?: unknow
     state,
     async status() {
       const s = await state();
-      return s.config ? { config: s.config } : {};
+      return { ...(s.config ? { config: s.config } : {}), capabilities: s.capabilities };
     },
     async config(body: HostConfig): Promise<HostResult> {
       const { revision } = body;

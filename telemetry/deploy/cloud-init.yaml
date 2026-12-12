@@ -1,0 +1,15 @@
+#cloud-config
+# The telemetry VM's first boot: Docker from Ubuntu's archive, key-only SSH. Everything else is deploy.sh's.
+package_update: true
+package_upgrade: true
+packages: [docker.io, docker-compose-v2, unattended-upgrades]
+write_files:
+  - path: /etc/ssh/sshd_config.d/10-keys-only.conf
+    content: |
+      PasswordAuthentication no
+      KbdInteractiveAuthentication no
+      PermitRootLogin prohibit-password
+runcmd:
+  - systemctl reload ssh
+  - systemctl enable --now docker
+  - mkdir -p /opt/aidenhq-telemetry /var/lib/aidenhq-telemetry/clickhouse /var/lib/aidenhq-telemetry/grafana
