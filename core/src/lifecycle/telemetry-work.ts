@@ -57,12 +57,14 @@ async function channels(db: Db, ws: string): Promise<(author: unknown) => Channe
 }
 
 async function asks(db: Db, c: Ctx, w: Window, channelOf: (a: unknown) => Channel) {
-  // Each wait on the owner's reply, and what came next on its task: the reply that ended it, or the next wait (it ended unanswered).
+  // Each wait on the owner's reply, and what came next on its task: the reply that ended it, or another wait, a reassignment or a
+  // close (it ended unanswered: an expired wait logs nothing of its own, so what follows it ends it).
   const found = await rows(
     db,
     `select l.at, n.kind as next, n.at as next_at, n.actor as next_by from events.log l
      left join lateral (select r.kind, r.at, r.actor from events.log r where r.workspace_id = l.workspace_id and r.task_id = l.task_id and r.position > l.position
-                          and r.source = 'core' and r.kind in ('task.replied', 'task.waiting_owner') order by r.position limit 1) n on true
+                          and r.source = 'core' and r.kind in ('task.replied', 'task.waiting_owner', 'task.waiting', 'task.assigned', 'task.done', 'task.cancelled')
+                        order by r.position limit 1) n on true
      where l.workspace_id = $1 and l.source = 'core' and l.kind = 'task.waiting_owner' and l.body->>'on' = 'reply' and l.at >= $2 and l.at < $3`,
     [c.ws, w.since, w.to],
   );
@@ -135,20 +137,20 @@ async function replies(db: Db, c: Ctx, w: Window, channelOf: (a: unknown) => Cha
   const start = since(c, w.from, TURN_MS);
   const said = await rows(
     db,
-    `select c.task_id, c.at, c.author, ${OWNER_AUTHOR_SQL("c.author")} as owner, c.author->>'kind' = 'agent' as agent
+    `select c.task_id, c.at, c.author, ${OWNER_AUTHOR_SQL("c.author")} as owner, c.author->>'kind' = 'agent' and c.kind = 'comment' as agent, c.author->>'attempt' as attempt
      from core.tasks t join core.comments c on c.workspace_id = t.workspace_id and c.task_id = t.id
      where t.workspace_id = $1 and t.chat_agent is not null and c.at >= $2 and c.at < $3 order by c.task_id, c.at`,
     [c.ws, start, w.to],
   );
-  const sent = await rows(db, "select task_id, created_at, state from core.notices where workspace_id = $1 and kind = 'reply' and task_id is not null and created_at >= $2 and created_at < $3 order by created_at", [c.ws, start, new Date(w.to.getTime() + MIN15_MS)]);
-  const notices = new Map<string, { at: Date; state: string }[]>();
-  for (const n of sent) notices.set(String(n.task_id), [...(notices.get(String(n.task_id)) ?? []), { at: Time.parse(n.created_at), state: String(n.state) }]);
+  // A chat reply's notice is keyed by the run that wrote it (work/attempt.ts `chat.reply:<attempt>`).
+  const keys = [...new Set(said.flatMap((x) => (x.agent === true && typeof x.attempt === "string" ? [`chat.reply:${x.attempt}`] : [])))];
+  const delivery = new Map((keys.length ? await rows(db, "select dedupe_key, state from core.notices where workspace_id = $1 and dedupe_key = any($2)", [c.ws, keys]) : []).map((n) => [String(n.dedupe_key), String(n.state)]));
   type R = { messages: number; replied: number; unanswered_15m: number; reply_s: number[]; delivered: number; delivery_unknown: number };
   const out: Partial<Record<Channel, R>> = {};
   const of = (ch: Channel) => (out[ch] ??= { messages: 0, replied: 0, unanswered_15m: 0, reply_s: [], delivered: 0, delivery_unknown: 0 });
-  let turn: { task: string; at: Date; ch: Channel } | null = null;
+  let turn: { at: Date; ch: Channel } | null = null;
   let task = "";
-  const settle = (reply: Date | null) => {
+  const settle = (reply: Date | null, attempt: unknown = null) => {
     if (!turn) return;
     const r = of(turn.ch);
     const due = new Date(turn.at.getTime() + MIN15_MS);
@@ -158,10 +160,10 @@ async function replies(db: Db, c: Ctx, w: Window, channelOf: (a: unknown) => Cha
       r.replied++;
       r.reply_s.push(secs(reply.getTime() - turn.at.getTime()));
       if (turn.ch === "slack" || turn.ch === "telegram") {
-        // The reply's delivery: the first reply notice on the task made from it (a board reply has none to confirm).
-        const n = notices.get(turn.task)?.find((x) => x.at.getTime() >= reply.getTime() - 1000);
-        if (n?.state === "delivered") r.delivered++;
-        else if (n?.state === "unknown") r.delivery_unknown++;
+        // The reply's delivery, from its own notice (a board reply has none to confirm).
+        const state = typeof attempt === "string" ? delivery.get(`chat.reply:${attempt}`) : undefined;
+        if (state === "delivered") r.delivered++;
+        else if (state === "unknown") r.delivery_unknown++;
       }
     }
     turn = null;
@@ -174,8 +176,8 @@ async function replies(db: Db, c: Ctx, w: Window, channelOf: (a: unknown) => Cha
     }
     const at = Time.parse(x.at);
     if (x.owner === true) {
-      if (!turn && at >= (c.cut ?? new Date(0))) turn = { task: t, at, ch: channelOf(x.author) };
-    } else if (x.agent === true) settle(at);
+      if (!turn && at >= (c.cut ?? new Date(0))) turn = { at, ch: channelOf(x.author) };
+    } else if (x.agent === true) settle(at, x.attempt);
   }
   settle(null);
   return Object.fromEntries(Object.entries(out).map(([k, r]) => [k, { ...r, reply_s: buckets(WAIT_BUCKETS, r.reply_s) }]));
@@ -241,17 +243,22 @@ async function work(db: Db, c: Ctx, w: Window) {
 /** The snapshot sent with the newest day: work left with nothing armed and blocker rings, and the calls the ledger hasn't priced. */
 async function snapshot(db: Db, c: Ctx) {
   const ages = (xs: { at: unknown }[]) => buckets(AGE_BUCKETS, xs.map((x) => secs(c.now - Time.parse(x.at).getTime())));
-  const stranded = await rows(db, `select t.updated_at as at from (${unarmedSql("$1", null, true)} union all ${unarmedSql("$1", null, false)}) u join core.tasks t on t.workspace_id = $1 and t.id = u.task`, [c.ws]);
+  // Since the consent boundary only: work and calls from before it are not this install's to count.
+  const cut = c.cut ?? new Date(0);
+  const unarmed = [true, false].flatMap((claimed) => [false, true].map((parked) => unarmedSql("$1", null, claimed, parked))).join(" union all ");
+  const stranded = await rows(db, `select t.updated_at as at from (${unarmed}) u join core.tasks t on t.workspace_id = $1 and t.id = u.task where t.updated_at >= $2`, [c.ws, cut]);
   const edges = (
     await rows(
       db,
       `select t.number as task, b.number as blocker from core.task_blockers k join core.tasks t on t.workspace_id = k.workspace_id and t.id = k.task_id
-       join core.tasks b on b.workspace_id = k.workspace_id and b.id = k.blocker_id where k.workspace_id = $1 and ${OPEN_TASK("t")} and ${OPEN_TASK("b")}`,
-      [c.ws],
+       join core.tasks b on b.workspace_id = k.workspace_id and b.id = k.blocker_id where k.workspace_id = $1 and ${OPEN_TASK("t")} and ${OPEN_TASK("b")} and k.since >= $2`,
+      [c.ws, cut],
     )
   ).map((r) => ({ task: N.parse(r.task), blocker: N.parse(r.blocker) }));
-  const open = await rows(db, "select at from core.spend where workspace_id = $1 and status = 'estimated' and at > $2", [c.ws, new Date(c.now - 60 * DAY_MS)]);
-  const zeroed = N.parse((await rows(db, "select count(*) as n from core.spend where workspace_id = $1 and status = 'settled' and at > $2 and tokens ? 'reconciled'", [c.ws, new Date(c.now - 7 * DAY_MS)]))[0]?.n ?? 0);
+  const open = await rows(db, "select at from core.spend where workspace_id = $1 and status = 'estimated' and at > $2", [c.ws, new Date(Math.max(c.now - 60 * DAY_MS, cut.getTime()))]);
+  // Zeroed in the last 7 days, by when the reconciler zeroed it (calls are zeroed up to 7 days after they ran).
+  const week = new Date(Math.max(c.now - 7 * DAY_MS, cut.getTime()));
+  const zeroed = N.parse((await rows(db, "select count(*) as n from core.spend where workspace_id = $1 and status = 'settled' and at > $2 and (tokens->>'reconciled_at')::timestamptz > $3", [c.ws, new Date(c.now - 15 * DAY_MS), week]))[0]?.n ?? 0);
   return {
     stranded: { open: stranded.length, age: ages(stranded), cycles: blockedCycles(edges).length },
     estimates: { open: open.length, age: ages(open), zeroed_7d: zeroed },
@@ -267,7 +274,7 @@ async function apps(db: Db, c: Ctx, w: Window) {
   if (!official) return null;
   const found = await rows(
     db,
-    `select kind, body->>'kind' as what, (body->>'first')::boolean as first, (body->>'down_s')::numeric as down from events.log
+    `select kind, body->>'kind' as what, (body->>'first')::boolean as first, (body->>'down_s')::numeric as down, (body->>'opened_at')::timestamptz as opened from events.log
      where workspace_id = $1 and source = 'apps-platform' and at >= $2 and at < $3 and kind in ('app.deploying', 'app.deployed', 'app.incident', 'app.recovered')`,
     [c.ws, from, w.to],
   );
@@ -283,9 +290,10 @@ async function apps(db: Db, c: Ctx, w: Window) {
       const what = String(r.what);
       inc(failures, APP_FAILURES.has(what) ? what : "other");
       if (what === "unhealthy" || what === "exited") out.outages++;
-    } else {
+    } else if (r.down !== null && r.opened !== null && Time.parse(r.opened) >= (c.cut ?? new Date(0))) {
+      // A serving outage that ended (one that began before the consent boundary is not measured).
       out.recoveries++;
-      if (r.down !== null) downs.push(N.parse(r.down));
+      downs.push(N.parse(r.down));
     }
   }
   const empty = !found.length;

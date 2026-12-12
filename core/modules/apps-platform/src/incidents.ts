@@ -57,9 +57,7 @@ export async function appIncident(input: unknown, ctx: HostApi): Promise<unknown
   }
   if (a.kind === "recovered") {
     const closed = await close(ctx, a.app, ["unhealthy", "exited", ...(a.healthy ? ["deploy_failed", "rollback_failed"] : [])], a.gen);
-    // `down_s`: how long the outage was open, for product telemetry's time to recovery.
-    const down = closed ? Number((await ctx.db.query("select round(extract(epoch from closed_at - opened_at)) as s from incidents where id = $1", [closed])).rows[0]?.s ?? -1) : -1;
-    if (closed) await ctx.events.append({ kind: "app.recovered", sourceId: `recovered:${a.app}:${closed}`, body: { app: a.app, gen: a.gen, ...(down >= 0 ? { down_s: down } : {}) } });
+    if (closed) await ctx.events.append({ kind: "app.recovered", sourceId: `recovered:${a.app}:${closed}`, body: { app: a.app, gen: a.gen } });
     return { closed: closed !== null };
   }
   // The generation the look saw is checked in the insert itself: stale, nothing opens (a row already waiting to be published still is).
@@ -75,10 +73,16 @@ export async function close(ctx: HostApi, app: string, kinds?: string[], seen?: 
   const { rows } = await ctx.db.query(
     `update incidents set closed_at = now() where app = $1 and closed_at is null and ($2::text[] is null or kind = any($2))
        and ($3::int is null or ((select max(gen) from deploys where app = $1) = $3 and not exists (select 1 from ops where app = $1 and since > now() - make_interval(secs => $4))))
-     returning id`,
+     returning id, kind, opened_at, round(extract(epoch from closed_at - opened_at)) as down_s`,
     [app, kinds ?? null, seen ?? null, CLAIM_STALE_S],
   );
-  return rows[0] ? Number(rows[0].id) : null;
+  const row = rows[0];
+  if (!row) return null;
+  // A serving outage ended, however it closed (a healthy look, deploy, restart or rollback): said once with how long it was down
+  // and when it began, for product telemetry's time to recovery. The recovered look's own event has this same key.
+  if (row.kind === "unhealthy" || row.kind === "exited")
+    await ctx.events.append({ kind: "app.recovered", sourceId: `recovered:${app}:${Number(row.id)}`, body: { app, down_s: Number(row.down_s), opened_at: new Date(String(row.opened_at)).toISOString() } });
+  return Number(row.id);
 }
 
 // A claim whose holder stopped renewing it this long ago is gone (a restart or a retired worker ended its call): the holder renews

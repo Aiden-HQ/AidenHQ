@@ -254,6 +254,12 @@ async function looked(ctx: HostApi, name: string, s: Status | null, healthy: boo
   );
 }
 
+/** `first`: this generation is the app's first ever to serve healthy (product telemetry's build funnel ends there). */
+async function firstServe(ctx: HostApi, name: string, gen: number): Promise<{ first?: true }> {
+  const { rows } = await ctx.db.query("select not exists (select 1 from deploys where app = $1 and gen < $2 and state in ('healthy', 'rolled_back')) as first", [name, gen]);
+  return rows[0]?.first === true ? { first: true } : {};
+}
+
 // The app's open incident (one at a time: the health tick's outage joins it), then the event every failed deploy sends; published only once the
 // event is in the log, so a worker that stopped in between leaves it for the next health look to say.
 async function incident(ctx: HostApi, name: string, gen: number, kind: string, detail: string): Promise<void> {
@@ -329,7 +335,7 @@ async function exclusive(ctx: HostApi, name: string, op: (endsAt: number, cut: O
     const cut = await settleCutOff(ctx, name, endsAt);
     if (cut?.healthy) {
       await close(ctx, name);
-      await ctx.events.append({ kind: "app.deployed", sourceId: `deployed:${name}:${cut.gen}`, body: { app: name, gen: cut.gen, image: cut.image } });
+      await ctx.events.append({ kind: "app.deployed", sourceId: `deployed:${name}:${cut.gen}`, body: { app: name, gen: cut.gen, image: cut.image, ...(await firstServe(ctx, name, cut.gen)) } });
     } else if (cut?.started) await failedIncident(ctx, name, cut, "deploy_failed");
     return await op(endsAt, cut);
   } finally {
@@ -530,9 +536,7 @@ async function deployAsk(input: unknown, ctx: HostApi, o: { reviewed?: boolean }
     if (auto) await ctx.db.query("update deploys set auto = true, no_auto_rollback = $3 where app = $1 and gen = $2", [name, r.gen, isMap(opt) && opt.no_auto_rollback === true]);
     // A deploy that proves healthy is the fix an open incident waits for.
     await close(ctx, name);
-    // `first`: the app's first generation ever to serve healthy (product telemetry's build funnel ends there).
-    const first = (await ctx.db.query("select not exists (select 1 from deploys where app = $1 and gen < $2 and state in ('healthy', 'rolled_back')) as first", [name, r.gen])).rows[0]?.first === true;
-    await ctx.events.append({ kind: "app.deployed", sourceId: `deployed:${name}:${r.gen}`, body: { app: name, gen: r.gen, image, sha: commit, ...(first ? { first } : {}) } });
+    await ctx.events.append({ kind: "app.deployed", sourceId: `deployed:${name}:${r.gen}`, body: { app: name, gen: r.gen, image, sha: commit, ...(await firstServe(ctx, name, r.gen)) } });
     await advise(ctx, name, r.gen);
     return { ok: true, app: name, gen: r.gen, image };
   });

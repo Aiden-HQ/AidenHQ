@@ -7,7 +7,6 @@ import { startTelemetry } from "../../src/lifecycle/index.ts";
 import { waitOn } from "../../src/work/index.ts";
 import { world, type World } from "../fixture.ts";
 import { sharedWorld } from "../shared-world.ts";
-import { until } from "../until.ts";
 
 // Product telemetry's daily rollups of owner interactions, work quality and apps, through the exporter's entry: rows and log
 // entries as their writers record them, then one pass against a capturing receiver. Synthetic data, with private-looking values
@@ -80,15 +79,15 @@ test("a closed day's owner asks, approvals, chat replies, work outcomes, routine
 
   // A chat on Slack: the owner writes twice, the agent replies 2 minutes after the first.
   await w.q("update core.tasks set chat_agent = $3 where workspace_id = $1 and id = $2", [w.ws, task, agent]);
-  for (const [author, hhmm, body] of [[slackOwner, "11:00", "Acme merger?"], [slackOwner, "11:01", "123-45-6789"], [{ kind: "agent", agent }, "11:02", "on it"]] as const)
+  for (const [author, hhmm, body] of [[slackOwner, "11:00", "Acme merger?"], [slackOwner, "11:01", "123-45-6789"], [{ kind: "agent", agent, attempt: "chat-run" }, "11:02", "on it"]] as const)
     await w.q("insert into core.comments (workspace_id, task_id, author, authority, body, at) values ($1, $2, $3, 'owner', $4, $5)", [w.ws, task, JSON.stringify(author), body, at(hhmm)]);
-  await w.q("insert into core.notices (workspace_id, source, task_id, kind, text, dedupe_key, state, created_at) values ($1, 'core', $2, 'reply', 'on it, Acme merger', 'r1', 'delivered', $3)", [w.ws, task, at("11:02")]);
+  await w.q("insert into core.notices (workspace_id, source, task_id, kind, text, dedupe_key, state, created_at) values ($1, 'core', $2, 'reply', 'on it, Acme merger', 'chat.reply:chat-run', 'delivered', $3)", [w.ws, task, at("11:02")]);
 
   // The apps platform: an app failed its health and came back after 7 minutes; a new app served healthy for the first time.
   await log(w, { source: "apps-platform", kind: "app.deploying", at: at("15:00"), body: { app: "payroll-hunter2" } });
   await log(w, { source: "apps-platform", kind: "app.deployed", at: at("15:01"), body: { app: "payroll-hunter2", gen: 1, image: "x", first: true } });
   await log(w, { source: "apps-platform", kind: "app.incident", at: at("16:00"), body: { app: "payroll-hunter2", kind: "unhealthy", detail: "db password hunter2" } });
-  await log(w, { source: "apps-platform", kind: "app.recovered", at: at("16:07"), body: { app: "payroll-hunter2", gen: 1, down_s: 420 } });
+  await log(w, { source: "apps-platform", kind: "app.recovered", at: at("16:07"), body: { app: "payroll-hunter2", down_s: 420, opened_at: at("16:00").toISOString() } });
 
   const x = exporter(w, (m) => m === "standup-draft");
   await x.run();
@@ -147,12 +146,15 @@ test("an install with no apps platform sends no apps rollup, and a day before co
 test("the scheduler says why a slot passed in a fixed code, and how late a slot it filed late was", async () => {
   const w = await fresh();
   const agent = await w.agent("routine-runner");
-  const add = (title: string, ago: string, paused: boolean) =>
-    w.q("insert into core.schedules (workspace_id, agent_id, task_template, cron, tz, next_at, paused) values ($1, $2, $3, '0 0 1 1 *', 'UTC', now() - $4::interval, $5)", [w.ws, agent, JSON.stringify({ title }), ago, paused]);
-  await add("paused sweep", "1 minute", true);
-  await add("late sweep", "10 minutes", false);
-  const skipped = await until("the paused slot", async () => (await w.events("schedule.skipped"))[0]);
-  expect(skipped.body).toMatchObject({ code: "paused", slots: 1 });
-  const late = await until("the late slot", async () => (await w.events("schedule.late"))[0]);
-  expect(late.body.late_s).toBeGreaterThanOrEqual(600);
+  // Slots due by the fixture's clock; one pass of the core files or passes them.
+  const now = Date.now() + w.clock.offsetMs;
+  const add = (title: string, agoMs: number, paused: boolean) =>
+    w.q("insert into core.schedules (workspace_id, agent_id, task_template, cron, tz, next_at, paused) values ($1, $2, $3, '0 0 1 1 *', 'UTC', $4, $5)", [w.ws, agent, JSON.stringify({ title }), new Date(now - agoMs), paused]);
+  await add("paused sweep", 60_000, true);
+  await add("late sweep", 10 * 60_000, false);
+  await w.core.pass();
+  const [skipped] = await w.events("schedule.skipped");
+  expect(skipped?.body).toMatchObject({ code: "paused", slots: 1 });
+  const [late] = await w.events("schedule.late");
+  expect(late?.body.late_s).toBeGreaterThanOrEqual(600);
 });
