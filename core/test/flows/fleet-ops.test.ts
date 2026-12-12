@@ -505,6 +505,27 @@ test("work the Steward files for the chief of staff that a decision settles goes
   expect(back.body.reply).toBe("Settled: the owner's decision covers it.");
 }, 30_000);
 
+test("owner_tasks_recheck closes in code a task whose ask's own PR merged after the ask, and leaves the undecided to the model", async () => {
+  const URL = "https://github.com/acme/app/pull/12";
+  l = await loopWorld({ linkedState: async (tasks) => ({ items: new Map(tasks.map((t) => [t.task, [{ url: URL, state: "merged", merged_at: new Date().toISOString() }]])), unread: new Map(), skipped: new Map() }) });
+  const steward = await l.agent("steward", true);
+  const make = async (title: string, body: string) => {
+    const t = await l!.tx((x) => createTask(x, { title, body, assignee: { user: l!.ownerId }, by: l!.owner, authority: "owner" }));
+    await l!.q("update core.tasks set updated_at = now() - interval '3 days' where id = $1", [t]);
+    return t;
+  };
+  const merge = await make("Merge the retry fix", `PR: ${URL}`);
+  // Filed by an agent: its `PR:` line is the ask. Another agent-filed task has no link, so no hint.
+  await l.q("update core.tasks set created_by = $2 where id = $1", [merge, JSON.stringify({ kind: "agent", agent: steward, attempt: "a1" })]);
+  const none = await make("Look at the deck", "No links here.");
+  l.replyAs(steward, { events: calls(call("r1", "core__owner_tasks_recheck", {})) }, { events: answer("Checked.") });
+  const run = await l.task(steward, { title: "Owner tasks: re-triage" });
+  await l.settled(run);
+  expect((await l.q("select status from core.tasks where id = $1", [merge]))[0].status).toBe("done");
+  expect((await l.q("select status from core.tasks where id = $1", [none]))[0].status).toBe("open");
+  expect(l.calls(steward).find((c) => c.name === "core__owner_tasks_recheck")?.text).toContain('"closed":"done"');
+}, 30_000);
+
 // A module's subscriber filing an alert task: for the settler while one is on, else for the agent the module names.
 async function alertWorld(settler: boolean) {
   let effects: (e: Delivered) => unknown[] = () => [];

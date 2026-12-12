@@ -4,7 +4,7 @@ import { view as memoryView } from "../../memory/index.ts";
 import { holds } from "../../policy/index.ts";
 import type { Tx } from "../../store/index.ts";
 import { agentReview, fleetStatus, type AttemptCtx, claimOnce, fleetCatalog, connectionGrants, fleetCosts, runNow, FRESH_MS, myChat, ownerWords, coachDue, linkedAsks, linkedSaid, readLinked, unstampRecheck, ownerCards, ownerRecheck, recheckRows, RecheckSlice, recordReview, reviewHistory } from "../../work/index.ts";
-import { error, ok, refOf, stale, type Handlers, infoById, type SetupGuide, task, answer, isRefusal, refused } from "../core-kit.ts";
+import { error, ok, refOf, stale, type Handlers, infoById, infoByNumber, type SetupGuide, task, answer, isRefusal, refused } from "../core-kit.ts";
 
 // The fleet's tools: its status, cost, catalog and control, and the settler's own tools, ported from the legacy Fleet
 // Steward with its descriptions and limits (the cards that reached the owner, the review due list and record, and the owner-task
@@ -168,7 +168,7 @@ export const FLEET_HANDLERS = {
   },
   // The stamps and the slice commit with the step's answer in one transaction, so a replay returns the same slice; the linked
   // items are read after it (live, off the transaction) under one deadline: a source that cannot answer leaves them unstated.
-  owner_tasks_recheck: async ({ e, a, name }) => {
+  owner_tasks_recheck: async ({ e, a, name, store, ws }) => {
     const slice = RecheckSlice.parse(
       await a.act(name, async (w) => {
         await settlerNow(w.tx, a);
@@ -183,6 +183,16 @@ export const FLEET_HANDLERS = {
     // Only this slice's own stamp is undone, so a later check of the task stands.
     const unchecked = said.unavailable ? asks.map((t) => t.task) : [...said.skipped.keys()];
     if (unchecked.length) await a.act(`${name}:retry`, (w) => unstampRecheck(w.tx, a.ws, unchecked, slice.stamped_at));
-    return ok(JSON.stringify(recheckRows(slice, said)));
+    // A decisive hint (the ask's own item merged, closed unmerged, or reviewed by the owner after the ask) closes the task here, in code: the model reads the rest.
+    const rows = recheckRows(slice, said);
+    const tasks = [];
+    for (const t of rows.tasks) {
+      const verdict = "close" in t ? "done" : "cancel" in t ? "cancelled" : undefined;
+      const info = verdict ? await store.tx((tx) => infoByNumber(tx, ws, t.task)) : undefined;
+      if (!verdict || !info) { tasks.push(t); continue; }
+      await a.close(`${name}:close:${t.task}`, info.id, verdict, "close" in t ? t.close : t.cancel);
+      tasks.push({ ...t, closed: verdict });
+    }
+    return ok(JSON.stringify({ ...rows, tasks }));
   },
 } satisfies Partial<Handlers>;
