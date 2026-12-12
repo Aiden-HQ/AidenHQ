@@ -94,6 +94,12 @@ describe("manifest", () => {
     expect(errorsOf(mcp({ "X-Tenant": "a", "x-tenant": "b" })).join("\n")).toContain("header names must differ in more than case");
   });
 
+  test("a connection's auth names its kind: module API 2's forms are refused", () => {
+    const http = (auth: unknown) => base({ connections: { demo: conn({ transport: { kind: "http", base: "https://api.example.com", auth } }) } });
+    expect(errorsOf(http({ kind: "none" }))).toEqual([]);
+    for (const old of ["none", { oauth: { register: "dynamic", scopes: { always: [] } } }, { header: "authorization", secret: "key" }]) expect(errorsOf(http(old)).join("\n")).toContain("connections.demo.transport.auth");
+  });
+
   test("a write tool without a send declaration fails", () => {
     const errors = errorsOf(base({ connections: { demo: conn({ sends: {} }) } }));
     expect(errors.join("\n")).toContain("sends.post: add sends.post: { signs: <field> } or { none: <why> }");
