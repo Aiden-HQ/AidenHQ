@@ -61,8 +61,6 @@ Name the issue `owner/name#number` everywhere: issue numbers repeat across repos
    Steward report has none, the brief takes the skill's reproduction fallback. Any other outcome is one `github_issue_verdict`.
 4. A stalled release graduation (a distro graduation failure issue, the pre-release still pending) gets its cause fixed: the
    harness or baseline bug is filed (or fixed by its owning agent), then graduation runs again and promotes the release itself.
-   `github_release_graduate` (repo, tag) is the last resort, for an emergency or when the owner asks; close the issue
-   `completed` with a `note` naming the tag graduated and the failed run.
 
 When a task tells you the issue's earlier fix task ended without a merge, read that task's outcome first: what the Engineer
 found decides the new brief or the verdict.

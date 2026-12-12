@@ -72,15 +72,14 @@ export const STUBS = (github = GITHUB): Record<string, Stub> => ({
     tools:
       read: [github_maintained_repos, github_maintained_issues, github_label_events, github_decision_comment, github_issue_fixes, github_pr_fixes, github_issue_read, github_search_issues, github_product_issue_status, github_issue_list, github_repo_tree, github_repo_file, github_wait]
       write: []
-      destructive: [github_product_issue, github_issue_comment, github_issue_label, github_issue_state, github_issue_verdict, github_release_graduate]
-      review: { github_issue_label: none, github_issue_state: none, github_issue_comment: none, github_issue_verdict: none, github_product_issue: none, github_release_graduate: none }
+      destructive: [github_product_issue, github_issue_comment, github_issue_label, github_issue_state, github_issue_verdict]
+      review: { github_issue_label: none, github_issue_state: none, github_issue_comment: none, github_issue_verdict: none, github_product_issue: none }
     sends:
       github_product_issue: { none: "a stand-in write that sends nothing" }
       github_issue_comment: { none: "a stand-in write that sends nothing" }
       github_issue_label: { none: "a stand-in write that sends nothing" }
       github_issue_state: { none: "a stand-in write that sends nothing" }
       github_issue_verdict: { none: "a stand-in write that sends nothing" }
-      github_release_graduate: { none: "a stand-in write that sends nothing" }
 worker: { entry: src/main.ts }
 settings:
   maintainer_repos: { title: Repos the Maintainer looks after, type: object, default: { repos: [] }, read_by: [maintainer], writers: [owner] }`,
