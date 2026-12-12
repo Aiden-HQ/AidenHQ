@@ -330,6 +330,39 @@ test("a clean server rebuilds a dev build's commit on its base release, honourin
   expect(runningOf((await onStop.store.read()) as UpdaterState)).toMatchObject({ release: devName(DEV_A), kernel: DEV_A });
 });
 
+test("a dev build whose commit contains a required stop has passed it: later releases and builds take it from there", async () => {
+  // Our EX44 (2026-12-13): a dev build on top of the release before a stop, whose commit contains the stop's commit (DEV_B holds
+  // DEV_A here), was refused every way forward. The stop itself does not contain the dev build, so it stays refused.
+  const PASSED = manifest({ release: "core-2026.12.15", kernel: DEV_A, schema: 19 });
+  const NEXT = manifest({ release: "core-2026.12.16", kernel: LATER, schema: 19, min_from: PASSED.release });
+  const onDev = async () => {
+    const w = world(ON_PREVIOUS, { releases: [PASSED, NEXT] });
+    expect((await w.run("--build", DEV_B)).code).toBe(0);
+    w.stops.push(PASSED.release);
+    return w;
+  };
+  const w = await onDev();
+  expect(runningOf((await w.store.read()) as UpdaterState)).toMatchObject({ release: devName(DEV_B), base: PREVIOUS.release });
+  expect((await w.run(PASSED.release)).err).toContain(`${PASSED.release} (${DEV_A.slice(0, 12)}) does not contain the running ${devName(DEV_B)}`);
+  // The next release, whose min_from is the stop: no stop is jumped, and its prerequisite is met.
+  expect((await w.run(NEXT.release)).lines.at(-1)).toBe(`${NEXT.release}: good`);
+  expect(await w.store.read()).toMatchObject({ phase: "good", to: { release: NEXT.release }, from: { release: devName(DEV_B) } });
+  // A later dev build moves on the same way.
+  const b = await onDev();
+  expect((await b.run("--build", LATER)).lines.at(-1)).toBe(`${devName(LATER)}: good`);
+
+  // A dev build from before a stop has not passed it: the stop is still taken first, either way.
+  const before = world(ON_PREVIOUS, { releases: [NEXT] });
+  expect((await before.run("--build", DEV_A)).code).toBe(0);
+  before.stops.push(STOP.release);
+  expect((await before.run("--build", LATER)).err).toContain(`the release line's required stop ${STOP.release} is ahead of this host`);
+  const later = manifest({ ...NEXT, min_from: STOP.release });
+  const held = world(ON_PREVIOUS, { releases: [later] });
+  expect((await held.run("--build", DEV_A)).code).toBe(0);
+  held.stops.push(STOP.release);
+  expect((await held.run(later.release)).err).toContain(`required stop ${STOP.release} comes before ${later.release}, and ${devName(DEV_A)} does not contain it`);
+});
+
 test("a self-update during the run: the service carries it on and the worker reports its end", async () => {
   const next = manifest({ ...RELEASE, updater: { "linux-amd64": `sha256:${h("7")}`, "linux-arm64": `sha256:${h("7")}` } });
   const w = world(ON_PREVIOUS, { releases: [next] });

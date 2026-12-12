@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { errText, reserveBytes, type ModuleServiceSpec } from "../kinds/index.ts";
 import { type Exposure, type Front, PROJECT, Paths, UID, keyFingerprint, masterKeyFile } from "./compose.ts";
 import { CoreManifest, isDev, runningOf, settled } from "./decide.ts";
-import { devOnto, forward, installedUpdater, skippedStop } from "./dev-build.ts";
+import { devOnto, forward, holdsRelease, installedUpdater, reached, skippedStop } from "./dev-build.ts";
 import { applyConfig, applyHost, configStore, hostStore, recoverHost, type Applied, type HostDeps } from "./config.ts";
 import { trustedOf } from "./trusted-web.ts";
 import { ancestorSshSession, chooseDefault, exposureStore, frontAnswers, joinWithVaultKey, sshTunnel, syncFirewall, tailscaleUp, withKeptPort, type ExposureOps, type HostFacts } from "./exposure.ts";
@@ -285,8 +285,9 @@ export function wire(o: { telemetry?: TelemetryOpts; paths?: Paths; source?: Rel
     if (!run || !isDev(run.release)) return verified(release, selfUpdate);
     return verified(release, selfUpdate, async (kernel) => {
       await forward(doFetch, run, { release, kernel });
-      const stop = skippedStop(run, (await readChannel(source)).stops, release);
-      if (stop) throw new Refused(`the release line's required stop ${stop} comes before ${release}: take it first (a stop older than the dev build is taken from its base: \`aidenhq-updater restore-dump\` first)`);
+      const { stops } = await readChannel(source);
+      const stop = skippedStop(await reached(run, stops, (sha, r) => holdsRelease(doFetch, sha, r, source)), stops, release);
+      if (stop) throw new Refused(`the release line's required stop ${stop} comes before ${release}, and ${run.release} does not contain it: \`aidenhq-updater update ${stop}\` first`);
     });
   };
 
