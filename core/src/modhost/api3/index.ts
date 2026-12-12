@@ -18,9 +18,9 @@ export function setCore(src: string, range: string): string {
 
 /** A manifest's source moved to the current module API when its `core:` range misses it (unchanged when it covers it, or can't be read). */
 export function currentManifest(src: string): string {
-  const core = valueAt(src, ["core"]);
-  if (typeof core === "string" && coreCovers(core)) return src;
   try {
+    const core = valueAt(src, ["core"]);
+    if (typeof core === "string" && coreCovers(core)) return src;
     return migrate(src, `^${MODULE_API.split(".")[0]}.0.0`).src;
   } catch {
     // ignore: a layout the text edits don't handle stays as written; the loader reads it through its translation.

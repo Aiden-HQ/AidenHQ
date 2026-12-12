@@ -31,6 +31,20 @@ export function fromApi2(raw: Obj): Obj {
       }),
     );
   }
+  // The `code` tools module API 3 retired (`push`, `push_reviewed`) leave an agent's explicit grant list, so the rest of it still resolves.
+  if (isMap(m.agents)) {
+    m.agents = Object.fromEntries(
+      entries(m.agents).map(([k, a]) => {
+        if (!isMap(a) || !isMap(a.connections)) return [k, a];
+        const kept = entries(a.connections).flatMap(([c, g]): [string, unknown][] => {
+          if (!/^code\??$/.test(c) || !Array.isArray(g)) return [[c, g]];
+          const left = g.filter((t) => t !== "push" && t !== "push_reviewed");
+          return left.length || !g.length ? [[c, left]] : [];
+        });
+        return [k, { ...a, connections: Object.fromEntries(kept) }];
+      }),
+    );
+  }
   // `calls`: the tool lists that sat beside `as` and `paused_by` move under `tools`.
   // (A connection named `tools` held a list there; the new form's `tools` is a map.)
   if (isMap(m.calls) && !isMap(m.calls.tools)) {
