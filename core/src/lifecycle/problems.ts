@@ -33,6 +33,8 @@ const LINES = 20;
 const LINE_MAX = 300;
 const LINK_MAX = 1_200;
 const NOTICE_MAX = 3_800;
+/** The subject that carries a notice's problems, so the digest re-checks them before it sends. */
+const COVERAGE = "upgrade-problems:";
 // Refusals that are the owner's settings or the run being replaced, not a defect.
 // A run refused because its authority changed under it (a setting, a freeze) is the kernel working as meant, not a defect.
 const NOT_A_DEFECT = new Set(["superseded", "spend_limit", "task_limit", "paused", "stale_authority"]);
@@ -40,6 +42,8 @@ const NOT_A_DEFECT = new Set(["superseded", "spend_limit", "task_limit", "paused
 type Problem = { fingerprint: string; module: string; title: string; check: string; lines: string[] };
 /** The event's body: everything a filer needs, already public-safe. */
 type ProblemBody = { fingerprint: string; module: string; title: string; text: string; reproduction: string; log: string; release: string; product: string };
+const Body = z.object({ fingerprint: z.string(), title: z.string(), text: z.string(), reproduction: z.string() });
+type NoticeBody = Pick<ProblemBody, "fingerprint" | "title" | "text" | "reproduction">;
 
 const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40);
 const fp = (...parts: string[]) => `product-bug:upgrade-${parts.map(slug).filter(Boolean).join("-")}`;
@@ -255,24 +259,77 @@ export function upgradeProblems(d: ProblemDeps) {
    * The connections connected now, kept for the next release, and the set the release before left (`before`): read once
    * when this release first runs, then held for its day. A first run of the check has none.
    */
+  const Baseline = z.object({ release: z.string(), connected: z.array(z.string()), before: z.array(z.string()) });
+  const priorBaseline = async () => Baseline.optional().parse((await q("select release, connected, before from core.upgrade_baseline where workspace_id = $1", [d.ws]))[0]);
+  // The first release the check runs on has no set kept: the connections whose last status before it opened said connected.
+  async function firstConnected(opened: Date): Promise<string[]> {
+    return (await q(
+      `select name from (select distinct on (e.body->>'connection') e.body->>'connection' as name, e.body->>'status' as status from events.log e
+         where e.workspace_id = $1 and e.kind = 'connection.status' and e.body ? 'status' and e.at < $2 order by e.body->>'connection', e.position desc) x where status = 'connected'`,
+      [d.ws, opened],
+    )).map((r) => String(r.name));
+  }
+  /** The connections connected under the release before this one, as the check compares them. */
+  async function before(release: string, opened: Date): Promise<string[]> {
+    const prior = await priorBaseline();
+    return !prior ? firstConnected(opened) : prior.release === release ? prior.before : prior.connected;
+  }
   async function baseline(release: string, opened: Date): Promise<string[]> {
     const connected = (await q("select name from core.connections where workspace_id = $1 and status = 'connected' order by name", [d.ws])).map((r) => String(r.name));
-    const Row = z.object({ release: z.string(), connected: z.array(z.string()), before: z.array(z.string()) });
-    const prior = Row.optional().parse((await q("select release, connected, before from core.upgrade_baseline where workspace_id = $1", [d.ws]))[0]);
-    // The first release the check runs on has no set kept: the connections whose last status before it opened said connected.
-    const first = async () =>
-      (await q(
-        `select name from (select distinct on (e.body->>'connection') e.body->>'connection' as name, e.body->>'status' as status from events.log e
-           where e.workspace_id = $1 and e.kind = 'connection.status' and e.body ? 'status' and e.at < $2 order by e.body->>'connection', e.position desc) x where status = 'connected'`,
-        [d.ws, opened],
-      )).map((r) => String(r.name));
-    const before = !prior ? await first() : prior.release === release ? prior.before : prior.connected;
+    const b = await before(release, opened);
     await q(
       `insert into core.upgrade_baseline (workspace_id, release, connected, before) values ($1, $2, $3, $4)
        on conflict (workspace_id) do update set release = excluded.release, connected = excluded.connected, before = excluded.before, at = now()`,
-      [d.ws, release, connected, before],
+      [d.ws, release, connected, b],
     );
-    return before;
+    return b;
+  }
+  /** What a pass reads now, without writing the baseline: the digest revalidates a held notice the same way. */
+  async function inputs(release: string): Promise<{ opened: Date; before: string[] } | undefined> {
+    const opened = (await q("select at from core_meta.reopened where release = $1", [release]))[0]?.at;
+    if (!(opened instanceof Date)) return undefined;
+    return { opened, before: await before(release, opened) };
+  }
+  /** The owner's text for a set of problems: the count and one prefilled link each. */
+  function noticeText(release: string, bodies: NoticeBody[]): string {
+    const n = bodies.length;
+    const head = `AidenHQ found ${n === 1 ? "a problem" : `${n} problems`} after updating to ${release} and couldn't report ${n === 1 ? "it" : "them"} to the AidenHQ team itself (GitHub isn't connected here). Open each link to file it; nothing in it names you or this install:`;
+    return bodies.reduce((text, b) => `${text}\n\n- ${issueLink(d.repo(), b)}`, head);
+  }
+  /** The release and problems a held notice covers; the digest passes them back to `revalidate`. */
+  const coverage = (release: string, fingerprints: string[]): string => `${COVERAGE}${JSON.stringify([release, ...fingerprints])}`;
+  function covered(subject: string | null): { release: string; fingerprints: string[] } | undefined {
+    if (!subject?.startsWith(COVERAGE)) return undefined;
+    try {
+      const parts = z.array(z.string().min(1)).min(2).safeParse(JSON.parse(subject.slice(COVERAGE.length)));
+      const release = parts.success ? parts.data[0] : undefined;
+      return parts.success && release !== undefined ? { release, fingerprints: parts.data.slice(1) } : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+  /** The problems of a held notice that still stand: still seen now, and not filed after they were recorded. */
+  async function revalidate(release: string, fingerprints: string[]): Promise<string | undefined> {
+    const current = await inputs(release);
+    if (!current || !fingerprints.length) return undefined;
+    const live = new Set((await collectProblems(d.store, d.ws, { ...current, now: d.now(), declErrors: d.declErrors?.() ?? [] })).map((p) => p.fingerprint));
+    const wanted = [...new Set(fingerprints)].filter((f) => live.has(f));
+    if (!wanted.length) return undefined;
+    const rows = await q(
+      `select p.fingerprint, p.body from core.upgrade_problems p
+        where p.workspace_id = $1 and p.scope = $2 and p.fingerprint = any($3::text[])
+          and not exists (select 1 from events.log e where e.workspace_id = $1 and e.kind = 'call.outcome' and e.position > p.position and e.body->>'ref' = p.fingerprint and e.body->>'outcome' = 'delivered')
+        order by p.at, p.fingerprint`,
+      [d.ws, release, wanted],
+    );
+    return rows.length ? noticeText(release, rows.map((r) => Body.parse(r.body))) : undefined;
+  }
+  /** A held notice re-checked where the digest promotes it: its rebuilt text, `drop` when nothing in it stands, or undefined when it is not one. */
+  async function revalidateNotice(notice: { subject: string | null }): Promise<{ text: string } | { drop: true } | undefined> {
+    const cover = covered(notice.subject);
+    if (!cover) return undefined;
+    const text = await revalidate(cover.release, cover.fingerprints);
+    return text === undefined ? { drop: true } : { text };
   }
   /** Problems of this release nobody filed within a few minutes: the owner gets each as a link, once. */
   async function tell(release: string, now: Date): Promise<void> {
@@ -283,21 +340,18 @@ export function upgradeProblems(d: ProblemDeps) {
       [d.ws, release, new Date(now.getTime() - FILE_WAIT_MS)],
     );
     if (!rows.length) return;
-    const Body = z.object({ fingerprint: z.string(), title: z.string(), text: z.string(), reproduction: z.string() });
-    const head = `AidenHQ found ${rows.length === 1 ? "a problem" : `${rows.length} problems`} after updating to ${release} and couldn't report ${rows.length === 1 ? "it" : "them"} to the AidenHQ team itself (GitHub isn't connected here). Open each link to file it; nothing in it names you or this install:`;
     // As many links as one notice holds; the rest in the next ones, all in this pass.
     for (let i = 0; i < rows.length; ) {
-      let text = head;
       const shown: typeof rows = [];
       for (const r of rows.slice(i)) {
-        const line = `\n\n- ${issueLink(d.repo(), Body.parse(r.body))}`;
-        if (shown.length && text.length + line.length > NOTICE_MAX) break;
-        text += line;
+        const next = [...shown, r];
+        // The subject carries the coverage to the digest, so it is bounded too.
+        if (shown.length && (noticeText(release, next.map((x) => Body.parse(x.body))).length > NOTICE_MAX || coverage(release, next.map((x) => String(x.fingerprint))).length > 200)) break;
         shown.push(r);
       }
       i += shown.length;
       const id = createHash("sha256").update(shown.map((r) => `${String(r.scope)}:${String(r.fingerprint)}`).join("\n")).digest("hex").slice(0, 16);
-      await d.owner.once(`upgrade-problems:${release}:${id}`, text);
+      await d.owner.once(`upgrade-problems:${release}:${id}`, noticeText(release, shown.map((r) => Body.parse(r.body))), undefined, coverage(release, shown.map((r) => String(r.fingerprint))));
       await d.store.pool.query("update core.upgrade_problems set told = true where workspace_id = $1 and (scope, fingerprint) in (select * from unnest($2::text[], $3::text[]))", [d.ws, shown.map((r) => String(r.scope)), shown.map((r) => String(r.fingerprint))]);
     }
   }
@@ -308,5 +362,7 @@ export function upgradeProblems(d: ProblemDeps) {
       if (passing.busy || !due()) return;
       await passing.run(release, product).catch((e: unknown) => log("error", "upgrade check", "pass failed", e));
     },
+    /** Rebuilds a held notice from the state now, for the digest; `drop` when nothing in it still stands. */
+    revalidateNotice,
   };
 }

@@ -20,8 +20,9 @@ import { drain, markDrain } from "./drain.ts";
 import { createLifecycle, mountLifecycle } from "./open.ts";
 import { checkPinDrift, checkRefusedModules } from "./module-compat.ts";
 import { singleFlight } from "../proc/index.ts";
-import { ownerUpdates, startUpdates, updaterFor } from "./updates.ts";
-import { deployPort } from "./updater-client.ts";
+import { ownerNotice, ownerUpdates, startUpdates, updaterFor } from "./updates.ts";
+import { upgradeProblems } from "./problems.ts";
+import { deployPort, PRODUCT_REPO } from "./updater-client.ts";
 import { envVault } from "./links.ts";
 
 type Env = Record<string, string | undefined>;
@@ -292,6 +293,8 @@ export async function runKernel(env: Env): Promise<void> {
   // The owner's Update now and Retry go through the same loop the hourly check does (a fresh one per call: it bills its own review).
   // The loop reads the billing and settings view from the core once it exists; the Board starts inside startCore.
   let startedCore: Awaited<ReturnType<typeof startCore>> | undefined;
+  // One upgrade check, shared by the update loop and the digest's re-check; built once the core has its settings.
+  let problems: ReturnType<typeof upgradeProblems> | undefined;
   // Graduation's release proof (`/api/box-proof`), on the core once it runs.
   const proofCore = () => startedCore ?? (() => { throw new Error("the core has not started yet: try again"); })();
   // A saved OpenRouter key is its setup (OpenRouter has no sign-in row of its own to say so); a plan is set up once it was signed in.
@@ -323,6 +326,7 @@ export async function runKernel(env: Env): Promise<void> {
     ...(computers ? { sandbox: computers } : {}),
     ...(updater ? { updater, fleetHost: updater } : {}),
     ...(ownerUpdateEntry ? { updates: ownerUpdateEntry } : {}),
+    upgradeReview: () => problems?.revalidateNotice,
     ...(apps ? { apps } : {}),
     // Every agent's fleet read carries the live deploy, as the updater reports it.
     loop: (x) => loop.build(updater ? { ...x, deploy: deployPort(updater) } : x),
@@ -340,6 +344,18 @@ export async function runKernel(env: Env): Promise<void> {
     modules: { ws, adapter, mints: installApps(github.app, vault), pins: library, ...(env.AIDENHQ_BOARD_ORIGIN?.startsWith("https://") ? { board: env.AIDENHQ_BOARD_ORIGIN } : {}), dirs: { official: env.AIDENHQ_MODULES_DIR ?? new URL("../../modules/", import.meta.url).pathname }, runDir, vault, sandbox: sandbox.sandbox },
   });
   startedCore = core;
+  if (updater) {
+    problems = upgradeProblems({
+      store: core.store,
+      ws,
+      // A report link to file needs no answer now: an info notice, never a page.
+      owner: ownerNotice(core.store, ws, "info"),
+      declErrors: () => core.settings.catalogErrors(ws),
+      // Upgrade problems go to the product's own repository, the one the release came from (owner, 2026-12-09).
+      repo: () => PRODUCT_REPO,
+      now: () => new Date(),
+    });
+  }
   boot.lap("core and modules");
   started = { registry: core.modules?.registry };
   view = core.view;
@@ -429,7 +445,7 @@ export async function runKernel(env: Env): Promise<void> {
       if (host) await resume().catch((err: unknown) => kernelLog("error", "kernel", "re-checking the saved sign-ins failed", err));
       if (stopping) return;
       const added = () => [...(host?.registry.modules.values() ?? [])].flatMap((m) => (m.tier === "official" ? [] : [{ name: m.name, tier: m.tier, core: m.manifest.core }]));
-      if (updater) updates = startUpdates({ store: core.store, ws, incidents: core.incidents, models, billing: core.billing, view: core.view, settings: core.settings, client: updater, added });
+      if (updater) updates = startUpdates({ store: core.store, ws, incidents: core.incidents, models, billing: core.billing, view: core.view, settings: core.settings, client: updater, added, ...(problems ? { problems } : {}) });
       // A carried adapter session (Telegram, WhatsApp) starts `needs_connect` and only the adapter knows it is signed in: asked every minute
       // once the core is open, so the first update after a move reconnects it with no owner step. Never overlaps itself.
       if (!host) return;

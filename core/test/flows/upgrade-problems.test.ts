@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { append, fileDeploySettled, pagedSince, recordNotice } from "../../src/events/index.ts";
 import { ownerNotice, upgradeProblems } from "../../src/lifecycle/index.ts";
 import { world, type World } from "../fixture.ts";
+import type { HostWorld } from "../modhost-world.ts";
 import { githubWorld, type GithubWorld } from "../github-world.ts";
 import { closeSignin, setup, tokenFile } from "../signin-world.ts";
 import { until } from "../until.ts";
@@ -262,3 +263,81 @@ test("five genuine failed runs of a module still raise its runs-failed problem",
   const problems = (await w.q("select body->>'fingerprint' as f from events.log where kind = 'upgrade.problem' order by 1")).map((r) => r.f);
   expect(problems).toEqual(["product-bug:upgrade-runs-fleet-steward-failed"]);
 }, 30_000);
+
+// 2026-12-12: a held "file it" link outlived its problem. `tell()` records an `info` notice for the digest; the digest must
+// re-check it at the flush, because the update loop's last pass can be ten minutes earlier. Synthetic data.
+const holdToday = (w: HostWorld) =>
+  w.q("insert into core.notice_cursor (workspace_id, digest_date) values ($1, to_char(now() at time zone 'utc', 'YYYY-MM-DD')) on conflict (workspace_id) do update set digest_date = excluded.digest_date", [w.ws]);
+const nextMorning = (w: HostWorld) => {
+  const tomorrow = new Date();
+  tomorrow.setUTCDate(tomorrow.getUTCDate() + 1);
+  tomorrow.setUTCHours(10, 0, 0, 0);
+  w.clock.offsetMs = tomorrow.getTime() - Date.now();
+};
+const upgradeNotices = (w: HostWorld) => w.q("select state, text from core.notices where workspace_id = $1 and subject like 'upgrade-problems:%' order by created_at", [w.ws]);
+
+test("a held upgrade-problem notice is dropped at the digest when its problems were filed or cleared", async () => {
+  let check: ReturnType<typeof upgradeProblems> | undefined;
+  const g = await githubWorld({ upgradeReview: () => check?.revalidateNotice });
+  close = g.close;
+  const w = g.h;
+  const owner: Q = async (sql, p = []) => (await g.db.owner.pool.query(sql, p)).rows;
+  await opened(owner);
+  const refused = (name: string) =>
+    owner("insert into core.modules (workspace_id, name, tier, digest, state, why) values ($1, $2, 'official', 'd', 'refused', 'agent kit lists skill other.thing, which no loaded module has')", [w.ws, name]);
+  await refused("kit-filed");
+  await refused("kit-clear");
+  const now = () => new Date(Date.now() + w.clock.offsetMs);
+  check = upgradeProblems({ store: w.core.store, ws: w.ws, owner: ownerNotice(w.core.store, w.ws, "info"), repo: () => "Aiden-HQ/AidenHQ", now });
+  await check.run(RELEASE, PRODUCT);
+  // Past the filing wait, the link is recorded and held for the digest.
+  w.clock.offsetMs += 11 * MIN;
+  await check.run(RELEASE, PRODUCT);
+  await holdToday(w);
+  await w.core.notices!.pass();
+  expect((await upgradeNotices(w)).map((r) => r.state)).toEqual(["digest"]);
+  // Before the next digest one problem is filed and the other clears: nothing in the notice still stands.
+  await w.core.store.tx((tx) => append(tx, w.ws, { source: "github", sourceId: "filed-kit", kind: "call.outcome", actor: { kind: "system" }, body: { ref: "product-bug:upgrade-module-kit-filed", outcome: "delivered", connection: "github", tool: "github_product_issue" } }));
+  await owner("update core.modules set state = 'loaded', why = null where workspace_id = $1 and name = 'kit-clear'", [w.ws]);
+  nextMorning(w);
+  await w.core.notices!.pass();
+  expect(await w.q("select 1 from core.notices where workspace_id = $1 and kind = 'report'", [w.ws])).toHaveLength(0);
+  expect((await upgradeNotices(w)).map((r) => r.state)).toEqual(["duplicate"]);
+}, 90_000);
+
+test("a held upgrade-problem notice keeps only what still stands when the digest sends", async () => {
+  let check: ReturnType<typeof upgradeProblems> | undefined;
+  const g = await githubWorld({ upgradeReview: () => check?.revalidateNotice });
+  close = g.close;
+  const w = g.h;
+  const owner: Q = async (sql, p = []) => (await g.db.owner.pool.query(sql, p)).rows;
+  await opened(owner);
+  const refused = (name: string) =>
+    owner("insert into core.modules (workspace_id, name, tier, digest, state, why) values ($1, $2, 'official', 'd', 'refused', 'agent kit lists skill other.thing, which no loaded module has')", [w.ws, name]);
+  await refused("kit-live");
+  await refused("kit-filed");
+  await refused("kit-gone");
+  const now = () => new Date(Date.now() + w.clock.offsetMs);
+  check = upgradeProblems({ store: w.core.store, ws: w.ws, owner: ownerNotice(w.core.store, w.ws, "info"), repo: () => "Aiden-HQ/AidenHQ", now });
+  await check.run(RELEASE, PRODUCT);
+  w.clock.offsetMs += 11 * MIN;
+  await check.run(RELEASE, PRODUCT);
+  await holdToday(w);
+  await w.core.notices!.pass();
+  // One is filed, one clears, one stays: the digest keeps only the one that still stands.
+  await w.core.store.tx((tx) => append(tx, w.ws, { source: "github", sourceId: "filed-kit", kind: "call.outcome", actor: { kind: "system" }, body: { ref: "product-bug:upgrade-module-kit-filed", outcome: "delivered", connection: "github", tool: "github_product_issue" } }));
+  await owner("update core.modules set state = 'loaded', why = null where workspace_id = $1 and name = 'kit-gone'", [w.ws]);
+  nextMorning(w);
+  await w.core.notices!.pass();
+  const kept = (await upgradeNotices(w)).filter((r) => r.state === "digested");
+  expect(kept).toHaveLength(1);
+  const text = decodeURIComponent(String(kept[0]?.text));
+  expect(text).toContain("AidenHQ found a problem after updating");
+  expect(text).toContain("Fingerprint: product-bug:upgrade-module-kit-live");
+  expect(text).not.toContain("kit-filed");
+  expect(text).not.toContain("kit-gone");
+  // The positive control: the link that still stands is what the digest sends.
+  const report = (await w.q("select text from core.notices where workspace_id = $1 and kind = 'report'", [w.ws]))[0];
+  expect(String(report?.text)).toContain("Digest: 1 update");
+  expect(String(report?.text)).toContain("issues/new?title=");
+}, 90_000);
