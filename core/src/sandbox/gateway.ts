@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { createParser } from "eventsource-parser";
 import { z } from "zod";
-import { GENERATION, backoffMs, createMemory, deadlines, judged, FIRST_TOKEN_MS, STREAM_IDLE_MS, OPENROUTER, OPENROUTER_WEB_SEARCH_TOKENS, OPENROUTER_WEB_SEARCH_USD, ranNothing, refusedInBand, retryAfterMs, servedBy, ZDR_ROUTING, type CallRecord, type CatalogModel, type Classified, type Memory, type ModelErrorKind, type Provider } from "../models/index.ts";
+import { GENERATION, backoffMs, createMemory, deadlines, judged, FIRST_TOKEN_MS, STREAM_IDLE_MS, OPENROUTER, OPENROUTER_WEB_SEARCH_TOKENS, OPENROUTER_WEB_SEARCH_USD, ranNothing, retryAfterMs, servedBy, ZDR_ROUTING, type CallRecord, type CatalogModel, type Classified, type Memory, type ModelErrorKind, type Provider, type ProviderId } from "../models/index.ts";
 import { chargeChild, leaveUnpriced, noteCall, releaseUnstarted, settle as settleRow, stampGeneration, type LimitsOf, type SpendRef, type SpendRow, type TrueUp } from "../policy/index.ts";
 import type { Store } from "../store/index.ts";
 import { append } from "../events/index.ts";
@@ -20,7 +20,7 @@ import { isMap, TOOL_SEARCH_LIMIT, type WorkspaceId } from "../kinds/index.ts";
 
 export type ModelRoute = "responses" | "chat/completions" | "messages";
 /** The providers a box's calls go to through this gateway. */
-export type BoxProvider = "openrouter" | "chatgpt" | "claude";
+export type BoxProvider = ProviderId;
 const LABEL: Record<BoxProvider, string> = { openrouter: "OpenRouter", chatgpt: "ChatGPT", claude: "Claude" };
 export type GatewayDeps = {
   store: Store;
@@ -86,7 +86,7 @@ const blankText = (v: unknown): boolean => isMap(v) && (v["type"] === "text" || 
 export const emitted = (j: Record<string, unknown>): boolean =>
   j["item"] !== undefined || (j["content_block"] !== undefined && !blankText(j["content_block"])) || (j["delta"] !== undefined && !blank(j["delta"]) && !blankText(j["delta"])) || (Array.isArray(j["choices"]) && j["choices"].some((c) => isMap(c) && !blank(c["delta"]) && !blankText(c["delta"])));
 // `onFailed`: a stream's failure event (`error`, `response.failed`), which a 200 may carry for a plan limit.
-function usageTap(sse: boolean, onGeneration: (id: string) => Promise<void>, onFailed?: (data: string) => Promise<void>, needs: ReadonlySet<string> = new Set()) {
+function usageTap(sse: boolean, onGeneration: (id: string) => Promise<void>, onFailed?: (data: string) => Promise<void>, needs: ReadonlySet<string> = new Set(), refusal: (data: string) => boolean = () => false) {
   let gen: string | undefined;
   let usage: Usage | undefined;
   let anthropic: Record<string, unknown> | undefined;
@@ -154,7 +154,7 @@ function usageTap(sse: boolean, onGeneration: (id: string) => Promise<void>, onF
     if (failure && !errored && !whole) started++;
     if (errored) {
       failedData ??= data;
-      refused ||= !produced && refusedInBand(data);
+      refused ||= !produced && refusal(data);
       if (onFailed) await onFailed(data);
     }
     const inner = isMap(j["response"]) ? j["response"] : isMap(j["message"]) ? j["message"] : undefined;
@@ -545,6 +545,7 @@ export async function forwardModel(call: { confirm?: boolean; env: SpendRef; mod
         if (!quiet) await pausedBy(200, data);
       },
       needs,
+      (data) => read(200, data).refused === true,
     );
     const reader = res.body.getReader();
     // How the call came to, whatever settled its cost: a stream that failed after output, or after billing, is not `ok`.

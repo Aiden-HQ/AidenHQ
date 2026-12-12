@@ -1,33 +1,42 @@
 import { z } from "zod";
+import type { CallRecord } from "../policy/index.ts";
+
+export type { CallRecord };
 
 export const ROLES = ["default", "checker", "advisor", "vision", "chat"] as const;
 export type Role = (typeof ROLES)[number];
-export type ProviderId = "openrouter" | "chatgpt" | "claude";
+/** The model providers, defined once: the kernel's connections, the settings and the board's contracts all take this list. */
+export const PROVIDER_IDS = ["openrouter", "chatgpt", "claude"] as const;
+export type ProviderId = (typeof PROVIDER_IDS)[number];
+export const ProviderIdSchema = z.enum(PROVIDER_IDS);
 /** The model providers' connections, which belong to the kernel. */
-export const PROVIDER_CONNECTIONS: readonly ProviderId[] = ["openrouter", "chatgpt", "claude"];
+export const PROVIDER_CONNECTIONS: readonly ProviderId[] = PROVIDER_IDS;
+/** The data terms shown beside a provider that runs on the user's own plan. */
+export const PLAN_TERMS = "Runs under your own plan's terms; zero data retention applies only to OpenRouter.";
 
 export type ModelPick = { model: string; effort: string };
 /** A provider's picks per role; a provider with no `chat` pick uses its `default` one for chat. */
 export type Picks = Record<"default" | "checker" | "advisor" | "vision", ModelPick> & { chat?: ModelPick };
 
 /** A model a provider serves: prices in USD per million tokens (an estimate on a plan), `output` is its output ceiling. */
-export type CatalogModel = {
-  id: string;
-  in: number;
-  cachedIn: number;
-  out: number;
-  output: number;
+export const CatalogModel = z.object({
+  id: z.string().min(1),
+  in: z.number().nonnegative(),
+  cachedIn: z.number().nonnegative(),
+  out: z.number().nonnegative(),
+  output: z.number().positive(),
   /** What the provider's list adds for the role picker, where it carries it: display name, context window (tokens), release time (unix seconds), tool-call and reasoning support. */
-  name?: string;
-  context?: number;
-  created?: number;
-  tools?: boolean;
-  reasoning?: boolean;
+  name: z.string().optional(),
+  context: z.number().optional(),
+  created: z.number().optional(),
+  tools: z.boolean().optional(),
+  reasoning: z.boolean().optional(),
   /** OpenRouter's `reasoning.mandatory`: the model refuses a disabled reasoning, so an effort of `none` is refused. */
-  reasoningMandatory?: boolean;
+  reasoningMandatory: z.boolean().optional(),
   /** OpenRouter's `reasoning.supported_efforts`: the efforts the model takes; absent, the list says it takes any. */
-  reasoningEfforts?: string[];
-};
+  reasoningEfforts: z.array(z.string()).optional(),
+});
+export type CatalogModel = z.infer<typeof CatalogModel>;
 
 export type Item = Record<string, unknown>;
 type ToolSchema = { name: string; description: string; parameters: Record<string, unknown> };
@@ -45,7 +54,7 @@ export type TurnRequest = {
   web?: boolean;
 };
 
-const ItemSchema = z.record(z.string(), z.unknown());
+export const ItemSchema = z.record(z.string(), z.unknown());
 const CallSchema = z.object({ id: z.string(), name: z.string(), arguments: z.string() });
 export type Call = z.infer<typeof CallSchema>;
 /** A model turn as stored and replayed by the model step. */
@@ -57,8 +66,6 @@ export const Turn = z.discriminatedUnion("kind", [
 export type Turn = z.infer<typeof Turn>;
 
 export type Tokens = { input: number; cached: number; output: number };
-/** What one call is recorded as beside its cost (core.spend's per-call columns): its time, its time to first output, what it came to and the HTTP status. */
-export type CallRecord = { latencyMs?: number | undefined; firstTokenMs?: number | undefined; outcome?: string | undefined; httpStatus?: number | undefined };
 export type Receipt = { generationId?: string; costUsd?: number; model: string; tokens: Tokens; call?: CallRecord };
 
 /**
@@ -88,7 +95,13 @@ export class ModelError extends Error {
 }
 
 /** A provider's reading of a refusal: its kind (never `ambiguous`: delivery is judged by the caller), for a plan limit when it resets. */
-export type Classified = { kind: Exclude<ModelErrorKind, "ambiguous">; message: string; resetAt?: string };
+export type Classified = {
+  kind: Exclude<ModelErrorKind, "ambiguous">;
+  message: string;
+  resetAt?: string;
+  /** Read from a stream's failure event: the vendor refused the call it never ran (no output, no usage), so it cost nothing. */
+  refused?: boolean;
+};
 
 export type RequestBody = Record<string, unknown>;
 
@@ -101,7 +114,6 @@ export type Provider = {
   picks(): Picks;
   prices(): Promise<CatalogModel[]>;
   send(body: RequestBody, x: { signal: AbortSignal; affinity: string }): Promise<Response>;
-  trueUp?(gen: string): Promise<number | undefined>;
   /** What the vendor's own record says of a generation: its cost, `absent` when the vendor has no such generation (it never billed one), undefined when it could not say now. */
   generation?(gen: string): Promise<GenerationRecord | undefined>;
   /** Embeds texts with the one embedding model; absent on a provider that serves none. */
@@ -118,7 +130,7 @@ export type Provider = {
 
 /** Per-provider workload picks stored on an agent (`core.agents.models`). */
 export const AgentModels = z.partialRecord(
-  z.enum(["openrouter", "chatgpt", "claude"]),
+  ProviderIdSchema,
   z.object({ model: z.string().min(1), effort: z.string() }),
 );
 export type AgentModels = z.infer<typeof AgentModels>;

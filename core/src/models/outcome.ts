@@ -27,12 +27,15 @@ export function retryAfterMs(v: string | null | undefined, now = Date.now()): nu
   return Number.isFinite(at) ? Math.max(0, at - now) : undefined;
 }
 
+/** A status the vendor answers a call it refused, and never ran, with: a 4xx other than a timeout. The one such rule. */
+export const refusalStatus = (status: number): boolean => Number.isInteger(status) && status >= 400 && status <= 499 && status !== 408;
+
 /**
- * Whether an HTTP refusal proves the vendor ran nothing: a 4xx other than a timeout (an upstream's rate limit, no credit, a
- * bad request), or any error answer that names no generation. Anything else (a 5xx or a cut that named a generation) may
+ * Whether an HTTP refusal proves the vendor ran nothing: a refusal status (an upstream's rate limit, no credit, a bad
+ * request), or any error answer that names no generation. Anything else (a 5xx or a cut that named a generation) may
  * follow billed work, so it is `ambiguous`, never replayed.
  */
-export const ranNothing = (status: number, generation: boolean): boolean => (status >= 400 && status <= 499 && status !== 408) || !generation;
+export const ranNothing = (status: number, generation: boolean): boolean => refusalStatus(status) || !generation;
 
 /** The kind a refusal reads as once delivery is judged: a transient one that may have run work is `ambiguous`. */
 export const judged = (kind: Exclude<ModelErrorKind, "ambiguous">, status: number, generation: boolean): ModelErrorKind => (kind === "transient" && !ranNothing(status, generation) ? "ambiguous" : kind);

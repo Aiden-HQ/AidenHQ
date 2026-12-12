@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { Http } from "../http/index.ts";
-import type { Models, ProviderId } from "../models/index.ts";
+import { ProviderIdSchema, type Models, type ProviderId } from "../models/index.ts";
 import { probeAuthorized } from "../modhost/index.ts";
 import { singleFlight } from "../proc/index.ts";
 import type { CanaryReport, CanaryTarget, ReviewTarget } from "../sandbox/index.ts";
@@ -34,7 +34,7 @@ export async function catalogsLoaded(models: Pick<Models, "catalog">, providers:
 
 const RECHECK_MS = 60 * 60_000;
 const causeOf = (t: { provider: string; route: string; model: string }) => `model:${t.provider}:${t.route}:${t.model}`;
-const Facts = z.object({ model: z.string(), provider: z.enum(["openrouter", "chatgpt", "claude"]), route: z.enum(["responses", "chat/completions", "messages"]) });
+const Facts = z.object({ model: z.string(), provider: ProviderIdSchema, route: z.enum(["responses", "chat/completions", "messages"]) });
 
 /** `GET /v1/busy`: how much work is running now (agent attempts that are not parked, and live sandboxes), for the updater's idle reboot (the probe key). */
 export function mountBusy(http: Http, o: { probeKey: string | undefined; store: Store; ws: WorkspaceId }): void {

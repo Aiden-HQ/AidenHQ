@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { OpenRouterModels, openRouterModel } from "../prices.ts";
-import { typedErrorStatus } from "../stream.ts";
+import { refusalStatus } from "../outcome.ts";
+import { MAX_OUTPUT } from "../prices.ts";
 import type { CatalogModel, Classified, GenerationRecord, Picks, Provider, RequestBody, SecretPort } from "../types.ts";
 
 export const OPENROUTER = "https://openrouter.ai/api/v1";
@@ -64,8 +64,120 @@ const ErrorBody = z.looseObject({
   response: z.looseObject({ error: ErrorFields.optional() }).optional(),
 });
 
+const perM = (v: unknown) => {
+  const n = Number(v);
+  // A router's -1 and a missing field aren't prices.
+  return v !== undefined && v !== null && v !== "" && Number.isFinite(n) && n >= 0 ? n * 1e6 : undefined;
+};
+const Tier = z.record(z.string(), z.unknown());
+const Entry = z.looseObject({
+  id: z.string(),
+  name: z.unknown().optional(),
+  created: z.unknown().optional(),
+  supported_parameters: z.unknown().optional(),
+  reasoning: z.unknown().optional(),
+  context_length: z.unknown().optional(),
+  pricing: z.looseObject({ overrides: z.array(Tier).optional() }).optional(),
+  top_provider: z.looseObject({ max_completion_tokens: z.unknown().optional() }).nullish(),
+  architecture: z.looseObject({ input_modalities: z.unknown().optional(), output_modalities: z.unknown().optional() }).nullish(),
+});
+const OpenRouterModels = z.looseObject({ data: z.array(z.unknown()) });
+
+/** One OpenRouter `/models` entry as a catalog row, priced at its dearest tier (a long prompt's override, a cache write as input). */
+function openRouterModel(raw: unknown): CatalogModel | undefined {
+  const p = Entry.safeParse(raw);
+  if (!p.success) return undefined;
+  const e = p.data;
+  // A `:batch` model answers only the batch endpoint.
+  if (e.id.endsWith(":batch")) return undefined;
+  const modes = (v: unknown) => (Array.isArray(v) ? v : ["text"]);
+  if (!modes(e.architecture?.input_modalities).includes("text") || !modes(e.architecture?.output_modalities).includes("text")) return undefined;
+  const base = e.pricing ?? {};
+  const prompt = perM(base["prompt"]);
+  const completion = perM(base["completion"]);
+  if (prompt === undefined || completion === undefined) return undefined;
+  const tiers = [base, ...(e.pricing?.overrides ?? [])];
+  const most = (keys: string[]) => Math.max(0, ...tiers.flatMap((t) => keys.map((k) => perM(t[k]) ?? 0)));
+  // An explicit cache-read price of 0 is a price, not a missing one.
+  const reads = tiers.map((t) => perM(t["input_cache_read"])).filter((n): n is number => n !== undefined);
+  const ceiling = Number(e.top_provider?.max_completion_tokens) || Number(e.context_length) || MAX_OUTPUT;
+  const supports = Array.isArray(e.supported_parameters) ? e.supported_parameters : undefined;
+  const reasoning = z.looseObject({ mandatory: z.unknown().optional(), supported_efforts: z.unknown().optional() }).safeParse(e.reasoning);
+  const efforts = reasoning.success && Array.isArray(reasoning.data.supported_efforts) ? reasoning.data.supported_efforts.filter((v): v is string => typeof v === "string") : undefined;
+  const context = Number(e.context_length);
+  const created = Number(e.created);
+  return {
+    id: e.id,
+    in: most(["prompt", "input_cache_write", "input_cache_write_1h"]),
+    cachedIn: reads.length ? Math.max(...reads) : prompt,
+    out: most(["completion"]),
+    output: Math.min(MAX_OUTPUT, Math.max(1, Math.floor(ceiling))),
+    ...(typeof e.name === "string" && e.name ? { name: e.name } : {}),
+    ...(Number.isFinite(context) && context > 0 ? { context } : {}),
+    ...(Number.isFinite(created) && created > 0 && created < 8.64e12 / 1000 ? { created } : {}),
+    ...(supports ? { tools: supports.includes("tools"), reasoning: supports.includes("reasoning") } : {}),
+    ...(reasoning.success && reasoning.data.mandatory === true ? { reasoningMandatory: true } : {}),
+    ...(efforts?.length ? { reasoningEfforts: efforts } : {}),
+  };
+}
+
+
+/**
+ * The status an Anthropic Messages error class stands for (OpenRouter's errors reference): the Messages skin reports a
+ * failure as Anthropic-native `error.type` strings, with the canonical `error_type` beside them, not a numeric code.
+ */
+const MESSAGES_STATUS: Record<string, number> = {
+  authentication_error: 401, authentication: 401,
+  permission_error: 403, permission_denied: 403,
+  billing_error: 402, payment_required: 402,
+  not_found_error: 404, not_found: 404, image_not_found: 404,
+  rate_limit_error: 429, rate_limit_exceeded: 429,
+  overloaded_error: 503, provider_overloaded: 503, timeout: 504,
+  invalid_request_error: 400, invalid_request: 400, invalid_prompt: 400, context_length_exceeded: 400,
+  precondition_failed: 412, payload_too_large: 413, unprocessable: 422,
+  refusal: 403, content_policy_violation: 403,
+  api_error: 502, server: 500, provider_unavailable: 502, unmapped: 500,
+};
+const typedErrorStatus = (v: unknown): number | undefined => (typeof v === "string" ? MESSAGES_STATUS[v] : undefined);
+
+const Code = z.union([z.number(), z.string()]).optional();
+const ErrorCode = z.looseObject({ code: Code, type: z.unknown().optional(), error_type: z.unknown().optional() });
+const Failed = z.looseObject({
+  code: Code,
+  error: ErrorCode.nullish().catch(undefined),
+  response: z.looseObject({
+    error: ErrorCode.nullish().catch(undefined),
+    error_type: z.unknown().optional(),
+    usage: z.looseObject({ input_tokens: z.number().optional(), output_tokens: z.number().optional(), cost: z.number().optional() }).nullish(),
+  }).optional().catch(undefined),
+});
+/**
+ * Whether a stream's failure event is the vendor refusing the call it never ran: an error with a refusal status (an
+ * upstream's rate limit, no credit, a bad request) and no usage reported. A 5xx, a timeout or a code that isn't a status
+ * may follow billed work.
+ */
+function refusedInBand(data: string): boolean {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(data);
+  } catch {
+    return false;
+  }
+  const f = Failed.safeParse(raw);
+  if (!f.success) return false;
+  const u = f.data.response?.usage;
+  if (u && ((u.input_tokens ?? 0) > 0 || (u.output_tokens ?? 0) > 0 || (u.cost ?? 0) > 0)) return false;
+  const status = Number(f.data.error?.code ?? f.data.response?.error?.code ?? f.data.code);
+  const typed = typedErrorStatus(f.data.error?.type) ?? typedErrorStatus(f.data.error?.error_type) ?? typedErrorStatus(f.data.response?.error_type);
+  return refusalStatus(Number.isFinite(status) ? status : typed ?? NaN);
+}
+
 /** An OpenRouter refusal (an HTTP answer's body, or an in-band error event's data, which rides a 200) → its kind. */
 function classifyOpenRouter(status: number, text: string): Classified {
+  return { ...readOpenRouter(status, text), refused: refusedInBand(text) };
+}
+
+function readOpenRouter(status: number, text: string): Classified {
   let raw: unknown;
   try {
     raw = JSON.parse(text);
@@ -182,10 +294,6 @@ export function createOpenRouter(o: { secret: SecretPort; upstream?: string }): 
       });
     },
     generation,
-    async trueUp(gen) {
-      const r = await generation(gen);
-      return r === undefined || r === "absent" ? undefined : r.cost;
-    },
     classify: classifyOpenRouter,
   };
 }

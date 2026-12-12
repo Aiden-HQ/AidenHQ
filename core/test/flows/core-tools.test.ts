@@ -520,7 +520,7 @@ test("a side call's rate limit and 503 are retried by its one owner until it ans
 
 test("an upstream's rate limit is read from its status or a stream's failure code, and its Retry-After as a wait", () => {
   const or = createOpenRouter({ secret: { secret: () => "k" } });
-  expect(or.classify(429, JSON.stringify({ error: { message: "slow down" } }))).toEqual({ kind: "transient", message: "slow down" });
+  expect(or.classify(429, JSON.stringify({ error: { message: "slow down" } }))).toMatchObject({ kind: "transient", message: "slow down" });
   expect(or.classify(200, JSON.stringify({ type: "response.failed", response: { error: { code: "rate_limit_exceeded", message: "Rate limit" } } })).kind).toBe("transient");
   expect(or.classify(402, JSON.stringify({ error: { code: 402, message: "This request requires more credits, or fewer max_tokens. You requested up to 64000 tokens, but can only afford 12000" } })).kind).toBe("request");
   expect(or.classify(404, JSON.stringify({ error: { message: "No endpoints found matching your data policy (Zero data retention)." } })).kind).toBe("model_unavailable");

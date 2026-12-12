@@ -1,4 +1,5 @@
 import { NOTICE_CHANNELS } from "../kinds/index.ts";
+import { PROVIDER_IDS } from "../models/index.ts";
 import type { SettingDecl } from "./decide.ts";
 
 /** The core's own settings, kept from the kernel's settings.json (company_name, backup_repository and admin_hostname are retired). */
@@ -247,9 +248,9 @@ export const CORE_SETTINGS: Record<string, SettingDecl> = {
   },
   model_provider: {
     title: "Model provider",
-    doc: "Which provider runs the agents: openrouter, chatgpt or claude.",
+    doc: `Which provider runs the agents: ${PROVIDER_IDS.join(", ")}.`,
     default: "openrouter",
-    values: ["openrouter", "chatgpt", "claude"],
+    values: [...PROVIDER_IDS],
     authority: true,
   },
   channels: {
