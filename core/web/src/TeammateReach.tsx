@@ -1,4 +1,4 @@
-// A teammate page's "How to reach" card: every way people get to it, each with its state. Your own chats are always on; the ways a
+// The Chat tab's "How to reach" card: every way people get to it, each with its state. Your own chats are always on; the ways a
 // channel module offers (its own Slack app, an email address) come from the kernel with the module's own word on each: connected,
 // waiting for its tokens, or what is wrong with them.
 import { cssVars } from "./util.js";

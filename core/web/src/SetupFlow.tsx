@@ -411,7 +411,7 @@ function copy(el: HTMLElement, text: string, button: HTMLButtonElement) {
 }
 
 
-/** Scrolls to the step a link or an error named (`#/setup/<module>?step=<id>`) and marks it until the next one. */
+/** Scrolls to the step a link or an error named (`#/connections/setup/<module>?step=<id>`) and marks it until the next one. */
 function focusStep() {
   const id = requestedStep();
   document.querySelector(".setup-hit")?.classList.remove("setup-hit");

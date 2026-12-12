@@ -22,6 +22,8 @@ const thread = (o: Record<string, unknown> = {}) => ({
 const agent = (key: string, name: string) => ({ id: `id-${key}`, key, name, model: "m", reportsTo: null, state: "idle", running: 0, queued: 0, workingSince: null, maxParallel: 1, schedules: [], lastRunAt: null, lastRunStatus: null, hasChat: true, teammate: { job: "Teammate job", sample: "", staff: [], face: null } });
 const chatRow = (id: string, title: string, o: Record<string, unknown> = {}) => ({ task: { id, identifier: `WOR-${id.length}`, title }, open: true, settled: false, current: false, updatedAt: "2026-12-01T08:00:00Z", link: null, ...o });
 const chats = (current: string | null, earlier: unknown[] = [], more = false) => ({ current, currentRow: current ? chatRow(current, "Chat with Aiden", { current: true }) : null, earlier, more });
+/** An agent's own page, as the Chat tab sits on it. */
+const agentPage = (key: string) => ({ profile: agent(key, key === "max" ? "Max" : "Aiden"), handbook: "", rules: null, grants: [], runs: [], tasks: [], behind: [], chatTask: null, settings: [], needs: { total: 0, rows: [] } });
 const agents = { roster: [agent("chief-of-staff", "Aiden"), agent("max", "Max")], attention: { failed: [], idle: [], behind: [] } };
 
 class FakeSource {
@@ -550,6 +552,7 @@ describe("a new chat from a teammate's page", () => {
     const state = { thread: thread({ comments: [comment("n1", "me", "Where is the offsite?")] }) };
     const reply = deferred<ReturnType<typeof answer>>();
     const { el } = await mountApp("#/agents/t/chief-of-staff/c/new", (path, method) => {
+      if (path === "/api/agents/chief-of-staff") return answer(agentPage("chief-of-staff"));
       if (path === "/api/agents") return answer(agents);
       if (path === "/api/agents/chief-of-staff/chats") return answer(chats(null));
       if (path === "/api/chats" && method === "POST") return reply.promise;
@@ -577,6 +580,7 @@ describe("a new chat from a teammate's page", () => {
   it("starts it with a file alone: fixed words open it, then the file attaches and the chat opens", async () => {
     const state = { thread: thread({ comments: [comment("n1", "me", "Attached a file")], files: [{ id: "f1", name: "screenshot.png", size: 4 }] }) };
     const { el, sent } = await mountApp("#/agents/t/chief-of-staff/c/new", (path, method) => {
+      if (path === "/api/agents/chief-of-staff") return answer(agentPage("chief-of-staff"));
       if (path === "/api/agents") return answer(agents);
       if (path === "/api/agents/chief-of-staff/chats") return answer(chats(null));
       if (path === "/api/chats" && method === "POST") return answer({ identifier: "WOR-9", task: "t-new", comment: "n1" });
@@ -607,6 +611,7 @@ describe("a new chat from a teammate's page", () => {
     const reply = deferred<ReturnType<typeof answer>>();
     let calls = 0;
     const { el, sent } = await mountApp("#/agents/t/chief-of-staff/c/new", (path, method) => {
+      if (path === "/api/agents/chief-of-staff") return answer(agentPage("chief-of-staff"));
       if (path === "/api/agents") return answer(agents);
       if (path === "/api/agents/chief-of-staff/chats") return answer(chats(null));
       if (path === "/api/chats" && method === "POST") return ++calls === 1 ? answer({ code: "refused", why: "not right now" }, 409) : reply.promise;
@@ -634,6 +639,7 @@ describe("a new chat from a teammate's page", () => {
     const state = { thread: thread({ comments: [comment("n1", "me", "see the log")] }) };
     let uploads = 0;
     const { el } = await mountApp("#/agents/t/chief-of-staff/c/new", (path, method) => {
+      if (path === "/api/agents/chief-of-staff") return answer(agentPage("chief-of-staff"));
       if (path === "/api/agents") return answer(agents);
       if (path === "/api/agents/chief-of-staff/chats") return answer(chats(null));
       if (path === "/api/chats" && method === "POST") return answer({ identifier: "WOR-9", task: "t-new", comment: "n1" });

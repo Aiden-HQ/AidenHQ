@@ -6,7 +6,7 @@ import { clearCache } from "../src/cache";
 import { CrewView } from "../src/Agents";
 import { Hire } from "../src/Hire";
 import { TeamView } from "../src/Team";
-import { TeammateView } from "../src/Teammate";
+import { AgentPage } from "../src/AgentPage";
 import { button, fakeEvents, mountNode, type Sent, settle, stubKernel, typeInto, unmount } from "./render";
 
 const agent = (key: string, name: string, over: Record<string, unknown> = {}) => ({
@@ -78,7 +78,7 @@ describe("Teammates", () => {
     };
     const sent = stubKernel(
       base((p, m) => {
-        if (p === "/api/agents/chief-of-staff") return { ...page(roster[0]!), chatTask: "t-chat" };
+        if (p === "/api/agents/chief-of-staff") return { ...page(roster[0]!), chatTask: "t-chat", needs: { total: 0, rows: [] } };
         if (p === "/api/tasks/t-chat") return thread;
         if (p === "/api/agents/chief-of-staff/chats")
           return {
@@ -94,7 +94,7 @@ describe("Teammates", () => {
         return undefined;
       }),
     );
-    const el = await mount(createElement(TeammateView, { agentKey: "chief-of-staff" }));
+    const el = await mount(createElement(AgentPage, { agentKey: "chief-of-staff", tab: "chat" }));
     expect(el.textContent).toContain("Good morning");
     // Its chats: the channel chat and the other active one are listed, the settled one is folded under Settled; New chat opens an empty one.
     const lists = [...el.querySelectorAll(".mate-side ul.ask-list")];

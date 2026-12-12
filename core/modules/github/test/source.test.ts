@@ -588,7 +588,7 @@ test("a board the credential may no longer read is an authorization need with Gi
     expect(waiting.state).toBe("needs_authorization");
     // A plain refusal names no OAuth policy, so the need keeps GitHub's own words and no page: the kernel fills the board's
     // Connect dialog for the connection (an org policy page cannot restore a board the account lost access to).
-    expect(waiting.auth).toMatchObject({ cause: "forbidden", message: expect.stringContaining("Resource not accessible by integration"), url: "https://board.example/#/settings/connections?connect=github" });
+    expect(waiting.auth).toMatchObject({ cause: "forbidden", message: expect.stringContaining("Resource not accessible by integration"), url: "https://board.example/#/connections?connect=github" });
     // Nothing was marked removed by the unreadable board.
     expect(await s.w.q("select item_id, removed from src_github.project_item order by item_id")).toEqual(before);
   }));
