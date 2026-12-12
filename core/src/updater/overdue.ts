@@ -2,31 +2,14 @@
 // attempt its episode), raised by the updater's own health loop so it is seen while the kernel is down and delivered when it is
 // back. It resolves once state.json records the phase ended (the next phase started, or the run settled). The deadlines are upper
 // bounds from the steps' own timeouts: a phase past one is stuck, not slow.
-import { type UpdaterState, settled } from "./decide.ts";
+import { type UpdaterState, phaseRow, settled } from "./decide.ts";
 import { openEpisodes, type StateStore } from "./state.ts";
 
 const MIN = 60_000;
-export const DEADLINE: Record<string, number> = {
-  verified: 10 * MIN,
-  preflight: 10 * MIN,
-  pulled: 45 * MIN,
-  stopped: 5 * MIN,
-  dumped: 45 * MIN,
-  migrated: 30 * MIN,
-  started: 10 * MIN,
-  prepared: 5 * MIN,
-  reopening: 5 * MIN,
-  good: 30 * MIN,
-  rollback: 45 * MIN,
-  restored: 10 * MIN,
-  reverting: 10 * MIN,
-};
 
-/** The phases in which the old release no longer serves and the new one does not yet: the kernel and services are down on
- * purpose, so the health loop's down alerts wait (this check covers a run that stays there). */
-const DARK = new Set(["stopped", "dumped", "migrated", "started", "prepared", "reopening", "rollback", "restored", "reverting"]);
-
-export const inDarkPhase = (s: UpdaterState | null): boolean => Boolean(s && !settled(s) && DARK.has(s.phase));
+/** The old release no longer serves and the new one not yet: the kernel and services are down on purpose, so the health loop's down
+ * alerts wait (the phase deadlines cover a run that stays there). */
+export const inDarkPhase = (s: UpdaterState | null): boolean => Boolean(s && !settled(s) && phaseRow(s.phase)?.dark);
 
 const cause = (phase: string) => `phase:${phase}`;
 
@@ -51,7 +34,7 @@ export async function checkPhases(store: StateStore, now: number): Promise<void>
   }
   if (done) return;
   const at = s.phases?.[s.phase];
-  const limit = DEADLINE[s.phase];
+  const limit = phaseRow(s.phase)?.deadlineMs;
   const id = `${cause(s.phase)}:${s.attempt}`;
   if (!at || limit === undefined || !(now - Date.parse(at) > limit) || all.some((a) => a.id === id)) return;
   await store.alert(id, `The update to ${s.to.release} has been at ${s.phase} for ${Math.round((now - Date.parse(at)) / MIN)} minutes (since ${at}), longer than it ever should: it may be stuck. \`journalctl -u aidenhq-updater\` on the host shows where.`, "alert", { cause: cause(s.phase), episode: s.attempt });

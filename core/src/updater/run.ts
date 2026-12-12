@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { DRAIN_MS, errText } from "../kinds/index.ts";
 import { closeSync, fsyncSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import { NIGHT_RETRIES, type CoreManifest, type Phase, type Retry, type StepResult, type UpdaterState, compareCore, coreDue, dumpDue, isDev, nightFiling, next, phaseSeconds, preflight, pullOnlyFailure, resumeAction, runningOf, settled } from "./decide.ts";
+import { NIGHT_RETRIES, type CoreManifest, type Phase, type Retry, type StepResult, type UpdaterState, compareCore, coreDue, dumpDue, isDev, nightFiling, next, phaseRow, phaseSeconds, preflight, pullOnlyFailure, resumeAction, runningOf, settled } from "./decide.ts";
 import { Refused, type ReleaseSource } from "./manifest.ts";
 import { ROUTE_CAUSE, routeOpen } from "./overdue.ts";
 import { Busy, type StateStore, nodeFs, openEpisodes, withLock } from "./state.ts";
@@ -94,8 +94,6 @@ export const EXIT_RESTART = 75;
 /** A step whose outcome could not be read, or that needs a database that is not up yet: the run stops at its recorded phase and the
  * next attempt (the resume loop's retry) decides. */
 export class Uncertain extends Error {}
-/** The steps that read or write the database: a failure while Postgres does not answer is not the step's failure. */
-const NEEDS_DB = new Set<Phase>(["preflight", "dumped", "migrated", "started", "prepared", "reopening", "rollback", "restored", "reverting", "good"]);
 const DB_WAIT_MS = 120_000;
 const GATE_MS = 180_000;
 /** How often `draining` reads the kernel's work in flight. */
@@ -192,7 +190,7 @@ async function drainKernel(host: Host, s: UpdaterState, clock: Clock): Promise<v
 async function step(host: Host, store: StateStore, s: UpdaterState, clock: Clock): Promise<StepResult> {
   // A database that does not answer yet (a boot, a restarting Postgres) is not this step failing: it waits, and if Postgres stays
   // down the phase is kept for the resume loop's next try.
-  const dbDown = async () => NEEDS_DB.has(s.phase) && !(await host.dbReady(DB_WAIT_MS));
+  const dbDown = async () => phaseRow(s.phase)?.needsDb === true && !(await host.dbReady(DB_WAIT_MS));
   if (await dbDown()) throw new Uncertain(`the database did not answer within ${DB_WAIT_MS / 1000} s`);
   try {
     switch (s.phase) {
