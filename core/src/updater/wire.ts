@@ -202,7 +202,7 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     const s = await store.read();
     return s ? runningOf(s) : null;
   };
-  const { verified, choose, newest } = releaseChoice({
+  const { verified, choose, newest, pick } = releaseChoice({
     source,
     running,
     arch: archKey(),
@@ -262,7 +262,9 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     check: async () => {
       available = null;
       // Only a host that runs a release has an update; a fresh one installs through the installer.
-      const got = (await running()) ? await choose(false) : null;
+      const { found: got, held } = (await running()) ? await pick(false) : { found: null, held: undefined };
+      // A release this host's own state refuses (a tunnel host and a release without cloudflared) is told, not skipped: one alert, kept until acknowledged.
+      if (held && !got) await store.alert("update:tunnel-hold", `An update is waiting, but ${held.message}`);
       if (got) available = { release: got.manifest.release, kernel: got.manifest.kernel, manifest_sha256: got.sha256, upgrade: got.manifest.upgrade, notes: got.manifest.notes, manifest: z.record(z.string(), z.unknown()).parse(JSON.parse(JSON.stringify(got.manifest))) };
       return available;
     },

@@ -387,6 +387,8 @@ test("an update to a release without cloudflared is refused on a tunnel host (st
     // The stable channel's pick is refused the same way, and says why instead of finding nothing.
     const c = choice(() => store.tunnel(), distro({ tunnel: false }));
     expect(await c.choose(false)).toBeNull();
+    // The night check reads the refusal from `pick` and tells the owner (wire.ts `check`); it is not a silent "nothing newer".
+    expect(await c.pick(false)).toMatchObject({ found: null, held: expect.any(Held) });
     await expect(c.newest()).rejects.toBeInstanceOf(Held);
   }
   // A target that still pins cloudflared is allowed on a tunnel host.

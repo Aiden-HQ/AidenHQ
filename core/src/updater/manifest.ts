@@ -212,5 +212,5 @@ export function releaseChoice(d: { source: ReleaseSource; running(): Promise<Cor
     if (!found) throw new Refused("no promoted core release is newer than this one: name one with --release");
     return found;
   }
-  return { verified, choose, newest };
+  return { verified, choose, newest, pick };
 }
