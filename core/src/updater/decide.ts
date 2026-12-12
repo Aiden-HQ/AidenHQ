@@ -100,6 +100,12 @@ const Run = z.object({
   phases: z.record(z.string(), z.string()).optional(),
   /** The hop the route check after `good` failed on (the exposure is left as configured); null once it verified. */
   routeHop: z.string().nullable().optional(),
+  /** What a person saw, read from outside while the run went on (ISO, each absent until seen): the board's last answer from the
+   * running release (`board_last`) and the first from this one (`board_back`), the first agent attempt the new kernel started or woke (`work`), and
+   * when the apps the update stopped all answered again (`apps`). */
+  marks: z.object({ board_last: z.string(), board_back: z.string(), work: z.string(), apps: z.string() }).partial().optional(),
+  /** Each container the stop ended: its seconds from the stop's start to its exit, and its exit code (137: killed at the grace). */
+  stops: z.array(z.object({ name: z.string(), s: z.number(), code: z.number() })).optional(),
 });
 export const UpdaterState = z.discriminatedUnion("phase", [
   Run.extend({ phase: InFlight }),
@@ -246,6 +252,21 @@ export function phaseSeconds(s: UpdaterState, end: string): Record<string, numbe
   if (stopped && good) out.dark = Math.max(0, Math.round((Date.parse(good) - Date.parse(stopped)) / 1000));
   return out;
 }
+
+/** Seconds from the board's last answer before the update to its first after (`board`), to the new kernel's first claimed work
+ * (`work`) and to the stopped apps answering again (`apps`), to the tenth; one not seen is left out. */
+export function interruption(s: UpdaterState): Record<string, number> {
+  const m = s.marks ?? {};
+  const from = m.board_last ? Date.parse(m.board_last) : Number.NaN;
+  const out: Record<string, number> = {};
+  for (const [k, at] of [["board", m.board_back], ["work", m.work], ["apps", m.apps]] as const) {
+    if (at && !Number.isNaN(from)) out[k] = Math.max(0, Math.round((Date.parse(at) - from) / 100) / 10);
+  }
+  return out;
+}
+
+/** The last run as `/status` and the CLI show it: each phase's seconds, what a person saw, and each container's stop. */
+export const lastRun = (s: UpdaterState | null) => (s ? { phases: phaseSeconds(s, s.at), interruption: interruption(s), stops: s.stops ?? [] } : { phases: {}, interruption: {}, stops: [] });
 
 /** The phase to run after a restart (a reboot or a kill), from the recorded phase only. `installed` matters only at `migrated`,
  * read once the migrator has ended. */

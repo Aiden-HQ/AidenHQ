@@ -5,7 +5,7 @@
 import { chmodSync, chownSync } from "node:fs";
 import { z } from "zod";
 import type { CoreManifest, UpdaterState } from "./decide.ts";
-import { NIGHT_RETRIES, compareCore, isDev, night, phaseSeconds, pullOnlyFailure, retryDue, runningOf, settled } from "./decide.ts";
+import { NIGHT_RETRIES, compareCore, isDev, lastRun, night, pullOnlyFailure, retryDue, runningOf, settled } from "./decide.ts";
 import { ModuleServiceSpec } from "../kinds/index.ts";
 import { RateLimited, Refused } from "./manifest.ts";
 import { Busy, type Alert, type StateStore } from "./state.ts";
@@ -128,8 +128,9 @@ export function createApi(d: ApiDeps) {
       retry: due,
       // Whether the night files the waiting release now (the kernel reviews it first), and why not.
       night: night({ auto: cfg.auto_update, timezone: cfg.timezone, now: clock(), available: available?.release ?? null, failed, retry: due }),
-      // How long each phase of the last run took (from state.json, so a restart mid-run loses nothing), and what ended it.
-      last_run: { phases: s ? phaseSeconds(s, s.at) : {}, ...(refused ? { error: refused } : s?.phase.startsWith("failed") && s.why ? { error: s.why } : {}) },
+      // How long each phase of the last run took and what a person saw of it (from state.json, so a restart mid-run loses nothing),
+      // and what ended it.
+      last_run: { ...lastRun(s), ...(refused ? { error: refused } : s?.phase.startsWith("failed") && s.why ? { error: s.why } : {}) },
       disk: { ...(await d.disk()), used_by: d.usedBy?.() ?? null },
       alerts,
     };

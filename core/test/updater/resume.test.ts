@@ -4,7 +4,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Busy, Refused, Restart, Uncertain, archKey, fileStore, phaseSeconds, repair, replaceBinary, resume, runUpgrade, withLock, type UpdaterState } from "../../src/updater/index.ts";
+import { Busy, Refused, Restart, Uncertain, archKey, fileStore, lastRun, phaseSeconds, repair, replaceBinary, resume, runUpgrade, withLock, type UpdaterState } from "../../src/updater/index.ts";
 import { Killed, PREVIOUS, TARGET, fakeHost, h, manifest, memFs, sha256, source, state } from "./world.ts";
 
 const DIR = "/var/lib/aidenhq/updater";
@@ -309,6 +309,81 @@ describe("recovery", () => {
     const w = setup(state("migrated", { dumpDue: true, dumped: true, phases: { stopped: at, dumped: at, migrated: "2026-12-06T00:01:00.000Z" } }), { installed: 19 });
     const s = await resume(w.host, w.store, ticking());
     expect(s?.phases?.migrated).toBe("2026-12-06T00:01:00.000Z");
+  });
+});
+
+describe("what a person saw", () => {
+  // Probes that read the run's progress from the host's call log: the running release answers until the stop, the target from its
+  // open on; the apps (stopped only with a dump) answer once the settle's route check ran; the kernel started an attempt at 00:01:00.
+  function probed(w: ReturnType<typeof setup>, o: { boardThrows?: boolean } = {}) {
+    const seen = (c: string) => w.hostCalls().some((x) => x.startsWith(c));
+    w.host.probes = {
+      board: async () => {
+        if (o.boardThrows) throw new Error("connection refused");
+        return seen("open") ? TARGET.release : seen("quiesce") || seen("stop") ? null : PREVIOUS.release;
+      },
+      apps: async () => (seen("quiesce") ? seen("verifyRoute") : null),
+      claimed: async () => "2026-12-06T00:01:00.000Z",
+    };
+    w.host.stops = [{ name: "aidenhq-kernel-1", s: 0.4, code: 0 }, { name: "aidenhq-gate-1", s: 10.1, code: 137 }];
+  }
+  // A clock 100 ms on per read; a sleep only yields, so the watches interleave with the run.
+  const opts2 = () => {
+    let t = 0;
+    return { ...opts, now: () => new Date(Date.UTC(2026, 11, 6) + 100 * t++), sleep: async () => {} };
+  };
+
+  test("the board's last answer before the stop, its first after, the first claim and the apps' answers are recorded with each stop", async () => {
+    const w = setup();
+    probed(w);
+    const s = await runUpgrade(w.host, w.store, TARGET, opts2());
+    expect(s).toMatchObject({ phase: "good", settled: true, stops: w.host.stops });
+    const m = s.marks ?? {};
+    expect(Date.parse(m.board_last ?? "")).toBeLessThan(Date.parse(s.phases?.stopped ?? "") + 1000);
+    expect(Date.parse(m.board_back ?? "")).toBeGreaterThan(Date.parse(s.phases?.reopening ?? ""));
+    expect(Date.parse(m.apps ?? "")).toBeGreaterThan(Date.parse(m.board_back ?? ""));
+    expect(m.work).toBe("2026-12-06T00:01:00.000Z");
+    const seen = lastRun(s);
+    expect(seen.interruption.board).toBeGreaterThan(0);
+    expect(seen.interruption.board).toBeLessThan(seen.phases.total ?? 0);
+    expect(Object.keys(seen.interruption)).toEqual(["board", "work", "apps"]);
+    expect(seen.stops).toEqual(w.host.stops ?? []);
+    // The record is state.json's: a fresh process reads the same.
+    expect((await fileStore(DIR, w.fs).read())?.marks).toEqual(m);
+    // The update's notice names the board's real interruption.
+    expect((await w.store.alerts()).at(-1)?.text).toContain(`(the board was down ${seen.interruption.board} s)`);
+  });
+
+  test("a probe that fails never fails the run, and what it did not see stays out", async () => {
+    const w = setup();
+    probed(w, { boardThrows: true });
+    const s = await runUpgrade(w.host, w.store, TARGET, opts2());
+    expect(s).toMatchObject({ phase: "good", settled: true });
+    expect(s.marks?.board_last).toBeUndefined();
+    expect(s.marks?.board_back).toBeUndefined();
+    expect(lastRun(s).interruption).toEqual({});
+  });
+
+  test("a force run counts its own release as back only after a miss once its containers started", async () => {
+    const w = setup();
+    probed(w);
+    let reads = 0;
+    const seen = (c: string) => w.hostCalls().some((x) => x.startsWith(c));
+    // A blip at the first read, while the old kernel still serves.
+    w.host.probes = { ...w.host.probes!, board: async () => (reads++ === 0 ? null : seen("up") ? PREVIOUS.release : seen("stop") || seen("quiesce") ? null : PREVIOUS.release) };
+    const s = await runUpgrade(w.host, w.store, PREVIOUS, { ...opts2(), force: true });
+    expect(s).toMatchObject({ phase: "good", settled: true });
+    expect(Date.parse(s.marks?.board_back ?? "")).toBeGreaterThan(Date.parse(s.phases?.started ?? ""));
+    expect(Date.parse(s.marks?.board_last ?? "")).toBeLessThan(Date.parse(s.phases?.started ?? ""));
+  });
+
+  test("a run without a dump reads no apps (none were stopped)", async () => {
+    const w = setup();
+    probed(w);
+    const s = await runUpgrade(w.host, w.store, manifest({ release: TARGET.release, schema: 17 }), opts2());
+    expect(s).toMatchObject({ phase: "good", dumped: false });
+    expect(s.marks?.apps).toBeUndefined();
+    expect(s.marks?.board_back).toBeDefined();
   });
 });
 
