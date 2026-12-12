@@ -21,8 +21,19 @@ import { within } from "../proc/index.ts";
 // only https endpoints, metadata whose issuer names itself, and a resource on the MCP server's own origin.
 
 export class SignInError extends Error {}
-/** The vendor's token endpoint is down (a 502, 503, 504 or no answer): the grant is fine, so the sign-in is never expired. */
-export class SignInUnavailable extends SignInError {}
+/** The vendor's token endpoint is down (a 502, 503, 504 or no answer): the grant is fine, so the sign-in is never expired.
+ *  `rotated`: a refresh token the vendor's otherwise unreadable answer carried, which must be kept. */
+export class SignInUnavailable extends SignInError {
+  readonly rotated?: string;
+  constructor(message: string, o: { rotated?: string } = {}) {
+    super(message);
+    if (o.rotated) this.rotated = o.rotated;
+  }
+}
+// The OAuth error codes that say the grant itself is dead (RFC 6749 5.2); `APP_CODES` say the sign-in app is refused, so a
+// plain reconnect with the same app would not help. Any other refusal of a refresh may pass.
+const REFUSED_CODES = new Set(["invalid_grant", "invalid_client", "unauthorized_client"]);
+export const APP_CODES = new Set(["invalid_client", "unauthorized_client"]);
 
 const TIMEOUT_MS = 15_000;
 const MAX_BYTES = 1024 * 1024;
@@ -324,7 +335,7 @@ export async function exchange(d: OAuthNet, tokenEndpoint: string, o: { code: st
 // A refresh: the new pair, `refused` when the vendor said the grant is dead (the owner must connect again), or a throw
 // for a failure that may pass (a 5xx, a rate limit, an answer that fails to parse). A token endpoint that is down (502,
 // 503, 504 or no answer) is retried a few times, then reported as `SignInUnavailable`.
-export async function refresh(d: OAuthNet, t: StoredToken, tokenIn?: "authed_user"): Promise<Pair | { refused: string }> {
+export async function refresh(d: OAuthNet, t: StoredToken, tokenIn?: "authed_user"): Promise<Pair | { refused: string; code?: string }> {
   if (!canRefresh(t)) return { refused: "the sign-in has no refresh token" };
   // A refresh token goes only to an https token endpoint (one saved before this check included).
   if (!secureUrl(d.net, t.token_endpoint)) return { refused: "the saved token endpoint isn't https" };
@@ -361,23 +372,30 @@ export async function refresh(d: OAuthNet, t: StoredToken, tokenIn?: "authed_use
   if (r.status >= 400 && r.status < 500 && r.tried > 1) throw new SignInUnavailable(`${vendor} is unavailable: its token endpoint refused after a retry (${r.body ? refusal(r.status, r.body) ?? `it answered ${r.status}` : `it answered ${r.status}`})`);
   // A 5xx or a rate limit may pass: neither says the grant was revoked.
   if (r.status >= 500 || r.status === 429) throw new SignInError(`the token endpoint answered ${r.status}`);
-  // Any other non-2xx (a 4xx refusal, a 3xx redirect never followed) is the vendor saying no: the owner must connect again.
-  if (r.status < 200 || r.status >= 300) {
-    const said = r.body ? refusal(r.status, r.body) : undefined;
-    return { refused: said ?? `the token endpoint answered ${r.status}` };
+  // A non-2xx, or a 2xx that still names an error (some vendors answer 200 with `{error: "invalid_grant"}`), is a refusal
+  // only when its code says the grant or the app is dead; any other (a bare 401, `invalid_request`, `temporarily_unavailable`,
+  // a 3xx redirect never followed) may pass, and the owner is not asked to reconnect for it.
+  const code = r.body && typeof r.body.error === "string" ? r.body.error : undefined;
+  if (r.status < 200 || r.status >= 300 || code !== undefined) {
+    const said = r.body && code !== undefined ? `${code}${typeof r.body.error_description === "string" ? `: ${r.body.error_description}` : ""}`.slice(0, 200) : undefined;
+    // After an ambiguous retry a refusal is not proof the grant is dead (the 4xx case above).
+    if (r.tried > 1 && said !== undefined) throw new SignInUnavailable(`${vendor} is unavailable: its token endpoint refused after a retry (${said})`);
+    if (code !== undefined && REFUSED_CODES.has(code)) return { refused: said ?? code, code };
+    throw new SignInUnavailable(`${vendor} is unavailable: its token endpoint answered ${r.status}${code !== undefined ? ` (${code})` : ""}`);
   }
-  // A 2xx that still names an error is a refusal too (some vendors answer 200 with `{error: "invalid_grant"}`). After an
-  // ambiguous retry it is not proof the grant is dead, for the same reason as the 4xx above.
-  if (r.body && typeof r.body.error === "string") {
-    const said = `${r.body.error}${typeof r.body.error_description === "string" ? `: ${r.body.error_description}` : ""}`.slice(0, 200);
-    if (r.tried > 1) throw new SignInUnavailable(`${vendor} is unavailable: its token endpoint refused after a retry (${said})`);
-    return { refused: said };
-  }
-  // Otherwise a 2xx answer is read as the pre-SDK code read it: a bad body throws so the sign-in is kept and retried.
+  // Otherwise a 2xx answer is read as the pre-SDK code read it: a bad body throws so the sign-in is kept and retried, keeping
+  // any new refresh token it carries (a vendor that rotates it has already spent the one sent).
   // A vendor that nests the user's token in the sign-in answers its refresh at the top level (Slack's
   // oauth.v2.user.access), so the nest is read only when it holds a token; the code exchange still requires it.
   const nest = tokenIn && r.body && isMap(r.body[tokenIn]) && str(r.body[tokenIn].access_token) ? tokenIn : undefined;
-  const p = parsePair(r.body, nest);
+  let p: Pair;
+  try {
+    p = parsePair(r.body, nest);
+  } catch (err) {
+    const inner = tokenIn && r.body && isMap(r.body[tokenIn]) ? str(r.body[tokenIn].refresh_token) : undefined;
+    const rotated = r.body ? (str(r.body.refresh_token) ?? inner) : undefined;
+    throw new SignInUnavailable(`${vendor} is unavailable: ${errText(err)}`, rotated && rotated !== t.refresh_token ? { rotated } : {});
+  }
   return { ...p, refresh_token: p.refresh_token ?? t.refresh_token, scope: p.scope ?? t.scope };
 }
 

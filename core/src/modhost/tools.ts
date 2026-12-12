@@ -10,7 +10,7 @@ import type { CredentialStore } from "./credentials.ts";
 import type { Credentials } from "./outbound.ts";
 import type { Mcp } from "./mcp.ts";
 import type { NetPolicy } from "./netpolicy.ts";
-import { appToken, credentialFor } from "./outbound.ts";
+import { appToken, credentialFor, fairTimeout, healthOf, renewOn401 } from "./outbound.ts";
 import { RAW_TOOLS, rawGet, rawPlan } from "./raw-http.ts";
 import { TOOL_MS, type ResolvedConnection } from "./connection.ts";
 import { bindRequest, checkPlan, Plan, Verify, type Rendered } from "./plan-check.ts";
@@ -327,6 +327,31 @@ export function createToolHost(d: Deps): ToolHost {
     return { kind: "ok", result: capBytes({ accounts: fitted }, c) };
   };
 
+  // An owner-added API's `get` with the connection's credential, its answer told as the connection's health: a 401 renews the
+  // credential and reads once more with the replacement, and no answer within the connection's own time is the API being down.
+  const rawRead = async (connection: string, c: Connection, args: unknown, cred: { headers: Record<string, string>; account?: string; value?: string }, b: Bounds | undefined): Promise<ToolResult> => {
+    const startedAt = Date.now();
+    const budget = left(b, connection);
+    // `status`: the API's answer, null when it gave none, undefined when nothing was sent (bad arguments).
+    const get = async (headers: Record<string, string>): Promise<{ r: ToolResult; status: number | null | undefined }> => {
+      const seen: { status?: number | null } = {};
+      const r = await rawGet(c, args, { net: d.net, headers, timeoutMs: budget, ...(b ? { signal: b.signal } : {}), answered: (s) => (seen.status = s ?? null) });
+      return { r, status: seen.status };
+    };
+    let { r, status } = await get(cred.headers);
+    if (status === 401 && cred.account !== undefined && cred.value !== undefined) {
+      const renewed = await renewOn401(d.credentials, connection, { headers: cred.headers, account: cred.account, value: cred.value }, startedAt);
+      if (!renewed) return r;
+      ({ r, status } = await get(renewed.headers));
+      if (status === 401) await d.credentials.observe?.(connection, "unavailable", startedAt, "the API refused a renewed sign-in (401)");
+    }
+    if (status === undefined) return r;
+    const cut = Date.now() >= startedAt + budget && !fairTimeout(budget, timeoutOf(connection));
+    const health = status === null ? (b?.signal.aborted || cut ? undefined : "unavailable") : healthOf(status);
+    if (health && health !== "rejected") await d.credentials.observe?.(connection, health, startedAt, status === null ? "the API did not answer" : `the API answered ${status}`);
+    return r;
+  };
+
   // The transport call, then the module's `hook:result`, then the cap.
   const readOne = async (ref: AttemptRef | undefined, c: ToolCall, b?: Bounds, by?: CallBy): Promise<ToolResult> => {
     if (ref && ref.ws !== d.ws) return refuse("other_workspace", "this module host serves another workspace");
@@ -353,7 +378,7 @@ export function createToolHost(d: Deps): ToolHost {
           const cred = o.r.auth.kind === "none" ? { headers: {} } : await credentialFor(d.credentials, bound);
           if ("outage" in cred) return refuse("unavailable", cred.outage);
           if ("missing" in cred) return { kind: "failed", error: `${c.connection} has no credential for ${bound.account}: connect it in Settings → Connections`, unauthorized: true };
-          out = await rawGet(o.c, p.args, { net: d.net, headers: cred.headers, timeoutMs: left(b, c.connection), ...signal });
+          out = await rawRead(c.connection, o.c, p.args, cred, b);
           break;
         }
       // falls through: a module's http connection reads through its worker
@@ -365,7 +390,7 @@ export function createToolHost(d: Deps): ToolHost {
       case "mcp": {
         const r = await d.mcp.request(c.connection, bound.account, "tools/call", { name: c.tool, arguments: p.args }, { write: false, timeoutMs: left(b, c.connection), ...signal });
         // The client has already redacted the vendor's answer of the credential it sent.
-        if (r.kind === "ok") out = isMap(r.result) && r.result.isError === true ? { kind: "failed", error: mcpText(r.result) } : { kind: "ok", result: isMap(r.result) && r.result.structuredContent !== undefined ? r.result.structuredContent : mcpText(r.result) };
+        if (r.kind === "ok") out = isMap(r.result) && r.result.isError === true ? { kind: "failed", error: mcpText(r.result), answered: true } : { kind: "ok", result: isMap(r.result) && r.result.structuredContent !== undefined ? r.result.structuredContent : mcpText(r.result) };
         else if (r.kind === "too_big") return c.uncapped ? { kind: "failed", error: `oversized: ${c.connection}.${c.tool} answered ${r.bytes} bytes, too many for one read` } : { kind: "ok", result: oversized(c.connection, c.tool, r.bytes) };
         else if (r.kind === "rpc_error") out = { kind: "failed", error: `${c.connection} refused the call (${r.code}): ${r.message}` };
         else if (r.kind === "http") out = r.status === 401 ? { kind: "failed", error: `${c.connection} answered 401: ${r.body.slice(0, 500)}`, unauthorized: true } : { kind: "failed", error: `${c.connection} answered ${r.status}: ${r.body.slice(0, 2000)}` };
@@ -377,7 +402,7 @@ export function createToolHost(d: Deps): ToolHost {
         if (!d.adapterRead) return refuse("not_wired", `${c.connection} is an adapter connection: its reads go through the adapter client`);
         const r = await d.adapterRead(c.connection, c.tool, p.args, left(b, c.connection));
         if (!r.ok) out = { kind: "failed", error: `${c.connection}: ${r.error}` };
-        else out = isMap(r.result) && r.result.isError === true ? { kind: "failed", error: mcpText(r.result) } : { kind: "ok", result: isMap(r.result) && r.result.structuredContent !== undefined ? r.result.structuredContent : mcpText(r.result) };
+        else out = isMap(r.result) && r.result.isError === true ? { kind: "failed", error: mcpText(r.result), answered: true } : { kind: "ok", result: isMap(r.result) && r.result.structuredContent !== undefined ? r.result.structuredContent : mcpText(r.result) };
         break;
       }
       default: {

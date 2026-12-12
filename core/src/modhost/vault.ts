@@ -310,6 +310,7 @@ export async function openVault(o: { store: Pick<Store, "pool" | "listen">; ws: 
   return {
     get: (name) => cache.get(checked(name))?.trim() || undefined,
     list: () => [...cache.keys()].sort(),
+    reread: (name) => reload([checked(name)]),
     // The row is queued before the file is touched, so a file that cannot be written never costs the stored value.
     put(name, value) {
       const path = fileOf(name);

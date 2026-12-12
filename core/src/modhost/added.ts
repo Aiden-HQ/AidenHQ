@@ -307,7 +307,7 @@ export function addedConnections(d: Deps): Added {
         return { ok: false, error: r.kind === "failed" ? r.error : r.kind === "refused" ? r.why : "no answer" };
       }
       const headers = draftHeaders(draft.auth, draft.value);
-      const creds: Credentials = { headers: async () => headers };
+      const creds: Credentials = { headers: async (c) => ({ headers, account: c.account, value: draft.value ?? "" }) };
       const mcp = createMcp({ net: d.net, credentials: creds, target: () => ({ url: draft.url, headers: {}, credential: Object.keys(headers).length > 0, timeoutMs }) });
       try {
         const tools = await listAll(mcp, "draft");

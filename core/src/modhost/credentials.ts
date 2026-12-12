@@ -4,15 +4,15 @@ import { z } from "zod";
 import { append } from "../events/index.ts";
 import type { WorkspaceId } from "../kinds/index.ts";
 import { lockCredentials, type Store, type Tx } from "../store/index.ts";
-import type { Credentials } from "./outbound.ts";
+import type { Credentials, Renewal, Sent } from "./outbound.ts";
 import type { Vault } from "./moddb.ts";
 import { entryField, entryKeys, readModuleSecret } from "./module-secrets.ts";
 import type { NetPolicy } from "./netpolicy.ts";
-import { refresh, SignInUnavailable, StoredToken } from "./oauth.ts";
+import { APP_CODES, refresh, SignInUnavailable, StoredToken } from "./oauth.ts";
 import { tooShort } from "./redact.ts";
 import { hasSettingRef, signsIn, type ConnectionAuth } from "./connection.ts";
 import type { Registry } from "./registry.ts";
-import { reportStatus, StatusRow } from "./status.ts";
+import { reportHealth, reportStatus, StatusRow, type Health } from "./status.ts";
 import { errText, log } from "../kinds/index.ts";
 
 // The one credential store (spec 4.13). Tokens are vault files `connections/<connection>/<account>.json` (0600, written
@@ -57,6 +57,8 @@ export type CredentialStore = Credentials & {
   /** The connection's own destination, without what the connections borrowing its sign-in add to the binding. */
   destination(connection: string): Binding;
   setStatus(connection: string, status: "connected" | "needs_connect", tx?: Tx, o?: { observedAt?: number; forget?: true; selfOnly?: true }): Promise<void>;
+  renew: NonNullable<Credentials["renew"]>;
+  observe: NonNullable<Credentials["observe"]>;
 };
 
 type Binding = Pick<StoredToken, "endpoint" | "resource" | "tenant" | "auth" | "borrowers">;
@@ -206,7 +208,7 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
   // Every connection that signs with this one's credentials reports the same status. All their rows are locked first,
   // in `reportModuleStatus`'s order, so no report holds one row while waiting on the event head for another.
   // `selfOnly` writes this row alone: a recheck of one row's problem proves nothing about the rows that borrow its sign-in.
-  const setStatusChanged = async (connection: string, status: "connected" | "needs_connect", tx?: Tx, o: { forget?: true; observedAt?: number; selfOnly?: true } = {}): Promise<boolean> => {
+  const setStatusChanged = async (connection: string, status: "connected" | "needs_connect", tx?: Tx, o: { forget?: true; observedAt?: number; selfOnly?: true; appRefused?: true; problem?: string } = {}): Promise<boolean> => {
     const { selfOnly, ...report } = o;
     const names = selfOnly ? [connection] : borrowers(lender(connection));
     const reportTx = async (t: Tx) => {
@@ -224,9 +226,12 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
 
   // A lapsed sign-in: the connection needs connecting when calls naming no account lose their credential; a lapsed
   // second account fails only the calls that name it, so the healthy default keeps serving.
-  const lapsed = async (connection: string, account: string, tx: Tx, why: string, observedAt: number) => {
+  // `app`: the vendor refused the sign-in app itself (its client id or secret): the tile asks for the app's settings, and the
+  // problem it carries keeps the open-time resume from restoring it.
+  const lapsed = async (connection: string, account: string, tx: Tx, why: string, observedAt: number, app?: string) => {
     const { rows } = await tx.query("select 1 from core.connection_accounts where workspace_id = $1 and connection = $2 and account = $3 and is_default", [d.ws, connection, account]);
-    const changed = rows[0] ? await setStatusChanged(connection, "needs_connect", tx, { observedAt }) : await markAccount(connection, tx, account, true);
+    const refusedApp = app ? { appRefused: true as const, problem: `${vendorOf(connection)} refused the sign-in app (${app}): check its client id and secret` } : {};
+    const changed = rows[0] ? await setStatusChanged(connection, "needs_connect", tx, { observedAt, ...refusedApp }) : await markAccount(connection, tx, account, true);
     // The status event fires only on a change, so log the transition too (a lapse is otherwise indistinguishable from a token
     // that no longer fits). Not every retry: successive checks keep reading the retained token. Never the vendor's own words:
     // an error text could echo what was sent.
@@ -256,29 +261,47 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
     return all.find((r) => r.account === account)?.account;
   };
 
+  // What a vendor exchange showed of a connection's health, in its own transaction. Never throws: a status that could not be
+  // recorded is logged, and the call it was observed on keeps its own outcome.
+  const observe = async (connection: string, health: Health, observedAt: number, why: string): Promise<void> => {
+    await d.store.tx((tx) => reportHealth(tx, d.ws, connection, { health, observedAt, why })).catch((err: unknown) => log("error", "credentials", `recording ${connection}'s health failed`, err));
+  };
+
   // One refresh per (connection, account): one in flight in this process, and across processes the advisory lock with
-  // the file re-read under it, so a refresh never races another or overwrites a newer sign-in.
-  const flights = new Map<string, Promise<StoredToken | undefined>>();
-  const refreshOnce = (connection: string, account: string): Promise<StoredToken | undefined> => {
+  // the token read again from the database under it, so a refresh never races another or overwrites a newer sign-in.
+  // `force`: the vendor answered 401 to `rejected`; a token other than it under the lock is the replacement, and otherwise it is
+  // refreshed whatever its expiry (with no refresh token, the refusal is the sign-in's end). "refused": the sign-in lapsed now;
+  // "missing": nothing usable is saved (or the kernel is held), which says nothing of the vendor.
+  type Flight = StoredToken | "refused" | "missing";
+  const flights = new Map<string, Promise<Flight>>();
+  const refreshOnce = async (connection: string, account: string, force?: { rejected: string }): Promise<Flight> => {
     const key = flightKey(d.ws, connection, account);
-    const running = flights.get(key);
-    if (running) return running;
+    if (!force) {
+      const running = flights.get(key);
+      if (running) return running;
+    }
+    // A forced refresh waits out whatever runs for this account (it may be the refresh that replaced the rejected token), then
+    // starts its own, which reads the token again under the lock: concurrent 401s make one vendor refresh.
+    else while (flights.has(key)) await flights.get(key)?.catch(() => undefined);
     // The observation is the whole refresh: a refusal that lands after a newer sign-in or check changes nothing.
     const observedAt = Date.now();
     const p = d.store
-      .tx(async (tx) => {
+      .tx(async (tx): Promise<Flight> => {
         await lockCredentials(tx, d.ws, connection, account);
+        await d.vault.reread?.(tokenPath(connection, account));
         const found = read(connection, account);
-        if (!found) return undefined;
+        if (!found) return "missing";
         const state = bindingState(connection, found);
-        if (state === "miss") return undefined;
+        if (state === "miss") return "missing";
+        if (force && found.access_token !== force.rejected) return found;
+        if (force && d.held?.()) return "missing";
         const t = state === "legacy" ? await restamp(connection, account, found) : found;
-        if (!t.expires_at || t.expires_at - REFRESH_AHEAD_MS > Date.now()) return t;
-        // No refresh token: the access token serves until it runs out, then the owner connects again.
+        if (!force && (!t.expires_at || t.expires_at - REFRESH_AHEAD_MS > Date.now())) return t;
+        // No refresh token: the access token serves until it runs out (or the vendor refuses it), then the owner connects again.
         if (!t.refresh_token) {
-          if (t.expires_at > Date.now()) return t;
-          await lapsed(connection, account, tx, "its token ran out and it has no refresh token", observedAt);
-          return undefined;
+          if (!force && t.expires_at && t.expires_at > Date.now()) return t;
+          await lapsed(connection, account, tx, force ? "the vendor refused its key or token (401)" : "its token ran out and it has no refresh token", observedAt);
+          return "refused";
         }
         let next;
         try {
@@ -286,22 +309,26 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
           const oauth = auth.kind === "oauth" ? auth : undefined;
           // A token that has not run out keeps serving through an outage: one attempt, so its ~15 s does not turn into the
           // whole retry sequence under a caller's deadline. Only a token that has run out waits out the retries.
-          const retry = t.expires_at <= Date.now();
+          // A forced refresh needs a new token now, so it waits out the retries too.
+          const retry = force !== undefined || (t.expires_at ?? 0) <= Date.now();
           next = await refresh({ net: d.net, vendor: vendorOf(connection), ...(d.wait ? { wait: d.wait } : {}), retry }, t, oauth?.token_in);
         } catch (err) {
           // Only a refusal ends a sign-in. Any other failure (an outage, a rate limit, an answer that can't be read) leaves
-          // it alone: a token not yet expired is used meanwhile, and an expired one is reported as the vendor being
-          // unavailable, never as signed out, so no check marks the connection for a reconnect that would not help.
+          // it alone: a token not yet expired is used meanwhile, and an expired one (or one the vendor just refused) is
+          // reported as the vendor being unavailable, never as signed out, so no check asks for a reconnect that would not help.
           if (!(err instanceof SignInUnavailable)) log("error", "credentials", `refreshing ${connection}/${account} failed: ${errText(err)}`);
-          if (t.expires_at > Date.now()) return t;
+          // A rotating vendor spent the refresh token sent: the new one it carried is kept, or the next refresh would be refused.
+          if (err instanceof SignInUnavailable && err.rotated) await d.vault.put(tokenPath(connection, account), JSON.stringify({ ...t, refresh_token: err.rotated }));
+          if (!force && t.expires_at && t.expires_at > Date.now()) return err instanceof SignInUnavailable && err.rotated ? { ...t, refresh_token: err.rotated } : t;
           throw err instanceof SignInUnavailable ? err : new SignInUnavailable(`${vendorOf(connection)} could not renew its sign-in: ${errText(err)}`);
         }
         if ("refused" in next) {
           // `refresh` refuses locally too (a saved endpoint that isn't https, no refresh grant): name the vendor only when
           // it answered. Its own words are never logged; a local refusal's are AidenHQ's and safe.
           const local = next.refused === "the saved token endpoint isn't https" || next.refused === "the sign-in has no refresh token";
-          await lapsed(connection, account, tx, local ? `its saved sign-in can't be renewed (${next.refused})` : `${vendorOf(connection)} refused to renew it`, observedAt);
-          return undefined;
+          const app = next.code !== undefined && APP_CODES.has(next.code) ? next.code : undefined;
+          await lapsed(connection, account, tx, local ? `its saved sign-in can't be renewed (${next.refused})` : `${vendorOf(connection)} refused to renew it`, observedAt, app);
+          return "refused";
         }
         // The answer replaces the expiry too: one it omits is no longer the old token's.
         const { expires_at: _old, ...kept } = t;
@@ -310,6 +337,11 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
         await d.vault.put(tokenPath(connection, account), JSON.stringify(saved));
         await markAccount(connection, tx, account, false);
         return saved;
+      })
+      .catch(async (err: unknown) => {
+        // The vendor's token endpoint did not answer: once per flight, every row that sends this sign-in reads as retrying.
+        if (err instanceof SignInUnavailable) for (const b of borrowers(connection)) await observe(b, "unavailable", observedAt, err.message);
+        throw err;
       })
       .finally(() => flights.delete(key));
     flights.set(key, p);
@@ -354,12 +386,24 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
       if (d.held?.()) {
         if (t.expires_at <= Date.now()) return undefined;
       } else {
-        t = await refreshOnce(connection, name);
-        if (!t) return undefined;
+        const got = await refreshOnce(connection, name);
+        if (typeof got === "string") return undefined;
+        t = got;
       }
     }
+    return credentialOf(connection, name, t);
+  };
+  const credentialOf = (connection: string, account: string, t: StoredToken): Credential => {
+    const auth = authOf(connection);
     const kind = auth.kind === "oauth" ? "bearer" : auth.kind === "path_token" ? "path_token" : "header";
-    return { kind, value: t.access_token, account: name, scopes: t.scope ? t.scope.split(/[\s,]+/).filter(Boolean) : [], ...(t.expires_at ? { expiresAt: new Date(t.expires_at) } : {}) };
+    return { kind, value: t.access_token, account, scopes: t.scope ? t.scope.split(/[\s,]+/).filter(Boolean) : [], ...(t.expires_at ? { expiresAt: new Date(t.expires_at) } : {}) };
+  };
+  // The headers a credential is sent in, with the account and the value they carry; a path token is sent in no header.
+  const sentOf = (connection: string, cred: Credential): Sent | undefined => {
+    const auth = authOf(lender(connection));
+    if (cred.kind === "bearer") return { headers: { authorization: `Bearer ${cred.value}` }, account: cred.account, value: cred.value };
+    if (cred.kind === "header" && (auth.kind === "header" || auth.kind === "secret_map")) return { headers: { [auth.header]: `${auth.prefix ?? ""}${cred.value}` }, account: cred.account, value: cred.value };
+    return undefined;
   };
 
   return {
@@ -381,17 +425,32 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
     destination,
     setStatus,
     async headers(b) {
-      const c = connOf(lender(b.connection));
       const cred = await get(b.connection, b.account);
-      if (!c || !cred) return undefined;
-      const auth = c.auth;
-      if (cred.kind === "bearer") return { authorization: `Bearer ${cred.value}` };
-      if (cred.kind === "header" && (auth.kind === "header" || auth.kind === "secret_map")) return { [auth.header]: `${auth.prefix ?? ""}${cred.value}` };
-      return undefined;
+      return cred && sentOf(b.connection, cred);
+    },
+    observe,
+    // The vendor answered 401 to the credential `rejected` of this exact account. A secret map's entries are the module's to
+    // keep, and a connection that signs in to nothing has nothing to renew: neither says anything of the vendor.
+    async renew(b): Promise<Renewal> {
+      const connection = lender(b.connection);
+      const kind = authOf(connection).kind;
+      if (kind === "none" || kind === "pairing" || kind === "secret_map") return { local: true };
+      let got: Flight;
+      try {
+        got = await refreshOnce(connection, b.account, { rejected: b.rejected });
+      } catch (err) {
+        if (err instanceof SignInUnavailable) return { outage: err.message };
+        throw err;
+      }
+      if (got === "refused") return { refused: true };
+      if (got === "missing") return { local: true };
+      const cred = credentialOf(connection, b.account, got);
+      const sent = kind === "path_token" ? { headers: {}, account: b.account, value: cred.value } : sentOf(b.connection, cred);
+      return sent ? { sent } : { local: true };
     },
     async pathToken(b) {
       const cred = await get(b.connection, b.account);
-      return cred?.kind === "path_token" ? cred.value : undefined;
+      return cred?.kind === "path_token" ? { headers: {}, account: cred.account, value: cred.value } : undefined;
     },
     async put(borrower, account, token, still) {
       const connection = lender(borrower);

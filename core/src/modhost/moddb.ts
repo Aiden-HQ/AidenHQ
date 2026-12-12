@@ -10,7 +10,8 @@ import { errText } from "../kinds/index.ts";
 
 // `list`: every secret's name, which the share scan reads to keep each value out of a shared module. A write is seen by `get`
 // at once and its promise settles once it is stored (`vault.ts`).
-export type Vault = { get(name: string): string | undefined; put(name: string, value: string): Promise<void>; remove(name: string): Promise<void>; list(): string[] };
+/** `reread`: the name read again from where it is stored, for a caller that must see another process's latest write (a token under its lock). */
+export type Vault = { get(name: string): string | undefined; put(name: string, value: string): Promise<void>; remove(name: string): Promise<void>; list(): string[]; reread?(name: string): Promise<void> };
 export type ModDb = {
   // One parameterised statement, confined to the module's schema and ending by the call's absolute deadline (epoch ms).
   // `alive` is asked before committing, so a call that ended meanwhile leaves nothing behind.

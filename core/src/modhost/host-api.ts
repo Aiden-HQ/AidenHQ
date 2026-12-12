@@ -9,14 +9,14 @@ import { AgentNotice, append, NOTICE_EVENT, type OwnerNotice } from "../events/i
 import type { AttemptRef, WorkspaceId } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
 import { appNeed, appOf, type AppMints } from "./app-account.ts";
-import { reportNeed } from "./status.ts";
+import { reportNeed, type Health } from "./status.ts";
 import type { ModDb, Vault } from "./moddb.ts";
 import type { NetPolicy } from "./netpolicy.ts";
 import { entryField, readModuleSecret } from "./module-secrets.ts";
-import type { ResolvedConnection } from "./connection.ts";
+import { TOOL_MS, type ResolvedConnection } from "./connection.ts";
 import { TIER } from "./module.ts";
 import type { LoadedModule, Registry } from "./registry.ts";
-import { appToken, credentialFor, type Credentials } from "./outbound.ts";
+import { appToken, credentialFor, fairTimeout, healthOf, renewOn401, type Credentials, type Sent } from "./outbound.ts";
 import { redactor, secretsOf } from "./redact.ts";
 import { HostRefused, HostUnauthorized, type HostFn, type LiveCall } from "./workers.ts";
 import { errText } from "../kinds/index.ts";
@@ -113,7 +113,9 @@ type FetchArgs = z.infer<typeof Fetch>;
 // only from the kernel's record of the call (its bound connection and account), never from the worker's arguments;
 // a request carrying one may read (GET, HEAD, a declared read POST or a named query), never write. `owner` skips the App
 // mint so a refused App read can be retried once as the connection's sign-in, under the same checks.
-async function prepared(d: HostDeps, call: LiveCall, a: FetchArgs, o: { owner?: true } = {}): Promise<{ url: URL; method: string; headers: Record<string, string>; body?: Buffer; token?: string; redact?: string[]; download?: true; app?: { id: string; target: string; identity: "install" | "checker"; only?: true } }> {
+// `signIn`: the connection's own sign-in credential the request carries (never the App's, never a module secret): what the
+// vendor's answer says of that connection's health, and what a 401 renews.
+async function prepared(d: HostDeps, call: LiveCall, a: FetchArgs, o: { owner?: true } = {}): Promise<{ url: URL; method: string; headers: Record<string, string>; body?: Buffer; token?: string; redact?: string[]; download?: true; app?: { id: string; target: string; identity: "install" | "checker"; only?: true }; signIn?: { connection: string; sent: Sent } }> {
   const m = call.module.manifest;
   // The module's own connection with its settings resolved: the worker's copy of the manifest still holds placeholders.
   const ownConnection = (name: string) => {
@@ -147,6 +149,7 @@ async function prepared(d: HostDeps, call: LiveCall, a: FetchArgs, o: { owner?: 
   let token: string | undefined;
   let download = false;
   let asApp: { id: string; target: string; identity: "install" | "checker" } | undefined;
+  let signIn: { connection: string; sent: Sent } | undefined;
   if (a.credential) {
     if (!call.bound) refuse("this call is bound to no connection, so it carries no credential");
     const bound = call.bound ?? refuse("unreachable");
@@ -178,7 +181,9 @@ async function prepared(d: HostDeps, call: LiveCall, a: FetchArgs, o: { owner?: 
       if (Object.keys(a.headers ?? {}).some((h) => h.toLowerCase() === "range")) refuse(`a read on ${bound.connection} asks for the whole answer`);
       // A third-party module's own word that a token call only reads isn't enough to send it with the token.
       if (TIER[call.module.tier].plannedCredentialedCalls) refuse(`a third-party module's token calls are planned, so the kernel sends them`);
-      token = (await d.credentials.pathToken?.(bound)) ?? missing();
+      const sent = (await d.credentials.pathToken?.(bound)) ?? missing();
+      token = sent.value;
+      signIn = { connection: bound.connection, sent };
     } else {
       // The App where it covers this read (a REST read of one repository it is installed on with the permission), else
       // the connection's own sign-in; a broken App fails the read rather than switch identity. A call bound to the App
@@ -194,7 +199,9 @@ async function prepared(d: HostDeps, call: LiveCall, a: FetchArgs, o: { owner?: 
       // An outage, or a lookup that failed, is a failure the module may retry, never a missing sign-in.
       if ("outage" in cred) throw new Error(cred.outage);
       if ("error" in cred) throw cred.error;
-      const creds = "headers" in cred ? cred.headers : missing();
+      if ("missing" in cred) missing();
+      const creds: Record<string, string> = "headers" in cred ? cred.headers : {};
+      if ("account" in cred) signIn = { connection: bound.connection, sent: cred };
       for (const k of Object.keys(creds)) if (Object.keys(headers).some((h) => h.toLowerCase() === k.toLowerCase())) refuse(`header ${k} is the kernel's to set`);
       Object.assign(headers, creds);
       // What the vendor echoes of the credential sent is cut out of its answer, as the executor cuts it; the App's token and
@@ -223,7 +230,7 @@ async function prepared(d: HostDeps, call: LiveCall, a: FetchArgs, o: { owner?: 
     const doc = post?.graphql?.includes(a.graphql.document) ? call.module.graphql.get(a.graphql.document) : undefined;
     if (!doc) refuse(`graphql document ${a.graphql.document} is not declared for ${host}${url.pathname}`);
     if (a.body !== undefined || a.body_base64 !== undefined) refuse("a graphql request's body is built by the kernel");
-    return { url, method, headers: { ...headers, "content-type": "application/json" }, body: Buffer.from(JSON.stringify({ query: doc, variables: a.graphql.variables ?? {} })), ...(redact.length ? { redact } : {}) };
+    return { url, method, headers: { ...headers, "content-type": "application/json" }, body: Buffer.from(JSON.stringify({ query: doc, variables: a.graphql.variables ?? {} })), ...(redact.length ? { redact } : {}), ...(signIn ? { signIn } : {}) };
   }
   if (injected && method !== "GET" && method !== "HEAD") {
     // A declared graphql endpoint takes only named documents; any other declared read POST takes its body.
@@ -236,7 +243,7 @@ async function prepared(d: HostDeps, call: LiveCall, a: FetchArgs, o: { owner?: 
   if (token) url.pathname = url.pathname.split(TOKEN_SLOT).join(encodeURIComponent(token).replace(/%3A/gi, ":"));
   // A token request answers in bytes only from a file download: any other answer is text, redacted of the token.
   if (token && a.answer === "base64" && !download) refuse("only a file download answers in bytes on a path-token connection");
-  return { url, method, headers, ...(body ? { body } : {}), ...(token ? { token } : {}), ...(redact.length ? { redact } : {}), ...(download ? { download: true as const } : {}), ...(asApp ? { app: asApp } : {}) };
+  return { url, method, headers, ...(body ? { body } : {}), ...(token ? { token } : {}), ...(redact.length ? { redact } : {}), ...(download ? { download: true as const } : {}), ...(asApp ? { app: asApp } : {}), ...(signIn ? { signIn } : {}) };
 }
 
 // The value a secret sends: a plain secret as it is, a map's entry field (named by the request, never guessed).
@@ -346,6 +353,11 @@ export function hostFns(d: HostDeps): Map<string, HostFn> {
 
   add("http.fetch", Fetch, hasHttp, async (call, a) => {
     const e = ending(call);
+    const startedAt = Date.now();
+    // What a request carrying the connection's own sign-in shows of that connection's health; never the App's or a secret's.
+    const seen = async (r: Awaited<ReturnType<typeof prepared>>, health: Health, why: string) => {
+      if (r.signIn) await d.credentials.observe?.(r.signIn.connection, health, startedAt, why);
+    };
     try {
       // One request with the prepared identity, its credential cut out of the answer and of any failure.
       const send = async (r: Awaited<ReturnType<typeof prepared>>) => {
@@ -356,8 +368,14 @@ export function hostFns(d: HostDeps): Map<string, HostFn> {
         const cut = [token, ...(r.redact ?? [])].filter((v): v is string => v !== undefined && v !== "");
         const clean = redactor(cut).text;
         const bytes = a.answer === "base64";
-        const res = await d.net.request(r.url, { method: r.method, headers: r.headers, ...(r.body ? { body: r.body } : {}), timeoutMs: remaining(call), maxBytes: bytes ? FILE_MAX : MAX_BODY, signal: e.ctrl.signal }).catch((err: unknown) => {
-          throw new Error(clean(errText(err)));
+        const budget = remaining(call);
+        const res = await d.net.request(r.url, { method: r.method, headers: r.headers, ...(r.body ? { body: r.body } : {}), timeoutMs: budget, maxBytes: bytes ? FILE_MAX : MAX_BODY, signal: e.ctrl.signal }).catch(async (err: unknown) => {
+          const why = clean(errText(err));
+          // No answer: the vendor is unavailable, unless the call ended or its own short remainder ran out.
+          const timedOut = Date.now() >= call.deadline;
+          const own = r.signIn ? (d.registry.connection(r.signIn.connection)?.timeoutMs ?? TOOL_MS) : TOOL_MS;
+          if (!call.ended && !e.ctrl.signal.aborted && (!timedOut || fairTimeout(budget, own))) await seen(r, "unavailable", why);
+          throw new Error(why);
         });
         if (token && res.status === 206) refuse("a token request is answered whole");
         // Bytes can't be redacted: a file answer that carries the token is refused whole.
@@ -371,11 +389,21 @@ export function hostFns(d: HostDeps): Map<string, HostFn> {
       let answer = await send(r);
       // A refused App token is dropped, so the next read mints a fresh one. A 403 that is not the rate limit falls back
       // once to the connection's sign-in; an App-only connection has none, so it keeps today's refusal.
+      const owner = r.app && answer.status === 403 && !r.app.only && !rateLimited(answer) ? { owner: true as const } : {};
       if (r.app && (answer.status === 401 || answer.status === 403)) d.mints?.[r.app.identity]?.forget(r.app.target);
-      if (r.app && answer.status === 403 && !r.app.only && !rateLimited(answer)) {
-        r = await prepared(d, call, a, { owner: true });
+      if ("owner" in owner) {
+        r = await prepared(d, call, a, owner);
         answer = await send(r);
       }
+      // A credentialed request here only reads, so one refused by the vendor is sent once more with the renewed sign-in; a
+      // renewed one refused again is the vendor failing, not the sign-in.
+      if (r.signIn && healthOf(answer.status) === "rejected" && (await renewOn401(d.credentials, r.signIn.connection, r.signIn.sent, startedAt))) {
+        r = await prepared(d, call, a, owner);
+        answer = await send(r);
+        if (healthOf(answer.status) === "rejected") await seen(r, "unavailable", `the vendor refused a renewed sign-in (${answer.status})`);
+      }
+      const health = healthOf(answer.status);
+      if (health !== "rejected") await seen(r, health, `the vendor answered ${answer.status}`);
       return answer;
     } finally {
       e.done();

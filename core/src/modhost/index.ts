@@ -77,7 +77,7 @@ export { suggestions, type Facts } from "./suggest.ts";
 export { asEnv, connectedValue, moduleServices, ownServiceUrl, SERVICE_CORE_SETTINGS, serviceSettings } from "./services.ts";
 export { mountSignin, probeAuthorized, type Signin } from "./signin.ts";
 export { type Pairing } from "./owner-code.ts";
-export { markSignedOut, reportNeed, reportStatus, statusWriter, STATUS_COLS, StatusAccount, StatusRow, type Status } from "./status.ts";
+export { markSignedOut, OUTAGE_NOTICE_MS, reportHealth, reportNeed, reportStatus, statusWriter, STATUS_COLS, StatusAccount, StatusRow, type Health, type Status } from "./status.ts";
 export { loadSkills, type SkillIndex } from "./skills.ts";
 export { HostRefused, type InvokeResult, type LiveCall } from "./workers.ts";
 

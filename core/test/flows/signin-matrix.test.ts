@@ -52,7 +52,7 @@ test("fresh connect and reconnect", async () => {
   const after = await s.w.host.credentials.get("sgn-dyn");
   expect(before?.value).toBeTruthy();
   expect(after?.value).not.toBe(before?.value);
-  expect(await s.w.host.credentials.headers({ connection: "sgn-dyn", account: "default" })).toEqual({ authorization: `Bearer ${after?.value}` });
+  expect((await s.w.host.credentials.headers({ connection: "sgn-dyn", account: "default" }))?.headers).toEqual({ authorization: `Bearer ${after?.value}` });
   // The registered client is reused while its redirect stands.
   expect(s.v.stats.register).toBe(1);
   expect(await (await s.post("/c/sgn-dyn/auth/check", {})).json()).toEqual({ ok: true });

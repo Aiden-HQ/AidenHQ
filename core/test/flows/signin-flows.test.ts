@@ -41,7 +41,7 @@ test("a shipped public client signs in by device, and a sibling connection sends
   expect(await s.status("sgn-borrow")).toEqual({ status: "connected", problem: null });
   const own = await s.w.host.credentials.get("sgn-public");
   expect((await s.w.host.credentials.get("sgn-borrow"))?.value).toBe(own?.value);
-  expect(await s.w.host.credentials.headers({ connection: "sgn-borrow", account: "default" })).toEqual({ authorization: `Bearer ${own?.value}` });
+  expect((await s.w.host.credentials.headers({ connection: "sgn-borrow", account: "default" }))?.headers).toEqual({ authorization: `Bearer ${own?.value}` });
   // Signing out of the lender signs the borrower out with it.
   expect(await (await s.post("/c/sgn-public/auth/disconnect", { account: "default" })).json()).toEqual({ ok: true, revoked: true });
   expect(await s.status("sgn-borrow")).toEqual({ status: "needs_connect", problem: null });

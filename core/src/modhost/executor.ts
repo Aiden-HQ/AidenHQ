@@ -11,7 +11,7 @@ import type { Mcp, McpOutcome } from "./mcp.ts";
 import type { Vault } from "./moddb.ts";
 import type { NetPolicy } from "./netpolicy.ts";
 import { SignInUnavailable } from "./oauth.ts";
-import { appToken, credentialFor, type Credentials } from "./outbound.ts";
+import { appToken, credentialFor, writeAnswered, type Credentials, type Sent } from "./outbound.ts";
 import { redactText, redactValue, secretsOf } from "./redact.ts";
 import { pointerGet, pushRequest, REF, Rendered, targetOf, type PlanRequest } from "./plan-check.ts";
 import { TOOL_MS, type ResolvedConnection } from "./connection.ts";
@@ -357,6 +357,8 @@ export function createExecutor(d: Deps): Executor {
     if (!rendered.success || c.transport.kind !== "http") return failed(`${r.connection} sends a rendered request, and this write has none`);
     let headers: Record<string, string> = {};
     let token: string | undefined;
+    // The connection's own sign-in the requests carry (never the App's): what their answers say of its health.
+    let signedIn: Sent | undefined;
     // A write filed as the App goes as the App or not at all: no answer here, nor GitHub's refusal later, sends it as the owner.
     const filedAs = appOf(r.account);
     const app = filedAs !== undefined ? planNeed(c, rendered.data.requests) : undefined;
@@ -391,7 +393,9 @@ export function createExecutor(d: Deps): Executor {
       const missing = `${r.connection} has no credential for account ${r.account ?? "default"}: connect it in Settings → Connections`;
       if (auth.kind === "path_token") {
         try {
-          token = (await d.creds.get(r.connection, r.account ?? undefined))?.value;
+          const cred = await d.creds.get(r.connection, r.account ?? undefined);
+          token = cred?.value;
+          if (cred) signedIn = { headers: {}, account: cred.account, value: cred.value };
         } catch (err) {
           if (err instanceof SignInUnavailable) return failed(err.message);
         }
@@ -401,6 +405,7 @@ export function createExecutor(d: Deps): Executor {
         if ("outage" in cred) return failed(cred.outage);
         if ("missing" in cred) return failed(missing);
         headers = cred.headers;
+        signedIn = cred;
       }
     }
     // A vendor's answer or error text may echo the path it was called at, or the credential headers it was sent.
@@ -466,15 +471,18 @@ export function createExecutor(d: Deps): Executor {
       if (body) out["content-length"] = String(body.length);
       let left = false;
       let res: Awaited<ReturnType<NetPolicy["request"]>>;
+      const sentAt = Date.now();
       try {
         res = await d.net.request(url, { method, headers: out, ...(body ? { body } : {}), timeoutMs: Math.min(timeoutOf(r.connection), budget), maxBytes: MAX_HTTP_REPLY, onConnect: () => (left = true) });
       } catch (err) {
+        await writeAnswered(d.credentials, r.connection, signedIn, undefined, sentAt);
         const why = errText(err);
         if (!left) return stopped(i, why);
         sent.push(i);
         return { outcome: "unknown", why: redact(`request ${i} may have been received, and no answer came: ${why}`), sent };
       }
       sent.push(i);
+      await writeAnswered(d.credentials, r.connection, signedIn, res.status, sentAt);
       const text = res.body.toString("utf8");
       // An answer to the sign-in's own request may name or clear a need the module tracks; the App's answers are its own.
       if (!app) observed.push({ status: res.status, headers: Object.fromEntries(Object.entries(res.headers).map(([k, v]) => [k, redact(v)])), body: res.status >= 200 && res.status < 300 ? "" : redact(text).slice(0, 4000), path: planned });

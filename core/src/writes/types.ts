@@ -18,7 +18,8 @@ export type ToolCall = { connection: string; tool: string; args: unknown; accoun
 // `unauthorized`: a read that failed because the connection holds no usable credential for the account (or the vendor answered 401):
 // the owner must connect again, so a source reading it is waiting on authorization, not failing.
 // `retryAt`: the module threw `RetryAt`: the read cannot succeed before then (epoch ms; a spent vendor budget with a known reset).
-export type ToolResult = { kind: "ok"; result: unknown } | { kind: "refused"; code: string; why: string } | { kind: "failed"; error: string; unauthorized?: true; retryAt?: number } | { kind: "unknown" };
+// `answered`: the vendor answered and reported the error itself (an MCP tool result marked `isError`): the connection works.
+export type ToolResult = { kind: "ok"; result: unknown } | { kind: "refused"; code: string; why: string } | { kind: "failed"; error: string; unauthorized?: true; retryAt?: number; answered?: true } | { kind: "unknown" };
 // `detachDecision` (owner chat, boxes): a send the gate escalates is held by a self-task and the call returns at once, so the
 // calling task never waits on the owner.
 // `resume`: the self-task holding a detached decision sends that write after the owner approved it.

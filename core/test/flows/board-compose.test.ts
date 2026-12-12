@@ -144,7 +144,7 @@ test("an added connection's key stays out of every read and log, its grants save
   expect(list).not.toContain("NEVER-STORED");
   expect(await h.q("select 1 from core.added_connections where def::text like '%NEVER-STORED%'")).toEqual([]);
   expect(await h.q("select 1 from events.log where body::text like '%NEVER-STORED%'")).toEqual([]);
-  expect((await h.host.credentials.headers({ connection: "vault", account: "default" }))?.authorization).toBe(KEY);
+  expect((await h.host.credentials.headers({ connection: "vault", account: "default" }))?.headers.authorization).toBe(KEY);
 
   // Grants are settings saves on each agent's revision: the agent's page lists the new connection's tools before any grant.
   const Access = z.object({ agents: z.array(z.object({ id: z.string(), rev: z.number(), tools: z.array(z.object({ name: z.string(), class: z.string(), granted: z.boolean() })) })) });
@@ -168,7 +168,7 @@ test("an added connection's key stays out of every read and log, its grants save
   const replaced = await post("/api/connections/added", { ...def, label: "Vault", revision: first });
   expect(replaced.status).toBe(200);
   const second = z.object({ revision: z.number() }).parse(await replaced.json()).revision;
-  expect((await h.host.credentials.headers({ connection: "vault", account: "default" }))?.authorization).toBe(KEY);
+  expect((await h.host.credentials.headers({ connection: "vault", account: "default" }))?.headers.authorization).toBe(KEY);
   expect((await post("/api/connections/added", { ...def, revision: first })).status).toBe(409);
   expect((await post("/api/connections/added/vault/remove", { revision: first })).status).toBe(409);
 
@@ -280,7 +280,7 @@ setup_flows:
   // A pasted token a connection signs with makes that connection usable and connected; an empty value clears it.
   expect((await post("/api/secrets", { module: "kit", secret: "kit_bot_token", value: "bot-token-NEVER-RETURNED" })).status).toBe(200);
   expect((await h.host.credentials.get("kit_bot"))?.value).toBe("bot-token-NEVER-RETURNED");
-  expect(await h.host.credentials.headers({ connection: "kit_bot", account: "default" })).toEqual({ authorization: "Bearer bot-token-NEVER-RETURNED" });
+  expect((await h.host.credentials.headers({ connection: "kit_bot", account: "default" }))?.headers).toEqual({ authorization: "Bearer bot-token-NEVER-RETURNED" });
   expect((await h.q("select status from core.connections where name = 'kit_bot'"))[0]).toEqual({ status: "connected" });
   expect((await post("/api/secrets", { module: "kit", secret: "kit_bot_token", value: "" })).status).toBe(200);
   expect(await h.host.credentials.get("kit_bot")).toBeUndefined();

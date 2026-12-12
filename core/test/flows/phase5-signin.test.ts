@@ -282,7 +282,7 @@ test("a paste step that declares a shape rejects a malformed value and stores a 
   expect(w.vault.vault.get("secrets/pasty/tok")).toBeUndefined();
   expect((await step("tok-abcdefgh")).status).toBe(200);
   expect(w.vault.vault.get("secrets/pasty/tok")).toBe("tok-abcdefgh");
-  expect(await w.host.credentials.headers({ connection: "pasty", account: "default" })).toEqual({ authorization: "Bearer tok-abcdefgh" });
+  expect((await w.host.credentials.headers({ connection: "pasty", account: "default" }))?.headers).toEqual({ authorization: "Bearer tok-abcdefgh" });
 });
 
 test("POST /api/secrets takes no secret without an owner session", async () => {

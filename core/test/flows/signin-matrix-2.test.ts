@@ -147,7 +147,7 @@ test("account routing never crosses accounts", async () => {
   expect(b?.account).toBe("b");
   // The first account connected is the default: no account named, or "default", means it and only it.
   expect((await s.w.host.credentials.get("sgn-dyn"))?.value).toBe(a?.value);
-  expect(await s.w.host.credentials.headers({ connection: "sgn-dyn", account: "default" })).toEqual({ authorization: `Bearer ${a?.value}` });
+  expect((await s.w.host.credentials.headers({ connection: "sgn-dyn", account: "default" }))?.headers).toEqual({ authorization: `Bearer ${a?.value}` });
   expect(await s.w.host.credentials.get("sgn-dyn", "c")).toBeUndefined();
   expect(await s.w.host.credentials.headers({ connection: "sgn-dyn", account: "c" })).toBeUndefined();
   // A sign-in naming no account reconnects the default, never a second account called "default".

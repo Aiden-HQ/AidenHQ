@@ -3,8 +3,9 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { createParser } from "eventsource-parser";
 import { z } from "zod";
-import type { Credentials } from "./outbound.ts";
-import { credentialFor } from "./outbound.ts";
+import type { Credentials, Sent } from "./outbound.ts";
+import { credentialFor, fairTimeout, healthOf, renewOn401 } from "./outbound.ts";
+import type { Health } from "./status.ts";
 import type { NetPolicy } from "./netpolicy.ts";
 import { redactText, redactValue, secretsOf } from "./redact.ts";
 import { hasSettingRef } from "./connection.ts";
@@ -27,9 +28,17 @@ export type McpOutcome =
   // `unauthorized`: nothing was sent because the connection holds no usable credential for the account (the owner must connect again).
   | { kind: "not_sent"; why: string; unauthorized?: true }
   | { kind: "lost"; why: string };
-// The server refused the credential when the session opened (401 on `initialize`): nothing was sent, and only the owner's
-// reconnect fixes it.
-class OpenRefused extends Error {}
+// The session could not be opened, so nothing of the call was sent: `status`, the server's HTTP answer to the opening (a 401
+// refused `cred`, the credential the opener sent).
+class OpenFailed extends Error {
+  readonly status: number | undefined;
+  readonly cred: Sent | undefined;
+  constructor(message: string, status: number | undefined, cred: Sent | undefined) {
+    super(message);
+    this.status = status;
+    this.cred = cred;
+  }
+}
 function redactOutcome(r: McpOutcome, secrets: readonly string[]): McpOutcome {
   switch (r.kind) {
     case "ok":
@@ -72,7 +81,8 @@ const Sent = z.object({ method: z.string(), id: Id });
 // The vendor's result is passed on as it came; callers check its shape.
 const AnyResult = z.unknown();
 
-// One call's wire record, set by the policy fetch. `method` is the call's own request; a session's opening has none.
+// One call's wire record, set by the policy fetch. `method` is the call's own request; a session's opening has none, and
+// records the HTTP status its requests were answered with when one failed.
 type Wire = {
   method?: string;
   auth: Record<string, string>;
@@ -185,7 +195,7 @@ export function createMcp(d: { target(connection: string): McpTarget | undefined
               if (!ok(status)) w.http = { status, body: raw };
               else if (!sse) see(raw);
               if (ok(status) && !w.reply) w.unanswered("the server answered without a reply to the request");
-            }
+            } else if (w.method === undefined && !ok(status)) w.http = { status, body: "" };
             stream?.close();
             stream = undefined;
           },
@@ -241,7 +251,10 @@ export function createMcp(d: { target(connection: string): McpTarget | undefined
           o.signal?.removeEventListener("abort", stop);
         }
       };
+      const startedAt = Date.now();
       let auth: Record<string, string> = {};
+      // The credential this call sends (its concrete account and value), which a 401 renews.
+      let cred: Sent | undefined;
       // A tenant address still a `${settings.x}` placeholder is not an address yet: nothing is sent.
       if (!URL.canParse(target.url) || hasSettingRef(target.url) || Object.values(target.headers).some(hasSettingRef)) return { kind: "not_sent", why: `${connection} has a setting still to fill in: set it in Settings → Connections` };
       if (target.credential) {
@@ -255,6 +268,7 @@ export function createMcp(d: { target(connection: string): McpTarget | undefined
         if (!h || "missing" in h) return { kind: "not_sent", why: `${connection} has no credential for account ${account}: connect it in Settings → Connections`, unauthorized: true };
         if ("outage" in h) return { kind: "not_sent", why: h.outage };
         auth = h.headers;
+        cred = h;
       }
       const key = `${connection}\0${account}`;
       // A fresh wire record per attempt, ended by the call's deadline or end, or by its answer ending without a reply.
@@ -281,16 +295,18 @@ export function createMcp(d: { target(connection: string): McpTarget | undefined
           ctrl.abort();
         }
       };
-      const session = async (): Promise<Session | { why: string; unauthorized?: true }> => {
+      type Unopened = { why: string; status?: number; cred?: Sent };
+      const session = async (): Promise<Session | Unopened> => {
         if (ended()) return { why: "the call ended before a session was opened" };
         let s = sessions.get(key);
         if (!s) {
+          const opener = cred;
           const opening = (async () => {
             const a = await attempt(undefined, (w) => open(target, w));
             if (a.value) return a.value;
             // Every caller waiting on this session reads the error: hidden of the credential the opening sent, not theirs.
             const why = redactText(errText(a.error), secretsOf(a.w.auth));
-            throw a.w.http?.status === 401 ? new OpenRefused(why) : new Error(why);
+            throw new OpenFailed(why, a.w.http?.status, opener);
           })();
           s = opening;
           sessions.set(key, opening);
@@ -300,7 +316,7 @@ export function createMcp(d: { target(connection: string): McpTarget | undefined
           });
         }
         // A session other calls share is waited for only until this call's own deadline or end.
-        const got = await bounded(s.then((v): Session | { why: string; unauthorized?: true } => v, (err: unknown) => ({ why: errText(err), ...(err instanceof OpenRefused ? { unauthorized: true as const } : {}) })));
+        const got = await bounded(s.then((v): Session | Unopened => v, (err: unknown) => (err instanceof OpenFailed ? { why: err.message, ...(err.status === undefined ? {} : { status: err.status }), ...(err.cred ? { cred: err.cred } : {}) } : { why: errText(err) })));
         return got ?? { why: "the call ended while its session was opening" };
       };
       const drop = (s: Session) => {
@@ -308,9 +324,12 @@ export function createMcp(d: { target(connection: string): McpTarget | undefined
           if (cur === s) sessions.delete(key);
         });
       };
+      // The session's opening as it failed for the latest attempt: its answer is the vendor's health, and a 401 to it is renewed.
+      let unopened: Unopened | undefined;
       const once = async (): Promise<McpOutcome> => {
         const s = await session();
-        if ("why" in s) return { kind: "not_sent", why: s.why, ...(s.unauthorized ? { unauthorized: true as const } : {}) };
+        unopened = "why" in s ? s : undefined;
+        if ("why" in s) return { kind: "not_sent", why: s.why, ...(s.status === 401 ? { unauthorized: true as const } : {}) };
         if (ended()) return { kind: "not_sent", why: "the call ended before its request was sent" };
         const sessionId = s.transport.sessionId;
         const a = await attempt(method, (w) => s.client.request({ method, params: args.data }, AnyResult, { signal: w.signal, timeout: Math.max(1, deadline - Date.now()) + 1000 }));
@@ -332,17 +351,55 @@ export function createMcp(d: { target(connection: string): McpTarget | undefined
         const why = a.error === undefined ? "the server answered without a reply to the request" : errText(a.error);
         return w.sent ? { kind: "lost", why } : { kind: "not_sent", why };
       };
+      // What the outcome says of the vendor: any answer is health, a 5xx or rate limit is not, and no answer is the vendor's
+      // unless the caller ended the call or its own deadline cut the connection's time short. A 401 is the credential's.
+      const fair = fairTimeout(o.timeoutMs ?? target.timeoutMs, target.timeoutMs);
+      const byStatus = (status: number): Health | undefined => {
+        const h = healthOf(status);
+        return h === "rejected" ? undefined : h;
+      };
+      const healthOfOutcome = (x: McpOutcome): Health | undefined => {
+        if (x.kind === "http") return byStatus(x.status);
+        if (x.kind !== "lost" && x.kind !== "not_sent") return "ok";
+        if (unopened?.status !== undefined) return byStatus(unopened.status);
+        if (o.signal?.aborted) return undefined;
+        return Date.now() < deadline || fair ? "unavailable" : undefined;
+      };
+      // Every credential this call sent, so a vendor that echoes any of them never hands it back.
+      const secrets = new Set(secretsOf(auth));
       let r = await once();
       // A read is asked again once on a new session. A write never is: it may already have acted.
       if (!o.write && (r.kind === "session_ended" || r.kind === "lost")) r = await once();
+      // A 401, to the call or to the session's opening, renews the credential that was refused, for its own account. A read, or
+      // a write whose session never opened (nothing of it was sent), goes again once with the replacement; a renewed
+      // credential refused again is the vendor failing, never a second reconnect.
+      const refused = r.kind === "http" && r.status === 401 ? cred : unopened?.status === 401 ? (unopened.cred ?? cred) : undefined;
+      let health: Health | undefined;
+      if (refused) {
+        // The session may be bound to the refused credential: the next request opens a new one.
+        sessions.delete(key);
+        const renewed = await renewOn401(d.credentials, connection, refused, startedAt);
+        // Otherwise: a refusal is recorded as the sign-in's end, an outage of the token endpoint as one, and a write's kept 401
+        // (it may have acted) says nothing more.
+        if (renewed && !ended() && (!o.write || r.kind === "not_sent")) {
+          auth = renewed.headers;
+          cred = renewed;
+          for (const v of secretsOf(auth)) secrets.add(v);
+          r = await once();
+          health = (r.kind === "http" && r.status === 401) || unopened?.status === 401 ? "unavailable" : healthOfOutcome(r);
+        }
+      } else health = healthOfOutcome(r);
+      let out: McpOutcome;
       // A vendor that echoes the credential never hands it back, whatever it answered: redacted here, once, with the
       // headers this call sent, so a credential rotated during the call is still the one hidden.
       try {
-        return redactOutcome(r, secretsOf(auth));
+        out = redactOutcome(r, [...secrets]);
       } catch {
         // Nested past what can be walked: the answer can't be shown safely, and a write's outcome is not known.
-        return { kind: "lost", why: "the server's reply is nested too deeply to read" };
+        out = { kind: "lost", why: "the server's reply is nested too deeply to read" };
       }
+      if (health) await d.credentials.observe?.(connection, health, startedAt, out.kind === "http" ? `it answered ${out.status}` : out.kind === "lost" || out.kind === "not_sent" ? out.why.slice(0, 300) : "it answered");
+      return out;
     },
     reset: (connection) => {
       for (const [k, s] of sessions) {
