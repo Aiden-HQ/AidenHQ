@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { Refused, runArgs, type Ctx } from "../../launcher/kinds.ts";
 import { AppSpec } from "../../launcher/protocol.ts";
 import type { WorkspaceId } from "../../src/kinds/index.ts";
-import { AppDecl as Decl, appImages, confinement, launcherBuilds } from "../../src/apps/index.ts";
+import { AppDecl as Decl, appImages, confinement, launcherBuilds, type Pulls } from "../../src/apps/index.ts";
 import type { GitCache } from "../../src/sandbox/index.ts";
 
 // An app's declared `caps` and `isolation` reach its `docker run` line (legacy apps-mcp policy.ts: cap_add, runtime runsc).
@@ -34,7 +34,7 @@ test("a third-party module's app is always untrusted and adds no capability; an 
 test("a third-party module's app builds nothing, from any repository, for a deploy or a preview: it deploys digest-pinned images only", async () => {
   const touched: string[] = [];
   const never = <T extends object>(what: string) => new Proxy({} as T, { get: (_t, k) => (touched.push(`${what}.${String(k)}`), () => Promise.reject(new Error("touched"))) });
-  const images = appImages({ ws: "00000000-0000-4000-8000-000000000001" as WorkspaceId, git: never<GitCache>("git"), builds: never<ReturnType<typeof launcherBuilds>>("builds"), buildable: () => true });
+  const images = appImages({ ws: "00000000-0000-4000-8000-000000000001" as WorkspaceId, git: never<GitCache>("git"), builds: never<ReturnType<typeof launcherBuilds>>("builds"), pulls: never<Pulls>("pulls"), buildable: () => true });
   const sha = "a".repeat(40);
   for (const app of [{ name: "tp", repo: "example/public", thirdParty: true, untrusted: true }, { name: "tp", repo: "local/demo", thirdParty: true, untrusted: true, pr: 1 }]) {
     for (const call of [() => images.image(app, sha), () => images.commit(app), () => images.state(app, sha), () => images.change?.(app, undefined, sha)]) await expect(call()).rejects.toThrow("digest-pinned images only");

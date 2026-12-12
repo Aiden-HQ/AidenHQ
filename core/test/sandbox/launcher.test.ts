@@ -148,7 +148,7 @@ const appImage = (v: number, user = "1000") => {
   appImages.push(tag);
   return sh("docker", ["inspect", "-f", "{{.Id}}", tag]).trim();
 };
-const apps = () => launcherApps({ url: `http://127.0.0.1:${controlPort}`, key: KEY });
+const apps = () => launcherApps({ url: `http://127.0.0.1:${controlPort}`, key: () => KEY });
 const appSpec = (image: string, o: Partial<AppSpec> = {}): AppSpec => ({
   image, port: 8080, health: "/health", limits: { memoryMb: 256, cpus: 1, pids: 256 }, stateful: false, env: {}, secrets: { AIDENHQ_APP_TOKEN: "ahqa_test", API_KEY: "k1" }, ...o,
 });

@@ -76,11 +76,6 @@ export function launcherBuilds(o: { url: string; key(): string; fetchImpl?: type
       return AppBuildView.parse(await call("PUT", `/app-builds/${id}?${q}`, tar, 30 * 60_000));
     },
     prune: async (app: string, keep: string[]) => void (await call("DELETE", `/app-images/${app}?${keep.map((k) => `keep=${encodeURIComponent(k)}`).join("&")}`)),
-    // An image a compose service pulls, pinned by its registry digest (a pull may take a while: legacy's own bound).
-    pull: async (ref: string) => z.object({ image: z.string() }).parse(await (o.fetchImpl ?? fetch)(`${base}/app-pulls`, { method: "POST", headers: { authorization: `Bearer ${o.key()}`, "content-type": "application/json" }, body: JSON.stringify({ ref }), signal: AbortSignal.timeout(15 * 60_000) }).then(async (res) => {
-      if (!res.ok) throw new HostRefused(`pulling ${ref}: the launcher answered ${res.status}: ${(await res.text()).slice(0, 300)}`);
-      return res.json();
-    })).image,
   };
 }
 type LauncherBuilds = ReturnType<typeof launcherBuilds>;
@@ -93,7 +88,26 @@ const COMPOSE_MAX = 256 * 1024;
 // The most of a deploy's diff the reviewer reads (legacy's card cap); a larger change is deployed in smaller steps.
 const CHANGE_MAX = 60_000;
 
-export function appImages(d: { ws: WorkspaceId; git: GitCache; builds: LauncherBuilds; buildable(repo: string): boolean; never?(repo: string): boolean; now?: () => number }): AppImages {
+/** The apps platform's one image pull path: a deploy's image and a compose file's other services both come here. */
+export type Pulls = { pull(ref: string): Promise<string>; pulling(ref: string): boolean };
+/** An image pulled onto the launcher's host and pinned by its registry digest, one pull per reference in flight: a second caller joins it. */
+export function joinedPulls(pull: (ref: string) => Promise<string>): Pulls {
+  const pulls = new Map<string, Promise<string>>();
+  return {
+    pull(ref) {
+      let p = pulls.get(ref);
+      if (!p) {
+        p = pull(ref).finally(() => pulls.delete(ref));
+        pulls.set(ref, p);
+      }
+      return p;
+    },
+    pulling: (ref) => pulls.has(ref),
+  };
+}
+
+// `pulls`: joinedPulls over the deploy port, shared with `apps.image`.
+export function appImages(d: { ws: WorkspaceId; git: GitCache; builds: LauncherBuilds; pulls: Pulls; buildable(repo: string): boolean; never?(repo: string): boolean; now?: () => number }): AppImages {
   const now = d.now ?? Date.now;
   const sourceOf = (app: AppSource) => {
     if (app.thirdParty) throw new HostRefused(`app ${app.name} is a third-party module's: a third-party module deploys digest-pinned images only`);
@@ -174,15 +188,10 @@ export function appImages(d: { ws: WorkspaceId; git: GitCache; builds: LauncherB
       ctx.done();
     }
   }
-  // A pull in flight per reference: a second caller joins it.
-  const pulls = new Map<string, Promise<string>>();
-  const pull = (ref: string) => {
-    const now = pulls.get(ref);
-    if (now) return now;
-    const p = d.builds.pull(ref).finally(() => pulls.delete(ref));
-    pulls.set(ref, p);
-    return p;
-  };
+  // A compose service's image that can't be pulled is the app's to fix: refused, with the launcher's reason.
+  const pull = (ref: string) => d.pulls.pull(ref).catch((e: unknown) => {
+    throw e instanceof HostRefused ? e : new HostRefused(`pulling ${ref}: ${errText(e)}`);
+  });
 
   // The log's last lines, at most 4,000 characters: the reply stays small, the whole log stays on the launcher.
   const failed = (app: AppSource, sha: string, log: string, deterministic = false) =>
@@ -267,7 +276,7 @@ export function appImages(d: { ws: WorkspaceId; git: GitCache; builds: LauncherB
       const plan = await planOf(app, sha);
       // The app's builds together: building while any builds (or an image is still being pulled), failed if any failed.
       const states = await Promise.all(plan.builds.map(async ({ id }) => (uploads.has(id) ? "building" : (await d.builds.status(app.name, id)).state)));
-      if ([plan.main, ...plan.others].some((x) => x.part.image !== undefined && pulls.has(x.part.image))) states.push("building");
+      if ([plan.main, ...plan.others].some((x) => x.part.image !== undefined && d.pulls.pulling(x.part.image))) states.push("building");
       return { state: (["building", "failed", "missing"] as const).find((x) => states.includes(x)) ?? "ready" };
     },
     async keep(name, keep) {
