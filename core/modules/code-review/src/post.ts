@@ -4,6 +4,7 @@
 // args step scrubs credentials and instance details and appends the signature.
 import { createHash } from "node:crypto";
 import { isMap, readTool, text, type HostApi, isPassCut, passRead, passRoom } from "@aidenhq/core-sdk";
+import { liveFacts } from "./classify.ts";
 import { fence, plain } from "./comment-text.ts";
 import { backoffSecs, POST_CONFIRM, POST_CONFIRM_MS } from "./coverage.ts";
 import { storeTail } from "./delivery.ts";
@@ -137,7 +138,8 @@ export async function unplacedOf(ctx: HostApi, run: string, finding: string, pos
  * The post step: every finished PR review whose post is owed is sent (claimed at this position with its send count, so the
  * outcome is fenced to this send), and every send left unsettled past its bound, or answered `unknown`, is decided by the
  * markers on the PR (`pr_review_runs`): there at the run's head, posted; absent, sent again (only what is missing). A review
- * of a head the PR has moved past is never sent (GitHub takes a review only at the current head): it is refused as such.
+ * of a head the PR has moved past is never sent (GitHub takes a review only at the current head): the cached row refuses it,
+ * and a live head the feed has not caught up with settles it skipped before GitHub is asked.
  * A marker read that fails is tried again in five minutes, the gate still waiting. A PR closed unmerged has nothing to post
  * to: what was never sent is settled skipped, and a sent post is skipped too once its markers show it did not land.
  */
@@ -240,6 +242,28 @@ export async function postOwed(ctx: HostApi, position: string, room: () => boole
         await markDue(tx, run);
       });
       continue;
+    }
+    // The feed's `prs` row can lag a push: GitHub's live head decides, so a review the PR has moved past is settled before
+    // a post GitHub would refuse. A read that fails still sends: github_pr_review re-reads and refuses a genuine move.
+    if (!landed && r.kind !== "oneoff") {
+      let liveHead: string | undefined;
+      try {
+        if (!passRoom(ctx)) break;
+        liveHead = (await liveFacts(ctx, run.repo, run.number)).head;
+      } catch (e) {
+        if (isPassCut(e)) break;
+        console.warn(`code-review: the live facts of ${run.repo}#${run.number} could not be read, so its post is sent: ${e instanceof Error ? e.message.slice(0, 200) : String(e)}`);
+      }
+      if (liveHead !== undefined && liveHead !== run.head) {
+        await ctx.db.tx(async (tx) => {
+          await tx.query("update runs set status = 'skipped', posted = null, why = 'superseded: the pull request moved on before the review was posted', post_position = null, post_claimed_at = null where id = $1 and status = 'done' and posted = 'pending'", [run.id]);
+          await markDue(tx, run);
+          // GitHub's head is newer than the row: the next pass reads the PR live, so it advances to the live head rather than
+          // reconciling this stale one and buying a review GitHub would refuse.
+          await tx.query("update due set drift = true where repo = $1 and number = $2", [run.repo, run.number]);
+        });
+        continue;
+      }
     }
     const sent = await ctx.db.tx(async (tx) => {
       // Still owed as selected (another pass may have claimed it meanwhile): unclaimed, or its claim past the bound, at the same send.

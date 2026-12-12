@@ -5,7 +5,7 @@ import { sharedWorld } from "../../../test/shared-world.ts";
 import { until } from "../../../test/until.ts";
 import { entryOf, readConfig } from "../src/config.ts";
 import { POST_CONFIRM_MS } from "../src/coverage.ts";
-import { callOutcome, deliverPr, drain, finishCheck, newRuns, postOutcome, postOutcomeLogged, setMarkers, settle, tick, workPass, bootReviewWorld, resetReviewWorld, type ReviewWorld } from "./world.ts";
+import { callOutcome, deliverPr, drain, finishCheck, newRuns, postOutcome, postOutcomeLogged, setLive, setMarkers, settle, tick, workPass, bootReviewWorld, resetReviewWorld, type ReviewWorld } from "./world.ts";
 
 // One world for the file, emptied before each journey; journeys use their own PRs and filter what they read.
 const fresh = sharedWorld(bootReviewWorld, resetReviewWorld);
@@ -1229,6 +1229,51 @@ test("a post sent before a push holds the new head until it is known; with no ma
   await tick(h);
   expect(await rows(h, `select posted, why, post_tries from ${T}.runs where id = '${open}'`)).toEqual([{ posted: "refused", why: "the pull request moved on before the review was posted", post_tries: 1 }]);
   expect((await gate(h, B)).ok.reasons.map((r) => r.code)).toEqual(["running"]);
+});
+
+test("a post owed when GitHub's head moved is settled superseded before GitHub is asked", async () => {
+  h = await fresh({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
+  const [open] = idsOf(await deliver(h, event("pull_request.opened", A)));
+  // The check ends without a work pass: its post is owed, but not yet settled or sent.
+  await finishCheck(h, open!, { findings: [imp("f1")] }, { settle: false });
+  // GitHub is at B while the feed's prs row still says A: the pass that would send the post settles it skipped, no call.
+  await setLive(h, { 7: { head: B } });
+  expect(await rows(h, `select head from ${T}.prs where repo = '${REPO}' and number = 7`)).toEqual([{ head: A }]);
+  const filed = (await settle(h)) as { tool?: string }[];
+  expect(filed.filter((e) => e.tool === "github_pr_review")).toEqual([]);
+  expect(await rows(h, `select status, posted, why, post_position, post_claimed_at from ${T}.runs where id = '${open}'`)).toEqual([
+    { status: "skipped", posted: null, why: "superseded: the pull request moved on before the review was posted", post_position: null, post_claimed_at: null },
+  ]);
+  // The old head waits on no post: the gate drops it.
+  expect((await gate(h, A)).ok.reasons.map((r) => r.code)).not.toContain("posting");
+  // The finding was never shown, so the live head's review is not told it was: it travels no previous input and is reported again.
+  const [live] = (await rows(h, `select id from ${T}.runs where head = '${B}'`)) as { id: string }[];
+  expect((await specOf(h, live!.id)).spec.previous).toBe("");
+});
+
+test("a skipped run revived at its head drops the findings its post never showed", async () => {
+  h = await fresh({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
+  const [open] = idsOf(await deliver(h, event("pull_request.opened", A)));
+  // A review finished at A, but its post is still owed when GitHub moves to B: the post settles it skipped.
+  await finishCheck(h, open!, { findings: [imp("f1")] }, { settle: false });
+  await setLive(h, { 7: { head: B } });
+  await settle(h);
+  expect(await rows(h, `select status from ${T}.runs where id = '${open}'`)).toEqual([{ status: "skipped" }]);
+  expect(await rows(h, `select id from ${T}.run_findings where run = '${open}'`)).toEqual([{ id: "f1" }]);
+  // Force-pushed back to A before B's review posts: the same run is queued again, and its unposted findings are dropped.
+  await setLive(h, { 7: { head: A } });
+  // The first attempt's cached previous input is stale now: read it again, so the new review sees what it is handed.
+  await rows(h, `delete from ${T}.pass_cache where key = 'spec:${open}:previous'`);
+  await deliver(h, event("pull_request.synchronize", A));
+  expect(await rows(h, `select status, posted from ${T}.runs where id = '${open}'`)).toEqual([{ status: "running", posted: null }]);
+  expect(await rows(h, `select count(*)::int as n from ${T}.run_findings where run = '${open}'`)).toEqual([{ n: 0 }]);
+  // The finding never reached the PR, so the revived review is handed no previous input that says it was shown.
+  expect((await specOf(h, open!)).spec.previous).toBe("");
+  // The new review reports nothing: its post is empty, never the old attempt's finding.
+  const filed = (await finishCheck(h, open!, { findings: [] })) as { tool?: string; args?: { body: string } }[];
+  const post = filed.find((e) => e.tool === "github_pr_review");
+  expect(post?.args?.body).toContain("No important findings");
+  expect(post?.args?.body).not.toContain("bug f1");
 });
 
 test("a tick with too little of its call left starts no review: the queued one waits unclaimed and the next tick starts it", async () => {

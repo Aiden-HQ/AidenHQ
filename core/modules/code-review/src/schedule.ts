@@ -6,7 +6,7 @@ import { entryOf, label, reviewsItself, sameCombo, tierOf, type Combo, type Entr
 import { POST_CONFIRM_MS, need, retryAfterMs } from "./coverage.ts";
 import { loadConfig } from "./settings.ts";
 import { announce } from "./status.ts";
-import { markDue, prRuns, runId, type Tx } from "./state.ts";
+import { forgetUnposted, markDue, prRuns, runId, type Tx } from "./state.ts";
 import { carry, classifyHead, patchPrint, prFromRow, type Pr } from "./classify.ts";
 
 /** Skips a run still queued or running, its check box left for the work pass to stop; one already settled stays as it is. */
@@ -97,8 +97,9 @@ async function queueRuns(tx: Tx, p: { repo: string; number: number; head: string
        on conflict (id) do update set status = 'queued', mandatory = excluded.mandatory, base_ref = excluded.base_ref, why = null, check_id = null, check_hash = null, receipt = null, posted = null, partial = null, post_position = null, post_claimed_at = null, post_tries = 0, cause_position = null, started_at = null, ended_at = null, created_at = now() where runs.status = 'skipped'`,
       [id, p.repo, p.number, p.head, o.moment, kind.split(":")[0], o.combo.engine, o.combo.model, o.combo.effort, o.combo.mandatory],
     );
+    if (revived.rowCount) await forgetUnposted(tx, id);
     // A run retired from its tier keeps its failed or posted record; a tier that names it again makes it required again.
-    if (!revived.rowCount) await tx.query("update runs set mandatory = $2 where id = $1 and status <> 'skipped' and mandatory is distinct from $2", [id, o.combo.mandatory]);
+    else await tx.query("update runs set mandatory = $2 where id = $1 and status <> 'skipped' and mandatory is distinct from $2", [id, o.combo.mandatory]);
   }
 }
 

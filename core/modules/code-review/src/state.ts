@@ -40,6 +40,11 @@ export async function markDue(tx: Tx, p: Ref, at?: Date): Promise<void> {
   await tx.query("insert into due (repo, number, ready_at) values ($1, $2, coalesce($3, now())) on conflict (repo, number) do update set ready_at = least(due.ready_at, excluded.ready_at)", [p.repo, p.number, at ?? null]);
 }
 
+/** A skipped run is queued again at its head: the findings its earlier attempt filed never reached the PR, so they are dropped rather than handed to the new review as shown or posted in its place. */
+export async function forgetUnposted(tx: Tx, run: string): Promise<void> {
+  await tx.query("delete from run_findings where run = $1", [run]);
+}
+
 /** The PR's runs (advisory ones flagged) as the coverage decision reads them: a run at the head under another base branch (a retarget since) reviewed another change, so it counts as another head's. */
 export async function prRuns(tx: Tx, p: Ref, head: string, baseRef: string): Promise<Run[]> {
   const rows = (await tx.query("select * from runs where repo = $1 and number = $2 and kind <> 'oneoff'", [p.repo, p.number])).rows;
