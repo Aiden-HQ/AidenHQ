@@ -183,7 +183,7 @@ export async function startCore(
   subscriptions: SubscriptionsApi;
   /** What the instance's main holds for each named local module beyond its running pin (the kernel's minute drift check). */
   pinDrift?: (ws: WorkspaceId, names: string[]) => Promise<Map<string, { from: string | null; files: string[]; removed: boolean }> | undefined>;
-  sandbox?: { stop: CodePart["stopSandbox"]; pass(): Promise<void>; wake(): void; retain(): Promise<void>; checks: Checks };
+  sandbox?: { stop: CodePart["stopSandbox"]; pass(): Promise<void>; wake(): void; retain(): Promise<void>; idle(): Promise<void>; checks: Checks };
   pass(): Promise<void>;
   pause(): void;
   close(): Promise<void>;
@@ -864,6 +864,7 @@ export async function startCore(
             pass: reconciler.pass,
             wake: reconciler.wake,
             retain: reconciler.retain,
+            idle: reconciler.idle,
             checks: checks ?? { run: (b) => sb.kit.runCheck(store, b, { now: now(), limits }), result: sb.kit.checkResult, verify: (receipt, binding) => sb.kit.verifyReceipt(deps.secret("receipt_secret"), receipt, binding), kept: async () => undefined },
           },
         }
