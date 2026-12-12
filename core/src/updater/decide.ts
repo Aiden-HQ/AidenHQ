@@ -33,6 +33,8 @@ export const CoreManifest = z
     release: z.string().refine((r) => CORE_NAME.test(r) || isDev(r), "release is not core-<YYYY.M.D[.N]> or dev-<sha12>"),
     format: z.literal(FORMAT),
     kernel: z.string().regex(SHA40, "kernel is not a full 40-hex product sha"),
+    /** A dev build's: the product commit the updater binary it runs was built from (not the dev commit). */
+    updater_kernel: z.string().regex(SHA40, "updater_kernel is not a full 40-hex product sha").optional(),
     images: z.record(z.string(), z.string().regex(REF, "an image is not a name@sha256:<digest> reference")),
     foreign: z.record(z.string(), z.unknown()),
     updater: UpdaterDigests,
@@ -54,7 +56,10 @@ export const CoreManifest = z
     if (isDev(m.release)) {
       if (m.release !== `dev-${m.kernel.slice(0, 12)}`) bad("a dev build is named dev-<the first 12 of its kernel sha>");
       if (!m.base || m.min_from !== null) bad("a dev build names its base release and no min_from");
-    } else if (m.base !== undefined) bad("only a dev build names a base release");
+    } else {
+      if (m.base !== undefined) bad("only a dev build names a base release");
+      if (m.updater_kernel !== undefined) bad("only a dev build names its updater's source commit");
+    }
     if (m.min_from !== null && !isDev(m.release) && compareCore(m.min_from, m.release) >= 0) bad("min_from must be a core release strictly earlier than this one");
   });
 export type CoreManifest = z.infer<typeof CoreManifest>;

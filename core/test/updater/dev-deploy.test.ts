@@ -18,25 +18,52 @@ afterAll(() => roots.forEach((r) => rmSync(r, { recursive: true, force: true }))
 const C1 = h("1", 40); // PREVIOUS's kernel
 const DEV_A = h("a", 40);
 const DEV_B = h("b", 40);
+const DEV_C = h("e", 40);
 const LATER = h("c", 40);
-const ORDER = [C1, DEV_A, DEV_B, LATER];
+const ORDER = [C1, DEV_A, DEV_B, DEV_C, LATER];
 const RELEASE = manifest({ release: "core-2026.12.21", kernel: LATER, schema: 19, min_from: PREVIOUS.release });
 const OLD = manifest({ release: "core-2026.12.14", kernel: C1, schema: 19 });
 const STOP = manifest({ release: "core-2026.12.15", kernel: DEV_B, schema: 19 });
 
-/** GitHub as the worker reads it: compare by the order above, ci-required green, the tarball. */
-const github: typeof fetch = (async (input: string | URL | Request) => {
-  const url = String(input);
-  const cmp = url.match(/compare\/([0-9a-f]+|main)\.\.\.([0-9a-f]+|main)$/);
-  if (cmp) {
-    const at = (r: string) => (r === "main" ? ORDER.length : ORDER.indexOf(r));
-    const [a, b] = [at(cmp[1] ?? ""), at(cmp[2] ?? "")];
-    return Response.json({ status: a < 0 || b < 0 ? "diverged" : a === b ? "identical" : b > a ? "ahead" : "behind" });
-  }
-  if (url.includes("/check-runs")) return Response.json({ check_runs: [{ status: "completed", conclusion: "success", started_at: "2026-12-10T00:00:00Z" }] });
-  if (url.endsWith(".tar.gz")) return new Response("tarball");
-  return new Response("", { status: 404 });
-}) as typeof fetch;
+type TreeEntry = { path: string; type: string; sha: string };
+/** The updater's compiled source at a commit: `updater` is one compiled file's blob sha, `inventory` release-images.json's. */
+const sourceTree = (updater: string, inventory = h("4", 40)): TreeEntry[] => [
+  { path: "core/bin/updater.ts", type: "blob", sha: h("1", 40) },
+  { path: "core/src/kinds/index.ts", type: "blob", sha: h("2", 40) },
+  { path: "core/src/updater/dev-build.ts", type: "blob", sha: updater },
+  { path: "core/src/updater/release-images.json", type: "blob", sha: inventory },
+];
+/** Each commit's tree: only DEV_C changes updater source; DEV_B changes the inventory, which the build reads itself. */
+const TREES: Record<string, TreeEntry[]> = {
+  [C1]: sourceTree(h("3", 40)),
+  [DEV_A]: sourceTree(h("3", 40)),
+  [DEV_B]: sourceTree(h("3", 40), h("5", 40)),
+  [DEV_C]: sourceTree(h("6", 40)),
+  [LATER]: sourceTree(h("3", 40)),
+};
+type Github = { truncated?: string[]; trees?: Record<string, TreeEntry[]> };
+/** GitHub as the worker reads it: compare by the order above, ci-required green, each commit's tree, the distro manifest, the tarball. */
+function fakeGithub(o: Github = {}): typeof fetch {
+  return (async (input: string | URL | Request) => {
+    const url = String(input);
+    const cmp = url.match(/compare\/([0-9a-f]+|main)\.\.\.([0-9a-f]+|main)$/);
+    if (cmp) {
+      const at = (r: string) => (r === "main" ? ORDER.length : ORDER.indexOf(r));
+      const [a, b] = [at(cmp[1] ?? ""), at(cmp[2] ?? "")];
+      return Response.json({ status: a < 0 || b < 0 ? "diverged" : a === b ? "identical" : b > a ? "ahead" : "behind" });
+    }
+    if (url.includes("/check-runs")) return Response.json({ check_runs: [{ status: "completed", conclusion: "success", started_at: "2026-12-10T00:00:00Z" }] });
+    const treeAt = url.match(/\/git\/trees\/([0-9a-f]{40})\?recursive=1$/);
+    if (treeAt) {
+      const sha = treeAt[1] ?? "";
+      return Response.json({ truncated: o.truncated?.includes(sha) ?? false, tree: o.trees?.[sha] ?? TREES[sha] ?? [] });
+    }
+    const distro = url.match(/aidenhq-distro\/main\/core\/releases\/([^/]+)\.json$/);
+    if (distro) return distro[1] === PREVIOUS.release ? Response.json({ release: PREVIOUS.release, kernel: C1 }) : new Response("", { status: 404 });
+    if (url.endsWith(".tar.gz")) return new Response("tarball");
+    return new Response("", { status: 404 });
+  }) as typeof fetch;
+}
 
 type Docker = { classic?: boolean; foreign?: Record<string, unknown>; noSchema?: boolean; noInventory?: boolean };
 /** Docker and tar as the build drives them: the tarball unpacks a product tree, a build tags an id, and the containerd store
@@ -86,7 +113,7 @@ function fakeDocker(o: Docker = {}) {
   return { run, stream, built, calls };
 }
 
-function world(at: UpdaterState | null, o: Docker & { stops?: string[]; releases?: CoreManifest[]; sleep?: () => Promise<void> } = {}) {
+function world(at: UpdaterState | null, o: Docker & Github & { stops?: string[]; releases?: CoreManifest[]; sleep?: () => Promise<void> } = {}) {
   const root = mkdtempSync(join(tmpdir(), "dev-deploy-"));
   roots.push(root);
   const paths: Paths = { opt: join(root, "opt"), data: join(root, "data"), secrets: join(root, "data/secrets"), dumps: join(root, "data/dumps"), run: join(root, "run") };
@@ -101,7 +128,7 @@ function world(at: UpdaterState | null, o: Docker & { stops?: string[]; releases
   const manifests = Object.fromEntries([RELEASE, OLD, STOP, ...(o.releases ?? [])].map((m) => [m.release, m]));
   const stops: string[] = o.stops ?? [];
   const opts = (): Opts => ({
-    paths, dir, say: () => undefined, source: source({ channel: { newest: RELEASE.release, stops }, manifests }), fetch: github, stream: docker.stream, updateHost: host,
+    paths, dir, say: () => undefined, source: source({ channel: { newest: RELEASE.release, stops }, manifests }), fetch: fakeGithub(o), stream: docker.stream, updateHost: host,
     statfs: () => ({ blocks: 1e9, bfree: 1e9, bavail: 1e9, bsize: 4096 }),
     sleep: o.sleep ?? (async () => undefined),
     // The service restart of a self-update: the service finds the recorded run and resumes it.
@@ -136,7 +163,7 @@ test("a dev build runs the release's phases, holds the host from automatic updat
   expect(first.lines.at(-2)).toMatch(/^phase timings: verified \d+ s, preflight \d+ s, pulled \d+ s, draining \d+ s, stopped \d+ s, dumped \d+ s, migrated \d+ s, started \d+ s, prepared \d+ s, reopening \d+ s, good \d+ s; total \d+ s, board dark \d+ s$/);
   // The local images, by their official names at the local digests, plus the pins; the updater is the running one.
   const s = (await w.store.read()) as UpdaterState;
-  expect(s.to).toMatchObject({ release: devName(DEV_A), kernel: DEV_A, base: PREVIOUS.release, schema: 19, min_from: null });
+  expect(s.to).toMatchObject({ release: devName(DEV_A), kernel: DEV_A, base: PREVIOUS.release, updater_kernel: C1, schema: 19, min_from: null });
   expect(s.to.images.aidenhq).toMatch(/^ghcr\.io\/aiden-hq\/aidenhq@sha256:[0-9a-f]{64}$/);
   expect(s.to.images.postgres).toBe(PREVIOUS.images.postgres);
   expect(w.docker.built).toEqual([`ghcr.io/aiden-hq/aidenhq:${devName(DEV_A)}`, `ghcr.io/aiden-hq/monitoring-prometheus:${devName(DEV_A)}`]);
@@ -162,6 +189,35 @@ test("a dev build runs the release's phases, holds the host from automatic updat
   expect(await w.store.read()).toMatchObject({ phase: "good", to: { release: RELEASE.release }, from: { release: devName(DEV_B) } });
   // Back on the line: nothing about dev builds is left in the retry record.
   expect(await w.store.retries()).toEqual({});
+});
+
+test("a dev build refuses a target whose updater source the installed binary lacks, before unpacking or building", async () => {
+  const w = world(ON_PREVIOUS);
+  const out = await w.run("--build", DEV_C);
+  expect(out.code).toBe(1);
+  expect(out.err).toContain(C1.slice(0, 12));
+  expect(out.err).toContain(DEV_C.slice(0, 12));
+  expect(out.err).toContain("never rebuilds it");
+  expect(out.err).toContain(`--build ${DEV_C} --force`);
+  expect(w.docker.calls.filter((c) => c[0] === "tar" || c[1] === "build")).toEqual([]);
+});
+
+test("a dev build resolves its installed binary from its base release, not its own dev commit", async () => {
+  const devA = manifest({ release: devName(DEV_A), kernel: DEV_A, schema: 19, base: PREVIOUS.release });
+  const w = world(state("good", { to: devA, from: PREVIOUS, settled: true }), { trees: { ...TREES, [DEV_A]: sourceTree(h("6", 40)) } });
+  const out = await w.run("--build", DEV_C);
+  expect(out.code).toBe(1);
+  expect(out.err).toContain(C1.slice(0, 12));
+  expect(out.err).toContain(DEV_C.slice(0, 12));
+  expect(w.docker.calls.filter((c) => c[0] === "tar" || c[1] === "build")).toEqual([]);
+});
+
+test("a truncated tree refuses a dev build", async () => {
+  const w = world(ON_PREVIOUS, { truncated: [C1] });
+  const out = await w.run("--build", DEV_A);
+  expect(out.code).toBe(1);
+  expect(out.err).toContain("truncated");
+  expect(w.docker.calls.filter((c) => c[0] === "tar" || c[1] === "build")).toEqual([]);
 });
 
 test("--force re-runs the running dev build without building it again; a release's own commit is re-run as that release", async () => {
