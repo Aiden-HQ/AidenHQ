@@ -88,7 +88,7 @@ export async function seedBoard(w: World, state: State, post: Post, stop: AbortS
   // A grade the Grading module recorded: the task's detail shows it as one line.
   const [stalledRow] = await w.q("select number from core.tasks where id = $1", [stalled.id]);
   await w.db.owner.pool.query("insert into mod_grading.grades (task, verdict, reason, agent) values ($1, 'unmet', 'The report says the export still times out on large accounts.', 'grader')", [Number(stalledRow?.number)]);
-  await post(`/api/tasks/${stalled.id}/aside`, { text: "Why is the export slow?" });
+  await post(`/api/tasks/${stalled.id}/aside`, { text: "Why is the export slow?", agent: "chief-of-staff" });
   await w.settled(budget.task);
   await w.settled(offsite.task);
   await post(`/api/chats/${budget.task}/settle`, { settled: true });

@@ -1,4 +1,4 @@
-// The frame's roster and pages on the kernel (web/src/queries.ts, Shell.tsx, Teammate.tsx): the roster is GET /api/agents, a
+// The frame's roster and pages on the kernel (web/src/queries.ts, Shell.tsx, AgentChat.tsx): the roster is GET /api/agents, a
 // 404 from GET /api/pages (before the kernel serves it) is no Features, and `?text=` on a teammate's address fills its composer.
 import { describe, expect, it } from "bun:test";
 import { act } from "react";

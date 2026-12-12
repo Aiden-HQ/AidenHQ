@@ -1,8 +1,9 @@
 // An agent's page (#/agents/all/<key>/<tab>): who it is and what it is doing, what waits on you, its tasks, what happened
-// (Activity), its handbook and its settings. Every edit here is a setting saved at once, with "Saved · Undo". A teammate's chat
-// is on its own page.
-import { useCallback, useState } from "react";
+// (Activity), its handbook and its settings. Every edit here is a setting saved at once, with "Saved · Undo". A teammate also has
+// a Chat tab, at its own address (#/agents/t/<key>[/c/<chat>]), so a link to its chat opens this page on it.
+import { useCallback, useEffect, useState } from "react";
 import { AgentActivity } from "./AgentActivity";
+import { AgentChatTab } from "./AgentChat";
 import { AgentHandbook } from "./AgentHandbook";
 import { AgentSettings } from "./AgentSettings";
 import { usdFine as usd } from "./format";
@@ -20,10 +21,12 @@ import "./settings.css";
 import "./agent-page.css";
 import "./agent-work.css";
 
-export type AgentTab = "overview" | "activity" | "handbook" | "settings";
+export type AgentTab = "chat" | "overview" | "activity" | "handbook" | "settings";
 const TABS: [AgentTab, string][] = [["overview", "Overview"], ["activity", "Activity"], ["handbook", "Handbook"], ["settings", "Settings"]];
+const CHAT_TAB: [AgentTab, string] = ["chat", "Chat"];
+const tabHref = (key: string, t: AgentTab) => (t === "chat" ? `#/agents/t/${key}` : `#/agents/all/${key}${t === "overview" ? "" : `/${t}`}`);
 
-export function AgentPage({ agentKey, tab }: { agentKey: string; tab: AgentTab }) {
+export function AgentPage({ agentKey, tab, chat, text }: { agentKey: string; tab: AgentTab; /** The Chat tab's other chat (`/c/<chat>` or `new`) and its composer prefill. */ chat?: string; text?: string }) {
   const q = useQuery(agentPageQuery(agentKey));
   const page = q.data ?? null;
   const error = q.error;
@@ -33,6 +36,11 @@ export function AgentPage({ agentKey, tab }: { agentKey: string; tab: AgentTab }
   // One reload for what this page and the roster behind the sidebar show, after a save or an event.
   const reload = useCallback(() => Promise.all([load(), roster.reload()]), [load, roster.reload]);
   const live = useLiveSave(reload);
+  // An agent that takes no chat has no Chat tab: its page opens on Overview.
+  const noChat = tab === "chat" && page !== null && !takesChat(page.profile);
+  useEffect(() => {
+    if (noChat) location.replace(`#/agents/all/${agentKey}`);
+  }, [noChat, agentKey]);
   if (!page)
     return (
       <main className="page wide agp" aria-busy={!error}>
@@ -40,6 +48,7 @@ export function AgentPage({ agentKey, tab }: { agentKey: string; tab: AgentTab }
       </main>
     );
   const p = page.profile;
+  const chatTab = takesChat(p);
   const paused = p.state === "paused";
   // The board's needs, so a card on a chat or someone else's task has a row here too. A task it names is not listed again below.
   const needs = page.needs.rows;
@@ -72,19 +81,20 @@ export function AgentPage({ agentKey, tab }: { agentKey: string; tab: AgentTab }
   return (
     <main className={`page wide agp ${hueClass(p.name)}`}>
       <PageHeader
-        crumb={<><a href="#/agents/all">All agents</a> / {p.name}</>}
+        crumb={tab === "chat" ? <><a href="#/agents">Teammates</a> / {p.name}</> : <><a href="#/agents/all">All agents</a> / {p.name}</>}
         face={<Face seed={p.key} {...faceProps(teammateOf(p)?.face)} state={faceStateOf(p)} size={56} label={p.name} />}
         title={p.name}
+        sub={teammateOf(p)?.job}
         status={status}
         actions={
           <>
-            {takesChat(p) && <a className="btn primary" href={`#/agents/t/${agentKey}`}>Chat with {p.name}</a>}
             <Menu label={`More for ${p.name}`} items={[{ label: paused ? `Resume ${p.name}` : `Pause ${p.name}`, onSelect: () => void pause() }, ...(paused ? [] : [{ label: `Pause and stop ${p.name} now`, onSelect: () => void stop() }])]} />
           </>
         }
       />
       <div className="agp-saved"><SavedReceipt live={live} />{note && live.receipt && <span className="agp-note" role="status"> {note}</span>}</div>
-      <Tabs label={`${p.name} sections`} tabs={TABS} value={tab} href={(t) => `#/agents/all/${agentKey}${t === "overview" ? "" : `/${t}`}`} />
+      <Tabs label={`${p.name} sections`} tabs={chatTab ? [CHAT_TAB, ...TABS] : TABS} value={tab} href={(t) => tabHref(agentKey, t)} />
+      {tab === "chat" && chatTab && <AgentChatTab a={p} chat={chat} text={text} />}
       {tab === "overview" && (
         <div className="agp-grid">
         <div className="agp-main">

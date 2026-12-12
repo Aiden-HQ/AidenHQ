@@ -97,7 +97,6 @@ const ModulePage = chunk(() => import("./ModulePage"), (m) => m.ModulePage);
 const ModuleView = chunk(() => import("./ModuleView"), (m) => m.ModuleView);
 const AppsPage = chunk(() => import("./modules/apps-platform/page"), (m) => m.AppsPage);
 const Team = chunk(() => import("./Team"), (m) => m.TeamView);
-const Teammate = chunk(() => import("./Teammate"), (m) => m.TeammateView);
 const Hire = chunk(() => import("./Hire"), (m) => m.Hire);
 const Decisions = chunk(() => import("./Decisions"), (m) => m.DecisionsView);
 // #/design is the kit's catalogue for people building the board: only a dev build has it (the production bundle drops the page).
@@ -160,7 +159,7 @@ const PAGES = [
     kinds: ["teammates", "teammate"],
     match: (path, q) => {
       if (path === "agents") return { kind: "teammates" };
-      // #/agents/t/<key>[/c/<chat>][?text=…]: a teammate's page.
+      // #/agents/t/<key>[/c/<chat>][?text=…]: a teammate's chat: the Chat tab of its agent page.
       const m = new RegExp(`^agents/t/(${KEY})(?:/c/([A-Za-z0-9-]{1,40}))?$`).exec(path);
       const text = q.get("text") ?? undefined;
       return m ? { kind: "teammate", key: sub(m, 1), ...(m[2] ? { chat: m[2] } : {}), ...(text ? { text } : {}) } : null;
@@ -169,7 +168,7 @@ const PAGES = [
     nav: { name: "Teammates", icon: "agents", href: "#/agents" },
     chunk: Team.load,
     warm: [QUERIES.roster],
-    render: (c) => (c.page.kind === "teammate" ? <Teammate.View key={c.page.key} agentKey={c.page.key} chat={c.page.chat} text={c.page.text} /> : <Team.View />),
+    render: (c) => (c.page.kind === "teammate" ? <AgentPage.View key={c.page.key} agentKey={c.page.key} tab="chat" chat={c.page.chat} text={c.page.text} /> : <Team.View />),
   },
   {
     view: "agents",
