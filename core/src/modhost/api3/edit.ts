@@ -155,7 +155,8 @@ export function insertAfter(src: string, path: Path, lines: string): string {
   if (!at || at.flow) throw new Error(`no block key at ${path.join(".")}`);
   const end = at.pair.value ? rangeOf(at.pair.value)[1] : rangeOf(at.pair.key)[1];
   const to = lineEnd(src, Math.max(rangeOf(at.pair.key)[0], end - 1));
-  return splice(src, to, to, text);
+  // A last line with no newline of its own gets one before the inserted lines.
+  return splice(src, to, to, to === src.length && !src.endsWith("\n") ? `\n${text}` : text);
 }
 
 /** The column a block key at `path` starts at. */

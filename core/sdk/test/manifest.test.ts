@@ -415,6 +415,9 @@ describe("the public module contract", () => {
     const later = errorsOf(base({ core: "^4.0.0", a_key_from_api_4: true }));
     expect(later).toEqual([`core: this module works with module API ^4.0.0, and this AidenHQ provides ${MODULE_API}: update AidenHQ, or use a version of the module made for module API ${MODULE_API}`]);
     // A module made for an older major is told what changed, since there is no shim.
+    // A module API 2 `calls` that named a connection `tools` (a list) is translated too.
+    const named = parseManifest(base({ core: "^2.4.0", calls: { as: "a", tools: ["t"] } }), "official");
+    expect(named.ok && named.manifest.calls).toEqual({ as: "a", tools: { tools: ["t"] } });
     // The previous major loads through its translation for one window; an older one is told what changed.
     expect(errorsOf(base({ core: "^2.4.0", routines: { r: { title: "R", agent: "a", description: "d", wake: "live" } } }))).toEqual([]);
     const older = errorsOf(base({ core: "^1.2.0" })).join();

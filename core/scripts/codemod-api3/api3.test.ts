@@ -64,6 +64,7 @@ routines:
 test("a manifest that names no version or core range gets both, after protocol", () => {
   expect(setCore("protocol: 2\nname: demo\n", "^2.0.0 || ^3.0.0")).toBe("protocol: 2\nversion: 1.0.0\ncore: ^2.0.0 || ^3.0.0\nname: demo\n");
   expect(setCore("protocol: 2\nversion: 2.0.0\nname: demo\n", "^3.0.0")).toBe("protocol: 2\nversion: 2.0.0\ncore: ^3.0.0\nname: demo\n");
+  expect(setCore("protocol: 2\nname: demo\nversion: 2.0.0", "^3.0.0")).toBe("protocol: 2\nname: demo\nversion: 2.0.0\ncore: ^3.0.0\n");
 });
 
 test("a read list whose every entry is named becomes an empty list, never a bare key", () => {

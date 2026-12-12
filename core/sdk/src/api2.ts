@@ -32,7 +32,8 @@ export function fromApi2(raw: Obj): Obj {
     );
   }
   // `calls`: the tool lists that sat beside `as` and `paused_by` move under `tools`.
-  if (isMap(m.calls) && !("tools" in m.calls)) {
+  // (A connection named `tools` held a list there; the new form's `tools` is a map.)
+  if (isMap(m.calls) && !isMap(m.calls.tools)) {
     const { as, paused_by, ...tools } = m.calls;
     m.calls = { ...(as === undefined ? {} : { as }), ...(paused_by === undefined ? {} : { paused_by }), ...(Object.keys(tools).length ? { tools } : {}) };
   }
