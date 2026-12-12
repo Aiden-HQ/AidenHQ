@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { CORE_NAME, type CoreManifest, type UpdaterState, isDev, phaseSeconds, runningOf, settled } from "./decide.ts";
 import { buildDev, devOnto, forward, holdsRelease, skippedStop } from "./dev-build.ts";
 import { Refused, github, readChannel } from "./manifest.ts";
-import { Restart, archKey, runUpgrade, type Host } from "./run.ts";
+import { Restart, archKey, runUpgrade, type Host, type ServerSteps } from "./run.ts";
 import { Busy, withLock, type StateStore } from "./state.ts";
 import { exec } from "./host.ts";
 import { reserveBytes, errText } from "../kinds/index.ts";
@@ -61,7 +61,8 @@ export async function launch(args: string[]): Promise<number> {
 export type WorkerDeps = {
   store: StateStore;
   dir: string;
-  host: Host;
+  /** A server's own: the root command runs only there. */
+  host: Host & ServerSteps;
   /** A published release, verified end to end (it may replace the updater for a newer format first). */
   verified(release: string): Promise<{ manifest: CoreManifest; sha256: string }>;
   build(sha: string, running: CoreManifest): Promise<{ manifest: CoreManifest; sha256: string }>;

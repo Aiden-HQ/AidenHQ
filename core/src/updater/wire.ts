@@ -69,13 +69,12 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
       return false;
     }
   };
-  // The current and previous releases the updater keeps the rollback images for; the previous manifest is absent on a
-  // first install, and a manifest that exists but does not parse is an error its callers report.
-  const releases = (): CoreManifest[] =>
-    ["manifest.json", "manifest.prev.json"].flatMap((f) => {
-      const p = join(paths.opt, f);
-      return existsSync(p) ? [CoreManifest.parse(JSON.parse(readFileSync(p, "utf8")))] : [];
-    });
+  // The releases the last run names (its target and the one before it), whose images a prune keeps for a rollback; none before
+  // the first install. A state.json that does not parse is an error its callers report.
+  const releases = async (): Promise<CoreManifest[] | undefined> => {
+    const s = await store.read();
+    return s ? [s.to, ...(s.from ? [s.from] : [])] : undefined;
+  };
   const verifyExposure = (e: Exposure) => verifyRoute(e, probe(), { gate: shipsGate() });
 
   // The foreign set and the front door a settings push is applying: an exposure switch in the same push renders them too, never the old ones.
@@ -471,7 +470,8 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
       // than the rollback targets going (reclaim reports it).
       let keep: string[] | undefined;
       try {
-        keep = existsSync(join(paths.opt, "manifest.json")) ? releaseDigests(releases()) : undefined;
+        const named = await releases();
+        keep = named ? releaseDigests(named) : undefined;
       } catch (e) {
         console.error("updater: reading the release images failed, so the reclaim keeps every image:", errText(e));
       }
@@ -509,7 +509,10 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     },
     prune: async () => {
       // Never while an upgrade or a settings push holds the lock: a busy lock skips this round.
-      await settledJob(() => host.prune(releases())).catch((e: unknown) => {
+      await settledJob(async () => {
+        const named = await releases();
+        if (named) await host.prune(named);
+      }).catch((e: unknown) => {
         if (!(e instanceof Busy)) throw e;
       });
     },
