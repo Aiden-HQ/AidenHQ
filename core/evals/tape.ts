@@ -11,7 +11,8 @@ import type { SkillIndex, Vault } from "../src/modhost/index.ts";
 import { EMBEDDING_MODEL, type Models } from "../src/models/index.ts";
 import { startCore } from "../src/runtime/index.ts";
 import { appsPart } from "../src/apps/index.ts";
-import { boardPart, indexTask, search } from "../src/board/index.ts";
+import { boardPart } from "../src/board/index.ts";
+import { indexTask, search } from "../src/search/index.ts";
 import { codePart } from "../src/code/index.ts";
 import { migrate, openStore } from "../src/store/index.ts";
 import { assign, comment, createAgent, createTask, enqueue, type W } from "../src/work/index.ts";
@@ -364,7 +365,7 @@ export async function openReplay(d: ReplayDeps, cases: readonly EvalCase[]) {
     // Task search by words as the kernel wires it, on the replay's tasks: each search first indexes them as they stand.
     searchTasks: async (tx, w, query, o) => {
       await core.store.tx(async (t) => {
-        for (const r of (await t.query("select id from core.tasks where workspace_id = $1", [w])).rows) await indexTask(t, WorkspaceId.parse(w), TaskId.parse(r.id), EMBEDDING_MODEL);
+        for (const r of (await t.query("select id from core.tasks where workspace_id = $1", [w])).rows) await indexTask(t, WorkspaceId.parse(w), TaskId.parse(r.id));
       });
       return (await search(tx, WorkspaceId.parse(w), query, { ...o, vector: null, model: EMBEDDING_MODEL })).rows;
     },

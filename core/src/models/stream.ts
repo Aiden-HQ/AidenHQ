@@ -1,6 +1,6 @@
 import { createParser } from "eventsource-parser";
 import { z } from "zod";
-import type { Call, Item, Tokens, Turn } from "./types.ts";
+import { ItemSchema, type Call, type Item, type Tokens, type Turn } from "./types.ts";
 
 /** An in-band failure event: its raw data, for the provider to classify. `produced`: some output (text, an item, a delta) came first. */
 export class StreamFailure extends Error {
@@ -25,7 +25,6 @@ export class StreamCut extends Error {
   }
 }
 
-const ItemSchema = z.record(z.string(), z.unknown());
 const Usage = z.looseObject({
   input_tokens: z.number().optional(),
   output_tokens: z.number().optional(),
@@ -61,54 +60,6 @@ type StreamResult = { turn: Turn; model: string; tokens: Tokens; costUsd?: numbe
 
 export const GENERATION = /^gen-[\w-]{1,190}$/;
 
-
-const Code = z.union([z.number(), z.string()]).optional();
-const ErrorCode = z.looseObject({ code: Code, type: z.unknown().optional(), error_type: z.unknown().optional() });
-const Failed = z.looseObject({
-  code: Code,
-  error: ErrorCode.nullish().catch(undefined),
-  response: z.looseObject({ error: ErrorCode.nullish().catch(undefined), error_type: z.unknown().optional(), usage: Usage.nullish() }).optional().catch(undefined),
-});
-/**
- * The status an Anthropic Messages error class stands for (OpenRouter's errors reference): the Messages skin reports a
- * failure as Anthropic-native `error.type` strings, with the canonical `error_type` beside them, not a numeric code.
- */
-const MESSAGES_STATUS: Record<string, number> = {
-  authentication_error: 401, authentication: 401,
-  permission_error: 403, permission_denied: 403,
-  billing_error: 402, payment_required: 402,
-  not_found_error: 404, not_found: 404, image_not_found: 404,
-  rate_limit_error: 429, rate_limit_exceeded: 429,
-  overloaded_error: 503, provider_overloaded: 503, timeout: 504,
-  invalid_request_error: 400, invalid_request: 400, invalid_prompt: 400, context_length_exceeded: 400,
-  precondition_failed: 412, payload_too_large: 413, unprocessable: 422,
-  refusal: 403, content_policy_violation: 403,
-  api_error: 502, server: 500, provider_unavailable: 502, unmapped: 500,
-};
-export const typedErrorStatus = (v: unknown): number | undefined => (typeof v === "string" ? MESSAGES_STATUS[v] : undefined);
-/**
- * Whether a stream's failure event is the vendor refusing the call it never ran: an error with a 4xx code other than a
- * timeout (an upstream's rate limit, no credit, a bad request) and no usage reported. The rule an HTTP refusal answers by;
- * a 5xx, a timeout, a code that isn't a status (our own adapters' in-band failures) may follow billed work.
- */
-export function refusedInBand(data: string): boolean {
-  let raw: unknown;
-  try {
-    raw = JSON.parse(data);
-  } catch {
-    return false;
-  }
-  const f = Failed.safeParse(raw);
-  if (!f.success) return false;
-  const u = f.data.response?.usage;
-  if (u && ((u.input_tokens ?? 0) > 0 || (u.output_tokens ?? 0) > 0 || (u.cost ?? 0) > 0)) return false;
-  const status = Number(f.data.error?.code ?? f.data.response?.error?.code ?? f.data.code);
-  const typed = typedErrorStatus(f.data.error?.type) ?? typedErrorStatus(f.data.error?.error_type) ?? typedErrorStatus(f.data.response?.error_type);
-  return refusalStatus(Number.isFinite(status) ? status : typed ?? NaN);
-}
-
-/** A status the vendor answers a call it refused, and never ran, with: a 4xx other than a timeout. */
-const refusalStatus = (status: number): boolean => Number.isInteger(status) && status >= 400 && status <= 499 && status !== 408;
 
 /** The generation id on an event's or an error answer's envelope, never one nested in its output. */
 export function envelopeId(data: string): string | undefined {

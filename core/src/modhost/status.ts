@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { append, recordNotice } from "../events/index.ts";
 import { refuse, type Refusal, type WorkspaceId } from "../kinds/index.ts";
-import type { Tx } from "../store/index.ts";
+import type { Store, Tx } from "../store/index.ts";
 import { needSubject } from "../work/index.ts";
 
 // One connection-status record (Decision 11, [R:core.connection-status]): `reportStatus` is the only writer of a
@@ -36,6 +36,10 @@ const signedOutAt = new Map<string, number>();
 // `last_ok_at`, so ordering by that would let an earlier check that finishes later hide a newer one that failed. In memory
 // only: a check in flight does not survive a restart.
 const newestObservedAt = new Map<string, number>();
+
+/** `reportStatus` in its own transaction, stamped `now`: what a provider sign-in writes its connection through. */
+export const statusWriter = (store: Store, now: () => number = Date.now) => (ws: WorkspaceId, connection: string, s: StatusReport) =>
+  store.tx((tx) => reportStatus(tx, ws, connection, { ...s, at: new Date(now()) }));
 
 /**
  * The one writer of a connection's status. An update, plus a `connection.status` event only when something the Board

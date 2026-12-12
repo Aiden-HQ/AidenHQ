@@ -3,7 +3,7 @@ import { createInterface } from "node:readline";
 import type { Readable, Writable } from "node:stream";
 import { z } from "zod";
 import { CLAUDE_MODELS, CLAUDE_OUTPUT_MAX, type ClaudeRun } from "../../../launcher/protocol.ts";
-import { ModelErrorKind, type CatalogModel, type Classified, type Log, type Picks, type Provider, type RequestBody } from "../types.ts";
+import { ModelError, ModelErrorKind, PLAN_TERMS, type CatalogModel, type Classified, type Log, type Picks, type Provider, type RequestBody } from "../types.ts";
 import { finalStreamer, outputItems, readAnswer, userContent, type Answer, type Ask, type Block } from "./claude-envelope.ts";
 import { errText } from "../../kinds/index.ts";
 
@@ -22,7 +22,6 @@ export const CLAUDE_PICKS: Picks = {
   advisor: { model: "opus", effort: "high" },
   vision: { model: "opus", effort: "medium" },
 };
-const TERMS = "Runs under your own plan's terms; zero data retention applies only to OpenRouter.";
 const EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
 type Effort = (typeof EFFORTS)[number];
 const effortOf = (e: unknown): Effort | undefined => (e === "minimal" || e === "none" ? "low" : EFFORTS.find((x) => x === e));
@@ -43,18 +42,6 @@ export function kindOf(text: string): Classified["kind"] {
   return "transient";
 }
 
-class ClaudeError extends Error {
-  readonly kind: ModelErrorKind;
-  readonly resetAt: string | undefined;
-  /** The run never started, so nothing reached Anthropic. */
-  readonly down: boolean;
-  constructor(kind: ModelErrorKind, message: string, o: { resetAt?: string | undefined; down?: boolean } = {}) {
-    super(message);
-    this.kind = kind;
-    this.resetAt = o.resetAt;
-    this.down = o.down ?? false;
-  }
-}
 type Done = { text: string; structured?: unknown; model: string; input: number; cached: number; output: number; cost: number };
 /** An answer that stayed invalid: billed, returned as an incomplete turn. */
 class Invalid extends Error {
@@ -166,8 +153,8 @@ async function drive(p: Proc, content: Block[], o: { signal: AbortSignal; end: n
         if (res.success) result = res.data;
       }
     }
-    if (o.signal.aborted) throw new ClaudeError("transient", "the call was cut off");
-    if (why) throw new ClaudeError("transient", why);
+    if (o.signal.aborted) throw new ModelError("transient", "the call was cut off");
+    if (why) throw new ModelError("transient", why);
     if (!p.exited) await new Promise((ok) => {
       p.child.once("exit", ok);
       setTimeout(ok, 5000).unref();
@@ -178,7 +165,7 @@ async function drive(p: Proc, content: Block[], o: { signal: AbortSignal; end: n
       // stderr only classifies: its free text is never repeated, as it could echo a credential.
       const kind = kindOf(said || p.stderr);
       const text = (said || `claude failed (${kind}, exit ${p.child.exitCode ?? "signal"})`).slice(0, 1000);
-      throw new ClaudeError(kind, `Claude: ${text}`, { resetAt: kind === "quota" ? resetAt : undefined, down: NOT_STARTED.test(p.stderr) });
+      throw new ModelError(kind, `Claude: ${text}`, { resetAt: kind === "quota" ? resetAt : undefined, unsent: NOT_STARTED.test(p.stderr) });
     }
     const u = result.usage ?? {};
     return {
@@ -212,9 +199,9 @@ function askOf(body: RequestBody): { ask: Ask; shape: Shape } {
   const b = Body.safeParse(body);
   const model = b.success ? b.data.model : String(body["model"]);
   const m = MODELS.find((x) => x.id === model);
-  if (!b.success || !m) throw new ClaudeError("request", `Claude on a plan runs ${MODELS.map((x) => x.id).join(", ")}, not ${model}`);
+  if (!b.success || !m) throw new ModelError("request", `Claude on a plan runs ${MODELS.map((x) => x.id).join(", ")}, not ${model}`);
   // The Claude box answers through the CLI with no hosted search: a search asked of it is refused, never answered from memory.
-  if ((b.data.tools ?? []).some((t) => z.looseObject({ type: z.literal("web_search") }).safeParse(t).success)) throw new ClaudeError("request", "Claude on a plan has no web search here: choose OpenRouter or ChatGPT as the model provider for web.search");
+  if ((b.data.tools ?? []).some((t) => z.looseObject({ type: z.literal("web_search") }).safeParse(t).success)) throw new ModelError("request", "Claude on a plan has no web search here: choose OpenRouter or ChatGPT as the model provider for web.search");
   const tools = (b.data.tools ?? []).flatMap((t) => {
     const d = ToolDef.safeParse(t);
     return d.success && d.data.type === "function" ? [{ name: d.data.name, description: d.data.description ?? "", parameters: d.data.parameters }] : [];
@@ -244,7 +231,7 @@ const usageOf = (d: Done) => ({
   cost: d.cost,
 });
 const sse = (e: Record<string, unknown>) => `event: ${String(e["type"])}\ndata: ${JSON.stringify(e)}\n\n`;
-const failed = (e: ClaudeError) =>
+const failed = (e: ModelError) =>
   new Response(JSON.stringify({ error: { code: e.kind, message: e.message, ...(e.resetAt ? { reset_at: e.resetAt } : {}) } }), {
     status: e.kind === "quota" ? 429 : e.kind === "auth" ? 403 : e.kind === "request" ? 400 : 503,
     headers: { "content-type": "application/json" },
@@ -284,7 +271,7 @@ export function createClaude(o: ClaudePorts): Provider {
     }
     const end = Date.now() + CALL_MS;
     const live = () => {
-      if (signal.aborted) throw new ClaudeError("transient", "the call was cut off");
+      if (signal.aborted) throw new ModelError("transient", "the call was cut off");
     };
     const once = (content: Block[], p: Proc) => {
       const fin = ask.tools.length ? finalStreamer() : undefined;
@@ -304,7 +291,7 @@ export function createClaude(o: ClaudePorts): Provider {
 
   return {
     id: "claude",
-    terms: TERMS,
+    terms: PLAN_TERMS,
     boundsOutput: true,
     // Its own stall and call bounds watch the process; the answer opens only at its first output.
     idleMs: CALL_MS,
@@ -315,7 +302,7 @@ export function createClaude(o: ClaudePorts): Provider {
       try {
         parsed = askOf(body);
       } catch (e) {
-        return failed(e instanceof ClaudeError ? e : new ClaudeError("request", String(e)));
+        return failed(e instanceof ModelError ? e : new ModelError("request", String(e)));
       }
       const id = `resp_${randomUUID()}`;
       const model = parsed.shape.model;
@@ -388,10 +375,10 @@ export function createClaude(o: ClaudePorts): Provider {
             close();
             return;
           }
-          const err = e instanceof ClaudeError ? e : new ClaudeError("transient", `Claude: ${errText(e)}`);
+          const err = e instanceof ModelError ? e : new ModelError("transient", `Claude: ${errText(e)}`);
           // Only a confirmed refusal (a plan limit, a sign-in, a refused model, a run that never started) answers as one; any
           // other failure may have reached Anthropic, so it fails in-band and the hold stays.
-          if (!opened && (err.kind !== "transient" || err.down)) {
+          if (!opened && (err.kind !== "transient" || err.unsent)) {
             opened = true;
             open(failed(err));
             return;

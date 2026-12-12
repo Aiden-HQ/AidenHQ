@@ -8,7 +8,7 @@ import { base32 } from "@better-auth/utils/base32";
 import { createOTP } from "@better-auth/utils/otp";
 import { z } from "zod";
 import type { Store } from "../../src/store/index.ts";
-import { appsOwnerTools, boardRoutes, buildKit, connectionRoutes, type ConnectionDecl, indexTask, isRaw, isRefusal, OWNER_TOOLS, ownerMcp, ownerTool, pushRoutes, refusalBody, statusOf, type BoardPorts, type McpPorts, route, type RawRoute, type Route } from "../../src/board/index.ts";
+import { appsOwnerTools, boardRoutes, buildKit, connectionRoutes, type ConnectionDecl, isRaw, isRefusal, OWNER_TOOLS, ownerMcp, ownerTool, pushRoutes, refusalBody, statusOf, type BoardPorts, type McpPorts, route, type RawRoute, type Route } from "../../src/board/index.ts";
 import { refuse, TaskId, type UserId } from "../../src/kinds/index.ts";
 import { KIT_KINDS, kitFiles } from "../../src/modhost/index.ts";
 import { ownRepo } from "../../src/sandbox/index.ts";

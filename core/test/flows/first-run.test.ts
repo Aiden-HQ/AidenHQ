@@ -4,10 +4,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { base32 } from "@better-auth/utils/base32";
 import { createOTP } from "@better-auth/utils/otp";
-import { connectionStatusPort, firstRunRoutes, hashToken, issueSetupLink, mountRoutes, providerSignin, type FirstRunDeps } from "../../src/board/index.ts";
+import { connectionStatusPort, firstRunRoutes, hashToken, issueSetupLink, mountRoutes, type FirstRunDeps } from "../../src/board/index.ts";
+import { providerSignin } from "../../src/models/index.ts";
 import { createIdentity } from "../../src/identity/index.ts";
 import { WorkspaceId } from "../../src/kinds/index.ts";
-import { newMasterKey } from "../../src/modhost/index.ts";
+import { newMasterKey, statusWriter } from "../../src/modhost/index.ts";
 import { seedProviders } from "../../src/runtime/index.ts";
 import { createSettings, NO_MODULES } from "../../src/settings/index.ts";
 import { startHttp } from "../../src/http/index.ts";
@@ -36,7 +37,7 @@ async function setup(o: { after?: FirstRunDeps["after"]; now?: () => Date; verif
   // The provider's own key path, on the same vault and store, as the kernel hands it to first run.
   const check = o.keyCheck;
   const setKey = o.setKey ?? (check ? async (key: string) => {
-    const signin = providerSignin({ store: db.store, credentials: { secret: (n) => vault.get(n), saveSecret: (n, v) => void vault.set(n, v) }, now: () => (o.now ?? (() => new Date()))().getTime(), log: () => undefined, keys: { openrouter: { secret: "openrouter_key", check } } });
+    const signin = providerSignin({ store: db.store, report: statusWriter(db.store), credentials: { secret: (n) => vault.get(n), saveSecret: (n, v) => void vault.set(n, v) }, now: () => (o.now ?? (() => new Date()))().getTime(), log: () => undefined, keys: { openrouter: { secret: "openrouter_key", check } } });
     const r = await signin.setKey(ws, "openrouter", key);
     return "kind" in r ? r : { connected: true as const };
   } : async (key: string) => (vault.set("openrouter_key", key), puts.push("openrouter_key"), { connected: true as const }));

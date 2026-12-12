@@ -845,3 +845,44 @@ test("the busy count and the drain are the updater's alone: nothing running read
   expect((await call("/v1/drain", "POST", { "x-aidenhq-probe": key })).status).toBe(200);
   expect(paused).toBe(1);
 });
+
+// The one refusal rule: a stream's failure event ran nothing only when it carries a 4xx other than a timeout (as a status or a
+// typed class) and reports no usage; a failure that reports usage is never a refusal, whatever its code.
+test("a stream's failure event is read as a refusal that ran nothing only without usage and with a refusal status", () => {
+  const or = createOpenRouter({ secret: { secret: () => "k" } });
+  const fail = (error: Record<string, unknown>, usage?: Record<string, unknown>) => JSON.stringify({ type: "response.failed", response: { error, ...(usage ? { usage } : {}) } });
+  const rows: [string, string, boolean][] = [
+    ["a 429", fail({ code: 429 }), true],
+    ["a 402 with zero usage", fail({ code: 402 }, { input_tokens: 0, output_tokens: 0 }), true],
+    ["a typed rate limit", JSON.stringify({ type: "error", error: { type: "rate_limit_error" } }), true],
+    ["a 429 that reports usage", fail({ code: 429 }, { input_tokens: 5 }), false],
+    ["a 429 that reports a cost", fail({ code: 429 }, { cost: 0.01 }), false],
+    ["a 429 that reports tokens beside a null cost", fail({ code: 429 }, { input_tokens: 12, cost: null }), false],
+    ["a timeout", fail({ code: 408 }), false],
+    ["a 502", fail({ code: 502 }), false],
+    ["a code that is not a status", fail({ code: "rate_limit_exceeded" }), false],
+    ["a typed overload (a 503)", JSON.stringify({ type: "error", error: { type: "overloaded_error" } }), false],
+    ["text that is not JSON", "gone", false],
+  ];
+  for (const [name, data, refused] of rows) expect([name, or.classify(200, data).refused]).toEqual([name, refused]);
+  // The ChatGPT plan's failure events follow the same rule for a numeric code.
+  const plan = createChatGPT({ store: { secret: () => undefined, saveSecret: () => undefined }, log: () => undefined, now: Date.now });
+  const chatgptRows: [string, string, boolean][] = [
+    ["a numeric 429", fail({ code: 429 }), true],
+    ["a numeric 429 that reports usage", fail({ code: 429 }, { output_tokens: 3 }), false],
+    ["a plan's named limit", fail({ code: "usage_limit_reached" }), false],
+    ["a 502", fail({ code: 502 }), false],
+  ];
+  for (const [name, data, refused] of chatgptRows) expect([`chatgpt: ${name}`, plan.classify(200, data).refused]).toEqual([`chatgpt: ${name}`, refused]);
+});
+
+// The board contract and the public manifest cannot import the kernel, so each restates the list; these keep it equal to the one.
+test("the provider ids the contract and the manifest restate are the kernel's list", async () => {
+  const { PROVIDER_IDS } = await import("../../src/models/index.ts");
+  for (const file of ["../../src/board/contract.ts", "../../sdk/src/manifest.ts"]) {
+    const text = await Bun.file(new URL(file, import.meta.url)).text();
+    const lists = [...text.matchAll(/z\.enum\((\[[^\]]*"openrouter"[^\]]*\])\)/g)].map((m) => JSON.parse(m[1] ?? "[]") as string[]);
+    expect([file, lists.length > 0]).toEqual([file, true]);
+    for (const l of lists) expect([file, l]).toEqual([file, [...PROVIDER_IDS]]);
+  }
+});

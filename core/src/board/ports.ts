@@ -6,7 +6,7 @@ import type { Writes } from "../writes/index.ts";
 import type { WorkDeps } from "../work/index.ts";
 import type { CatalogModel } from "../models/index.ts";
 import type { Today, TodayRead, UpdateStatus, WhyHit } from "./contract.ts";
-import type { SearchPorts } from "./search.ts";
+import type { SearchPorts } from "../search/index.ts";
 import type { SummaryDeps } from "./reads/summary.ts";
 
 // What the Board's routes ask of the rest of the core; production wires every one (board/start.ts).

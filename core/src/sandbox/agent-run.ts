@@ -3,6 +3,7 @@ import { z } from "zod";
 import { AGENT_REPO, AGENT_REPOS_MAX, AgentSessionSpec, SessionResult, ToolCatalog } from "../../launcher/protocol.ts";
 import { append } from "../events/index.ts";
 import { MASK, maskLog, maskValues, refuse, SandboxId, secretValues, TaskId, type AttemptRef, type Refusal, type WorkspaceId } from "../kinds/index.ts";
+import type { ProviderId } from "../models/index.ts";
 import { closeEnvelope, envelopeUsd, holds, reserveEnvelope, type LimitsOf, type TrueUp } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { AttemptCtx } from "../work/index.ts";
@@ -45,7 +46,7 @@ export type AgentRunAsk = {
   agentName: string;
   // The provider its model calls go to: OpenRouter or the ChatGPT plan through the box gateway (a Codex turn), or the owner's
   // Claude plan, which Claude Code calls itself on the mounted login (codex-body's AGENT_PROVIDERS).
-  provider: "openrouter" | "chatgpt" | "claude";
+  provider: ProviderId;
   // A standing task's (owner chat, subscription) spend window: the owner-day start. The run's envelope and its model calls
   // count toward the task's cap from then, as the loop's own calls do; absent, the cap is the task's whole life.
   since?: Date;

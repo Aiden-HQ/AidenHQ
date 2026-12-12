@@ -2,7 +2,7 @@ import { z } from "zod";
 import { isEngineControl } from "../engine/index.ts";
 import { recordNotice } from "../events/index.ts";
 import { refuse, SandboxId, WriteId } from "../kinds/index.ts";
-import { AgentModels, type ProviderId } from "../models/index.ts";
+import { AgentModels, PROVIDER_IDS, type ProviderId } from "../models/index.ts";
 import { PolicyRefused, scopeOf } from "../policy/index.ts";
 import { fromComputer, sandboxIdOf, suspends, thirdPartyAgent, type AgentRunAsk, type AgentRuns } from "../sandbox/index.ts";
 import type { Store } from "../store/index.ts";
@@ -60,7 +60,7 @@ const HELD = { base: 30_000, max: 5 * 60_000 };
  * through the Codex backend (legacy's codex-openrouter engine), Claude Code on the owner's Claude plan (models-claude's engine
  * `claude`), which calls Anthropic itself on the login its box mounts.
  */
-export const AGENT_PROVIDERS: ReadonlySet<ProviderId> = new Set(["openrouter", "chatgpt", "claude"]);
+export const AGENT_PROVIDERS: ReadonlySet<ProviderId> = new Set(PROVIDER_IDS);
 const agentProvider = (p: ProviderId): p is AgentRunAsk["provider"] => AGENT_PROVIDERS.has(p);
 
 type CodexBodyDeps = ContextDeps &

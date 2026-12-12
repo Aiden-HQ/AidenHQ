@@ -79,7 +79,7 @@ the first unfinished step), in this order:
 2. **Authenticator.** It explains itself in one line ("an app on your phone, like Google Authenticator, that shows a
    6-digit code") and shows the QR code and the manual key.
 3. **Model.** An OpenRouter key (`core/src/board/firstrun.ts` requires one unless it is already stored). The other ways in
-   (`core/src/board/provider-signin.ts`: OpenRouter's OAuth PKCE Connect, the ChatGPT plan's device-code sign-in
+   (`core/src/models/signin.ts`: OpenRouter's OAuth PKCE Connect, the ChatGPT plan's device-code sign-in
    ([chatgpt-codex-backend.md](chatgpt-codex-backend.md)), the Claude plan's login) are offered in Settings after setup, not on this page.
    - **Model ready means a real reply.** Before anything is saved, one small call to the provider's default model proves the
      sign-in. A plan at its limit or an account with no credit says so, with a retry, never a broken chat later.

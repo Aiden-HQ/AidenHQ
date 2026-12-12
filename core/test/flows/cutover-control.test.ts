@@ -6,8 +6,9 @@ import { DatabaseSync } from "node:sqlite";
 import pg from "pg";
 import { accountsLive, askKernel, LEGACY_VAPID, postReport, runStage, serveCutover, signinCheck, stageCopy, type ControlDeps, type ModuleImports } from "../../src/cutover/index.ts";
 import { createSettings, NO_MODULES } from "../../src/settings/index.ts";
-import { connectionStatusPort, providerSignin } from "../../src/board/index.ts";
-import { PROVIDER_CONNECTIONS } from "../../src/models/index.ts";
+import { connectionStatusPort } from "../../src/board/index.ts";
+import { PROVIDER_CONNECTIONS, providerSignin } from "../../src/models/index.ts";
+import { statusWriter } from "../../src/modhost/index.ts";
 import { seedProviders } from "../../src/runtime/index.ts";
 import { AUTH, CONN, dropImportedTemplate, importedWorld, KERNEL, LEGACY_SHA, type Imported } from "../cutover-world.ts";
 
@@ -192,7 +193,7 @@ describe("the cutover's kernel verbs", () => {
     await seedProviders(i.w.core.store, i.w.ws);
     i.vault.put("openrouter_key", "sk-or-carried");
     const settings = createSettings(i.w.core.store, NO_MODULES);
-    const signin = providerSignin({ store: i.w.core.store, credentials: { secret: (n) => i.vault.get(n), saveSecret: (n, v) => i.vault.put(n, v) }, now: () => Date.now(), log: () => undefined, keys: { openrouter: { secret: "openrouter_key", check: async (k) => (k === "sk-or-carried" ? true : { kind: "auth" as const, message: "no" }) } } });
+    const signin = providerSignin({ store: i.w.core.store, report: statusWriter(i.w.core.store), credentials: { secret: (n) => i.vault.get(n), saveSecret: (n, v) => i.vault.put(n, v) }, now: () => Date.now(), log: () => undefined, keys: { openrouter: { secret: "openrouter_key", check: async (k) => (k === "sk-or-carried" ? true : { kind: "auth" as const, message: "no" }) } } });
     const providers = {
       ids: PROVIDER_CONNECTIONS.filter((p) => p === "openrouter"),
       test: async (id: string) => {

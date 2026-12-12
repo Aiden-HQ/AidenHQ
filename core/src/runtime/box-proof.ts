@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { AgentId, TaskId, type WorkspaceId } from "../kinds/index.ts";
-import { AgentModels, ModelError, ROLES, type Models, type ProviderId } from "../models/index.ts";
+import { AgentModels, ModelError, PROVIDER_IDS, ProviderIdSchema, ROLES, type Models, type ProviderId } from "../models/index.ts";
 import type { ReviewTarget } from "../sandbox/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { CANARY, createTask, openIncidents, PROOF_FILER, ProofEvidence, proofCause, rekeyIncident, type IncidentPort, type ProofSpec, type ProofVerdict, type W } from "../work/index.ts";
@@ -188,7 +188,7 @@ export async function carryForward(run: IncidentPort, ws: WorkspaceId, inv: Inve
   return run(ws, async (w) => {
     let moved = 0;
     for (const i of await openIncidents(w, CANARY)) {
-      const m = /^model:(openrouter|chatgpt|claude):responses:(.+)$/.exec(i.cause);
+      const m = new RegExp(`^model:(${PROVIDER_IDS.join("|")}):responses:(.+)$`).exec(i.cause);
       const route = m ? box.get(`${m[1]}:${m[2]}`) : undefined;
       if (!m || !route || reviewed.has(`${m[1]}:${m[2]}`)) continue;
       if (await rekeyIncident(w, CANARY, i.cause, proofCause(route), { harness: route.harness, provider: route.provider, model: route.model })) moved++;
@@ -207,7 +207,7 @@ export async function proveRelease(d: BoxProofDeps, occasion: Exclude<Occasion, 
   return { inventory, proofs };
 }
 
-const BoxFacts = z.object({ harness: z.enum(["codex", "claude"]), provider: z.enum(["openrouter", "chatgpt", "claude"]), model: z.string().min(1) });
+const BoxFacts = z.object({ harness: z.enum(["codex", "claude"]), provider: ProviderIdSchema, model: z.string().min(1) });
 const RECHECK_MS = 60 * 60_000;
 
 /**

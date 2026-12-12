@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { TaskId } from "../kinds/index.ts";
+import { ProviderIdSchema } from "../models/index.ts";
 import { openIncidents, raiseIncident, resolveIncident } from "./incidents.ts";
 import type { W } from "./tasks.ts";
 
@@ -11,7 +12,7 @@ export const PROOF_FILER = CANARY;
 
 export const ProofRoute = z.object({
   harness: z.enum(["codex", "claude"]),
-  provider: z.enum(["openrouter", "chatgpt", "claude"]),
+  provider: ProviderIdSchema,
   model: z.string().min(1),
   effort: z.string(),
   // The pick no longer resolves (why): its proof fails without a run.

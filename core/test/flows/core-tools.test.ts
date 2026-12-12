@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AgentId, AttemptId, TaskId, WorkspaceId } from "../../src/kinds/index.ts";
-import { indexTask, search } from "../../src/board/index.ts";
+import { indexTask, search } from "../../src/search/index.ts";
 import { createOpenRouter, EMBEDDING_MODEL, retryAfterMs } from "../../src/models/index.ts";
 import { loadSkills } from "../../src/modhost/index.ts";
 import { forget, MEMORY_MAX, note, read, rewrite } from "../../src/memory/index.ts";
@@ -520,7 +520,7 @@ test("a side call's rate limit and 503 are retried by its one owner until it ans
 
 test("an upstream's rate limit is read from its status or a stream's failure code, and its Retry-After as a wait", () => {
   const or = createOpenRouter({ secret: { secret: () => "k" } });
-  expect(or.classify(429, JSON.stringify({ error: { message: "slow down" } }))).toEqual({ kind: "transient", message: "slow down" });
+  expect(or.classify(429, JSON.stringify({ error: { message: "slow down" } }))).toMatchObject({ kind: "transient", message: "slow down" });
   expect(or.classify(200, JSON.stringify({ type: "response.failed", response: { error: { code: "rate_limit_exceeded", message: "Rate limit" } } })).kind).toBe("transient");
   expect(or.classify(402, JSON.stringify({ error: { code: 402, message: "This request requires more credits, or fewer max_tokens. You requested up to 64000 tokens, but can only afford 12000" } })).kind).toBe("request");
   expect(or.classify(404, JSON.stringify({ error: { message: "No endpoints found matching your data policy (Zero data retention)." } })).kind).toBe("model_unavailable");
@@ -592,7 +592,7 @@ test("task_search finds a task by the words of a request, open ones unless asked
   // Closed matches that rank ahead of the open one never use up the limit.
   const crowd = await Promise.all([1, 2, 3].map((n) => w!.tx((x) => createTask(x, { title: `invoice invoice invoice cleanup ${n}`, assignee: { user: w!.ownerId }, by: w!.owner, authority: "owner" }))));
   for (const t of crowd) await w.tx((x) => close(x, t, "done", w!.owner));
-  for (const t of [open, done, ...crowd]) await w.tx((x) => indexTask(x.tx, x.ws, t, EMBEDDING_MODEL));
+  for (const t of [open, done, ...crowd]) await w.tx((x) => indexTask(x.tx, x.ws, t));
   w.replyAs(
     intake,
     { events: calls(call("c1", "core__task_search", { query: "invoice reconciliation" })) },

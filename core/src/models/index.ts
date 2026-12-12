@@ -3,10 +3,10 @@ import type { Refusal, WorkspaceId } from "../kinds/index.ts";
 import { releaseUnstarted, stampGeneration, type KeyedBilling, type KeyedStatus } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { MIN_OUTPUT, createPriceCache, type CatalogStore, type PriceCache } from "./prices.ts";
-import { deadlines, judged, ranNothing, retryAfterMs } from "./outcome.ts";
+import { deadlines, judged, ranNothing, refusalStatus, retryAfterMs } from "./outcome.ts";
 import { buildRequest } from "./request.ts";
 import { agentPick, resolveId } from "./roles.ts";
-import { GENERATION, StreamCut, StreamFailure, envelopeId, readStream, refusedInBand } from "./stream.ts";
+import { GENERATION, StreamCut, StreamFailure, envelopeId, readStream } from "./stream.ts";
 import {
   ModelError,
   type AgentModels,
@@ -30,14 +30,16 @@ import {
 export { buildRequest } from "./request.ts";
 export { createOpenRouter, OPENROUTER, OPENROUTER_KEY, OPENROUTER_PICKS, OPENROUTER_WEB_SEARCH_TOKENS, OPENROUTER_WEB_SEARCH_USD, servedBy, ZDR_ROUTING } from "./providers/openrouter.ts";
 export { createChatGPT } from "./providers/chatgpt.ts";
+export { keyCheck, type ProviderSignin } from "./check.ts";
+export { providerSignin } from "./signin.ts";
 export { CLIENT_ID as CHATGPT_CLIENT_ID, TOKENS as CHATGPT_TOKENS, read as readChatgptTokens, tokenSet as chatgptTokenSet, usable as chatgptUsable, TokenSet as ChatgptTokenSet } from "./providers/chatgpt-tokens.ts";
 export { createClaude, CLAUDE_PICKS, kindOf as claudeErrorKind, type BoxProcess } from "./providers/claude.ts";
 export { launcherClaudeBox } from "./providers/claude-box.ts";
 export { activeFromSettings, ModelPicksSetting } from "./live.ts";
 export { MAX_OUTPUT, type CatalogStore } from "./prices.ts";
 export { backoffMs, deadlines, disposition, judged, ranNothing, retryable, retryAfterMs, type Disposition } from "./outcome.ts";
-export { GENERATION, refusedInBand } from "./stream.ts";
-export { AgentModels, ModelError, ModelErrorKind, PROVIDER_CONNECTIONS, ROLES, Turn } from "./types.ts";
+export { GENERATION } from "./stream.ts";
+export { AgentModels, ModelError, ModelErrorKind, PLAN_TERMS, PROVIDER_CONNECTIONS, PROVIDER_IDS, ProviderIdSchema, ROLES, Turn } from "./types.ts";
 export type {
   CallRecord,
   CatalogModel,
@@ -209,7 +211,7 @@ const UNCONNECTED = new Set(["ConnectionRefused", "ECONNREFUSED", "ENOTFOUND", "
 // proves the embedding was never processed; a 5xx or a bare answer may follow work the vendor bills.
 const ErrorAnswer = z.object({ error: z.object({ message: z.string() }) });
 const refusedUnsent = (res: Response, text: string): boolean => {
-  if (res.status < 400 || res.status > 499 || res.status === 408 || GENERATION.test(res.headers.get("x-generation-id") ?? "") || envelopeId(text)) return false;
+  if (!refusalStatus(res.status) || GENERATION.test(res.headers.get("x-generation-id") ?? "") || envelopeId(text)) return false;
   try {
     return ErrorAnswer.safeParse(JSON.parse(text)).success;
   } catch {
@@ -238,11 +240,10 @@ export function createModels(o: ModelsOptions): Models {
     if (m === "cold") throw NO_LIST(p.id);
     return m;
   };
-  const listed = (p: Provider, prices: PriceCache, pick: ModelPick): ModelPick => {
+  const listed = (prices: PriceCache, pick: ModelPick): ModelPick => {
     const m = prices.lookup(pick.model);
     if (m === "unlisted") throw new ModelError("model_unavailable", `the active provider lists no model ${pick.model.slice(0, 120)}`);
     // A list that never loaded cannot tell: the pick stands, and the call that uses it fails loudly with its own reason.
-    void p;
     return pick;
   };
   const costOf = (prices: PriceCache, model: string, t: Tokens): number | undefined => {
@@ -400,7 +401,7 @@ export function createModels(o: ModelsOptions): Models {
         // The vendor refusing in the stream before any output (an upstream's rate limit) ran nothing: it cost nothing, though
         // a generation id was already named. Any other failure keeps its hold for the true-up.
         const c = p.classify(200, e.data);
-        const refused = !e.produced && refusedInBand(e.data);
+        const refused = !e.produced && c.refused === true;
         const ran = e.produced || e.started || named;
         const kind = refused ? c.kind : ran && c.kind === "transient" ? "ambiguous" : c.kind;
         if (refused || (!ran && kind === "transient")) await x.release(rec(kind));
@@ -422,6 +423,10 @@ export function createModels(o: ModelsOptions): Models {
     }
   }
 
+  const generation = async (gen: string): Promise<GenerationRecord | undefined> => {
+    const p = o.providers.find((x) => x.generation);
+    return p?.generation ? p.generation(gen) : undefined;
+  };
   return {
     turn,
     estimateUsd(r, room) {
@@ -469,14 +474,11 @@ export function createModels(o: ModelsOptions): Models {
         throw new ModelError("ambiguous", `the embedding call failed: ${String(e instanceof Error ? e.message : e).slice(0, 300)}`);
       }
     },
-    async generation(gen) {
-      const p = o.providers.find((x) => x.generation);
-      return p?.generation ? p.generation(gen) : undefined;
-    },
+    generation,
     async trueUp(gen) {
       // Generation ids are issued by the one provider that reads them back, whichever is active now.
-      const p = o.providers.find((x) => x.trueUp);
-      return p?.trueUp ? p.trueUp(gen) : undefined;
+      const r = await generation(gen);
+      return r === undefined || r === "absent" ? undefined : r.cost;
     },
     resolve(modelOrRole) {
       const { p, prices, override } = current();
@@ -485,7 +487,7 @@ export function createModels(o: ModelsOptions): Models {
         case "pick":
           return r.pick;
         case "literal":
-          return listed(p, prices, { model: r.model, effort: p.picks().default.effort });
+          return listed(prices, { model: r.model, effort: p.picks().default.effort });
         case "bad_role":
           throw new ModelError("request", `no model role ${r.role.slice(0, 60)}`);
         default: {
@@ -500,7 +502,7 @@ export function createModels(o: ModelsOptions): Models {
     resolveAgent(models, role) {
       const { p, prices, override } = current();
       const a = agentPick(models, role, { provider: p.id, picks: p.picks(), override });
-      return a.own ? listed(p, prices, a.pick) : a.pick;
+      return a.own ? listed(prices, a.pick) : a.pick;
     },
     async hydrate() {
       await Promise.all([...caches.values()].map((c) => c.hydrate()));

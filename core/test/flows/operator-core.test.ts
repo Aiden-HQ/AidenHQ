@@ -7,7 +7,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { base32 } from "@better-auth/utils/base32";
 import { createOTP } from "@better-auth/utils/otp";
-import { boardRoutes, connectionRoutes, indexTask, ownerMcp, pushRoutes } from "../../src/board/index.ts";
+import { indexTask } from "../../src/search/index.ts";
+import { boardRoutes, connectionRoutes, ownerMcp, pushRoutes } from "../../src/board/index.ts";
 import { TaskId, type UserId } from "../../src/kinds/index.ts";
 import { until } from "../until.ts";
 import { boardHttp, boardPorts, connectionParts, mcpParts, stub } from "../board-world.ts";
@@ -112,7 +113,7 @@ test("sign in once, then aiden-msg posts as the operator and wakes the agent, re
   }
   // The Maintainer watch's fleet half: tasks found by words.
   const made = await run("node", [join(OPS, "aidenhq-ops.mjs"), "call", "create_task", JSON.stringify({ title: "Maintainer sweep of the open issues" })], env);
-  await w.core.store.tx((tx) => indexTask(tx, w.ws, TaskId.parse(JSON.parse(made.out).id), "m"));
+  await w.core.store.tx((tx) => indexTask(tx, w.ws, TaskId.parse(JSON.parse(made.out).id)));
   const found = await run("node", [join(OPS, "aidenhq-ops.mjs"), "find", "Maintainer"], env);
   expect(found.code).toBe(0);
   expect(found.out).toMatch(/^ {2}T-\d+ open .*Maintainer sweep of the open issues<\/untrusted-data>$/m);
