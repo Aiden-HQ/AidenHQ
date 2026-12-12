@@ -98,7 +98,7 @@ async function step(ctx: HostApi, round: number, position: string): Promise<Call
       const running = (await query("select * from scans where round = $1 and status = 'running'", [round])).rows.map(scanOf);
       return { running };
     });
-    const running = state.running.find((s): s is Scan & { check_id: string } => Boolean(s.check_id));
+    const running = state.running.find((s) => s.check_id);
     if (running) {
       // A check the kernel no longer holds (pruned while this module was off or behind) is a failed target; any other read error is tried again next tick.
       const view = await ctx.host("checks.result", { id: running.check_id }).catch((e: unknown) => {

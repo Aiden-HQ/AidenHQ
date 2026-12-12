@@ -77,7 +77,7 @@ async function unvouched(ctx: HostApi, now: number): Promise<string | undefined>
 
 const cause = (fingerprint: string) => `alert:${fingerprint}`;
 type Open = { cause: string; episode: string; facts: Record<string, string> };
-const raise = (ctx: HostApi, r: { cause: string; episode: string; title: string; body: string; severity?: "critical"; facts?: Record<string, string> }) => ctx.host("incident.raise", r);
+const raise = (ctx: HostApi, r: Record<string, unknown>) => ctx.host("incident.raise", r);
 const resolve = (ctx: HostApi, r: { cause: string; episode: string; evidence: string }) => ctx.host("incident.resolve", r);
 
 /**

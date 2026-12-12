@@ -25,13 +25,13 @@ export type HostApi = {
   tools: { call(connection: string, tool: string, args: unknown): Promise<unknown> };
   // One of the module's own declared services (its `services:`), by name; only its own module reaches it.
   services: { call(service: string, req: ServiceRequest): Promise<HttpResponse> };
-  // A host function a later phase registered (and the module declared). A listed one (`HostFns`) takes its typed arguments and
-  // answers its parsed result; any other name stays `(string, unknown)`.
+  // A host function a later phase registered (and the module declared). A listed one (`HostFns`) called with its arguments answers
+  // its parsed result, typed; every other call stays `(string, unknown)`, as before.
   host: HostFnCall;
 };
 type HostFnCall = {
   <K extends keyof HostFns>(fn: K, args: z.input<HostFns[K]["args"]>): Promise<z.output<HostFns[K]["result"]>>;
-  <F extends string>(fn: F extends keyof HostFns ? never : F, args: unknown): Promise<unknown>;
+  (fn: string, args: unknown): Promise<unknown>;
 };
 
 export type HttpRequest = {

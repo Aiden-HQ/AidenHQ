@@ -83,8 +83,7 @@ const PROBE_MS = 30 * 60_000;
 async function probe(ctx: HostApi, tx: Tx, run: string): Promise<void> {
   const r = (await tx.query("select check_id, started_at < now() - interval '30 minutes' as old from runs where id = $1", [run])).rows[0];
   if (typeof r?.check_id !== "string" || r.old !== true) return;
-  const id = r.check_id;
-  const view = await passRead(ctx, "probing a review", () => ctx.host("checks.result", { id }));
+  const view = await passRead(ctx, "probing a review", () => ctx.host("checks.result", { id: r.check_id }));
   if (isMap(view) && view.state === "exited") await tx.query("insert into finished (check_id) values ($1) on conflict do nothing", [r.check_id]);
 }
 
