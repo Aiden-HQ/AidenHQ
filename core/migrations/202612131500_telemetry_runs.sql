@@ -30,7 +30,12 @@ from core.workspaces w
 cross join lateral (values
   ('onboarded', w.onboarded_at),
   ('first_model', (select min(s.at) from core.spend s where s.workspace_id = w.id and s.outcome = 'ok')),
-  ('first_connection', (select min(c.connected_at) from core.connections c where c.workspace_id = w.id and c.transport->>'kind' <> 'kernel')),
+  -- A connection forgotten since keeps no `connected_at`; the log still holds its connect (the model providers' own are the
+  -- kernel's, `PROVIDER_IDS`).
+  ('first_connection', least(
+    (select min(c.connected_at) from core.connections c where c.workspace_id = w.id and c.transport->>'kind' <> 'kernel'),
+    (select min(l.at) from events.log l where l.workspace_id = w.id and l.kind = 'connection.status' and l.source = 'connections'
+       and l.body->>'status' = 'connected' and l.body->>'connection' <> all(array['openrouter', 'chatgpt', 'claude'])))),
   ('first_run', (select min(a.ended_at) from core.attempts a where a.workspace_id = w.id and a.state = 'done'))
 ) as m(name, at)
 where m.at is not null;

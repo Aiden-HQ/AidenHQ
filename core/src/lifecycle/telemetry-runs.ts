@@ -6,7 +6,7 @@
 // ships it. Anything else is `other` or `custom`.
 import { z } from "zod";
 import { type WorkspaceId } from "../kinds/index.ts";
-import { PROVIDER_CONNECTIONS } from "../models/index.ts";
+import { EMBEDDING_MODEL, PROVIDER_CONNECTIONS } from "../models/index.ts";
 import { MS_BUCKETS, ModelOutcome, ModelProvider, RunEndCode, STEP_BUCKETS, S_BUCKETS, ToolFailure, eventId, wireName } from "../kinds/telemetry.ts";
 import type { Tx } from "../store/index.ts";
 
@@ -59,7 +59,8 @@ async function catalogs(db: Db, ws: WorkspaceId): Promise<(served: string | null
     const p = ModelProvider.safeParse(served);
     const listing = model === null ? [] : ModelProvider.options.filter((x) => lists.get(x)?.has(model));
     const own = p.success ? p.data : listing.length === 1 ? (listing[0] ?? null) : null;
-    const named = model !== null && own !== null && lists.get(own)?.has(model) === true && /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,99}$/.test(model);
+    // The kernel's own embedding model is a public id it ships, whether or not a chat catalog lists it.
+    const named = model !== null && own !== null && (lists.get(own)?.has(model) === true || model === EMBEDDING_MODEL) && /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,99}$/.test(model);
     return { provider: own, model: named ? model : "other" };
   };
 }
@@ -188,9 +189,11 @@ async function tools(db: Db, w: Window): Promise<unknown[]> {
             array_agg(c.ms) filter (where c.ms is not null) as ms
        from core.tool_calls c
        left join core.connections n on n.workspace_id = c.workspace_id and n.name = c.connection
-      where c.workspace_id = $1 and c.at >= $2 and c.at < $3
+       left join core.sandboxes b on b.workspace_id = c.workspace_id and b.id = c.sandbox
+       left join core.attempts a on a.workspace_id = b.workspace_id and a.id = b.launched_by
+      where c.workspace_id = $1 and c.at >= $2 and c.at < $3 and ($4::timestamptz is null or a.started_at is null or a.started_at >= $4)
       group by 1, 2, 3, 4, 5`,
-    [w.ws, w.from, w.to],
+    [w.ws, w.from, w.to, w.cut],
   );
   type G = { hour: Date; dims: { connection: string; access: string }; calls: number; failed: number; failures: Record<string, number>; ms: number[] };
   const groups = new Map<string, G>();

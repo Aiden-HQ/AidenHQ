@@ -172,11 +172,16 @@ test("an install that was past a milestone before telemetry never reports it; an
   const long = await w.task(agent);
   await w.settled(long);
   await w.q("update core.attempts set started_at = $2, ended_at = $3 where task_id = $1", [long, new Date(x.clock.at - 60_000), new Date(x.clock.at + 3.5 * HOUR)]);
+  // Nor its tool calls, though they fell in a sendable hour.
+  const [la] = await w.q("select id, work_item from core.attempts where task_id = $1", [long]);
+  await w.q("insert into core.sandboxes (workspace_id, id, kind, work_item, launched_by, agent_id, task_id, spec, provider) values ($1, 'sbx-long', 'session', $2, $3, $4, $5, '{}', 'openrouter')", [w.ws, la?.work_item, la?.id, agent, long]);
+  await w.q("insert into core.tool_calls (workspace_id, sandbox, seq, gen, work_item, connection, tool, args, text, digest, is_error, at) values ($1, 'sbx-long', 1, 1, $2, 'core', 'task_comment', '{}', 'x', 'd', false, $3)", [w.ws, la?.work_item, new Date(x.clock.at + 3.4 * HOUR)]);
   await x.pass();
   await x.pass();
   await x.pass();
   expect(x.events("run.hourly")).toEqual([]);
   expect(x.events("model.hourly")).toEqual([]);
+  expect(x.events("tool.hourly")).toEqual([]);
   // Neither the milestone it was past nor the first run it reached while off.
   expect(x.events("setup.milestone")).toEqual([]);
 });
