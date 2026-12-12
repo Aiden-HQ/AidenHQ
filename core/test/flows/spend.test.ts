@@ -1,6 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
 import { z } from "zod";
-import { costLedger } from "../../src/board/index.ts";
 import { AttemptId, type WorkspaceId } from "../../src/kinds/index.ts";
 import {
   PolicyRefused,
@@ -29,6 +28,7 @@ import {
 import { openStore, type Store } from "../../src/store/index.ts";
 import { resumeCapped } from "../../src/work/index.ts";
 import { attemptDb, modelAttempt } from "../attempt-world.ts";
+import { boardWorld } from "../board-world.ts";
 import { world, type World } from "../fixture.ts";
 import { sharedWorld } from "../shared-world.ts";
 
@@ -321,6 +321,7 @@ test("the install's day and the board's spend count what a task's cap counts", a
 // The open tasks' ranking cuts a standing task's window at the owner's local midnight, hand-written for days whose
 // midnight is skipped (Santiago, 2026-09-06: 24:00 became 01:00) or repeated (Azores, 2026-10-25: 00:00-00:59 twice).
 // A row's cost is its own power of two cents, so the sum names which rows counted.
+const Ledger = z.object({ series: z.array(z.object({ t: z.string(), usd: z.number() })), overview: z.object({ today: z.object({ usd: z.number() }) }) });
 const ZONES: { zone: string; now: string; rows: [string, number][]; today: number; days: Record<string, number>; task?: number }[] = [
   {
     zone: "America/Santiago",
@@ -362,9 +363,21 @@ for (const z of ZONES) {
     await x.db.owner.pool.query("update core.tasks set chat_agent = assignee_agent_id");
     for (const [i, [at, usd]] of z.rows.entries()) await settledRow(x, `edge-${i}`, usd, { at });
     expect(await x.db.store.tx((tx) => openTaskSpend(tx, x.ws, { now, timezone: z.zone, limit: 10 }))).toEqual([{ task: x.task, spent: expect.closeTo(z.task ?? z.today, 9) }]);
-    const ledger = await x.db.store.tx((tx) => costLedger(tx, x.ws, { from: new Date(now.getTime() - 5 * 86_400_000), to: now, bucket: "day", now, limits: undefined, tz: z.zone }));
-    expect(Object.fromEntries(ledger.series.map((s) => [s.t, s.usd]))).toEqual(Object.fromEntries(Object.entries(z.days).map(([d, usd]) => [d, expect.closeTo(usd, 9)])));
-    expect(ledger.overview.today.usd).toBeCloseTo(z.today, 9);
+    // The Costs page reads the same rows through the Board, cutting its days at the owner's timezone.
+    const b = await boardWorld();
+    try {
+      b.clock.frozenAt = now.getTime();
+      expect((await b.call("POST", "/api/settings", { input: { changes: [{ subject: { kind: "setting", key: "timezone" }, value: z.zone, base: 0 }] } })).status).toBe(200);
+      for (const [i, [at, usd]] of z.rows.entries())
+        await b.db.owner.pool.query("insert into core.spend (workspace_id, effect_key, step, try, status, reserved_usd, cost_usd, at) values ($1, $2, $2, 1, 'settled', $3, $3, $4::timestamptz)", [b.ws, `edge-${i}`, usd, at]);
+      const res = await b.call("GET", "/api/costs", { input: { from: new Date(now.getTime() - 5 * 86_400_000).toISOString(), to: now.toISOString(), bucket: "day" } });
+      expect(res.status).toBe(200);
+      const ledger = Ledger.parse(res.body);
+      expect(Object.fromEntries(ledger.series.map((s) => [s.t, s.usd]))).toEqual(Object.fromEntries(Object.entries(z.days).map(([d, usd]) => [d, expect.closeTo(usd, 9)])));
+      expect(ledger.overview.today.usd).toBeCloseTo(z.today, 9);
+    } finally {
+      await b.close();
+    }
   });
 }
 

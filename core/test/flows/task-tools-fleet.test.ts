@@ -1,11 +1,12 @@
 import { afterEach, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { z } from "zod";
-import { setupGuide } from "../../src/board/index.ts";
+import { boardPart } from "../../src/board/index.ts";
 import { TaskId } from "../../src/kinds/index.ts";
 import { close, comment, createTask } from "../../src/work/index.ts";
 import { external } from "../fixture.ts";
+import { hostWorld, type HostWorld } from "../modhost-world.ts";
 import { answer, loopWorld, type LoopWorld } from "../loop-world.ts";
 import type { SetupGuidePort } from "../../src/loop/index.ts";
 import { sharedWorld } from "../shared-world.ts";
@@ -17,6 +18,7 @@ import { call, run, ownerTask, agentTask, numberOf, grantCore } from "./task-too
 let w: LoopWorld | undefined;
 
 let own: LoopWorld | undefined;
+let guideHost: HostWorld | undefined;
 
 // A run still waiting when its test ends is cancelled: it would wake into the next test's tables.
 const settle = async (l: LoopWorld) => {
@@ -31,6 +33,8 @@ afterEach(async () => {
   await own?.close();
   own = undefined;
   w = undefined;
+  await guideHost?.close();
+  guideHost = undefined;
 });
 
 test("task_merge refuses an owner task a coding agent still works under, whatever its module", async () => {
@@ -262,12 +266,20 @@ test("Open Loops' sweep: it joins the owner's task, drafts on its part, hands th
 }, 30_000);
 
 test("fleet_catalog reads a module's setup for chat: its ways first, one way's steps with the redirect filled and no step markers, and nothing for an unknown module", async () => {
-  const Flows = z.object({ setup_flows: z.array(z.object({ id: z.string(), label: z.string(), steps: z.array(z.object({ id: z.string(), kind: z.enum(["paste", "choose", "action", "wait"]), title: z.string().optional(), text: z.string().optional(), secret: z.string().optional() }).loose()) })) }).loose();
-  const manifestOf = (module: string) => Flows.parse(Bun.YAML.parse(readFileSync(join(import.meta.dir, "../../modules", module, "manifest.yaml"), "utf8")));
-  const manifest = manifestOf("google");
-  const slack = manifestOf("slack");
-  const guide: SetupGuidePort = (module) =>
-    setupGuide({ flows: (m) => (m === "google" ? manifest.setup_flows : m === "slack" ? slack.setup_flows : undefined), connection: () => "google_workspace", status: async () => ({ signin: { via: "callback", redirect: "https://board.example.test/google/callback" } }) }, module, "board.example.test");
+  // The real google and slack setup flows and sign-ins, on stripped-down modules (no worker) loaded by a real host; the guide is the one the kernel hands the chat over them.
+  const official = mkdtempSync(join(tmpdir(), "ahq-setup-"));
+  for (const m of ["google", "slack"]) {
+    const full = Bun.YAML.parse(readFileSync(join(import.meta.dir, "../../modules", m, "manifest.yaml"), "utf8")) as Record<string, unknown>;
+    const keep: Record<string, unknown> = Object.fromEntries(["protocol", "version", "core", "name", "title", "description", "settings", "signins", "setup_flows"].flatMap((k) => (k in full ? [[k, full[k]]] : [])));
+    // The pairing steps name connections the stripped module does not carry; Google's OAuth connection is kept, for the sign-in's redirect.
+    keep.setup_flows = (full.setup_flows as { steps: Record<string, unknown>[] }[]).map((f) => ({ ...f, steps: f.steps.filter((x) => !("pairs" in x) && !("pending_on" in x)) }));
+    const signin = (full.signins as { connection: string }[] | undefined)?.[0]?.connection;
+    const conn = signin ? (full.connections as Record<string, { transport: { auth?: { oauth?: unknown } } }>)[signin] : undefined;
+    mkdirSync(join(official, m));
+    writeFileSync(join(official, m, "manifest.yaml"), Bun.YAML.stringify({ ...keep, ...(signin && m === "google" && conn?.transport.auth?.oauth ? { connections: { [signin]: conn } } : {}) }, null, 1));
+  }
+  const h = (guideHost = await hostWorld({ dirs: { official }, board: "https://board.example.test" }));
+  const guide: SetupGuidePort = boardPart.setupGuide(h.host, "https://board.example.test", "https://board.example.test");
   w = await alone({ setupGuide: guide });
   const l = w;
   const aiden = await l.agent("chief-of-staff");

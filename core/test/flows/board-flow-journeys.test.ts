@@ -3,17 +3,16 @@ import { readFileSync } from "node:fs";
 import { Journeys } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import { append } from "../../src/events/index.ts";
-import type { Registry } from "../../src/modhost/index.ts";
-import { boardWorld, type BoardWorld } from "../board-world.ts";
+import { boardModulesWorld } from "../board-world.ts";
 
-let w: BoardWorld | undefined;
+let w: Awaited<ReturnType<typeof boardModulesWorld>> | undefined;
 afterEach(async () => {
   await w?.close();
   w = undefined;
 });
 
 // The journeys the shipped GitHub and code review manifests declare, read from the files: the test fails when a declaration stops reading.
-const declared = (module: string) => z.object({ journeys: Journeys, connections: z.record(z.string(), z.unknown()).optional() }).parse(Bun.YAML.parse(readFileSync(new URL(`../../modules/${module}/manifest.yaml`, import.meta.url), "utf8")));
+const declared = (module: string) => z.object({ journeys: Journeys }).parse(Bun.YAML.parse(readFileSync(new URL(`../../modules/${module}/manifest.yaml`, import.meta.url), "utf8"))).journeys;
 const Flow = z.object({
   lifecycles: z.array(
     z.object({
@@ -38,11 +37,8 @@ const Flow = z.object({
 });
 
 test("a pull request's journey shows its steps, rounds, waits and author; checks and queue groups pair by id, from the feed's events and the kernel's check events", async () => {
-  const mods = new Map(["github"].map((name) => [name, { name, tier: "official", dir: "/nonexistent", digest: "d", manifest: declared(name), graphql: new Map() }]));
-  let reg: Registry | undefined;
-  w = await boardWorld({ ports: { modules: { registry: () => reg, catalogue: () => [] } } });
+  w = await boardModulesWorld({ github: { manifest: Bun.YAML.stringify({ protocol: 2, version: "1.0.0", core: "^2.0.0", name: "github", title: "GitHub", description: "The journeys the shipped GitHub module declares.", journeys: declared("github") }) } });
   const x = w;
-  reg = { ws: x.ws, modules: mods as unknown as Registry["modules"], refused: new Map(), attests: () => false, connection: () => undefined, resolve: () => undefined, channels: () => [], holder: () => undefined };
   const now = Date.now();
   const ev = (source: string, sourceId: string, kind: string, minutesAgo: number, body: object) => x.tx((t) => append(t.tx, x.ws, { source, sourceId, kind, actor: { kind: "system" }, body: { account: "", resource: "acme/api", ...body }, at: new Date(now - minutesAgo * 60_000) }));
   // PR 8 (a bot's) opens first, so the merge group below names it (the log is read in the order it was written).

@@ -4,16 +4,20 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { UserId } from "../../src/kinds/index.ts";
 import { todayPort } from "../../src/board/index.ts";
+import { boardModulesWorld } from "../board-world.ts";
 import { hostWorld, type HostWorld } from "../modhost-world.ts";
+import { until } from "../until.ts";
 
 // Home's Today card: the module that declares `board.reads` `calendar_today` (google does) supplies the owner's day through the board's own
 // pass, never on a request; an open task whose words name an event is its prep; a failed read keeps the last answer beside its error; the
 // answer is read again after five minutes, when its day has ended and when the connection is not the one it was read from.
 
 let h: HostWorld | undefined;
+const boards: { close(): Promise<void> }[] = [];
 afterEach(async () => {
   await h?.close();
   h = undefined;
+  for (const b of boards.splice(0)) await b.close();
 });
 
 const MANIFEST = `protocol: 2
@@ -126,4 +130,33 @@ test("a calendar that answers after the board gave up replaces the error with it
   const got = await port.today(x.ws, user);
   expect(got?.read.error).toBeNull();
   expect(got?.today?.events).toHaveLength(2);
+}, 60_000);
+
+// The same card through the running Board: the pass that starts with it reads the calendar once, and Home only reads the slot.
+test("Home shows the day the board's own pass read, with an open task naming an event as its prep, and requests never call the module", async () => {
+  const w = await boardModulesWorld({ agenda: { manifest: MANIFEST, worker: WORKER } });
+  boards.push(w);
+  const agent = await w.agent("prepper");
+  await w.task(agent, { title: "Prep for the standup", body: "Meeting evt1: read the notes." });
+  const home = async () => (await w.call("GET", "/api/home")).body as { today?: { timezone: string; events: unknown[] }; todayRead?: { at: string | null; error: string | null } };
+  const got = await until("the pass read the calendar", async () => ((await home()).today ? await home() : undefined));
+  expect(got.today).toEqual({
+    timezone: "Asia/Dubai",
+    events: [
+      { id: "evt1", start: "2026-12-06T13:00:00+04:00", title: "Standup", all_day: false, url: "https://meet.google.com/x", prep: expect.stringMatching(/^T-\d+$/) },
+      { id: "evt2", start: "2026-12-06", title: "Offsite", all_day: true },
+    ],
+  });
+  expect(got.todayRead).toEqual({ at: expect.any(String), error: null });
+  // Requests read the slot: the module's second call is the one that fails, and none of these made it.
+  for (let i = 0; i < 3; i++) expect((await home()).todayRead?.error).toBeNull();
+}, 60_000);
+
+test("a calendar that fails with nothing read yet shows its error and no day", async () => {
+  const w = await boardModulesWorld({ agenda: { manifest: MANIFEST, worker: WORKER.replace("calls++;", "calls++; throw new Error('calendar down');") } });
+  boards.push(w);
+  const home = async () => (await w.call("GET", "/api/home")).body as { today?: unknown; todayRead?: { at: string | null; error: string | null } };
+  const got = await until("the pass failed", async () => ((await home()).todayRead?.error ? await home() : undefined));
+  expect(got.todayRead?.error).toContain("calendar down");
+  expect(got.today).toBeUndefined();
 }, 60_000);

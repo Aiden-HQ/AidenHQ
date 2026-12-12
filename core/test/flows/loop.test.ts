@@ -1,7 +1,6 @@
 import { expect, test } from "bun:test";
 import { SandboxId, TaskId } from "../../src/kinds/index.ts";
 import { OPENROUTER_PICKS } from "../fake-openrouter.ts";
-import { AgentPage, boardRoutes, isRaw } from "../../src/board/index.ts";
 import { sandboxCaller } from "../../src/sandbox/index.ts";
 import { assign, comment, createTask, resumeWait } from "../../src/work/index.ts";
 import { channelChat } from "../chat-fixture.ts";
@@ -10,7 +9,7 @@ import { raiseNoComputers } from "../../src/loop/index.ts";
 import { sharedWorld } from "../shared-world.ts";
 import { until } from "../until.ts";
 import type { Executor, ToolResult } from "../../src/writes/index.ts";
-import { boardPorts } from "../board-world.ts";
+import { boardWorld } from "../board-world.ts";
 
 // An agent's run (a Codex turn in its computer, ADR 0024) as the work a run does: its tools through the kernel's MCP, what it
 // posts, who it tells, and what the task's own settings decide. Each box is scripted (loop-world.ts): its calls are made through
@@ -271,10 +270,11 @@ test("a routine run that found nothing is left out of the agent's Activity; a ru
   await run("quiet", true);
   await run("told the owner", true, calls(fnCall("n", "core__notify", '{"kind":"alert","text":"Prod is down."}'), fnCall("f", "core__task_close", '{"status":"done"}')));
   await run("not a routine", false);
-  const work = { engine: x.core.engine, now: () => new Date(), attests: () => false };
-  const route = boardRoutes({ store: x.core.store, settings: x.core.settings, writes: x.core.writes, work, ports: boardPorts(x.core, work) }).find((r) => !isRaw(r) && r.method === "GET" && r.path === "/api/agents/:key");
-  if (!route || isRaw(route)) throw new Error("no agent page route");
-  const page = AgentPage.parse(JSON.parse(JSON.stringify(await route.handle({ ws: x.ws, user: x.ownerId, via: "board", input: {}, params: { key: "scout" }, req: new Request("http://board.test/") }))));
+  // The Board, started on the same database as the one the agent page reads from.
+  const board = await boardWorld({ restart: { db: x.db, ws: x.ws, ownerId: x.ownerId } });
+  const res = await board.call("GET", "/api/agents/:key", { params: { key: "scout" } }).finally(() => board.stop());
+  expect(res.status).toBe(200);
+  const page = res.body as { runs: { task: { title: string }; state: string; durationMs: number | null; usd: number }[] };
   const shown = [...new Set(page.runs.map((r) => r.task.title))].sort();
   expect(shown).toEqual(["not a routine", "told the owner"]);
   expect(page.runs.every((r) => r.state === "done" && r.durationMs !== null && r.usd >= 0)).toBe(true);
