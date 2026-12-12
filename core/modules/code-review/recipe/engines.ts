@@ -192,7 +192,7 @@ async function codex({ model, effort, root, base, head, minutes, scratch }: Engi
 /** `path:line — severity — text` (the skill's line at low effort; the dashes may be any dash). */
 const LINE = /^\s*(?:[-*]\s+|\d+\.\s+)?`?([^\s`:][^`:]*?):(\d+)(?:-\d+)?`?\s+[—–-]+\s+(important|pre_existing|nit)\s+[—–-]+\s+(.+)$/i;
 /** A line that starts like a finding (`path:line`): one LINE can't read makes the answer unreadable, never a shorter list. */
-const LOCATED = /^\s*(?:[-*]\s+|\d+\.\s+)?`?[^\s`:][^`:\s]*:\d+/;
+const LOCATED = /^\s*(?:[-*]\s+|\d+\.\s+)?`?[^\s`:][^`:]*?:\d+/;
 const titleOf = (text: string) => (/^(.+?[.!?])(\s|$)/.exec(text)?.[1] ?? text).slice(0, 120);
 
 /** The /code-review skill's own answer as our findings, or undefined when it isn't one of its output shapes. */
