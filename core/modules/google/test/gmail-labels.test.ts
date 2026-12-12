@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { CursorInvalid } from "@aidenhq/core-sdk";
 import { sourceWorld, type SourceWorld } from "../../../test/fixtures/source-world.ts";
 import { until } from "../../../test/until.ts";
 import { parseAddresses } from "../src/mail-map.ts";
@@ -228,5 +229,14 @@ test("mail restored from the trash is a new arrival with its own id", async () =
     await poll(s);
     const ids = (await log(s)).filter((e) => e.kind === "message").map((e) => e.id);
     expect(ids).toEqual([`${MAIL}:r1`, expect.stringMatching(new RegExp(`^${MAIL}:r1:restored:\\d+$`))]);
+  });
+}, 60_000);
+
+test("a page token Gmail rejects (400 Invalid Value) is a dead cursor, not a failed read", async () => {
+  const gm = new FakeGmail();
+  gm.badPage = "stale";
+  await mailbox(gm, async (s) => {
+    const walk = s.impl.fetch({ account: "acct", scope: "mail" }, { since: "2030-05-01T00:00:00Z", until: "2030-07-01T00:00:00Z", page: "m|stale" }, "history", { email: MAIL }, s.ctx);
+    await expect(walk).rejects.toBeInstanceOf(CursorInvalid);
   });
 }, 60_000);

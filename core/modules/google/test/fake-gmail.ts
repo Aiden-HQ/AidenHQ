@@ -51,6 +51,8 @@ export class FakeGmail {
   quietly(fn: () => void) {
     fn();
   }
+  /** A page token Gmail no longer accepts: a list call that sends it is answered 400 as Gmail does. */
+  badPage: string | undefined;
   expire() {
     // Every id before the mailbox's current one is gone; the current one (what a fresh profile read names) still serves.
     this.oldest = this.head;
@@ -87,6 +89,7 @@ export class FakeGmail {
       const m = this.msgs.get(decodeURIComponent(one[1]!));
       return m ? this.json(200, this.message(m)) : this.json(404, { error: { code: 404, message: "Not Found" } });
     }
+    if ((p === "/messages" || p === "/threads") && this.badPage !== undefined && u.searchParams.get("pageToken") === this.badPage) return this.json(400, { error: { code: 400, message: "Invalid Value", errors: [{ reason: "invalid" }] } });
     if (p === "/messages") {
       const after = Number(/after:(\d+)/.exec(u.searchParams.get("q") ?? "")?.[1] ?? 0) * 1000;
       const all = [...this.msgs.values()].filter((m) => m.at >= after).sort((a, b) => b.at - a.at);

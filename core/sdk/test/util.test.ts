@@ -77,6 +77,16 @@ test("readTool turns a rate-limit failure that names its reset into a RetryAt, a
   expect(retryAtOf(await readTool(failing("not found"), "github", "pr_state", {}).catch((e: unknown) => e))).toBeUndefined();
 });
 
+test("readTool prefers a failed answer's structured retryAt to its words, and ignores one already past", async () => {
+  const { readTool, retryAtOf } = await import("../src/source-module.ts");
+  const at = Date.now() + 60_000;
+  const failing = (extra: object, error = "pr_state: the vendor budget is used up") => ({ tools: { call: async () => ({ kind: "failed" as const, error, ...extra }) } }) as never;
+  const limited = await readTool(failing({ retryAt: at }), "github", "pr_state", {}).catch((e: unknown) => e);
+  expect(retryAtOf(limited)).toBe(at);
+  expect((limited as Error).message).toContain("pr_state failed: pr_state: the vendor budget");
+  expect(retryAtOf(await readTool(failing({ retryAt: Date.now() - 1_000 }), "github", "pr_state", {}).catch((e: unknown) => e))).toBeUndefined();
+});
+
 test("an unauthorized tool answer is NeedsAuthorization, and sourceOps answers it from start and fetch as needsAuthorization", async () => {
   const ctx = { tools: { call: async () => ({ kind: "failed", error: "github has no credential for acct", unauthorized: true }) } } as never;
   const err = await readTool(ctx, "github", "t", {}).catch((e: unknown) => e);

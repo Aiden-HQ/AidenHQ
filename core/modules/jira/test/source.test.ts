@@ -122,3 +122,26 @@ test("an issue whose changelog failed is read again by the next pass", () => {
     },
   );
 }, 120_000);
+
+test("a rejected nextPageToken restarts the walk with no gap or duplicate", () => {
+  let rejected = false;
+  return withWorld(
+    suite,
+    async (w, v) => {
+      v.fill(120);
+      await w.connect();
+      await w.settle();
+      expect(rejected).toBe(true);
+      expect((await w.rows("issue")).length).toBe(120);
+    },
+    {
+      wrap: (vendor) => (tool, args) => {
+        if (tool === "searchJiraIssuesUsingJql" && args.nextPageToken !== undefined && !rejected) {
+          rejected = true;
+          throw new Error("The nextPageToken is invalid or has expired");
+        }
+        return vendor(tool, args);
+      },
+    },
+  );
+}, 120_000);

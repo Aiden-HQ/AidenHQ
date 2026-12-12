@@ -4,7 +4,7 @@
 // (the queue of issues whose changelog was not read at their current `updated`), `user_emails`, `reconcile` (weekly: issues Jira no longer
 // returns), `confluence`, and one-time `history:<project>` walks. No LLM: ingest is code. Confluence page summaries are not ingest; their
 // columns are declared and left to the summaries routine.
-import { callNow, capText, readOwn, readSetting, readTool, USERS, z, HOUR_MS, DAY_MS, type FetchFrom, type HostApi, type Item, type Json, type Page, type Row, type ScopeDecl, type SourceDecl, type SourceImpl, type Table } from "@aidenhq/core-sdk";
+import { callNow, capText, CursorInvalid, readOwn, readSetting, readTool, USERS, z, HOUR_MS, DAY_MS, type FetchFrom, type HostApi, type Item, type Json, type Page, type Row, type ScopeDecl, type SourceDecl, type SourceImpl, type Table } from "@aidenhq/core-sdk";
 import { ChangelogPage, changeRows, confluencePage, fieldsFor, iso, siteCloudId, fieldsKey, issueRow, learnFields, listOf, MINUTE, pageRow, peopleOf, searchKeys, searchPage, toolData, type FieldIds, type Issue } from "./map.ts";
 
 const CONNECTION = "jira";
@@ -166,6 +166,8 @@ async function discoverFields(ctx: HostApi, state: Record<string, Json>, nowMs: 
 
 const Packed = z.object({ t: z.string().optional(), m: z.number() });
 const pack = (t: string | undefined, m: number) => JSON.stringify({ ...(t === undefined ? {} : { t }), m });
+// What Jira says of a `nextPageToken` it no longer accepts (invalid, expired or malformed).
+const TOKEN_REFUSED = /(invalid|expired|unknown|malformed)[^.]{0,40}(next ?page ?token|page ?token)|(next ?page ?token|page ?token)[^.]{0,40}(invalid|expired|malformed)/i;
 const unpack = (page: string | undefined) => (page === undefined ? undefined : Packed.parse(JSON.parse(page)));
 
 type JiraOptions = { now?: () => Date; paceMs?: number };
@@ -206,7 +208,15 @@ export function jira(o: JiraOptions = {}): SourceImpl {
     const site = await siteOf(ctx);
     const { ids, set } = await discoverFields(ctx, state, now().getTime());
     const w = windowOf(from, o.extra);
-    const p = searchPage(await call(ctx, "searchJiraIssuesUsingJql", { jql: `${o.jqlPrefix}updated >= -${w.minutes}m ORDER BY updated ASC`, fields: fieldsFor(ids), maxResults: PAGE, view: "full", ...(w.token ? { nextPageToken: w.token } : {}) }));
+    let raw: unknown;
+    try {
+      raw = await call(ctx, "searchJiraIssuesUsingJql", { jql: `${o.jqlPrefix}updated >= -${w.minutes}m ORDER BY updated ASC`, fields: fieldsFor(ids), maxResults: PAGE, view: "full", ...(w.token ? { nextPageToken: w.token } : {}) });
+    } catch (err) {
+      // A nextPageToken Jira no longer accepts is a dead page token: the walk restarts from its checkpoint.
+      if (w.token && err instanceof Error && TOKEN_REFUSED.test(err.message)) throw new CursorInvalid(`Jira no longer accepts the nextPageToken: ${err.message.slice(0, 200)}`);
+      throw err;
+    }
+    const p = searchPage(raw);
     // A history walk stops at its window's end: the live feed owns everything after it.
     const until = "until" in from ? Date.parse(from.until) : undefined;
     const items = issueItems(p.issues.filter((i) => until === undefined || !(Date.parse(i.fields.updated ?? "") >= until)), site, ids);

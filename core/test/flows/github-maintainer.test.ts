@@ -168,3 +168,12 @@ test("a close note cites a PR as owner/name#number or its URL: a bare 'PR #12' i
   expect(noteProblem("Fixed by https://github.com/acme/api/pull/12.", "closed")).toBeUndefined();
   expect(noteProblem("see PR #12", "open")).toBeUndefined();
 });
+
+test("a tool read GitHub refused for its rate limit fails with the reset as a structured retryAt, not only in words", async () => {
+  g = await pool("bare");
+  await g.setting("maintainer_repos", { repos: [{ repo: "acme/api" }] });
+  const reset = Math.floor(Date.now() / 1000) + 1800;
+  g.vendor.state.answer = () => ({ status: 403, headers: { "x-ratelimit-remaining": "0", "x-ratelimit-reset": String(reset) }, body: { message: "API rate limit exceeded" } });
+  const r = await g.call("github_label_events", { repo: "acme/api", number: 7 });
+  expect(r).toMatchObject({ kind: "failed", error: expect.stringContaining("rate_limited"), retryAt: reset * 1000 });
+});
