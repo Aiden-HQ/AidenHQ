@@ -652,6 +652,11 @@ export async function startCore(
       ? sb.kit.startPrebuilder(store, { launcher, git, baseImage: sb.image, listed: sb.scope.listed, now, whenOpen: () => opened }, { everyMs: sb.prebuildEveryMs ?? 30 * 60_000 })
       : undefined;
   if (host) await syncSubscribers(store, host.registry.ws, host);
+  // Before anything can run a carried write's self-task: the imported writes still waiting to be sent are settled (K97).
+  if (cutover) {
+    const retired = await cutover.retireImports({ store, writes: w, work });
+    if (retired) console.error(`cutover: settled ${retired} writes carried from before the cutover that were never sent`);
+  }
   // Each source connection's accounts against its sign-ins (a sign-in saved or removed while no source ran), as retried runs.
   const queueAccountSync = async (sources: LoadedSource[], tag: string) => {
     if (!host) return;

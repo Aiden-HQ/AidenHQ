@@ -5,7 +5,7 @@ import { expect, test } from "bun:test";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ROLLBACK_WINDOW_MS, decideLegacyReclaim, exec as realExec, legacyHost, reclaimLegacy, type CutoverState, type Exec, type LegacyReclaim, type Leftovers } from "../../src/updater/index.ts";
+import { decideLegacyReclaim, exec as realExec, legacyHost, reclaimLegacy, type CutoverState, type Exec, type LegacyReclaim, type Leftovers } from "../../src/updater/index.ts";
 import { manifest } from "./world.ts";
 
 const SETTLED = "2026-12-08T19:45:28.538Z";
@@ -20,7 +20,7 @@ const cutover = (o: Partial<CutoverState> = {}): CutoverState => ({
 });
 const record = (done: LegacyReclaim["done"]): LegacyReclaim => ({ attempt: cutover().attempt, items: [], kept: [], done });
 
-test("the decision across time: refused until settled good, scratch at once, rollback data only after the window, each once", () => {
+test("the decision: refused until settled good, then scratch and rollback data at once, each once", () => {
   expect(decideLegacyReclaim(null, null, at(0))).toEqual({ kind: "none" });
   expect(decideLegacyReclaim(cutover({ phase: "rolled_back" }), null, at(0)).kind).toBe("refused");
   expect(decideLegacyReclaim(cutover({ settled: false }), null, at(0)).kind).toBe("refused");
@@ -28,12 +28,9 @@ test("the decision across time: refused until settled good, scratch at once, rol
   // Another attempt's record is not this cutover's.
   expect(decideLegacyReclaim(cutover(), { ...record({ final: "x", window: "x" }), attempt: "older" }, at(HOUR))).toEqual({ kind: "resolve" });
   const fresh = record({ final: null, window: null });
-  expect(decideLegacyReclaim(cutover(), fresh, at(HOUR))).toEqual({ kind: "run", stages: ["final"] });
-  const scratched = record({ final: at(HOUR).toISOString(), window: null });
-  expect(decideLegacyReclaim(cutover(), scratched, at(ROLLBACK_WINDOW_MS - 1))).toEqual({ kind: "wait", until: at(ROLLBACK_WINDOW_MS) });
-  expect(decideLegacyReclaim(cutover(), scratched, at(ROLLBACK_WINDOW_MS))).toEqual({ kind: "run", stages: ["window"] });
-  // A host whose window passed before this ran does both at once.
-  expect(decideLegacyReclaim(cutover(), fresh, at(ROLLBACK_WINDOW_MS + HOUR))).toEqual({ kind: "run", stages: ["final", "window"] });
+  // The legacy line is closed: no rollback window holds legacy's databases back.
+  expect(decideLegacyReclaim(cutover(), fresh, at(HOUR))).toEqual({ kind: "run", stages: ["final", "window"] });
+  expect(decideLegacyReclaim(cutover(), record({ final: at(HOUR).toISOString(), window: null }), at(HOUR))).toEqual({ kind: "run", stages: ["window"] });
   expect(decideLegacyReclaim(cutover(), record({ final: "x", window: "y" }), at(30 * 24 * HOUR))).toEqual({ kind: "none" });
 });
 
@@ -94,7 +91,7 @@ function world() {
   return { home, root, outside, alerts, docker, deps, record: () => JSON.parse(text ?? "null") as LegacyReclaim, failRm: (p: string | null) => void (failRm = p), setCut: (c: CutoverState | null) => void (cut = c), left, setUnarchived: (m: string[]) => void (unarchived = m) };
 }
 
-test("a final cutover removes legacy's scratch at once and its databases after the window, telling each with sizes, never through a link", async () => {
+test("a final cutover removes legacy's scratch and its databases at once, telling each with sizes, never through a link", async () => {
   const w = world();
   // An unsettled cutover is refused loudly and nothing goes.
   w.setCut(cutover({ legacyRoot: w.root, phase: "reopening", settled: false }));
@@ -107,7 +104,7 @@ test("a final cutover removes legacy's scratch at once and its databases after t
   await reclaimLegacy(w.deps(at(HOUR)));
   expect(w.record().done.final).toBeNull();
   expect(existsSync(join(w.home, "aidenhq-work", "tasks"))).toBe(false);
-  expect(w.alerts.map((a) => a.id)).toEqual([`legacy-reclaim:${cutover().attempt}:final:failed`]);
+  expect(w.alerts.map((a) => a.id)).toEqual([`legacy-reclaim:${cutover().attempt}:final:failed`, `legacy-reclaim:${cutover().attempt}:window`]);
 
   w.failRm(null);
   await reclaimLegacy(w.deps(at(2 * HOUR)));
@@ -116,22 +113,16 @@ test("a final cutover removes legacy's scratch at once and its databases after t
   expect(existsSync(join(w.outside, "cache", "keep-me"))).toBe(true);
   expect(existsSync(join(w.outside, "real", "keep-me-too"))).toBe(true);
   expect(existsSync(join(w.home, "aidenhq-instance", "instance.yaml"))).toBe(true);
-  expect(existsSync(join(w.home, "ws", "gen-1"))).toBe(true);
-  expect(existsSync(join(w.root, "data", "kernel", "kernel.db"))).toBe(true);
-  expect(new Set(w.docker.filter((c) => c[2] === "rm").map((c) => c.join(" ")))).toEqual(new Set(["docker image rm aidenhq/computer:current", "docker image rm aidenhq/computer:2109e5f86dcb"]));
+  expect(new Set(w.docker.filter((c) => c[2] === "rm").map((c) => c.join(" ")))).toEqual(new Set(["docker image rm aidenhq/computer:current", "docker image rm aidenhq/computer:2109e5f86dcb", "docker volume rm app-warehouse_pgdata"]));
   const final = w.alerts.find((a) => a.id === `legacy-reclaim:${cutover().attempt}:final`);
   expect(final?.kind).toBe("info");
   // The work folder removed in the failed round is still told with the size measured before it went; one image counted once.
   expect(final?.text).toContain(`${join(w.home, "aidenhq-work", "tasks")} (`);
   expect(final?.text).toContain("aidenhq/computer:current (9.1 GB)");
   expect(final?.text).not.toContain("aidenhq/computer:2109e5f86dcb");
-  expect(final?.text).toContain("stay until 2026-12-15");
   for (const why of ["is reached through a link", "data the new core keeps", "outside the legacy user's home", "not a plain absolute path"]) expect(final?.text).toContain(why);
 
-  // Inside the window nothing more happens; after it the databases and the warehouse volume go, told once.
-  await reclaimLegacy(w.deps(at(ROLLBACK_WINDOW_MS - HOUR)));
-  expect(existsSync(join(w.root, "data"))).toBe(true);
-  await reclaimLegacy(w.deps(at(ROLLBACK_WINDOW_MS + HOUR)));
+  // The databases and the warehouse volume went in the first round, told once.
   expect(existsSync(join(w.root, "data"))).toBe(false);
   expect(existsSync(join(w.home, "ws"))).toBe(false);
   expect(existsSync(join(w.home, "aidenhq-instance", "instance.yaml"))).toBe(true);
@@ -141,11 +132,11 @@ test("a final cutover removes legacy's scratch at once and its databases after t
   expect(window).toContain(`${join(w.root, "data")} (`);
   expect(window).toContain("holds the legacy checkout");
   const count = w.alerts.length;
-  await reclaimLegacy(w.deps(at(ROLLBACK_WINDOW_MS + 9 * HOUR)));
+  await reclaimLegacy(w.deps(at(9 * HOUR)));
   expect(w.alerts.length).toBe(count);
 });
 
-test("legacy's data stays while a protected setting is unresolved or a local module was never archived, and a linked data store waits for the window", async () => {
+test("legacy's data stays while a protected setting is unresolved or a local module was never archived", async () => {
   const w = world();
   w.left.protect.push("$WORK/instance");
   await expect(reclaimLegacy(w.deps(at(HOUR)))).rejects.toThrow(/could not be resolved/);
@@ -157,7 +148,7 @@ test("legacy's data stays while a protected setting is unresolved or a local mod
   symlinkSync(join(w.home, "aidenhq-work", "data"), join(w.root, "linked-data"));
   w.left.rollback.push(join(w.root, "linked-data"));
   w.setUnarchived(["roadmap-keeper"]);
-  await reclaimLegacy(w.deps(at(ROLLBACK_WINDOW_MS + HOUR)));
+  await reclaimLegacy(w.deps(at(HOUR)));
   expect(existsSync(join(w.home, "aidenhq-work", "tasks"))).toBe(false);
   expect(existsSync(join(w.home, "aidenhq-work", "data", "paperclip.db"))).toBe(true);
   expect(existsSync(join(w.root, "data", "kernel", "kernel.db"))).toBe(true);
