@@ -50,8 +50,8 @@ import { closeSync, constants, mkdtempSync, openSync, readFileSync, rmSync, writ
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Manifest } from "@aidenhq/core-sdk";
-import { migrationsDir, moduleMigrations, packagedSchema, probeReady, recordOpen, runKernel, runKeyWraps, runMigrate, runOpenWraps, runProvision, runReset, runServerRewrap, runSetupLink, watchKernel, withVault } from "../src/lifecycle/index.ts";
-import { accountsLive, appHostOf, archiveLegacy, appsPlan, askKernel, bundledManifests, connectionHostOf, connectionsPlan, AppsAnswer, legacyApps, manifestApps, planLine, CarriedStates, checkLegacy, controlSocket, ImportRequest, instanceAtHead, instanceDir, localLine, localManifests, modulesDir, portLocalModules, type LocalModule, readConnections, stageCopy, verifyImport, writeVerifyReport } from "../src/cutover/index.ts";
+import { bundledManifests, kernelRunDir, migrationsDir, modulesDir, moduleMigrations, packagedSchema, probeReady, recordOpen, runKernel, runKeyWraps, runMigrate, runOpenWraps, runProvision, runReset, runServerRewrap, runSetupLink, watchKernel, withVault } from "../src/lifecycle/index.ts";
+import { accountsLive, appHostOf, archiveLegacy, appsPlan, askKernel, connectionHostOf, connectionsPlan, AppsAnswer, legacyApps, manifestApps, planLine, CarriedStates, checkLegacy, controlSocket, ImportRequest, instanceAtHead, instanceDir, localLine, localManifests, portLocalModules, type LocalModule, readConnections, stageCopy, verifyImport, writeVerifyReport } from "../src/cutover/index.ts";
 import { bwrapSandbox } from "../src/modhost/index.ts";
 import { pingParent } from "../src/proc/index.ts";
 import { openStore } from "../src/store/index.ts";
@@ -213,7 +213,7 @@ switch (cmd) {
     const owner = openStore(process.env.DATABASE_URL ?? "", { role: "owner" });
     try {
       // The carried sign-ins are checked by the held kernel, which holds the module host they are bound through.
-      const carried = async () => CarriedStates.parse(await askKernel(controlSocket(process.env), "/credentials", {})).carried;
+      const carried = async () => CarriedStates.parse(await askKernel(controlSocket(kernelRunDir(process.env)), "/credentials", {})).carried;
       const report = await withVault(process.env, (vault) => verifyImport(owner, { root, pcSchema: flag("--pc-schema") ?? "cutover_pc", warehouseUrl }, { vault, carried }));
       await writeVerifyReport(owner, report);
       console.log(JSON.stringify(report));
@@ -231,16 +231,16 @@ switch (cmd) {
     if (args.includes("--report")) {
       if (!args.includes("--post")) throw new Error(usage);
       // Through the kernel: closing the move's gate wakes the tasks blocked on it, which only its engine can start.
-      console.log(z.object({ text: z.string() }).parse(await askKernel(controlSocket(process.env), "/report", {})).text);
+      console.log(z.object({ text: z.string() }).parse(await askKernel(controlSocket(kernelRunDir(process.env)), "/report", {})).text);
     } else if (args.includes("--module")) {
       const module = flag("--module");
       if (!module || !warehouseUrl) throw new Error(`import --module needs a module name and AIDENHQ_LEGACY_WAREHOUSE_URL\n${usage}`);
-      console.log(JSON.stringify(await askKernel(controlSocket(process.env), "/reimport", { module, warehouseUrl, pcSchema: flag("--pc-schema") ?? "cutover_pc" })));
+      console.log(JSON.stringify(await askKernel(controlSocket(kernelRunDir(process.env)), "/reimport", { module, warehouseUrl, pcSchema: flag("--pc-schema") ?? "cutover_pc" })));
     } else if (args.includes("--apps")) {
       if (!from) throw new Error(`import --apps needs --from\n${usage}`);
       // `--held`: the held kernel's own apps (the ones the tail writes to); else the release's own manifests (the dry run).
       const plans = args.includes("--held")
-        ? AppsAnswer.parse(await askKernel(controlSocket(process.env), "/apps", { from, appHost: appHostOf(process.env) })).apps
+        ? AppsAnswer.parse(await askKernel(controlSocket(kernelRunDir(process.env)), "/apps", { from, appHost: appHostOf(process.env) })).apps
         : appsPlan(manifestApps([...bundledManifests(modulesDir(process.env)).manifests.values(), ...portedLocal(from).manifests]), legacyApps(from), appHostOf(process.env));
       console.log(JSON.stringify({ apps: plans.map((p) => ({ ...p, line: planLine(p) })) }));
     } else if (args.includes("--local-modules")) {
@@ -281,7 +281,7 @@ switch (cmd) {
         ddl: opt("--ddl"), runnerLogs: opt("--runner-logs"), connections: opt("--connections"), legacyVault: opt("--legacy-vault"), owner: opt("--owner"), ciRunners: opt("--ci-runners"), archived: opt("--archived"),
         appHost: appHostOf(process.env),
       });
-      const out = await askKernel(controlSocket(process.env), "/import", req);
+      const out = await askKernel(controlSocket(kernelRunDir(process.env)), "/import", req);
       console.log(JSON.stringify(out));
     }
     break;
@@ -297,7 +297,7 @@ switch (cmd) {
     break;
   }
   case "signin-check":
-    console.log(JSON.stringify(await askKernel(controlSocket(process.env), "/signin-check", {})));
+    console.log(JSON.stringify(await askKernel(controlSocket(kernelRunDir(process.env)), "/signin-check", {})));
     break;
   case "launcher":
     await import("../launcher/main.ts");

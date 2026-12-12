@@ -14,7 +14,7 @@ import { catalogsLoaded, configuredModels, hostSources, mountBusy, mountDrain, o
 import { codePart, computersOpts, githubCodeHost, installApps, listedRepos, provisionInstanceRepo, repoSettings, launcherApps, launcherClient, launcherJobs, reviewTargetsFrom, runCanary } from "../code/index.ts";
 import { mountOps, readAgents, startMetrics } from "../ops/index.ts";
 import { MIGRATION_FILE, migrate, openStore, type Store } from "../store/index.ts";
-import { controlSocket, cutoverPart, hostCredentials, hostImports, kernelRunDir, serveCutover } from "../cutover/index.ts";
+import { controlSocket, cutoverPart, hostCredentials, hostImports, serveCutover } from "../cutover/index.ts";
 import { drain, markDrain } from "./drain.ts";
 import { createLifecycle, mountLifecycle } from "./open.ts";
 import { checkPinDrift, checkRefusedModules } from "./module-compat.ts";
@@ -76,6 +76,9 @@ export const kernelFacts = (get: (key: string) => unknown, repos: Pick<ReturnTyp
 };
 
 /** The packaged migrations, plus (tests only) the files in `AIDENHQ_MIGRATIONS_EXTRA` merged into one directory. */
+/** The kernel's run dir: its sockets (the cutover's control socket) and run-time files. */
+export const kernelRunDir = (env: Env): string => env.AIDENHQ_RUN_DIR ?? join(tmpdir(), "aidenhq-run");
+
 export function migrationsDir(env: Env): URL {
   const extra = env.AIDENHQ_MIGRATIONS_EXTRA;
   if (!extra) return packaged;
@@ -381,7 +384,7 @@ export async function runKernel(env: Env): Promise<void> {
   const cutoverOwner = openStore(databaseUrl, { role: "owner" });
   const host = core.modules;
   const control = host
-    ? serveCutover(controlSocket(env), {
+    ? serveCutover(controlSocket(runDir), {
         ws, store: core.store, owner: cutoverOwner, settings: core.settings, writes: core.writes,
         // A served source's schema exists before the warehouse pre-copy: the copy refuses a table it has no target for.
         // A declaration that fails stops the copy, since an unapplied source would not be known to be served and its rows skipped.

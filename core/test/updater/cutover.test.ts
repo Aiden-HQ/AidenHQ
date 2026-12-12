@@ -6,7 +6,8 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSyn
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { checkedProblems, CLAIMED_MS, DRAIN_MS, KEPT_UNITS, Paths, carryExposure, cutoverPaths, LEGACY_UNITS, Refused, afterGood, cutover, cutoverDryRun, cutoverResume, cutoverStore, fileStore, hasWarehouse, isWarehouse, legacyHost, unknownUnits, type Exec, type CoreSide, type CutoverDeps, type CutoverState, type Exposure, type LegacyContainer, type LegacyHost, type LegacyUnit, type Switch } from "../../src/updater/index.ts";
-import { bundledManifests, connectionsPlan, modulesDir } from "../../src/cutover/index.ts";
+import { connectionsPlan } from "../../src/cutover/index.ts";
+import { bundledManifests, modulesDir } from "../../src/lifecycle/index.ts";
 import { ciRunnerCounts, ciRunnersValue } from "../../src/updater/index.ts";
 import { TARGET, h, manifest, memFs } from "./world.ts";
 
