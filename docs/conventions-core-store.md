@@ -45,10 +45,10 @@ cite them) for any change under `core/` that touches them; the other areas are `
 - **[R:core.history-silent]** An item older than its scope's `live_since` (its account's, when pushed) is written as
   baseline with no change row and no event, and a resync walk is silent whatever its items' times; the live cursor is
   taken before any history page is read. Enforced by: `core/test/flows/sources-commit.test.ts`,
-  `core/test/flows/sources-pass.test.ts`.
+  `core/test/flows/sources-pass.test.ts` (and `sources-pass-2` to `-4`).
 - **[R:core.one-live-consumer]** Each source account has one live consumer, owned by its module, and nothing reads it
   while its `source_accounts.live` flag is false; reconcile never writes that flag. A pushed envelope is acknowledged
-  only after its page commits. Enforced by: `core/test/flows/sources-pass.test.ts`, `core/test/flows/sources-push.test.ts`.
+  only after its page commits. Enforced by: `core/test/flows/sources-pass.test.ts` (and `sources-pass-2` to `-4`), `core/test/flows/sources-push.test.ts`.
 - **[R:core.routed-before-delivered]** Subscribers read only up to the router's position: no router row means nothing is
   delivered. Owner fields (`from_owner`, `to_agent`, `entry`) count only from a connection that attests, and readers never
   see them otherwise; a summoned conversation's lines reach its task, never triage, until a host-marked release hands
