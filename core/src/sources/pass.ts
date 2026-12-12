@@ -216,10 +216,11 @@ async function leased<T>(ctx: PassCtx, call: () => Promise<T>, deadlineMs: numbe
   return bounded(call(), deadlineMs, "the vendor call");
 }
 
-// Passes run only while the account is live and not disconnected and its connection is connected.
+// Passes run only while the account is live and not disconnected and its connection is connected, or retried through a
+// vendor outage (its next pass is what shows the vendor answering again).
 async function eligible(tx: Tx, ws: WorkspaceId, src: LoadedSource, account: string): Promise<boolean> {
   const { rowCount } = await tx.query(
-    `select 1 from core.source_accounts a join core.connections c on c.workspace_id = a.workspace_id and c.name = $4 and c.status = 'connected'
+    `select 1 from core.source_accounts a join core.connections c on c.workspace_id = a.workspace_id and c.name = $4 and (c.status = 'connected' or c.outage_since is not null)
      where a.workspace_id = $1 and a.source = $2 and a.account = $3 and a.live and a.disconnected_at is null`,
     [ws, src.decl.name, account, src.connection],
   );
@@ -677,7 +678,7 @@ async function dueSources(deps: SourcesDeps): Promise<void> {
        join core.source_accounts a using (workspace_id, source, account)
        left join running f using (workspace_id, source, account)
        join unnest($2::text[], $3::text[]) as l(source, connection) on l.source = s.source
-       join core.connections c on c.workspace_id = s.workspace_id and c.name = l.connection and c.status = 'connected'
+       join core.connections c on c.workspace_id = s.workspace_id and c.name = l.connection and (c.status = 'connected' or c.outage_since is not null)
        where s.state in ('starting', 'history', 'live', 'needs_authorization') and s.live_run is null and s.next_at <= $1 and a.live and a.disconnected_at is null
          and (a.paused_until is null or a.paused_until <= $1))
      select workspace_id, source, account, scope from due where room is null or n <= room order by next_at, scope limit $4`,

@@ -20,7 +20,8 @@ export type Credentials = {
   headers(c: { connection: string; account: string }): Promise<Sent | undefined>;
   pathToken?(c: { connection: string; account: string }): Promise<Sent | undefined>;
   renew?(c: { connection: string; account: string; rejected: string }): Promise<Renewal>;
-  observe?(connection: string, health: Health, observedAt: number, why: string): Promise<void>;
+  // `account`: the account the exchange went as; one other than the default says nothing of the connection as a whole.
+  observe?(connection: string, health: Health, observedAt: number, why: string, account?: string): Promise<void>;
 };
 
 /** A vendor's HTTP answer as health: no answer worth the name (a 5xx, a rate limit, a request timeout) is `unavailable`; a
@@ -33,13 +34,13 @@ export const fairTimeout = (budgetMs: number, connectionMs: number) => budgetMs 
 
 /**
  * The vendor answered 401 to `sent`: renews it once for that same account. A replacement comes back for a caller that may send
- * again; a refusal is already recorded; an outage of the token endpoint is observed here.
+ * again; a refusal is already recorded; an outage of the token endpoint is observed here. A caller tells its own caller a
+ * transient failure for an outage, never a missing sign-in.
  */
-export async function renewOn401(credentials: Credentials, connection: string, sent: Sent, observedAt: number): Promise<Sent | undefined> {
-  const r = await credentials.renew?.({ connection, account: sent.account, rejected: sent.value });
-  if (!r) return undefined;
-  if ("outage" in r) await credentials.observe?.(connection, "unavailable", observedAt, r.outage);
-  return "sent" in r ? r.sent : undefined;
+export async function renewOn401(credentials: Credentials, connection: string, sent: Sent, observedAt: number): Promise<Renewal> {
+  const r = (await credentials.renew?.({ connection, account: sent.account, rejected: sent.value })) ?? { local: true as const };
+  if ("outage" in r) await credentials.observe?.(connection, "unavailable", observedAt, r.outage, sent.account);
+  return r;
 }
 
 /** A write's request carrying `sent` was answered `status` (undefined: no answer): the connection's health, and a 401 renews
@@ -49,7 +50,7 @@ export async function writeAnswered(credentials: Credentials, connection: string
   const h = status === undefined ? "unavailable" : healthOf(status);
   // Best effort: a renewal that fails here (the kernel's store) never changes how the write's own answer is read.
   if (h === "rejected") await renewOn401(credentials, connection, sent, startedAt).catch((err: unknown) => log("error", "modhost", `renewing ${connection}'s sign-in after a write's 401 failed`, err));
-  else await credentials.observe?.(connection, h, startedAt, status === undefined ? "the vendor did not answer" : `the vendor answered ${status}`);
+  else await credentials.observe?.(connection, h, startedAt, status === undefined ? "the vendor did not answer" : `the vendor answered ${status}`, sent.account);
 }
 
 /** A connection's credential headers for one account: `outage` is the vendor's sentence when its token endpoint is down

@@ -38,7 +38,8 @@ const signedOutAt = new Map<string, number>();
 // only: a check in flight does not survive a restart.
 const newestObservedAt = new Map<string, number>();
 // The newest observation that found something wrong. A healthy report is held back only by a newer failure: a newer answer
-// agrees with it (a check's own probe, recorded where it was made, is newer than the check that started it).
+// agrees with it (a check's own probe, recorded where it was made, is newer than the check that started it). A report that
+// names the account stays strictly ordered: a newer one may name another.
 const newestFailedAt = new Map<string, number>();
 
 // Whether an observation begun at `observedAt` is the newest for the connection, recording it as such when it is. Called with
@@ -73,7 +74,7 @@ export async function reportStatus(tx: Tx, ws: WorkspaceId, connection: string, 
   // Order by when the observation began, never by when a success finished: overlapping checks are ordered by their start.
   // A lines-only write observed nothing about the connection's health, so it orders nothing.
   const observedAt = s.observedAt ?? (s.keepSuccess ? undefined : at.getTime());
-  if (observedAt !== undefined && s.status !== "disabled" && !s.forget && !ordered(ws, connection, observedAt, s.status === "connected")) return { changed: false };
+  if (observedAt !== undefined && s.status !== "disabled" && !s.forget && !ordered(ws, connection, observedAt, s.status === "connected" && s.account === undefined)) return { changed: false };
   if (s.forget) signedOutAt.set(`${ws}/${connection}`, Date.now());
   const next = {
     status: s.status,

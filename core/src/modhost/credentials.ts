@@ -267,8 +267,17 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
 
   // What a vendor exchange showed of a connection's health, in its own transaction. Never throws: a status that could not be
   // recorded is logged, and the call it was observed on keeps its own outcome.
-  const observe = async (connection: string, health: Health, observedAt: number, why: string): Promise<void> => {
-    await d.store.tx((tx) => reportHealth(tx, d.ws, connection, { health, observedAt, why })).catch((err: unknown) => log("error", "credentials", `recording ${connection}'s health failed`, err));
+  // `account`, when given, must be the default: a second account's trouble fails only the calls that name it.
+  const observe = async (connection: string, health: Health, observedAt: number, why: string, account?: string): Promise<void> => {
+    await d.store
+      .tx(async (tx) => {
+        if (account !== undefined) {
+          const { rows } = await tx.query("select 1 from core.connection_accounts where workspace_id = $1 and connection = $2 and account = $3 and is_default", [d.ws, lender(connection), account]);
+          if (!rows.length) return;
+        }
+        await reportHealth(tx, d.ws, connection, { health, observedAt, why });
+      })
+      .catch((err: unknown) => log("error", "credentials", `recording ${connection}'s health failed`, err));
   };
 
   // One refresh per (connection, account): one in flight in this process, and across processes the advisory lock with

@@ -341,15 +341,15 @@ export function createToolHost(d: Deps): ToolHost {
     };
     let { r, status } = await get(cred.headers);
     if (status === 401 && cred.account !== undefined && cred.value !== undefined) {
-      const renewed = await renewOn401(d.credentials, connection, { headers: cred.headers, account: cred.account, value: cred.value }, startedAt);
-      if (!renewed) return r;
-      ({ r, status } = await get(renewed.headers));
-      if (status === 401) await d.credentials.observe?.(connection, "unavailable", startedAt, "the API refused a renewed sign-in (401)");
+      const renewal = await renewOn401(d.credentials, connection, { headers: cred.headers, account: cred.account, value: cred.value }, startedAt);
+      if (!("sent" in renewal)) return r;
+      ({ r, status } = await get(renewal.sent.headers));
+      if (status === 401) await d.credentials.observe?.(connection, "unavailable", startedAt, "the API refused a renewed sign-in (401)", cred.account);
     }
     if (status === undefined) return r;
     const cut = Date.now() >= startedAt + budget && !fairTimeout(budget, timeoutOf(connection));
     const health = status === null ? (b?.signal.aborted || cut ? undefined : "unavailable") : healthOf(status);
-    if (health && health !== "rejected") await d.credentials.observe?.(connection, health, startedAt, status === null ? "the API did not answer" : `the API answered ${status}`);
+    if (health && health !== "rejected") await d.credentials.observe?.(connection, health, startedAt, status === null ? "the API did not answer" : `the API answered ${status}`, ...(cred.account === undefined ? [] : [cred.account]));
     return r;
   };
 

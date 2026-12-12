@@ -380,16 +380,19 @@ export function createMcp(d: { target(connection: string): McpTarget | undefined
         // The session may be bound to the refused credential: the next request opens a new one.
         sessions.delete(key);
         // Held to this call's own deadline and end, like everything else it waits on.
-        const renewed = await bounded(renewOn401(d.credentials, connection, refused, startedAt));
-        // Otherwise: a refusal is recorded as the sign-in's end, an outage of the token endpoint as one, and a write's kept 401
-        // (it may have acted) says nothing more.
+        const renewal = await bounded(renewOn401(d.credentials, connection, refused, startedAt));
+        const renewed = renewal && "sent" in renewal ? renewal.sent : undefined;
+        // Otherwise: a refusal is recorded as the sign-in's end, and a write's kept 401 (it may have acted) says nothing more.
         if (renewed && !ended() && (!o.write || r.kind === "not_sent")) {
           auth = renewed.headers;
           cred = renewed;
           for (const v of secretsOf(auth)) secrets.add(v);
           r = await once();
-          health = (r.kind === "http" && r.status === 401) || unopened?.status === 401 ? "unavailable" : healthOfOutcome(r);
-        }
+          const again = (r.kind === "http" && r.status === 401) || unopened?.status === 401;
+          health = again ? "unavailable" : healthOfOutcome(r);
+          // A sign-in refused right after it was renewed is the vendor failing: a read reads it as a failure to retry.
+          if (again && !o.write) r = { kind: "lost", why: "the vendor refused a sign-in it had just renewed: try again later" };
+        } else if (renewal && "outage" in renewal && !o.write) r = { kind: "lost", why: `the sign-in can't be renewed now: ${renewal.outage}` };
       } else health = healthOfOutcome(r);
       let out: McpOutcome;
       // A vendor that echoes the credential never hands it back, whatever it answered: redacted here, once, with the
@@ -400,7 +403,7 @@ export function createMcp(d: { target(connection: string): McpTarget | undefined
         // Nested past what can be walked: the answer can't be shown safely, and a write's outcome is not known.
         out = { kind: "lost", why: "the server's reply is nested too deeply to read" };
       }
-      if (health) await d.credentials.observe?.(connection, health, startedAt, out.kind === "http" ? `it answered ${out.status}` : out.kind === "lost" || out.kind === "not_sent" ? out.why.slice(0, 300) : "it answered");
+      if (health) await d.credentials.observe?.(connection, health, startedAt, out.kind === "http" ? `it answered ${out.status}` : out.kind === "lost" || out.kind === "not_sent" ? out.why.slice(0, 300) : "it answered", ...(cred ? [cred.account] : []));
       return out;
     },
     reset: (connection) => {

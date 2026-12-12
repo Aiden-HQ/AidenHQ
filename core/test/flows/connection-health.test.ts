@@ -213,3 +213,12 @@ test("the outage notice comes once a day after 24 h, and an answer resets the cl
   await c.s.w.q("update core.connections set status = 'problem', problem = 'not answering', outage_since = $2 where workspace_id = $1 and name = 'sgn-dyn'", [ws, new Date(t0 + 49 * hour)]);
   expect(await report(t0 + 50 * hour)).toEqual([]);
 });
+
+test("a second account's trouble leaves the connection's health to its default account", async () => {
+  const c = await connected();
+  const t = c.s.v.seed();
+  await c.s.w.host.credentials.put("sgn-dyn", "work", { access_token: t.access_token, refresh_token: t.refresh_token, client_id: "client-test", token_endpoint: `${c.s.v.base}/token`, expires_at: Date.now() + 3_600_000 });
+  c.s.v.cfg.mcp = (r) => (r.method === "tools/call" && r.token === t.access_token ? { status: 503 } : undefined);
+  expect((await c.client().request("sgn-dyn", "work", "tools/call", { name: "ping", arguments: {} }, { write: false })).kind).toBe("http");
+  expect(await c.row()).toMatchObject({ status: "connected", outage_since: null });
+});
