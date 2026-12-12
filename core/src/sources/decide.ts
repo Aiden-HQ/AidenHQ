@@ -1,5 +1,6 @@
 import type { Json } from "../../sdk/src/module.ts";
 import { HISTORY_ALL_DAYS, type AuthNeed, type Cursor, type FetchFrom, type Item, type Row, type SourceEvent, type Table } from "../../sdk/src/source.ts";
+import { backoff as doubling } from "../../sdk/src/backoff.ts";
 
 // The source runner's pure rules: news or history, derived events, which cursor a pass reads and from where, backoff,
 // which streams bulk-off keeps, and the scope lifecycle (S1-S11). The shells load rows, call these and apply the result.
@@ -76,7 +77,7 @@ export function accountLimit(a: AccountPace, o: { now: Date; retryAfterMs: numbe
   const counts = o.slow && (a.limits === 0 || fresh);
   const limits = counts ? a.limits + 1 : a.limits;
   // Without the vendor's word, only the limit that counts sets a wait; one met inside the pause leaves it as it is.
-  const wait = o.retryAfterMs ?? (counts ? Math.min(LIMIT_BACKOFF_MS * 2 ** Math.max(0, limits - 1), HOUR) : 0);
+  const wait = o.retryAfterMs ?? (counts ? doubling(Math.max(0, limits - 1), { firstMs: LIMIT_BACKOFF_MS, maxMs: HOUR }) : 0);
   const until = new Date(o.now.getTime() + Math.max(wait, RATE_LIMIT_MIN_MS));
   const pausedUntil = a.pausedUntil && a.pausedUntil > until ? a.pausedUntil : until;
   // Never above half the open bound, so reopening always takes good pages.
@@ -87,7 +88,7 @@ export function accountLimit(a: AccountPace, o: { now: Date; retryAfterMs: numbe
 }
 
 export function backoff(fails: number, everyMs: number, retryAfterMs?: number): number {
-  const exp = Math.min(Math.max(everyMs, 1000) * 2 ** Math.max(0, fails - 1), HOUR);
+  const exp = doubling(Math.max(0, fails - 1), { firstMs: Math.max(everyMs, 1000), maxMs: HOUR });
   return Math.max(retryAfterMs ?? 0, exp);
 }
 
@@ -99,7 +100,7 @@ export const AUTH_FAILS = 3;
 const AUTH_BACKOFF_MS = 30 * 60_000;
 const AUTH_MAX_BACKOFF_MS = 24 * HOUR;
 function authBackoff(fails: number): number {
-  return fails < AUTH_FAILS ? 0 : Math.min(AUTH_BACKOFF_MS * 2 ** (fails - AUTH_FAILS), AUTH_MAX_BACKOFF_MS);
+  return fails < AUTH_FAILS ? 0 : doubling(fails - AUTH_FAILS, { firstMs: AUTH_BACKOFF_MS, maxMs: AUTH_MAX_BACKOFF_MS });
 }
 
 // What a scope holds while the vendor refuses it for authorization: the provider's own words and the page that fixes it, with

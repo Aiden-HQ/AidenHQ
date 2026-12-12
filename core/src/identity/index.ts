@@ -9,6 +9,7 @@ export { SESSION_S } from "./auth.ts";
 export { isOwner, ownerId } from "./owner.ts";
 import { ownerId } from "./owner.ts";
 import { agentTokens, capTokens, inviteTokens, sandboxTokens, type AgentTokenClaims, type CapClaims } from "./tokens.ts";
+import { backoff } from "@aidenhq/core-sdk";
 
 const SESSION_TTL_MS = 15_000;
 const SESSION_CACHE_MAX = 256;
@@ -87,12 +88,12 @@ export function createIdentity(store: Store, secret: (name: string) => string, h
   const announce = () => store.pool.query("select pg_notify('identity', '')").catch((e: unknown) => log("error", "identity", "could not announce a revocation", e));
   const announceIn = (tx: Tx) => tx.query("select pg_notify('identity', '')");
   // A listener that failed to start is retried with backoff, so a revocation still reaches this process; the TTL bounds the gap meanwhile.
-  const listening = async (delay = 1000): Promise<void> => {
+  const listening = async (tries = 0): Promise<void> => {
     try {
       await store.listen("identity", { notify: forget, reconnected: forget });
     } catch (e) {
       log("error", "identity", "could not listen for revocations", e);
-      if (!store.pool.ended) setTimeout(() => void listening(Math.min(delay * 2, 30_000)), delay).unref();
+      if (!store.pool.ended) setTimeout(() => void listening(tries + 1), backoff(tries, { firstMs: 1000, maxMs: 30_000 })).unref();
     }
   };
   void listening();

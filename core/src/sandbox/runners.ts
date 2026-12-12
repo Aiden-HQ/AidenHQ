@@ -5,6 +5,7 @@ import type { Store } from "../store/index.ts";
 import { serialPass } from "../proc/index.ts";
 import type { LauncherClient } from "./client.ts";
 import { errText, isRepo, log } from "../kinds/index.ts";
+import { backoff } from "@aidenhq/core-sdk";
 
 // The self-hosted GitHub Actions runners (ported from legacy's aidenhq-ci-runner@ units, ops/ci-runner.sh and the code host's
 // runner_token op). The plan comes from the module that provides `ci_runners` (how many runners each org asks for, the runner
@@ -88,10 +89,10 @@ export function startRunners(d: RunnerDeps, o: { backstopMs: number } = { backst
     open = true;
   });
   // Per slot (legacy: per unit): the next wait, when the next start may go, and when the failures began.
-  const backoff = new Map<string, { delay: number; next: number; since: number; told: boolean; last: number }>();
+  const failing = new Map<string, { delay: number; tries: number; next: number; since: number; told: boolean; last: number }>();
   // The line this kernel raised for each org's runners, so a line is written once and cleared once, not on every pass.
   const raised = new Map<string, string>();
-  // The orgs whose outage is filed as an incident and its start, read at the top of each pass. An outage not filed yet starts at its slot's `backoff.since`.
+  // The orgs whose outage is filed as an incident and its start, read at the top of each pass. An outage not filed yet starts at its slot's `failing.since`.
   let filed = new Map<string, number>();
   // The alerts whose write failed, with the episode and words they were first raised with: written again each pass until they land or the org's runners are healthy.
   const owed = new Map<string, { org: string; since: number; detail: string }>();
@@ -131,11 +132,12 @@ export function startRunners(d: RunnerDeps, o: { backstopMs: number } = { backst
   async function failed(slot: string, org: string, kind: "scope" | "other", why: string) {
     const now = d.now();
     const key = slot;
-    const was = backoff.get(key);
+    const was = failing.get(key);
     const fresh = !was || now - was.last > BACKOFF_STALE_MS;
-    const delay = fresh ? 1000 : Math.min(was.delay * 2, BACKOFF_MAX_MS);
-    const b = { delay, next: now + delay, since: fresh ? now : was.since, told: fresh ? false : was.told, last: now };
-    backoff.set(key, b);
+    const tries = fresh ? 0 : was.tries + 1;
+    const delay = backoff(tries, { firstMs: 1000, maxMs: BACKOFF_MAX_MS });
+    const b = { delay, tries, next: now + delay, since: fresh ? now : was.since, told: fresh ? false : was.told, last: now };
+    failing.set(key, b);
     log("error", "runners", `${slot}: ${why}; the next attempt waits ${delay / 1000}s`);
     // An outage already filed (by an earlier kernel too) continues as the same episode rather than opening a new one.
     const episode = filed.get(org.toLowerCase()) ?? b.since;
@@ -190,9 +192,9 @@ export function startRunners(d: RunnerDeps, o: { backstopMs: number } = { backst
         // Up past the quick window: it registered, so the org is healthy again.
         if (at === undefined || now - at >= QUICK_MS) {
           started.delete(w.id);
-          backoff.delete(w.id);
+          failing.delete(w.id);
           // The org's line goes once none of its slots is failing.
-          if (!want.some((x) => x.org === w.org && backoff.has(x.id))) await raise(w.org, null);
+          if (!want.some((x) => x.org === w.org && failing.has(x.id))) await raise(w.org, null);
         }
         continue;
       }
@@ -200,7 +202,7 @@ export function startRunners(d: RunnerDeps, o: { backstopMs: number } = { backst
         started.delete(w.id);
         if (now - at < QUICK_MS) await failed(w.id, w.org, "other", "a runner ended within seconds of starting (its registration was refused: check the runner group exists)");
       }
-      const b = backoff.get(w.id);
+      const b = failing.get(w.id);
       if (b && d.now() < b.next) continue;
       // The org's trust is read again right before each mint: a grant revoked during this pass mints nothing more.
       const fresh = desiredRunners(plan, await d.orgs().catch(() => ({ fleet: "", trusted: [] })));
@@ -220,7 +222,7 @@ export function startRunners(d: RunnerDeps, o: { backstopMs: number } = { backst
     for (const org of new Set(want.map((w) => w.org))) {
       const key = org.toLowerCase();
       const slots = want.filter((w) => w.org === org);
-      if (!slots.every((w) => current.has(w.id) && !started.has(w.id) && !backoff.has(w.id))) continue;
+      if (!slots.every((w) => current.has(w.id) && !started.has(w.id) && !failing.has(w.id))) continue;
       owed.delete(key);
       const since = filed.get(key);
       if (since === undefined) continue;
@@ -248,7 +250,7 @@ export function startRunners(d: RunnerDeps, o: { backstopMs: number } = { backst
     // Still owed after the checks above, so its org is asked for and not healthy: its alert is written whatever the slots' backoff.
     for (const a of [...owed.values()]) await alertOrg(a.org, a.since, a.detail);
     // A slot no longer in the plan keeps no failure state: the org coming back starts clean.
-    for (const id of [...backoff.keys(), ...started.keys()]) if (!byId.has(id)) (backoff.delete(id), started.delete(id));
+    for (const id of [...failing.keys(), ...started.keys()]) if (!byId.has(id)) (failing.delete(id), started.delete(id));
     for (const org of [...raised.keys()]) if (!asked.has(org) && !refused.some((r) => r.org.toLowerCase() === org)) await raise(org, null);
   }
 
