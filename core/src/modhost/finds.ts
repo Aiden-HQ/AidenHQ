@@ -1,3 +1,4 @@
+import { HostFns } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import type { WorkspaceId } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
@@ -11,15 +12,12 @@ import { OPEN_TASK } from "../kinds/index.ts";
 // is about (Primer's comment on a document an agent published), and the tasks a marker or filing names. Never an
 // argument or a vendor's answer.
 
-const Found = z.strictObject({ tools: z.array(z.string().regex(/^[A-Za-z][A-Za-z0-9_]{0,79}$/)).min(1).max(10), contains: z.string().regex(/^[\w:.-]{1,200}$/) });
-const Echo = z.strictObject({ target: z.string().regex(/^[\w:.-]{1,200}$/), text: z.string().min(1).max(262_144) });
+const Found = HostFns["writes.found"].args;
+const Echo = HostFns["writes.echo"].args;
 type Hit = { task: string; agent: string; open: boolean } | null;
 const PAGE = 100;
-const Directory = z.object({ connections: z.array(z.string().min(1)).max(50).default([]) });
-const Strs = z.array(z.string().min(1).max(500)).min(1).max(100);
-const Find = z
-  .strictObject({ keys: Strs.optional(), markers: Strs.optional(), task: z.uuid().optional(), label: z.string().min(1).max(60).optional(), counterparty: z.string().min(1).max(500).optional(), after: z.string().regex(/^\d+$/).optional() })
-  .refine((a) => [a.keys, a.markers, a.task, a.label, a.counterparty].filter((x) => x !== undefined).length === 1, "name one of keys, markers, task, label or counterparty");
+const Directory = HostFns["agents.directory"].args;
+const Find = HostFns["tasks.find"].args;
 const FilingsOut = z.array(z.object({ key: z.string(), filer: z.string(), role: z.enum(["owner", "evidence"]), evidence: z.record(z.string(), z.unknown()).nullable().optional() }));
 type FoundTask = { task: string; number: number; title: string; status: string; assignee: string | null; labels: string[]; filings: z.infer<typeof FilingsOut>; created_at: string };
 
@@ -29,10 +27,10 @@ export function findFns(d: { store: Store; ws: WorkspaceId; registry: Pick<Regis
     // The entries other modules contribute to one of the calling module's own points.
     "points.read": {
       db: true,
-      args: z.object({ point: z.string() }),
+      args: HostFns["points.read"].args,
       declared: (m) => m.manifest.points !== undefined,
       run: async (call, a) => {
-        const { point } = z.object({ point: z.string() }).parse(a);
+        const { point } = HostFns["points.read"].args.parse(a);
         if (!call.module.manifest.points || !Object.hasOwn(call.module.manifest.points, point)) throw new HostRefused(`point ${point} is not declared by module ${call.module.name}`);
         return d.store.tx((tx) => pointEntries(tx, d.ws, call.module, point));
       },
@@ -95,10 +93,10 @@ export function findFns(d: { store: Store; ws: WorkspaceId; registry: Pick<Regis
     // `contains`: its answer, and the id in it, are not recorded yet, so an event about it cannot yet be told from someone else's.
     "writes.pending": {
       db: true,
-      args: Found,
+      args: HostFns["writes.pending"].args,
       declared,
       async run(call, args): Promise<boolean> {
-        const a = Found.parse(args);
+        const a = HostFns["writes.pending"].args.parse(args);
         const own = Object.keys(call.module.manifest.connections ?? {});
         const { rows } = await d.store.pool.query(
           "select 1 from core.writes w where w.workspace_id = $1 and w.connection = any($2) and w.tool = any($3) and w.state in ('intent', 'sending') and strpos(w.args::text, $4) > 0 limit 1",

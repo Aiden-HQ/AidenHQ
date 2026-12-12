@@ -1,3 +1,4 @@
+import { HostFns } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import { randomBytes } from "node:crypto";
 import { APP_BODY_CAP, APP_REQUEST_MAX, type AppRequest, AppRequestRefused, type AppPort, AppResponse } from "../../launcher/protocol.ts";
@@ -75,9 +76,6 @@ const RUN_LIMIT_MS = 600_000;
 const RUN_WAIT_MS = 240_000;
 // A finished run's result stays readable this long.
 const RUN_KEEP_MS = 3_600_000;
-const ROLE = /^[a-z][a-z0-9-]{1,30}$/;
-const NAME = z.string().regex(/^[a-z][a-z0-9-]{1,30}$/);
-const EMAIL = z.string().max(200).transform((e) => e.trim().toLowerCase()).pipe(z.string().regex(/^[^@\s]+@[^@\s]+$/));
 
 const Declared = z.object({
   repo: z.string().optional(),
@@ -124,10 +122,9 @@ export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
     return who.key === app.owner || who.module === call.module.name;
   };
 
-  add("apps.who", z.strictObject({}), async (call) => whoOf(call));
+  add("apps.who", HostFns["apps.who"].args, async (call) => whoOf(call));
 
   // `tried`: the module's deploy history holds a deploy of the app (what its first-deploy answer must tell apart).
-  const Deliver = z.strictObject({ tried: z.boolean().optional(), name: NAME, method: z.enum(METHODS), path: z.string().max(2000), body: z.unknown().optional(), role: z.enum(["admin", "member"]).optional() });
   // One request to the app as `agent`, its token (the gate's) for exactly that method and path and scrubbed from the answer.
   async function send(app: Awaited<ReturnType<typeof appOf>>, agent: string, req: { method: (typeof METHODS)[number]; path: string; body?: unknown; deadline: number }, role: "admin" | "member") {
     if (app.gen === null) throw new HostRefused(`app ${app.name} ${app.pending}`);
@@ -170,7 +167,7 @@ export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
   }
 
   // `app_query`: GET under the app's `api.reads`, as a read-only identity named for the calling agent, for any agent granted it.
-  add("apps.query", z.strictObject({ tried: z.boolean().optional(), name: NAME, path: z.string().max(2000) }), async (call, a) => {
+  add("apps.query", HostFns["apps.query"].args, async (call, a) => {
     const who = await whoOf(call);
     const app = await appOf(a.name, who, a.tried);
     try {
@@ -186,7 +183,7 @@ export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
   // api.callers. Bound to GET on that one path; only the status and whether the body was JSON come back, never the body.
   // `gen`: a candidate generation not routed yet (a deploy's checks run before the route): the launcher reaches it by generation,
   // and only while it is the one running now.
-  add("apps.agent_probe", z.strictObject({ name: NAME, gen: z.number().int().positive().optional() }), async (call, a) => {
+  add("apps.agent_probe", HostFns["apps.agent_probe"].args, async (call, a) => {
     const who = await whoOf(call);
     if (who.app !== undefined && who.app !== a.name) throw new HostRefused(`app ${who.app} looks only at itself, not at app ${a.name}`);
     let app = await appOf(a.name, who);
@@ -245,7 +242,7 @@ export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
   };
 
   // `app_api`: the app's own API as an agent its declaration lists in `api.callers`, within its paths.
-  add("apps.api", Deliver, (call, a) =>
+  add("apps.api", HostFns["apps.api"].args, (call, a) =>
     before(async () => {
       const who = await whoOf(call);
       const app = await appOf(a.name, who, a.tried);
@@ -275,7 +272,7 @@ export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
     if (r.failed !== undefined) throw r.failed.error;
     return r.outcome!;
   };
-  add("apps.exec", z.strictObject({ name: NAME, script: z.string(), gen: z.number().int().positive() }), (call, a) => before(async () => {
+  add("apps.exec", HostFns["apps.exec"].args, (call, a) => before(async () => {
     const who = await whoOf(call);
     const app = await appOf(a.name, who);
     if (who.app !== undefined || who.key !== app.owner) throw new HostRefused(`only ${app.name}'s owner (${app.owner}) can run commands in it`);
@@ -296,7 +293,7 @@ export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
     return answer(id, r);
   }));
   // `app_run_result`: the run's result when it has finished, else (after one call's wait) `running` again. A run is lost when the kernel restarts.
-  add("apps.exec_result", z.strictObject({ name: NAME, handle: z.string().regex(/^run_[0-9a-f]{16}$/) }), (call, a) => before(async () => {
+  add("apps.exec_result", HostFns["apps.exec_result"].args, (call, a) => before(async () => {
     const who = await whoOf(call);
     const app = await appOf(a.name, who);
     if (who.app !== undefined || who.key !== app.owner) throw new HostRefused(`only ${app.name}'s owner (${app.owner}) can read a command's result in it`);
@@ -326,14 +323,14 @@ export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
     if (!rows[0]?.host) throw new HostRefused(`${name} isn't a shared app: it has no people roles`);
     return { who, app, host: String(rows[0].host), defaultRole: String(rows[0].default_role) };
   };
-  add("apps.roles", z.strictObject({ name: NAME }), async (call, a) => {
+  add("apps.roles", HostFns["apps.roles"].args, async (call, a) => {
     const s = await shared(call, a.name);
     const v = await accessView(d.store.pool, d.ws, a.name, s.host);
     // `roles` are the role definitions (core blocked, member, admin, the roles the app declares in its module's `apps:` entry (`roles:`), and any other role already in use, with meanings).
     return { app: a.name, host: s.host, default_role: v.default, roles: v.roles, assignments: v.assignments.map((r) => ({ email: r.email, role: r.role })) };
   });
   // Whether an enabled app exists and where it is shared (its host), for a tool that files something about an app for a caller who need not maintain it.
-  add("apps.sharing", z.strictObject({ name: z.string().regex(/^[a-z0-9][a-z0-9-]{0,39}$/) }), async (_call, a) => {
+  add("apps.sharing", HostFns["apps.sharing"].args, async (_call, a) => {
     const { rows } = await d.store.pool.query(
       "select c.host from core.apps p left join core.app_access c on c.workspace_id = p.workspace_id and c.app = p.name where p.workspace_id = $1 and p.name = $2 and p.enabled",
       [d.ws, a.name],
@@ -342,7 +339,7 @@ export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
   });
   // The one check that matters: the request's requester is an admin of the app now. The worker names the requester from its
   // own record of the request; the platform's rule is then applied here, to the live roles.
-  add("apps.role_set", z.strictObject({ name: NAME, requester: EMAIL, email: EMAIL, role: z.string().regex(ROLE).nullable(), request: z.string().max(40).optional() }), async (call, a) => {
+  add("apps.role_set", HostFns["apps.role_set"].args, async (call, a) => {
     const s = await shared(call, a.name);
     // The admin check and the write are one transaction, the requester's rows share-locked: a role revoked or an account disabled
     // meanwhile waits for this to finish, and no change lands on a request whose requester stopped being an admin.
@@ -359,7 +356,7 @@ export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
   });
 
   // The warehouse read: one statement as the agents' reader login (the views granted to agents, nothing else).
-  add("warehouse.read", z.strictObject({ sql: z.string().min(1).max(100_000), params: z.array(z.unknown()).max(20).default([]), search_path: z.array(z.string()).max(4).optional() }), async (call, a) => {
+  add("warehouse.read", HostFns["warehouse.read"].args, async (call, a) => {
     const rows = await d.reader.query(a.sql, a.params, { timeoutMs: Math.min(15_000, Math.max(1, call.deadline - Date.now())), ...(a.search_path ? { searchPath: a.search_path } : {}) });
     return { rows };
   });
@@ -369,7 +366,7 @@ export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
   // writes only the JSON Lines it counted, so the returned file and last seq always agree.
   const EXPORT = { rows: 20_000, bytes: 32 * 1024 * 1024, file: 32 * 1024 * 1024 };
   const Exported = z.object({ n: z.union([z.string(), z.number()]), r: z.string().nullable() });
-  add("apps.workspace_export", z.strictObject({ sql: z.string().min(1).max(100_000), params: z.array(z.unknown()).max(20).default([]), rows: z.number().int().min(1).max(EXPORT.rows), bytes: z.number().int().min(1).max(EXPORT.bytes) }), async (call, a) => {
+  add("apps.workspace_export", HostFns["apps.workspace_export"].args, async (call, a) => {
     const ref = call.ref, box = ref?.box;
     if (!ref || !box) throw new HostRefused("an export writes into the calling agent attempt's own workspace, and this call has none: use source_new");
     if (!d.workspace) throw new HostRefused("this install runs no launcher, so an export has no workspace to write");

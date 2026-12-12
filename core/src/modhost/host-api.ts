@@ -1,7 +1,7 @@
 import { createHash, createHmac, createSign, randomUUID } from "node:crypto";
 import { createParser } from "eventsource-parser";
 import type pg from "pg";
-import { opParts } from "@aidenhq/core-sdk";
+import { HostFns, opParts } from "@aidenhq/core-sdk";
 import { hostMatches } from "../../sdk/src/setting-checks.ts";
 import { STAGED_MAX } from "./staged.ts";
 import { z } from "zod";
@@ -300,7 +300,7 @@ export function hostFns(d: HostDeps): Map<string, HostFn> {
   // cached read. No App set up answers null; a failed read throws, so a caller never treats an unreadable identity as trust.
   add(
     "app.identity",
-    z.strictObject({}),
+    HostFns["app.identity"].args,
     (m) => m.tier !== "third-party" && Object.values(m.manifest.connections ?? {}).some((c) => c.app !== undefined),
     async (call) => {
       const bound = call.bound ?? refuse("app.identity reads the App a call is bound to, and this call has none");
@@ -513,7 +513,7 @@ export function hostFns(d: HostDeps): Map<string, HostFn> {
 
   // The key and name of the agent a call runs as: a module that keeps something per agent (its own Slack app) knows who is asking, never
   // from the call's arguments. Only the attempt's own agent, and only a module that declares nothing it could not already see.
-  add("agent.key", z.strictObject({}), () => true, async (call) => {
+  add("agent.key", HostFns["agent.key"].args, () => true, async (call) => {
     const id = call.ref?.agent ?? refuse("only an agent's own call asks who it runs as");
     const { rows } = await d.store.pool.query("select key, name from core.agents where workspace_id = $1 and id = $2", [d.ws, id]);
     return { key: z.string().parse(rows[0]?.key), name: z.string().parse(rows[0]?.name) };
@@ -521,7 +521,7 @@ export function hostFns(d: HostDeps): Map<string, HostFn> {
   // The source conversation (a Slack thread) the call's own task is for: a chat's channel and thread root (null for a task that is not one), and the keys of
   // the conversations an ordinary task was summoned from.
   // A module that writes only from a conversation of its own (a channel's note) checks it here, never from the call's arguments.
-  add("task.conversation", z.strictObject({}), () => true, async (call) => {
+  add("task.conversation", HostFns["task.conversation"].args, () => true, async (call) => {
     const id = call.ref?.task ?? refuse("only a task's own call asks which conversation it is for");
     const { rows } = await d.store.pool.query("select conversation_channel, conversation_thread from core.tasks where workspace_id = $1 and id = $2", [d.ws, id]);
     // A colleague's mention is an ordinary task marked `summon:<connection>:<conversation key>:<agent key>`: the keys it came in by.
@@ -537,7 +537,7 @@ export function hostFns(d: HostDeps): Map<string, HostFn> {
   });
   // A short hash of one entry of a map secret (tokens, which are long and random): a module notices that a pasted value changed
   // without ever holding it. null while there is none.
-  add("secret.fingerprint", z.strictObject({ name: z.string(), key: z.string() }), (m) => Boolean(m.manifest.secrets), async (call, a) => {
+  add("secret.fingerprint", HostFns["secret.fingerprint"].args, (m) => Boolean(m.manifest.secrets), async (call, a) => {
     const declared = call.module.manifest.secrets;
     if (!declared || !Object.hasOwn(declared, a.name)) refuse(`secret ${a.name} is not declared by this module`);
     const decl = declared?.[a.name];
@@ -564,13 +564,7 @@ export function hostFns(d: HostDeps): Map<string, HostFn> {
   // window overwrites the same rows. Only from a call bound to one of the module's connections.
   add(
     "flow.churn",
-    z.strictObject({
-      rows: z
-        .array(z.strictObject({ kind: z.enum(["added", "rewritten"]), pr: z.string().min(1).max(300), by_pr: z.string().min(1).max(300).optional(), lines: z.number().int().min(0).max(10_000_000), days: z.number().int().min(0).max(100_000).optional(), merged_at: z.iso.datetime({ offset: true }) }))
-        .max(5000),
-      // A recount: the rewrite rows of these PRs (the ones whose diffs the pass still holds) that this call's rows do not name are dropped, since a late merge can move a removal from one PR to another. A replaced PR's rows all belong in the one call.
-      replace: z.strictObject({ prs: z.array(z.string().min(1).max(300)).max(5000) }).optional(),
-    }),
+    HostFns["flow.churn"].args,
     (m) => m.tier === "official",
     async (call, a) => {
       if (!call.bound) refuse("churn comes only from a call bound to one of the module's connections");
@@ -609,7 +603,7 @@ export function hostFns(d: HostDeps): Map<string, HostFn> {
   // before clearing instead of paying a locked write on every success.
   add(
     "connection.need",
-    z.strictObject({ key: z.string().regex(/^[A-Za-z0-9_.:\/-]{1,120}$/).optional(), label: z.string().min(1).max(80).optional(), value: z.string().min(1).max(300).optional(), hint: z.url({ protocol: /^https$/ }).max(500).optional(), clear: z.literal(true).optional() }),
+    HostFns["connection.need"].args,
     // Its words become a kernel notice to the owner: never a third-party module's.
     (m) => TIER[m.tier].ownerNotices && hasHttp(m),
     async (call, a) => {
@@ -627,7 +621,7 @@ export function hostFns(d: HostDeps): Map<string, HostFn> {
     },
   );
 
-  add("tools.call", z.strictObject({ connection: z.string(), tool: z.string(), args: z.unknown() }), (m) => Boolean(m.manifest.calls) || Object.keys(m.manifest.sources ?? {}).length > 0, async (call, a) => {
+  add("tools.call", HostFns["tools.call"].args, (m) => Boolean(m.manifest.calls) || Object.keys(m.manifest.sources ?? {}).length > 0, async (call, a) => {
     if (call.preReview) refuse("a hook that runs before review may not call tools");
     if (opParts(call.op)?.ns === "source" && !call.ref) {
       const local = localComputeRead(d.registry, call, a);

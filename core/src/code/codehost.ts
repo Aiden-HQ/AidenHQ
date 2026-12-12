@@ -1,3 +1,4 @@
+import { HostFns } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import { errText, refuse, TaskId, type WorkspaceId } from "../kinds/index.ts";
 import { HostRefused, type ModuleHost } from "../modhost/index.ts";
@@ -26,7 +27,7 @@ const ShipFacts = z.strictObject({
   hold: z.strictObject({ kind: z.string(), reason: z.string().exactOptional() }).exactOptional(),
   filedOn: z.array(z.string()).exactOptional(),
 });
-const FiledAsk = z.strictObject({ repo: z.string().min(3).max(201), number: z.number().int(), branch: z.string().min(1).max(255) });
+const FiledAsk = HostFns["codehost.filed_on"].args;
 const FactsAnswer = z.strictObject({ adopted: z.boolean().optional(), handoff: z.boolean().optional(), ship: ShipFacts.optional() });
 
 /** A task's markers the push gate asks Ship about: only fix and Dependabot markers of a task Ship's own subscriber filed. */
@@ -104,8 +105,8 @@ export function publicationRecorder(host: ModuleHost): (repo: string, branch: st
   };
 }
 
-const PublishCheck = z.strictObject({ repo: z.string().min(3).max(201), branch: z.string().min(1).max(255).optional() });
-const MarkUntrusted = z.strictObject({ task: TaskId, why: z.string().min(1).max(500) });
+const PublishCheck = HostFns["codehost.publish_check"].args;
+const MarkUntrusted = HostFns["sandbox.mark_untrusted"].args;
 
 /**
  * `codehost.publish_check`: whether the live call may change `repo` through the code host: never the instance repo, only
@@ -168,7 +169,8 @@ export function bindCodeHostFns(host: ModuleHost, store: Store, ws: WorkspaceId,
     "sandbox.mark_untrusted",
     MarkUntrusted,
     async (_call, args) => {
-      const { task, why } = MarkUntrusted.parse(args);
+      const a = MarkUntrusted.parse(args);
+      const [task, why] = [TaskId.parse(a.task), a.why];
       return store.tx(async (tx) => {
         const { rows } = await tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2", [ws, task]);
         if (!rows[0]) throw new HostRefused(`no task ${task} in this workspace`);
@@ -180,16 +182,7 @@ export function bindCodeHostFns(host: ModuleHost, store: Store, ws: WorkspaceId,
   );
 }
 
-const Sha = z.string().regex(/^[0-9a-f]{40}$/);
-const RepairArgs = z.strictObject({
-  repo: z.string().min(3).max(201),
-  head: Sha,
-  base: Sha,
-  base_ref: z.string().min(1).max(255),
-  entries: z.array(KeptEntry).max(100_000),
-  globs: z.array(z.string().min(1).max(300)).max(200),
-  ci_regenerates: z.boolean(),
-});
+const RepairArgs = HostFns["codehost.repair_merge"].args;
 
 /**
  * `codehost.repair_merge`: a conflict repair's merge commit tree, made in the kernel's git cache (`sandbox/repair.ts`): git's
@@ -290,7 +283,7 @@ export function securityPrsKnown(host: ModuleHost | undefined, base: PushScope["
 export function bindCreateCheckFn(host: ModuleHost, instanceRepo: (() => string | undefined) | undefined): void {
   host.registerHostFn(
     "codehost.create_check",
-    z.strictObject({ repo: z.string().min(3).max(201) }),
+    HostFns["codehost.create_check"].args,
     async (_call, args) => {
       const { repo } = z.strictObject({ repo: z.string() }).parse(args);
       // Without the install's publish settings the instance repository isn't known: nothing is created or shared.

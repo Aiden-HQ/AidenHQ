@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { clip } from "@aidenhq/core-sdk";
+import { clip, HostFns } from "@aidenhq/core-sdk";
 import { recordNotice } from "../events/index.ts";
 import { AgentId, TaskId, UserId, type WorkspaceId, OPEN_TASK } from "../kinds/index.ts";
 import { lockIncident, type Tx } from "../store/index.ts";
@@ -15,22 +15,11 @@ import { ownerId } from "../identity/index.ts";
 // - markers `incident:<producer>|<cause>` (find the open one) and `incident-of:<producer>` (list a producer's open ones).
 // A resolve closes the open task only on positive evidence its producer observed, and only for the newest episode.
 
-export const Cause = z.string().regex(/^[A-Za-z0-9_.:/@-]{1,160}$/);
-export const Episode = z.string().regex(/^[A-Za-z0-9_.:/@+-]{1,100}$/);
-const Facts = z.record(z.string().max(100), z.string().max(500)).refine((f) => Object.keys(f).length <= 20, "at most 20 facts");
-export const IncidentRaise = z.strictObject({
-  cause: Cause,
-  episode: Episode,
-  title: z.string().trim().min(1).max(200),
-  body: z.string().trim().min(1).max(4_000),
-  /** The responsible agent's key; absent or off, the fleet's settler, then the chief of staff, then the owner. */
-  to: z.string().min(1).max(100).optional(),
-  /** `critical` also tells the owner once per episode. */
-  severity: z.enum(["warning", "critical"]).optional(),
-  facts: Facts.optional(),
-});
+export const IncidentRaise = HostFns["incident.raise"].args;
 export type IncidentRaise = z.infer<typeof IncidentRaise>;
-export const IncidentResolve = z.strictObject({ cause: Cause, episode: Episode, evidence: z.string().trim().min(1).max(500) });
+export const Cause = IncidentRaise.shape.cause;
+export const Episode = IncidentRaise.shape.episode;
+export const IncidentResolve = HostFns["incident.resolve"].args;
 export type IncidentResolve = z.infer<typeof IncidentResolve>;
 type OpenIncident = { cause: string; episode: string; since: string; facts: Record<string, string> };
 /** Runs `fn` in one transaction with the work deps (bound by the runtime once its engine runs). */

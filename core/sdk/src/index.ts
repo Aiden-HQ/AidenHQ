@@ -2,6 +2,7 @@ export * from "./json.ts";
 export * from "./shape.ts";
 export * from "./manifest.ts";
 export * from "./module.ts";
+export { HostFns } from "./host-fns.ts";
 export * from "./protocol.ts";
 export { clipText, endsSigned, expandField, fieldAt, signedFieldsIn, signedPaths, withField } from "./signature.ts";
 export { instanceDetailsIn, noInstanceDetails, withoutInstanceDetails } from "./instance-details.ts";

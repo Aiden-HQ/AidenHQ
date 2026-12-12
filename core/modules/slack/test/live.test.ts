@@ -30,7 +30,7 @@ function host(o: { fetch?: Host["http"]["fetch"]; paired?: boolean } = {}) {
         return text.startsWith("select channel") ? { rows: [{ channel: "D7" }], rowCount: 1 } : { rows: [], rowCount: 0 };
       },
     },
-    async host(fn, args) {
+    async host(fn: string, args: unknown) {
       hostCalls.push([fn, args]);
       return fn === "pairing.redeem" ? { paired: o.paired ?? true } : { identity: "UOWNER" };
     },

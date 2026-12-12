@@ -1,3 +1,4 @@
+import { HostFns } from "@aidenhq/core-sdk";
 import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { z } from "zod";
@@ -194,6 +195,8 @@ export type ModuleHost = {
 
 const HUNG_KILLS = 3;
 const SDK = new URL("../../sdk/src/", import.meta.url);
+// What each listed host function takes, from the SDK's table.
+const TABLE_ARGS: ReadonlyMap<string, z.ZodType> = new Map(Object.entries(HostFns).map(([name, f]) => [name, f.args]));
 
 // The SDK and the worker's main file, built once per start: every module bundle resolves the SDK to this file.
 async function buildLib(runDir: string): Promise<{ lib: string; sdk: string }> {
@@ -608,6 +611,12 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     await refuseModule(store, o.ws, name, tier, why, digest);
   };
   const fns = new Map<string, HostFn>();
+  // A host function in the SDK's table takes the table's own arguments, so what modules are typed against is what is checked.
+  const put = (name: string, f: HostFn) => {
+    const listed = TABLE_ARGS.get(name);
+    if (listed && listed !== f.args) throw new Error(`host function ${name} must take its arguments from the SDK's HostFns`);
+    fns.set(name, f);
+  };
   const ops = opNamespaces();
 
   // Module code calling a connection's tool: as the attempt the call carries, through `authorize`; with none, as the
@@ -705,14 +714,14 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     ...(o.mints ? { mints: o.mints } : {}),
     notify,
     callTool,
-  })) fns.set(k, f);
-  for (const [k, f] of shareFns({ store, ws: o.ws, vault: o.vault, ...(o.repos ? { repos: o.repos } : {}), ...(o.marketplaces ? { marketplaces: o.marketplaces } : {}) })) fns.set(k, f);
-  for (const [k, f] of serviceFns({ urlOf: o.serviceUrl ?? defaultServiceUrl, vault: o.vault })) fns.set(k, f);
-  for (const [k, f] of Object.entries(pairingFns({ store, ws: o.ws, registry }))) fns.set(k, f);
-  for (const [k, f] of Object.entries(accountIdentityFns({ store, ws: o.ws }))) fns.set(k, f);
-  for (const [k, f] of Object.entries(answerFns({ store, ws: o.ws }))) fns.set(k, f);
-  for (const [k, f] of Object.entries(findFns({ store, ws: o.ws, registry }))) fns.set(k, f);
-  for (const [k, f] of Object.entries(stagedFns({ store, ws: o.ws }))) fns.set(k, f);
+  })) put(k, f);
+  for (const [k, f] of shareFns({ store, ws: o.ws, vault: o.vault, ...(o.repos ? { repos: o.repos } : {}), ...(o.marketplaces ? { marketplaces: o.marketplaces } : {}) })) put(k, f);
+  for (const [k, f] of serviceFns({ urlOf: o.serviceUrl ?? defaultServiceUrl, vault: o.vault })) put(k, f);
+  for (const [k, f] of Object.entries(pairingFns({ store, ws: o.ws, registry }))) put(k, f);
+  for (const [k, f] of Object.entries(accountIdentityFns({ store, ws: o.ws }))) put(k, f);
+  for (const [k, f] of Object.entries(answerFns({ store, ws: o.ws }))) put(k, f);
+  for (const [k, f] of Object.entries(findFns({ store, ws: o.ws, registry }))) put(k, f);
+  for (const [k, f] of Object.entries(stagedFns({ store, ws: o.ws }))) put(k, f);
   // Where the sandbox can't start, the registry refused every module with code, so no worker is spawned at all.
   const workers = startWorkers({
     runDir: o.runDir,
@@ -921,7 +930,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     },
     registerHostFn(name, args, run, declared, db) {
       if (fns.has(name)) throw new Error(`host function ${name} is already registered`);
-      fns.set(name, { args, declared, run, ...(db ? { db } : {}) });
+      put(name, { args, declared, run, ...(db ? { db } : {}) });
     },
     apps,
     readAs: (by, c, authority) => readAs(by, c, authority),

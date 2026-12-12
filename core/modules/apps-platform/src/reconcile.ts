@@ -85,7 +85,7 @@ export async function reconcileTick(ctx: HostApi): Promise<void> {
        on conflict (app) do nothing`,
       [apps.filter((a) => a.first).map((a) => a.app)],
     );
-    const out: { tool: string; args: Record<string, unknown>; key: string }[] = [];
+    const out: { tool: "app_deploy" | "app_rollback" | "app_incident"; args: Record<string, unknown>; key: string }[] = [];
     const { rows } = await q("select app, sha, token, tries, filed_at is not null and filed_at > now() - make_interval(mins => $1) as recent from auto_deploys order by app", [REFILE_MIN]);
     for (const r of rows) {
       const app = String(r.app);

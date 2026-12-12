@@ -27,7 +27,7 @@ async function listen(_input: unknown, ctx: HostApi) {
   const outcomes: unknown[] = [];
   const attempt = async (env: unknown) => {
     try {
-      outcomes.push(await ctx.host("sources.push", env));
+      outcomes.push(await ctx.host("sources.push" as string, env));
     } catch (err) {
       outcomes.push({ error: err instanceof Error ? err.message : String(err) });
     }
