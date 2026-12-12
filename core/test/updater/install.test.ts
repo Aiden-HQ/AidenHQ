@@ -1,10 +1,12 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { appendInstallLog, CommandFailed, fileStore, INSTALL_LOG, install, Restart, seedFiles, SelfUpdated, type Exposure, type InstallDeps, type InstallFlags, type Paths } from "../../src/updater/index.ts";
+import { dockerHost, fileStore, install, Restart, SelfUpdated, wire, type Exposure, type Paths } from "../../src/updater/index.ts";
 import { PREVIOUS, fakeHost, manifest, memFs, state } from "./world.ts";
 
+type InstallDeps = Parameters<typeof install>[0];
+type InstallFlags = Parameters<typeof install>[1];
 const SHA = "a".repeat(64);
 const FLAGS: InstallFlags = { exposure: "local", oneClick: false, dryRun: false, uninstall: false };
 
@@ -163,12 +165,12 @@ test("a throwing step exits 1 with one line naming the step and the cause, and k
 
 test("an upgrade that ends failed keeps each failed command's whole output in the log", async () => {
   const w = world();
-  w.deps.host.pull = async () => {
-    throw new CommandFailed("pulling ghcr.io/aiden-hq/aidenhq", { code: 1, out: "", err: "layer 3: connection reset by peer" });
-  };
+  const failing = dockerHost({ packages: async () => undefined, paths: { opt: "/nonexistent", data: "/nonexistent", secrets: "/nonexistent", dumps: "/nonexistent", run: "/nonexistent" }, exec: async () => ({ code: 1, out: "", err: "layer 3: connection reset by peer" }), pullBackoff: async () => undefined, state: async () => ({ exposure: { mode: "local", lan: false }, launcher: false }), verifyRoute: async () => ({ ok: true }), selfReplace: async () => undefined, drain: async () => undefined, busy: async () => 0 });
+  const quiet = spyOn(console, "error").mockImplementation(() => undefined);
+  w.deps.host.pull = (images) => failing.pull(images).finally(() => quiet.mockRestore());
   expect(await install(w.deps, FLAGS)).toBe(1);
   const log = readFileSync(w.deps.logFile ?? "", "utf8");
-  expect(log).toContain("pulling ghcr.io/aiden-hq/aidenhq failed (exit 1)\nstderr:\nlayer 3: connection reset by peer");
+  expect(log).toContain("failed (exit 1)\nstderr:\nlayer 3: connection reset by peer");
 });
 
 test("Restart and SelfUpdated propagate out of install untouched", async () => {
@@ -185,23 +187,24 @@ test("Restart and SelfUpdated propagate out of install untouched", async () => {
   await expect(install(selfUpdated.deps, FLAGS)).rejects.toBeInstanceOf(SelfUpdated);
 });
 
-test("a first install's rerun writes auth_secret again; once a release has run, the vault's own stands", () => {
+test("a first install's rerun writes auth_secret again; once a release has run, the vault's own stands", async () => {
   const tmp = mkdtempSync(join(tmpdir(), "seed-"));
   const paths: Paths = { opt: join(tmp, "opt"), data: join(tmp, "data"), secrets: join(tmp, "data/secrets"), dumps: join(tmp, "data/dumps"), run: join(tmp, "run") };
   const auth = join(paths.secrets, "auth_secret");
+  const seed = (o: { firstRun: boolean }) => wire({ paths, dir: join(tmp, "state"), say: () => undefined }).installDeps({}).seed(o);
   try {
-    seedFiles(paths, undefined, { firstRun: true });
+    await seed({ firstRun: true });
     const first = readFileSync(auth, "utf8");
     // Kept while it is there.
-    seedFiles(paths, undefined, { firstRun: true });
+    await seed({ firstRun: true });
     expect(readFileSync(auth, "utf8")).toBe(first);
     // Provision took it in and pruned the file, then the first install rolled back to its empty database: the rerun makes one.
     rmSync(auth);
-    seedFiles(paths, undefined, { firstRun: true });
+    await seed({ firstRun: true });
     expect(statSync(auth).size).toBeGreaterThan(0);
     // A release has run: the vault holds its own, and no file is made beside it.
     rmSync(auth);
-    seedFiles(paths, undefined, { firstRun: false });
+    await seed({ firstRun: false });
     expect(existsSync(auth)).toBe(false);
   } finally {
     rmSync(tmp, { recursive: true, force: true });

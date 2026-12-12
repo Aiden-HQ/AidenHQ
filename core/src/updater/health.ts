@@ -25,7 +25,7 @@ const SERVICE_DOWN_MS = 5 * 60_000;
 /** The dead-man's 5 minutes, less half the minute it is asked on: a tick that comes a little early still pings. */
 const DEADMAN_MS = 4.5 * 60_000;
 
-export type HealthDeps = {
+type HealthDeps = {
   store: StateStore;
   now(): number;
   /** The data folder's filesystem: `fs` names it (its mount), so each filesystem's low-disk episode is its own alert. */

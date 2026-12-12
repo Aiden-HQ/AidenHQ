@@ -2,9 +2,9 @@ import { expect, test } from "bun:test";
 import { cpSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { adopt, dockerHost, exec, generationIn, Paths, sha256File, type Exec } from "../../src/updater/index.ts";
+import { dockerHost, exec, Paths } from "../../src/updater/index.ts";
 import { compose, pgTest } from "../gates.ts";
-import { db, dumps, hostFor, psql, published, rows, runs, serialised, useDumpDatabase } from "./dump-db.ts";
+import { db, dumps, hostFor, psql, published, rows, runs, serialised, sha256File, useDumpDatabase } from "./dump-db.ts";
 
 // Real Postgres 18 from core/compose.dev.yaml (CI job core-pg), as dump-db.ts: the updater's dump and restore run inside the container.
 useDumpDatabase();
@@ -14,22 +14,18 @@ pgTest("an older single-file (-Fc) dump with its record is still restored, and t
   const file = join(dumps, "pre-upgrade.dump");
   expect((await exec([...compose, "exec", "-T", "postgres", "pg_dump", "-U", "postgres", "-Fc", "-Z", "zstd:1", "-C", db], { stdoutFile: file })).code).toBe(0);
   writeFileSync(join(dumps, "pre-upgrade.roles.sql"), "");
-  writeFileSync(join(dumps, "pre-upgrade.dump.release"), `${JSON.stringify({ from: null, sha256: await sha256File(file), roles: await sha256File(join(dumps, "pre-upgrade.roles.sql")) })}\n`);
+  writeFileSync(join(dumps, "pre-upgrade.dump.release"), `${JSON.stringify({ from: null, sha256: sha256File(file), roles: sha256File(join(dumps, "pre-upgrade.roles.sql")) })}\n`);
   await psql("delete from public.probe where id = 2");
   const host = hostFor();
   await host.restoreDump();
   expect(await rows()).toBe("1,2");
-  // An older backup folder restores the same way, and is adopted here as this folder's generation.
+  // An older backup folder restores the same way.
   const backup = mkdtempSync(join(tmpdir(), "ahq-old-backup-"));
   for (const f of ["pre-upgrade.dump", "pre-upgrade.roles.sql", "pre-upgrade.dump.release"]) cpSync(join(dumps, f), join(backup, f));
   await psql("delete from public.probe where id = 1");
   await host.restoreDump({ from: backup });
   expect(await rows()).toBe("1,2");
-  const into = mkdtempSync(join(tmpdir(), "ahq-adopted-"));
-  adopt(into, generationIn(backup) ?? (undefined as never));
-  expect((await published(into)).sha256).toBe(await sha256File(file));
   rmSync(backup, { recursive: true });
-  rmSync(into, { recursive: true });
   // The first new dump publishes a generation; the older files go with the generation it replaced.
   await host.dump();
   await published();
@@ -64,13 +60,6 @@ pgTest("a backup copied to another folder restores onto a cluster that lost the 
     await onNew.restoreDump({ from: backup });
     expect(await rows()).toBe("1,2");
     expect(await psql(`select has_table_privilege('${login}', 'public.probe', 'select')`)).toBe("t");
-    // Kept for this server's own rollback: the backup's generation, published here, restores the same database.
-    adopt(fresh, generationIn(backup) ?? (undefined as never));
-    const kept = await published(fresh);
-    expect(kept.sha256).toBe((await published(backup)).sha256);
-    await psql("delete from public.probe");
-    await onNew.restoreDump();
-    expect(await rows()).toBe("1,2");
     rmSync(backup, { recursive: true });
     rmSync(fresh, { recursive: true });
   } finally {
@@ -82,7 +71,7 @@ pgTest("a backup copied to another folder restores onto a cluster that lost the 
 pgTest("roles of other databases changing mid-dump do not restart it", async () => {
   // Another database's owner and grants live in the cluster-wide pg_shdepend rows: churning them on every pg_dump must not count.
   const made: string[] = [];
-  const churn: Exec = async (argv, o) => {
+  const churn: Parameters<typeof hostFor>[0] = async (argv, o) => {
     if (!runs(argv, "pg_dump -Fd")) return exec(argv, o);
     const name = `${db}_o${made.length}`;
     made.push(name);

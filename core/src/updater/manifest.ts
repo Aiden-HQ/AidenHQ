@@ -51,7 +51,7 @@ export interface ReleaseSource {
   asset(release: string, file: string): Promise<Uint8Array>;
 }
 
-export type VerifyCtx = {
+type VerifyCtx = {
   /** sha256 hex of the manifest's bytes, the ones `raw` was parsed from. */
   assetSha256: string;
   /** The release running now; null on a fresh install. */
@@ -100,7 +100,7 @@ export async function fetchPublished(source: ReleaseSource, release: string): Pr
 }
 
 /** The checks every release passes before anything is pulled. */
-export function verifyManifest(raw: unknown, ctx: VerifyCtx): CoreManifest | NeedsSelfUpdate {
+function verifyManifest(raw: unknown, ctx: VerifyCtx): CoreManifest | NeedsSelfUpdate {
   if (!isMap(raw)) throw new Refused("the manifest is not a JSON object");
   const name = raw.release;
   if (typeof name !== "string" || !CORE_NAME.test(name)) throw new Refused("the manifest does not name a core release");

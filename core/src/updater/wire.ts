@@ -16,16 +16,17 @@ import { publicIPv4Problem } from "./caddy.ts";
 import type { Secrets } from "./grafana-token.ts";
 import { composeServices, createHealth, publicPing } from "./health.ts";
 import { createReboot, flagSince, installedKernel, packageLocked } from "./reboot.ts";
-import { routeWatch } from "./overdue.ts";
+import { checkPhases, routeWatch } from "./overdue.ts";
+import { ensureGrafanaToken } from "./grafana-token.ts";
 import { textfileDir, writeTextfile, writeHostMetrics, type ContainerExits } from "./host-metrics.ts";
-import { CommandFailed, dockerHost, exec, writeWhole } from "./host.ts";
+import { CommandFailed, dockerHost, exec as realExec, writeWhole, type Exec, type Statfs } from "./host.ts";
 import { launcherPreparing, releaseDigests, rollbackManifests } from "./images.ts";
 import type { InstallDeps } from "./install.ts";
 import { Refused, github, readChannel, releaseChoice, type ReleaseSource } from "./manifest.ts";
 import { diskUsage, reclaim } from "./reclaim.ts";
 import { EXIT_RESTART, Restart, SelfUpdated, archKey, replaceBinary, resume, withSettled } from "./run.ts";
 export { SelfUpdated } from "./run.ts";
-import { hostSetup } from "./setup.ts";
+import { hostSetup, type Roots } from "./setup.ts";
 import { Busy, STATE_DIR, cutoverStore, fileStore } from "./state.ts";
 import { legacyHost } from "./legacy-host.ts";
 import { reclaimLegacy } from "./legacy-reclaim.ts";
@@ -44,11 +45,18 @@ export { sha256File } from "./dumps.ts";
 const good = (r: { status: number } | { error: string }) => "status" in r && r.status === 200;
 const envValue = (file: string, key: string): string | undefined => (existsSync(file) ? new RegExp(`^${key}=(.*)$`, "m").exec(readFileSync(file, "utf8"))?.[1] : undefined);
 
-export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: string): void; dir?: string } = {}) {
+export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: string): void; dir?: string; exec?: Exec; now?: () => number; sleep?: (ms: number) => Promise<void>; fetch?: typeof fetch; roots?: Roots; statfs?: Statfs; bin?: string; stream?: (argv: string[], cwd: string) => Promise<number>; lookup?: (host: string) => Promise<string[]>; rebootFlag?: () => number | null; bootId?: () => string; kernels?: NonNullable<Parameters<typeof installedKernel>[0]>["kernels"] } = {}) {
+  const exec = o.exec ?? realExec;
+  const bin = o.bin ?? BIN;
+  const now = o.now ?? (() => Date.now());
+  const sleep = o.sleep ?? ((ms: number) => Bun.sleep(ms));
+  const doFetch = o.fetch ?? fetch;
+  const statfs = o.statfs ?? statfsSync;
   const paths = o.paths ?? Paths;
   const dir = o.dir ?? STATE_DIR;
   const say = o.say ?? ((l: string) => console.log(l));
-  const source = o.source ?? github();
+  const stream = o.stream ?? ((argv: string[], cwd: string) => Bun.spawn(argv, { cwd, stdout: "inherit", stderr: "inherit" }).exited);
+  const source = o.source ?? github(doFetch);
   const store = fileStore(dir);
   const expo = exposureStore(dir);
   const cfg = configStore(dir);
@@ -59,7 +67,7 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     // Unknown, never a fact: a `ufw status` cut off must not read as no firewall.
     if (r.timedOut) throw new Error(`${argv.join(" ")} did not answer within 30 s`);
     return r;
-  }, (k => (k ? { probeKey: k } : {}))(envValue(join(paths.opt, "kernel.env"), "AIDENHQ_PROBE_KEY")));
+  }, { fetch: doFetch, now, sleep, ...(envValue(join(paths.opt, "kernel.env"), "AIDENHQ_PROBE_KEY") ? { probeKey: envValue(join(paths.opt, "kernel.env"), "AIDENHQ_PROBE_KEY") as string } : {}) });
   const shipsGate = () => {
     try {
       return Boolean(CoreManifest.parse(JSON.parse(readFileSync(join(paths.opt, "manifest.json"), "utf8"))).images.gate);
@@ -105,6 +113,9 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
   const host = dockerHost({
     paths,
     exec,
+    now,
+    sleep,
+    statfs,
     disabled: (module, service, reason) => store.alert(`module-service:${module}/${service}`, `The ${module} module's ${service} service is not running: ${reason}.`),
     told: (id, text) => store.alert(id, text),
     state: async () => {
@@ -117,14 +128,14 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     },
     // An update converges the release's pins too, but never adds tailscale this install was told to leave out.
     packages: async () => {
-      const setup = hostSetup({ run: exec, paths, log: say, tailscale: (await exec(["sh", "-c", "command -v tailscale || command -v tailscaled"])).code === 0 });
+      const setup = hostSetup({ run: exec, paths, ...(o.roots ? { roots: o.roots } : {}), log: say, tailscale: (await exec(["sh", "-c", "command -v tailscale || command -v tailscaled"])).code === 0 });
       // The install restarts Docker; rewrite a unit that still requires it before systemd can stop this run mid-apt.
-      await setup.unit(BIN, false);
+      await setup.unit(bin, false);
       const requires = await exec(["systemctl", "show", "-p", "Requires", "--value", "aidenhq-updater.service"]);
       if (requires.code === 0 && requires.out.split(/\s+/).includes("docker.service")) throw new Error("the updater unit still requires docker.service: the package step would be stopped when Docker restarts");
       await setup.packages({ base: false });
     },
-    selfReplace: (release, sha256) => replaceBinary({ source, release, sha256, bin: BIN, stateDir: dir }),
+    selfReplace: (release, sha256) => replaceBinary({ source, release, sha256, bin, stateDir: dir }),
     // The update's drain reads the kernel's work only: a CI runner's job (the idle reboot counts those) outlives the update.
     drain: (timeoutMs) => kernelDrain(timeoutMs),
     busy: (timeoutMs) => kernelBusy(timeoutMs),
@@ -172,7 +183,7 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
       await host.joinModuleNetworks();
     },
     verify: verifyExposure,
-    frontAnswers: (f) => frontAnswers(f),
+    frontAnswers: (f) => frontAnswers(f, doFetch, { now, sleep }),
   };
   /** The installer's exposure switch: the same apply, with only the route changed. */
   const switchTo = (previous: Exposure, next: Exposure): Promise<Applied> => {
@@ -201,7 +212,7 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
         return { mode: "public", ip: f.publicIPv4 };
       case "tailscale": {
         // A host installed with --no-tailscale gets the pinned package first, from its pinned repository, and nothing else.
-        const install = () => hostSetup({ run: exec, paths, log: (l) => console.error(`updater: ${l}`) }).tailscale();
+        const install = () => hostSetup({ run: exec, paths, ...(o.roots ? { roots: o.roots } : {}), log: (l) => console.error(`updater: ${l}`) }).tailscale();
         const tailnet = f.tailnet ?? ((await joinWithVaultKey({ run: exec, vault: (name) => secrets.get(name), dir: join(paths.run, "updater"), install })) ? await probe().tailnet() : null);
         if (!tailnet) throw new Error("this host is not on a tailnet: run `tailscale up` first, or put a tailnet auth key in the vault as tailscale_authkey");
         return { mode: "tailscale", name: tailnet.name, ip: tailnet.ip };
@@ -221,7 +232,7 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     arch: archKey(),
     // The caller runs the same command again, by the binary that can read this release, once its own lock is released.
     selfUpdate: async (release, sha256) => {
-      await replaceBinary({ source, release, sha256, bin: BIN, stateDir: dir });
+      await replaceBinary({ source, release, sha256, bin, stateDir: dir });
       throw new SelfUpdated(`the updater replaced itself for ${release}`);
     },
   });
@@ -232,7 +243,7 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     const run = await running();
     if (!run || !isDev(run.release)) return verified(release, selfUpdate);
     return verified(release, selfUpdate, async (kernel) => {
-      await forward(fetch, run, { release, kernel });
+      await forward(doFetch, run, { release, kernel });
       const stop = skippedStop(run, (await readChannel(source)).stops, release);
       if (stop) throw new Refused(`the release line's required stop ${stop} comes before ${release}: take it first (a stop older than the dev build is taken from its base: \`aidenhq-updater restore-dump\` first)`);
     });
@@ -292,11 +303,11 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
         return r.out.split("\n").map((l) => l.trim()).filter((n) => n && !NOT_RESTARTABLE.has(n));
       })().finally(() => (listing = undefined))),
     // A deadline, so a hung Docker daemon never keeps the lock; a recreate cut off by it may have happened.
-    restart: serviceRestart({ exec, compose, joinModuleNetworks: () => host.joinModuleNetworks() }),
+    restart: serviceRestart({ exec, compose, joinModuleNetworks: () => host.joinModuleNetworks(), ...(o.now ? { now: o.now } : {}), ...(o.sleep ? { sleep: o.sleep } : {}) }),
   };
 
   const probeKey = () => envValue(join(paths.opt, "kernel.env"), "AIDENHQ_PROBE_KEY");
-  const kernelCall = (path: string, method: "GET" | "POST", timeoutMs = 10_000) => fetch(`http://127.0.0.1:3121${path}`, { method, redirect: "manual", signal: AbortSignal.timeout(timeoutMs), headers: probeKey() ? { "x-aidenhq-probe": probeKey() ?? "" } : {} });
+  const kernelCall = (path: string, method: "GET" | "POST", timeoutMs = 10_000) => doFetch(`http://127.0.0.1:3121${path}`, { method, redirect: "manual", signal: AbortSignal.timeout(timeoutMs), headers: probeKey() ? { "x-aidenhq-probe": probeKey() ?? "" } : {} });
   // The kernel's own probes, shared by the update's `draining` and the idle reboot.
   const kernelDrain = async (timeoutMs?: number) => {
     const r = await kernelCall("/v1/drain", "POST", timeoutMs);
@@ -307,6 +318,7 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     return r?.status === 200 ? z.object({ busy: z.number() }).parse(await r.json()).busy : undefined;
   };
   const bootId = (): string => {
+    if (o.bootId) return o.bootId();
     try {
       return readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
     } catch {
@@ -359,13 +371,13 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     });
 
   const kernelTried = join(dir, "reboot-kernel");
-  const newKernel = installedKernel({ store, tried: kernelTried });
+  const newKernel = installedKernel({ store, tried: kernelTried, ...(o.kernels ? { kernels: o.kernels } : {}) });
   const reboot = createReboot({
     store,
-    now: () => Date.now(),
+    now,
     zone: () => cfg.read().timezone,
     needed: () => {
-      const flag = flagSince();
+      const flag = (o.rebootFlag ?? flagSince)();
       const since = newKernel.since();
       if (flag === null) return since;
       if (since === null) return flag;
@@ -416,7 +428,7 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
       write: (at) => (at === null ? rmSync(join(dir, "reboot-drain"), { force: true }) : writeWhole(join(dir, "reboot-drain"), `${at} ${bootId()}\n`, { mode: 0o600 })),
     },
     // Held for the minutes the queued shutdown takes to arrive: an update never starts under it.
-    hold: () => Bun.sleep(5 * 60_000),
+    hold: () => sleep(5 * 60_000),
     drain: () => kernelDrain(),
     // An update or an apply holds the lock for its whole run: the reboot never starts under one, and nothing starts under it.
     locked: async (fn) => {
@@ -463,7 +475,7 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
       } catch (e) {
         console.error("updater: reading the release images failed, so the reclaim keeps every image:", errText(e));
       }
-      const out = await reclaim(level, { run: exec, now: Date.now, preparing: launcherPreparing(paths.data), ...(keep ? { keep } : {}) });
+      const out = await reclaim(level, { run: exec, now, preparing: launcherPreparing(paths.data), ...(keep ? { keep } : {}) });
       for (const p of out.problems) console.error(`updater: reclaiming Docker (${level}) failed:`, p);
       if (out.removedContainers || out.removedImages) console.error(`updater: reclaiming Docker (${level}) removed ${out.removedContainers} one-off containers and ${out.removedImages} images`);
     }).catch((e: unknown) => {
@@ -482,16 +494,16 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
       alert: (id, text, kind) => store.alert(id, text, kind),
       // cutover.ts `finish`: a local module whose archive failed is told as `cutover:<attempt>:archive:<module>`.
       unarchived: async (attempt) => (await store.alerts()).flatMap((a) => (a.id.startsWith(`cutover:${attempt}:archive:`) ? [a.id.slice(`cutover:${attempt}:archive:`.length)] : [])),
-      now: () => new Date(),
+      now: () => new Date(now()),
     }).catch((e: unknown) => console.error("updater: removing legacy's leftover data:", errText(e)));
   };
 
   const health = createHealth({
     store,
-    now: () => Date.now(),
+    now,
     disk: apiDeps.disk,
     usage: () => {
-      const s = statfsSync(paths.data);
+      const s = statfs(paths.data);
       const folders = { "launcher run folders": join(paths.data, "launcher", "runs"), Postgres: join(paths.data, "postgres"), dumps: paths.dumps };
       return diskUsage(exec, folders, (s.blocks - s.bfree) * s.bsize, statSync(paths.data).dev);
     },
@@ -512,7 +524,7 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
       if (configured.code !== 0) throw new Error((configured.err || configured.out).trim().slice(0, 300));
       return composeServices(r.out, configured.out.split("\n").map((l) => l.trim()).filter(Boolean));
     },
-    ping: publicPing({ lookup: async (h) => (await lookup(h, { family: 4, all: true })).map((a) => a.address), get: (url, init) => fetch(url, init) }),
+    ping: publicPing({ lookup: o.lookup ?? (async (h) => (await lookup(h, { family: 4, all: true })).map((a) => a.address)), get: (url, init) => doFetch(url, init) }),
   });
   // Every minute: services placed without runsc are placed again once the host has it, and a kernel the compose file recreated
   // (a new release, an exposure switch) joins its module networks again. Under the lock: a busy one skips the round.
@@ -539,7 +551,7 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     return r.out;
   };
 
-  const setup = hostSetup({ run: exec, paths, log: say });
+  const setup = hostSetup({ run: exec, paths, ...(o.roots ? { roots: o.roots } : {}), log: say });
   // A host that is not on a tailnet joins it with the install's auth key (read from a root-only file, never argv). A failure is told, and
   // the install carries on with the mode that works (`tailscale` is then refused by resolve, naming the sign-in step, unless the
   // vault's `tailscale_authkey` joins it).
@@ -573,7 +585,7 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
       const picked = await newest(true);
       return run && isDev(picked.manifest.release) ? { ...picked, manifest: devOnto(picked.manifest, run, await host.selfDigest(), archKey()) } : picked;
     },
-    setup: { packages: () => hostSetup({ run: exec, paths, log: say, tailscale: f.tailscale !== false }).packages(), dirs: setup.dirs, unit: (start) => setup.unit(BIN, start), removeUnit: setup.removeUnit },
+    setup: { packages: () => hostSetup({ run: exec, paths, ...(o.roots ? { roots: o.roots } : {}), log: say, tailscale: f.tailscale !== false }).packages(), dirs: setup.dirs, unit: (start) => setup.unit(bin, start), removeUnit: setup.removeUnit },
     daemon: async (runsc) => void (await host.applyDaemonConfig(runsc)),
     seed: async (o) => {
       const { seedFiles } = await import("./seed.ts");
@@ -602,7 +614,14 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
   const containerExits: ContainerExits = new Map();
   const hostMetrics = () => writeHostMetrics({ run: exec, dir: textfileDir(exec), write: writeTextfile, containerExits });
 
-  return { paths, dir, store, expo, cfg, resolve, host, ops, hostDeps, holdLauncher: () => void (launcherHeld = true), api: apiDeps, health, reclaim: reclaimRung, networks, route, reboot, hostMetrics, inTurn, settledJob, convergePackages, kernel, installDeps, facts, newest, verified, forwardVerified, running, verifyExposure, compose, secrets };
+  // Grafana's Viewer token, whole under the updater's lock and only while no update is unfinished: it writes the vault through the kernel
+  // image, a database writer an update's quiesce does not see. A busy lock skips the round.
+  const grafana = { secrets, run: exec, fetch: doFetch, now: () => new Date(now()), alert: (id: string, text: string) => store.alert(id, text), refused: {}, held: {} };
+  const grafanaToken = () => settledJob(() => ensureGrafanaToken(grafana)).catch((e: unknown) => {
+    if (e instanceof Busy) return null;
+    throw e;
+  });
+  return { grafanaToken, phases: () => checkPhases(store, now()), exec, now, sleep, fetch: doFetch, statfs, stream, source, paths, dir, store, expo, cfg, resolve, host, ops, hostDeps, holdLauncher: () => void (launcherHeld = true), api: apiDeps, health, reclaim: reclaimRung, networks, route, reboot, hostMetrics, inTurn, settledJob, convergePackages, kernel, installDeps, facts, newest, verified, forwardVerified, running, verifyExposure, compose, secrets };
 }
 
 export { chooseDefault };

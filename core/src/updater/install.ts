@@ -61,10 +61,10 @@ const BEFORE = "fetching the release";
 const progress = (say: InstallDeps["say"], n: number) => say(`AIDENHQ_PROGRESS=${n + 1}/${STEPS.length} ${Math.round(((n + 1) / STEPS.length) * 100)}% ${STEPS[n]}`);
 
 /** Where a failed install keeps the failing step's untruncated output (the design's path). */
-export const INSTALL_LOG = "/var/log/aidenhq-install.log";
+const INSTALL_LOG = "/var/log/aidenhq-install.log";
 
 /** Append to the install log, creating it `0600`. Returns the write's error text, or null when it landed. */
-export function appendInstallLog(text: string, path = INSTALL_LOG): string | null {
+function appendInstallLog(text: string, path = INSTALL_LOG): string | null {
   try {
     const fd = openSync(path, "a", 0o600);
     try {

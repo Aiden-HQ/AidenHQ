@@ -2,24 +2,24 @@ import { expect, test } from "bun:test";
 import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import pg from "pg";
-import { exec, generationIn, restorableRoles, type Exec } from "../../src/updater/index.ts";
+import { exec, restorableRoles } from "../../src/updater/index.ts";
 import { compose, pgTest } from "../gates.ts";
 import { until } from "../until.ts";
-import { db, dumps, gens, hostFor, psql, published, runs, urlOf, useDumpDatabase } from "./dump-db.ts";
+import { current, db, dumps, gens, hostFor, psql, published, runs, urlOf, useDumpDatabase } from "./dump-db.ts";
 
 // Real Postgres 18 from core/compose.dev.yaml (CI job core-pg), as dump-db.ts: the updater's dump and restore run inside the container.
 useDumpDatabase();
 
 pgTest("a dump that does not decode with pg_restore is never published", async () => {
-  const unreadable: Exec = async (argv, o) => (runs(argv, "pg_restore -l /db") ? { code: 1, out: "", err: "not a dump" } : exec(argv, o));
+  const unreadable: Parameters<typeof hostFor>[0] = async (argv, o) => (runs(argv, "pg_restore -l /db") ? { code: 1, out: "", err: "not a dump" } : exec(argv, o));
   await expect(hostFor(unreadable).dump()).rejects.toThrow("decoding the dump with pg_restore");
-  expect(generationIn(dumps)).toBeNull();
+  expect(current()).toBeNull();
   expect(gens()).toEqual([]);
 }, 60_000);
 
 pgTest("the decode reads every data file: a corrupt one fails it", async () => {
   // The dump is corrupted between pg_dump and the decode.
-  const corrupt: Exec = async (argv, o) => {
+  const corrupt: Parameters<typeof hostFor>[0] = async (argv, o) => {
     if (runs(argv, "pg_restore -l /db")) {
       const dir = (argv[argv.indexOf("-v") + 1] ?? "").split(":")[0] ?? "";
       const data = readdirSync(dir).find((f) => f.endsWith(".dat.zst")) ?? "";

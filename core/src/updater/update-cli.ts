@@ -3,14 +3,13 @@
 // follows the unit's log and exits with the update's result. The worker queues behind any running update, does nothing when the
 // host already runs the target, runs `runUpgrade`, and prints the phase timings.
 import { createHash } from "node:crypto";
-import { existsSync, statfsSync } from "node:fs";
 import { join } from "node:path";
 import { CORE_NAME, type CoreManifest, type UpdaterState, interruption, isDev, phaseSeconds, runningOf, settled } from "./decide.ts";
 import { buildDev, devOnto, forward, holdsRelease, skippedStop } from "./dev-build.ts";
-import { Refused, github, readChannel } from "./manifest.ts";
+import { Refused, readChannel } from "./manifest.ts";
 import { Restart, archKey, runUpgrade, type Host, type ServerSteps } from "./run.ts";
 import { Busy, withLock, type StateStore } from "./state.ts";
-import { exec } from "./host.ts";
+import { exec, type Exec } from "./host.ts";
 import { reserveBytes, errText } from "../kinds/index.ts";
 import type { wire } from "./wire.ts";
 
@@ -37,28 +36,28 @@ export function updateRequest(args: string[]): UpdateRequest {
 }
 
 /** Starts the worker unit; without `--detach`, follows its log until it ends and returns its exit code. */
-export async function launch(args: string[]): Promise<number> {
+export async function launch(args: string[], run: Exec = exec): Promise<number> {
   const unit = `aidenhq-update-${Date.now()}`;
   const rest = args.filter((a) => a !== "--detach");
   const start = ["systemd-run", `--unit=${unit}`, "--collect", "--quiet", `--setenv=${WORKER}=1`, `--description=aidenhq-updater update ${rest.join(" ")}`];
   const worker = [process.execPath, "update", ...rest];
   if (args.includes("--detach")) {
-    const r = await exec([...start, ...worker]);
+    const r = await run([...start, ...worker]);
     if (r.code !== 0) throw new Error(`starting ${unit} failed: ${(r.err || r.out).trim().slice(0, 300)}`);
     console.log(`started ${unit}: follow it with \`journalctl -fu ${unit}\`; \`aidenhq-updater status\` shows the update`);
     return 0;
   }
   console.log(`running in ${unit} (it carries on if this session ends: \`journalctl -fu ${unit}\` follows it again)`);
   const log = Bun.spawn(["journalctl", "-f", "-o", "cat", "-n", "all", "-u", unit], { stdout: "inherit", stderr: "inherit" });
-  const run = Bun.spawn([...start, "--wait", ...worker], { stdout: "inherit", stderr: "inherit" });
-  const code = await run.exited;
+  const unitRun = Bun.spawn([...start, "--wait", ...worker], { stdout: "inherit", stderr: "inherit" });
+  const code = await unitRun.exited;
   // The journal delivers the unit's last lines a moment after it ends.
   await Bun.sleep(1_000);
   log.kill();
   return code;
 }
 
-export type WorkerDeps = {
+type WorkerDeps = {
   store: StateStore;
   dir: string;
   /** A server's own: the root command runs only there. */
@@ -74,28 +73,30 @@ export type WorkerDeps = {
   holds(sha: string, release: string): Promise<boolean>;
   /** After the updater replaced its binary: the service restarts and carries the run on. */
   restartService(): Promise<void>;
-  pollMs?: number;
+  sleep(ms: number): Promise<void>;
 };
 
-export function workerDeps(w: ReturnType<typeof wire>): WorkerDeps {
+/** `host`: the one the run drives (the wired Docker host unless a caller passes its own). */
+export function workerDeps(w: ReturnType<typeof wire>, host: WorkerDeps["host"] = w.host): WorkerDeps {
   return {
     store: w.store,
     dir: w.dir,
-    host: w.host,
+    host,
+    sleep: w.sleep,
     verified: (release) => w.forwardVerified(release, true),
     build: async (sha, running) => {
       const built = await buildDev({
-        run: exec,
-        stream: (argv, cwd) => Bun.spawn(argv, { cwd, stdout: "inherit", stderr: "inherit" }).exited,
-        get: fetch,
+        run: w.exec,
+        stream: w.stream,
+        get: w.fetch,
         dir: join(w.paths.data, "dev-builds"),
-        selfDigest: () => w.host.selfDigest(),
+        selfDigest: () => host.selfDigest(),
         arch: archKey(),
         // The room where Docker keeps images and build cache, which may be another filesystem than the install's data.
         // The containerd image store keeps images and snapshots in its own root: the one with less room above its reserve decides.
         disk: async () => {
-          const root = (await exec(["docker", "info", "--format", "{{.DockerRootDir}}"])).out.trim() || "/var/lib/docker";
-          const all = [root, "/var/lib/containerd"].filter((p) => existsSync(p)).map((p) => statfsSync(p)).map((f) => ({ free: f.bavail * f.bsize, total: f.blocks * f.bsize }));
+          const root = (await w.exec(["docker", "info", "--format", "{{.DockerRootDir}}"])).out.trim() || "/var/lib/docker";
+          const all = [root, "/var/lib/containerd"].flatMap((p) => { try { return [w.statfs(p)]; } catch { return []; } }).map((f) => ({ free: f.bavail * f.bsize, total: f.blocks * f.bsize }));
           return all.sort((a, b) => a.free - reserveBytes(a.total) - (b.free - reserveBytes(b.total)))[0] ?? { free: 0, total: 0 };
         },
         say: (l) => console.log(l),
@@ -103,11 +104,11 @@ export function workerDeps(w: ReturnType<typeof wire>): WorkerDeps {
       await w.host.capBuildCache().catch((e: unknown) => console.log(`capping the build cache failed: ${errText(e)}`));
       return built;
     },
-    forward: (running, target) => forward(fetch, running, target),
-    stops: async () => (await readChannel(github())).stops,
-    holds: (sha, release) => holdsRelease(fetch, sha, release),
+    forward: (running, target) => forward(w.fetch, running, target),
+    stops: async () => (await readChannel(w.source)).stops,
+    holds: (sha, release) => holdsRelease(w.fetch, sha, release, w.source),
     restartService: async () => {
-      const r = await exec(["systemctl", "restart", "aidenhq-updater.service"]);
+      const r = await w.exec(["systemctl", "restart", "aidenhq-updater.service"]);
       if (r.code !== 0) throw new Error(`the updater replaced itself, but restarting its service failed (${(r.err || r.out).trim().slice(0, 300)}): run \`systemctl restart aidenhq-updater\`; it carries the update on`);
     },
   };
@@ -127,7 +128,7 @@ async function queued<T>(d: WorkerDeps, fn: (s: UpdaterState | null) => Promise<
       if (!(e instanceof Busy)) throw e;
       if (!told) console.log(`queued: ${e.message}; this update runs once it is done`);
       told = true;
-      await Bun.sleep(d.pollMs ?? QUEUE_POLL_MS);
+      await d.sleep(QUEUE_POLL_MS);
     }
   }
 }
@@ -215,7 +216,7 @@ export async function updateWorker(d: WorkerDeps, req: UpdateRequest): Promise<n
     await d.restartService();
     console.log("the updater replaced itself; its service carries the update on");
     for (;;) {
-      await Bun.sleep(d.pollMs ?? QUEUE_POLL_MS);
+      await d.sleep(QUEUE_POLL_MS);
       const s = await d.store.read();
       if (s && s.attempt === attempt) {
         if (settled(s)) return report(s);

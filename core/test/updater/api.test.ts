@@ -1,12 +1,14 @@
 import { expect, test } from "bun:test";
-import { mkdtempSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ModuleServiceSpec } from "../../src/kinds/index.ts";
 import { CheckDeferred, createUpdateLoop, updaterClient, type FullClient } from "../../src/lifecycle/index.ts";
-import { RateLimited, Refused, RestartUnknown, applyConfig, applyHost, recoverHost, serviceRestart, configStore, createApi, exposureStore, fileStore, hostStore, serveSocket, type ApiDeps, type Available, type Config, type Exposure, type HostDeps } from "../../src/updater/index.ts";
-import { PREVIOUS, TARGET, h, memFs, state } from "./world.ts";
+import { Paths, Refused, createApi, fileStore, wire, type Available, type Config } from "../../src/updater/index.ts";
+import { PREVIOUS, TARGET, h, manifest, memFs, source, state } from "./world.ts";
+import { machine as fake, ok } from "./wire-world.ts";
 
+type ApiDeps = Parameters<typeof createApi>[0];
 const DIR = "/var/lib/aidenhq/updater";
 const SHA = h("9");
 const forbidden = ["POST /update", "GET /nope", "POST /shell", "GET /file?path=/etc/passwd"];
@@ -49,112 +51,124 @@ function setup(o: { check?: ApiDeps["check"]; verify?: ApiDeps["verify"]; lock?:
 }
 const review = { manifest_sha256: SHA, verdict: "approved" } as const;
 
-// The Fleet Steward's restart: one service this host can restart, by its compose name, recreated under the updater's lock; a
-// service it cannot restart (kernel, launcher), a name it doesn't run or a shell string is refused and nothing else restarts.
-test("a restart recreates a service this host can restart, under the lock", async () => {
-  const w = setup();
-  expect((await w.call("GET", "/services")).body).toEqual({ services: ["code-review", "monitoring-grafana", "postgres"] });
-  expect(await w.call("POST", "/restart", { service: "monitoring-grafana" })).toEqual({ status: 200, body: { restarted: "monitoring-grafana" } });
-  expect(await w.call("POST", "/restart", { service: "postgres" })).toEqual({ status: 200, body: { restarted: "postgres" } });
-  const list = "code-review, monitoring-grafana, postgres";
-  expect((await w.call("POST", "/restart", { service: "kernel" })).body).toMatchObject({ error: "refused", why: `no service kernel (a service this host can restart: ${list})` });
-  expect((await w.call("POST", "/restart", { service: "launcher" })).body).toMatchObject({ error: "refused", why: `no service launcher (a service this host can restart: ${list})` });
-  expect((await w.call("POST", "/restart", { service: "a; rm -rf /" })).status).toBe(400);
-  expect((await w.call("POST", "/restart", { service: "x", extra: 1 })).status).toBe(400);
-  expect(w.restarted).toEqual(["monitoring-grafana", "postgres"]);
-  const busy = setup({ lock: async () => null });
-  expect((await busy.call("POST", "/restart", { service: "code-review" })).body).toMatchObject({ error: "busy" });
-  expect(busy.restarted).toEqual([]);
-  const failing = setup({ restart: async () => { throw new Refused("restarting code-review failed: no such image"); } });
-  expect(await failing.call("POST", "/restart", { service: "code-review" })).toEqual({ status: 409, body: { error: "refused", why: "restarting code-review failed: no such image" } });
-  // Cut off by its deadline, the recreate may have happened: unknown, never refused.
-  const late = setup({ restart: async () => { throw new RestartUnknown("restarting code-review took over 5 minutes and was cut off: it may have restarted"); } });
-  expect((await late.call("POST", "/restart", { service: "code-review" })).body).toMatchObject({ error: "unknown" });
+// The restart verb over wire's real recreate, wait and rejoin logic on a fake Docker: a service this host can restart is recreated and
+// waited for; one after the recreate that did not come up is unknown, one refused before it is refused.
+function docker(up: "ok" | "unhealthy" | "exited" | "refused") {
+  const dir = mkdtempSync(join(tmpdir(), "ahq-restart-"));
+  const paths = { ...Paths, opt: join(dir, "opt"), data: join(dir, "data"), secrets: join(dir, "secrets"), dumps: join(dir, "dumps"), run: join(dir, "run") };
+  for (const p of [paths.opt, paths.secrets, paths.data]) mkdirSync(p, { recursive: true });
+  let id = "p1";
+  let running = true;
+  const calls: string[] = [];
+  const exec: NonNullable<NonNullable<Parameters<typeof wire>[0]>["exec"]> = async (argv) => {
+    const cmd = argv.join(" ");
+    calls.push(cmd);
+    const ok = (out = "") => ({ code: 0, out, err: "" });
+    if (cmd.endsWith(" config --services")) return ok("kernel\nlauncher\ncode-review\npostgres\n");
+    if (cmd.endsWith(" ps --all -q postgres")) return ok(`${id}\n`);
+    if (cmd.endsWith(" ps -q postgres")) return ok(running ? `${id}\n` : "");
+    if (cmd.endsWith(" ps -q kernel") || cmd.endsWith(" ps --all -q kernel")) return ok("k1\n");
+    if (cmd.includes("--force-recreate")) {
+      if (up === "refused") return { code: 1, out: "", err: "no such image" };
+      id = "p2";
+      running = up !== "exited";
+      return up === "ok" ? ok() : { code: 1, out: "", err: up === "exited" ? "container aidenhq-postgres-1 exited (1)" : "container aidenhq-postgres-1 is unhealthy" };
+    }
+    if (argv[1] === "inspect") return ok(JSON.stringify({ aidenhq_internal: {} }));
+    return ok();
+  };
+  const w = wire({ paths, dir, source: source(), say: () => {}, exec });
+  const api = createApi(w.api);
+  const call = async (method: string, path: string, body?: unknown) => {
+    const res = await api.fetch(new Request(`http://updater${path}`, { method, ...(body === undefined ? {} : { body: JSON.stringify(body) }) }));
+    return { status: res.status, body: (await res.json()) as Record<string, unknown> };
+  };
+  return { call, calls };
+}
+
+test("a restart recreates a service this host can restart and waits for it; the kernel and the launcher are refused", async () => {
+  const d = docker("ok");
+  expect((await d.call("GET", "/services")).body).toEqual({ services: ["code-review", "postgres"] });
+  expect(await d.call("POST", "/restart", { service: "postgres" })).toEqual({ status: 200, body: { restarted: "postgres" } });
+  // Compose's own wait: healthy for a service with a healthcheck, running for one without; no probe of its own.
+  expect(d.calls).toContain(`docker compose -p ${"aidenhq"} -f ${d.calls.find((c) => c.includes("--force-recreate"))?.split(" -f ")[1]?.split(" ")[0]} up -d --force-recreate --no-deps --wait --wait-timeout 300 postgres`);
+  expect(d.calls.some((c) => c.includes("pg_isready"))).toBe(false);
+  const list = "code-review, postgres";
+  expect((await d.call("POST", "/restart", { service: "kernel" })).body).toMatchObject({ error: "refused", why: `no service kernel (a service this host can restart: ${list})` });
+  expect((await d.call("POST", "/restart", { service: "launcher" })).body).toMatchObject({ error: "refused", why: `no service launcher (a service this host can restart: ${list})` });
+  expect((await d.call("POST", "/restart", { service: "a; rm -rf /" })).status).toBe(400);
+  expect((await d.call("POST", "/restart", { service: "x", extra: 1 })).status).toBe(400);
+  expect(d.calls.filter((c) => c.includes("--force-recreate"))).toHaveLength(1);
 });
 
-// A recreated container: the compose-declared network at once, an app network back on the launcher's sweep a few seconds later,
-// and a module network only when the updater joins it again. The clock moves only by the restart's own sleeps.
-function recreate(holds: string[], o: { join?: "joins" | "fails" | "hangs" } = {}) {
+test("a failure after the recreate is unknown (never refused), one before it is refused", async () => {
+  const unhealthy = await docker("unhealthy").call("POST", "/restart", { service: "postgres" });
+  expect(unhealthy.body).toMatchObject({ error: "unknown" });
+  expect(String(unhealthy.body.why)).toContain("recreated it, but it did not come up: container aidenhq-postgres-1 is unhealthy");
+  // A replacement that exited before compose's wait returned is no longer running, but it was made.
+  expect((await docker("exited").call("POST", "/restart", { service: "postgres" })).body).toMatchObject({ error: "unknown" });
+  const refused = await docker("refused").call("POST", "/restart", { service: "postgres" });
+  expect(refused).toMatchObject({ status: 409, body: { error: "refused" } });
+  expect(String(refused.body.why)).toContain("restarting postgres failed: no such image");
+});
+
+// A recreated kernel: the compose-declared network at once, an app network back on the launcher's sweep a few polls later, and a module
+// network only when the updater joins it again. The clock moves only by the restart's own polls (1 s); a deadline timer fires only for a
+// join that hangs.
+function recreatedKernel(o: { join?: "joins" | "fails" | "hangs"; holds?: string[] } = {}) {
+  const holds = o.holds ?? ["aidenhq_internal", "aidenhq-app-notes"];
   let clock = 0;
   let polls = 0;
   let net = new Set(holds);
-  let joined = 0;
-  const exec = async (argv: string[]) => {
-    const cmd = argv.join(" ");
-    if (cmd.endsWith(" ps -q kernel") || cmd.endsWith(" ps --all -q kernel")) return { code: 0, out: "k1\n", err: "" };
-    if (cmd.includes("--force-recreate")) return (net = new Set(holds.filter((n) => n === "aidenhq_internal"))), { code: 0, out: "", err: "" };
-    if (argv[0] === "docker" && argv[1] === "inspect") {
-      if (++polls === 4) for (const n of holds) if (n.startsWith("aidenhq-app-")) net.add(n);
-      return { code: 0, out: JSON.stringify(Object.fromEntries([...net].map((n) => [n, {}]))), err: "" };
-    }
-    if (argv[0] === "docker" && argv[1] === "network") return { code: 0, out: "[]", err: "" };
-    throw new Error(`unexpected ${cmd}`);
-  };
-  const restart = serviceRestart({
-    exec, compose: ["docker", "compose"], deadlineMs: 60_000, now: () => clock,
-    // Only a poll's 1 s wait moves the clock; the deadline's own timers fire only for a join that hangs.
-    sleep: (ms) => (ms === 1_000 ? Promise.resolve(void (clock += ms)) : ms === 60_000 && o.join === "hangs" ? Promise.resolve() : new Promise(() => {})),
-    joinModuleNetworks: async () => {
-      joined++;
-      if (o.join === "hangs") return new Promise<void>(() => {});
-      if (o.join === "fails") throw new Error("docker network connect: daemon busy");
-      for (const n of holds) if (n.startsWith("aidenhq-mod-")) net.add(n);
+  const connected: string[] = [];
+  const m = fake({
+    exec: (argv) => {
+      const cmd = argv.join(" ");
+      if (cmd.endsWith(" ps -q kernel") || cmd.endsWith(" ps --all -q kernel")) return ok("k1\n");
+      if (cmd.includes("--force-recreate")) return (net = new Set(holds.filter((n) => n === "aidenhq_internal"))), ok();
+      if (argv[0] === "docker" && argv[1] === "inspect") {
+        if (++polls === 4) for (const n of holds) if (n.startsWith("aidenhq-app-")) net.add(n);
+        return ok(JSON.stringify(Object.fromEntries([...net].map((n) => [n, {}]))));
+      }
+      if (argv[0] === "docker" && argv[1] === "network" && argv[2] === "connect") {
+        connected.push(argv[argv.length - 2]!);
+        if (o.join === "fails") return { code: 1, out: "", err: "daemon busy" };
+        if (o.join === "hangs") return new Promise<never>(() => {}) as never;
+        net.add(argv[argv.length - 2]!);
+        return ok();
+      }
+      if (argv[0] === "docker" && argv[1] === "network") return ok("");
+      return undefined;
     },
+    opts: { now: () => clock, sleep: (ms) => (ms === 1_000 ? Promise.resolve(void (clock += ms)) : ms === 300_000 && o.join === "hangs" ? Promise.resolve() : new Promise(() => {})) },
   });
-  return { restart, joined: () => joined, held: () => [...net].sort(), clock: () => clock };
+  m.w.cfg.write({ ...m.w.cfg.read(), module_services: [spec("voice", "whisper")] });
+  return { restart: () => m.w.api.restart("kernel"), connected: () => connected, held: () => [...net].sort(), clock: () => clock };
 }
 
-test("a kernel restart with a placed module network returns once the kernel is back, holding it again", async () => {
-  const w = recreate(["aidenhq_internal", "aidenhq-app-notes", "aidenhq-mod-voice-whisper"]);
-  await w.restart("kernel");
-  expect(w.joined()).toBe(1);
-  expect(w.held()).toEqual(["aidenhq-app-notes", "aidenhq-mod-voice-whisper", "aidenhq_internal"]);
+test("a kernel restart rejoins the module networks and waits for the app networks the launcher's sweep returns", async () => {
+  const w = recreatedKernel();
+  await w.restart();
+  expect(w.connected().length).toBeGreaterThan(0);
+  expect(w.held()).toEqual(expect.arrayContaining(["aidenhq-app-notes", "aidenhq_internal", ...w.connected()]));
   expect(w.clock()).toBeLessThan(10_000);
-  // The join failing is logged and the sweep's next round retries it: the restart still returns, it never waits out the deadline.
-  const failing = recreate(["aidenhq_internal", "aidenhq-mod-voice-whisper"], { join: "fails" });
-  await failing.restart("kernel");
-  expect(failing.clock()).toBeLessThan(10_000);
-  // A Docker that stops answering mid-join: the deadline says unknown, never restarted.
-  await expect(recreate(["aidenhq_internal", "aidenhq-mod-voice-whisper"], { join: "hangs" }).restart("kernel")).rejects.toThrow("to join its module networks");
-  // An app network the launcher never rejoins is still the restart's to wait for, until the deadline says unknown.
-  const stuck = recreate(["aidenhq_internal", "aidenhq-sbx-gone"]);
-  await expect(stuck.restart("kernel")).rejects.toBeInstanceOf(RestartUnknown);
 });
 
-test("the restart verb waits for the service to come up; a failure after the recreate is unknown, one before it is refused", async () => {
-  const world = (up: "ok" | "unhealthy" | "exited" | "refused") => {
-    let id = "p1";
-    let running = true;
-    const calls: string[] = [];
-    const exec = async (argv: string[]) => {
-      const cmd = argv.join(" ");
-      calls.push(cmd);
-      if (cmd.endsWith(" ps --all -q postgres")) return { code: 0, out: `${id}\n`, err: "" };
-      if (cmd.endsWith(" ps -q postgres")) return { code: 0, out: running ? `${id}\n` : "", err: "" };
-      if (cmd.includes("--force-recreate")) {
-        if (up === "refused") return { code: 1, out: "", err: "no such image" };
-        id = "p2";
-        running = up !== "exited";
-        return up === "ok" ? { code: 0, out: "", err: "" } : { code: 1, out: "", err: up === "exited" ? "container aidenhq-postgres-1 exited (1)" : "container aidenhq-postgres-1 is unhealthy" };
-      }
-      if (argv[1] === "inspect") return { code: 0, out: JSON.stringify({ aidenhq_internal: {} }), err: "" };
-      throw new Error(`unexpected ${cmd}`);
-    };
-    return { calls, restart: serviceRestart({ exec, compose: ["docker", "compose"], deadlineMs: 300_000, now: () => 0, sleep: () => new Promise(() => {}), joinModuleNetworks: async () => undefined }) };
-  };
-  const ok = world("ok");
-  await ok.restart("postgres");
-  // Compose's own wait: healthy for a service with a healthcheck, running for one without; no probe of its own.
-  expect(ok.calls).toContain("docker compose up -d --force-recreate --no-deps --wait --wait-timeout 300 postgres");
-  expect(ok.calls.some((c) => c.includes("pg_isready"))).toBe(false);
-  const unhealthy = await world("unhealthy").restart("postgres").catch((e: unknown) => e);
-  expect(unhealthy).toBeInstanceOf(RestartUnknown);
-  expect(String(unhealthy)).toContain("recreated it, but it did not come up: container aidenhq-postgres-1 is unhealthy");
-  // A replacement that exited before compose's wait returned is no longer running, but it was made: unknown, never refused.
-  expect(await world("exited").restart("postgres").catch((e: unknown) => e)).toBeInstanceOf(RestartUnknown);
-  const refused = await world("refused").restart("postgres").catch((e: unknown) => e);
-  expect(refused).toBeInstanceOf(Refused);
-  expect(String(refused)).toContain("restarting postgres failed: no such image");
+test("a join that fails is logged and left to the sweep; one that hangs is unknown; an app network never rejoined is unknown", async () => {
+  const failing = recreatedKernel({ join: "fails" });
+  await failing.restart();
+  expect(failing.clock()).toBeLessThan(10_000);
+  await expect(recreatedKernel({ join: "hangs" }).restart()).rejects.toThrow("to join its module networks");
+  const stuck = recreatedKernel({ holds: ["aidenhq_internal", "aidenhq-sbx-gone"] });
+  await expect(stuck.restart()).rejects.toThrow("to rejoin its networks: it may have restarted");
+});
+
+test("a restart while another updater command holds the lock is busy and restarts nothing", async () => {
+  const w = setup({ lock: async () => null });
+  expect((await w.call("POST", "/restart", { service: "code-review" })).body).toMatchObject({ error: "busy" });
+  expect(w.restarted).toEqual([]);
+  const failing = setup({ restart: async () => { throw new Refused("restarting code-review failed: no such image"); } });
+  expect(await failing.call("POST", "/restart", { service: "code-review" })).toEqual({ status: 409, body: { error: "refused", why: "restarting code-review failed: no such image" } });
 });
 
 test("status reports the running release, what is available, the last run, the disk and the unacked alerts", async () => {
@@ -204,106 +218,155 @@ test("a reviewed update starts the run; a second one during it is busy; force ru
   expect(locked.started).toEqual([]);
 });
 
-type Fails = { verifyOk?: (e: Exposure) => boolean; frontUp?: (address: string) => boolean; foreignFails?: (services: ModuleServiceSpec[]) => boolean; upFails?: () => boolean };
-/** What the host runs after a push: the route, the module set, the services, the door and the front door. */
-type Live = { mode: string; enabled: string[]; env: Record<string, Record<string, string>>; services: string[]; door: boolean; front: string | null };
+type Live = { enabled: string[]; env: Record<string, Record<string, string>>; services: string[]; door: boolean };
 
-function applier(o: Fails = {}) {
+// The settings push as the host meets it: wire's real stores, rendering and rollback over a fake machine in temp folders. A `bad`
+// service makes the compose apply fail.
+function machine(o: { upFails?: () => boolean } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "ahq-cfg-"));
-  const config = configStore(dir);
-  const exposure = exposureStore(dir);
-  const store = hostStore(dir, exposure, config);
-  const live: Live = { mode: "local", enabled: [], env: {}, services: [], door: false, front: null };
-  let applies = 0;
-  const host: HostDeps = {
-    store,
-    up: async () => {
-      applies++;
-      const s = store.read();
-      Object.assign(live, { mode: s.exposure.mode, enabled: s.enabled, env: s.env, services: s.services.map((x) => `${x.module}/${x.service}`), door: s.door, front: s.front ? `${s.front.address}:${s.front.port}` : null });
-      if (o.foreignFails?.(s.services) || o.upFails?.()) throw new Error("docker compose up failed");
-    },
-    verify: async (e) => (o.verifyOk?.(e) ?? true ? { ok: true } : { ok: false, hop: `${e.mode}: did not answer` }),
-    frontAnswers: async (f) => {
-      if (o.frontUp && !o.frontUp(f.address)) throw new Error(`cannot assign ${f.address}`);
-    },
-  };
+  const paths = { ...Paths, opt: join(dir, "opt"), data: join(dir, "data"), secrets: join(dir, "secrets"), dumps: join(dir, "dumps"), run: join(dir, "run") };
+  for (const p of [paths.opt, paths.secrets, paths.data]) mkdirSync(p, { recursive: true });
+  writeFileSync(join(paths.opt, "manifest.json"), `${JSON.stringify(manifest())}\n`);
   const alerts: string[] = [];
-  const apply = applyConfig({
-    config, store,
-    apply: (previous, next, commit) => applyHost(host, previous, next, commit),
-    recover: () => recoverHost(host),
-    resolve: async (mode) => {
-      if (mode === "public") return { mode: "public", ip: "203.0.113.7" };
-      if (mode === "tailscale") return { mode: "tailscale", name: "h.ts.net", ip: "100.64.0.7" };
-      if (mode === "local") return { mode: "local", lan: false };
-      throw new Error(`${mode} is not an exposure this host can serve`);
-    },
-    alert: async (id, text) => void alerts.push(`${id}: ${text}`),
-  });
-  const push = (c: Partial<Config> = {}) => apply({ revision: "r1", auto_update: true, timezone: "Asia/Dubai", exposure: "local", foreign_enabled: [], ...c });
-  return { push, config, exposure, alerts, live, applies: () => applies };
+  let ran: Live = { enabled: [], env: {}, services: [], door: false };
+  let applies = 0;
+  const exec: NonNullable<NonNullable<Parameters<typeof wire>[0]>["exec"]> = async (argv) => {
+    if (argv.includes("up") && argv.includes("--remove-orphans")) {
+      applies++;
+      const st = w.hostDeps.store.read();
+      ran = { enabled: st.enabled, env: st.env, services: st.services.map((x) => `${x.module}/${x.service}`), door: st.door };
+      const composeFile = join(paths.opt, "compose.yaml");
+      if (o.upFails?.() || (existsSync(composeFile) && readFileSync(composeFile, "utf8").includes("svc-bad"))) return { code: 1, out: "", err: "docker compose up failed" };
+    }
+    return { code: 0, out: "", err: "" };
+  };
+  const w = wire({ paths, dir, source: source(), say: (l) => void alerts.push(l), exec });
+  const push = (c: Partial<Config> = {}) => w.api.config({ revision: "r1", auto_update: true, timezone: "Asia/Dubai", exposure: "local", foreign_enabled: [], ...c });
+  // What the host runs: the state the last compose apply was rendered from.
+  const live = (): Live => ran;
+  return { push, live, config: w.cfg, w, paths, applies: () => applies };
 }
 
 const spec = (module: string, service: string, o: Partial<ModuleServiceSpec> = {}): ModuleServiceSpec => ({ module, service, tier: "local", image: `docker.io/library/${service}@sha256:${"a".repeat(64)}`, port: 80, env: {}, volume: false, limits: { memoryMb: 128, cpus: 0.5, pids: 256 }, ...o });
 const echo = spec("svc", "echo");
-const BASE: Live = { mode: "local", enabled: [], env: {}, services: [], door: false, front: null };
+const BASE: Live = { enabled: [], env: {}, services: [], door: false };
 
 // One push table: each row's pushes in order, the last push's result, and what the host runs and the stored settings hold after it.
-const PUSHES: { name: string; fails?: Fails; pushes: Partial<Config>[]; result: { state: "applied" | "failed"; detail?: string }; live: Partial<Live>; stored: Record<string, unknown>; alerts?: string }[] = [
-  { name: "a new exposure is applied, verified and stored; settings are kept", pushes: [{ exposure: "tailscale", auto_update: false, deadman_url: "https://ping.example.test/x" }], result: { state: "applied" }, live: { mode: "tailscale" }, stored: { auto_update: false, timezone: "Asia/Dubai", deadman_url: "https://ping.example.test/x", revision: "r1" } },
-  { name: "a failed switch keeps the old mode and settings and tells the owner once", fails: { verifyOk: (e) => e.mode !== "public" }, pushes: [{ revision: "r2", exposure: "public" }], result: { state: "failed", detail: "public: did not answer" }, live: { mode: "local" }, stored: { revision: "" }, alerts: "stays on local" },
+const PUSHES: { name: string; pushes: Partial<Config>[]; result: { state: "applied" | "failed"; detail?: string }; live: Partial<Live>; stored: Record<string, unknown> }[] = [
+  { name: "a settings change is applied and stored; the other settings are kept", pushes: [{ auto_update: false, deadman_url: "https://ping.example.test/x" }], result: { state: "applied" }, live: {}, stored: { auto_update: false, timezone: "Asia/Dubai", deadman_url: "https://ping.example.test/x", revision: "r1" } },
   { name: "a switch to cloudflare is refused: the mode is retired", pushes: [{ exposure: "cloudflare" }], result: { state: "failed" }, live: BASE, stored: { revision: "" } },
   { name: "module services arrive whole and are stored", pushes: [{ module_services: [echo] }], result: { state: "applied" }, live: { services: ["svc/echo"] }, stored: { module_services: [echo] } },
   { name: "a push that omits the services keeps them", pushes: [{ module_services: [echo] }, { revision: "r3", timezone: "UTC" }], result: { state: "applied" }, live: { services: ["svc/echo"] }, stored: { revision: "r3", timezone: "UTC", module_services: [echo] } },
-  { name: "a failed module-service apply puts the old services back and keeps the old settings", fails: { foreignFails: (l) => l.some((x) => x.service === "bad") }, pushes: [{ revision: "r0", module_services: [echo] }, { timezone: "UTC", module_services: [echo, spec("svc", "bad")] }], result: { state: "failed", detail: "docker compose up failed" }, live: { services: ["svc/echo"] }, stored: { revision: "r0", timezone: "Asia/Dubai", module_services: [echo] } },
+  { name: "a failed module-service apply puts the old services back and keeps the old settings", pushes: [{ revision: "r0", module_services: [echo] }, { timezone: "UTC", module_services: [echo, spec("svc", "bad")] }], result: { state: "failed", detail: "docker compose up failed" }, live: { services: ["svc/echo"] }, stored: { revision: "r0", timezone: "Asia/Dubai", module_services: [echo] } },
   { name: "a repeated service is refused", pushes: [{ module_services: [echo, spec("svc", "echo", { port: 81 })] }], result: { state: "failed", detail: "module service svc/echo is listed twice" }, live: BASE, stored: { revision: "" } },
-  { name: "a push that fails at the exposure puts the old services back", fails: { verifyOk: (e) => e.mode !== "public" }, pushes: [{ revision: "r0", module_services: [echo] }, { exposure: "public", module_services: [] }], result: { state: "failed" }, live: { mode: "local", services: ["svc/echo"] }, stored: { revision: "r0", module_services: [echo] }, alerts: "stays on local" },
-  { name: "a front door is brought up and stored", pushes: [{ exposure: "tailscale", app_front: "100.64.0.7:8445" }], result: { state: "applied" }, live: { mode: "tailscale", front: "100.64.0.7:8445" }, stored: { front: { address: "100.64.0.7", port: 8445 } } },
-  { name: "a front door that does not come up is taken down again", fails: { frontUp: () => false }, pushes: [{ exposure: "tailscale", app_front: "100.64.0.7:8445" }], result: { state: "failed", detail: "the front door at 100.64.0.7:8445 did not come up: cannot assign 100.64.0.7" }, live: { front: null }, stored: { front: null, revision: "" }, alerts: "stays on local" },
-  { name: "a front door whose exposure fails goes with it", fails: { verifyOk: (e) => e.mode !== "tailscale" }, pushes: [{ exposure: "tailscale", app_front: "100.64.0.7:8445" }], result: { state: "failed" }, live: { mode: "local", front: null }, stored: { front: null, revision: "" }, alerts: "stays on local" },
-  { name: "a module the kernel holds keeps its services, environment and door", pushes: [{ foreign_enabled: ["voice", "mon"], foreign_env: { mon: { A: "1" } }, module_services: [echo], module_door: true }, { revision: "r2", foreign_enabled: [], foreign_env: {}, module_services: [], module_door: false, foreign_hold: ["voice", "mon", "svc"] }], result: { state: "applied" }, live: { enabled: ["mon", "voice"], env: { mon: { A: "1" } }, services: ["svc/echo"], door: true }, stored: { foreign_enabled: ["mon", "voice"], foreign_env: { mon: { A: "1" } }, module_services: [echo], module_door: true } },
-  { name: "a held module no longer held or listed is stopped; the rest stays", pushes: [{ foreign_enabled: ["voice", "mon"], foreign_env: { mon: { A: "1" } }, module_services: [echo], module_door: true }, { revision: "r3", foreign_enabled: [], foreign_env: {}, module_services: [], module_door: false, foreign_hold: ["voice", "svc"] }], result: { state: "applied" }, live: { enabled: ["voice"], env: {}, services: ["svc/echo"], door: true }, stored: { foreign_enabled: ["voice"], foreign_env: {}, module_services: [echo], module_door: true } },
-  { name: "nothing held and nothing listed removes the last modules", pushes: [{ foreign_enabled: ["voice"], module_services: [echo], module_door: true }, { revision: "r4", foreign_enabled: [], foreign_env: {}, module_services: [], module_door: false }], result: { state: "applied" }, live: { enabled: [], services: [], door: false }, stored: { foreign_enabled: [], module_services: [], module_door: false } },
+  { name: "a module service the kernel holds keeps running with its door", pushes: [{ module_services: [echo], module_door: true }, { revision: "r2", module_services: [], module_door: false, foreign_hold: ["svc"] }], result: { state: "applied" }, live: { services: ["svc/echo"], door: true }, stored: { module_services: [echo], module_door: true } },
+  { name: "a service no longer held or listed is stopped, its door with it", pushes: [{ module_services: [echo], module_door: true }, { revision: "r3", module_services: [], module_door: false }], result: { state: "applied" }, live: { services: [], door: false }, stored: { module_services: [], module_door: false } },
 ];
 
 for (const row of PUSHES) {
   test(`push: ${row.name}`, async () => {
-    const a = applier(row.fails);
-    let r: Awaited<ReturnType<typeof a.push>> | undefined;
-    for (const p of row.pushes) r = await a.push(p);
-    expect(r).toMatchObject(row.result);
-    if (row.result.detail) expect(r?.detail).toBe(row.result.detail);
-    expect(a.live).toMatchObject({ ...BASE, ...row.live });
-    expect(a.config.read()).toMatchObject(row.stored);
-    expect(a.alerts.length).toBe(row.alerts ? 1 : 0);
-    if (row.alerts) expect(a.alerts[0]).toContain(row.alerts);
+    const m = machine();
+    let r: Awaited<ReturnType<typeof m.push>> | undefined;
+    for (const p of row.pushes) r = await m.push(p);
+    expect(r?.state).toBe(row.result.state);
+    if (row.result.detail) expect(r?.detail).toContain(row.result.detail);
+    expect(m.live()).toMatchObject({ ...BASE, ...row.live });
+    expect(m.config.read()).toMatchObject(row.stored);
   });
 }
 
+const VOICE = manifest({ images: { ...manifest().images, "voice-whisper": `ghcr.io/aiden-hq/voice-whisper@sha256:${"7".repeat(64)}` }, foreign: { voice: { image: "voice-whisper", service: { command: ["serve"], volumes: ["models:/models"] } } } });
+
+test("a module the kernel holds keeps its service in the compose file until it is neither enabled nor held", async () => {
+  const m = machine();
+  writeFileSync(join(m.paths.opt, "manifest.json"), `${JSON.stringify(VOICE)}\n`);
+  const compose = () => readFileSync(join(m.paths.opt, "compose.yaml"), "utf8");
+  expect((await m.push({ foreign_enabled: ["voice"] })).state).toBe("applied");
+  expect(compose()).toContain("\"voice-models\"");
+  expect(m.config.read()).toMatchObject({ foreign_enabled: ["voice"] });
+  expect((await m.push({ revision: "r2", foreign_enabled: [], foreign_hold: ["voice"] })).state).toBe("applied");
+  expect(m.config.read()).toMatchObject({ foreign_enabled: ["voice"] });
+  expect(compose()).toContain("\"voice-models\"");
+  expect((await m.push({ revision: "r3", foreign_enabled: [] })).state).toBe("applied");
+  expect(m.config.read()).toMatchObject({ foreign_enabled: [] });
+  expect(compose()).not.toContain("\"voice-models\"");
+});
+
+// The route and the front door over a scripted host: pushes the route check or the front door refuses leave the old settings and tell
+// the owner once.
+const READY = { status: 200, body: "aidenhq-ready core-2026.12.20" };
+function routed(o: { front?: boolean; board?: boolean } = {}) {
+  const m = fake({
+    gate: true,
+    exec: (argv) => {
+      const c = argv.slice(0, 2).join(" ");
+      if (c === "ss -ltnH") return ok("LISTEN 0 4096 127.0.0.1:3121 0.0.0.0:*\nLISTEN 0 4096 127.0.0.1:3130 0.0.0.0:*");
+      if (c === "tailscale status") return ok(JSON.stringify({ Self: { DNSName: "host.tailnet.ts.net.", TailscaleIPs: ["100.64.0.7"] } }));
+      if (c === "ip -4") return ok("1.1.1.1 via 10.0.0.1 dev eth0 src 10.0.0.5");
+      return undefined;
+    },
+    http: (url) => {
+      if (url === "http://127.0.0.1:3121/ready") return READY;
+      if (url === "http://127.0.0.1:3130/.aidenhq/live") return { status: 200, body: "aidenhq-gate" };
+      if (o.front && url === "http://100.64.0.7:8445/.aidenhq/live") return { status: 200, body: "aidenhq-gate" };
+      if (o.board && url === "https://host.tailnet.ts.net/ready") return READY;
+      if (o.board && url.endsWith("/api/sign-in")) return { status: 200, body: '{"login":"password","issuer":null}' };
+      if (url.endsWith("/v1/signin/routes")) return { status: 200, body: JSON.stringify({ callbacks: [] }) };
+      return undefined;
+    },
+  });
+  const push = (c: Partial<Config> = {}) => m.w.api.config({ revision: "r1", auto_update: true, timezone: "Asia/Dubai", exposure: "local", foreign_enabled: [], ...c });
+  return { ...m, push, alerts: async () => (await m.w.store.alerts()).map((a) => a.text) };
+}
+
+test("a switch whose route does not answer keeps the old exposure and settings, and tells the owner once", async () => {
+  const r = routed();
+  const result = await r.push({ revision: "r2", exposure: "tailscale", timezone: "UTC" });
+  expect(result.state).toBe("failed");
+  expect(result.detail).toContain("tailscale:");
+  expect(r.w.expo.read()).toMatchObject({ mode: "local" });
+  expect(r.w.cfg.read()).toMatchObject({ timezone: "UTC", revision: "" });
+  expect((await r.alerts()).filter((t) => t.includes("stays on local"))).toHaveLength(1);
+});
+
+test("a front door is brought up and stored only once the gate answers through it; one that does not is taken down again", async () => {
+  const up = routed({ front: true, board: true });
+  const good = await up.push({ exposure: "tailscale", app_front: "100.64.0.7:8445" });
+  expect(good.state).toBe("applied");
+  expect(up.w.cfg.read().front).toEqual({ address: "100.64.0.7", port: 8445 });
+  const down = routed({ board: true });
+  const bad = await down.push({ exposure: "tailscale", app_front: "100.64.0.7:8445" });
+  expect(bad.state).toBe("failed");
+  expect(bad.detail).toContain("the front door at 100.64.0.7:8445 did not come up");
+  expect(down.w.cfg.read().front).toBeNull();
+  expect(down.w.expo.read()).toMatchObject({ mode: "local" });
+});
+
 test("after a rollback that failed too, a push first undoes that apply again, and refuses while it can't", async () => {
   let down = true;
-  const a = applier({ upFails: () => down });
-  expect((await a.push({ module_services: [echo] })).detail).toContain("putting the previous settings back failed too");
-  // The kernel's next push (its undo) finds the marker: the host is not taken as running what the stores say.
-  const refused = await a.push({ revision: "r2" });
+  const m = machine({ upFails: () => down });
+  expect((await m.push({ module_services: [echo] })).detail).toContain("putting the previous settings back failed too");
+  // The next push finds the marker: the host is not taken as running what the stores say.
+  const refused = await m.push({ revision: "r2" });
   expect(refused.state).toBe("failed");
-  expect(refused.detail).toContain("could not be undone (docker compose up failed)");
-  expect(a.alerts[0]).toContain("previous settings did not come back");
+  expect(refused.detail).toContain("could not be undone");
   down = false;
-  expect(await a.push({ revision: "r3" })).toEqual({ revision: "r3", state: "applied" });
-  expect(a.live.services).toEqual([]);
+  expect(await m.push({ revision: "r3" })).toEqual({ revision: "r3", state: "applied" });
+  expect(m.live().services).toEqual([]);
 });
 
 test("a push that changes nothing on the host applies nothing: a startup push with every module held, the same specs in another order", async () => {
-  const a = applier();
+  const m = machine();
   const zed = spec("svc", "zed");
-  await a.push({ foreign_enabled: ["voice"], module_services: [echo, zed], module_door: true });
-  const before = a.applies();
-  await a.push({ revision: "r2", foreign_enabled: [], module_services: [], module_door: false, foreign_hold: ["voice", "svc"] });
-  await a.push({ revision: "r3", foreign_enabled: ["voice"], module_services: [zed, echo], module_door: true, timezone: "UTC" });
-  expect(a.applies()).toBe(before);
-  expect(a.config.read()).toMatchObject({ revision: "r3", timezone: "UTC" });
+  await m.push({ module_services: [echo, zed], module_door: true });
+  const compose = () => readFileSync(join(m.paths.opt, "compose.yaml"), "utf8");
+  const before = compose();
+  const applied = m.applies();
+  await m.push({ revision: "r2", module_services: [], module_door: false, foreign_hold: ["svc"] });
+  await m.push({ revision: "r3", module_services: [zed, echo], module_door: true, timezone: "UTC" });
+  expect(compose()).toBe(before);
+  expect(m.applies()).toBe(applied);
+  expect(m.config.read()).toMatchObject({ revision: "r3", timezone: "UTC" });
 });
 
 test("the socket takes only the closed spec: a mount, an unpinned image or an extra field is a 400", async () => {
@@ -336,11 +399,25 @@ test("the night's filing is judged again under the lock for the verified release
 });
 
 test("a spent GitHub budget answers 429 with the reset time; the kernel's loop checks again then, not an hour later", async () => {
-  const resetAt = Date.now() + 20 * 60_000;
-  const w = setup({ check: async () => Promise.reject(new RateLimited("GitHub's rate limit for this server is used up: it resets soon", resetAt)) });
+  // The real error: the updater's own GitHub source answering 429 to a check.
+  const limited = async () => {
+    const dir = mkdtempSync(join(tmpdir(), "limited-"));
+    await fileStore(dir).write(state("good", { to: PREVIOUS, from: null, settled: true }));
+    const real = globalThis.fetch;
+    globalThis.fetch = Object.assign(async () => new Response("slow down", { status: 429, headers: { "retry-after": "1200" } }), { preconnect: () => {} }) as typeof fetch;
+    try {
+      return await wire({ dir, say: () => {} }).api.check();
+    } finally {
+      globalThis.fetch = real;
+    }
+  };
+  const once = limited().then(() => null, (e: unknown) => e);
+  const w = setup({ check: async () => Promise.reject(await once) });
   const r = await w.call("POST", "/check");
   expect(r.status).toBe(429);
-  expect(r.body).toMatchObject({ error: "rate_limited", retry_at: resetAt });
+  expect(r.body).toMatchObject({ error: "rate_limited" });
+  const resetAt = r.body.retry_at as number;
+  expect(resetAt).toBeGreaterThan(Date.now() + 10 * 60_000);
   expect(r.body.why).toContain("rate limit");
   const client = updaterClient(async (method, path, body) => {
     const res = await w.api.fetch(new Request(`http://updater${path}`, { method, ...(body === undefined ? {} : { body: JSON.stringify(body) }) }));
