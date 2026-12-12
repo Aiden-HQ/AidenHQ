@@ -78,12 +78,12 @@ test("a refused refresh of a second account marks it expired for the agents' con
 });
 
 // A connected sign-in whose refresh the vendor answers in a way the SDK must not misread: a dead grant asks to connect again,
-// a lenient 2xx keeps the sign-in, a redirect is never followed.
-const refreshReplies: { reply: string; vendor?: Parameters<typeof setup>[0]; cfg?: { revoked?: boolean; redirect?: boolean }; token: "none" | "refreshed"; status?: "needs_connect" | "connected" }[] = [
+// a lenient 2xx keeps the sign-in, a redirect is never followed (nor read as a refusal: the token still serves).
+const refreshReplies: { reply: string; vendor?: Parameters<typeof setup>[0]; cfg?: { revoked?: boolean; redirect?: boolean }; token: "none" | "refreshed" | "kept"; status?: "needs_connect" | "connected" }[] = [
   { reply: "a revoked refresh token asks to reconnect", cfg: { revoked: true }, token: "none", status: "needs_connect" },
   { reply: "a revoked refresh answered with HTTP 200 and an error still asks to reconnect", vendor: { revoked200: true }, cfg: { revoked: true }, token: "none", status: "needs_connect" },
   { reply: "a refresh answer missing token_type keeps the sign-in instead of ending it", vendor: { noTokenType: true }, token: "refreshed", status: "connected" },
-  { reply: "a token endpoint's redirect is never followed", cfg: { redirect: true }, token: "none" },
+  { reply: "a token endpoint's redirect is never followed", cfg: { redirect: true }, token: "kept", status: "connected" },
 ];
 
 test.each(refreshReplies)("$reply", async ({ vendor, cfg, token, status }) => {
@@ -93,6 +93,7 @@ test.each(refreshReplies)("$reply", async ({ vendor, cfg, token, status }) => {
   const before = s.v.stats.tokens;
   const got = await s.w.host.credentials.get("sgn-dyn");
   if (token === "refreshed") expect(got?.value).toMatch(/^at-/);
+  else if (token === "kept") expect(got?.value).toBe("at-1");
   else expect(got).toBeUndefined();
   if (status) expect(await s.status("sgn-dyn")).toEqual({ status, problem: null });
   if (cfg?.redirect) {
@@ -120,10 +121,10 @@ test("an expired sign-in whose refresh answer can't be read is kept and reads as
   writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), expires_at: Date.now() - 1000 }));
   const held = readFileSync(file, "utf8");
   s.v.cfg.tokenBody = JSON.stringify({ ok: true });
-  expect(await s.w.host.credentials.get("sgn-dyn").catch((err: unknown) => err)).toMatchObject({ message: expect.stringContaining("could not renew its sign-in") });
-  // The check says so and asks for no reconnect; the saved grant and the connected status stay for the next refresh.
+  expect(await s.w.host.credentials.get("sgn-dyn").catch((err: unknown) => err)).toMatchObject({ message: expect.stringContaining("Sign-in vendor is unavailable") });
+  // The check says so and asks for no reconnect; the saved grant stays for the next refresh, and the row reads as retrying.
   expect(await s.w.host.signin.check("sgn-dyn")).toMatchObject({ ok: false, outage: true });
-  expect(await s.status("sgn-dyn")).toEqual({ status: "connected", problem: null });
+  expect(await s.status("sgn-dyn")).toMatchObject({ status: "problem" });
   expect(readFileSync(tokenFile(s.w, "sgn-dyn", "default"), "utf8")).toBe(held);
   delete s.v.cfg.tokenBody;
   expect((await s.w.host.credentials.get("sgn-dyn"))?.value).toMatch(/^at-/);

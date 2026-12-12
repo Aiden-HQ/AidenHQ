@@ -62,6 +62,7 @@ export type { Vault } from "./moddb.ts";
 export { MASTER_KEY_FILE, openVault, readMasterKey, rewrapServer, secretPath, type DbVault } from "./vault.ts";
 export { openServerWrap, openWrapsFile, parseWrapsFile, serverWrap, Wrap, type WrapsFile } from "./keywrap.ts";
 export { netPolicy, type NetPolicy } from "./netpolicy.ts";
+export { createMcp } from "./mcp.ts"; // test seam: a write's 401, a caller's end and a deadline at the MCP client itself
 export { KIT_KINDS, kitFiles } from "./kits.ts";
 export { ownerAction } from "./setup.ts";
 export { ceilingOf, syncTeams } from "./declarations.ts";
@@ -77,7 +78,7 @@ export { suggestions, type Facts } from "./suggest.ts";
 export { asEnv, connectedValue, moduleServices, ownServiceUrl, SERVICE_CORE_SETTINGS, serviceSettings } from "./services.ts";
 export { mountSignin, probeAuthorized, type Signin } from "./signin.ts";
 export { type Pairing } from "./owner-code.ts";
-export { markSignedOut, OUTAGE_NOTICE_MS, reportHealth, reportNeed, reportStatus, statusWriter, STATUS_COLS, StatusAccount, StatusRow, type Health, type Status } from "./status.ts";
+export { markSignedOut, OUTAGE_NOTICE_MS, reportNeed, reportStatus, statusWriter, STATUS_COLS, StatusAccount, StatusRow, type Status } from "./status.ts";
 export { loadSkills, type SkillIndex } from "./skills.ts";
 export { HostRefused, type InvokeResult, type LiveCall } from "./workers.ts";
 

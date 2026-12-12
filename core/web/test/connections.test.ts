@@ -103,6 +103,23 @@ describe("Connections door", () => {
     expect(primaries.map((p) => p.textContent)).toEqual(["Connect a model"]);
   });
 
+  it("a vendor retried by itself sits with the working ones, says so plainly and offers a check, and a refused app points at its settings", async () => {
+    const slow = tile("slow", { state: "retrying", label: "Not answering, retrying", why: "Slow is unavailable: it answered 502" }, { lastOkAt: "2026-12-01T00:00:00Z" });
+    const refused = tile("vendor", { state: "needs_reconnect", label: "Sign-in app refused", why: "Vendor refused the sign-in app (invalid_client): check its client id and secret", action: { kind: "setup", label: "Fix app settings", href: "#/connections/setup/vendor?flow=app" }, secondary: { kind: "reconnect", label: "Reconnect" } }, { lastOkAt: "2026-12-01T00:00:00Z" });
+    const { el } = await mount(createElement(ConnectionsView, {}), { "GET /api/connections": () => ({ ...list, tiles: [slow, refused, notion, linear] }) });
+    const onTile = (name: string) => [...el.querySelectorAll<HTMLElement>(".ui-tile")].find((t) => t.textContent?.includes(name))!;
+    expect(onTile("Slow").querySelector(".ui-tile-desc")!.textContent).toBe("Retried by itself; no need to reconnect");
+    expect(onTile("Slow").textContent).toContain("Check again");
+    expect(onTile("Slow").textContent).not.toContain("Reconnect");
+    // Not the owner's yet: only the refused app needs them, and its one primary action is the app's settings.
+    expect(el.textContent).toContain("Needs you");
+    const fix = onTile("Vendor").querySelector<HTMLAnchorElement>("a.btn")!;
+    expect(fix.textContent).toBe("Fix app settings");
+    expect(fix.getAttribute("href")).toBe("#/connections/setup/vendor?flow=app");
+    expect(onTile("Vendor").textContent).toContain("Reconnect");
+    expect(onTile("Slow").querySelector(".primary")).toBeNull();
+  });
+
   it("a problem shows a plain line, with the kernel's detail folded under Details on the tile and in the dialog; a friendly why stays", async () => {
     const raw = "module channel-push has no worker yet: these tools are not implemented";
     const push = tile("push", { state: "problem", label: "Problem", why: raw, action: { kind: "reconnect", label: "Reconnect" } });

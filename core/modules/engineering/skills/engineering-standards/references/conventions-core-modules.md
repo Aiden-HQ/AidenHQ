@@ -5,8 +5,9 @@ cite them) for any change under `core/` that touches them; the other areas are `
 
 - **[R:core.connection-status]** MUST: a connection's status lives in one row of `core.connections`, written only by
   `reportStatus` (which appends `connection.status`), and "what to do" is derived once by the pure `connectionView`. Every
-  surface (Connections, the banner, Get started, the owner MCP) reads that row. Enforced by:
-  `core/test/flows/connection-status.test.ts`.
+  surface (Connections, the banner, Get started, the owner MCP) reads that row. A vendor that does not answer is an
+  outage (`problem` with `outage_since`, opened and cleared only through `reportHealth` in observation order); only a refused
+  sign-in is `needs_connect`. Enforced by: `core/test/flows/connection-status.test.ts`, `core/test/flows/connection-health.test.ts`.
 - **[R:core.modules-through-sdk]** MUST: module code reaches the kernel only through the SDK (`core/sdk`, `@aidenhq/core-sdk`)
   and the host calls it declares, never `core/src` or `core/test`: the host runs it as a separate, sandboxed worker.
   A module's own tests may import the kernel and its fixtures. Enforced by: `.dependency-cruiser.mjs` (`modules-through-sdk`).

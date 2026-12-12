@@ -282,6 +282,7 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
     }
     // A forced refresh waits out whatever runs for this account (it may be the refresh that replaced the rejected token), then
     // starts its own, which reads the token again under the lock: concurrent 401s make one vendor refresh.
+    // ignore: a flight that failed is the next one's to retry; only that it ended matters here.
     else while (flights.has(key)) await flights.get(key)?.catch(() => undefined);
     // The observation is the whole refresh: a refusal that lands after a newer sign-in or check changes nothing.
     const observedAt = Date.now();
