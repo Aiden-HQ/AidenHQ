@@ -60,7 +60,7 @@ export async function githubWorld(o: { moduleTicks?: boolean; modules?: string[]
         mkdirSync(join(at, name, "schemas"), { recursive: true });
         writeFileSync(join(at, name, "schemas", "reads.json"), JSON.stringify({ type: "object" }));
       }
-      writeFileSync(join(at, name, "manifest.yaml"), `protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: ${name}\ntitle: ${name}\ndescription: A stand-in for the ${name} module.\n${body}\n`);
+      writeFileSync(join(at, name, "manifest.yaml"), `protocol: 2\nversion: 1.0.0\ncore: ^3.0.0\nname: ${name}\ntitle: ${name}\ndescription: A stand-in for the ${name} module.\n${body}\n`);
       if (stub.main) writeFileSync(join(at, name, "src", "main.ts"), stub.main);
       if (stub.agent) {
         mkdirSync(join(at, name, "agents", stub.agent), { recursive: true });

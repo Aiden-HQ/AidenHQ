@@ -67,14 +67,14 @@ async function build() {
     join(root, "mail", "manifest.yaml"),
     `protocol: 2
 version: 1.0.0
-core: ^2.0.0
+core: ^3.0.0
 name: mail
 title: Mail
 description: A destructive write written by a test.
 worker: { entry: src/main.ts }
 connections:
   mail:
-    transport: { kind: http, base: "${vendor.url}", auth: none }
+    transport: { kind: http, base: "${vendor.url}", auth: { kind: none } }
     tools: { destructive: [send] }
     sends:
       send: { none: "a test vendor", verify: { format: json, content: { arg: text, at: /text } } }

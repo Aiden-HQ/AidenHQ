@@ -47,7 +47,7 @@ const refuse = (why: string): never => {
 const WEB_SEARCH = "web.search";
 const WEB_FETCH = "web.fetch";
 // The coding tools (the core's `code` connection, sandbox/session.ts) an untrusted (third-party) module's agent never holds.
-const NEVER_UNTRUSTED = new Set(["code.code_session", "code.push", "code.push_reviewed", "code.publish", "code.publish_reviewed", "code.propose_module", "code.publish_app", "code.library_change", "code.apply", "code.pin_module"]);
+const NEVER_UNTRUSTED = new Set(["code.code_session", "code.publish", "code.publish_reviewed", "code.propose_module", "code.publish_app", "code.library_change", "code.apply", "code.pin_module"]);
 
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
 const bare = (key: string) => key.replace(/\?$/, "");
@@ -229,7 +229,7 @@ export async function loadDeclarations(c: Load, m: LoadedModule, o: DeclOpts): P
 // optional one (`name?`) never holds a routine.
 async function recipeNeeds({ admitted }: Load, man: Manifest): Promise<string[]> {
   const out: string[] = [];
-  for (const raw of man.needs ?? []) {
+  for (const raw of man.recipe?.needs ?? []) {
     if (optional(raw)) continue;
     const n = bare(raw);
     // A connection counts only while an admitted module declares it: a removed or refused one's row stays behind.
@@ -267,8 +267,8 @@ function zoneOf(tz: string | undefined, o: DeclOpts, at: string): string {
 // grants), `read` is the agent's read tools there, and a `connection?` the agent holds nothing on drops. Core tools come as `core.<tool>`, and the web search and page reads when a recipe has `web_search: true`.
 type RoutineOf = NonNullable<Manifest["routines"]>[string];
 async function recipeTools(l: Load, man: Manifest, agent: string, routine?: RoutineOf): Promise<string[] | undefined> {
-  const recipe = man.kind === "recipe";
-  const uses = recipe ? man.uses : routine?.uses;
+  const recipe = man.recipe !== undefined;
+  const uses = man.recipe ? man.recipe.uses : routine?.uses;
   if (!uses) return undefined;
   const heldRows = await l.tx.query("select connection, tool from core.grants where workspace_id = $1 and agent_id = $2", [l.ws, agent]);
   const held = (c: string) => new Set(heldRows.rows.filter((r) => r.connection === c).map((r) => String(r.tool)));
@@ -291,7 +291,7 @@ async function recipeTools(l: Load, man: Manifest, agent: string, routine?: Rout
     if (recipe) for (const t of list) if (!mine.has(t)) refuse(`uses ${conn}.${t}, which the recipe's agent doesn't hold`);
     for (const t of list) if (mine.has(t)) out.add(`${conn}.${t}`);
   }
-  if (man.kind === "recipe" && man.web_search) for (const t of [WEB_SEARCH, WEB_FETCH]) out.add(t);
+  if (man.recipe?.web_search) for (const t of [WEB_SEARCH, WEB_FETCH]) out.add(t);
   return [...out].sort();
 }
 
@@ -304,7 +304,7 @@ export async function settleContributions({ tx, ws, admitted }: Load) {
 // or a grant dropped since it published never stays in its runs' scope. One that no longer resolves runs with no tools.
 export async function refreshRecipes(c: Load, publishing?: LoadedModule) {
   for (const r of [...c.admitted.values()].sort((a, b) => a.name.localeCompare(b.name))) {
-    const scoped = r.manifest.kind === "recipe" || Object.values(r.manifest.routines ?? {}).some((x) => x.uses !== undefined);
+    const scoped = r.manifest.recipe !== undefined || Object.values(r.manifest.routines ?? {}).some((x) => x.uses !== undefined);
     if (r.name === publishing?.name || !scoped) continue;
     const { rows } = await c.tx.query("select id, agent_id, task_template, key from core.schedules where workspace_id = $1 and module = $2 order by id", [c.ws, r.name]);
     let needs: string[] = [];
@@ -313,12 +313,12 @@ export async function refreshRecipes(c: Load, publishing?: LoadedModule) {
     } catch (err) {
       if (!(err instanceof Refused)) throw err;
       // A required need that no longer resolves holds every slot.
-      needs = (r.manifest.needs ?? []).filter((n) => !optional(n)).map(bare);
+      needs = (r.manifest.recipe?.needs ?? []).filter((n) => !optional(n)).map(bare);
     }
     for (const row of rows) {
       const routine = r.manifest.routines?.[String(row.key).replace(/^[^.]+\./, "").replace(/#\d+$/, "")];
       // A module's routine with no `uses` of its own is not scoped.
-      if (r.manifest.kind !== "recipe" && routine?.uses === undefined) continue;
+      if (!r.manifest.recipe && routine?.uses === undefined) continue;
       let tools: string[] = [];
       try {
         tools = (await recipeTools(c, r.manifest, String(row.agent_id), routine)) ?? [];
@@ -327,7 +327,7 @@ export async function refreshRecipes(c: Load, publishing?: LoadedModule) {
       }
       const template = Template.parse(row.task_template);
       await c.tx.query("update core.schedules set task_template = $3, needs = $4 where workspace_id = $1 and id = $2", [c.ws, row.id, JSON.stringify({ ...template, tools }), [...new Set([...routineNeeds(routine?.needs), ...needs])].sort()]);
-      await narrowOpen(c, String(row.id), tools, r.manifest.kind !== "recipe");
+      await narrowOpen(c, String(row.id), tools, !r.manifest.recipe);
     }
   }
 }
@@ -407,7 +407,7 @@ async function writeRoutines(c: Load, m: LoadedModule, o: DeclOpts) {
     const agent = await tx.query("select id, module from core.agents where workspace_id = $1 and key = $2", [ws, r.agent]);
     if (!agent.rows[0]) refuse(`${at} runs as agent ${r.agent}, which no loaded module declares (list its module under requires)`);
     // A third-party routine runs as its own module's agent; another module's agent only as a recipe, held to its uses.
-    if (m.tier === "third-party" && man.kind !== "recipe" && agent.rows[0]?.module !== m.name) refuse(`${at} runs as agent ${r.agent}, another module's: a third-party routine runs as its own agent, or as a recipe held to its uses`);
+    if (m.tier === "third-party" && !man.recipe && agent.rows[0]?.module !== m.name) refuse(`${at} runs as agent ${r.agent}, another module's: a third-party routine runs as its own agent, or as a recipe held to its uses`);
     const agentId = Row.parse(agent.rows[0]).id;
     const tools = await recipeTools(c, man, agentId, r);
     const settings = settingDefaults(man, r.description);
@@ -452,7 +452,7 @@ async function writeRoutines(c: Load, m: LoadedModule, o: DeclOpts) {
       }
       const moved = (await o.seed(tx, ws, { kind: "schedule", schedule: row.id, field: "cron" }, line.cron)) === "written" && row.cron !== line.cron;
       const rezoned = (await o.seed(tx, ws, { kind: "schedule", schedule: row.id, field: "tz" }, line.tz)) === "written" && row.tz !== line.tz;
-      if (tools) await narrowOpen(c, row.id, tools, man.kind !== "recipe");
+      if (tools) await narrowOpen(c, row.id, tools, !man.recipe);
       await o.seed(tx, ws, { kind: "schedule", schedule: row.id, field: "paused" }, paused);
       // The routine's model is the manifest's default: an owner's saved pick is kept and Reset returns to this one.
       await o.seed(tx, ws, { kind: "schedule", schedule: row.id, field: "model" }, r.model ?? null);
@@ -811,21 +811,19 @@ export async function seedGrants(l: Load, seed: Seed, publishing?: LoadedModule)
 }
 
 // A module's own calls outside an attempt run as its `calls.as` agent, through that agent's grants (authorizeAgent): when the
-// module declares that agent, its seeded grants hold every tool `calls` lists on a loaded connection, or each such call would be
+// module declares that agent, its seeded grants hold every tool `calls.tools` lists on a loaded connection, or each such call would be
 // refused at run time. (An agent the module does not declare is refused at run time by name; the shipped modules' gate test
 // holds each to an agent of its own.)
 async function checkCallsAs(m: LoadedModule, rows: z.infer<typeof AgentRow>[], desired: Map<string, string[]>, tools: (c: string) => Promise<ToolRow[] | undefined>) {
-  const calls = m.manifest.calls;
-  const as = calls?.["as"];
-  if (!calls || typeof as !== "string") return;
-  if (!m.manifest.agents?.[as]) return;
+  const as = m.manifest.calls?.as;
+  if (as === undefined || !m.manifest.agents?.[as]) return;
   const agent = rows.find((a) => a.key === as && a.module === m.name && !a.template);
   if (!agent) return;
-  for (const [c, listed] of Object.entries(calls)) {
-    if (c === "as" || c === "paused_by" || !Array.isArray(listed) || !(await tools(c))) continue;
+  for (const [c, listed] of Object.entries(m.manifest.calls?.tools ?? {})) {
+    if (!(await tools(c))) continue;
     const held = new Set(desired.get(`${agent?.id}\0${c}`) ?? []);
     const missing = listed.filter((t) => !held.has(t));
-    if (missing.length) refuse(`calls.${c} lists ${missing.join(", ")}, which agent ${as} (calls.as) is not granted: grant it under the agent's connections`);
+    if (missing.length) refuse(`calls.tools.${c} lists ${missing.join(", ")}, which agent ${as} (calls.as) is not granted: grant it under the agent's connections`);
   }
 }
 

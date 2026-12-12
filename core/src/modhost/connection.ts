@@ -1,19 +1,10 @@
 import type { Connection } from "@aidenhq/core-sdk";
 import { ADDED_MODULE, TIER, type LoadedModule } from "./module.ts";
 
-type Credentialed = Extract<Connection["transport"], { kind: "mcp" | "http" }>;
-type Declared = Credentialed["auth"];
-type Arm<K extends string> = Extract<Declared, Record<K, unknown>>;
+type Declared = Extract<Connection["transport"], { kind: "mcp" | "http" }>["auth"];
 
-/** How a connection signs its calls: one arm per declared `auth`, plus an adapter's pairing. */
-export type ConnectionAuth =
-  | { kind: "none" }
-  | ({ kind: "oauth" } & Arm<"oauth">)
-  | ({ kind: "header" } & Exclude<Arm<"header">, Arm<"secret_map">>)
-  | ({ kind: "secret_map" } & Arm<"secret_map">)
-  | ({ kind: "path_token" } & Arm<"path_token">)
-  | ({ kind: "credential" } & Arm<"credential">)
-  | { kind: "pairing"; service: string };
+/** How a connection signs its calls: its declared `auth`, or an adapter's pairing. */
+export type ConnectionAuth = Declared | { kind: "pairing"; service: string };
 
 /** One served connection, its `${settings.x}` already substituted (rebuilt at each publish and setting change). */
 export type ResolvedConnection = {
@@ -39,13 +30,7 @@ export const TOOL_MS = 300_000;
 export function authOf(c: Connection): ConnectionAuth {
   const t = c.transport;
   if (t.kind === "adapter") return { kind: "pairing", service: t.service };
-  if (t.kind === "worker" || t.auth === "none") return { kind: "none" };
-  const a = t.auth;
-  if ("oauth" in a) return { kind: "oauth", ...a };
-  if ("secret_map" in a) return { kind: "secret_map", ...a };
-  if ("path_token" in a) return { kind: "path_token", ...a };
-  if ("credential" in a) return { kind: "credential", ...a };
-  return { kind: "header", ...a };
+  return t.kind === "worker" ? { kind: "none" } : t.auth;
 }
 
 /** The module secret a connection signs with: a key header's or a path token's. */
@@ -64,7 +49,7 @@ function substituted(c: Connection, setting: (key: string) => string | undefined
   const t = c.transport;
   if (t.kind !== "mcp" && t.kind !== "http") return c;
   const a = t.auth;
-  const auth = typeof a === "object" && "oauth" in a && a.oauth.client?.id ? { oauth: { ...a.oauth, client: { ...a.oauth.client, id: sub(a.oauth.client.id) } } } : a;
+  const auth = a.kind === "oauth" && a.client?.id ? { ...a, client: { ...a.client, id: sub(a.client.id) } } : a;
   if (t.kind === "http") return { ...c, transport: { ...t, base: sub(t.base), auth } };
   return { ...c, transport: { ...t, url: sub(t.url), auth, ...(t.headers ? { headers: Object.fromEntries(Object.entries(t.headers).map(([k, v]) => [k, sub(v)])) } : {}) } };
 }

@@ -34,7 +34,8 @@ line here. Docs say how the product works now: no history notes; history goes to
   `docs/concepts.md`, `docs/architecture.md` (components, trust boundaries, the owner MCP).
 - Running: `docs/USAGE.md` (day to day), `docs/operations/` (restore, updates, owner lockout, secrets), `docs/hosting/kubernetes.md`.
 - Building modules: `core/AGENTS.md` (the module contract, manifests, settings, tools), `core/modules/agent-anatomy.md` (agents,
-  routines, teammates and local modules), `docs/design/sharing.md` (publishing one of the instance's own modules).
+  routines, teammates and local modules), `docs/design/sharing.md` (publishing one of the instance's own modules),
+  `docs/design/module-api-3.md` (what module API 3 changed, and its codemod).
 - How features work: `docs/design/` (one doc per feature, as built; `ls` it). `docs/design/simplification.md` is the target
   shape of each area: extend it, don't drift from it. `core/AGENTS.md` indexes the core internals' docs.
 - Runtime content (agents read it, tests assert it): handbooks (`core/modules/*/agents/`), skills, `*/prompts/`, grading

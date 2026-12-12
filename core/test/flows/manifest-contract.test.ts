@@ -174,7 +174,7 @@ afterEach(async () => {
 
 const MAPPED = `protocol: 2
 version: 1.0.0
-core: ^2.0.0
+core: ^3.0.0
 name: mapped
 title: Mapped
 description: A module whose one connection is signed by a secret map.
@@ -183,7 +183,7 @@ secrets:
   app_keys: { header: authorization, prefix: "Bearer ", hosts: [vendor.test], shape: { fields: [{ name: bot_token }] } }
 connections:
   mapped_app:
-    transport: { kind: http, base: "https://vendor.test/api", auth: { header: authorization, prefix: "Bearer ", secret_map: app_keys, field: bot_token } }
+    transport: { kind: http, base: "https://vendor.test/api", auth: { kind: secret_map, header: authorization, prefix: "Bearer ", secret_map: app_keys, field: bot_token } }
     accounts: many
     tools: { read: [items] }
 `;

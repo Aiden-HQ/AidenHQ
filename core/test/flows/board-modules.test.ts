@@ -70,7 +70,7 @@ function fakeRepo() {
   };
 }
 const MARKET = "https://github.com/acme/market";
-const manifest = (name: string, extra = "") => `protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: ${name}\ntitle: ${name}\ndescription: A test module.\n${extra}`;
+const manifest = (name: string, extra = "") => `protocol: 2\nversion: 1.0.0\ncore: ^3.0.0\nname: ${name}\ntitle: ${name}\ndescription: A test module.\n${extra}`;
 
 // The core with a stand-in registry binding: the settings ports see the modules the last load found, as the runtime binds them.
 async function modulesWorld() {
@@ -164,7 +164,7 @@ async function libraryWorld(o: { official?: string } = {}) {
 const kitFiles = (handbook: string) => ({
   "modules/kit/manifest.yaml": manifest(
     "kit",
-    "agents:\n  kit-bot: { name: Kit Bot }\npages:\n  kit: { title: Kit, icon: chat, order: 1, connection: kit, view: 'ui://kit/page' }\nconnections:\n  kit:\n    transport: { kind: http, base: 'https://kit.test/api', auth: none }\n    tools: { read: [items] }\n",
+    "agents:\n  kit-bot: { name: Kit Bot }\npages:\n  kit: { title: Kit, icon: chat, order: 1, connection: kit, view: 'ui://kit/page' }\nconnections:\n  kit:\n    transport: { kind: http, base: 'https://kit.test/api', auth: { kind: none } }\n    tools: { read: [items] }\n",
   ),
   "modules/kit/agents/kit-bot/AGENTS.md": handbook,
   "agents/kit-bot.md": "Instance rules for Kit Bot.",
@@ -771,17 +771,17 @@ test("suggestions offer only official modules that are off, run something and wh
     mkdirSync(join(official, name), { recursive: true });
     writeFileSync(join(official, name, "manifest.yaml"), manifest(name, extra));
   };
-  const conn = (...names: string[]) => `connections:\n${names.map((n) => `  ${n}:\n    transport: { kind: http, base: 'https://x.test', auth: none }\n    tools: { read: [t] }\n`).join("")}`;
-  const routine = (status = "active") => `uses: { gmail: read }\nroutines:\n  r:\n    title: R\n    agent: a\n    description: d\n    status: ${status}\n`;
+  const conn = (...names: string[]) => `connections:\n${names.map((n) => `  ${n}:\n    transport: { kind: http, base: 'https://x.test', auth: { kind: none } }\n    tools: { read: [t] }\n`).join("")}`;
+  const recipe = (needs: string, status = "active") => `recipe:\n  needs: ${needs}\n  uses: { gmail: read }\nroutines:\n  r:\n    title: R\n    agent: a\n    description: d\n    status: ${status}\n`;
   put("mailbox", conn("gmail", "docs"));
-  put("digest", `kind: recipe\nneeds: [mailbox]\n${routine()}`);
-  put("by-connection", `kind: recipe\nneeds: [gmail]\n${routine()}`);
-  put("optional-only", `kind: recipe\nneeds: [mailbox?]\n${routine()}`);
-  put("other", `kind: recipe\nneeds: [elsewhere]\n${routine()}`);
-  put("two", `kind: recipe\nneeds: [mailbox, elsewhere]\n${routine()}`);
-  put("with-optional", `kind: recipe\nneeds: [mailbox, side?]\n${routine()}`);
+  put("digest", recipe("[mailbox]"));
+  put("by-connection", recipe("[gmail]"));
+  put("optional-only", recipe("[mailbox?]"));
+  put("other", recipe("[elsewhere]"));
+  put("two", recipe("[mailbox, elsewhere]"));
+  put("with-optional", recipe("[mailbox, side?]"));
   put("side", conn("sidec"));
-  put("paused", `kind: recipe\nneeds: [mailbox]\n${routine("paused")}`);
+  put("paused", recipe("[mailbox]", "paused"));
   const catalogue = () => catalogueOf(official);
   const facts = await catalogue();
   const off = new Set(facts.map((f) => f.name));
@@ -795,7 +795,7 @@ test("suggestions offer only official modules that are off, run something and wh
   expect(names(["gmail", "docs"])).toContain("with-optional");
   // One already on is never offered again, and at most three are offered.
   expect(names(["gmail", "docs"], new Set(["by-connection"]))).toEqual(["by-connection"]);
-  for (const n of ["a", "b", "c"]) put(n, `kind: recipe\nneeds: [mailbox]\n${routine()}`);
+  for (const n of ["a", "b", "c"]) put(n, recipe("[mailbox]"));
   const all = await catalogue();
   expect(suggestions(all, new Set(all.map((f) => f.name)), new Set(["gmail", "docs"]))).toHaveLength(3);
 });
@@ -804,8 +804,8 @@ test("GET /api/library/suggestions reads the catalogue, the off official modules
   const official = temp("ahq-cat-");
   mkdirSync(join(official, "mailbox"), { recursive: true });
   mkdirSync(join(official, "digest"), { recursive: true });
-  writeFileSync(join(official, "mailbox", "manifest.yaml"), manifest("mailbox", "connections:\n  gmail:\n    transport: { kind: http, base: 'https://x.test', auth: none }\n    tools: { read: [t] }\n"));
-  writeFileSync(join(official, "digest", "manifest.yaml"), manifest("digest", "kind: recipe\nneeds: [mailbox]\nuses: { gmail: read }\nroutines:\n  r:\n    title: R\n    agent: a\n    description: d\n"));
+  writeFileSync(join(official, "mailbox", "manifest.yaml"), manifest("mailbox", "connections:\n  gmail:\n    transport: { kind: http, base: 'https://x.test', auth: { kind: none } }\n    tools: { read: [t] }\n"));
+  writeFileSync(join(official, "digest", "manifest.yaml"), manifest("digest", "recipe:\n  needs: [mailbox]\n  uses: { gmail: read }\nroutines:\n  r:\n    title: R\n    agent: a\n    description: d\n"));
   const w = await libraryWorld({ official });
   const get = async () => ((await w.call("GET", "/api/library/suggestions")).body as { suggestions: unknown[] }).suggestions;
   const set = (name: string, enabled: boolean, tier = "official") => w.q("update core.modules set enabled = $3, tier = $4 where workspace_id = $1 and name = $2", [w.ws, name, enabled, tier]);

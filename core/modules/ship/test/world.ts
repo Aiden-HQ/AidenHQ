@@ -51,8 +51,8 @@ worker: { entry: src/main.ts }`,
     const f = (await ctx.db.query("select f from facts")).rows[0].f;
     // slowFor: a PR whose read takes slowMs (a huge PR's reads, live on 12-11): the rest answer at once.
     if (f.slowFor === a.number) await new Promise((r) => setTimeout(r, f.slowMs));
-    // rateLimitedUntil: GitHub's budget is used up until that time, in the words the github module says it.
-    if (f.rateLimitedUntil) throw new Error("rate_limited: pr_state; the GitHub rate limit resets at " + f.rateLimitedUntil);
+    // rateLimitedUntil: GitHub's budget is used up until that time, said as the github module says it (a RetryAt, by name).
+    if (f.rateLimitedUntil) throw Object.assign(new Error("rate_limited: pr_state; the GitHub rate limit resets at " + f.rateLimitedUntil), { name: "RetryAt", at: Date.parse(f.rateLimitedUntil) });
     if (f.readFails) {
       await ctx.db.query("update facts set f = jsonb_set(f, '{readFails}', to_jsonb(($1::int) - 1))", [f.readFails]);
       throw new Error("the read failed: a transient outage");

@@ -74,14 +74,14 @@ function module(root: string, base: string) {
     join(dir, "manifest.yaml"),
     `protocol: 2
 version: 1.0.0
-core: ^2.0.0
+core: ^3.0.0
 name: exhttp
 title: Http
 description: Planned http writes written by a test.
 worker: { entry: src/main.ts }
 connections:
   exhttp:
-    transport: { kind: http, base: "${base}", auth: { header: authorization, secret: token, prefix: "Bearer " } }
+    transport: { kind: http, base: "${base}", auth: { kind: header, header: authorization, secret: token, prefix: "Bearer " } }
     tools: { write: [post_note, share_sheet, make_sheet, steal, echo_ref, host_ref, move_event, drop_event, share_quiet, upload, mark, rsvp, graph_mail, scoped_post] }
     sends:
       post_note: { signs: text, verify: ${json("to", "text")} }
@@ -99,25 +99,25 @@ connections:
       scoped_post: { signs: text, verify: { format: json, routes: ["POST /notes", "POST /tags"], content: { arg: text, at: /text, route: POST /notes } } }
       upload: { none: "uploads a file the agent named", verify: { format: related, content: { arg: name, at: /metadata/name } } }
   exmail:
-    transport: { kind: http, base: "${base}", auth: { header: authorization, secret: token, prefix: "Bearer " } }
+    transport: { kind: http, base: "${base}", auth: { kind: header, header: authorization, secret: token, prefix: "Bearer " } }
     tools: { write: [send_mail, send_raw], destructive: [hold_mail], review: { hold_mail: owner } }
     sends:
       send_raw: { signs: body, verify: { format: mime, raw: /raw, recipient: [{ arg: to, at: To }, { arg: cc, at: Cc }, { arg: bcc, at: Bcc }], content: { arg: body, at: text } } }
       send_mail: { signs: body, verify: { format: mime, recipient: { arg: to, at: To }, content: { arg: body, at: text } } }
       hold_mail: { signs: body, verify: { format: mime, recipient: { arg: to, at: To }, content: { arg: body, at: text } } }
   expin:
-    transport: { kind: http, base: "${base}", auth: { header: authorization, secret: token, prefix: "Bearer " } }
+    transport: { kind: http, base: "${base}", auth: { kind: header, header: authorization, secret: token, prefix: "Bearer " } }
     tools: { write: [pin_head] }
     sends:
       pin_head: { none: "pins a write to the head it was decided on", verify: { format: json, member: [{ arg: head, at: /sha, required: true }] } }
   tgbot:
-    transport: { kind: http, base: "${base}", auth: { path_token: bot_token } }
+    transport: { kind: http, base: "${base}", auth: { kind: path_token, path_token: bot_token } }
     no_effect: [{ status: [400], error: "chat not found", doc: "https://core.telegram.org/bots/api#making-requests" }]
     tools: { write: [send_notice] }
     sends:
       send_notice: { none: "a notice to the owner's own chat", verify: { format: json, recipient: { arg: chat, at: /chat_id }, content: { arg: text, at: /text } } }
   expush:
-    transport: { kind: http, base: "${base}", auth: none }
+    transport: { kind: http, base: "${base}", auth: { kind: none } }
     tools: { write: [push_notice] }
     sends:
       push_notice: { none: "a notice to the owner's own device", verify: { format: webpush, recipient: { arg: device, at: /subscription }, content: { arg: text, at: /payload/body } } }

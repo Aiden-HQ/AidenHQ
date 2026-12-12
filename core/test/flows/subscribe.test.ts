@@ -27,7 +27,7 @@ async function setup(o: { review?: ReviewHook; workMs?: number } = {}) {
   const handled: Delivered[][] = [];
   const asked: { module: string; handler: string; dbOnly: boolean; deadlineMs: number }[] = [];
   // `writeMs`: how long each write takes the vendor.
-  const ref: { handle: Handle; calls: { as?: string; tools: Record<string, string[]> }; dbOnly: boolean; writeMs: number } = { handle: async () => [], calls: { tools: {} }, dbOnly: true, writeMs: 0 };
+  const ref: { handle: Handle; calls: { as?: string; tools: Record<string, string[]> }; writeMs: number } = { handle: async () => [], calls: { tools: {} }, writeMs: 0 };
   const executor: Executor = {
     execute: async (c) => {
       // sleep: a slow vendor is the behaviour under test.
@@ -44,7 +44,6 @@ async function setup(o: { review?: ReviewHook; workMs?: number } = {}) {
     consumer: {
       subscribers: { handle: async (m, h, events, o) => (handled.push(events), asked.push({ module: m, handler: h, ...o }), ref.handle(events, h, m)) },
       callsOf: () => ref.calls,
-      dbOnly: () => ref.dbOnly,
       ...(o.workMs ? { workMs: o.workMs } : {}),
     },
   });
@@ -413,47 +412,59 @@ test("module effects commit with the checkpoint", () =>
     expect(BigInt((await s.w.db.owner.pool.query("select last_value from public.fail_seq")).rows[0].last_value)).toBeGreaterThan(1n);
   }));
 
-// Calls: a module still on the 2.0 contract (`dbOnly` false) files the calls its event delivery returns.
+// Calls: a module's work pass (its own `.due`) files the calls it returns, each with the authority of the source events it names.
 
 test("a subscriber's call is authorized like an agent's", () =>
   run(async (s) => {
-    s.ref.dbOnly = false;
     await s.writer(["post", "ownerpost"], { ownerOnly: ["ownerpost"], ungranted: ["nogrant"] });
-    const sub = await s.sub();
-    const call = (e: Delivered, tool: string, args: object = {}) => ({ kind: "call", position: e.position, connection: CONN, tool, args });
-    s.ref.handle = async (events) => events.flatMap((e) => (ids([e])[0] === "o1" ? [call(e, "post", { n: 1 }), call(e, "ownerpost", { n: 2 }), call(e, "nogrant")] : [call(e, "ownerpost", { n: 3 })]));
+    const [chat, own] = (await s.subscribe("watcher", [{ handler: "on_chat", filter: { connection: CONN, resource: "*" } }, { handler: "on_due", filter: { connection: "watcher", resource: "*", kind: ["watcher.due"] } }])) as [string, string];
     await s.send({ id: "o1", owner: true });
     await s.send({ id: "x1", owner: false });
-    await drained(s, sub);
+    await drained(s, chat);
+    const [o1, x1] = [String(await s.position("o1")), String(await s.position("x1"))];
+    const call = (e: Delivered, tool: string, of: string, args: object = {}) => ({ kind: "call", position: e.position, connection: CONN, tool, args, of: [of] });
+    s.ref.handle = async (events, handler) => (handler === "on_due" ? events.flatMap((e) => [call(e, "post", o1, { n: 1 }), call(e, "ownerpost", o1, { n: 2 }), call(e, "nogrant", o1), call(e, "ownerpost", x1, { n: 3 })]) : []);
+    await s.emitOwn("d1");
+    await drained(s, own);
     expect(s.sent.map((x) => x.tool)).toEqual(["post", "ownerpost"]);
     expect(await s.refused()).toEqual([expect.stringContaining("nogrant refused (not_granted)"), expect.stringContaining("ownerpost refused")]);
     // A re-run batch files nothing new: each call keeps its effect key.
-    await s.w.q("update core.subscriptions set position = 0 where id = $1", [sub]);
-    await drained(s, sub);
+    await s.w.q("update core.subscriptions set position = 0 where id = $1", [own]);
+    await drained(s, own);
     expect(s.sent).toHaveLength(2);
     // A call bound to a position outside its batch, or a tool outside `calls`, refuses the batch.
-    s.ref.handle = async (events) => events.map((e) => ({ ...call(e, "post"), position: String(BigInt(e.position) + 100n) }));
-    await s.send({ id: "o2", owner: true });
-    await drained(s, sub);
-    s.ref.handle = async (events) => events.map((e) => call(e, "elsewhere"));
-    await s.send({ id: "o3", owner: true });
-    await drained(s, sub);
-    expect((await s.poison()).map((p) => [p.source_id, String(p.why).includes(p.source_id === "o2" ? "not in its batch" : "not in module watcher's calls")])).toEqual([["o2", true], ["o3", true]]);
+    s.ref.handle = async (events) => events.map((e) => ({ ...call(e, "post", o1), position: String(BigInt(e.position) + 100n) }));
+    await s.emitOwn("d2");
+    await drained(s, own);
+    s.ref.handle = async (events) => events.map((e) => call(e, "elsewhere", o1));
+    await s.emitOwn("d3");
+    await drained(s, own);
+    expect((await s.poison()).map((p) => [p.source_id, String(p.why).includes(p.source_id === "sub:test:d2" ? "not in its batch" : "not in module watcher's calls")])).toEqual([["sub:test:d2", true], ["sub:test:d3", true]]);
     expect(s.sent).toHaveLength(2);
+  }));
+
+test("a call an event delivery returns refuses the batch: calls are made from the module's work pass", () =>
+  run(async (s) => {
+    await s.writer(["post"]);
+    const sub = await s.sub();
+    s.ref.handle = async (events) => events.map((e) => ({ kind: "call", position: e.position, connection: CONN, tool: "post", args: {} }));
+    await s.send({ id: "o1", owner: true });
+    await drained(s, sub);
+    expect(s.sent).toEqual([]);
+    expect((await s.poison()).map((p) => [p.source_id, String(p.why).includes("db_only")])).toEqual([["o1", true]]);
   }));
 
 test("a call that names a ref comes back to its module as one call.outcome receipt", () =>
   run(async (s) => {
-    s.ref.dbOnly = false;
     await s.writer(["post"], { ungranted: ["nogrant"] });
-    const sub = await s.sub();
+    const sub = await s.ownSub();
     s.ref.handle = async (events) =>
       events.flatMap((e) => [
         { kind: "call", position: e.position, connection: CONN, tool: "post", args: {}, ref: "run-1" },
         { kind: "call", position: e.position, connection: CONN, tool: "nogrant", args: {}, ref: "run-2" },
         { kind: "call", position: e.position, connection: CONN, tool: "post", args: { n: 2 } },
       ]);
-    await s.send({ id: "o1", owner: true });
+    await s.emitOwn("d1");
     await drained(s, sub);
     const receipts = async () => (await s.w.q("select source, body from events.log where kind = 'call.outcome' order by position")).map((r) => ({ source: r.source, ...r.body }));
     expect(await receipts()).toEqual([
@@ -468,17 +479,16 @@ test("a call that names a ref comes back to its module as one call.outcome recei
 
 test("a named call still being sent holds its batch with no try counted, and its outcome comes once the write settles", () =>
   run(async (s) => {
-    s.ref.dbOnly = false;
     await s.writer(["post"]);
-    const sub = await s.sub();
+    const sub = await s.ownSub();
     // Every event's call is the same post, so a claim copied from the first write is the one the second event renders.
     s.ref.handle = async (events) => events.map((e) => ({ kind: "call", position: e.position, connection: CONN, tool: "post", args: { id: "x" }, ref: "post:r1" }));
-    await s.send({ id: "o1", owner: true });
+    await s.emitOwn("d1");
     await drained(s, sub);
     // A second event whose call another process claimed a moment ago (a crash between sending and saving): its write row is
     // `sending` under the effect key this delivery will use.
-    await s.send({ id: "o2", owner: true });
-    const at = await s.position("o2");
+    await s.emitOwn("d2");
+    const at = await s.position("sub:test:d2");
     const key = createHash("sha256").update(`module:watcher:sub:${sub}:${at}:0`).digest("hex");
     await s.w.q(
       `insert into core.writes (id, workspace_id, origin, connection, tool, account, args, rendered, digest, effect_key, authority, state, signed)
@@ -797,14 +807,16 @@ test("a module with an event waiting over ten minutes gets one incident naming i
 // Replay of set-aside events: by the owner on the Board, and by the settler through fleet_operate.
 
 // The watcher's subscription with `ids` set aside: the handler fails until `fixed()`.
-const setAside = async (s: S, ...ids: string[]) => {
-  const sub = await s.sub();
+// `own`: the events set aside are the module's own work (`watcher.due`), whose pass may return calls.
+const setAside = async (s: S, ...ids: string[]) => setAsideOf(s, false, ids);
+const setAsideOf = async (s: S, own: boolean, ids: string[]) => {
+  const sub = own ? await s.ownSub() : await s.sub();
   let broken = true;
   s.ref.handle = async () => {
     if (broken) throw new Error("down");
     return [];
   };
-  for (const id of ids) await s.send({ id });
+  for (const id of ids) await (own ? s.emitOwn(id) : s.send({ id }));
   await drained(s, sub);
   return { sub, fixed: () => void (broken = false) };
 };
@@ -922,11 +934,10 @@ test("a set-aside event whose replay effects the database refuses stays set asid
 for (const withCall of [false, true])
   test(`fleet replay rechecks the settler's authority ${withCall ? "at a call's claim" : "in the transaction that commits its effects"}`, () =>
     run(async (s) => {
-      const { sub } = await setAside(s, "p1");
+      // A call comes from the module's work pass: the set-aside event is its own.
+      const { sub } = await setAsideOf(s, withCall, ["p1"]);
       const steward = await settler(s);
-      // A module on API 2.0 may still return a call from an event delivery.
       await s.writer(["post"]);
-      s.ref.dbOnly = false;
       // Hold the replay's handler, revoke the grant while it runs, then let it answer.
       const held = Promise.withResolvers<void>();
       const entered = Promise.withResolvers<void>();
@@ -1903,7 +1914,6 @@ test("module lanes deliver already-routed events while the pass's route is still
         workspace: h.w.ws,
         subscribers: { handle: async (_module, _handler, events) => (delivered.push(events), []) },
         callsOf: () => ({ tools: {} }),
-        dbOnly: () => true,
       },
     });
     await until("the module lane to deliver while the route is still blocked", async () => routeStarted && String((await h.w.q("select position from core.subscriptions where id = $1", [sub]))[0]?.position) === routed.toString());
@@ -1940,7 +1950,6 @@ test("closing the consumer never starts a module lane's queued pass", () =>
         workspace: h.w.ws,
         subscribers: { handle: async () => ((handling = true), await gate, []) },
         callsOf: () => ({ tools: {} }),
-        dbOnly: () => true,
       },
     });
     try {
@@ -1983,7 +1992,6 @@ test("a closing consumer kicks no lane from its running pass and admits no repla
         workspace: h.w.ws,
         subscribers: { handle: async (_module, _handler, events) => (delivered.push(events), []) },
         callsOf: () => ({ tools: {} }),
-        dbOnly: () => true,
       },
     });
     let replayed: unknown;

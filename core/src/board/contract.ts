@@ -2,6 +2,7 @@
 // imports this file only, type-only (dependency-cruiser `web-contract-only`). Names follow the web's own types, so the
 // port keeps component props. Ids are strings on the wire.
 import { z } from "zod";
+import { MODULE_NAME } from "../../sdk/src/manifest.ts";
 
 
 // The refusal as the web and the owner MCP see it: code, why, and a SaveRefusal's subject, value and rev.
@@ -949,7 +950,7 @@ export const Disconnected = Ok.extend({ revoked: z.boolean().optional() });
 
 // --- Modules and the Library ---
 
-const ModuleName = z.string().regex(/^[a-z][a-z0-9-]{0,62}$/);
+const ModuleName = z.string().max(63).regex(MODULE_NAME);
 const ModuleSource = z.union([
   z.object({ marketplace: z.string(), url: z.string(), path: z.string(), sha: z.string() }),
   z.object({ repo: z.string(), path: z.string(), sha: z.string(), digest: z.string() }),

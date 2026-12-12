@@ -2,8 +2,8 @@ import { realpathSync } from "node:fs";
 import { builtinModules } from "node:module";
 import { dirname, isAbsolute, relative, resolve } from "node:path";
 
-// Bundles one module's worker entry into a single file, offline: `@aidenhq/core-sdk` resolves to the kernel's prebuilt
-// SDK file, `node:` and `bun:` builtins stay external, and any other bare import needs the Bundler port (npm
+// Bundles one module's worker entry into a single file, offline: `@aidenhq/core-sdk` and its `/official` subpath resolve to
+// the kernel's prebuilt SDK file (which re-exports the subpath), `node:` and `bun:` builtins stay external, and any other bare import needs the Bundler port (npm
 // dependencies, phase 6), so it fails naming it. This file imports only builtins: a third-party build runs it as a
 // script inside the sandbox, where no node_modules exist.
 const NEEDS_BUNDLER = "needs the Bundler port";
@@ -27,7 +27,7 @@ export async function buildModule(o: { entry: string; root: string; sdk: string;
           setup(b) {
             b.onResolve({ filter: /.*/ }, (args) => {
               const spec = args.path;
-              if (spec === "@aidenhq/core-sdk") return { path: o.sdk };
+              if (spec === "@aidenhq/core-sdk" || spec === "@aidenhq/core-sdk/official") return { path: o.sdk };
               if (/^(node|bun):/.test(spec) || builtinModules.includes(spec)) return { path: spec, external: true };
               if (spec.startsWith(".") || isAbsolute(spec)) {
                 const to = resolve(dirname(args.importer), spec);

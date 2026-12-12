@@ -13,11 +13,11 @@ import { hostWorld, type HostWorld } from "../modhost-world.ts";
 const SHA = "a".repeat(40);
 const TIP = "b".repeat(40);
 const DIGEST = `sha256:${"c".repeat(64)}`;
-const FILES = [{ path: "manifest.yaml", bytes: 12, text: "protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\n" }, { path: "agents/a/AGENTS.md", bytes: 3, text: "hi\n" }];
+const FILES = [{ path: "manifest.yaml", bytes: 12, text: "protocol: 2\nversion: 1.0.0\ncore: ^3.0.0\n" }, { path: "agents/a/AGENTS.md", bytes: 3, text: "hi\n" }];
 
 const MODULE = `protocol: 2
 version: 1.0.0
-core: ^2.0.0
+core: ^3.0.0
 name: sharevendor
 title: Share vendor
 description: The library hub and GitHub connections the Board's Share reads.
@@ -89,7 +89,7 @@ test("Save files the owner's own publish_module with the files read again at the
   const s = await setup();
   expect(await publish(s)).toEqual({ status: 200, body: { ok: true, commit: "d".repeat(40) } });
   expect(s.writes).toHaveLength(1);
-  expect(s.writes[0]).toMatchObject({ tool: "publish_module", args: { repo: "me/market", ref: "main", base: TIP, source: SHA, module: "notes", files: [{ path: "manifest.yaml", text: "protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\n" }, { path: "agents/a/AGENTS.md", text: "hi\n" }] } });
+  expect(s.writes[0]).toMatchObject({ tool: "publish_module", args: { repo: "me/market", ref: "main", base: TIP, source: SHA, module: "notes", files: [{ path: "manifest.yaml", text: "protocol: 2\nversion: 1.0.0\ncore: ^3.0.0\n" }, { path: "agents/a/AGENTS.md", text: "hi\n" }] } });
   // The same preview is the same write: a second press settles on the first's outcome, a different base is another write.
   await publish(s);
   expect(s.writes).toHaveLength(1);

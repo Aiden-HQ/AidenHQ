@@ -3,7 +3,7 @@
 # box's sandbox token (on curl's stdin, never argv).
 #   (every <org/repo> also takes the repository's github.com address, git@ and ssh:// forms, .git and /tree or /pull tails: read as owner/name)
 #   aidenhq publish <org/repo> <branch>     the branch onto its repository: it goes to the kernel as a bundle of its commit
-#       (POST /git/<org>/<repo>/publish), and the run's own `code.publish` pushes it under code.push's rules (the write record, grants,
+#       (POST /git/<org>/<repo>/publish), and the run's own `code.publish` pushes it under code.publish's rules (the write record, grants,
 #       review); a push the rules send to review goes as `code.publish_reviewed`. Only a head that `self-review.ts` left its record
 #       for (a client-side gate); the branch's PR is then the github connection's pr_open (pr_update for an open one).
 #   aidenhq apply <org/repo> <branch>       apply for the instance repository's local-module files: the branch goes up the same way and

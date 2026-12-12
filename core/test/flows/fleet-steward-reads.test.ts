@@ -6,7 +6,7 @@ import { append } from "../../src/events/index.ts";
 import { TaskId, type AgentId } from "../../src/kinds/index.ts";
 import { coreTools } from "../../src/loop/index.ts";
 import { linkedSaid, readLinked, unstampRecheck, agentReview, coachDue, createTask, fleetDue, fleetStatus, linkedAsks, ownerCards, ownerRecheck, recheckRows, recordReview, reviewHistory, syncModuleSubscriptions, RecheckSlice } from "../../src/work/index.ts";
-import type { LinkedFact } from "@aidenhq/core-sdk";
+import type { LinkedFact } from "@aidenhq/core-sdk/official";
 import { world, type World } from "../fixture.ts";
 
 // The Fleet Steward's reads on the core (the tool audit's Steward rows): the cards that reached the owner, the

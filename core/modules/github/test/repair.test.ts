@@ -86,8 +86,8 @@ const keptOf = (r: ReturnType<typeof conflicted>, extra: { path: string; mode: s
 
 // A module that repairs from its own code (Ship): `pr_apply_repair` is the code host's gated write, made with no agent run.
 const repairer = (listed: boolean, args: unknown) => ({
-  manifest: `calls:\n  as: repairer\n${listed ? "  github: [pr_apply_repair]\n" : ""}agents:\n  repairer:\n    name: repairer\n    connections:\n      github: [pr_apply_repair]\nworker: { entry: src/main.ts }\nsubscribes:\n  core:\n    handler: on_task\n    filter:\n      kind: [task.created]`,
-  main: `export default { ops: { subscriber: (_rest, input) => input.events.map((e) => ({ position: e.position, kind: "call", connection: "github", tool: "pr_apply_repair", args: ${JSON.stringify(args)} })) } };`,
+  manifest: `calls:\n  as: repairer\n${listed ? "  tools:\n    github: [pr_apply_repair]\n" : ""}agents:\n  repairer:\n    name: repairer\n    connections:\n      github: [pr_apply_repair]\nworker: { entry: src/main.ts }\nevents:\n  kinds: [repairer.go]\nsubscribes:\n  core:\n    handler: on_task\n    filter:\n      kind: [task.created]\n  repairer:\n    handler: on_go\n    filter:\n      kind: [repairer.go]`,
+  main: `export default { ops: { subscriber: (_rest, input) => input.events.map((e) => e.kind === "task.created" ? { position: e.position, kind: "emit", event: "repairer.go", body: {} } : ({ position: e.position, kind: "call", connection: "github", tool: "pr_apply_repair", args: ${JSON.stringify(args)} })) } };`,
   agent: "repairer",
 });
 
@@ -161,7 +161,7 @@ test("a repair whose merge is the base's own tree lands as a merge commit with n
 test("the repair is checked again right before sending: a head that moved after intent gets nothing written", async () => {
   const r = fixture();
   const x = await repairFrom(r, { key: "moves", pr: (n) => ({ head: n === 1 ? r.head : "f".repeat(40) }) });
-  const row = await until("the repair write to settle", async () => (await x.w.h.q("select state from core.writes where tool = 'pr_apply_repair' and state <> 'sending'"))[0], 30_000);
+  const row = await until("the repair write to settle", async () => (await x.w.h.q("select state from core.writes where tool = 'pr_apply_repair' and state not in ('intent', 'sending')"))[0], 30_000);
   expect(x.reads()).toBeGreaterThan(1);
   expect(row?.state).not.toBe("delivered");
   expect(sent(x.w)).toHaveLength(0);

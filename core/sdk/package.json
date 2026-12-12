@@ -1,6 +1,6 @@
 {
   "name": "@aidenhq/core-sdk",
-  "version": "2.12.0",
+  "version": "3.0.0",
   "private": true,
   "license": "MIT",
   "type": "module",
@@ -9,6 +9,7 @@
     "./adapter": "./src/adapter.ts",
     "./adapter-serve": "./src/adapter-serve.ts",
     "./fence": "./src/fence.ts",
+    "./official": "./src/official.ts",
     "./reviewer": "./src/reviewer.ts",
     "./manifest.schema.json": "./manifest.schema.json"
   },

@@ -1,6 +1,6 @@
 protocol: 2
 version: 1.0.0
-core: ^2.0.0
+core: ^3.0.0
 name: chief-of-staff
 title: Chief of staff (stand-in)
 description: The agent the library's advisories routine runs as, until the real module is in the test root.

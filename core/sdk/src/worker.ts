@@ -140,7 +140,7 @@ export async function runWorker(socketPath: string, cap: string, modules: Loaded
         header: async (name) => Handle.parse(await h("secret.header", { name })),
         sign: async (name, alg, payload) => String(await h("secret.sign", { name, alg, payload })),
       },
-      notify: async (text, o) => void (await h("notify", { text, ...o })),
+      notify: async (text, o) => void (await h("notify.send", { text, ...o })),
       tools: { call: (connection, tool, args) => h("tools.call", { connection, tool, args }) },
       services: { call: async (service, req) => Fetched.parse(await h("services.call", { service, ...req })) },
       // as: one implementation of both overloads; a listed function's answer is parsed here, once, by its own result schema.

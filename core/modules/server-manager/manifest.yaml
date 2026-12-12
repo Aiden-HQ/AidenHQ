@@ -1,6 +1,6 @@
 protocol: 2
 version: 1.0.0
-core: ^2.2.0
+core: ^3.0.0
 name: server-manager
 title: Server manager
 description: Keeps the Linux servers you list (Ubuntu LTS and Debian stable) patched over SSH inside a quiet window, with one approval per maintenance run. It runs only fixed maintenance steps, never free-form commands.

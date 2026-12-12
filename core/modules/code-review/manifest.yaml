@@ -5,7 +5,7 @@
 # those rows. The module posts each recorded review itself, as one call (src/post.ts), and learns its outcome from the kernel's `call.outcome`.
 protocol: 2
 version: 1.0.0
-core: ^2.6.0
+core: ^3.0.0
 name: code-review
 title: Code review
 description: Reviews pull requests on your repositories with Codex, Claude Code or Codegenie's own reviewer, and posts the findings on GitHub. Nothing runs by itself beyond the pull requests of the repositories you list.
@@ -100,7 +100,8 @@ worker:
 # review reads its PR's head and base with pr_facts, a by-number REST read the App can serve; a merged PR's merge parent comes with it.
 calls:
   as: review-status
-  github: [github_pr_files, github_pr_threads, repo_permission, github_issue_read, pr_facts, github_commit_status, github_pr_review, github_pr_line_comment, github_issue_comment, pr_review_runs, github_pr_thread_resolve]
+  tools:
+    github: [github_pr_files, github_pr_threads, repo_permission, github_issue_read, pr_facts, github_commit_status, github_pr_review, github_pr_line_comment, github_issue_comment, pr_review_runs, github_pr_thread_resolve]
 # The commit status is written only by this module's own subscriber (the `calls` grant above), never by an agent that reads
 # untrusted pull request text.
 # The module's own events: a head's verdict may have changed, so its aidenhq/review commit status is set again (src/status.ts);

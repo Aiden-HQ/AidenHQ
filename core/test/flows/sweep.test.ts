@@ -44,14 +44,14 @@ async function boot() {
     join(dir, "manifest.yaml"),
     `protocol: 2
 version: 1.0.0
-core: ^2.0.0
+core: ^3.0.0
 name: mail
 title: Mail
 description: A mailbox per account, written by a test.
 worker: { entry: src/main.ts }
 connections:
   mail:
-    transport: { kind: http, base: "${v.url}", auth: { header: authorization, secret: token, prefix: "Bearer " } }
+    transport: { kind: http, base: "${v.url}", auth: { kind: header, header: authorization, secret: token, prefix: "Bearer " } }
     accounts: many
     tools: { read: [search, read_one], sweep: [search] }
 `,

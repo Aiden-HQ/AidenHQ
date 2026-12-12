@@ -36,7 +36,7 @@ const Entry = z.object({
 function clientSecrets(m: Pick<LoadedModule, "manifest">): string[] {
   return Object.values(m.manifest.connections ?? {}).flatMap((c) => {
     const auth = authOf(c);
-    return auth.kind === "oauth" ? [auth.oauth.client?.id_secret, auth.oauth.client?.secret_secret].filter((s): s is string => typeof s === "string") : [];
+    return auth.kind === "oauth" ? [auth.client?.id_secret, auth.client?.secret_secret].filter((s): s is string => typeof s === "string") : [];
   });
 }
 

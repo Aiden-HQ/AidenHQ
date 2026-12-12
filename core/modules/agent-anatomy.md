@@ -18,8 +18,10 @@ Read this before changing an agent, skill, routine or memory.
   the range). A connection adds an event kind by listing it in its `events: { kinds: [...] }` (`core/modules/slack/manifest.yaml`) and
   mapping the vendor event to a logged event in its service (slack-live `map.ts` `toSourceEvent`, which sends the owner's
   `reaction_added` and `reaction_removed` for the task emoji); a routine's `kind` then names it.
-- **Recipes** (`kind: recipe`, core/AGENTS.md): a module that is one routine on an existing agent, whose
-  description is the run's instructions. Its `uses` lists every tool the run calls; the kernel gives the run only those.
+- **Recipes** (a `recipe:` block in the manifest): a module that is one routine on an existing agent, whose description is
+  the run's instructions. `recipe.uses` lists every tool the run calls; the kernel gives the run only those. `recipe.needs`
+  names the connections (or connection modules) its slots wait on, `recipe.web_search: true` adds the web search, and
+  `recipe.group` and `recipe.sample` are its Library grouping and a sample of what it sends.
 - **Scheduled work is a declared routine, never a service clock.** A module that runs something on a schedule declares a
   routine in manifest.yaml: `schedules: [{ schedule: "0 8 * * 1-5", timezone: "${settings.timezone}", label }]`. Each schedule is
   one five-field cron line (a date no month has is refused); a routine that needs several lines lists several schedules.

@@ -1,6 +1,6 @@
 protocol: 2
 version: 1.0.0
-core: ^2.5.0
+core: ^3.0.0
 name: approval-carry
 title: Approval carry-forward
 description: "Keeps a person's approval in force across the pushes that follow it (conflicts, renumbers, CI fixes, required threads) when an independent checker rates them as the same intent. Off until you enable a repository."
@@ -64,17 +64,18 @@ worker:
 # module's App-only one, backed by the checker App.
 calls:
   as: approval-holds
-  github_checker:
-    - checker_pr
-    - checker_base_at
-    - checker_open_prs
-    - checker_reviews
-    - checker_commits
-    - checker_threads
-    - checker_compare
-    - checker_check_run
-    - checker_request_reviewers
-    - checker_dismiss_review
+  tools:
+    github_checker:
+      - checker_pr
+      - checker_base_at
+      - checker_open_prs
+      - checker_reviews
+      - checker_commits
+      - checker_threads
+      - checker_compare
+      - checker_check_run
+      - checker_request_reviewers
+      - checker_dismiss_review
 events:
   kinds:
     - approval_carry.dismiss_requested

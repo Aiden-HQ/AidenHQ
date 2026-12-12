@@ -4,7 +4,7 @@
 # connection contributes an `open-loops.chase?` entry.
 protocol: 2
 version: 1.0.0
-core: ^2.4.0
+core: ^3.0.0
 name: open-loops
 title: Open loops
 description: Tracks what others owe you and drafts the follow-ups.
@@ -23,10 +23,11 @@ worker: { entry: src/worker.ts }
 # `loops_due` reads each loop's conversation through the connection's own read tool, as the calling agent.
 calls:
   as: open-loops
-  slack: [slack_read_thread]
-  google_workspace: [gmail_read_thread]
-  microsoft_365: [outlook_read_thread]
-  telegram_account: [telegram_read_chat]
+  tools:
+    slack: [slack_read_thread]
+    google_workspace: [gmail_read_thread]
+    microsoft_365: [outlook_read_thread]
+    telegram_account: [telegram_read_chat]
 # Another module's drafts and reads, contributed by each connection module for its own conversations.
 points:
   chase: { schema: schemas/chase.json }

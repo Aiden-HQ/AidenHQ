@@ -1,6 +1,6 @@
 protocol: 2
 version: 1.0.0
-core: ^2.0.0
+core: ^3.0.0
 name: "kit"
 title: Triage Bot
 description: Sorts a feed into act, delegate or ignore.

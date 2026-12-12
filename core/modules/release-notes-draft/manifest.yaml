@@ -1,24 +1,24 @@
 protocol: 2
 version: 1.0.0
-core: ^2.1.0
+core: ^3.0.0
 name: release-notes-draft
 title: Release notes draft
 description: Every Friday afternoon, release notes drafted from the pull requests merged since your last release.
 requires:
   - chief-of-staff
-kind: recipe
-needs:
-  - github
-uses:
-  github:
-    - github_search_issues
-    - github_issue_read
-  core:
-    - notify
-    - task_comment
-    - task_get
-group: code
-sample: "**Release notes drafted for api: 9 changes since v2.4.** New: webhook retries, CSV export. Fixed: 4 bugs. Internal: 3. The full draft is on the run's task, ready to edit and publish."
+recipe:
+  needs:
+    - github
+  uses:
+    github:
+      - github_search_issues
+      - github_issue_read
+    core:
+      - notify
+      - task_comment
+      - task_get
+  group: code
+  sample: "**Release notes drafted for api: 9 changes since v2.4.** New: webhook retries, CSV export. Fixed: 4 bugs. Internal: 3. The full draft is on the run's task, ready to edit and publish."
 settings:
   release_notes_repos:
     title: Repositories

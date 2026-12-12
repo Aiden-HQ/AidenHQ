@@ -19,7 +19,7 @@ import { until } from "../until.ts";
 const SKILL = "---\nname: owner-taste\ndescription: What the owner likes.\n---\nPrefer calm colours.\n";
 
 const ADD_SKILL = { kind: "skills", add: ["library.owner-taste"] };
-const DESIGN = "protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: design\ntitle: Design\ndescription: Design module\nagents:\n  ui-reviewer: { name: UI Reviewer, description: d }\nroutines:\n  ui-reviewer-improve_note: { title: Improve UI Reviewer, agent: ui-reviewer, description: d, schedules: [{ schedule: '0 9 * * 1' }] }\n";
+const DESIGN = "protocol: 2\nversion: 1.0.0\ncore: ^3.0.0\nname: design\ntitle: Design\ndescription: Design module\nagents:\n  ui-reviewer: { name: UI Reviewer, description: d }\nroutines:\n  ui-reviewer-improve_note: { title: Improve UI Reviewer, agent: ui-reviewer, description: d, schedules: [{ schedule: '0 9 * * 1' }] }\n";
 const STALE = "protocol: 2\nversion: 1.0.0\ncore: ^1.0.0\nname: library\ntitle: library\ndescription: The agents' own skills.\n";
 
 /**
@@ -67,14 +67,14 @@ test("a skill, the skill list and a routine land as a library the module checks 
   expect(await r.manifest()).toMatchObject({ name: "library", requires: ["design"], agent_skills: { "ui-reviewer": ["library.owner-taste"] }, routines: { "ui-reviewer-taste-review": { agent: "ui-reviewer" } } });
   // The list drops the skill, the routine goes.
   expect((await r.change({ kind: "skills", remove: ["library.owner-taste"] }, { kind: "routine_def", key: "taste-review", delete: true })).kind).toBe("ok");
-  expect(await r.manifest()).toEqual({ protocol: 2, version: "1.0.0", core: "^2.0.0", name: "library", title: "Library", description: "The agents' own skills and routines.", requires: ["design"] });
+  expect(await r.manifest()).toEqual({ protocol: 2, version: "1.0.0", core: "^3.0.0", name: "library", title: "Library", description: "The agents' own skills and routines.", requires: ["design"] });
 }, 90_000);
 
 // 2026-12-10: the library an older kernel wrote said `core: ^1.0.0`; the header is the kernel's, the version and a range that fit are the library's.
 const headers: { title: string; manifest: string; then: Record<string, unknown> | string }[] = [
-  { title: "a version and a range that still fit this kernel stay", manifest: STALE.replace("core: ^1.0.0", "core: ^2.0.0 || ^3.0.0").replace("version: 1.0.0", "version: 1.4.0"), then: { version: "1.4.0", core: "^2.0.0 || ^3.0.0" } },
-  { title: "a range for a newer major stays, so the change is refused saying to update", manifest: STALE.replace("core: ^1.0.0", "core: ^3.0.0").replace("version: 1.0.0", "version: 1.4.0-beta.1"), then: "update AidenHQ" },
-  { title: "a manifest written before manifests named their version gets the header", manifest: "protocol: 2\nname: library\ntitle: Library\ndescription: The agents' own skills and routines.\n", then: { protocol: 2, version: "1.0.0", core: "^2.0.0", name: "library" } },
+  { title: "a version and a range that still fit this kernel stay", manifest: STALE.replace("core: ^1.0.0", "core: ^3.0.0 || ^4.0.0").replace("version: 1.0.0", "version: 1.4.0"), then: { version: "1.4.0", core: "^3.0.0 || ^4.0.0" } },
+  { title: "a range for a newer major stays, so the change is refused saying to update", manifest: STALE.replace("core: ^1.0.0", "core: ^4.0.0").replace("version: 1.0.0", "version: 1.4.0-beta.1"), then: "update AidenHQ" },
+  { title: "a manifest written before manifests named their version gets the header", manifest: "protocol: 2\nname: library\ntitle: Library\ndescription: The agents' own skills and routines.\n", then: { protocol: 2, version: "1.0.0", core: "^3.0.0", name: "library" } },
 ];
 for (const h of headers) {
   test(`a library an older kernel wrote: ${h.title}`, async () => {
@@ -274,7 +274,7 @@ test("a library an older kernel wrote is fixed by the next library change, which
   await until("the library change", async () => (got.r ? true : undefined), 30_000);
   expect(got.r?.kind).toBe("ok");
   const manifest = Bun.YAML.parse(await git(r.dir, "--git-dir", r.inst, "show", "main:modules/library/manifest.yaml")) as Record<string, unknown>;
-  expect(manifest).toMatchObject({ core: "^2.0.0", agent_skills: { "fleet-steward": ["library.owner-taste"] } });
+  expect(manifest).toMatchObject({ core: "^3.0.0", agent_skills: { "fleet-steward": ["library.owner-taste"] } });
 }, 60_000);
 
 test("a pin of a local module whose direct commit holds a binary file is refused: the review reads text only", async () => {
@@ -307,7 +307,7 @@ test("two git caches over one directory never fetch the same repository together
   expect(fetched.every((f) => f.defaultBranch === "main")).toBe(true);
 });
 
-const MANIFEST = "protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: notes\ntitle: Notes\ndescription: The agents' notes.\nagents:\n  scribe: { name: Scribe, description: Keeps the notes. }\n";
+const MANIFEST = "protocol: 2\nversion: 1.0.0\ncore: ^3.0.0\nname: notes\ntitle: Notes\ndescription: The agents' notes.\nagents:\n  scribe: { name: Scribe, description: Keeps the notes. }\n";
 const NOTE_SKILL = (body: string) => `---\nname: tidy\ndescription: How notes are kept.\n---\n${body}\n`;
 
 test("a direct commit to a loaded local module is a fleet task until the Steward's reviewed pin, whose review reads that commit's diff, catches up", async () => {

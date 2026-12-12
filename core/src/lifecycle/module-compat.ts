@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { clip, coreCovers, MODULE_API } from "@aidenhq/core-sdk";
+import { clip, coreCovers, MODULE_API, previousMajor } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import { recordNotice } from "../events/index.ts";
 import type { WorkspaceId } from "../kinds/index.ts";
@@ -127,7 +127,8 @@ export async function checkNextRelease(d: { ws: WorkspaceId; run: IncidentPort; 
     // Only a new major refuses a module that loads now (a release never lowers the module API within one). A third-party
     // module's publisher ships its own fix; the owner hears it if it is refused after the update.
     const major = majorOf(next?.api ?? "0");
-    if (!next || m.tier !== "local" || major <= majorOf(MODULE_API) || coreCovers(m.core, next.api)) continue;
+    // A range for the major just before the new one still loads there, through its translation (`previousMajor`).
+    if (!next || m.tier !== "local" || major <= majorOf(MODULE_API) || coreCovers(m.core, next.api) || previousMajor(m.core, next.api)) continue;
     // The terms for the running kernel's majors stay (it loads only a range covering its own API), and the new major's base joins them.
     const range = [...m.core.split(" || ").filter((t) => majorOf(t) < major), `^${major}.0.0`].join(" || ");
     wanted.set(`next-api:${m.name}`, {

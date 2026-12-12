@@ -28,6 +28,7 @@ function root(mods: Record<string, string>): string {
 }
 const world = (dirs: Partial<ModuleHostOpts["dirs"]>) => hostWorld({ dirs: { official: root({}), ...dirs } });
 const mod = (x: HostWorld, name: string): LoadedModule => x.host.registry.modules.get(name) ?? fail(`${name} did not load: ${x.host.registry.refused.get(name) ?? "absent"}`);
+const uses = (m: LoadedModule["manifest"]) => m.recipe ?? fail(`${m.name} is no recipe`);
 // The clock offset that lands `hours` hourly slots after now, at half past, so a pass crosses exactly that many slots.
 // The clock offset that puts the core half an hour past the schedule's stored first slot, plus `later` hours: measured
 // from the slot the loader wrote, so the real clock rolling over an hour never shifts a step.
@@ -183,9 +184,9 @@ describe("on a world with the kit and its peer", () => {
   test("a module's calls.as agent must hold every tool its calls list", async () => {
     const m = mod(h, "kit");
     const kitBot = m.manifest.agents?.["kit-bot"] ?? fail("no agent");
-    const withCalls = (calls: Record<string, string | string[]>) => h.host.publish({ ...m, manifest: { ...m.manifest, calls, agents: { "kit-bot": { ...kitBot, connections: { kit: ["kit_list"] } } } } });
-    expect(await withCalls({ as: "kit-bot", kit: ["kit_list", "kit_note"] })).toEqual({ refused: "calls.kit lists kit_note, which agent kit-bot (calls.as) is not granted: grant it under the agent's connections" });
-    expect(await withCalls({ as: "kit-bot", kit: ["kit_list"] })).toEqual({ ok: true });
+    const withCalls = (calls: { as: string; tools: Record<string, string[]> }) => h.host.publish({ ...m, manifest: { ...m.manifest, calls, agents: { "kit-bot": { ...kitBot, connections: { kit: ["kit_list"] } } } } });
+    expect(await withCalls({ as: "kit-bot", tools: { kit: ["kit_list", "kit_note"] } })).toEqual({ refused: "calls.tools.kit lists kit_note, which agent kit-bot (calls.as) is not granted: grant it under the agent's connections" });
+    expect(await withCalls({ as: "kit-bot", tools: { kit: ["kit_list"] } })).toEqual({ ok: true });
   }, 60_000);
 
   test("a failed reload leaves the previous revision whole", async () => {
@@ -196,7 +197,7 @@ describe("on a world with the kit and its peer", () => {
     const clash = await h.host.publish({ ...m, manifest: { ...m.manifest, connections: { ...m.manifest.connections, peer: { ...peerConn, tools: { ...peerConn.tools, read: ["peer_read", "kit_extra"] } } } } });
     expect(clash).toEqual({ refused: "connection peer belongs to module peer" });
     // The core's own coding connection is never a module's.
-    const code = await h.host.publish({ ...m, manifest: { ...m.manifest, connections: { ...m.manifest.connections, code: { ...peerConn, tools: { read: [], write: ["push_reviewed"], destructive: [] } } } } });
+    const code = await h.host.publish({ ...m, manifest: { ...m.manifest, connections: { ...m.manifest.connections, code: { ...peerConn, tools: { read: [], write: ["publish"], destructive: [] } } } } });
     expect(code).toEqual({ refused: "connection code is the core's own" });
     // A late failure (an agent key the install owns) rolls back every row the revision had written.
     await h.q("insert into core.agents (workspace_id, key, name, model) values ($1, 'hand-made', 'Hand', 'role:default')", [h.ws]);
@@ -304,7 +305,7 @@ linuxTest("a new module adds an agent, a tool, a setting and a routine with no k
   expect(String(agent?.handbook)).toContain("You keep the kit's notes");
   expect(h.host.skills().get("kit.kit-howto")?.summary).toBe("How the kit's notes are kept.");
   expect(await grantsOf(h, "kit-bot")).toEqual(["kit.kit_list", "kit.kit_note", "kit.kit_points"]);
-  expect(m.manifest.settings?.["kit-greeting"]).toMatchObject({ default: "hello" });
+  expect(m.manifest.settings?.kitkey_greeting).toMatchObject({ default: "hello" });
   const [s] = await h.q("select cron, tz, next_at, paused from core.schedules where key = 'kit.kit-daily'");
   expect(s).toMatchObject({ cron: "0 9 * * 1-5", tz: "UTC", paused: true });
   const next = new Date(String(s?.next_at));
@@ -383,7 +384,7 @@ test("a recipe run is held to its uses on every route", async () => {
   // The event block gives the recipe an agent subscription: the route an open standing task can be adopted from.
   const digest = recipe.manifest.routines?.["kit-digest"] ?? fail("no kit-digest routine");
   const asEvent = (manifest: typeof recipe.manifest) => ({ ...manifest, routines: { ...manifest.routines, "kit-digest": { ...digest, event: { connection: "kit", resource: "*" as const } } } });
-  expect(await h.host.publish({ ...recipe, manifest: asEvent({ ...recipe.manifest, uses: { kit: "write" } }) })).toEqual({ ok: true });
+  expect(await h.host.publish({ ...recipe, manifest: asEvent({ ...recipe.manifest, recipe: { ...uses(recipe.manifest), uses: { kit: "write" } } }) })).toEqual({ ok: true });
   const [w] = await h.q("select task_template from core.schedules where key = 'kit-recipe.kit-digest'");
   expect(w?.task_template.tools).toEqual(["kit.kit_list", "kit.kit_note", "kit.kit_points", "web.fetch", "web.search"]);
   // A same-title standing task an earlier routine left has no tools of its own; the recipe's subscription adopted it, so
@@ -402,8 +403,8 @@ test("a recipe run is held to its uses on every route", async () => {
   });
   // A revision that narrows its uses narrows the recipe's open runs too.
   await h.q("update core.tasks set status = 'open' where workspace_id = $1 and created_by->>'kind' = 'schedule'", [h.ws]);
-  const { web_search: _web, ...plain } = recipe.manifest;
-  expect(await h.host.publish({ ...recipe, manifest: asEvent({ ...plain, uses: { kit: ["kit_list"] } }) })).toEqual({ ok: true });
+  const { web_search: _web, ...plain } = uses(recipe.manifest);
+  expect(await h.host.publish({ ...recipe, manifest: asEvent({ ...recipe.manifest, recipe: { ...plain, uses: { kit: ["kit_list"] } } }) })).toEqual({ ok: true });
   const open = await h.q("select tools from core.tasks where workspace_id = $1 and created_by->>'kind' = 'schedule' and title = 'Kit digest'", [h.ws]);
   expect(open).toHaveLength(2);
   for (const t of open) expect(t.tools).toEqual(["kit.kit_list"]);
@@ -418,9 +419,9 @@ linuxTest("the untrusted ceiling holds after expansion", async () => {
   await h.db.owner.tx((t) => installCodeTools(t, ws));
   const m = mod(h, "kit");
   const kitBot = m.manifest.agents?.["kit-bot"] ?? fail("no agent");
-  const wide = { ...m, manifest: { ...m.manifest, agents: { "kit-bot": { ...kitBot, connections: { kit: "write" as const, peer: "write" as const, code: ["code_session", "push"] } } } } };
+  const wide = { ...m, manifest: { ...m.manifest, agents: { "kit-bot": { ...kitBot, connections: { kit: "write" as const, peer: "write" as const, code: ["code_session", "publish"] } } } } };
   expect(await h.host.publish(wide)).toEqual({ ok: true });
-  expect(await grantsOf(h, "kit-bot")).toEqual(["code.code_session", "code.push", "kit.kit_list", "kit.kit_note", "kit.kit_points", "peer.peer_points", "peer.peer_read", "peer.peer_write"]);
+  expect(await grantsOf(h, "kit-bot")).toEqual(["code.code_session", "code.publish", "kit.kit_list", "kit.kit_note", "kit.kit_points", "peer.peer_points", "peer.peer_read", "peer.peer_write"]);
   // As a third-party module: writes only on its own connection, reads elsewhere, never the coding tools.
   expect(await h.host.publish({ ...wide, tier: "third-party" })).toEqual({ ok: true });
   expect(await grantsOf(h, "kit-bot")).toEqual(["kit.kit_list", "kit.kit_note", "kit.kit_points", "peer.peer_points", "peer.peer_read"]);
@@ -452,20 +453,20 @@ test("a calls.as agent keeps a read from a manifest whose owner publishes later"
       writeFileSync(join(dir, name, path), text);
     }
   };
-  const head = (name: string) => ["protocol: 2", "version: 1.0.0", "core: ^2.0.0", `name: ${name}`, `title: ${name}`, `description: ${name} test module.`, ""].join("\n");
+  const head = (name: string) => ["protocol: 2", "version: 1.0.0", "core: ^3.0.0", `name: ${name}`, `title: ${name}`, `description: ${name} test module.`, ""].join("\n");
   write("consumer", head("consumer") + [
     "agents:",
     "  consumer-bot:",
     "    name: Consumer",
     "    connections:",
     '      "peer?": read',
-    "calls: { as: consumer-bot, peer: [peer_read] }",
+    "calls: { as: consumer-bot, tools: { peer: [peer_read] } }",
     "",
   ].join("\n"), { "agents/consumer-bot/AGENTS.md": "# Consumer\n\nReads the peer once it loads.\n" });
   write("provider", head("provider") + [
     "connections:",
     "  peer:",
-    "    transport: { kind: mcp, url: https://peer.invalid/mcp, auth: none }",
+    "    transport: { kind: mcp, url: https://peer.invalid/mcp, auth: { kind: none } }",
     "    tools: { read: [peer_read], write: [], destructive: [] }",
     "agents:",
     "  provider-bot:",
@@ -483,7 +484,7 @@ test("every agent searches and reads the web unless its declaration turns it off
   const pair = mkdtempSync(join(tmpdir(), "ahq-web-"));
   writeFileSync(
     join(pair, "manifest.yaml"),
-    ["protocol: 2", "version: 1.0.0", "core: ^2.0.0", "name: pair", "title: Pair", "description: One agent with the web, one without.", "agents:", "  open-bot: { name: Open }", "  closed-bot: { name: Closed, web_search: disabled }", ""].join("\n"),
+    ["protocol: 2", "version: 1.0.0", "core: ^3.0.0", "name: pair", "title: Pair", "description: One agent with the web, one without.", "agents:", "  open-bot: { name: Open }", "  closed-bot: { name: Closed, web_search: disabled }", ""].join("\n"),
   );
   for (const a of ["open-bot", "closed-bot"]) {
     mkdirSync(join(pair, "agents", a), { recursive: true });
@@ -530,7 +531,7 @@ test("a label its recorded owner drops is free for the module that claims it in 
     [
       "protocol: 2",
       "version: 1.0.0",
-      "core: ^2.0.0",
+      "core: ^3.0.0",
       `name: ${name}`,
       `title: ${name}`,
       "description: A module that declares one label.",
@@ -624,7 +625,7 @@ test("a local module's agent_skills reach another module's agent and go when it 
   const commit = (listed: boolean, note = "") => {
     const base = "modules/library";
     mkdirSync(join(repoDir, base, "skills/owner-taste"), { recursive: true });
-    writeFileSync(join(repoDir, base, "manifest.yaml"), `protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: library\ntitle: Library\ndescription: The agents' own skills.\n${listed ? "agent_skills:\n  kit-bot: [library.owner-taste]\n" : ""}`);
+    writeFileSync(join(repoDir, base, "manifest.yaml"), `protocol: 2\nversion: 1.0.0\ncore: ^3.0.0\nname: library\ntitle: Library\ndescription: The agents' own skills.\n${listed ? "agent_skills:\n  kit-bot: [library.owner-taste]\n" : ""}`);
     writeFileSync(join(repoDir, base, "skills/owner-taste/SKILL.md"), `---\nname: owner-taste\ndescription: What the owner likes.\n---\nPrefer calm colours.${note}\n`);
     git("add", "-A");
     git("commit", "-q", "--allow-empty", "-m", "library");
@@ -650,7 +651,7 @@ test("a local module's agent_skills reach another module's agent and go when it 
     mkdirSync(dirname(join(folder, "library", rel)), { recursive: true });
     writeFileSync(join(folder, "library", rel), text);
   };
-  const manifest = (listed: boolean) => `protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: library\ntitle: Library\ndescription: The agents' own skills.\n${listed ? "agent_skills:\n  kit-bot: [library.owner-taste]\n" : ""}`;
+  const manifest = (listed: boolean) => `protocol: 2\nversion: 1.0.0\ncore: ^3.0.0\nname: library\ntitle: Library\ndescription: The agents' own skills.\n${listed ? "agent_skills:\n  kit-bot: [library.owner-taste]\n" : ""}`;
   write("manifest.yaml", manifest(true));
   write("skills/owner-taste/SKILL.md", "---\nname: owner-taste\ndescription: What the owner likes.\n---\nPrefer calm colours.\n");
   h = await hostWorld({ dirs: { official: root({ kit }), local: folder }, pins: { root: pins, fetch, instance: (repo) => (known && repo === "acme/instance" ? { url: repoDir } : undefined) } });
@@ -704,7 +705,7 @@ test("only a required need holds a routine or a recipe: an optional one is never
     const routine = kitModule.manifest.routines?.["kit-daily"] ?? fail("no routine");
     const needs = async (key: string) => (await x.q("select needs from core.schedules where key = $1", [key]))[0]?.needs;
     expect(await x.host.publish({ ...kitModule, manifest: { ...kitModule.manifest, routines: { "kit-daily": { ...routine, needs: ["kit", "peer?"] } } } })).toEqual({ ok: true });
-    expect(await x.host.publish({ ...recipe, manifest: { ...recipe.manifest, needs: ["kit", "peer?"] } })).toEqual({ ok: true });
+    expect(await x.host.publish({ ...recipe, manifest: { ...recipe.manifest, recipe: { ...uses(recipe.manifest), needs: ["kit", "peer?"] } } })).toEqual({ ok: true });
     expect(await needs("kit.kit-daily")).toEqual(["kit"]);
     expect(await needs("kit-recipe.kit-digest")).toEqual(["kit"]);
     // Peer drops its connection and publishes it again while the host runs: neither waits on it.
@@ -753,7 +754,7 @@ test("two modules claiming one name get the same winner at boot and turned on li
   const put = (dir: string, name: string, lines: string[], requires?: string) => {
     mkdirSync(join(dir, name, "agents", "clash-agent"), { recursive: true });
     writeFileSync(join(dir, name, "agents", "clash-agent", "AGENTS.md"), "# Clash\n");
-    writeFileSync(join(dir, name, "manifest.yaml"), ["protocol: 2", "version: 1.0.0", "core: ^2.0.0", `name: ${name}`, `title: ${name}`, "description: A module that claims a name another module claims.", ...(requires ? [`requires: [${requires}]`] : []), ...lines, ""].join("\n"));
+    writeFileSync(join(dir, name, "manifest.yaml"), ["protocol: 2", "version: 1.0.0", "core: ^3.0.0", `name: ${name}`, `title: ${name}`, "description: A module that claims a name another module claims.", ...(requires ? [`requires: [${requires}]`] : []), ...lines, ""].join("\n"));
   };
   for (const [kind, lines] of Object.entries(kinds)) {
     put(local, `a-${kind}`, lines);

@@ -15,7 +15,7 @@ test("every Google setup step's op has a handler in the module's worker", () => 
   const def = google(GOOGLE);
   for (const f of manifest.setup_flows ?? [])
     for (const s of f.steps) {
-      if (!s.op) continue;
+      if (s.kind === "paste" || s.kind === "wait" || !s.op) continue;
       const [, flow, step] = /^setup:([a-z0-9_-]+)\.([a-z0-9_]+)$/.exec(s.op) ?? [];
       expect(ownerAction(manifest, f.id, s.id) ?? def.setup?.[flow ?? ""]?.[step ?? ""]).toBeDefined();
     }
@@ -36,7 +36,7 @@ test("Connect offers the optional full-Drive group unticked, and the default gra
   if (!parsed.ok) throw new Error(parsed.errors.join("; "));
   const manifest = parsed.manifest;
   const transport = manifest.connections?.google_workspace?.transport;
-  const scopes = transport?.kind === "http" && typeof transport.auth === "object" && "oauth" in transport.auth ? transport.auth.oauth.scopes : undefined;
+  const scopes = transport?.kind === "http" && transport.auth.kind === "oauth" ? transport.auth.scopes : undefined;
   const broad = "https://www.googleapis.com/auth/drive";
   expect(scopes?.always).not.toContain(broad);
   const signin = declsOf([{ name: "google", manifest }], new URL("https://aiden.example.com")).find((d) => d.name === "google_workspace")?.signin;

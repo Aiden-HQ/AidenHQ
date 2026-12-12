@@ -1,6 +1,6 @@
 protocol: 2
 version: 1.0.0
-core: ^2.0.0
+core: ^3.0.0
 name: tracker
 title: Tracker
 description: A local module with a shared app that has an API, reads, actions and a source, a second app of another owner, and the agents around them.
