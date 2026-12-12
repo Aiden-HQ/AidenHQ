@@ -1,6 +1,6 @@
 protocol: 2
 version: 1.0.0
-core: ^2.0.0
+core: ^3.0.0
 name: pusher
 title: Pusher
 description: A test source that maps envelopes, and pushes scripted ones from its listen.

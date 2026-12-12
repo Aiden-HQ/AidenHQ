@@ -33,8 +33,9 @@ export function declsOf(modules: Iterable<{ name: string; manifest: Manifest }>,
     Object.entries(m.manifest.connections ?? {}).map(([name, c]): ConnectionDecl => {
       const added = m.name === ADDED_MODULE;
       // A pairing step waits on the connection it names in `pending_on`, else on the attesting one; its pairing is read from the attesting one.
-      const pending = (m.manifest.setup_flows ?? []).flatMap((f) => f.steps).find((x) => x.pairs !== undefined && (x.pending_on ?? x.pairs) === name);
-      const base = { name, module: m.name, title: c.title ?? m.manifest.title, kind: "connection" as const, ...(c.optional ? { optional: true } : {}), ...(pending?.pairs ? { pairs: pending.pairs } : {}), ...(c.accounts === "many" ? { many: true } : {}), ...(added ? { added: true } : {}) };
+      const pending = (m.manifest.setup_flows ?? []).flatMap((f) => f.steps).find((x) => x.kind === "wait" && x.pairs !== undefined && (x.pending_on ?? x.pairs) === name);
+      const pairs = pending?.kind === "wait" ? pending.pairs : undefined;
+      const base = { name, module: m.name, title: c.title ?? m.manifest.title, kind: "connection" as const, ...(c.optional ? { optional: true } : {}), ...(pairs ? { pairs } : {}), ...(c.accounts === "many" ? { many: true } : {}), ...(added ? { added: true } : {}) };
       const s = (m.manifest.signins ?? []).find((x) => x.connection === name);
       if (!s) {
         const secret = signingSecret(authOf(c));
@@ -44,7 +45,7 @@ export function declsOf(modules: Iterable<{ name: string; manifest: Manifest }>,
       }
       const auth = authOf(c);
       const adapter = auth.kind === "pairing";
-      const oauth = auth.kind === "oauth" ? auth.oauth : undefined;
+      const oauth = auth.kind === "oauth" ? auth : undefined;
       const redirect = redirectOf(s.route, oauth?.register, board, (key) => setting?.(m.name, key) ?? m.manifest.settings?.[key]?.default);
       const route = resolveRoute({ redirect, ...(s.route.named_host ? { namedHost: true } : {}), ...(board ? { board } : {}), host: board?.host ?? "", signedBefore: false, ...(s.route.also_loopback ? { alsoLoopback: true } : {}) });
       const mode = adapter ? "qr" : oauth?.device ? "device" : oauth ? "redirect" : "none";
@@ -60,11 +61,12 @@ export function declsOf(modules: Iterable<{ name: string; manifest: Manifest }>,
 // A module's setup flows (its manifest's `setup_flows`): a step that names an op runs it in the module's worker; a paste
 // step without one stores its secret, checked as any pasted secret is.
 const SETUP_MS = 30_000;
+type Step = NonNullable<Manifest["setup_flows"]>[number]["steps"][number];
 /** The scopes a module's sign-ins always ask for, one per line as code, for a step's `{scopes}` (a vendor's console wants them pasted). */
 function scopesOf(manifest: Manifest | undefined): string {
   const asked = Object.values(manifest?.connections ?? {}).flatMap((c) => {
     const auth = authOf(c);
-    return auth.kind === "oauth" ? auth.oauth.scopes.always : [];
+    return auth.kind === "oauth" ? auth.scopes.always : [];
   });
   return [...new Set(asked)].map((x) => `\`${x}\``).join("\n   ");
 }
@@ -74,7 +76,22 @@ export function setupFlows(m: ModuleHost, module: string, setting?: (module: str
   if (!loaded?.manifest.setup_flows) return undefined;
   // `{settings.<key>}`: the module's own setting as saved (empty when unset), such as the app id a step's link opens.
   const fill = (text: string) => text.split("{scopes}").join(scopesOf(loaded.manifest)).replace(/\{settings\.([a-z0-9_]+)\}/g, (_, key: string) => (loaded.manifest.settings?.[key] ? String(setting?.(module, key) ?? "") : ""));
-  return flowsNow(module, loaded.manifest, setting).map((f) => ({ id: f.id, label: f.label, steps: f.steps.map((s) => ({ id: s.id, kind: s.kind, ...(s.title ? { title: s.title } : {}), ...(s.text ? { text: fill(s.text) } : {}), ...(s.if_unsaved ? { if_unsaved: true } : {}), ...(s.pairs ? { pairs: s.pairs } : {}), ...(s.link ? { link: s.link } : {}), ...(s.confirm ? { confirm: s.confirm } : {}), ...(s.check ? { check: s.check } : {}), ...(s.ask ? { ask: s.ask } : {}), ...(s.secret ? { secret: s.secret } : {}), ...(s.kind === "paste" && s.secret && m.secrets.saved(module, s.secret) ? { saved: true } : {}), ...(s.kind === "redirect" && s.remember && Object.values(s.remember).every((k) => String(setting?.(module, k) ?? "") !== "") ? { saved: true } : {}), ...(s.values ? { values: s.values } : {}) })) }));
+  const shown = (s: Step) => {
+    const base = { id: s.id, kind: s.kind, ...(s.title ? { title: s.title } : {}), ...(s.text ? { text: fill(s.text) } : {}) };
+    switch (s.kind) {
+      case "paste":
+        return { ...base, ...(s.if_unsaved ? { if_unsaved: true } : {}), ...(s.secret ? { secret: s.secret } : {}), ...(s.secret && m.secrets.saved(module, s.secret) ? { saved: true } : {}) };
+      case "choose":
+        return { ...base, ...(s.values ? { values: s.values } : {}) };
+      case "action":
+        return { ...base, ...(s.ask ? { ask: s.ask } : {}) };
+      case "wait":
+        return { ...base, ...(s.pairs ? { pairs: s.pairs } : {}), ...(s.link ? { link: s.link } : {}), ...(s.confirm ? { confirm: s.confirm } : {}), ...(s.check ? { check: s.check } : {}) };
+      case "redirect":
+        return { ...base, ...(s.ask ? { ask: s.ask } : {}), ...(s.remember && Object.values(s.remember).every((k) => String(setting?.(module, k) ?? "") !== "") ? { saved: true } : {}) };
+    }
+  };
+  return flowsNow(module, loaded.manifest, setting).map((f) => ({ id: f.id, label: f.label, steps: f.steps.map(shown) }));
 }
 /** An action's fixed arguments with `{signin_url}` filled: where a vendor that refuses an IP host sends the browser back (signinOrigin of the board's https address); an argument that names it is dropped when the board has no https address. */
 export function setupArgs(args: Record<string, unknown> | undefined, https: URL | undefined): Record<string, unknown> {
@@ -131,7 +148,7 @@ export function setupPort(m: ModuleHost, settings: Settings, writes: Pick<Writes
       trips.delete(state);
       if ("kind" in t) return t;
       const s = flowsOf(module)?.find((f) => f.id === t.flow)?.steps.find((x) => x.id === t.step);
-      if (!s?.finish) return refuse("not_found", `${module} has no setup step ${t.flow}.${t.step}`);
+      if (s?.kind !== "redirect") return refuse("not_found", `${module} has no setup step ${t.flow}.${t.step}`);
       const r = await m.workers.invoke(module, s.finish, { query }, SETUP_MS);
       if (!("ok" in r)) return refuse(r.error === "no_handler" ? "not_found" : "refused", r.why);
       if (s.remember) await remember(ws, module, s.remember, r.value, user);
@@ -142,7 +159,7 @@ export function setupPort(m: ModuleHost, settings: Settings, writes: Pick<Writes
       if (!s) return refuse("not_found", `${module} has no setup step ${flow}.${step}`);
       // The vendor sends the browser back to the board address the owner pressed on, whatever the exposure (loopback, tailnet, a domain).
       if (s.kind === "redirect") {
-        if (!s.op || !press.origin) return refuse("invalid", `${flow}.${step} needs the board's address to return to`);
+        if (!press.origin) return refuse("invalid", `${flow}.${step} needs the board's address to return to`);
         for (const [k, t] of trips) if (Date.now() - t.at > REDIRECT_MS) trips.delete(k);
         const state = randomBytes(24).toString("base64url");
         const base = `${press.origin}/api/connections/setup/${encodeURIComponent(module)}`;
@@ -156,7 +173,7 @@ export function setupPort(m: ModuleHost, settings: Settings, writes: Pick<Writes
       // An action whose op names one of the module's write tools is the owner's press: one owner write, keyed by the press.
       const manifest = m.registry.modules.get(module)?.manifest;
       const action = manifest ? ownerAction(manifest, flow, step) : undefined;
-      if (action) {
+      if (action && s.kind === "action") {
         const r = await writes.ownerWrite(ws, { ...action, args: { ...setupArgs(s.args, https), ...input }, user: press.user, key: `setup:${flow}:${step}:${press.request}` });
         if (r.kind === "ok" && s.remember) await remember(ws, module, s.remember, r.result, press.user);
         if (r.kind === "ok" && s.forget) await forgetSecrets(ws, module, s.forget);
@@ -165,10 +182,10 @@ export function setupPort(m: ModuleHost, settings: Settings, writes: Pick<Writes
       }
       // A pasted value is the kernel's alone: it never reaches module code, whatever the step declares.
       if (s.kind !== "paste") {
-        if (!s.op) return refuse("invalid", `${flow}.${step} has nothing to run here`);
+        if (s.kind === "wait" || !s.op) return refuse("invalid", `${flow}.${step} has nothing to run here`);
         const r = await m.workers.invoke(module, s.op, input, SETUP_MS);
-        if ("ok" in r && s.remember) await remember(ws, module, s.remember, r.value, press.user);
-        if ("ok" in r && s.forget) await forgetSecrets(ws, module, s.forget);
+        if ("ok" in r && s.kind === "action" && s.remember) await remember(ws, module, s.remember, r.value, press.user);
+        if ("ok" in r && s.kind === "action" && s.forget) await forgetSecrets(ws, module, s.forget);
         const unsaved = "ok" in r ? unsavedOf(r.value) : undefined;
         return "ok" in r ? { ok: true, value: r.value, ...(unsaved ? { unsaved } : {}) } : refuse(r.error === "no_handler" ? "not_found" : "refused", r.why);
       }

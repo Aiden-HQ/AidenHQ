@@ -210,17 +210,17 @@ test("a module's setup flow and a pasted secret go through the mounted Board to 
     join(root, "kit", "manifest.yaml"),
     `protocol: 2
 version: 1.0.0
-core: ^2.0.0
+core: ^3.0.0
 name: kit
 title: Kit
 description: A setup flow written by a test.
 worker: { entry: src/main.ts }
 connections:
   kit_api:
-    transport: { kind: mcp, url: "https://kit.example.test/mcp", auth: { oauth: { register: preregistered, client: { id_secret: kit_client_id }, scopes: { always: ["kit.read", "kit.write"] } } } }
+    transport: { kind: mcp, url: "https://kit.example.test/mcp", auth: { kind: oauth, register: preregistered, client: { id_secret: kit_client_id }, scopes: { always: ["kit.read", "kit.write"] } } }
     tools: { read: [] }
   kit_bot:
-    transport: { kind: http, base: "https://kit.example.test", auth: { header: authorization, secret: kit_bot_token, prefix: "Bearer " } }
+    transport: { kind: http, base: "https://kit.example.test", auth: { kind: header, header: authorization, secret: kit_bot_token, prefix: "Bearer " } }
     tools: { read: [] }
 signins:
   - { id: kit, label: Kit, connection: kit_api, route: {}, missing: Kit is not connected., stopped: Kit stopped. }
@@ -376,13 +376,13 @@ test("Get started reads reach from a loaded owner channel and the model step fro
     join(root, "chan", "manifest.yaml"),
     `protocol: 2
 version: 1.0.0
-core: ^2.0.0
+core: ^3.0.0
 name: chan
 title: Owner channel
 description: Tells the owner things.
 connections:
   chan_bot:
-    transport: { kind: http, base: "https://chan.example.com", auth: none }
+    transport: { kind: http, base: "https://chan.example.com", auth: { kind: none } }
     tools: { read: [], write: [send_notice] }
     sends: { send_notice: { none: notices to the owner } }
     channel: { send: send_notice }
@@ -446,13 +446,13 @@ test("the Agents sidebar lists an enabled module's pages, and a module turned of
     join(root, "paged", "manifest.yaml"),
     `protocol: 2
 version: 1.0.0
-core: ^2.0.0
+core: ^3.0.0
 name: paged
 title: Paged
 description: A module with one page.
 connections:
   paged:
-    transport: { kind: http, base: "https://paged.example.com", auth: none }
+    transport: { kind: http, base: "https://paged.example.com", auth: { kind: none } }
     tools: { read: [look] }
 pages:
   paged: { title: Paged view, icon: list, order: 30, connection: paged, tools: [look] }

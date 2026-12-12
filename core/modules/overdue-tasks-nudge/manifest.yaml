@@ -1,20 +1,20 @@
 protocol: 2
 version: 1.0.0
-core: ^2.1.0
+core: ^3.0.0
 name: overdue-tasks-nudge
 title: Overdue task nudge
 description: Every weekday at 11:00, your board tasks that are past a date they carry, so nothing quietly slips.
 requires:
   - chief-of-staff
-kind: recipe
-needs: []
-uses:
-  core:
-    - notify
-    - task_get
-    - task_list
-group: follow-ups
-sample: "**2 of your tasks are past their date.** TASK-231 Vendor call (due Tue, 3 days late). TASK-240 Board deck review (due Mon). Reply on a task to move it, snooze it or close it."
+recipe:
+  needs: []
+  uses:
+    core:
+      - notify
+      - task_get
+      - task_list
+  group: follow-ups
+  sample: "**2 of your tasks are past their date.** TASK-231 Vendor call (due Tue, 3 days late). TASK-240 Board deck review (due Mon). Reply on a task to move it, snooze it or close it."
 settings:
   overdue_tasks_grace_days:
     title: Grace days

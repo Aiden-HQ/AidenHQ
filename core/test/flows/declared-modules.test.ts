@@ -112,16 +112,17 @@ test("every recipe loads and its run is held to its uses", async () => {
     expect([r, row?.agent]).toEqual([r, "assistant"]);
     const tools = strings(row?.task_template.tools);
     expect([r, tools.length > 0]).toEqual([r, true]);
-    const uses = isObj(man.uses) ? man.uses : {};
+    const recipe = isObj(man.recipe) ? man.recipe : {};
+    const uses = isObj(recipe.uses) ? recipe.uses : {};
     const allowed = (t: string) => {
       const [c = "", tool = ""] = t.split(/\.(.*)/s);
-      if (t === "web.search" || t === "web.fetch") return man.web_search === true;
+      if (t === "web.search" || t === "web.fetch") return recipe.web_search === true;
       const g = uses[c] ?? uses[`${c}?`];
       return c === "core" ? strings(g).includes(tool) : typeof g === "string" ? assistant.has(t) : strings(g).includes(tool);
     };
     // Nothing the assistant holds outside the recipe's uses reaches its run.
     expect([r, tools.filter((t) => !allowed(t))]).toEqual([r, []]);
-    if (man.web_search === true) expect(tools).toEqual(expect.arrayContaining(["web.search", "web.fetch"]));
+    if (recipe.web_search === true) expect(tools).toEqual(expect.arrayContaining(["web.search", "web.fetch"]));
   }
 }, 60_000);
 
@@ -166,8 +167,8 @@ test("board points accept their contributors", async () => {
   const board = h.host.registry.modules.get("board");
   if (!board) throw new Error("board did not load");
   const dir = mkdtempSync(join(tmpdir(), "ahq-contrib-"));
-  writeFileSync(join(dir, "manifest.yaml"), "protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: contrib\ntitle: Contributor\ndescription: Board contributions of every kind.\n");
-  const result = await h.host.publish({ ...board, name: "contrib", dir, digest: "contrib", manifest: { protocol: 2, version: "1.0.0", core: "^2.0.0", name: "contrib", title: "Contributor", description: "Board contributions of every kind.", contributes } });
+  writeFileSync(join(dir, "manifest.yaml"), "protocol: 2\nversion: 1.0.0\ncore: ^3.0.0\nname: contrib\ntitle: Contributor\ndescription: Board contributions of every kind.\n");
+  const result = await h.host.publish({ ...board, name: "contrib", dir, digest: "contrib", manifest: { protocol: 2, version: "1.0.0", core: "^3.0.0", name: "contrib", title: "Contributor", description: "Board contributions of every kind.", contributes } });
   expect(result).toEqual({ ok: true });
   const rows = await h.q("select point, count(*)::int as n from core.module_contributions where contributor = 'contrib' group by point order by point");
   expect(rows).toEqual(Object.entries(contributes).sort(([a], [b]) => a.localeCompare(b)).map(([point, list]) => ({ point, n: list.length })));

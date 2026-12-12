@@ -3,7 +3,7 @@ import type { HostApi } from "./module.ts";
 
 // `maintainer_repos`: the repos the Maintainer looks after (issues only; pull requests are Ship's), each duty opt-in. Parsed by the github module's tools and by the Maintainer's handlers (which read the setting, `read_by: [maintainer]`, and make no tool call).
 
-export const AGENT_FIX = "agent-fix";
+const AGENT_FIX = "agent-fix";
 // Fixed decision-flow labels: an issue asking for new or changed behaviour waits on a trusted collaborator's decision, and that
 // collaborator's `agent-build` is their word that it may be built as written.
 export const DECISION_LABEL = "needs-decision";
@@ -17,9 +17,7 @@ export const ACTIONS = ["comment", "label", "close"] as const;
 export const VERDICTS = ["duplicate", "invalid", "fixed"] as const;
 export const VERDICT_LABELS: Record<(typeof VERDICTS)[number], string> = { duplicate: "duplicate", invalid: "invalid", fixed: "fixed" };
 const PROTECTED_LABELS = ["roadmap", "wip", "blocked"];
-export const TRIAGE_CAP_PER_AUTHOR_DAY = 5;
-// A stranger's spam takes no verdict: this ceiling bounds the triage runs still unanswered, whoever sent them.
-export const TRIAGE_ADMISSION_PER_AUTHOR_DAY = 20;
+const TRIAGE_CAP_PER_AUTHOR_DAY = 5;
 
 const label = z.string().regex(/^[^\p{Cc}$]{1,50}$/u, "a label is 1-50 characters");
 const days = z.number().int().min(1).nullable();

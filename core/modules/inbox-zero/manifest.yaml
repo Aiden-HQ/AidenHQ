@@ -1,21 +1,21 @@
 protocol: 2
 version: 1.0.0
-core: ^2.1.0
+core: ^3.0.0
 name: inbox-zero
 title: Inbox zero
 description: Twice every weekday, your unread mail sorted into reply, delegate and archive suggestions. Nothing is sent, archived or deleted.
 requires:
   - chief-of-staff
-kind: recipe
-needs:
-  - google
-uses:
-  google_workspace:
-    - gmail_read_thread
-  core:
-    - notify
-group: follow-ups
-sample: "**4 emails need a reply**, 11 can be archived. Reply: Dana (contract redline, asks by Friday), Lee (board deck question). Delegate: invoice from Acme to Finance. Open Gmail to archive the rest."
+recipe:
+  needs:
+    - google
+  uses:
+    google_workspace:
+      - gmail_read_thread
+    core:
+      - notify
+  group: follow-ups
+  sample: "**4 emails need a reply**, 11 can be archived. Reply: Dana (contract redline, asks by Friday), Lee (board deck question). Delegate: invoice from Acme to Finance. Open Gmail to archive the rest."
 settings:
   inbox_zero_skip_senders:
     title: Senders to skip

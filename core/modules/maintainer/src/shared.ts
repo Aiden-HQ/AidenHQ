@@ -1,6 +1,7 @@
 // What the Maintainer's handlers and its work pass share: the repo entry as the github module reads it, the effects they
 // return, and the one shape of a task the Maintainer files on an issue.
-import { z, type HostApi, type MaintainedRepo } from "@aidenhq/core-sdk";
+import { z, type HostApi } from "@aidenhq/core-sdk";
+import { type MaintainedRepo } from "@aidenhq/core-sdk/official";
 import { admit, DEFAULT_CAP, type Run } from "./rules.ts";
 
 export const AGENT = "maintainer";

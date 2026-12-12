@@ -5,7 +5,7 @@ import { z } from "zod";
 import { writeDigest } from "@aidenhq/core-sdk";
 import { type TaskId } from "../../src/kinds/index.ts";
 
-import { codeHostFor, codePush, gitCache, localCodeHost, openPrFacts } from "../../src/sandbox/index.ts";
+import { codeHostFor, codePush, gitCache, installCodeTools, localCodeHost, openPrFacts } from "../../src/sandbox/index.ts";
 import type { ToolResult } from "../../src/writes/index.ts";
 import { comment, type AttemptCtx } from "../../src/work/index.ts";
 import { grant } from "../grant.ts";
@@ -26,12 +26,17 @@ afterEach(async () => {
   await runCleanup();
 });
 
-// The retired coding-session pushes stay declared until the next major, and refuse: nothing a session could name exists.
-test("code.push and code.push_reviewed refuse", async () => {
+// Module API 3 removed the retired coding-session pushes: their tool rows and grants go when the code tools are written.
+test("a code tool no longer declared loses its row and its grants", async () => {
   const r = await setup();
-  const p = await pusher(r);
-  await p.push({ name: "a", tool: "push", args: { session: "sbx_gone" } }, { name: "b", tool: "push_reviewed", args: { session: "sbx_gone" } });
-  expect([code(p.got.get("a")), code(p.got.get("b"))]).toEqual(["not_your_session", "not_your_session"]);
+  const a = await r.x.agent("eng");
+  await r.x.tx(async (x) => {
+    await x.tx.query("insert into core.tools (workspace_id, connection, tool, access) values ($1, 'code', 'push', 'write') on conflict do nothing", [x.ws]);
+    await grant(x, a, "code", "push");
+    await installCodeTools(x.tx, x.ws);
+  });
+  expect(await r.x.q("select tool from core.tools where connection = 'code' and tool = 'push' union all select tool from core.grants where connection = 'code' and tool = 'push'")).toEqual([]);
+  expect(await r.x.q("select tool from core.tools where connection = 'code' and tool = 'publish'")).toEqual([{ tool: "publish" }]);
 }, 60_000);
 
 // A proposal's world: the remotes and an agent whose body files the given calls on its first work item.
@@ -51,7 +56,7 @@ async function setup() {
 
 async function pusher(r: Rig, key = "eng", module?: string) {
   const a = await r.x.agent(key, false, module);
-  for (const t of ["push", "push_reviewed", "propose_module", "library_change"]) await r.x.tx((x) => grant(x, a, "code", t));
+  for (const t of ["propose_module", "library_change"]) await r.x.tx((x) => grant(x, a, "code", t));
   const got = new Map<string, ToolResult>();
   const calls: { name: string; tool: string; args: unknown }[] = [];
   // Only the pusher's own task makes the calls: a task filed for the same agent meanwhile wakes it too.
@@ -106,7 +111,7 @@ test("a routine change to a routine the agent's own module declares lands in tha
   // The instance's main carries the caller's local module `design`, declaring the seeded `<key>-improve_note` routine.
   const seed = join(r.dir, "seed-design");
   await git(r.dir, "clone", "-q", join(r.remotes, "instance.git"), seed);
-  const designManifest = "protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: design\ntitle: Design\ndescription: Design module\nagents:\n  eng: { name: Eng, description: d }\nroutines:\n  eng-improve_note: { title: Improve Eng, agent: eng, description: d, schedules: [{ schedule: '0 9 * * 1' }] }\n";
+  const designManifest = "protocol: 2\nversion: 1.0.0\ncore: ^3.0.0\nname: design\ntitle: Design\ndescription: Design module\nagents:\n  eng: { name: Eng, description: d }\nroutines:\n  eng-improve_note: { title: Improve Eng, agent: eng, description: d, schedules: [{ schedule: '0 9 * * 1' }] }\n";
   mkdirSync(join(seed, "modules/design"), { recursive: true });
   await Bun.write(join(seed, "modules/design/manifest.yaml"), designManifest);
   await git(seed, "add", "-A");
@@ -142,15 +147,15 @@ test("a module proposal writes only its module path at its base", async () => {
   const inst = join(r.remotes, "instance.git");
   const main = async () => (await git(r.dir, "--git-dir", inst, "rev-parse", "main")).trim();
   const base = await main();
-  const kit = { "manifest.yaml": "protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: kit\ntitle: Kit\ndescription: A proposed module.\n", "skills/hello/SKILL.md": "# hello\n", "src/client.ts": "const token = context.account.accessToken;\n" };
+  const kit = { "manifest.yaml": "protocol: 2\nversion: 1.0.0\ncore: ^3.0.0\nname: kit\ntitle: Kit\ndescription: A proposed module.\n", "skills/hello/SKILL.md": "# hello\n", "src/client.ts": "const token = context.account.accessToken;\n" };
   const proposal = (o: object = {}) => ({ name: "kit", base, files: kit, plan: "Add kit.", ...o });
   await p.push(
     { name: "outside", tool: "propose_module", args: proposal({ files: { ...kit, "../../instance.yaml": "x" } }) },
     { name: "secret", tool: "propose_module", args: proposal({ files: { ...kit, "x.ts": `const k = "${"sk-or-" + "a".repeat(40)}";` } }) },
     { name: "bearer", tool: "propose_module", args: proposal({ files: { ...kit, "x.ts": `headers["Authorization"] = "Bearer ${"q".repeat(32)}";` } }) },
-    { name: "hosted", tool: "propose_module", args: proposal({ files: { ...kit, "manifest.yaml": `protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: kit\ntitle: K\ndescription: K.\nhosts: ["https://${"sk-or-" + "b".repeat(40)}@x.io"]\n` } }) },
+    { name: "hosted", tool: "propose_module", args: proposal({ files: { ...kit, "manifest.yaml": `protocol: 2\nversion: 1.0.0\ncore: ^3.0.0\nname: kit\ntitle: K\ndescription: K.\nhosts: ["https://${"sk-or-" + "b".repeat(40)}@x.io"]\n` } }) },
     { name: "stale", tool: "propose_module", args: proposal({ base: "1".repeat(40) }) },
-    { name: "misnamed", tool: "propose_module", args: proposal({ files: { ...kit, "manifest.yaml": "protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: other\ntitle: O\ndescription: O.\n" } }) },
+    { name: "misnamed", tool: "propose_module", args: proposal({ files: { ...kit, "manifest.yaml": "protocol: 2\nversion: 1.0.0\ncore: ^3.0.0\nname: other\ntitle: O\ndescription: O.\n" } }) },
   );
   expect(code(p.got.get("misnamed"))).toBe("bad_proposal");
   expect(code(p.got.get("outside"))).toBe("bad_proposal");
@@ -207,7 +212,7 @@ test("a new module's own files are not counted again against its pin change's si
   // must not tip the pin change over its size.
   const body = "x".repeat(40_000);
   const files = {
-    "manifest.yaml": "protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: big\ntitle: Big\ndescription: Big.\n",
+    "manifest.yaml": "protocol: 2\nversion: 1.0.0\ncore: ^3.0.0\nname: big\ntitle: Big\ndescription: Big.\n",
     "skills/a/SKILL.md": body,
     "skills/b/SKILL.md": body,
     "skills/c/SKILL.md": body,
@@ -225,7 +230,7 @@ test("the owner's own proposal, from their session, lands the same commit and is
   const inst = join(r.remotes, "instance.git");
   const main = async () => (await git(r.dir, "--git-dir", inst, "rev-parse", "main")).trim();
   const base = await main();
-  const files = { "manifest.yaml": "protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: kit\ntitle: Kit\ndescription: A proposed module.\n", "skills/hello/SKILL.md": "# hello\n" };
+  const files = { "manifest.yaml": "protocol: 2\nversion: 1.0.0\ncore: ^3.0.0\nname: kit\ntitle: Kit\ndescription: A proposed module.\n", "skills/hello/SKILL.md": "# hello\n" };
   const args = { name: "kit", base, files, plan: "Add kit." };
   const own = (a: object, key: string) => r.x.core.writes.ownerWrite(r.x.ws, { connection: "code", tool: "propose_module", args: a, user: r.x.ownerId, key });
   expect((await own({ ...args, base: "1".repeat(40) }, "k0")).kind).toBe("refused");
@@ -244,7 +249,7 @@ test("an official module's name is never proposed", async () => {
   const p = await pusher(r);
   await r.x.db.owner.pool.query("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'github', 'official', 'd', 'loaded') on conflict do nothing", [r.x.ws]);
   const base = (await git(r.dir, "--git-dir", join(r.remotes, "instance.git"), "rev-parse", "main")).trim();
-  await p.push({ name: "o", tool: "propose_module", args: { name: "github", base, files: { "manifest.yaml": "protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: github\ntitle: G\ndescription: G.\n" }, plan: "x" } });
+  await p.push({ name: "o", tool: "propose_module", args: { name: "github", base, files: { "manifest.yaml": "protocol: 2\nversion: 1.0.0\ncore: ^3.0.0\nname: github\ntitle: G\ndescription: G.\n" }, plan: "x" } });
   expect(code(p.got.get("o"))).toBe("official_module");
 }, 60_000);
 

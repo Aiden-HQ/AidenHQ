@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { AUTHORITIES, closedIssues, DECISION_LABEL, RepoInput, z, type HostApi, REPO_NAME } from "@aidenhq/core-sdk";
+import { RepoInput, z, type HostApi, REPO_NAME } from "@aidenhq/core-sdk";
+import { AUTHORITIES, closedIssues, DECISION_LABEL } from "@aidenhq/core-sdk/official";
 import { branchArg, errorDetail, HttpError, Refused, request, SHA, splitRepo, UNTRUSTED, writtenBy, type GitHub } from "./client.ts";
 import { parse } from "./json.ts";
 import { checkSummary, checksOf, decide, HOLD_LABEL, isHold, MergeState, UNCHECKED, type Path, type Review, type Rollup } from "./merge-rule.ts";
@@ -705,7 +706,7 @@ export const codehostWrites: Record<string, Write> = {
     },
   ),
   pr_open: write(
-    "Open a pull request, signed by you, from a branch of the same repository (agent/<task number>/<topic>, already pushed with code.push) into its default branch, or `base`. Returns GitHub's PR (number, html_url). Once GitHub confirms it, this task is the PR's owner, so later pushes onto the branch land.",
+    "Open a pull request, signed by you, from a branch of the same repository (agent/<task number>/<topic>, already pushed with code.publish) into its default branch, or `base`. Returns GitHub's PR (number, html_url). Once GitHub confirms it, this task is the PR's owner, so later pushes onto the branch land.",
     openInput,
     async (a, { ctx }) => {
       const { owner, name } = splitRepo(a.repo);

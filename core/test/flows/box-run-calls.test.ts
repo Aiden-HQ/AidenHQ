@@ -16,7 +16,7 @@ import { until } from "../until.ts";
 // An agent box's MCP calls (ADR 0024) act as the attempt that holds its work item while that attempt waits: the loop's own
 // tools, its grants and gates, every write detached, and what a call leaves for the finish kept on the box's row. An Engineer's
 // `code.publish` is such a call: it pushes a branch its computer uploaded (a bundle the kernel stages per run and branch) through
-// code.push's write record, scope, publish rules, review and executor. No computer here: the world's stub launcher keeps every box
+// code.publish's write record, scope, publish rules, review and executor. No computer here: the world's stub launcher keeps every box
 // launching. Real git, local bare remotes.
 
 // How many identical calls in a row the run tolerates before refusing the next.
@@ -534,7 +534,7 @@ async function rig(o: { facts?: PublishFacts } = {}) {
   return { l, agent, task, number, ac, caller, upload, publish, tip, reviewed, base, cache, dir, remotes };
 }
 
-test("code.publish pushes the branch the run uploaded, through code.push's write record and rules", async () => {
+test("code.publish pushes the branch the run uploaded, through its write record and rules", async () => {
   const r = await rig();
   // The box's MCP lists it.
   expect((await r.ac.tools(r.caller()))?.map((t) => t.name)).toEqual(expect.arrayContaining(["code__publish", "code__publish_reviewed"]));
@@ -559,7 +559,7 @@ test("code.publish pushes the branch the run uploaded, through code.push's write
   expect(await r.tip(branch)).toBe(next);
 }, 60_000);
 
-test("code.publish refuses what code.push refuses: scope, nothing uploaded, an untrusted task, another branch's PR head, and tier", async () => {
+test("code.publish refusals: scope, nothing uploaded, an untrusted task, another branch's PR head, and tier", async () => {
   const headElsewhere: PublishFacts = { facts: async (_repo, branch) => (branch.endsWith("/fork") ? { ship: { number: 7, generation: 1, expected: "", branch, headRepo: "someone/fork", headRef: "patch" } } : {}) };
   const r = await rig({ facts: headElsewhere });
   const branch = `agent/${r.number}/topic`;
@@ -592,7 +592,7 @@ test("code.publish refuses what code.push refuses: scope, nothing uploaded, an u
 
 test("code.apply lands one local module's folder from a branch on the instance's main, and nothing else", async () => {
   const r = await rig();
-  const kit = { "modules/kit/manifest.yaml": "protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: kit\ntitle: Kit\ndescription: A module.\n", "modules/kit/skills/hello/SKILL.md": "# hello\n" };
+  const kit = { "modules/kit/manifest.yaml": "protocol: 2\nversion: 1.0.0\ncore: ^3.0.0\nname: kit\ntitle: Kit\ndescription: A module.\n", "modules/kit/skills/hello/SKILL.md": "# hello\n" };
   const instance = "local/instance";
   const main = async () => (await sh(r.dir, "git", "--git-dir", join(r.remotes, "instance.git"), "rev-parse", "main")).trim();
   const was = await main();
@@ -609,7 +609,7 @@ test("code.apply lands one local module's folder from a branch on the instance's
   expect(await refusedWith(await apply("a/outside"))).toContain("one_module");
   expect(await main()).toBe(was);
   // The library module goes through library_change, whose checks apply would bypass.
-  await r.upload("a/lib", { repo: instance, files: { "modules/library/manifest.yaml": "protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: library\ntitle: Library\ndescription: x\n" } });
+  await r.upload("a/lib", { repo: instance, files: { "modules/library/manifest.yaml": "protocol: 2\nversion: 1.0.0\ncore: ^3.0.0\nname: library\ntitle: Library\ndescription: x\n" } });
   expect(await refusedWith(await apply("a/lib"))).toContain("use_library_change");
   // PLAN.md is apply's own: an edit to it is refused, never silently dropped.
   await r.upload("a/plan", { repo: instance, files: { ...kit, "modules/kit/PLAN.md": "my plan\n" } });

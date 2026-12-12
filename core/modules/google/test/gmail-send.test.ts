@@ -118,7 +118,7 @@ function rawOf(subject: string, body: string): string {
   return Buffer.from(text, "utf8").toString("base64url");
 }
 
-const connection = () => ({ transport: { kind: "http" as const, base: api.gmail, auth: "none" as const }, tools: { read: [], write: [], destructive: ["gmail_send"] }, sends: {} }) as never;
+const connection = () => ({ transport: { kind: "http" as const, base: api.gmail, auth: { kind: "none" as const } }, tools: { read: [], write: [], destructive: ["gmail_send"] }, sends: {} }) as never;
 const plan = (p: { requests: unknown[] }) => p as never;
 
 test("gmail_draft_delete's verify binds the deleted draft to the argument, one request only", async () => {

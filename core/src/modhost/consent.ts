@@ -28,19 +28,19 @@ const grantLine = (who: string, connection: string, grant: "read" | "write" | st
 /** The consent a manifest asks for. */
 export function consentOf(man: Manifest): Consent {
   const lines: ConsentLine[] = [];
-  const recipe = man.kind === "recipe";
+  const recipe = man.recipe !== undefined;
   for (const [key, a] of Object.entries(man.agents ?? {})) {
     const who = text(a.name, 80) || text(key, 80);
     for (const [c, g] of Object.entries(a.connections ?? {})) lines.push(grantLine(who, c, g));
   }
   // A recipe runs as an existing agent, held to the tools it lists.
-  for (const [c, g] of Object.entries(man.uses ?? {})) lines.push(grantLine("It", c, g));
+  for (const [c, g] of Object.entries(man.recipe?.uses ?? {})) lines.push(grantLine("It", c, g));
   // Tools a module's grants hand to agents (its own or others'): whether each reads or writes is the connection's, so they read as serious.
   for (const g of man.default_grants ?? []) {
     const tools = g.tools.map((t) => text(t, 80)).filter(Boolean);
     if (tools.length) lines.push({ text: `Agents are granted ${tools.join(", ")}`, class: "serious" });
   }
-  if (man.web_search) lines.push({ text: "It searches the public web", class: "notable" });
+  if (man.recipe?.web_search) lines.push({ text: "It searches the public web", class: "notable" });
   if (Object.keys(man.services ?? {}).length) lines.push({ text: `Runs its own code on your server: ${names(man.services).join(", ")}`, class: "serious" });
   if (man.worker) lines.push({ text: "Runs its own code in the module host", class: "notable" });
   if (man.http?.hosts.length) lines.push({ text: `Reaches out to ${man.http.hosts.map((h) => text(h, 120)).filter(Boolean).join(", ")}`, class: "notable" });
@@ -51,8 +51,8 @@ export function consentOf(man: Manifest): Consent {
     const when = (r.schedules ?? []).map((x) => text(x.schedule, 80)).filter(Boolean).join("; ");
     lines.push({ text: `Runs on its own${when ? `: ${when}` : ""} (${text(r.title, 80)})`, class: "plain" });
   }
-  const needs = new Set([...names(man.connections), ...(man.needs ?? []).map((n) => text(n.replace(/\?$/, ""), 80))]);
+  const needs = new Set([...names(man.connections), ...(man.recipe?.needs ?? []).map((n) => text(n.replace(/\?$/, ""), 80))]);
   const settings = Object.entries(man.settings ?? {}).flatMap(([key, d]) => (d.default === undefined && d.required === true ? [{ key: text(key, 80), title: text(d.title, 120) || text(key, 80) }] : []));
   const rank = { serious: 0, notable: 1, plain: 2 } as const;
-  return { lines: lines.map((l, i) => ({ l, i })).sort((a, b) => rank[a.l.class] - rank[b.l.class] || a.i - b.i).map((x) => x.l), needs: [...needs].filter(Boolean).slice(0, 20), settings, sample: text(man.sample, 400), recipe };
+  return { lines: lines.map((l, i) => ({ l, i })).sort((a, b) => rank[a.l.class] - rank[b.l.class] || a.i - b.i).map((x) => x.l), needs: [...needs].filter(Boolean).slice(0, 20), settings, sample: text(man.recipe?.sample, 400), recipe };
 }

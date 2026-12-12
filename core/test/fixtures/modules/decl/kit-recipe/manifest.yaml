@@ -1,17 +1,17 @@
 protocol: 2
 version: 1.0.0
-core: ^2.0.0
+core: ^3.0.0
 name: kit-recipe
 title: Kit recipe
-kind: recipe
+recipe:
+  needs: [kit]
+  uses:
+    kit: [kit_list]
+    core: [task_create]
+  web_search: true
+  sample: "Two kit notes today."
 description: A recipe that runs as the kit's agent, held to the tools it uses.
 requires: [kit]
-needs: [kit]
-uses:
-  kit: [kit_list]
-  core: [task_create]
-web_search: true
-sample: "Two kit notes today."
 routines:
   kit-digest:
     title: Kit digest

@@ -36,7 +36,7 @@ const connectionTool = z.string().regex(/^[a-z0-9][a-z0-9_-]*\.\S+$/);
 // (the vendor is never asked), `{ refuse }` refuses it, anything else sends it to the vendor as usual.
 // `waits`: whether the module holds a wait it armed for a task (`{ task }` → `{ armed }`), so the kernel, which can't read the
 // module's own tables, knows the task will be woken.
-export const HOOKS = ["tools", "args", "result", "health", "status", "validate", "delivered", "answered", "answer", "waits"] as const;
+export const HOOKS = ["tools", "args", "result", "status", "validate", "delivered", "answered", "answer", "waits"] as const;
 export type HookName = (typeof HOOKS)[number];
 
 // The op namespaces every worker speaks; later phases add theirs through the module host's `registerOpNamespace`.
@@ -80,7 +80,7 @@ export const KernelNotice = z.discriminatedUnion("method", [
 ]);
 
 // Worker -> kernel: a host call, made with the worker's capability token on behalf of one live call.
-export const HostCall = z.object({ cap: z.string().min(1).max(512), call: CallId, fn: z.string().regex(/^[a-z][a-z_]*\.[a-z][a-z_]*$|^notify$/), args: z.unknown() });
+export const HostCall = z.object({ cap: z.string().min(1).max(512), call: CallId, fn: z.string().regex(/^[a-z][a-z_]*\.[a-z][a-z_]*$/), args: z.unknown() });
 export type HostCall = z.infer<typeof HostCall>;
 export const WorkerRequest = z.object({ jsonrpc: v, id, method: z.literal("host"), params: HostCall });
 

@@ -74,7 +74,7 @@ export function moduleRoot(o: RootOpts): string {
     // The files come first so a stand-in's own manifest (the one checked above) is the one written.
     const files: Record<string, string> = {
       ...s.files,
-      "manifest.yaml": `protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: ${name}\ntitle: ${name}\ndescription: A stand-in for the ${name} module.\n${s.manifest}\n`,
+      "manifest.yaml": `protocol: 2\nversion: 1.0.0\ncore: ^3.0.0\nname: ${name}\ntitle: ${name}\ndescription: A stand-in for the ${name} module.\n${s.manifest}\n`,
       "src/main.ts": s.main ?? "export default { tools: {} };\n",
       ...(s.migration ? { "migrations/0001_stub.sql": s.migration } : {}),
       ...Object.fromEntries(Object.keys((Bun.YAML.parse(s.manifest) as Manifest | null)?.agents ?? {}).map((a) => [`agents/${a}/AGENTS.md`, "A stand-in agent.\n"])),

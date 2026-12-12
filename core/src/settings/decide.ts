@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { numberProblem, SettingDecl, type SecretShape } from "../../sdk/src/manifest.ts";
+import { numberProblem, SETTING_KEY, SettingDecl, type SecretShape } from "../../sdk/src/manifest.ts";
 import { settingProblem, typeOf, urlProblem } from "../../sdk/src/setting-checks.ts";
 import { repoValue } from "../../sdk/src/repo-name.ts";
 import { AgentId, DECISIONS_HEAD, DECISIONS_HEADING, isMap, ownerDecisions, MarketplacePin, PIN_URL, type Refusal, refuse, Repo } from "../kinds/index.ts";
@@ -9,8 +9,6 @@ import { AgentId, DECISIONS_HEAD, DECISIONS_HEADING, isMap, ownerDecisions, Mark
 
 export { numberProblem, SettingDecl, urlProblem };
 
-export const SETTING_KEY = /^[a-z][a-z0-9_]{0,60}$/;
-export const SECRET_LOOKING = /token|secret|password/i;
 const NAME = /^[a-z0-9][a-z0-9_-]{0,62}$/;
 
 // ---- Values.

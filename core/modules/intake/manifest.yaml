@@ -1,7 +1,7 @@
 # The subscriber returns keyed effects applied with its checkpoint, and the agent's judgment runs are keyed work its dispatcher asks for.
 protocol: 2
 version: 1.0.0
-core: ^2.3.0
+core: ^3.0.0
 name: intake
 title: Intake
 description: Turns what needs you in your inbox, Slack, Telegram, WhatsApp and Primer comments into tasks, without duplicates.
@@ -21,7 +21,8 @@ connections:
 # Its subscriber clears `Aiden` from a Gmail thread whose owner task closed, so the label marks open work only.
 calls:
   as: inbox-agent
-  google_workspace: [gmail_label]
+  tools:
+    google_workspace: [gmail_label]
 migrations: true
 # Event receipts: the log keeps 14 days, so a position is never delivered again after that.
 retention:

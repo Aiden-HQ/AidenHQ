@@ -1,6 +1,6 @@
 protocol: 2
 version: 1.0.0
-core: ^2.1.0
+core: ^3.0.0
 name: channel-telegram
 title: Chat with Aiden on Telegram
 description: "Chat with Aiden in Telegram through a bot you make with BotFather: type, send photos and files, and decide approvals with one tap. Telegram itself is optional."
@@ -16,6 +16,7 @@ connections:
       kind: http
       base: https://api.telegram.org
       auth:
+        kind: path_token
         path_token: telegram_notify_bot_token
         # What the module's own code reads with the bot token (the updates, where a file the owner sent is, and the bare acknowledgement of a button press, which sends nothing); every
         # other Bot API call is a planned write. `files`: it also downloads those files.
@@ -86,7 +87,8 @@ sources:
   telegram_bot: { connection: telegram_bot }
 # A voice note the owner records is turned into text on this server by the Voice notes module, when it is on.
 calls:
-  voice: [transcribe]
+  tools:
+    voice: [transcribe]
 subscribes:
   telegram_bot:
     handler: owner_chat

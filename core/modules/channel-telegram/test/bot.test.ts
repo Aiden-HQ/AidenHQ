@@ -30,14 +30,14 @@ function mailModule(dir: string): void {
   mkdirSync(join(dir, "mail", "src"), { recursive: true });
   writeFileSync(join(dir, "mail", "manifest.yaml"), `protocol: 2
 version: 1.0.0
-core: ^2.0.0
+core: ^3.0.0
 name: mail
 title: Mail
 description: A destructive write written by a test.
 worker: { entry: src/main.ts }
 connections:
   mail:
-    transport: { kind: http, base: "https://mail.example", auth: none }
+    transport: { kind: http, base: "https://mail.example", auth: { kind: none } }
     tools: { destructive: [send] }
     sends:
       send: { none: "a test vendor", verify: { format: json, content: { arg: text, at: /text } } }
@@ -50,7 +50,7 @@ function root(): string {
   cpSync(here, join(dir, "channel-telegram"), { recursive: true, filter: (p) => !p.includes("/test") });
   mailModule(dir);
   mkdirSync(join(dir, "board"));
-  writeFileSync(join(dir, "board", "manifest.yaml"), "protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: board\ntitle: board\ndescription: A stand-in for the board module.\n");
+  writeFileSync(join(dir, "board", "manifest.yaml"), "protocol: 2\nversion: 1.0.0\ncore: ^3.0.0\nname: board\ntitle: board\ndescription: A stand-in for the board module.\n");
   return dir;
 }
 

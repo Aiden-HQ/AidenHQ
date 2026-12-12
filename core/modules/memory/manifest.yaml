@@ -1,6 +1,6 @@
 protocol: 2
 version: 1.0.0
-core: ^2.1.0
+core: ^3.0.0
 name: memory
 title: Agent memory
 description: Each agent keeps its own facts and lessons and reads them again at its next job.

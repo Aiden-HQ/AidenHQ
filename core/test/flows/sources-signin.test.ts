@@ -29,13 +29,13 @@ function sourceModule(base: string): string {
     join(dir, "manifest.yaml"),
     `protocol: 2
 version: 1.0.0
-core: ^2.0.0
+core: ^3.0.0
 name: signedsrc
 title: Signed source
 description: A source on a connection the owner signs in to.
 worker: { entry: src/main.ts }
 connections:
-  signed: { transport: { kind: mcp, url: "${base}/mcp", auth: { oauth: { register: dynamic, scopes: { always: [read] } } } }, accounts: many, tools: { read: [ping] } }
+  signed: { transport: { kind: mcp, url: "${base}/mcp", auth: { kind: oauth, register: dynamic, scopes: { always: [read] } } }, accounts: many, tools: { read: [ping] } }
 signins:
   - { id: signed, label: Signed, connection: signed, route: {}, missing: not connected, stopped: stopped }
 sources:

@@ -2,7 +2,7 @@
 # takes each fix as work in its computer. Merges and PR facts are the code host's tools (src/codehost.ts).
 protocol: 2
 version: 1.0.0
-core: ^2.6.0
+core: ^3.0.0
 name: ship
 title: Ship
 description: "Takes each pull request on the repositories you add from open to merged: fixes red checks and review findings, re-runs CI, merges once checks pass and nudges or closes quiet contributor PRs."
@@ -83,13 +83,14 @@ pages:
 calls:
   as: ship
   paused_by: ship_paused
-  github: [pr_state, pr_changes, pr_head_moved, repo_permission, workflow_run, pr_merge, pr_repair_plan, pr_apply_repair, pr_retarget, pr_update_branch, pr_rerun, pr_update, pr_note, pr_assign, pr_request_review, pr_close, branch_sweep, branch_delete, pr_resolve_thread]
-  # The GitHub App's own approving review (the App-only connection: never the owner's sign-in).
-  github_approve: [pr_approve]
-  # The approval check's own tools. Ship never requires the module: with it off or absent, Ship works unchanged.
-  approval_carry: [approval_carry_dismiss, approval_carry_verify, approval_carry_status]
-  # A fork's pull request is reviewed once by code review before Ship does anything else with it (a one-off review, never gating).
-  code_review: [code_review_run, code_review_runs]
+  tools:
+    github: [pr_state, pr_changes, pr_head_moved, repo_permission, workflow_run, pr_merge, pr_repair_plan, pr_apply_repair, pr_retarget, pr_update_branch, pr_rerun, pr_update, pr_note, pr_assign, pr_request_review, pr_close, branch_sweep, branch_delete, pr_resolve_thread]
+    # The GitHub App's own approving review (the App-only connection: never the owner's sign-in).
+    github_approve: [pr_approve]
+    # The approval check's own tools. Ship never requires the module: with it off or absent, Ship works unchanged.
+    approval_carry: [approval_carry_dismiss, approval_carry_verify, approval_carry_status]
+    # A fork's pull request is reviewed once by code review before Ship does anything else with it (a one-off review, never gating).
+    code_review: [code_review_run, code_review_runs]
 agents:
   ship:
     name: Sam

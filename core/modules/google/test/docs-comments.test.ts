@@ -355,5 +355,5 @@ describe("docs comment writes", () => {
   }
 
   const connection = () =>
-    ({ transport: { kind: "http", base: GOOGLE.www, auth: "none" }, tools: { read: [], write: [], destructive: ["docs_reply", "docs_comment_create"] }, sends: {} }) as never;
+    ({ transport: { kind: "http", base: GOOGLE.www, auth: { kind: "none" } }, tools: { read: [], write: [], destructive: ["docs_reply", "docs_comment_create"] }, sends: {} }) as never;
 });

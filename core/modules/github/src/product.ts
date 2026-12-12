@@ -1,5 +1,6 @@
 import { createHash, createHmac, randomBytes } from "node:crypto";
-import { noInstanceDetails, numberedRef, withoutInstanceDetails, z, type HostApi } from "@aidenhq/core-sdk";
+import { numberedRef, z, type HostApi } from "@aidenhq/core-sdk";
+import { noInstanceDetails, withoutInstanceDetails } from "@aidenhq/core-sdk/official";
 import { NAME, Refused, request, type GitHub } from "./client.ts";
 import { cutText, noSecrets, ownerTerms, productPublic, REPORT_MAX, scrubModule, scrubProblems, scrubText, withoutSecrets } from "./scrub.ts";
 import { read, write, type Read, type Write } from "./tool.ts";

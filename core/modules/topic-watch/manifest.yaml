@@ -1,21 +1,21 @@
 protocol: 2
 version: 1.0.0
-core: ^2.1.0
+core: ^3.0.0
 name: topic-watch
 title: Topic watch
 description: Every weekday morning, the news from the last day on the topics you name, from the open web, with links.
 requires:
   - chief-of-staff
-kind: recipe
-needs: []
-uses:
-  apps?:
-    - web_view
-  core:
-    - notify
-web_search: true
-group: start-your-day
-sample: "**2 stories on your topics.** Electric cars: a major maker announced a lower-priced model for next year (Reuters). Remote work: a new survey finds most teams now meet in person once a week (BBC). Links below."
+recipe:
+  needs: []
+  uses:
+    apps?:
+      - web_view
+    core:
+      - notify
+  web_search: true
+  group: start-your-day
+  sample: "**2 stories on your topics.** Electric cars: a major maker announced a lower-priced model for next year (Reuters). Remote work: a new survey finds most teams now meet in person once a week (BBC). Links below."
 settings:
   topic_watch_topics:
     title: Topics
