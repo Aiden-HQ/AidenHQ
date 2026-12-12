@@ -55,6 +55,7 @@ export function configStore(dir: string) {
 export type HostState = { exposure: Exposure; enabled: string[]; env: Record<string, Record<string, string>>; services: ModuleServiceSpec[]; door: boolean; front: Front | null };
 const HostStateSchema = z.object({ exposure: StoredExposure, enabled: z.array(z.string()), env: z.record(z.string(), z.record(z.string(), z.string())), services: z.array(ModuleServiceSpec), door: z.boolean(), front: z.object({ address: z.string(), port: z.number() }).nullable() });
 const Applying = z.object({ previous: HostStateSchema, next: HostStateSchema });
+const LegacySwitch = z.object({ previous: StoredExposure, next: StoredExposure });
 const byName = (l: ModuleServiceSpec[]) => [...l].sort((a, b) => `${a.module}/${a.service}`.localeCompare(`${b.module}/${b.service}`));
 /** The same host state, whatever order the kernel listed the modules and services in. */
 const sameHost = (a: HostState, b: HostState) => isDeepStrictEqual({ ...a, enabled: [...a.enabled].sort(), services: byName(a.services) }, { ...b, enabled: [...b.enabled].sort(), services: byName(b.services) });
@@ -63,11 +64,13 @@ const sameHost = (a: HostState, b: HostState) => isDeepStrictEqual({ ...a, enabl
  *  died in the middle of is put back at its next start. */
 export function hostStore(dir: string, exposure: ReturnType<typeof exposureStore>, config: ReturnType<typeof configStore>) {
   const marker = join(dir, "applying.json");
+  const legacyMarker = join(dir, "switch.json");
+  const read = (): HostState => {
+    const c = config.read();
+    return { exposure: exposure.read(), enabled: c.foreign_enabled, env: c.foreign_env, services: c.module_services, door: c.module_door, front: c.front };
+  };
   return {
-    read(): HostState {
-      const c = config.read();
-      return { exposure: exposure.read(), enabled: c.foreign_enabled, env: c.foreign_env, services: c.module_services, door: c.module_door, front: c.front };
-    },
+    read,
     /** The host part of the settings: the rest of config.json (and its revision) is the push's, written once it applied. */
     write(s: HostState) {
       exposure.write(s.exposure);
@@ -78,11 +81,15 @@ export function hostStore(dir: string, exposure: ReturnType<typeof exposureStore
     },
     end() {
       rmSync(marker, { force: true });
+      rmSync(legacyMarker, { force: true });
     },
     interrupted(): { previous: HostState; next: HostState } | null {
-      // The marker before one apply covered the whole host state. An updater never starts on one it did not write: its own start
-      // undid it, and the binary is only replaced by a running updater or the installer after that start. Said, never guessed at.
-      if (existsSync(join(dir, "switch.json"))) throw new Error(`${join(dir, "switch.json")} is an exposure switch an older updater left unfinished: run the installer again to repair access, then remove it`);
+      // An older updater's marker covered the route alone: the rest of its state is what is stored.
+      if (existsSync(legacyMarker)) {
+        const m = LegacySwitch.parse(JSON.parse(readFileSync(legacyMarker, "utf8")));
+        const rest = read();
+        return { previous: { ...rest, exposure: checked(m.previous) }, next: { ...rest, exposure: checked(m.next) } };
+      }
       let text: string;
       try {
         text = readFileSync(marker, "utf8");
@@ -209,7 +216,8 @@ export function applyConfig(d: ApplyDeps): (c: Config) => Promise<ConfigResult> 
     try {
       let exposure: Exposure;
       try {
-        exposure = mode !== undefined ? await d.resolve(mode) : previous.exposure;
+        // A new front door renders the board's own address afresh too (a public address may have changed since).
+        exposure = mode !== undefined ? await d.resolve(mode) : !isDeepStrictEqual(front, previous.front) && previous.exposure.mode !== "local" ? await d.resolve(previous.exposure.mode) : previous.exposure;
       } catch (e) {
         return failed(errText(e));
       }

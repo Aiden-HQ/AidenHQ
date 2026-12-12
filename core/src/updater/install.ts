@@ -33,6 +33,8 @@ export type InstallDeps = {
   /** postgres.env, kernel.env, the master key and the secrets made before the database: each created once, never replaced. */
   seed(o: { firstRun: boolean }): Promise<void>;
   exposure: {
+    /** Undoes an interrupted settings apply (config.ts `recoverHost`). */
+    recover(): Promise<void>;
     read(): Exposure;
     facts(): Promise<HostFacts>;
     resolve(mode: string): Promise<Exposure>;
@@ -205,6 +207,8 @@ async function installSteps(d: InstallDeps, f: InstallFlags, track: Track): Prom
   await d.setup.unit(true);
 
   track.enter(3);
+  // A settings apply the updater died in the middle of is undone first: its stored route never verified.
+  await d.exposure.recover();
   const current = d.exposure.read();
   // Unset (`auto`) picks the default only for an install that never finished; a rerun keeps the stored mode (a board someone put on
   // local never opens to the internet unasked). Only an explicit mode switches it.
