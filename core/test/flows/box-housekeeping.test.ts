@@ -255,7 +255,7 @@ test("a nearly full disk reclaims closed tasks' volumes, then the longest idle, 
   const idleLong = await mk("idle-long", { state: "collected", ended: 2 });
   const idleShort = await mk("idle-short", { state: "collected", ended: 0.3 });
   const idleNewest = await mk("idle-newest", { state: "collected", ended: 0.2 });
-  // The oldest of all, so it would go first if a live box's volume could: its box is running as far as the launcher says.
+  // Past its idle days, so it would go if a live box's volume could: its box is running as far as the launcher says.
   const live = await mk("live", { state: "running", ended: 5 });
   launcher.running.add("sbx-live-0");
   const volumesOf = async () => Object.fromEntries((await x.q("select id, volume from core.sandboxes")).map((r) => [r.id, r.volume]));
@@ -281,6 +281,14 @@ test("a nearly full disk reclaims closed tasks' volumes, then the longest idle, 
   // Room again: nothing more goes, though a volume is still unreclaimed.
   await retained(x);
   expect(removed()).toHaveLength(4);
+
+  // Short of room again, each removal now freeing too little to reach it: every volume is looked at, the one Docker keeps and the
+  // newest idle one asked for, and the live box's never.
+  launcher.disk.free = 30e9;
+  launcher.disk.each = 1e9;
+  await retained(x);
+  expect(removed().slice(4)).toEqual([closedOld, idleNewest]);
+  expect((await volumesOf())["sbx-live-0"]).toBe(live);
 });
 
 test("the branches a run uploaded and never published go when its volume is reclaimed, and not before", async () => {

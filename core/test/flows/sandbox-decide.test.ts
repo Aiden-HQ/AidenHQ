@@ -214,10 +214,17 @@ test("queued too long ends with no computer", async () => {
 test("a stale generation's result is never this generation's", async () => {
   const b = await startBox();
   await running(b);
-  // Generation 2 is the live one and is stopping; only then does the launcher show generation 1, finished, with its result.
-  await b.l.q("update core.sandboxes set gen = 2, relaunches = 1, state = 'stopping', stop_reason = 'stopped' where id = $1", [b.id]);
-  stub.views.set(b.id, { gen: 1, state: "exited", hasResult: true });
-  stub.results.set(b.id, done);
+  // Generation 2 is the live one and is stopping, and the launcher shows generation 1, finished, with its result: both in place before any pass reads them.
+  const lock = await b.l.core.store.pool.connect();
+  try {
+    await lock.query("select pg_advisory_lock(hashtext('sandbox-reconciler'))");
+    await b.l.q("update core.sandboxes set gen = 2, relaunches = 1, state = 'stopping', stop_reason = 'stopped' where id = $1", [b.id]);
+    stub.views.set(b.id, { gen: 1, state: "exited", hasResult: true });
+    stub.results.set(b.id, done);
+  } finally {
+    await lock.query("select pg_advisory_unlock(hashtext('sandbox-reconciler'))");
+    lock.release();
+  }
   expect(await exited(b)).toEqual({ exit: "stopped" });
 });
 
