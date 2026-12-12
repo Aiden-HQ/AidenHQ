@@ -237,9 +237,9 @@ export function reviewModelsFrom(host: ModuleHost | undefined, resolve: (model: 
 
 const ReviewTargets = z.array(z.object({ engine: z.string().min(1).max(100), model: z.string().min(1).max(200) })).max(2000);
 
-/** The gateway route a review engine calls: Claude Code's Messages, the OpenAI-completion engines' chat, the rest Responses. */
+/** The gateway route a review engine calls: Claude Code's Messages, Codegenie's chat completions, Codex's Responses. */
 function reviewRoute(engine: string): ReviewTarget["route"] {
-  return engine === "claude-code" ? "messages" : engine === "codegenie" || engine === "deepsec" ? "chat/completions" : "responses";
+  return engine === "claude-code" ? "messages" : engine === "codegenie" ? "chat/completions" : "responses";
 }
 
 /**

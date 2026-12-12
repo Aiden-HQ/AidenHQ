@@ -54,7 +54,7 @@ export function verdict(f: Facts, now = Date.now()): Verdict {
   const findings = () => reasons.push({
     code: "findings",
     text: `${f.open.length} important finding${f.open.length === 1 ? "" : "s"} open: ${f.open.slice(0, 10).map((o) => `${o.title.slice(0, 80)} (${o.path}:${o.line}, id ${o.id})`).join("; ")}${f.open.length > 10 ? "; …" : ""}`,
-    unblock: "fix and push (the next review rechecks each), or record each outcome with code_review_resolve ({ repo, number, id, word: fixed, disputed, by design or won't fix, reason }); the owner may also dismiss it",
+    unblock: "record each outcome with code_review_resolve ({ repo, number, id, word: fixed (once the fix is pushed), disputed, by design or won't fix, reason }), or reply `fixed: <what changed>` on its thread; the owner may also dismiss it",
   });
   // A tier no mandatory combo gates asks for no review, only what earlier mandatory runs left open.
   if (!gated(cfg)) {

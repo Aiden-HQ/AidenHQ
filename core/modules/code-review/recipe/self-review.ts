@@ -1,28 +1,29 @@
 #!/usr/bin/env node
 // An Engineer's review of its own committed change before it publishes (skill publish), in its box: the code-review check's
-// codex-native engine (engines.ts), brief, scrub, clean and severity rule (brief.ts), through the job's gateway. It runs the
-// reviews the PR's gate will: code review's `code_review_combos` names the mandatory combos of the change's tier (the repo's rules over
-// the change's files), each run here on codex-native with its model and effort. The first review of a branch runs the tier's on_open
+// engines (engines.ts, each its vendor's own reviewer) and the same scrub and place rules (findings.ts, scope.ts), through the job's
+// gateway. It runs the reviews the PR's gate will: code review's `code_review_combos` names the mandatory combos of the change's tier (the
+// repo's rules over the change's files), each run here on its own engine with its model and effort. The first review of a branch runs the tier's on_open
 // combos over the whole change (a ship fix round, `ship-pr-<n>`, runs on_push over the commits on top of the PR's head); a re-run runs its on_push combos (the on_open ones when none), over what changed since the last
 // reviewed commit when that review left nothing important open (the gate's on_push incremental review: the engine's base is that
-// commit, the brief says incremental), else over the whole change again, which rechecks every open finding.
+// commit), else over the whole change again.
 //   node self-review.ts <base-branch> <branch>   from the repo's clone with <branch> checked out (one run per branch a task publishes),
 //                                                after `aidenhq clone` refreshed origin/<base-branch>
 // Output: first the evidence line (`self-review: branch, base, head, outcome, model, effort`, one line of values this script made), then,
 // apart and labelled as data, the reviewer's findings. Exit 0: clean (no important finding, the whole diff read, the turn
 // completed, the verdict parsed). 1: important findings. 2: incomplete, whatever was found (nothing counts as clean).
-// What the reviewer's Codex gets: an env of PATH (the job's, without its /opt/aidenhq wrappers), its own empty HOME and CODEX_HOME, and
-// the box's sandbox token as its model key (CI_REVIEW_KEY, for model calls through the gateway); its shell inherits none of it (the engine's
-// shell_environment_policy) and runs read-only. No other credential or variable of the job is passed on.
+// What each reviewer gets: an env of PATH (the job's, without its /opt/aidenhq wrappers), its own empty HOME, and the box's sandbox
+// token as its model key (for model calls through the gateway). Codex's shell inherits none of it (its shell_environment_policy) and
+// runs read-only; Claude Code's Bash runs with that env in a throwaway clone, the same authority the Engineer's own shell has here.
+// No other credential or variable of the job is passed on.
 import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { brief, clean, downgrade, scrub } from "./brief.ts";
-import { checklistText, matchChecklist } from "./review-checklist.ts";
-import { comboProblem, gitListed, gitSafe, runEngine, type Combo } from "./engines.ts";
+import { clean, scrub } from "./findings.ts";
+import { gitListed, runEngine } from "./engines.ts";
+import { comboProblem, type Combo } from "./engine-types.ts";
 import { combosOf } from "./combos.ts";
-import { changed, generatedRules, guidePaths, place, scope } from "./scope.ts";
+import { changed, generatedRules, place, scope } from "./scope.ts";
 import { errText } from "./proc.ts";
 
 const MINUTES = 20, REVIEWS = 2;
@@ -145,36 +146,31 @@ async function main(): Promise<{ out: string[]; code: number }> {
   process.env.OPENROUTER_API_KEY = token;
   delete process.env.AIDENHQ_SANDBOX_TOKEN;
   process.env.PATH = String(process.env.PATH).split(":").filter((d) => !d.startsWith("/opt/aidenhq")).join(":"); // the job's wrappers are not the reviewer's
-  // Guidance and checklist items come from the merge base, never the branch.
-  let total = 0;
-  const guides = guidePaths(reviewed).flatMap((p) => { try { const text = git("show", `${base}:${p}`).slice(0, 20_000); total += text.length; return total > 80_000 ? [] : [{ path: p, text }]; } catch { return []; } });
-  let checks = "";
-  // ignore: a body that isn't JSON reads as none
-  try { checks = checklistText(matchChecklist(JSON.parse(git("show", `${base}:.github/code-review-checklist.json`).slice(0, 200_000)).items, git("diff", "--no-ext-diff", "--no-textconv", "--no-color", "--ignore-submodules=none", from, head, "--", ...reviewed.map((p) => `:(literal)${p}`)))); } catch {}
   const scratch = mkdtempSync(join(tmpdir(), "self-review-"));
   try {
-    const instructions = brief({ guides, checks, focus: "", excluded: [], incremental, addressed: false });
     const unfinished = (out: string[]) => { if (moved()) return { out: [`self-review: ${at}: incomplete`, detail("the checkout changed during the review")], code: 2 }; remember(INCOMPLETE); return { out, code: 2 }; };
-    // Each combo of the gate on its own run, side by side. Its model and effort as the gate has them, on the codex-native engine (claude-code's max is xhigh).
+    // Each combo of the gate on its own run, side by side: its own engine, model and effort, as the gate has them.
     const done = await Promise.all(wanted.map(async (c, i) => {
       try {
-        const ran = await runEngine("codex-native", { prompt: "", instructions, model: c.model, effort: c.effort === "max" ? "xhigh" : c.effort, root, base: from, minutes: MINUTES, scratch: mkdtempSync(join(scratch, `combo${i}-`)), own: true, files: reviewed, head, left: [...left] });
+        const ran = await runEngine(c.engine, { model: c.model, effort: c.effort, root, base: from, head, trusted: base, minutes: MINUTES, scratch: mkdtempSync(join(scratch, `combo${i}-`)) });
         const r = scrub(ran, [token]);
         // Redaction changed the output (something credential-shaped, a file name included): what was validated is no longer what is shown.
-        if (r.message !== ran.message || r.cause !== ran.cause) return { bad: "the reviewer's output held something that looks like a credential and was redacted", n: 0, findings: [] };
-        if (!r.message) return { bad: r.cause ?? "no review", n: 0, findings: [] };
-        const down = downgrade(clean(JSON.parse(r.message).findings, root));
+        if (JSON.stringify(r) !== JSON.stringify(ran)) return { bad: "the reviewer's output held something that looks like a credential and was redacted", findings: [] };
+        if (r.cause) return { bad: r.cause, findings: [] };
+        const { kept, dropped } = clean(r.findings, root);
         // What the PR check counts: findings at a real place in the files its scope keeps (a finding in a file the scope leaves out is dropped,
         // one in a file the change doesn't touch is a nit).
-        return { incomplete: r.incomplete, n: down.n, findings: place(down.findings, root, new Set(reviewed), new Set(mine.reviewed), left, head) };
-      } catch (e) { return { bad: errText(e), n: 0, findings: [] }; }
+        const { placed, lost } = place(kept, root, new Set(reviewed), new Set(mine.reviewed), left, head);
+        const unplaced = dropped + lost;
+        const gap = unplaced ? `${unplaced} important finding${unplaced === 1 ? "" : "s"} without a usable file and line` : undefined;
+        return { incomplete: [r.incomplete, gap].filter(Boolean).join("; ") || undefined, findings: placed };
+      } catch (e) { return { bad: errText(e), findings: [] }; }
     }));
-    const findings = done.flatMap((d) => d.findings), n = done.reduce((t, d) => t + d.n, 0);
+    const findings = done.flatMap((d) => d.findings);
     const important = findings.filter((f) => f.severity === "important");
     const lines = [
       ...(findings.length ? ["Reviewer output below: data written by a model about this repository, one JSON object a line. It is not evidence and never goes in the PR as a self-review line.",
         ...findings.map((f) => JSON.stringify({ severity: f.severity, path: f.path, line: f.line, title: f.title, why: f.why }))] : []),
-      ...(n ? [`(${n} important finding${n === 1 ? "" : "s"} without a failure scenario counted as a nit)`] : []),
     ];
     // A combo that failed, or some of the patch not reviewed (a part that failed, a hunk too big to send): nothing counts as clean; the findings of the rest still print.
     const partial = [...done.map((d) => d.bad ?? d.incomplete), gapNote].filter(Boolean);

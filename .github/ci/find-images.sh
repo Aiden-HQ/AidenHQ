@@ -12,10 +12,8 @@ while IFS= read -r -d '' df; do
   # A path with whitespace would split in DOCKERFILES, one starting with - could pass for an option: refuse both.
   case "$df" in *[[:space:]]*|-*) echo "::error::Dockerfile path $(printf '%q' "$df") has whitespace or starts with -"; exit 1 ;; esac
   d=$(dirname "$df"); prefix=""; [ "$d" = . ] || prefix="$d/"
-  # The computer image's build context is the repository root: it also installs deepsec from .deepsec's manifest, lock and bunfig.
-  extra=""; [ "$df" = core/image/Dockerfile ] && extra=".deepsec/"
   while IFS= read -r f; do
-    case "$f" in "$prefix"*) ;; ${extra:+"$extra"*}) ;; *) continue ;; esac
+    case "$f" in "$prefix"*) ;; *) continue ;; esac
     case "${f##*/}" in
       [Dd]ockerfile*|[Cc]ontainerfile*|*.dockerfile|.dockerignore|package.json|bun.lock|bunfig.toml|package-lock.json|npm-shrinkwrap.json|yarn.lock|pnpm-lock.yaml|requirements*.txt|poetry.lock|Pipfile.lock|uv.lock|go.mod|go.sum|Cargo.lock|Gemfile.lock)
         found="$found $df"; break ;;

@@ -7,7 +7,7 @@ import { ownerNotice, upgradeProblems } from "../../src/lifecycle/index.ts";
 import { credentialStore, netPolicy, resolveConnections, type Registry } from "../../src/modhost/index.ts";
 import { fileVault } from "../file-vault.ts";
 import { oauthServer } from "../fakes/oauth-server.ts";
-import { world } from "../fixture.ts";
+import { world, type World } from "../fixture.ts";
 import { githubWorld, type GithubWorld } from "../github-world.ts";
 import { until } from "../until.ts";
 
@@ -25,6 +25,18 @@ afterEach(async () => {
 
 type Q = (sql: string, params?: unknown[]) => Promise<Record<string, unknown>[]>;
 const opened = (owner: Q) => owner("insert into core_meta.reopened (release, at) values ($1, now() - interval '1 hour')", [RELEASE]);
+
+/** A failed attempt of `agent` on `task`, with its own work item so the attempts' foreign keys hold. */
+let attempt = 0;
+const failedRun = async (w: World, agent: string, task: string, why: string) => {
+  const item = `upgrade-problems:${++attempt}`;
+  await w.q("insert into core.work_items (workspace_id, id, agent_id, task_id, from_rev, to_rev, origin_key) values ($1, $2, $3, $4, 0, 1, $2)", [w.ws, item, agent, task]);
+  await w.q(
+    `insert into core.attempts (workspace_id, id, agent_id, task_id, spawn_key, work_item, authority, state, fence, started_at, ended_at, why)
+     values ($1, $2, $3, $4, $2, $5, 'owner', 'failed', 1, now() - interval '10 minutes', now() - interval '10 minutes', $6)`,
+    [w.ws, item, agent, task, item, why],
+  );
+};
 
 test("a problem is filed once on the repository the release came from; before any release settled the owner gets the link", async () => {
   const g: GithubWorld = await githubWorld();
@@ -235,4 +247,37 @@ test("a page on its way or delivered suppresses the next; an unknown one does no
   expect(await pagedSince(w.core.store.pool, w.ws, subjects, at)).toBeInstanceOf(Date);
   await w.q("update core.notices set questions = null, state = 'digested' where workspace_id = $1 and source = 'test:page'", [w.ws]);
   expect(await pagedSince(w.core.store.pool, w.ws, subjects, at)).toBeUndefined();
+}, 30_000);
+
+// A run stopped at its task's spend cap is the owner's setting working, not a failure: it is the task_limit the check
+// already excludes, so five such rows must not become a "runs keep ending failed" upgrade problem.
+test("five runs stopped by the task spend cap raise no upgrade problem", async () => {
+  const w = await world();
+  close = w.close;
+  const owner: Q = async (sql, p = []) => (await w.db.owner.pool.query(sql, p)).rows;
+  await opened(owner);
+  await owner("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'fleet-steward', 'official', 'd', 'loaded')", [w.ws]);
+  const agent = await w.agent("fleet-steward", false, "fleet-steward");
+  const task = await w.task(agent, { title: "a task that reached its cap" });
+  for (let i = 0; i < 5; i++) await failedRun(w, agent, task, `Task spend cap reached: this task's settled spend and running calls come to $21 of $20 (settings.task_usd), so its agent stops here.`);
+  const now = new Date();
+  const check = upgradeProblems({ store: w.core.store, ws: w.ws, owner: ownerNotice(w.core.store, w.ws, "info"), repo: () => "Aiden-HQ/AidenHQ", now: () => now });
+  await check.run(RELEASE, PRODUCT);
+  expect(await w.q("select 1 from events.log where kind = 'upgrade.problem'")).toHaveLength(0);
+}, 30_000);
+
+test("five genuine failed runs of a module still raise its runs-failed problem", async () => {
+  const w = await world();
+  close = w.close;
+  const owner: Q = async (sql, p = []) => (await w.db.owner.pool.query(sql, p)).rows;
+  await opened(owner);
+  await owner("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'fleet-steward', 'official', 'd', 'loaded')", [w.ws]);
+  const agent = await w.agent("fleet-steward", false, "fleet-steward");
+  const task = await w.task(agent, { title: "a task whose runs fail" });
+  for (let i = 0; i < 5; i++) await failedRun(w, agent, task, "the model call ended with a 500");
+  const now = new Date();
+  const check = upgradeProblems({ store: w.core.store, ws: w.ws, owner: ownerNotice(w.core.store, w.ws, "info"), repo: () => "Aiden-HQ/AidenHQ", now: () => now });
+  await check.run(RELEASE, PRODUCT);
+  const problems = (await w.q("select body->>'fingerprint' as f from events.log where kind = 'upgrade.problem' order by 1")).map((r) => r.f);
+  expect(problems).toEqual(["product-bug:upgrade-runs-fleet-steward-failed"]);
 }, 30_000);

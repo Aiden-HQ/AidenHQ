@@ -174,18 +174,6 @@ test("the board's Review fork PR queues the head's required reviews, which a one
   expect(await tool(h, "code_review_review_fork", { repo: REPO, number: 99 }, "owner")).toMatchObject({ error: expect.stringContaining("open pull request") });
 });
 
-test("the Check a repo form reads a repo's head and says which options fit it and which an audit can run", async () => {
-  h = await fresh({ code_review: WATCHED });
-  const o = (await tool(h, "code_review_repo_options", { repo: "Acme/Web" }, "owner")) as { ok: { repo: string; sha: string; options: { id: string; runnable: boolean; ticked: boolean; unavailable: string | null }[] } };
-  expect(o.ok).toMatchObject({ repo: "acme/web", sha: "f".repeat(40) });
-  expect(o.ok.options.length).toBeGreaterThan(3);
-  // A ticked option is one an audit can queue; any option it can't run says why, so the form never ticks one that would refuse the ask.
-  for (const x of o.ok.options) { if (x.ticked) expect(x.runnable).toBe(true); if (!x.runnable) expect(x.unavailable).toBeTruthy(); }
-  expect(await tool(h, "code_review_repo_options", { repo: "Acme/Web", commit: "abc" }, "owner")).toMatchObject({ error: expect.stringContaining("40-character") });
-  const asked = (await tool(h, "code_review_audit", { repo: "acme/web", commit: "f".repeat(40), options: o.ok.options.filter((x) => x.ticked).map((x) => x.id) }, "owner")) as { ok: { runs: unknown[] } };
-  expect(asked.ok.runs.length).toBeGreaterThan(0);
-});
-
 test("the PR list reads runs across repos with the PR's author, title and state, and the whole-repo reviews apart", async () => {
   h = await fresh({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
   await deliver(h, event("pull_request.opened", A));

@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { rolloutError, stopped } from "../../recipe/proc.ts";
-import { endpoint, repoWith, review } from "./native-patch-kit.ts";
+import { endpoint, repoWith, review } from "./codex-kit.ts";
 
 const LIMITED = "rate limit exceeded: openai/gpt-6.2-sol is temporarily rate-limited upstream. Please retry shortly";
 
@@ -17,8 +17,8 @@ test("a limit that never clears names the engine's own error", { timeout: 240_00
   const { repo, base } = repoWith({ "s.txt": (v) => `s${v}\n` });
   const model = await endpoint([], undefined, undefined, undefined, [], () => true);
   try {
-    const r = await review(repo, base, ["s.txt"], model);
+    const r = await review(repo, base, model);
     if (!r) return t.skip("codex is not installed and could not be fetched");
-    assert.match(String(r.cause ?? r.incomplete), /part 1 of 1 .*rate limited the call: .*429/);
+    assert.match(String(r.cause), /rate limited the call: .*429/);
   } finally { model.close(); }
 });

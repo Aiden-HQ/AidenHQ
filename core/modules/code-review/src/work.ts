@@ -10,7 +10,6 @@ import { resolveThreads } from "./threads.ts";
 import { settleFinished, startQueued } from "./checks.ts";
 import { forget } from "./cache.ts";
 import { toldAsks, type Comment } from "./asks.ts";
-import { setupOutcome } from "./setup.ts";
 import { stuckReviews } from "./stuck.ts";
 import { markDue, settlePost, type Tx } from "./state.ts";
 import { diffKeys, type Pr } from "./classify.ts";
@@ -243,8 +242,6 @@ export async function onPostOutcome(input: unknown, ctx: HostApi): Promise<WorkE
         const late = await unplacedOf(ctx, run, finding, text(e.position));
         if (late) out.push(late);
       }
-    } else if (b.tool === "pr_setup") {
-      if (ref.startsWith("setup:")) await setupOutcome(ctx, ref.slice("setup:".length), b);
     } else if (b.tool === "github_issue_comment" && ref.startsWith("cause:")) {
       // A cause comment GitHub refused keeps no claim, so the next status write files it again; an unknown one may have landed.
       if (failed) await ctx.db.tx((tx) => tx.query("update runs set cause_position = null where id = $1 and cause_position = $2", [ref.slice("cause:".length), text(b.position)]));

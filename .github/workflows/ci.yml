@@ -620,8 +620,7 @@ jobs:
           # DOCKERFILES is split on spaces, never globbed: the find step refused any path with whitespace or a leading -, and --
           # ends the options.
           set -f
-          # The computer image also installs deepsec from .deepsec's lockfile (its build context is the repository root): scanned with it.
-          GRYPE_DB_CACHE_DIR="$RUNNER_TEMP/grype-db" node "$RUNNER_TEMP/image-scan.ts" --advisory --exceptions "$RUNNER_TEMP/exceptions.yaml" --accepted "$RUNNER_TEMP/accepted.yaml" --context core/image/Dockerfile:deepsec=.deepsec -- $DOCKERFILES
+          GRYPE_DB_CACHE_DIR="$RUNNER_TEMP/grype-db" node "$RUNNER_TEMP/image-scan.ts" --advisory --exceptions "$RUNNER_TEMP/exceptions.yaml" --accepted "$RUNNER_TEMP/accepted.yaml" -- $DOCKERFILES
       - if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && steps.grype-db.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:

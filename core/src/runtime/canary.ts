@@ -13,16 +13,12 @@ import { errText } from "../kinds/index.ts";
 // becomes the fleet's incidents.
 
 /**
- * The models code review runs (OpenRouter's, whatever runs the agents), each on its engine's route and on Responses where that route
- * differs: the routes no agent box takes. The agents' own routes are proved by a real run (`box-proof.ts`).
+ * The models code review runs (OpenRouter's, whatever runs the agents), each on its engine's route: the routes no agent box takes. The
+ * agents' own routes are proved by a real run (`box-proof.ts`).
  */
 export async function configuredModels(d: { review?(): Promise<ReviewTarget[]> }): Promise<CanaryTarget[]> {
   const out: CanaryTarget[] = [];
-  for (const t of await (d.review?.() ?? Promise.resolve([])).catch(() => [])) {
-    out.push({ model: t.model, provider: "openrouter", engine: t.engine, route: t.route });
-    // Engineer self-review and CodeGenie's finding rechecks call review models over Responses whatever the engine's finder route.
-    if (t.route !== "responses") out.push({ model: t.model, provider: "openrouter", route: "responses" });
-  }
+  for (const t of await (d.review?.() ?? Promise.resolve([])).catch(() => [])) out.push({ model: t.model, provider: "openrouter", engine: t.engine, route: t.route });
   return out;
 }
 

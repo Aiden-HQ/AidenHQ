@@ -5,11 +5,10 @@
 import { createHash } from "node:crypto";
 import { authorKind, DEFAULT_RULES, parseRules, REPO_CLASSES, TIERS, type AuthorKind, type RepoClass, type Rule, type Tier } from "../recipe/tiers.ts";
 import { isMap, REPO_NAME, text } from "@aidenhq/core-sdk";
-import { COMBO_ENGINES, ENGINES, isComboEngine, MODEL, type ComboEngine } from "../recipe/engine-types.ts";
+import { ENGINE_NAMES, ENGINES, isEngine, MODEL, type Engine } from "../recipe/engine-types.ts";
 
-export type Engine = ComboEngine;
 /** The efforts each engine a combo may name takes, as the board and the tools list them. */
-export const comboEfforts = (): Record<string, readonly string[]> => Object.fromEntries(COMBO_ENGINES.map((e) => [e, ENGINES[e].efforts]));
+export const comboEfforts = (): Record<string, readonly string[]> => Object.fromEntries(ENGINE_NAMES.map((e) => [e, ENGINES[e].efforts]));
 
 /** One review run's reviewer. A mandatory combo's review gates the repo's merges. */
 export type Combo = { engine: Engine; model: string; effort: string; mandatory: boolean };
@@ -75,19 +74,19 @@ export const PRESETS = {
     skip: NONE,
     trivial: { on_open: [m("codex", DEFAULT_MODEL, "low")], on_push: [], push_rounds: 0 },
     standard: { on_open: [m("codex", DEFAULT_MODEL, "medium")], on_push: [], push_rounds: 0 },
-    sensitive: { on_open: [m("codex-native", TERRA, "medium")], on_push: [m("codex-native", TERRA, "low")], push_rounds: 1 },
+    sensitive: { on_open: [m("codex", TERRA, "medium")], on_push: [m("codex", TERRA, "low")], push_rounds: 1 },
   },
   standard: {
     skip: NONE,
-    trivial: { on_open: [m("codex-native", LUNA, "medium")], on_push: [], push_rounds: 0 },
-    standard: { on_open: [m("codex-native", TERRA, "medium")], on_push: [m("claude-code", HAIKU, "low")], push_rounds: 1 },
-    sensitive: { on_open: [m("codex-native", TERRA, "medium")], on_push: [m("claude-code", HAIKU, "low")], push_rounds: 2 },
+    trivial: { on_open: [m("codex", LUNA, "medium")], on_push: [], push_rounds: 0 },
+    standard: { on_open: [m("codex", TERRA, "medium")], on_push: [m("claude-code", HAIKU, "low")], push_rounds: 1 },
+    sensitive: { on_open: [m("codex", TERRA, "medium")], on_push: [m("claude-code", HAIKU, "low")], push_rounds: 2 },
   },
   thorough: {
     skip: NONE,
-    trivial: { on_open: [m("codex", DEFAULT_MODEL, "medium")], on_push: [m("codex-native", TERRA, "low")], push_rounds: 1 },
-    standard: { on_open: [m("codex-native", TERRA, "medium"), m("codex", DEFAULT_MODEL, "medium")], on_push: [m("codex-native", TERRA, "low")], push_rounds: 2 },
-    sensitive: { on_open: [m("codex-native", TERRA, "high"), m("claude-code", "anthropic/claude-sonnet-5.5", "high")], on_push: [m("codex-native", TERRA, "medium")], push_rounds: 3 },
+    trivial: { on_open: [m("codex", DEFAULT_MODEL, "medium")], on_push: [m("codex", TERRA, "low")], push_rounds: 1 },
+    standard: { on_open: [m("codex", TERRA, "medium"), m("codex", DEFAULT_MODEL, "medium")], on_push: [m("codex", TERRA, "low")], push_rounds: 2 },
+    sensitive: { on_open: [m("codex", TERRA, "high"), m("claude-code", "anthropic/claude-sonnet-5.5", "high")], on_push: [m("codex", TERRA, "medium")], push_rounds: 3 },
   },
 } satisfies Record<string, Record<Tier, TierCfg>>;
 export type Preset = keyof typeof PRESETS;
@@ -115,7 +114,7 @@ export function combo(raw: unknown): Combo | { error: string } {
   if (!isMap(raw)) return { error: "a combo is { engine, model, effort }" };
   const extra = Object.keys(raw).filter((k) => !["engine", "model", "effort", "mandatory"].includes(k));
   if (extra.length) return { error: `unknown field ${extra.join(", ")} (a combo is engine, model, effort and optionally mandatory)` };
-  if (!isComboEngine(raw.engine)) return { error: `engine is one of ${COMBO_ENGINES.join(", ")}` };
+  if (!isEngine(raw.engine)) return { error: `engine is one of ${ENGINE_NAMES.join(", ")}` };
   if (typeof raw.model !== "string" || !MODEL.test(raw.model)) return { error: "model is a model id such as ~deepseek/deepseek-flash-latest, or a role (role:checker)" };
   const efforts: readonly string[] = ENGINES[raw.engine].efforts;
   if (typeof raw.effort !== "string" || !efforts.includes(raw.effort)) return { error: `effort for ${raw.engine} is one of ${efforts.join(", ")}` };

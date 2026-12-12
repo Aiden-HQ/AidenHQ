@@ -40,9 +40,7 @@ export async function oneoff(input: unknown, ctx: HostApi) {
   const m = numberedRef(a.pr_url);
   if (!m || m.kind === "issue") throw new Error("pr_url is a GitHub pull request link (https://github.com/owner/repo/pull/123) or owner/repo#123");
   const repo = m.repo.toLowerCase(), number = m.number;
-  if (a.focus !== undefined && (typeof a.focus !== "string" || a.focus.length > 300)) throw new Error("focus is a short text (at most 300 characters)");
   if (a.head !== undefined && (typeof a.head !== "string" || !/^[0-9a-f]{40}$/.test(a.head))) throw new Error("head is a full commit sha");
-  const focus = typeof a.focus === "string" ? a.focus.trim() : "";
   const asked = a.combos === undefined ? undefined : combos(a.combos, "combos");
   if (asked && "error" in asked) throw new Error(asked.error);
   if (asked && !asked.length) throw new Error("combos names at least one { engine, model, effort }");
@@ -71,10 +69,10 @@ export async function oneoff(input: unknown, ctx: HostApi) {
     const list = (asked ?? (tier?.cfg.on_open.length ? tier.cfg.on_open : ADVICE)).map((c) => ({ ...c, mandatory: false }));
     const ids: string[] = [];
     for (const c of list) {
-      // The same ask (head, combo and focus) while its run is still waiting or running is that run: a second ask never pays twice.
-      const same = (await tx.query("select id from runs where repo = $1 and number = $2 and head = $3 and kind = 'oneoff' and engine = $4 and model = $5 and effort = $6 and coalesce(focus, '') = $7 and coalesce(base_ref, '') = $8 and status in ('queued', 'running') limit 1", [repo, number, pr.head, c.engine, c.model, c.effort, focus, base])).rows[0];
+      // The same ask (head and combo) while its run is still waiting or running is that run: a second ask never pays twice.
+      const same = (await tx.query("select id from runs where repo = $1 and number = $2 and head = $3 and kind = 'oneoff' and engine = $4 and model = $5 and effort = $6 and coalesce(base_ref, '') = $7 and status in ('queued', 'running') limit 1", [repo, number, pr.head, c.engine, c.model, c.effort, base])).rows[0];
       const id = same ? text(same.id) : `cr-${randomBytes(8).toString("hex")}`;
-      if (!same) await tx.query("insert into runs (id, repo, number, head, moment, kind, engine, model, effort, mandatory, status, focus, base_ref) values ($1, $2, $3, $4, 'open', 'oneoff', $5, $6, $7, false, 'queued', $8, $9)", [id, repo, number, pr.head, c.engine, c.model, c.effort, focus || null, base || null]);
+      if (!same) await tx.query("insert into runs (id, repo, number, head, moment, kind, engine, model, effort, mandatory, status, base_ref) values ($1, $2, $3, $4, 'open', 'oneoff', $5, $6, $7, false, 'queued', $8)", [id, repo, number, pr.head, c.engine, c.model, c.effort, base || null]);
       ids.push(id);
     }
     // The same ask twice from one task (a retry, a double call) is one ask, told once.
@@ -97,7 +95,7 @@ export async function oneoff(input: unknown, ctx: HostApi) {
 
 /**
  * Review runs, newest first: what each one reviewed and came to, with its findings by severity and (for a PR's run) the PR's own facts. `repo` is one repo or,
- * left out, every repo; `number` one PR, 0 the whole-repo reviews (audits), none the PRs'; `days` how far back (default all) and `limit` how many (30, at most 500).
+ * left out, every repo; `number` one PR, none every PR's; `days` how far back (default all) and `limit` how many (30, at most 500).
  */
 export async function runsOf(input: unknown, ctx: HostApi) {
   // `repo` may be one pull request's address: then it names the PR (a `number` that disagrees is refused).
@@ -110,12 +108,12 @@ export async function runsOf(input: unknown, ctx: HostApi) {
   const limit = isMap(input) && typeof input.limit === "number" && input.limit > 0 ? Math.min(500, Math.floor(input.limit)) : 30;
   if (repo && !REPO_NAME.test(repo)) throw new Error(`repo is a GitHub repository, for example ${REPO_EXAMPLE}`);
   const { rows } = await ctx.db.query(
-    `select r.id, r.repo, r.number, r.head, r.moment, r.kind, r.engine, r.model, r.effort, r.mandatory, r.status, r.posted, r.why, r.partial, r.focus, r.audit, r.created_at, r.ended_at,
+    `select r.id, r.repo, r.number, r.head, r.moment, r.kind, r.engine, r.model, r.effort, r.mandatory, r.status, r.posted, r.why, r.partial, r.created_at, r.ended_at,
        (r.review->>'cost_usd')::float8 as cost_usd, p.author, p.open as pr_open, p.merged as pr_merged, p.tier, split_part(coalesce(p.intent, ''), E'\n', 1) as title,
        (select count(*)::int from run_findings f where f.run = r.id and f.severity = 'important') as important,
        (select count(*)::int from run_findings f where f.run = r.id and f.severity <> 'important') as other
      from runs r left join prs p on p.repo = r.repo and p.number = r.number
-     where ($1 = '' or r.repo = $1) and (($2::int is null and r.number > 0) or r.number = $2) and ($3::int is null or r.created_at > now() - make_interval(days => $3)) order by r.created_at desc limit $4`,
+     where ($1 = '' or r.repo = $1) and ($2::int is null or r.number = $2) and ($3::int is null or r.created_at > now() - make_interval(days => $3)) order by r.created_at desc limit $4`,
     [repo, number ?? null, days, limit],
   );
   // The list shows a reason's head; the run's detail keeps it whole.

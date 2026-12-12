@@ -13,10 +13,10 @@ export const B = "b".repeat(40);
 export const C = "c".repeat(40);
 export const BASE = "e".repeat(40);
 export const REPO = "acme/app";
-// These tests are about the engine's behaviour, not the default preset: they pin the trivial and standard tiers to explicit reviewers (a codex opening review, a codex-native push review).
+// These tests are about the engine's behaviour, not the default preset: they pin the trivial and standard tiers to explicit reviewers (a codex opening review, a claude-code push review).
 export const STANDARD = {
   on_open: [{ engine: "codex", model: "~deepseek/deepseek-flash-latest", effort: "medium", mandatory: true }],
-  on_push: [{ engine: "codex-native", model: "~openai/gpt-terra-latest", effort: "low", mandatory: true }],
+  on_push: [{ engine: "claude-code", model: "~openai/gpt-terra-latest", effort: "low", mandatory: true }],
   push_rounds: 1,
 };
 export const TRIVIAL = { on_open: STANDARD.on_open, on_push: [], push_rounds: 0 };
@@ -75,20 +75,6 @@ export const failTwice = async (x: HostWorld, run: string, o: { summary?: string
 export const callsOf = <E extends { kind?: string }>(effects: E[]) => effects.filter((e) => e.kind !== "emit");
 // as: the module's own reply, whose shape this test world's stand-ins fix
 export const gate = async (x: HostWorld, head: string) => (await tool(x, "code_review_gate", { repo: REPO, number: 7, head })) as { ok: { verdict: string; reasons: { code: string }[]; requires_review: boolean } };
-/** The whole report: every page of it, read as an agent does. */
-export const wholeReport = async (x: HostWorld, repo: string, commit: string) => {
-  let from = 0;
-  let markdown = "";
-  for (let i = 0; i < 20; i++) {
-    // as: the module's own reply, whose shape this test world's stand-ins fix
-    const r = (await tool(x, "code_review_report", { repo, commit, from })) as { ok?: { verdict: string; markdown: string; next_from: number | null; total_chars: number }; error?: string };
-    if (!r.ok) return r;
-    markdown += r.ok.markdown;
-    if (r.ok.next_from === null) return { ok: { ...r.ok, markdown } };
-    from = r.ok.next_from;
-  }
-  throw new Error("a report of more than 20 pages");
-};
 export const finish = async (x: HostWorld, run: string, findings: unknown[]) => {
   await finishCheck(x, run, { findings });
   await postOutcome(x, run);
@@ -105,7 +91,7 @@ export const SMALL = [
  *  leaves it queued for the next one. */
 export async function startedTrivial(x: HostWorld): Promise<string> {
   for (let i = 0; i < 5; i++) {
-    const r = (await rows(x, `select id, check_id from ${T}.runs where engine = 'codex'`))[0];
+    const r = (await rows(x, `select id, check_id from ${T}.runs where engine = 'codex' and status not in ('failed', 'skipped') order by created_at desc`))[0];
     // as: the module's own reply, whose shape this test world's stand-ins fix
     if (typeof r?.check_id === "string") return r.id as string;
     await tick(x);
@@ -137,19 +123,10 @@ export const idsOf = (effects: { markers: string[] }[]) => effects.map((e) => e.
 export const ageClaim = (x: HostWorld, run: string) => x.db.owner.pool.query(`update ${T}.runs set post_claimed_at = now() - ($1::double precision * interval '1 millisecond') where id = '${run}'`, [POST_CONFIRM_MS + 60_000]);
 
 export const TWO_OPENING = { repos: [{ repo: REPO, rules: [{ tier: "standard" }], by_tier: { standard: {
-  on_open: [{ engine: "codex", model: "m/one", effort: "medium", mandatory: true }, { engine: "codex-native", model: "m/two", effort: "medium", mandatory: true }],
+  on_open: [{ engine: "codex", model: "m/one", effort: "medium", mandatory: true }, { engine: "claude-code", model: "m/two", effort: "medium", mandatory: true }],
   on_push: [], push_rounds: 0,
 } } }] };
 
-export const SETUP_FILES = { ".deepsec/deepsec.config.ts": "export default {};\n", ".deepsec/package.json": "{}\n", "src/evil.ts": "not a setup path" };
-export const deepsecRun = async (x: HostWorld, commit = A) => {
-  // as: the module's own reply, whose shape this test world's stand-ins fix
-  const out = (await tool(x, "code_review_audit", { repo: REPO, commit, options: ["sec.deepsec"], paths: ["go.mod"] }, "owner")) as { ok: { runs: { run: string }[] } };
-  // The tool only queues: the pass it asks for starts the check.
-  await checked(x, out.ok.runs[0]!.run);
-  return out.ok.runs[0]!.run;
-};
-export const setupCalls = (effects: unknown) => (Array.isArray(effects) ? effects : []).filter((e) => e.tool === "pr_setup");
 export const specOf = async (x: HostWorld, run: string) => {
   const id = (await rows(x, `select check_id from ${T}.runs where id = '${run}'`))[0]?.check_id;
   const spec = (await x.core.store.pool.query("select spec from core.sandboxes where id = $1", [id])).rows[0]?.spec;
