@@ -9,6 +9,7 @@
     "./adapter": "./src/adapter.ts",
     "./adapter-serve": "./src/adapter-serve.ts",
     "./fence": "./src/fence.ts",
+    "./official": "./src/official.ts",
     "./reviewer": "./src/reviewer.ts",
     "./manifest.schema.json": "./manifest.schema.json"
   },

@@ -69,7 +69,7 @@ agents:
       grafana?: read
       # ClickHouse Cloud queries (legacy: the clickhouse-read job capability every Engineer job carried).
       clickhouse?: read
-      # Its branches, from its computer's clones (`aidenhq publish` uploads one and calls these): pushed under code.push's rules.
+      # Its branches, from its computer's clones (`aidenhq publish` uploads one and calls these): pushed under code.publish's rules.
       # `apply`: legacy's `aidenhq apply` for the instance repository's local-module files (`aidenhq apply` calls it): the AI reviewer reads the module first.
       code?:
         - publish

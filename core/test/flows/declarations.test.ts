@@ -196,7 +196,7 @@ describe("on a world with the kit and its peer", () => {
     const clash = await h.host.publish({ ...m, manifest: { ...m.manifest, connections: { ...m.manifest.connections, peer: { ...peerConn, tools: { ...peerConn.tools, read: ["peer_read", "kit_extra"] } } } } });
     expect(clash).toEqual({ refused: "connection peer belongs to module peer" });
     // The core's own coding connection is never a module's.
-    const code = await h.host.publish({ ...m, manifest: { ...m.manifest, connections: { ...m.manifest.connections, code: { ...peerConn, tools: { read: [], write: ["push_reviewed"], destructive: [] } } } } });
+    const code = await h.host.publish({ ...m, manifest: { ...m.manifest, connections: { ...m.manifest.connections, code: { ...peerConn, tools: { read: [], write: ["publish"], destructive: [] } } } } });
     expect(code).toEqual({ refused: "connection code is the core's own" });
     // A late failure (an agent key the install owns) rolls back every row the revision had written.
     await h.q("insert into core.agents (workspace_id, key, name, model) values ($1, 'hand-made', 'Hand', 'role:default')", [h.ws]);

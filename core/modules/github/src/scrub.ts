@@ -1,4 +1,4 @@
-import { noInstanceDetails, withoutInstanceDetails } from "@aidenhq/core-sdk";
+import { noInstanceDetails, withoutInstanceDetails } from "@aidenhq/core-sdk/official";
 import { Refused } from "./client.ts";
 
 // What public text on GitHub may carry. The owner-data scrub of a public product issue, applied before one is filed: two layers, the

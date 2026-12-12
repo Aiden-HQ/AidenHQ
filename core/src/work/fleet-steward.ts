@@ -1,4 +1,4 @@
-import { LINK_MAX, type LinkedFact, type LinkedTask } from "@aidenhq/core-sdk";
+import { LINK_MAX, type LinkedFact, type LinkedTask } from "@aidenhq/core-sdk/official";
 import { z } from "zod";
 import type { Tx } from "../store/index.ts";
 import { DAY, HOUR } from "./fleet-detector.ts";

@@ -7,18 +7,14 @@ export { HostFns } from "./host-fns.ts";
 export * from "./selector.ts";
 export * from "./protocol.ts";
 export { clipText, endsSigned, expandField, fieldAt, signedFieldsIn, signedPaths, withField } from "./signature.ts";
-export { instanceDetailsIn, noInstanceDetails, withoutInstanceDetails } from "./instance-details.ts";
 export { runWorker, type LoadedModule } from "./worker.ts";
 export * from "./source.ts";
 export * from "./source-module.ts";
-export * from "./linked.ts";
 // Module code validates and describes its tools with the kernel's zod (a module bundles no npm dependency of its own).
 export { z } from "zod";
 export * from "./searchable.ts";
 export * from "./util.ts";
 export * from "./repo-ref.ts";
-export { listDriveFiles, type DriveFile } from "./drive.ts";
-export * from "./maintained-repos.ts";
 export * from "./zoned.ts";
 export * from "./retry.ts";
 export * from "./pass.ts";

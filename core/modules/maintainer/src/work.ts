@@ -2,7 +2,8 @@
 // own event (`maintainer.due`), its minute tick and its daily tick, one slice at a time, and files work only as keyed effects
 // bound to the event it runs on (with `of`, the event the work came from, so a stranger's issue keeps its authority). A read
 // that fails waits and is tried again later (doubling, never dropped); nothing it reads is the issue's words.
-import { BUILD_LABEL, DECISION_LABEL, labelIs, readMaintainedRepos, z, type HostApi } from "@aidenhq/core-sdk";
+import { z, type HostApi } from "@aidenhq/core-sdk";
+import { BUILD_LABEL, DECISION_LABEL, labelIs, readMaintainedRepos } from "@aidenhq/core-sdk/official";
 import { github } from "./github.ts";
 import { DUE, ENGINEER, issueTask, ONE_RUN, same, triage, type Effect, type Query, type Repo } from "./shared.ts";
 

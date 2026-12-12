@@ -1,4 +1,4 @@
-import type { LinkedFact, LinkedTask } from "@aidenhq/core-sdk";
+import type { LinkedFact, LinkedTask } from "@aidenhq/core-sdk/official";
 import type { FilingGate, RunLogPort } from "../sandbox/index.ts";
 import { z } from "zod";
 import { Actor, AgentId, refuse, TaskId, UserId, type AttemptRef, type Refusal, type WorkspaceId } from "../kinds/index.ts";

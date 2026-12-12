@@ -3,7 +3,8 @@
 // (a label's trust, a decision comment, a merged PR, a fix task that ended, a brief) is recorded in `pending` for the work pass
 // (`work.ts`), which the `maintainer.due` they emit runs. Each event settles once: its rows and effects commit together under
 // its position, so a re-delivered batch returns the same effects. A task's text names the repo and number, never the issue's words.
-import { BUILD_LABEL, closedIssues, DECISION_LABEL, deliverBatch, deliverEach, labelIs, readMaintainedRepos, z, type HostApi } from "@aidenhq/core-sdk";
+import { deliverBatch, deliverEach, z, type HostApi } from "@aidenhq/core-sdk";
+import { BUILD_LABEL, closedIssues, DECISION_LABEL, labelIs, readMaintainedRepos } from "@aidenhq/core-sdk/official";
 import { DUE, REJECT, same, Stored, triage, type Effect, type Query, type Repo } from "./shared.ts";
 import { backOffFailed, ItemFailed, onCallOutcome, pass, sweepAll } from "./work.ts";
 

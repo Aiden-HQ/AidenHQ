@@ -55,11 +55,6 @@ export function coreCovers(range: string, api: string = MODULE_API): boolean {
     return t.major === a.major && (t.minor < a.minor || (t.minor === a.minor && t.patch <= a.patch));
   });
 }
-/**
- * Module API 2.1: a module's event deliveries (anything but its own `.due`, ticks and call receipts) are database work only, in
- * 5 s. A module whose `core:` range still admits 2.0 keeps 2.0's delivery (30 s, any host call), in its own lane, until module API 3.
- */
-export const dbOnlyEvents = (range: string): boolean => !coreCovers(range, "2.0.0");
 /** The Board's own page names under its agent paths: an agent (teammate) key can't be one. */
 const RESERVED_AGENT_KEYS = new Set(["agents", "all", "library", "costs", "flow", "decisions", "hire", "modules", "m"]);
 
@@ -441,8 +436,6 @@ export const SettingDecl = z.strictObject({
   whole: z.boolean().optional(),
   exclusiveMin: z.boolean().optional(),
   entry: z.string().optional(),
-  // Deprecated: read by nothing.
-  editable: z.boolean().optional(),
   writers: z.array(z.string().min(1)).optional(),
   // An agent's change to it is an authority change: it goes through core.change_authority and the AI reviewer reads it.
   authority: z.boolean().optional(),
@@ -474,7 +467,7 @@ const Signin = z.strictObject({
   // `loopback_only`: the vendor's client takes only the loopback address (a Desktop client). `callback_under`, with it: one of
   // this module's settings holding the vendor's reserved domain; a board whose https host is one label under it (no port)
   // returns to the board's own callback instead.
-  route: z.strictObject({ named_host: z.boolean().optional(), also_loopback: z.boolean().optional(), https_only: z.boolean().optional(), loopback_only: z.boolean().optional(), callback_under: name.optional() }),
+  route: z.strictObject({ named_host: z.boolean().optional(), also_loopback: z.boolean().optional(), loopback_only: z.boolean().optional(), callback_under: name.optional() }),
   // The path the vendor returns to, as its client registered it (default `/<id>/callback`; Glean's is `/callback`).
   callback_path: z.string().regex(/^\/[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*$/, "a path like /callback or /<id>/callback").optional(),
   secrets: z.array(text).optional(),
@@ -678,10 +671,6 @@ const Routine = z.strictObject({
   // A slot files a run only while its pre-check finds something to do (`OnlyIf`); otherwise the slot passes with one
   // `schedule.skipped` event saying so, so a routine that has nothing to do costs no model run.
   only_if: OnlyIf.optional(),
-  // Deprecated, read by nothing: live vs scheduled wake, its run/not-run selector and legacy webhook.
-  wake: z.string().optional(),
-  when: z.record(z.string(), z.unknown()).optional(),
-  webhook: z.union([z.boolean(), z.string()]).optional(),
   // The tools its runs are held to, as a recipe's `uses` (resolved against its agent's grants): what a run of this routine
   // may call, whatever else its agent holds.
   uses: Grants.optional(),

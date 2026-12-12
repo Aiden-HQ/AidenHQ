@@ -1,7 +1,7 @@
 // Which pushes may land, from verified facts only: ported from legacy
 // `modules/github/service/src/plan.ts` (`publishPart`, `publishParts`, `shipRefusal`) for the `push`
 // action. Pure: no I/O. A refused part names legacy's rule and text; a Tier 1 part goes to the AI reviewer through
-// `code.push_reviewed`. PR opens, merges and the rest of the code host's kinds are 3b's.
+// `code.publish_reviewed`. PR opens, merges and the rest of the code host's kinds are 3b's.
 
 import { INSTANCE_WHY, taskBranchRefusal } from "./scope.ts";
 

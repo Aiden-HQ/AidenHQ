@@ -1,4 +1,5 @@
-import { readMaintainedRepos, RepoInput, repoName, z, type HostApi } from "@aidenhq/core-sdk";
+import { RepoInput, repoName, z, type HostApi } from "@aidenhq/core-sdk";
+import { readMaintainedRepos } from "@aidenhq/core-sdk/official";
 import { github } from "./github.ts";
 import { activeFix, unapprovedBuild } from "./work.ts";
 

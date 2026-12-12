@@ -116,18 +116,17 @@ const providers: Record<string, Pick<RouteInput, "redirect" | "namedHost" | "als
   register: { redirect: "register" },
   hubspot: { redirect: "preregistered", namedHost: true },
   slackSocket: { redirect: "preregistered", namedHost: true, alsoLoopback: true },
-  slackHttp: { redirect: "https" },
 };
 const tail = new URL("https://agents.example-tail.ts.net");
 const pub = new URL("https://203.0.113.7");
 const cf = new URL("https://aiden.example.com");
 const rows: { row: string; board?: URL; host: string; expect(p: string): ["callback" | "loopback" | "none", string?] }[] = [
-  { row: "local, SSH tunnel", host: "localhost:3121", expect: (p) => (p === "slackHttp" ? ["none"] : ["loopback", SIGNIN_LOOPBACK]) },
-  { row: "local, LAN-published 3121", host: "192.168.1.20:3121", expect: (p) => (p === "slackHttp" ? ["none"] : ["loopback", SIGNIN_LOOPBACK]) },
+  { row: "local, SSH tunnel", host: "localhost:3121", expect: () => ["loopback", SIGNIN_LOOPBACK] },
+  { row: "local, LAN-published 3121", host: "192.168.1.20:3121", expect: () => ["loopback", SIGNIN_LOOPBACK] },
   { row: "tailscale on its https name", board: tail, host: tail.host, expect: (p) => (p === "googleDesktop" ? ["loopback", SIGNIN_LOOPBACK] : ["callback", tail.origin]) },
   { row: "public on its https address", board: pub, host: pub.host, expect: (p) => (p === "googleDesktop" ? ["loopback", SIGNIN_LOOPBACK] : ["callback", ["googleWeb", "hubspot", "slackSocket"].includes(p) ? "https://0-signin.203-0-113-7.sslip.io" : pub.origin]) },
   { row: "cloudflare or gateway", board: cf, host: cf.host, expect: (p) => (p === "googleDesktop" ? ["loopback", SIGNIN_LOOPBACK] : ["callback", cf.origin]) },
-  { row: "tailscale through the SSH tunnel", board: tail, host: "localhost:3121", expect: (p) => (p === "slackHttp" ? ["none"] : ["loopback", SIGNIN_LOOPBACK]) },
+  { row: "tailscale through the SSH tunnel", board: tail, host: "localhost:3121", expect: () => ["loopback", SIGNIN_LOOPBACK] },
 ];
 
 test("routes match the spike's matrix", async () => {

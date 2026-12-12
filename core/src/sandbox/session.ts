@@ -81,7 +81,6 @@ const PUBLISH_SCHEMA = {
   },
   additionalProperties: false,
 };
-const PUSH_SCHEMA = { type: "object", required: ["session"], properties: { session: { type: "string" } }, additionalProperties: false };
 const BOX_PUBLISH_SCHEMA = {
   type: "object",
   required: ["repo", "branch", "head"],
@@ -92,8 +91,7 @@ const BOX_PUBLISH_SCHEMA = {
   },
   additionalProperties: false,
 };
-// `code_session` is an authority grant with no executor; `push` and `push_reviewed` pushed a coding session, which no longer
-// exists: they stay declared, and refuse, until the next major.
+// `code_session` is an authority grant with no executor.
 const CODE_TOOLS = [
   {
     tool: "code_session",
@@ -102,7 +100,6 @@ const CODE_TOOLS = [
     description: "Not a callable tool: a grant. It lets the agent's computer run modules' box ops (a design pass's sign-in) and open app sessions in its browser.",
     schema: { type: "object", properties: {}, additionalProperties: false },
   },
-  { tool: "push", access: "write", fenced: true, description: "Retired: coding sessions no longer exist, so this refuses. Publish from your computer with `aidenhq publish` (code.publish).", schema: PUSH_SCHEMA },
   {
     tool: "propose_module",
     access: "write",
@@ -125,7 +122,6 @@ const CODE_TOOLS = [
       "Change your own skills and routines: `changes` is a list of skill / skills / routine_def changes, `why` the evidence. It becomes a commit on the instance's local `library` module (a routine your own module already declares is edited in that module) that the AI reviewer reads first (with everything else the module would run that its running pin lacks), and the module is pinned at it once it lands (a change that did not take effect says so).",
     schema: LIBRARY_SCHEMA,
   },
-  { tool: "push_reviewed", access: "destructive", fenced: true, description: "Retired: coding sessions no longer exist, so this refuses. Publish from your computer with `aidenhq publish` (code.publish_reviewed).", schema: PUSH_SCHEMA },
   // An agent's own run (ADR 0024) publishes a branch its computer uploaded: `aidenhq publish` in the computer uploads it and calls these.
   {
     tool: "publish",
@@ -160,10 +156,13 @@ const COMPUTER_TOOLS = ["publish", "publish_reviewed", "apply"];
 /** `code.publish`: pushes a branch an agent's own run uploaded from its computer (ADR 0024), so only a Codex run is offered it. */
 export const fromComputer = (t: { connection: string; tool: string }): boolean => t.connection === CODE && COMPUTER_TOOLS.includes(t.tool);
 /** The code tools that work in a workspace or on branches: an agent granted one is a coding agent (an Engineer). */
-export const CODING_TOOLS: readonly string[] = ["code_session", "push", "push_reviewed", ...COMPUTER_TOOLS];
+export const CODING_TOOLS: readonly string[] = ["code_session", ...COMPUTER_TOOLS];
 
-/** Writes the `code` connection's tool rows for a workspace (idempotent). */
+/** Writes the `code` connection's tool rows for a workspace (idempotent); a tool no longer declared loses its row and grants. */
 export async function installCodeTools(tx: Tx, ws: WorkspaceId): Promise<void> {
+  const tools = CODE_TOOLS.map((t) => t.tool);
+  await tx.query("delete from core.grants where workspace_id = $1 and connection = $2 and not (tool = any($3))", [ws, CODE, tools]);
+  await tx.query("delete from core.tools where workspace_id = $1 and connection = $2 and not (tool = any($3))", [ws, CODE, tools]);
   for (const t of CODE_TOOLS) {
     await tx.query(
       `insert into core.tools (workspace_id, connection, tool, access, description, input_schema, fenced, review, sends) values ($1, $2, $3, $4, $5, $6, $7, 'ai', $8)

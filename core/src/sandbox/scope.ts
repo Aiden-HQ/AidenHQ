@@ -3,7 +3,7 @@ import { refuse, type Refusal, type TaskId, type WorkspaceId } from "../kinds/in
 import type { Tx } from "../store/index.ts";
 
 // Where an agent's work may go: the instance repo (it changes only through apply), the task's own branch namespace, and scoped
-// (security) work only where the owner said security fixes open PRs. One home for the rules `code.push`, the code host's PR
+// (security) work only where the owner said security fixes open PRs. One home for the rules `code.publish`, the code host's PR
 // writes and the publish parts all ask.
 // The install's repos: the agents orgs, the product and instance repos, the requester's platform role, and where
 // security fixes may open PRs (a Maintainer entry's `security_prs`; unset for a repo it does not list).
@@ -31,7 +31,7 @@ export const taskBranchRefusal = (branch: string, number: number | string): stri
 
 // Scoped work (legacy security-prs.ts) publishes only where the owner said security fixes open PRs, whatever the publish
 // facts say: a task created or held, itself or an ancestor, by an agent granted a loaded module's `publish_scope` holder
-// tool. The holders and the task chain are read from core tables; `code.push` and the code host's PR writes both ask it.
+// tool. The holders and the task chain are read from core tables; `code.publish` and the code host's PR writes both ask it.
 // `listed` is `scope.securityPrs(repo)`, asked before the transaction: it may be a call to a module's worker.
 /** Whether security fixes may open PRs on `repo`: its Maintainer entry's answer (`listed`), else whether it is in an agents org. The security scan's scope uses the same rule. */
 export function securityPrsOpen(repo: string, listed: boolean | undefined, agentsOrgs: string[]): boolean {

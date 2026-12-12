@@ -11,7 +11,8 @@ import { cancelForRun, type TaskWaits } from "../writes/index.ts";
 import { routeTo } from "./teams.ts";
 import { pendingStep, taskStep, type Assignee, type Filer, type PendingEvent, type PendingState, type Requester, type TaskEffect, type TaskEvent, type TaskState, type WaitOn } from "./decide.ts";
 import { requesterOf, type Purpose } from "./requester.ts";
-import { issueRefs, type OnlyIf } from "@aidenhq/core-sdk";
+import { type OnlyIf } from "@aidenhq/core-sdk";
+import { issueRefs } from "@aidenhq/core-sdk/official";
 
 export const ATTEMPT_CONTRACT = 1;
 export type WorkDeps = {

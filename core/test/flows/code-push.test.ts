@@ -8,7 +8,7 @@ import { writeDigest } from "@aidenhq/core-sdk";
 import { AttemptId, SandboxId, WorkspaceId, type TaskId } from "../../src/kinds/index.ts";
 
 import { computersOpts, githubCodeHost } from "../../src/code/index.ts";
-import { codeHostFor, codePush, gitCache, localCodeHost, openPrFacts, publishParts, stagedRef, type CodeHost, type PublishFacts } from "../../src/sandbox/index.ts";
+import { codeHostFor, codePush, gitCache, installCodeTools, localCodeHost, openPrFacts, publishParts, stagedRef, type CodeHost, type PublishFacts } from "../../src/sandbox/index.ts";
 import type { ToolResult } from "../../src/writes/index.ts";
 import { comment, createTask, grant, itemOwner, type AttemptCtx } from "../../src/work/index.ts";
 import { world, type World } from "../fixture.ts";
@@ -525,12 +525,17 @@ test("a reviewed push with a binary file is refused, and an unreviewed one lands
   expect(await tip(r, `agent/${p.number}/bin`)).toBe(head);
 }, 60_000);
 
-// The retired coding-session pushes stay declared until the next major, and refuse: nothing a session could name exists.
-test("code.push and code.push_reviewed refuse", async () => {
+// Module API 3 removed the retired coding-session pushes: their tool rows and grants go when the code tools are written.
+test("a code tool no longer declared loses its row and its grants", async () => {
   const r = await setup();
-  const p = await pusher(r);
-  await p.push({ name: "a", tool: "push", args: { session: "sbx_gone" } }, { name: "b", tool: "push_reviewed", args: { session: "sbx_gone" } });
-  expect([code(p.got.get("a")), code(p.got.get("b"))]).toEqual(["not_your_session", "not_your_session"]);
+  const a = await r.x.agent("eng");
+  await r.x.tx(async (x) => {
+    await x.tx.query("insert into core.tools (workspace_id, connection, tool, access) values ($1, 'code', 'push', 'write') on conflict do nothing", [x.ws]);
+    await grant(x, a, "code", "push");
+    await installCodeTools(x.tx, x.ws);
+  });
+  expect(await r.x.q("select tool from core.tools where connection = 'code' and tool = 'push' union all select tool from core.grants where connection = 'code' and tool = 'push'")).toEqual([]);
+  expect(await r.x.q("select tool from core.tools where connection = 'code' and tool = 'publish'")).toEqual([{ tool: "publish" }]);
 }, 60_000);
 
 // A proposal's world: the remotes and an agent whose body files the given calls on its first work item.
@@ -550,7 +555,7 @@ async function setup() {
 
 async function pusher(r: Rig, key = "eng", module?: string) {
   const a = await r.x.agent(key, false, module);
-  for (const t of ["push", "push_reviewed", "propose_module", "library_change"]) await r.x.tx((x) => grant(x, a, "code", t));
+  for (const t of ["propose_module", "library_change"]) await r.x.tx((x) => grant(x, a, "code", t));
   const got = new Map<string, ToolResult>();
   const calls: { name: string; tool: string; args: unknown }[] = [];
   // Only the pusher's own task makes the calls: a task filed for the same agent meanwhile wakes it too.
