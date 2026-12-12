@@ -351,3 +351,73 @@ test("a held upgrade-problem notice keeps only what still stands when the digest
   expect(String(report?.text)).toContain("Digest: 1 update");
   expect(String(report?.text)).toContain("issues/new?title=");
 }, 90_000);
+
+test("a held notice keeps the baseline its release recorded after a later release overwrites it", async () => {
+  let upgrade: ReturnType<typeof upgradeProblems> | undefined;
+  const g = await githubWorld({
+    upgradeReview: (x) => {
+      upgrade = upgradeProblems({ store: x.store, ws: x.ws, owner: ownerNotice(x.store, x.ws, "info"), repo: () => "Aiden-HQ/AidenHQ", now: x.now });
+      return upgrade.revalidateNotice;
+    },
+  });
+  close = g.close;
+  const w = g.h;
+  const check = upgrade!;
+  const owner: Q = async (sql, p = []) => (await g.db.owner.pool.query(sql, p)).rows;
+  await opened(owner);
+  // A local module with two connections, both connected before the release opened: a local connection's fingerprint is the tier,
+  // so the baseline is what tells one from the other.
+  await owner("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'acme', 'local', 'd', 'loaded') on conflict (workspace_id, name) do update set tier = 'local', state = 'loaded', why = null, enabled = true", [w.ws]);
+  for (const name of ["conn-a", "conn-b"]) {
+    await w.core.store.tx((tx) => append(tx, w.ws, { source: "connections", sourceId: `${name}:x`, kind: "connection.status", actor: { kind: "system" }, body: { connection: name, module: "acme", status: "connected" } }));
+  }
+  await owner("update events.log set at = now() - interval '2 hours' where source_id in ('conn-a:x', 'conn-b:x')");
+  await owner("insert into core.connections (workspace_id, name, module, transport, status) values ($1, 'conn-a', 'acme', '{}', 'needs_connect'), ($1, 'conn-b', 'acme', '{}', 'connected')", [w.ws]);
+  await check.run(RELEASE, PRODUCT);
+  expect((await w.q("select body->>'fingerprint' as f from events.log where kind = 'upgrade.problem' order by 1")).map((r) => r.f)).toEqual(["product-bug:upgrade-connection-local"]);
+  w.clock.offsetMs += 11 * MIN;
+  await check.run(RELEASE, PRODUCT);
+  await holdToday(w);
+  await w.core.notices!.pass();
+  expect((await upgradeNotices(w)).map((r) => r.state)).toEqual(["digest"]);
+  // conn-a recovers; a later release overwrites the baseline; and a different local connection that was not connected before
+  // this release breaks. The held notice no longer covers anything that stands, so the digest drops it.
+  await owner("update core.connections set status = 'connected' where workspace_id = $1 and name = 'conn-a'", [w.ws]);
+  await owner("insert into core.connections (workspace_id, name, module, transport, status) values ($1, 'conn-c', 'acme', '{}', 'needs_connect')", [w.ws]);
+  await owner("update core.upgrade_baseline set release = 'core-2026.12.10.1' where workspace_id = $1", [w.ws]);
+  nextMorning(w);
+  await w.core.notices!.pass();
+  expect((await upgradeNotices(w)).map((r) => r.state)).toEqual(["duplicate"]);
+}, 90_000);
+
+test("a rebuilt held notice keeps the release's module versions, not the ones loaded at the digest", async () => {
+  let upgrade: ReturnType<typeof upgradeProblems> | undefined;
+  const g = await githubWorld({
+    upgradeReview: (x) => {
+      upgrade = upgradeProblems({ store: x.store, ws: x.ws, owner: ownerNotice(x.store, x.ws, "info"), repo: () => "Aiden-HQ/AidenHQ", now: x.now });
+      return upgrade.revalidateNotice;
+    },
+  });
+  close = g.close;
+  const w = g.h;
+  const check = upgrade!;
+  const owner: Q = async (sql, p = []) => (await g.db.owner.pool.query(sql, p)).rows;
+  await opened(owner);
+  await owner("insert into core.modules (workspace_id, name, tier, version, digest, state) values ($1, 'github', 'official', '1.2.3', 'd', 'loaded') on conflict (workspace_id, name) do update set version = '1.2.3', state = 'loaded', why = null, enabled = true", [w.ws]);
+  await owner("insert into core.modules (workspace_id, name, tier, digest, state, why) values ($1, 'kit-live', 'official', 'd', 'refused', 'agent kit lists skill other.thing, which no loaded module has')", [w.ws]);
+  await check.run(RELEASE, PRODUCT);
+  w.clock.offsetMs += 11 * MIN;
+  await check.run(RELEASE, PRODUCT);
+  await holdToday(w);
+  await w.core.notices!.pass();
+  expect((await upgradeNotices(w)).map((r) => r.state)).toEqual(["digest"]);
+  // The module moves before the digest: the rebuilt report keeps the version the release was recorded with.
+  await owner("update core.modules set version = '9.9.9' where workspace_id = $1 and name = 'github'", [w.ws]);
+  nextMorning(w);
+  await w.core.notices!.pass();
+  const kept = (await upgradeNotices(w)).filter((r) => r.state === "digested");
+  expect(kept).toHaveLength(1);
+  const text = decodeURIComponent(String(kept[0]?.text));
+  expect(text).toContain("github@1.2.3");
+  expect(text).not.toContain("github@9.9.9");
+}, 90_000);

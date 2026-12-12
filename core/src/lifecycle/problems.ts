@@ -41,9 +41,23 @@ const NOT_A_DEFECT = new Set(["superseded", "spend_limit", "task_limit", "paused
 
 type Problem = { fingerprint: string; module: string; title: string; check: string; lines: string[] };
 /** The event's body: everything a filer needs, already public-safe. */
-type ProblemBody = { fingerprint: string; module: string; title: string; text: string; reproduction: string; log: string; release: string; product: string };
-const Body = z.object({ fingerprint: z.string(), title: z.string(), text: z.string(), reproduction: z.string(), product: z.string() });
+type ProblemBody = { fingerprint: string; module: string; title: string; text: string; reproduction: string; log: string; release: string; product: string; modules: string[]; local: number; thirdParty: number; baseline: string[] };
+// `baseline` (the release's own pre-update connections, as name digests) and the module inventory are kept from the pass that
+// recorded the problem: a later release's baseline or module versions must not be read back into this release's reports.
+const Body = z.object({
+  fingerprint: z.string(),
+  title: z.string(),
+  text: z.string(),
+  reproduction: z.string(),
+  product: z.string(),
+  baseline: z.array(z.string()).optional(),
+  modules: z.array(z.string()).optional(),
+  local: z.number().optional(),
+  thirdParty: z.number().optional(),
+});
 type NoticeBody = Pick<ProblemBody, "fingerprint" | "title" | "text" | "reproduction">;
+/** A connection's name as kept on a recorded problem: a local module's connection is never named in the event feed. */
+const nameKey = (name: string) => createHash("sha256").update(name).digest("hex");
 
 const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40);
 const fp = (...parts: string[]) => `product-bug:upgrade-${parts.map(slug).filter(Boolean).join("-")}`;
@@ -156,7 +170,7 @@ async function failedRuns(q: Q, ws: WorkspaceId, opened: Date): Promise<Problem[
 }
 
 /** What the filer posts and the owner's link carries: the problem, the release and the official modules it ran. */
-function compose(p: Problem, o: { release: string; product: string; modules: string[]; local: number; thirdParty: number }): ProblemBody {
+function compose(p: Problem, o: { release: string; product: string; modules: string[]; local: number; thirdParty: number; baseline: string[] }): ProblemBody {
   const others = [o.local ? `${o.local} local` : "", o.thirdParty ? `${o.thirdParty} third-party` : ""].filter(Boolean).join(", ");
   const text = [
     `AidenHQ's own check found this after an update to release ${o.release} (product ${o.product.slice(0, 12)}). It reports what its tables show, not a person's guess.`,
@@ -164,7 +178,7 @@ function compose(p: Problem, o: { release: string; product: string; modules: str
     `**Modules on:** ${o.modules.join(", ") || "none"}${others ? ` (plus ${others} modules, not named)` : ""}`,
   ].join("\n\n");
   const reproduction = `1. Update an install running these modules to release ${o.release}.\n2. Read ${p.check}.\n3. Expected: nothing listed. Actual: the lines below.`;
-  return { fingerprint: p.fingerprint, module: p.module, title: p.title, text, reproduction, log: p.lines.join("\n"), release: o.release, product: o.product };
+  return { fingerprint: p.fingerprint, module: p.module, title: p.title, text, reproduction, log: p.lines.join("\n"), release: o.release, product: o.product, modules: o.modules, local: o.local, thirdParty: o.thirdParty, baseline: o.baseline };
 }
 
 /** Everything the check sees now. */
@@ -205,7 +219,9 @@ export function upgradeProblems(d: ProblemDeps) {
     if (now.getTime() - opened.getTime() > DAY_MS) return tell(release, now);
     const found = await collectProblems(d.store, d.ws, { opened, now, before, declErrors: d.declErrors?.() ?? [] });
     if (found.length) {
-      const ctx = await context(release, product);
+      // The baseline and the module inventory travel with each problem: a held notice is rebuilt from what this release saw,
+      // never from a later release's baseline or the modules loaded when the digest happens to send.
+      const ctx = { ...(await context(release, product)), baseline: before.map(nameKey) };
       await d.store.tx(async (tx) => {
         for (const problem of found) {
           const scope = release;
@@ -277,16 +293,30 @@ export function upgradeProblems(d: ProblemDeps) {
     );
     return b;
   }
+  /** The baseline the release's own problems were recorded with, as name digests; `undefined` for a notice older than this. */
+  async function recordedBaseline(release: string): Promise<string[] | undefined> {
+    const row = (await q("select body from core.upgrade_problems where workspace_id = $1 and scope = $2 order by at, fingerprint limit 1", [d.ws, release]))[0];
+    const parsed = row === undefined ? undefined : Body.safeParse(row.body);
+    if (!parsed || !parsed.success) return undefined;
+    return parsed.data.baseline;
+  }
   /** What a pass reads now, without writing the baseline: the digest revalidates a held notice the same way. */
   async function inputs(release: string): Promise<{ opened: Date; before: string[] } | undefined> {
     const opened = (await q("select at from core_meta.reopened where release = $1", [release]))[0]?.at;
     if (!(opened instanceof Date)) return undefined;
+    // The baseline this release recorded with its problems is the one they were found against: another release overwriting
+    // core.upgrade_baseline must never widen it to connections that were not connected before this one.
+    const recorded = await recordedBaseline(release);
+    if (recorded) {
+      const keys = new Set(recorded);
+      const names = (await q("select name from core.connections where workspace_id = $1 order by name", [d.ws])).map((r) => String(r.name));
+      return { opened, before: names.filter((name) => keys.has(nameKey(name))) };
+    }
     const prior = await priorBaseline();
     if (prior?.release === release) return { opened, before: prior.before };
-    // A later release overwrote this release's baseline. Compare every connection now: a fingerprint the notice does not
-    // cover is still filtered out, and one it does cover that is still broken must not be lost with the old baseline.
-    const names = (await q("select name from core.connections where workspace_id = $1", [d.ws])).map((r) => String(r.name));
-    return { opened, before: names };
+    // A notice recorded before problems kept their baseline: rebuild the connections connected before its release from the
+    // status events, never every connection there is now.
+    return { opened, before: await firstConnected(opened) };
   }
   /** What the filer and the owner's link carry: the release, its product and the modules it ran. */
   async function context(release: string, product: string) {
@@ -333,12 +363,22 @@ export function upgradeProblems(d: ProblemDeps) {
     );
     const first = rows[0];
     if (!first) return undefined;
-    const ctx = await context(release, Body.parse(first.body).product);
+    const loaded = await context(release, Body.parse(first.body).product);
+    // The report keeps the environment the release was recorded with (its product commit and module versions), while its lines
+    // describe the problem now: a module added or upgraded before the digest must not be attributed to the original release.
+    const environment = (stored: z.infer<typeof Body>) => ({
+      release,
+      product: stored.product,
+      modules: stored.modules ?? loaded.modules,
+      local: stored.local ?? loaded.local,
+      thirdParty: stored.thirdParty ?? loaded.thirdParty,
+      baseline: stored.baseline ?? [],
+    });
     // The link describes the problem as it is now, not the lines it had when it was recorded.
     return noticeText(release, rows.map((r) => {
       const problem = live.get(String(r.fingerprint));
       const stored = Body.parse(r.body);
-      return problem ? compose(problem, { ...ctx, product: stored.product }) : stored;
+      return problem ? compose(problem, environment(stored)) : stored;
     }));
   }
   /** A notice recorded before the coverage subject existed: its source names the release, its links the problems. */
