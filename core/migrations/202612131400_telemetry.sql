@@ -16,5 +16,11 @@ create table core.telemetry (
   -- The updater's last consent boundary this cursor was moved past (`TelemetryHost.since`).
   host_since timestamptz,
   -- The last consent boundary of any kind: nothing before it is sent, nor measured (an outage's start, for its recovery time).
-  cut_at timestamptz
+  cut_at timestamptz,
+  -- The owner's consent change this cursor last followed (settings `telemetryConsent`'s cut).
+  consent_cut text,
+  -- When the pending gap was first seen, so every retry sends the same event.
+  gap_at timestamptz,
+  -- Closed usage days as first built, resent unchanged until acknowledged.
+  usage_pending jsonb
 );

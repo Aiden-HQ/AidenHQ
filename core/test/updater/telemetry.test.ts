@@ -11,7 +11,7 @@ import { PREVIOUS, TARGET, fakeHost, manifest, source, state } from "./world.ts"
 
 type Env = Record<string, string | undefined>;
 type Batch = { install_id: string; producer: string; release: string | null; env: Record<string, unknown>; events: ({ id: string; kind: string } & Record<string, unknown>)[] };
-type Answer = { status: number } | "hang" | "abortable";
+type Answer = { status: number; rejected?: number } | "hang" | "abortable";
 const T0 = Date.parse("2026-12-10T03:00:00.000Z");
 const iso = (ms: number) => new Date(T0 + ms).toISOString();
 
@@ -31,7 +31,8 @@ function world(o: { dir?: string; env?: Env; machine?: string; answer?: (b: Batc
     const a = (await o.answer?.(b, posts.length)) ?? { status: 200 };
     if (a === "hang") return new Promise<never>(() => {});
     if (a === "abortable") return new Promise<never>((_, reject) => init.signal?.addEventListener("abort", () => reject(new Error("aborted"))));
-    return new Response("", { status: a.status });
+    // A 200 carries the receiver's receipt; anything else, no body.
+    return a.status === 200 ? Response.json({ accepted: b.events.length - (a.rejected ?? 0), rejected: a.rejected ?? 0 }) : new Response("", { status: a.status });
   }) as unknown as typeof fetch;
   // No real host command runs: Docker answers its version, every other command succeeds with no output.
   const exec: NonNullable<Parameters<typeof wire>[0]>["exec"] = async (argv) => ({ code: 0, out: argv[0] === "docker" && argv[1] === "version" ? "27.3.1\n" : "", err: "" });
@@ -296,14 +297,32 @@ test("the server's opt-out coming and going moves the boundary the kernel reads 
 
 test("off and on again before a push reached the updater: the same value with a new change is still a boundary", async () => {
   const t = world();
-  expect((await push(t.api, true, "rev-1")).status).toBe(200);
+  expect((await push(t.api, true, "2026-12-10T01:00:00.000Z")).status).toBe(200);
   t.clock.t += 60_000;
   await settle(t.w, state("failed", { attempt: iso(30_000), at: iso(30_000) }));
   expect(t.journal().events).toHaveLength(1);
   t.clock.t += 60_000;
-  // The owner turned it off (rev-2) and on (rev-3) before the kernel pushed: only `on` arrives, with the newer change.
-  expect((await push(t.api, true, "rev-3")).status).toBe(200);
-  expect(t.journal()).toMatchObject({ events: [], cut: "rev-3", consent: true });
+  // The owner turned it off (02:00) and on (03:00) before the kernel pushed: only `on` arrives, with the newer change.
+  expect((await push(t.api, true, "2026-12-10T03:00:00.000Z")).status).toBe(200);
+  expect(t.journal()).toMatchObject({ events: [], cut: "2026-12-10T03:00:00.000Z", consent: true });
   await settle(t.w, state("failed", { attempt: iso(30_000), at: iso(30_000) }));
   expect(t.journal().events).toEqual([]);
+});
+
+test("the receiver's receipt decides: refused events are lost and said in a gap, an older word never turns it back on", async () => {
+  const t = world({ answer: (_b, n) => (n === 1 ? { status: 200, rejected: 1 } : { status: 200 }) });
+  await settle(t.w, state("failed", { attempt: iso(1), at: iso(1) }));
+  await t.w.telemetry.drain();
+  expect(t.journal()).toMatchObject({ events: [], lost: 1, last: { ok: false } });
+  await t.w.telemetry.drain();
+  expect(t.posts[1]!.events).toEqual([expect.objectContaining({ kind: "telemetry.gap", lost: 1 })]);
+  // The owner's off at 10:00; a restored database's kernel later pushes its older on (09:00): it stays off.
+  expect((await push(t.api, false, "2026-12-10T10:00:00.000Z")).status).toBe(200);
+  expect((await push(t.api, true, "2026-12-10T09:00:00.000Z")).status).toBe(200);
+  expect(t.w.api.telemetry?.host()).toMatchObject({ off: true, off_reason: "setting" });
+  // A database restored to before any telemetry change pushes the default with no word at all: it stays off too.
+  expect((await push(t.api, true)).status).toBe(200);
+  expect(t.w.api.telemetry?.host()).toMatchObject({ off: true, off_reason: "setting" });
+  expect((await push(t.api, true, "2026-12-10T11:00:00.000Z")).status).toBe(200);
+  expect(t.w.api.telemetry?.host()).toMatchObject({ off: false });
 });

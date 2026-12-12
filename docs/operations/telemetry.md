@@ -15,8 +15,11 @@ producer (the updater or the kernel).
   with one acknowledged cursor (`core.telemetry`) and adds `usage.daily` for each closed UTC day. It sends only while the
   updater's `telemetry` says on and the `telemetry` setting is not `off`; an install with no updater sends nothing.
 - **Off**: the setting (Settings › Privacy), or `DO_NOT_TRACK=1` / `AIDENHQ_TELEMETRY=off` on the server. An environment opt-out
-  seen by any updater process is recorded in `telemetry.json` and stays until `AIDENHQ_TELEMETRY=on`. Off drops what is waiting
-  and moves both cursors past it, so nothing from an off period is sent later.
+  seen by any updater process (the `update` command records it before its unit starts) is recorded in `telemetry.json` and stays
+  until `AIDENHQ_TELEMETRY=on`. The setting's value is the owner's latest saved word, whatever became of its host apply (a failed
+  apply never rolls it back), pushed with when it was said: the updater takes only a newer word, so a restored database never
+  turns it back on. Off drops what is waiting and moves both cursors past it, so nothing from an off period is sent later.
+- Each answer's receipt (`{accepted, rejected}`) decides: refused events are counted lost and said in the next gap, never resent.
 - Names: an official module's or connection's shipped name only (underscores sent as `-`); a local, third-party or owner-added
   one is `custom` or `local`. The owner email is sent only when the `owner_email` setting is exactly at polygon.technology.
 - Settings › Privacy shows the kernel's next batch exactly as it would go ("What we send"); the updater's outcomes are not in it.

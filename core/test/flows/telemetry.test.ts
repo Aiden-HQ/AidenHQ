@@ -1,13 +1,11 @@
 import { expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { append, prune } from "../../src/events/index.ts";
-import { WorkspaceId } from "../../src/kinds/index.ts";
 import { Batch, type TelemetryEvent } from "../../src/kinds/telemetry.ts";
 import { startTelemetry } from "../../src/lifecycle/index.ts";
 import { reportStatus } from "../../src/modhost/index.ts";
 import { world, type World } from "../fixture.ts";
 import { sharedWorld } from "../shared-world.ts";
-import { until } from "../until.ts";
 
 // Product telemetry's kernel half through its entry: connection transitions and upgrade problems paged from the real event log,
 // the daily usage count, the opt-outs and the cursor, against a capturing receiver. Synthetic data.
@@ -31,25 +29,26 @@ function receiver(answers: Answer[] = []) {
     const body = String(init?.body);
     bodies.push(body);
     if (a === "hang") return new Promise(() => undefined);
-    if (a === 200) got.push(Batch.parse(JSON.parse(body)));
-    return new Response("{}", { status: a });
+    if (a !== 200) return new Response("{}", { status: a });
+    const b = Batch.parse(JSON.parse(body));
+    got.push(b);
+    return Response.json({ accepted: b.events.length, rejected: 0 });
   }) as typeof globalThis.fetch;
   return { got, bodies, fetch, events: () => got.flatMap((b) => b.events) };
 }
 
-function exporter(w: World, o: { settings?: Record<string, unknown>; host?: { off?: boolean; off_reason?: "env" | "setting" | null; install_id?: string } | null; answers?: Answer[]; onSend?: () => void } = {}) {
+function exporter(w: World, o: { settings?: Record<string, unknown>; host?: { off?: boolean; off_reason?: "env" | "setting" | null; install_id?: string } | null; answers?: Answer[]; onSend?: () => Promise<void> | void } = {}) {
   const settings: Record<string, unknown> = { ...o.settings };
-  const listeners = new Set<(ws: WorkspaceId, keys: string[]) => void>();
   const r = receiver(o.answers);
   let host: { install_id: string; off: boolean; off_reason: "env" | "setting" | null; since: string | null; env: typeof ENV } | null = o.host === null ? null : { install_id: o.host?.install_id ?? INSTALL, off: o.host?.off ?? false, off_reason: o.host?.off_reason ?? null, since: null, env: ENV };
   const clock = { at: T0 };
   const t = startTelemetry({
     store: w.core.store,
     ws: w.ws,
-    view: { get: (_ws, k) => settings[k], onChange: (fn) => (listeners.add(fn), () => listeners.delete(fn)) },
+    view: { get: (_ws, k) => settings[k] },
     host: async () => host,
     release: RELEASE,
-    fetch: ((u: string | URL | Request, i?: RequestInit) => (o.onSend?.(), r.fetch(u, i))) as typeof fetch,
+    fetch: (async (u: string | URL | Request, i?: RequestInit) => (await o.onSend?.(), r.fetch(u, i))) as typeof fetch,
     now: () => clock.at,
     random: () => 0,
   });
@@ -62,13 +61,11 @@ function exporter(w: World, o: { settings?: Record<string, unknown>; host?: { of
       clock.at += 2 * 3_600_000;
       await t.run();
     },
-    set: async (k: string, v: unknown) => {
-      const gen = async () => Number((await w.q("select gen from core.telemetry where workspace_id = $1", [w.ws]))[0]?.gen ?? -1);
-      const before = await gen();
-      settings[k] = v;
-      for (const l of listeners) l(w.ws, [k]);
-      // The boundary is written beside the change: wait for it.
-      await until("the consent boundary", async () => (await gen()) > before || undefined);
+    /** The owner's own save, through the settings revisions (consent is read from them). */
+    save: async (k: string, v: unknown) => {
+      const rev = Number((await w.q("select rev from core.subject_revs where workspace_id = $1 and subject_key = $2", [w.ws, `setting:${k}`]))[0]?.rev ?? 0);
+      const r = await w.core.settings.ownerSave(w.ws, w.ownerId, [{ subject: { kind: "setting", key: k }, value: v, base: rev }], "board");
+      if ("kind" in r) throw new Error(`the save was refused: ${r.why}`);
     },
     host: (h: typeof host) => (host = h),
   };
@@ -168,10 +165,15 @@ test("off stops and forgets: nothing from the off period is sent once it is on a
   const x = exporter(w);
   await x.pass();
   const sent = x.r.got.length;
-  await x.set("telemetry", "off");
+  await x.save("telemetry", "off");
   await report(w, "linear", "problem", { outage: true });
   await x.pass();
-  await x.set("telemetry", "on");
+  await x.save("telemetry", "on");
+  await x.pass();
+  // Off and on again with no pass between: what happened meanwhile is skipped all the same.
+  await x.save("telemetry", "off");
+  await report(w, "linear", "connected");
+  await x.save("telemetry", "on");
   await x.pass();
   expect(kinds(x.r.events(), "connection.transition")).toHaveLength(0);
   expect(x.r.got.length).toBe(sent);
@@ -248,13 +250,15 @@ test("turned off while a page is out: its next request never goes; an opt-out on
   await moduleRow(w, "hubspot", "official");
   await connection(w, "hubspot", "hubspot");
   let x: ReturnType<typeof exporter> | undefined;
-  x = exporter(w, { onSend: () => void (x && x.r.bodies.length === 0 && x.host({ install_id: INSTALL, off: true, off_reason: "env", since: null, env: ENV })) });
-  // More than one request's worth (500 events a batch): the server turns telemetry off while the first is out.
+  x = exporter(w, { onSend: async () => { if (x && x.r.bodies.length === 0) await x.save("telemetry", "off"); } });
+  // More than one request's worth (500 events a batch): the owner turns telemetry off while the first is out.
   await w.core.store.tx(async (tx) => {
     for (let i = 0; i < 600; i++) await append(tx, w.ws, { source: "connections", sourceId: `hubspot:${i}`, kind: "connection.status", actor: { kind: "system" }, body: { connection: "hubspot", module: "hubspot", status: i % 2 ? "connected" : "problem", from: i % 2 ? "problem" : "connected", reason: null, scope: "connection" } });
   });
   await x.pass();
   expect(x.r.bodies).toHaveLength(1);
+  await x.save("telemetry", "on");
+  await x.pass();
   // The server was off (DO_NOT_TRACK) and on again between two passes: the updater says since when. The change before it is
   // skipped, the one after it is sent, and the outage that began before it gets no recovery time.
   await report(w, "hubspot", "problem", { outage: true });
@@ -270,4 +274,16 @@ test("turned off while a page is out: its next request never goes; an opt-out on
   expect(sent.map((e) => e.kind === "connection.transition" && [e.from, e.to, e.down_s])).toEqual([["problem", "connected", null]]);
   // The page showed exactly that next batch.
   expect(preview.preview?.events.map((e) => e.id)).toEqual(x.r.events().slice(before).map((e) => e.id));
+});
+
+test("off and on again before the first pass: nothing logged before the owner's word is sent", async () => {
+  const w = await fresh();
+  await moduleRow(w, "lightdash", "official");
+  await connection(w, "lightdash", "lightdash");
+  const x = exporter(w);
+  await x.save("telemetry", "off");
+  await report(w, "lightdash", "problem", { outage: true });
+  await x.save("telemetry", "on");
+  await x.pass();
+  expect(kinds(x.r.events(), "connection.transition")).toHaveLength(0);
 });

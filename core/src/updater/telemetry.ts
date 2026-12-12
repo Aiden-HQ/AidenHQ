@@ -358,6 +358,8 @@ export function productTelemetry(d: TelemetryDeps) {
       const id = ensure(j);
       // A consent flip while the batch was out: everything goes, nothing is put back.
       if (gate(id, j).off) return save(jPath, (goOff(j), j));
+      // A new id (a clone) or a boundary since the snapshot: this answer belongs to a queue that no longer exists.
+      if (id.install_id !== snap.id.install_id || j.boundary !== snap.boundary) return;
       const at = iso();
       for (const { events, r } of results) {
         const gap = events.find((e) => e.kind === "telemetry.gap");
@@ -375,9 +377,11 @@ export function productTelemetry(d: TelemetryDeps) {
             // A remainder lost since the snapshot is a new gap: the receiver keeps one row per id, so reusing it would overwrite this one.
             j.gap = j.lost > 0 ? { at } : null;
           }
+          // Events the receiver refused are lost (the next gap says so), never resent.
+          lose(j, r.rejected);
           j.failures = 0;
           j.next_at = null;
-          j.last = { at, ok: true };
+          j.last = { at, ok: r.rejected === 0 };
           continue;
         }
         j.last = { at, ok: false };
@@ -420,6 +424,10 @@ export function productTelemetry(d: TelemetryDeps) {
     consent: (on: boolean, cut?: string) =>
       locked(() => {
         const j = readJournal();
+        // Only newer intent counts: a push carrying an older word, or none (a restored database, a kernel behind), never changes
+        // a word recorded here. A recorded cut that can't be read as a time is no word.
+        const held = j.cut !== null && !Number.isNaN(Date.parse(j.cut));
+        if (held && (cut === undefined || !(Date.parse(cut) > Date.parse(j.cut ?? "")))) return;
         // The owner turned it off and on again before this push reached here: the value is the same, the boundary is not.
         const moved = cut !== undefined && cut !== j.cut;
         if (j.consent === on && !moved) return;

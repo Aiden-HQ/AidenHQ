@@ -244,8 +244,10 @@ export function validEvents(events: unknown[]): { events: TelemetryEvent[]; inva
   return { events: out, invalid: events.length - out.length };
 }
 
-/** ok; or not, and whether a later try may land (a rate limit, a server error, no answer). */
-type SendResult = { ok: true } | { ok: false; retry: boolean; status: number | null };
+/** Taken, with how many of its events the receiver refused (counted lost by the producer, never retried); or not, and whether a
+ *  later try may land (a rate limit, a server error, no answer). A 204 is the receiver dropping this install on purpose: taken. */
+type SendResult = { ok: true; rejected: number } | { ok: false; retry: boolean; status: number | null };
+const Receipt = z.object({ accepted: z.number().int().min(0), rejected: z.number().int().min(0) });
 
 /** One batch POSTed: never throws, never follows a redirect, gives up after `timeoutMs`. Any other 4xx is permanent. */
 export async function send(b: Batch, o: { fetch: typeof fetch; url?: string; timeoutMs?: number }): Promise<SendResult> {
@@ -257,9 +259,19 @@ export async function send(b: Batch, o: { fetch: typeof fetch; url?: string; tim
   }
   try {
     const r = await o.fetch(o.url ?? TELEMETRY_URL, { method: "POST", headers: { "content-type": "application/json" }, body, redirect: "error", signal: AbortSignal.timeout(o.timeoutMs ?? 15_000) });
-    // The answer is read whole so the connection is released; its text is never used.
-    await r.arrayBuffer().catch(() => undefined);
-    if (r.status >= 200 && r.status < 300) return { ok: true };
+    const text = await r.text().catch(() => "");
+    if (r.status === 204) return { ok: true, rejected: 0 };
+    if (r.status >= 200 && r.status < 300) {
+      // An answer that can't be read as a receipt is not proof the events were stored: tried again, and ids dedupe.
+      const receipt = (() => {
+        try {
+          return Receipt.safeParse(JSON.parse(text));
+        } catch {
+          return undefined;
+        }
+      })();
+      return receipt?.success ? { ok: true, rejected: Math.min(receipt.data.rejected, b.events.length) } : { ok: false, retry: true, status: r.status };
+    }
     return { ok: false, retry: r.status === 429 || r.status >= 500, status: r.status };
   } catch {
     return { ok: false, retry: true, status: null };

@@ -20,7 +20,7 @@ const SHA = h("9");
 const DIR = "/var/lib/aidenhq/updater";
 
 // The kernel's client talking to the real updater API handler in-process (the socket carries the same HTTP).
-function pair(o: { applied?: Config[]; available?: Available | null; updateStarted?: string[]; running?: string; phase?: "good" | "failed"; settled?: boolean; failed?: { last: "pulled" | "prepared"; attempt?: string; at?: string }; retries?: Record<string, { attempts: number; at: string; after: string }> } = {}) {
+function pair(o: { fail?: (c: Config) => boolean; applied?: Config[]; available?: Available | null; updateStarted?: string[]; running?: string; phase?: "good" | "failed"; settled?: boolean; failed?: { last: "pulled" | "prepared"; attempt?: string; at?: string }; retries?: Record<string, { attempts: number; at: string; after: string }> } = {}) {
   const fs = memFs([]);
   const at = o.failed?.attempt ?? "2026-12-06T00:00:00.000Z";
   const current = o.failed
@@ -46,7 +46,7 @@ function pair(o: { applied?: Config[]; available?: Available | null; updateStart
     upgrade: async (m) => (o.updateStarted?.push(m.release), state("good", { to: m, from: PREVIOUS, settled: true })),
     check: async () => avail,
     available: () => avail,
-    config: async (c) => (o.applied?.push(c), { revision: c.revision, state: "applied" }),
+    config: async (c) => (o.applied?.push(c), o.fail?.(c) ? { revision: c.revision, state: "failed", detail: "the route did not verify" } : { revision: c.revision, state: "applied" }),
     disk: async () => ({ free: 100e9, reserve: 15e9 }),
     moduleServices: async () => [],
     restart: async () => undefined,
@@ -98,6 +98,19 @@ test("telemetry is pushed only to an updater that lists the capability", async (
     await w.close();
     w = undefined;
   }
+}, 30_000);
+
+test("a failed apply never undoes the owner's telemetry opt-out: its rollback still says off", async () => {
+  const applied: Config[] = [];
+  // The first push of the save fails on the server (its route), so the kernel rolls the revision back.
+  let failed = false;
+  const p = pair({ applied, fail: () => !failed && (failed = true) });
+  w = await settingsWorld({ updater: withCaps(p.client, ["telemetry"]) });
+  const r = await w.s.ownerSave(w.ws, w.ownerId, [{ subject: { kind: "setting", key: "telemetry" }, value: "off", base: await w.rev("setting:telemetry") }, { subject: { kind: "setting", key: "timezone" }, value: "Asia/Dubai", base: await w.rev("setting:timezone") }], "board");
+  expect("kind" in r ? r.why : "saved").toBe("saved");
+  await until("the rollback is pushed", async () => applied.length >= 2 || undefined);
+  expect(applied.map((c) => c.telemetry)).toEqual(applied.map(() => false));
+  expect(await w.value("telemetry")).toBe("off");
 }, 30_000);
 
 test("with the capability listed, the default pushes telemetry on", async () => {
