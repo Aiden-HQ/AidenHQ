@@ -361,9 +361,9 @@ jobs:
       - id: tiers
         run: |
           BASE=$(bash .github/ci/base.sh); export BASE
-          tier() { node .github/ci/select.ts tier "$1"; }
-          sandbox=$(tier sandbox) image=$(tier image) restart=$(tier restart) helm=$(tier helm)
-          if [ "$GITHUB_EVENT_NAME" = pull_request ] || [[ "$GITHUB_REF" == refs/heads/merge-train/* ]]; then sandbox=no; fi
+          tier() { local r; r=$(node .github/ci/select.ts tier "$1") && case "$r" in yes|no) echo "$r" ;; *) return 1 ;; esac; }
+          sandbox=$(tier sandbox); image=$(tier image); restart=$(tier restart); helm=$(tier helm)
+          if [ -z "$NIGHTLY" ] && { [ "$GITHUB_EVENT_NAME" = pull_request ] || [[ "$GITHUB_REF" == refs/heads/merge-train/* ]]; }; then sandbox=no; fi
           core=$(jq -cn --arg r "$restart" --arg b "${NIGHTLY:+yes}" '[if $r == "yes" then "restart" else empty end, if $b == "yes" then "bench" else empty end]')
           echo "Tiers: sandbox=$sandbox image=$image helm=$helm core=$core"
           { echo "sandbox=$sandbox"; echo "image=$image"; echo "helm=$helm"; echo "core-tiers=$core"; } >> "$GITHUB_OUTPUT"
