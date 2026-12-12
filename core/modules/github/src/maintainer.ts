@@ -123,8 +123,9 @@ export async function labelEvents(gh: GitHub, r: MaintainedRepo, number: number,
   // The owner approved the issue as it read then: a later title or body edit withdraws `agent-build` until it is relabelled.
   const build = events.filter((e) => e.label === BUILD_LABEL).at(-1);
   if (build?.action === "labeled" && build.trusted) {
-    const edited = await lastEdited(gh, r, number);
-    if (edited && Date.parse(edited) > Date.parse(build.created_at)) Object.assign(build, { trusted: false, stale: true });
+    // A pull request's text edits are not read here (its edit time is an issue's), so its approval can't be checked: never trusted.
+    const edited = (await isPr()) ? undefined : await lastEdited(gh, r, number);
+    if (edited === undefined || (edited && Date.parse(edited) > Date.parse(build.created_at))) Object.assign(build, { trusted: false, ...(edited ? { stale: true } : {}) });
   }
   return events;
 }
@@ -220,8 +221,6 @@ export const maintainerReads: Record<string, Read> = {
         return { repo: r.repo, number: a.number, pull_request, events: await labelEvents(gh, r, a.number, { ...(a.label ? { only: a.label } : {}), isPr: async () => pull_request }) };
       } catch (err) {
         if (err instanceof Unreadable) return { repo: r.repo, number: a.number, pull_request, events: [], unreadable: err.message };
-        // A pull request's label history is no issue's (its edit time is read as an issue's and isn't there): the classification is the answer.
-        if (pull_request) return { repo: r.repo, number: a.number, pull_request, events: [] };
         throw err;
       }
     },
