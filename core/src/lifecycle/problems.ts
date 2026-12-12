@@ -35,12 +35,6 @@ const NOTICE_MAX = 3_800;
 // Refusals that are the owner's settings or the run being replaced, not a defect.
 // A run refused because its authority changed under it (a setting, a freeze) is the kernel working as meant, not a defect.
 const NOT_A_DEFECT = new Set(["superseded", "spend_limit", "task_limit", "paused", "stale_authority"]);
-/** The cutover report's rows that are a problem: what legacy had that the new core did not carry as legacy ran it. */
-const CUTOVER_KINDS = ["module", "setting", "grant", "schedule", "module-store", "module-table", "module-work", "local_module"];
-// Rows the import lists by design (the host carries its own settings; a retired agent or a module left off keeps no grants;
-// legacy grants beyond the new manifests are not widened).
-const BY_DESIGN = [/^retired: /, /^carried into push_decide/, /^a host setting/, /^no agent of this key/, /^its module is not loaded/, /^the new manifests don't give this agent/, /^no module of this name in the new core: not enabled/];
-const UNKNOWN_TOOL = /^the new manifests have no such tool/;
 
 type Problem = { fingerprint: string; module: string; title: string; check: string; lines: string[] };
 /** The event's body: everything a filer needs, already public-safe. */
@@ -52,15 +46,6 @@ const cut = (s: string) => (s.length > LINE_MAX ? `${s.slice(0, LINE_MAX - 1)}â€
 type Tier = "official" | "local" | "third-party";
 const Tiers = z.enum(["official", "local", "third-party"]);
 
-/**
- * The import report's reason as a class: its own words can echo what legacy held (a value, a profile line, a key), so only
- * the kind of reason leaves the install, never the text.
- */
-function reasonOf(why: string): string {
-  if (/no module declares|no module of this name|no schedule of this key|no such tool/.test(why)) return "the new core has nothing of this name";
-  if (/not carried|dropped|not imported|stopped/.test(why)) return "not carried";
-  return "refused by the new core's check of it";
-}
 /** An official module's own load error with any quoted text taken out (a setting's value can sit in quotes). */
 const loadError = (why: string) => cut(why.replace(/"[^"]*"|`[^`]*`|'[^']*'/g, "â€¦"));
 
@@ -76,7 +61,6 @@ function group(items: { key: string; module: string; title: string; check: strin
 }
 
 type Q = (sql: string, params: unknown[]) => Promise<Record<string, unknown>[]>;
-type Decl = (key: string) => string | undefined;
 
 /**
  * Enabled official modules refused at load: their code is the product's, so the error is filed. An official name a local or
@@ -103,48 +87,6 @@ function settingErrors(errors: DeclError[], tiers: Map<string, Tier>): Problem[]
     ...official.map((e) => ({ key: fp("settings", e.module), module: e.module, title: `Upgrade: the ${e.module} module's settings are left out`, check: "the settings catalog the loaded modules' declarations build", line: loadError(scrub(e)) })),
     ...(others.size ? [{ key: fp("settings", "local"), module: "kernel", title: "Upgrade: a local module's settings are left out", check: "the settings catalog the loaded modules' declarations build", line: `${others.size} local or third-party ${others.size === 1 ? "module declares" : "modules declare"} settings the catalog leaves out` }] : []),
   ]);
-}
-
-/** The cutover's import report, on the release the cutover opened: what legacy had that was not carried as legacy ran it. */
-async function cutoverRows(q: Q, ws: WorkspaceId, c: { decl: Decl; tiers: Map<string, Tier>; agents: Map<string, string>; connections: Map<string, string> }): Promise<Problem[]> {
-  const { decl, tiers, agents, connections } = c;
-  const rows = await q("select kind, ref, why from cutover.report where workspace_id = $1 and kind = any($2) order by kind, ref", [ws, CUTOVER_KINDS]);
-  const official = (m: string | undefined) => (m && tiers.get(m) === "official" ? m : undefined);
-  const items = [];
-  for (const r of rows) {
-    const kind = String(r.kind);
-    const ref = String(r.ref);
-    const why = String(r.why);
-    if (BY_DESIGN.some((re) => re.test(why))) continue;
-    const check = "the cutover's import report (cutover.report) on the release the cutover opened";
-    if (kind === "setting") {
-      // A declared setting names its module; a key no module declares is the install's own word and is not told.
-      const m = official(decl(ref));
-      items.push({ key: fp("setting", m ?? "undeclared"), module: m ?? "kernel", title: `Upgrade: legacy settings${m ? ` of ${m}` : ""} not carried by the cutover`, check, line: m ? `${ref}: ${reasonOf(why)}` : "legacy settings no module of the new core declares were not carried" });
-    } else if (kind === "grant") {
-      // `agent:connection` (a refused save) or `agent:connection.tool`: named only when the agent and the connection are official.
-      const [agent = "", target = ""] = ref.split(":");
-      const m = official(agents.get(agent));
-      const named = m && official(connections.get(target.split(".")[0] ?? ""));
-      // A legacy tool with no name in the new core: a retired connection (legacy's task bridge) is by design; a connection the
-      // core still has is a rename the import missed.
-      if (UNKNOWN_TOOL.test(why) && !official(connections.get(target.split(".")[0] ?? ""))) continue;
-      items.push({ key: fp("grant", m ?? "local"), module: m ?? "kernel", title: `Upgrade: legacy grants${m ? ` of ${m}` : ""} not carried by the cutover`, check, line: named ? `${cut(ref)}: ${reasonOf(why)}` : m ? `${agent}: a grant on a connection of another tier was not carried` : "an agent of a local module lost a grant" });
-    } else if (kind === "schedule") {
-      const m = official(ref.split(".")[0]) ?? official([...tiers.keys()].find((x) => ref.startsWith(`${x}.`)));
-      items.push({ key: fp("schedule", m ?? "legacy"), module: m ?? "kernel", title: `Upgrade: legacy routines${m ? ` of ${m}` : ""} not carried by the cutover`, check, line: m ? `${ref}: ${reasonOf(why)}` : "a legacy routine with no module-qualified key was not carried" });
-    } else if (kind === "module") {
-      const m = official(ref);
-      items.push({ key: fp("module-carry", m ?? "other"), module: m ?? "kernel", title: `Upgrade: a legacy module${m ? ` (${m})` : ""} was not carried as legacy ran it`, check, line: m ? reasonOf(why) : "a module legacy ran has no counterpart in the new core" });
-    } else if (kind === "local_module") {
-      items.push({ key: fp("local-module-port"), module: "kernel", title: "Upgrade: a local module could not be ported by the cutover", check, line: "a local module the cutover could not port" });
-    } else {
-      // module-store, module-table, module-work: the module's own legacy import stopped short.
-      const m = official(ref.match(/^(?:data\/modules\/)?([a-z][a-z0-9-]*)[./:]/)?.[1]);
-      items.push({ key: fp("import", m ?? "local"), module: m ?? "kernel", title: `Upgrade: ${m ? `the ${m} module's` : "a module's"} legacy data was not fully imported`, check, line: m ? `${kind}: ${reasonOf(why)}` : `${kind}: a local module's legacy data` });
-    }
-  }
-  return group(items);
 }
 
 /** A connection connected when the last release last looked (`before`, the baseline) and not connected now. */
@@ -219,17 +161,14 @@ function compose(p: Problem, o: { release: string; product: string; modules: str
   return { fingerprint: p.fingerprint, module: p.module, title: p.title, text, reproduction, log: p.lines.join("\n"), release: o.release, product: o.product };
 }
 
-/** Everything the check sees now. `cutover`: the running release is the one the cutover opened (its report is read). */
-async function collectProblems(store: Store, ws: WorkspaceId, o: { opened: Date; now: Date; cutover: boolean; decl: Decl; before: string[]; declErrors: DeclError[] }): Promise<{ scope: "release" | "cutover"; problem: Problem }[]> {
+/** Everything the check sees now. */
+async function collectProblems(store: Store, ws: WorkspaceId, o: { opened: Date; now: Date; before: string[]; declErrors: DeclError[] }): Promise<Problem[]> {
   const q: Q = async (sql, params) => (await store.pool.query(sql, params)).rows;
   const tiers = new Map((await q("select name, tier from core.modules where workspace_id = $1", [ws])).map((r) => [String(r.name), Tiers.parse(r.tier)]));
-  const agents = new Map((await q("select key, module from core.agents where workspace_id = $1 and module is not null", [ws])).map((r) => [String(r.key), String(r.module)]));
-  const connections = new Map((await q("select name, module from core.connections where workspace_id = $1", [ws])).map((r) => [String(r.name), String(r.module)]));
   // A connection is judged once the release has run half an hour: one still starting (an adapter being placed) is not broken.
   const settled = o.now.getTime() - o.opened.getTime() >= SETTLE_MS;
   const live = [...(await refusedModules(q, ws)), ...settingErrors(o.declErrors, tiers), ...(settled ? await brokenConnections(q, ws, o.before) : []), ...(await stuckSchedules(q, ws, o.now)), ...(await failedRuns(q, ws, o.opened))];
-  const cut = o.cutover ? await cutoverRows(q, ws, { decl: o.decl, tiers, agents, connections }) : [];
-  return [...live.map((problem) => ({ scope: "release" as const, problem })), ...cut.map((problem) => ({ scope: "cutover" as const, problem }))];
+  return live;
 }
 
 /** A prefilled new-issue link for one problem, short enough to sit in a notice; it ends with the fingerprint the filer dedupes on. */
@@ -242,7 +181,7 @@ function issueLink(repo: string, b: Pick<ProblemBody, "fingerprint" | "title" | 
 }
 
 type DeclError = { module: string; why: string; others?: string[] };
-type ProblemDeps = { store: Store; ws: WorkspaceId; owner: OwnerNotice; decl: Decl; repo(): string; now(): Date; /** Module settings the catalog left out (settings `catalogErrors`). */ declErrors?(): DeclError[] };
+type ProblemDeps = { store: Store; ws: WorkspaceId; owner: OwnerNotice; repo(): string; now(): Date; /** Module settings the catalog left out (settings `catalogErrors`). */ declErrors?(): DeclError[] };
 
 /**
  * The check, run from the update loop while a release is healthy. Single-flight; any error is logged and the next tick tries
@@ -258,10 +197,7 @@ export function upgradeProblems(d: ProblemDeps) {
     const before = await baseline(release, opened);
     // After the first day nothing new is looked for; a problem found at its end is still told.
     if (now.getTime() - opened.getTime() > DAY_MS) return tell(release, now);
-    // The cutover's report is read on the release it opened (the first one this database reopened), never again.
-    const first = (await q("select release from core_meta.reopened order by at limit 1", []))[0]?.release;
-    const cutover = first === release && (await q("select 1 from cutover.report where workspace_id = $1 limit 1", [d.ws])).length > 0;
-    const found = await collectProblems(d.store, d.ws, { opened, now, cutover, decl: d.decl, before, declErrors: d.declErrors?.() ?? [] });
+    const found = await collectProblems(d.store, d.ws, { opened, now, before, declErrors: d.declErrors?.() ?? [] });
     if (found.length) {
       const mods = await q("select name, tier, version from core.modules where workspace_id = $1 and enabled and state = 'loaded' order by name", [d.ws]);
       const ctx = {
@@ -272,13 +208,13 @@ export function upgradeProblems(d: ProblemDeps) {
         thirdParty: mods.filter((m) => m.tier === "third-party").length,
       };
       await d.store.tx(async (tx) => {
-        for (const f of found) {
-          const scope = f.scope === "cutover" ? "cutover" : release;
-          const body = compose(f.problem, ctx);
-          const fresh = await tx.query("insert into core.upgrade_problems (workspace_id, scope, fingerprint, body, at) values ($1, $2, $3, $4, $5) on conflict do nothing", [d.ws, scope, f.problem.fingerprint, JSON.stringify(body), now]);
+        for (const problem of found) {
+          const scope = release;
+          const body = compose(problem, ctx);
+          const fresh = await tx.query("insert into core.upgrade_problems (workspace_id, scope, fingerprint, body, at) values ($1, $2, $3, $4, $5) on conflict do nothing", [d.ws, scope, problem.fingerprint, JSON.stringify(body), now]);
           if (!fresh.rowCount) continue;
-          const e = await append(tx, d.ws, { source: "core", sourceId: `upgrade.problem:${scope}:${f.problem.fingerprint}`, kind: "upgrade.problem", actor: { kind: "system" }, body });
-          if ("position" in e) await tx.query("update core.upgrade_problems set position = $4 where workspace_id = $1 and scope = $2 and fingerprint = $3", [d.ws, scope, f.problem.fingerprint, e.position.toString()]);
+          const e = await append(tx, d.ws, { source: "core", sourceId: `upgrade.problem:${scope}:${problem.fingerprint}`, kind: "upgrade.problem", actor: { kind: "system" }, body });
+          if ("position" in e) await tx.query("update core.upgrade_problems set position = $4 where workspace_id = $1 and scope = $2 and fingerprint = $3", [d.ws, scope, problem.fingerprint, e.position.toString()]);
         }
       });
     }
@@ -339,7 +275,7 @@ export function upgradeProblems(d: ProblemDeps) {
   /** Problems of this release nobody filed within a few minutes: the owner gets each as a link, once. */
   async function tell(release: string, now: Date): Promise<void> {
     const rows = await q(
-      `select p.scope, p.fingerprint, p.body from core.upgrade_problems p where p.workspace_id = $1 and (p.scope = $2 or p.scope = 'cutover') and not p.told and p.at <= $3
+      `select p.scope, p.fingerprint, p.body from core.upgrade_problems p where p.workspace_id = $1 and p.scope = $2 and not p.told and p.at <= $3
          and not exists (select 1 from events.log e where e.workspace_id = $1 and e.kind = 'call.outcome' and e.position > p.position and e.body->>'ref' = p.fingerprint and e.body->>'outcome' = 'delivered')
        order by p.at, p.fingerprint`,
       [d.ws, release, new Date(now.getTime() - FILE_WAIT_MS)],

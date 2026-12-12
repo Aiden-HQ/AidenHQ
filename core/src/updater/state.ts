@@ -83,7 +83,7 @@ export function openEpisodes(list: Alert[]): Map<string, string> {
 const Alerts = z.array(Alert);
 
 /** The cutover's own record, `cutover.json` beside state.json, written the same way. */
-export interface CutoverStore {
+interface CutoverStore {
   read(): Promise<CutoverState | null>;
   write(s: CutoverState): Promise<void>;
 }

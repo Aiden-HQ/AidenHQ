@@ -124,7 +124,6 @@ function loopDeps(d: Deps) {
       ws: d.ws,
       // A report link to file needs no answer now: an info notice, never a page.
       owner: ownerNotice(d.store, d.ws, "info"),
-      decl: (key) => d.settings?.catalog(d.ws).decl(key)?.module,
       declErrors: () => d.settings?.catalogErrors(d.ws) ?? [],
       // Upgrade problems go to the product's own repository, the one the release came from (owner, 2026-12-09).
       repo: () => PRODUCT_REPO,

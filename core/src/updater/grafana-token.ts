@@ -8,7 +8,7 @@ import type { Exec } from "./host.ts";
 
 /** Grafana is published on the host's loopback here (monitoring's module). */
 export const GRAFANA_URL = "http://127.0.0.1:3131";
-export const GRAFANA_PASSWORD = "grafana_admin_password";
+const GRAFANA_PASSWORD = "grafana_admin_password";
 const GRAFANA_TOKEN = "grafana_service_account_token";
 export const GRAFANA_TOKEN_MS = 60_000;
 const REFUSED_MS = 3_600_000;

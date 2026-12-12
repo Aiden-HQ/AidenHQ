@@ -81,7 +81,7 @@ export function validateDecl(raw: unknown): ParsedSourceDecl {
 }
 
 // One statement each: every generated statement runs alone through the extended protocol.
-export function tableDdl(schema: string, t: Table): string[] {
+function tableDdl(schema: string, t: Table): string[] {
   const s = ident(schema);
   const cols = Object.entries(t.cols).map(([c, type]) => `  ${ident(c)} ${type}${t.key.includes(c) ? " NOT NULL" : ""}`);
   // 'simple': no stemming or stop words, so product names, codes and handles match as written.

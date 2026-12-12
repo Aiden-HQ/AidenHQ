@@ -73,8 +73,9 @@ describe("CoreManifest matches the distro's validateManifest", () => {
     expect(bad({ updater: { ...manifest().updater, "linux-riscv64": `sha256:${h("f")}` } })).toBe(false);
     expect(bad({ min_from: "core-2026.12.20" })).toBe(false);
     expect(bad({ min_from: "core-2026.12.13" })).toBe(true);
+    // An older release's `legacy` (the retired cutover's) is ignored, whatever it holds.
     expect(bad({ legacy: "a".repeat(40) })).toBe(true);
-    expect(bad({ legacy: "main" })).toBe(false);
+    expect(bad({ legacy: "main" })).toBe(true);
     expect(bad({ upgrade: "sometimes" })).toBe(false);
     expect(bad({ schema: -1 })).toBe(false);
     expect(bad({ notes: [1] })).toBe(false);

@@ -46,7 +46,7 @@ export function signinOrigin(board: URL): string {
 
 const loopbackHost = (h: string) => /^(?:localhost|127\.0\.0\.1):\d{1,5}$/.test(h);
 
-export const callbackOrigin = (board: URL, namedHost?: boolean) => (namedHost ? signinOrigin(board) : board.origin);
+const callbackOrigin = (board: URL, namedHost?: boolean) => (namedHost ? signinOrigin(board) : board.origin);
 
 const LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 // The vendor's reserved domain takes `https://<one label>.<domain><path>` only: no port, no deeper name.

@@ -14,12 +14,12 @@ import { isOwner } from "../identity/index.ts";
 export { reviewWrapper } from "./authority.ts";
 export { catalogOf, manifestFacts, type Catalog, type ModuleFacts } from "./catalog.ts";
 
-export { classify, gateOf, mergeProfile, numberProblem, SettingDecl, Subject, typeOf, subjectKey, urlProblem, whenActive, type Rating } from "./decide.ts";
+export { classify, gateOf, numberProblem, SettingDecl, Subject, subjectKey, urlProblem, whenActive, type Rating } from "./decide.ts";
 export { CORE_CONNECTION, installCoreTools } from "./executor.ts";
 export { HostConfig, HostResult, startHostApply, type UpdaterClient } from "./host-apply.ts";
 export { scheduleProblem, type Organisation, type SettingsPorts } from "./kinds.ts";
 export { autonomyIn, moduleScope, phoneDecides, signatureOf, summonsOn, startSettingsView, type LoginPolicy, type SettingsView } from "./live.ts";
-export { HOST_KEYS, seedDefault, type Change } from "./revisions.ts";
+export { seedDefault, type Change } from "./revisions.ts";
 
 /** No modules loaded and no ceilings: the core alone, until the registry is bound. */
 const NONE: ModuleFacts[] = [];

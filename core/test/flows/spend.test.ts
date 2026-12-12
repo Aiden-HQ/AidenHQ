@@ -369,31 +369,46 @@ for (const z of ZONES) {
   });
 }
 
-test("a plain task's spend adds what was pruned and imported, a standing task's counts only today's, and a done task is not ranked", async () => {
+test("a plain task's spend adds what was pruned, a standing task's counts only today's, and a done task is not ranked", async () => {
   const x = await fresh();
   const now = new Date("2026-12-10T12:00:00Z");
   const rank = () => x.db.store.tx((tx) => openTaskSpend(tx, x.ws, { now, timezone: "UTC", limit: 10 }));
   await settledRow(x, "live", 0.25, { at: "2026-12-10T08:00:00Z" });
-  // Pruned spend is one total per task; imported spend is a row per day, and a task with no attempt can hold only that.
+  // Pruned spend is one total per task, and a task with no attempt can hold only that; the install's day totals are no task's.
   await x.db.owner.tx(async (tx) => {
-    await tx.query("insert into core.task_spend_pruned (workspace_id, task_id, usd) values ($1, $2, 2.5)", [x.ws, x.task]);
-    await tx.query("insert into core.spend_imported (workspace_id, day, agent_id, task_id, usd) values ($1, '2026-12-01', $2, $3, 1.75), ($1, '2026-12-02', $2, $3, 0.5)", [x.ws, x.agent, x.task]);
+    await tx.query("insert into core.task_spend_pruned (workspace_id, task_id, usd) values ($1, $2, 4.75)", [x.ws, x.task]);
     const t2 = (await tx.query(`insert into core.tasks (workspace_id, number, title, assignee_agent_id, created_by, created_authority) values ($1, 2, 't2', $2, '{"kind":"system"}', 'owner') returning id`, [x.ws, x.agent])).rows[0].id;
-    await tx.query("insert into core.spend_imported (workspace_id, day, agent_id, task_id, usd) values ($1, '2026-12-03', $2, $3, 3)", [x.ws, x.agent, t2]);
+    await tx.query("insert into core.task_spend_pruned (workspace_id, task_id, usd) values ($1, $2, 3)", [x.ws, t2]);
+    await tx.query("insert into core.spend_days (workspace_id, day, agent_id, usd) values ($1, '2026-12-04', $2, 7)", [x.ws, x.agent]);
   });
   const t2 = (await x.q("select id from core.tasks where number = 2"))[0].id;
-  // 0.25 live + 2.5 pruned + 2.25 imported, ahead of the other task's 3 imported.
+  // 0.25 live + 4.75 pruned, ahead of the other task's 3 pruned.
   expect(await rank()).toEqual([{ task: x.task, spent: 5 }, { task: t2, spent: 3 }]);
-  // Folding a task's imported rows into its pruned total changes no task's spend, and leaves the install's own legacy days.
-  await x.db.owner.pool.query("insert into core.spend_imported (workspace_id, day, agent_id, task_id, usd) values ($1, '2026-12-04', $2, null, 7)", [x.ws, x.agent]);
-  await x.db.owner.pool.query(await Bun.file(new URL("../../migrations/202612121730_fold_imported_task_spend.sql", import.meta.url)).text());
-  expect(await rank()).toEqual([{ task: x.task, spent: 5 }, { task: t2, spent: 3 }]);
-  expect(await x.q("select task_id, usd::float8 as usd from core.spend_imported")).toEqual([{ task_id: null, usd: 7 }]);
-  // A standing task is read from its own day: the pruned and imported totals are from before it.
+  // A standing task is read from its own day: the pruned total is from before it.
   await x.db.owner.pool.query("update core.tasks set chat_agent = assignee_agent_id where id = $1", [x.task]);
   expect(await rank()).toEqual([{ task: t2, spent: 3 }, { task: x.task, spent: 0.25 }]);
   await x.db.owner.pool.query("update core.tasks set status = 'done' where id = $1", [x.task]);
   expect(await rank()).toEqual([{ task: t2, spent: 3 }]);
+});
+
+test("the cutover's imported spend carries forward: a task's into its pruned total, the install's days into spend_days", async () => {
+  const x = await fresh();
+  const migrate = async (name: string) => x.db.owner.pool.query(await Bun.file(new URL(`../../migrations/${name}.sql`, import.meta.url)).text());
+  await x.db.owner.pool.query("insert into core.spend_imported (workspace_id, day, agent_id, task_id, usd) values ($1, '2026-12-01', $2, $3, 1.75), ($1, '2026-12-02', $2, $3, 0.5), ($1, '2026-12-04', $2, null, 7)", [x.ws, x.agent, x.task]);
+  await migrate("202612121730_fold_imported_task_spend");
+  // A task's row written after the fold (an import that ran later) is folded by the retiring migration too.
+  await x.db.owner.pool.query("insert into core.spend_imported (workspace_id, day, agent_id, task_id, usd) values ($1, '2026-12-03', $2, $3, 1)", [x.ws, x.agent, x.task]);
+  // The day table exists already (every migration ran at setup): set it aside so the migration runs as it does on a live install,
+  // in one transaction so a failing migration leaves the shared schema as it was.
+  const retire = await Bun.file(new URL("../../migrations/202612131000_retire_cutover.sql", import.meta.url)).text();
+  await x.db.owner.tx(async (tx) => {
+    await tx.query("alter table core.spend_days rename to spend_days_setup");
+    await tx.query(retire);
+    await tx.query("drop table core.spend_days_setup");
+  });
+  expect(await x.q("select usd::float8 as usd from core.task_spend_pruned where task_id = $1", [x.task])).toEqual([{ usd: 3.25 }]);
+  expect(await x.q("select day::text, usd::float8 as usd from core.spend_days")).toEqual([{ day: "2026-12-04", usd: 7 }]);
+  expect(await x.q("select sum(usd)::float8 as usd from core.ledger where step = 'imported'")).toEqual([{ usd: 7 }]);
 });
 
 // ---- the sweeps
@@ -477,7 +492,7 @@ const ORACLE = `select coalesce(sum(s.held) filter (where s.at::date = current_d
         case when s.status <> 'reserved' then s.cost_usd when s.parent_id is not null then s.reserved_usd
         else greatest(0, s.reserved_usd - coalesce((select sum(coalesce(c.cost_usd, c.reserved_usd)) from core.spend c where c.workspace_id = s.workspace_id and c.parent_id = s.id), 0)) end
     else 0 end as held from core.spend s left join core.attempts a on a.workspace_id = s.workspace_id and a.id = s.attempt_id
-    union all select i.day::timestamptz, i.usd from core.spend_imported i where i.task_id is null) s where s.at >= date_trunc('month', now())`;
+    union all select i.day::timestamptz, i.usd from core.spend_days i) s where s.at >= date_trunc('month', now())`;
 
 // The meter's clock starts at the database's real time and moves at most 32 minutes on: a zone whose midnight is hours
 // away keeps both on one owner-day.
