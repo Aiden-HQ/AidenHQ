@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { moduleRetention } from "../../src/modhost/index.ts";
+import { consumerGate } from "../../src/runtime/index.ts";
 import { lastSlot } from "../../src/schedule/index.ts";
 import { fleetStatus, startScheduler } from "../../src/work/index.ts";
 import { hostWorld } from "../modhost-world.ts";
@@ -92,7 +93,7 @@ test("a tick naming no zone moves with the install's timezone", async () => {
 test("rows due past the grace list the module; a recent or null due does not; a module whose column is not timestamptz is refused", async () => {
   const now = new Date();
   const ago = (m: number) => new Date(now.getTime() - m * 60_000);
-  const stale = async () => (await x.core.store.tx((tx) => fleetStatus(tx, x.ws, now, 0, { gate: { worklists: () => [...x.host.registry.modules.values()].flatMap((m) => (m.manifest.worklist ?? []).map((w) => ({ module: m.name, ...w }))), readOwn: (module, sql, params) => x.host.ownRows(module, sql, params) } }))).stale_worklist.items;
+  const stale = async () => (await x.core.store.tx((tx) => fleetStatus(tx, x.ws, now, 0, { gate: consumerGate(x.host) }))).stale_worklist.items;
   await x.db.owner.pool.query('insert into "mod_chaser".items (next_at) values ($1), ($2), (null)', [ago(2), ago(15)]);
   expect(await stale()).toEqual([{ module: "chaser", table: "items", oldest: ago(15), owed: 1, failing: 0 }]);
   await x.db.owner.pool.query('delete from "mod_chaser".items where next_at < $1', [ago(10)]);

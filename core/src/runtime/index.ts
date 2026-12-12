@@ -42,6 +42,7 @@ import { linkedStateFrom, registerLinkedOps } from "./linked-state.ts";
 export { linkedStateFrom } from "./linked-state.ts";
 export type { FleetHost } from "./fleet-ops.ts";
 export { hostSources, workerSourceCalls } from "./sources.ts";
+export { consumerGate } from "./routing.ts";
 export { routineDue } from "./routine-due.ts";
 export { catalogsLoaded, configuredModels, mountBusy, mountDrain, openCanaryTargets, settleCanary, startCanary } from "./canary.ts";
 export { boxInventory, carryForward, fileProof, proofAgent, proofResults, providerConnected, proveRelease, startBoxProof, type BoxRoute } from "./box-proof.ts";
