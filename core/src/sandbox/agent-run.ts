@@ -105,7 +105,7 @@ export function filingGate(d: { store: Store; named: NamedDeps }): FilingGate {
 }
 
 /** The task's workspace volume: one per agent and task, kept across runs (its Codex thread and clones). */
-export const agentVolume = (ws: string, agent: string, task: string) => `ws-${createHash("sha256").update(`${ws}:${agent}:${task}`).digest("hex").slice(0, 12)}`;
+const agentVolume = (ws: string, agent: string, task: string) => `ws-${createHash("sha256").update(`${ws}:${agent}:${task}`).digest("hex").slice(0, 12)}`;
 
 const Thread = z.object({ id: z.string(), spec: z.unknown(), provider: z.string(), harness_session: z.string().nullable(), volume: z.string().nullable(), result: z.unknown().nullable() });
 const Frozen = z.looseObject({ fresh: z.boolean() });

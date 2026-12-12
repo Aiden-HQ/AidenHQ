@@ -24,7 +24,7 @@ export type SandboxState = {
   deadlineAt: Date | null;
 };
 
-export type SandboxEvent =
+type SandboxEvent =
   // `result` is what the launcher's result route returned for this generation (a session's `result.json`, or a check's
   // completion record).
   | { kind: "observed"; view: RunView | undefined; result?: Completion | null }
