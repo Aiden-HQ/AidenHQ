@@ -75,6 +75,20 @@ describe("manifest", () => {
     expect(errorsOf(saving({ keep: ["ok"], save: { "/credentials/id": "other_secret" } })).join()).toContain("other_secret is saved but is not one of this module's secrets");
   });
 
+  test("a routed send signs, is destructive, and names two destructive tools of the module's other connections that sign the same field", () => {
+    const leg = (signs = "text") => conn({ tools: { read: [], write: [], destructive: ["post"] }, sends: { post: { signs } } });
+    const routed = (route: Record<string, string>, over: Record<string, unknown> = {}) =>
+      base({ connections: { demo: conn({ tools: { read: [], write: [], destructive: ["post"] }, sends: { post: { signs: "text", route } }, ...over }), app: leg(), owner: leg(), other: leg("body") } });
+    expect(errorsOf(routed({ first: "app.post", then: "owner.post" }))).toEqual([]);
+    expect(errorsOf(routed({ first: "app.post", then: "other.post" })).join("\n")).toContain("must sign text");
+    expect(errorsOf(routed({ first: "app.post", then: "demo.post" })).join("\n")).toContain("another connection of this module");
+    expect(errorsOf(routed({ first: "app.post", then: "nowhere.post" })).join("\n")).toContain("is not a destructive tool");
+    expect(errorsOf(routed({ first: "app.post", then: "owner.post" }, { tools: { read: [], write: ["post"], destructive: [] } })).join("\n")).toContain("list post under tools.destructive");
+    expect(errorsOf(base({ connections: { demo: conn({ tools: { read: [], write: [], destructive: ["post"] }, sends: { post: { none: "it is only a test send", route: { first: "app.post", then: "owner.post" } } } }), app: leg(), owner: leg() } })).join("\n")).toContain("a routed send signs its text");
+    expect(errorsOf(routed({ first: "app.post", then: "owner.post" }, { tools: { read: [], write: [], destructive: ["post"], review: { post: "owner" } } })).join("\n")).toContain("declare its review on each leg");
+    const nested = base({ connections: { demo: conn({ tools: { read: [], write: [], destructive: ["post"] }, sends: { post: { signs: "text", route: { first: "app.post", then: "owner.post" } } } }), app: conn({ tools: { read: [], write: [], destructive: ["post"] }, sends: { post: { signs: "text", route: { first: "x.post", then: "owner.post" } } } }), owner: leg(), x: leg() } });
+    expect(errorsOf(nested).join("\n")).toContain("is routed itself");
+  });
   test("a no-effect rejection names a status or an error, with the vendor's doc", () => {
     expect(errorsOf(base({ connections: { demo: conn({ no_effect: [{ status: [400], error: "^chat not found", doc: "https://vendor.test/errors" }] }) } }))).toEqual([]);
     expect(errorsOf(base({ connections: { demo: conn({ no_effect: [{ doc: "https://vendor.test/errors" }] }) } })).join()).toContain("give a status list, an error pattern or both");
@@ -344,6 +358,12 @@ describe("a routine's event", () => {
 describe("oauth scope groups", () => {
   const withScopes = (scopes: Record<string, unknown>) =>
     base({ connections: { demo: { transport: { kind: "http", base: "https://api.example.test", auth: { kind: "oauth", register: "dynamic", scopes } }, tools: { read: ["list"], write: [], destructive: [] } } } });
+  test("a borrowed sign-in's send is held to the lender's optional groups", () => {
+    const lender = { transport: { kind: "http", base: "https://api.example.test", auth: { kind: "oauth", register: "dynamic", scopes: { always: ["read"], optional: { post: ["chat:write"] } } } }, tools: { read: ["list"], write: [], destructive: [] } };
+    const borrower = (group: string) => ({ transport: { kind: "http", base: "https://api.example.test", auth: { kind: "credential", credential: "demo" } }, tools: { read: [], write: ["post"], destructive: [] }, sends: { post: { signs: "text", requires_scope: { group, detail: "posts need the post group" } } } });
+    expect(errorsOf(base({ connections: { demo: lender, mine: borrower("post") } }))).toEqual([]);
+    expect(errorsOf(base({ connections: { demo: lender, mine: borrower("files") } })).join("\n")).toContain("not one of the borrowed sign-in's optional scope groups");
+  });
   test("labels and the ticked-by-default groups must name an optional group", () => {
     expect(errorsOf(withScopes({ always: ["read"], optional: { write: ["post"] }, labels: { write: "Post as you" }, recommended: ["write"] }))).toEqual([]);
     expect(errorsOf(withScopes({ always: ["read"], optional: { write: ["post"] }, labels: { nope: "x" } })).join("\n")).toContain("nope is not one of the optional scope groups");
