@@ -8,7 +8,7 @@ import type { Store } from "../store/index.ts";
 import { contributed } from "./contributions.ts";
 import { TeammateReach } from "./contract.ts";
 import type { PagesDeps } from "./pages.ts";
-import { NoInput, route, type AnyRoute } from "./route.ts";
+import { on, type AnyRoute } from "./route.ts";
 
 const Point = z.object({ id: z.string(), label: z.string(), kind: z.enum(["app", "address"]), setting: z.string(), secret_map: z.string().optional(), status_view: z.string().regex(/^[a-z][a-z0-9_]{0,62}$/).optional() });
 type Row = z.infer<typeof TeammateReach>["rows"][number];
@@ -30,45 +30,38 @@ async function points(store: Store, ws: WorkspaceId): Promise<(z.infer<typeof Po
 
 export function reachRoutes(d: ReachDeps): AnyRoute[] {
   return [
-    route({
-      method: "GET",
-      path: "/api/teammates/:key/reach",
-      auth: "session",
-      input: NoInput,
-      output: TeammateReach,
-      async handle(ctx) {
-        const agent = ctx.params.key ?? "";
-        if (!AGENT_KEY.test(agent)) return refuse("not_found", `no teammate called ${agent}`);
-        const pages = d.pages.pages(ctx.ws);
-        const rows = await Promise.all(
-          (await points(d.store, ctx.ws)).map(async (p): Promise<Row> => {
-            // Manage opens the module's page that keeps the secret map or lists the setting, else its first page.
-            const own = pages.filter((x) => x.module === p.module);
-            const page = (own.find((x) => (p.secret_map && x.secret_maps?.some((s) => s.secret === p.secret_map)) || x.settings?.includes(p.setting)) ?? own[0])?.id;
-            const row = { id: `${p.module}:${p.id}`, label: p.label, kind: p.kind, manage: { module: p.module, ...(page ? { page } : {}) } };
-            const value = (await d.settings.read(ctx.ws, [{ kind: "setting", key: p.setting }]))[0]?.value;
-            // An entry is `{ agent, … }` or the bare key, as the setting accepts either.
-            const entries = (Array.isArray(value) ? value : []).map((e) => (typeof e === "string" ? { agent: e } : e)).filter((e): e is Record<string, unknown> => isMap(e) && e.agent === agent);
-            if (!entries.length) return { ...row, state: "off", detail: p.kind === "address" ? "No address yet" : "Not set up" };
-            if (p.kind === "address") {
-              const address = [...new Set(entries.flatMap((e) => (typeof e.address === "string" && e.address ? [e.address] : [])))];
-              return address.length ? { ...row, state: "on", detail: address.join(", "), address } : { ...row, state: "off", detail: "No address yet" };
-            }
-            // A dedicated app works once its tokens are stored; a read that fails is no answer, never a yes.
-            const keys = !p.secret_map ? [agent] : await d.secrets.keys(ctx.ws, p.module, p.secret_map).catch(() => null);
-            if (!keys) return { ...row, state: "needs", detail: "Can't check its app tokens right now" };
-            if (!keys.includes(agent)) return { ...row, state: "needs", detail: "Waiting for its app tokens" };
-            // The module's own word on whether the tokens work (a broken pair, a rotated token), where it gives one.
-            if (p.status_view) {
-              const said = await d.status(ctx.ws, p.module, p.status_view, agent);
-              const state = said?.state === "on" ? "on" : "needs";
-              return { ...row, state, detail: typeof said?.detail === "string" ? said.detail : "Waiting for its first connection" };
-            }
-            return { ...row, state: "on", detail: "Connected as its own app" };
-          }),
-        );
-        return { rows, address: rows.some((r) => r.state === "on" && (r.address?.length ?? 0) > 0), bot: await d.bot(ctx.ws) };
-      },
+    on("GET /api/teammates/:key/reach", async (ctx) => {
+      const agent = ctx.params.key ?? "";
+      if (!AGENT_KEY.test(agent)) return refuse("not_found", `no teammate called ${agent}`);
+      const pages = d.pages.pages(ctx.ws);
+      const rows = await Promise.all(
+        (await points(d.store, ctx.ws)).map(async (p): Promise<Row> => {
+          // Manage opens the module's page that keeps the secret map or lists the setting, else its first page.
+          const own = pages.filter((x) => x.module === p.module);
+          const page = (own.find((x) => (p.secret_map && x.secret_maps?.some((s) => s.secret === p.secret_map)) || x.settings?.includes(p.setting)) ?? own[0])?.id;
+          const row = { id: `${p.module}:${p.id}`, label: p.label, kind: p.kind, manage: { module: p.module, ...(page ? { page } : {}) } };
+          const value = (await d.settings.read(ctx.ws, [{ kind: "setting", key: p.setting }]))[0]?.value;
+          // An entry is `{ agent, … }` or the bare key, as the setting accepts either.
+          const entries = (Array.isArray(value) ? value : []).map((e) => (typeof e === "string" ? { agent: e } : e)).filter((e): e is Record<string, unknown> => isMap(e) && e.agent === agent);
+          if (!entries.length) return { ...row, state: "off", detail: p.kind === "address" ? "No address yet" : "Not set up" };
+          if (p.kind === "address") {
+            const address = [...new Set(entries.flatMap((e) => (typeof e.address === "string" && e.address ? [e.address] : [])))];
+            return address.length ? { ...row, state: "on", detail: address.join(", "), address } : { ...row, state: "off", detail: "No address yet" };
+          }
+          // A dedicated app works once its tokens are stored; a read that fails is no answer, never a yes.
+          const keys = !p.secret_map ? [agent] : await d.secrets.keys(ctx.ws, p.module, p.secret_map).catch(() => null);
+          if (!keys) return { ...row, state: "needs", detail: "Can't check its app tokens right now" };
+          if (!keys.includes(agent)) return { ...row, state: "needs", detail: "Waiting for its app tokens" };
+          // The module's own word on whether the tokens work (a broken pair, a rotated token), where it gives one.
+          if (p.status_view) {
+            const said = await d.status(ctx.ws, p.module, p.status_view, agent);
+            const state = said?.state === "on" ? "on" : "needs";
+            return { ...row, state, detail: typeof said?.detail === "string" ? said.detail : "Waiting for its first connection" };
+          }
+          return { ...row, state: "on", detail: "Connected as its own app" };
+        }),
+      );
+      return { rows, address: rows.some((r) => r.state === "on" && (r.address?.length ?? 0) > 0), bot: await d.bot(ctx.ws) };
     }),
   ];
 }

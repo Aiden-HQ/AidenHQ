@@ -14,7 +14,8 @@ The core: Postgres 18 and TypeScript on Bun. A standalone package with its own `
   `bun run boundaries` (dependency-cruiser). The pre-commit hook runs the staged `core/` checks.
 - Rules: [R:code.module-entries], [R:code.tests-through-entries] and `docs/conventions-core-{store,runtime,modules,sandbox}.md` (read the area you change); the conventions and the core design hold the rest.
 - `core/web/` is the Board web, on the kernel's Board contract
-  (`core/src/board/contract.ts`, imported as types only; `core/web/src/kernel.ts` is its one fetch wrapper). It has its own
+  (`core/src/board/contract.ts`, its `ROUTES` table imported as types only; `core/web/src/kernel.ts`'s `api(key, …)` is the one
+  fetch wrapper). It has its own
   package, lint config and tests: `cd core/web && bun run typecheck && bun run lint && bun run test`. `bun run dev:board`
   (in `core/`) serves it on a real kernel with seeded fixtures (`scripts/seed-board.ts`) at http://localhost:5173 (`--state fresh|empty|full`, `--slow <ms>`).
 - The module contract is versioned ([R:design.module-api], ADR 0027). Every manifest starts `protocol: 2`, `version: <its own

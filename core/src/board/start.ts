@@ -4,7 +4,7 @@ import { auditRoutes } from "./audit.ts";
 import { appsOwnerTools } from "./apps-tools.ts";
 import { connectionRoutes, connectionStatusPort, setupTripRoutes, type ConnectionDeps, type ProviderInfo } from "./connections.ts";
 import { contributed, taskLinesPort } from "./contributions.ts";
-import type { AnyRoute } from "./route.ts";
+import { unboundOwnerRoutes, type AnyRoute } from "./route.ts";
 import { boardRoutes } from "./routes.ts";
 import { buildIdOf, mountBoard } from "./serve.ts";
 import { buildKit, proposeModule } from "./build-kit.ts";
@@ -240,7 +240,10 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
     stillOwner: (ws, user) => isOwner(store.pool, ws, user),
   });
   for (const t of kit.tools) mcp.registerOwnerTool(t);
-  mountBoard(http, { store, identity: p.identity, writes: p.writes, ws: o.ws, settingOf: (ws, k) => p.view.get(ws, k), catalog: (ws) => settings.catalog(ws), login: (tx, ws) => settings.login(tx, ws), secret: p.secret, origin, routes: [...routes, ...mcp.routes, ...kit.routes], build: buildIdOf(o.listen.webDir) });
+  const mounted = mountBoard(http, { store, identity: p.identity, writes: p.writes, ws: o.ws, settingOf: (ws, k) => p.view.get(ws, k), catalog: (ws) => settings.catalog(ws), login: (tx, ws) => settings.login(tx, ws), secret: p.secret, origin, routes: [...routes, ...mcp.routes, ...kit.routes], build: buildIdOf(o.listen.webDir) });
+  // Every owner route of the contract has its handler, so a tool's call never finds one missing on the owner's first try.
+  const unbound = unboundOwnerRoutes(mounted);
+  if (unbound.length) throw new Error(`board: owner routes without a handler: ${unbound.join(", ")}`);
   return {
     async close() {
       today.stop();

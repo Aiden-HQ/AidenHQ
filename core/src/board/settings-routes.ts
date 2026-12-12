@@ -2,8 +2,8 @@ import { z } from "zod";
 import { refuse, type Refusal, type UserId, type WorkspaceId } from "../kinds/index.ts";
 import { Subject, suggestAddress, whenActive, type Change } from "../settings/index.ts";
 import type { Tx } from "../store/index.ts";
-import { NoInput, route, type Route } from "./route.ts";
-import { Marketplaces, RefusedUpdate, RevisionRow, Revisions, RevisionsQuery, SettingDeclWire, SettingRow, SettingsRead, SettingsSave, SettingsSaved, SettingsScope, SettingsUndo, SkillList, UpdateRetried, UpdateRetry, UpdateStatus } from "./contract.ts";
+import { on, type Route } from "./route.ts";
+import { RevisionRow, SettingDeclWire, SettingRow } from "./contract.ts";
 import type { BoardDeps } from "./ports.ts";
 
 type Revs = Awaited<ReturnType<BoardDeps["settings"]["revisions"]>>;
@@ -37,174 +37,100 @@ export function settingsRoutes(d: BoardDeps): Route[] {
   const { store, settings } = d;
 
   return [
-    route({
-      method: "GET",
-      path: "/api/settings",
-      auth: "session",
-      input: SettingsScope,
-      output: SettingsRead,
-      async handle(ctx) {
-        const user = ctx.user;
-        const catalog = settings.catalog(ctx.ws);
-        const all = await settings.read(ctx.ws);
-        const values = new Map(all.map((r) => [r.key, r.value]));
-        // A page's own list: the keys it may propose, which can name another module's setting (the Maintainer's repos are the github module's).
-        const pageKeys = ctx.input.page ? d.ports.pages.keysOf(ctx.ws, ctx.input.page) : undefined;
-        if (ctx.input.page && !pageKeys) return refuse("unknown_page", "no module page by that name");
-        const mine = new Set((pageKeys ?? catalog.all().filter(([, v]) => v.module === ctx.input.scope).map(([k]) => k)).map((k) => `setting:${k}`));
-        const revs = await settings.revisions(ctx.ws, { subjects: [...mine], limit: 30 });
-        const hostState = await settings.hostStates(ctx.ws, [...mine]);
-        const email = z.string().optional().parse((await store.pool.query("select email from core.users where workspace_id = $1 and role = 'owner' and disabled_at is null limit 1", [ctx.ws])).rows[0]?.email);
-        return {
-          rows: all
-            .filter((r) => mine.has(r.key))
-            .map((r) => {
-              const decl = r.subject.kind === "setting" ? catalog.decl(r.subject.key)?.decl : undefined;
-              return SettingRow.parse({
-                subject: r.subject,
-                key: r.key,
-                value: r.value,
-                ...(r.default !== undefined ? { default: r.default } : {}),
-                rev: r.rev,
-                overridden: r.overridden,
-                ...(decl ? { decl: SettingDeclWire.parse(decl) } : {}),
-                active: decl ? whenActive(decl, (k) => values.get(`setting:${k}`)) : true,
-                ...(decl?.suggest && suggestAddress(decl.suggest, decl.pattern, email) ? { suggestion: suggestAddress(decl.suggest, decl.pattern, email) } : {}),
-                ...(decl?.apply === "host" && hostOf(hostState.get(r.key)?.state) ? { host: hostOf(hostState.get(r.key)?.state) } : {}),
-                ...(decl?.apply === "host" && hostState.get(r.key)?.state === "failed" && hostState.get(r.key)?.detail ? { hostDetail: hostState.get(r.key)?.detail } : {}),
-              });
-            }),
-          revisions: await store.tx((tx) => revisionViews(tx, ctx.ws, user, revs)),
-        };
-      },
+    on("GET /api/settings", async (ctx) => {
+      const user = ctx.user;
+      const catalog = settings.catalog(ctx.ws);
+      const all = await settings.read(ctx.ws);
+      const values = new Map(all.map((r) => [r.key, r.value]));
+      // A page's own list: the keys it may propose, which can name another module's setting (the Maintainer's repos are the github module's).
+      const pageKeys = ctx.input.page ? d.ports.pages.keysOf(ctx.ws, ctx.input.page) : undefined;
+      if (ctx.input.page && !pageKeys) return refuse("unknown_page", "no module page by that name");
+      const mine = new Set((pageKeys ?? catalog.all().filter(([, v]) => v.module === ctx.input.scope).map(([k]) => k)).map((k) => `setting:${k}`));
+      const revs = await settings.revisions(ctx.ws, { subjects: [...mine], limit: 30 });
+      const hostState = await settings.hostStates(ctx.ws, [...mine]);
+      const email = z.string().optional().parse((await store.pool.query("select email from core.users where workspace_id = $1 and role = 'owner' and disabled_at is null limit 1", [ctx.ws])).rows[0]?.email);
+      return {
+        rows: all
+          .filter((r) => mine.has(r.key))
+          .map((r) => {
+            const decl = r.subject.kind === "setting" ? catalog.decl(r.subject.key)?.decl : undefined;
+            return SettingRow.parse({
+              subject: r.subject,
+              key: r.key,
+              value: r.value,
+              ...(r.default !== undefined ? { default: r.default } : {}),
+              rev: r.rev,
+              overridden: r.overridden,
+              ...(decl ? { decl: SettingDeclWire.parse(decl) } : {}),
+              active: decl ? whenActive(decl, (k) => values.get(`setting:${k}`)) : true,
+              ...(decl?.suggest && suggestAddress(decl.suggest, decl.pattern, email) ? { suggestion: suggestAddress(decl.suggest, decl.pattern, email) } : {}),
+              ...(decl?.apply === "host" && hostOf(hostState.get(r.key)?.state) ? { host: hostOf(hostState.get(r.key)?.state) } : {}),
+              ...(decl?.apply === "host" && hostState.get(r.key)?.state === "failed" && hostState.get(r.key)?.detail ? { hostDetail: hostState.get(r.key)?.detail } : {}),
+            });
+          }),
+        revisions: await store.tx((tx) => revisionViews(tx, ctx.ws, user, revs)),
+      };
     }),
-    route({
-      method: "POST",
-      path: "/api/settings",
-      auth: "session",
-      input: SettingsSave,
-      output: SettingsSaved,
-      async handle(ctx): Promise<unknown> {
-        const changes: Change[] = [];
-        for (const c of ctx.input.changes) {
-          const subject = Subject.safeParse(c.subject);
-          if (!subject.success) return refuse("invalid", subject.error.issues.map((i) => i.message).join("; "));
-          changes.push({ subject: subject.data, value: c.value, base: c.base });
-        }
-        const page = ctx.input.page;
-        const keys = page ? d.ports.pages.keysOf(ctx.ws, page) : undefined;
-        if (page && !keys) return refuse("unknown_page", "no module page by that name");
-        // The refusal goes back whole, so a stale base reaches the web with its subject, value and revision.
-        return settings.ownerSave(ctx.ws, ctx.user, changes, page ? "page" : ctx.via, keys);
-      },
+    on("POST /api/settings", async (ctx) => {
+      const changes: Change[] = [];
+      for (const c of ctx.input.changes) {
+        const subject = Subject.safeParse(c.subject);
+        if (!subject.success) return refuse("invalid", subject.error.issues.map((i) => i.message).join("; "));
+        changes.push({ subject: subject.data, value: c.value, base: c.base });
+      }
+      const page = ctx.input.page;
+      const keys = page ? d.ports.pages.keysOf(ctx.ws, page) : undefined;
+      if (page && !keys) return refuse("unknown_page", "no module page by that name");
+      // The refusal goes back whole, so a stale base reaches the web with its subject, value and revision.
+      return settings.ownerSave(ctx.ws, ctx.user, changes, page ? "page" : ctx.via, keys);
     }),
-    route({
-      method: "POST",
-      path: "/api/settings/undo",
-      auth: "session",
-      input: SettingsUndo,
-      output: SettingsSaved,
-      async handle(ctx): Promise<Refusal | z.infer<typeof SettingsSaved>> {
-        return settings.undo(ctx.ws, ctx.input.revision, ctx.user, ctx.via);
-      },
+    on("POST /api/settings/undo", async (ctx) => {
+      return settings.undo(ctx.ws, ctx.input.revision, ctx.user, ctx.via);
     }),
-    route({
-      method: "GET",
-      path: "/api/marketplaces",
-      auth: "session",
-      input: NoInput,
-      output: Marketplaces,
-      // Each saved source with its revision (a save's base) and the enabled modules that run from it, which keep it saved.
-      // Adding, moving and removing are saves of the `marketplace` subject through POST /api/settings.
-      async handle(ctx) {
-        // The pin and its revision in one statement, so a save based on what this shows never passes over a newer move.
-        const { rows } = await store.pool.query(
-          `select m.name, m.url, m.sha, coalesce(r.rev, 0) as rev,
-             coalesce(array_agg(d.name order by d.name) filter (where d.name is not null), '{}') as used_by from core.marketplaces m
-           left join core.subject_revs r on r.workspace_id = m.workspace_id and r.subject_key = 'marketplace:' || m.name
-           left join core.modules d on d.workspace_id = m.workspace_id and d.enabled and d.source->>'marketplace' = m.name
-           where m.workspace_id = $1 group by m.name, m.url, m.sha, r.rev order by m.name`,
-          [ctx.ws],
-        );
-        const list = rows.map((r) => z.object({ name: z.string(), url: z.string(), sha: z.string(), rev: z.coerce.number(), used_by: z.array(z.string()) }).parse(r));
-        return { marketplaces: list.map((m) => ({ name: m.name, url: m.url, sha: m.sha, rev: m.rev, usedBy: m.used_by })) };
-      },
+    // Each saved source with its revision (a save's base) and the enabled modules that run from it, which keep it saved.
+    // Adding, moving and removing are saves of the `marketplace` subject through POST /api/settings.
+    on("GET /api/marketplaces", async (ctx) => {
+      // The pin and its revision in one statement, so a save based on what this shows never passes over a newer move.
+      const { rows } = await store.pool.query(
+        `select m.name, m.url, m.sha, coalesce(r.rev, 0) as rev,
+           coalesce(array_agg(d.name order by d.name) filter (where d.name is not null), '{}') as used_by from core.marketplaces m
+         left join core.subject_revs r on r.workspace_id = m.workspace_id and r.subject_key = 'marketplace:' || m.name
+         left join core.modules d on d.workspace_id = m.workspace_id and d.enabled and d.source->>'marketplace' = m.name
+         where m.workspace_id = $1 group by m.name, m.url, m.sha, r.rev order by m.name`,
+        [ctx.ws],
+      );
+      const list = rows.map((r) => z.object({ name: z.string(), url: z.string(), sha: z.string(), rev: z.coerce.number(), used_by: z.array(z.string()) }).parse(r));
+      return { marketplaces: list.map((m) => ({ name: m.name, url: m.url, sha: m.sha, rev: m.rev, usedBy: m.used_by })) };
     }),
-    route({
-      method: "GET",
-      path: "/api/settings/revisions",
-      auth: "session",
-      input: RevisionsQuery,
-      output: Revisions,
-      async handle(ctx) {
-        const user = ctx.user;
-        const revs = await settings.revisions(ctx.ws, { ...(ctx.input.subject ? { subject: ctx.input.subject } : {}), limit: ctx.input.limit });
-        return { revisions: await store.tx((tx) => revisionViews(tx, ctx.ws, user, revs)) };
-      },
+    on("GET /api/settings/revisions", async (ctx) => {
+      const user = ctx.user;
+      const revs = await settings.revisions(ctx.ws, { ...(ctx.input.subject ? { subject: ctx.input.subject } : {}), limit: ctx.input.limit });
+      return { revisions: await store.tx((tx) => revisionViews(tx, ctx.ws, user, revs)) };
     }),
     // The update the reviewer refused, for the Retry control beside the auto_update toggle: the exact release, never "newest".
-    route({
-      method: "GET",
-      path: "/api/settings/updates/refused",
-      auth: "session",
-      input: NoInput,
-      output: RefusedUpdate,
-      async handle(ctx) {
-        const r = await d.ports.updates?.refused();
-        return r ? { release: r.release, manifestSha256: r.manifestSha256, reason: r.reason, at: r.at } : null;
-      },
+    on("GET /api/settings/updates/refused", async (ctx) => {
+      const r = await d.ports.updates?.refused();
+      return r ? { release: r.release, manifestSha256: r.manifestSha256, reason: r.reason, at: r.at } : null;
     }),
     // Settings › Skills: what the every-agent list can name.
-    route({
-      method: "GET",
-      path: "/api/skills",
-      auth: "session",
-      input: NoInput,
-      output: SkillList,
-      async handle(ctx) {
-        return { skills: d.ports.skills.list(ctx.ws) };
-      },
+    on("GET /api/skills", async (ctx) => {
+      return { skills: d.ports.skills.list(ctx.ws) };
     }),
     // Settings › Updates' Version row: what runs and what is available (the updater's own state; the hourly check keeps it fresh).
-    route({
-      method: "GET",
-      path: "/api/settings/updates/status",
-      auth: "session",
-      input: NoInput,
-      output: UpdateStatus,
-      async handle(ctx) {
-        return d.ports.updates ? d.ports.updates.status() : null;
-      },
+    on("GET /api/settings/updates/status", async (ctx) => {
+      return d.ports.updates ? d.ports.updates.status() : null;
     }),
     // Update now: the loop checks at once and takes the newest approved release whatever the hour or the auto_update setting.
-    route({
-      method: "POST",
-      path: "/api/settings/updates/now",
-      auth: "session",
-      // The update review's two bounded checker calls (120 s each), then the updater starts it.
-      seconds: 255,
-      input: NoInput,
-      output: UpdateRetried,
-      async handle(ctx) {
-        const port = d.ports.updates;
-        if (!port) return refuse("not_wired", "the updater is not installed");
-        return { said: await port.updateNow() };
-      },
+    on("POST /api/settings/updates/now", async (ctx) => {
+      const port = d.ports.updates;
+      if (!port) return refuse("not_wired", "the updater is not installed");
+      return { said: await port.updateNow() };
     }),
     // The owner's Retry: the loop re-runs that refused update through the review as the owner's own request (never a bypass).
-    route({
-      method: "POST",
-      path: "/api/settings/updates/retry",
-      auth: "session",
-      // The update review's two bounded checker calls (120 s each), then the updater starts it.
-      seconds: 255,
-      input: UpdateRetry,
-      output: UpdateRetried,
-      async handle(ctx) {
-        const port = d.ports.updates;
-        if (!port) return refuse("not_wired", "the updater is not installed");
-        return { said: await port.retry(ctx.input.manifestSha256) };
-      },
+    on("POST /api/settings/updates/retry", async (ctx) => {
+      const port = d.ports.updates;
+      if (!port) return refuse("not_wired", "the updater is not installed");
+      return { said: await port.retry(ctx.input.manifestSha256) };
     }),
   ];
 }

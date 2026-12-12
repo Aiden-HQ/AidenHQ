@@ -3,9 +3,9 @@ import { clip } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import { NOTICE_EVENT, NOTICE_KINDS, OwnerNotice, read } from "../events/index.ts";
 import { isMap, NOTICE_CHANNELS, TaskId, type WorkspaceId, OPEN_TASK } from "../kinds/index.ts";
+import { ownerClock, zoneOr } from "../schedule/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 export { NOTIFY_LIMIT, notifyBrake } from "./brake.ts";
-export { startOfDay } from "./day.ts";
 import { shownTexts } from "./tap.ts";
 export { tapDecision, tapFromChannel, type ChannelTap, type TapDeps } from "./tap.ts";
 import { decisionText } from "./text.ts";
@@ -124,18 +124,6 @@ export async function recentNotices(tx: Tx, ws: WorkspaceId, now: Date, limit: n
 }
 
 const jsonBytes = (s: string) => Buffer.byteLength(JSON.stringify(s)) - 2;
-
-/** The owner's local date (YYYY-MM-DD) and hour; an unknown zone reads as UTC. */
-function ownerClock(zone: string, at: Date): { date: string; hour: number } {
-  let f: Intl.DateTimeFormat;
-  try {
-    f = new Intl.DateTimeFormat("en-CA", { timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit", hour: "numeric", hourCycle: "h23" });
-  } catch {
-    f = new Intl.DateTimeFormat("en-CA", { timeZone: "UTC", year: "numeric", month: "2-digit", day: "2-digit", hour: "numeric", hourCycle: "h23" });
-  }
-  const p = Object.fromEntries(f.formatToParts(at).map((x) => [x.type, x.value]));
-  return { date: `${p.year}-${p.month}-${p.day}`, hour: Number(p.hour) };
-}
 
 /**
  * Records the owner's own board task as the page for a connection outage: the task is the work they already have, so a
@@ -267,7 +255,7 @@ export function createNotices(d: Deps) {
   // through the ordinary queue; the held rows become `digested` in the same transaction, so each is in one digest.
   async function digest(): Promise<void> {
     const zone = d.setting("timezone");
-    const local = ownerClock(typeof zone === "string" ? zone : "UTC", now());
+    const local = ownerClock(zoneOr(zone), now());
     if (local.hour < DIGEST_HOUR) return;
     await d.store.tx(async (tx) => {
       const c = await tx.query("select digest_date, last_channel from core.notice_cursor where workspace_id = $1 for update", [d.ws]);

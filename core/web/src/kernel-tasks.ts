@@ -1,6 +1,6 @@
 // Tasks' calls on the kernel's Board API (core/src/board/routes.ts): the board, one task, and every write a row, a card,
 // the drawer or the task page makes. Task routes take the task's uuid; an identifier (WOR-12, from a link) is resolved first.
-import { HttpStatusError, kernel, path, type C, type In, type Of } from "./kernel";
+import { api, HttpStatusError, path, type C, type In, type Input, type Of } from "./kernel";
 
 export type Board = Of<typeof C.Board>;
 export type Card = Of<typeof C.Card>;
@@ -16,7 +16,7 @@ export type SearchResult = Of<typeof C.SearchResult>;
 export type SearchFilter = NonNullable<Of<typeof C.SearchFilter>>;
 export type Planned = Of<typeof C.Planned>;
 export type TaskPlan = In<typeof C.TaskPlan>;
-export type TaskCreate = In<typeof C.TaskCreate>;
+export type TaskCreate = Input<"POST /api/tasks">;
 export type TaskEdit = In<typeof C.TaskEdit>;
 export type Lineage = Of<typeof C.Lineage>;
 
@@ -45,8 +45,8 @@ export const numberOf = (ref: string) => /^[A-Za-z][A-Za-z0-9]*-(\d+)$/.exec(ref
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export const tasksApi = {
-  board: () => kernel.get<Board>("/api/board"),
-  task: (id: string) => kernel.get<IssueView>(path`/api/tasks/${id}`),
+  board: () => api("GET /api/board"),
+  task: (id: string) => api("GET /api/tasks/:id", { params: { id } }),
   /** A task by its uuid or its identifier. The number is the task's own (an imported task keeps it under the board's prefix), so an
    * old link's `PEN-12` reads as this board's `T-12`; the search index may trail a new task, so the caller tries the board first. */
   async find(ref: string, prefix = ""): Promise<IssueView> {
@@ -58,31 +58,31 @@ export const tasksApi = {
     return tasksApi.task(hit.id);
   },
   /** One create per click: the 20 s deadline says it timed out instead of leaving the button spinning. */
-  create: (t: TaskCreate) => kernel.post<Of<typeof C.TaskCreated>>("/api/tasks", t, 20_000),
+  create: (t: TaskCreate) => api("POST /api/tasks", { input: t, timeoutMs: 20_000 }),
   /** `request`: made once per send and resent on a retry, so a chat message is posted once. `wait`: the question a reply answers. */
-  comment: (id: string, body: string, extra: { request?: string; wait?: string } = {}) => kernel.post<Of<typeof C.Posted>>(path`/api/tasks/${id}/comments`, { body, ...extra } satisfies In<typeof C.TaskComment>),
+  comment: (id: string, body: string, extra: { request?: string; wait?: string } = {}) => api("POST /api/tasks/:id/comments", { params: { id }, input: { body, ...extra } }),
   /** Reassigning stops the previous holder's run; the note is the new holder's first input. Answers who held it and where it sat: Undo is one more assign (and a plan). */
-  assign: (id: string, to: string, note?: string) => kernel.post<Of<typeof C.Assigned>>(path`/api/tasks/${id}/assign`, { to, ...(note ? { note } : {}) }),
-  close: (id: string, as: "done" | "cancelled") => kernel.post(path`/api/tasks/${id}/close`, { as }),
-  reopen: (id: string) => kernel.post(path`/api/tasks/${id}/reopen`),
+  assign: (id: string, to: string, note?: string) => api("POST /api/tasks/:id/assign", { params: { id }, input: { to, ...(note ? { note } : {}) } }),
+  close: (id: string, as: "done" | "cancelled") => api("POST /api/tasks/:id/close", { params: { id }, input: { as } }),
+  reopen: (id: string) => api("POST /api/tasks/:id/reopen", { params: { id } }),
   /** Answers what it replaced: Undo is one more plan with `undo`. */
-  plan: (id: string, p: TaskPlan) => kernel.post<Planned>(path`/api/tasks/${id}/plan`, p),
+  plan: (id: string, p: TaskPlan) => api("POST /api/tasks/:id/plan", { params: { id }, input: p }),
   /** The owner's tasks in the order they rank, first on top. `move` first plans one of them (a drop from another column), in the same write; answers what it replaced. */
-  order: (ids: string[], move?: { task: string; bucket: Bucket; planOn?: string | null; since?: string | null }) => kernel.post<Of<typeof C.Ordered>>(path`/api/board/order`, { ids, ...(move ? { move } : {}) } satisfies In<typeof C.TaskOrder>),
-  merge: (id: string, into: string) => kernel.post(path`/api/tasks/${id}/merge`, { into }),
-  read: (id: string) => kernel.post(path`/api/tasks/${id}/read`),
-  retry: (id: string) => kernel.post(path`/api/tasks/${id}/retry`),
+  order: (ids: string[], move?: { task: string; bucket: Bucket; planOn?: string | null; since?: string | null }) => api("POST /api/board/order", { input: { ids, ...(move ? { move } : {}) } }),
+  merge: (id: string, into: string) => api("POST /api/tasks/:id/merge", { params: { id }, input: { into } }),
+  read: (id: string) => api("POST /api/tasks/:id/read", { params: { id } }),
+  retry: (id: string) => api("POST /api/tasks/:id/retry", { params: { id } }),
   /** Stops the task's running work (`run`: the run the page shows working, so one started since is never stopped); the task stays open and can be started again by a comment or Retry. */
-  stop: (id: string, run: string) => kernel.post<Of<typeof C.Stopped>>(path`/api/tasks/${id}/stop`, { run } satisfies In<typeof C.StopRun>),
+  stop: (id: string, run: string) => api("POST /api/tasks/:id/stop", { params: { id }, input: { run } }),
   /** Each field present is changed: title, description, project (by name; null clears) and the model and effort this task runs on (null clears). */
-  edit: (id: string, e: TaskEdit) => kernel.post(path`/api/tasks/${id}/edit`, e),
-  attach: (id: string, file: { name: string; mime: string; data: string }) => kernel.post<{ id: string }>(path`/api/tasks/${id}/attachments`, file),
+  edit: (id: string, e: TaskEdit) => api("POST /api/tasks/:id/edit", { params: { id }, input: e }),
+  attach: (id: string, file: { name: string; mime: string; data: string }) => api("POST /api/tasks/:id/attachments", { params: { id }, input: file }),
   fileHref: (id: string, file: string) => path`/api/tasks/${id}/attachments/${file}`,
   /** `agent`: for a task you hold, the teammate that runs each copy (an agent's own task repeats with its holder). */
-  recurring: (id: string, cron: string, tz: string, agent?: string) => kernel.post<Of<typeof C.RecurringSet>>(path`/api/tasks/${id}/recurring`, { cron, tz, ...(agent ? { agent } : {}) }),
+  recurring: (id: string, cron: string, tz: string, agent?: string) => api("POST /api/tasks/:id/recurring", { params: { id }, input: { cron, tz, ...(agent ? { agent } : {}) } }),
   /** Ends the schedule a task made for itself. */
-  stopRecurring: (id: string) => kernel.post<Of<typeof C.RecurringStopped>>(path`/api/tasks/${id}/recurring/stop`),
-  search: (q: string, limit = 30, offset = 0, filter?: SearchFilter) => kernel.get<SearchResult>("/api/search", { q, limit, offset, filter: filter && JSON.stringify(filter) }),
+  stopRecurring: (id: string) => api("POST /api/tasks/:id/recurring/stop", { params: { id } }),
+  search: (q: string, limit = 30, offset = 0, filter?: SearchFilter) => api("GET /api/search", { input: { q, limit, offset, filter: filter && JSON.stringify(filter) } }),
 };
 
 /** The task prefix the identifiers carry (WOR in WOR-12), for linking task references in text. */

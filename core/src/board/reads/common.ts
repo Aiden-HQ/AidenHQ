@@ -31,11 +31,6 @@ export function workdaysBetween(from: string, to: string): number {
   return n;
 }
 
-/** Today's date in `tz` as YYYY-MM-DD. */
-export function dayIn(tz: string, at: Date): string {
-  return new Intl.DateTimeFormat("en-CA", { timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit" }).format(at);
-}
-
 /** SQL for one subject's settings revisions by field (`prefix` is an SQL expression such as `'agent:' || g.id`): a JSON
  * object, with a field never saved absent. Ids print in lowercase, as `subjectKey` keys them. */
 export const revsSql = (ws: string, prefix: string, fields: readonly string[]) =>

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { startOfDay } from "../notify/index.ts";
+import { startOfDay } from "../schedule/index.ts";
 import { scopeOf } from "../policy/index.ts";
 import type { Store } from "../store/index.ts";
 import { ProofSpec, type AttemptCtx } from "../work/index.ts";

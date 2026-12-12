@@ -3,7 +3,7 @@
 // secret goes to the kernel in one request body and never comes back; no read returns one.
 import { same } from "./format";
 import { settingsApi, type Change } from "./kernel-settings";
-import { kernel, path, type C, type In, type Of } from "./kernel";
+import { api, type C, type In, type Of } from "./kernel";
 
 export type AddedTried = Of<typeof C.AddedTried>;
 export type AddedTool = Of<typeof C.AddedRefreshed>["tools"][number];
@@ -13,12 +13,12 @@ export type ToolClass = AddedDef["tools"][number]["class"];
 
 export const addedApi = {
   /** Tries a draft before anything is saved. `value` is the header's key, used for this try only. */
-  try: (b: In<typeof C.AddedTry>) => kernel.post<AddedTried>("/api/connections/added/try", b),
+  try: (b: In<typeof C.AddedTry>) => api("POST /api/connections/added/try", { input: b }),
   /** Adds (no `revision`) or replaces (the revision the page read) one; the secrets in it are stored by the kernel. */
-  save: (b: In<typeof C.AddedSave>) => kernel.post<Of<typeof C.AddedSaved>>("/api/connections/added", b),
-  remove: (name: string, revision: number) => kernel.post<Of<typeof C.Ok>>(path`/api/connections/added/${name}/remove`, { revision } satisfies In<typeof C.AddedRemove>),
+  save: (b: In<typeof C.AddedSave>) => api("POST /api/connections/added", { input: b }),
+  remove: (name: string, revision: number) => api("POST /api/connections/added/:name/remove", { params: { name }, input: { revision } }),
   /** The vendor's tools now, each marked `known` when it is on as saved. */
-  refresh: (name: string) => kernel.post<Of<typeof C.AddedRefreshed>>(path`/api/connections/added/${name}/refresh`),
+  refresh: (name: string) => api("POST /api/connections/added/:name/refresh", { params: { name } }),
 };
 
 // --- Who uses it ---------------------------------------------------------------------------------------------------
@@ -32,7 +32,7 @@ export type Access = { agent: AgentChoice; rev: number; tools: { name: string; c
 
 /** Every agent with its tools on `connection` (one read: the kernel lists a connection's tools held or not). */
 export async function accessOf(connection: string): Promise<Access[]> {
-  const r = await kernel.get<Of<typeof C.ConnectionAccess>>(path`/api/connections/added/${connection}/access`);
+  const r = await api("GET /api/connections/added/:name/access", { params: { name: connection } });
   return r.agents.map((a) => ({ agent: { id: a.id, name: a.name, ...(a.job ? { job: a.job } : {}) }, rev: a.rev, tools: a.tools }));
 }
 

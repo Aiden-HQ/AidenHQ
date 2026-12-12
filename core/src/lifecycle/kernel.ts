@@ -4,7 +4,8 @@ import { join } from "node:path";
 import { appsPart } from "../apps/index.ts";
 import { boardPart, firstRunRoutes } from "../board/index.ts";
 import { search } from "../search/index.ts";
-import { validZone, WorkspaceId } from "../kinds/index.ts";
+import { WorkspaceId } from "../kinds/index.ts";
+import { zoneOr } from "../schedule/index.ts";
 import { createLoop, loadPrompts, PROMPTS_DIR, type Facts } from "../loop/index.ts";
 import { adapterClient, detectSandbox, isolatedRunner, markSignedOut, statusWriter, netPolicy, ownServiceUrl, placeLocal, type AdapterAt, type FetchOpts, type Registry } from "../modhost/index.ts";
 import { providerReadiness } from "../board/index.ts";
@@ -59,7 +60,6 @@ export async function upgradeVector(db: VectorDb): Promise<string | undefined> {
 
 const text = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : undefined);
 /** The `timezone` setting the schedules and the owner's day use; UTC only until the owner has saved one. */
-const zone = (v: unknown) => (typeof v === "string" && validZone(v) ? v : "UTC");
 
 /** The facts every agent's prompt carries: the agents org, product and instance repos are the same live settings the push scope and apps read; the owner's name, timezone and time format are read at each run, so a change applies to the next one. */
 export const kernelFacts = (get: (key: string) => unknown, repos: Pick<ReturnType<typeof repoSettings>, "agentsOrgs" | "productRepo" | "instanceRepo">) => (): Facts => {
@@ -67,7 +67,7 @@ export const kernelFacts = (get: (key: string) => unknown, repos: Pick<ReturnTyp
   const instanceRepo = repos.instanceRepo();
   return {
     ownerName: text(get("owner_name")) ?? "Owner",
-    timezone: zone(get("timezone")),
+    timezone: zoneOr(get("timezone")),
     timeFormat: get("time_format") === "24h" ? "24h" : "12h",
     agentsOrgs: repos.agentsOrgs(),
     ...(productRepo ? { productRepo } : {}),

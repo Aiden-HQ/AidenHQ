@@ -2,7 +2,7 @@ import type { Models } from "../models/index.ts";
 import type { Store } from "../store/index.ts";
 import type { AttemptBody } from "../work/index.ts";
 import type { ReviewHook } from "../writes/index.ts";
-import { startOfDay } from "../notify/index.ts";
+import { startOfDay } from "../schedule/index.ts";
 import { ACK_AFTER_MS, failedReply } from "./chat.ts";
 import type { ContextDeps } from "./context.ts";
 import { createReviewer } from "./review.ts";

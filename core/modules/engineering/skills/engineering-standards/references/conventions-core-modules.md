@@ -58,13 +58,14 @@ cite them) for any change under `core/` that touches them; the other areas are `
   signs; a list when a tool carries more agent text, such as a review's line comments), `none` or `refuse`, each with its reason. A vendor tool whose signed field, existence or read hint changes
   upstream is held off (`core.tools.drift`: never offered, refused by `authorize`) with the connection's problem naming
   it, and is never called unsigned. Enforced by: `core/sdk/test/manifest.test.ts`, `core/test/flows/executor.test.ts`.
-- **[R:core.board-contract]** Every Board API route is one `Route` in `core/src/board`, with a Zod input and output in
-  `core/src/board/contract.ts`; the gate parses both and returns a refusal whole (`{ code, why, subject?, value?, rev? }`)
+- **[R:core.board-contract]** Every Board JSON route is one row of `ROUTES` in `core/src/board/contract.ts`, keyed
+  `"METHOD /path"` with its credential, bounds and Zod input and output; `core/src/board` binds each key to its handler with
+  `on(key, …)`, and the routes that answer with their own Response (streams, frames, OAuth) stay outside the table. The gate parses both and returns a refusal whole (`{ code, why, subject?, value?, rev? }`)
   at its status. Each credential keeps its own check: the session cookie (plus the JSON and same-origin check on
   mutations), the owner MCP's bearer for `/mcp` only, the paired device key, or a route's own single-use state. Reads are
   SQL over the core tables; every write goes through its owning entry (`work`, `writes`, `settings`, `identity`). The
-  owner MCP's tools are adapters over those routes (`via: "mcp"`), and every string they return that the kernel can't
-  prove its own is fenced. The web imports only the contract, type-only (dependency-cruiser `web-contract-only`).
+  owner MCP's tools are adapters over those routes, called by key in process (`via: "mcp"`), and every string they return that the kernel can't
+  prove its own is fenced. The web imports only the contract, type-only (dependency-cruiser `web-contract-only`), and calls a route by its key.
   Enforced by: `core/test/flows/board-auth.test.ts`, `core/test/flows/board-api.test.ts`,
   `core/test/flows/owner-mcp.test.ts`.
 - **[R:core.live-updates]** The Board's live view is one SSE stream per tab relaying `events.log` positions as view
