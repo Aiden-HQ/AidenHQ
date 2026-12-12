@@ -4,8 +4,7 @@
 # Dependabot and the supply-chain checks read it; this script derives everything from it.
 #   mirror.sh ref <image>   the mirror's reference for a Hub reference pinned by digest (same digest, other host)
 #   mirror.sh copy          copies each of the file's images to its mirror reference (mirror-images.yml; docker is logged in to ghcr)
-#   mirror.sh up            `docker compose up -d --wait` from the mirrored images, Hub for any the mirror lacks (a bump's own PR);
-#                           on a self-hosted runner, the Postgres its image bundles
+#   mirror.sh up            `docker compose up -d --wait` from the mirrored images, Hub for any the mirror lacks (a bump's own PR)
 set -euo pipefail
 file=core/compose.dev.yaml
 
@@ -36,16 +35,6 @@ case "${1:-}" in
     done <<< "$rows"
     ;;
   up)
-    # A self-hosted CI runner has no Docker: its image bundles this Postgres (core/modules/ci/runner: pg-start), which must be the
-    # file's pin (pgvector <version>-pg<major>), or a pin bump would pass against the old one.
-    if [ -x /opt/aidenhq/pg-start ]; then
-      want=$(sed -n 's#^ *image: *pgvector/pgvector:\([0-9.]*-pg[0-9]*\)-.*#\1#p' "$file")
-      control=$(ls /usr/share/postgresql/*/extension/vector.control 2>/dev/null | head -n 1)
-      major=${control#/usr/share/postgresql/}; major=${major%%/*}
-      have="$(sed -n "s/^default_version = '\(.*\)'$/\1/p" "$control" 2>/dev/null)-pg$major"
-      [ -n "$want" ] && [ "$want" = "$have" ] || { echo "::error::$file pins pgvector ${want:-<none>}, this runner bundles $have"; exit 1; }
-      exec /opt/aidenhq/pg-start
-    fi
     override=$(mktemp "${RUNNER_TEMP:-/tmp}/mirror-override.XXXXXX")
     rows=$(services)
     while read -r svc img; do echo "$svc $(ref "$img")"; done <<< "$rows" \
