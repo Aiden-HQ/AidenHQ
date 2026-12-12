@@ -54,7 +54,8 @@ export function configStore(dir: string) {
  *  door and the front door. */
 export type HostState = { exposure: Exposure; enabled: string[]; env: Record<string, Record<string, string>>; services: ModuleServiceSpec[]; door: boolean; front: Front | null };
 const HostStateSchema = z.object({ exposure: StoredExposure, enabled: z.array(z.string()), env: z.record(z.string(), z.record(z.string(), z.string())), services: z.array(ModuleServiceSpec), door: z.boolean(), front: z.object({ address: z.string(), port: z.number() }).nullable() });
-const Applying = z.object({ previous: HostStateSchema, next: HostStateSchema });
+// `settings`: config.json as it was before the apply, so a crash after the push's settings were written puts them back too.
+const Applying = z.object({ previous: HostStateSchema, next: HostStateSchema, settings: Stored });
 const LegacySwitch = z.object({ previous: StoredExposure, next: StoredExposure });
 const byName = (l: ModuleServiceSpec[]) => [...l].sort((a, b) => `${a.module}/${a.service}`.localeCompare(`${b.module}/${b.service}`));
 /** The same host state, whatever order the kernel listed the modules and services in. */
@@ -77,13 +78,17 @@ export function hostStore(dir: string, exposure: ReturnType<typeof exposureStore
       config.write({ ...config.read(), foreign_enabled: s.enabled, foreign_env: s.env, module_services: s.services, module_door: s.door, front: s.front });
     },
     begin(previous: HostState, next: HostState) {
-      writeWhole(marker, `${JSON.stringify({ previous, next }, null, 2)}\n`, { mode: 0o600 });
+      writeWhole(marker, `${JSON.stringify({ previous, next, settings: config.read() }, null, 2)}\n`, { mode: 0o600 });
+    },
+    /** The settings an interrupted apply started from, written back before its previous host state is. */
+    rewind(settings: StoredConfig) {
+      config.write(settings);
     },
     end() {
       rmSync(marker, { force: true });
       rmSync(legacyMarker, { force: true });
     },
-    interrupted(): { previous: HostState; next: HostState } | null {
+    interrupted(): { previous: HostState; next: HostState; settings?: StoredConfig } | null {
       // An older updater's marker covered the route alone: the rest of its state is what is stored.
       if (existsSync(legacyMarker)) {
         const m = LegacySwitch.parse(JSON.parse(readFileSync(legacyMarker, "utf8")));
@@ -98,7 +103,7 @@ export function hostStore(dir: string, exposure: ReturnType<typeof exposureStore
         throw e;
       }
       const m = Applying.parse(JSON.parse(text));
-      return { previous: { ...m.previous, exposure: checked(m.previous.exposure) }, next: { ...m.next, exposure: checked(m.next.exposure) } };
+      return { previous: { ...m.previous, exposure: checked(m.previous.exposure) }, next: { ...m.next, exposure: checked(m.next.exposure) }, settings: m.settings };
     },
   };
 }
@@ -135,11 +140,12 @@ async function bring(d: HostDeps, from: HostState, to: HostState): Promise<strin
   }
 }
 
-/** Applies `next` as one desired state. A failure applies `previous` again and verifies its route; once that verified, the marker goes
+/** Applies `next` as one desired state, then `commit`. A failure applies `previous` again and verifies its route; once that verified, the marker goes
  *  (otherwise it stays, so the next start tries again). */
-export async function applyHost(d: HostDeps, previous: HostState, next: HostState): Promise<Applied> {
+export async function applyHost(d: HostDeps, previous: HostState, next: HostState, commit: () => void = () => undefined): Promise<Applied> {
   d.store.begin(previous, next);
-  const hop = await bring(d, previous, next);
+  // `commit`: the rest of the settings, written while the marker still lets a failure (or a crash) put the previous state back.
+  const hop = await bring(d, previous, next).then((h) => h ?? (commit(), null)).catch((e: unknown) => errText(e));
   if (hop === null) {
     d.store.end();
     return { ok: true };
@@ -151,12 +157,13 @@ export async function applyHost(d: HostDeps, previous: HostState, next: HostStat
 
 /** At the updater's start: an apply it died in the middle of is undone (the previous state applied and verified), because the new
  *  one never verified. Returns what happened, for an alert; null when nothing was interrupted. */
-export async function recoverHost(d: HostDeps): Promise<{ undone: Exposure["mode"]; restored: boolean } | null> {
+export async function recoverHost(d: HostDeps): Promise<{ undone: Exposure["mode"]; restored: boolean; hop?: string } | null> {
   const cut = d.store.interrupted();
   if (!cut) return null;
+  if (cut.settings) d.store.rewind(cut.settings);
   const back = await bring(d, cut.next, cut.previous);
   if (back === null) d.store.end();
-  return { undone: cut.next.exposure.mode, restored: back === null };
+  return back === null ? { undone: cut.next.exposure.mode, restored: true } : { undone: cut.next.exposure.mode, restored: false, hop: back };
 }
 
 const bool = (v: unknown, fallback: boolean) => (typeof v === "boolean" ? v : typeof v === "string" ? v === "on" || v === "true" : fallback);
@@ -182,7 +189,9 @@ function deadmanProblem(u: string): string | null {
 type ApplyDeps = {
   config: ReturnType<typeof configStore>;
   store: HostStore;
-  apply(previous: HostState, next: HostState): Promise<Applied>;
+  apply(previous: HostState, next: HostState, commit: () => void): Promise<Applied>;
+  /** An apply left unfinished (a rollback that failed too) is undone again before anything new is applied. */
+  recover(): Promise<{ restored: boolean; hop?: string } | null>;
   /** The Exposure for a mode the owner picked (public: this host's public address; tailscale: its tailnet name); throws with the reason. */
   resolve(mode: string): Promise<Exposure>;
   alert(id: string, text: string): Promise<void>;
@@ -199,6 +208,8 @@ export function applyConfig(d: ApplyDeps): (c: Config) => Promise<ConfigResult> 
     const parsed = typeof c.app_front === "string" && c.app_front ? parseFront(c.app_front) : null;
     if (parsed && "problem" in parsed) return failed(parsed.problem);
     const front: Front | null = parsed;
+    const left = await d.recover();
+    if (left && !left.restored) return failed(`an earlier settings change could not be undone (${left.hop ?? "unknown"}), so what the host runs is unknown: fix that and push again`);
     const cur = d.config.read();
     const previous = d.store.read();
     // A push without the list keeps the stored one. Each spec is the kernel's own strict shape (the socket checked it); the same
@@ -233,15 +244,17 @@ export function applyConfig(d: ApplyDeps): (c: Config) => Promise<ConfigResult> 
       // with the last of them when the owner turns them off.
       const door = (c.module_door ?? (hold.size ? false : cur.module_door)) || (cur.module_door && (kept.length > 0 || services.some((s) => hold.has(s.module))));
       const next: HostState = { exposure, enabled, env, services, door, front };
-      if (!sameHost(previous, next)) {
+      const commit = () => d.config.write({ auto_update: bool(c.auto_update, cur.auto_update), timezone: typeof c.timezone === "string" && c.timezone ? c.timezone : cur.timezone, deadman_url: typeof c.deadman_url === "string" && c.deadman_url ? c.deadman_url : null, foreign_enabled: enabled, foreign_env: env, module_services: services, module_door: door, front, revision: c.revision });
+      if (sameHost(previous, next)) commit();
+      else {
         // A revision that reports failed leaves neither new host state nor new settings.
-        const r = await d.apply(previous, next);
+        const r = await d.apply(previous, next, commit);
         if (!r.ok) {
           if (!isDeepStrictEqual(previous.exposure, next.exposure)) await d.alert(`exposure:${c.revision}`, `Switching to ${next.exposure.mode} failed (${r.hop}); the board stays on ${previous.exposure.mode}${r.restored ? "" : ", and it did not come back: run the installer again to repair access"}.`);
+          else if (!r.restored) await d.alert(`settings:${c.revision}`, `A settings change failed (${r.hop}), and the previous settings did not come back: run the installer again to repair the host.`);
           return failed(r.hop);
         }
       }
-      d.config.write({ auto_update: bool(c.auto_update, cur.auto_update), timezone: typeof c.timezone === "string" && c.timezone ? c.timezone : cur.timezone, deadman_url: typeof c.deadman_url === "string" && c.deadman_url ? c.deadman_url : null, foreign_enabled: enabled, foreign_env: env, module_services: services, module_door: door, front, revision: c.revision });
       return { revision: c.revision, state: "applied" };
     } catch (e) {
       return failed(errText(e));

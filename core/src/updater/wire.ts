@@ -149,11 +149,24 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
   };
   // The settings' host state, applied as one desired state: rendered from the stores, brought up, the firewall and the kernel's
   // module networks following it (an `up` may have recreated the kernel, which starts without them).
+  let launcherHeld = false;
   const hostDeps: HostDeps = {
     store: hostStore(dir, expo, cfg),
     up: async () => {
       await host.rerender(expo.read());
-      const r = await exec([...compose, "up", "-d", "--remove-orphans"]);
+      // A launcher stopped because its computers' firewall could not load (serve) stays stopped: every other service comes up.
+      let only: string[] = [];
+      if (launcherHeld) {
+        const listed = await exec([...compose, "config", "--services"]);
+        only = listed.out.split("\n").map((l) => l.trim()).filter((n) => n && n !== "launcher");
+        if (listed.code !== 0 || !only.length) throw new Error(`listing the compose services failed (exit ${listed.code}): ${(listed.err || listed.out).trim().slice(0, 300)}`);
+      }
+      // The front door's own Caddy first: a port the old one holds may be one the board's Caddy now publishes.
+      if (cfg.read().front) {
+        const f = await exec([...compose, "up", "-d", "--no-deps", "front"]);
+        if (f.code !== 0) throw new Error(`starting the front door's listener failed (exit ${f.code}): ${(f.err || f.out).trim().slice(0, 300)}`);
+      }
+      const r = await exec([...compose, "up", "-d", "--remove-orphans", ...only]);
       if (r.code !== 0) throw new Error(`applying the new compose file failed (exit ${r.code}): ${(r.err || r.out).trim().slice(0, 300)}`);
       await syncFirewall(ops, expo.read());
       await host.joinModuleNetworks();
@@ -260,7 +273,8 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     config: applyConfig({
       config: cfg,
       store: hostDeps.store,
-      apply: (previous, next) => applyHost(hostDeps, previous, next),
+      apply: (previous, next, commit) => applyHost(hostDeps, previous, next, commit),
+      recover: () => recoverHost(hostDeps),
       resolve,
       alert: (id, text) => store.alert(id, text),
     }),
@@ -588,7 +602,7 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
   const containerExits: ContainerExits = new Map();
   const hostMetrics = () => writeHostMetrics({ run: exec, dir: textfileDir(exec), write: writeTextfile, containerExits });
 
-  return { paths, dir, store, expo, cfg, resolve, host, ops, hostDeps, api: apiDeps, health, reclaim: reclaimRung, networks, route, reboot, hostMetrics, inTurn, settledJob, convergePackages, kernel, installDeps, facts, newest, verified, forwardVerified, running, verifyExposure, compose, secrets };
+  return { paths, dir, store, expo, cfg, resolve, host, ops, hostDeps, holdLauncher: () => void (launcherHeld = true), api: apiDeps, health, reclaim: reclaimRung, networks, route, reboot, hostMetrics, inTurn, settledJob, convergePackages, kernel, installDeps, facts, newest, verified, forwardVerified, running, verifyExposure, compose, secrets };
 }
 
 export { chooseDefault };

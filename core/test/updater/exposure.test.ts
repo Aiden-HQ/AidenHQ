@@ -188,8 +188,19 @@ test("a front door that does not answer is taken down again; a failed rollback k
   const stuck = hostWorld({ upFails: () => true });
   const s = await applyHost(stuck.deps, LOCAL, { ...LOCAL, services: [svc] });
   expect(s).toEqual({ ok: false, hop: "port is already allocated; putting the previous settings back failed too (port is already allocated)", restored: false });
-  expect(stuck.store.interrupted()).toEqual({ previous: LOCAL, next: { ...LOCAL, services: [svc] } });
+  expect(stuck.store.interrupted()).toMatchObject({ previous: LOCAL, next: { ...LOCAL, services: [svc] } });
   expect(stuck.store.read()).toEqual(LOCAL);
+});
+
+test("settings that fail to commit after the host state verified put the previous state back", async () => {
+  const w = hostWorld();
+  const next = { ...LOCAL, services: [svc] };
+  const r = await applyHost(w.deps, LOCAL, next, () => {
+    throw new Error("ENOSPC: no space left on device");
+  });
+  expect(r).toEqual({ ok: false, hop: "ENOSPC: no space left on device", restored: true });
+  expect(w.ups).toEqual([next, LOCAL]);
+  expect(w.store.read()).toEqual(LOCAL);
 });
 
 test("an apply cut short is undone at the next start (services and front door too), and the marker stays until the old state is back", async () => {
@@ -199,14 +210,18 @@ test("an apply cut short is undone at the next start (services and front door to
   // The updater died after it stored the new state: only the marker says so.
   w.store.begin(LOCAL, next);
   w.store.write(next);
-  expect(await recoverHost(w.deps)).toEqual({ undone: "public", restored: false });
+  expect(await recoverHost(w.deps)).toEqual({ undone: "public", restored: false, hop: "local: did not answer" });
   expect(w.store.interrupted()).not.toBeNull();
   const ok = hostWorld();
+  configStore(ok.dir).write({ ...configStore(ok.dir).read(), timezone: "UTC", revision: "r1" });
   ok.store.begin(LOCAL, next);
   ok.store.write(next);
+  // It died after the push's own settings were written too: they go back with the host state.
+  configStore(ok.dir).write({ ...configStore(ok.dir).read(), timezone: "Asia/Dubai", revision: "r2" });
   expect(await recoverHost(ok.deps)).toEqual({ undone: "public", restored: true });
   expect(ok.store.interrupted()).toBeNull();
   expect(ok.store.read()).toEqual(LOCAL);
+  expect(configStore(ok.dir).read()).toMatchObject({ timezone: "UTC", revision: "r1" });
   expect(ok.ups).toEqual([LOCAL]);
   expect(await recoverHost(ok.deps)).toBeNull();
 });

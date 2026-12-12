@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ModuleServiceSpec } from "../../src/kinds/index.ts";
 import { CheckDeferred, createUpdateLoop, updaterClient, type FullClient } from "../../src/lifecycle/index.ts";
-import { RateLimited, Refused, RestartUnknown, applyConfig, applyHost, serviceRestart, configStore, createApi, exposureStore, fileStore, hostStore, serveSocket, type ApiDeps, type Available, type Config, type Exposure, type HostDeps } from "../../src/updater/index.ts";
+import { RateLimited, Refused, RestartUnknown, applyConfig, applyHost, recoverHost, serviceRestart, configStore, createApi, exposureStore, fileStore, hostStore, serveSocket, type ApiDeps, type Available, type Config, type Exposure, type HostDeps } from "../../src/updater/index.ts";
 import { PREVIOUS, TARGET, h, memFs, state } from "./world.ts";
 
 const DIR = "/var/lib/aidenhq/updater";
@@ -202,7 +202,7 @@ test("a reviewed update starts the run; a second one during it is busy; force ru
   expect(locked.started).toEqual([]);
 });
 
-type Fails = { verifyOk?: (e: Exposure) => boolean; frontUp?: (address: string) => boolean; foreignFails?: (services: ModuleServiceSpec[]) => boolean };
+type Fails = { verifyOk?: (e: Exposure) => boolean; frontUp?: (address: string) => boolean; foreignFails?: (services: ModuleServiceSpec[]) => boolean; upFails?: () => boolean };
 /** What the host runs after a push: the route, the module set, the services, the door and the front door. */
 type Live = { mode: string; enabled: string[]; env: Record<string, Record<string, string>>; services: string[]; door: boolean; front: string | null };
 
@@ -219,7 +219,7 @@ function applier(o: Fails = {}) {
       applies++;
       const s = store.read();
       Object.assign(live, { mode: s.exposure.mode, enabled: s.enabled, env: s.env, services: s.services.map((x) => `${x.module}/${x.service}`), door: s.door, front: s.front ? `${s.front.address}:${s.front.port}` : null });
-      if (o.foreignFails?.(s.services)) throw new Error("docker compose up failed");
+      if (o.foreignFails?.(s.services) || o.upFails?.()) throw new Error("docker compose up failed");
     },
     verify: async (e) => (o.verifyOk?.(e) ?? true ? { ok: true } : { ok: false, hop: `${e.mode}: did not answer` }),
     frontAnswers: async (f) => {
@@ -229,7 +229,8 @@ function applier(o: Fails = {}) {
   const alerts: string[] = [];
   const apply = applyConfig({
     config, store,
-    apply: (previous, next) => applyHost(host, previous, next),
+    apply: (previous, next, commit) => applyHost(host, previous, next, commit),
+    recover: () => recoverHost(host),
     resolve: async (mode) => {
       if (mode === "public") return { mode: "public", ip: "203.0.113.7" };
       if (mode === "tailscale") return { mode: "tailscale", name: "h.ts.net", ip: "100.64.0.7" };
@@ -277,6 +278,20 @@ for (const row of PUSHES) {
     if (row.alerts) expect(a.alerts[0]).toContain(row.alerts);
   });
 }
+
+test("after a rollback that failed too, a push first undoes that apply again, and refuses while it can't", async () => {
+  let down = true;
+  const a = applier({ upFails: () => down });
+  expect((await a.push({ module_services: [echo] })).detail).toContain("putting the previous settings back failed too");
+  // The kernel's next push (its undo) finds the marker: the host is not taken as running what the stores say.
+  const refused = await a.push({ revision: "r2" });
+  expect(refused.state).toBe("failed");
+  expect(refused.detail).toContain("could not be undone (docker compose up failed)");
+  expect(a.alerts[0]).toContain("previous settings did not come back");
+  down = false;
+  expect(await a.push({ revision: "r3" })).toEqual({ revision: "r3", state: "applied" });
+  expect(a.live.services).toEqual([]);
+});
 
 test("a push that changes nothing on the host applies nothing: a startup push with every module held, the same specs in another order", async () => {
   const a = applier();

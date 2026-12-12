@@ -77,6 +77,7 @@ export async function serve(): Promise<void> {
   // rules cannot be loaded the launcher is stopped (and the owner told) rather than left running without them.
   await w.host.networkUp().catch(async (e: unknown) => {
     console.error("updater: the computers network did not come up", e);
+    w.holdLauncher();
     await w.ops.run([...w.compose, "stop", "launcher"]);
     // The launcher's containers outlive it (Docker's live restore keeps them): none runs without its firewall rule. CI runners go;
     // agent computers, jobs and checks stop; apps keep running on their own networks.
