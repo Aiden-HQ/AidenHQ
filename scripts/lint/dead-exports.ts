@@ -22,7 +22,7 @@ const LIST = /^export\s+(?:type\s+)?\{([^}]*)\}(?!\s*from)/gm;
 // What a module's entry (core/src/<mod>/index.ts) re-exports is its public surface: judged too, so a re-export nothing imports goes.
 // A re-export statement that ends in `// test seam: <why>` declares its names a seam only tests reach (a real-Docker e2e that needs a
 // custom compose project, a clock production does not inject): they stay on the entry, the reason beside the code.
-const RELIST = /^export\s+(?:type\s+)?\{([^}]*)\}\s*from\s*["'][^"']+["'];?[ \t]*(\/\/ test seam: \S[^\n]*)?/gm;
+const RELIST = /^export\s+(?:type\s+)?\{([^}]*)\}\s*from\s*(?:\/\*[^*]*\*\/\s*)?["'][^"']+["'];?[ \t]*(\/\/ test seam: \S[^\n]*)?/gm;
 const ENTRY = /^core\/src\/[^/]+\/index\.ts$/;
 const word = (name: string) => new RegExp(`(?<![\\w$])${name.replace(/\$/g, "\\$")}(?![\\w$])`, "g");
 

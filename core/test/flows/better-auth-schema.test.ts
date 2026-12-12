@@ -21,6 +21,7 @@ test("every table and column Better Auth's pinned version derives from our optio
     for (const t of Object.values((await auth.$context).tables ?? {})) {
       tables += 1;
       const [schema, name] = t.modelName.includes(".") ? t.modelName.split(".") : ["public", t.modelName];
+      if (!have.has(`${schema}.${name}.id`)) missing.push(`${t.modelName}.id`); // Better Auth adds the id beside the declared fields
       for (const [key, f] of Object.entries(t.fields)) if (!have.has(`${schema}.${name}.${f.fieldName ?? key}`)) missing.push(`${t.modelName}.${f.fieldName ?? key}`);
     }
   }
