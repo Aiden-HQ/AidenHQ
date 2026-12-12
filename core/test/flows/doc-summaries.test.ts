@@ -100,7 +100,12 @@ test("the hourly run's pre-check lists in code as the routine's own agent: due w
     let result: ToolResult | undefined;
     script = async (a) => (result = await a.tool(tool, { connection: "google_docs", tool, args }));
     await h.task(agent);
-    return until(`${tool} to answer`, async () => result, 20_000);
+    try {
+      return await until(`${tool} to answer`, async () => result, 20_000);
+    } finally {
+      // The save is one run's: the routine's later runs do nothing.
+      script = undefined;
+    }
   };
   expect(await call("doc_summary_save", { file_id: "workDocA00001", account: "work", title: "plan", mime: DOC, revision: modifiedTime, summary: "A plan." })).toMatchObject({ kind: "ok" });
   expect(await due(check)).toBe(false);
