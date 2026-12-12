@@ -843,6 +843,11 @@ export function dockerHost(o: DockerHostOpts): DockerHost {
       return `sha256:${createHash("sha256").update(readFileSync(exe)).digest("hex")}`;
     },
 
+    async installedDigest() {
+      // The path, not this process's executable: a replacement renamed a new binary over it while this one kept running.
+      return `sha256:${createHash("sha256").update(readFileSync(process.execPath)).digest("hex")}`;
+    },
+
     // One image at a time, each attempt a whole pull: containerd keeps the layers it already has, so a retry resumes rather
     // than restarts. The last attempt's stderr is what the refusal carries, so a reset is named as the reason.
     async pull(images) {

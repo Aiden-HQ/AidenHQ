@@ -63,6 +63,9 @@ export interface Host {
   moduleMigrationsChanged(from: CoreManifest, to: CoreManifest): Promise<boolean>;
   /** `sha256:<hex>` of the running updater binary (a platform's: its release's own). */
   selfDigest(): Promise<string>;
+  /** `sha256:<hex>` of the binary installed at the updater's path, which differs from `selfDigest()` once another updater
+   *  replaced it under this process (a platform's: its release's own, as the platform rolls out the image). */
+  installedDigest(): Promise<string>;
   /** What only a server's updater does (a platform's host has none: the platform updates it, so no night retries a failed update
    * and no Update now exists). */
   server?: ServerSteps;

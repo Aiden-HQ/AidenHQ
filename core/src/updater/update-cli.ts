@@ -5,7 +5,7 @@
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { CORE_NAME, type CoreManifest, type UpdaterState, interruption, isDev, phaseSeconds, runningOf, settled } from "./decide.ts";
-import { buildDev, devOnto, forward, holdsRelease, skippedStop, updaterCheck } from "./dev-build.ts";
+import { buildDev, devOnto, forward, holdsRelease, replacedUpdater, skippedStop, updaterCheck } from "./dev-build.ts";
 import { Refused, readChannel } from "./manifest.ts";
 import { Restart, archKey, runUpgrade, type Host, type ServerSteps } from "./run.ts";
 import { Busy, withLock, type StateStore } from "./state.ts";
@@ -64,9 +64,9 @@ type WorkerDeps = {
   host: Host & ServerSteps;
   /** A published release, verified end to end (it may replace the updater for a newer format first). */
   verified(release: string): Promise<{ manifest: CoreManifest; sha256: string }>;
-  build(sha: string, running: CoreManifest): Promise<{ manifest: CoreManifest; sha256: string }>;
+  build(sha: string, running: CoreManifest, recorded?: CoreManifest): Promise<{ manifest: CoreManifest; sha256: string }>;
   /** What the installed updater was built from, refusing if it lacks the target's updater source (dev-build.ts `updaterCheck`). */
-  updater(running: CoreManifest, target: string): Promise<string>;
+  updater(running: CoreManifest, target: string, recorded?: CoreManifest): Promise<string>;
   /** The forward-only check against the product's history (dev-build.ts `forward`). */
   forward(running: CoreManifest | null, target: CoreManifest): Promise<void>;
   /** The release line's required stops (the distro's stable channel). */
@@ -86,13 +86,14 @@ export function workerDeps(w: ReturnType<typeof wire>, host: WorkerDeps["host"] 
     host,
     sleep: w.sleep,
     verified: (release) => w.forwardVerified(release, true),
-    build: async (sha, running) => {
+    build: async (sha, running, recorded) => {
       const built = await buildDev({
         run: w.exec,
         stream: w.stream,
         get: w.fetch,
         dir: join(w.paths.data, "dev-builds"),
         selfDigest: () => host.selfDigest(),
+        installedDigest: () => host.installedDigest(),
         arch: archKey(),
         // The room where Docker keeps images and build cache, which may be another filesystem than the install's data.
         // The containerd image store keeps images and snapshots in its own root: the one with less room above its reserve decides.
@@ -102,11 +103,11 @@ export function workerDeps(w: ReturnType<typeof wire>, host: WorkerDeps["host"] 
           return all.sort((a, b) => a.free - reserveBytes(a.total) - (b.free - reserveBytes(b.total)))[0] ?? { free: 0, total: 0 };
         },
         say: (l) => console.log(l),
-      }, sha, running);
+      }, sha, running, recorded);
       await w.host.capBuildCache().catch((e: unknown) => console.log(`capping the build cache failed: ${errText(e)}`));
       return built;
     },
-    updater: async (running, target) => updaterCheck(w.fetch, running, target, await host.selfDigest(), archKey()),
+    updater: async (running, target, recorded) => updaterCheck(w.fetch, running, target, await host.selfDigest(), archKey(), recorded),
     forward: (running, target) => forward(w.fetch, running, target),
     stops: async () => (await readChannel(w.source)).stops,
     holds: (sha, release) => holdsRelease(w.fetch, sha, release, w.source),
@@ -137,6 +138,10 @@ async function queued<T>(d: WorkerDeps, fn: (s: UpdaterState | null) => Promise<
 }
 
 const good = (s: UpdaterState | null): s is UpdaterState => s?.phase === "good" && s.settled;
+
+/** The last run's target when it differs from what runs (a rolled-back update): its manifest is the one whose binary may be installed. */
+const lastTarget = (s: UpdaterState | null, running: CoreManifest | null): CoreManifest | undefined =>
+  s && running && s.to.release !== running.release ? s.to : undefined;
 
 /** What the request means against the running release: nothing to do, a re-run of the running manifest, or a fresh run. */
 function decide(s: UpdaterState | null, req: UpdateRequest): { noop: string } | { rerun: CoreManifest } | null {
@@ -182,7 +187,7 @@ export async function updateWorker(d: WorkerDeps, req: UpdateRequest): Promise<n
     // Nothing to build for a no-op or a re-run; the decisions are taken again under the lock.
     if (!decide(s, req)) {
       await noSkippedStop(d, running, { release: `dev-${req.sha.slice(0, 12)}`, kernel: req.sha });
-      built = await d.build(req.sha, running);
+      built = await d.build(req.sha, running, lastTarget(s, running));
     }
   }
   let target = "";
@@ -195,8 +200,16 @@ export async function updateWorker(d: WorkerDeps, req: UpdateRequest): Promise<n
       const picked = what ? what.rerun : req.build ? built?.manifest : published?.manifest;
       if (!picked || !running) throw new Refused("what runs here changed while this update was built: run the command again");
       // A dev manifest takes what runs now (another update may have run while this one waited or built): its base and updater.
-      let manifest = isDev(picked.release) ? devOnto(picked, running, await d.host.selfDigest(), archKey()) : picked;
-      if (isDev(manifest.release)) manifest = { ...manifest, updater_kernel: await d.updater(running, manifest.kernel) };
+      let manifest: CoreManifest;
+      if (isDev(picked.release)) {
+        // The run is bound to the binary this process runs; refuse it if another update replaced that binary while it waited.
+        const self = await d.host.selfDigest();
+        replacedUpdater(self, await d.host.installedDigest(), picked.kernel);
+        const inherited = devOnto(picked, running, self, archKey());
+        manifest = { ...inherited, updater_kernel: await d.updater(running, inherited.kernel, lastTarget(s, running)) };
+      } else {
+        manifest = picked;
+      }
       target = manifest.release;
       // A published release was checked as it was verified (wire.ts `forwardVerified`); a dev build is checked here.
       if (!what && isDev(target)) {

@@ -68,12 +68,12 @@ export class Killed extends Error {}
 
 /** `dbDown`: how many more `dbReady` asks Postgres refuses; `appsFailed`: what `resumeApps` reports did not start. */
 /** `busyReads`: what each `busy` read answers, in turn (the last one repeats; empty: 0). */
-type FakeHost = Host & ServerSteps & { server: ServerSteps; calls: string[]; fail: Partial<Record<string, string>>; installed: number; digest: string; modules: boolean; route: { ok: true } | { ok: false; hop: string }; dbDown: number; appsFailed: string[]; busyReads: (number | undefined)[]; stops?: Stopped[] };
+type FakeHost = Host & ServerSteps & { server: ServerSteps; calls: string[]; fail: Partial<Record<string, string>>; installed: number; digest: string; binary: string; modules: boolean; route: { ok: true } | { ok: false; hop: string }; dbDown: number; appsFailed: string[]; busyReads: (number | undefined)[]; stops?: Stopped[] };
 
 /** A Host whose every method succeeds and logs its name (and the release for up/open), unless `fail[name]` holds a reason. */
-export function fakeHost(log: string[], o: { installed?: number; digest?: string } = {}): FakeHost {
+export function fakeHost(log: string[], o: { installed?: number; digest?: string; installedDigest?: string } = {}): FakeHost {
   const host: Omit<FakeHost, "server"> = {
-    calls: log, fail: {}, modules: false, dbDown: 0, appsFailed: [], busyReads: [], installed: o.installed ?? 17, digest: o.digest ?? manifest().updater[process.arch === "arm64" ? "linux-arm64" : "linux-amd64"], route: { ok: true },
+    calls: log, fail: {}, modules: false, dbDown: 0, appsFailed: [], busyReads: [], installed: o.installed ?? 17, digest: o.digest ?? manifest().updater[process.arch === "arm64" ? "linux-arm64" : "linux-amd64"], binary: o.installedDigest ?? o.digest ?? manifest().updater[process.arch === "arm64" ? "linux-arm64" : "linux-amd64"], route: { ok: true },
     pull: async () => rec("pull"),
     drain: async () => rec("drain"),
     busy: async () => (rec("busy"), host.busyReads.length > 1 ? host.busyReads.shift() : host.busyReads.length ? host.busyReads[0] : 0),
@@ -100,6 +100,7 @@ export function fakeHost(log: string[], o: { installed?: number; digest?: string
     prune: async () => rec("prune"),
     moduleMigrationsChanged: async () => (rec("moduleMigrationsChanged"), host.modules),
     selfDigest: async () => (rec("selfDigest"), host.digest),
+    installedDigest: async () => (rec("installedDigest"), host.binary),
     packages: async () => rec("packages"),
     selfReplace: async () => rec("selfReplace"),
   };

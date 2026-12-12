@@ -588,8 +588,10 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
       if (release) return forwardVerified(release, x.selfUpdate);
       const picked = await newest(true);
       const digest = await host.selfDigest();
+      // After a rollback the installed binary can be the failed target's, which the channel may no longer list.
+      const recorded = run && s && s.to.release !== run.release ? s.to : undefined;
       return run && isDev(picked.manifest.release)
-        ? { ...picked, manifest: { ...devOnto(picked.manifest, run, digest, archKey()), updater_kernel: await installedUpdater(doFetch, run, digest, archKey()) } }
+        ? { ...picked, manifest: { ...devOnto(picked.manifest, run, digest, archKey()), updater_kernel: await installedUpdater(doFetch, run, digest, archKey(), recorded) } }
         : picked;
     },
     setup: { packages: () => hostSetup({ run: exec, paths, ...(o.roots ? { roots: o.roots } : {}), log: say, tailscale: f.tailscale !== false }).packages(), dirs: setup.dirs, unit: (start) => setup.unit(bin, start), removeUnit: setup.removeUnit },

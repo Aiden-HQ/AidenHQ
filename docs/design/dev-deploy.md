@@ -24,7 +24,9 @@ release takes. Operator steps: [updates](../operations/updates.md).
    must have reached every required stop of the release line that the commit contains (a dev build never jumps one; a stop
    cut after the commit is not jumped by it). The target's updater sources (`core/bin/updater.ts`, `core/src/updater/**` except
    `release-images.json`, `core/src/kinds/**`, and `core/launcher/computer-net.sh` which the binary embeds) must match the commit
-   the installed updater binary was built from. When they differ and the target contains that commit, the build is refused up
+   the installed updater binary was built from. That source is resolved from the binary's digest: a release's kernel, a dev
+   manifest's `updater_kernel`, or the last failed run's target recorded in state (a rollback whose updater was installed still
+   resolves when the channel no longer lists it). When they differ and the target contains that commit, the build is refused up
    front, naming both 12-character shas: a dev build runs the installed updater and never rebuilds it. The recovery is to install
    an updater built at or after the target ([restore](../operations/restore.md) step 3 replaces the binary without changing the
    running release), then `sudo aidenhq-updater update --build <sha>` (`--force` when that build is already running). A target
@@ -41,7 +43,9 @@ release takes. Operator steps: [updates](../operations/updates.md).
    null`, `base` (the last core release the host ran, which stands for the dev build in a later release's `min_from`),
    `updater_kernel` (the product commit the installed updater was built from; a dev manifest written before that field falls back
    to its base release's kernel), and the running updater's digest in this host's `updater` slot (both bound again under the
-   lock, and on a re-run). A dev build does not rebuild the updater; updater changes ride a release. A module image the commit neither builds nor pins fails the build. The manifest is checked with the release
+   lock, and on a re-run). A worker whose installed binary another update replaced while it built refuses before the run is
+   bound, naming the command to re-run. A dev build does not rebuild the updater; updater changes ride a release. A module
+   image the commit neither builds nor pins fails the build. The manifest is checked with the release
    schema and image rule, written to `dev-builds/dev-<sha12>.json`, and run with `runUpgrade` like any release: preflight,
    dump, migrations, held start, reopen, rollback and failed-forward handling are the release's own.
 

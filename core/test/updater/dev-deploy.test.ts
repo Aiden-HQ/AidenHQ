@@ -119,7 +119,7 @@ function fakeDocker(o: Docker = {}) {
   return { run, stream, built, calls };
 }
 
-function world(at: UpdaterState | null, o: Docker & Github & { digest?: string; stops?: string[]; releases?: CoreManifest[]; sleep?: () => Promise<void> } = {}) {
+function world(at: UpdaterState | null, o: Docker & Github & { digest?: string; installedDigest?: string; stops?: string[]; releases?: CoreManifest[]; sleep?: () => Promise<void> } = {}) {
   const root = mkdtempSync(join(tmpdir(), "dev-deploy-"));
   roots.push(root);
   const paths: Paths = { opt: join(root, "opt"), data: join(root, "data"), secrets: join(root, "data/secrets"), dumps: join(root, "data/dumps"), run: join(root, "run") };
@@ -129,7 +129,7 @@ function world(at: UpdaterState | null, o: Docker & Github & { digest?: string; 
   const store = fileStore(dir);
   if (at) writeFileSync(join(dir, "state.json"), JSON.stringify(at));
   const log: string[] = [];
-  const host = fakeHost(log, o.digest ? { digest: o.digest } : {});
+  const host = fakeHost(log, { ...(o.digest ? { digest: o.digest } : {}), ...(o.installedDigest ? { installedDigest: o.installedDigest } : {}) });
   const docker = fakeDocker(o);
   const manifests = Object.fromEntries([RELEASE, OLD, STOP, ...(o.releases ?? [])].map((m) => [m.release, m]));
   const stops: string[] = o.stops ?? [];
@@ -225,6 +225,40 @@ test("a newer updater installed without a release change can build an older comm
   const out = await w.run("--build", DEV_C);
   expect(out.code).toBe(0);
   expect(await w.store.read()).toMatchObject({ to: { release: devName(DEV_C), updater_kernel: LATER } });
+});
+
+test("a dev build refuses before building when its installed updater was already replaced", async () => {
+  const w = world(ON_PREVIOUS, { installedDigest: `sha256:${h("9")}` });
+  const out = await w.run("--build", DEV_A);
+  expect(out.code).toBe(1);
+  expect(out.err).toContain("installed updater was replaced");
+  expect(w.docker.calls.filter((c) => c[0] === "tar" || c[1] === "build")).toEqual([]);
+});
+
+test("a dev build refuses a worker whose installed updater was replaced while it built", async () => {
+  const w = world(ON_PREVIOUS);
+  const build = w.docker.stream;
+  w.docker.stream = async (argv) => {
+    // Another update renames a new binary over the path while this worker builds: /proc/self/exe stays the old one.
+    w.host.binary = `sha256:${h("9")}`;
+    return build(argv);
+  };
+  const out = await w.run("--build", DEV_A);
+  expect(out.code).toBe(1);
+  expect(out.err).toContain("installed updater was replaced");
+  expect(out.err).toContain(`--build ${DEV_A}`);
+  // The run was never bound: the previous release's state is untouched.
+  expect(await w.store.read()).toMatchObject({ phase: "good", to: { release: PREVIOUS.release } });
+});
+
+test("a rolled-back update's installed binary resolves from its recorded target", async () => {
+  const arch = process.arch === "arm64" ? "linux-arm64" : "linux-amd64";
+  // A release neither the channel newest nor a stop, failed after its binary replaced this host's, then rolled back.
+  const failed = manifest({ release: "core-2026.12.18", kernel: C1, schema: 19, updater: { ...PREVIOUS.updater, [arch]: `sha256:${h("9")}` } });
+  const w = world(state("failed", { to: failed, from: PREVIOUS, last: "pulled" }), { digest: `sha256:${h("9")}`, releases: [failed] });
+  const out = await w.run("--build", DEV_A);
+  expect(out.code).toBe(0);
+  expect(await w.store.read()).toMatchObject({ to: { release: devName(DEV_A), updater_kernel: C1 } });
 });
 
 test("a truncated tree refuses a dev build", async () => {
