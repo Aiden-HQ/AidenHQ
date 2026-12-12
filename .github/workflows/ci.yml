@@ -109,13 +109,14 @@ jobs:
 
   # core's flow tests (package.json's `test` roots) on real Postgres 18 (core/compose.dev.yaml, the one image pin, started from its ghcr mirror by .github/ci/mirror.sh). Every leg
   # computes the same file list (select.ts core) and runs its share (`--shard=k/N`, balanced by the timings main cached before today:
-  # .github/actions/timings, so every leg deals the same way), four files at a time, each on its own database cloned from the
-  # migrated template (core/test/harness.ts). Postgres starts in the background, so it overlaps the install.
+  # .github/actions/timings, so every leg deals the same way), each file on its own database cloned from the migrated template
+  # (core/test/harness.ts). Postgres starts in the background, so it overlaps the install.
   # Runs PR code with no token or secret, like `suites`. Each leg measures its files (`--update-timings`) and main's `timings` job
-  # saves the merged result as the next `core-timings-` cache entry (none yet: the legs deal by file count).
-  # Legs: 24 on a pull request (a wide selection spreads thin; a narrow one leaves legs empty, which end in seconds), 16 on main (every file); the count is written in `name`, `matrix` and `LEGS`.
+  # saves the merged result as the next `core-timings-` cache entry.
+  # 12 legs, eight files at a time each (the files mostly wait on Postgres and timers, not the CPU); the count is written in `name`,
+  # `matrix` and `LEGS`.
   core-pg:
-    name: core-pg (${{ matrix.leg }}/${{ github.event_name == 'pull_request' && 24 || 16 }})
+    name: core-pg (${{ matrix.leg }}/12)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -123,10 +124,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        leg: ${{ fromJSON(github.event_name == 'pull_request' && '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24]' || '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16]') }}
+        leg: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
     env:
       LEG: ${{ matrix.leg }}
-      LEGS: ${{ github.event_name == 'pull_request' && 24 || 16 }}
+      LEGS: 12
       DATABASE_URL: postgres://postgres:postgres@127.0.0.1:54318/postgres
     steps:
       # The checkout, in shell: actions/checkout is a Node action whose start-up costs ~4 s around a 1 s fetch, and it is the first
@@ -200,7 +201,7 @@ jobs:
           # Every leg deals from the cached timings and measures its own share into a copy (--update-timings writes the first
           # --timings file: this shard's files only), for the `timings` job. No cache entry: bun starts the copy empty.
           if [ -f ~/core-timings/timings.json ]; then cp ~/core-timings/timings.json "$RUNNER_TEMP/timings.json"; echo "Dealing by $(jq '.files | length' "$RUNNER_TEMP/timings.json") cached timings"; else echo "No cached timings: dealing by file count"; fi
-          bun test --parallel=4 --timeout 30000 --timings "$RUNNER_TEMP/timings.json" --update-timings --shard="$LEG/$LEGS" $(cat "$RUNNER_TEMP/files")
+          bun test --parallel=8 --timeout 30000 --timings "$RUNNER_TEMP/timings.json" --update-timings --shard="$LEG/$LEGS" $(cat "$RUNNER_TEMP/files")
           mkdir -p "$RUNNER_TEMP/measured" && cp "$RUNNER_TEMP/timings.json" "$RUNNER_TEMP/measured/" # only a finished run's numbers
           # What this leg ran (bun writes the shard's files only), the list it dealt from and, from leg 1, the whole list: ci-required
           # fails a planned file that no leg ran.
@@ -271,18 +272,23 @@ jobs:
           path: ~/core-timings
           key: ${{ steps.merge.outputs.key }}
 
-  # The release tiers (.github/workflows/tiers.yml: the sandbox on real Docker and the release image), for a change under their
-  # paths and in the nightly. The release cut in aidenhq-distro calls the same workflow on the sha it releases.
+  # The release tiers (.github/workflows/tiers.yml: the sandbox on real Docker and the release image), as `images` decided. The
+  # release cut in aidenhq-distro calls the same workflow on the sha it releases, with both.
   tiers:
+    needs: images
+    if: needs.images.outputs.sandbox == 'yes' || needs.images.outputs.image == 'yes'
     uses: ./.github/workflows/tiers.yml
     with:
       sha: ${{ github.sha }}
-      changed-only: ${{ github.event_name != 'schedule' && github.event_name != 'workflow_dispatch' }}
+      sandbox: ${{ needs.images.outputs.sandbox == 'yes' }}
+      image: ${{ needs.images.outputs.image == 'yes' }}
 
-  # The restart tests (a killed kernel resumes) and the bench, on real Postgres: for a change under their own paths and in the
-  # nightly. Runs PR code with no token or secret, like `suites`.
+  # The restart tests (a killed kernel resumes) for a change under their own paths, and the wake bench in the nightly, on real
+  # Postgres, as `images` decided. Runs PR code with no token or secret, like `suites`.
   core-tier:
     name: core-${{ matrix.tier }}
+    needs: images
+    if: needs.images.outputs.core-tiers != '[]'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -290,31 +296,20 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        tier: [restart, bench]
+        tier: ${{ fromJSON(needs.images.outputs.core-tiers) }}
     env:
       DATABASE_URL: postgres://postgres:postgres@127.0.0.1:54318/postgres
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 2
-      - id: tier
-        env:
-          TIER: ${{ matrix.tier }}
-        run: |
-          BASE=$(bash .github/ci/base.sh); export BASE
-          run=$(node .github/ci/select.ts tier "$TIER")
-          case "$run" in yes) echo "run=1" >> "$GITHUB_OUTPUT" ;; no) echo "No change under the $TIER tier's paths." ;; *) exit 1 ;; esac
-      - if: steps.tier.outputs.run
-        run: |
+      - run: |
           { if bash .github/ci/mirror.sh up; then s=0; else s=1; fi; echo $s > "$RUNNER_TEMP/pg.st"; mv "$RUNNER_TEMP/pg.st" "$RUNNER_TEMP/pg.done"; } > "$RUNNER_TEMP/pg.log" 2>&1 &
       - id: bun
-        if: steps.tier.outputs.run
         uses: ./.github/actions/bun
         with:
           cache: core-pg
-      - if: steps.tier.outputs.run
-        env:
+      - env:
           TIER: ${{ matrix.tier }}
         run: |
           cd core && bun install --frozen-lockfile --ignore-scripts --silent
@@ -324,6 +319,9 @@ jobs:
 
   # The images this change could alter, for image-scan: each Dockerfile it changes, or whose directory gets a changed dependency
   # manifest or lockfile. Every one is listed, whatever its FROM: a FROM that can't be resolved fails the scan, never skips it.
+  # It also decides which tier jobs start (areas.json `tiers`, select.ts tier), so a tier with nothing to do takes no runner:
+  # the release image and restart for a change under their paths; the sandbox on real Docker on main and the nightly only (it
+  # caught nothing on a pull request that core-image did not); the wake bench in the nightly only; the chart for its own paths.
   images:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -331,6 +329,10 @@ jobs:
       contents: read
     outputs:
       dockerfiles: ${{ steps.find.outputs.dockerfiles }}
+      sandbox: ${{ steps.tiers.outputs.sandbox }}
+      image: ${{ steps.tiers.outputs.image }}
+      helm: ${{ steps.tiers.outputs.helm }}
+      core-tiers: ${{ steps.tiers.outputs.core-tiers }}
     env:
       HEAD_SHA: ${{ github.sha }}
     steps:
@@ -357,6 +359,15 @@ jobs:
           node-version: 24.x
       - id: find
         run: bash .github/ci/find-images.sh
+      - id: tiers
+        run: |
+          BASE=$(bash .github/ci/base.sh); export BASE
+          tier() { node .github/ci/select.ts tier "$1"; }
+          sandbox=$(tier sandbox) image=$(tier image) restart=$(tier restart) helm=$(tier helm)
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] || [[ "$GITHUB_REF" == refs/heads/merge-train/* ]]; then sandbox=no; fi
+          core=$(jq -cn --arg r "$restart" --arg b "${NIGHTLY:+yes}" '[if $r == "yes" then "restart" else empty end, if $b == "yes" then "bench" else empty end]')
+          echo "Tiers: sandbox=$sandbox image=$image helm=$helm core=$core"
+          { echo "sandbox=$sandbox"; echo "image=$image"; echo "helm=$helm"; echo "core-tiers=$core"; } >> "$GITHUB_OUTPUT"
 
   # The 7-day rule (lockfile entries, images, actions, apt packages and global installs this change adds or alters must be
   # 7+ days old, unless an owner-approved security exception in .github/supply-chain-exceptions.yaml (read from the head)
@@ -576,8 +587,11 @@ jobs:
   # that need another appear only once it finishes, so without this a PR can look all green for a moment before its tests
   # exist; the code host treats this check as required once the base branch has it (core/modules/github/src/merge-rule.ts).
   # The hosted core chart (deploy/helm/core): rendered with Polygon's values through kubeconform -strict, and the rules the hosted
-  # design depends on asserted (tests/render.sh). Seconds; runs PR code with no token or secret.
+  # design depends on asserted (tests/render.sh), for a change under its paths (`images` decides). Seconds; runs PR code with no
+  # token or secret.
   helm-core:
+    needs: images
+    if: needs.images.outputs.helm == 'yes'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -632,10 +646,10 @@ jobs:
           RUN_ID: ${{ github.run_id }}
         run: |
           set -o pipefail # a failed listing must fail the step, not look like no artifacts
-          # In parallel: `gh run download` fetches the 24 artifacts one after the other (10 s).
+          # In parallel: `gh run download` fetches the legs' artifacts one after the other (10 s).
           mkdir -p "$RUNNER_TEMP/cov"
           gh api --paginate "repos/$REPO/actions/runs/$RUN_ID/artifacts" --jq '.artifacts[] | select(.name | startswith("core-ran-")) | .id' \
-            | xargs -P 24 -I{} sh -c 'gh api "repos/$REPO/actions/artifacts/{}/zip" > "$RUNNER_TEMP/cov/{}.zip" && unzip -q "$RUNNER_TEMP/cov/{}.zip" -d "$RUNNER_TEMP/cov/{}"'
+            | xargs -P 12 -I{} sh -c 'gh api "repos/$REPO/actions/artifacts/{}/zip" > "$RUNNER_TEMP/cov/{}.zip" && unzip -q "$RUNNER_TEMP/cov/{}.zip" -d "$RUNNER_TEMP/cov/{}"'
       - env:
           RESULTS: ${{ toJSON(needs) }}
           COVERAGE_DIR: ${{ runner.temp }}/cov
@@ -655,7 +669,7 @@ jobs:
             if [ -n "$gaps" ]; then echo "$gaps"; exit 1; fi
             echo "core-pg coverage: $(ls -d "$cov"/*/ 2>/dev/null | wc -l) legs ran $(echo "$ran" | grep -vc '^$') of $(echo "$plan" | grep -vc '^$') planned files"
           fi
-          echo "$RESULTS" | jq -e '(.images.result == "success") and (.policy.result == "success") and (.["helm-core"].result == "success") and ([.suites, .["core-pg"], .tiers, .["core-tier"], .["image-scan"]] | all(.result | IN("success", "skipped")))' >/dev/null
+          echo "$RESULTS" | jq -e '(.images.result == "success") and (.policy.result == "success") and ([.suites, .["core-pg"], .tiers, .["core-tier"], .["image-scan"], .["helm-core"]] | all(.result | IN("success", "skipped")))' >/dev/null
 
   # A red nightly (or any red full run of main) is loud: one open issue labelled nightly-ci collects the failures.
   nightly-alert:
