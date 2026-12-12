@@ -11,7 +11,7 @@ import { Subject } from "./decide.ts";
 
 export { HostConfig, HostResult };
 /** The updater client: the kernel pushes; the updater never calls the kernel. */
-export type UpdaterClient = { config(body: HostConfig): Promise<HostResult>; status(): Promise<{ config?: HostResult }> };
+export type UpdaterClient = { config(body: HostConfig): Promise<HostResult>; status(): Promise<{ config?: HostResult; capabilities?: string[] }> };
 
 const Pending = z.object({ workspace_id: WorkspaceId, id: z.string(), seq: z.coerce.number(), by: Actor, authority: Authority, via: z.string(), undoes: z.string().nullable() });
 // One driver pushes at a time across every kernel process sharing the database.
@@ -30,6 +30,8 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
   let closed = false;
   // The updater has been told the current state once since this kernel started.
   let started = false;
+  // What the updater's last status listed; `telemetry` is pushed only to one that does (an older one refuses an unknown key).
+  let caps = new Set<string>();
   // What the host state that follows no settings revision (the foreign modules and their derived values) was when the updater last took
   // it (null: not yet since this kernel started, so the startup push carries it).
   let lastSent: string | null = null;
@@ -128,7 +130,7 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
     const loaded = new Set(ports.modules(ws).map((m) => m.name));
     const hold = (await tx.query("select name from core.modules where workspace_id = $1 and enabled and digest <> $2 order by name", [ws, KERNEL_DIGEST])).rows.map((r) => String(r.name)).filter((n) => !loaded.has(n));
     const opt = (k: string) => (out[k] === null || out[k] === undefined ? {} : { [k]: out[k] });
-    return HostConfig.parse({ revision: r.id, auto_update: out.auto_update ?? null, timezone: out.timezone ?? null, exposure: out.exposure === "cloudflare" ? null : (out.exposure ?? null), ...opt("app_front"), ...opt("deadman_url"), foreign_enabled: foreign, module_door: moduleDoor, foreign_env: foreignEnv, module_services: services, foreign_hold: hold });
+    return HostConfig.parse({ revision: r.id, auto_update: out.auto_update ?? null, timezone: out.timezone ?? null, exposure: out.exposure === "cloudflare" ? null : (out.exposure ?? null), ...opt("app_front"), ...opt("deadman_url"), ...(caps.has("telemetry") ? { telemetry: out.telemetry !== "off" } : {}), foreign_enabled: foreign, module_door: moduleDoor, foreign_env: foreignEnv, module_services: services, foreign_hold: hold });
   }
 
   // What the host last ran for a subject: its latest change applied before r, else its value before the first change.
@@ -216,6 +218,7 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
     const pendingRows = async () => (await store.pool.query("select workspace_id, id, seq, by, authority, via, undoes from core.revisions where host_state = 'pending' order by seq")).rows.map((r) => Pending.parse(r));
     // A kernel that restarted mid-push reconciles from the last config the updater finished, before pushing again.
     const st = await updater.status();
+    caps = new Set(st.capabilities);
     const done = st.config ? HostResult.safeParse(st.config).data : undefined;
     if (done) {
       const r = (await pendingRows()).find((p) => p.id === done.revision);

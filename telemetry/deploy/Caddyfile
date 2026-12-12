@@ -1,0 +1,31 @@
+# One origin TLS setup for both names: a Cloudflare Origin CA certificate, and only clients presenting Cloudflare's
+# Authenticated Origin Pulls certificate are served, so CF-Connecting-IP can be trusted. No access logs (no IPs kept).
+{
+	admin off
+	auto_https off
+}
+
+(cloudflare_only) {
+	tls /etc/caddy/tls/origin.pem /etc/caddy/tls/origin.key {
+		client_auth {
+			mode require_and_verify
+			trust_pool file /etc/caddy/tls/origin-pull-ca.pem
+		}
+	}
+}
+
+telemetry.aidenhq.ai:443 {
+	import cloudflare_only
+	@api path /v1/batch /healthz
+	handle @api {
+		reverse_proxy ingest:8080
+	}
+	handle {
+		respond 404
+	}
+}
+
+telemetry-grafana.aidenhq.ai:443 {
+	import cloudflare_only
+	reverse_proxy grafana:3000
+}

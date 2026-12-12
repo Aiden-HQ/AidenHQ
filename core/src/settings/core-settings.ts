@@ -187,6 +187,14 @@ export const CORE_SETTINGS: Record<string, SettingDecl> = {
     authority: true,
     apply: "host",
   },
+  telemetry: {
+    title: "Product telemetry",
+    doc: "Sends anonymous health, update and usage counts to the AidenHQ team (never content, names or secrets) so we can find and fix bugs. off: nothing is sent and anything waiting is dropped. A server started with DO_NOT_TRACK=1 or AIDENHQ_TELEMETRY=off sends nothing whatever this says.",
+    default: "on",
+    values: ["on", "off"],
+    writers: ["owner"],
+    apply: "host",
+  },
   spend_day_usd: {
     title: "Daily spend limit",
     doc: "The install's spend limit on every model call (agents, checks, reviews, CI, everything the gateway meters), USD per day (midnight in the owner's timezone). Past it every call is refused and the owner is told once. Raising it is the owner's.",

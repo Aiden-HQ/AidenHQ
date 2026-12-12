@@ -1,0 +1,68 @@
+<!-- Users and grants, passwords from the environment (compose passes them; they live only on the VM and the operator's Mac).
+     default: the admin, loopback only (clickhouse-client inside the container). ingest: inserts only. grafana and agent: read
+     only, never the contacts table. -->
+<clickhouse>
+  <profiles>
+    <reader>
+      <readonly>2</readonly>
+      <max_execution_time>60</max_execution_time>
+      <max_memory_usage>2000000000</max_memory_usage>
+      <max_result_rows>1000000</max_result_rows>
+    </reader>
+  </profiles>
+  <users>
+    <default>
+      <password from_env="CLICKHOUSE_ADMIN_PASSWORD" />
+      <networks replace="replace"><ip>::1</ip><ip>127.0.0.1</ip></networks>
+      <access_management>1</access_management>
+      <named_collection_control>1</named_collection_control>
+    </default>
+    <ingest>
+      <password from_env="CLICKHOUSE_INGEST_PASSWORD" />
+      <networks><ip>::/0</ip></networks>
+      <profile>default</profile>
+      <quota>default</quota>
+      <grants>
+        <query>GRANT INSERT ON telemetry.events</query>
+        <query>GRANT INSERT ON telemetry.receipts</query>
+        <query>GRANT INSERT ON telemetry.contacts</query>
+      </grants>
+    </ingest>
+    <grafana>
+      <password from_env="CLICKHOUSE_GRAFANA_PASSWORD" />
+      <networks><ip>::/0</ip></networks>
+      <profile>reader</profile>
+      <quota>default</quota>
+      <grants>
+        <query>GRANT SELECT ON telemetry.events</query>
+        <query>GRANT SELECT ON telemetry.receipts</query>
+        <query>GRANT SELECT ON telemetry.daily_events</query>
+        <query>GRANT SELECT ON telemetry.daily_active</query>
+        <query>GRANT SELECT ON telemetry.first_seen</query>
+        <query>GRANT SELECT ON telemetry.events_v</query>
+        <query>GRANT SELECT ON telemetry.installs_v</query>
+        <query>GRANT SELECT ON system.databases</query>
+        <query>GRANT SELECT ON system.tables</query>
+        <query>GRANT SELECT ON system.columns</query>
+      </grants>
+    </grafana>
+    <agent>
+      <password from_env="CLICKHOUSE_AGENT_PASSWORD" />
+      <networks><ip>::/0</ip></networks>
+      <profile>reader</profile>
+      <quota>default</quota>
+      <grants>
+        <query>GRANT SELECT ON telemetry.events</query>
+        <query>GRANT SELECT ON telemetry.receipts</query>
+        <query>GRANT SELECT ON telemetry.daily_events</query>
+        <query>GRANT SELECT ON telemetry.daily_active</query>
+        <query>GRANT SELECT ON telemetry.first_seen</query>
+        <query>GRANT SELECT ON telemetry.events_v</query>
+        <query>GRANT SELECT ON telemetry.installs_v</query>
+        <query>GRANT SELECT ON system.databases</query>
+        <query>GRANT SELECT ON system.tables</query>
+        <query>GRANT SELECT ON system.columns</query>
+      </grants>
+    </agent>
+  </users>
+</clickhouse>

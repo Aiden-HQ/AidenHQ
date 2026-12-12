@@ -1,0 +1,15 @@
+# The ingest image: one bundled file on Bun. Context is the repo root (Dockerfile.ingest.dockerignore keeps it to the few
+# files used). The bundle is built on the builder's own platform; only the runtime stage is the target's.
+FROM --platform=$BUILDPLATFORM oven/bun:1.4.5@sha256:3aa040e5445efa09d75bb428a64ba50db13e2b3ac9b6b0c7f145615f62b2ee18 AS build
+WORKDIR /src
+COPY package.json bun.lock ./
+RUN bun install --frozen-lockfile --ignore-scripts
+COPY core/src/kinds/telemetry.ts core/src/kinds/telemetry.ts
+COPY telemetry/ingest telemetry/ingest
+RUN bun build telemetry/ingest/main.ts --target bun --outfile /out/ingest.js
+
+FROM oven/bun:1.4.5@sha256:3aa040e5445efa09d75bb428a64ba50db13e2b3ac9b6b0c7f145615f62b2ee18
+COPY --from=build /out/ingest.js /app/ingest.js
+USER bun
+EXPOSE 8080
+CMD ["bun", "/app/ingest.js"]

@@ -1,0 +1,13 @@
+<!-- Server config overrides: listen inside the container network (compose publishes 8123 on the host's loopback only), and
+     drop the verbose system logs a small box doesn't need. -->
+<clickhouse>
+  <listen_host>0.0.0.0</listen_host>
+  <logger><level>warning</level><console>1</console></logger>
+  <trace_log remove="1" />
+  <text_log remove="1" />
+  <metric_log remove="1" />
+  <asynchronous_metric_log remove="1" />
+  <query_thread_log remove="1" />
+  <processors_profile_log remove="1" />
+  <query_log><ttl>event_date + INTERVAL 14 DAY DELETE</ttl></query_log>
+</clickhouse>

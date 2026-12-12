@@ -20,6 +20,7 @@ contributing: [CONTRIBUTING.md](CONTRIBUTING.md); installing: [SETUP.md](SETUP.m
   `core/modules/<m>/`, with its handbooks, skills and prompts under it.
 - `scripts/`: the repo-wide checks (`lint/`, run by `bun run lint`), `ci-local.ts` (`--fast`: typecheck and lint), `sync-shared.ts`, the
   community PR checks (`community.ts`) and the supply-chain and CI tests (`test/`).
+- `telemetry/`: the product telemetry receiver (ingest, ClickHouse schema, Grafana dashboards, VM deploy); runbook `docs/operations/telemetry.md`.
 - `ops/`: `lib/bun.sh` (the pinned Bun) and `operator/` (the owner's helper scripts). `deploy/helm/core/`: the hosted chart.
   `.github/`: CI and the release tiers. `docs/`: below.
 
@@ -32,7 +33,7 @@ line here. Docs say how the product works now: no history notes; history goes to
 - Start: `README.md`, `SETUP.md` (one-prompt install), `CONTRIBUTING.md` (PR flow, test table, supply chain), `SECURITY.md`.
 - Concepts and shape: `GLOSSARY.md` (the shared words, one definition each; read into every agent handbook),
   `docs/concepts.md`, `docs/architecture.md` (components, trust boundaries, the owner MCP).
-- Running: `docs/USAGE.md` (day to day), `docs/operations/` (restore, updates, owner lockout, secrets), `docs/hosting/kubernetes.md`.
+- Running: `docs/USAGE.md` (day to day), `docs/operations/` (restore, updates, owner lockout, secrets, the telemetry receiver), `docs/hosting/kubernetes.md`.
 - Building modules: `core/AGENTS.md` (the module contract, manifests, settings, tools), `core/modules/agent-anatomy.md` (agents,
   routines, teammates and local modules), `docs/design/sharing.md` (publishing one of the instance's own modules),
   `docs/design/module-api-3.md` (what module API 3 changed, and its codemod).

@@ -77,6 +77,37 @@ test("saving auto_update off through the revision API pushes the host config onc
   expect((await w.q("select body from events.log where workspace_id = $1 and kind = 'settings.applied'", [w.ws])).map((e) => e.body)).toEqual([{ revision: applied[0]?.revision, state: "applied" }]);
 }, 30_000);
 
+const withCaps = (c: FullClient, capabilities: string[]): FullClient => ({ ...c, status: async () => ({ ...(await c.status()), capabilities }) });
+
+test("telemetry is an owner host setting, on by default", async () => {
+  w = await settingsWorld({});
+  expect(w.core.settings.catalog(w.ws).decl("telemetry")?.decl).toMatchObject({ values: ["on", "off"], default: "on", apply: "host", writers: ["owner"] });
+});
+
+test("telemetry is pushed only to an updater that lists the capability", async () => {
+  for (const [caps, expected] of [[[], undefined], [["telemetry"], false]] as const) {
+    const applied: Config[] = [];
+    const p = pair({ applied });
+    w = await settingsWorld({ updater: withCaps(p.client, [...caps]) });
+    const rev = await w.rev("setting:telemetry");
+    const r = await w.s.ownerSave(w.ws, w.ownerId, [{ subject: { kind: "setting", key: "telemetry" }, value: "off", base: rev }], "board");
+    expect("kind" in r ? r.why : "saved").toBe("saved");
+    await until("the updater to get the push", async () => applied.length > 0 || undefined);
+    expect(applied.at(-1)?.telemetry).toBe(expected);
+    if (!caps.length) expect(Object.keys(applied.at(-1) ?? {})).not.toContain("telemetry");
+    await w.close();
+    w = undefined;
+  }
+}, 30_000);
+
+test("with the capability listed, the default pushes telemetry on", async () => {
+  const applied: Config[] = [];
+  const p = pair({ applied });
+  w = await settingsWorld({ updater: withCaps(p.client, ["telemetry"]), hostStartup: true });
+  await until("the startup push", async () => applied.length > 0 || undefined);
+  expect(applied[0]?.telemetry).toBe(true);
+}, 30_000);
+
 function loop(p: ReturnType<typeof pair>, o: { deployed?: Deployed[]; auto?: boolean; platform?: boolean; now?: string; verdict?: "approve" | "reject"; failOpen?: boolean; refused?: { release: string; manifestSha256: string; kernel: string }; order?: string[] } = {}, shared = new Set<string>()) {
   const told: string[] = [];
   const reviewed: UpdateTarget[] = [];

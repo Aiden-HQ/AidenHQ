@@ -149,7 +149,7 @@ function Pane({ cat, settings }: { cat: Category; settings: SettingsHook }) {
     case "updates":
       return (
         <Page title="Updates" sub="Whether new releases install by themselves.">
-          {card("updates", { auto_update: { sub: "New releases install overnight; turn it off to install when you choose.", labels: { on: "On", off: "Off" } } })}
+          {card("updates", { auto_update: { sub: "New releases install overnight; turn it off to install when you choose.", labels: { on: "On", off: "Off" } }, telemetry: { sub: "Anonymous health, update and usage counts; never content, names or secrets.", labels: { on: "On", off: "Off" } } })}
           {owner && <VersionRow />}
           {owner && <RefusedUpdateRow />}
           {history("updates")}
