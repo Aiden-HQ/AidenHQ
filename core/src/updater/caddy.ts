@@ -52,8 +52,8 @@ export function checked(e: Exposure): Exposure {
   if (e.mode === "tailscale") {
     if (!HOST.test(e.name)) throw bad("tailnet name", e.name);
     if (!isIPv4(e.ip)) throw bad("tailnet address", e.ip);
-    // The board's kept port may not take the board's or the gate's loopback sites, the module door or a trusted web service's port.
-    if (e.port !== undefined && e.port !== 443 && (!Number.isInteger(e.port) || e.port < 1024 || e.port > 65535 || [3121, 3130, DOOR_PORT, 8444].includes(e.port))) throw bad("board port", String(e.port));
+    // The board's kept port may not take the board's or the gate's sites (3132 is the apps' listener inside Caddy), the module door or a trusted web service's port.
+    if (e.port !== undefined && e.port !== 443 && (!Number.isInteger(e.port) || e.port < 1024 || e.port > 65535 || [3121, 3130, 3132, DOOR_PORT, 8444].includes(e.port))) throw bad("board port", String(e.port));
   }
   if (e.mode === "local" && e.lan && !isIPv4(e.ip)) throw bad("LAN address", e.ip);
   return e;

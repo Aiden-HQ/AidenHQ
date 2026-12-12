@@ -270,3 +270,8 @@ test("a stored cloudflare exposure no longer parses", () => {
   writeFileSync(join(dir, "exposure.json"), JSON.stringify({ mode: "cloudflare", domain: "example.test" }));
   expect(() => exposureStore(dir).read()).toThrow();
 });
+
+test("a kept board port never takes one of Caddy's own listeners", () => {
+  for (const port of [3121, 3130, 3132, 8447, 8444, 80]) expect(() => checked({ mode: "tailscale", name: "h.ts.net", ip: "100.64.0.7", port })).toThrow("board port");
+  expect(checked({ mode: "tailscale", name: "h.ts.net", ip: "100.64.0.7", port: 8443 })).toMatchObject({ port: 8443 });
+});
