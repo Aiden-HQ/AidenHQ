@@ -159,13 +159,13 @@ export function hostSetup(o: { run: Exec; paths?: Paths; log(line: string): void
       const { codename: cn, arch } = await codename();
       const rel = releases[cn];
       if (!rel) throw new Error(`no pins for ${cn}`);
+      if (x.base !== false && !rel.base) throw new Error(`no base package pins for ${cn}`);
       const repo = (k: keyof typeof pins.repos) => pins.repos[k].replace("{distro}", rel.distro).replace("{codename}", cn);
       mkdirSync(paths.opt, { recursive: true });
       noRestarts();
       await aptUpdate(o.run, (line) => o.log(line));
       // The base tools at the exact versions the archive offered when they were pinned (host-pins.json), like Docker and runsc below.
-      if (x.base !== false) {
-        if (!rel.base) throw new Error(`no base package pins for ${cn}`);
+      if (x.base !== false && rel.base) {
         await apt("install", "--allow-downgrades", ...Object.entries(rel.base).map(([k, v]) => `${k}=${v}`));
       }
       await vendorKey("docker", `https://download.docker.com/linux/${rel.distro}/gpg`, "/etc/apt/keyrings/docker.asc", false);

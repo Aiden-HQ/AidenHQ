@@ -107,10 +107,9 @@ function hostOn(codename: string) {
   return { ...w, setup: hostSetup({ run, paths: w.paths, roots: w.roots, log: () => undefined }) };
 }
 
-test("an update on a resolute host converges its packages; a codename with no pins fails with the pins message", async () => {
+test("host setup accepts a resolute host (past the codename check, before any host write); a codename with no pins fails with the pins message", async () => {
   const w = hostOn("resolute");
-  // Past the codename check the stub cannot supply the vendor keys; reaching apt proves the host was accepted.
-  await expect(w.setup.packages({ base: false })).rejects.not.toThrow(/not supported/);
-  expect(w.calls.some((c) => c.includes("apt-get") && c.includes("update"))).toBe(true);
+  await expect(w.setup.packages()).rejects.toThrow(/no base package pins for resolute/);
+  expect(w.calls).toEqual(["dpkg --print-architecture"]);
   await expect(hostOn("plucky").setup.packages({ base: false })).rejects.toThrow(/'plucky' is not supported: AidenHQ's host setup supports/);
 });
