@@ -227,9 +227,9 @@ test("fleet_catalog reads a module's setup for chat: its ways first, one way's s
     // The pairing steps name connections the stripped module does not carry; Google's OAuth connection is kept, for the sign-in's redirect.
     keep.setup_flows = (full.setup_flows as { steps: Record<string, unknown>[] }[]).map((f) => ({ ...f, steps: f.steps.filter((x) => !("pairs" in x) && !("pending_on" in x)) }));
     const signin = (full.signins as { connection: string }[] | undefined)?.[0]?.connection;
-    const conn = signin ? (full.connections as Record<string, { transport: { auth?: { oauth?: unknown } } }>)[signin] : undefined;
+    const conn = signin ? (full.connections as Record<string, { transport: { auth?: { kind?: string } } }>)[signin] : undefined;
     mkdirSync(join(official, m));
-    writeFileSync(join(official, m, "manifest.yaml"), Bun.YAML.stringify({ ...keep, ...(signin && m === "google" && conn?.transport.auth?.oauth ? { connections: { [signin]: conn } } : {}) }, null, 1));
+    writeFileSync(join(official, m, "manifest.yaml"), Bun.YAML.stringify({ ...keep, ...(signin && m === "google" && conn?.transport.auth?.kind === "oauth" ? { connections: { [signin]: conn } } : {}) }, null, 1));
   }
   const h = (guideHost = await hostWorld({ dirs: { official }, board: "https://board.example.test" }));
   const guide: NonNullable<Parameters<typeof loopWorld>[0]>["setupGuide"] = boardPart.setupGuide(h.host, "https://board.example.test", "https://board.example.test");
