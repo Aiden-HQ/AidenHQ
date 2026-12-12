@@ -1,7 +1,8 @@
 // The board's cached reads (cache.ts): one place names each read's cache key, whether it may be kept on the device and the live
 // events that change it, so a page and the tab that prefetches it share the same entry.
 import { homeApi, type Home, type HomePainted } from "./kernel-home";
-import { adoptStoredAccount, load, prefetch, useQuery, type Query } from "./cache";
+import { adoptStoredAccount, load, useQuery, type Query } from "./cache";
+import { hashPath } from "./route";
 import { chatApi } from "./kernel-chat";
 import { frameApi } from "./kernel-frame";
 import { agentsApi } from "./kernel-agents";
@@ -12,19 +13,6 @@ import { tasksApi } from "./kernel-tasks";
 import { settingsApi } from "./kernel-settings";
 import { opsApi } from "./kernel-ops";
 import { pushApi } from "./kernel-push";
-
-/** The address after `#/`: its path decoded, its query (after the first `?`) left encoded for URLSearchParams to read (an encoded `&` or `?` in a value stays in it); a malformed escape stays raw. */
-export function hashPath(): string {
-  const raw = location.hash.replace(/^#\/?/, "");
-  const q = raw.indexOf("?");
-  const path = q < 0 ? raw : raw.slice(0, q);
-  let decoded = path;
-  try {
-    decoded = decodeURIComponent(path);
-  // ignore: a malformed escape keeps the raw path
-  } catch {}
-  return q < 0 ? decoded : `${decoded}${raw.slice(q)}`;
-}
 
 /** A read: memory only unless `persist` says otherwise. */
 const q = <T,>(key: string, fetch: () => Promise<T>, o: Partial<Omit<Query<T>, "key" | "fetch">> = {}): Query<T> => ({ key, fetch, persist: false, ...o });
@@ -122,40 +110,6 @@ export function useHome() {
   return { ...q, data: live, painted, count: q.data?.greeting.needs ?? 0 };
 }
 
-/** What each tab reads first, warmed when the tab is hovered or focused. */
-const VIEW_QUERIES: Record<string, Query<any>[]> = {
-  home: [QUERIES.home],
-  teammates: [QUERIES.roster],
-  agents: [QUERIES.roster],
-  modules: [QUERIES.modules],
-};
-
-/** Pages split off the first download (App.tsx loads them lazily); a hover, or an idle moment after boot, fetches them. */
-export const VIEW_CHUNKS = {
-  costs: () => import("./Costs"),
-  flow: () => import("./Flow"),
-  agents: () => import("./Agents"),
-  modules: () => import("./Modules"),
-  library: () => import("./Library"),
-  scheduled: () => import("./Scheduled"),
-  agentPage: () => import("./AgentPage"),
-  modulePage: () => import("./ModulePage"),
-  moduleView: () => import("./ModuleView"),
-  appsPage: () => import("./modules/apps-platform/page"),
-  run: () => import("./Run"),
-  teammates: () => import("./Team"),
-  teammate: () => import("./Teammate"),
-  hire: () => import("./Hire"),
-  decisions: () => import("./Decisions"),
-  design: () => import("./Design"),
-};
-
-export function prefetchView(view: string) {
-  // ignore: a failed prefetch loads when the view opens
-  void VIEW_CHUNKS[view as keyof typeof VIEW_CHUNKS]?.().catch(() => {});
-  for (const x of VIEW_QUERIES[view] ?? []) prefetch(x);
-}
-
 /** The page this device opens on is Tasks (or a task over it): the only one that needs the board's inventory at once. */
 function landsOnBoard(): boolean {
   const h = hashPath();
@@ -174,8 +128,4 @@ export function preloadBoot() {
   if (landsOnBoard()) quiet(load(QUERIES.board));
   const h = hashPath();
   if (!h || h.startsWith("approvals/")) quiet(load(QUERIES.home));
-  // The other pages' code once the first screen is up, so a tab never waits on a download.
-  const idle = globalThis.requestIdleCallback ?? ((f: () => void) => setTimeout(f, 2_000));
-  // ignore: a failed prefetch loads when the view opens
-  setTimeout(() => idle(() => Object.values(VIEW_CHUNKS).forEach((f) => void f().catch(() => {}))), 3_000);
 }
