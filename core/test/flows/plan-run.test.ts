@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { z } from "zod";
 import { catalogDigest, codeHostFor, localCodeHost, markUntrusted, type AgentRuns } from "../../src/sandbox/index.ts";
 import { SandboxId, type TaskId } from "../../src/kinds/index.ts";
-import { comment, type AttemptCtx } from "../../src/work/index.ts";
+import { comment, createTask, type AttemptCtx } from "../../src/work/index.ts";
 import { world, type World } from "../fixture.ts";
 import { until } from "../until.ts";
 import { codePart } from "../../src/code/index.ts";
@@ -85,11 +85,15 @@ async function setup() {
     if ("kind" in r) throw new Error(r.why);
     await until("the view to read the provider", async () => x.core.view.get(x.ws, "model_provider") === value || undefined);
   };
-  // One run on a fresh agent's task, its record once written; `before` runs first, in the task's own run.
-  const launch = async (key: string, before?: (task: TaskId) => Promise<unknown>) => {
+  // One run on a fresh agent's task, its record once written. `untrusted` marks the task in the transaction that files it, so the
+  // mark is there before any run can start.
+  const launch = async (key: string, untrusted?: string) => {
     const a = await x.agent(key);
-    const task = await x.task(a, { title: "plan", body: "Do the work." });
-    await before?.(task);
+    const task = await x.tx(async (t) => {
+      const id = await createTask(t, { title: "plan", body: "Do the work.", assignee: { agent: a }, by: x.owner, authority: "owner" });
+      if (untrusted) await markUntrusted(t.tx, x.ws, id, untrusted);
+      return id;
+    });
     const row = await until("the run's row", async () => (await x.q("select id, task_id, provider, spec, envelope::text as envelope from core.sandboxes where task_id = $1", [task]))[0], 10_000).catch(() => undefined);
     return row ?? { task_id: task };
   };
@@ -154,7 +158,7 @@ test("a box can't bill a plan run past its budget", async () => {
 test("a task holding code from outside its repositories never gets a box with the plan login", async () => {
   const { x, provider, launch, ended } = await setup();
   await provider("claude");
-  const row = await launch("eng", (task) => x.tx((t) => markUntrusted(t.tx, x.ws, task, "a fork's head")));
+  const row = await launch("eng", "a fork's head");
   await until("the launch answered", async () => ended.get(row.task_id)?.[0], 30_000);
   expect(ended.get(row.task_id)?.[0]).toMatchObject({ kind: "refused", code: "untrusted_plan" });
   expect(await x.q("select 1 from core.sandboxes where task_id = $1", [row.task_id])).toEqual([]);

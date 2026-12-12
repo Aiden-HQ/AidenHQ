@@ -175,15 +175,20 @@ afterEach(async () => {
 
 const script = (steps: object[]) => `do the task\nSCRIPT:${JSON.stringify(steps)}`;
 
-// A gate whose tasks `box <name>` run the prompt kept under that name. `start` runs a kernel process on the fixed port the
-// launcher forwards to.
+// A gate with its own repo (`local/demo`) whose tasks `box <name>` run the prompt kept under that name, with the repos kept beside
+// it. `start` runs a kernel process on the fixed port the launcher forwards to.
 async function sandboxGate(o: { backstopMs?: number } = {}) {
   const x = await gate();
   g = x;
   const dir = mkdtempSync(join(data, "t-"));
-  mkdirSync(join(dir, "local"));
+  const work = join(dir, "work");
+  git(dir, "init", "-q", "-b", "main", work);
+  writeFileSync(join(work, "VERSION"), "v0\n");
+  git(work, "add", "-A");
+  git(work, "commit", "-q", "-m", "base");
+  git(dir, "clone", "-q", "--bare", work, join(dir, "local", "demo.git"));
   mkdirSync(join(dir, "cache"));
-  await x.db.owner.pool.query(`create table public.test_boxes (name text primary key, prompt text not null);
+  await x.db.owner.pool.query(`create table public.test_boxes (name text primary key, prompt text not null, repos jsonb not null default '[]');
     create table public.test_results (task uuid not null, name text not null, result jsonb not null, primary key (task, name));
     grant all on public.test_boxes, public.test_results to aidenhq_app`);
   await x.q("update core.agents set model = $1 where id = $2", [MODEL, x.agent]);
@@ -200,9 +205,10 @@ async function sandboxGate(o: { backstopMs?: number } = {}) {
     SANDBOX_BACKSTOP_MS: String(o.backstopMs ?? 300),
   };
   return {
+    bare: join(dir, "local", "demo.git"),
     start: (extra: Record<string, string> = {}) => x.start({ ...env, ...extra }),
-    async task(name: string, steps: object[]) {
-      await x.q("insert into public.test_boxes (name, prompt) values ($1, $2)", [name, script(steps)]);
+    async task(name: string, steps: object[], repos: string[] = []) {
+      await x.q("insert into public.test_boxes (name, prompt, repos) values ($1, $2, $3)", [name, script(steps), JSON.stringify(repos)]);
       return x.task(`box ${name}`);
     },
   };
@@ -431,7 +437,25 @@ test("a run survives a real upgrade", async () => {
   expect(await g!.q("select 1 from core.spend where status = 'reserved'")).toEqual([]);
 }, 240_000);
 
-linuxTest("box cannot reach host services or push", async () => {
+test("a run's checkout cannot push", async () => {
+  const s = await sandboxGate();
+  await s.start();
+  const steps = [{ do: "sh", cmd: "cd demo && echo v2 > VERSION && git -c user.name=T -c user.email=t@t commit -qam v2" }, { do: "push", dir: "demo" }];
+  const task = await s.task("p", [...steps, { do: "wait", name: "p1" }], ["local/demo"]);
+  const id = await atLatch(task, "p1");
+  expect(readFileSync(out(id, 1, "sh.jsonl"), "utf8")).toContain('"code":0');
+  // The checkout's one remote is the kernel's address, which no transport serves, and the push fails without reaching the repo.
+  const pushed = JSON.parse(readFileSync(out(id, 1, "push.json"), "utf8"));
+  expect(pushed.remotes).toContain("aidenhq://local/demo");
+  expect(pushed.remotes.split("\n").every((l: string) => l.includes("aidenhq://local/demo"))).toBe(true);
+  // 128: git found no transport for the address (a signal or a failed start would leave it null).
+  expect(pushed.code).toBe(128);
+  expect(git(s.bare, "for-each-ref", "--format=%(refname)")).toBe("refs/heads/main");
+  release(id, "p1");
+  await finished(task);
+}, 180_000);
+
+linuxTest("box cannot reach host services", async () => {
   // Needs computer-net.sh's host firewall and a host that has the gateway address: Linux only (the Docker VM has neither).
   const s = await sandboxGate();
   await s.start();
@@ -440,13 +464,10 @@ linuxTest("box cannot reach host services or push", async () => {
   const decoy = createServer((x) => x.end()).listen(0, "0.0.0.0");
   await until("the decoy to listen", async () => decoy.listening || undefined);
   const targets = [`${NET.gateway}:8200`, `${NET.gateway}:${pgPort}`, `${NET.gateway}:${kernelPort}`, `${NET.gateway}:${boundPort(decoy.address())}`, "10.0.0.1:80", "192.168.1.1:80"];
-  const steps = [{ do: "connect", targets }, { do: "push" }, { do: "model", model: "openai/gpt-4o", once: true }];
+  const steps = [{ do: "connect", targets }, { do: "model", model: "openai/gpt-4o", once: true }];
   const task = await s.task("b", [...steps, { do: "wait", name: "b1" }]);
   const id = await atLatch(task, "b1");
   expect(JSON.parse(readFileSync(out(id, 1, "connect.json"), "utf8"))).toEqual(Object.fromEntries(targets.map((t, i) => [t, i === 0])));
-  // The workspace has no remote at all, and a push fails.
-  expect(JSON.parse(readFileSync(out(id, 1, "push.json"), "utf8"))).toEqual({ remotes: "", code: expect.any(Number) });
-  expect(JSON.parse(readFileSync(out(id, 1, "push.json"), "utf8")).code).not.toBe(0);
   const calls = readFileSync(out(id, 1, "model.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
   expect(calls).toEqual([expect.objectContaining({ status: expect.any(Number) })]);
   expect(calls[0].status).toBeGreaterThanOrEqual(400);

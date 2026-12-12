@@ -17,8 +17,8 @@ const Step = z.discriminatedUnion("do", [
   z.object({ do: z.literal("model"), model: z.string(), once: z.boolean().optional() }),
   // TCP connects to each host:port, written to `connect.json` as host:port -> connected.
   z.object({ do: z.literal("connect"), targets: z.array(z.string()) }),
-  // A push to the repo's origin, its exit code written to `push.json`.
-  z.object({ do: z.literal("push") }),
+  // A push to the origin of the checkout at `dir` (the workspace when unset), its remotes and exit code written to `push.json`.
+  z.object({ do: z.literal("push"), dir: z.string().optional() }),
   // A timed shell command the run's result carries, as the Codex harness reports one.
   z.object({ do: z.literal("timings"), cmd: z.string().default("git status"), ms: z.number().default(1200) }),
 ]);
@@ -92,7 +92,10 @@ async function play(kernelUrl: string, o: Parameters<Harness["run"]>[1], session
     else if (s.do === "connect") {
       const found = Object.fromEntries(await Promise.all(s.targets.map(async (t) => [t, await reach(t)] as const)));
       writeFileSync(join(OUT, "connect.json"), JSON.stringify(found));
-    } else if (s.do === "push") writeFileSync(join(OUT, "push.json"), JSON.stringify({ remotes: git(o.workdir, "remote", "-v").stdout.trim(), code: git(o.workdir, "push", "origin", "HEAD:refs/heads/escape").status }));
+    } else if (s.do === "push") {
+      const dir = join(o.workdir, s.dir ?? "");
+      writeFileSync(join(OUT, "push.json"), JSON.stringify({ remotes: git(dir, "remote", "-v").stdout.trim(), code: git(dir, "push", "origin", "HEAD:refs/heads/escape").status }));
+    }
     else {
       // Stopped while sleeping, it ends as a harness the runner killed does (as it does at a latch).
       const woke = await new Promise<"slept" | "aborted">((r) => {
