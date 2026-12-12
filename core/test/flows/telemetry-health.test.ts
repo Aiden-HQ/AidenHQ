@@ -5,7 +5,9 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { log, reportBoardError } from "../../src/kinds/index.ts";
 import { Component, Event, parseEvent } from "../../src/kinds/telemetry.ts";
-import { HOUR_KIND, errorRow, hourEvents, startHealthTelemetry, tableName } from "../../src/lifecycle/index.ts";
+import { append } from "../../src/events/index.ts";
+import { Batch } from "../../src/kinds/telemetry.ts";
+import { HOUR_KIND, errorRow, hourEvents, startHealthTelemetry, startTelemetry, tableName } from "../../src/lifecycle/index.ts";
 import { hostHealth } from "../../src/updater/index.ts";
 import { world } from "../fixture.ts";
 import { sharedWorld } from "../shared-world.ts";
@@ -157,4 +159,37 @@ test("host health carries only AidenHQ's containers by role, the disk forecast a
   expect(quiet).toBeNull();
   const down = await hostHealth({ now: () => at, disk: () => ({ free: 1, total: 2, forecast: null }), live: async () => true, state: async () => null, run: async () => ({ code: 1, out: "", err: "" }), readFile: () => null });
   expect(down).toMatchObject({ containers: [], oom_kills: null, update: null, disk_forecast_gb: null });
+});
+
+test("the exporter sends a health hour from the log as its error fingerprints and liveness, with a lost hour in the gap", async () => {
+  const w = await fresh();
+  const got: Batch[] = [];
+  const fetch = (async (_u: string | URL | Request, init?: RequestInit) => {
+    const b = Batch.parse(JSON.parse(String(init?.body)));
+    got.push(b);
+    return new Response(JSON.stringify({ accepted: b.events.length, rejected: 0 }), { status: 200 });
+  }) as typeof globalThis.fetch;
+  const env = { os: "ubuntu", os_major: 24, arch: "amd64", docker_major: 28, host_kind: "server", exposure: "public", install_age_days: 3, tz_offset_min: 0 } as const;
+  const t = startTelemetry({ store: w.core.store, ws: w.ws, view: { get: () => undefined }, host: async () => ({ install_id: "7d1d1c55-8a0b-4a8e-9a43-3f5e0a2b9c11", off: false, off_reason: null, since: null, env }), release: "core-2026.12.13.1", fetch, random: () => 0 });
+  const hour = new Date(Math.floor(Date.now() / 3_600_000) * 3_600_000 - 3_600_000).toISOString();
+  const body = {
+    hour,
+    lost: 1,
+    errors: [{ origin: "server", component: "sources", name: "TypeError", code: null, frames: ["core/src/sources/pass.ts:412"], fingerprint: "0123456789abcdef", count: 3 }],
+    liveness: { uptime_s: 3600, wake_wait_s: null, steps: { count: 1, overran: 0, max_ms: 5, buckets: [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] }, loop_lag: { max_ms: 1, buckets: [10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] }, dead_events: {}, feeds: [], db_bytes: null, largest_tables: [] },
+  };
+  await t.run();
+  await w.core.store.tx((tx) => append(tx, w.ws, { source: "core", sourceId: `${HOUR_KIND}:${hour}:1:0`, kind: HOUR_KIND, actor: { kind: "system" }, body }));
+  // A module may not write as the health collector.
+  await w.core.store.tx((tx) => append(tx, w.ws, { source: "acme", sourceId: "x", kind: HOUR_KIND, actor: { kind: "system" }, body }));
+  await w.q("update core.telemetry set next_at = null where workspace_id = $1", [w.ws]);
+  await t.run();
+  const sent = got.flatMap((b) => b.events);
+  expect(sent.filter((e) => e.kind === "error.fingerprint")).toHaveLength(1);
+  expect(sent.filter((e) => e.kind === "kernel.liveness")).toHaveLength(1);
+  // The hour the collector could not write is reported lost, in the next send's gap.
+  await w.q("update core.telemetry set next_at = null where workspace_id = $1", [w.ws]);
+  await w.core.store.tx((tx) => append(tx, w.ws, { source: "core", sourceId: `${HOUR_KIND}:${hour}:1:1`, kind: HOUR_KIND, actor: { kind: "system" }, body: { ...body, errors: [], liveness: null, lost: 0 } }));
+  await t.run();
+  expect(got.flatMap((b) => b.events).find((e) => e.kind === "telemetry.gap")).toMatchObject({ lost: 1 });
 });

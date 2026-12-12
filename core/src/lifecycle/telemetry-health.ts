@@ -130,11 +130,11 @@ const HourBody = z.object({ hour: Hour, errors: z.array(z.record(z.string(), z.u
  * One `telemetry.hour` log row as contract events, for the exporter: each with `id` from `idOf` (the row's own source id plus the
  * part), and `lost`, the hours that never got a row. The exporter validates each one and counts a bad one as lost.
  */
-export function hourEvents(row: { sourceId: string; body: unknown }, idOf: (parts: string[]) => string): { events: unknown[]; lost: number } {
+export function hourEvents(row: { sourceId: string; body: unknown }, idOf: (parts: string[]) => string): { events: Record<string, unknown>[]; lost: number } {
   const b = HourBody.safeParse(row.body);
   if (!b.success) return { events: [], lost: 1 };
   const at = new Date(Date.parse(b.data.hour) + HOUR_MS).toISOString();
-  const events: unknown[] = b.data.errors.map((e) => ({ id: idOf(["log", "core", row.sourceId, String(e.fingerprint)]), at, kind: "error.fingerprint", hour: b.data.hour, ...e }));
+  const events: Record<string, unknown>[] = b.data.errors.map((e) => ({ id: idOf(["log", "core", row.sourceId, String(e.fingerprint)]), at, kind: "error.fingerprint", hour: b.data.hour, ...e }));
   if (b.data.liveness) events.push({ id: idOf(["log", "core", row.sourceId, "liveness"]), at, kind: "kernel.liveness", hour: b.data.hour, ...b.data.liveness });
   return { events, lost: b.data.lost };
 }

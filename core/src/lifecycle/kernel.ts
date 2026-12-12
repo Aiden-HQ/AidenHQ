@@ -23,6 +23,7 @@ import { singleFlight } from "../proc/index.ts";
 import { ownerUpdates, startUpdates, updaterFor } from "./updates.ts";
 import { deployPort } from "./updater-client.ts";
 import { startTelemetry } from "./telemetry.ts";
+import { startHealthTelemetry } from "./telemetry-health.ts";
 import { envVault } from "./links.ts";
 
 type Env = Record<string, string | undefined>;
@@ -308,6 +309,8 @@ export async function runKernel(env: Env): Promise<void> {
   };
   // Product telemetry's kernel half, made once the core runs and started once it opens; only beside an updater (which owns the install id and the opt-out).
   let telemetry: ReturnType<typeof startTelemetry> | undefined;
+  // Its health hours (error fingerprints, liveness), counted from open and written to the log the exporter pages.
+  let health: ReturnType<typeof startHealthTelemetry> | undefined;
   const ownerUpdatesNow = () => ownerUpdates({ store: lcStore, ws, incidents: startedCore!.incidents, models, billing: startedCore!.billing, view: startedCore!.view, client: updater! });
   const ownerUpdateEntry = updater
     ? {
@@ -345,6 +348,11 @@ export async function runKernel(env: Env): Promise<void> {
   });
   startedCore = core;
   if (updater) telemetry = startTelemetry({ store: core.store, ws, view: core.view, host: async () => (await updater.state()).telemetry, release, fetch });
+  if (updater) {
+    // A source is named only when an official module declares it; any other is `custom`.
+    const officialSource = (source: string) => ([...(core.modules?.registry.modules.values() ?? [])].some((m) => m.tier === "official" && Object.hasOwn(m.manifest.sources ?? {}, source)) ? source : null);
+    health = startHealthTelemetry({ store: core.store, ws, view: core.view, officialSource, webDir: env.AIDENHQ_WEB_DIR ?? new URL("../../web/dist", import.meta.url).pathname });
+  }
   boot.lap("core and modules");
   started = { registry: core.modules?.registry };
   view = core.view;
@@ -435,6 +443,7 @@ export async function runKernel(env: Env): Promise<void> {
       if (stopping) return;
       const added = () => [...(host?.registry.modules.values() ?? [])].flatMap((m) => (m.tier === "official" ? [] : [{ name: m.name, tier: m.tier, core: m.manifest.core }]));
       telemetry?.start();
+      health?.start();
       if (updater) updates = startUpdates({ store: core.store, ws, incidents: core.incidents, models, billing: core.billing, view: core.view, settings: core.settings, client: updater, added });
       // A carried adapter session (Telegram, WhatsApp) starts `needs_connect` and only the adapter knows it is signed in: asked every minute
       // once the core is open, so the first update after a move reconnects it with no owner step. Never overlaps itself.
@@ -475,6 +484,8 @@ export async function runKernel(env: Env): Promise<void> {
     proofs?.stop();
     void metrics?.stop();
     models.close();
-    void drain(core).then(() => vault.close()).then(() => lifecycle.close()).then(() => process.exit(0));
+    // The hour so far is written before the store closes.
+    // ignore: stop logs its own write failure; shutdown goes on either way.
+    void (health?.stop() ?? Promise.resolve()).catch(() => undefined).then(() => drain(core)).then(() => vault.close()).then(() => lifecycle.close()).then(() => process.exit(0));
   });
 }
