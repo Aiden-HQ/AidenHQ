@@ -1176,6 +1176,25 @@ test("every wait Ship makes is bounded: an update that never lands, wedged check
   expect(await waitRow(h, 25)).toMatchObject({ state: "active", wait_code: "retarget" });
 });
 
+test("a missing required check is updated afresh when the base moves, without a new head", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  const missing = [[{ name: "ci-required", status: "EXPECTED" }]];
+  await h.facts({ task: "t1", baseSha: "b1", checksPages: missing });
+  await feed(h, event("pull_request.opened", { number: 90, head: "h1" }, { author: "aidenhq" }));
+  await rows(h, "update mod_ship.adoptions set head_at = now() - interval '25 minutes' where number = 90");
+  expect(calls(await feed(h, event("status", { head: "h1", prs: [90] })), "pr_update_branch")).toEqual([{ repo: REPO, number: 90, head: "h1" }]);
+  // GitHub had no new commits to bring in, so the update did not land and asked nothing else of the head.
+  await said(h, `update:${REPO}#90@h1`, "pr_update_branch", "failed", 'the vendor refused the write: 422 {"message":"There are no new commits on the base branch."}');
+  await rows(h, "update mod_ship.asks set at = now() - interval '11 minutes' where number = 90 and kind = 'update'");
+  expect(calls(await feed(h, event("status", { head: "h1", prs: [90] })), "pr_update_branch")).toEqual([]);
+  expect(await waitRow(h, 90)).toMatchObject({ state: "active", wait_code: "required_missing" });
+  // The base moved: the same head's update is asked again against the new tip.
+  await h.facts({ task: "t1", baseSha: "b2", checksPages: missing });
+  expect(calls(await feed(h, event("status", { head: "h1", prs: [90] })), "pr_update_branch")).toEqual([{ repo: REPO, number: 90, head: "h1" }]);
+  expect((await rows(h, "select base_sha, tries from mod_ship.asks where number = 90 and kind = 'update'"))[0]).toEqual({ base_sha: "b2", tries: 2 });
+});
+
 test("the tick nudges a quiet person's PR in fixed words, closes it bound to its head and quiet spell, and sweeps branches daily", async () => {
   h = await fresh();
   await h.setting("ship", { defaults: "cautious", repos: { [REPO]: { quiet_pr_days: 7 } } });

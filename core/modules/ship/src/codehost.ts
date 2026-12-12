@@ -65,6 +65,8 @@ const VERIFY = approvalCarry("approval_carry_verify");
 const CARRY_STATUS = approvalCarry("approval_carry_status");
 /** The required check approval-carry posts; its observe twin (`… (observe)`) is neutral and never read as a result. */
 const HOLDS = "aidenhq/approval-holds";
+/** Code review's required status: absent while review classifies, runs or posts, so never a workflow check that cannot run. */
+const REVIEW_MIRROR = "aidenhq/review";
 const SWEEP = githubTool("branch_sweep");
 export const DELETE_BRANCH = githubTool("branch_delete");
 const PERMISSION = githubTool("repo_permission");
@@ -109,6 +111,7 @@ const State = z.object({
   open_threads: z.array(z.object({ id: z.string(), comment: z.number().int(), path: z.string().default(""), author: z.string().default(""), can_resolve: z.boolean().default(true) })).default([]),
   merge: z.object({ do: z.enum(["merge", "wait", "fail", "done"]), why: z.string().optional(), retarget: z.string().optional(), via: z.string().optional(), approval: z.boolean().optional(), appApprove: z.boolean().optional(), settling: z.boolean().optional() }).loose(),
   base_ref: z.string().nullish().transform((v) => v ?? ""),
+  base_sha: z.string().nullish().transform((v) => v ?? ""),
 });
 
 /** What Ship reads of a PR: the code host's state, reduced to the facts the rounds judge. */
@@ -138,6 +141,8 @@ export type Facts = {
   settling: boolean;
   /** The branch the PR merges into: a change (a retarget, by anyone) brings it in before the PR merges, so CI runs against it. */
   base: string;
+  /** The base branch's tip: an update asked before it moved was asked against another base. */
+  baseSha: string;
   /** Everything else passes, and the branch rules need an approving review on the head. */
   needsApproval: boolean;
   /** The App's approval may be sent for that review: GitHub has confirmed it is the rule (a code-owner request on an UNKNOWN read has not). */
@@ -157,8 +162,8 @@ export type Facts = {
   /** A review is asked of someone, and a reviewer's latest verdict asks for changes. */
   reviewRequested: boolean;
   changesRequested: boolean;
-  /** `complete: false`: the code host could not read every check page, so the state judges only part of the list. */
-  checks: { state: "green" | "red" | "pending"; failing: string[]; complete: boolean };
+  /** `complete: false`: the list is only part of the checks. `missing`: gating names the head has no run for; `running`: any check is pending and not `EXPECTED` (a non-gating job may post a required aggregate). */
+  checks: { state: "green" | "red" | "pending"; failing: string[]; complete: boolean; missing: string[]; running: boolean };
   tier: (typeof TIERS)[number] | null;
   open_findings: number;
   member_comments: number;
@@ -174,11 +179,19 @@ const FAILED = new Set(["failure", "error", "cancelled", "timed_out", "action_re
 const DONE = new Set(["success", "neutral", "skipped"]);
 
 function factsOf(s: z.infer<typeof State>): Facts {
-  // The approval check is not CI work: it is judged apart (`holds`), so a red one is never a re-run or a CI fix.
-  const own = s.checks.filter((c) => c.name !== HOLDS && c.required);
+  // The approval check and code review's mirror are not CI work: they are judged apart (`holds`, the code host's verdict), so an
+  // absent or red one is never a re-run or a CI fix.
+  const own = s.checks.filter((c) => c.name !== HOLDS && c.name !== REVIEW_MIRROR && c.required);
+  // A required check may be posted by a workflow whose other jobs are not required: while any of them is going, the required one may still come.
+  const running = s.checks.some((c) => {
+    if (c.name === HOLDS || c.name === REVIEW_MIRROR) return false;
+    const status = c.status.toLowerCase();
+    return !FAILED.has(status) && !DONE.has(status) && status !== "expected";
+  });
   const holds = s.checks.find((c) => c.name === HOLDS);
   const failing = own.filter((c) => FAILED.has(c.status.toLowerCase())).map((c) => c.name);
   const pending = own.some((c) => !FAILED.has(c.status.toLowerCase()) && !DONE.has(c.status.toLowerCase()));
+  const missing = own.filter((c) => c.status.toUpperCase() === "EXPECTED").map((c) => c.name);
   return {
     state: s.state === "OPEN" ? "open" : s.state === "MERGED" ? "merged" : "closed",
     head: s.head,
@@ -201,13 +214,14 @@ function factsOf(s: z.infer<typeof State>): Facts {
     appMayApprove: s.merge.do === "wait" && s.merge.approval === true && s.merge.appApprove !== false,
     settling: s.merge.do === "wait" && s.merge.settling === true,
     base: s.base_ref,
+    baseSha: s.base_sha,
     viaQueue: s.merge.do === "merge" && s.merge.via === "queue",
     retarget: s.merge.do === "wait" && s.merge.retarget ? s.merge.retarget : null,
     dirty: s.merge_state.toUpperCase() === "DIRTY",
     behind: s.merge_state.toUpperCase() === "BEHIND",
     reviewRequested: s.review_requested,
     changesRequested: s.changes_requested,
-    checks: { state: failing.length ? "red" : pending ? "pending" : "green", failing, complete: !s.checks_cut },
+    checks: { state: failing.length ? "red" : pending ? "pending" : "green", failing, complete: !s.checks_cut, missing, running },
     tier: s.tier,
     open_findings: s.open_findings,
     member_comments: s.member_comments,

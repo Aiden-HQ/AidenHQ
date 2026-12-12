@@ -67,6 +67,7 @@ export const MergeState = z.looseObject({
           headRefName: z.string().optional(),
           headRefOid: z.string(),
           baseRefName: z.string(),
+          baseRefOid: z.string().optional(),
           isInMergeQueue: z.boolean().optional(),
           mergeStateStatus: z.string().nullish(),
           // The PR's node id: what GitHub's enqueue names.

@@ -8,15 +8,15 @@ import { effective, loosens, PRESETS, type Settings } from "../src/settings.ts";
 const MIN = 60_000;
 const settings = (over: Partial<Settings> = {}): Settings => ({ ...structuredClone(PRESETS.cautious), ...over });
 const book = (over: Partial<Book & { stopped: boolean }> = {}): Book & { stopped: boolean } => ({
-  head: "h1", wakes: 0, rounds: 0, mergeAsked: null, mergeAsks: 0, refused: null, ciRounds: 0, asked: {}, tries: {}, landed: {}, refusedAsk: {}, retargeted: false,
+  head: "h1", wakes: 0, rounds: 0, mergeAsked: null, mergeAsks: 0, refused: null, ciRounds: 0, asked: {}, updateBase: null, tries: {}, landed: {}, refusedAsk: {}, retargeted: false,
   fixEnded: null, busy: null, carry: null, carryHead: null, intentBroken: null, threads: { before: [], here: null }, fork: false, needsHandoff: null, regen: null, headAgeMs: 0, stopped: false, ...over,
 });
 const facts = (over: Partial<Facts> = {}): Facts => ({
   state: "open", head: "h1", headRef: "agent/1/x", title: "feat: a change", author: "zed", authorBot: false, draft: false, fork: false, headRepo: "acme/api", canModify: false, labels: [], task: null, published: false,
-  ready: true, verdict: { do: "merge", why: "" }, settling: false, base: "main", needsApproval: false, appMayApprove: true, staleApproval: false, appApproved: false, viaQueue: false, retarget: null, dirty: false,
-  behind: false, reviewRequested: false, changesRequested: false, checks: { state: "green", failing: [], complete: true }, tier: "standard", open_findings: 0, member_comments: 0, approved: false, threads: [], holds: "absent", ...over,
+  ready: true, verdict: { do: "merge", why: "" }, settling: false, base: "main", baseSha: "", needsApproval: false, appMayApprove: true, staleApproval: false, appApproved: false, viaQueue: false, retarget: null, dirty: false,
+  behind: false, reviewRequested: false, changesRequested: false, checks: { state: "green", failing: [], complete: true, missing: [], running: false }, tier: "standard", open_findings: 0, member_comments: 0, approved: false, threads: [], holds: "absent", ...over,
 });
-const red = (...failing: string[]): Facts["checks"] => ({ state: "red", failing, complete: true });
+const red = (...failing: string[]): Facts["checks"] => ({ state: "red", failing, complete: true, missing: [], running: false });
 const notReady = (over: Partial<Facts> = {}) => facts({ ready: false, verdict: { do: "wait", why: "" }, ...over });
 const thread = (comment: number, canResolve = true) => ({ id: `t${comment}`, comment, path: "a.ts", author: "maya", canResolve });
 
@@ -107,7 +107,7 @@ const ROWS: Row[] = [
   { name: "a re-run asked a minute ago has two minutes of grace left", b: { asked: { rerun: MIN } }, f: facts({ checks: red("ci") }), is: wait("rerun", 2 * MIN) },
   { name: "red after the re-run's grace goes to the Engineer", b: { asked: { rerun: 4 * MIN } }, f: facts({ checks: red("ci") }), is: fix(["ci"]) },
   { name: "red checks the repo's fixes don't cover are a person's", s: settings({ fix: ["conflicts"] }), f: facts({ checks: red("ci") }), is: wait("red_uncovered") },
-  { name: "an unread part of the check list judges nothing: no re-run, no fix", f: facts({ checks: { state: "red", failing: ["ci"], complete: false } }), is: wait("checks_unread") },
+  { name: "an unread part of the check list judges nothing: no re-run, no fix", f: facts({ checks: { state: "red", failing: ["ci"], complete: false, missing: [], running: false } }), is: wait("checks_unread") },
 
   // The approval check.
   { name: "a substantive change the approval check could not carry gets one smaller retry", b: { carry: "substantive" }, f: facts({ holds: "fail" }), is: fix(["carry"]) },
@@ -129,9 +129,24 @@ const ROWS: Row[] = [
   { name: "a resolve asked 4 minutes ago is waited for", b: { threads: { before: [4], here: null }, asked: { resolve: 4 * MIN }, tries: { resolve: 1 } }, f: facts({ threads: [thread(4)] }), is: wait("resolving", 6 * MIN) },
 
   // Checks still running.
-  { name: "checks running at a young head wait for the wedge window", b: { headAgeMs: 5 * MIN }, f: facts({ checks: { state: "pending", failing: [], complete: true } }), is: wait("checks_running", 15 * MIN) },
-  { name: "checks running past 20 minutes get their stuck jobs re-run", b: { headAgeMs: 25 * MIN }, f: facts({ checks: { state: "pending", failing: [], complete: true } }), is: ask("unwedge") },
-  { name: "checks that stay stuck are asked again only after the wedge window", b: { headAgeMs: 25 * MIN, asked: { unwedge: 5 * MIN }, tries: { unwedge: 1 } }, f: facts({ checks: { state: "pending", failing: [], complete: true } }), is: wait("checks_running", 15 * MIN) },
+  { name: "checks running at a young head wait for the wedge window", b: { headAgeMs: 5 * MIN }, f: facts({ checks: { state: "pending", failing: [], complete: true, missing: [], running: true } }), is: wait("checks_running", 15 * MIN) },
+  { name: "checks running past 20 minutes get their stuck jobs re-run", b: { headAgeMs: 25 * MIN }, f: facts({ checks: { state: "pending", failing: [], complete: true, missing: [], running: true } }), is: ask("unwedge") },
+  { name: "checks that stay stuck are asked again only after the wedge window", b: { headAgeMs: 25 * MIN, asked: { unwedge: 5 * MIN }, tries: { unwedge: 1 } }, f: facts({ checks: { state: "pending", failing: [], complete: true, missing: [], running: true } }), is: wait("checks_running", 15 * MIN) },
+
+  // A required check the head's workflow doesn't define (EXPECTED) is never wedged: bring the base in, never re-run.
+  { name: "a required check the head's workflow does not produce asks for a branch update, never a re-run", b: { headAgeMs: 25 * MIN }, f: facts({ checks: { state: "pending", failing: [], complete: true, missing: ["ci-required"], running: false } }), is: ask("update") },
+  { name: "a missing required check whose update did not land is a person's", b: { headAgeMs: 25 * MIN, asked: { update: 11 * MIN } }, f: facts({ checks: { state: "pending", failing: [], complete: true, missing: ["ci-required"], running: false } }), is: wait("required_missing") },
+  { name: "a landed update that brought no new head still reaches the person hold", b: { headAgeMs: 25 * MIN, asked: { update: 11 * MIN }, landed: { update: true } }, f: facts({ checks: { state: "pending", failing: [], complete: true, missing: ["ci-required"], running: false } }), is: wait("required_missing") },
+  { name: "EXPECTED beside a genuinely running check still waits for the wedge window", b: { headAgeMs: 5 * MIN }, f: facts({ checks: { state: "pending", failing: [], complete: true, missing: ["ci-required"], running: true } }), is: wait("checks_running", 15 * MIN) },
+  { name: "an EXPECTED check on a young head waits for the wedge window before judging it absent", b: { headAgeMs: 5 * MIN }, f: facts({ checks: { state: "pending", failing: [], complete: true, missing: ["ci-required"], running: false } }), is: wait("checks_running", 15 * MIN) },
+  { name: "an EXPECTED check beside a non-gating job still running inside the wedge window is not updated under", b: { headAgeMs: 15 * MIN }, f: facts({ checks: { state: "pending", failing: [], complete: true, missing: ["ci-required"], running: true } }), is: wait("checks_running", 5 * MIN) },
+  { name: "a non-gating job still running past the wedge window is presumed stuck, and the base is brought in", b: { headAgeMs: 25 * MIN }, f: facts({ checks: { state: "pending", failing: [], complete: true, missing: ["ci-required"], running: true } }), is: ask("update") },
+  { name: "a missing-check update asked at an earlier base is asked afresh when the base moves", b: { headAgeMs: 25 * MIN, asked: { update: 11 * MIN }, updateBase: "b1" }, f: facts({ baseSha: "b2", checks: { state: "pending", failing: [], complete: true, missing: ["ci-required"], running: false } }), is: ask("update") },
+  { name: "a missing-check update asked at a base not yet recorded is asked afresh", b: { headAgeMs: 25 * MIN, asked: { update: 11 * MIN } }, f: facts({ baseSha: "b2", checks: { state: "pending", failing: [], complete: true, missing: ["ci-required"], running: false } }), is: ask("update") },
+  { name: "a missing-check update at the current base stays the person's hold", b: { headAgeMs: 25 * MIN, asked: { update: 11 * MIN }, updateBase: "b2" }, f: facts({ baseSha: "b2", checks: { state: "pending", failing: [], complete: true, missing: ["ci-required"], running: false } }), is: wait("required_missing") },
+  { name: "a fork's head missing a required check is a person's", b: { fork: true, landed: { fork_review: true }, headAgeMs: 25 * MIN }, f: facts({ fork: true, checks: { state: "pending", failing: [], complete: true, missing: ["ci-required"], running: false } }), is: wait("fork_behind") },
+  { name: "a branch update GitHub refused at a head missing a required check is a person's", b: { refusedAsk: { update: "not allowed" }, updateBase: "b2", headAgeMs: 25 * MIN }, f: facts({ baseSha: "b2", checks: { state: "pending", failing: [], complete: true, missing: ["ci-required"], running: false } }), is: wait("update_refused") },
+  { name: "a branch update GitHub refused at the old base is asked afresh once the base moves", b: { refusedAsk: { update: "not allowed" }, asked: { update: 11 * MIN }, updateBase: "b1", headAgeMs: 25 * MIN }, f: facts({ baseSha: "b2", checks: { state: "pending", failing: [], complete: true, missing: ["ci-required"], running: false } }), is: ask("update") },
 
   // A review the branch rules need.
   { name: "tier `on` asks the App's approval", f: facts({ needsApproval: true, tier: "trivial" }), is: ask("approve") },
