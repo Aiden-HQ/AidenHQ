@@ -1,14 +1,10 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { readFileSync } from "node:fs";
 import { append, fileDeploySettled, pagedSince, recordNotice } from "../../src/events/index.ts";
 import { ownerNotice, upgradeProblems } from "../../src/lifecycle/index.ts";
-import { credentialStore, netPolicy, resolveConnections, type Registry } from "../../src/modhost/index.ts";
-import { fileVault } from "../file-vault.ts";
-import { oauthServer } from "../fakes/oauth-server.ts";
 import { world, type World } from "../fixture.ts";
 import { githubWorld, type GithubWorld } from "../github-world.ts";
+import { closeSignin, setup, tokenFile } from "../signin-world.ts";
 import { until } from "../until.ts";
 
 // The kernel's own check after an update: each problem it sees becomes one public-safe `upgrade.problem`, which the github
@@ -156,47 +152,33 @@ test("with no filer the owner gets each problem once as a link, and nothing publ
 // as the sign-in Slack's user connection borrows; a sign-in an agent already paged them about, or one they disconnected
 // themselves, is not paged.
 test("a sign-in lost after an update pages the owner once, as its lender, unless they were already paged about it", async () => {
-  const w = await world();
-  const vendor = oauthServer();
-  close = async () => {
-    vendor.stop();
-    await w.close();
-  };
+  // The signin module's lenders and the connections that borrow their sign-in: chat = sgn-public (user: sgn-borrow), mail = sgn-lend (user: sgn-use), docs = sgn-dyn.
+  const s = await setup();
+  const w = s.w;
+  close = closeSignin;
   const owner: Q = async (sql, p = []) => (await w.db.owner.pool.query(sql, p)).rows;
-  const oauth = { kind: "mcp", url: `${vendor.base}/mcp`, auth: { kind: "oauth" } };
-  const connections = {
-    chat: { title: "Chat", transport: oauth },
-    chat_user: { title: "Chat (you)", transport: { kind: "mcp", url: `${vendor.base}/mcp-user`, auth: { kind: "credential", credential: "chat" } } },
-    mail: { title: "Mail", transport: { ...oauth, url: `${vendor.base}/mail` } },
-    mail_user: { title: "Mail (you)", transport: { kind: "mcp", url: `${vendor.base}/mail-user`, auth: { kind: "credential", credential: "mail" } } },
-    docs: { title: "Docs", transport: { ...oauth, url: `${vendor.base}/docs` } },
-  };
-  await owner("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'chat', 'official', 'd', 'loaded')", [w.ws]);
-  for (const [name, c] of Object.entries(connections)) await owner("insert into core.connections (workspace_id, name, module, transport, status) values ($1, $2, 'chat', $3, 'needs_connect')", [w.ws, name, JSON.stringify(c.transport)]);
-  const resolved = resolveConnections([{ name: "chat", tier: "official", manifest: { title: "Chat", connections } } as never], () => undefined);
-  const registry = { connection: (n: string) => resolved.get(n), modules: new Map() } as unknown as Registry;
-  const vault = fileVault(mkdtempSync(join(tmpdir(), "ahq-upgrade-vault-")));
-  const net = netPolicy({ allow: [`127.0.0.1:${vendor.port}`], allowHttp: true, lookup: async () => [{ address: "127.0.0.1", family: 4 }] });
-  const creds = credentialStore({ store: w.core.store, ws: w.ws, vault, registry, net, wait: async () => undefined });
-  // Both sign-ins are connected under the release before; each token has run out and waits for its refresh.
-  for (const name of ["chat", "mail", "docs"]) {
+  const creds = w.host.credentials;
+  const vendor = s.v;
+  // Each sign-in is connected under the release before; its token has run out and waits for its refresh.
+  for (const name of ["sgn-public", "sgn-lend", "sgn-dyn"]) {
     const issued = vendor.seed();
     await creds.put(name, "default", { access_token: issued.access_token, refresh_token: issued.refresh_token, client_id: "client-test", token_endpoint: `${vendor.base}/token`, expires_at: Date.now() - 1 });
   }
-  const status = async () => Object.fromEntries((await w.q("select name, status from core.connections order by name")).map((r) => [String(r.name), String(r.status)]));
-  expect(await status()).toEqual({ chat: "connected", chat_user: "connected", docs: "connected", mail: "connected", mail_user: "connected" });
+  const status = async () => Object.fromEntries((await w.q("select name, status from core.connections where name like 'sgn-%' order by name")).map((r) => [String(r.name), String(r.status)]));
+  const connected = { "sgn-borrow": "connected", "sgn-dyn": "connected", "sgn-lend": "connected", "sgn-public": "connected", "sgn-use": "connected" };
+  expect(await status()).toMatchObject(connected);
   await owner("insert into core_meta.reopened (release, at) values ($1, now())", [RELEASE]);
   // The new release runs; the vendor refuses to renew: the token file stays, the grant is dead, and both lapse.
   vendor.cfg.revoked = true;
-  expect(await creds.get("chat")).toBeUndefined();
-  expect(await creds.get("mail")).toBeUndefined();
-  expect(vault.get(`connections/${w.ws}/chat/default.json`)).toBeDefined();
+  expect(await creds.get("sgn-public")).toBeUndefined();
+  expect(await creds.get("sgn-lend")).toBeUndefined();
+  expect(readFileSync(tokenFile(w, "sgn-public", "default"), "utf8")).toBeDefined();
   // The owner disconnects docs themselves: their own word, not the update's loss.
-  await creds.remove("docs", "default");
-  expect(await status()).toEqual({ chat: "needs_connect", chat_user: "needs_connect", docs: "needs_connect", mail: "needs_connect", mail_user: "needs_connect" });
+  await creds.remove("sgn-dyn", "default");
+  expect(await status()).toMatchObject({ "sgn-borrow": "needs_connect", "sgn-dyn": "needs_connect", "sgn-lend": "needs_connect", "sgn-public": "needs_connect", "sgn-use": "needs_connect" });
   // An agent already paged the owner about mail, and the channel delivered it: one page for the sign-in its user connection borrows.
   await owner(
-    "insert into core.notices (workspace_id, source, kind, text, dedupe_key, state, subject, channels) values ($1, 'test:mail-page', 'alert', 'Mail needs connecting again.', 'mail-page', 'delivered', 'connection:mail_user', '{}')",
+    "insert into core.notices (workspace_id, source, kind, text, dedupe_key, state, subject, channels) values ($1, 'test:lend-page', 'alert', 'Lend needs connecting again.', 'lend-page', 'delivered', 'connection:sgn-use', '{}')",
     [w.ws],
   );
   let now = new Date(Date.now() + 31 * MIN);
@@ -205,20 +187,19 @@ test("a sign-in lost after an update pages the owner once, as its lender, unless
   await check.run(RELEASE, PRODUCT);
   // Every lost connection is still a problem to file; the owner is paged once, for the sign-in they must redo.
   const fingerprints = (await w.q("select body->>'fingerprint' as f from events.log where kind = 'upgrade.problem' order by 1")).map((r) => r.f);
-  expect(fingerprints).toEqual(["product-bug:upgrade-connection-chat", "product-bug:upgrade-connection-chat-user", "product-bug:upgrade-connection-docs", "product-bug:upgrade-connection-mail", "product-bug:upgrade-connection-mail-user"]);
+  expect(fingerprints).toEqual(["product-bug:upgrade-connection-sgn-borrow", "product-bug:upgrade-connection-sgn-dyn", "product-bug:upgrade-connection-sgn-lend", "product-bug:upgrade-connection-sgn-public", "product-bug:upgrade-connection-sgn-use"]);
   expect(await alerts()).toEqual([
-    { kind: "alert", subject: "connection:chat", text: `chat stopped working after the update to ${RELEASE}: it was connected before and needs connecting again now. Only you can sign in: Settings → Connections → chat → Connect.` },
+    { kind: "alert", subject: "connection:sgn-public", text: `sgn-public stopped working after the update to ${RELEASE}: it was connected before and needs connecting again now. Only you can sign in: Settings → Connections → sgn-public → Connect.` },
   ]);
   now = new Date(now.getTime() + 11 * MIN);
   await check.run(RELEASE, PRODUCT);
   expect(await alerts()).toHaveLength(1);
   // Its channel timed out, so `notify` marked the send unknown and stopped: a later pass records a new alert rather than reusing
   // the lost event's id and leaving the owner unpaged.
-  const first = (await w.q("select source, source_id from events.log where kind = 'notice.owner' and source = 'core' and body->>'subject' = 'connection:chat'"))[0];
-  await w.q(
-    "insert into core.notices (workspace_id, source, kind, text, dedupe_key, state, subject, channels) values ($1, $2, 'alert', 'chat stopped working.', 'chat-lost', 'unknown', 'connection:chat', '{}')",
-    [w.ws, `${String(first?.source)}:${String(first?.source_id)}`],
-  );
+  const first = (await w.q("select source, source_id from events.log where kind = 'notice.owner' and source = 'core' and body->>'subject' = 'connection:sgn-public'"))[0];
+  const source = `${String(first?.source)}:${String(first?.source_id)}`;
+  await until("notify takes the alert in", async () => (await w.q("select 1 from core.notices where source = $1", [source])).length === 1);
+  await w.q("update core.notices set state = 'unknown' where workspace_id = $1 and source = $2", [w.ws, source]);
   now = new Date(now.getTime() + 11 * MIN);
   await check.run(RELEASE, PRODUCT);
   expect(await alerts()).toHaveLength(2);

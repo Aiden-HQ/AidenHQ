@@ -39,13 +39,11 @@ import { moduleWaits } from "./task-waits.ts";
 import { bindDeployBranches, bindReviewGate, registerCodeOps } from "./code-ops.ts";
 import { linkedStateFrom, registerLinkedOps } from "./linked-state.ts";
 
-export { linkedStateFrom } from "./linked-state.ts";
 export type { FleetHost } from "./fleet-ops.ts";
-export { hostSources, workerSourceCalls } from "./sources.ts";
-export { consumerGate } from "./routing.ts";
-export { routineDue } from "./routine-due.ts";
+export { hostSources } from "./sources.ts";
+export { workerSourceCalls } from "./sources.ts"; // test seam: the source-ops wire-contract test needs the host's calls without a connected module account
 export { catalogsLoaded, configuredModels, mountBusy, mountDrain, openCanaryTargets, settleCanary, startCanary } from "./canary.ts";
-export { boxInventory, carryForward, fileProof, proofAgent, proofResults, providerConnected, proveRelease, startBoxProof, type BoxRoute } from "./box-proof.ts";
+export { proofResults, providerConnected, proveRelease, startBoxProof } from "./box-proof.ts";
 
 // The parts built on the core's own store and billing (the agent loop): its body, reviewer and failure reply.
 type LoopParts = { body: AttemptBody; review?: ReviewHook; failedReply?(tx: Tx, ref: AttemptRef): Promise<string | undefined>; agentCalls?(attempt: (ref: AttemptRef, item: string, sandbox: string) => Promise<AttemptCtx | undefined>): AgentCalls; agentInbox?: AgentInbox; agentStream?(ref: AttemptRef, delta: string): void };
@@ -186,7 +184,7 @@ export async function startCore(
   subscriptions: SubscriptionsApi;
   /** What the instance's main holds for each named local module beyond its running pin (the kernel's minute drift check). */
   pinDrift?: (ws: WorkspaceId, names: string[]) => Promise<Map<string, { from: string | null; files: string[]; removed: boolean }> | undefined>;
-  sandbox?: { stop: CodePart["stopSandbox"]; pass(): Promise<void>; wake(): void; retain(): Promise<void>; checks: Checks };
+  sandbox?: { stop: CodePart["stopSandbox"]; pass(): Promise<void>; wake(): void; retain(): Promise<void>; idle(): Promise<void>; checks: Checks };
   pass(): Promise<void>;
   pause(): void;
   close(): Promise<void>;
@@ -867,6 +865,7 @@ export async function startCore(
             pass: reconciler.pass,
             wake: reconciler.wake,
             retain: reconciler.retain,
+            idle: reconciler.idle,
             checks: checks ?? { run: (b) => sb.kit.runCheck(store, b, { now: now(), limits }), result: sb.kit.checkResult, verify: (receipt, binding) => sb.kit.verifyReceipt(deps.secret("receipt_secret"), receipt, binding), kept: async () => undefined },
           },
         }

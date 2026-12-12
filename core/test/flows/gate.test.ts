@@ -2,9 +2,9 @@ import { afterAll, expect, test } from "bun:test";
 import { join } from "node:path";
 import { startHttp, type Http } from "../../src/http/index.ts";
 import { UserId, WorkspaceId } from "../../src/kinds/index.ts";
-import { appPasses, createGate, GATE_HEADER, gateSecret, gateTable, identityKeys, PASS_DOOR, type GateDeps } from "../../src/modhost/index.ts";
+import { appPasses, createGate, GATE_HEADER, gateSecret, identityKeys, PASS_DOOR, type GateDeps } from "../../src/modhost/index.ts";
 import { serviceName } from "../../src/kinds/index.ts";
-import { fixtures, hostWorld, type HostWorld } from "../modhost-world.ts";
+import { fixtures, gateRoutes, hostWorld, type HostWorld } from "../modhost-world.ts";
 
 // Phase 3b Task 9, the kernel's half of the apps gate: the route table, who a visitor is and their role, the Board's one-time
 // handoff to an app host's own session, app sessions, and the app caller route refused to anything but the gate's app door.
@@ -106,12 +106,12 @@ test("the route table is the gate's alone and names shared hosts, doors and ever
   await g.q("delete from core.app_access where workspace_id = $1 and app = 'alpha'", [g.ws]);
   await g.share("beta", "alpha.apps.example.com");
   await g.q(`update core.apps set decl = decl || '{"expose": true}' where workspace_id = $1 and name = 'alpha'`, [g.ws]);
-  expect((await gateTable(g.deps)).hosts["alpha.apps.example.com"]).toEqual({ app: "beta", origin: "https://alpha.apps.example.com" });
+  expect((await gateRoutes(g.deps)).hosts["alpha.apps.example.com"]).toEqual({ app: "beta", origin: "https://alpha.apps.example.com" });
   await g.q("delete from core.app_access where workspace_id = $1 and app = 'beta'", [g.ws]);
   await g.share("alpha", "alpha.team.example.com");
   // A disabled app leaves the table at once.
   await g.q("update core.apps set enabled = false where workspace_id = $1 and name = 'alpha'", [g.ws]);
-  expect(Object.keys((await gateTable(g.deps)).hosts)).toEqual(["beta.apps.example.com"]);
+  expect(Object.keys((await gateRoutes(g.deps)).hosts)).toEqual(["beta.apps.example.com"]);
 });
 
 test("a visitor's role: the owner is admin, then the email's role, the app's default, or blocked; a door is the owner's", async () => {
@@ -142,9 +142,9 @@ test("My apps: the setting names the host; the list is every shared app the visi
   const mine = (host: string, who: Record<string, string>) => g.post("/v1/gate/mine", { host, ...who });
   // Unset: no host lists apps, and the table names none.
   expect((await mine("apps.team.example.com", { email: "o@x.test" })).status).toBe(403);
-  expect((await gateTable(g.deps)).my_apps).toBeUndefined();
+  expect((await gateRoutes(g.deps)).my_apps).toBeUndefined();
   g.settings.my_apps = { host: "apps.team.example.com", aud: "aud-apps" };
-  expect((await gateTable(g.deps)).my_apps).toEqual({ host: "apps.team.example.com", aud: "aud-apps" });
+  expect((await gateRoutes(g.deps)).my_apps).toEqual({ host: "apps.team.example.com", aud: "aud-apps" });
   expect((await mine("beta.team.example.com", { email: "o@x.test" })).status).toBe(403);
   // The owner is admin of every shared app; a door is never listed.
   const owner = await mine("apps.team.example.com", { email: "O@X.test" });
@@ -162,20 +162,20 @@ test("My apps: the setting names the host; the list is every shared app the visi
   // An app with only a door (the owner's) is left off the list.
   await g.q("delete from core.app_access where workspace_id = $1 and app = 'beta'", [g.ws]);
   await g.q(`update core.apps set decl = decl || '{"expose": true}' where workspace_id = $1 and name = 'beta'`, [g.ws]);
-  expect((await gateTable(g.deps)).hosts["beta.apps.example.com"]?.door).toBe(true);
+  expect((await gateRoutes(g.deps)).hosts["beta.apps.example.com"]?.door).toBe(true);
   expect((await mine("apps.team.example.com", { email: "o@x.test" })).body.apps).toEqual([{ host: "alpha.team.example.com", app: "alpha", role: "admin" }]);
   // An app's door never takes the My apps host: it stays the catalogue's.
   g.settings.my_apps = { host: "beta.apps.example.com" };
-  const reserved = await gateTable(g.deps);
+  const reserved = await gateRoutes(g.deps);
   expect(reserved.hosts["beta.apps.example.com"]).toBeUndefined();
   expect(reserved.my_apps).toEqual({ host: "beta.apps.example.com" });
   g.settings.my_apps = { host: "apps.team.example.com", aud: "aud-apps" };
   // An app shared at the My apps host's name keeps it.
   g.settings.my_apps = { host: "alpha.team.example.com" };
-  expect((await gateTable(g.deps)).my_apps).toBeUndefined();
+  expect((await gateRoutes(g.deps)).my_apps).toBeUndefined();
   // A setting that isn't { host, aud? } names nothing.
   g.settings.my_apps = { host: "Not A Host" };
-  expect((await gateTable(g.deps)).my_apps).toBeUndefined();
+  expect((await gateRoutes(g.deps)).my_apps).toBeUndefined();
 });
 
 test("My apps: an app's Access page is for its admins, who set roles and the default under legacy's rules, each change logged", async () => {
@@ -375,30 +375,30 @@ test("the module door: an official module's `share` service gets one door host, 
   const svc = (when?: Record<string, string>) => ({ "primer-server": { image: "x@sha256:" + "a".repeat(64), port: 3000, share: true, ...(when ? { when } : {}), limits: { memory: "1g", cpus: 1 } } });
   await mod("primer", "official", svc({ primer_mode: "self-host" }));
   // No door origin (a LAN board, or tailscale before the origin is known): nothing is served.
-  expect((await gateTable(g.deps)).hosts.localhost).toBeUndefined();
+  expect((await gateRoutes(g.deps)).hosts.localhost).toBeUndefined();
   const deps = { ...g.deps, doorOrigin: "http://localhost:3130" };
   // The service's `when` must hold.
-  expect((await gateTable(deps)).hosts.localhost).toBeUndefined();
+  expect((await gateRoutes(deps)).hosts.localhost).toBeUndefined();
   g.settings.primer_mode = "self-host";
-  const t = await gateTable(deps);
+  const t = await gateRoutes(deps);
   // The board is at another host name (board.example.com): nothing frames the door.
   expect(t.hosts.localhost).toEqual({ app: "primer", origin: "http://localhost:3130", door: true, module: true });
   // At the board's own host name (any port) the board frames it: the Studio's Plan pane.
-  const same = await gateTable({ ...deps, signin: () => "http://localhost:3121" });
+  const same = await gateRoutes({ ...deps, signin: () => "http://localhost:3121" });
   expect(same.hosts.localhost).toEqual({ app: "primer", origin: "http://localhost:3130", door: true, module: true, frame: ["http://localhost:3121"] });
   expect(t.apps.primer?.address).toBe(`${serviceName("primer", "primer-server")}:3000`);
   // No agent app takes the module's name (alpha is renamed to it): the module's door entry is the only one.
   await g.q("delete from core.app_tokens where workspace_id = $1 and app = 'alpha'", [g.ws]);
   await g.q("update core.apps set name = 'primer' where workspace_id = $1 and name = 'alpha'", [g.ws]);
   await g.q(`update core.apps set decl = decl || '{"expose": true}' where workspace_id = $1 and name = 'primer'`, [g.ws]);
-  const named = await gateTable({ ...deps, appOrigin: "https://{app}.apps.example.com" });
+  const named = await gateRoutes({ ...deps, appOrigin: "https://{app}.apps.example.com" });
   expect(Object.keys(named.hosts).filter((h) => named.hosts[h]?.app === "primer")).toEqual(["localhost"]);
   // The name stays reserved with no door origin (a LAN board): an agent app of that name is still dropped.
-  const none = await gateTable({ ...g.deps, appOrigin: "https://{app}.apps.example.com" });
+  const none = await gateRoutes({ ...g.deps, appOrigin: "https://{app}.apps.example.com" });
   expect(Object.values(none.hosts).filter((h) => h.app === "primer")).toEqual([]);
   // Another tier's `share` is never a door.
   await g.q("update core.modules set tier = 'local' where workspace_id = $1 and name = 'primer'", [g.ws]);
-  expect((await gateTable(deps)).hosts.localhost).toBeUndefined();
+  expect((await gateRoutes(deps)).hosts.localhost).toBeUndefined();
 });
 
 test("on a LAN or tailnet address every exposed app gets its own http host on the apps port, and the Board hands each its own session", async () => {
@@ -406,7 +406,7 @@ test("on a LAN or tailnet address every exposed app gets its own http host on th
   const lan = { ...g.deps, appOrigin: "http://{app}.192-168-1-20.sslip.io:3130" };
   for (const app of ["alpha", "beta"]) await g.q(`update core.apps set decl = decl || '{"expose": true}' where workspace_id = $1 and name = $2`, [g.ws, app]);
   // Not shared: each is named by the exposure's own template, a host of its own.
-  expect((await gateTable(lan)).hosts).toEqual({
+  expect((await gateRoutes(lan)).hosts).toEqual({
     "alpha.192-168-1-20.sslip.io": { app: "alpha", origin: "http://alpha.192-168-1-20.sslip.io:3130", door: true },
     "beta.192-168-1-20.sslip.io": { app: "beta", origin: "http://beta.192-168-1-20.sslip.io:3130", door: true },
   });

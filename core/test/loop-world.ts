@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 import { AgentId, SandboxId, TaskId, WorkspaceId } from "../src/kinds/index.ts";
-import { createLoop, loadPrompts, PROMPTS_DIR, type DeployPort, type LinkedState, type PageFetch, type SetupGuidePort, type TaskSearch, type StreamBus } from "../src/loop/index.ts";
+import { createLoop, loadPrompts, PROMPTS_DIR, type DeployPort, type HostPorts, type StreamBus } from "../src/loop/index.ts";
 import type { SkillIndex } from "../src/modhost/index.ts";
 import { isolatedRunner } from "../src/modhost/index.ts";
 import { createModels, createOpenRouter, type ProviderId } from "../src/models/index.ts";
@@ -34,6 +34,8 @@ export type LoopWorld = World & {
    * answers in words (its final), and makes every call they name. A side call (a judge, the advisor) takes the next turn too.
    */
   replyAs(agent: AgentId, ...r: Reply[]): void;
+  /** The tool names each scripted box was served when its harness listed its MCP tools, oldest first. */
+  served(agent?: AgentId): string[][];
   /** Every call the scripted boxes made, in order; with an agent, only its. */
   calls(agent?: AgentId): BoxCall[];
   /** Waits for the scripted box the driver is running to end its calls (before a shared world's tables go back). */
@@ -66,13 +68,15 @@ export async function loopWorld(
     /** Collects every line the loop logs. */
     logs?: string[];
     skills?: SkillIndex;
-    setupGuide?: SetupGuidePort;
-    linkedState?: LinkedState;
+    /** The modules the install runs, and their connections' guides, as the context reads them. */
+    loaded?: string[];
+    guides?: ReadonlyMap<string, string>;
+    setupGuide?: HostPorts["setupGuide"];
     // The push policy asked when a task is filed.
     filing?: FilingGate;
     deploy?: DeployPort;
-    fetchPage?: PageFetch;
-    searchTasks?: TaskSearch;
+    fetchPage?: Parameters<typeof createLoop>[0]["fetchPage"];
+    searchTasks?: Parameters<typeof createLoop>[0]["searchTasks"];
     // A kernel wired with no launcher (no agent computers).
     noComputers?: true;
     // Boxes the test ends itself (codex-body.test's `ends`), rather than as scripted runs.
@@ -106,9 +110,9 @@ export async function loopWorld(
     models: o.provider ? { ...models, provider: o.provider } : models,
     prompts: loadPrompts(PROMPTS_DIR),
     skills: () => o.skills ?? new Map(),
-    guides: () => new Map(),
+    guides: () => o.guides ?? new Map(),
     facts: () => ({ ownerName: "Owner", timezone: "Asia/Dubai", timeFormat: "12h", agentsOrgs: [] }),
-    modules: () => [],
+    modules: () => o.loaded ?? [],
     attests: o.attests ?? ((c) => c === "attesting"),
     now,
     log: (m, f) => void o.logs?.push(`${m} ${JSON.stringify(f ?? {})}`),
@@ -154,7 +158,7 @@ export async function loopWorld(
     ...(o.secrets ? { secrets: o.secrets } : {}),
   };
   const w = await world({
-    loop: (x) => loop.build({ ...x, ...(o.deploy ? { deploy: o.deploy } : {}), ...(o.setupGuide || o.filing || o.linkedState ? { host: { modules: () => [], skills: () => o.skills ?? new Map(), guides: () => new Map(), ...(o.setupGuide ? { setupGuide: o.setupGuide } : {}), ...(o.linkedState ? { linkedState: o.linkedState } : {}), ...(o.filing ? { filing: o.filing } : {}) } } : {}) }),
+    loop: (x) => loop.build({ ...x, ...(o.deploy ? { deploy: o.deploy } : {}), ...(o.setupGuide || o.filing ? { host: { modules: () => [], skills: () => o.skills ?? new Map(), guides: () => new Map(), ...(o.setupGuide ? { setupGuide: o.setupGuide } : {}), ...(o.filing ? { filing: o.filing } : {}) } } : {}) }),
     ...(o.modules ? { modules: o.modules } : { tools }),
     ...(o.executor ? { executor: o.executor } : {}),
     ...(o.review ? { review: o.review } : {}),
@@ -169,6 +173,7 @@ export async function loopWorld(
   const close = w.close;
   // The scripted boxes: each agent box its attempt waits on runs its agent's next script, once.
   const made: BoxCall[] = [];
+  const listedBy: { agent: string; names: string[] }[] = [];
   const done = new Set<string>();
   const running = new Set<Promise<unknown>>();
   let stopped = false;
@@ -186,7 +191,10 @@ export async function loopWorld(
     // A box's harness lists the MCP tools when it starts or resumes its thread: a real box makes that request, so the
     // scripted one does too, and the kernel records the catalog the thread registered.
     const served = await ac.tools(caller);
-    if (served) await ac.listed(caller, served.map((t) => t.name));
+    if (served) {
+      listedBy.push({ agent: b.agent, names: served.map((t) => t.name) });
+      await ac.listed(caller, served.map((t) => t.name));
+    }
     let final = "ok";
     for (;;) {
       // A box whose run no longer waits on it (superseded, ended) takes no further script: the kernel stops it.
@@ -235,11 +243,13 @@ export async function loopWorld(
   return Object.assign(w, {
     or,
     replyAs: (agent: AgentId, ...r: Reply[]) => void scripts.set(agent, [...(scripts.get(agent) ?? []), ...r]),
+    served: (agent?: AgentId) => listedBy.filter((l) => !agent || l.agent === agent).map((l) => l.names),
     calls: (agent?: AgentId) => made.filter((c) => !agent || c.agent === agent),
     drain: async () => void (await Promise.all([...running])),
     forget() {
       scripts.clear();
       made.length = 0;
+      listedBy.length = 0;
       or.requests.length = 0;
       w.clock.offsetMs = 0;
     },

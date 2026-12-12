@@ -33,7 +33,7 @@ text (`[R:design.rules-once]`). `bun run lint` fails on an unknown id, a duplica
   where none exists, write it first. A big reshape also compares the old and new outputs on the same inputs. A change of
   medium risk or above names the one fact its safety rests on and proves it by running code. A bug found on the way is
   reported, not fixed inside the refactor. Checked by: code review.
-- **[R:code.tests-through-entries]** MUST: tests import a module only through its entry, so a refactor inside it breaks nothing. Enforced by: `.dependency-cruiser.mjs`.
+- **[R:code.tests-through-entries]** MUST: tests import a module only through its entry, so a refactor inside it breaks nothing. Enforced by: `.dependency-cruiser.mjs`. A test is no consumer of an entry's export: an export only tests reach carries `// test seam: <why>` at the export (a real-Docker e2e that needs a custom compose project, a clock production does not inject), and `scripts/lint/dead-exports.ts` skips it.
 - **[R:code.seam-tests]** SHOULD: test flows, not units: a test drives the product through its real entry (an HTTP route, a tool
   call, an inbound event, a module's tick) on a real Postgres and asserts what a user or caller sees. Almost no unit tests:
   one end-to-end proof per behaviour family, none for obvious code, test lines well under the code they cover. Each test

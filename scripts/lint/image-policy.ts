@@ -2,9 +2,7 @@
 // takes the distro's security upgrade at build time, behind the one cache hook a rebuild changes (ARG SECURITY_REFRESH: a new value misses the upgrade layer), and carries no
 // per-package version pin or floor. Two markers say the rest, so no list lives here: `# no-package-manager: <why>` on a final stage with
 // nothing to upgrade (`FROM scratch` needs none), and `# apt-source: <source>`, `# apt-expires: <YYYY-MM-DD>` and `# apt-pins: <packages>` above the one install a distro's no-DSA
-// gap forces (the packages it names are the only pins allowed; it fails once the date passes: delete the pin). A third-party repository
-// (`# apt-source: <url> <suite> <component>`, added by the same instruction with its own `signed-by=` key) is not the distro's, so its
-// `# apt-pins:` packages are pinned with no expiry: the pins check dates each one, and an upgrade after the install keeps them current. The fake images of core/test are test fixtures: never shipped, so exempt.
+// gap forces (the packages it names are the only pins allowed; it fails once the date passes: delete the pin). The fake images of core/test are test fixtures: never shipped, so exempt.
 import { type Dirent, readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { check as test, assert, root } from "./lib.ts";
@@ -52,15 +50,13 @@ test("no Dockerfile pins an OS package or checks a version floor, except the pac
   for (const f of dockerfiles) {
     const t = text(f);
     assert.ok(!/dpkg\s+--compare-versions|dpkg-query\s+-W/.test(t), `${f}: a version floor (the security upgrade replaces it)`);
-    let source = false, repo = false, expires: string | undefined, allowed = new Set<string>(); // the comments right above an instruction cover that instruction only
+    let source = false, expires: string | undefined, allowed = new Set<string>(); // the comments right above an instruction cover that instruction only
     for (const l of t.split("\n")) {
-      // Only an install whose every source is a repository URL is pinned with no expiry, and only when its instruction adds that
-      // repository with its own key (`signed-by=`): a distro mirror needs none, so it keeps the expiry.
-      if (/^\s*#\s*apt-source:/.test(l)) { repo = (!source || repo) && /apt-source:\s*https?:\/\//.test(l); source = true; }
+      if (/^\s*#\s*apt-source:/.test(l)) source = true;
       else if (/^\s*#\s*apt-expires:/.test(l)) expires = /apt-expires:\s*(\d{4}-\d{2}-\d{2})\s*$/.exec(l)?.[1] ?? "";
       else if (/^\s*#\s*apt-pins:/.test(l)) allowed = new Set(l.replace(/^\s*#\s*apt-pins:/, "").trim().split(/\s+/));
       else if (!l.trimStart().startsWith("#") && l.trim()) {
-        const live = (expires !== undefined && expires >= today) || (repo && expires === undefined && /\bsigned-by=/.test(l));
+        const live = expires !== undefined && expires >= today;
         assert.ok(!source || live, `${f}: an apt-source marker needs \`# apt-expires: <YYYY-MM-DD>\` in the future above the same install: the pin it allows is deleted once the distro ships the fix`);
         for (const m of l.matchAll(INSTALL_ARGS)) {
           for (const arg of m[1]!.trim().split(/\s+/).filter((a) => /^'?[A-Za-z0-9][A-Za-z0-9.+-]*(?:=|>=)\S/.test(a))) {
@@ -68,7 +64,7 @@ test("no Dockerfile pins an OS package or checks a version floor, except the pac
             assert.ok(source && live && allowed.has(name), `${f}: pins an OS package (${name}) that no unexpired apt-source marker names in \`# apt-pins:\`: ${l.trim().slice(0, 100)}`);
           }
         }
-        source = false; repo = false; expires = undefined; allowed = new Set();
+        source = false; expires = undefined; allowed = new Set();
       }
     }
   }

@@ -6,6 +6,7 @@ import type { Store, Tx } from "../store/index.ts";
 import { cookiesOf, makeAuth, makeOauth, type Oauth } from "./auth.ts";
 import { newRecoveryCode, recoveryDigest } from "./recovery-code.ts";
 export { SESSION_S } from "./auth.ts";
+export { makeAuth, makeOauth } from "./auth.ts"; // test seam: the ADR 0011 guard reads the schema Better Auth derives from our exact options and pinned version
 export { isOwner, ownerId } from "./owner.ts";
 import { ownerId } from "./owner.ts";
 import { agentTokens, capTokens, inviteTokens, sandboxTokens, type AgentTokenClaims, type CapClaims } from "./tokens.ts";

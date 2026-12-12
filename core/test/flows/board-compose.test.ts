@@ -7,7 +7,7 @@ import { z } from "zod";
 import { join } from "node:path";
 import { netPolicy } from "../../src/modhost/index.ts";
 import { fakeMcp } from "../fakes/mcp-server.ts";
-import { boardPart, boardEventOf, firstRunRoutes, issueSetupLink } from "../../src/board/index.ts";
+import { boardPart, firstRunRoutes, issueSetupLink } from "../../src/board/index.ts";
 import { createModels, createOpenRouter } from "../../src/models/index.ts";
 import { fakeServer, listed } from "../fake-openrouter.ts";
 import { world } from "../fixture.ts";
@@ -479,7 +479,6 @@ pages:
   await until("the module's page leaves the sidebar", async () => (await pages()).length === 0);
   // Open tabs refetch: the host says so once the module stopped, as a fleet view event.
   await until("the stop reaches the live view", async () => (await h.q("select body from events.log where workspace_id = $1 and kind = 'module.live'", [h.ws])).some((r) => JSON.stringify(r.body).includes("paged")));
-  expect(boardEventOf("module.live")).toContain("fleet");
 });
 
 test("an added connection listing a tool twice is refused, whatever the order of its classes", async () => {

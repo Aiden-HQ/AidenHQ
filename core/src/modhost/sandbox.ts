@@ -101,8 +101,16 @@ export function devSandbox(): Sandbox {
   };
 }
 
-// Linux needs a working bwrap and prlimit, or no module code runs at all; there is no unsandboxed fallback.
+// Linux needs a working bwrap and prlimit, or no module code runs at all; there is no unsandboxed fallback. The answer is the
+// host's, so it is probed once per process: every module host and isolated runner after the first reuses it.
+const detected = new Map<string, { sandbox: Sandbox } | { unavailable: string }>();
 export function detectSandbox(platform = process.platform): { sandbox: Sandbox } | { unavailable: string } {
+  let d = detected.get(platform);
+  if (!d) detected.set(platform, (d = probeSandbox(platform)));
+  return d;
+}
+
+function probeSandbox(platform: string): { sandbox: Sandbox } | { unavailable: string } {
   if (platform === "darwin") return { sandbox: devSandbox() };
   if (platform !== "linux") return { unavailable: `module workers need Linux with bubblewrap (this is ${platform})` };
   if (!existsSync(PRLIMIT)) return { unavailable: `${PRLIMIT} is missing (install util-linux)` };

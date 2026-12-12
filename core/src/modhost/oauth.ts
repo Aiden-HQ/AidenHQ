@@ -57,7 +57,7 @@ export const StoredToken = z.object({
 });
 export type StoredToken = z.infer<typeof StoredToken>;
 /** Whether a refresh can be asked for at all: the token holds what `refresh` sends. */
-export const canRefresh = (t: StoredToken): t is StoredToken & { refresh_token: string; token_endpoint: string; client_id: string } => Boolean(t.refresh_token && t.token_endpoint && t.client_id);
+const canRefresh = (t: StoredToken): t is StoredToken & { refresh_token: string; token_endpoint: string; client_id: string } => Boolean(t.refresh_token && t.token_endpoint && t.client_id);
 export type Pair = Pick<StoredToken, "access_token" | "refresh_token" | "expires_at" | "scope">;
 
 type Endpoints = { authorize: string; token: string; registration?: string; device?: string; revoke?: string; issuer: string; supported: string[]; offline: boolean; metadata: AuthorizationServerMetadata };

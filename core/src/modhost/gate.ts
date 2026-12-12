@@ -295,7 +295,7 @@ async function rolesOf(d: GateDeps, email: string, apps: string[], x: Exec = d.s
  * session bound to this host, or an email the front door verified. Every app shared at a host of its own that the visitor isn't
  * blocked from, with their role (the owner is admin of all), by app name. Doors are the owner's own and never listed.
  */
-export async function myAppsFor(d: GateDeps, q: { host: string; email?: string; session?: string }): Promise<{ email: string; name: string; apps: { host: string; app: string; role: string }[] } | { status: 401 | 403; why: string }> {
+async function myAppsFor(d: GateDeps, q: { host: string; email?: string; session?: string }): Promise<{ email: string; name: string; apps: { host: string; app: string; role: string }[] } | { status: 401 | 403; why: string }> {
   const t = await gateTable(d);
   if (!t.my_apps || t.my_apps.host !== q.host) return { status: 403, why: "forbidden: this host lists no apps" };
   const v = await visitorOf(d, q, false);

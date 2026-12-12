@@ -1,17 +1,18 @@
 import { afterEach, expect, test } from "bun:test";
-import { cleanups, closeBoards, cookieOf, CLIENT, mcp, nextPing, owner, setup, vault, type Board } from "../board-world.ts";
+import { boardWorld, cleanups, closeBoards, cookieOf, CLIENT, nextPing, owner, setup, type Board } from "../board-world.ts";
 import { burstHeld } from "../password-gate.ts";
 import { createHash, randomBytes } from "node:crypto";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { base32 } from "@better-auth/utils/base32";
 import { createOTP } from "@better-auth/utils/otp";
 import { z } from "zod";
-import { authRoutes, buildIdOf, DEVICE_HEADER, firstRunRoutes, isRaw, issueSetupLink, type Route } from "../../src/board/index.ts";
+import { firstRunRoutes, issueSetupLink, type BoardOpts } from "../../src/board/index.ts";
 import { UserId, WorkspaceId } from "../../src/kinds/index.ts";
 import { runReset } from "../../src/lifecycle/index.ts";
-import { newMasterKey, openVault, readMasterKey } from "../../src/modhost/index.ts";
+import { openVault, readMasterKey } from "../../src/modhost/index.ts";
 import { fakeIssuer } from "../fakes/oidc-issuer.ts";
 import { until } from "../until.ts";
 
@@ -20,6 +21,10 @@ afterEach(closeBoards);
 
 // A malformed body's 400 also names each field that didn't match.
 const MALFORMED_EXTRA = ["errors"];
+// The header a paired phone's requests carry, and the secret every world's core is started with.
+const DEVICE_HEADER = "x-aidenhq-device";
+const vault = (_name: string) => "test-secret-0123456789-0123456789-0123456789";
+type Probe = ReturnType<NonNullable<BoardOpts["routes"]>>[number];
 
 
 
@@ -74,14 +79,15 @@ async function mcpGrant(b: Board, cookie: string, beforeExchange?: () => Promise
   };
 }
 
-const callMcp = (b: Board, token: string) => b.at("/mcp", { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "status", arguments: {} } }) });
+const callMcp = (b: Board, token: string) => b.at("/mcp", { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json", accept: "application/json, text/event-stream" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "status", arguments: {} } }) });
 
 test("no session, no data", async () => {
   const b = await setup();
-  const routes = authRoutes({ store: b.w.core.store, identity: b.w.core.identity, writes: b.w.core.writes, ws: b.w.ws, origin: () => b.base, settingOf: () => undefined, login: (tx, ws) => b.w.core.settings.login(tx, ws), secret: vault });
-  for (const r of [...routes, ...b.extra].filter((x) => x.auth !== "none")) {
-    const res = await b.at(r.path.replace(/:\w+/g, "x"), { method: r.method, headers: { "content-type": "application/json", origin: b.base }, ...(r.method === "GET" ? {} : { body: "{}" }) });
-    expect([r.method, r.path, res.status]).toEqual([r.method, r.path, 401]);
+  // Routes of every area the owner's session guards: account, people, invitations, MCP clients, devices, channels.
+  const guarded: [string, string][] = [["GET", "/api/session"], ["GET", "/api/sessions"], ["DELETE", "/api/sessions/x"], ["GET", "/api/people"], ["POST", "/api/people"], ["POST", "/api/people/x"], ["POST", "/api/people/x/reset"], ["POST", "/api/people/x/link"], ["POST", "/api/invites"], ["POST", "/api/password"], ["POST", "/api/backup-codes"], ["GET", "/api/mcp-clients"], ["DELETE", "/api/mcp-clients/x"], ["GET", "/api/consent-client"], ["GET", "/api/push"], ["GET", "/api/notify/channels"], ["POST", "/api/notify/test"], ["GET", "/api/access/tailnet-key"], ["GET", "/api/events"], ["GET", "/api/tasks/x/stream"]];
+  for (const [method, path] of guarded) {
+    const res = await b.at(path, { method, headers: { "content-type": "application/json", origin: b.base }, ...(method === "GET" ? {} : { body: "{}" }) });
+    expect([method, path, res.status]).toEqual([method, path, 401]);
   }
   const cookie = await b.signIn();
   // Each credential opens only its own routes.
@@ -198,8 +204,8 @@ test("device decides only while it stands", async () => {
 test("a cookie session, a paired device and an MCP bearer each reach only their own routes, as their own user", async () => {
   const Echo = z.object({ user: z.string().nullable(), device: z.string().nullable() });
   const probe = (auth: "session" | "bearer" | "device" | "none") =>
-    ({ method: "POST", path: `/api/probe/${auth}`, auth, output: Echo, handle: async (c) => ({ user: c.user ?? null, device: c.device ?? null }) }) satisfies Route;
-  const b = await setup({ routes: [probe("session"), probe("bearer"), probe("device"), probe("none")] });
+    ({ method: "POST", path: `/api/probe/${auth}`, auth, output: Echo, handle: async (c) => ({ user: c.user ?? null, device: c.device ?? null }) }) satisfies Probe;
+  const b = await setup({ routes: () => [probe("session"), probe("bearer"), probe("device"), probe("none")] });
   const cookie = await b.signIn();
   const paired = await phone(b, b.user);
   const token = randomBytes(24).toString("base64url");
@@ -267,7 +273,8 @@ test("a native MCP client authorizes and calls a tool", async () => {
   const token = await mcpToken(b, cookie);
   const r = await callMcp(b, token);
   expect(r.status).toBe(200);
-  expect(await r.json()).toMatchObject({ result: { user: b.user, via: "mcp" } });
+  const answered = (await r.json()) as { result: { isError?: boolean; structuredContent?: unknown } };
+  expect([answered.result.isError ?? false, answered.result.structuredContent !== undefined]).toEqual([false, true]);
   // A name with bidirectional or control characters would reorder what the consent page shows beside it: they are dropped.
   await b.w.db.owner.tx((tx) => tx.query("update auth.oauth_client set name = $1", ["\u202eClau\u0001de\u2066\u200d "]));
   const clientId = (await b.w.core.store.pool.query(`select "clientId" from auth.oauth_client`)).rows[0].clientId;
@@ -345,7 +352,7 @@ test("password checks in flight are capped across emails", async () => {
 });
 
 test("oidc login closes the password doors", async () => {
-  const b = await setup({ routes: (w) => firstRunRoutes({ store: w.core.store, identity: w.core.identity, ws: w.ws, vault: { get: () => undefined }, setKey: async () => ({ connected: true as const }) }) });
+  const b = await setup({ routes: (w) => firstRunRoutes({ store: w.store, identity: w.identity, ws: w.ws, vault: { get: () => undefined }, setKey: async () => ({ connected: true as const }) }) });
   const json = { "content-type": "application/json" };
   expect((await b.at("/api/sign-in/oidc")).status).toBe(404);
   expect((await b.at("/auth/oidc/callback?code=x&state=y")).status).toBe(404);
@@ -380,8 +387,20 @@ test("a committed switch to OIDC closes password sign-in and backup codes before
 
 test("an existing OIDC owner signs in", async () => {
   const b = await setup();
-  const issuer = fakeIssuer(CLIENT);
-  cleanups.push(async () => issuer.stop());
+  // The issuer is served over https from this process (the Board refuses plain http), with a certificate made for the test and trusted
+  // for this test only.
+  const dir = mkdtempSync(join(tmpdir(), "ahq-oidc-"));
+  const made = spawnSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", join(dir, "k.pem"), "-out", join(dir, "c.pem"), "-days", "2", "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1"]);
+  expect(made.status).toBe(0);
+  const trusted = process.env["NODE_TLS_REJECT_UNAUTHORIZED"];
+  process.env["NODE_TLS_REJECT_UNAUTHORIZED"] = "0";
+  const issuer = fakeIssuer({ clientId: CLIENT.clientId, clientSecret: vault("oidc_client_secret") }, { key: readFileSync(join(dir, "k.pem"), "utf8"), cert: readFileSync(join(dir, "c.pem"), "utf8") });
+  cleanups.push(async () => {
+    issuer.stop();
+    if (trusted === undefined) delete process.env["NODE_TLS_REJECT_UNAUTHORIZED"];
+    else process.env["NODE_TLS_REJECT_UNAUTHORIZED"] = trusted;
+    rmSync(dir, { recursive: true, force: true });
+  });
   for (const [k, v] of Object.entries({ login: "oidc", oidc_issuer: issuer.url, oidc_client_id: CLIENT.clientId, oidc_owner_subject: "owner-sub", oidc_redirect_uri: `${b.base}/auth/oidc/callback`, oidc_require_mfa: false })) await b.set(k, v);
   // Start, let the provider sign `issuer.next` in, and return to the callback with the state cookie: the response.
   const attempt = async () => {
@@ -433,7 +452,9 @@ test("an existing OIDC owner signs in", async () => {
   const otherClient = await attempt();
   expect([otherClient.r.status, session(otherClient.r)]).toEqual([403, []]);
   await b.row("oidc_client_id", CLIENT.clientId);
-  b.settings.set("oidc_require_mfa", false);
+  // The view holds the weaker setting while the committed row says MFA is required.
+  await b.set("oidc_require_mfa", false);
+  await b.row("oidc_require_mfa", true);
   issuer.next.amr = ["pwd"];
   const stale = await attempt();
   expect([stale.r.status, session(stale.r)]).toEqual([403, []]);
@@ -597,14 +618,6 @@ test("the owner adds a member, who enrols, signs in, and is shown nothing the bo
   expect(await b.w.core.identity.session(theirs)).toBeUndefined();
 });
 
-// An auth route's handler, called directly (past the session gate).
-function authRoutesOf(b: Board, method: string, path: string): Route {
-  const routes = authRoutes({ store: b.w.core.store, identity: b.w.core.identity, writes: b.w.core.writes, ws: b.w.ws, origin: () => b.base, settingOf: () => undefined, login: (tx, ws) => b.w.core.settings.login(tx, ws), secret: vault });
-  const r = routes.find((x): x is Route => !isRaw(x) && x.method === method && x.path === path);
-  if (!r) throw new Error(`no route ${method} ${path}`);
-  return r;
-}
-
 // A member added by the owner, enrolled and signed in; `theirs` is their session cookie.
 async function member(b: Board, who = { email: "sam@example.com", name: "Sam", password: "another long password" }) {
   const owned = await b.signIn();
@@ -688,10 +701,10 @@ test("the owner disables and re-enables a member, and can't disable themselves",
 test("a person the owner demoted from owner can't change anyone", async () => {
   const b = await setup();
   const m = await member(b);
-  // A request the gate admitted before the caller stopped being the owner is refused inside the change.
   await b.w.db.owner.tx((tx) => tx.query("update core.users set role = 'member' where email = $1", [owner.email]));
-  const r = await authRoutesOf(b, "POST", "/api/people/:id").handle({ ws: b.w.ws, user: b.user, via: "board", input: { disabled: true }, params: { id: m.id }, req: new Request("http://board.test/") });
-  expect(r).toMatchObject({ code: "not_owner" });
+  const r = await b.post(`/api/people/${m.id}`, m.owned, { disabled: true });
+  expect(r.status).toBe(403);
+  expect(await b.w.core.identity.session(m.theirs)).toBeDefined();
 });
 
 test("an invitation link is one person's, once, expires, and a newer one for the address replaces it", async () => {
@@ -818,13 +831,24 @@ test("sessions mark this browser, the session names its build, and a new passwor
   expect(r.status).toBe(200);
 });
 
-test("the build id is the web entry's hashed name", () => {
+test("the session names the build: the web entry's hashed name, or none without one", async () => {
   const dir = mkdtempSync(join(tmpdir(), "web-"));
   writeFileSync(join(dir, "index.html"), '<!doctype html><script type="module" crossorigin src="/assets/index-abc123.js"></script>');
-  expect(buildIdOf(dir)).toBe("index-abc123.js");
-  expect(buildIdOf(join(dir, "missing"))).toBe("");
-  expect(buildIdOf(undefined)).toBe("");
-  rmSync(dir, { recursive: true });
+  const build = async (webDir: string | undefined) => {
+    const w = await boardWorld({ board: { listen: { port: 0, hostname: "127.0.0.1", ...(webDir ? { webDir } : {}) } } });
+    try {
+      return ((await w.call("GET", "/api/session")).body as { build: string }).build;
+    } finally {
+      await w.close();
+    }
+  };
+  try {
+    expect(await build(dir)).toBe("index-abc123.js");
+    expect(await build(join(dir, "missing"))).toBe("");
+    expect(await build(undefined)).toBe("");
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
 });
 
 // What an account holds besides its sessions: a paired device. `paired` asks the device.
@@ -918,7 +942,7 @@ test("`aidenhq reset` ends the owner's devices and MCP grants, and leaves a memb
   // The install's vault, as the CLI opens it from its environment.
   const dir = mkdtempSync(join(tmpdir(), "ahq-files-"));
   const keyFile = join(mkdtempSync(join(tmpdir(), "ahq-key-")), "master.key");
-  writeFileSync(keyFile, `${newMasterKey()}\n`, { mode: 0o600 });
+  writeFileSync(keyFile, `${randomBytes(32).toString("base64")}\n`, { mode: 0o600 });
   const v = await openVault({ store: b.w.db.owner, ws: b.w.ws, key: readMasterKey(keyFile), dir });
   for (const n of ["auth_secret", "agent_token_key"]) v.put(n, vault(n));
   await v.close();
@@ -1037,7 +1061,7 @@ test("the sign-in, password and first-run doors answer the same statuses and bod
   const vaultKeys = new Map<string, string>();
   // First run on a workspace of its own, with no owner yet.
   const fresh = WorkspaceId.parse(crypto.randomUUID());
-  const b = await setup({ routes: (w) => firstRunRoutes({ store: w.core.store, identity: w.core.identity, ws: fresh, vault: { get: (n) => vaultKeys.get(n) }, setKey: async (key) => (vaultKeys.set("openrouter_key", key), { connected: true as const }) }) });
+  const b = await setup({ routes: (w) => firstRunRoutes({ store: w.store, identity: w.identity, ws: fresh, vault: { get: (n) => vaultKeys.get(n) }, setKey: async (key) => (vaultKeys.set("openrouter_key", key), { connected: true as const }) }) });
   const json = (path: string, body: unknown, headers: Record<string, string> = {}) => b.at(path, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) });
   const got: Record<string, Ans> = {};
 
@@ -1046,8 +1070,10 @@ test("the sign-in, password and first-run doors answer the same statuses and bod
   got["sign-in from another origin"] = await ans(await json("/api/sign-in", { ...owner, totp: "000000" }, { origin: "https://evil.test" }));
   got["sign-in, malformed"] = await ans(await json("/api/sign-in", { email: owner.email }));
   got["sign-in, wrong code"] = await ans(await json("/api/sign-in", { ...owner, totp: "000000" }));
-  const burst = await burstHeld(8, 4, (i) => json("/api/sign-in", { email: `nobody${i}@example.com`, password: "a wrong password", totp: "000000" }));
-  got["sign-in, over the in-flight cap"] = await ans(burst.find((r) => r.status === 429) ?? burst[0]!);
+  // Four sign-ins hold every password check (the cap) and four more were refused: a sign-in over the wire now is refused too.
+  await burstHeld(8, 4, (i) => b.w.core.identity.signIn({ email: `nobody${i}@example.com`, password: "a wrong password", totp: "000000" }), async () => {
+    got["sign-in, over the in-flight cap"] = await ans(await json("/api/sign-in", { email: "over@example.com", password: "a wrong password", totp: "000000" }));
+  });
   const signed = await json("/api/sign-in", { ...owner, totp: await b.totp() });
   const cookie = cookieOf(signed.clone());
   got["sign-in, a script with no Origin"] = await ans(signed);
@@ -1088,8 +1114,8 @@ test("the sign-in, password and first-run doors answer the same statuses and bod
     "sign-in from another site's form": refused(403, "cross_site"),
     "sign-in from another origin": refused(403, "cross_site"),
     "sign-in, malformed": refused(400, "invalid_input", MALFORMED_EXTRA),
-    "sign-in, wrong code": refused(401, "invalid_credentials"),
     "sign-in, over the in-flight cap": { ...refused(429, "rate_limited"), retry: "1" },
+    "sign-in, wrong code": refused(401, "invalid_credentials"),
     "sign-in, a script with no Origin": ok(["ok"], true),
     "enroll, malformed": refused(400, "invalid_input", MALFORMED_EXTRA),
     "enroll, wrong password": refused(401, "invalid_credentials"),

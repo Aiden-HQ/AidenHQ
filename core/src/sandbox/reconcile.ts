@@ -585,12 +585,16 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
     }
   }
 
+  const idle = async () => void (await Promise.all([sweeping, reclaiming, trimming, retiring, draining]));
+
   const loop = serialPass("sandbox", pass, o.backstopMs);
   const listening = store.listen("sandbox", { notify: () => loop.kick(), reconnected: () => loop.kick() });
   void opened.then(() => loop.kick());
   return {
     wake: () => loop.kick(),
     retain,
+    // Resolves once the retention work `retain` started has ended.
+    idle,
     pass: async () => {
       await opened;
       await loop.run();

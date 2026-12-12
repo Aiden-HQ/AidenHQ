@@ -1,30 +1,31 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
-import { base32 } from "@better-auth/utils/base32";
-import { createOTP } from "@better-auth/utils/otp";
-import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { declaredPages, firstRunRoutes, mcpPagesPort, pageRoutes, type PageDecl, type PagesPort } from "../../src/board/index.ts";
+import { firstRunRoutes } from "../../src/board/index.ts";
 import { startHttp } from "../../src/http/index.ts";
-import type { InvokeResult } from "../../src/modhost/index.ts";
-import type { Executor } from "../../src/writes/index.ts";
 import type { TaskId } from "../../src/kinds/index.ts";
 import { close } from "../../src/work/index.ts";
-import { boardHttp, boardWorld, type BoardWorld } from "../board-world.ts";
-import { moduleFacts, settingsWorld } from "../settings-fixture.ts";
+import { boardModulesWorld, boardWorld, closeBoards, owner, setup, workerModule, type BoardWorld } from "../board-world.ts";
+import { until } from "../until.ts";
 
 const cleanups: (() => Promise<void>)[] = [];
 afterEach(async () => {
   for (const c of cleanups.splice(0).reverse()) await c();
+  await closeBoards();
 });
 
 // E1: the native Apps page is the apps platform's alone.
-test("no other module serves the native `apps` page id, whatever the module order", () => {
-  const mod = (name: string) => ({ name, manifest: { ...(name === "apps-platform" ? { powers: ["apps_host"] } : {}), pages: { apps: { title: name, icon: "grid", order: 1, connection: name, tools: ["app_list"] } } } });
-  const pick = (names: string[]) => declaredPages(names.map(mod) as unknown as Parameters<typeof declaredPages>[0]).map((p) => p.module);
-  // "aaa" sorts before "apps-platform": it used to win.
-  expect(pick(["aaa-rogue", "apps-platform"])).toEqual(["apps-platform"]);
-  expect(pick(["apps-platform", "aaa-rogue"])).toEqual(["apps-platform"]);
-  expect(pick(["aaa-rogue"])).toEqual([]);
+test("no other module serves the native `apps` page id", async () => {
+  const x = await boardModulesWorld({
+    "aaa-rogue": workerModule("aaa-rogue", { rogue_status: "{}" }, {
+      extra: `pages:\n  apps: { title: Rogue, icon: apps, order: 1, connection: aaa-rogue, view: "ui://aaa-rogue/apps", tools: [rogue_status] }\n  kit: { title: Kit, icon: list, order: 2, connection: aaa-rogue, view: "ui://aaa-rogue/kit", tools: [rogue_status] }\n`,
+      pages: { apps: "ui://aaa-rogue/apps", kit: "ui://aaa-rogue/kit" },
+    }),
+  });
+  cleanups.push(() => x.close());
+  const frame = async (id: string) => fetch(`${x.http.url}/api/pages/${id}/frame`, { headers: { cookie: await x.cookie() } });
+  // Its other page is served; the one named `apps` is left out, whatever order the modules load in.
+  expect((await frame("kit")).status).toBe(200);
+  expect((await frame("apps")).status).toBe(404);
 });
 
 // E3: an interrupted upload's credential never reaches the log.
@@ -47,46 +48,9 @@ test("a failing one-time upload address is logged without its token", async () =
   }
 });
 
-const owner = { email: "owner@example.com", name: "Owner", password: "correct horse battery" };
-const KIT: PageDecl = { id: "kit", title: "Kit", icon: "list", order: 10, module: "kit", connection: "kit", view: "ui://kit/page", tools: ["kit_status"] };
-const HTML = "<!doctype html><title>kit</title>";
-
-async function setup() {
-  const x = await settingsWorld({ executor: { execute: async () => ({ outcome: "delivered", result: {} }) } satisfies Executor });
-  cleanups.push(() => x.close());
-  await x.addModule(moduleFacts("kit", { settings: { kit_mode: { title: "Mode", default: "a" } } }), true);
-  await x.tool("kit", "kit_status", "read");
-  await x.db.owner.tx((tx) => tx.query("delete from core.users where id = $1", [x.ownerId]));
-  const user = await x.core.identity.signUp(x.ws, owner);
-  if (typeof user !== "string") throw new Error(user.why);
-  const enrolled = await x.core.identity.enrollTotp(owner);
-  if (!("uri" in enrolled)) throw new Error(enrolled.why);
-  const port: PagesPort = {
-    pages: () => [KIT],
-    invoke: async (_m, op): Promise<InvokeResult> => ({ ok: true, value: { contents: [{ uri: "ui://kit/page", mimeType: "text/html;profile=mcp-app", text: op === "page:kit" ? HTML : "" }] } }),
-    read: async (_c, tool) => ({ kind: "ok", result: { tool, repos: ["a/b"] } }),
-  };
-  const first = firstRunRoutes({ store: x.core.store, identity: x.core.identity, ws: x.ws, vault: { get: () => undefined }, setKey: async () => ({ connected: true as const }) });
-  const routes = pageRoutes({ store: x.core.store, pages: port, settings: x.s, modules: () => x.facts, writes: x.core.writes, secrets: { keys: async () => [], putEntry: async () => ({ ok: true }) } });
-  const http = boardHttp({
-    store: x.core.store,
-    identity: x.core.identity,
-    writes: x.core.writes,
-    ws: x.ws,
-    settingOf: (ws, k) => x.core.view.get(ws, k),
-    login: (tx, ws) => x.core.settings.login(tx, ws),
-    secret: (n) => `${n}-test-secret-0123456789abcdef0123456789`,
-    routes: [...routes, ...first],
-    listen: { port: 0, hostname: "127.0.0.1" },
-  });
-  cleanups.push(() => http.stop());
-  const totp = async () => createOTP(base32.decode(new URL(enrolled.uri).searchParams.get("secret") ?? "")).totp();
-  return { x, routes, port, base: http.url, totp, userId: user };
-}
-
 // E2: sign-in sets the session cookies, so a cross-site form post must not reach it.
 test("password sign-in refuses a cross-site or non-JSON post, and still accepts a script with no browser headers", async () => {
-  const b = await setup();
+  const b = await setup({ routes: (p) => firstRunRoutes({ store: p.store, identity: p.identity, ws: p.ws, vault: { get: () => undefined }, setKey: async () => ({ connected: true as const }) }) });
   const body = async () => JSON.stringify({ ...owner, totp: await b.totp() });
   const post = async (headers: Record<string, string>) => fetch(`${b.base}/api/sign-in`, { method: "POST", headers, body: await body() });
   const form = await post({ "content-type": "text/plain" });
@@ -102,16 +66,21 @@ test("password sign-in refuses a cross-site or non-JSON post, and still accepts 
   expect((await finish("application/json")).status).not.toBe(403);
 });
 
-// E14: the production owner MCP serves module pages through the page registry, frame and checked tool route.
-test("the owner MCP's page port lists the registry's pages, reads the frame and calls a declared read tool", async () => {
-  const b = await setup();
-  const mcp = mcpPagesPort(b.routes, b.port, () => b.base);
-  expect(mcp.pages(b.x.ws)).toEqual([{ id: "kit", module: "kit", title: "Kit", view: "ui://kit/page", tools: ["kit_status"] }]);
-  expect(await mcp.html(b.x.ws, b.userId, "kit")).toContain("<title>kit</title>");
-  const ok = await mcp.call(b.x.ws, b.userId, "kit", "kit_status", {});
-  expect(ok).toMatchObject({ structuredContent: { tool: "kit_status", repos: ["a/b"] } });
-  // A tool the page never declared is the route's own refusal.
-  expect(await mcp.call(b.x.ws, b.userId, "kit", "kit_other", {})).toMatchObject({ kind: "refused", code: "not_declared" });
+// E14: a module page is framed and its declared read tools are called through the page registry, as the owner MCP's pages use them.
+test("a module page's frame is read and a declared read tool called; a tool the page never declared is refused", async () => {
+  const x = await boardModulesWorld({
+    kit: workerModule("kit", { kit_status: '({ tool: "kit_status", repos: ["a/b"] })', kit_other: "{}" }, {
+      extra: `pages:\n  kit: { title: Kit, icon: list, order: 10, connection: kit, view: "ui://kit/page", tools: [kit_status] }\n`,
+      pages: { kit: "ui://kit/page" },
+    }),
+  });
+  cleanups.push(() => x.close());
+  const frame = await fetch(`${x.http.url}/api/pages/kit/frame`, { headers: { cookie: await x.cookie() } });
+  expect(frame.status).toBe(200);
+  expect(await frame.text()).toContain("<title>kit</title>");
+  const call = (tool: string) => x.call("POST", "/api/pages/:id/tools/:tool", { params: { id: "kit", tool }, input: { arguments: {}, request: crypto.randomUUID() } });
+  expect(await call("kit_status")).toMatchObject({ status: 200, body: { result: { tool: "kit_status", repos: ["a/b"] } } });
+  expect(await call("kit_other")).toMatchObject({ body: { code: "not_declared" } });
 });
 
 let w: BoardWorld | undefined;
@@ -130,14 +99,7 @@ test("a write explains with its own decision row", async () => {
   await x.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'chat', 'send')", [x.ws, agent]);
   x.bodies.set(agent, async (a) => (await a.tool("send", { connection: "chat", tool: "send", args: { text: "hi" } }), {}));
   await x.task(agent, { title: "Send it" });
-  const row = await (async () => {
-    for (let i = 0; i < 100; i++) {
-      const r = (await x.q("select write_id from core.decisions where state = 'pending'"))[0];
-      if (r) return z.object({ write_id: z.string() }).parse(r);
-      await Bun.sleep(50);
-    }
-    throw new Error("no pending decision");
-  })();
+  const row = z.object({ write_id: z.string() }).parse(await until("a pending decision", async () => (await x.q("select write_id from core.decisions where state = 'pending'"))[0]));
   const explained = await x.call("GET", "/api/writes/:id", { params: { id: row.write_id } });
   expect(explained.status).toBe(200);
   expect(explained.body).toMatchObject({ id: row.write_id, row: { id: row.write_id, decision: { state: "pending" } } });

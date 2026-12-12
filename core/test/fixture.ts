@@ -19,8 +19,10 @@ import { until } from "./until.ts";
 import { fileVault } from "./file-vault.ts";
 
 // Module bundles are keyed by content, so every world of this test process shares one private cache: a module is bundled once
-// per file, not once per world.
-const BUNDLES = mkdtempSync(join(tmpdir(), "ahq-bundles-"));
+// per file, not once per world. Under `bun test` it lives in the run's temporary folder (test/preload.ts), removed with it: the
+// test runner fires no `exit`. The exit hook is for other callers (`bun run dev:board`).
+// A short name: boardHost's worker sockets sit below it, within macOS's 103-byte socket path.
+const BUNDLES = mkdtempSync(join(tmpdir(), "b-"));
 process.on("exit", () => rmSync(BUNDLES, { recursive: true, force: true }));
 
 // An event as a module subscriber receives it.
@@ -58,6 +60,8 @@ export type WorldOpts = {
   // The Board, with stand-ins for what the kernel always gives it (the model catalog, the release proof, plan sign-in) unless the test sets them.
   board?: Omit<BoardOpts, "ws" | "models" | "boxProof" | "provider" | "library"> & Partial<Pick<BoardOpts, "models" | "boxProof" | "provider" | "library">>;
   apps?: Parameters<typeof startCore>[1]["apps"];
+  // Task search's models (the approval cards' summaries and the task summaries run on them); absent, none are written.
+  search?: Omit<NonNullable<Parameters<typeof startCore>[1]["search"]>, "ws">;
   // A held core: nothing claims, schedules or delivers until `whenOpen` resolves (the cutover's pre-reopen state).
   reopen?: { whenOpen(): Promise<void>; isOpen(): boolean };
   sandbox?: Parameters<typeof startCore>[1]["sandbox"];
@@ -152,6 +156,7 @@ export async function world(o: WorldOpts = {}) {
     ...(o.probeKey ? { probeKey: o.probeKey } : {}),
     ...(o.consumer ? { consumer: o.consumer } : {}),
     ...(o.board ? { board: { ...BOARD_PARTS, library: boardLibrary(), ...o.board, ws } } : {}),
+    ...(o.search ? { search: { ...o.search, ws } } : {}),
     ...(o.apps ? { apps: o.apps } : {}),
     ...(o.reopen ? { reopen: o.reopen } : {}),
     ...(o.sandbox ? { sandbox: o.sandbox } : {}),

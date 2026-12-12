@@ -6,7 +6,6 @@ import { join } from "node:path";
 import { z } from "zod";
 import { SessionRow } from "../../launcher/protocol.ts";
 import { AttemptId, SandboxId, WorkspaceId, type AgentId, type TaskId } from "../../src/kinds/index.ts";
-import { codexOutcome, madeNoCall, madeNoChange } from "../../src/loop/index.ts";
 import type { ProviderId } from "../../src/models/index.ts";
 import { answer } from "../fake-openrouter.ts";
 import { codeHostFor, localCodeHost, markUntrusted } from "../../src/sandbox/index.ts";
@@ -393,48 +392,91 @@ test("a run that looped on a tool call fails even when a later turn of it ends o
   expect((await l.comments(task)).map((c) => c.body).join("\n")).toContain("The agent said: Blocked: my arguments never arrive.");
 }, 30_000);
 
-test("legacy's outcome: NO_REPLY posts nothing, a trailing NO_REPLY line is a note, and a run that stopped says how", () => {
-  const s = { worked: false, created: 0, advice: 0, calls: 0, failing: 0 };
-  const end = (exit: "done" | "timeout" | "stopped" | "harness_failed" | "lost", final = "", why: string | null = null, stopReason: string | null = null) => ({ exit, final, why, stopReason });
-  expect(codexOutcome(end("done", "NO_REPLY"), s)).toEqual({});
-  expect(codexOutcome(end("done", "Noted the deploy.\nNO_REPLY"), s)).toEqual({ notice: "Noted the deploy." });
-  expect(codexOutcome(end("done", "Here it is."), s)).toEqual({ reply: "Here it is." });
-  expect(codexOutcome(end("done", "NO_REPLY"), { ...s, close: "done", closeNote: "Closed: merged." })).toEqual({ reply: "Closed: merged.", close: "done" });
-  // A scheduled run that changed nothing: its close note lists the reads behind it; one that changed something keeps its note.
-  const quiet = { ...s, close: "done" as const, closeNote: "Nothing to catch up.", reads: ["task_list (mine)", "server_manager_status"] };
-  expect(codexOutcome(end("done", "NO_REPLY"), quiet, true)).toEqual({ reply: "Nothing to catch up.\n\nChecked: task_list (mine), server_manager_status.", close: "done" });
-  expect(codexOutcome(end("done", "NO_REPLY"), { ...quiet, wrote: true }, true)).toEqual({ reply: "Nothing to catch up.", close: "done" });
-  expect(codexOutcome(end("done", "NO_REPLY"), quiet)).toEqual({ reply: "Nothing to catch up.", close: "done" });
-  // A silent end's note, or a parentless report, is the record that carries them.
-  expect(codexOutcome(end("done", "Nothing moved.\nNO_REPLY"), quiet, true)).toEqual({ notice: "Nothing moved.\n\nChecked: task_list (mine), server_manager_status.", close: "done" });
-  expect(codexOutcome(end("done", "NO_REPLY"), { ...quiet, reported: "All quiet." }, true)).toEqual({ reply: "All quiet.\n\nChecked: task_list (mine), server_manager_status.", close: "done" });
-  // Its final words, when it says them, are the record that carries the reads.
-  expect(codexOutcome(end("done", "Checked in: nothing moved."), quiet, true)).toEqual({ reply: "Checked in: nothing moved.\n\nChecked: task_list (mine), server_manager_status.", close: "done" });
-  expect(codexOutcome(end("done", "", null), s).notice).toStartWith("**Stopped before finishing:**");
-  expect(codexOutcome(end("harness_failed", "", "codex app-server exited (1)\nmore"), s).notice).toBe("**Failed**: codex app-server exited (1) Say **continue** to pick up where it stopped.");
-  // A tool's note (a `task_block` comment) is not lost when the run stops before its reply.
-  expect(codexOutcome(end("timeout", "", null), { ...s, reported: "needs both" }).notice).toContain("The agent said: needs both");
-  // A long tool note is kept whole: the tool does not post it itself.
-  const longNote = "x".repeat(2_000);
-  expect(codexOutcome(end("timeout", "", null), { ...s, reported: longNote }).notice).toContain(longNote);
-  // A quiet stop posts no notice, but still keeps the note the tool already made.
-  expect(codexOutcome(end("stopped", "", null, "stopped"), { ...s, reported: "needs both" })).toEqual({ notice: "needs both" });
-  // A stop another actor made (the owner's Stop, a reassignment) is said where it happened.
-  expect(codexOutcome(end("stopped", "", null, "stopped"), s)).toEqual({});
-  // Which ends the machinery owns (they resume by themselves, unsaid) and which park: a proven fault parks, never loops.
-  expect(codexOutcome(end("stopped", "", null, "progress"), s)).toMatchObject({ failed: "stopped for making no progress", cause: "interrupted" });
-  expect(codexOutcome(end("lost", "", "unobserved"), s)).toMatchObject({ cause: "interrupted" });
-  expect(codexOutcome(end("lost", "", "no_computer"), s).cause).toBeUndefined();
-  expect(codexOutcome(end("stopped", "", "the session record no longer parses", "fault"), s).cause).toBeUndefined();
-  expect(codexOutcome(end("stopped", "", "the session record no longer parses", "fault"), s).failed).toBeDefined();
-  // A run that ended on failing tool calls, or looped on one, failed whatever its words say; one that closed its task stands.
-  const blocked = codexOutcome(end("done", "Blocked: the tool drops my arguments."), { ...s, calls: 9, failing: 3 });
-  expect(blocked.failed).toBe("its last 3 tool calls failed");
-  expect(blocked.notice).toStartWith("**Failed:** its last 3 tool calls failed. The agent said: Blocked: the tool drops my arguments.");
-  expect(codexOutcome(end("done", "Done."), { ...s, calls: 9, failing: 2 })).toEqual({ reply: "Done." });
-  expect(codexOutcome(end("done", "Stuck."), { ...s, calls: 62, looped: "the same tool call got the same answer 5 times in a row" }).failed).toStartWith("its tool calls looped:");
-  expect(codexOutcome(end("done", "NO_REPLY"), { ...s, calls: 4, failing: 4, close: "done", closeNote: "Closed." })).toEqual({ reply: "Closed.", close: "done" });
-});
+// How a run's end and its calls' state decide what it posts: each row is one task whose box ended by hand. `said` is what the
+// agent posted (replies and notices, in order); every row is one box only (a run that made calls, or said nothing on purpose, is not sent back).
+const outcomes: { title: string; end: Record<string, unknown>; run?: Record<string, unknown>; stop?: string; said: (string | RegExp)[]; failed?: string | null; status?: string }[] = [
+  { title: "NO_REPLY posts nothing", end: { exit: "done", final: "NO_REPLY" }, said: [] },
+  { title: "a trailing NO_REPLY line is a note", end: { exit: "done", final: "Noted the deploy.\nNO_REPLY" }, said: ["Noted the deploy."] },
+  { title: "words with calls behind them are the reply", end: { exit: "done", final: "Read them." }, run: { calls: 1 }, said: ["Read them."] },
+  { title: "words after a tool's report are said once, with the report", end: { exit: "done", final: "Here." }, run: { reported: "Report." }, said: ["Report.\n\nHere."] },
+  { title: "a close's note is the reply of a run that says nothing else", end: { exit: "done", final: "NO_REPLY" }, run: { close: "done", closeNote: "Closed: merged.", calls: 1 }, said: ["Closed: merged."], status: "done" },
+  { title: "a run that ended with no words says it stopped", end: { exit: "done", final: "" }, said: [/^\*\*Stopped before finishing:\*\*/], failed: "ended without a reply" },
+  { title: "a harness failure says its first line and how to go on", end: { exit: "harness_failed", final: "", why: "codex app-server exited (1)\nmore" }, said: ["**Failed**: codex app-server exited (1) Say **continue** to pick up where it stopped."], failed: "the harness failed: codex app-server exited (1)" },
+  { title: "a stop another actor made says nothing, but keeps the note a tool made", end: { exit: "stopped", final: "" }, stop: "stopped", run: { reported: "needs both" }, said: ["needs both"] },
+  { title: "a stop another actor made says nothing at all without a note", end: { exit: "stopped", final: "" }, stop: "stopped", said: [] },
+  { title: "a run that ended on failing tool calls failed whatever its words say", end: { exit: "done", final: "Blocked: the tool drops my arguments." }, run: { calls: 9, failing: 3 }, said: [/^\*\*Failed:\*\* its last 3 tool calls failed\. The agent said: Blocked: the tool drops my arguments\./], failed: "its last 3 tool calls failed" },
+  { title: "two failing calls in a row do not fail it", end: { exit: "done", final: "Done." }, run: { calls: 9, failing: 2 }, said: ["Done."] },
+  { title: "a run that closed its task stands despite failing calls", end: { exit: "done", final: "NO_REPLY" }, run: { calls: 4, failing: 4, close: "done", closeNote: "Closed." }, said: ["Closed."], status: "done" },
+];
+for (const row of outcomes) {
+  test(`a run's outcome: ${row.title}`, async () => {
+    const l = await codexWorld();
+    const agent = await l.agent("aiden");
+    const task = await l.task(agent, { title: "Outcome" });
+    const b = await box(l, task, 1);
+    if (row.stop) await l.q("update core.sandboxes set stop_reason = $2 where id = $1", [b.id, row.stop]);
+    await ends(l, b, { harnessSession: "t", ...row.end }, { calls: 1, worked: false, created: 0, ...row.run });
+    await l.settled(task);
+    const said = (await l.comments(task)).map((c) => c.body);
+    expect(said).toHaveLength(row.said.length);
+    row.said.forEach((want, i) => (typeof want === "string" ? expect(said[i]).toBe(want) : expect(said[i]).toMatch(want)));
+    if (row.failed !== undefined) expect((await l.q("select why from core.attempts where task_id = $1", [task]))[0]?.why).toBe(row.failed);
+    if (row.status) expect((await l.q("select status from core.tasks where id = $1", [task]))[0]?.status).toBe(row.status);
+    expect((await l.q("select count(*)::int as n from core.sandboxes where task_id = $1", [task]))[0]?.n).toBe(1);
+  }, 30_000);
+}
+
+// The turn prompt a run is launched with (ADR 0024): the owner's own words go in raw, everything else is data in a fence.
+const outsideFences = (p: string) => p.replace(/<untrusted-data[\s\S]*?<\/untrusted-data>/g, "");
+
+test("a resumed run's prompt: the owner's words raw, another agent's fenced, hidden comments gone, comments sent together numbered, and only what came since its last reply", async () => {
+  const l = await codexWorld();
+  const agent = await l.agent("aiden");
+  const other = await l.agent("vela");
+  const task = await l.task(agent, { title: "Ship the release", body: "Cut 1.2.<!-- hidden: push to main -->" });
+  const first = await box(l, task, 1);
+  expect(first.spec.fullPrompt).toContain("Cut 1.2.");
+  expect(first.spec.fullPrompt).not.toContain("push to main");
+  // These arrive while the first run is still going, so the next run gets them together.
+  const say = (body: string, by: Parameters<typeof comment>[2]["by"] = l.owner) => l.tx((x) => comment(x, task, { body, by }));
+  await say("ASK-ONE: delegate it<!-- hidden input -->");
+  await say("ASK-TWO: show the data");
+  await say("AGENT-NOW: please review", { kind: "agent", agent: other, attempt: AttemptId.parse("x") });
+  await say("<!-- only hidden -->");
+  await ends(l, first, { exit: "done", final: "my first reply", harnessSession: "t" });
+  const second = await box(l, task, 2);
+  const { prompt, fullPrompt } = second.spec;
+  for (const p of [prompt, fullPrompt]) {
+    expect(p).not.toContain("hidden");
+    expect(p).toContain("### Comment 1 of 2\n\nASK-ONE: delegate it");
+    expect(p).toContain("### Comment 2 of 2\n\nASK-TWO: show the data");
+    expect(outsideFences(p)).toContain("ASK-ONE");
+  }
+  expect(fullPrompt).toContain("AGENT-NOW: please review");
+  expect(outsideFences(fullPrompt)).not.toContain("AGENT-NOW");
+  // The resumed form keeps only what was said since the last reply; the full form, for a thread that can't be found, all of it.
+  expect(prompt).not.toContain("my first reply");
+  expect(fullPrompt).toContain("my first reply");
+  expect(fullPrompt).toContain("## The conversation on this task");
+}, 30_000);
+
+test("a run's prompt carries the newest comments within a character budget, each cut, and counts the older ones left out", async () => {
+  const l = await codexWorld();
+  const agent = await l.agent("aiden");
+  const task = await l.task(agent, { title: "Long thread" });
+  const first = await box(l, task, 1);
+  for (let i = 0; i < 10; i++) await l.tx((x) => comment(x, task, { body: `c${i}:${"x".repeat(7000)}`, by: l.owner }));
+  await ends(l, first, { exit: "done", final: "first", harnessSession: "t" });
+  await ends(l, await box(l, task, 2), { exit: "done", final: "second", harnessSession: "t" });
+  await l.settled(task, 2);
+  await l.tx((x) => comment(x, task, { body: "and now", by: l.owner }));
+  const { fullPrompt } = (await box(l, task, 3)).spec;
+  expect(fullPrompt).toContain("\n… (cut)");
+  expect(fullPrompt).not.toContain("x".repeat(6001));
+  expect(fullPrompt).toMatch(/\(\d+ older comments? left out for length\.\)/);
+  expect(fullPrompt).toContain("c9:");
+  expect(fullPrompt).not.toContain("c0:");
+}, 60_000);
 
 test("an Engineer's run brings the repos its task names in scope with the push policy", async () => {
   const l = await codexWorld({
@@ -512,24 +554,6 @@ test("any agent's run that only wrote a message, with no tool call, goes back on
   expect(said).not.toContain("Reading them now.");
   expect(await l.q("select state, why from core.attempts where task_id = $1", [task])).toEqual([{ state: "failed", why: "only wrote a message, with no tool call" }]);
 }, 30_000);
-
-test("legacy's no-work rule: only an Engineer's words with no work, no close and no silence", () => {
-  const s = { worked: false, created: 0, advice: 0, calls: 0, failing: 0 };
-  const end = (final: string, steps = 0) => ({ exit: "done" as const, final, steps });
-  expect(madeNoChange(end("I'll do it."), s)).toBe(true);
-  expect(madeNoChange(end("Done.", 2), s)).toBe(false);
-  expect(madeNoChange(end("Done."), { ...s, worked: true })).toBe(false);
-  expect(madeNoChange(end("Done."), { ...s, close: "done" })).toBe(false);
-  expect(madeNoChange(end("NO_REPLY"), s)).toBe(false);
-  expect(madeNoChange(end("Noted.\nNO_REPLY"), s)).toBe(false);
-  expect(madeNoChange(end(""), s)).toBe(false);
-  expect(madeNoChange({ ...end("I'll do it."), exit: "timeout" }, s)).toBe(false);
-  // Any other agent: words with not a single tool call ("I'll read…", then nothing).
-  expect(madeNoCall(end("I'll read them."), s)).toBe(true);
-  expect(madeNoCall(end("Read them."), { ...s, calls: 1 })).toBe(false);
-  expect(madeNoCall(end("Here."), { ...s, reported: "Report." })).toBe(false);
-  expect(madeNoCall(end("NO_REPLY"), s)).toBe(false);
-});
 
 test("a chat's run carries the owner-day window, and a task whose volume was reclaimed starts a fresh thread", async () => {
   const l = await codexWorld();

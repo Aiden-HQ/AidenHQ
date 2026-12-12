@@ -1117,7 +1117,7 @@ const TestPath = z.string().regex(/^\/\S{0,500}$/);
 /** Tries a draft before it is saved. `value`: the header's key, used for this try only. `testPath`: an HTTP API's path to GET. */
 export const AddedTry = z.object({ kind: z.enum(["mcp", "http"]), url: z.string().max(500), auth: AddedAuth, value: z.string().max(4096).optional(), testPath: TestPath.optional() });
 /** `signin`: an OAuth server is tried after its sign-in; `sample`: the start of an HTTP API's answer. */
-export const AddedTried = z.union([
+const AddedTried = z.union([
   z.object({ ok: z.literal(true), signin: z.literal(true).optional(), tools: z.array(AddedTool).optional(), sample: z.string().optional() }),
   z.object({ ok: z.literal(false), error: z.string() }),
 ]);

@@ -11,7 +11,7 @@ import { ModuleRow, SharePreview, ShareSave } from "./contract.ts";
 import { on, type Route } from "./route.ts";
 
 /** The module host as these routes read it, and the owner's marketplace list as their settings hold it (phase 3b's `marketplace` kind). */
-export type LibraryPort = {
+type LibraryPort = {
   registry(ws: WorkspaceId): Registry | undefined;
   marketplaces(ws: WorkspaceId): Promise<unknown>;
   /** The official catalogue's manifests, for the suggestions. */

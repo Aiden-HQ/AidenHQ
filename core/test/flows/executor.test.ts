@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { canonicalJson } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import type { AgentId, TaskId } from "../../src/kinds/index.ts";
-import { netPolicy, normaliseToolSchema, oversized } from "../../src/modhost/index.ts";
+import { netPolicy } from "../../src/modhost/index.ts";
 import type { ReviewHook, ToolResult } from "../../src/writes/index.ts";
 import { fakeMcp, type FakeTool } from "../fakes/mcp-server.ts";
 import { hostWorld, type HostWorld } from "../modhost-world.ts";
@@ -321,7 +321,7 @@ test("oversized reply is cut, never passed whole; a trusted connection's results
   const big = "x".repeat(1024 * 1024 + 10);
   v.state.answer = () => ({ result: v.text(big) });
   const { result } = await call(w, agent, { connection: "exmail", tool: "search", args: { query: "all" } });
-  expect(result).toEqual({ kind: "ok", result: oversized("exmail", "search", big.length) });
+  expect(result).toMatchObject({ kind: "ok", result: expect.stringContaining(`oversized-result: exmail.search answered ${big.length} bytes, over the`) });
   expect(await w.q("select connection, fenced from core.tools where workspace_id = $1 and tool = 'search' and connection like 'ex%' order by connection", [w.ws])).toEqual([
     { connection: "exmail", fenced: true },
     { connection: "exnotes", fenced: false },
@@ -419,9 +419,13 @@ test("a module's Refused is a failed write with its reason and files no delivery
   await until("the write to be unknown", async () => (await writesOf(w, task))[0]?.state === "unknown");
 }, 30_000);
 
-test("a vendor's tuple schema is stored in a form every provider reads", () => {
+test("a vendor's tuple schema is stored in a form every provider reads", async () => {
+  const { w, v } = await setup();
   const tuple = { type: "array", items: [{ type: "string" }, { type: "number" }], additionalItems: false };
-  expect(normaliseToolSchema({ type: "object", properties: { pair: tuple } })).toEqual({
+  v.state.tools = v.state.tools.map((t) => (t.name === "search" ? { ...t, inputSchema: { type: "object", properties: { pair: tuple } } } : t));
+  await w.host.refresh();
+  const [row] = await w.q("select input_schema from core.tools where workspace_id = $1 and connection = 'exmail' and tool = 'search'", [w.ws]);
+  expect(row?.input_schema).toEqual({
     type: "object",
     properties: { pair: { type: "array", maxItems: 2, items: { anyOf: [{ type: "string" }, { type: "number" }] } } },
   });

@@ -3,12 +3,15 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseManifest } from "@aidenhq/core-sdk";
-import { appTokenSecret, identityKeys } from "../../src/modhost/index.ts";
+import { identityKeys } from "../../src/modhost/index.ts";
 import { BuildFailed, appImages, type Pulls } from "../../src/apps/index.ts";
 import type { GitCache } from "../../src/sandbox/index.ts";
 import { replaceAsk } from "../../modules/apps-platform/src/main.ts";
 import type { ReviewHook } from "../../src/writes/index.ts";
 import { until } from "../until.ts";
+
+// The vault name of an app's own token.
+const appTokenSecret = (app: string) => `apps/${app}/AIDENHQ_APP_TOKEN`;
 import { appsRunWorlds, WATCH_MS, branch, makeRunWorld, digest, healthTicks, mod, pushed, raised, runImages, waitedDeploys, work, workPass } from "../apps-world.ts";
 
 // Phase 3b Task 9, the run path: the real apps-platform module deploys, restarts and rolls back a local module's app on

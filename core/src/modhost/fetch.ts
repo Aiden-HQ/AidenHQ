@@ -133,18 +133,6 @@ export async function savedMarketplaces(store: Store, ws: WorkspaceId): Promise<
   return rows.map((r) => ({ name: String(r.name), source: { source: "url" as const, url: String(r.url) }, sha: String(r.sha) }));
 }
 
-/** The Library: what every saved marketplace lists at its pin and isn't installed, each manifest read and nothing run (the owner MCP's `modules browse` too). */
-export async function libraryListings(store: Store, ws: WorkspaceId, f: FetchOpts): Promise<{ listings: Listing[]; problems: string[] }> {
-  let mkts: Marketplace[];
-  try {
-    mkts = marketplacesOf(await savedMarketplaces(store, ws));
-  } catch (e) {
-    return { listings: [], problems: [`marketplaces: ${errText(e)}`] };
-  }
-  const { rows } = await store.pool.query("select name from core.modules where workspace_id = $1", [ws]);
-  return browse(f, mkts, new Set(rows.map((r) => String(r.name))));
-}
-
 /** A marketplace.json's named entries; other fields are ignored. An entry without a kebab-case name is left out, and its source is checked (`sourceOf`) only where it is used, so one bad entry never hides the others. */
 function marketplaceEntries(json: unknown, where: string): { name: string; source: unknown }[] {
   if (!isMap(json) || !Array.isArray(json.plugins)) throw new Error(`${where}: plugins must be a list`);
@@ -332,7 +320,7 @@ function installedTree(root: string, name: string, w: Where): string | undefined
 }
 
 /** A third-party module at its pin, under `third-party/<name>/` or `third-party/.public/<name>/` by trust, its manifest naming it `name`. */
-export async function fetchThirdParty(f: FetchOpts, root: string, name: string, w: Where): Promise<{ dir: string } | Refused> {
+async function fetchThirdParty(f: FetchOpts, root: string, name: string, w: Where): Promise<{ dir: string } | Refused> {
   if (!NAME.test(name)) return { refused: `${JSON.stringify(name)} is not a module name` };
   if (!SHA.test(w.sha)) return { refused: `${name}: ${JSON.stringify(w.sha)} is not a 40-character sha (a ref is refused)` };
   const dir = thirdPartyDir(root, name, w);

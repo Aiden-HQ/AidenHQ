@@ -1,4 +1,4 @@
-export { checkVerdict, desiredRun, sandboxStep, whyText, type ItemOwner, type SandboxEvent, type SandboxState } from "./decide.ts";
+export { checkVerdict } from "./decide.ts";
 
 export { sandboxCaller } from "./token.ts";
 export { AppGap, codeHostFor, githubCodeHost, localCodeHost, repoScope, type AppGapKind, type CodeHost } from "./codehost.ts";
@@ -13,7 +13,6 @@ export { launcherClient, type LauncherClient } from "./client.ts";
 export { launcherJobs, type JobPort } from "./job.ts";
 export { CODE, CODING_TOOLS, fromComputer, grantOnly, installCodeTools, markUntrusted, sandboxIdOf, stopSandbox } from "./session.ts";
 export { startReconciler } from "./reconcile.ts";
-export { capPackageCache, reclaimVolumes, retireRepoImages, sandboxRetention, sweepStaged, trimClosedVolumes } from "./retention.ts";
 export { checkResult, CheckSpec, KEPT_MAX, runCheck, storedKept, type CheckRequest, type CheckView } from "./check.ts";
 export { resultHash, signReceipt, verifyReceipt, type Binding } from "./receipts.ts";
 export { MODULE_BOUNDS, pinChange, proposalRefusal } from "./propose.ts";
@@ -25,6 +24,6 @@ export { localChanges, LocalRefused, type LocalChanges } from "./local-changes.t
 export { type AgentCalls, type AgentTool } from "./agent-mcp.ts";
 export { type AgentInbox, type AgentInput } from "./agent-input.ts";
 export { catalogDigest } from "./catalog.ts";
-export { agentRuns, agentVolume, filingGate, type FilingGate, type AgentRunAsk, type AgentRunEnd, type AgentRuns, type RunLogPage, type RunLogPort, type RunLogView } from "./agent-run.ts";
+export { agentRuns, filingGate, type FilingGate, type AgentRunAsk, type AgentRunEnd, type AgentRuns, type RunLogPage, type RunLogPort, type RunLogView } from "./agent-run.ts";
 export { gitTokenGate, thirdPartyAgent } from "./token-gate.ts";
 export { patchedSpec } from "../../launcher/protocol.ts";

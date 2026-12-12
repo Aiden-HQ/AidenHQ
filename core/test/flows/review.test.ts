@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
-import { createReviewer, FENCE_OPEN, loadPrompts, PROMPTS_DIR } from "../../src/loop/index.ts";
+import { FENCE_OPEN } from "@aidenhq/core-sdk/fence";
+import { createLoop, loadPrompts, PROMPTS_DIR } from "../../src/loop/index.ts";
 import { createModels, createOpenRouter } from "../../src/models/index.ts";
 import { retry } from "../../src/work/index.ts";
 import type { Executor, ReviewHook, ToolResult } from "../../src/writes/index.ts";
@@ -39,7 +40,7 @@ async function reviewed(o: { wrap?: (r: ReviewHook) => ReviewHook; attempts?: nu
   };
   const l = await world({ executor, review: o.wrap ? o.wrap(late) : late, ...(o.attempts ? { attempts: o.attempts } : {}) });
   w = l;
-  held.review = createReviewer({ store: l.core.store, models, prompts: loadPrompts(PROMPTS_DIR), billedCall: l.core.billing.billedCall, dayStart: (now) => new Date(now.toISOString().slice(0, 10)), now: () => new Date() });
+  held.review = createLoop({ models, prompts: loadPrompts(PROMPTS_DIR), skills: () => new Map(), guides: () => new Map(), facts: () => ({ ownerName: "Owner", timezone: "UTC", timeFormat: "12h", agentsOrgs: [] }), modules: () => [], attests: () => false, now: () => new Date(), log: () => undefined }).build({ store: l.core.store, billing: l.core.billing }).review;
   const agent = await l.agent("a");
   for (const [tool, access] of [["drop", "destructive"], ["send", "write"]]) {
     await l.q("insert into core.tools (workspace_id, connection, tool, access) values ($1, 'mail', $2, $3)", [l.ws, tool, access]);

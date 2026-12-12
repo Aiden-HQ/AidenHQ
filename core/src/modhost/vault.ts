@@ -45,8 +45,6 @@ const checked = (name: string) => {
   return name;
 };
 
-export const newMasterKey = (): string => randomBytes(32).toString("base64");
-
 export function readMasterKey(file: string): Buffer {
   if (!existsSync(file)) throw new Error(`the master key ${file} is missing: the secrets cannot be read without it`);
   const text = readFileSync(file, "utf8").trim();

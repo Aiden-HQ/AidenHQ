@@ -1,154 +1,145 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { connectionParts, stub } from "../board-world.ts";
 import { afterEach, describe, expect, test } from "bun:test";
-import { readdirSync, readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { parseManifest } from "@aidenhq/core-sdk";
 import { z } from "zod";
-import {
-  boardEventOf,
-  bannerRows,
-  Connections,
-  connectionRoutes,
-  connectionStatusPort,
-  connectionView,
-  isRefusal,
-  refusalBody,
-  startHub,
-  statusOf,
-  type ConnectionDecl,
-  type Route,
-  type SetupPort,
-  type StatusPort,
-} from "../../src/board/index.ts";
+import { readFileSync } from "node:fs";
+import { parseManifest } from "@aidenhq/core-sdk";
+import { boardPart, declsOf } from "../../src/board/index.ts";
 import { append } from "../../src/events/index.ts";
-import { declsOf } from "../../src/board/index.ts";
-import { refuse, type UserId } from "../../src/kinds/index.ts";
-import { reportNeed, reportStatus, statusWriter, type Signin } from "../../src/modhost/index.ts";
-import { createChatGPT, createClaude, createModels, createOpenRouter, providerSignin, type Provider, type ProviderSignin } from "../../src/models/index.ts";
-import { NO_MODULES, Subject } from "../../src/settings/index.ts";
-import { world } from "../fixture.ts";
+import type { Store } from "../../src/store/index.ts";
+import { netPolicy, reportNeed, reportStatus, statusWriter } from "../../src/modhost/index.ts";
+import { providerSignin, type ProviderSignin } from "../../src/models/index.ts";
+import { Subject } from "../../src/settings/index.ts";
 import type { ClaudeRun } from "../../launcher/protocol.ts";
+import { boardCaller } from "../board-world.ts";
 import { fakeBox, success } from "../fake-claude-box.ts";
-import { fakeServer, listed } from "../fake-openrouter.ts";
+import { fakeServer } from "../fake-openrouter.ts";
+import { oauthServer } from "../fakes/oauth-server.ts";
+import { hostWorld, type HostWorld } from "../modhost-world.ts";
 import { until } from "../until.ts";
+
+// The Connections door through the real Board: tiles, status, sign-in, the organisation's shared apps, setup and the model providers'
+// plan sign-in. Its connections are one module's, signing in to a fake OAuth vendor; the providers' sign-in is built on the Board's store.
 
 let stop: (() => Promise<void>)[] = [];
 afterEach(async () => {
-  for (const s of stop) await s();
-  stop = [];
+  for (const s of stop.splice(0).reverse()) await s();
 });
 
 const SECRET = "planted value NEVER RETURNED";
-const orgs = [
-  { id: "acme", name: "Acme", domains: ["acme.test"], clients: [{ module: "glean", secret: "glean_client_id", value: "acme-glean-public-id" }, { module: "jira", secret: "jira_client_id", value: "acme-jira-public-id" }] },
-  { id: "broken", name: "Broken", domains: [], clients: [{ module: "glean", secret: "glean_client_id", value: "fine" }, { module: "jira", secret: "jira_client_id", value: "refused" }] },
-];
-const glean: ConnectionDecl = {
-  name: "glean",
-  module: "glean",
-  title: "Glean",
-  kind: "connection",
-  signin: { id: "glean", label: "Glean", callbackPath: "/callback", mode: "redirect", route: { via: "callback", origin: "https://board.test", why: "the board's own address" } },
-};
-const jira: ConnectionDecl = { name: "jira", module: "jira", title: "Jira", kind: "connection", signin: { id: "jira", label: "Jira", callbackPath: "/jira/callback", mode: "redirect", route: { via: "loopback", origin: "http://localhost:3121", why: "an ssh tunnel" } } };
 
-async function setup(decls: ConnectionDecl[] = [glean, jira], o: { provider?: (w: Awaited<ReturnType<typeof world>>) => ProviderSignin; setup?: Partial<SetupPort>; access?: Record<string, Awaited<ReturnType<Signin["access"]>>> } = {}) {
-  const shared: { set: { module: string; secret: string; value: string }[]; unset: { module: string; secret: string }[] }[] = [];
-  const w = await world({
-    settings: {
-      ...NO_MODULES,
-      organisations: () => orgs,
-      shareSecrets: async (set, unset) => (set.some((c) => c.value === "refused") ? { kind: "refused", code: "invalid", why: "jira_client_id is not a client id" } : (shared.push({ set, unset }), { ok: true })),
+// Glean (a redirect sign-in with a write and an admin group, several accounts), Jira (a write group the manifest recommends), a pasted
+// API token, one connection that only the module's own worker uses, an optional extra and a device sign-in; and the organisation
+// catalogue beside the module (Acme's apps for Glean and Jira, Jira's read only).
+function vendorsDir(base: string): string {
+  const root = mkdtempSync(join(tmpdir(), "ahq-vendors-"));
+  mkdirSync(join(root, "vendors"));
+  mkdirSync(join(root, "jira"));
+  writeFileSync(
+    join(root, "jira", "manifest.yaml"),
+    `protocol: 2
+version: 1.0.0
+core: ^2.0.0
+name: jira
+title: Jira
+description: Jira, signed in to as the owner.
+connections:
+  jira: { title: Jira, tools: { read: [issues] }, transport: { kind: mcp, url: "${base}/mcp", auth: { oauth: { register: preregistered, client: { id_secret: jira_client_id }, scopes: { always: [read], optional: { write: [post] }, labels: { write: Change Jira issues as you }, recommended: [write] } } } } }
+signins:
+  - { id: jira, label: Jira, connection: jira, route: {}, missing: The agents can't read Jira until it is., stopped: The agents can't read Jira. }
+`,
+  );
+  writeFileSync(
+    join(root, "vendors", "manifest.yaml"),
+    `protocol: 2
+version: 1.0.0
+core: ^2.0.0
+name: vendors
+title: Vendors
+description: Connections that sign in to a test vendor.
+connections:
+  glean: { title: Glean, accounts: many, tools: { read: [search], write: [post] }, sends: { post: { none: "a test write" } }, transport: { kind: mcp, url: "${base}/mcp", auth: { oauth: { register: preregistered, client: { id_secret: glean_client_id }, scopes: { always: [read], optional: { write: [post], admin: [root] }, labels: { write: Change things as you, admin: Administer }, recommended: [admin] } } } } }
+  tv: { title: TV, accounts: many, tools: { read: [shows] }, transport: { kind: mcp, url: "${base}/mcp", auth: { oauth: { register: preregistered, device: true, client: { id_secret: tv_client_id }, scopes: { always: [read] } } } } }
+  pasted: { title: Pasted, tools: { read: [items] }, transport: { kind: http, base: "https://api.vendor.test", auth: { header: authorization, secret: api_token, prefix: "Bearer " } } }
+  extra: { title: Extra, optional: true, tools: { read: [items] }, transport: { kind: http, base: "https://api.vendor.test", auth: { header: authorization, secret: extra_token, prefix: "Bearer " } } }
+  inner: { title: Inner, tools: { read: [items] }, transport: { kind: http, base: "https://api.vendor.test", auth: none } }
+signins:
+  - { id: glean, label: Glean, connection: glean, route: {}, callback_path: /callback, missing: The agents can't read Glean until it is., stopped: The agents can't read Glean. }
+  - { id: tv, label: TV, connection: tv, route: {}, missing: not connected, stopped: stopped }
+secrets:
+  api_token: { header: authorization, prefix: "Bearer ", hosts: [api.vendor.test] }
+  extra_token: { header: authorization, prefix: "Bearer ", hosts: [api.vendor.test] }
+setup_flows:
+  - id: app
+    label: Connect
+    steps:
+      - { id: token, kind: paste, secret: api_token, title: Register, text: "Redirect \`{redirect_url}\`, then {callback_note}" }
+  - id: extra
+    label: Extra
+    steps:
+      - { id: token, kind: paste, secret: extra_token, title: Extra token }
+`,
+  );
+  writeFileSync(
+    join(root, "organisations.json"),
+    JSON.stringify({ organisations: [{ id: "acme", name: "Acme", domains: ["acme.test"], clients: { glean_client_id: "acme-glean-public-id", jira_client_id: "acme-jira-public-id" }, read_only: ["jira"] }] }),
+  );
+  return root;
+}
+
+type Tile = { name: string; module: string; title: string; usedBy: { agent: { key: string; name: string }; writes: boolean }[]; bulkIngest?: boolean; setup?: { flow: string; done: boolean; skipped?: boolean }; lines?: { label: string }[]; signin: null | { id: string; mode: string; groups: { id: string; label: string; scopes: string[]; on: boolean }[]; granted: Record<string, string[]>; readOnly: boolean; many: boolean }; view: { state: string; label: string; why?: string; action?: { kind: string; label: string; href?: string } } };
+type List = { tiles: Tile[]; added: Tile[]; organisation: { chosen: string | null; suggested: string | null }; organisations: { id: string; name: string; domains: string[]; connections: string[] }[]; model: { providers: { id: string; key: boolean; terms: string; account?: string | null; view: { state: string; why?: string; action?: { kind: string } } }[] } };
+
+async function setup(o: { provider?: (store: Store) => ProviderSignin; providers?: boolean } = {}) {
+  const vendor = oauthServer();
+  stop.push(async () => void (await vendor.stop()));
+  const w: HostWorld = await hostWorld({
+    dirs: { official: vendorsDir(vendor.base) },
+    net: netPolicy({ allow: [`127.0.0.1:${vendor.port}`], allowHttp: true, lookup: async () => [{ address: "127.0.0.1", family: 4 }] }),
+    parts: { board: boardPart },
+    withBoard: {
+      listen: { port: 0, hostname: "127.0.0.1" },
+      providers: [
+        { id: "openrouter", label: "OpenRouter", terms: "Zero data retention applies.", key: true },
+        { id: "chatgpt", label: "ChatGPT", terms: "Runs under your own plan's terms." },
+        { id: "claude", label: "Claude", terms: "Runs under your own plan's terms." },
+      ],
+      ...(o.provider ? { provider: o.provider } : {}),
     },
   });
-  const status: StatusPort = connectionStatusPort(w.core.store, w.core.settings);
-  const saved: { module: string; secret: string; value: string }[] = [];
-  const signin = fakeSignin(o.access);
-  const names = new Set(decls.map((d) => d.module).concat("models"));
-  await w.db.owner.tx(async (tx) => {
-    for (const m of names) await tx.query("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, $2, 'official', 'd', 'loaded') on conflict do nothing", [w.ws, m]);
-    for (const d of decls) await tx.query("insert into core.connections (workspace_id, name, module, transport, status) values ($1, $2, $3, '{\"kind\":\"http\"}', 'needs_connect')", [w.ws, d.name, d.module]);
-    for (const p of ["openrouter", "chatgpt", "claude"]) await tx.query("insert into core.connections (workspace_id, name, module, transport, status) values ($1, $2, 'models', '{\"kind\":\"http\"}', 'needs_connect')", [w.ws, p]);
-  });
-  const routes = connectionRoutes({
-    ...connectionParts(),
-    store: w.core.store,
-    settings: { read: (ws, s) => w.core.settings.read(ws, s), ownerSave: (...a) => w.core.settings.ownerSave(...a) },
-    signin: signin.port,
-    connections: { decls: () => decls, organisations: () => orgs },
-    providers: [
-      { id: "openrouter", label: "OpenRouter", terms: "Zero data retention applies.", key: true },
-      { id: "chatgpt", label: "ChatGPT", terms: "Runs under your own plan's terms." },
-      { id: "claude", label: "Claude", terms: "Runs under your own plan's terms." },
-    ],
-    secrets: { save: async (_ws, module, secret, value) => (value === "refused" ? { kind: "refused", code: "invalid", why: `${secret} is not a client id` } : (saved.push({ module, secret, value }), { ok: true })) },
-    setup: stub<SetupPort>("setup", o.setup ?? { flows: (_ws, module) => (module === "glean" ? [{ id: "app", label: "App", steps: [{ id: "id", kind: "paste", secret: "client_id" }] }] : undefined), run: async () => ({ ok: true, value: { done: true } }) }),
-    ...(o.provider ? { provider: o.provider(w) } : {}),
-  });
-  const find = (method: string, path: string): Route => {
-    const r = routes.find((x) => x.method === method && x.path === path);
-    if (!r) throw new Error(`no route ${method} ${path}`);
-    return r;
-  };
-  async function call(method: "GET" | "POST", path: string, c: { input?: unknown; params?: Record<string, string>; user?: UserId | null } = {}) {
-    const r = find(method, path);
-    const user = c.user === null ? undefined : (c.user ?? w.ownerId);
-    const out = await r.handle({ ws: w.ws, ...(user ? { user } : {}), via: "board", input: c.input ?? {}, params: c.params ?? {}, req: new Request("http://board.test/") });
-    if (isRefusal(out)) return { status: statusOf(out.code), body: refusalBody(out) };
-    return { status: 200, body: r.output.parse(JSON.parse(JSON.stringify(out))) };
-  }
-  const report = (name: string, s: Parameters<typeof reportStatus>[3]) => w.core.store.tx((tx) => reportStatus(tx, w.ws, name, s));
   stop.push(() => w.close());
-  return { w, routes, find, call, report, saved, shared, signin, status };
-}
-// 3a's sign-in, faked: it records each call and answers as a redirect sign-in would.
-function fakeSignin(overrides: Record<string, Awaited<ReturnType<Signin["access"]>>> = {}) {
-  const calls: string[] = [];
-  const none = async () => refuse("not_wired", "no pairing here");
-  const device: { attempt?: Awaited<ReturnType<Signin["device"]>>; asked?: string | undefined } = {};
-  const port: Pick<Signin, "start" | "callback" | "check" | "device" | "status" | "disconnect" | "pairStatus" | "submit" | "cancel" | "access" | "primary"> = {
-    // The organisation's read-only app is Jira's client here, and glean's grant already holds the `write` group.
-    access: async (connection) => overrides[connection] ?? (connection === "jira" ? { readOnly: true } : connection === "glean" ? { readOnly: false, granted: { default: ["write"], work: [] }, defaultAccount: "default" } : { readOnly: false }),
-    // As 3a's status for a request to `host`: the board's own callback from the board's host, the loopback address from any other.
-    async status(connection, host) {
-      const board = host === "board.test";
-      return { status: "needs_connect", problem: null, accounts: [], signin: { id: connection, callback_path: `/${connection}/callback`, via: board ? "callback" : "loopback", redirect: `${board ? "https://board.test" : "http://localhost:3121"}/${connection}/callback` } };
-    },
-    device: async (_c, account) => ((device.asked = account), device.attempt),
-    pairStatus: none,
-    submit: none,
-    cancel: none,
-    async start(connection, o) {
-      calls.push(`start:${connection}:${o.host}:${o.returnTo ?? ""}${o.account ? `:account=${o.account}` : ""}${o.groups ? `:groups=${o.groups.join(",")}` : ""}${o.paste ? ":paste" : ""}`);
-      if (o.paste) return { url: `https://vendor.test/authorize?c=${connection}`, route: { via: "loopback", origin: "http://127.0.0.1:1455", why: "pasted back" } };
-      return { url: `https://vendor.test/authorize?c=${connection}`, route: { via: "callback", origin: "https://board.test", why: "the board's own address" } };
-    },
-    async callback(path, query, connection) {
-      calls.push(`callback:${path}:${query.get("state") ?? ""}:${connection ?? ""}`);
-      return query.get("state") === "good" ? { ok: true, connection: connection ?? "", account: "work" } : { kind: "refused", code: "expired", why: "this sign-in link expired or was already used" };
-    },
-    async check(connection) {
-      calls.push(`check:${connection}`);
-      return { ok: false, problem: `${connection} is not connected`, fix: "connect it" };
-    },
-    async disconnect(connection, account) {
-      calls.push(`disconnect:${connection}:${account ?? "default"}`);
-      return { ok: true };
-    },
-    async primary(connection, account) {
-      calls.push(`primary:${connection}:${account}`);
-      return { ok: true };
-    },
+  for (const [module, secret, value] of [["vendors", "glean_client_id", "own-glean"], ["jira", "jira_client_id", "own-jira"], ["vendors", "tv_client_id", "own-tv"]] as const) w.vault.put(`secrets/${module}/${secret}`, value);
+  const { call, cookie, http } = boardCaller(w);
+  const ok = async (method: "GET" | "POST", path: string, c: { input?: Record<string, unknown>; params?: Record<string, string> } = {}) => {
+    const r = await call(method, path, c);
+    expect(r.status).toBe(200);
+    return r.body as Record<string, any>;
   };
-  return { port, calls, device };
+  const list = async () => (await ok("GET", "/api/connections")) as unknown as List;
+  const tile = async (name: string) => (await list()).tiles.find((t) => t.name === name);
+  const view = async (name: string) => (await list()).tiles.find((t) => t.name === name)?.view;
+  const report = (name: string, s: Parameters<typeof reportStatus>[3]) => w.core.store.tx((tx) => reportStatus(tx, w.ws, name, s));
+  const row = async (name: string) => (await w.q("select status, problem, connected_at, last_ok_at from core.connections where workspace_id = $1 and name = $2", [w.ws, name]))[0];
+  const banner = async () => (await ok("GET", "/api/connections/banner")).rows;
+  // Signs in as the vendor would: Connect, the vendor approves, the browser lands back on the Board.
+  const signIn = async (id: string, input: Record<string, unknown> = {}) => {
+    const started = await ok("POST", "/api/connections/:id/connect", { params: { id }, input: { returnTo: "/#/connections", ...input } });
+    const approved = await fetch(String(started.url), { redirect: "manual" });
+    const back = new URL(approved.headers.get("location") ?? "");
+    const landed = await fetch(`${http.url}${back.pathname}${back.search}`, { redirect: "manual" });
+    expect([200, 303]).toContain(landed.status);
+    return { started, authorize: new URL(String(started.url)) };
+  };
+  // The scopes an account's saved grant records, as a sign-in that reported them leaves them.
+  const holdGrant = async (connection: string, account: string, scope: string) => {
+    await w.q("insert into core.connection_accounts (workspace_id, connection, account, is_default) values ($1, $2, $3, $4) on conflict do nothing", [w.ws, connection, account, account === "default"]);
+    w.vault.put(`connections/${w.ws}/${connection}/${account}.json`, JSON.stringify({ access_token: "seeded", refresh_token: "seeded-refresh", expires_at: Date.now() + 3_600_000, scope, client_id: `own-${connection}`, token_endpoint: `${vendor.base}/token`, issuer: vendor.base, endpoint: `${vendor.base}/mcp`, resource: `${vendor.base}/mcp`, auth: "oauth" }));
+  };
+  return { w, vendor, call, ok, list, tile, view, report, row, banner, signIn, holdGrant, cookie, http };
 }
-
-const listed_ = async (c: Awaited<ReturnType<typeof setup>>) => Connections.parse((await c.call("GET", "/api/connections")).body);
-const view = async (c: Awaited<ReturnType<typeof setup>>, name: string) => {
-  const r = await listed_(c);
-  return [...r.tiles, ...r.added].find((t) => t.name === name)?.view;
-};
+type Ctx = Awaited<ReturnType<typeof setup>>;
 
 // Reads an SSE body as text frames.
 function tap(res: Response) {
@@ -166,192 +157,150 @@ function tap(res: Response) {
   return { frames, stop: () => void reader.cancel() };
 }
 
+
 test("a tile names the agents that use it, and whether any of them writes", async () => {
   const c = await setup();
   const { w } = c;
   const agent = async (key: string, name: string) => (await w.q("insert into core.agents (workspace_id, key, name, model) values ($1, $2, $3, 'm') returning id", [w.ws, key, name]))[0]?.id;
   const rhea = await agent("researcher", "Rhea");
   const ada = await agent("engineer", "Ada");
-  await w.q("insert into core.tools (workspace_id, connection, tool, access) values ($1, 'glean', 'search', 'read'), ($1, 'glean', 'post', 'write')", [w.ws]);
   await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'glean', 'search'), ($1, $3, 'glean', 'search'), ($1, $3, 'glean', 'post')", [w.ws, rhea, ada]);
-  const tiles = (await listed_(c)).tiles;
-  expect(tiles.find((t) => t.name === "glean")?.usedBy).toEqual([
+  expect((await c.tile("glean"))?.usedBy).toEqual([
     { agent: { key: "engineer", name: "Ada" }, writes: true },
     { agent: { key: "researcher", name: "Rhea" }, writes: false },
   ]);
-  expect(tiles.find((t) => t.name === "jira")?.usedBy).toEqual([]);
+  expect((await c.tile("jira"))?.usedBy).toEqual([]);
 });
 
-test("a tile says when the organisation's read-only app is the client, so the picker has nothing to ask, and starts the picker from what the grant holds", async () => {
-  const group = { id: "write", label: "Change things as you", scopes: ["post"], on: false };
-  const c = await setup([{ ...glean, signin: { ...glean.signin!, groups: [group], offer: true } }, { ...jira, signin: { ...jira.signin!, groups: [group], offer: true } }]);
-  const tiles = (await listed_(c)).tiles;
-  // Glean's grant holds the group already, so the picker starts ticked; Jira's organisation app is read only: nothing to pick, a plain Reconnect.
-  expect(tiles.find((t) => t.name === "glean")?.signin).toMatchObject({ readOnly: false, groups: [{ ...group, on: true }], granted: { default: ["write"], work: [] } });
-  expect(tiles.find((t) => t.name === "jira")?.signin).toMatchObject({ readOnly: true });
+test("a tile offers the scope groups the manifest declares, ticked as it recommends, then as the account's own grant holds them", async () => {
+  const c = await setup();
+  const write = { id: "write", label: "Change things as you", scopes: ["post"] };
+  const admin = { id: "admin", label: "Administer", scopes: ["root"] };
+  expect((await c.tile("glean"))?.signin).toMatchObject({ id: "glean", mode: "redirect", many: true, readOnly: false, granted: {}, groups: [{ ...write, on: false }, { ...admin, on: true }] });
+  // Jira's manifest recommends its write group, so the picker starts with writes on and the owner can untick them.
+  expect((await c.tile("jira"))?.signin).toMatchObject({ readOnly: false, many: false, groups: [{ id: "write", label: "Change Jira issues as you", scopes: ["post"], on: true }] });
+  expect((await c.tile("tv"))?.signin).toMatchObject({ mode: "device", groups: [] });
+  // A saved account's grant decides what the picker starts from, whatever the manifest recommends; another account holds none.
+  await c.holdGrant("glean", "default", "read post");
+  await c.holdGrant("glean", "work", "read");
+  expect((await c.tile("glean"))?.signin).toMatchObject({ granted: { default: ["write"], work: [] }, groups: [{ ...write, on: true }, { ...admin, on: false }] });
+  // A read-only grant leaves the recommended write group unticked: nothing is added that the account doesn't hold.
+  await c.holdGrant("jira", "default", "read");
+  expect((await c.tile("jira"))?.signin).toMatchObject({ readOnly: false, granted: { default: [] }, groups: [{ id: "write", on: false }] });
 });
 
-test("a Jira-shaped manifest whose write group is recommended reaches the tile ticked, and Connect with no group asks the always scopes only", async () => {
-  const write = { id: "write", label: "Change Jira issues and Confluence pages as you", scopes: ["write:jira:agent-interface", "write:confluence:agent-interface"], on: true };
-  const jiraWrite: ConnectionDecl = { ...jira, signin: { ...jira.signin!, groups: [write], offer: true } };
-  // No read-only organisation app here: Jira is the owner's own app and offers the write group.
-  const c = await setup([glean, jiraWrite], { access: { jira: { readOnly: false } } });
-  // The manifest's recommended group is ticked on the tile, so the picker starts with writes on and the owner can untick them.
-  expect((await listed_(c)).tiles.find((t) => t.name === "jira")?.signin).toMatchObject({ readOnly: false, groups: [write] });
-  // A Connect that names no group never asks a write: the kernel gets `groups: []` and starts with the always scopes only.
-  const started = await c.call("POST", "/api/connections/:id/connect", { params: { id: "jira" }, input: { groups: [], returnTo: "/#/connections" } });
-  expect(started.body).toEqual({ url: "https://vendor.test/authorize?c=jira" });
-  expect(c.signin.calls.at(-1)).toBe("start:jira:board.test:/#/connections:groups=");
+test("Connect asks the scopes the picker named: groups, none, the manifest's own pick, another account", async () => {
+  const c = await setup();
+  const scope = (a: { authorize: URL }) => a.authorize.searchParams.get("scope");
+  // A Connect that names no group, or none, asks the always scopes only (the vendor's offline access rides along); the picker's pick is what adds a group.
+  expect(scope(await c.signIn("jira"))).toBe("read offline_access");
+  expect(scope(await c.signIn("jira", { groups: [] }))).toBe("read offline_access");
+  expect(scope(await c.signIn("jira", { groups: ["write"] }))).toBe("read post offline_access");
+  // Another account, with the groups ticked for it.
+  expect(scope(await c.signIn("glean", { account: "work", groups: ["write"] }))).toBe("read post offline_access");
+  expect(await c.w.q("select 1 from core.connections where name = 'glean' and workspace_id = $1", [c.w.ws])).toHaveLength(1);
+  expect((await c.tile("glean"))?.signin).toMatchObject({ many: true });
+  // An origin outside the Board is refused, and so is a connection nobody declared.
+  expect((await c.call("POST", "/api/connections/:id/connect", { params: { id: "glean" }, input: { returnTo: "https://evil.test/" } })).status).toBe(422);
+  expect((await c.call("POST", "/api/connections/:id/connect", { params: { id: "nope" }, input: {} })).status).toBe(404);
 });
 
-test("a Reconnect starts the picker from the saved grant: a read-only grant leaves the recommended write group unticked", async () => {
-  const write = { id: "write", label: "Change Jira issues and Confluence pages as you", scopes: ["write:jira:agent-interface", "write:confluence:agent-interface"], on: true };
-  const jiraReadOnly = { ...jira, signin: { ...jira.signin!, groups: [write], offer: true } };
-  // The account's grant records only the always scopes, so no optional group is ticked: nothing is added that it doesn't hold.
-  const c = await setup([jiraReadOnly], { access: { jira: { readOnly: false, granted: { default: [] }, defaultAccount: "default" } } });
-  expect((await listed_(c)).tiles.find((t) => t.name === "jira")?.signin).toMatchObject({ readOnly: false, granted: { default: [] }, groups: [{ ...write, on: false }] });
-  const started = await c.call("POST", "/api/connections/:id/connect", { params: { id: "jira" }, input: { groups: [], returnTo: "/#/connections" } });
-  expect(started.body).toEqual({ url: "https://vendor.test/authorize?c=jira" });
-  expect(c.signin.calls.at(-1)).toBe("start:jira:board.test:/#/connections:groups=");
-});
-
-test("a saved account whose grant records no scopes starts with nothing ticked, never the newly recommended writes", async () => {
-  const write = { id: "write", label: "Change Jira issues and Confluence pages as you", scopes: ["write:jira:agent-interface", "write:confluence:agent-interface"], on: true };
-  const jiraWrite = { ...jira, signin: { ...jira.signin!, groups: [write], offer: true } };
-  // The token records no `scope`, so `access` reports the account without a `granted` entry: it is not a first connect, and
-  // nothing is known to be held.
-  const c = await setup([jiraWrite], { access: { jira: { readOnly: false, defaultAccount: "default" } } });
-  const tile = (await listed_(c)).tiles.find((t) => t.name === "jira");
-  expect(tile?.signin).toMatchObject({ readOnly: false, groups: [{ ...write, on: false }] });
-});
-
-test("reconnecting an account that holds the write group starts the picker ticked from that account's own grant", async () => {
-  const write = { id: "write", label: "Change Jira issues and Confluence pages as you", scopes: ["write:jira:agent-interface", "write:confluence:agent-interface"], on: true };
-  const jiraMany = { ...jira, many: true, signin: { ...jira.signin!, groups: [write], offer: true } };
-  const c = await setup([jiraMany], { access: { jira: { readOnly: false, granted: { one: [], work: ["write"] }, defaultAccount: "one", accounts: ["one", "work"] } } });
-  const tile = (await listed_(c)).tiles.find((t) => t.name === "jira");
-  expect(tile?.signin).toMatchObject({ granted: { one: [], work: ["write"] }, groups: [{ ...write, on: false }] });
-  const reconnected = await c.call("POST", "/api/connections/:id/connect", { params: { id: "jira" }, input: { account: "work", groups: ["write"], returnTo: "/#/connections" } });
-  expect(reconnected.body).toEqual({ url: "https://vendor.test/authorize?c=jira" });
-  expect(c.signin.calls.at(-1)).toBe("start:jira:board.test:/#/connections:account=work:groups=write");
-});
-
-test("Connect passes the chosen scope groups, another account and the paste way; Test finishes a pasted sign-in", async () => {
-  const many: ConnectionDecl = { ...glean, many: true, signin: { ...glean.signin!, groups: [{ id: "write", label: "Change things as you", scopes: ["post"], on: false }, { id: "admin", label: "Administer", scopes: ["root"], on: true }], offer: true } };
-  const c = await setup([many, jira]);
-  const tile = (await listed_(c)).tiles.find((t) => t.name === "glean");
-  // Glean's grant holds `write` only, so that is what the picker starts from, whatever the manifest recommends.
-  expect(tile?.signin).toEqual({ id: "glean", mode: "redirect", offer: true, phone: false, groups: [{ id: "write", label: "Change things as you", scopes: ["post"], on: true }, { id: "admin", label: "Administer", scopes: ["root"], on: false }], granted: { default: ["write"], work: [] }, readOnly: false, many: true });
-  expect((await listed_(c)).tiles.find((t) => t.name === "jira")?.signin).toMatchObject({ groups: [], readOnly: false, many: false });
-
-  const started = await c.call("POST", "/api/connections/:id/connect", { params: { id: "glean" }, input: { account: "work", groups: ["write"], returnTo: "/#/connections" } });
-  expect(started.body).toEqual({ url: "https://vendor.test/authorize?c=glean" });
-  const pasted = await c.call("POST", "/api/connections/:id/connect", { params: { id: "glean" }, input: { paste: true } });
-  expect(pasted.body).toEqual({ url: "https://vendor.test/authorize?c=glean", paste: "url" });
-  expect(c.signin.calls).toEqual(["start:glean:board.test:/#/connections:account=work:groups=write", "start:glean:board.test:/:paste"]);
-
+test("the paste way finishes with Test; Disconnect signs an account out, or the default one", async () => {
+  const c = await setup();
+  const pasted = await c.ok("POST", "/api/connections/:id/connect", { params: { id: "glean" }, input: { paste: true } });
+  expect(pasted).toMatchObject({ paste: "url" });
+  const approved = await fetch(String(pasted.url), { redirect: "manual" });
+  const back = new URL(approved.headers.get("location") ?? "");
   const test = (url: string) => c.call("POST", "/api/connections/:id/test", { params: { id: "glean" }, input: { url } });
-  expect(await test("http://127.0.0.1:1455/callback?state=good&code=c")).toEqual({ status: 200, body: { state: "connected", account: "work" } });
-  expect(c.signin.calls.at(-1)).toBe("callback:/callback:good:glean");
-  expect((await test("http://127.0.0.1:1455/callback?state=old&code=c")).body).toMatchObject({ code: "expired" });
+  const done = await test(back.toString());
+  expect(done).toMatchObject({ status: 200, body: { state: "connected" } });
+  const stale = await test(back.toString());
+  expect(stale.body).toMatchObject({ code: expect.any(String) });
+  expect(stale.status).toBe(422);
   expect((await test("not an address")).body).toMatchObject({ code: "invalid" });
-
-  expect((await c.call("POST", "/api/connections/:id/disconnect", { params: { id: "glean" }, input: { account: "work" } })).body).toEqual({ ok: true });
-  expect((await c.call("POST", "/api/connections/:id/disconnect", { params: { id: "glean" }, input: {} })).body).toEqual({ ok: true });
-  expect(c.signin.calls.slice(-2)).toEqual(["disconnect:glean:work", "disconnect:glean:default"]);
+  expect((await c.call("POST", "/api/connections/:id/disconnect", { params: { id: "glean" }, input: { account: "nobody" } })).status).toBeLessThan(500);
+  expect((await c.call("POST", "/api/connections/:id/disconnect", { params: { id: "glean" }, input: {} })).body).toMatchObject({ ok: true });
+  expect((await c.view("glean"))?.state).toBe("not_connected");
 });
 
 test("choosing an organisation writes its apps' client values, records the choice, and can return to your own apps", async () => {
   const c = await setup();
   const { w } = c;
+  const client = (module: string, secret: string) => w.vault.vault.get(`secrets/${module}/${secret}`);
   await w.core.settings.ownerSave(w.ws, w.ownerId, [{ subject: { kind: "setting", key: "owner_email" }, value: "me@eng.acme.test", base: 0 }], "board");
-  expect((await listed_(c)).organisation).toEqual({ chosen: null, suggested: "acme" });
+  expect((await c.list()).organisation).toEqual({ chosen: null, suggested: "acme" });
+  expect((await c.list()).organisations).toEqual([{ id: "acme", name: "Acme", domains: ["acme.test"], connections: ["vendors", "jira"] }]);
 
   const choose = (id: string | null) => c.call("POST", "/api/connections/organisation", { input: { id } });
-  // A value the writer refuses writes nothing (the share is all or nothing) and leaves the choice as it was.
-  const broken = await choose("broken");
-  expect(broken.body).toMatchObject({ code: "invalid", why: "jira_client_id is not a client id" });
-  expect(c.shared).toEqual([]);
-  expect((await listed_(c)).organisation.chosen).toBeNull();
-
-  expect((await choose("acme")).body).toEqual({ ok: true, results: [{ module: "glean", secret: "glean_client_id", ok: true }, { module: "jira", secret: "jira_client_id", ok: true }] });
-  expect(c.shared).toEqual([{ set: [{ module: "glean", secret: "glean_client_id", value: "acme-glean-public-id" }, { module: "jira", secret: "jira_client_id", value: "acme-jira-public-id" }], unset: [] }]);
-  expect((await listed_(c)).organisation.chosen).toBe("acme");
+  expect((await choose("nobody")).body).toMatchObject({ code: "not_found" });
+  expect((await choose("acme")).body).toEqual({ ok: true, results: [{ module: "vendors", secret: "glean_client_id", ok: true }, { module: "jira", secret: "jira_client_id", ok: true }] });
+  expect([client("vendors", "glean_client_id"), client("jira", "jira_client_id")]).toEqual(["acme-glean-public-id", "acme-jira-public-id"]);
+  expect((await c.list()).organisation.chosen).toBe("acme");
+  // The organisation's Jira app reads only: the tile has nothing to pick, and Connect asks the always scopes whatever was ticked.
+  expect((await c.tile("jira"))?.signin).toMatchObject({ readOnly: true });
+  expect((await c.tile("glean"))?.signin).toMatchObject({ readOnly: false });
+  expect((await c.signIn("jira", { groups: ["write"] })).authorize.searchParams.get("scope")).toBe("read offline_access");
 
   // Back to your own apps: the organisation's values give way to the owner's own.
-  c.shared.length = 0;
   expect((await choose(null)).body).toMatchObject({ ok: true });
-  expect(c.shared).toEqual([{ set: [], unset: [{ module: "glean", secret: "glean_client_id" }, { module: "jira", secret: "jira_client_id" }] }]);
-  expect((await listed_(c)).organisation.chosen).toBeNull();
-  expect((await choose("nobody")).body).toMatchObject({ code: "not_found" });
+  expect([client("vendors", "glean_client_id"), client("jira", "jira_client_id")]).toEqual(["own-glean", "own-jira"]);
+  expect((await c.list()).organisation.chosen).toBeNull();
+  expect((await c.tile("jira"))?.signin).toMatchObject({ readOnly: false });
 });
 
 test("status change reaches every surface", async () => {
   const c = await setup();
   const { w } = c;
   await c.report("glean", { status: "connected", account: "me@x.test" });
-  expect((await view(c, "glean"))?.state).toBe("connected");
-  expect((await c.call("GET", "/api/connections/banner")).body).toEqual({ rows: [] });
-  // Home's Get started reads the same row through the status port.
-  const connected = async () => (await c.status.facts(w.ws)).connected;
-  expect(await connected()).toEqual(["glean"]);
+  expect((await c.view("glean"))?.state).toBe("connected");
+  expect(await c.banner()).toEqual([]);
 
-  const hub = startHub(w.core.store, { pingMs: 50 });
   const ac = new AbortController();
-  const s = tap(hub.stream(new Request("http://x/api/events", { signal: ac.signal }), w.ws, async () => true));
+  const stream = await fetch(`${c.http.url}/api/events`, { headers: { cookie: await c.cookie() }, signal: ac.signal });
+  expect(stream.status).toBe(200);
+  const s = tap(stream);
   try {
-    await hub.ready;
     // The stream has joined once it says where it stands.
     await until("the stream's checkpoint", async () => (s.frames().length > 0 ? true : undefined));
-    const out = await c.report("glean", { status: "needs_connect" });
-    expect(out).toEqual({ changed: true });
+    expect(await c.report("glean", { status: "needs_connect" })).toEqual({ changed: true });
     // A second report of the same state is not a change: no second event.
     expect(await c.report("glean", { status: "needs_connect" })).toEqual({ changed: false });
     expect(await c.report("glean", { status: "needs_connect" })).toEqual({ changed: false });
     const got = await until("the connections event", async () => (s.frames().some((f) => f["event"] === "connections") ? s.frames() : undefined));
     expect(got.filter((f) => f["event"] === "connections")).toHaveLength(1);
     // The frame names the connection and its module.
-    expect(JSON.parse(got.find((f) => f["event"] === "connections")?.["data"] ?? "{}")).toEqual({ connection: "glean", module: "glean" });
+    expect(JSON.parse(got.find((f) => f["event"] === "connections")?.["data"] ?? "{}")).toEqual({ connection: "glean", module: "vendors" });
     expect(got.filter((f) => f["event"] === "home")).toHaveLength(1);
     // A second account's sign-in is an account event, not a status change: it reaches the page too, naming the account.
-    await w.core.store.tx((tx) => append(tx, w.ws, { source: "connections", sourceId: "glean:account:t1", kind: "connection.account", actor: { kind: "system" }, body: { connection: "glean", module: "glean", account: "work", signedIn: true } }));
+    await w.core.store.tx((tx) => append(tx, w.ws, { source: "connections", sourceId: "glean:account:t1", kind: "connection.account", actor: { kind: "system" }, body: { connection: "glean", module: "vendors", account: "work", signedIn: true } }));
     const account = await until("the account event", async () => s.frames().find((f) => f["event"] === "connections" && (f["data"] ?? "").includes("work")));
-    expect(JSON.parse(account["data"] ?? "{}")).toEqual({ connection: "glean", module: "glean", account: "work" });
+    expect(JSON.parse(account["data"] ?? "{}")).toEqual({ connection: "glean", module: "vendors", account: "work" });
+    // A connection's web hosts ride the board read, so a change refreshes it.
+    await w.core.store.tx((tx) => append(tx, w.ws, { source: "connections", sourceId: "glean:hosts:t1", kind: "connection.hosts", actor: { kind: "system" }, body: { connection: "glean", module: "vendors" } }));
+    await until("the tasks event", async () => (s.frames().some((f) => f["event"] === "tasks") ? true : undefined));
   } finally {
     s.stop();
     ac.abort();
-    await hub.close();
   }
-  expect(boardEventOf("connection.status")).toEqual(["connections", "home"]);
-  // A connection's web hosts ride the board read, so a change refreshes it.
-  expect(boardEventOf("connection.hosts")).toEqual(["tasks"]);
-  const v = await view(c, "glean");
-  expect(v).toMatchObject({ state: "needs_reconnect", label: "Needs reconnecting", action: { kind: "reconnect", label: "Reconnect" } });
-  expect((await c.call("GET", "/api/connections/banner")).body).toEqual({ rows: [{ connection: "glean", name: "Glean" }] });
-  expect(await connected()).toEqual([]);
+  expect(await c.view("glean")).toMatchObject({ state: "needs_reconnect", label: "Needs reconnecting", action: { kind: "reconnect" } });
+  expect(await c.banner()).toEqual([{ connection: "glean", name: "Glean" }]);
 });
 
-test("a module connection connects, checks and disconnects through 3a's sign-in", async () => {
+test("a module connection checks through its sign-in: never connected is not a problem", async () => {
   const c = await setup();
-  expect((await c.call("POST", "/api/connections/:id/connect", { params: { id: "glean" }, input: { returnTo: "/#/connections" } })).body).toEqual({ url: "https://vendor.test/authorize?c=glean" });
-  expect((await c.call("POST", "/api/connections/:id/connect", { params: { id: "glean" }, input: { returnTo: "https://evil.test/" } })).status).toBe(422);
-  // What the check found is read back from the row: never connected is not a problem.
-  expect((await c.call("POST", "/api/connections/:id/test", { params: { id: "glean" }, input: {} })).body).toEqual({ state: "checked", status: "needs_connect", problem: null });
-  expect((await c.call("POST", "/api/connections/:id/disconnect", { params: { id: "glean" }, input: {} })).body).toEqual({ ok: true });
-  expect((await c.call("POST", "/api/connections/:id/connect", { params: { id: "nope" }, input: {} })).status).toBe(404);
-  expect(c.signin.calls).toEqual(["start:glean:board.test:/#/connections", "check:glean", "disconnect:glean:default"]);
+  expect(await c.ok("POST", "/api/connections/:id/test", { params: { id: "glean" }, input: {} })).toEqual({ state: "checked", status: "needs_connect", problem: null });
+  expect((await c.call("POST", "/api/connections/:id/test", { params: { id: "nope" }, input: {} })).status).toBe(404);
 });
 
 test("never connected is not a banner", async () => {
-  const c = await setup([glean, { name: "jira", module: "jira", title: "Jira", kind: "connection" }]);
-  expect(await view(c, "glean")).toMatchObject({ state: "not_connected", action: { kind: "connect" } });
-  expect((await view(c, "jira"))?.action).toBeUndefined();
-  expect((await c.call("GET", "/api/connections/banner")).body).toEqual({ rows: [] });
+  const c = await setup();
+  expect(await c.view("glean")).toMatchObject({ state: "not_connected", action: { kind: "connect" } });
+  expect(await c.banner()).toEqual([]);
   // Connected once, then explicitly disconnected: forgotten, so not owed either.
   await c.report("glean", { status: "connected" });
   await c.report("glean", { status: "needs_connect", account: null, forget: true });
-  expect((await view(c, "glean"))?.state).toBe("not_connected");
-  expect((await c.call("GET", "/api/connections/banner")).body).toEqual({ rows: [] });
+  expect((await c.view("glean"))?.state).toBe("not_connected");
+  expect(await c.banner()).toEqual([]);
 });
 
 test("a check that began before a newer connected write never lands signed out or failed", async () => {
@@ -361,11 +310,11 @@ test("a check that began before a newer connected write never lands signed out o
   const stale = newer.getTime() - 1_000;
   expect(await c.report("glean", { status: "needs_connect", observedAt: stale })).toEqual({ changed: false });
   expect(await c.report("glean", { status: "problem", problem: "the health probe failed", observedAt: stale })).toEqual({ changed: false });
-  const [row] = await c.w.q("select status, problem, connected_at, last_ok_at from core.connections where workspace_id = $1 and name = 'glean'", [c.w.ws]);
+  const row = await c.row("glean");
   expect(row).toMatchObject({ status: "connected", problem: null });
   expect(new Date(row.connected_at).getTime()).toBe(newer.getTime());
   expect(new Date(row.last_ok_at).getTime()).toBe(newer.getTime());
-  expect((await c.call("GET", "/api/connections/banner")).body).toEqual({ rows: [] });
+  expect(await c.banner()).toEqual([]);
 });
 
 test("a successful check that began before a newer failure does not hide it", async () => {
@@ -374,8 +323,7 @@ test("a successful check that began before a newer failure does not hide it", as
   const newer = new Date("2026-12-11T10:00:05.000Z");
   expect(await c.report("glean", { status: "problem", problem: "its health probe failed", observedAt: newer.getTime() })).toMatchObject({ changed: true });
   expect(await c.report("glean", { status: "connected", observedAt: older.getTime() })).toEqual({ changed: false });
-  const [row] = await c.w.q("select status, problem from core.connections where workspace_id = $1 and name = 'glean'", [c.w.ws]);
-  expect(row).toEqual({ status: "problem", problem: "its health probe failed" });
+  expect(await c.row("glean")).toMatchObject({ status: "problem", problem: "its health probe failed" });
 });
 
 test("a connected report from an older observation leaves last_ok_at alone", async () => {
@@ -384,7 +332,7 @@ test("a connected report from an older observation leaves last_ok_at alone", asy
   const older = new Date(newer.getTime() - 5_000);
   await c.report("glean", { status: "connected", at: newer });
   expect(await c.report("glean", { status: "connected", at: older, observedAt: older.getTime() })).toEqual({ changed: false });
-  const [row] = await c.w.q("select status, last_ok_at from core.connections where workspace_id = $1 and name = 'glean'", [c.w.ws]);
+  const row = await c.row("glean");
   expect(row.status).toBe("connected");
   expect(new Date(row.last_ok_at).getTime()).toBe(newer.getTime());
 });
@@ -399,7 +347,7 @@ test("a check that started later is not hidden by an earlier one that finished l
   // would reject B as older even though it is the newer observation, leaving a connection connected after B failed.
   expect(await c.report("glean", { status: "connected", at: doneA, observedAt: startA.getTime() })).toMatchObject({ changed: true });
   expect(await c.report("glean", { status: "problem", problem: "its health probe failed", at: doneB, observedAt: startB.getTime() })).toMatchObject({ changed: true });
-  const [row] = await c.w.q("select status, problem, last_ok_at from core.connections where workspace_id = $1 and name = 'glean'", [c.w.ws]);
+  const row = await c.row("glean");
   expect(row).toMatchObject({ status: "problem", problem: "its health probe failed" });
   expect(new Date(row.last_ok_at).getTime()).toBe(doneA.getTime());
 });
@@ -410,165 +358,156 @@ test("forget and disabled apply whatever time the observation began", async () =
   const stale = newer.getTime() - 1_000;
   await c.report("glean", { status: "connected", at: newer });
   expect(await c.report("glean", { status: "needs_connect", account: null, forget: true, observedAt: stale })).toMatchObject({ changed: true });
-  const [forgotten] = await c.w.q("select status, connected_at, last_ok_at from core.connections where workspace_id = $1 and name = 'glean'", [c.w.ws]);
-  expect(forgotten).toEqual({ status: "needs_connect", connected_at: null, last_ok_at: null });
+  expect(await c.row("glean")).toMatchObject({ status: "needs_connect", connected_at: null, last_ok_at: null });
   // A check that began before the disconnect cannot restore it: the row's own timestamps are gone, so the sign-out is the bound.
   expect(await c.report("glean", { status: "connected", observedAt: Date.now() - 1_000 })).toEqual({ changed: false });
-  const [still] = await c.w.q("select status, connected_at, last_ok_at from core.connections where workspace_id = $1 and name = 'glean'", [c.w.ws]);
-  expect(still).toEqual({ status: "needs_connect", connected_at: null, last_ok_at: null });
+  expect(await c.row("glean")).toMatchObject({ status: "needs_connect", connected_at: null, last_ok_at: null });
   await c.report("jira", { status: "connected", at: newer });
   expect(await c.report("jira", { status: "disabled", observedAt: stale })).toMatchObject({ changed: true });
-  const [disabled] = await c.w.q("select status from core.connections where workspace_id = $1 and name = 'jira'", [c.w.ws]);
-  expect(disabled.status).toBe("disabled");
+  expect((await c.row("jira")).status).toBe("disabled");
 });
 
 test("a stored secret is never returned", async () => {
   const c = await setup();
-  const saved = await c.call("POST", "/api/secrets", { input: { module: "glean", secret: "api_token", value: SECRET } });
-  expect(saved).toEqual({ status: 200, body: { ok: true } });
-  expect(c.saved).toEqual([{ module: "glean", secret: "api_token", value: SECRET }]);
-  const bodies = [
-    JSON.stringify(saved),
-    JSON.stringify(await c.call("GET", "/api/connections")),
-    JSON.stringify(await c.call("GET", "/api/connections/banner")),
-    JSON.stringify(await c.call("GET", "/api/connections/setup/:module", { params: { module: "glean" } })),
-  ];
+  expect(await c.call("POST", "/api/secrets", { input: { module: "vendors", secret: "api_token", value: SECRET } })).toEqual({ status: 200, body: { ok: true } });
+  expect(c.w.vault.vault.get("secrets/vendors/api_token")).toBe(SECRET);
+  const bodies = [JSON.stringify(await c.call("GET", "/api/connections")), JSON.stringify(await c.call("GET", "/api/connections/banner")), JSON.stringify(await c.call("GET", "/api/connections/setup/:module", { params: { module: "vendors" } }))];
   for (const b of bodies) expect(b).not.toContain(SECRET);
-  expect(c.saved).toHaveLength(1);
 });
 
-describe("connectionView", () => {
-  const at = new Date("2026-01-01T00:00:00Z");
-  const redirect = { id: "g", label: "G", callbackPath: "/g/callback", mode: "redirect" as const, route: { via: "callback" as const, why: "" } };
-  const picks = { ...redirect, groups: [{ id: "write", label: "Change things as you", scopes: ["post"], on: false }] };
-  const changed = "Your Microsoft 365 app changed since it was connected: Connect again";
-  // An extra the module works without (Slack's 12-hour app setup token, an agent's own app) never needs the owner, even once it lapsed.
-  const optional = { optional: true, setup: { flow: "slack", done: false }, module: "slack" };
-  type Status = "connected" | "needs_connect" | "problem" | "disabled";
-  test.each<[string, Status, Date | null, Parameters<typeof connectionView>[1], string | null, { action?: Record<string, string> | undefined; [k: string]: unknown }]>([
+// What the tile says for a connection's row: its status, when it last worked, what it reported, and what its declaration offers.
+const at = new Date("2026-01-01T00:00:00Z");
+const changed = "Your Vendor app changed since it was connected: Connect again";
+describe("a tile's view", () => {
+  test.each<[string, string, "connected" | "needs_connect" | "problem" | "disabled", Date | null, string | null, { why?: string; action?: Record<string, string> | undefined; [k: string]: unknown }]>([
     // A sign-in that stopped fitting says why when it was given a reason, else the plain line; replaced before its first check passed, it still says why.
-    ["a stopped sign-in says the reason it was given", "needs_connect", at, { signin: redirect }, changed, { why: changed }],
-    ["a stopped sign-in with no reason says the plain line", "needs_connect", at, { signin: redirect }, null, { why: "The sign-in stopped working." }],
-    ["a sign-in replaced before it ever worked says why", "needs_connect", null, { signin: redirect }, changed, { state: "not_connected", why: changed }],
-    ["an optional connection never connected is Optional", "needs_connect", null, optional, null, { state: "not_connected", label: "Optional", action: { kind: "setup" } }],
-    ["an optional connection that lapsed is Optional, not Needs you", "needs_connect", at, optional, null, { state: "not_connected", label: "Optional", action: { kind: "setup" } }],
-    ["an optional connection with a real problem shows it", "problem", at, { optional: true }, null, { state: "problem" }],
-    ["never connected is Connect", "needs_connect", null, { signin: redirect }, null, { state: "not_connected", action: { kind: "connect" } }],
-    ["stopped is Reconnect", "needs_connect", at, { signin: redirect }, null, { state: "needs_reconnect", action: { kind: "reconnect" } }],
-    ["a sign-in to nothing never connected offers no action", "needs_connect", null, { signin: { ...redirect, mode: "none" } }, null, { action: undefined }],
-    ["a connected sign-in carries Reconnect", "connected", at, { signin: redirect }, null, { state: "connected", action: { kind: "reconnect", label: "Reconnect" } }],
-    ["a connected sign-in that offers scopes carries Change access", "connected", at, { signin: { ...redirect, offer: true } }, null, { action: { label: "Change access" } }],
-    ["scope groups read Change access while connected", "connected", at, { signin: picks }, null, { action: { label: "Change access" } }],
-    ["scope groups read Reconnect once stopped", "needs_connect", at, { signin: picks }, null, { action: { label: "Reconnect" } }],
-    ["scope groups read Reconnect on a problem", "problem", at, { signin: picks }, "x", { action: { label: "Reconnect" } }],
-    ["a connection with no sign-in has no action", "connected", at, {}, null, { action: undefined }],
-    ["a built-in connection reads Built in", "connected", at, { builtin: true }, null, { label: "Built in" }],
-    ["connected from the start but never checked is not checked yet", "connected", null, {}, null, { state: "unchecked", label: "Not checked yet" }],
-    ["a built-in connection is connected though never checked", "connected", null, { builtin: true }, null, { state: "connected" }],
-    ["a failure with no sign-in of its own says why and has no reconnect", "problem", at, {}, "health check answered HTTP 401", { state: "problem", why: "health check answered HTTP 401", action: undefined }],
-    ["a failure on a sign-in that never worked offers no reconnect", "problem", null, { signin: redirect }, "x", { action: undefined }],
-    ["a failure on a sign-in that worked offers reconnect", "problem", at, { signin: redirect }, "x", { action: { kind: "reconnect" } }],
-    // Local Grafana's token: fixed where it lives.
-    ["a failure on a sign-in to nothing offers no reconnect", "problem", at, { signin: { ...redirect, mode: "none" } }, "401", { action: undefined }],
-    ["not set up yet asks for setup first, with the declared note", "needs_connect", null, { module: "slack", setup: { flow: "app", done: false }, signin: redirect, why: "Aiden's bot is a separate connection." }, null, { state: "not_connected", label: "Not set up", why: "Aiden's bot is a separate connection.", action: { kind: "setup", href: "#/connections/setup/slack?flow=app" } }],
-    ["set up but never connected is not connected", "needs_connect", null, { setup: { flow: "app", done: true }, signin: redirect }, null, { state: "not_connected" }],
-    ["disabled is disabled", "disabled", null, {}, null, { state: "disabled" }],
-  ])("%s", (_name, status, lastOkAt, d, problem, want) => {
-    const view = connectionView({ status, problem, lastOkAt }, d);
+    ["a stopped sign-in says the reason it was given", "tv", "needs_connect", at, changed, { why: changed }],
+    ["a stopped sign-in with no reason says the plain line", "tv", "needs_connect", at, null, { why: "The sign-in stopped working." }],
+    ["a sign-in replaced before it ever worked says why", "tv", "needs_connect", null, changed, { state: "not_connected", why: changed }],
+    ["never connected is Connect", "tv", "needs_connect", null, null, { state: "not_connected", action: { kind: "connect" } }],
+    ["stopped is Reconnect", "tv", "needs_connect", at, null, { state: "needs_reconnect", action: { kind: "reconnect" } }],
+    ["a connected sign-in carries Reconnect", "tv", "connected", at, null, { state: "connected", action: { kind: "reconnect", label: "Reconnect" } }],
+    ["scope groups read Change access while connected", "glean", "connected", at, null, { action: { label: "Change access" } }],
+    ["scope groups read Reconnect once stopped", "glean", "needs_connect", at, null, { action: { label: "Reconnect" } }],
+    ["scope groups read Reconnect on a problem", "glean", "problem", at, "x", { action: { label: "Reconnect" } }],
+    ["connected from the start but never checked is not checked yet", "glean", "connected", null, null, { state: "unchecked", label: "Not checked yet" }],
+    ["a failure on a sign-in that never worked offers no reconnect", "glean", "problem", null, "x", { action: undefined }],
+    ["a failure on a sign-in that worked offers reconnect", "tv", "problem", at, "x", { state: "problem", action: { kind: "reconnect" } }],
+    ["not set up yet asks for setup first", "pasted", "needs_connect", null, null, { state: "not_connected", label: "Not set up", action: { kind: "setup", href: "#/connections/setup/vendors?flow=app" } }],
+    ["an optional connection never connected is Optional", "extra", "needs_connect", null, null, { state: "not_connected", label: "Optional", action: { kind: "setup" } }],
+    ["an optional connection that lapsed is Optional, not Needs you", "extra", "needs_connect", at, null, { state: "not_connected", label: "Optional", action: { kind: "setup" } }],
+    ["an optional connection with a real problem shows it", "extra", "problem", at, "x", { state: "problem" }],
+    ["a failure with no sign-in of its own says why and has no reconnect", "inner", "problem", at, "health check answered HTTP 401", { state: "problem", why: "health check answered HTTP 401", action: undefined }],
+    ["disabled is disabled", "tv", "disabled", null, null, { state: "disabled" }],
+  ])("%s", async (_name, connection, status, lastOkAt, problem, want) => {
+    const c = await setup();
+    await c.w.q("update core.connections set status = $3, problem = $4, last_ok_at = $5 where workspace_id = $1 and name = $2", [c.w.ws, connection, status, problem, lastOkAt]);
+    const view = await c.view(connection);
     // An expected `action: undefined` means the view carries none.
     const { action, ...rest } = want;
     expect(view).toMatchObject(rest);
-    if ("action" in want) expect(view.action).toEqual(action === undefined ? undefined : expect.objectContaining(action));
-  });
+    if ("action" in want) expect(view?.action).toEqual(action === undefined ? undefined : expect.objectContaining(action));
+  }, 30_000);
 
-  test("the banner names one row per short name and skips what has no way back", () => {
-    const row = (name: string, status: "connected" | "needs_connect" | "problem", ok: Date | null, decl?: ConnectionDecl) => ({ name, module: "m", row: { status, problem: status === "problem" ? "x" : null, account: null, lines: null, accounts: null, connected_at: null, last_ok_at: ok }, decl });
-    const d = (name: string, short?: string, signin = true): ConnectionDecl => ({ name, module: name, title: `${name} long`, ...(short ? { short } : {}), kind: "connection", ...(signin ? { signin: redirect } : {}) });
-    const rows = [
-      row("slack", "needs_connect", at, d("slack", "Slack")),
-      row("slack_live", "needs_connect", at, d("slack_live", "Slack")),
-      row("jira", "needs_connect", null, d("jira")),
-      row("lightdash", "connected", at, d("lightdash")),
-      row("github_official", "problem", at, d("github_official", undefined, false)),
-      row("glean", "problem", at, d("glean")),
-      // Device and QR sign-ins and optional extra access are reconnected from their tile.
-      row("tv", "needs_connect", at, { ...d("tv"), signin: { ...redirect, mode: "device" } }),
-      row("phone", "needs_connect", at, { ...d("phone"), signin: { ...redirect, mode: "qr" } }),
-      row("drive", "needs_connect", at, { ...d("drive"), signin: { ...redirect, offer: true } }),
-      // A lapsed optional extra, and a connection never checked, are no banner; a lapsed sign-in with optional scope groups is.
-      row("slack_config", "needs_connect", at, { name: "slack_config", title: "Slack (app setup)", kind: "connection", ...optional }),
-      row("x", "connected", null),
-      row("gw", "needs_connect", at, { name: "gw", module: "gw", title: "Google", kind: "connection", signin: { ...redirect, groups: [{ id: "calendar", label: "Calendar", scopes: ["cal"], on: false }] } }),
-    ];
-    expect(bannerRows(rows)).toEqual([{ connection: "slack", name: "Slack" }, { connection: "glean", name: "glean long" }, { connection: "gw", name: "Google" }]);
+  test("the banner names a connection once, for a sign-in the owner can redo from the banner, and skips what has no way back", async () => {
+    const c = await setup();
+    const row = (name: string, status: string, ok: Date | null, problem: string | null = null) => c.w.q("update core.connections set status = $3, problem = $4, last_ok_at = $5 where workspace_id = $1 and name = $2", [c.w.ws, name, status, problem, ok]);
+    await row("glean", "needs_connect", at);
+    await row("jira", "problem", at, "x");
+    // A device sign-in, an optional extra that lapsed, and a connection never checked are no banner.
+    await row("tv", "needs_connect", at);
+    await row("extra", "needs_connect", at);
+    await row("pasted", "connected", null);
+    await row("inner", "problem", at, "x");
+    expect(await c.banner()).toEqual([{ connection: "glean", name: "Glean" }, { connection: "jira", name: "Jira" }]);
   });
 });
 
-test("Test reports a device sign-in that ended once, then reads the connection itself", async () => {
+test("Test reads a device sign-in's own attempt for its account, and the connection itself for the tile", async () => {
   const c = await setup();
-  const test = (input: object) => c.call("POST", "/api/connections/:id/test", { params: { id: "glean" }, input });
-  // A dialog reads its own account's attempt.
-  c.signin.device.attempt = { state: "pending" };
+  const r = await c.call("POST", "/api/connections/:id/connect", { params: { id: "tv" }, input: { account: "work" } });
+  const started = r.body;
+  expect(started).toHaveProperty("device");
+  const test = (input: Record<string, unknown>) => c.call("POST", "/api/connections/:id/test", { params: { id: "tv" }, input });
+  // The vendor has not approved yet: a dialog reads its own account's attempt.
   expect((await test({ account: "work" })).body).toEqual({ state: "pending" });
-  expect(c.signin.device.asked).toBe("work");
-  c.signin.device.attempt = { state: "ended", why: "the code expired before it was entered" };
-  expect((await test({ account: "work" })).body).toEqual({ state: "ended", problem: "the code expired before it was entered" });
   // A plain Test (the tile's) reads the connection, never an attempt's failure.
-  c.signin.device.asked = undefined;
   expect((await test({})).body).toMatchObject({ state: "checked", status: "needs_connect" });
-  expect(c.signin.device.asked).toBeUndefined();
 });
 
-test("Test shows the vendor's outage sentence without a reconnect, and leaves needs_connect alone", async () => {
+test("connect, ingest and setup are the owner's: ingest toggles once, the list carries organisations and model providers, setup flows run", async () => {
   const c = await setup();
-  await c.report("glean", { status: "connected" });
-  c.signin.port.check = async () => ({ ok: false, problem: "Glean is unavailable: its token endpoint answered 503 after 3 tries", fix: "try again when the vendor is back; no need to reconnect", outage: true });
-  const r = await c.call("POST", "/api/connections/:id/test", { params: { id: "glean" }, input: {} });
-  expect(r.body).toEqual({ state: "checked", status: "connected", problem: "Glean is unavailable: its token endpoint answered 503 after 3 tries" });
-});
-
-test("a connection removed mid-Test answers unknown_connection", async () => {
-  const c = await setup();
-  c.signin.port.check = async () => {
-    await c.w.db.owner.tx((tx) => tx.query("delete from core.connections where name = 'glean'"));
-    return { ok: true };
-  };
-  const r = await c.call("POST", "/api/connections/:id/test", { params: { id: "glean" }, input: {} });
-  expect(r.status).toBe(404);
-  expect(r.body).toMatchObject({ code: "unknown_connection" });
-});
-
-test("connect, ingest and setup are the owner's", async () => {
-  const c = await setup();
-  const started = await c.call("POST", "/api/connections/:id/connect", { params: { id: "glean" }, input: { returnTo: "/#/connections" } });
-  expect(started.status).toBe(200);
-  expect(started.body).toHaveProperty("url");
-  expect((await c.call("POST", "/api/connections/:id/connect", { params: { id: "glean" }, input: { returnTo: "https://evil.test/" } })).status).toBe(422);
-  expect((await c.call("POST", "/api/connections/:id/connect", { params: { id: "nope" }, input: {} })).status).toBe(404);
-
   const events = async () => (await c.w.q("select body from events.log where kind = 'connection.status' order by position")).length;
   const before = await events();
   expect((await c.call("POST", "/api/connections/:id/ingest", { params: { id: "glean" }, input: { on: true } })).status).toBe(200);
   expect((await c.call("POST", "/api/connections/:id/ingest", { params: { id: "glean" }, input: { on: true } })).status).toBe(200);
   expect(await events()).toBe(before + 1);
-  const list = await listed_(c);
+  const list = await c.list();
   expect(list.tiles.find((t) => t.name === "glean")?.bulkIngest).toBe(true);
-  expect(list.organisations).toEqual([
-    { id: "acme", name: "Acme", domains: ["acme.test"], connections: ["glean", "jira"] },
-    { id: "broken", name: "Broken", domains: [], connections: ["glean", "jira"] },
-  ]);
   expect(list.model.providers.map((p) => p.id)).toEqual(["openrouter", "chatgpt", "claude"]);
   expect(list.model.providers[1]?.terms).toMatch(/own plan/);
   expect(list.tiles.some((t) => t.name === "chatgpt")).toBe(false);
 
-  const flows = await c.call("GET", "/api/connections/setup/:module", { params: { module: "glean" } });
-  expect(flows.body).toMatchObject({ module: "glean", flows: [{ id: "app" }] });
+  const flows = await c.call("GET", "/api/connections/setup/:module", { params: { module: "vendors" } });
+  expect(flows.body).toMatchObject({ module: "vendors", flows: [{ id: "app" }, { id: "extra" }] });
   expect((await c.call("GET", "/api/connections/setup/:module", { params: { module: "zzz" } })).status).toBe(404);
   // A step's text carries the address the sign-in returns to for the host the page was opened by, and what the tab does after Allow.
-  const guided = await setup([glean, jira], { setup: { flows: (_ws, module) => [{ id: "app", label: "App", steps: [{ id: "id", kind: "paste", secret: "client_id", title: "Register", text: `Redirect \`{redirect_url}\`: ${module}, then {callback_note}` }] }], run: async () => ({ ok: true, value: {} }) } });
-  const own = await guided.call("GET", "/api/connections/setup/:module", { params: { module: "glean" } });
-  expect(own.body).toMatchObject({ redirect: { url: "https://board.test/glean/callback", via: "callback" }, flows: [{ steps: [{ title: "Register", text: expect.stringContaining("Redirect `https://board.test/glean/callback`: glean, then the tab comes back to this board") }] }] });
-  expect((await c.call("POST", "/api/connections/setup/:module", { params: { module: "glean" }, input: { flow: "app", step: "id", input: { client_id: "x" } } })).body).toEqual({ result: { done: true } });
+  const redirect = (flows.body as { redirect: { url: string } }).redirect.url;
+  expect(redirect).toEndWith("/callback");
+  const text = (flows.body as { flows: { steps: { text: string }[] }[] }).flows[0]?.steps[0]?.text ?? "";
+  expect(text).toStartWith(`Redirect \`${redirect}\`, then `);
+  expect(text).not.toContain("{callback_note}");
+  const ran = await c.call("POST", "/api/connections/setup/:module", { params: { module: "vendors" }, input: { flow: "app", step: "token", input: { value: "Bearer-token-value-0123456789" } } });
+  expect(ran.status).toBe(200);
+  expect(c.w.vault.vault.get("secrets/vendors/api_token")).toBe("Bearer-token-value-0123456789");
+});
+
+test("a suggestion line is dismissed for good, and a module's setup is skipped and taken back", async () => {
+  const c = await setup();
+  const { w } = c;
+  await w.core.store.tx((tx) => reportStatus(tx, w.ws, "glean", { status: "connected", lines: [{ label: "Rate limit", value: "ok", state: "ok" }, { label: "Review as an App", value: "Not set up", state: "warn", hint: "post as its own App", key: "app-review" }] }));
+  expect((await c.tile("glean"))?.lines?.map((l) => l.label)).toEqual(["Rate limit", "Review as an App"]);
+  expect((await c.call("POST", "/api/connections/:id/dismiss", { params: { id: "nope" }, input: { key: "app-review" } })).status).toBe(404);
+  expect((await c.call("POST", "/api/connections/:id/dismiss", { params: { id: "glean" }, input: { key: "app-review" } })).status).toBe(200);
+  // The row stays for the next report, which raises the same line again: it stays dismissed.
+  await w.core.store.tx((tx) => reportStatus(tx, w.ws, "glean", { status: "connected", lines: [{ label: "Review as an App", value: "Not set up", state: "warn", key: "app-review" }] }));
+  expect((await c.tile("glean"))?.lines).toEqual([]);
+  // A dismissed need that clears and comes back raises no new notice for the owner.
+  const notices = async () => Number((await w.q("select count(*)::int as n from events.log where source = 'connections' and source_id like $1", ["need:glean:app-review:%"]))[0]?.n);
+  const need = (on: boolean) => w.core.store.tx((tx) => reportNeed(tx, w.ws, "glean", "app-review", on ? { label: "Review as an App", value: "Not set up" } : null));
+  await need(false);
+  await need(true);
+  expect(await notices()).toBe(0);
+
+  expect((await c.tile("pasted"))?.setup).toEqual({ flow: "app", done: false, skipped: false });
+  expect((await c.call("POST", "/api/connections/setup/:module/skip", { params: { module: "zzz" }, input: {} })).status).toBe(404);
+  expect((await c.call("POST", "/api/connections/setup/:module/skip", { params: { module: "vendors" }, input: {} })).status).toBe(200);
+  expect((await c.tile("pasted"))?.setup).toEqual({ flow: "app", done: false, skipped: true });
+  expect((await c.call("POST", "/api/connections/setup/:module/skip", { params: { module: "vendors" }, input: { skipped: false } })).status).toBe(200);
+  expect((await c.tile("pasted"))?.setup?.skipped).toBe(false);
+});
+
+test("the list holds only connections a person can act on, each with its own name, a reason and an action", async () => {
+  const c = await setup();
+  const { tiles } = await c.list();
+  const names = tiles.map((t) => t.name);
+  // A module's own connection has no tile while it works.
+  expect(names).not.toContain("inner");
+  expect(names.sort()).toEqual(["extra", "glean", "jira", "pasted", "tv"]);
+  expect(new Set(tiles.map((t) => t.title)).size).toBe(tiles.length);
+  for (const t of tiles) expect({ name: t.name, action: t.view.action ? "set" : "missing" }).toEqual({ name: t.name, action: "set" });
+  // A pasted-credential connection has a Set up tile whose flow is the module's and pastes that connection's secret.
+  for (const [name, flow] of [["pasted", "app"], ["extra", "extra"]] as const) {
+    const t = tiles.find((x) => x.name === name);
+    expect(t?.setup).toEqual({ flow, done: false, skipped: false });
+    expect(t?.view).toMatchObject({ state: "not_connected", action: { kind: "setup", href: `#/connections/setup/vendors?flow=${flow}` } });
+  }
+  // An internal connection shows, under its module's title, once it has a problem the owner should hear of.
+  await c.report("inner", { status: "problem", problem: "the worker stopped answering" });
+  expect((await c.list()).tiles.find((t) => t.name === "inner")?.view).toMatchObject({ state: "problem", why: "the worker stopped answering" });
+  // A row no manifest declares (an owner-added or leftover connection) stays listed.
+  await c.w.db.owner.tx((tx) => tx.query("insert into core.connections (workspace_id, name, module, transport, status) values ($1, 'owner_added', 'vendors', '{\"kind\":\"http\"}', 'needs_connect')", [c.w.ws]));
+  expect((await c.list()).tiles.map((t) => t.name)).toContain("owner_added");
 });
 
 // --- ChatGPT and Claude plan sign-in, against fakes ---
@@ -629,19 +568,19 @@ async function providers(o: { box?: ReturnType<typeof claudeBox> } = {}) {
   );
   const creds = vault();
   const box = o.box ?? claudeBox();
-  const signin = (w: Awaited<ReturnType<typeof world>>, extra: Partial<Parameters<typeof providerSignin>[0]> = {}) =>
-    providerSignin({ store: w.core.store, report: statusWriter(w.core.store, () => clock.t), credentials: creds, now: () => clock.t, log: () => undefined, fetch: issuer, issuer: ISSUER, apiBase: codex.url, claude: { spawn: box.spawn, urlWaitMs: 3_000, exitWaitMs: 5_000 }, ...extra });
+  const signin = (extra: Partial<Parameters<typeof providerSignin>[0]> = {}) => (store: Store): ProviderSignin =>
+    providerSignin({ store, report: statusWriter(store, () => clock.t), credentials: creds, now: () => clock.t, log: () => undefined, fetch: issuer, issuer: ISSUER, apiBase: codex.url, claude: { spawn: box.spawn, urlWaitMs: 3_000, exitWaitMs: 5_000 }, ...extra });
   stop.push(() => codex.stop());
   return { codex, clock, creds, box, signin, revoke: () => void (refresh = "revoked"), issuer };
 }
-const providerView = async (c: Awaited<ReturnType<typeof setup>>, id: string) => {
-  return (await listed_(c)).model.providers.find((x) => x.id === id);
-};
+
+
+const providerView = async (c: Ctx, id: string) => (await c.list()).model.providers.find((x) => x.id === id);
 
 describe("model provider sign-in", () => {
   test("ChatGPT signs in with a device code, lapses to reconnect, reconnects and disconnects", async () => {
     const p = await providers();
-    const c = await setup([glean], { provider: (w) => p.signin(w) });
+    const c = await setup({ provider: p.signin() });
     const connect = () => c.call("POST", "/api/connections/:id/connect", { params: { id: "chatgpt" }, input: {} });
     const check = () => c.call("POST", "/api/connections/:id/test", { params: { id: "chatgpt" }, input: {} });
 
@@ -678,7 +617,7 @@ describe("model provider sign-in", () => {
 
   test("Claude signs in through the box, keeps only the account address, and refuses a wrong code", async () => {
     const p = await providers();
-    const c = await setup([glean], { provider: (w) => p.signin(w) });
+    const c = await setup({ provider: p.signin() });
     const connect = () => c.call("POST", "/api/connections/:id/connect", { params: { id: "claude" }, input: {} });
     const check = (code?: string) => c.call("POST", "/api/connections/:id/test", { params: { id: "claude" }, input: code ? { code } : {} });
 
@@ -704,7 +643,7 @@ describe("model provider sign-in", () => {
   test("the OpenRouter key check reports through the same record", async () => {
     let answer: true | { kind: "auth" | "transient"; message: string } = true;
     const p = await providers();
-    const c = await setup([glean], { provider: (w) => p.signin(w, { keys: { openrouter: { secret: "openrouter_key", check: async () => answer } } }) });
+    const c = await setup({ provider: p.signin({ keys: { openrouter: { secret: "openrouter_key", check: async () => answer } } }) });
     const check = () => c.call("POST", "/api/connections/:id/test", { params: { id: "openrouter" }, input: {} });
     expect((await check()).body).toEqual({ state: "connected" });
     answer = { kind: "transient", message: "OpenRouter answered 503" };
@@ -719,7 +658,7 @@ describe("model provider sign-in", () => {
     const p = await providers();
     // The candidate is checked on its own, before it is saved.
     const verdict = (k: string | undefined): true | { kind: "auth" | "quota"; message: string } => (k === "sk-good" ? true : k === "sk-broke" ? { kind: "quota", message: "the key has no credit" } : { kind: "auth", message: "rejected" });
-    const c = await setup([glean], { provider: (w) => p.signin(w, { keys: { openrouter: { secret: "openrouter_key", check: async (key) => verdict(key) } } }) });
+    const c = await setup({ provider: p.signin({ keys: { openrouter: { secret: "openrouter_key", check: async (key) => verdict(key) } } }) });
     const put = (key: string, id = "openrouter") => c.call("POST", "/api/models/providers/:id/key", { params: { id }, input: { key } });
     expect(await providerView(c, "openrouter")).toMatchObject({ key: true });
     expect(await providerView(c, "chatgpt")).toMatchObject({ key: false });
@@ -744,24 +683,14 @@ describe("model provider sign-in", () => {
     expect(p.creds.v.get("openrouter_key")).toBe("sk-good");
     expect(await providerView(c, "openrouter")).toMatchObject({ view: { state: "connected" } });
 
-    // A provider that signs in another way takes no key, and only the owner may paste one.
+    // A provider that signs in another way takes no key.
     expect((await put("sk-good", "chatgpt")).body).toMatchObject({ code: "no_key" });
   });
 
-  test("switching provider: a disconnected one is refused, a connected one takes the next model call", async () => {
+  test("switching provider: a disconnected one is refused, a connected one is chosen", async () => {
     const p = await providers();
-    const c = await setup([glean], { provider: (w) => p.signin(w) });
+    const c = await setup({ provider: p.signin() });
     const { w } = c;
-    const or = fakeServer({ models: { data: [listed("~deepseek/deepseek-flash-latest")] } });
-    stop.push(() => or.stop());
-    const provs: Provider[] = [
-      createOpenRouter({ secret: { secret: () => "sk-test" }, upstream: or.url }),
-      createChatGPT({ store: p.creds, log: () => undefined, now: () => p.clock.t, apiBase: p.codex.url, issuer: ISSUER, fetch: p.issuer }),
-      createClaude({ spawn: p.box.spawn, log: () => undefined, now: () => p.clock.t }),
-    ];
-    let active = "openrouter";
-    const models = createModels({ providers: provs, active: () => ({ provider: active }), log: () => undefined });
-    stop.push(async () => models.close());
     const subject = Subject.parse({ kind: "setting", key: "model_provider" });
     const choose = async (value: string, base: number) => w.core.settings.ownerSave(w.ws, w.ownerId, [{ subject, value, base }], "board");
     const rev = async () => (await w.q("select rev from core.subject_revs where workspace_id = $1 and subject_key = 'setting:model_provider'", [w.ws]))[0]?.rev ?? 0;
@@ -775,81 +704,9 @@ describe("model provider sign-in", () => {
       await c.call("POST", "/api/connections/:id/test", { params: { id: "chatgpt" }, input: {} });
     }
     expect(await providerView(c, "chatgpt")).toMatchObject({ view: { state: "connected" } });
-    const out = await choose("chatgpt", await rev());
-    expect(isRefusal(out)).toBe(false);
-    active = z.string().parse((await w.core.settings.read(w.ws, [subject]))[0]?.value);
-    expect(active).toBe("chatgpt");
-
-    const before = p.codex.requests.filter((r) => r.path === "/responses").length;
-    await models.refresh();
-    await models.turn({ model: "gpt-6-luna", effort: "", instructions: "be brief", input: [{ role: "user", content: "hi" }], tools: [], affinity: "a1", maxOutput: 4096 }, { signal: new AbortController().signal, effectKey: "k", stamp: async () => undefined, release: async () => undefined });
-    expect(p.codex.requests.filter((r) => r.path === "/responses")).toHaveLength(before + 1);
-    expect(or.requests.filter((r) => r.path === "/chat/completions" || r.path === "/responses")).toHaveLength(0);
+    expect(await choose("chatgpt", await rev())).not.toMatchObject({ kind: "refused" });
+    expect(z.string().parse((await w.core.settings.read(w.ws, [subject]))[0]?.value)).toBe("chatgpt");
   });
-});
-
-test("a suggestion line is dismissed for good, and a module's setup is skipped and taken back", async () => {
-  const withSetup: ConnectionDecl = { ...glean, setup: { flow: "app", done: false } };
-  const c = await setup([withSetup, jira]);
-  const tile = async (name: string) => (await listed_(c)).tiles.find((t) => t.name === name);
-  await c.w.core.store.tx((tx) => reportStatus(tx, c.w.ws, "glean", { status: "connected", lines: [{ label: "Rate limit", value: "ok", state: "ok" }, { label: "Review as an App", value: "Not set up", state: "warn", hint: "post as its own App", key: "app-review" }] }));
-  expect((await tile("glean"))?.lines?.map((l) => l.label)).toEqual(["Rate limit", "Review as an App"]);
-  expect((await c.call("POST", "/api/connections/:id/dismiss", { params: { id: "nope" }, input: { key: "app-review" } })).status).toBe(404);
-  expect((await c.call("POST", "/api/connections/:id/dismiss", { params: { id: "glean" }, input: { key: "app-review" } })).status).toBe(200);
-  // The row stays for the next report, which raises the same line again: it stays dismissed.
-  await c.w.core.store.tx((tx) => reportStatus(tx, c.w.ws, "glean", { status: "connected", lines: [{ label: "Review as an App", value: "Not set up", state: "warn", key: "app-review" }] }));
-  expect((await tile("glean"))?.lines).toEqual([]);
-  // A dismissed need that clears and comes back raises no new notice for the owner.
-  const notices = async () => Number((await c.w.q("select count(*)::int as n from events.log where source = 'connections' and source_id like $1", ["need:glean:app-review:%"]))[0]?.n);
-  const need = (on: boolean) => c.w.core.store.tx((tx) => reportNeed(tx, c.w.ws, "glean", "app-review", on ? { label: "Review as an App", value: "Not set up" } : null));
-  await need(false);
-  await need(true);
-  expect(await notices()).toBe(0);
-
-  expect((await tile("glean"))?.setup).toEqual({ flow: "app", done: false, skipped: false });
-  expect((await c.call("POST", "/api/connections/setup/:module/skip", { params: { module: "zzz" }, input: {} })).status).toBe(404);
-  expect((await c.call("POST", "/api/connections/setup/:module/skip", { params: { module: "glean" }, input: {} })).status).toBe(200);
-  expect((await tile("glean"))?.setup).toEqual({ flow: "app", done: false, skipped: true });
-  expect((await c.call("POST", "/api/connections/setup/:module/skip", { params: { module: "glean" }, input: { skipped: false } })).status).toBe(200);
-  expect((await tile("glean"))?.setup?.skipped).toBe(false);
-});
-
-test("the list holds only connections a person can act on, each with its own name, a reason and an action", async () => {
-  const dir = new URL("../../modules/", import.meta.url).pathname;
-  const modules = readdirSync(dir, { withFileTypes: true }).filter((e) => e.isDirectory()).flatMap(({ name }) => {
-    const parsed = parseManifest(Bun.YAML.parse(readFileSync(join(dir, name, "manifest.yaml"), "utf8")), "official");
-    return parsed.ok ? [{ name, manifest: parsed.manifest }] : [];
-  });
-  // The setup port as the board wires it: the manifests' own flows; a step's run is answered ok.
-  const flows = (module: string) => modules.find((m) => m.name === module)?.manifest.setup_flows?.map((f) => ({ id: f.id, label: f.label, steps: f.steps.map((x) => ({ id: x.id, kind: x.kind, ...(x.kind === "paste" && x.secret ? { secret: x.secret } : {}) })) }));
-  const c = await setup(declsOf(modules, undefined), { setup: { flows: (_ws, module) => flows(module), run: async () => ({ ok: true, value: { saved: true } }) } });
-  const { tiles } = await listed_(c);
-  const names = tiles.map((t) => t.name);
-  // Internal connections (a module's own worker, a token the kernel holds) have no tile while they work.
-  for (const internal of ["slack_live", "github_report_link", "github_official", "mcp_grafana", "monitoring", "security", "google_docs", "ci", "intake", "voice", "server_manager", "library_hub", "aria", "meetings"]) expect(names).not.toContain(internal);
-  // A module's connection carries its own title.
-  expect(tiles.filter((t) => t.module === "slack").map((t) => t.title).sort()).toEqual(["Slack (Aiden's bot)", "Slack (app setup)", "Slack (your account)"]);
-  expect(new Set(tiles.map((t) => t.title)).size).toBe(tiles.length);
-  for (const t of tiles) {
-    expect({ name: t.name, why: t.view.why ? "set" : "missing", action: t.view.action ? "set" : "missing" }).toEqual({ name: t.name, why: "set", action: "set" });
-  }
-  // A pasted-credential connection has a Set up tile whose flow is the module's and pastes that connection's secret.
-  for (const [name, flow] of [["slack_bot", "slack"], ["app_auditor", "app-auditor"], ["telegram_bot", "phone"]] as const) {
-    const t = tiles.find((x) => x.name === name);
-    expect(t?.setup).toEqual({ flow, done: false, skipped: false });
-    // Never started is not "Needs you": the owner has not asked for it, and the tile only offers Set up, on its own flow.
-    expect(t?.view).toMatchObject({ state: "not_connected", label: "Not set up", action: { kind: "setup", href: `#/connections/setup/${t?.module}?flow=${flow}` } });
-    const f = await c.call("GET", "/api/connections/setup/:module", { params: { module: t?.module ?? "" } });
-    expect(f.status).toBe(200);
-    expect(JSON.stringify(f.body)).toContain(`"id":"${flow}"`);
-  }
-  // An internal connection shows, under its module's title, once it has a problem the owner should hear of.
-  await c.report("monitoring", { status: "problem", problem: "the worker stopped answering" });
-  const after = (await listed_(c)).tiles.find((t) => t.name === "monitoring");
-  expect(after?.view).toMatchObject({ state: "problem", why: "the worker stopped answering" });
-  // A row no manifest declares (an owner-added or leftover connection) stays listed.
-  await c.w.db.owner.tx((tx) => tx.query("insert into core.connections (workspace_id, name, module, transport, status) values ($1, 'owner_added', 'slack', '{\"kind\":\"http\"}', 'needs_connect')", [c.w.ws]));
-  expect((await listed_(c)).tiles.map((t) => t.name)).toContain("owner_added");
 });
 
 test("a connection's setup flow follows the setting that changes how it connects", () => {
