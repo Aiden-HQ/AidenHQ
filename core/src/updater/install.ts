@@ -3,7 +3,8 @@
 // Host or Setup call, so the whole sequence is tested with fakes. No URL is printed that was not verified on its real route.
 import { type CoreManifest, type UpdaterState, runningOf, settled } from "./decide.ts";
 import { type Exposure } from "./compose.ts";
-import { chooseDefault, type HostFacts, type Switch } from "./exposure.ts";
+import type { Applied } from "./config.ts";
+import { chooseDefault, type HostFacts } from "./exposure.ts";
 import { Refused } from "./manifest.ts";
 import { Restart, SelfUpdated, repair, resume, runUpgrade, type Host } from "./run.ts";
 import { CommandFailed } from "./host.ts";
@@ -32,10 +33,13 @@ export type InstallDeps = {
   /** postgres.env, kernel.env, the master key and the secrets made before the database: each created once, never replaced. */
   seed(o: { firstRun: boolean }): Promise<void>;
   exposure: {
+    /** Undoes an interrupted settings apply (config.ts `recoverHost`). */
+    recover(): Promise<void>;
     read(): Exposure;
     facts(): Promise<HostFacts>;
     resolve(mode: string): Promise<Exposure>;
-    switch(previous: Exposure, next: Exposure): Promise<Switch>;
+    /** The settings push's own apply, with only the route changed. */
+    switch(previous: Exposure, next: Exposure): Promise<Applied>;
     /** Verifies the route of the exposure that is live; the URL is the only one safe to print. */
     verify(e: Exposure): Promise<{ ok: true; url: string; notes: string[] } | { ok: false; hop: string }>;
   };
@@ -203,6 +207,8 @@ async function installSteps(d: InstallDeps, f: InstallFlags, track: Track): Prom
   await d.setup.unit(true);
 
   track.enter(3);
+  // A settings apply the updater died in the middle of is undone first: its stored route never verified.
+  await d.exposure.recover();
   const current = d.exposure.read();
   // Unset (`auto`) picks the default only for an install that never finished; a rerun keeps the stored mode (a board someone put on
   // local never opens to the internet unasked). Only an explicit mode switches it.
