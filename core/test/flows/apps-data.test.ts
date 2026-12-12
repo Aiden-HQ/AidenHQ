@@ -622,6 +622,8 @@ test("source_export withholds the file when the grant was revoked before the wri
   await a.q("delete from core.grants where workspace_id = $1 and agent_id = $2 and connection = 'apps' and tool = 'source_export'", [a.ws, reader.agent]);
   const refused = await reader.invoke(reader.ref, { view: "src_test.messages", channels: ["C13"] });
   expect(refused).toMatchObject({ error: "failed", why: expect.stringContaining("no grant") });
+  // Refused before the launcher is asked to write, not written and then removed.
+  expect(a.boxes).toEqual([]);
   expect(a.files.size).toBe(0);
 }, 120_000);
 

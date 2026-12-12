@@ -91,11 +91,14 @@ test("a review is a comment, signed and pinned to the head commit read before re
   expect(await g.call("github_pr_review", { url: "acme/api#7", event: "comment", body: "One nit.", comments: [{ path: "a.ts", line: 3, body: "rename" }, { path: "b.ts", line: 9, end_line: 12, body: "extract this" }] })).toMatchObject({ kind: "ok" });
   const [review] = writes(g);
   expect(path(review!)).toBe("/repos/acme/api/pulls/7/reviews");
-  const sent = json(review) as { event: string; commit_id: string; body: string; comments: { path: string; line: number; side: string; body: string }[] };
+  const sent = json(review) as { event: string; commit_id: string; body: string; comments: Record<string, unknown>[] };
   expect([sent.event, sent.commit_id]).toEqual(["COMMENT", SHA]);
-  expect(sent.comments[0]).toEqual({ path: "a.ts", line: 3, side: "RIGHT", body: `rename\n\n${SIGNATURE}` });
-  // Every line comment carries the signature, not only the review body.
-  expect([sent.body, ...sent.comments.map((c) => c.body)]).toEqual([`One nit.\n\n${SIGNATURE}`, `rename\n\n${SIGNATURE}`, `extract this\n\n${SIGNATURE}`]);
+  // Every line comment carries the signature, not only the review body, and a range keeps its start.
+  expect(sent.body).toBe(`One nit.\n\n${SIGNATURE}`);
+  expect(sent.comments).toEqual([
+    { path: "a.ts", line: 3, side: "RIGHT", body: `rename\n\n${SIGNATURE}` },
+    { path: "b.ts", line: 12, side: "RIGHT", start_line: 9, start_side: "RIGHT", body: `extract this\n\n${SIGNATURE}` },
+  ]);
 }, 60_000);
 
 test("a review posts on a merged pull request (a backtest) and is refused on one closed unmerged; a merged PR's read gives its base", async () => {
