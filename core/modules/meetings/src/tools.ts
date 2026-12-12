@@ -433,7 +433,6 @@ async function editOccurrences(q: Query, s: Source, candidates: ScoredCandidate[
   const explicit = candidates.filter((c) => c.explicit_link);
   const sole = explicit.length === 1 ? explicit[0] : undefined;
   const explicitTitled = explicit.filter((c) => titled.has(c.event_id));
-  const firstEverSole = sole ?? (occurrence && ev.dateHint !== undefined && explicitTitled.length === 1 ? explicitTitled[0] : undefined);
   // A document this occurrence's note was already published from is not proof of ownership for a
   // later edit: a reused file's stale attachment must not overwrite a note that is already out.
   const everMatched = Boolean((await q("select 1 from sources o join decisions d on d.source_id = o.id where o.file_id = $1 and o.id <> $2 and d.status = 'matched' limit 1", [s.file_id, s.id])).rowCount);
@@ -449,6 +448,10 @@ async function editOccurrences(q: Query, s: Source, candidates: ScoredCandidate[
       return contained || (shared >= 2 && titleSimilarity(own, target) >= 0.5);
     });
   };
+  // With no link to choose its occurrence, the one candidate the transcript's title both dates and names is its own;
+  // two same-date occurrences leave it ambiguous.
+  const unattachedNamed = explicit.length === 0 && occurrence && ev.dateHint !== undefined ? candidates.filter((c) => titled.has(c.event_id) && named(c)) : [];
+  const firstEverSole = sole ?? (occurrence && ev.dateHint !== undefined && explicitTitled.length === 1 ? explicitTitled[0] : undefined) ?? (unattachedNamed.length === 1 ? unattachedNamed[0] : undefined);
   // A later offered occurrence needs at least two shared title words (or the same title) to veto an attachment:
   // one generic word ("Sync") inside a longer document title is not enough to claim the document for a later meeting.
   const namedLater = (c: ScoredCandidate) => {
