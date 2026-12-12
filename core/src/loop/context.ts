@@ -299,7 +299,7 @@ function sourcesOf(tools: ToolView[], guides: ReadonlyMap<string, string>): { co
 async function downOf(tx: Tx, ws: string, tools: ToolView[]): Promise<Down[]> {
   const names = [...new Set(tools.map((t) => t.connection))];
   if (!names.length) return [];
-  const { rows } = await tx.query("select name, status, last_ok_at, accounts from core.connections where workspace_id = $1 and name = any($2) and status <> 'disabled' order by name", [ws, names]);
+  const { rows } = await tx.query("select c.name, c.status, c.last_ok_at, l.accounts from core.connections c join core.connection_account_list l on l.workspace_id = c.workspace_id and l.name = c.name where c.workspace_id = $1 and c.name = any($2) and c.status <> 'disabled' order by c.name", [ws, names]);
   return rows.flatMap((r): Down[] => {
     const c = DownRow.parse(r);
     const since = c.last_ok_at?.toISOString() ?? null;
