@@ -107,7 +107,7 @@ jobs:
             ~/go/pkg/mod
           key: go-${{ runner.os }}-${{ hashFiles('core/modules/whatsapp/adapter/wa/go.sum', 'core/modules/whatsapp/adapter/wa/go.mod') }}
 
-  # core's flow tests (package.json's `test` roots) on real Postgres 18 (core/compose.dev.yaml, the one image pin). Every leg
+  # core's flow tests (package.json's `test` roots) on real Postgres 18 (core/compose.dev.yaml, the one image pin, started from its ghcr mirror by .github/ci/mirror.sh). Every leg
   # computes the same file list (select.ts core) and runs its share (`--shard=k/N`, balanced by the timings main cached before today:
   # .github/actions/timings, so every leg deals the same way), four files at a time, each on its own database cloned from the
   # migrated template (core/test/harness.ts). Postgres starts in the background, so it overlaps the install.
@@ -143,7 +143,7 @@ jobs:
       # Postgres pulls and starts in the background from the first second the tree exists, before the scope is known (a leg with
       # nothing to run ends at once and abandons it); the test step waits for it.
       - run: |
-          { if docker compose -f core/compose.dev.yaml up -d --wait; then s=0; else s=1; fi; echo $s > "$RUNNER_TEMP/pg.st"; mv "$RUNNER_TEMP/pg.st" "$RUNNER_TEMP/pg.done"; } > "$RUNNER_TEMP/pg.log" 2>&1 &
+          { if bash .github/ci/mirror.sh up; then s=0; else s=1; fi; echo $s > "$RUNNER_TEMP/pg.st"; mv "$RUNNER_TEMP/pg.st" "$RUNNER_TEMP/pg.done"; } > "$RUNNER_TEMP/pg.log" 2>&1 &
       - id: scope
         run: |
           BASE=$(bash .github/ci/base.sh); export BASE
@@ -307,7 +307,7 @@ jobs:
           case "$run" in yes) echo "run=1" >> "$GITHUB_OUTPUT" ;; no) echo "No change under the $TIER tier's paths." ;; *) exit 1 ;; esac
       - if: steps.tier.outputs.run
         run: |
-          { if docker compose -f core/compose.dev.yaml up -d --wait; then s=0; else s=1; fi; echo $s > "$RUNNER_TEMP/pg.st"; mv "$RUNNER_TEMP/pg.st" "$RUNNER_TEMP/pg.done"; } > "$RUNNER_TEMP/pg.log" 2>&1 &
+          { if bash .github/ci/mirror.sh up; then s=0; else s=1; fi; echo $s > "$RUNNER_TEMP/pg.st"; mv "$RUNNER_TEMP/pg.st" "$RUNNER_TEMP/pg.done"; } > "$RUNNER_TEMP/pg.log" 2>&1 &
       - id: bun
         if: steps.tier.outputs.run
         uses: ./.github/actions/bun

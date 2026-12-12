@@ -73,7 +73,9 @@ jobs:
       # tests otherwise wait on; a test that needs one before its pull ends shares that pull.
       - if: steps.tier.outputs.run
         run: |
-          { if docker compose -f core/compose.dev.yaml up -d --wait; then s=0; else s=1; fi; echo $s > "$RUNNER_TEMP/pg.st"; mv "$RUNNER_TEMP/pg.st" "$RUNNER_TEMP/pg.done"; } > "$RUNNER_TEMP/pg.log" 2>&1 &
+          # A kernel older than the mirror helper (a weekly rebuild's) starts Compose itself.
+          if [ -f .github/ci/mirror.sh ]; then up="bash .github/ci/mirror.sh up"; else up="docker compose -f core/compose.dev.yaml up -d --wait"; fi
+          { if $up; then s=0; else s=1; fi; echo $s > "$RUNNER_TEMP/pg.st"; mv "$RUNNER_TEMP/pg.st" "$RUNNER_TEMP/pg.done"; } > "$RUNNER_TEMP/pg.log" 2>&1 &
           for ref in $(grep -ohE '(FROM |--from=)[^ ]+@sha256:[0-9a-f]{64}' core/test/sandbox/fake/*Dockerfile | sed -E 's/^(FROM |--from=)//' | sort -u); do docker pull -q "$ref" > /dev/null 2>&1 & done
           # nft is on the runner image (no apt on the hot path: its index is the intermittent failure).
           command -v nft > /dev/null || { echo "::error::nft is not on this runner image any more: add it to the image's installed packages"; exit 1; }
