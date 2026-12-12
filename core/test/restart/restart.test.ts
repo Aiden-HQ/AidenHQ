@@ -85,7 +85,6 @@ test("reviewer call is bought once across a rerun", async () => {
 // restart re-files the same write and never tries a second channel for an uncertain first.
 async function noticeGate() {
   const x = await gate();
-  await x.db.owner.pool.query("insert into core.tools (workspace_id, connection, tool, access) values ($1, 't', 'send_b', 'write')", [x.ws]);
   await x.db.owner.pool.query(`insert into core.settings (workspace_id, key, value) values ($1, 'channels', '["t", "t2"]')`, [x.ws]);
   return x;
 }
@@ -98,7 +97,15 @@ test("a notice survives a kernel kill mid-delivery", async () => {
   g = await noticeGate();
   const x = g;
   const env = { NOTICES: "1", WS: x.ws };
-  const { second } = await killAt(x, "w:after-vendor:send", () => notice(x, "Prod is down."), env);
+  const release = await x.hold("w:after-vendor:send");
+  const first = await x.start(env);
+  await notice(x, "Prod is down.");
+  await x.marker("in:w:after-vendor:send");
+  await x.kill(first);
+  // The dead kernel's claim on the notice has run out: the next kernel takes it up.
+  await x.q("update core.notices set next_at = now()");
+  await release();
+  const second = await x.start(env);
   // With no status from the vendor, the try that may have sent is unknown, and the notice ends there.
   const n = await noticeIn(x, ["unknown", "delivered"]);
   expect([n.state, n.channel, await x.vendorCalls()]).toEqual(["unknown", "t", 1]);

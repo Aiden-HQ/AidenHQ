@@ -5,7 +5,7 @@ import { AgentId, TaskId, UserId, WorkspaceId, type Actor } from "../../src/kind
 import type { Store } from "../../src/store/index.ts";
 import { createTask, taskWaits, type W } from "../../src/work/index.ts";
 import { createWrites } from "../../src/writes/index.ts";
-import { withDb } from "../harness.ts";
+import { dropModuleRoles, withDb } from "../harness.ts";
 import { until } from "../until.ts";
 import { hold } from "./latch.ts";
 
@@ -99,6 +99,7 @@ export async function gate() {
       await latches.end();
       await engine.close();
       await db.drop();
+      await dropModuleRoles(db.url);
     },
   };
 }

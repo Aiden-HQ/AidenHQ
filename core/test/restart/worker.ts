@@ -1,3 +1,6 @@
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import pg from "pg";
 import { z } from "zod";
 import { pingParent } from "../../src/proc/index.ts";
@@ -50,7 +53,7 @@ const env = z
     SANDBOX_UPSTREAM: z.string().default(""),
     SANDBOX_MODEL: z.string().default(""),
     SANDBOX_BACKSTOP_MS: z.coerce.number().default(300),
-    // Set, the owner's notices run with two channels on connection `t` (modules t and t2, tools send and send_b).
+    // Set, the owner's notices run beside a module host with two channel modules: t (connection t, tool send) and t2 (tool send_b).
     NOTICES: z.enum(["", "1"]).default(""),
   })
   .parse(process.env);
@@ -230,9 +233,7 @@ const core = await startCore(env.DATABASE_URL, {
   retry: { attempts: 20, baseSeconds: 0 },
   limits: () => ({ dayUsd: 100, monthUsd: 1000 }),
   executor,
-  ...(env.NOTICES
-    ? { notices: { ws: WorkspaceId.parse(env.WS), leaseMs: 500, channels: [{ module: "t", connection: "t", tool: "send", silent: false }, { module: "t2", connection: "t", tool: "send_b", silent: false }] } }
-    : {}),
+  ...(env.NOTICES ? { modules: { ws: WorkspaceId.parse(env.WS), dirs: { official: new URL("../fixtures/modules/notices/", import.meta.url).pathname }, runDir: mkdtempSync(join(tmpdir(), "ahq-run-")), vault: fileVault(mkdtempSync(join(tmpdir(), "ahq-vault-"))) } } : {}),
   // The `judge` tool's reviewer pays for its own call through `billedCall`, then waits at a latch before its step ends;
   // the `vet` tool gets the real reviewer against OPENROUTER_URL, with the same latch after it settles.
   async review(r) {

@@ -96,18 +96,12 @@ type CoreDeps = {
   hostStartup?: boolean;
   // Off in a test world, whose cron ticks would race the ticks the test sends by hand: no module tick is posted by the scheduler.
   moduleTicks?: boolean;
-  // The reply A6/P4 posts on the task after the engine's last retry (the loop's, for a chat task).
-  failedReply?(tx: Tx, ref: AttemptRef): Promise<string | undefined>;
   // The install-wide spend limits and the per-task cap; absent, the settings rows, read in each reservation's
   // transaction. The provider's cost lookup for interrupted calls.
   limits?: LimitsOf;
   trueUp?: TrueUp;
   // The provider's record of a generation, to settle old calls nothing ever priced.
   generation?: GenerationLookup;
-  // Kernel-composed receipts allowed as system writes, such as the summon reaction.
-  systemTools?: readonly { connection?: string; tool: string }[];
-  // The owner's notice transports without the module host (tests); with it, every loaded module's declared `channel`.
-  notices?: { ws: WorkspaceId; channels: Channel[]; leaseMs?: number };
   // The source runner without the module host (tests): the loaded sources (their declarations are applied as schemas at
   // start) and the port that runs their ops. With the module host and no `sources`, every source a loaded module declares
   // runs on its worker. Absent both, no source runs.
@@ -363,7 +357,7 @@ export async function startCore(
   const body = cutover ? cutover.importBody(store, loopBody) : loopBody;
   // A hook the caller supplies wins; otherwise the loop's own one decides.
   const review = deps.review ?? loop?.review ?? escalate;
-  const failedReply = deps.failedReply ?? loop?.failedReply;
+  const failedReply = loop?.failedReply;
   // The `core` connection (settings changes) beside the module host's tools and the vendor executor.
   const hostTools = deps.tools ?? host?.tools;
   const push =
@@ -491,7 +485,7 @@ export async function startCore(
     // The sources' views may have changed: every app login reads exactly its declared sources' views again.
     await host?.apps.reconcile();
   }
-  const channels = (): Channel[] => host?.registry.channels() ?? deps.notices?.channels ?? [];
+  const channels = (): Channel[] => host?.registry.channels() ?? [];
   const runSources = srcCfg;
   let writes: Writes | undefined;
   // The attempt as an agent box's call acts for it (ADR 0024), set once the engine builds the attempt handler.
@@ -506,20 +500,19 @@ export async function startCore(
     const src = [...sourceList.values()].find((x) => x.connection === connection && x.summon);
     return src?.summon ? { src, react: src.summon.react } : undefined;
   };
-  // Kernel receipts: the caller's, each source's summon reaction and every channel's notice transport, typing and
+  // Kernel receipts: each source's summon reaction and every channel's notice transport, typing and
   // unpaired line.
   // The summon reactions are this start's (a module reload keeps them); the channels' are read at each write, so a
   // channel turned on live can send.
   const summonReactions = [...sourceList.values()].flatMap((x) => (x.summon ? reactions(x.summon).map((react) => reactTarget(x.connection, react)) : []));
   const same = (a: { connection: string; tool: string }) => (b: { connection?: string; tool: string }) => a.connection === b.connection && a.tool === b.tool;
   const isSummonReaction = (call: { connection: string; tool: string }) => summonReactions.some(same(call));
-  const startReceipts = [...(deps.systemTools ?? []), ...summonReactions];
   // A source keeps its summons only where each reaction is one of this start's kernel receipts (a new one joins at the next
   // start); one without a reaction needs no receipt.
-  const keepsSummon = (l: LoadedSource) => reactionAllowed(host, l) && reactions(l.summon!).every((react) => startReceipts.some(same(reactTarget(l.connection, react))));
+  const keepsSummon = (l: LoadedSource) => reactionAllowed(host, l) && reactions(l.summon!).every((react) => summonReactions.some(same(reactTarget(l.connection, react))));
   const kernelReceipt = (call: { connection: string; tool: string }) =>
     isSummonReaction(call) ? { kind: "refused" as const, code: "tool_refuses" as const, why: `${call.connection} ${call.tool} is the kernel's acknowledgement of a summons; an agent does not call it` } : undefined;
-  const systemTools = () => [...startReceipts, ...channelReceipts(channels())];
+  const systemTools = () => [...summonReactions, ...channelReceipts(channels())];
   const summonCheck: SourceCalls["summonCheck"] = runSources ? (...a) => runSources.calls.summonCheck(...a) : async () => {
     throw new Error("no source runs in this build");
   };
@@ -572,9 +565,8 @@ export async function startCore(
   if (!writes) throw new Error("runtime: the engine started without building its handlers");
   // Owner notices: the intake follows the log's `notice.owner` events and delivers each through a channel's system write.
   let notices: Notices | undefined;
-  const noticeWs = host?.registry.ws ?? deps.notices?.ws;
-  if (noticeWs) {
-    const ws = noticeWs;
+  if (host) {
+    const ws = host.registry.ws;
     const wr = writes;
     notices = createNotices({
       store,
@@ -586,13 +578,12 @@ export async function startCore(
         const down = new Set(rows.map((r) => String(r.name)));
         return channels().map((c) => ({ ...c, up: !down.has(c.connection) }));
       },
-      moduleOf: (connection) => host?.registry.connection(connection)?.module.name ?? channels().find((c) => c.connection === connection)?.module,
+      moduleOf: (connection) => host.registry.connection(connection)?.module.name,
       setting: (key) => view.get(ws, key),
       phoneDecides: (tx, call) => phoneDecides(tx, ws, call, settings.catalog(ws)),
       systemWrite: (w, call) => wr.systemWrite(w, call),
       systemResume: (w, call) => wr.systemResume(w, call),
       now: base.now,
-      ...(deps.notices?.leaseMs ? { leaseMs: deps.notices.leaseMs } : {}),
     });
   }
   const work: WorkDeps = { ...base, engine: started.engine };

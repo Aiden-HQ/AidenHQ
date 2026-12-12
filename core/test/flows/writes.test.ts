@@ -8,7 +8,9 @@ import { canonicalJson } from "@aidenhq/core-sdk";
 import { createHash } from "node:crypto";
 import { echoOf, type Decider, type Echo, type Executor, type ReviewHook, type ToolPorts, type ToolResult } from "../../src/writes/index.ts";
 import { PolicyRefused } from "../../src/policy/index.ts";
-import { world, type World } from "../fixture.ts";
+import { join } from "node:path";
+import { boardHost, world, type World } from "../fixture.ts";
+import { fixtures } from "../modhost-world.ts";
 import { until } from "../until.ts";
 
 let w: World;
@@ -33,7 +35,7 @@ async function setup(o: { access: "write" | "destructive"; signs?: string; revie
   let reviews = 0;
   const seen: Parameters<ReviewHook>[0][] = [];
   const review: ReviewHook = async (r) => (reviews++, seen.push(r), o.review ? o.review(r) : { decision: "approve", reason: "fine" });
-  w = await world({ executor: v.executor, review, systemTools: [{ tool: "summon.react" }], ...(o.tools ? { tools: o.tools } : {}) });
+  w = await world({ executor: v.executor, review, ...(o.tools ? { tools: o.tools } : {}) });
   const agent = await w.agent("mailer");
   await w.q("insert into core.tools (workspace_id, connection, tool, access, signs, sends) values ($1, 'chat', 'send', $2, $3, $4)", [w.ws, o.access, o.signs ?? null, o.readback ? JSON.stringify({ none: "reads back from its target", readback: true }) : null]);
   await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'chat', 'send')", [w.ws, agent]);
@@ -295,14 +297,16 @@ test("an owner write asked again sends at most once per asking: never again afte
 });
 
 test("a system write runs once and refuses tools off the allow-list", async () => {
-  const { v } = await setup({ access: "write" });
-  const react = { run: "summon:1", name: "eyes", connection: "chat", tool: "summon.react", args: { emoji: "eyes" } };
-  const before = v.calls.length;
-  expect(await w.core.writes.systemWrite(w.ws, react)).toMatchObject({ kind: "ok" });
-  expect(await w.core.writes.systemWrite(w.ws, react)).toMatchObject({ kind: "ok" });
-  expect(v.calls.length - before).toBe(1);
-  expect(await w.core.writes.systemWrite(w.ws, { ...react, name: "post", tool: "send" })).toMatchObject({ kind: "refused", code: "not_allowed" });
-  expect(v.calls.length - before).toBe(1);
+  // The allow-list is the kernel's receipts: here a loaded module's notice channel.
+  const v = vendor();
+  const tools: ToolPorts = { prepare: async (_ref, c) => ({ args: c.args }), read: async () => ({ kind: "refused", code: "not_wired", why: "no reads here" }) };
+  w = await world({ executor: v.executor, tools, modules: boardHost(join(fixtures, "channel")) });
+  const notice = { run: "notice:1", name: "send", connection: "ping", tool: "send_notice", args: { text: "hello" } };
+  expect(await w.core.writes.systemWrite(w.ws, notice)).toMatchObject({ kind: "ok" });
+  expect(await w.core.writes.systemWrite(w.ws, notice)).toMatchObject({ kind: "ok" });
+  expect(v.calls).toHaveLength(1);
+  expect(await w.core.writes.systemWrite(w.ws, { ...notice, name: "post", tool: "post" })).toMatchObject({ kind: "refused", code: "not_allowed" });
+  expect(v.calls).toHaveLength(1);
 });
 
 test("an owner write needs an owner session and records owner authority", async () => {
