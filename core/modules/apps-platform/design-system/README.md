@@ -29,7 +29,7 @@ dependency exactly at a version at least 7 days old, and check the browser conso
 `theme.css` imported after `shadcn.css`, in light and dark, checked for contrast. When the instance repo has
 `design/theme.css`, apps use that file. Don't edit the vendored files.
 
-**Updating:** copy the starter's `tokens.css` and `shadcn.css` again and note the version (the `design-system version:` line) in the PR. From 4.0.0 `warm`, `contrast` and `data` are presets, not part of `tokens.css`: an app that sets one of them also copies `presets.json` and `scripts/presets.mjs`, imports `presets/<name>.css` after `shadcn.css`, and sets the build's `cssTarget` as the starter's `vite.config.ts` does (the colours are `light-dark()`).
+**Updating:** copy the starter's `tokens.css` and `shadcn.css` again and note the version (the `design-system version:` line) in the PR. From 4.0.0 `warm`, `contrast` and `data` are presets, not part of `tokens.css`: an app that sets one of them also copies `presets.json`, `scripts/presets.mjs` and the `presets` plugin of the starter's `vite.config.ts` (it writes `src/styles/presets/<name>.css` whenever Vite starts), imports that sheet after `shadcn.css`, and takes the starter's `build.cssTarget` (the colours are `light-dark()`).
 Blocks and fixed components are app-owned copies, so an app made before a block existed doesn't have it: copy any
 missing or older file from the current starter's `src/components/blocks/` and `src/components/ui/` (e.g.
 `ui/sidebar.tsx`) when you need it.
