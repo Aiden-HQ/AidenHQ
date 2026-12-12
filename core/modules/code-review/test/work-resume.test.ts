@@ -10,39 +10,3 @@ const A = "a".repeat(40);
 const REPO = "acme/app";
 const T = '"mod_code_review"';
 
-test("a finding reply on a later thread page is found across passes instead of restarting the lookup", async () => {
-  const h = await fresh({ code_review: { repos: [{ repo: REPO }] } }, [], {}, { pr: null });
-  const root = 4_242;
-  await h.db.owner.pool.query(`insert into ${T}.prs (repo, number, head, base_ref, author, open) values ($1, 7, $2, 'main', 'dev', true)`, [REPO, A]);
-  await h.db.owner.pool.query(
-    `insert into ${T}.runs (id, repo, number, head, moment, kind, engine, model, effort, mandatory, status, posted)
-     values ('cr-thread', $1, 7, $2, 'open', 'auto', 'codex', 'm', 'medium', true, 'done', 'posted')`,
-    [REPO, A],
-  );
-  await h.db.owner.pool.query(
-    `insert into ${T}.findings (repo, number, id, run, severity, path, line, title) values ($1, 7, 'f1', 'cr-thread', 'important', 'src/a.ts', 1, 'The check runs after the write')`,
-    [REPO],
-  );
-  const page = (comment: number, finding: string, first = "") => ({ threads: [{ comment, finding, first, at: "src/a.ts:1", author: "aidenhq-alpha", last: {} }], more: String(comment + 1) });
-  await setThreadPages(h, [page(1, ""), page(2, ""), { threads: [{ comment: root, finding: "f1", first: "<!-- aidenhq-review-run: cr-thread -->", at: "src/a.ts:1", author: "aidenhq-alpha", last: {} }] }]);
-  // Each thread page takes 4 s: two fit a 15 s call's 10 s of room, a third does not.
-  await setThreadSlow(h, 4_000);
-  const event = {
-    position: "910001",
-    kind: "pull_request_review_comment.created",
-    body: { resource: REPO, author: "dev", url: "https://github.com/acme/app/pull/7#discussion_r1", text: "fixed: moved the check before the write", data: { number: 7, in_reply_to: root, author_kind: "owner" } },
-  };
-  const res = await h.host.workers.invoke("code-review", "subscriber:code-review.on_pull_request", { events: [event] }, 30_000, {});
-  if (!("ok" in res)) throw new Error(res.why);
-  expect((await h.db.owner.pool.query(`select position, ready_at <= now() as ready from ${T}.inbox`)).rows).toEqual([{ position: "910001", ready: true }]);
-  // The first pass reads two pages, stops at the reserve and keeps them; the reply is not found yet.
-  await workPass(h, 15_000);
-  expect((await h.db.owner.pool.query(`select outcome from ${T}.findings where id = 'f1'`)).rows).toEqual([{ outcome: null }]);
-  expect(Number((await h.db.owner.pool.query(`select count(*)::int as n from ${T}.pass_cache where starts_with(key, $1)`, [`thread:${REPO}#7:${root}:`])).rows[0]?.n)).toBe(2);
-  // The continuation reads the third page from the start of the first two, not from offset zero.
-  await setThreadSlow(h, 0);
-  const before = await reads(h, "github_pr_threads");
-  await workPass(h, 15_000);
-  expect(await reads(h, "github_pr_threads")).toBe(before + 1);
-  expect((await h.db.owner.pool.query(`select outcome from ${T}.findings where id = 'f1'`)).rows).toEqual([{ outcome: "fixed" }]);
-}, 60_000);

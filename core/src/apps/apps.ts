@@ -64,6 +64,8 @@ export type AppsHost = {
   boardOrigin?: () => string;
   /** How often a deploy waiting on its build looks at it (default 5 s). */
   watchMs?: number;
+  /** Tests: how long a restored generation gets to answer healthy again (default 30 s). */
+  restoredLookMs?: number;
   /** Tests: sees each write the kernel files for the platform in the background, to wait for it. */
   onFiling?: (filing: Promise<unknown>) => void;
 };
@@ -565,6 +567,7 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): { deployBranches(
     name,
     gen,
     liveness: !decl.health?.url,
+    ...(d.restoredLookMs === undefined ? {} : { restoredLookMs: d.restoredLookMs }),
     // The declaration as it stands when the gate runs: one changed while the generation proved itself is probed as it is now.
     probes: async () => {
       const [row] = await enabledApps({ name });

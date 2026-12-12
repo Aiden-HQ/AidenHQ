@@ -173,7 +173,7 @@ export async function makeRunWorld(o: { launcher?: boolean; thirdParty?: string[
     const ended = p.then(() => undefined, () => undefined).finally(() => filings.delete(ended));
     filings.add(ended);
   };
-  const w = await hostWorld({ review, livenessMs: 30_000, dirs: { official, local: join(RUN, "local"), ...(o.thirdParty ? { thirdParty: o.thirdParty } : {}) }, ...(o.launcher === false ? {} : { parts: { apps: appsPart }, apps: { port: fake.port, door: gateFor(fake.port, () => w.vault.vault), images, dataDir, toolsUrl: "http://gate:3130/apps/v1", watchMs: WATCH_MS, onFiling } }) });
+  const w = await hostWorld({ review, livenessMs: 30_000, dirs: { official, local: join(RUN, "local"), ...(o.thirdParty ? { thirdParty: o.thirdParty } : {}) }, ...(o.launcher === false ? {} : { parts: { apps: appsPart }, apps: { port: fake.port, door: gateFor(fake.port, () => w.vault.vault), images, dataDir, toolsUrl: "http://gate:3130/apps/v1", watchMs: WATCH_MS, restoredLookMs: 500, onFiling } }) });
   const refused = [...w.host.registry.refused.entries()];
   if (refused.length) throw new Error(`refused: ${JSON.stringify(refused)}`);
   w.vault.put("apps/dash/DASH_SALT", "salt-value");
