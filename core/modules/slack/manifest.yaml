@@ -1,6 +1,6 @@
 protocol: 2
 version: 1.0.0
-core: ^3.0.0
+core: ^3.1.0
 name: slack
 title: Slack
 description: Agents read Slack as you (search, read, drafts, reviewed sends) in every workspace you connect. With your own Slack app they can also reply in Slack, message you there and take tasks from channels.
@@ -366,15 +366,15 @@ connections:
     # Slack answers every call with 200: `"ok": true` is the only proof it acted, and only the documented refusals
     # below changed nothing (an `internal_error` may have posted). A reaction that is already there is the reaction done.
     delivered: '"ok"\s*:\s*true|"error"\s*:\s*"already_reacted"'
-    # The first group proves the bot can't reach the conversation at all: a routed post (`slack_live.post`) and a summoned reply then
-    # go from the owner's account.
+    # The first group proves the bot can't reach the conversation at all (`user_not_found`: a DM with someone outside its
+    # workspace): a routed post (`slack_live.post`) and a summoned reply then go from the owner's account.
     no_effect:
       - status: [200]
-        error: '^(?=[\s\S]*"ok"\s*:\s*false)[\s\S]*"error"\s*:\s*"(channel_not_found|not_in_channel|cannot_dm_bot|not_allowed_token_type)"'
+        error: '^(?=[\s\S]*"ok"\s*:\s*false)[\s\S]*"error"\s*:\s*"(channel_not_found|not_in_channel|cannot_dm_bot|not_allowed_token_type|user_not_found)"'
         doc: https://docs.slack.dev/reference/methods/chat.postMessage/#errors
         reach: true
       - status: [200]
-        error: '^(?=[\s\S]*"ok"\s*:\s*false)[\s\S]*"error"\s*:\s*"(is_archived|msg_too_long|no_text|invalid_blocks|restricted_action|invalid_auth|not_authed|account_inactive|token_revoked|token_expired|missing_scope|user_not_found)"'
+        error: '^(?=[\s\S]*"ok"\s*:\s*false)[\s\S]*"error"\s*:\s*"(is_archived|msg_too_long|no_text|invalid_blocks|restricted_action|invalid_auth|not_authed|account_inactive|token_revoked|token_expired|missing_scope)"'
         doc: https://docs.slack.dev/reference/methods/chat.postMessage/#errors
     tools:
       read: []

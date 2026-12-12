@@ -144,12 +144,12 @@ function classifyMcp(c: Connection, r: McpOutcome): Outcome {
       if (!ToolAnswer.safeParse(r.result).success) return { outcome: "unknown", why: "the vendor's answer is not a tool result" };
       if (!isMap(r.result) || r.result.isError !== true) return { outcome: "delivered", result: r.result };
       const text = mcpText(r.result);
-      return noEffect(c, { error: text }) ? failed(text) : { outcome: "unknown", why: `the vendor reported an error after receiving the write: ${text.slice(0, 500)}` };
+      return noEffect(c, { error: text }) ? failed(text, reach(c, { error: text })) : { outcome: "unknown", why: `the vendor reported an error after receiving the write: ${text.slice(0, 500)}` };
     }
     case "rpc_error":
-      return r.code === -32602 || r.code === -32601 || noEffect(c, { error: r.message }) ? failed(`the vendor refused the write (${r.code}): ${r.message}`) : { outcome: "unknown", why: `the vendor answered ${r.code}: ${r.message}` };
+      return r.code === -32602 || r.code === -32601 || noEffect(c, { error: r.message }) ? failed(`the vendor refused the write (${r.code}): ${r.message}`, reach(c, { error: r.message })) : { outcome: "unknown", why: `the vendor answered ${r.code}: ${r.message}` };
     case "http":
-      return definiteRefusal(r.status) || noEffect(c, { status: r.status, error: r.body }) ? failed(`the vendor refused the write: ${r.status}`) : { outcome: "unknown", why: `the vendor answered ${r.status}` };
+      return definiteRefusal(r.status) || noEffect(c, { status: r.status, error: r.body }) ? failed(`the vendor refused the write: ${r.status}`, reach(c, { status: r.status, error: r.body })) : { outcome: "unknown", why: `the vendor answered ${r.status}` };
     case "too_big":
       return { outcome: "unknown", why: `the vendor's answer ran past ${r.bytes} bytes before it could be read` };
     case "session_ended":
@@ -396,12 +396,15 @@ export function createExecutor(d: Deps): Executor {
       // An outage reads as the vendor's sentence; only a missing sign-in sends the owner to reconnect.
       const missing = `${r.connection} has no credential for account ${r.account ?? "default"}: connect it in Settings → Connections`;
       if (auth.kind === "path_token") {
+        // Only a lookup that answered with no credential proves its absence; a store that failed proves nothing.
+        let answered = true;
         try {
           token = (await d.creds.get(r.connection, r.account ?? undefined))?.value;
         } catch (err) {
           if (err instanceof SignInUnavailable) return failed(err.message);
+          answered = false;
         }
-        if (!token) return failed(missing, true);
+        if (!token) return failed(missing, answered);
       } else {
         const cred = await credentialFor(d.credentials, { connection: r.connection, account: r.account ?? "default" });
         if ("outage" in cred) return failed(cred.outage);

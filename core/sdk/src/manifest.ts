@@ -23,7 +23,7 @@ const moduleName = z.string().regex(MODULE_NAME, "a module name is lowercase let
  * The module API this SDK provides (SemVer, `core/sdk/package.json`'s version): the manifest schema, `HostApi`, the
  * helpers and the zod major the SDK re-exports. A manifest's `core:` range must cover it.
  */
-export const MODULE_API = "3.0.0";
+export const MODULE_API = "3.1.0";
 /** The header a manifest the kernel writes for a new module starts with: `core` stays at the base API a new module uses, so any kernel of this major can load it. */
 export const MANIFEST_HEADER = { protocol: 2, version: "1.0.0", core: "^3.0.0" } as const;
 // semver.org's grammar.
@@ -1114,12 +1114,15 @@ export const Manifest = z.strictObject({
       }
       if (!send.route) continue;
       if (!c.tools.destructive.includes(t)) fail(["connections", cn, "sends", t, "route"], `a routed send is destructive: list ${t} under tools.destructive`);
+      // Each leg is reviewed by its own rule: a rule on the routed tool would be one nothing enforces.
+      if (Object.hasOwn(c.tools.review ?? {}, t)) fail(["connections", cn, "tools", "review", t], `${t} is routed: declare its review on each leg, not on it`);
       for (const leg of ["first", "then"] as const) {
         const ref = toolRef(m, send.route[leg]);
         const legSend = ref?.connection?.sends[ref.tool];
         if (!ref || send.route[leg].startsWith(`${cn}.`)) fail(["connections", cn, "sends", t, "route", leg], `${send.route[leg]} must name a tool of another connection of this module: <connection>.<tool>`);
         else if (!ref.connection?.tools.destructive.includes(ref.tool)) fail(["connections", cn, "sends", t, "route", leg], `${send.route[leg]} is not a destructive tool of a connection of this module`);
         else if (legSend?.signs !== send.signs) fail(["connections", cn, "sends", t, "route", leg], `${send.route[leg]} must sign ${send.signs ?? "the same field"}, as the routed send does`);
+        else if (legSend?.route) fail(["connections", cn, "sends", t, "route", leg], `${send.route[leg]} is routed itself: a leg is a send of its own`);
       }
     }
   }

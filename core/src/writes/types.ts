@@ -27,7 +27,8 @@ export type ToolResult = { kind: "ok"; result: unknown } | { kind: "refused"; co
 // calling task never waits on the owner.
 // `resume`: the self-task holding a detached decision sends that write after the owner approved it.
 // `epoch`: the box generation a call came from; a write made again in a later epoch of the same work item is the same operation.
-export type ToolStep = (name: string, call: (ToolCall & { detachDecision?: boolean; epoch?: string }) | { resume: WriteId }) => Promise<ToolResult>;
+// `reuse` (with `epoch`): only the write an earlier epoch of the item made for this call answers; with none, `not_recorded` and nothing is recorded.
+export type ToolStep = (name: string, call: (ToolCall & { detachDecision?: boolean; epoch?: string; reuse?: true }) | { resume: WriteId }) => Promise<ToolResult>;
 export type WaitOn = { kind: "decision"; run: string; wait: string; decision: string } | { kind: "delivery"; run: string; wait: string; write: WriteId };
 // A wait a self-task holds for a write made on another task: no run waits on it.
 type DetachedWait = { kind: "decision"; wait: string; decision: string; write: WriteId };

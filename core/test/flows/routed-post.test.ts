@@ -128,6 +128,21 @@ test("the routed tool is offered while either leg's connection can post, and not
   await status("needs_connect", "needs_connect");
   lw.replyAs(ada, { events: answer("two") });
   await lw.settled(await lw.task(ada));
-  expect([offered.includes("routed__post"), (lw.served(ada).at(-1) ?? []).includes("routed__post")]).toEqual([true, false]);
+  const neither = lw.served(ada).at(-1) ?? [];
+  // The owner's off switch on the first leg refuses it, and a refusal never reaches the second: nothing could post.
+  await status("disabled", "connected");
+  lw.replyAs(ada, { events: answer("three") });
+  await lw.settled(await lw.task(ada));
+  expect([offered, neither, lw.served(ada).at(-1) ?? []].map((names) => names.includes("routed__post"))).toEqual([true, false, false]);
   await lw.q("update core.connections set status = 'connected' where workspace_id = $1 and name in ('bot', 'owner')", [lw.ws]);
+});
+
+test("a grant of the second leg itself never sends: it goes only where the first could not", async () => {
+  const { lw, ada } = await setup({ bot: "ok" });
+  await lw.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'owner', 'post') on conflict do nothing", [lw.ws, ada]);
+  lw.replyAs(ada, { events: calls(fnCall("o1", "owner__post", JSON.stringify({ channel: "C0123ABCD", text: "Shipped." }))) }, { events: answer("Tried.") });
+  await lw.settled(await lw.task(ada));
+  expect(await writes(lw)).toEqual([]);
+  expect(lw.calls(ada).find((c) => c.name === "owner__post")?.text).toContain("not_granted");
+  await lw.q("delete from core.grants where agent_id = $1 and connection = 'owner'", [ada]);
 });

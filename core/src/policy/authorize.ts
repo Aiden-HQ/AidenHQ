@@ -53,6 +53,10 @@ export async function authorize(tx: Tx, ref: AttemptRef, call: BoundCall, limits
   // no grant of the leg, and a call that names a tool its route does not name is refused.
   const routed = call.via === undefined ? undefined : await routeFacts(tx, ref.ws, r.agent_id, call.via, call);
   if (routed && "kind" in routed) return routed;
+  // A route's second leg (another identity, such as the owner's own account) goes only where its first could not: never on a grant of its own.
+  if (!routed && (await tx.query("select 1 from core.tools where workspace_id = $1 and sends->'route'->>'then' = $2 limit 1", [ref.ws, `${call.connection}.${call.tool}`])).rowCount) {
+    return { kind: "refused", code: "not_granted", why: `${call.connection}.${call.tool} is sent only as a routed send's second leg` };
+  }
   // A recipe's work is held to its scope: a tool it does not name counts as ungranted, whatever the agent holds.
   const scope = await scopeOf(tx, ref.ws, r.work_item);
   const inScope = scope === null || scope.includes(call.via ?? `${call.connection}.${call.tool}`);

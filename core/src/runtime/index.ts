@@ -541,7 +541,7 @@ export async function startCore(
         model: (a: Parameters<typeof modelStep>[1]) => modelStep(store, a, { limits, ...(deps.trueUp ? { trueUp: deps.trueUp } : {}) }),
         tool: (a: Parameters<typeof w.toolStep>[0]) => w.toolStep(a),
         replyTo: (tx: Tx, ws: WorkspaceId, task: TaskId, agent: AgentId, attempt?: string) => summonReplyTo(tx, ws, task, agent, summonOf, attempt),
-        accountOf: async (c: string) => (host?.credentials.signsIn(c) ? (await host.credentials.accounts(c)).find((a) => a.isDefault)?.account : undefined),
+        accountOf: async (c: string) => (host?.credentials.signsIn(c) ? ((await host.credentials.accounts(c)).find((a) => a.isDefault)?.account ?? null) : undefined),
       };
       const attempt = attemptHandler(attemptDeps, body);
       forBox = boxAttempt(attemptDeps);

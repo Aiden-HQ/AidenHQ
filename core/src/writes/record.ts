@@ -381,7 +381,7 @@ export function createWrites(d: WriteDeps) {
   // made again in a later generation of the box, is the write already recorded, so a lost reply and a recovery never send it twice.
   // An earlier write still settling, delivered or unknown answers as it stands (unknown is parked, never sent again); one that failed,
   // was refused or cancelled sent nothing, so the call is a new write. The first of a call's retries (the same step key) is itself.
-  async function recordOp(tx: Tx, ws: WorkspaceId, owner: Owner, key: string, r: Request, rules: Rules, op?: { item: string; epoch: string; call: string }): Promise<{ kind: "write"; id: WriteId } | Refusal> {
+  async function recordOp(tx: Tx, ws: WorkspaceId, owner: Owner, key: string, r: Request, rules: Rules, op?: { item: string; epoch: string; call: string; reuse?: true }): Promise<{ kind: "write"; id: WriteId } | Refusal> {
     if (!op) return record(tx, ws, owner, key, r, rules);
     // The item's execution generation (a recovered execution keeps the item and advances it) joins the box's own generation: either moving is a new epoch.
     const gen = z.coerce.number().parse((await tx.query("select exec_gen from core.work_items where workspace_id = $1 and id = $2", [ws, op.item])).rows[0]?.exec_gen ?? 0);
@@ -412,6 +412,7 @@ export function createWrites(d: WriteDeps) {
     if (match && match.digest !== r.digest) return refuse("conflict", "this call was already made, under a different prepared request");
     // A send an earlier generation began may still be running: neither sent again nor settled from here; the caller asks again later.
     if (match?.state === "sending") return refuse("in_flight", "this write is being sent right now");
+    if (!match && op.reuse) return refuse("not_recorded", "no earlier epoch of this work made this call");
     const out: { kind: "write"; id: WriteId } | Refusal = match ? { kind: "write", id: WriteId.parse(match.write_id) } : await record(tx, ws, owner, key, r, rules);
     if (out.kind === "write") await tx.query("insert into core.write_ops (workspace_id, item, epoch, digest, ordinal, step_key, prepared, write_id) values ($1, $2, $3, $4, $5, $6, $7, $8)", [ws, op.item, op.epoch, op.call, n, key, r.digest, out.id]);
     return out;
@@ -497,7 +498,7 @@ export function createWrites(d: WriteDeps) {
     const key = (name: string) => effectKey(a.item, name);
 
     // Authorizes the call, then runs a read through the read port or records a write's intent.
-    const first = (name: string, call: ToolCall & { epoch?: string }) =>
+    const first = (name: string, call: ToolCall & { epoch?: string; reuse?: true }) =>
       a.step(name, async (): Promise<First> => {
         const v = await store.tx(async (tx) => (await lockTask(tx, ref.ws, ref.task), d.authorize(tx, ref, call)));
         if (v.kind === "refused") return v;
@@ -516,7 +517,7 @@ export function createWrites(d: WriteDeps) {
           if (now.kind === "refused") return now;
           if (!sameRules(now, v)) return changed();
           const route: Route = d.route && now.access !== "read" ? await d.route(tx, ref.ws, now.access) : v.review === "destructive" ? "review" : "run";
-          const out = await recordOp(tx, ref.ws, { kind: "attempt", ref, authority: now.authority }, key(name), r, v, call.epoch === undefined ? undefined : { item: a.item, epoch: call.epoch, call: createHash("sha256").update(canonicalJson({ connection: call.connection, tool: call.tool, args: call.args })).digest("hex") });
+          const out = await recordOp(tx, ref.ws, { kind: "attempt", ref, authority: now.authority }, key(name), r, v, call.epoch === undefined ? undefined : { item: a.item, epoch: call.epoch, call: createHash("sha256").update(canonicalJson({ connection: call.connection, tool: call.tool, args: call.args })).digest("hex"), ...(call.reuse ? { reuse: true as const } : {}) });
           return out.kind === "write" ? { ...out, route } : out;
         });
         return rec.kind === "write" ? { ...rec, review: v.review, rule: v.rule, access: v.access, signs: v.signs, ...(v.via ? { via: v.via } : {}) } : rec;

@@ -85,6 +85,9 @@ describe("manifest", () => {
     expect(errorsOf(routed({ first: "app.post", then: "nowhere.post" })).join("\n")).toContain("is not a destructive tool");
     expect(errorsOf(routed({ first: "app.post", then: "owner.post" }, { tools: { read: [], write: ["post"], destructive: [] } })).join("\n")).toContain("list post under tools.destructive");
     expect(errorsOf(base({ connections: { demo: conn({ tools: { read: [], write: [], destructive: ["post"] }, sends: { post: { none: "it is only a test send", route: { first: "app.post", then: "owner.post" } } } }), app: leg(), owner: leg() } })).join("\n")).toContain("a routed send signs its text");
+    expect(errorsOf(routed({ first: "app.post", then: "owner.post" }, { tools: { read: [], write: [], destructive: ["post"], review: { post: "owner" } } })).join("\n")).toContain("declare its review on each leg");
+    const nested = base({ connections: { demo: conn({ tools: { read: [], write: [], destructive: ["post"] }, sends: { post: { signs: "text", route: { first: "app.post", then: "owner.post" } } } }), app: conn({ tools: { read: [], write: [], destructive: ["post"] }, sends: { post: { signs: "text", route: { first: "x.post", then: "owner.post" } } } }), owner: leg(), x: leg() } });
+    expect(errorsOf(nested).join("\n")).toContain("is routed itself");
   });
   test("a no-effect rejection names a status or an error, with the vendor's doc", () => {
     expect(errorsOf(base({ connections: { demo: conn({ no_effect: [{ status: [400], error: "^chat not found", doc: "https://vendor.test/errors" }] }) } }))).toEqual([]);

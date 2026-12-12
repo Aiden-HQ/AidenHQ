@@ -351,13 +351,17 @@ export async function contextStep(a: AttemptCtx, store: Store, d: ContextDeps): 
 const offlineNow = async (tx: Tx, ws: string): Promise<Set<string>> =>
   new Set((await tx.query("select name from core.connections where workspace_id = $1 and status in ('needs_connect', 'disabled')", [ws])).rows.map((x) => z.string().parse(x.name)));
 
-/** The routed tools (`sends.route`) every leg of which sits on such a connection: whatever their own connection is, their calls can only fail. */
+/**
+ * The routed tools (`sends.route`) whose calls can only fail, whatever their own connection is: every leg is on such a connection,
+ * or the first leg's is disabled (the owner's off switch refuses it, and a refusal never hands the words to the second).
+ */
 const routesDown = async (tx: Tx, ws: string, offline: Set<string>): Promise<Set<string>> => {
   const { rows } = await tx.query("select connection, tool, sends->'route' as r from core.tools where workspace_id = $1 and sends ? 'route'", [ws]);
+  const disabled = new Set((await tx.query("select name from core.connections where workspace_id = $1 and status = 'disabled'", [ws])).rows.map((x) => z.string().parse(x.name)));
   const leg = (ref: string) => ref.slice(0, ref.indexOf("."));
   return new Set(rows.flatMap((x) => {
     const r = z.object({ first: z.string(), then: z.string() }).parse(x.r);
-    return offline.has(leg(r.first)) && offline.has(leg(r.then)) ? [`${z.string().parse(x.connection)}.${z.string().parse(x.tool)}`] : [];
+    return disabled.has(leg(r.first)) || (offline.has(leg(r.first)) && offline.has(leg(r.then))) ? [`${z.string().parse(x.connection)}.${z.string().parse(x.tool)}`] : [];
   }));
 };
 

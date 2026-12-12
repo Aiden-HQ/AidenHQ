@@ -110,8 +110,9 @@ type AttemptDeps = WorkDeps & {
   tool(a: ToolAttempt): ToolStep;
   // Where a summoned task answers (the sources' claim and reply tool), read in the caller's transaction.
   replyTo?(tx: Tx, ws: WorkspaceId, task: TaskId, agent: AgentId, attempt?: string): Promise<ReplyTarget | undefined>;
-  // The account a write on the connection goes as now (its default sign-in): a routed send's second leg is pinned to it before either leg.
-  accountOf?(connection: string): Promise<string | undefined>;
+  // The account a write on the connection goes as now (its default sign-in; null when it signs in and has none, undefined when it
+  // signs nobody in): a routed send's second leg is pinned to it before either leg.
+  accountOf?(connection: string): Promise<string | null | undefined>;
 };
 /** The conversation a summoned task answers in, and the source's tool that posts there. */
 // `chat`: the task is the owner's chat with the agent, answered from the owner's own account (an entry-less summons); it names
@@ -457,12 +458,22 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
     const given: Record<string, unknown> = call.args !== null && typeof call.args === "object" && !Array.isArray(call.args) ? { ...call.args } : {};
     const { account: named, ...args } = given;
     const then = legOf(route.then);
-    // The second leg's account is fixed now, before either leg is reviewed: the one the call names, else the connection's default.
-    const account = z.string().nullable().parse(await ctx.step(`${name}:account`, async () => (typeof named === "string" ? named : ((await deps.accountOf?.(then.connection)) ?? null))));
-    const leg = (step: string, at: { connection: string; tool: string }, bind?: string) =>
-      raw(step, { ...at, args, via: `${call.connection}.${call.tool}`, ...(bind ? { account: bind } : {}), ...(call.detachDecision ? { detachDecision: true } : {}), ...(call.epoch ? { epoch: call.epoch } : {}) });
+    // The second leg's account is fixed now, before either leg is reviewed: the one the call names, else the connection's default
+    // (`none` when it signs in with no account: that leg then sends nothing, whatever is connected later; `free` when it signs nobody in).
+    const pinned = z.string().parse(await ctx.step(`${name}:account`, async () => (typeof named === "string" ? `=${named}` : await deps.accountOf?.(then.connection).then((a) => (a === null ? "none" : a === undefined ? "free" : `=${a}`)) ?? "free")));
+    const leg = (step: string, at: { connection: string; tool: string }, o: { bind?: string; reuse?: true } = {}) =>
+      raw(step, { ...at, args, via: `${call.connection}.${call.tool}`, ...(o.bind ? { account: o.bind } : {}), ...(o.reuse ? { reuse: true } : {}), ...(call.detachDecision ? { detachDecision: true } : {}), ...(call.epoch ? { epoch: call.epoch } : {}) });
+    const second = (step: string, reuse?: true) =>
+      pinned === "none" ? Promise.resolve<ToolResult>({ kind: "refused", code: "no_account", why: `${then.connection} had no account to send as when this call was made` }) : leg(step, then, { ...(pinned.startsWith("=") ? { bind: pinned.slice(1) } : {}), ...(reuse ? { reuse } : {}) });
+    // A box that lost a call's answer makes it again in a later epoch: the second leg an earlier epoch already sent answers, so the
+    // first never posts the same words again.
+    if (call.epoch) {
+      const again = await second(`${name}:recovered`, true);
+      // Only an earlier write answers: a refusal before one was found (none recorded, the leg not usable now) leaves the call to run.
+      if (again.kind !== "refused" || ["awaiting_owner", "in_flight", "delivery_unknown", "conflict", "rejected"].includes(again.code)) return again;
+    }
     const sent = await leg(name, legOf(route.first));
-    return unreached(sent) ? leg(`${name}:owner`, then, account ?? undefined) : sent;
+    return unreached(sent) ? second(`${name}:owner`) : sent;
   };
   const a: AttemptCtx = {
     ws: i.ws,
