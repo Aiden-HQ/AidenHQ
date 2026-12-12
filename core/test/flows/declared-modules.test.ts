@@ -59,7 +59,7 @@ test("aiden and the researcher load with handbook, skills, prompts and grants", 
   expect(String(aiden?.handbook)).toContain(readFileSync(join(MODULES, "chief-of-staff/agents/chief-of-staff/AGENTS.md"), "utf8").trim().slice(0, 200));
   expect(aiden?.skills).toContain("chief-of-staff.daily-brief");
   expect(h.host.skills().get("chief-of-staff.daily-brief")?.summary).toContain("daily brief");
-  // The legacy built-in connections are core tools now: no grant names them.
+  // The built-in connections are core tools now: no grant names them.
   const aidenGrants = await grantsOf("chief-of-staff");
   expect(aidenGrants).toContain("google_workspace.calendar_list_events");
   expect(aidenGrants.some((t) => /^(paperclip_tasks|owner_channel|fleet_steward)\./.test(t))).toBe(false);

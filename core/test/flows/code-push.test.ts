@@ -88,7 +88,7 @@ test("publish rules refuse what legacy refuses", async () => {
   expect(await tip(r, "agent/9999/topic")).toBeNull();
   expect(await tip(r, "main")).toBe(r.base);
   expect(await pushed(r.x)).toHaveLength(0);
-  // The ported table cases (legacy plan.test.ts), the push rows.
+  // The table cases, the push rows.
   const s = { agentsOrgs: ["acme-agents", "local"], productRepo: "acme/aidenhq", instanceRepo: "local/aidenhq-instance", requester: { platform: false }, namespace: "7" };
   const b = (branch: string, extra: object = {}, repo = s.productRepo) => ({ repo, branch, defaultBranch: "main", files: ["src/a.ts"], ...extra });
   const rules = (x: ReturnType<typeof b>, st = s) => publishParts(x, st).map((q) => [q.tier, q.rule]);

@@ -9,7 +9,7 @@ connections:
     transport: { kind: worker }
     # Transcribe only turns the audio it is given into text, on this server: the Telegram bot's source may call it.
     compute: true
-    # A cold model load plus a long note can take minutes, as the legacy client allowed.
+    # A cold model load plus a long note can take minutes.
     timeout_s: 180
     tools: { read: [transcribe] }
 # Whisper (whisper-asr-webservice on faster-whisper), built from core/modules/voice/whisper on patched bases by the

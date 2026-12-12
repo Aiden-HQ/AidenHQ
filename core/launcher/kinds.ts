@@ -29,8 +29,8 @@ export const secretsDir = (state: string, id: string, gen: number) => join(runDi
 // An app's own network and volume, named from its run id so every generation shares them (appnet.ts makes the network).
 export const appNetwork = (id: string) => `aidenhq-${id}`;
 export const appVolume = (id: string) => `aidenhq-${id}-data`;
-// A compose volume: a named one is `<run id>_<name>`, the name legacy compose gave it (project `app-<name>`), so an app keeps
-// the data legacy left; an anonymous one (the file's, or a VOLUME of the image's) is the service's own at that path, kept
+// A compose volume: a named one is `<run id>_<name>`, the name compose gave it (project `app-<name>`), so an app keeps
+// the data already there; an anonymous one (the file's, or a VOLUME of the image's) is the service's own at that path, kept
 // across generations as compose kept it (the main service's under no name, so naming it changes nothing). No run id holds `_`.
 export const composeVolume = (id: string, service: string, v: AppVolume) =>
   v.name !== undefined ? `${id}_${v.name}` : `aidenhq-anon-${id}_${createHash("sha256").update(`${service}\0${v.target}`).digest("hex").slice(0, 16)}`;
@@ -63,7 +63,7 @@ export const sessionSecrets = (token: string): Record<string, string> => ({ AIDE
 const bind = (source: string, target: string, readOnly = false): Bind => ({ source, target, readOnly });
 const named = (name: string, target: string, readOnly = false): NamedVolume => ({ name, target, readOnly });
 
-/** The box for one run, ported from legacy dockerRunArgs, jobMounts, checkMounts and claudeBoxArgs. */
+/** The box for one run. */
 export function launchInputs(id: string, gen: number, spec: LaunchSpec, c: Ctx): LaunchInputs {
   const out = outDir(c.state, id, gen), inn = inDir(c.state, id), resolv = bind(join(c.state, "resolv.conf"), "/etc/resolv.conf", true);
   // Every box: `--init`, the run's labels, no new privileges.
@@ -79,7 +79,7 @@ export function launchInputs(id: string, gen: number, spec: LaunchSpec, c: Ctx):
     const shared = !spec.ownCache;
     // A session on the owner's Claude plan gets the claude box's login folder, read-write: the unmodified CLI refreshes the
     // login by replacing the file in place (rotating its refresh token), which a read-only or single-file mount would break,
-    // signing the claude box out (legacy claudeLoginMount). Only such a session or agent run; never before a sign-in (Docker would
+    // signing the claude box out. Only such a session or agent run; never before a sign-in (Docker would
     // make the folder as root). [R:core.box-no-credentials]
     const plan = spec.sessionJson.plan ? [bind(planLogin(c.state), PLAN_LOGIN)] : [];
     return {
@@ -97,7 +97,7 @@ export function launchInputs(id: string, gen: number, spec: LaunchSpec, c: Ctx):
     if (spec.judge !== undefined && !JUDGE.test(spec.judge)) throw new Refused(`judge "${spec.judge}" is not a folder name`);
     if (spec.judge === "ws") throw new Refused("judge ws is the workspace");
     const [cmd, ...rest] = spec.command;
-    // The recipe's spec and result files (legacy checkEnv); a model check's token is in the env file, never on the command line.
+    // The recipe's spec and result files; a model check's token is in the env file, never on the command line.
     return {
       ...box(FIXED, { extra: { [EXTRA.deadline]: String(c.now + spec.timeoutMs) } }), image: spec.image, ...(spec.token && c.envFile ? { envFile: c.envFile } : {}),
       env: {
@@ -113,7 +113,7 @@ export function launchInputs(id: string, gen: number, spec: LaunchSpec, c: Ctx):
   }
 
   if (spec.kind === "app") {
-    // An untrusted app runs under gVisor or not at all (legacy `runtime: runsc` for `untrusted`).
+    // An untrusted app runs under gVisor or not at all.
     if (spec.untrusted && c.runtime !== "runsc") throw new Refused("this app is untrusted: it runs only under gVisor (runsc), which this server lacks; install gVisor (see the install guide)");
     const main = { name: spec.service ?? "", image: spec.image, env: spec.env, readOnly: spec.readOnly, tmpfs: spec.tmpfs, command: spec.command, entrypoint: spec.entrypoint, user: spec.user, workdir: spec.workdir, volumes: spec.volumes };
     const extra = {
@@ -163,7 +163,7 @@ function appInputs(base: LaunchInputs, at: { id: string; gen: number; spec: AppS
   const { id, gen, spec, isMain } = at;
   const key = isMain ? "" : one.name;
   const declared = one.volumes ?? [];
-  // A stateful app's /data is its platform volume, unless its compose file mounts a volume there itself (legacy's data).
+  // A stateful app's /data is its platform volume, unless its compose file mounts a volume there itself.
   const data = isMain && spec.stateful && !declared.some((v) => v.target === "/data");
   // The file's own mounts (a volume or a tmpfs) at an image VOLUME's path win over it.
   const tmpfs = (one.tmpfs ?? []).map((t) => t.split(":")[0]);

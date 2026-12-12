@@ -3,8 +3,7 @@ import { existsSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 
-// Where a session's repos come from: the install's GitHub App (the kernel's own mint, ported from legacy
-// `codehost.ts` appToken and `github-app.ts`), or the bare repos of org `local` for installs without GitHub. Bundles and
+// Where a session's repos come from: the install's GitHub App (the kernel's own mint), or the bare repos of org `local` for installs without GitHub. Bundles and
 // pushes are made here, never in a box; a box's `gh` is handed only a read token (`pulls`), per call, by the kernel's `/sandbox/git-token`.
 export type CodeHost = {
   defaultBranch(repo: string): Promise<string>;
@@ -14,7 +13,7 @@ export type CodeHost = {
   // fork network: a number is unique only there); none for org `local`.
   openPulls(repo: string, branch: string): Promise<OpenPull[]>;
   /**
-   * The install's own credential for `access` on `repo`, for the kernel's git and API calls (legacy's `actorFor`): the App where it
+   * The install's own credential for `access` on `repo`, for the kernel's git and API calls: the App where it
    * is installed with the permissions the request needs, else the owner's own GitHub sign-in, else, for a read, none (a public repository
    * needs no credential). Never handed to a box: the box paths use `token`, the App's alone.
    */
@@ -383,9 +382,9 @@ export function codeHostFor(o: { local: CodeHost; github?: CodeHost }): CodeHost
 }
 
 // Where an agent's work may go is the owner's listing, and the install must be able to reach the repo as itself: the App where
-// installed, else the owner's own GitHub sign-in (`reachable`; `write` for a publish). Listing alone grants nothing: legacy's scope
-// (`jobtools.ts` gitToken: the agents orgs, the product repo, the repos the owner listed for the Maintainer or Ship, and `local/*`;
-// never the instance repo, wherever it lives).
+// installed, else the owner's own GitHub sign-in (`reachable`; `write` for a publish). Listing alone grants nothing: the scope
+// is the agents orgs, the product repo, the repos the owner listed for the Maintainer or Ship, and `local/*`;
+// never the instance repo, wherever it lives.
 /** `gap`: the App itself is what fails (GitHub refuses its key), which only the owner fixes. */
 type ScopeRefusal = { code: "out_of_scope" | "no_access" | "unavailable"; why: string; gap?: AppGapKind };
 /** Where the owner lists the repositories agents work on, as words with the Board link to it. */

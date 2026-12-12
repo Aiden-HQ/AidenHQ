@@ -12,7 +12,7 @@ import { read, write, type Ctx, type Read, type Write } from "./tool.ts";
 
 // The Maintainer's GitHub tools: the repos in `maintainer_repos` and no other, each trusting a label only from a collaborator
 // holding one of the repo's trusted roles (the owner's login is an admin, so its labels count). The issue's text and author
-// never decide trust. Ported from the legacy github-mcp maintainer.ts: reads here, each write a plan the kernel sends.
+// never decide trust. Reads here, each write a plan the kernel sends.
 
 const PAGE_CAP = 10;
 // GitHub's author associations that mean the author belongs to the repo.

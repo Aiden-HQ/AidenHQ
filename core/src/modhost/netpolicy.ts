@@ -6,7 +6,7 @@ import { networkInterfaces } from "node:os";
 import WebSocket from "ws";
 import { errText } from "../kinds/index.ts";
 
-// Ported from services/remote-mcp/src/policy.ts. Module HTTP may reach the wider world, never this host, private or
+// Module HTTP may reach the wider world, never this host, private or
 // link-local networks or metadata addresses. The check runs on the resolved address as the socket opens, so a second
 // DNS answer can't slip past it.
 export type NetPolicy = {

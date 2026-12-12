@@ -30,7 +30,7 @@ function asMatch(v: unknown): Match {
   return m;
 }
 
-/** A logged item's legacy source-event fields; anything without a connection, resource, id and kind is not an item. */
+/** A logged item's source-event fields; anything without a connection, resource, id and kind is not an item. */
 export function asEv(v: unknown): Ev | undefined {
   if (!isMap(v)) return undefined;
   const connection = s(v.connection), resource = s(v.resource), id = s(v.id), kind = s(v.kind);

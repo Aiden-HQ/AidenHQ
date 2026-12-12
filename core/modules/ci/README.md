@@ -24,7 +24,7 @@ Not in the default bundle. Nothing runs until the module is on and `ci_runners` 
 
 ## App CI template
 
-`template/` is what every app repo's CI starts from: the workflow on these runners (`tests`, `secrets`, `image-changes`, `image-scan`) and the supply-chain checks (`.github/supply-chain/`: the 7-day rule, pin checks, the version picker `best-version.ts`). The image carries the `.github/supply-chain` folder for a local change's check (as legacy mounted it); the workflow reaches an Engineer as files of the product repo. Its files are copies kept in step by `scripts/sync-shared.ts`.
+`template/` is what every app repo's CI starts from: the workflow on these runners (`tests`, `secrets`, `image-changes`, `image-scan`) and the supply-chain checks (`.github/supply-chain/`: the 7-day rule, pin checks, the version picker `best-version.ts`). The image carries the `.github/supply-chain` folder for a local change's check ; the workflow reaches an Engineer as files of the product repo. Its files are copies kept in step by `scripts/sync-shared.ts`.
 
 ## How it runs
 
@@ -34,10 +34,9 @@ Not in the default bundle. Nothing runs until the module is on and `ci_runners` 
 - **Token.** For each container it starts, the kernel mints the org's one-hour registration token as the owner
   (`POST /orgs/{org}/actions/runners/registration-token`). A refused mint waits 1 s, doubling to a minute, and starts again at a
   second after 15 quiet minutes. A missing permission is a GitHub card line at once (the owner's to fix). Then, or after ten minutes of any other refusal, the kernel
-  raises the fleet's incident for the org (`core:runners`, one per outage), closed once every slot of the org has stayed up: legacy's
-  CiRunnersDown and CiRunnerBackoff, which watched systemd units no longer there.
+  raises the fleet's incident for the org (`core:runners`, one per outage), closed once every slot of the org has stayed up.
 - **Container.** The launcher's `runner` kind (`core/launcher/runner.ts`) runs the release's `ci-runner` image
-  (`runner/Dockerfile`, built by the core release). The container is legacy's:
+  (`runner/Dockerfile`, built by the core release). The container has these limits:
   - runc, `--init`, removed when it exits;
   - no capability, no new privileges, no mount, no Docker socket, none of the install's secrets;
   - public DNS; 8 GB, 4 CPUs, 2048 pids.
@@ -45,9 +44,8 @@ Not in the default bundle. Nothing runs until the module is on and `ci_runners` 
   ephemerally (`--ephemeral --disableupdate --labels aidenhq`, plus `--runnergroup` for another org), and runs one job.
 - **Job filter.** The job-started hook (`runner/job-started.*`) refuses a job from a repo that isn't served, a fork's PR, or an
   event other than a push or dispatch on the default branch, a schedule, or a same-repo PR.
-- **Network.** The CI network is `aidenhq-ci`, which the updater makes with its firewall rule (`core/launcher/computer-net.sh`
-  with legacy's values). It reaches the public Internet only: nothing on the host, the LAN, the tailnet or another container.
+- **Network.** The CI network is `aidenhq-ci`, which the updater makes with its firewall rule (`core/launcher/computer-net.sh`). It reaches the public Internet only: nothing on the host, the LAN, the tailnet or another container.
   A firewall rule that can't be loaded stops the launcher and every runner.
 - **Plan changes.** An idle runner started under an older plan or image is replaced; a busy one keeps its job.
-- **Cutover.** The cutover carries legacy's enabled `aidenhq-ci-runner@` units as `ci_runners` (per org) and drains busy
+- **Cutover.** The cutover carries the old install's enabled `aidenhq-ci-runner@` units as `ci_runners` (per org) and drains busy
   runners before it stops them. The new runners start only after the core reopens.

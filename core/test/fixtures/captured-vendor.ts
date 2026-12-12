@@ -30,11 +30,11 @@ export type Capture = {
 
 // Not sources: internal emitters append through the host's events API.
 export const INTERNAL = new Set(["intake", "apps", "security", "tasks", "fleet-steward", "fleet_steward"]);
-// Release values legacy wrote only while migrating; none appears in the capture today. A key named here is skipped.
+// Release values written only while migrating; none appears in the capture today. A key named here is skipped.
 export const EXCLUDED_RELEASES = new Set<string>([]);
 const CAP = 5000;
 
-// The legacy warehouse views (each also captured under its view name, beside its table): a view is never an input.
+// The warehouse views (each also captured under its view name, beside its table): a view is never an input.
 const VIEWS = new Set(
   [
     "src_docs.changes", "src_docs.docs",

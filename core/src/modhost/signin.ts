@@ -194,7 +194,7 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
   const scopesOf = (t: Target, groups: string[] | undefined, shared: Shared) => {
     const optional = t.oauth.scopes.optional ?? {};
     // Optional scopes are opt-in: a Connect that names no group asks for the always scopes and each group named for a module that is
-    // on and requires this connection's module (github's `ci: [admin:org]` while the ci module runs its runners, as legacy asked), and
+    // on and requires this connection's module (github's `ci: [admin:org]` while the ci module runs its runners), and
     // a read-only shared app gets no group.
     const on = (g: string) => d.registry.modules.get(g)?.manifest.requires?.includes(t.m.name) === true;
     const picked = shared?.read_only ? [] : (groups ?? Object.keys(optional).filter(on));

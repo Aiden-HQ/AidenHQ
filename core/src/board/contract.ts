@@ -663,7 +663,7 @@ export const Explanation = z.object({
   request: z.object({ connection: z.string(), tool: z.string(), account: z.string().nullable(), args: Fenced, rendered: Fenced.nullable(), partial: z.boolean() }),
   digest: z.string(),
   outcome: z.object({ ok: z.boolean(), text: z.string() }).nullable(),
-  /** The write's own decision row (its decision id, state and digest): an imported write opened by its legacy id is decided from this. */
+  /** The write's own decision row (its decision id, state and digest): an imported write opened by its old id is decided from this. */
   row: DecisionRow,
 });
 export type Explanation = z.infer<typeof Explanation>;

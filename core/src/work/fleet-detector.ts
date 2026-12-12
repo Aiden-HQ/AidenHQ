@@ -5,9 +5,9 @@ import { cut, LIMIT, type List, type Tx } from "../store/index.ts";
 import { Selector } from "@aidenhq/core-sdk";
 import { moduleOwnsEvent, moduleReadable, moduleSelects, routesOf, RELEASE, type ModuleGate } from "./subscribe/deliver.ts";
 
-// The legacy Fleet Steward detector's rules that no core mechanism owns (modules/fleet-steward/service/src/detector.ts), read from
-// the core's own rows at each `fleet_status`: thresholds as legacy had them. Each list holds at most LIMIT rows (`more` when cut)
-// and each row its `since`, the time its condition began (legacy's incident `at`). The rest of legacy's rules are lists in
+// The Fleet Steward detector's rules that no core mechanism owns, read from
+// the core's own rows at each `fleet_status`. Each list holds at most LIMIT rows (`more` when cut)
+// and each row its `since`, the time its condition began. The rest are lists in
 // fleet.ts or other parts of the core own them (the tool audit records which).
 
 export const MIN = 60_000;
@@ -23,7 +23,7 @@ const REPEAT_FAILS = { n: 3, spanMs: 30 * MIN, freshMs: HOUR };
 const PING_PONG = { n: 5, spanMs: 12 * HOUR };
 /** A run with no known timeout, running this long (a run parked on an answer or an approval waits by design: not one). */
 const STUCK_RUN_MS = 180 * MIN;
-/** n refusals on one task and tool within windowMs, with nothing let through since, quiet for quietMs (legacy: the reviewer's). */
+/** n refusals on one task and tool within windowMs, with nothing let through since, quiet for quietMs. */
 const REJECT_LOOP = { n: 5, windowMs: 7 * DAY, quietMs: HOUR };
 /** A write with the AI reviewer, undecided this long (a review normally takes seconds to a few minutes). */
 const REVIEW_STALL_MS = 15 * MIN;
@@ -37,9 +37,9 @@ const SPEND_FLOOR_USD = 10;
 /** Ended outcomes (a refused effect or source item) are listed this long; open ones (poison, a gap) until resolved. */
 const DROPPED_MS = 7 * DAY;
 
-/** A module subscription with events waiting this long is behind (the legacy readers view's window). */
+/** A module subscription with events waiting this long is behind. */
 const LAG_MS = 10 * MIN;
-/** The most log events one waiting count reads (legacy's scan bound), so a stale cursor cannot walk the whole log on every poll. */
+/** The most log events one waiting count reads, so a stale cursor cannot walk the whole log on every poll. */
 const WAITING_SCAN = 50_000;
 
 const age = (t: Date, now: Date) => now.getTime() - t.getTime();
@@ -148,7 +148,7 @@ async function candidates(tx: Tx, ws: string, after: bigint, head: bigint, filte
 }
 
 /**
- * The core's module subscriptions as the readers view `feedLag` read in legacy: each is `module:<module>:<handler>`, its
+ * The core's module subscriptions as the readers view `feedLag` reads them: each is `module:<module>:<handler>`, its
  * connection from the selector, its checkpoint, and the events after it the selector takes (`waiting`), oldest first.
  * A subscription retention overtook has stopped (`behind`) and keeps its row until it is resynced.
  */
@@ -201,7 +201,7 @@ async function moduleReaders(tx: Tx, ws: string, gate: ModuleGate = {}, only?: s
 }
 
 /**
- * The legacy `feedLag` rule: an active subscription with events waiting over ten minutes, and a subscription retention
+ * The `feedLag` rule: an active subscription with events waiting over ten minutes, and a subscription retention
  * overtook (it stopped until resynced), oldest first; `since` is the oldest waiting event, or when the gap was filed.
  */
 function feedLag(readers: ModuleReader[], t: number): FeedLag[] {

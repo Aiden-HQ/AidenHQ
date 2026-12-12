@@ -3,12 +3,12 @@ import { z } from "@aidenhq/core-sdk";
 import { CLAIM_STALE_S } from "./incidents.ts";
 import { due, type DueEffect } from "./util.ts";
 
-// The reconcile pass (ported from apps-mcp loops.ts reconcileTick): an app deploys itself when its branch moves, and once it is
+// The reconcile pass: an app deploys itself when its branch moves, and once it is
 // first declared. The code hosts announce a branch move (`push`, the change feed's and the local code host's), which leaves the
 // app's ask here; the minute tick files each ask as the module's own `app_deploy`, the one deploy path. A deploy that ran,
 // healthy or not, settles its commit; one that never got running (a build or host error) is filed again at the next tick, BUILD_ATTEMPTS
-// in all (legacy's cap per commit), then raised once and left alone until a new commit arrives. A branch reset to a commit that ever ran
-// deploys nothing (legacy: that commit's deploys settle it). Stateful apps deploy only when asked (their `auto_deploy` turns it on).
+// in all, then raised once and left alone until a new commit arrives. A branch reset to a commit that ever ran
+// deploys nothing (that commit's deploys settle it). Stateful apps deploy only when asked (their `auto_deploy` turns it on).
 
 type Query = HostApi["db"]["query"];
 /** The failed deploys of one commit (none of them got running) after which the app's incident is raised, once, and the commit is not tried again. */
@@ -45,7 +45,7 @@ async function recordPushes(pushes: z.infer<typeof Push>[], apps: z.infer<typeof
         await q("update auto_deploys set token = $3, tries = 0, filings = 0, filed_at = null where app = $1 and sha is null and tries >= $2", [a.app, BUILD_ATTEMPTS, crypto.randomUUID()]);
       }
       for (const a of apps.filter((x) => x.auto && x.repo === repo && `refs/heads/${x.branch}` === p.body.data.ref)) {
-        // A commit that got running before (healthy or not, rolled back or not) settles itself, as legacy's `deploysOf` did: the same
+        // A commit that got running before (healthy or not, rolled back or not) settles itself: the same
         // move announced twice, a reset to an older commit, and a rolled-back commit are nothing to deploy. The reset also ends the
         // ask a newer head had made, which the deploy would otherwise read the branch's (now older) head for.
         // (A stale announcement ends no newer ask. The ask of the commit itself stays while its generation is still starting, for that
@@ -78,7 +78,7 @@ export async function reconcileTick(ctx: HostApi): Promise<void> {
     // An app no longer auto-deploying (switched off, removed, made stateful) keeps no ask.
     // A branch move's ask goes too once the app stops deploying on moves; a first deploy's stays while the app is stateless.
     await q("delete from auto_deploys where not (app = any($1::text[])) or (sha is not null and not (app = any($2::text[])))", [names, apps.filter((a) => a.auto).map((a) => a.app)]);
-    // First deploy (every stateless app, as legacy): declared, never deployed, no deploy asked for now.
+    // First deploy (every stateless app): declared, never deployed, no deploy asked for now.
     await q(
       `insert into auto_deploys (app, sha, token) select x, null, gen_random_uuid()::text from unnest($1::text[]) x
        where not exists (select 1 from deploys d where d.app = x) and not exists (select 1 from pending_deploys p where p.app = x)
@@ -109,7 +109,7 @@ export async function reconcileTick(ctx: HostApi): Promise<void> {
       );
       if (busy.rows[0]?.busy === true || r.recent === true) continue;
       const { rows: n } = await q("update auto_deploys set filed_at = now(), filings = filings + 1 where app = $1 returning filings", [app]);
-      // The branch's head when the deploy pins it (legacy deployed the remote head): never an older announced commit, whatever
+      // The branch's head when the deploy pins it: never an older announced commit, whatever
       // order the moves were announced in. `auto`: the ask's own token, which only this pass knows: the deploy marks itself the
       // pass's (the watch's to roll back) by it.
       out.push({ tool: "app_deploy", args: { name: app, auto: token }, key: `auto-deploy:${app}:${token}:${Number(n[0]?.filings)}` });

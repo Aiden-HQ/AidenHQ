@@ -44,7 +44,7 @@ export const NOTIFY_HANDLERS = {
     const held = await a.step(name, () =>
       store.tx(async (tx) => {
         if (!(await holds(tx, refOf(a)))) throw stale();
-        // Legacy's `task`: this task, or another open one assigned to the caller that the message is about.
+        // `task`: this task, or another open one assigned to the caller that the message is about.
         const about = p.task === undefined ? a.task : (await tx.query(`select id from core.tasks where workspace_id = $1 and number = $2 and assignee_agent_id = $3 and ${OPEN_TASK()}`, [ws, p.task, a.agent])).rows[0]?.id;
         if (about === undefined) return { code: "not_your_task", why: `task #${p.task} is not an open task assigned to you: pass this task or one of yours that the message is about` };
         const task = TaskId.parse(about);

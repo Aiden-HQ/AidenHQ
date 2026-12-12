@@ -72,7 +72,7 @@ export type ModuleSecrets = {
   // The owner's own value (pasted, or issued by the vendor to the owner's own press), checked first; empty clears it. A
   // connection signing with it holds it as its credential too. An organisation's later return to own apps keeps it.
   ownerSave(module: string, name: string, value: string): Saved;
-  // A value the owner saved before, carried whole from legacy's vault (a map secret's every entry included): the kernel's own
+  // A value the owner saved before, carried whole (a map secret's every entry included): the kernel's own
   // checks only (declared, a credential's length, a declared pattern), never the module's hook, which judges one press.
   put(module: string, name: string, value: string): Saved;
   // One entry of a JSON-map secret, checked first; null clears the key.

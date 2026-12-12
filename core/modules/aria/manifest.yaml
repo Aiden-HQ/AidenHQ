@@ -1,4 +1,4 @@
-# Ported from modules/aria/module.yaml (phase 3b Task 4). The legacy service (its MCP server, state file and validate
+# The service (its MCP server, state file and validate
 # endpoint) is now worker code on mod_aria; her fast chat lane is her chat task on the one loop (the `chat` model role).
 protocol: 2
 version: 1.0.0

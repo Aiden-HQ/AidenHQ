@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 
-// A harness's steps in the words legacy's engines gave them (modules/engine-codex/sdk/progress.ts): the kernel's progress judge
+// A harness's steps in plain words: the kernel's progress judge
 // (src/sandbox/stall.ts) reads exactly these, so a command, an edit and a tool call each say what they are.
 
 export const clip = (s: unknown, n: number): string => {

@@ -1,4 +1,4 @@
-# Ported from modules/codehost-local/module.yaml (phase 3b Task 5). The org `local`'s repos are bare repos the kernel keeps
+# The org `local`'s repos are bare repos the kernel keeps
 # (`powers: [local_repos]`: it alone runs git on them, src/sandbox/local-changes.ts); this module's tools create a repo, open a change
 # request from a pushed branch (and start its `change` check on the head) and merge one. A merge lands only the head whose
 # `change` check passed: the kernel reads that check's receipt and verifies it against this recipe before the

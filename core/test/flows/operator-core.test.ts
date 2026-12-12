@@ -94,7 +94,7 @@ test("sign in once, then msg posts as the operator and wakes the agent, reopenin
   expect(String((await posted())[0]?.body)).toContain("Heads-up from the operator.");
   expect(String((await posted())[0]?.body)).not.toContain("aidenhq-from");
 
-  // A closed chat, reached by its number (a legacy WOR-n names the same number): the post reopens it and the agent answers.
+  // A closed chat, reached by its number (a WOR-n names the same number): the post reopens it and the agent answers.
   const num = Number((await w.q("select number from core.tasks where id = $1", [chat]))[0]?.number);
   await w.q("update core.tasks set status = 'done' where id = $1", [chat]);
   const second = await ops("msg", [`WOR-${num}`], env, "Second post, after the chat closed.");

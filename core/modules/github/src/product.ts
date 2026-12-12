@@ -5,7 +5,7 @@ import { NAME, Refused, request, type GitHub } from "./client.ts";
 import { cutText, noSecrets, ownerTerms, productPublic, REPORT_MAX, scrubModule, scrubProblems, scrubText, withoutSecrets } from "./scrub.ts";
 import { read, write, type Read, type Write } from "./tool.ts";
 
-// The product-bug pipeline, ported from the legacy projects.ts: a report goes only to the owner's product repo (the
+// The product-bug pipeline: a report goes only to the owner's product repo (the
 // github_product_repo setting), deduped by its normalised fingerprint, with owner data rewritten out (and anything the
 // rewrite can't reach refused) before anything is sent. Who may file is the tool's grant.
 
@@ -85,7 +85,7 @@ function reportBody(a: Report): string {
 const ORIGIN = /^Origin: instance=(?:[0-9a-f]{12}|unknown) agent=(?:[0-9a-f]{12}|unknown)$/;
 
 /** Whether text carries this fingerprint as the tool's own marker. A report this module writes ends `Origin: …`, then the
- *  fingerprint as its own paragraph, then the agent signature (whatever its wording); the legacy service wrote the
+ *  fingerprint as its own paragraph, then the agent signature (whatever its wording), or the
  *  fingerprint (or `Fingerprint: <fingerprint>`, from a link) as the last line. A prose mention or a quoted log line never
  *  claims it, and `product-bug:a` never matches `product-bug:a-b`. */
 export function carriesFingerprint(text: unknown, fingerprint: string): boolean {

@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { type HostApi, isMap } from "@aidenhq/core-sdk";
 import { due as dueRun, UPKEEP_MS } from "./due.ts";
 
-// Server upkeep runs in code, as legacy's service did: the `due` source asks the schedule every 15 minutes (the checks a
+// Server upkeep runs in code: the `due` source asks the schedule every 15 minutes (the checks a
 // due slot needs run here, with no model), and only a pass with a run due or a note for the owner becomes a row. That row
 // announces `server_manager.due` once, and its subscriber files one task for the Server Manager to make the runs and tell
 // the owner, so a model runs only when there is something to do.

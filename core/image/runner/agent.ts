@@ -1,7 +1,7 @@
 // An agent's own run (ADR 0024): one turn of its harness (Codex, or Claude Code on the owner's plan) on its task's thread, in the
 // task's workspace volume. The harness home lives on the volume, so the thread carries across runs (a plan thread's history is in
-// the mounted login's folder); each run resets the home's instructions, config and skills (legacy engine-codex's and
-// engine-claude's `reset`), writes the handbook the kernel froze, brings the task's named repos and runs the turn. The volume is
+// the mounted login's folder); each run resets the home's instructions, config and skills,
+// writes the handbook the kernel froze, brings the task's named repos and runs the turn. The volume is
 // the state.
 import { randomBytes } from "node:crypto";
 import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
@@ -10,11 +10,11 @@ import { type AgentSessionSpec, type ProgressFact, type SessionResult, TRIM_MARK
 import { forgetSession, installSkills, loadSession, runHarness, type Harness, type HarnessResult, type Inbox } from "./harness.ts";
 import { BundleUnavailable, syncRepo } from "./clone.ts";
 
-/** What no run leaves for a later one (legacy modules/engine-codex/module.yaml `reset`, a superset of engine-claude's). */
+/** What no run leaves for a later one. */
 const RESET = ["AGENTS.md", "AGENTS.override.md", "skills", "config.toml", "auth.json", "hooks.json", "rules", "plugins", ".agents"];
 
 /**
- * Codex's refusal to resume a thread its home has no record of (legacy kernel/src/jobs.ts STALE_SESSION): the turn reruns once on a
+ * Codex's refusal to resume a thread its home has no record of: the turn reruns once on a
  * fresh thread with the full prompt, and nothing is reported.
  */
 const STALE_SESSION = /no rollout found for thread id|No conversation found with session ID|failed to record rollout items: thread[^\n]*not found|write_stdin failed: Unknown process id/;
@@ -42,7 +42,7 @@ export type AgentRunOpts = {
   delta?(text: string): void;
 };
 
-/** Removes an entry without following a link (legacy kernel/src/sandbox.ts removeEntry); a folder installSkills left read-only goes too. */
+/** Removes an entry without following a link; a folder installSkills left read-only goes too. */
 function removeEntry(p: string) {
   const st = lstatSync(p, { throwIfNoEntry: false });
   if (!st) return;
@@ -63,7 +63,7 @@ function ownDir(p: string) {
 
 /**
  * A file written whole via a random-suffixed temp name and `wx` (an existing file or link fails instead of being followed), then
- * renamed over (legacy kernel/src/boxes.ts writeWhole): the home is the agent's to write, so a fixed name could be a planted link.
+ * renamed over: the home is the agent's to write, so a fixed name could be a planted link.
  */
 function writeWhole(file: string, text: string) {
   for (let n = 0; ; n++) {
@@ -146,7 +146,7 @@ export async function runAgent(spec: AgentSessionSpec, o: AgentRunOpts): Promise
     // Codex runs in the workspace, which is no repository: instructions left at its root (by an earlier run) would load
     // beside the frozen handbook, so none stays there. A repo's own AGENTS.md, in its folder, applies as Codex means it to.
     for (const f of ["AGENTS.md", "AGENTS.override.md"]) removeEntry(join(o.ws, f));
-    // The kernel's own notes (the push policy) lead, then each repo's note: cloned elsewhere, or not brought (legacy kernel/src/boxes.ts).
+    // The kernel's own notes (the push policy) lead, then each repo's note: cloned elsewhere, or not brought.
     const notes: string[] = [...spec.notes];
     // A volume trimmed when its task closed (launcher kinds.ts TRIM_SCRIPT): the dependencies are gone, the checkouts are not.
     const trimmed = join(o.ws, TRIM_MARKER);
@@ -158,7 +158,7 @@ export async function runAgent(spec: AgentSessionSpec, o: AgentRunOpts): Promise
       const said = await bringRepo(repo, o);
       if (said) notes.push(said);
     }
-    // Legacy kernel/src/boxes.ts: what the kernel has to say leads the turn's prompt, the full one and the resumed one alike.
+    // What the kernel has to say leads the turn's prompt, the full one and the resumed one alike.
     const withNotes = (text: string) => (notes.length ? `(Kernel note: ${notes.join(" ")})\n\n${text}` : text);
     const full = withNotes(spec.fullPrompt ?? spec.prompt);
     await mcpReady(spec.kernelUrl, o.token, o);

@@ -918,7 +918,7 @@ export async function syncTeams(tx: Tx, ws: WorkspaceId, seed: Seed): Promise<vo
       if (!row) continue;
       const id = AgentId.parse(row.id);
       const handbook = [tpl.handbook, own.handbook?.trim()].filter(Boolean).join("\n\n");
-      // A member's own model or effort (as legacy's teams took them) is its OpenRouter pick over the template's.
+      // A member's own model or effort is its OpenRouter pick over the template's.
       const models = AgentModels.parse(tpl.models ?? {});
       const or = models.openrouter;
       // Only a concrete model: an effort alone over a role default (`role:…`) leaves the template's picks as they are.
@@ -942,7 +942,7 @@ export async function syncTeams(tx: Tx, ws: WorkspaceId, seed: Seed): Promise<vo
   const { rows } = await tx.query("select id, key, module, template from core.agents where workspace_id = $1 and template is not null and enabled", [ws]);
   for (const r of rows.map((x) => z.object({ id: AgentId, key: z.string(), module: z.string(), template: z.string() }).parse(x))) {
     if (listed.get(`${r.module}.${r.template}`)?.includes(r.key)) continue;
-    // Off whatever was saved on it: a member gone from its team takes no more work, as legacy retired it.
+    // Off whatever was saved on it: a member gone from its team takes no more work.
     await seed(tx, ws, { kind: "agent", agent: r.id, field: "enabled" }, false);
     await tx.query("update core.agents set enabled = false where workspace_id = $1 and id = $2", [ws, r.id]);
   }

@@ -1017,7 +1017,7 @@ test("the librarian confirms or rejects only a proposed link whose email every s
   expect(await decide("slack", "U2", "confirm")).toMatchObject({ ok: false, error: expect.stringContaining("already has slack/U1 approved") });
   expect(await decide("slack", "U2", "reject")).toMatchObject({ status: "rejected" });
   expect(await decide("slack", "none", "reject")).toMatchObject({ ok: false, error: expect.stringContaining("no identity link") });
-  // An approved link is not re-read (as legacy): it can't be rejected, so its source's later drift must not lock the person out
+  // An approved link is not re-read: it can't be rejected, so its source's later drift must not lock the person out
   // of confirming another source.
   await user("slack", "U1", "moved@x.test");
   expect(await decide("github", "g1", "confirm")).toEqual({ source: "github", source_user_id: "g1", status: "approved", decided_by: "librarian-bot" });
@@ -1026,7 +1026,7 @@ test("the librarian confirms or rejects only a proposed link whose email every s
     { source_user_id: "U1", status: "approved", decided_by: "librarian-bot", decision_reason: "same email on both sources" },
     { source_user_id: "U2", status: "rejected", decided_by: "librarian-bot", decision_reason: "same email on both sources" },
   ]);
-  // Agents read a source's people table directly, as they did legacy's `users` view.
+  // Agents read a source's people table directly.
   expect(await a.read("warehouse_query", { sql: "select user_id, email from src_github.users" }, lib)).toMatchObject({ rows: [{ user_id: "g1", email: "e@x.test" }] });
 }, 120_000);
 

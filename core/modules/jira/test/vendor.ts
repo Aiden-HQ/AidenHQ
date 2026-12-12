@@ -1,4 +1,4 @@
-// A synthetic Jira and Confluence site, hand-built from the documented tool shapes and the legacy module's own test fixtures.
+// A synthetic Jira and Confluence site, hand-built from the documented tool shapes.
 // `answer` is what the connection's read tools return; `changed` and `later` change the site between passes. Queries are relative
 // to `now` (the caller's clock), as the JQL and CQL are.
 export const T0 = new Date("2026-12-06T12:00:00Z");

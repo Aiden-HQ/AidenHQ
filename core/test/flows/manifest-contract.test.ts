@@ -16,7 +16,7 @@ const manifestOf = (module: string) => {
   return r.manifest;
 };
 
-// The legacy read-verb lint (scripts/verify-security.sh): every tool a vendor MCP connection tags `read` reads like a read
+// The read-verb lint (scripts/verify-security.sh): every tool a vendor MCP connection tags `read` reads like a read
 // (the connection's own tools are written by the module, not passed through from a vendor).
 // A name passes when its first word (split on `_` and `-` and camelCase, vendor prefix words stripped) is a reading verb,
 // or it is in the reviewed exceptions below. Add an exception only after reading the tool.
@@ -79,8 +79,8 @@ test("every settings proposal a shipped page calls is a read", () => {
   expect(bad).toEqual([]);
 });
 
-// Legacy read every irreversible send (an email, a Slack message or DM as the owner, a Telegram or WhatsApp message) at Tier 1, the AI
-// reviewer's, with no owner card; only a label or a read mark went unreviewed. The declarations keep that: each send is destructive
+// Every irreversible send is read (an email, a Slack message or DM as the owner, a Telegram or WhatsApp message) at Tier 1, the AI
+// reviewer's, with no owner card; only a label or a read mark goes unreviewed. The declarations keep that: each send is destructive
 // and its review is `ai` (a `${settings.*}` review resolves to ai or the owner's switch, never to none).
 const SENDS: Record<string, string[]> = {
   google: ["gmail_send"],
@@ -101,7 +101,7 @@ test("every irreversible send is the AI reviewer's, none unreviewed", () => {
   }
 });
 
-// Legacy ran a label change, a read mark or a reversible restore at once (`tools.unreviewed`); every other Google write is reviewed.
+// A label change, a read mark or a reversible restore runs at once (`tools.unreviewed`); every other Google write is reviewed.
 test("only a label, a read mark, a reversible restore and the module's own summary store run with no review among Google's writes", () => {
   const writes = Object.values(manifestOf("google").connections ?? {}).flatMap((c) => toolsOf(c)).filter((t) => t.access !== "read");
   expect(writes.filter((t) => t.review === "none" || t.access === "write").map((t) => t.tool).sort()).toEqual(["doc_summary_save", "gmail_label", "gmail_mark_read", "gmail_restore_to_inbox", "gmail_untrash"]);

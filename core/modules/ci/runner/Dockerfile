@@ -1,4 +1,4 @@
-# The CI runner (ported from modules/ci/runner): the official Actions runner image (pinned below) without what our jobs never run and what
+# The CI runner: the official Actions runner image (pinned below) without what our jobs never run and what
 # carries known vulnerabilities (image-scan):
 #   - externals/node20*: Node 20 is end of life (20.20.2 has CVE-2026-111497, critical, in CISA's KEV, and no fixed 20.x will ship). Every action our
 #     workflows pin (checkout, setup-node) runs on node24.

@@ -3,7 +3,7 @@ import { z } from "@aidenhq/core-sdk";
 import { pendingDeploys } from "./pending.ts";
 import { DUE, due, type DueEffect } from "./util.ts";
 
-// Pull request previews (ported from legacy apps-mcp previews.ts): the newest PER_APP open PRs of each app that gets previews
+// Pull request previews: the newest PER_APP open PRs of each app that gets previews
 // (the kernel says which: `apps.previewable`) run at their heads; every other preview goes. Only same-repository PRs into the
 // app's deploy branch. The kernel runs each one in the background (core/src/apps/app-previews.ts), so this subscriber only
 // says what should run, and each PR gets one note with its preview's address, rewritten as it changes. A failed preview says
@@ -81,7 +81,7 @@ async function pass(q: Query, ctx: HostApi, position: string): Promise<Effect[]>
   const { apps } = Previewable.parse(await ctx.host("apps.previewable", {}));
   const { previews: live } = Live.parse(await ctx.host("apps.previews", {}));
   const want = new Map<string, { app: string; pr: number; sha: string; repo: string }>();
-  // A note carried from legacy waits for its repository's baseline: until then an empty `prs` there means unknown, not closed.
+  // A repository's baseline is recorded once: until then an empty `prs` there means unknown, not closed.
   const known = new Set((await q("select repo from prs_known")).rows.map((r) => String(r.repo)));
   const repoOf = new Map(apps.map((a) => [a.app, a.repo]));
   for (const a of apps) {

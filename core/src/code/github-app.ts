@@ -181,7 +181,7 @@ export function bindAppSetup(host: ModuleHost, store: Store, vault: Vault, o: { 
     },
     codeHost,
   );
-  // Whether the install already has an App (one carried over from legacy has no remembered name): Create never replaces it.
+  // Whether the install already has an App (an App made outside AidenHQ has no remembered name): Create never replaces it.
   host.registerHostFn(
     "codehost.app_exists",
     HostFns["codehost.app_exists"].args,

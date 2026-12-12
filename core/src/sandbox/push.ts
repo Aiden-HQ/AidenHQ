@@ -78,7 +78,7 @@ function handler<A>(f: Family<A>): Handler {
 }
 
 // Phase 6's default: an open PR on the branch has an owner nobody can verify until 3b binds the port, so any push onto it
-// is refused as legacy refuses it without Ship.
+// is refused without Ship.
 export function openPrFacts(codeHost: CodeHost): PublishFacts {
   return { facts: async (repo, branch) => unverifiedFacts(await codeHost.openPulls(repo, branch), branch) };
 }
@@ -138,7 +138,7 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
   }
 
   // Everything the push decision reads, fresh: the repo still in scope, the staged head, the branch's tip, and the
-  // publish rules over what the push changes, against the default branch (legacy's publish base) and the branch's tip.
+  // publish rules over what the push changes, against the default branch and the branch's tip.
   // `rules`: the same rules over fresh ownership facts, for the last look inside the push queue.
   type Plan = { remoteBefore: string | null; bases: (string | null)[]; files: string[]; diff: string; cut: boolean; parts: Part[]; rules(facts: Awaited<ReturnType<PublishFacts["facts"]>>): Part[] };
   async function plan(s: Source, agent: string): Promise<Plan | Refusal> {
@@ -272,7 +272,7 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
         if (again.parts.some((x) => x.tier === 1) !== prepared.reviewed) return { outcome: "failed", error: "the push's review tier changed since it was prepared: push again" };
         if (again.remoteBefore !== remoteBefore) return { outcome: "failed", error: `branch moved: ${branch} is at ${again.remoteBefore ?? "nothing"}, not ${remoteBefore ?? "nothing"}: merge the remote branch in and publish again` };
         if (JSON.stringify(again.bases) !== JSON.stringify(prepared.bases)) return { outcome: "failed", error: "what the push changes moved since it was prepared (the default branch moved): push again" };
-        // The App where installed, else the owner's sign-in (legacy's "no App: the owner's sign-in writes everything"); never a box's.
+        // The App where installed, else the owner's sign-in; never a box's.
         const { token } = await d.codeHost.as(repo, prepared.workflows ? "workflows" : "write");
         if (Date.now() > notAfter) return { outcome: "failed", error: "the checks before sending took too long, so nothing was pushed: push again" };
         ready = { p: prepared, task, token, owner, rules: again.rules };

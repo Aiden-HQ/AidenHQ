@@ -1,7 +1,7 @@
-# The per-file test timings that balance `bun test --shard`, restored into ~/core-timings/timings.json (absent when none is cached:
-# bun then deals by file count). Main's `timings` job saves one entry per run, named `core-timings-<UTC date>-<run>`. Every leg of a
-# run must deal from the same file, or a file can land in two legs or none. So a leg takes the newest entry dated before the tested
-# commit's UTC day: such an entry can no longer appear, whenever the leg starts, and every leg reads the same commit.
+# The per-file test timings that pack core-pg's legs, restored into ~/core-timings/timings.json (absent when none is cached:
+# the plan counts every file as 10 s). Main's `timings` job saves one entry per run, named `core-timings-<UTC date>-<run>`. ci.yml's
+# `plan` packs the legs by it and each leg orders its files by it. It takes the newest entry dated before the tested commit's UTC
+# day: such an entry can no longer appear, so a rerun of the plan packs the same way.
 name: core-timings
 description: Restore the test timings main saved before the tested commit's day.
 runs:

@@ -9,7 +9,7 @@ import { CLOSED_TASK, OPEN_TASK } from "../../kinds/index.ts";
 // Reading tasks: the team, the task list, one task with its comments and runs, a run's logs and a search. Each read is the
 // call's journaled step, so a replay sees the same answer.
 
-// `task_list`, as legacy's: the whole list holds `limit` tasks (default 100, at most 200), read in pages of about 4,000 characters, whole tasks.
+// `task_list`: the whole list holds `limit` tasks (default 100, at most 200), read in pages of about 4,000 characters, whole tasks.
 const LIST_DEFAULT = 100;
 const LIST_PAGE_CHARS = 4_000;
 // `task_get`'s runs: the latest few, newest first, each one line (a run's reason cut short).
@@ -140,7 +140,7 @@ export const TASK_READS = {
       };
       return {
         head: `#${rows[0].number} [${rows[0].status}] ${rows[0].title}${rows[0].parent ? ` (part of #${Number(rows[0].parent)})` : ""}${rows[0].owner_decision ? (rows[0].owner_decision_route ? "\nOwner decision: the Steward marked this task so an ask with no `owner` class reaches the owner." : "\nOwner decision: the Steward marked this task, but it is not assigned to the agent the Steward reports to, so an ask here goes back to the Steward.") : ""}${
-          // The markers it carries (source:..., idempotency keys), as legacy's description showed them: where its item came from, and what task_search finds it by.
+          // The markers it carries (source:..., idempotency keys): where its item came from, and what task_search finds it by.
           markerLine(z.array(z.string()).parse(rows[0].markers))
         }${
           // What a change to its repeat through change_settings names: the schedule, its fields and their revisions (0 when never changed).

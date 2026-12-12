@@ -21,7 +21,7 @@ test("every Google setup step's op has a handler in the module's worker", () => 
     }
 });
 
-// Google refuses an IP as the redirect host: on an https IPv4 board the sign-in returns to the 0-signin name Caddy answers (legacy's reconnect accepted it).
+// Google refuses an IP as the redirect host: on an https IPv4 board the sign-in returns to the 0-signin name Caddy answers.
 test("Google's sign-in returns by the named sign-in host on an https IP board, and by the board's own name elsewhere", () => {
   const parsed = parseManifest(Bun.YAML.parse(readFileSync(join(import.meta.dir, "..", "manifest.yaml"), "utf8")), "official");
   if (!parsed.ok) throw new Error(parsed.errors.join("; "));

@@ -67,7 +67,7 @@ ticks:
     schedule: "* * * * *"
   health:
     schedule: "* * * * *"
-  # People (src/people.ts): links each source's users to people where the sources give the same email, hourly as legacy.
+  # People (src/people.ts): links each source's users to people where the sources give the same email, hourly.
   people:
     schedule: "7 * * * *"
 subscribes:

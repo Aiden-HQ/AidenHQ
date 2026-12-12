@@ -10,7 +10,7 @@ export type IsolatedRun = (tool: string, args: string[]) => { argv: string[]; en
 /** pdftotext's arguments: layout kept, UTF-8, the PDF on stdin and its text on stdout. */
 export const PDFTOTEXT_ARGS = ["-layout", "-enc", "UTF-8", "-", "-"];
 
-/** A PDF's text (pdftotext from poppler-utils, as the legacy board made it), or "" when there is none or it fails. */
+/** A PDF's text (pdftotext from poppler-utils), or "" when there is none or it fails. */
 export function pdfText(run: IsolatedRun | undefined, data: Uint8Array, timeoutMs = 30_000): Promise<string> {
   return new Promise((resolve) => {
     let child;

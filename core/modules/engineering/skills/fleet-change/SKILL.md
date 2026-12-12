@@ -22,7 +22,7 @@ and what it affects. Rollback is the previous value, changed the same way.
 - A rule you add to an agent's handbook is general guidance about the agent's job, never a special case; the owner's own
   instructions for a module agent go in its instance rules. `owner/profile.md` changes only through the chief of staff.
 - A local module's files (the instance repository's `modules/<name>/`: its agents, skills, routines, code and an app's entry; the
-  same schema as an official module's, a `manifest.yaml` and no grants you were not asked for) land as legacy's apply did.
+  same schema as an official module's, a `manifest.yaml` and no grants you were not asked for) land through `aidenhq apply`.
   `aidenhq clone <instance repo>`, work on a branch from its current `main`, commit, then `aidenhq apply <instance repo> <branch>`:
   one module's folder per apply (settings, grants, schedules and module switches are the tools above, never files). The AI
   reviewer reads the module's files first; on approval the commit lands on the instance's `main` and the module is pinned at it,

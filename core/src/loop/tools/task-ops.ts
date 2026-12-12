@@ -22,8 +22,7 @@ const asked = async (w: W, effect: { key: string; item: string }, comment: strin
 };
 /**
  * A question that waits on its answer without holding the run: the comment, the task's open ask (with its one-tap form), the
- * requester told, and the task waiting on the reply, which wakes it. A Codex turn's `ask` is this (legacy's `task_wait {for,
- * question}`), and so is a handoff of a task that stays the agent's.
+ * requester told, and the task waiting on the reply, which wakes it. A Codex turn's `ask` is this, and so is a handoff of a task that stays the agent's.
  */
 export async function askAndWait(w: W, by: { actor: Actor; authority: Authority; effect: { key: string; item: string } }, t: { id: TaskId; number: number }, q: { question: string; route: AskRoute }): Promise<void> {
   const { question, route } = q;

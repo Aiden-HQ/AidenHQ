@@ -439,7 +439,7 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
         let changed = false;
         for (const r of rows) {
           const row = ResumedRow.parse(r);
-          // Only a row the lapsed sign-in signed out is restored: a legacy sign-out or a moved destination keeps its reason.
+          // Only a row the lapsed sign-in signed out is restored: an earlier sign-out or a moved destination keeps its reason.
           if (row.status !== "needs_connect" || row.problem !== null || row.unbound) continue;
           await reportStatus(tx, d.ws, row.name, { status: "connected", ...(observedAt === undefined ? {} : { observedAt }) });
           changed = true;

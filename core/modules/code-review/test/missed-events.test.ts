@@ -1,4 +1,4 @@
-// What legacy's reconcile and thread reads caught that no PR event of its own brings: a PR the feed's snapshot shows but the module
+// What the reconcile and thread reads catch that no PR event of its own brings: a PR the feed's snapshot shows but the module
 // never saw, a retarget at the same head, a rename's old path, and an answer typed in a finding's own thread.
 import { expect, test } from "bun:test";
 import type { HostWorld } from "../../../test/modhost-world.ts";

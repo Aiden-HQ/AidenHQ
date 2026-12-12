@@ -34,10 +34,10 @@ How the apps platform module (`core/modules/apps-platform/`) serves, watches and
   - The reconcile pass (`src/reconcile.ts`). A code host's `push` event leaves an ask for each app built from that repo and branch
     (`apps.auto_deploying`: `auto_deploy`, default on unless stateful). The events come from the local code host when a change merges, and from the
     github module, which reads every auto-deploying app's branch on a scope of its own (`codehost.deploy_branches`, no setting needed) besides the
-    change feed's default branches. A stateless app never deployed asks for its first deploy (whatever its `auto_deploy`, as legacy). The tick files each ask as the module's own `app_deploy`
+    change feed's default branches. A stateless app never deployed asks for its first deploy (whatever its `auto_deploy`). The tick files each ask as the module's own `app_deploy`
     through `apps.file` (the kernel files it in the background, once per key, so no subscriber pass waits on a build); the deploy takes the branch's
-    head as it is then. A started deploy of the ask settles it; each that failed before getting running counts against the ask and is filed again at the next tick, and after 3 (legacy's cap per commit) the ask is raised once as `build_failed` and not tried again; a new commit is a new ask. A branch reset to a commit that ever got running deploys nothing and ends the ask a
-    newer head made (legacy: that commit's deploys settle it). An auto ask a newer push replaced, or whose app stopped auto-deploying, never goes live.
+    head as it is then. A started deploy of the ask settles it; each that failed before getting running counts against the ask and is filed again at the next tick, and after 3 (the cap per commit) the ask is raised once as `build_failed` and not tried again; a new commit is a new ask. A branch reset to a commit that ever got running deploys nothing and ends the ask a
+    newer head made. An auto ask a newer push replaced, or whose app stopped auto-deploying, never goes live.
   - A stateful app's deploy by an agent is `app_deploy_stateful` (destructive: the AI reviewer reads the change since the running commit, a migration
     labelled; `hook:args` in `stateful.ts` pins the commit and the diff through `apps.change`); `app_deploy` and `app_rollback` refuse a stateful app for an
     agent's attempt (the Board's owner and the module's own filings are not attempts).
@@ -68,7 +68,7 @@ How the apps platform module (`core/modules/apps-platform/`) serves, watches and
   `/v1/gate/app-request/{new,one,mine}`, `src/apps/app-requests.ts`: one child task per viewer under the app's durable task; the owner's own request is the chief of staff's `app_request_from_owner` tool),
   people roles (`core.app_roles`), `app_run_request` (`AppPort.run`, the launcher's `/runs/<id>/exec`), build records and the people
   tables (`src/people.ts`: the hourly `people` tick proposes a link where every source's open `users` table gives the same email,
-  legacy's rules; `person_identity_decide` settles one). The apps connection opens no tool to apps (`tools.app: []`): an app reads sources through its own login only.
+  the people tick's rules; `person_identity_decide` settles one). The apps connection opens no tool to apps (`tools.app: []`): an app reads sources through its own login only.
 
 ## Pull request previews
 

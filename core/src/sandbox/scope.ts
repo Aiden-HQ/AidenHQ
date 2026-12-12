@@ -29,7 +29,7 @@ export const isInstance = (instance: string | undefined, repo: string): boolean 
 export const taskBranchRefusal = (branch: string, number: number | string): string | undefined =>
   branch.startsWith(`agent/${number}/`) ? undefined : `\`${branch}\` isn't this task's branch: name it \`agent/${number}/<topic>\` and publish again`;
 
-// Scoped work (legacy security-prs.ts) publishes only where the owner said security fixes open PRs, whatever the publish
+// Scoped work publishes only where the owner said security fixes open PRs, whatever the publish
 // facts say: a task created or held, itself or an ancestor, by an agent granted a loaded module's `publish_scope` holder
 // tool. The holders and the task chain are read from core tables; `code.publish` and the code host's PR writes both ask it.
 // `listed` is `scope.securityPrs(repo)`, asked before the transaction: it may be a call to a module's worker.
@@ -64,7 +64,7 @@ export const securityPrsWords = (off: string[], repos: { repo: string; listed: b
   `Security fix PRs are off for ${off.map((repo) => `${repo} (${closedBecause(repo, repos.find((r) => r.repo === repo)?.listed)})`).join("; ")}. For ${off.length === 1 ? "that repository" : "those repositories"}, report the verified finding to the owner privately instead, with no GitHub issue, comment, branch or PR; work in any other repository named by the task goes ahead as usual`;
 
 /**
- * Legacy's "Before you build" words for the repos a task names (security-prs.ts `refusal`): why a push or PR on any of them is
+ * The "Before you build" words for the repos a task names: why a push or PR on any of them is
  * refused for this task's work, told before it builds. Undefined when none is, or when the task's chain can't be read.
  */
 export async function securityPrsNote(tx: Tx, at: { ws: WorkspaceId; task: TaskId }, repos: { repo: string; listed: boolean | undefined }[], scope: Pick<PushScope, "agentsOrgs" | "holderTools">): Promise<string | undefined> {

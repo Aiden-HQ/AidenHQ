@@ -574,7 +574,7 @@ test("a label its recorded owner drops is free for the module that claims it in 
 test("a routine's event block is its agent's subscription (a bare resource is a one-item list), bound to its schedule and retracted with the routine", async () => {
   const dir = root({ kit });
   const file = join(dir, "kit", "manifest.yaml");
-  // The same block twice: one names its resource bare, as legacy manifests did, the other is a wildcard.
+  // The same block twice: one names its resource bare, the other is a wildcard.
   const events = `  kit-events:\n    title: Kit notes arrived\n    agent: kit-bot\n    description: Read the new notes.\n    event: { connection: kit, resource: "*", kind: note }\n  kit-events-bare:\n    title: Kit note r1 arrived\n    agent: kit-bot\n    description: Read the new notes.\n    event: { connection: kit, resource: r1, kind: note }\nprompts:\n`;
   writeFileSync(file, readFileSync(file, "utf8").replace("prompts:\n", events));
   h = await world({ local: dir });

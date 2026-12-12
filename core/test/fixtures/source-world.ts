@@ -216,7 +216,7 @@ export async function sourceWorld(o: {
       const got = await w.q(`select ${pick.join(", ")} from src_${impl.decl.name}.${table} order by ${t.key.join(", ")}`);
       return got.map((r) => Object.fromEntries(Object.entries(r).map(([c, v]) => [c, v instanceof Date ? v.toISOString() : v])));
     },
-    // The events the connection appended, named by the source's own id (and revision), as the legacy log named them.
+    // The events the connection appended, named by the source's own id (and revision).
     events: () => w.q("select body->>'id' || coalesce(':' || (body->>'revision'), '') as source_id, kind from events.log where source = $1 order by position", [o.connection]),
     // Tables and views of the source's schema with their columns and types, minus the host's `workspace_id`.
     async relations(): Promise<Record<string, { kind: string; cols: string[] }>> {

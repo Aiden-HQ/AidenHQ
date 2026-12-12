@@ -44,7 +44,7 @@ export function runProvision(env: Env, o: { gate: boolean; adapters: string[]; g
       await vault.project("gate/secret");
       made.push("gate");
     }
-    // A module service's keys the owner never types (a database's password, a connector's token), random hex like legacy's generated
+    // A module service's keys the owner never types (a database's password, a connector's token), random hex like generated
     // secrets; and files a later step fills (a token minted after the cutover), empty until then.
     for (const name of o.generate ?? []) await mint(name, () => randomBytes(32).toString("hex"));
     for (const name of [...(o.generate ?? []), ...(o.empty ?? [])]) await vault.project(name);
@@ -54,7 +54,7 @@ export function runProvision(env: Env, o: { gate: boolean; adapters: string[]; g
       chmodSync(secretPath(dir, name), 0o640);
     }
     if (o.generate?.length || o.empty?.length || o.shared?.length) made.push("module services");
-    // The gate's public key as a shared service verifies the identity it is handed (legacy's AIDENHQ_IDENTITY_KEYS shape), made again
+    // The gate's public key as a shared service verifies the identity it is handed, made again
     // from the private key every time, so a new gate key is never left behind.
     if (o.identityKeys) {
       const pem = vault.get("identity/gate.pem");

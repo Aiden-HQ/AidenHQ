@@ -29,7 +29,7 @@ type LoopDeps = Omit<ContextDeps, "coreTools"> &
     stream?: StreamBus;
   };
 
-// Every install runs agents in their computers (legacy ran every job in one, kernel/src/sandbox.ts): a kernel with no launcher
+// Every install runs agents in their computers: a kernel with no launcher
 // says so on every run, loudly, and runs nothing.
 
 /** Every agent's run (crew, Engineers, owner chat): one turn of its harness in its computer (ADR 0024); `build` binds it to the

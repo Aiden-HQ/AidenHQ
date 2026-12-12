@@ -15,7 +15,7 @@ export type HarnessOpts = {
   abort: AbortSignal;
   progress(line: string): void;
   log(chunk: string): void;
-  // Work the harness finished (a command, an edit, a successful tool call, a message), in legacy's words: what the kernel's progress judge reads.
+  // Work the harness finished (a command, an edit, a successful tool call, a message): what the kernel's progress judge reads.
   step?(text: string): void;
   // A liveness fact (finished work, or output from work still running): progress.jsonl's contract.
   fact?(f: ProgressFact): void;

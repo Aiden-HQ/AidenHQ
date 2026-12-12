@@ -1,6 +1,6 @@
 // Ship's per-repo settings (the one `ship` setting): presets, a repo's effective settings, validation, and what a change
-// loosens. Every knob is per repo with no floor in code; a `null` cap is unlimited. Ported from the legacy service's
-// settings.ts. Not carried over: the repo's own workflow `actions` and the caps `same_check_heads`, `usd` and `requeue_on_timeout`; a saved value is read without them.
+// loosens. Every knob is per repo with no floor in code; a `null` cap is unlimited.
+// A saved value's workflow `actions` and caps `same_check_heads`, `usd` and `requeue_on_timeout` are ignored.
 import { z, isMap, REPO_NAME, type HostApi } from "@aidenhq/core-sdk";
 
 export const CAP_KEYS = ["wakes_per_head", "ci_rounds", "rounds"] as const;

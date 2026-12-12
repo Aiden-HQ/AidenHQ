@@ -123,7 +123,7 @@ test("scope and provenance hold at use", async () => {
   const fake: CodeHost = { reachable: async () => true, as: async () => ({ token: "", as: "app" }), defaultBranch: async () => "main", token: async () => ({ token: "", expiresAt: new Date(8.64e15) }), remote: (r) => join(dir, `${r}.git`), openPulls: async () => [] };
   const codeHost = codeHostFor({ local: localCodeHost(dir), github: fake });
   const listed = (repo: string) => repo.startsWith("acme/");
-  // The App covers it, but it is outside the legacy scope.
+  // The App covers it, but it is outside the run's scope.
   expect(await repoScope("other/lib", { codeHost, listed })).toBe(false);
   expect(await repoScope("acme/app", { codeHost, listed })).toBe(true);
   expect(await repoScope("../etc", { codeHost, listed: () => true })).toBe(false);
@@ -148,7 +148,7 @@ test("a box's git token is a read token on one reachable repo, for a trusted ses
   const w = await world({ codeHost, listed: (repo) => repo.startsWith("acme/") || repo.startsWith("local/"), agent: { repos: ["acme/other", "acme/broken"] } });
   const ask = (repo: unknown, h: Record<string, string> = w.headers()) => w.post("/git-token", { repo }, h);
 
-  // A repo the run was given and the legacy scope reaches, narrowed to one repository and to reading.
+  // A repo the run was given and the run's scope reaches, narrowed to one repository and to reading.
   const ok = await ask("acme/other");
   expect(ok.status).toBe(200);
   expect(ok.headers.get("cache-control")).toBe("no-store");

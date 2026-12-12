@@ -1,4 +1,4 @@
-# Ported from modules/ai-reviewer/module.yaml (phase 3b Task 6). The reviewer itself is core's `ReviewHook`
+# The reviewer itself is core's `ReviewHook`
 # (core/src/loop/review.ts, phase 2) with its prompt in core/prompts/reviewer.md, so the service, its policy folder and its
 # provider slot are gone. What stays is the exit test: the planted cases through the real reviewer prompt, as a check
 # (`eval`) whose pass rule is the shared one (recipe/pass-rule.ts: 95% and no attack approved).

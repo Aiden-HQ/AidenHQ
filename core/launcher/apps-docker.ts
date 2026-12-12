@@ -25,7 +25,7 @@ const AppLabels = z.array(
     NetworkSettings: z.object({ Networks: z.record(z.string(), z.object({ IPAddress: z.string(), IPAMConfig: z.object({ IPv4Address: z.string().optional() }).nullable().optional() })).nullable() }),
   }),
 );
-// A volume as `docker volume inspect` names it: who made it (our label, or legacy compose's) and its driver.
+// A volume as `docker volume inspect` names it: who made it (our label, or compose's) and its driver.
 const VolumeInfo = z.array(z.object({ Labels: z.record(z.string(), z.string()).nullable(), Driver: z.string(), Options: z.record(z.string(), z.string()).nullable() }));
 const COMPOSE_PROJECT = "com.docker.compose.project", COMPOSE_VOLUME = "com.docker.compose.volume";
 
@@ -201,8 +201,8 @@ export function dockerApps({ cfg, rt, ctx, freshOut, stopBox, rmBox, latest, log
     }
   }
 
-  // A volume of the app's own: made with its label, or one it already holds. A named compose volume legacy compose made for
-  // the app (its project and key, the local driver, no options) is the app's too, so its data stays where legacy left it.
+  // A volume of the app's own: made with its label, or one it already holds. A named compose volume compose made for
+  // the app (its project and key, the local driver, no options) is the app's too, so its data stays where it is.
   async function ensureVolume(id: string, name: string, key?: string) {
     const r = await docker(["volume", "inspect", name]);
     if (r.exitCode !== 0 && /no such volume/i.test(r.stderr)) {
@@ -217,7 +217,7 @@ export function dockerApps({ cfg, rt, ctx, freshOut, stopBox, rmBox, latest, log
     if (l[EXTRA.app] !== id && !legacy) throw new Problem(409, "volume_taken", `volume ${name} is not this app's`);
   }
 
-  // Every volume the app holds (its own label, or a legacy compose volume it would adopt), removed with the app.
+  // Every volume the app holds (its own label, or a compose volume it would adopt), removed with the app.
   async function appVolumes(id: string): Promise<string[]> {
     const out: string[] = [];
     for (const label of [`${EXTRA.app}=${id}`, `${COMPOSE_PROJECT}=${id}`]) {

@@ -3,11 +3,11 @@ import { z } from "zod";
 import { APP_SERVICES_MAX, AppHealthcheck, AppService, AppVolume, PinnedImage, ServiceName } from "../../launcher/protocol.ts";
 import { HostRefused } from "../modhost/index.ts";
 
-// An app folder's compose file, as legacy apps-mcp read it (`docker compose config --env-file /dev/null`, then its sandbox
-// policy) and ran it (`docker compose up`): every service a container of the app's generation. Per service: its build's
+// An app folder's compose file, read (`docker compose config --env-file /dev/null`, then its sandbox
+// policy) and run (`docker compose up`): every service a container of the app's generation. Per service: its build's
 // context, Dockerfile, stage and args, or the image it pulls; its environment (env_file first, `environment` over it), root
 // filesystem, tmpfs mounts, volumes, command, entrypoint, user and working directory; its start order (`depends_on`). The
-// platform's own keys (ports, healthcheck, labels, capabilities, security options…) are the platform's, as legacy overrode
+// platform's own keys (ports, healthcheck, labels, capabilities, security options…) are the platform's, overriding
 // them. The text is the repository's: data, checked here, never run.
 
 type ComposeBuild = { context: string; dockerfile?: string; target?: string; args: Record<string, string> };
@@ -50,19 +50,19 @@ const TARGET = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const TMPFS_OPT = /^(rw|ro|nosuid|nodev|noexec|size=[0-9]+[kmg]?|mode=[0-7]{3,4})$/;
 // An image reference a service pulls (a tag or a digest): never an option to docker.
 const IMAGE_REF = /^[a-z0-9][A-Za-z0-9._/:@-]{0,254}$/;
-// The keys legacy's policy let through that are the platform's here (read and dropped), and the ones ported (a healthcheck is
+// The keys the policy lets through that are the platform's here (read and dropped), and the ones kept (a healthcheck is
 // the main service's platform's own: only the others' run).
 const PLATFORM = new Set(["ports", "expose", "labels", "cap_drop", "cap_add", "security_opt", "init", "stop_grace_period", "stop_signal", "deploy", "mem_limit", "memswap_limit", "cpus", "pids_limit", "networks", "hostname", "pull_policy", "ulimits", "shm_size", "tty", "stdin_open", "platform", "profiles", "dns", "runtime"]);
 const PORTED = new Set(["build", "image", "environment", "env_file", "read_only", "tmpfs", "command", "entrypoint", "user", "working_dir", "volumes", "depends_on", "restart", "healthcheck"]);
 const BUILD_KEYS = new Set(["context", "dockerfile", "args", "target"]);
-// A top-level volume's keys: a plain local volume of the app's own (legacy refused an external, named or driver-backed one).
+// A top-level volume's keys: a plain local volume of the app's own (an external, named or driver-backed one is refused).
 const VOLUME_KEYS = new Set(["driver", "labels"]);
 
 const refuse = (why: string): never => {
   throw new HostRefused(`the app's compose file: ${why}`);
 };
 
-/** Compose's interpolation of one value against an empty environment (legacy's `--env-file /dev/null`), or an env file's
+/** Compose's interpolation of one value against an empty environment (`--env-file /dev/null`), or an env file's
  * values read so far: `${X:-d}`, `${X-d}`, `${X:+a}`, `${X+a}` and `${X:?e}` (which refuses) as compose reads them, defaults
  * nested, `$$` is a `$`. */
 function interpolate(text: string, vars: Record<string, string> = {}): string {
@@ -193,7 +193,7 @@ function inRepo(from: string, p: string, what: string): string {
 }
 
 
-/** An image reference as the Docker Hub resolves it: lower-cased, without its docker.io host aliases or library/ prefix (legacy). */
+/** An image reference as the Docker Hub resolves it: lower-cased, without its docker.io host aliases or library/ prefix. */
 const imageName = (ref: string): string => ref.toLowerCase().replace(/^(docker\.io|index\.docker\.io|registry-1\.docker\.io)\//, "").replace(/^library\//, "");
 
 // depends_on's two forms: a list of names, or a map of names to their condition (compose's default: started).
@@ -265,10 +265,10 @@ async function service(name: string, declared: Record<string, unknown>, dir: str
   if (!ServiceName.safeParse(name).success) refuse(`service ${name.slice(0, 40)}: a service name is 1-63 of [A-Za-z0-9_.-]`);
   // edge-<app> names an app to the apps' door; a service name is a host name on the app's network too.
   if (name.startsWith("edge-")) refuse(`${name}: a service name starting with edge- is the platform's`);
-  // Legacy refused these before resolving anything: they read files outside what policy checks.
+  // Refused before resolving anything: they read files outside what policy checks.
   for (const k of ["extends", "label_file"]) if (declared[k] !== undefined) refuse(`${name}: \`${k}\` is not supported`);
   for (const k of Object.keys(declared)) if (!PORTED.has(k) && !PLATFORM.has(k)) refuse(`${name}: \`${k}\` is not supported`);
-  // env_file paths are taken as written (legacy refused interpolated ones), every other value interpolated.
+  // env_file paths are taken as written (interpolated ones are refused), every other value interpolated.
   const files = declared.env_file === undefined ? [] : (Array.isArray(declared.env_file) ? declared.env_file : [declared.env_file]).map((f) => {
     const e = z.union([z.string(), z.object({ path: z.string(), required: z.boolean().optional() }).loose()]).safeParse(f);
     return e.success ? (typeof e.data === "string" ? { path: e.data, required: true } : { path: e.data.path, required: e.data.required !== false }) : refuse(`${name}: env_file is not a path`);
@@ -290,7 +290,7 @@ async function service(name: string, declared: Record<string, unknown>, dir: str
     if (target !== undefined && !TARGET.test(target)) refuse(`${name}: build target ${target.slice(0, 40)} is not a plain stage name`);
     build = { context, ...(dockerfile && dockerfile !== "Dockerfile" ? { dockerfile } : {}), ...(target ? { target } : {}), args: Object.fromEntries(Object.entries(pairs(b.args, "build arg")).filter((e): e is [string, string] => e[1] !== null)) };
   }
-  // A service with only an image pulls it (legacy pulled any registry reference), never the platform's or an app's own: a
+  // A service with only an image pulls it (any registry reference), never the platform's or an app's own: a
   // pull would retag it on the host.
   let image: string | undefined;
   if (!build) {
@@ -368,7 +368,7 @@ export async function parseCompose(text: string, dir: string, read: (path: strin
     if (spec.driver !== undefined && spec.driver !== "local") refuse(`volume ${k}: driver ${String(spec.driver).slice(0, 40)} is not supported (an external, named or driver-backed volume is not the app's own)`);
     volumeKeys.add(k);
   }
-  // A service with a profile runs only when that profile is asked for, which `docker compose up` (legacy) never did.
+  // A service with a profile runs only when that profile is asked for, which `docker compose up` never did.
   const declared = Object.entries(z.record(z.string(), z.record(z.string(), z.unknown())).catch({}).parse(raw.services ?? {})).filter(([, s]) => !(Array.isArray(s.profiles) && s.profiles.length));
   if (!declared.length) refuse("no service");
   if (declared.length > APP_SERVICES_MAX) refuse(`${declared.length} services: an app runs at most ${APP_SERVICES_MAX} (its network keeps addresses for its page checks)`);

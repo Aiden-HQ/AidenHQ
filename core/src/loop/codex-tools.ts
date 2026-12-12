@@ -21,7 +21,7 @@ import { countUse, didYouMean, TAIL_TOOLS, tailCall, tailSignal } from "./tail.t
 // work item now. What a call leaves for the attempt's finish (a close, a report, whether work went through) is written on
 // the box's row in the call's own turn, so a kernel restart loses none of it.
 
-// A Codex run's `ask` files the question and ends the turn, and the answer wakes the task (legacy's `task_wait {for, question}`), as `askAndWait` does.
+// A Codex run's `ask` files the question and ends the turn, and the answer wakes the task, as `askAndWait` does.
 const isAsk = (t: Pick<ToolView, "connection" | "tool">) => t.connection === "core" && coreToolOf(t.tool)?.asks === true;
 const AskArgs = z.object({ question: z.string(), questions: Questions.optional(), owner: OwnerCall.optional() });
 // What an untrusted run may still use (ADR 0022): the core's own tools, which reach no connection.
@@ -336,7 +336,7 @@ export function codexCalls(d: CodexCallsDeps): AgentCalls {
       const { rows: turns } = await store.pool.query("select coalesce(max((run_state->>'advice')::int), 0) as n from core.sandboxes where workspace_id = $1 and launched_by = $2", [caller.ws, a.attempt]);
       env.counters.advice = Math.max(before.advice, z.number().parse(turns[0]?.n));
     }
-    // Each call is its own step: a second call is a second action, as a call to legacy's MCP was.
+    // Each call is its own step: a second call is a second action.
     let r: Awaited<ReturnType<typeof runCall>>;
     try {
       r = isAsk(tool) ? await askLater(a, step, AskArgs.parse(parsed.data)) : await runCall(env, { beating: (fn) => fn(), waiting: (fn) => fn() }, { name: step, tool, args: parsed.data, detach: true, epoch: `${caller.sandbox}:${caller.gen}` });

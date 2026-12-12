@@ -130,7 +130,7 @@ const CODE_TOOLS = [
     description: "Push a branch of your computer's clone onto the repository under the publish rules: run `aidenhq publish <org/repo> <branch>` in your computer, which uploads the branch and calls this. A push that needs review says so: it calls code.publish_reviewed then.",
     schema: BOX_PUBLISH_SCHEMA,
   },
-  // Legacy's `aidenhq apply` for the instance repository's module files: `aidenhq apply <instance repo> <branch>` uploads the branch and calls this.
+  // `aidenhq apply` for the instance repository's module files: `aidenhq apply <instance repo> <branch>` uploads the branch and calls this.
   {
     tool: "apply",
     access: "destructive",

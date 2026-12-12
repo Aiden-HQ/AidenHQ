@@ -5,7 +5,7 @@ import { Actor, TaskId, UserId, type WorkspaceId } from "../kinds/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 
 export { Actor };
-// `at`: a time the event happened before it was logged (the legacy importer keeps each event's own time).
+// `at`: a time the event happened before it was logged (an importer keeps each event's own time).
 type NewEvent = { source: string; sourceId: string; kind: string; actor: Actor; taskId?: TaskId; body: unknown; at?: Date };
 
 export const LoggedRow = z.object({

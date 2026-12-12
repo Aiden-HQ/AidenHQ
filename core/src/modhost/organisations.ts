@@ -7,7 +7,7 @@ import type { LoadedModule } from "./registry.ts";
 import { readModuleSecret } from "./module-secrets.ts";
 
 // The organisations catalogue: shared sign-in clients that an organisation (Polygon) offers its members. The product ships it
-// as `core/modules/organisations.json` (legacy's `modules/marketplace.json` `organisations`, same format): each `clients` key
+// as `core/modules/organisations.json`: each `clients` key
 // is a sign-in client secret of a loaded module, its value the public client value. Only these values reach the vault.
 
 /** An organisation as settings and the Connections door read it. */
@@ -42,7 +42,7 @@ function clientSecrets(m: Pick<LoadedModule, "manifest">): string[] {
 
 /**
  * The catalogue file as the loaded modules resolve it. An entry that is malformed is left out (one bad entry never hides the
- * others); a client whose official module isn't loaded is left out, as legacy left out a disabled module's, and an organisation left
+ * others); a client whose official module isn't loaded is left out, and an organisation left
  * with no client is not offered.
  */
 export function readOrganisations(file: string, modules: Iterable<Pick<LoadedModule, "name" | "manifest" | "tier">>): OrgEntry[] {

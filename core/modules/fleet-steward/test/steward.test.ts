@@ -1,5 +1,5 @@
-// The legacy eval cases carried across (evals/cases): each runs one of the agent's skills and checks only tools the agent holds.
-// fleet_operate stays the Steward's alone (legacy role kernel.fleet-settle).
+// Eval cases: each runs one of the agent's skills and checks only tools the agent holds.
+// fleet_operate stays the Steward's alone.
 import { expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";

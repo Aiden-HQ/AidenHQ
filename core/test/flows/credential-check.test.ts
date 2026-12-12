@@ -63,7 +63,7 @@ test("one corpus through every masking strength: owner text, a run log, the tape
     [String.raw`{"password":"abcdefghijklmnop\"qrstuv"}`, `{"password":"${M}"}`, `{"password":"${M}"}`, `{"password":"${M}"qrstuv"}`],
     [`password: "abcd Bearer ${"q".repeat(20)}"`, `password: "${M}"`, `password: "${M}"`, `password: "${M}"`],
     ["https://u:pw1@db.io/x?sig=ab@evil.io&k=1", "https://u:pw1@db.io/x?sig=ab@evil.io&k=1", `https://u:${M}@db.io/x?sig=${M}&k=1`, `https://u:pw1@db.io/x?sig=${M}&k=1`],
-    // A quoted password holding a token is masked whole (the tape keeps legacy's partial mask).
+    // A quoted password holding a token is masked whole (the tape keeps a partial mask).
     [`password: "pre-${AHQ}-post"`, `password: "${M}"`, `password: "${M}"`, `password: "pre-${M}"`],
     [JWT, M, M, M],
     [`x-${JWT}`, `x-${M}`, `x-${M}`, `x-${M}`],

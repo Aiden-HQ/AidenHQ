@@ -1,7 +1,6 @@
 import type { ViewDecl } from "@aidenhq/core-sdk";
 
-// The legacy src_github views (modules/github/connections/github-mcp/src/sources.ts at df9722227), their SQL and comments
-// unchanged; the host grants them to readers.
+// The src_github views; the host grants them to readers.
 export const VIEWS: ViewDecl[] = [
   { name: "issues", select: "SELECT repo, number, kind, title, body, body_truncated, state, draft, author, assignees, labels, milestone, url, created_at_src, closed_at,\n    merged_at, source_updated_at, baseline, first_seen_at, ingested_at, seq, tsv FROM src_github.issue", comment: "GitHub issues and pull requests (kind) in the configured orgs. source_updated_at is GitHub's; first_seen_at ours; baseline = from the first sync (not a recent change). body capped at 4 KB (body_truncated; url for the rest). Field changes: src_github.changes." },
   { name: "projects", select: "SELECT project, org, number, title, url, closed, source_updated_at, baseline, first_seen_at, ingested_at, seq FROM src_github.project", comment: "Every Projects (v2) board in the configured orgs (project = org/number), discovered by the sync." },

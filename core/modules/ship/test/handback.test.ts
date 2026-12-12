@@ -4,7 +4,7 @@ import { sharedWorld } from "../../../test/shared-world.ts";
 import { handled, resetShipWorld, shipWorld, type ShipWorld } from "./world.ts";
 
 // A member hands a PR to Ship with the `ship` label or `/ship` alone on a comment's first line, and takes it back by removing
-// the label (legacy handoff.ts): the adoption ends, its fix tasks are told, and only a fresh hand-off adopts it again.
+// the label: the adoption ends, its fix tasks are told, and only a fresh hand-off adopts it again.
 
 // One world for the file, reset before each journey.
 const fresh = sharedWorld(() => shipWorld(), resetShipWorld);

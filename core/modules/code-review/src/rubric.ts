@@ -1,6 +1,5 @@
 // The merge rubric: whether a PR may merge at a head, judged against the head's tier. A pure function of the facts the
-// module's rows give it, so Task 5's merge rule and the `aidenhq/review` status read one answer. Ported from the legacy
-// engine's verdict(): pass once the mandatory reviewers are done and no important finding of a mandatory run is open;
+// module's rows give it, so Task 5's merge rule and the `aidenhq/review` status read one answer: pass once the mandatory reviewers are done and no important finding of a mandatory run is open;
 // else wait, naming each reason and how it unblocks. There is no fail: the merge rule asks again.
 import type { Tier } from "../recipe/tiers.ts";
 import { gated, label, type TierCfg } from "./config.ts";

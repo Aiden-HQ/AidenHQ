@@ -28,7 +28,7 @@ const VENDOR_TOKENS: readonly RegExp[] = [
   /\b\d{8,10}:AA[A-Za-z0-9_-]{33}(?![A-Za-z0-9_-])/g, // Telegram bot token
 ];
 
-// The tape strength's list, frozen: legacy's detector as the capture scrubbed with it. Its output keys the recorded tapes, so a
+// The tape strength's list, frozen as the capture scrubbed with it. Its output keys the recorded tapes, so a
 // new shape joins VENDOR_TOKENS, and joins this list only together with a deliberate re-record.
 const TAPE_TOKENS: readonly RegExp[] = [
   PRIVATE_KEY,
@@ -196,7 +196,7 @@ const ESCAPED_ANY_END = new RegExp(String.raw`(\\+"${SECRET_KEYS}\\+"\s*:\s*\\+"
 
 /** Log text masked: the token shapes, a signed link's parameters, a bearer or basic value, a credential-named JSON member, a
  *  connection string's password and a credential assignment of 16+ chars. `tape` is the tape scrubber's strength: the frozen
- *  token list, no connection-string rule and legacy's order (assignments before bearer values and members), which keys the
+ *  token list, no connection-string rule and its fixed order (assignments before bearer values and members), which keys the
  *  recordings. `found`, when given, hears each original value masked (a tape uses it to mask a value wherever it comes back). */
 export function maskLog(text: string, o: { found?: ((original: string) => void) | undefined; tape?: boolean } = {}): string {
   const hide = (original: string) => {
@@ -218,7 +218,7 @@ export function maskLog(text: string, o: { found?: ((original: string) => void) 
  *  that are no placeholder or property read (the assignment rule, for a parsed document's fields). */
 export const literalCredential = (name: string, value: string) => new RegExp(CREDENTIAL_WORD.source, "i").test(name) && value.length >= 16 && !isReference(value);
 
-/** Whether text holds a literal credential (legacy's gate on proposed code): a known key shape, a bearer or basic value, or
+/** Whether text holds a literal credential: a known key shape, a bearer or basic value, or
  *  an assignment to a credential name whose value is not a reference. `declared` are the names a module manifest's
  *  reference fields hold (`secret: slack_bot_token`, an OAuth endpoint): one assigned, or as a key (`secrets:` then
  *  `slack_bot_token:`), names a credential rather than holding one. */

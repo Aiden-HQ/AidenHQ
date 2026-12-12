@@ -1,4 +1,4 @@
-// The apps gate (phase 3b Task 9; ported from the legacy modules/apps-platform/gate). Two doors, told apart by listener and by
+// The apps gate. Two doors, told apart by listener and by
 // the peer's network, never by Host or path:
 // - the visitor door (:3130, Caddy's only target for app hosts): a Host from the kernel's route table names the app; the visitor
 //   signs in (Cloudflare Access, a front door's header JWT, or an owner or member session handed over from the Board); the

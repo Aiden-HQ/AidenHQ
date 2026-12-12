@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { githubSource } from "../src/source.ts";
 import { config, fakeGithub } from "./fake-github.ts";
 
-// People's emails (legacy syncEmails): the profile's address, else this person's own latest commit's; a round ends and waits a week.
+// People's emails: the profile's address, else this person's own latest commit's; a round ends and waits a week.
 // Where a fetch reads from: the scope's token cursor.
 const cursor = (at: string) => ({ token: at });
 

@@ -28,7 +28,7 @@ async function onEvent(q: Query, r: Repo, position: string, kind: string, body: 
   const number = Number(data.number);
   if (!Number.isInteger(number) || number < 1) return [];
   const ref = `${r.repo}#${number}`;
-  // The tables key a repo in lower case (a listed repo's own spelling may differ from the feed's, and from the legacy store's).
+  // The tables key a repo in lower case (a listed repo's own spelling may differ from the feed's).
   const rk = r.repo.toLowerCase();
   const label = typeof data.label === "string" ? data.label : "";
   const decides = r.fixes || r.features;

@@ -7,18 +7,17 @@ import type { CodeHost } from "./codehost.ts";
 import { AIDENHQ_COMMITTER, PREFLIGHT_MS, stagedRef, type GitCache } from "./git.ts";
 import { applyLibrary, filesOf, LIBRARY, LibraryArgs, refused, routineModule } from "./library.ts";
 
-// `code.propose_module`: the one write onto the instance repo outside apply. A bounded module proposal (legacy
-// `kernel/src/module-proposal.ts` `checkProposal`, the module half) becomes one commit whose parent is the proposal's
+// `code.propose_module`: the one write onto the instance repo outside apply. A bounded module proposal becomes one commit whose parent is the proposal's
 // `base` and whose every path lies under `modules/<name>/`; it lands only while the instance's main is still at `base`.
 // The commit is deterministic, so `prepare` binds its sha (`expected`) into the write before anything is sent, and
 // `status` proves delivery by finding it in the instance's history.
 
 const LIMITS = { files: 200, file: 400_000, total: 800_000, plan: 8_000, path: 300 };
-// The local-module name the fetcher accepts (modhost/fetch.ts), within legacy's 41 characters.
+// The local-module name the fetcher accepts (modhost/fetch.ts), within 41 characters.
 const NAME = /^[a-z][a-z0-9-]{0,40}$/;
 const SHA = /^[0-9a-f]{40}$/;
 // A module file `modules/<name>/<path>` an apply may land: plain segments, no hidden file (but a last `.dockerignore`), no
-// `node_modules` or `dist` (legacy `MODULE_FILE`, the legacy branch's kernel/sdk/src/instance-paths.ts).
+// `node_modules` or `dist`.
 const MODULE_FILE = /^modules\/[a-z0-9][a-z0-9-]{0,62}\/(?:(?!(?:node_modules|dist)\/)[A-Za-z0-9_][A-Za-z0-9._@+-]*\/)*(?:(?!(?:node_modules|dist)$)[A-Za-z0-9_][A-Za-z0-9._@+-]*|\.dockerignore)$/;
 // Text only: no NUL or other control characters but tab, newline and carriage return.
 const TEXT = /^[^\x00-\x08\x0b\x0c\x0e-\x1f\x7f]*$/;
@@ -128,7 +127,7 @@ function walkManifest(v: unknown, path: string[] = [], out = { declared: new Set
   return out;
 }
 
-/** Legacy's checks on a module proposal, in its words; undefined when it may be filed. */
+/** Checks on a module proposal, in its words; undefined when it may be filed. */
 export function proposalRefusal(p: z.infer<typeof ProposeArgs>): Refusal | undefined {
   if (!NAME.test(p.name)) return refuse("bad_proposal", "name: a lowercase letter, then lowercase letters, digits and hyphens, at most 41 characters");
   if (!SHA.test(p.base)) return refuse("bad_proposal", "base: the 40-character commit build_guide named as the instance's main");
@@ -340,7 +339,7 @@ export function proposalHandlers(k: ProposalKit) {
     }
   };
 
-  // Legacy's `aidenhq apply` of an instance-repository branch, for what core keeps there (a local module's files): the branch the run's
+  // `aidenhq apply` of an instance-repository branch, for what core keeps there (a local module's files): the branch the run's
   // computer uploaded, on the instance's current main, changing one module's folder; the proposal is that folder at the branch's head.
   const applyBranch: Prepare = async (ref, c) => {
     if (!ref?.box) return refuse("not_in_computer", "code.apply applies a branch from an agent's own run in its computer: run `aidenhq apply <org/repo> <branch>`");

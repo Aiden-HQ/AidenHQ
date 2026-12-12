@@ -1,4 +1,4 @@
-// Pinned module sources, ported from scripts/compiler/sources.ts: a module comes from a git repository at a 40-character
+// Pinned module sources: a module comes from a git repository at a 40-character
 // sha, never a ref. Git fetches the sha into a cache (the install's credential for the repository passed per command in the environment, and only for a
 // repository the owner named), checks it is that commit, refuses symlinks, submodules and paths that leave the folder,
 // and extracts the tree. Nothing fetched is built or run here.

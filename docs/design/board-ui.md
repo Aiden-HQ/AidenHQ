@@ -33,8 +33,7 @@ Also `#/help`, `#/sign-in` and `#/consent` (no door).
 - **Redirects:** `MOVED` in `pages.tsx` rewrites, once with `replaceState`, the moved addresses that stored links still carry
   (`#/fleet/library`, `#/settings/connections[/add]`, `#/setup/<module>` and `#/c/<task>`: a source's reconnect link, a chat link in a
   message). Nothing builds them any more; the rows stay, because a link already sent cannot be rewritten. `#/t/`, `#/approvals/` and `#/r/` never move. A
-  change that moves an address repoints everything that builds it and adds a row for the links already stored; the older board's and
-  legacy's addresses are retired.
+  change that moves an address repoints everything that builds it and adds a row for the links already stored; the older board's addresses are retired.
 - Settings › Skills is the list of skills every agent gets (the setting `agent_skills_all`; the Library adds more); Settings › Modules is the Modules page.
 
 ## Talking to the kernel

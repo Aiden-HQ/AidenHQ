@@ -10,7 +10,7 @@ import { world, type World } from "../fixture.ts";
 import { until } from "../until.ts";
 import { codePart } from "../../src/code/index.ts";
 
-// Box housekeeping on real Postgres with a stub launcher: agent volumes are reclaimed on legacy's schedule, and the
+// Box housekeeping on real Postgres with a stub launcher: agent volumes are reclaimed on schedule, and the
 // reconciler reaches a box that has just committed before the rows it was already tracking.
 
 let w: World | undefined;

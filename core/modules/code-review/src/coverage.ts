@@ -3,7 +3,7 @@
 //
 // A head's obligations are chosen first, from the tier and the PR's history; only then does each one's newest attempt at the
 // head give its state. The head owes its opening reviews (every `on_open` combo the PR lacks, or the ones it already ran
-// here): one head gets one review (legacy `decide`). Otherwise it owes its push reviews, unless the tier reviews only on
+// here): one head gets one review. Otherwise it owes its push reviews, unless the tier reviews only on
 // open or the PR's posted push reviews already reached `push_rounds`: then it stands on the PR's earlier reviews.
 import { backoff } from "@aidenhq/core-sdk";
 import { gated, sameCombo, type Combo, type Moment, type TierCfg } from "./config.ts";

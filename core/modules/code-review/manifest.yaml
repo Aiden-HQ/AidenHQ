@@ -1,4 +1,4 @@
-# Ported from modules/code-review/module.yaml (phase 3b Task 6). The state service is gone: the subscriber below keeps each
+# The subscriber below keeps each
 # watched PR's row, risk tier and queued runs in mod_code_review, a review is the `code-review` check (recipe/, copied as it
 # was) the module starts itself through the kernel's `checks.run` and records from the check's verified receipt (src/checks.ts),
 # and the merge rubric (src/rubric.ts, answered by the op `review:gate` and the read tool `code_review_gate`) judges a head from

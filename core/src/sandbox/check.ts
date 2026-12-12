@@ -22,7 +22,7 @@ import { Receipt } from "./receipts.ts";
 // read, and `images` is an official module's power (the box then reads an SBOM of every running image). The receipt signs
 // what this records, so it is only as true as these.
 
-// How each spec field is written (legacy `checkjobs.ts` KINDS); `merge_base` is a commit of the repo, or a branch whose tip the
+// How each spec field is written; `merge_base` is a commit of the repo, or a branch whose tip the
 // kernel reads from the code host when it lays the check, and the kernel lays its merge base with the head.
 // A branch name as git's ref rules take it (check-ref-format): no space, control character or ~^:?*[\\, no `..`, `@{`, `//` or
 // `/.`, not starting with `-`, `/` or `.`, not ending with `/` or `.`, no component ending `.lock`.
@@ -52,7 +52,7 @@ const Recipe = z
     command: z.array(z.string()).min(1),
     timeoutMs: z.number().int().positive(),
     readOnly: z.boolean(),
-    // The recipe and its files, as legacy hashes them: the receipt binds it.
+    // The recipe and its files: the receipt binds it.
     hash: z.string().min(1),
     images: z.literal(true).optional(),
     // A model credential for this check alone, billed to the check's own envelope.

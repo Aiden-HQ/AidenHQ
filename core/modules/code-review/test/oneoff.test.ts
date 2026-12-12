@@ -5,7 +5,7 @@ import { sharedWorld } from "../../../test/shared-world.ts";
 import { until } from "../../../test/until.ts";
 import { drain, finishCheck, newRuns, postOutcome, tick, bootReviewWorld, resetReviewWorld, type ReviewWorld } from "./world.ts";
 
-// A one-off review of a pull request link (legacy `code_review_run`): posted to the PR, never gating, and one summary to the asker.
+// A one-off review of a pull request link (`code_review_run`): posted to the PR, never gating, and one summary to the asker.
 
 // One world for the file, emptied before each journey; journeys use their own PRs and filter what they read.
 const fresh = sharedWorld(bootReviewWorld, resetReviewWorld);

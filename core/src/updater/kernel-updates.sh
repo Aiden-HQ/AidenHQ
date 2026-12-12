@@ -9,8 +9,7 @@
 # is ever downgraded; a newer -security kernel still wins), and aidenhq-kernel-updates.preferences repeats those lifts and then
 # excludes every other origin, which this run reads as its own view (see below). A held package is left out of the request
 # rather than failing the whole transaction.
-# Automatic-Reboot stays "false": the core updater reboots the host when idle (core/src/updater/reboot.ts); the legacy
-# installer keeps the manual step.
+# Automatic-Reboot stays "false": the core updater reboots the host when idle (core/src/updater/reboot.ts).
 # Every step runs whatever the ones before it did; any failure makes the unit fail. NEEDRESTART_SUSPEND keeps needrestart from
 # restarting services (a user@<uid> manager included) mid-run, exactly as setup does for its own apt work.
 set -uo pipefail

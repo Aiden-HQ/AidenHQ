@@ -1,5 +1,4 @@
-// The AI tools a commit message or PR body names: one list, one detector (src_github `commits.ai_tools`, `pr_stats.ai_tools`;
-// legacy github-mcp ai-markers.ts at df9722227, unchanged).
+// The AI tools a commit message or PR body names: one list, one detector (src_github `commits.ai_tools`, `pr_stats.ai_tools`).
 // A marker is a `Co-authored-by:` trailer whose name or email identifies an AI product, or a "Generated with X" / "via X" line naming one. Sorted, unique; [] when none.
 // `trailer` is deliberately specific (a person called Claude or Devin is not an AI); `named` is the plain name after an explicit "Generated with" / "via".
 const AI_TOOLS: { tool: string; named: string; trailer: RegExp }[] = [
