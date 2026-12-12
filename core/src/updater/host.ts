@@ -350,14 +350,15 @@ const ident = (s: string) => {
 };
 const POLL_MS = 250;
 // A dump folder decoded in full by `$1` pg_restore processes at once: its table of contents dealt round-robin into that many lists,
-// each restored to /dev/null (which reads and decompresses every data file the list names).
+// each restored to /dev/null (which reads and decompresses every data file the list names). An empty database (a fresh install's,
+// dumped before its first migration) lists no entry, so no list is written and the unmatched glob stays literal: it is skipped.
 const DECODE_SH = `set -eu
 t=$(mktemp -d)
 trap 'rm -rf "$t"' EXIT
 pg_restore -l /db > "$t/toc"
 awk -v n="$1" -v t="$t" '!/^;/ && NF { print > (t "/part." (i++ % n)) }' "$t/toc"
 pids=""
-for f in "$t"/part.*; do pg_restore -L "$f" -f /dev/null /db & pids="$pids $!"; done
+for f in "$t"/part.*; do [ -e "$f" ] || continue; pg_restore -L "$f" -f /dev/null /db & pids="$pids $!"; done
 fail=0
 for p in $pids; do wait "$p" || fail=1; done
 exit "$fail"

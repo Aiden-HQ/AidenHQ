@@ -115,6 +115,19 @@ pgTest("a dump is a generation the pointer names only once it is whole; a dump c
   expect(gens()).toEqual([second.name]);
 }, 120_000);
 
+pgTest("a fresh install's empty database dumps and restores: its table of contents lists no entry to decode", async () => {
+  // A fresh install dumps before its first migration, when the database holds nothing `pg_restore -l` lists.
+  await psql(`drop database ${db} with (force)`, "postgres");
+  await psql(`create database ${db}`, "postgres");
+  const host = hostFor();
+  await host.dump();
+  await published();
+  // A table made after the dump: the restore brings back the empty database without it.
+  await psql("create table public.probe (id int primary key)");
+  await host.restoreDump();
+  expect(await psql("select count(*) from pg_class where relnamespace = 'public'::regnamespace")).toBe("0");
+}, 60_000);
+
 pgTest("a pointer to a missing generation fails loudly, never falling back", async () => {
   await hostFor().dump();
   const g = await published();
