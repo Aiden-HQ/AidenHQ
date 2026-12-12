@@ -215,6 +215,7 @@ const SETTINGS_ROWS: SettingsRow[] = [
   { name: "an entry that names no preset inherits the defaults' own fields", raw: { defaults: { rebase: "behind" }, repos: { "acme/api": { quiet_pr_days: 7 } } }, repo: "acme/api", fleet: FLEET, is: { rebase: "behind", quiet_pr_days: 7 } },
   { name: "a repo's merge-only tier override keeps the defaults' approve for that tier", raw: { defaults: { by_tier: { trivial: { approve: "off" } } }, repos: { "acme/api": { by_tier: { trivial: { merge: "ready" } } } } }, repo: "acme/api", fleet: FLEET, is: { by_tier: { trivial: { approve: "off", merge: "ready" } } } },
   { name: "one tier's merge off changes that tier alone", raw: { repos: { "acme/api": { by_tier: { sensitive: { merge: "off" } } } } }, repo: "acme/api", fleet: FLEET, is: { by_tier: { skip: { merge: "ready" }, sensitive: { merge: "off" } }, unwatched: { merge: "ready" } } },
+  { name: "retired cap keys are read away", raw: { repos: { "acme/api": { caps: { wakes_per_head: 2, usd: 5, same_check_heads: 2 }, actions: [{ on: "merged" }] } } }, repo: "acme/api", fleet: FLEET, is: { caps: { wakes_per_head: 2, ci_rounds: 3, rounds: 30 } } },
 ];
 test.each(SETTINGS_ROWS)("settings: $name", ({ raw, repo, fleet, is }) => {
   const got = effective(raw, repo, fleet);

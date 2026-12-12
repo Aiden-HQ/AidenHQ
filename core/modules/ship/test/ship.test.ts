@@ -1269,7 +1269,7 @@ test("a repo Ship is off for records nothing, and the quiet duty respects enable
   expect(calls(await tick(h), "pr_note")).toEqual([]);
 });
 
-test("ship's setting is checked whole, and what loosens is the owner's", async () => {
+test("ship's setting is checked whole, what loosens is the owner's, and retired keys are read away", async () => {
   h = await fresh();
   const { validateSettings, plan } = await import("../src/tools.ts");
   expect(validateSettings({ settings: { ship: { repos: { "acme/api": { handoff: "everyone" } } } } })).toMatchObject({ ok: false });
@@ -1282,6 +1282,9 @@ test("ship's setting is checked whole, and what loosens is the owner's", async (
   expect(plan({ repo: "acme/covered", change: "cautious" }, ship, false, ["acme/*"]).loosened).toEqual(["acme/covered.listed"]);
   // S22: turning Dependabot on is the owner's.
   expect(plan({ repo: REPO, change: { dependabot: "failing" } }, ship, false, []).loosened).toEqual([`${REPO}.dependabot`]);
+  // A value saved before the cut keeps its repo: the retired caps and workflow actions are dropped, the rest read.
+  const old = { repos: { [REPO]: { caps: { wakes_per_head: 2, usd: 5, requeue_on_timeout: 1, same_check_heads: 2 }, actions: [{ on: "merged" }] } } };
+  expect(effective(old, REPO, [])?.caps).toEqual({ wakes_per_head: 2, ci_rounds: 3, rounds: 30 });
 });
 
 test("the fix wake lists the repo's protected paths under cautious and none under full", async () => {
