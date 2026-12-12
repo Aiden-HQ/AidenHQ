@@ -1,10 +1,8 @@
-import { resultText } from "../tool-text/index.ts";
 import {
   agentRuns,
   appCode,
   checkResult,
   codePush,
-  codeSession,
   filingGate,
   gitCache,
   githubPulls,
@@ -17,12 +15,10 @@ import {
   pinChange,
   PublishArgs,
   publishRefusal,
-  readTools,
   repoRefusal,
   runCheck,
   sandboxRoutes,
   securityPrsOpen,
-  startPrebuilder,
   startReconciler,
   stopSandbox,
   verifyReceipt,
@@ -33,7 +29,7 @@ import { startCiRunners } from "./ci-runners.ts";
 import { appNeed, appState, bindAppSetup, scopeNeed } from "./github-app.ts";
 import { bindCodeHostFns, bindCreateCheckFn, bindRepairFn, moduleFacts, publicationRecorder, reviewModelsFrom, reviewTargetsFrom, securityPrsFrom, securityPrsKnown, shipMarkersFor } from "./codehost.ts";
 
-// The code part: the computers, code sessions, pushes, checks and CI runners the core composes when it is handed them (the
+// The code part: the computers, agent runs, pushes, checks and CI runners the core composes when it is handed them (the
 // kernel always is), so a core that runs none never loads the sandbox.
 export const codePart = {
   agentRuns,
@@ -49,7 +45,6 @@ export const codePart = {
   boxAppSessions,
   checkResult,
   codePush,
-  codeSession,
   filingGate,
   gitCache,
   githubPulls,
@@ -64,9 +59,7 @@ export const codePart = {
   PublishArgs,
   publicationRecorder,
   publishRefusal,
-  readTools,
   repoRefusal,
-  resultText,
   reviewModelsFrom,
   reviewTargetsFrom,
   runCheck,
@@ -77,7 +70,6 @@ export const codePart = {
   shipMarkersFor,
   scopeNeed,
   startCiRunners,
-  startPrebuilder,
   startReconciler,
   stopSandbox,
   verifyReceipt,

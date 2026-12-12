@@ -15,7 +15,6 @@ export type Box = {
   gen: number;
   kind: string;
   deadline: number | null;
-  tag: string | null;
   config: string | null;
   image: string | null;
   // An app's other service (its compose name); null for every other box, an app's main one included.
@@ -86,13 +85,12 @@ export interface Runtime {
   ended(signal?: AbortSignal): AsyncIterable<Ended>;
   disk(): Promise<{ free: number; total: number }>;
   images(): Promise<string[]>;
-  // The image is here to start from, pulled first when `pull` (a runtime that pulls at start leaves this out).
-  ensureImage?(ref: string, o: { pull: boolean; timeoutMs: number }): Promise<void>;
+  // The image is here to start from, pulled if missing (a runtime that pulls at start leaves this out).
+  ensureImage?(ref: string, o: { timeoutMs: number }): Promise<void>;
   // A hosted runtime's own ways for what a server does with Docker itself (absent: the launcher's Docker code runs).
   apps?: Apps;
   appBuilds?: AppBuilder;
   runners?: Runners;
-  builds?: HostedBuilds;
   // The `name:address` entries a page canary's browser resolves the gate by (a server makes it a network of its own).
   canaryHosts?(): Promise<string[]>;
 }
@@ -129,11 +127,6 @@ export interface Runners {
   prepare?(image: string): Promise<void>;
   start(id: string, gen: number, spec: RunnerSpec, image: string): Promise<void>;
   busy(name: string): Promise<boolean>;
-}
-
-/** The `build` kind on a hosted runtime: the run's context (`in/`) built by a build service; the result's tag is the pushed image. */
-interface HostedBuilds {
-  start(id: string, gen: number, o: { context: string; tag: string; base?: string; timeoutMs: number }): Promise<void>;
 }
 
 /** A refusal the control API answers as is. */

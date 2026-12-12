@@ -15,9 +15,9 @@ LABEL aidenhq.keep=true
 ARG SECURITY_REFRESH=unset
 RUN apt-get update --error-on=any && apt-get upgrade -y --with-new-pkgs && rm -rf /var/lib/apt/lists
 # Every system package in one layer.
-# Postgres 18 server binaries (spike S2, assumed) let a repo's computer.yaml start its own database; pgvector for the same major,
+# Postgres 18 server binaries (spike S2, assumed) let a run start its own database; pgvector for the same major,
 # because the product's own migrations create the `vector` extension (a box that must build it by hand is minutes lost per run). bubblewrap (the module host's
-# sandbox) and libnss-wrapper (a name for the launcher's uid, which has no passwd entry) come with tmux and ttyd.
+# sandbox) and libnss-wrapper (a name for the launcher's uid, which has no passwd entry) come with tmux.
 RUN apt-get update --error-on=any && apt-get install -y --no-install-recommends \
       libssl3t64 openssl openssl-provider-legacy libkrb5-3 libgssapi-krb5-2 libkrb5support0 libk5crypto3 \
       ca-certificates curl unzip \
@@ -30,8 +30,8 @@ RUN apt-get update --error-on=any && apt-get install -y --no-install-recommends 
       yq postgresql-client postgresql-18 postgresql-18-pgvector fd-find tree zip xz-utils \
       python3-yaml python3-pil xxd shellcheck imagemagick \
       build-essential pkg-config libssl-dev python3-pip python3-dev golang-go make gnupg openssh-client \
-      bubblewrap libnss-wrapper tmux ttyd \
- && bwrap --version && tmux -V && ttyd --version && /usr/lib/postgresql/18/bin/postgres --version | grep -q ' 18\.' && test -f /usr/share/postgresql/18/extension/vector.control \
+      bubblewrap libnss-wrapper tmux \
+ && bwrap --version && tmux -V && /usr/lib/postgresql/18/bin/postgres --version | grep -q ' 18\.' && test -f /usr/share/postgresql/18/extension/vector.control \
  && rm -rf /var/lib/apt/lists/*
 ENV PATH=/usr/lib/postgresql/18/bin:$PATH
 COPY --from=node /usr/local /usr/local
@@ -190,7 +190,6 @@ COPY --chmod=755 core/image/bin/aidenhq-sbom /usr/local/bin/aidenhq-sbom
 COPY core/modules/ci/template/.github/supply-chain /opt/aidenhq/supply-chain
 COPY core/launcher/protocol.ts /opt/aidenhq/launcher/protocol.ts
 COPY core/image/runner /opt/aidenhq/image/runner
-COPY core/image/preamble.md /opt/aidenhq/image/preamble.md
 COPY --chmod=755 core/image/hooks /opt/aidenhq/hooks
 RUN printf '#!/bin/sh\nexec bun /opt/aidenhq/image/runner/main.ts "$@"\n' > /usr/local/bin/aidenhq-session && chmod 755 /usr/local/bin/aidenhq-session
 # Installs a session makes itself land under its own HOME, with no root; package managers take only versions 7+ days old.
@@ -205,7 +204,7 @@ COPY core/image/home/pnpm-config.yaml /etc/aidenhq/home/.config/pnpm/config.yaml
 COPY core/image/home/pnpm-rc /etc/aidenhq/home/.config/pnpm/rc
 RUN chmod -R a+rX /etc/aidenhq /etc/uv /etc/pip.conf /opt/aidenhq
 # The checks, writing nothing: the tools exist and Chrome launches.
-RUN export PATH="/opt/aidenhq/bin:$PATH" && for c in git jq yq rg fdfind psql sqlite3 curl ffmpeg convert shellcheck xxd node bun pnpm python3 uv go cargo make tmux ttyd gitleaks syft grype aidenhq-sbom codex claude deepsec gh agent-browser chromium ui-review initdb aidenhq-session; do \
+RUN export PATH="/opt/aidenhq/bin:$PATH" && for c in git jq yq rg fdfind psql sqlite3 curl ffmpeg convert shellcheck xxd node bun pnpm python3 uv go cargo make tmux gitleaks syft grype aidenhq-sbom codex claude deepsec gh agent-browser chromium ui-review initdb aidenhq-session; do \
       command -v "$c" >/dev/null || { echo "$c isn't installed" >&2; exit 1; }; \
     done \
  && node -e 'require("/opt/aidenhq/ui-review/node_modules/playwright-core").chromium.launch({ executablePath: process.env.AGENT_BROWSER_EXECUTABLE_PATH }).then((b) => b.close())' \

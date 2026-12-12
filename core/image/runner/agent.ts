@@ -1,8 +1,8 @@
 // An agent's own run (ADR 0024): one turn of its harness (Codex, or Claude Code on the owner's plan) on its task's thread, in the
 // task's workspace volume. The harness home lives on the volume, so the thread carries across runs (a plan thread's history is in
 // the mounted login's folder); each run resets the home's instructions, config and skills (legacy engine-codex's and
-// engine-claude's `reset`), writes the handbook the kernel froze, brings the task's named repos and runs the turn. No setup,
-// services, evidence or checkpoint: the volume is the state.
+// engine-claude's `reset`), writes the handbook the kernel froze, brings the task's named repos and runs the turn. The volume is
+// the state.
 import { randomBytes } from "node:crypto";
 import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
@@ -193,8 +193,7 @@ export async function runAgent(spec: AgentSessionSpec, o: AgentRunOpts): Promise
   const exit = stopped ? "stopped" : why !== undefined || harness.exit === "failed" ? "harness_failed" : harness.exit;
   if (exit === "harness_failed") why ??= harness.final.slice(0, 2000) || "the harness failed";
   return {
-    exit, base: "", head: null, dirty: false, commits: 0, diffstat: { files: 0, added: 0, removed: 0 }, final: harness.final, evidence: [], checkpoint: 0,
-    harnessSession: harness.session, steered, ...(harness.steps === undefined ? {} : { steps: harness.steps }), ...(harness.commands?.length ? { commands: harness.commands } : {}), ...(why === undefined ? {} : { why }), ...(harness.error === undefined ? {} : { harnessError: harness.error }),
+    exit, final: harness.final, harnessSession: harness.session, steered, ...(harness.steps === undefined ? {} : { steps: harness.steps }), ...(harness.commands?.length ? { commands: harness.commands } : {}), ...(why === undefined ? {} : { why }), ...(harness.error === undefined ? {} : { harnessError: harness.error }),
     ...(harness.costUsd === undefined ? {} : { costUsd: harness.costUsd }), ...(harness.resetAt === undefined ? {} : { resetAt: harness.resetAt }), resumed,
   };
 }

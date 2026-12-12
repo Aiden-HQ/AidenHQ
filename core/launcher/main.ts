@@ -55,7 +55,7 @@ async function followExits(cfg: Config, rt: Runtime, signal: AbortSignal) {
   }
 }
 
-// A check, build or job past its time limit is killed (timedOut is read back from when it finished), and a job long past it removed.
+// A check or job past its time limit is killed (timedOut is read back from when it finished), and a job long past it removed.
 // Every app network's members and every canary network's gate rejoin after an apply recreates them.
 const sweep = async (cfg: Config, rt: Runtime) => {
   const list = await rt.list();

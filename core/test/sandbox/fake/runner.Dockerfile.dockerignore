@@ -4,7 +4,6 @@
 !core/image/runtime/bunfig.toml
 !core/launcher/protocol.ts
 !core/image/runner
-!core/image/preamble.md
 !core/image/gitconfig
 !core/image/hooks
 !core/test/sandbox/fake/harness.ts
