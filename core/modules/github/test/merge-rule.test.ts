@@ -49,6 +49,7 @@ const ROWS: Row[] = [
     why: "have not reported",
   },
   { name: "a run of a required name GitHub says is not the required one (another App's) reports nothing", state: asked({ checks: [{ name: "ci-required", conclusion: "SUCCESS", required: false }] }), path: { queue: false, required: ["ci-required"] }, is: { do: "wait" }, why: "have not reported" },
+  { name: "a required code review mirror that reported is not missing: the kernel's verdict decides", state: asked({ checks: [{ name: "ci-required", conclusion: "SUCCESS", required: true }], statuses: [{ context: "aidenhq/review", state: "SUCCESS", required: true }] }), path: { queue: false, required: ["ci-required", "aidenhq/review"] }, is: { do: "merge" } },
   { name: "a required check that was skipped passes, as GitHub counts it", state: asked({ checks: [{ name: "ci-required", conclusion: "SKIPPED", required: true }] }), path: { queue: false, required: ["ci-required"] }, is: { do: "merge" } },
   { name: "a required check whose only run was cancelled is red", state: asked({ checks: [{ name: "ci-required", conclusion: "CANCELLED", required: true }] }), path: { queue: false, required: ["ci-required"] }, is: { do: "fail" } },
   { name: "with no check required every one gates", state: asked({ checks: [{ name: "ci", conclusion: "SUCCESS", required: false }, { name: "lint", conclusion: "FAILURE", required: false }] }), path: { queue: false, required: [] }, is: { do: "fail" } },

@@ -149,9 +149,10 @@ function judgedRuns(checks: Check[]): Check[] {
 }
 
 /** The checks the base requires that no run on the head has reported: a required check that never reported has no rollup node,
- *  so it is still to come, never passed. A run of that name GitHub says is not the required one (another App's) reports nothing. */
-function missingOf(checks: Check[], required: readonly string[] | undefined): string[] {
-  const reported = new Set(checks.filter((c) => c.required !== false).map((c) => c.name));
+ *  so it is still to come, never passed. A run of that name GitHub says is not the required one (another App's) reports nothing.
+ *  Read over every context, the code review mirror included: a repo may require it, and once posted it has reported. */
+function missingOf(rollup: Rollup, required: readonly string[] | undefined): string[] {
+  const reported = new Set(contextChecks(rollup).filter((c) => c.required !== false).map((c) => c.name));
   return [...new Set(required ?? [])].filter((n) => !reported.has(n));
 }
 
@@ -202,7 +203,7 @@ export function decide(s: MergeState, head: string, review: Review, path: Path =
   if (rollup?.contexts.pageInfo?.hasNextPage) return { do: "fail", why: "more than 100 checks on its head, so not all of them can be read" };
   // The observe twin of the approval check never gates (neutral, or in progress while the module judges); the required one gates when it failed.
   const all = contextChecks(rollup).filter((c) => !(c.name === REVIEW_STATUS && c.kind === "status") && c.name !== APPROVAL_OBSERVE);
-  const missing = missingOf(all, path.required);
+  const missing = missingOf(rollup, path.required);
   const named = latestChecks(judgedRuns(gating(all, path.required)));
   // Check names are set by whoever can push to the repo: counted, never quoted.
   const red = named.filter((c) => !c.ok && !c.pending);
@@ -253,5 +254,5 @@ export function checksOf(pr: Pr, required?: readonly string[]): NamedCheck[] {
   const all = contextChecks(rollupOf(pr)).filter((c) => !(c.name === REVIEW_STATUS && c.kind === "status"));
   const gates = new Set(gating(all, required));
   const named: NamedCheck[] = latestChecks(judgedRuns(all)).map((c) => ({ key: `${c.kind}:${c.name}`, name: c.name, status: c.status ?? null, ...(gates.has(c) ? {} : { required: false as const }) }));
-  return [...named, ...missingOf(all, required).map((name) => ({ key: `missing:${name}`, name, status: "EXPECTED" }))];
+  return [...named, ...missingOf(rollupOf(pr), required).map((name) => ({ key: `missing:${name}`, name, status: "EXPECTED" }))];
 }
