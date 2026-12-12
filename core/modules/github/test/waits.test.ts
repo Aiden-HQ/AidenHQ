@@ -3,7 +3,7 @@ import type { Seen } from "../../../test/fakes/http-vendor.ts";
 import { fileDeploySettled } from "../../../src/events/index.ts";
 import { TaskId } from "../../../src/kinds/index.ts";
 import type { HostPorts } from "../../../src/loop/index.ts";
-import { Selector, syncModuleSubscriptions } from "../../../src/work/index.ts";
+import { createTask, ONE_RUN, Selector, syncModuleSubscriptions } from "../../../src/work/index.ts";
 import { until } from "../../../test/until.ts";
 import { sharedGithub, type GithubWorld } from "../../../test/github-world.ts";
 
@@ -76,6 +76,23 @@ test("an unmerged close and the code host's own close end a wait too", async () 
   await w.call("github_wait", { repo: "acme/api", number: 9 });
   const [e] = await deliver(w, [closed("5", "codehost.pr_changed", { number: 9, change: "closed" })]);
   expect(e?.body).toBe("GitHub: Acme/Api#9 closed without merging.");
+}, 120_000);
+
+test("a one-run task that arms a github_wait stays open for the wait", async () => {
+  g = await pool("onerun");
+  const w = g;
+  await w.setting("github_repos", ["acme/api"]);
+  w.vendor.state.answer = (r) => (path(r) === "/repos/acme/api/issues/7" ? { status: 200, body: { state: "open", pull_request: {} } } : { status: 404, body: {} });
+  let armed: unknown;
+  w.h.bodies.set(w.agent, async (a) => {
+    armed = await a.tool("github_wait", { connection: "github", tool: "github_wait", args: { repo: "acme/api", number: 7 } });
+    return {};
+  });
+  const task = await w.h.tx((x) => createTask(x, { title: "Watch the PR", assignee: { agent: w.agent }, by: w.h.owner, authority: "owner", labels: [ONE_RUN] }));
+  await w.h.settled(task);
+  expect(armed).toMatchObject({ kind: "ok", result: { armed: true } });
+  // The module's wait is not a kernel row: the finish must leave the task open so the feed's close can wake it.
+  expect((await w.h.q("select status from core.tasks where id = $1", [task]))[0]?.status).toBe("open");
 }, 120_000);
 
 test("a fleet-org repo the feed lists arms the wait and its close wakes it, while one the feed skips or cannot list is refused", async () => {

@@ -333,6 +333,13 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
         const a = contextFor(deps, { replyExpiryMs, i: { ...i, gen: entry.gen }, ref, agentName: entry.agentName, inputs: snap.inputs, ctx });
 
         const out = await body(a);
+        // A module holds waits in its own tables (`github_wait`), which the `${UNARMED}` rows cannot see and the finish
+        // transaction cannot ask: ask outside it, and only for a task the one-run rule could close. A question that fails
+        // counts as a wait held, as it does for the unarmed check.
+        const oneRunFiled =
+          !out.close && !out.unfinished &&
+          ((await tx((w) => w.tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and status = 'open' and $3 = any(labels)", [w.ws, i.task, ONE_RUN]))).rowCount ?? 0) > 0;
+        const heldByModule = oneRunFiled && deps.waits ? await deps.waits(i.task).catch(() => true) : false;
         // A5 then P3, in one transaction; zero rows means the outcome is refused and nothing else changes.
         return await ctx.step("finish", () =>
           tx(async (w): Promise<Outcome> => {
@@ -381,7 +388,7 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
               // A task its filer labelled one run (`ONE_RUN`) ends with a run that ended done and left it open, waiting on no one and with
               // nothing armed to wake it: what follows that run is its filer's code, not another run of the agent.
               const oneRun =
-                !out.close && !out.unfinished && next.revision <= next.acked &&
+                !heldByModule && !out.close && !out.unfinished && next.revision <= next.acked &&
                 Boolean((await w.tx.query(`select 1 from core.tasks t where t.workspace_id = $1 and t.id = $2 and t.status = 'open' and $3 = any(t.labels) and ${UNARMED}`, [w.ws, i.task, ONE_RUN])).rowCount);
               const closeAs = out.close ?? (oneRun ? "done" : undefined);
               if (closeAs && next.revision <= next.acked) await close(w, i.task, closeAs, actor, undefined, { ...(answer ? { reply: answer } : {}), earlier: out.close ? earlier : said });
