@@ -12,6 +12,7 @@ import { APP_CODES, refresh, SignInUnavailable, StoredToken } from "./oauth.ts";
 import { tooShort } from "./redact.ts";
 import { hasSettingRef, signsIn, type ConnectionAuth } from "./connection.ts";
 import type { Registry } from "./registry.ts";
+import type { Reason } from "../kinds/telemetry.ts";
 import { reportHealth, reportStatus, StatusRow, type Health } from "./status.ts";
 import { errText, log } from "../kinds/index.ts";
 
@@ -56,7 +57,7 @@ export type CredentialStore = Credentials & {
   restampAll(): Promise<number>;
   /** The connection's own destination, without what the connections borrowing its sign-in add to the binding. */
   destination(connection: string): Binding;
-  setStatus(connection: string, status: "connected" | "needs_connect", tx?: Tx, o?: { observedAt?: number; forget?: true; selfOnly?: true; keepOutages?: true }): Promise<void>;
+  setStatus(connection: string, status: "connected" | "needs_connect", tx?: Tx, o?: { observedAt?: number; forget?: true; selfOnly?: true; keepOutages?: true; reason?: Reason }): Promise<void>;
   renew: NonNullable<Credentials["renew"]>;
   observe: NonNullable<Credentials["observe"]>;
 };
@@ -210,7 +211,7 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
   // `selfOnly` writes this row alone: a recheck of one row's problem proves nothing about the rows that borrow its sign-in.
   // `keepOutages`: a check that proved this row healthy proves nothing of another row's own endpoint: a sibling whose vendor is
   // not answering keeps its outage.
-  const setStatusChanged = async (connection: string, status: "connected" | "needs_connect", tx?: Tx, o: { forget?: true; observedAt?: number; selfOnly?: true; keepOutages?: true; appRefused?: true; problem?: string } = {}): Promise<boolean> => {
+  const setStatusChanged = async (connection: string, status: "connected" | "needs_connect", tx?: Tx, o: { forget?: true; observedAt?: number; selfOnly?: true; keepOutages?: true; appRefused?: true; problem?: string; reason?: Reason } = {}): Promise<boolean> => {
     const { selfOnly, keepOutages, ...report } = o;
     const names = selfOnly ? [connection] : borrowers(lender(connection));
     const reportTx = async (t: Tx) => {
@@ -225,17 +226,17 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
     };
     return tx ? reportTx(tx) : d.store.tx(reportTx);
   };
-  const setStatus = async (connection: string, status: "connected" | "needs_connect", tx?: Tx, o: { observedAt?: number; forget?: true; selfOnly?: true; keepOutages?: true } = {}) => void (await setStatusChanged(connection, status, tx, o));
+  const setStatus = async (connection: string, status: "connected" | "needs_connect", tx?: Tx, o: { observedAt?: number; forget?: true; selfOnly?: true; keepOutages?: true; reason?: Reason } = {}) => void (await setStatusChanged(connection, status, tx, o));
 
   // A lapsed sign-in: the connection needs connecting when calls naming no account lose their credential; a lapsed
   // second account fails only the calls that name it, so the healthy default keeps serving.
   // `app`: the vendor refused the sign-in app itself (its client id or secret): the tile asks for the app's settings. `refused`:
   // the vendor refused a credential that has not run out (a 401), so the saved one would read as fine. Either carries a problem,
   // which keeps the open-time resume from restoring the row from the same saved credential.
-  const lapsed = async (connection: string, account: string, tx: Tx, why: string, o: { observedAt: number; app?: string; refused?: true }) => {
+  const lapsed = async (connection: string, account: string, tx: Tx, why: string, o: { observedAt: number; app?: string; refused?: true; reason: Reason }) => {
     const { rows } = await tx.query("select 1 from core.connection_accounts where workspace_id = $1 and connection = $2 and account = $3 and is_default", [d.ws, connection, account]);
     const reason = o.app ? { appRefused: true as const, problem: `${vendorOf(connection)} refused the sign-in app (${o.app}): check its client id and secret` } : o.refused ? { problem: `${vendorOf(connection)} refused the sign-in: connect it again` } : {};
-    const changed = rows[0] ? await setStatusChanged(connection, "needs_connect", tx, { observedAt: o.observedAt, ...reason }) : await markAccount(connection, tx, account, true);
+    const changed = rows[0] ? await setStatusChanged(connection, "needs_connect", tx, { observedAt: o.observedAt, reason: o.reason, ...reason }) : await markAccount(connection, tx, account, true, o.reason);
     // The status event fires only on a change, so log the transition too (a lapse is otherwise indistinguishable from a token
     // that no longer fits). Not every retry: successive checks keep reading the retained token. Never the vendor's own words:
     // an error text could echo what was sent.
@@ -246,14 +247,14 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
   // refresh that works clears it. The mark is the account's own row: the list is derived from it (`core.connection_account_list`).
   // Every borrower's row is locked first, in `reportStatus`'s order (module publication holds a connection row and cascades to its accounts, so
   // this is the order every writer takes); a change is logged as a status event for each of them.
-  const markAccount = async (connection: string, tx: Tx, account: string, expired: boolean): Promise<boolean> => {
+  const markAccount = async (connection: string, tx: Tx, account: string, expired: boolean, why?: Reason): Promise<boolean> => {
     const { rows } = await tx.query(`select name, module, status from core.connections where workspace_id = $1 and name = any($2) order by name collate "C" for update`, [d.ws, borrowers(connection)]);
     const moved = await tx.query(
       "update core.connection_accounts set expired_at = case when $4 then now() end where workspace_id = $1 and connection = $2 and account = $3 and (expired_at is not null) is distinct from $4",
       [d.ws, connection, account, expired],
     );
     if (!moved.rowCount) return false;
-    for (const r of rows) await append(tx, d.ws, { source: "connections", sourceId: `${z.string().parse(r.name)}:${randomUUID()}`, kind: "connection.status", actor: { kind: "system" }, body: { connection: r.name, module: r.module, status: r.status, scope: "account", expired } });
+    for (const r of rows) await append(tx, d.ws, { source: "connections", sourceId: `${z.string().parse(r.name)}:${randomUUID()}`, kind: "connection.status", actor: { kind: "system" }, body: { connection: r.name, module: r.module, status: r.status, scope: "account", expired, reason: expired ? (why ?? "unknown") : null } });
     return true;
   };
 
@@ -314,7 +315,7 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
         // No refresh token: the access token serves until it runs out (or the vendor refuses it), then the owner connects again.
         if (!t.refresh_token) {
           if (!force && t.expires_at && t.expires_at > Date.now()) return t;
-          await lapsed(connection, account, tx, force ? "the vendor refused its key or token (401)" : "its token ran out and it has no refresh token", { observedAt, ...(force ? { refused: true as const } : {}) });
+          await lapsed(connection, account, tx, force ? "the vendor refused its key or token (401)" : "its token ran out and it has no refresh token", { observedAt, reason: force ? "unauthorized" : "no_refresh_token", ...(force ? { refused: true as const } : {}) });
           return "refused";
         }
         let next;
@@ -341,7 +342,7 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
           // it answered. Its own words are never logged; a local refusal's are AidenHQ's and safe.
           const local = next.refused === "the saved token endpoint isn't https" || next.refused === "the sign-in has no refresh token";
           const app = next.code !== undefined && APP_CODES.has(next.code) ? next.code : undefined;
-          await lapsed(connection, account, tx, local ? `its saved sign-in can't be renewed (${next.refused})` : `${vendorOf(connection)} refused to renew it`, { observedAt, ...(app ? { app } : {}), ...(force ? { refused: true as const } : {}) });
+          await lapsed(connection, account, tx, local ? `its saved sign-in can't be renewed (${next.refused})` : `${vendorOf(connection)} refused to renew it`, { observedAt, reason: app ? "module_refused" : local ? "no_refresh_token" : "refresh_refused", ...(app ? { app } : {}), ...(force ? { refused: true as const } : {}) });
           return "refused";
         }
         // The answer replaces the expiry too: one it omits is no longer the old token's.

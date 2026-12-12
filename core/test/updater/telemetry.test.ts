@@ -326,3 +326,29 @@ test("the receiver's receipt decides: refused events are lost and said in a gap,
   expect((await push(t.api, true, "2026-12-10T11:00:00.000Z")).status).toBe(200);
   expect(t.w.api.telemetry?.host()).toMatchObject({ off: false });
 });
+
+test("a Mac VM install says so in every batch; an absent, empty or unknown kind is a server", async () => {
+  for (const [kind, want] of [["mac-vm", "mac-vm"], [" mac-vm ", "mac-vm"], ["", "server"], [undefined, "server"], ["lima", "server"]] as const) {
+    const t = world({ env: kind === undefined ? {} : { AIDENHQ_HOST_KIND: kind } });
+    await settle(t.w, state("good", { settled: true, attempt: iso(0), at: iso(200_000), phases: PHASES }));
+    await t.w.telemetry.drain();
+    expect(t.posts[0]?.env.host_kind).toBe(want);
+  }
+});
+
+// Overhead: a drain of a full journal (its 1,000-event cap) is read, chunked and acknowledged in one pass; its CPU is bounded.
+test("one drain of a full 1,000-event journal stays within its CPU budget and a bounded number of requests", async () => {
+  const t = world();
+  for (let i = 0; i < 1000; i++) await settle(t.w, state("good", { settled: true, attempt: iso(i * 1000), at: iso(i * 1000 + 500), phases: PHASES }));
+  expect(t.journal().events).toHaveLength(1000);
+  const before = process.cpuUsage();
+  const wall = performance.now();
+  await t.w.telemetry.drain();
+  const cpu = process.cpuUsage(before);
+  const ms = { cpu: Math.round((cpu.user + cpu.system) / 1000), wall: Math.round(performance.now() - wall) };
+  console.log(`updater drain of 1,000 journaled events: ${ms.cpu} ms CPU, ${ms.wall} ms wall, ${t.posts.length} requests`);
+  expect(t.posts.length).toBeLessThanOrEqual(3);
+  expect(t.journal().events).toHaveLength(0);
+  expect(ms.cpu).toBeLessThan(200);
+  expect(ms.wall).toBeLessThan(2000);
+});
