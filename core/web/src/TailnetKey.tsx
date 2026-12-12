@@ -10,7 +10,8 @@ export function TailnetKey() {
   const [key, setKey] = useState("");
   const [busy, setBusy] = useState(false);
   const [said, setSaid] = useState("");
-  useEffect(() => void accessApi.tailnetKey().then((r) => setKept(r.set), () => setKept(null)), []);
+  // A read that lands after a save never takes the saved state back.
+  useEffect(() => void accessApi.tailnetKey().then((r) => setKept((k) => k || r.set), () => setKept((k) => k)), []);
   async function save() {
     setBusy(true);
     setSaid("");
@@ -20,7 +21,9 @@ export function TailnetKey() {
       setKept(true);
       setSaid("Saved. Switch Board access to Tailnet to use it.");
     } catch (e) {
-      setSaid(`Not saved: ${errText(e)}`);
+      // A refusal and a lost answer read alike here: the status beside the field says what is kept.
+      setSaid(errText(e));
+      void accessApi.tailnetKey().then((r) => setKept(r.set), () => {});
     } finally {
       setBusy(false);
     }

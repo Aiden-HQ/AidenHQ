@@ -128,6 +128,9 @@ test("the owner keeps a tailnet auth key in the vault for the switch to the tail
   expect(b.files.has("tailscale_authkey")).toBe(false);
   expect((await b.send("POST", "/api/access/tailnet-key", { key: "  tskey-auth-abc123def456  " })).status).toBe(200);
   expect(b.files.get("tailscale_authkey")).toBe("tskey-auth-abc123def456");
+  // An API token is no auth key: it is refused and the key kept stays.
+  expect((await b.send("POST", "/api/access/tailnet-key", { key: "tskey-api-abc123def456" })).status).toBe(400);
+  expect(b.files.get("tailscale_authkey")).toBe("tskey-auth-abc123def456");
   const state = await b.send("GET", "/api/access/tailnet-key");
   expect(await state.json()).toEqual({ set: true });
 });

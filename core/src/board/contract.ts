@@ -1206,7 +1206,7 @@ const OrganisationChoice = z.object({ id: z.string().regex(/^[a-z][a-z0-9-]{1,40
 const OrganisationApplied = z.object({ ok: z.boolean(), results: z.array(z.object({ module: z.string(), secret: z.string(), ok: z.boolean(), why: z.string().optional() })) });
 const ProviderKeyInput = z.object({ key: z.string().trim().min(1).max(4096) });
 /** The tailnet auth key a switch to the tailnet joins with: what Tailscale issues, kept in the vault as `tailscale_authkey`. */
-const TailnetKeyInput = z.object({ key: z.string().trim().regex(/^tskey-\S{8,}$/, "a Tailscale auth key starts with tskey-").max(512) });
+const TailnetKeyInput = z.object({ key: z.string().trim().regex(/^tskey-auth-\S{8,}$/, "a Tailscale auth key starts with tskey-auth-").max(512) });
 const TailnetKeyState = z.object({ set: z.boolean() });
 /** An empty `value` clears the secret. */
 const SecretSave = z.object({ module: z.string().max(80), secret: z.string().regex(/^[a-z][a-z0-9_]{1,63}$/), value: z.string().max(65536) });
