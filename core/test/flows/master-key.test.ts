@@ -1,4 +1,5 @@
 // The vault's data key, wrapped by the server key and by the owner's password (docs/design/master-key.md, N19c).
+import { realPasswords } from "../password-gate.ts";
 import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
 import { randomBytes } from "node:crypto";
 import { mkdtempSync, writeFileSync } from "node:fs";
@@ -217,6 +218,7 @@ test("the owner's password wraps the data key at first run, re-wraps at a change
 });
 
 test("an owner with no wrap (an install from before it) enrols at the next sign-in, and a legacy hash is rehashed with its wrap", async () => {
+  realPasswords();
   const server = keyOf();
   const v = await openVault({ store: db.store, ws, key: server, dir: dir() });
   const plain = createIdentity(db.store, secretFn);
@@ -232,6 +234,10 @@ test("an owner with no wrap (an install from before it) enrols at the next sign-
   expect(await id.signIn({ ...owner, totp: await codeFrom(enrolled.uri) })).toHaveProperty("cookie");
   const hash: string = (await db.owner.pool.query(`select password from auth.account where "userId" = $1`, [user])).rows[0].password;
   expect(hash.startsWith("$argon2id$")).toBe(false);
+  // Better Auth's own format (a 16-byte hex salt and a 64-byte hex key) that its verifier reads at the next sign-in.
+  expect(hash).toMatch(/^[0-9a-f]{32}:[0-9a-f]{128}$/);
+  expect(await id.checkPassword(owner)).toEqual({ enrolled: true });
+  realPasswords(false);
   expect((await passwordWrap())?.bound_to).toBe(new Bun.CryptoHasher("sha256").update(hash).digest("hex"));
   expect(await openWrapsFile(v.wrapsFile(DUMP, [Wrap.parse((await passwordWrap())?.wrap)]), owner.password)).toEqual(openServerWrap(server, await serverWrapRow()));
   await v.close();
