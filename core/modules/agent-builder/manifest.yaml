@@ -4,8 +4,6 @@ core: ^3.0.0
 name: agent-builder
 title: Agent Architect
 description: Designs, builds and improves your agents, and starts each new one from a ready-made template.
-requires:
-  - primer
 agents:
   architect:
     name: Archie
@@ -20,7 +18,7 @@ agents:
       - engineering.supply-chain
       - engineering.engineering-standards
       - engineering.write-code
-      - primer.primer-docs
+      - primer.primer-docs?
       - tasks.delegate-work
       - tasks.look-first
     connections:
