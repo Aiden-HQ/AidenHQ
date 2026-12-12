@@ -9,7 +9,7 @@ import { isIP } from "node:net";
 // - `preregistered`: a client the owner made lists its redirects; the callback once that list is known to have it;
 // - `https`: the vendor takes https redirects only;
 // - `loopback`: the vendor's client takes only the loopback address (a Desktop client).
-export type Redirect = "register" | "preregistered" | "https" | "loopback";
+export type Redirect = "register" | "preregistered" | "loopback";
 
 export type Route = {
   via: "callback" | "loopback" | "none";
@@ -57,14 +57,13 @@ function boardUnder(board: URL | undefined, domain: unknown): boolean {
   return host.endsWith(suffix) && LABEL.test(host.slice(0, -suffix.length));
 }
 
-type RouteDecl = { https_only?: boolean | undefined; loopback_only?: boolean | undefined; callback_under?: string | undefined };
+type RouteDecl = { loopback_only?: boolean | undefined; callback_under?: string | undefined };
 /**
  * What a sign-in's vendor accepts as a redirect, from its manifest `route` and client registration. `callback_under` lifts
  * `loopback_only` while the board's https host is one label under the domain the named module setting holds.
  */
 export function redirectOf(route: RouteDecl, register: "dynamic" | "preregistered" | undefined, board: URL | undefined, setting: (key: string) => unknown): Redirect {
   const asRegistered = register === "dynamic" ? "register" : "preregistered";
-  if (route.https_only) return "https";
   if (route.loopback_only) return route.callback_under && boardUnder(board, setting(route.callback_under)) ? asRegistered : "loopback";
   return asRegistered;
 }
@@ -75,11 +74,6 @@ export function resolveRoute(i: RouteInput): Route {
   const origin = i.board && callbackOrigin(i.board, i.namedHost);
   const loopback = (why: string): Route => ({ via: "loopback", origin: SIGNIN_LOOPBACK, why });
   const callback = (why: string): Route => (origin ? { via: "callback", origin, why } : { via: "callback", why });
-  if (i.redirect === "https") {
-    if (!i.board) return { via: "none", why: "the vendor sends you back only to an https address, and this board has none" };
-    if (!onBoard) return { via: "none", why: `the vendor sends you back only to ${i.board.origin}` };
-    return callback("the vendor takes https redirects only");
-  }
   // A hand-made client that lists only the board's callback can't take a loopback attempt: send the owner to the board.
   if (i.redirect === "preregistered" && !i.alsoLoopback && i.board && i.remembered === origin && (i.paste || !onBoard)) return { via: "none", why: `its client lists only ${origin}` };
   if (i.paste) return loopback("you chose the paste way");

@@ -53,7 +53,7 @@ type Family<A> = {
   status(w: { ws: WorkspaceId; effectKey: string }, a: A, row: Stored): Promise<Status>;
 };
 type Handler = { prepare: Prepare; send(w: Write, row: Stored, notAfter: number): ReturnType<Executor["execute"]>; status(w: { ws: WorkspaceId; effectKey: string }, row: Stored): Promise<Status> };
-type CodeTool = "publish" | "publish_reviewed" | "push" | "push_reviewed" | "propose_module" | "library_change" | "apply" | "pin_module" | "publish_app";
+type CodeTool = "publish" | "publish_reviewed" | "propose_module" | "library_change" | "apply" | "pin_module" | "publish_app";
 const MISMATCH = { outcome: "failed" as const, error: "the stored request no longer matches what was authorized" };
 
 // A family as the dispatcher calls it: the stored arguments decoded by the family's own schema, and the row's task as the
@@ -317,8 +317,6 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
       return { state: "delivered", result: { repo: p.repo, branch: p.branch, head: p.head } };
     },
   };
-  // The retired coding session's pushes: declared until the next major, refused; a stored one still resolves as a publish.
-  const retired: Family<z.infer<typeof Prepared>> = { ...publishFamily, prepare: async () => refuse("not_your_session", "coding sessions no longer exist: publish a branch from your computer with `aidenhq publish` (code.publish)") };
 
   const pin = d.pin;
   const proposals = proposalHandlers({ store, git, codeHost: d.codeHost, instanceRepo: d.scope.instanceRepo, proposalRefusal, ...(pin ? { pinAt: (ws: WorkspaceId, p: { name: string; sha: string; from: string | null }) => pinAt({ store, pin }, ws, p) } : {}) });
@@ -326,8 +324,6 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
   const HANDLERS: Record<CodeTool, Handler> = {
     publish: handler(publishFamily),
     publish_reviewed: handler(publishFamily),
-    push: handler(retired),
-    push_reviewed: handler(retired),
     propose_module: handler(proposals.propose_module),
     library_change: handler(proposals.library_change),
     apply: handler(proposals.apply),

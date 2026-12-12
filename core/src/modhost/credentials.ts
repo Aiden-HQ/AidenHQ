@@ -42,7 +42,7 @@ export type CredentialStore = Credentials & {
   setDefault(connection: string, account: string): Promise<boolean>;
   // The scopes an account's (default: the default account's) saved grant records, read as saved (nothing is refreshed, no status moves); undefined with no grant or none recorded.
   grantedScopes(connection: string, account?: string): Promise<string[] | undefined>;
-  // Whether the connection's calls carry a sign-in or key (its own or the one it borrows); false for `auth: none` and
+  // Whether the connection's calls carry a sign-in or key (its own or the one it borrows); false for an `auth` of kind none and
   // pairing, whose callers name no saved account.
   signsIn(connection: string): boolean;
   // The destination a token for this connection is bound to; `put` stamps it on every token.
@@ -120,7 +120,7 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
     // An address still waiting on its setting binds nothing: no token is for it.
     if (!URL.canParse(c.endpoint) || hasSettingRef(c.endpoint)) return {};
     const u = new URL(c.endpoint);
-    const resource = c.auth.kind === "oauth" && c.auth.oauth.resource !== false ? u.origin + u.pathname : undefined;
+    const resource = c.auth.kind === "oauth" && c.auth.resource !== false ? u.origin + u.pathname : undefined;
     const h = c.headers;
     const tenant = Object.keys(h).length ? createHash("sha256").update(canonicalJson(Object.entries(h).map(([k, v]) => [k.toLowerCase(), v]).sort())).digest("hex") : undefined;
     return { endpoint: c.endpoint, ...(resource ? { resource } : {}), ...(tenant ? { tenant } : {}), auth: kind };
@@ -198,7 +198,7 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
   // A `client_bound` grant made with a client id other than the one configured now. No configured id, or a grant that records none, compares nothing.
   const appChanged = (connection: string, t: StoredToken) => {
     const auth = authOf(connection);
-    const spec = auth.kind === "oauth" && auth.oauth.client_bound ? auth.oauth.client : undefined;
+    const spec = auth.kind === "oauth" && auth.client_bound ? auth.client : undefined;
     const now = spec?.id_secret ? readModuleSecret(d.vault, connOf(connection)?.module.name ?? "", spec.id_secret) : undefined;
     return Boolean(now && t.client_id && now !== t.client_id);
   };
@@ -283,7 +283,7 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
         let next;
         try {
           const auth = authOf(connection);
-          const oauth = auth.kind === "oauth" ? auth.oauth : undefined;
+          const oauth = auth.kind === "oauth" ? auth : undefined;
           // A token that has not run out keeps serving through an outage: one attempt, so its ~15 s does not turn into the
           // whole retry sequence under a caller's deadline. Only a token that has run out waits out the retries.
           const retry = t.expires_at <= Date.now();

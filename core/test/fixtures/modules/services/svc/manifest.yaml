@@ -1,6 +1,6 @@
 protocol: 2
 version: 1.0.0
-core: ^2.0.0
+core: ^3.0.0
 name: svc
 title: Service module
 description: A local module with its own foreign-runtime service, reached by its worker.

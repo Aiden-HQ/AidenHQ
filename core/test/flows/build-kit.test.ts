@@ -41,14 +41,14 @@ function chief(): string {
     mkdirSync(join(dir, "agents", key), { recursive: true });
     writeFileSync(join(dir, "agents", key, "AGENTS.md"), `${key}, a stand-in.\n`);
   }
-  writeFileSync(join(dir, "manifest.yaml"), "protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: chief-of-staff\ntitle: Chief of staff\ndescription: Stand-in.\nagents:\n  chief-of-staff: { name: Aiden }\n  assistant: { name: Researcher }\n");
+  writeFileSync(join(dir, "manifest.yaml"), "protocol: 2\nversion: 1.0.0\ncore: ^3.0.0\nname: chief-of-staff\ntitle: Chief of staff\ndescription: Stand-in.\nagents:\n  chief-of-staff: { name: Aiden }\n  assistant: { name: Researcher }\n");
   // The shared skill the teammate kits list,.
   mkdirSync(join(root, "tasks/skills/delegate-work"), { recursive: true });
   writeFileSync(join(root, "tasks/skills/delegate-work/SKILL.md"), "---\nname: delegate-work\ndescription: Stand-in.\n---\nDelegate.\n");
-  writeFileSync(join(root, "tasks/manifest.yaml"), "protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: tasks\ntitle: Tasks\ndescription: Stand-in.\n");
+  writeFileSync(join(root, "tasks/manifest.yaml"), "protocol: 2\nversion: 1.0.0\ncore: ^3.0.0\nname: tasks\ntitle: Tasks\ndescription: Stand-in.\n");
   // The apps platform the app kit requires.
   mkdirSync(join(root, "apps-platform"), { recursive: true });
-  writeFileSync(join(root, "apps-platform/manifest.yaml"), "protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: apps-platform\ntitle: Apps\ndescription: Stand-in.\n");
+  writeFileSync(join(root, "apps-platform/manifest.yaml"), "protocol: 2\nversion: 1.0.0\ncore: ^3.0.0\nname: apps-platform\ntitle: Apps\ndescription: Stand-in.\n");
   return root;
 }
 
@@ -97,7 +97,7 @@ test("the recipe kit runs held to its uses", async () => {
 
 test("the connection kit lists and calls the vendor's tools", async () => {
   const vendor = await fakeMcp({ tools: [{ name: "search", inputSchema: { type: "object" } }, { name: "create_note", inputSchema: { type: "object", properties: { text: { type: "string" } } } }] });
-  const w = await start("connection", "notes-vendor", { net: netPolicy({ allow: [`127.0.0.1:${vendor.port}`], allowHttp: true }), settings: { get: (_m, key) => (key === "notes-vendor-url" ? vendor.url : undefined) } });
+  const w = await start("connection", "notes-vendor", { net: netPolicy({ allow: [`127.0.0.1:${vendor.port}`], allowHttp: true }), settings: { get: (_m, key) => (key === "notes_vendor_url" ? vendor.url : undefined) } });
   await w.host.refresh();
   expect((await w.q("select tool, access from core.tools where connection = 'notes-vendor' order by tool")).map((r) => [r.tool, r.access])).toEqual([["create_note", "write"], ["search", "read"]]);
   const agent = await w.agent("reader");

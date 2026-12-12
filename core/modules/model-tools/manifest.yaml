@@ -1,6 +1,6 @@
 protocol: 2
 version: 1.0.0
-core: ^2.1.0
+core: ^3.0.0
 name: model-tools
 title: Advisor and helpers
 description: Lets an agent ask a stronger model for advice on a hard call, hand a long list of small items to cheap helpers, and search and read the public web.

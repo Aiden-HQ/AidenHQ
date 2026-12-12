@@ -60,14 +60,14 @@ function channelModule(root: string, name: string, base: string, silent = false,
     join(dir, "manifest.yaml"),
     `protocol: 2
 version: 1.0.0
-core: ^2.0.0
+core: ^3.0.0
 name: ${name}
 title: Channel ${name}
 description: A notice channel written by a test.
 worker: { entry: src/main.ts }
 connections:
   ${conn}:
-    transport: { kind: http, base: "${base}", auth: none }
+    transport: { kind: http, base: "${base}", auth: { kind: none } }
     tools: { write: [send_notice] }
     sends:
       send_notice: { none: "notices to the owner's own test channel", verify: { format: json, content: { arg: text, at: /text } } }

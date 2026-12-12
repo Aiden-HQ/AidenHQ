@@ -1,6 +1,6 @@
 protocol: 2
 version: 1.0.0
-core: ^2.6.0
+core: ^3.0.0
 name: google
 title: Google Workspace
 description: Gmail, Calendar, Drive, Docs, Sheets and Slides. Agents read them, draft and send mail, change your calendar and edit documents as you; each change is reviewed first, except labels, read marks and restoring a thread to the Inbox.
@@ -8,7 +8,8 @@ requires:
   - board
 # `doc_summaries_due` lists recent Drive files as the calling agent, which holds that read for the doc-summaries recipe.
 calls:
-  google_workspace: [drive_list_recent_files]
+  tools:
+    google_workspace: [drive_list_recent_files]
 worker:
   entry: src/main.ts
 # Its own schema holds the Docs and Slides summaries (migrations/, read through the `summaries` view).
@@ -38,36 +39,36 @@ connections:
       kind: http
       base: https://www.googleapis.com
       auth:
-        oauth:
-          register: preregistered
-          client:
-            id_secret: google_client_id
-            secret_secret: google_client_secret
-          scopes:
-            always:
-              - https://www.googleapis.com/auth/calendar.events
-              - https://www.googleapis.com/auth/drive.readonly
-              - https://www.googleapis.com/auth/gmail.modify
-              - https://www.googleapis.com/auth/calendar.events.freebusy
-              - https://www.googleapis.com/auth/documents
-              - https://www.googleapis.com/auth/spreadsheets
-              - https://www.googleapis.com/auth/presentations
-              - https://www.googleapis.com/auth/drive.file
-              - https://mail.google.com/
-            # Full Drive access is opt-in at Connect: commenting needs it only on Docs the app did not create and the owner did not open with it.
-            optional:
-              drive:
-                - https://www.googleapis.com/auth/drive
-            labels:
-              drive: "Full Drive access: comment on any Doc your account can access (add the drive scope to your Google app first)"
-          resource: false
-          endpoints:
-            authorize: https://accounts.google.com/o/oauth2/v2/auth
-            token: https://oauth2.googleapis.com/token
-            revoke: https://oauth2.googleapis.com/revoke
-          authorize_params:
-            access_type: offline
-            prompt: consent
+        kind: oauth
+        register: preregistered
+        client:
+          id_secret: google_client_id
+          secret_secret: google_client_secret
+        scopes:
+          always:
+            - https://www.googleapis.com/auth/calendar.events
+            - https://www.googleapis.com/auth/drive.readonly
+            - https://www.googleapis.com/auth/gmail.modify
+            - https://www.googleapis.com/auth/calendar.events.freebusy
+            - https://www.googleapis.com/auth/documents
+            - https://www.googleapis.com/auth/spreadsheets
+            - https://www.googleapis.com/auth/presentations
+            - https://www.googleapis.com/auth/drive.file
+            - https://mail.google.com/
+          # Full Drive access is opt-in at Connect: commenting needs it only on Docs the app did not create and the owner did not open with it.
+          optional:
+            drive:
+              - https://www.googleapis.com/auth/drive
+          labels:
+            drive: "Full Drive access: comment on any Doc your account can access (add the drive scope to your Google app first)"
+        resource: false
+        endpoints:
+          authorize: https://accounts.google.com/o/oauth2/v2/auth
+          token: https://oauth2.googleapis.com/token
+          revoke: https://oauth2.googleapis.com/revoke
+        authorize_params:
+          access_type: offline
+          prompt: consent
     guide: "Google Drive, Docs, Sheets, Calendar and Gmail directly: a document's full current text, a spreadsheet's tabs and cell ranges, events, threads; and, when granted, calendar changes, Gmail drafts, sends and labels, marking a thread read or unread, archive and trash (including a permanent delete), untrash (restore a trashed thread to the Inbox), restore-to-Inbox (put an archived thread back in the Inbox), uploads of a file's bytes to Drive (converted by Google to a Doc or kept as they are), Docs, Sheets and Slides edits as the owner, and shares of files the app created. Glean finds Drive documents faster; read them here when you need the exact current text."
     health:
       tool: gmail_search

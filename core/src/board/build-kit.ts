@@ -8,6 +8,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { z } from "zod";
 import { refuse, type Refusal, type UserId, type WorkspaceId } from "../kinds/index.ts";
+import { currentManifest } from "../modhost/index.ts";
 import { proposalRefusal, type AppCode, type OwnerTickets } from "../sandbox/index.ts";
 import type { Store } from "../store/index.ts";
 import type { Writes } from "../writes/index.ts";
@@ -115,7 +116,8 @@ function downloadable(files: { path: string; mode?: string; data?: Buffer }[], b
     if (Buffer.byteLength(text) !== f.data.length || text.includes("\uFFFD") || !bounds.isText(text)) return refuse("not_movable", `${f.path.slice(0, 120)} is not a text file: a proposal carries text only, so change this module in the instance repository`);
     bytes += text.length;
     if (out.length >= bounds.files || text.length > bounds.file || bytes > bounds.total) return refuse("too_large", `this module is larger than a proposal carries (${bounds.files} files, ${bounds.total} characters): change it in the instance repository`);
-    out.push({ path: `module/${f.path}`, data: f.data });
+    // A manifest made for an older module API comes down rewritten by the codemod, so the build starts on the current shapes.
+    out.push({ path: `module/${f.path}`, data: f.path === "manifest.yaml" ? Buffer.from(currentManifest(text)) : f.data });
   }
   return out;
 }

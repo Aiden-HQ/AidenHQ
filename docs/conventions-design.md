@@ -18,7 +18,7 @@ How the product is designed. `conventions-code.md` comes first (rule ids, citing
     major ships a self-serve codemod and release notes.
   - Bumping zod's major, or any SDK dependency whose types modules see, is a breaking change.
   - Every manifest names its `version` and the `core` range it works with. A local module written before module API 1.0.0
-    named them loads as `version: 1.0.0`, `core: ^2.0.0` (the current major's base).
+    named them loads as `version: 1.0.0`, `core: ^2.0.0` (the previous major's base), so an old shape in it is translated at load.
     `core/sdk/manifest.schema.json` is regenerated with the schema (`bun core/scripts/manifest-schema.ts --write`).
   - Enforced by: `core/sdk/test/manifest.test.ts`.
 - **[R:design.simplest]** SHOULD: build the least code and fewest moving parts that meet the need.

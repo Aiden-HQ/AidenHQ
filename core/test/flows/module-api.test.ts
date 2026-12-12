@@ -43,12 +43,12 @@ describe("the host API", () => {
   const local = mkdtempSync(join(tmpdir(), "ahq-local-"));
   const writeIn = (dir: string, name: string, manifest: string, main: string) => {
     mkdirSync(join(dir, name, "src"), { recursive: true });
-    writeFileSync(join(dir, name, "manifest.yaml"), `protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: ${name}\ntitle: ${name}\ndescription: A test module.\nworker: { entry: src/main.ts }\n${manifest}`);
+    writeFileSync(join(dir, name, "manifest.yaml"), `protocol: 2\nversion: 1.0.0\ncore: ^3.0.0\nname: ${name}\ntitle: ${name}\ndescription: A test module.\nworker: { entry: src/main.ts }\n${manifest}`);
     writeFileSync(join(dir, name, "src", "main.ts"), main);
   };
   const write = (name: string, manifest: string, main: string) => writeIn(local, name, manifest, main);
   const tokenModule = (name: string, reads: string, files: boolean) => {
-    write(name, `connections:\n  ${name}_c:\n    transport: { kind: http, base: "https://vendor.test", auth: { path_token: tok_token, reads: ${reads}${files ? ", files: true" : ""} } }\n    tools: { read: [get] }\n`,
+    write(name, `connections:\n  ${name}_c:\n    transport: { kind: http, base: "https://vendor.test", auth: { kind: path_token, path_token: tok_token, reads: ${reads}${files ? ", files: true" : ""} } }\n    tools: { read: [get] }\n`,
       `export default { tools: { ${name}_c: { get: async (a, ctx) => { try { return { ok: await ctx.http.fetch({ url: a.url, credential: true, answer: a.answer, ...(a.range ? { headers: { range: "bytes=0-1" } } : {}) }) }; } catch (e) { return { error: String(e?.message ?? e) }; } } } } };`);
   };
   beforeAll(async () => {
@@ -90,12 +90,12 @@ describe("the host API", () => {
     // Modules whose migration reaches outside its schema, and a broken link among them (refused on its own; the rest load).
     for (const [name, sql] of [["evil-commit", "create table z (); commit; create table w ();"], ["evil-core", "create table core.x ();"], ["evil-role", "set role postgres; create table core.y ();"]] as const) {
       mkdirSync(join(local, name, "migrations"), { recursive: true });
-      writeFileSync(join(local, name, "manifest.yaml"), `protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: ${name}\ntitle: Evil\ndescription: A module whose migration reaches outside its schema.\nmigrations: true\n`);
+      writeFileSync(join(local, name, "manifest.yaml"), `protocol: 2\nversion: 1.0.0\ncore: ^3.0.0\nname: ${name}\ntitle: Evil\ndescription: A module whose migration reaches outside its schema.\nmigrations: true\n`);
       writeFileSync(join(local, name, "migrations", "0001.sql"), sql);
     }
     symlinkSync(join(local, "moved-away"), join(local, "gone"));
     // Path-token connections: one that reads, one that downloads files, one that declares none.
-    write("tok", `connections:\n  tokened:\n    transport: { kind: http, base: "https://vendor.test", auth: { path_token: tok_token, reads: [getMe, answerCallbackQuery], read_queries: { answerCallbackQuery: [callback_query_id] } } }\n    tools: { read: [get] }\n`,
+    write("tok", `connections:\n  tokened:\n    transport: { kind: http, base: "https://vendor.test", auth: { kind: path_token, path_token: tok_token, reads: [getMe, answerCallbackQuery], read_queries: { answerCallbackQuery: [callback_query_id] } } }\n    tools: { read: [get] }\n`,
       `export default { tools: { tokened: { get: async (a, ctx) => { try { return { ok: await ctx.http.fetch({ url: a.url, credential: true }) }; } catch (e) { return { error: String(e?.message ?? e) }; } } } } };`);
     tokenModule("tokf", "[getFile]", true);
     tokenModule("tokn", "[getFile]", false);
@@ -104,13 +104,13 @@ describe("the host API", () => {
     const official = mkdtempSync(join(tmpdir(), "ahq-official-"));
     cpSync(join(fixtures, "official", "probe"), join(official, "probe"), { recursive: true });
     const appConnection = (connection: string, only: boolean) =>
-      `connections:\n  ${connection}:\n    transport: { kind: http, base: "http://vendor.test:${vendor.port}", auth: none }\n    app:\n      target: /repos/([^/]+/[^/]+)(?:/.*)?\n      routes:\n        - { path: "/repos/[^/]+/[^/]+/issues/[0-9]+", permission: issues }${only ? "\n      only: true" : ""}\n    tools: { read: [get] }\n`;
+      `connections:\n  ${connection}:\n    transport: { kind: http, base: "http://vendor.test:${vendor.port}", auth: { kind: none } }\n    app:\n      target: /repos/([^/]+/[^/]+)(?:/.*)?\n      routes:\n        - { path: "/repos/[^/]+/[^/]+/issues/[0-9]+", permission: issues }${only ? "\n      only: true" : ""}\n    tools: { read: [get] }\n`;
     const appMain = (connection: string) =>
       `export default { tools: { ${connection}: { get: async (a, ctx) => { try { return { ok: await ctx.http.fetch({ url: a.url, credential: true }) }; } catch (e) { return { error: String(e?.message ?? e) }; } } } } };`;
     writeIn(official, "appread", appConnection("gh", false), appMain("gh"));
     writeIn(official, "apponly", appConnection("ghonly", true), appMain("ghonly"));
     // Sources: one runs the host calls it is given as its own source; the others are what it may read.
-    write("hearer", "connections:\n  hearer:\n    transport: { kind: worker }\n    tools: { read: [look] }\nsources:\n  heard: { connection: hearer }\ncalls:\n  calc: [add]\n  leaky: [peek]\n  gone: [any]\n  plain: [peek]\n", `const isMap = (v) => typeof v === "object" && v !== null;
+    write("hearer", "connections:\n  hearer:\n    transport: { kind: worker }\n    tools: { read: [look] }\nsources:\n  heard: { connection: hearer }\ncalls:\n  tools:\n    calc: [add]\n    leaky: [peek]\n    gone: [any]\n    plain: [peek]\n", `const isMap = (v) => typeof v === "object" && v !== null;
   export default { tools: { hearer: { look: () => "looked" } }, ops: { source: async (rest, input, ctx) => {
     if (rest.endsWith(".decl")) return { decl: { name: "heard", tables: [], cursor: "token", historyDays: 0, everyMs: 0 }, listen: true };
     const out = [];
@@ -396,7 +396,7 @@ describe("the host API", () => {
     expect(r[0]).toEqual({ ok: { kind: "ok", result: { peeked: { n: 1 } } } });
     expect(r[1]).toEqual({ ok: expect.objectContaining({ kind: "refused", code: "not_granted" }) });
     expect(r[2]).toEqual({ ok: expect.objectContaining({ kind: "refused", code: "needs_owner_authority" }) });
-    expect(r[3]).toEqual({ error: "probe hidden is not in module probe's calls" });
+    expect(r[3]).toEqual({ error: "probe hidden is not in module probe's calls.tools" });
     // The owner's off switch on a connection holds for every grant on it.
     await h.db.owner.pool.query("update core.connections set status = 'disabled' where workspace_id = $1 and name = 'probe'", [h.ws]);
     expect(await results(probe(h, [call("peek")]))).toEqual([{ ok: expect.objectContaining({ kind: "refused", why: "the owner disabled this connection" }) }]);
@@ -457,7 +457,7 @@ describe("the host API", () => {
     const agent = await w.agent("notifier");
     await w.db.owner.pool.query("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'probe', 'run')", [w.ws, agent]);
     // The same notice twice, as a retry would make it (its text changed), then another one: delivery gets what was recorded.
-    const notify = (key: string, text: string) => ({ fn: "notify", args: { key, text } });
+    const notify = (key: string, text: string) => ({ fn: "notify.send", args: { key, text } });
     let done = false;
     w.bodies.set(agent, async (a) => {
       await a.tool("probe", { connection: "probe", tool: "run", args: { steps: [notify("k1", "Disk is full."), notify("k1", "Disk is nearly full."), notify("k2", "Fixed.")] } });
@@ -1048,7 +1048,7 @@ describe("module services", () => {
   });
 
   const pinned = "registry.example/echo@sha256:" + "a".repeat(64);
-  const manifest = (service: Record<string, unknown>, extra: Record<string, unknown> = {}) => ({ protocol: 2, version: "1.0.0", core: "^2.0.0", name: "m", title: "M", description: "A module.", services: { s: service }, ...extra });
+  const manifest = (service: Record<string, unknown>, extra: Record<string, unknown> = {}) => ({ protocol: 2, version: "1.0.0", core: "^3.0.0", name: "m", title: "M", description: "A module.", services: { s: service }, ...extra });
   const errors = (raw: unknown) => {
     const r = parseManifest(raw, "local");
     return r.ok ? [] : r.errors;

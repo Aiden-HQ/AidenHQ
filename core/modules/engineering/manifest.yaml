@@ -1,6 +1,6 @@
 protocol: 2
 version: 1.0.0
-core: ^2.1.0
+core: ^3.0.0
 name: engineering
 title: Engineer
 description: "The Engineer agent for coding jobs: code, apps, your fleet's own setup and the product, run in a sandboxed computer."
@@ -69,7 +69,7 @@ agents:
       grafana?: read
       # ClickHouse Cloud queries.
       clickhouse?: read
-      # Its branches, from its computer's clones (`aidenhq publish` uploads one and calls these): pushed under code.push's rules.
+      # Its branches, from its computer's clones (`aidenhq publish` uploads one and calls these): pushed under code.publish's rules.
       # `apply`: `aidenhq apply` for the instance repository's local-module files (`aidenhq apply` calls it): the AI reviewer reads the module first.
       code?:
         - publish

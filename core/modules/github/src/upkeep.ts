@@ -1,4 +1,5 @@
-import { noInstanceDetails, readTool, withoutInstanceDetails, RepoInput, z, type HostApi } from "@aidenhq/core-sdk";
+import { readTool, RepoInput, z, type HostApi } from "@aidenhq/core-sdk";
+import { noInstanceDetails, withoutInstanceDetails } from "@aidenhq/core-sdk/official";
 import { errorDetail, HttpError, Refused, request, SHA, splitRepo, writtenBy, type GitHub } from "./client.ts";
 import { parse } from "./json.ts";
 import { publishable } from "./codehost.ts";

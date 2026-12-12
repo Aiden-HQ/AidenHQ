@@ -1,4 +1,5 @@
-import { defineRead, listDriveFiles, z, type HostApi, type ReadTool } from "@aidenhq/core-sdk";
+import { defineRead, z, type HostApi, type ReadTool } from "@aidenhq/core-sdk";
+import { listDriveFiles } from "@aidenhq/core-sdk/official";
 
 // Docs and Slides summaries, kept in the module's own schema: the doc-summaries routine reads new or changed files and
 // saves a short summary of each with `doc_summary_save`; `doc_summaries` reads them back (the `summaries` view).

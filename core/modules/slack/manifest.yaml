@@ -1,6 +1,6 @@
 protocol: 2
 version: 1.0.0
-core: ^2.6.0
+core: ^3.0.0
 name: slack
 title: Slack
 description: Agents read Slack as you (search, read, drafts, reviewed sends) in every workspace you connect. With your own Slack app they can also reply in Slack, message you there and take tasks from channels.
@@ -21,72 +21,72 @@ connections:
       kind: mcp
       url: https://mcp.slack.com/mcp
       auth:
-        oauth:
-          register: preregistered
-          # The saved grant belongs to the app that issued it: Create replacing the app signs the old one out.
-          client_bound: true
-          client:
-            id_secret: slack_client_id
-          scopes:
-            always:
-              - search:read.public
-              - search:read.private
-              - search:read.im
-              - search:read.mpim
-              - search:read.users
-              - search:read.files
-              - channels:history
-              - channels:read
-              - groups:history
-              - groups:read
-              - im:history
-              - im:read
-              - mpim:history
-              - mpim:read
-              - users:read
-              - users:read.email
-              - users.profile:read
-              - usergroups:read
-              - emoji:read
-              - files:read
-              - canvases:read
-              - lists:read
-              - reactions:read
-            optional:
-              post:
-                - chat:write
-                - im:write
-                - mpim:write
-              react:
-                - reactions:write
-              channels:
-                - channels:write
-                - groups:write
-              files:
-                - files:write
-                - canvases:write
-                - lists:write
-            labels:
-              post: Post and reply as you, in channels and direct messages (add its scopes to your Slack app first)
-              react: Add reactions as you (add its scope to your Slack app first)
-              channels: Create and change channels as you (add its scopes to your Slack app first)
-              files: Upload files, write canvases and lists as you (add its scopes to your Slack app first)
-          resource: false
-          # One Allow (`oauth.v2.access`): the user token, and the bot token on an https redirect only (Slack refuses bot scopes on localhost for PKCE).
-          endpoints:
-            authorize: https://slack.com/oauth/v2/authorize
-            token: https://slack.com/api/oauth.v2.access
-            revoke: https://slack.com/api/auth.revoke
-          scope_separator: ","
-          scope_param: user_scope
-          token_in: authed_user
-          install:
-            when: slack_app_id
-            # The advanced app's bot scopes (src/app-manifests.ts).
-            params:
-              scope: "chat:write,chat:write.public,chat:write.customize,users:read,reactions:write,app_mentions:read,im:history,im:read,im:write,channels:history,groups:history,channels:read,groups:read,mpim:read,mpim:history"
-            save:
-              /access_token: slack_live_bot_token
+        kind: oauth
+        register: preregistered
+        # The saved grant belongs to the app that issued it: Create replacing the app signs the old one out.
+        client_bound: true
+        client:
+          id_secret: slack_client_id
+        scopes:
+          always:
+            - search:read.public
+            - search:read.private
+            - search:read.im
+            - search:read.mpim
+            - search:read.users
+            - search:read.files
+            - channels:history
+            - channels:read
+            - groups:history
+            - groups:read
+            - im:history
+            - im:read
+            - mpim:history
+            - mpim:read
+            - users:read
+            - users:read.email
+            - users.profile:read
+            - usergroups:read
+            - emoji:read
+            - files:read
+            - canvases:read
+            - lists:read
+            - reactions:read
+          optional:
+            post:
+              - chat:write
+              - im:write
+              - mpim:write
+            react:
+              - reactions:write
+            channels:
+              - channels:write
+              - groups:write
+            files:
+              - files:write
+              - canvases:write
+              - lists:write
+          labels:
+            post: Post and reply as you, in channels and direct messages (add its scopes to your Slack app first)
+            react: Add reactions as you (add its scope to your Slack app first)
+            channels: Create and change channels as you (add its scopes to your Slack app first)
+            files: Upload files, write canvases and lists as you (add its scopes to your Slack app first)
+        resource: false
+        # One Allow (`oauth.v2.access`): the user token, and the bot token on an https redirect only (Slack refuses bot scopes on localhost for PKCE).
+        endpoints:
+          authorize: https://slack.com/oauth/v2/authorize
+          token: https://slack.com/api/oauth.v2.access
+          revoke: https://slack.com/api/auth.revoke
+        scope_separator: ","
+        scope_param: user_scope
+        token_in: authed_user
+        install:
+          when: slack_app_id
+          # The advanced app's bot scopes (src/app-manifests.ts).
+          params:
+            scope: "chat:write,chat:write.public,chat:write.customize,users:read,reactions:write,app_mentions:read,im:history,im:read,im:write,channels:history,groups:history,channels:read,groups:read,mpim:read,mpim:history"
+          save:
+            /access_token: slack_live_bot_token
     guide: "Slack directly: a full thread or channel history, exact messages and their timestamps, the newest messages Glean hasn't indexed yet, in every connected workspace (`account` picks one; a search with none runs in every workspace, naming each result's, and a `cursor` continues one: pass it with that result's `account`). Search Glean first to find where to look."
     tools:
       read:
@@ -185,6 +185,7 @@ connections:
       kind: http
       base: https://slack.com/api
       auth:
+        kind: credential
         credential: slack
     accounts: many
     delivered: '"ok"\s*:\s*true|"error"\s*:\s*"already_reacted"'
@@ -231,6 +232,7 @@ connections:
       kind: http
       base: https://slack.com/api
       auth:
+        kind: secret_map
         header: authorization
         prefix: "Bearer "
         secret_map: slack_agent_apps
@@ -324,6 +326,7 @@ connections:
       kind: http
       base: https://slack.com/api
       auth:
+        kind: header
         header: authorization
         secret: slack_live_bot_token
         prefix: "Bearer "
@@ -417,6 +420,7 @@ connections:
       kind: http
       base: https://slack.com/api
       auth:
+        kind: header
         header: authorization
         secret: slack_config_token
         prefix: "Bearer "

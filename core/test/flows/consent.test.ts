@@ -70,11 +70,7 @@ test("a grant of many tools lists every one, so a write after the eighth is stil
 test("a recipe lists its tools and web search, and its settings that must be filled; its text is plain data", async () => {
   const c = (await listed({
     gadget: {
-      kind: "recipe",
-      uses: { gmail: "read" },
-      web_search: true,
-      needs: ["gmail", "calendar?"],
-      sample: "Three things.\u0000",
+      recipe: { uses: { gmail: "read" }, web_search: true, needs: ["gmail", "calendar?"], sample: "Three things.\u0000" },
       settings: { who: { title: "Who", required: true } },
       routines: { brief: { title: "Brief", agent: "assistant", description: "Writes a brief." } },
     },

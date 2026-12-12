@@ -1,6 +1,6 @@
 protocol: 2
 version: 1.0.0
-core: ^2.5.0
+core: ^3.0.0
 name: telegram
 title: Your Telegram account
 description: "Connects your own Telegram account (set up at my.telegram.org): your chats are stored and triaged for what you owe or are asked, and agents can read, draft and (reviewed) send as you."

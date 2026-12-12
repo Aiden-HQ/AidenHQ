@@ -1,6 +1,6 @@
 protocol: 2
 version: 1.0.0
-core: ^2.0.0
+core: ^3.0.0
 name: "kit"
 title: Kit
 description: The module template build_kit serves, with one of each power a module declares.
@@ -11,7 +11,7 @@ connections:
     sends:
       kit_note: { signs: text }
 settings:
-  kit-greeting: { title: Greeting, default: hello }
+  kitkey_greeting: { title: Greeting, default: hello }
 agents:
   kit-bot:
     name: Kit

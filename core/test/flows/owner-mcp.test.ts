@@ -364,7 +364,7 @@ export default defineModule({
 `;
   return {
     "apps-platform": {
-      manifest: `protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: apps-platform\ntitle: Apps\ndescription: The apps platform, as a test has it.\npowers: [apps_host]\nrequires:\n  - board\nworker: { entry: src/main.ts }\nconnections:\n  apps:\n    transport: { kind: worker }\n    returns: untrusted\n    tools: { read: [app_list, source_sample, app_seed], write: [app_build_update] }\n    sends:\n      app_build_update: { none: "records a build's stage" }\npages:\n  apps: { title: Apps, icon: apps, order: 10, connection: apps, view: "ui://apps/page", tools: [app_list] }\n`,
+      manifest: `protocol: 2\nversion: 1.0.0\ncore: ^3.0.0\nname: apps-platform\ntitle: Apps\ndescription: The apps platform, as a test has it.\npowers: [apps_host]\nrequires:\n  - board\nworker: { entry: src/main.ts }\nconnections:\n  apps:\n    transport: { kind: worker }\n    returns: untrusted\n    tools: { read: [app_list, source_sample, app_seed], write: [app_build_update] }\n    sends:\n      app_build_update: { none: "records a build's stage" }\npages:\n  apps: { title: Apps, icon: apps, order: 10, connection: apps, view: "ui://apps/page", tools: [app_list] }\n`,
       worker,
       copy: Object.fromEntries(GUIDE_FILES.map((f) => [f, join(MODULES, f)])),
     },
@@ -410,7 +410,7 @@ test("source_sample and app_build_update reach the apps platform's own tools as 
 });
 
 // What the build handover's tests work against: the instance repository `local/instance` (a bare repo) with `work` its clone, the library hub's kits.
-const HUB_MANIFEST = "protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: library-hub\ntitle: Module library\ndescription: The kits, as a test has them.\npowers: [hub]\nrequires:\n  - board\n";
+const HUB_MANIFEST = "protocol: 2\nversion: 1.0.0\ncore: ^3.0.0\nname: library-hub\ntitle: Module library\ndescription: The kits, as a test has them.\npowers: [hub]\nrequires:\n  - board\n";
 async function kitWorld(o: { instance?: Record<string, string>; mods?: Record<string, Mod> } = {}) {
   const { dir, remotes, work } = await remotesAt("kit-");
   for (const [path, text] of Object.entries(o.instance ?? {})) {
@@ -585,7 +585,7 @@ test("build_kit refuses what has no kit, and an address serves no browser page, 
 }, 120_000);
 
 test("build_kit with a module hands down the instance's files at its commit, leaving out its plan", async () => {
-  const manifest = "protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: mine\ntitle: M\ndescription: D.\n";
+  const manifest = "protocol: 2\nversion: 1.0.0\ncore: ^3.0.0\nname: mine\ntitle: M\ndescription: D.\n";
   const instance: Record<string, string> = {
     "modules/mine/manifest.yaml": manifest,
     "modules/mine/PLAN.md": "plan",
@@ -636,7 +636,7 @@ test("build_kit with a module hands down the instance's files at its commit, lea
 
 test("build_kit with a module refuses one holding a symlink or a submodule instead of dropping it from the folder", async () => {
   // The proposal replaces the whole folder, so an entry the download leaves out would be silently deleted by it.
-  const manifest = "protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: mine\ntitle: M\ndescription: D.\n";
+  const manifest = "protocol: 2\nversion: 1.0.0\ncore: ^3.0.0\nname: mine\ntitle: M\ndescription: D.\n";
   const x = await kitWorld({ instance: { "modules/linked/manifest.yaml": manifest } });
   const bare = join(x.remotes, "instance.git");
   symlinkSync("/etc/passwd", join(x.work, "modules/linked/passwd"));
@@ -664,7 +664,7 @@ test("build_kit with a module refuses one holding a symlink or a submodule inste
 // A stand-in apps platform holding the app starter a new app's repository is seeded with.
 const starterModule = (): Record<string, Mod> => ({
   "apps-platform": {
-    manifest: "protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: apps-platform\ntitle: Apps\ndescription: A stand-in.\npowers: [apps_host]\napp_seed: starter\nrequires:\n  - board\n",
+    manifest: "protocol: 2\nversion: 1.0.0\ncore: ^3.0.0\nname: apps-platform\ntitle: Apps\ndescription: A stand-in.\npowers: [apps_host]\napp_seed: starter\nrequires:\n  - board\n",
     files: { "apps-platform/starter/package.json": "{}", "apps-platform/starter/src/index.ts": "export {};\n" },
   },
 });
@@ -698,7 +698,7 @@ test("build_kit hands an app's kit and starter down, and the app's code is propo
 }, 120_000);
 
 test("build_kit with a module whose app is outside the agents org comes down without app/, and says so", async () => {
-  const manifest = "protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: away\ntitle: M\ndescription: D.\napps:\n  - { name: away, description: d, owner: bot, own_repo: elsewhere/away }\n";
+  const manifest = "protocol: 2\nversion: 1.0.0\ncore: ^3.0.0\nname: away\ntitle: M\ndescription: D.\napps:\n  - { name: away, description: d, owner: bot, own_repo: elsewhere/away }\n";
   const x = await kitWorld({ mods: starterModule(), instance: { "modules/away/manifest.yaml": manifest } });
   const r = await x.tool("build_kit", { module: "away" });
   expect(r.isError ?? false).toBe(false);
@@ -707,7 +707,7 @@ test("build_kit with a module whose app is outside the agents org comes down wit
   expect(commands(r.content[0]?.text ?? "", "/tmp/x").up).not.toContain("module app");
 }, 120_000);
 
-test("build_kit and propose carry a local module written before manifests named their version", async () => {
+test("build_kit hands a local module written before manifests named their version down migrated, and propose carries it", async () => {
   const manifest = "protocol: 2\nname: mine\ntitle: M\ndescription: D.\n";
   const x = await kitWorld({ instance: { "modules/mine/manifest.yaml": manifest } });
   const r = await x.tool("build_kit", { module: "mine" });
@@ -717,9 +717,9 @@ test("build_kit and propose carry a local module written before manifests named 
   expect((await sh(cmd.dl)).code).toBe(0);
   const sent = JSON.parse((await sh(cmd.up)).out);
   const base = await x.main();
-  // Proposed as it was (a plan is the one change), the manifest lands byte for byte.
+  // Proposed as handed down (migrated), the manifest lands byte for byte.
   expect((await x.tool("propose_module", { name: "mine", base, upload: sent.upload, plan: "p" })).isError ?? false).toBe(false);
-  expect(await x.show("modules/mine/manifest.yaml")).toBe(manifest.trim());
+  expect(await x.show("modules/mine/manifest.yaml")).toBe("protocol: 2\nversion: 1.0.0\ncore: ^3.0.0\nname: mine\ntitle: M\ndescription: D.");
 }, 120_000);
 
 test("decide through the owner MCP decides the card as the route does", async () => {

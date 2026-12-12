@@ -64,20 +64,7 @@ test("readTool unwraps a tool's ok answer and throws on anything else", async ()
   await expect(readTool(ctx({ kind: "failed", error: "boom" }), "c", "t", {})).rejects.toThrow(/boom/);
 });
 
-test("readTool turns a rate-limit failure that names its reset into a RetryAt, and leaves other failures plain", async () => {
-  const { readTool, retryAtOf } = await import("../src/source-module.ts");
-  const at = new Date(Date.now() + 60_000).toISOString();
-  const failing = (error: string) => ({ tools: { call: async () => ({ kind: "failed" as const, error }) } }) as never;
-  const limited = await readTool(failing(`rate_limited: GitHub's budget for this read is used up; GitHub's rate limit resets at ${at}`), "github", "pr_state", {}).catch((e: unknown) => e);
-  expect(retryAtOf(limited)).toBe(Date.parse(at));
-  expect((limited as Error).message).toContain("pr_state failed: rate_limited");
-  // A reset already past, or any other failure, is an ordinary error: it counts as a try.
-  const past = await readTool(failing("rate_limited: used up; resets at 2020-01-01T00:00:00.000Z"), "github", "pr_state", {}).catch((e: unknown) => e);
-  expect(retryAtOf(past)).toBeUndefined();
-  expect(retryAtOf(await readTool(failing("not found"), "github", "pr_state", {}).catch((e: unknown) => e))).toBeUndefined();
-});
-
-test("readTool prefers a failed answer's structured retryAt to its words, and ignores one already past", async () => {
+test("readTool waits only on a failed answer's structured retryAt, never on its words, and ignores one already past", async () => {
   const { readTool, retryAtOf } = await import("../src/source-module.ts");
   const at = Date.now() + 60_000;
   const failing = (extra: object, error = "pr_state: the vendor budget is used up") => ({ tools: { call: async () => ({ kind: "failed" as const, error, ...extra }) } }) as never;
@@ -85,6 +72,8 @@ test("readTool prefers a failed answer's structured retryAt to its words, and ig
   expect(retryAtOf(limited)).toBe(at);
   expect((limited as Error).message).toContain("pr_state failed: pr_state: the vendor budget");
   expect(retryAtOf(await readTool(failing({ retryAt: Date.now() - 1_000 }), "github", "pr_state", {}).catch((e: unknown) => e))).toBeUndefined();
+  const words = failing({}, `rate_limited: used up; GitHub's rate limit resets at ${new Date(at).toISOString()}`);
+  expect(retryAtOf(await readTool(words, "github", "pr_state", {}).catch((e: unknown) => e))).toBeUndefined();
 });
 
 test("an unauthorized tool answer is NeedsAuthorization, and sourceOps answers it from start and fetch as needsAuthorization", async () => {
@@ -99,13 +88,16 @@ test("an unauthorized tool answer is NeedsAuthorization, and sourceOps answers i
   expect(await ops("s.fetch", { account: "a", scope: "c", from: { since: "2026-12-01T00:00:00Z" }, mode: "live" }, ctx as never)).toMatchObject({ needsAuthorization: { cause: "expired" } });
 });
 
-test("sourceOps reads a rejected page token as a dead cursor", async () => {
-  const dead = async () => {
-    throw new Error("invalid page token");
+test("sourceOps reads a module's CursorInvalid as a dead cursor, and a vendor's words about the token as a plain failure", async () => {
+  const { CursorInvalid } = await import("../src/source-module.ts");
+  const ops = (fail: () => never) => {
+    const dead = async () => fail();
+    const impl = { decl: {}, scopes: dead, start: dead, fetch: dead } as unknown as SourceImpl;
+    return sourceOps({ s: impl }) as (rest: string, input: unknown, ctx: HostApi) => Promise<unknown>;
   };
-  const impl = { decl: {}, scopes: dead, start: dead, fetch: dead } as unknown as SourceImpl;
-  const ops = sourceOps({ s: impl }) as (rest: string, input: unknown, ctx: HostApi) => Promise<unknown>;
-  expect(await ops("s.fetch", { account: "a", scope: "c", from: { token: "t", page: "p" }, mode: "live" }, {} as never)).toEqual({ cursorInvalid: true });
+  const input = { account: "a", scope: "c", from: { token: "t", page: "p" }, mode: "live" };
+  expect(await ops(() => { throw new CursorInvalid("gone"); })("s.fetch", input, {} as never)).toEqual({ cursorInvalid: true });
+  await expect(ops(() => { throw new Error("invalid page token"); })("s.fetch", input, {} as never)).rejects.toThrow("invalid page token");
 });
 
 test("callingAgent names the agent a call runs as, and nobody when the host refuses or answers otherwise", async () => {

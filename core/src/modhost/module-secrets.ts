@@ -21,9 +21,9 @@ export const readModuleSecret = (vault: Pick<Vault, "get">, module: string, name
 export function pasteableSecrets(m: Pick<LoadedModule, "manifest">): string[] {
   const clients = Object.values(m.manifest.connections ?? {}).flatMap((c) => {
     const auth = authOf(c);
-    return auth.kind === "oauth" ? [auth.oauth.client?.id_secret, auth.oauth.client?.secret_secret] : [signingSecret(auth)];
+    return auth.kind === "oauth" ? [auth.client?.id_secret, auth.client?.secret_secret] : [signingSecret(auth)];
   });
-  const pasted = (m.manifest.setup_flows ?? []).flatMap((f) => f.steps.map((s) => s.secret));
+  const pasted = (m.manifest.setup_flows ?? []).flatMap((f) => f.steps.map((s) => (s.kind === "paste" ? s.secret : undefined)));
   return [...new Set([...Object.keys(m.manifest.secrets ?? {}), ...clients, ...pasted].filter((s): s is string => typeof s === "string"))];
 }
 

@@ -1,6 +1,6 @@
 protocol: 2
 version: 1.0.0
-core: ^2.0.0
+core: ^3.0.0
 name: "kit"
 title: Kit app
 description: One app and the agent that owns it.

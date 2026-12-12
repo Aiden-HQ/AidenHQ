@@ -7,9 +7,11 @@ description: "What an agent's design contains: its definition, grants, handbook 
 
 Start from the closest build kit (`core/modules/agent-builder/templates/README.md` lists the teammate templates; each is a folder under
 `core/modules/library-hub/kits/<kind>/` in the product, a complete protocol 2 module (`manifest.yaml`) and handbook the
-Engineer can copy) and the closest agents in `team`. The design has:
+Engineer can copy) and the closest agents in `team`. An existing local module still on `core: ^2.x` loads through
+its translation; to change it, start from `build_kit` with `module`, which hands it down moved to the current module API
+(docs/design/module-api-3.md). The design has:
 
-- **Definition**: a local module, `modules/<key>/manifest.yaml` (protocol 2; an instance not yet cut over to the core still has `module.yaml`) in the instance repo, with `name: <key>`, `version: 1.0.0`, `core: ^2.0.0`, a one-line module
+- **Definition**: a local module, `modules/<key>/manifest.yaml` (protocol 2; an instance not yet cut over to the core still has `module.yaml`) in the instance repo, with `name: <key>`, `version: 1.0.0`, `core: ^3.0.0`, a one-line module
   `description`, and the agent under `agents: { <key>: … }`: `name`; `description` (one sentence: the routing contract, what
   it owns, when to hand it work, what it does not do; `team` shows this line to agents choosing
   whom to hand work to); `reports_to` (its real manager: `chief-of-staff` unless the person says otherwise); no `model:`

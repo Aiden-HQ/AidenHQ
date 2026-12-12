@@ -127,9 +127,9 @@ test("the settle effect's tool is in the module's calls and held by its calls.as
   const parsed = parseManifest(Bun.YAML.parse(readFileSync(new URL("../manifest.yaml", import.meta.url), "utf8")), "official");
   if (!parsed.ok) throw new Error(parsed.errors.join("; "));
   const manifest = parsed.manifest;
-  const listed = manifest.calls?.["security"];
-  expect(Array.isArray(listed) ? listed : []).toContain(settle?.kind === "call" ? settle.tool : "");
-  const as = manifest.calls?.["as"];
+  const listed = manifest.calls?.tools?.["security"];
+  expect(listed ?? []).toContain(settle?.kind === "call" ? settle.tool : "");
+  const as = manifest.calls?.as;
   expect(as).toBe("security-status");
   const granted = typeof as === "string" ? manifest.agents?.[as]?.connections?.["security"] : undefined;
   expect(Array.isArray(granted) ? granted : []).toContain("security_record_scan");

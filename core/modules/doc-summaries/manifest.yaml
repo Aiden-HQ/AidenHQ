@@ -1,30 +1,30 @@
 protocol: 2
 version: 1.0.0
-core: ^2.1.0
+core: ^3.0.0
 name: doc-summaries
 title: Document summaries
 description: "Every hour, a short summary of each Google Doc and Slides deck that changed and has been quiet for 3 hours, so agents can find the right document. A pointer for finding documents, never evidence."
 license: MIT
 requires:
   - chief-of-staff
-kind: recipe
-needs:
-  - google
-uses:
-  google_workspace:
-    - drive_list_recent_files
-    - drive_read_file
-  google_docs:
-    - doc_summaries
-    - doc_summaries_due
-    - doc_summary_save
-group: documents
+recipe:
+  needs:
+    - google
+  uses:
+    google_workspace:
+      - drive_list_recent_files
+      - drive_read_file
+    google_docs:
+      - doc_summaries
+      - doc_summaries_due
+      - doc_summary_save
+  group: documents
+  sample: "**Q3 hiring plan** (Doc): a plan for engineering hiring in Q3, covering the platform and payments teams; it states a freeze on contractor roles."
 # The recipe's agent may read and save the summaries it keeps.
 default_grants:
   - id: doc-summaries
     tools: [google_docs.doc_summaries, google_docs.doc_summaries_due, google_docs.doc_summary_save]
     when: { fields: { key: assistant } }
-sample: "**Q3 hiring plan** (Doc): a plan for engineering hiring in Q3, covering the platform and payments teams; it states a freeze on contractor roles."
 routines:
   doc-summaries:
     title: Summarise changed documents

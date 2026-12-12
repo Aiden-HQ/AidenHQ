@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { instanceDetailsIn, noInstanceDetails, withoutInstanceDetails } from "../src/index.ts";
+import { instanceDetailsIn, noInstanceDetails, withoutInstanceDetails } from "../src/instance-details.ts";
 
 test("hosts, home paths and addresses are found, ordinary text and versions are not", () => {
   expect(instanceDetailsIn("on box.tail1.ts.net, /home/ann/x.ts, C:\\Users\\ann\\a, 10.1.2.3 and fd12::34").sort()).toEqual(["/home/ann/x.ts", "10.1.2.3", "C:\\Users\\ann\\a", "box.tail1.ts.net", "fd12::34"]);

@@ -99,10 +99,12 @@ export function changeRefusal(c: { cut: boolean; diff: string; declared: Set<str
   return undefined;
 }
 
+// Module API 2's OAuth layout, under `auth.oauth`, which a module API 2 manifest keeps until module API 4.
+const API2_OAUTH = "connections.*.transport.auth.oauth";
 // The manifest fields that name a vault secret (in the SDK's grammar for one) or an OAuth endpoint, by path; `*` is any map
 // key or list item.
-const NAMES_AT = ["connections.*.transport.auth.secret", "connections.*.transport.auth.secret_map", "connections.*.transport.auth.path_token", "connections.*.transport.auth.oauth.client.id_secret", "connections.*.transport.auth.oauth.client.secret_secret", "sources.*.webhook.verify.secret", "setup_flows.*.steps.*.secret", "connections.*.sends.*.save.*", "connections.*.transport.auth.oauth.install.save.*", "contributes.*.*.secret_map", "pages.*.secret_maps.*.secret"].map((p) => p.split("."));
-const ENDPOINT_AT = "connections.*.transport.auth.oauth.endpoints.token".split(".");
+const NAMES_AT = ["connections.*.transport.auth.secret", "connections.*.transport.auth.secret_map", "connections.*.transport.auth.path_token", "connections.*.transport.auth.client.id_secret", "connections.*.transport.auth.client.secret_secret", "sources.*.webhook.verify.secret", "setup_flows.*.steps.*.secret", "connections.*.sends.*.save.*", "connections.*.transport.auth.install.save.*", "contributes.*.*.secret_map", "pages.*.secret_maps.*.secret", `${API2_OAUTH}.client.id_secret`, `${API2_OAUTH}.client.secret_secret`, `${API2_OAUTH}.install.save.*`].map((p) => p.split("."));
+const ENDPOINT_AT = ["connections.*.transport.auth.endpoints.token", `${API2_OAUTH}.endpoints.token`].map((p) => p.split("."));
 const SECRET_NAME = /^[A-Za-z0-9_][A-Za-z0-9_-]*$/;
 const ENDPOINT = /^https:\/\/[^\s@?#]+$/;
 const at = (path: string[], pattern: string[]) => path.length === pattern.length && pattern.every((seg, i) => seg === "*" || seg === path[i]);
@@ -118,7 +120,7 @@ function walkManifest(v: unknown, path: string[] = [], out = { declared: new Set
     if (here.length === 2 && here[0] === "secrets") out.declared.add(k);
     if (typeof x === "string" || typeof x === "number") {
       const text = String(x);
-      const named = NAMES_AT.some((p) => at(here, p)) ? SECRET_NAME.test(text) : at(here, ENDPOINT_AT) && ENDPOINT.test(text);
+      const named = NAMES_AT.some((p) => at(here, p)) ? SECRET_NAME.test(text) : ENDPOINT_AT.some((p) => at(here, p)) && ENDPOINT.test(text);
       if (named) out.declared.add(text);
       // One word, as an unquoted assignment's value is: prose under a credential name holds no credential.
       else if (!/\s/.test(text.trim()) && literalCredential(k, text.trim())) out.literal = true;

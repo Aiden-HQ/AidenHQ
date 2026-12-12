@@ -89,5 +89,5 @@ Connections shows up to three modules that fit what is connected, each with **Tu
 `GET /api/library/suggestions`. They come from the official catalogue only, the folder the product ships
 (`ModuleDirs.official`, which the host reads for manifests because an off module is not loaded): never a marketplace listing, so a
 third-party or local module is never offered. A module qualifies when its row is off, one of its routines is not shipped paused,
-and it declares required `needs` (a connection, or a module meaning all its connections; `name?` is optional) that are all
+and it declares required `recipe.needs` (a connection, or a module meaning all its connections; `name?` is optional) that are all
 connected (an optional `name?` need counts once its provider is on), the scheduler's own reading. The section stays until the module is on, and nothing is recorded as offered.

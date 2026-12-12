@@ -27,7 +27,7 @@ export function catalogue(dir: string): Facts[] {
         name: m.name,
         title: m.title,
         description: m.description,
-        needs: m.needs ?? [],
+        needs: m.recipe?.needs ?? [],
         connections: Object.keys(m.connections ?? {}),
         runs: Object.values(m.routines ?? {}).some((x) => x.status !== "paused"),
       });

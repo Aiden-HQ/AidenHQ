@@ -806,7 +806,7 @@ test("an agent run's `aidenhq apply` stages the instance repository's branch onl
   await sh(dir, "git", "clone", "-q", join(dir, "acme", "inst.git"), join(ws, "inst"));
   await sh(join(ws, "inst"), "git", "remote", "set-url", "origin", "aidenhq://acme/inst");
   await sh(join(ws, "inst"), "git", "checkout", "-q", "-b", "fleet/kit");
-  await Bun.write(join(ws, "inst", "modules", "kit", "manifest.yaml"), "protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\n");
+  await Bun.write(join(ws, "inst", "modules", "kit", "manifest.yaml"), "protocol: 2\nversion: 1.0.0\ncore: ^3.0.0\n");
   await sh(join(ws, "inst"), "git", "add", "-A");
   await sh(join(ws, "inst"), "git", "commit", "-q", "-m", "kit");
   const sha = await sh(join(ws, "inst"), "git", "rev-parse", "HEAD");

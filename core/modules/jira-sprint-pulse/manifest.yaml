@@ -1,24 +1,24 @@
 protocol: 2
 version: 1.0.0
-core: ^2.1.0
+core: ^3.0.0
 name: jira-sprint-pulse
 title: Sprint pulse
 description: Every weekday morning, the Jira issues in your projects that are blocked or slipping toward the end of the sprint.
 requires:
   - chief-of-staff
-kind: recipe
-needs:
-  - jira
-uses:
-  jira:
-    - searchJiraIssuesUsingJql
-    - listJiraIssueComments
-    - listJiraBoards
-    - listJiraBoardSprints
-  core:
-    - notify
-group: code
-sample: "**2 issues are blocked, 3 are slipping.** Blocked: APP-88 (waiting on Infra, 4 days), APP-91 (no owner). Slipping: APP-77, APP-80, APP-84 are still To Do with the sprint ending Friday."
+recipe:
+  needs:
+    - jira
+  uses:
+    jira:
+      - searchJiraIssuesUsingJql
+      - listJiraIssueComments
+      - listJiraBoards
+      - listJiraBoardSprints
+    core:
+      - notify
+  group: code
+  sample: "**2 issues are blocked, 3 are slipping.** Blocked: APP-88 (waiting on Infra, 4 days), APP-91 (no owner). Slipping: APP-77, APP-80, APP-84 are still To Do with the sprint ending Friday."
 settings:
   jira_sprint_pulse_projects:
     title: Projects

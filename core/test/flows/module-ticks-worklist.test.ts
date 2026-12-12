@@ -17,7 +17,7 @@ type X = Awaited<ReturnType<typeof hostWorld>>;
 function writeModule(dir: string, name: string, extra: string, sql: string, main = "export default { ops: {} };") {
   mkdirSync(join(dir, name, "src"), { recursive: true });
   mkdirSync(join(dir, name, "migrations"), { recursive: true });
-  writeFileSync(join(dir, name, "manifest.yaml"), `protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: ${name}\ntitle: ${name}\ndescription: A test module.\nmigrations: true\nworker: { entry: src/main.ts }\n${extra}\n`);
+  writeFileSync(join(dir, name, "manifest.yaml"), `protocol: 2\nversion: 1.0.0\ncore: ^3.0.0\nname: ${name}\ntitle: ${name}\ndescription: A test module.\nmigrations: true\nworker: { entry: src/main.ts }\n${extra}\n`);
   writeFileSync(join(dir, name, "migrations", "0001_t.sql"), sql);
   writeFileSync(join(dir, name, "src", "main.ts"), main);
 }

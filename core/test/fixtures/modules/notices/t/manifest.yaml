@@ -1,12 +1,12 @@
 protocol: 2
 version: 1.0.0
-core: ^2.0.0
+core: ^3.0.0
 name: t
 title: T
 description: The restart gate's vendor connection, whose send is also the owner's first notice channel.
 connections:
   t:
-    transport: { kind: http, base: "https://t.invalid", auth: none }
+    transport: { kind: http, base: "https://t.invalid", auth: { kind: none } }
     tools: { read: [read], write: [send], destructive: [drop] }
     sends: { send: { none: "a test send" }, drop: { none: "a test drop" } }
     channel: { send: send }
