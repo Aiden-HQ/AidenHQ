@@ -56,7 +56,7 @@ export const closeLive = async () => {
 };
 
 export type Box = Awaited<ReturnType<typeof boxRig>>;
-type BoxOpts = { kernelWiring?: boolean; facts?: PublishFacts; codeHost?: (local: CodeHost) => CodeHost; securityPrs?: (repo: string) => boolean | undefined; review?: "approve" | "reject"; holders?: string[] };
+type BoxOpts = { kernelWiring?: boolean; facts?: PublishFacts; codeHost?: (local: CodeHost) => CodeHost; securityPrs?: (repo: string) => boolean | undefined; productRepo?: string; agentsOrgs?: string[]; platform?: boolean; review?: "approve" | "reject"; holders?: string[] };
 export async function boxRig(o: BoxOpts = {}) {
   const { dir, remotes, work, base } = await remotesAt("publish-");
   const local = localCodeHost(remotes);
@@ -64,8 +64,8 @@ export async function boxRig(o: BoxOpts = {}) {
   const reviews: string[] = [];
   const reviewed: unknown[] = [];
   const unlisted = new Set<string>();
-  const scope = { listed: (repo: string) => repo.startsWith("local/") && !unlisted.has(repo), agentsOrgs: () => [] };
-  const publish = { instanceRepo: () => "local/instance", productRepo: () => undefined, platform: () => false, securityPrs: o.securityPrs ?? (() => undefined), holderTools: () => o.holders ?? ["security.finding_verdict"] };
+  const scope = { listed: (repo: string) => repo.startsWith("local/") && !unlisted.has(repo), agentsOrgs: () => o.agentsOrgs ?? [] };
+  const publish = { instanceRepo: () => "local/instance", productRepo: () => o.productRepo, platform: () => o.platform ?? false, securityPrs: o.securityPrs ?? (() => undefined), holderTools: () => o.holders ?? ["security.finding_verdict"] };
   // The release kernel's own wiring: the options `runKernel` builds from its environment (the launcher's address and key file, the
   // local code host under the data dir, the publish facts), instead of the literal ones.
   const keyFile = join(dir, "launcher-key");

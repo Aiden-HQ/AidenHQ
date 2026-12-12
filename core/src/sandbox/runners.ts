@@ -57,7 +57,7 @@ const GEN = 1;
 export type Desired = { id: string; org: string; spec: Omit<RunnerSpec, "token"> };
 
 /** The runners the plan asks for that this install may register, and why each other org gets none. Pure. */
-export function desiredRunners(plan: RunnerPlan | undefined, orgs: { fleet: string; trusted: string[] }): { want: Desired[]; refused: { org: string; why: string }[] } {
+function desiredRunners(plan: RunnerPlan | undefined, orgs: { fleet: string; trusted: string[] }): { want: Desired[]; refused: { org: string; why: string }[] } {
   if (!plan) return { want: [], refused: [] };
   const fleet = orgs.fleet.toLowerCase();
   const trusted = new Set([fleet, ...orgs.trusted.map((o) => o.toLowerCase())].filter(Boolean));

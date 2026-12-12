@@ -5,11 +5,10 @@ import { join } from "node:path";
 import { base32 } from "@better-auth/utils/base32";
 import { createOTP } from "@better-auth/utils/otp";
 import { connectionStatusPort, firstRunRoutes, hashToken, issueSetupLink, mountRoutes, type FirstRunDeps } from "../../src/board/index.ts";
-import { providerSignin } from "../../src/models/index.ts";
+import { PROVIDER_CONNECTIONS, providerSignin } from "../../src/models/index.ts";
 import { createIdentity } from "../../src/identity/index.ts";
 import { WorkspaceId } from "../../src/kinds/index.ts";
-import { newMasterKey, statusWriter } from "../../src/modhost/index.ts";
-import { seedProviders } from "../../src/runtime/index.ts";
+import { newMasterKey, seedKernelModule, statusWriter } from "../../src/modhost/index.ts";
 import { createSettings, NO_MODULES } from "../../src/settings/index.ts";
 import { startHttp } from "../../src/http/index.ts";
 import { withDb } from "../harness.ts";
@@ -98,7 +97,7 @@ test.each<[string, KeyCheck, { seeded: boolean }, { status: number; code?: strin
 ])("%s", async (_name, check, o, want) => {
   w = await setup({ keyCheck: async () => check });
   if (o.seeded) w.vault.set("openrouter_key", KEY);
-  await seedProviders(w.db.store, w.ws);
+  await seedKernelModule(w.db.store, w.ws, "models", PROVIDER_CONNECTIONS);
   const status = connectionStatusPort(w.db.store, createSettings(w.db.store, NO_MODULES));
   expect((await status.facts(w.ws)).model.ready).toBe(false);
   const token = await w.link();
@@ -117,7 +116,7 @@ test.each<[string, KeyCheck, { seeded: boolean }, { status: number; code?: strin
 test("a recovery finishes with no key typed and keeps the connection; a replacement key that fails is refused, not reported as saved", async () => {
   let check: KeyCheck = true;
   w = await setup({ keyCheck: async () => check });
-  await seedProviders(w.db.store, w.ws);
+  await seedKernelModule(w.db.store, w.ws, "models", PROVIDER_CONNECTIONS);
   expect((await w.run(await w.link())).status).toBe(200);
   const recover = async (key: string | undefined) => {
     expect(await w!.identity.resetAuthenticator(EMAIL)).toBe(true);

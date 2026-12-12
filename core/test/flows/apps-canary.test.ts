@@ -127,11 +127,11 @@ test("a canary signs in for its own task, submits through the page, proves the s
   }
   if (!("ok" in r)) throw new Error(JSON.stringify(r));
   const run = w.fake.runs[0];
+  const script = String(run?.command[2]);
   // The kernel's own renderer, on the canary's own network; the code and state are only in the job's input.
   expect(run).toMatchObject({ image: IMAGE, network: { canary: "site" }, command: ["node", "-e", expect.stringContaining("--host-resolver-rules=MAP *.canary.localhost")] });
   // The renderer is built by string concatenation, so only running it shows a stray quote: it must parse, and it submits nothing
   // before a feedback field and a submit control are found.
-  const script = String(run?.command[2]);
   expect(() => new Function(script)).not.toThrow();
   const clickAt = script.indexOf('await ab("click", "[data-aidenhq-canary-submit]")');
   expect(clickAt).toBeGreaterThan(-1);

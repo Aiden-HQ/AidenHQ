@@ -3,7 +3,7 @@ import { expect, test } from "bun:test";
 import { connectAccountScopes, type LoadedSource, type SourcesDeps } from "../../src/sources/index.ts";
 import { world } from "../fixture.ts";
 import { fakeVendor } from "../fixtures/fake-source.ts";
-import { hostSources, type DeclHost } from "../../src/runtime/index.ts";
+import { hostSources } from "../../src/runtime/index.ts";
 import { memVault, sourcesDb, testDecl } from "../fixtures/source-world.ts";
 
 // What the test's own deps say of a source's needs. The world's runner reconciles every account's scopes on its own (its first
@@ -129,7 +129,7 @@ test("a failed source declaration is named and loads on the next read of just th
   try {
     let up = false;
     const entry = { connection: "test" };
-    const host: DeclHost = {
+    const host: Parameters<typeof hostSources>[0] = {
       registry: { modules: new Map([["test", { name: "test", manifest: { sources: { test: entry, other: entry } } }]]) },
       workers: {
         invoke: async (_module, op) => {
