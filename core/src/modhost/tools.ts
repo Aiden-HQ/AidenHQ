@@ -85,7 +85,7 @@ const Declared = z.record(z.string(), z.record(z.string(), z.object({ descriptio
 const said = (r: ToolResult): string | undefined => (r.kind === "failed" ? r.error : r.kind === "refused" ? r.why : undefined);
 
 
-const invokeFailure = (r: Exclude<InvokeResult, { ok: true }>): ToolResult => (r.error === "refused" ? { kind: "refused", code: "refused", why: r.why } : { kind: "failed", error: r.why });
+const invokeFailure = (r: Exclude<InvokeResult, { ok: true }>): ToolResult => (r.error === "refused" ? { kind: "refused", code: "refused", why: r.why } : { kind: "failed", error: r.why, ...(r.retryAt === undefined ? {} : { retryAt: r.retryAt }) });
 
 /** The text an MCP tool result carries: its text parts, and anything else as JSON. */
 export function mcpText(result: unknown): string {

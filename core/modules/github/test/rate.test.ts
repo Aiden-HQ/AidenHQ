@@ -1,4 +1,4 @@
-import type { FetchResult, HostApi, HttpRequest, HttpResponse } from "@aidenhq/core-sdk";
+import { retryAtOf, type FetchResult, type HostApi, type HttpRequest, type HttpResponse } from "@aidenhq/core-sdk";
 import { expect, setSystemTime, test } from "bun:test";
 import { client as toolClient, GITHUB } from "../src/client.ts";
 import { codehostReads } from "../src/codehost.ts";
@@ -37,7 +37,7 @@ test("a decision whose read meets an exhausted owner budget is refused at once a
   const { sent, ctx } = toolCtx(async () => ({ status: 200, headers: budget(0), body: JSON.stringify(MERGE_STATE) }), Date.now() + 50_000);
   const began = Date.now();
   const err = await decision(ctx, rates).catch((e: unknown) => e);
-  expect(String(err)).toMatch(new RegExp(`^Error: rate_limited: .*resets at ${RESET_AT}$`));
+  expect(String(err)).toMatch(new RegExp(`^RetryAt: rate_limited: .*resets at ${RESET_AT}$`));
   expect(Date.now() - began).toBeLessThan(1_000);
   expect(sent).toHaveLength(0);
 });
@@ -193,4 +193,10 @@ test("the tool and source faces read GitHub's answers alike", async () => {
     "gql retry-after": ["rate_limited 40s", "rate_limited 40s"],
     "gql bare": ["rate_limited 60s", "rate_limited unnamed"],
   });
+});
+
+test("a refused read carries its reset structurally, as the RetryAt a tool answer reports", () => {
+  const err = new RateLimitedRead(Date.parse("2030-01-01T00:00:00.000Z"), "used up");
+  expect(retryAtOf(err)).toBe(Date.parse("2030-01-01T00:00:00.000Z"));
+  expect(err.message).toBe("rate_limited: used up; GitHub's rate limit resets at 2030-01-01T00:00:00.000Z");
 });

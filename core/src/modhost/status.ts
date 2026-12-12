@@ -119,22 +119,6 @@ export async function reportNeed(tx: Tx, ws: WorkspaceId, connection: string, ke
   return { keys };
 }
 
-/** The import report's words for a sign-in legacy itself had signed out (its row: kind `connection`, ref `<connection>/<account>`). Read until the `cutover` schema is dropped. */
-const LEGACY_SIGNED_OUT = "legacy itself had it signed out";
-
-/**
- * The `<connection>/<account>` refs the import named as signed out in legacy, still holding the sign-in it carried: probing them only
- * asks the vendor what legacy knew. An account the owner connected again since (its sign-in saved after the report named it) is not one.
- */
-export async function legacySignedOut(db: Pick<Tx, "query">, ws: WorkspaceId): Promise<Set<string>> {
-  const { rows } = await db.query(
-    `select r.ref from cutover.report r where r.workspace_id = $1 and r.kind = 'connection' and starts_with(r.why, $2)
-       and not exists (select 1 from core.connection_accounts a where a.workspace_id = r.workspace_id and a.connection || '/' || a.account = r.ref and a.connected_at > r.at)`,
-    [ws, LEGACY_SIGNED_OUT],
-  );
-  return new Set(rows.map((r) => String(r.ref)));
-}
-
 /**
  * A plan provider answered that its sign-in is no good: the connection reads as needing a reconnect, as a failed Test does.
  * A call that began before the connection's latest sign-in says nothing about the new login and changes nothing.

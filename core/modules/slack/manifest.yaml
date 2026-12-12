@@ -11,6 +11,9 @@ requires:
 worker:
   entry: src/main.ts
 migrations: true
+# A conversation the live feed delivered into counts for a feed gap for a week (src/live.ts `feedGap`).
+retention:
+  - { table: feed_seen, time_column: at, days: 8 }
 connections:
   slack:
     title: Slack (your account)

@@ -11,7 +11,7 @@ const MODULES = new URL("../modules/", import.meta.url).pathname;
 const CLASSES = ["read", "write", "destructive"] as const;
 type Class = (typeof CLASSES)[number];
 type Tools = Partial<Record<Class, string[]>>;
-type Manifest = { connections?: Record<string, { tools?: Tools }>; agents?: Record<string, unknown> };
+type Manifest = { connections?: Record<string, { tools?: Tools & { named?: string[] } }>; agents?: Record<string, unknown> };
 
 /** A stand-in module: its manifest body (after the header), its worker source, one migration, skills and any other files. */
 export type Stub = { manifest: string; main?: string; migration?: string; skills?: string[]; files?: Record<string, string> };
@@ -30,7 +30,9 @@ function realConnections() {
     }
     const m = Bun.YAML.parse(text) as Manifest;
     for (const [name, c] of Object.entries(m.connections ?? {})) {
-      real.set(name, { module, tools: new Map(CLASSES.flatMap((k) => (c.tools?.[k] ?? []).map((t) => [t, k] as const))) });
+      // A `named` tool is a read tool listed once (M35).
+      const named = (c.tools?.named ?? []).map((t) => [t, "read"] as const);
+      real.set(name, { module, tools: new Map([...named, ...CLASSES.flatMap((k) => (c.tools?.[k] ?? []).map((t) => [t, k] as const))]) });
     }
   }
   return real;

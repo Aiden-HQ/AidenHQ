@@ -25,9 +25,19 @@ const REPO = /^[\w.-]+\/[\w.-]+$/;
 // A branch name git allows (no space, control character or ~^:?*[\\); the URL path encodes it.
 const BRANCH = /^[^\s\x00-\x1f\x7f~^:?*[\\]{1,200}$/;
 const VELOCITY_DAYS = 365;
-// Where org and velocity walks put a live cursor's high: two hours past the `since` they were handed (org.ts, velocity.ts).
 
-
+// How often a repo's warehouse walk runs follows how recently the repo changed: an eighth of the time since its last activity, from
+// the source's 15 minutes (a repo that changed in the last two hours) to a day (quiet for eight days or more), so a quiet repo's first
+// change is read at most an eighth of its silence late, and a day at worst. A live walk that reads anything marks the repo active, and
+// the next hourly listing declares it fast again. A repo whose first baseline isn't in, or one the warehouse read doesn't know, keeps
+// the source's cadence; so does every repo when that read fails.
+const QUIET_FRACTION = 8;
+const QUIET_MAX_MS = 24 * 3_600_000;
+export function cadenceOf(a: { baselined: boolean; last_at: string | null } | undefined, everyMs: number, now: number): number | undefined {
+  if (!a?.baselined) return undefined;
+  const age = a.last_at === null ? Infinity : Math.max(0, now - Date.parse(a.last_at));
+  return Math.min(QUIET_MAX_MS, Math.max(everyMs, Math.floor(age / QUIET_FRACTION)));
+}
 
 export function githubSource(deps: Deps, tuning: Tuning = {}) {
   const now = () => deps.now();
@@ -51,12 +61,22 @@ export function githubSource(deps: Deps, tuning: Tuning = {}) {
       for (const org of orgs) out.push({ scope: `org:${org.toLowerCase()}`, retire: "keep" });
       // People's emails, read through the first org's commits (legacy did the same), for the apps platform's people matching.
       if (orgs[0] && deps.config.noEmail) out.push({ scope: `emails:${orgs[0].toLowerCase()}`, retire: "keep", historyDays: 0, requiredBy: ["apps-platform"] });
+      // A failed read costs only the cadence this time: every repo keeps the source's.
+      const active = new Map<string, { baselined: boolean; last_at: string | null }>();
+      try {
+        for (const r of (await deps.config.activity?.()) ?? []) active.set(r.repo.toLowerCase(), r);
+      } catch (err) {
+        deps.warn?.(`github: no repo activity this time, so every repo keeps the default cadence: ${err instanceof Error ? err.message : String(err)}`);
+      }
       const owners = [...new Set([...orgs, ...(await deps.config.coverage()).map((e) => e.split("/")[0] ?? "")].filter((o) => NAME.test(o)))];
       for (const owner of owners) {
         // An owner whose repos can't be listed (renamed, access lost) loses only its own warehouse scopes this time: the scopes
         // already found, the feeds above all, still reach the host. `keep` leaves its stored scopes in place.
         try {
-          for (const repo of await coveredRepos(gh, owner, await deps.config.coverage())) out.push({ scope: `velocity:${repo.toLowerCase()}`, retire: "keep", historyDays: VELOCITY_DAYS });
+          for (const repo of await coveredRepos(gh, owner, await deps.config.coverage())) {
+            const everyMs = cadenceOf(active.get(repo.toLowerCase()), DECL.everyMs, now());
+            out.push({ scope: `velocity:${repo.toLowerCase()}`, retire: "keep", historyDays: VELOCITY_DAYS, ...(everyMs === undefined ? {} : { everyMs }) });
+          }
         } catch (err) {
           deps.warn?.(`github: no warehouse scopes for ${owner} this time: ${err instanceof Error ? err.message : String(err)}`);
         }

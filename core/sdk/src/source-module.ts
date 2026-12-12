@@ -164,15 +164,17 @@ const RATE_LIMITED = /^rate_limited:[^\n]*\bresets at (\d{4}-\d{2}-\d{2}T[\d:.]+
 
 export async function readTool(ctx: Pick<HostApi, "tools">, connection: string, tool: string, args: unknown): Promise<unknown> {
   const r = z
-    .union([z.object({ kind: z.literal("ok"), result: z.unknown() }), z.object({ kind: z.literal("failed"), error: z.string(), unauthorized: z.literal(true).optional() }), z.object({ kind: z.literal("refused"), why: z.string() }), z.object({ kind: z.literal("unknown") })])
+    .union([z.object({ kind: z.literal("ok"), result: z.unknown() }), z.object({ kind: z.literal("failed"), error: z.string(), unauthorized: z.literal(true).optional(), retryAt: z.number().finite().optional() }), z.object({ kind: z.literal("refused"), why: z.string() }), z.object({ kind: z.literal("unknown") })])
     .parse(await ctx.tools.call(connection, tool, args));
   if (r.kind === "ok") return r.result;
   if (r.kind === "unknown") throw new Error(`${tool} failed: no answer`);
   const said = r.kind === "failed" ? r.error : r.why;
   // The connection holds no usable credential for the account, or the vendor answered 401: only the owner can fix it.
   if (r.kind === "failed" && r.unauthorized) throw new NeedsAuthorization({ cause: "expired", message: `${tool} failed: ${said.slice(0, 300)}` });
-  const reset = RATE_LIMITED.exec(said)?.[1];
   const message = `${tool} failed: ${said.slice(0, 300)}`;
+  // The module said structurally when the read can be tried again (`RetryAt`): that is read first; the words below are the fallback.
+  if (r.kind === "failed" && r.retryAt !== undefined && r.retryAt > Date.now()) throw new RetryAt(message, r.retryAt);
+  const reset = RATE_LIMITED.exec(said)?.[1];
   if (reset !== undefined && Date.parse(reset) > Date.now()) throw new RetryAt(message, Date.parse(reset));
   throw new Error(message);
 }

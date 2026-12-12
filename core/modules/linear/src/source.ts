@@ -2,7 +2,7 @@
 // connector's OAuth token is bound to the MCP address. Issues updated since the cursor are re-read with a two-hour overlap (an unchanged
 // row is a no-op). News is only what involves the owner: an issue newly assigned to them and comments by others on issues they own or
 // created. The host decides news from the vendor time and the scope's connect time, so the overlap never posts a comment twice.
-import { callNow, readOwn, readTool, toolObject, USERS, z, clip, HOUR_MS, DAY_MS, type Cursor, type HostApi, type Item, type Json, type Page, type SourceDecl, type SourceImpl, type SourceScope, type Table } from "@aidenhq/core-sdk";
+import { callNow, CursorInvalid, readOwn, readTool, toolObject, USERS, z, clip, HOUR_MS, DAY_MS, type Cursor, type HostApi, type Item, type Json, type Page, type SourceDecl, type SourceImpl, type SourceScope, type Table } from "@aidenhq/core-sdk";
 import { comment, cycle, issue, page, parseMe, project, teamKey, user, type Issue, type Page as ListPage, type Person } from "./map.ts";
 
 const CONNECTION = "linear";
@@ -104,6 +104,17 @@ async function reference(call: Call, at: string): Promise<Item[]> {
 const issueRows = (call: Call, args: Record<string, unknown>, limit: number, cursor?: string) =>
   call("list_issues", { ...args, fields: ISSUE_FIELDS, limit, ...cursorArg(cursor) }).then((j) => page("list_issues", j, "issues", (x, i) => issue("list_issues", x, i)));
 
+// A cursor Linear no longer accepts ("Invalid cursor ...", "cursor expired") is a dead page token: the walk restarts from its checkpoint.
+const CURSOR_REFUSED = /(invalid|expired|unknown|malformed)[^.]{0,30}cursor|cursor[^.]{0,30}(invalid|expired|not found|malformed)/i;
+const walkRows: typeof issueRows = async (call, args, limit, cursor) => {
+  try {
+    return await issueRows(call, args, limit, cursor);
+  } catch (err) {
+    if (cursor !== undefined && err instanceof Error && CURSOR_REFUSED.test(err.message)) throw new CursorInvalid(`Linear no longer accepts the page cursor: ${err.message.slice(0, 200)}`);
+    throw err;
+  }
+};
+
 export function linear(now: () => Date = callNow): SourceImpl {
   return {
     decl,
@@ -142,7 +153,7 @@ export function linear(now: () => Date = callNow): SourceImpl {
       let issues: Issue[];
       let next: string | undefined;
       try {
-        const listed = await issueRows(call, { updatedAt: window, orderBy: "updatedAt" }, limit, from.page);
+        const listed = await walkRows(call, { updatedAt: window, orderBy: "updatedAt" }, limit, from.page);
         next = listed.next;
         // A history walk keeps to its window: the live feed owns everything after it.
         issues = until === undefined ? listed.items : listed.items.filter((i) => Date.parse(i.source_updated_at) < until);

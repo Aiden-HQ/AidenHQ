@@ -1,0 +1,147 @@
+import { afterEach, expect, test } from "bun:test";
+import { mkdir } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { AttemptId } from "../../src/kinds/index.ts";
+
+import { createTask, grant } from "../../src/work/index.ts";
+import { boxRig, closeLive, engineer, git, pushed, run, runCleanup, said, tip, type Box } from "./code-push-kit.ts";
+
+// The code connection's writes through the write record, on real Postgres and real git, the remotes local bare repos (the
+// local arm needs no token). A publish is an Engineer's run's `code.publish`: its computer uploaded the branch (a bundle the
+// kernel stages per run and branch) and its box calls the tool while its attempt waits on it. A proposal is an agent's call.
+
+afterEach(async () => {
+  await closeLive();
+  await runCleanup();
+});
+
+
+// The refusal names which it is: the repo's setting says no, or the repo is in no Maintainer entry at all.
+for (const [off, listed, refused] of [[false, false, "security_prs_off"], [true, false, "security_prs_off"], [false, undefined, "repo_not_maintained"]] as const)
+test(`security work publishes only where security fixes open PRs${off ? ", also while the module that declared the rule is off" : ""}${listed === undefined ? ", and an unlisted repo is told apart" : ""}`, async () => {
+  const r = await boxRig({ securityPrs: (repo) => (repo === "local/instance" ? true : listed), ...(off ? { holders: [] } : {}) });
+  const sec = await r.x.agent("security-watch");
+  // The rule as the security module declared it when it last loaded; off, no loaded module names it and its grant is retracted.
+  if (off) await r.x.db.owner.pool.query("insert into core.publish_scopes (workspace_id, module, holder_tool) values ($1, 'security', 'security.finding_verdict')", [r.x.ws]);
+  await r.x.tx((x) => grant(x, sec, "security", "finding_verdict"));
+  if (off) await r.x.db.owner.pool.query("delete from core.grants where workspace_id = $1 and agent_id = $2", [r.x.ws, sec]);
+  const p = await engineer(r);
+  // A child of a task the security agent created: security work, whoever does it.
+  const parent = await r.x.tx((x) => createTask(x, { title: "finding", assignee: { agent: p.agent }, by: { kind: "agent", agent: sec, attempt: AttemptId.parse("a-1") }, authority: "owner" }));
+  await r.x.db.owner.tx((t) => t.query("update core.tasks set parent_id = $1 where id = $2", [parent, p.task]));
+  await p.upload({ branch: `agent/${p.number}/fix` });
+  await p.push({ name: "p1", branch: `agent/${p.number}/fix` });
+  expect(said(p.got.get("p1"))).toBe(refused);
+  expect(p.got.get("p1")?.text).toContain(listed === undefined ? "not one of the Maintainer's repositories" : "\"Security fixes open PRs\" is off");
+  expect(await tip(r, `agent/${p.number}/fix`)).toBeNull();
+}, 60_000);
+
+// What the reviewer is shown and what the push does when the branch's history involves the default branch. `history` builds the
+// remote's state before the upload: files on `main`, a branch on the remote (`remote`, from the base or from `main`), and the
+// head that merged `main` into that branch and dropped files (`merged`).
+type Files = Record<string, string>;
+async function history(r: Box, h: { main?: Files; remote?: { ref: string; files: Files; fromMain?: true }; merged?: { drop: string[] } }) {
+  const repo = join(r.remotes, "demo.git");
+  const commit = async (files: Files, msg: string) => {
+    for (const [f, text] of Object.entries(files)) {
+      await mkdir(dirname(join(r.work, f)), { recursive: true });
+      await Bun.write(join(r.work, f), text);
+    }
+    await git(r.work, "add", "-A");
+    await git(r.work, "commit", "-q", "-m", msg);
+  };
+  if (h.main) {
+    await git(r.work, "checkout", "-q", "-B", "main", r.base);
+    await commit(h.main, "main");
+    await git(r.work, "push", "-q", repo, "main:refs/heads/main");
+  }
+  let from = r.base;
+  if (h.remote) {
+    await git(r.work, "checkout", "-q", "-B", "topic", h.remote.fromMain ? "main" : r.base);
+    await commit(h.remote.files, "remote branch");
+    from = await git(r.work, "rev-parse", "HEAD");
+    await git(r.work, "push", "-q", repo, `${from}:refs/heads/${h.remote.ref}`);
+  }
+  if (h.merged) {
+    await git(r.work, "checkout", "-q", "-B", "topic", from);
+    await git(r.work, "merge", "-q", "--no-ff", "main", "-m", "merge main");
+    await git(r.work, "rm", "-q", ...h.merged.drop);
+    await git(r.work, "commit", "-q", "-m", "drop");
+    from = await git(r.work, "rev-parse", "HEAD");
+    // The upload's base is reachable from a remote ref, as a computer's clone fetched it.
+    await git(r.work, "push", "-q", repo, "HEAD:refs/heads/merge-tmp");
+  }
+  return from;
+}
+
+const CI = ".github/workflows/ci.yml";
+const DEPENDABOT = ".github/dependabot.yml";
+const reviewDiffs: { title: string; review: "approve" | "reject"; main?: Files; remote?: { ref: "branch" | "topic"; files: Files; fromMain?: true }; merged?: string[]; mergeMain?: true; upload: Files; calls: { name: string; tool: string }[]; first: string; reviews?: string[]; tip: "head" | "from" | "set" | null; contains: string[]; excludes?: string[] }[] = [
+  // A topic branch on the remote already changes a workflow; the upload starts there and adds an unrelated file.
+  { title: "a push is classified and reviewed against the default branch, with its diff", review: "reject", remote: { ref: "topic", files: { [CI]: "on: push\n" } }, upload: { NOTES: "x\n" }, calls: [{ name: "a", tool: "publish" }, { name: "b", tool: "publish_reviewed" }], first: "needs_review", reviews: ["publish_reviewed"], tip: null, contains: [CI] },
+  // The PR branch changes a workflow (tier 1) and is on the remote; the default branch then gains a file far past the review's size.
+  { title: "merging a large default branch into a small PR branch publishes: only the branch's own change counts", review: "approve", main: { BIG: "x".repeat(400_000) + "\n" }, remote: { ref: "branch", files: { [CI]: "on: push\n" } }, mergeMain: true, upload: { NOTES: "x\n" }, calls: [{ name: "a", tool: "publish_reviewed" }], first: "ok", tip: "set", contains: [CI], excludes: ["BIG"] },
+  // The remote branch already changes a workflow; the upload puts it back as the default branch has it.
+  { title: "a change to the branch's own tip is reviewed even when it matches the default branch", review: "reject", main: { [CI]: "on: push\n" }, remote: { ref: "branch", files: { [CI]: "on: [push, pull_request]\n" }, fromMain: true }, upload: { [CI]: "on: push\n" }, calls: [{ name: "a", tool: "publish" }], first: "needs_review", tip: "from", contains: [] },
+  // The branch's own tip has a .github file the default branch does not: deleting it is this push's change to review, however far the
+  // default branch has advanced (more than a reviewed diff may carry).
+  { title: "a reviewed push that merged a far-advanced default branch keeps its own changes", review: "approve", main: Object.fromEntries(Array.from({ length: 220 }, (_, i) => [`docs/upstream-${i}.txt`, `${"x".repeat(1024)}\n`])), remote: { ref: "branch", files: { [DEPENDABOT]: "version: 2\n" } }, merged: [DEPENDABOT], upload: { [CI]: "on: push\n" }, calls: [{ name: "a", tool: "publish_reviewed" }], first: "ok", tip: "head", contains: ["dependabot.yml", CI], excludes: ["upstream-0.txt"] },
+  // The branch's own tip has a workflow the default branch does not, and a file it later loses.
+  { title: "a branch's own changes stay reviewed when the push merged the default branch", review: "approve", main: { UPSTREAM: "x\n" }, remote: { ref: "branch", files: { [CI]: "on: workflow_dispatch\n", [DEPENDABOT]: "version: 2\n" } }, merged: [DEPENDABOT], upload: { VERSION: "v1\n" }, calls: [{ name: "a", tool: "publish_reviewed" }], first: "ok", tip: "head", contains: [CI, "dependabot.yml"], excludes: ["UPSTREAM"] },
+];
+test.each(reviewDiffs)("$title", async (row) => {
+  const r = await boxRig({ review: row.review });
+  const p = await engineer(r);
+  const branch = `agent/${p.number}/diffs`;
+  const from = await history(r, { ...(row.main ? { main: row.main } : {}), ...(row.remote ? { remote: { ...row.remote, ref: row.remote.ref === "topic" ? "topic" : branch } } : {}), ...(row.merged ? { merged: { drop: row.merged } } : {}) });
+  const head = await p.upload({ branch, from, ...(row.mergeMain ? { merge: "main" } : {}), files: row.upload });
+  await p.push(...row.calls.map((c) => ({ name: c.name, tool: c.tool, branch })));
+  expect(said(p.got.get("a"))).toBe(row.first);
+  if (row.reviews) expect(r.reviews).toEqual(row.reviews);
+  if (row.contains.length) {
+    const seen = r.reviewed[0] as { reviewed: boolean; diff: string };
+    expect(seen.reviewed).toBe(true);
+    for (const f of row.contains) expect(seen.diff).toContain(f);
+    for (const f of row.excludes ?? []) expect(seen.diff).not.toContain(f);
+  }
+  const tipped = await tip(r, branch);
+  if (row.tip === null) expect(tipped).toBeNull();
+  else if (row.tip === "set") expect(tipped).not.toBeNull();
+  else expect(tipped).toBe(row.tip === "head" ? head : from);
+}, 60_000);
+
+test("a repo taken out of scope is never pushed", async () => {
+  const r = await boxRig();
+  const p = await engineer(r);
+  const branch = `agent/${p.number}/gone`;
+  await p.upload({ branch });
+  r.unlisted.add("local/demo");
+  await p.push({ name: "p1", branch });
+  expect(said(p.got.get("p1"))).toBe("repo_out_of_scope");
+  expect(await tip(r, branch)).toBeNull();
+}, 60_000);
+
+test("a PR opened while the push waits in the queue stops it", async () => {
+  // Prepare and execute see no PR; the last look inside the push queue sees one opened meanwhile.
+  let n = 0;
+  const r = await boxRig({ facts: { facts: async () => (++n >= 3 ? { ship: { number: 9, generation: 0, expected: "", branch: "x" } } : {}) } });
+  const p = await engineer(r);
+  const branch = `agent/${p.number}/late-pr`;
+  await p.upload({ branch });
+  await p.push({ name: "p1", branch });
+  expect(said(p.got.get("p1"))).toBe("failed");
+  expect(p.got.get("p1")?.text).toContain("no longer allowed");
+  expect(n).toBe(3);
+  expect(await tip(r, branch)).toBeNull();
+}, 60_000);
+
+test("a reviewed push with a binary file is refused, and an unreviewed one lands it", async () => {
+  const r = await boxRig();
+  const p = await engineer(r);
+  await p.upload({ branch: `agent/${p.number}/bin-ci`, files: { ".github/workflows/ci.yml": "on: push\n", "logo.png": "\u0000\u0001png" } });
+  const head = await p.upload({ branch: `agent/${p.number}/bin`, files: { "logo.png": "\u0000\u0001png" } });
+  await p.push({ name: "a", tool: "publish_reviewed", branch: `agent/${p.number}/bin-ci` }, { name: "b", branch: `agent/${p.number}/bin` });
+  expect(said(p.got.get("a"))).toBe("binary_in_review");
+  expect(said(p.got.get("b"))).toBe("ok");
+  expect(await tip(r, `agent/${p.number}/bin`)).toBe(head);
+}, 60_000);

@@ -21,7 +21,7 @@ type Subs = Parameters<typeof syncModuleSubscriptions>[3];
 const PUSHED = { connection: "core", resource: "*" as const, kind: ["code.pushed"] };
 
 type Handle = (events: Delivered[], handler?: string, module?: string) => Promise<unknown>;
-async function setup(o: { review?: ReviewHook } = {}) {
+async function setup(o: { review?: ReviewHook; workMs?: number } = {}) {
   const sent: { tool: string; args: unknown }[] = [];
   const handled: Delivered[][] = [];
   const asked: { module: string; handler: string; dbOnly: boolean; deadlineMs: number }[] = [];
@@ -43,6 +43,7 @@ async function setup(o: { review?: ReviewHook } = {}) {
     consumer: {
       subscribers: { handle: async (m, h, events, o) => (handled.push(events), asked.push({ module: m, handler: h, ...o }), ref.handle(events, h, m)) },
       callsOf: () => ref.calls,
+      ...(o.workMs ? { workMs: o.workMs } : {}),
     },
   });
   const subId = async (module: string, handler: string) => z.string().parse((await w.q("select id from core.subscriptions where module = $1 and handler = $2", [module, handler]))[0]?.id);
@@ -83,7 +84,7 @@ async function setup(o: { review?: ReviewHook } = {}) {
   return { w, sent, handled, asked, ref, send, position, subId, subscribe, sub, subRow, head, ownSub, emitOwn, pushed, grantRead, readsAs, writer, poison, refused, status };
 }
 type S = Awaited<ReturnType<typeof setup>>;
-async function run(fn: (s: S) => Promise<void>, o: { review?: ReviewHook } = {}) {
+async function run(fn: (s: S) => Promise<void>, o: { review?: ReviewHook; workMs?: number } = {}) {
   const s = await setup(o);
   try {
     await fn(s);
@@ -686,20 +687,20 @@ test("a work pass that returns 150 calls to a slow vendor is no breach: its hand
     await s.writer(["post"]);
     const [, own] = await workPass(s);
     s.ref.handle = async (events, handler) => (handler === "on_due" ? Array.from({ length: 150 }, (_, i) => ({ kind: "call", position: events[0]!.position, connection: CONN, tool: "post", args: { i } })) : []);
-    // 150 writes at 210 ms are past the work pass's 30 s.
-    s.ref.writeMs = 210;
+    // 150 writes at 10 ms are past the work pass's 1 s deadline (the world's own, in place of the production 30 s).
+    s.ref.writeMs = 10;
     const started = performance.now();
     await s.emitOwn("w1");
     await drained(s, own);
-    expect(performance.now() - started).toBeGreaterThan(30_000);
-    expect(s.asked.find((a) => a.handler === "on_due")?.deadlineMs).toBe(30_000);
+    expect(performance.now() - started).toBeGreaterThan(1_000);
+    expect(s.asked.find((a) => a.handler === "on_due")?.deadlineMs).toBe(1_000);
     expect(s.sent.map((x) => z.object({ i: z.number() }).parse(x.args).i)).toEqual(Array.from({ length: 150 }, (_, i) => i));
     expect(await incidentOf(s, "watcher")).toEqual([]);
     expect(await s.poison()).toEqual([]);
     // Delivered once: another pass files nothing again.
     await s.w.core.pass();
     expect(s.sent).toHaveLength(150);
-  }), 120_000);
+  }, { workMs: 1_000 }), 120_000);
 
 test("a work pass's call acts for the source events it names (of), not for the system event that woke it", () =>
   run(async (s) => {

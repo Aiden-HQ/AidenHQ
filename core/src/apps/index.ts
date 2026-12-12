@@ -26,7 +26,7 @@ export type AppsStart = {
   host: ModuleHost;
   gate: GateDeps;
   // The deploy port and its options; absent (no launcher), no `apps.*` host function is registered and no app runs.
-  apps?: Pick<AppsHost, "port" | "images" | "dataDir" | "toolsUrl" | "identityKeys" | "appUrl" | "jobs" | "renderImage" | "lookup" | "agentsOrgs" | "watchMs" | "onFiling"> & { runWaitMs?: number; workspace?: WorkspaceFiles; door?: AppDoor };
+  apps?: Pick<AppsHost, "port" | "images" | "dataDir" | "toolsUrl" | "identityKeys" | "appUrl" | "jobs" | "renderImage" | "lookup" | "agentsOrgs" | "watchMs" | "restoredLookMs" | "onFiling"> & { runWaitMs?: number; workspace?: WorkspaceFiles; door?: AppDoor };
   limits: LimitsOf;
   reader: ReturnType<typeof warehouseReader>;
   // The kernel's writes once the engine has started them; a deploy filed before then is refused and filed again on the next tick.

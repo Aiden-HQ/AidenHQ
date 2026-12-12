@@ -17,9 +17,9 @@ test("a setup read that runs past the reserve is not cached as an empty setup", 
      values ('cr-audit-slow', $1, 0, $2, 'open', 'oneoff', 'deepsec', 'deepsec', 'medium', true, 'queued', 'audit:sec.deepsec')`,
     [REPO, A],
   );
-  // The read takes 16 s against a 20 s call's 15 s of room: it stops the start instead of caching an empty setup.
-  await setSetupSlow(h, 16_000);
-  await tick(h, 20_000);
+  // A pass keeps a 5 s reserve of its call: the read takes 4 s against a 7 s call's 2 s of room, so it stops the start instead of caching an empty setup.
+  await setSetupSlow(h, 4_000);
+  await tick(h, 7_000);
   expect((await h.db.owner.pool.query(`select status, check_id from ${T}.runs where id = 'cr-audit-slow'`)).rows).toEqual([{ status: "queued", check_id: null }]);
   expect((await h.db.owner.pool.query(`select 1 from ${T}.pass_cache where key = 'spec:cr-audit-slow:setup'`)).rowCount).toBe(0);
   expect(await reads(h, "setup_pending")).toBe(1);
@@ -71,8 +71,9 @@ test("a finding reply on a later thread page is found across passes instead of r
   );
   const page = (comment: number, finding: string, first = "") => ({ threads: [{ comment, finding, first, at: "src/a.ts:1", author: "aidenhq-alpha", last: {} }], more: String(comment + 1) });
   await setThreadPages(h, [page(1, ""), page(2, ""), { threads: [{ comment: root, finding: "f1", first: "<!-- aidenhq-review-run: cr-thread -->", at: "src/a.ts:1", author: "aidenhq-alpha", last: {} }] }]);
-  // Each thread page takes 4 s: two fit a 15 s call's 10 s of room, a third does not.
-  await setThreadSlow(h, 4_000);
+  // The first two pages answer at once and the third takes 10 s: the first pass (a 9 s call, 4 s of room after the 5 s reserve,
+  // margin for a loaded runner) keeps two and cuts the third.
+  await setThreadSlow(h, 10_000, 2);
   const event = {
     position: "910001",
     kind: "pull_request_review_comment.created",
@@ -82,7 +83,7 @@ test("a finding reply on a later thread page is found across passes instead of r
   if (!("ok" in res)) throw new Error(res.why);
   expect((await h.db.owner.pool.query(`select position, ready_at <= now() as ready from ${T}.inbox`)).rows).toEqual([{ position: "910001", ready: true }]);
   // The first pass reads two pages, stops at the reserve and keeps them; the reply is not found yet.
-  await workPass(h, 15_000);
+  await workPass(h, 9_000);
   expect((await h.db.owner.pool.query(`select outcome from ${T}.findings where id = 'f1'`)).rows).toEqual([{ outcome: null }]);
   expect(Number((await h.db.owner.pool.query(`select count(*)::int as n from ${T}.pass_cache where starts_with(key, $1)`, [`thread:${REPO}#7:${root}:`])).rows[0]?.n)).toBe(2);
   // The continuation reads the third page from the start of the first two, not from offset zero.
