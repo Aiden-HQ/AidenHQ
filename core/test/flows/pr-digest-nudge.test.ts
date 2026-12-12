@@ -39,6 +39,7 @@ test("an install that ran the nudge gets the digest and the nudge's settings the
     expect(await on(both)).toBe(true);
     expect(await settings(both)).toEqual({ pr_digest_repos: ["acme/web"], pr_digest_stale_days: 2 });
     expect(await on(never)).toBe(false);
+    expect((await q("select count(*)::int as n from core.modules where name = 'stale-pr-nudge' and enabled")).rows[0].n).toBe(0);
     expect(await settings(never)).toEqual({});
   } finally {
     await db.drop();
