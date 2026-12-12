@@ -215,7 +215,7 @@ export function skillFindings(message: string, rel: (p: string) => string): RawF
   if (lines.some((l) => LOCATED.test(l) && !LINE.test(l))) return undefined;
   const found = lines.flatMap((l) => { const m = LINE.exec(l); return m ? [{ severity: m[3]!.toLowerCase(), path: rel(m[1]!), line: Number(m[2]), title: titleOf(m[4]!), why: m[4]! }] : []; });
   // `(none)` as the first line then prose (the reviewer says what it read): no findings, only once no finding shape was found above.
-  return found.length ? found : /^\(none\)\s*\n/i.test(text) ? [] : undefined;
+  return found.length ? found : /^\(none\)\s*\n/i.test(text) && !/^\s*[[{]/m.test(text) ? [] : undefined;
 }
 
 /** The skill's forked reviewer's last message: its transcript, the task named `/code-review` in the stream. */

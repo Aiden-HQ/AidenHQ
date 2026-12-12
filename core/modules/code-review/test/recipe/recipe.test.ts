@@ -267,6 +267,7 @@ echo '${JSON.stringify({ type: "result", subtype: "success", is_error: false, re
   assert.deepEqual(skillFindings("[]", (p) => p), []);
   assert.deepEqual(skillFindings("(none)\n\nI read the non-test hunks in the 46df096..HEAD range (plus the uncommitted diff, which was empty). I found no runtime-correctness bugs visible from the hunks.", (p) => p), [], "an explicit (none) with prose after it is no findings");
   assert.equal(skillFindings("(none)\n\n```json\n[{\"file\":\"a.js\",\"line\":2,\"summary\":\"Bad.\",\"severity\":\"important\"}]\n```", (p) => p)?.length, 1, "(none) before a JSON finding keeps it");
+  assert.equal(skillFindings("(none)\n[{\"file\":\"a.js\",\"line\":2,\"summary\":\"Bad.\",\"severity\":\"important\"}]", (p) => p), undefined, "(none) before unfenced JSON is unreadable, never clean");
   assert.deepEqual(skillFindings("(none)\na.js:2 — important — Off by one.", (p) => p)?.map((f) => f.line), [2], "(none) beside a finding line keeps the finding, never drops it");
   assert.equal(skillFindings("(none yet, still reading)", (p) => p), undefined);
   assert.equal(skillFindings("I could not read the target.", (p) => p), undefined, "anything else is no review");
