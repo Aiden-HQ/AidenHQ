@@ -1,10 +1,10 @@
 import { z } from "zod";
-import type { Json } from "./module.ts";
 
 // The source contract (phase 4): a source module declares its tables and maps vendor pages; the kernel owns the
 // store, cursors, history and events. Everything a module returns is untrusted and parsed with these schemas before
 // the kernel acts on it. This file is types and Zod only.
 
+export type Json = null | boolean | number | string | Json[] | { [k: string]: Json };
 const Json: z.ZodType<Json> = z.lazy(() => z.union([z.null(), z.boolean(), z.number(), z.string(), z.array(Json), z.record(z.string(), Json)]));
 
 // The one JSON schema modules parse untrusted values with.

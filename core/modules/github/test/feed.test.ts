@@ -106,6 +106,22 @@ test("a transition across a 304 is detected once", async () => {
   expect(kinds(await s.scope.pass())).toEqual([]);
 });
 
+test("a pull request's reopen is no issue event: only an issue's is `issues.reopened`", async () => {
+  const s = setup();
+  s.gh.quietRepo(s.repo, { pulls: [pr(1)] });
+  s.gh.head(s.repo, "b".repeat(40), 1);
+  s.gh.head(s.repo, "a".repeat(40), 0);
+  await s.scope.pass();
+  s.clock.now += 60_000;
+  const at = new Date(s.clock.now - 5_000).toISOString().replace(/\.\d{3}Z$/, "Z");
+  s.gh.set(`/repos/${s.repo}/issues/events`, [
+    { id: 20, event: "reopened", created_at: at, actor: { login: "dev" }, issue: { number: 1, pull_request: {}, html_url: "https://github.com/o/r/pull/1" } },
+    { id: 21, event: "reopened", created_at: at, actor: { login: "dev" }, issue: { number: 2, html_url: "https://github.com/o/r/issues/2" } },
+  ]);
+  const reopened = events(await s.scope.pass()).filter((e) => e.kind === "issues.reopened");
+  expect(reopened).toEqual([expect.objectContaining({ data: expect.objectContaining({ number: 2 }) })]);
+});
+
 test("one close stamped twice is one event", async () => {
   const s = setup();
   s.gh.quietRepo(s.repo, { pulls: [pr(1)] });

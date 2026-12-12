@@ -1,5 +1,5 @@
 import { afterAll, expect, test } from "bun:test";
-import { CallId } from "@aidenhq/core-sdk";
+import { CallId, HostFns } from "@aidenhq/core-sdk";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -113,6 +113,13 @@ linuxTest("third-party worker has no network and no vault", async () => {
 }, 60_000);
 
 const callIdStep = { fn: "db.query", args: { sql: "insert into notes (id, body) values (1, $1)", params: ["call"] } };
+
+test("a host function in the SDK's table takes the table's own arguments: the kernel defines none of its own", async () => {
+  // Each listed function is registered from the table (a value, so identity, not a copy), wherever its part binds it.
+  const src = await Promise.all([...new Bun.Glob("**/*.ts").scanSync(join(import.meta.dir, "../../src"))].map((f) => Bun.file(join(import.meta.dir, "../../src", f)).text()));
+  const all = src.join("\n");
+  expect(Object.keys(HostFns).filter((name) => !all.includes(`HostFns["${name}"].args`))).toEqual([]);
+});
 
 test("capabilities are bound to a live call", async () => {
   const h = await world();

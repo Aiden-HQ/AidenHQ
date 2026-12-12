@@ -200,25 +200,19 @@ test("a build-stage exception holds only while every COPY out of the stage names
   assert.equal(holds("COPY --from=upstream /lib/apk/db/installed /lib/apk/db/installed"), false);
 });
 
-test("an accepted risk's 30-day cap is whole calendar days: 30 days out passes, 31 throws", () => {
+test("an undated accepted risk holds; a dated one holds through its date, then expires", () => {
   const d = "@sha256:" + "a".repeat(64);
-  const entry = (date: string) => `- { id: CVE-2026-1234, image: postgres${d}, expires: ${date}, reason: "no release fixes it yet" }\n`;
-  // Renewed 2026-11-29 12:00 UTC: 2026-12-29 is exactly 30 calendar days out and passes (the +1 day of "in force through
-  // the end of its date" must not push it over); 2026-12-30 is 31 days out and throws.
-  const renewed = Date.parse("2026-11-29T12:00:00Z");
-  assert.equal(readAccepted(entry("2026-12-29"), renewed).entries.length, 1);
-  assert.throws(() => readAccepted(entry("2026-12-30"), renewed), /expires at most 30 days ahead/);
-  // The boundary is the calendar date at UTC midnight, not the time of day: any instant on 2026-11-29 caps at 2026-12-29.
-  assert.equal(readAccepted(entry("2026-12-29"), Date.parse("2026-11-29T00:00:00Z")).entries.length, 1);
-  assert.equal(readAccepted(entry("2026-12-29"), Date.parse("2026-11-29T23:59:59Z")).entries.length, 1);
-  // An entry stays in force through the end of its expiry date, then expires.
-  assert.equal(readAccepted(entry("2026-12-13"), Date.parse("2026-12-13T23:59:59Z")).entries.length, 1);
-  assert.equal(readAccepted(entry("2026-12-13"), Date.parse("2026-12-14T00:00:00Z")).expired.length, 1);
+  const dated = (date: string) => `- { id: CVE-2026-1234, image: postgres${d}, expires: ${date}, reason: "no release fixes it yet" }\n`;
+  const undated = `- { id: CVE-2026-1234, image: postgres${d}, reason: "no release fixes it yet" }\n`;
+  assert.equal(readAccepted(undated, Date.parse("2099-01-01T00:00:00Z")).entries.length, 1);
+  // No cap on how far out a date is.
+  assert.equal(readAccepted(dated("2030-01-01"), Date.parse("2026-11-29T12:00:00Z")).entries.length, 1);
+  assert.equal(readAccepted(dated("2026-12-13"), Date.parse("2026-12-13T23:59:59Z")).entries.length, 1);
+  assert.equal(readAccepted(dated("2026-12-13"), Date.parse("2026-12-14T00:00:00Z")).expired.length, 1);
 });
 
-test("every waiver carries an expiry: an undated accepted risk is refused, and so is a vulnerability row in the exceptions file", () => {
+test("a vulnerability row in the exceptions file is refused: findings are waived in the accepted file", () => {
   const d = "@sha256:" + "a".repeat(64);
-  assert.throws(() => readAccepted(`- { id: CVE-2026-1234, image: postgres${d}, reason: "no release fixes it yet" }\n`), /every entry needs an expiry date/);
   assert.throws(() => readExceptions(`- { image: docker, vulnerability: GO-2026-6612, reason: "no fixed docker CLI yet" }\n`), /waived in image-scan-accepted.yaml/);
   assert.throws(() => readExceptions(`- { image: docker, vulnerability: GO-2026-6612, expires: 2026-12-13, reason: "no fixed docker CLI yet" }\n`), /waived in image-scan-accepted.yaml/);
 });

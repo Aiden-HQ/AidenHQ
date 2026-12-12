@@ -1,4 +1,4 @@
-import { DeclResult, Envelope, opParts } from "@aidenhq/core-sdk";
+import { DeclResult, HostFns, opParts } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import type { WorkspaceId } from "../kinds/index.ts";
 import { HostRefused, type LiveCall, type LoadedModule, type ModuleHost } from "../modhost/index.ts";
@@ -110,7 +110,7 @@ export async function connectBuiltinSources(host: ModuleHost, d: SourcesDeps, ws
   }
 }
 
-const Read = z.strictObject({ name: z.string().min(1), params: z.array(z.unknown()).default([]) });
+const Read = HostFns["sources.read"].args;
 const Approve = z.strictObject({ account: z.string().min(1), resources: z.array(z.string().min(1)) });
 
 // The source a live call runs for: its op is `source:<name>.<op>` and the source is its own module's.
@@ -124,13 +124,13 @@ function callerSource(call: LiveCall, source: (name: string) => LoadedSource | u
 
 // `sources.push` (the ack: it answers only after the commit), `sources.read` and `sources.approve`. The source and
 // account come from the kernel's record of the call, never from the worker's arguments.
-const Gap = z.strictObject({ scopes: z.array(z.string().min(1)).max(1000).optional(), from: z.iso.datetime({ offset: true }).optional() });
+const Gap = HostFns["sources.gap"].args;
 
 export function bindSourceHostFns(host: ModuleHost, d: PushDeps & { ws: WorkspaceId; holder: string; reader: ReturnType<typeof sourceReader>; wake(source: string, account: string): Promise<boolean> }): void {
   const declared = (m: LoadedModule) => Object.keys(m.manifest.sources ?? {}).length > 0;
   host.registerHostFn(
     "sources.push",
-    Envelope,
+    HostFns["sources.push"].args,
     async (call, envelope) => {
       const { src, op } = callerSource(call, d.source);
       if (op !== "listen" || !call.bound) throw new HostRefused("sources.push runs only inside a source's listen");
@@ -154,7 +154,7 @@ export function bindSourceHostFns(host: ModuleHost, d: PushDeps & { ws: Workspac
   // record of the accounts it has seen (Slack's team of each) reads which are still in use.
   host.registerHostFn(
     "sources.accounts",
-    z.strictObject({}),
+    HostFns["sources.accounts"].args,
     async (call) => {
       const names = Object.keys(call.module.manifest.sources ?? {});
       const { rows } = await d.store.pool.query("select account from core.source_accounts where workspace_id = $1 and source = any($2) and disconnected_at is null", [d.ws, names]);
@@ -183,7 +183,7 @@ export function bindSourceHostFns(host: ModuleHost, d: PushDeps & { ws: Workspac
   // Only from the listen holding the account's lease, for the account its call is bound to.
   host.registerHostFn(
     "sources.wake",
-    z.strictObject({}),
+    HostFns["sources.wake"].args,
     async (call) => {
       const { src, op } = callerSource(call, d.source);
       if (op !== "listen" || !call.bound || call.ended) throw new HostRefused("sources.wake runs only inside a source's listen");

@@ -194,7 +194,7 @@ test("listen long-polls, pushes each update with its account and confirms only a
         return { status: 200, headers: {}, body: JSON.stringify({ ok: true, result }) };
       },
     },
-    host: async (fn, args) => {
+    host: async (fn: string, args: unknown) => {
       pushed.push([fn, args]);
       return { committed: true };
     },
@@ -216,7 +216,7 @@ test("listen stops at an update that did not commit, so the lease resumes from t
   const ctx: ListenHost = {
     call: { signal: new AbortController().signal },
     http: { fetch: async (r) => (urls.push(r.url), { status: 200, headers: {}, body: JSON.stringify({ ok: true, result: [{ update_id: 3 }, { update_id: 4 }] }) }) },
-    host: async (_fn, args) => (JSON.stringify(args).includes('"update_id":3') ? { committed: true } : { kind: "refused", code: "superseded", why: "the lease moved" }),
+    host: async (_fn: string, args: unknown) => (JSON.stringify(args).includes('"update_id":3') ? { committed: true } : { kind: "refused", code: "superseded", why: "the lease moved" }),
   };
   await expect(listen({ account: "default", position: "3" }, ctx)).rejects.toThrow("update 4 did not commit");
   expect(urls.length).toBe(1);
@@ -257,7 +257,7 @@ test("listen fetches a file or voice note only from the owner's chat, and every 
         return { status: 200, headers: {}, body: "", body_base64: Buffer.from(`bytes of ${r.url}`).toString("base64") };
       },
     },
-    host: async (fn, args) => {
+    host: async (fn: string, args: unknown) => {
       if (fn === "pairing.owner") return { identity: String(OWNER_CHAT) };
       if (fn === "files.stage") return (staged.push(args), { key: (args as { key: string }).key });
       if (fn === "tools.call") {

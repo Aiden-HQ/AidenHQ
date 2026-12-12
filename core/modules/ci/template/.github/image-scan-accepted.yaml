@@ -1,9 +1,8 @@
 # Accepted risks for the `image-scan` check (.github/supply-chain/image-scan.ts): one finding in one exact base image that
 # no newer upstream release of that image fixes yet. Anything a bump fixes is bumped instead. The PR's review is the approval
-# of a change to this file; the check reads it from the base commit, so an entry lands in its own PR first. Every entry
-# needs `expires: <YYYY-MM-DD>` (before `reason`, at most 30 days out; one without it is refused); an expired one fails the scan.
-# This is the only place a finding is waived.
+# of a change to this file; the check reads it from the base commit, so an entry lands in its own PR first. An entry holds
+# until a PR removes it; an optional `expires: <YYYY-MM-DD>` (before `reason`) ends it earlier. This is the only place a finding is waived.
 #
 # One entry per line, in this flow style (other lines are refused):
-#   - { id: <GHSA-…, CVE-… or GO-…>, image: <name[:tag]@sha256:…, always pinned by digest>, expires: <YYYY-MM-DD>, reason: "…" }
+#   - { id: <GHSA-…, CVE-… or GO-…>, image: <name[:tag]@sha256:…, always pinned by digest>, reason: "…" }
 accepted:

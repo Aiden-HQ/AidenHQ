@@ -1,3 +1,4 @@
+import { HostFns } from "@aidenhq/core-sdk";
 import { randomBytes } from "node:crypto";
 import { orgOf } from "@aidenhq/core-sdk";
 import { z } from "zod";
@@ -31,7 +32,6 @@ const previewHost = (host: string, pr: number): string => `pr-${pr}.${host}`;
 const NAME_MAX = 40;
 // A preview waits out its whole build (the launcher's own limit is 30 minutes) before it starts.
 const BUILD_WAIT_MS = 35 * 60_000;
-const SHA = /^[0-9a-f]{40}$/;
 
 const Row = z.object({ name: z.string(), app: z.string(), pr: z.number(), sha: z.string(), state: z.enum(["deploying", "healthy", "failed", "unknown", "removing"]), reason: z.string().nullable(), gen: z.number(), secrets: z.record(z.string(), z.string()) });
 type Row = z.infer<typeof Row>;
@@ -170,12 +170,11 @@ export function bindPreviewHostFns(host: ModuleHost, d: AppsHost): void {
     await q.query("delete from core.app_previews where workspace_id = $1 and name = $2 and state = 'removing'", [d.ws, row.name]);
   }
 
-  const Pr = z.strictObject({ app: z.string().regex(/^[a-z][a-z0-9-]{1,30}$/), pr: z.number().int().positive() });
   // The apps that get previews: where their PRs come from (repository and deploy branch) and their shared host.
-  add("apps.previewable", z.strictObject({}), async () => ({ apps: (await parents()).map(({ app, repo, branch, host: h }) => ({ app, repo, branch, host: h })) }));
+  add("apps.previewable", HostFns["apps.previewable"].args, async () => ({ apps: (await parents()).map(({ app, repo, branch, host: h }) => ({ app, repo, branch, host: h })) }));
   // The preview of one PR at its head, started in the background; the same head again changes nothing (a failed head waits
   // for the next push; an `unknown` one goes again). Answers its state.
-  add("apps.preview_put", Pr.extend({ sha: z.string().regex(SHA) }), async (a) => {
+  add("apps.preview_put", HostFns["apps.preview_put"].args, async (a) => {
     if (!(await parents(a.app)).length) throw new HostRefused(`app ${a.app} gets no previews: it must be shared, its code in a watched agents org repository, and previews on`);
     const name = previewName(a.app, a.pr);
     if (name.length > NAME_MAX) throw new HostRefused(`${name} is longer than ${NAME_MAX} characters: this PR gets no preview`);
@@ -190,14 +189,14 @@ export function bindPreviewHostFns(host: ModuleHost, d: AppsHost): void {
     return { name, state: rows[0] ? String(rows[0].state) : ((await rowOf(name))?.state ?? "removing") };
   });
   // The preview goes, with everything it had, in the background.
-  add("apps.preview_remove", Pr, async (a) => {
+  add("apps.preview_remove", HostFns["apps.preview_remove"].args, async (a) => {
     const name = previewName(a.app, a.pr);
     await q.query("update core.app_previews set state = 'removing', updated_at = now() where workspace_id = $1 and name = $2", [d.ws, name]);
     kick(name);
     return { name };
   });
   // Every preview with its state and address; one this kernel isn't working on (it restarted) is picked up again.
-  add("apps.previews", z.strictObject({}), async () => {
+  add("apps.previews", HostFns["apps.previews"].args, async () => {
     const { rows } = await q.query(
       `select p.name, p.app, p.pr, p.sha, p.state, p.reason, x.host from core.app_previews p
          left join core.app_access x on x.workspace_id = p.workspace_id and x.app = p.app

@@ -1,4 +1,4 @@
-import { CONNECTED_KEY, Service, SERVICE_OWNER_SETTINGS } from "@aidenhq/core-sdk";
+import { CONNECTED_KEY, HostFns, Service, SERVICE_OWNER_SETTINGS } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import { errText, ModuleServiceSpec, serviceName, type WorkspaceId } from "../kinds/index.ts";
 import type { Tx } from "../store/index.ts";
@@ -85,16 +85,7 @@ export async function moduleServices(tx: Tx, ws: WorkspaceId, modules: string[],
 const MAX_BODY = 6 * 1024 * 1024;
 // Headers the kernel or the transport owns; a service holds no credential, so none is ever forwarded to it.
 const FORBIDDEN = new Set(["authorization", "proxy-authorization", "cookie", "host", "content-length", "transfer-encoding", "connection", "upgrade", "te", "trailer", "keep-alive"]);
-const Call = z.strictObject({
-  service: z.string(),
-  method: z.string().regex(/^[A-Z]+$/).optional(),
-  // A path on the service, never a URL: it starts with one / and stays on the service's own address.
-  path: z.string().regex(/^\/(?!\/)[^\s\\]*$/, "a path on the service, like /asr?output=json"),
-  headers: z.record(z.string(), z.string()).optional(),
-  body: z.string().optional(),
-  body_base64: z.string().optional(),
-  body_secret: z.strictObject({ secret: z.string(), field: z.string() }).optional(),
-});
+const Call = HostFns["services.call"].args;
 
 async function readCapped(res: Response, max: number): Promise<Buffer> {
   const chunks: Buffer[] = [];

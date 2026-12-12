@@ -1,4 +1,4 @@
-import { z } from "zod";
+import { HostFns } from "@aidenhq/core-sdk";
 import { TaskId, type WorkspaceId } from "../kinds/index.ts";
 import { holds } from "../policy/index.ts";
 import { HostRefused, type ModuleHost } from "../modhost/index.ts";
@@ -9,8 +9,8 @@ import { armFactWait, endFactWaits, type WorkDeps } from "../work/index.ts";
 // the module ends it, with a one-line outcome, when the fact it owns happens. The source is always the calling module, so a module
 // only ever ends its own waits. The end wakes the waiting task's agent once, in the same transaction that ends the wait.
 export function bindFactWaits(host: ModuleHost, d: { store: Store; ws: WorkspaceId; work: WorkDeps }): void {
-  const Arm = z.strictObject({ key: z.string().min(1).max(200), label: z.string().min(1).max(200) });
-  const End = z.strictObject({ key: z.string().min(1).max(200), outcome: z.string().min(1).max(500) });
+  const Arm = HostFns["waits.arm"].args;
+  const End = HostFns["waits.end"].args;
   host.registerHostFn(
     "waits.arm",
     Arm,

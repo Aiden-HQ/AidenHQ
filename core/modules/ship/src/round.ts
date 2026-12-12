@@ -36,7 +36,7 @@ export type Book = {
   /** The PR was moved onto the default branch: its base is brought in before it merges (until a new head shows it in). */
   retargeted: boolean;
   /** The fixes filed at this head (this hand-off) that cover what is wanted now, all ended with nothing pushed: how many, and how long ago the last ended. A covering one still open is `busy`. */
-  fixEnded: { n: number; agoMs: number } | null;
+  fixEnded: { n: number; counted: number; agoMs: number; rest: { n: number; agoMs: number } | null } | null;
   /** A Ship-filed fix task still open on the PR (one at a time, whatever head it was asked at): at work, not started yet, or its run ended and its grace runs (ms left). */
   busy: { kind: "working"; leftMs?: number } | { kind: "queued"; leftMs: number } | { kind: "settling"; leftMs: number } | { kind: "capped" } | null;
   /** What the approval check says while it fails (null when it doesn't, or the module isn't answering). */
@@ -200,9 +200,15 @@ function again(b: Book, ask: Asked, d: Extract<Decision, { kind: "ask" | "resolv
   return left > 0 ? wait(code, waiting, left) : asking;
 }
 
+/** How many CI or conflict fixes may end at one head with nothing pushed before Ship hands the PR to a person, whatever the repo's
+ *  caps (a null cap is unlimited rounds, not unlimited rounds that produce nothing). A new head starts the count again. */
+const MAX_EMPTY_FIXES = 5;
+const emptied = (b: Pick<Book, "fixEnded">, fixes: Fix[]) => b.fixEnded !== null && b.fixEnded.counted >= MAX_EMPTY_FIXES && counted(fixes);
+
 /** The repo's caps, which bound only CI and conflict fixes: findings are never capped (owner, 11-22 and 12-10). */
 function capped(s: Settings, b: Book, fixes: Fix[]): string | undefined {
   if (!fixes.some((k) => k === "ci" || k === "conflicts")) return undefined;
+  if (emptied(b, fixes)) return `the Engineer's fix ended ${b.fixEnded?.counted} times at this head without a new commit`;
   if (over(s.caps.rounds, b.rounds)) return `the round cap (${s.caps.rounds}) is reached`;
   if (over(s.caps.wakes_per_head, b.wakes)) return `the fixes asked at this head reached the cap (${s.caps.wakes_per_head})`;
   if (fixes.includes("ci") && over(s.caps.ci_rounds, b.ciRounds)) return `the CI fix rounds reached the cap (${s.caps.ci_rounds})`;
@@ -245,9 +251,13 @@ export function decide(s: Settings, b: Book & { stopped: boolean }, f: Facts, pa
   const fixes = wantedAll(s, f, b);
   const fix = fixes[0];
   // A fix asked at this head that ended with nothing pushed is asked again, after a wait that doubles each time.
+  // Once the empty-fix bound holds the CI and conflict work back, only the other work's own ended tasks set the wait.
   if (fix && b.fixEnded) {
-    const left = backoff(b.fixEnded.n) - b.fixEnded.agoMs;
-    if (left > 0) return wait("fix_backoff", `the ${fixes.join(" and ")} fix ended without a new commit: it is asked again`, left);
+    const held = emptied(b, fixes);
+    const eligible = held ? fixes.filter((k) => k !== "ci" && k !== "conflicts") : fixes;
+    const ended = held ? b.fixEnded.rest : b.fixEnded;
+    const left = ended ? backoff(ended.n) - ended.agoMs : 0;
+    if (left > 0 && eligible.length) return wait("fix_backoff", `the ${eligible.join(" and ")} fix ended without a new commit: it is asked again`, left);
   }
   // The retry did not carry the approval (a later head fails again): the approvals it could not carry are dismissed once and a
   // person's fresh review is awaited.

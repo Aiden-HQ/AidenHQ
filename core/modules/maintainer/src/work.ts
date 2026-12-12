@@ -13,7 +13,7 @@ const PASS_EFFECTS = 400;
 const MAX_WAIT_MIN = 360;
 const DAY_MS = 86_400_000;
 
-const LabelEvents = z.object({ events: z.array(z.object({ label: z.string(), action: z.string(), trusted: z.boolean(), created_at: z.string(), actor: z.string().nullable().optional(), app_id: z.number().nullable().optional() })), unreadable: z.string().optional() });
+const LabelEvents = z.object({ events: z.array(z.object({ label: z.string(), action: z.string(), trusted: z.boolean(), created_at: z.string(), actor: z.string().nullable().optional(), app_id: z.number().nullable().optional() })), unreadable: z.string().optional(), pull_request: z.boolean().default(false) });
 const Decision = z.object({ trusted: z.boolean() });
 const Found = z.object({ tasks: z.array(z.object({ number: z.number(), status: z.string(), assignee: z.string().nullable() })) });
 const IssueFixes = z.object({ state: z.string(), author: z.string().default(""), member: z.boolean().default(false), labels: z.array(z.string()), updated_at: z.string(), last: z.object({ ours: z.boolean(), marker: z.string().nullable(), at: z.string() }).nullable(), ours_last: z.object({ marker: z.string().nullable(), at: z.string() }).nullable().default(null), open_prs: z.array(z.number()).optional() });
@@ -110,6 +110,8 @@ async function handle(q: Query, ctx: HostApi, r: Repo, it: Item, position: strin
       const label = typeof it.data.label === "string" ? it.data.label : undefined;
       // One timeline read; a timeline too long to read is no trusted label (it files nothing).
       const events = LabelEvents.parse(await github(ctx, "github_label_events", { repo: r.repo, number: it.number, ...(label ? { label } : {}) }));
+      // A pull request's number is no issue's: nothing of an issue's applies to it (a read of it as an issue is refused for ever).
+      if (events.pull_request) return [];
       const filed = await fromLabels(q, ctx, r, it.number, events, label ? [label] : [r.fix_label, BUILD_LABEL, DECISION_LABEL], position, of);
       if (it.kind !== "reopen" || filed.length || r.triage === "off") return filed;
       const f = IssueFixes.parse(await github(ctx, "github_issue_fixes", { repo: r.repo, number: it.number }));

@@ -2,7 +2,8 @@
 # boundary. Two callers, one definition:
 #   - ci.yml (`tiers`), with `sandbox` and `image` as its `images` job decided them (areas.json `tiers`, select.ts tier).
 #   - aidenhq-distro's release-core, on the kernel sha a cut releases, before anything is published (`uses:
-#     Aiden-HQ/AidenHQ/.github/workflows/tiers.yml@main`): the file comes from main, the code under test from `sha`.
+#     Aiden-HQ/AidenHQ/.github/workflows/tiers.yml@<product commit>`, both tiers): the file comes from that pin, the code
+#     under test from `sha`.
 # The checkout is always this repository at `sha`, whoever calls. The code under test gets no token or secret: `contents: read`,
 # `persist-credentials: false`, nothing in a step's environment. A run by hand tests any sha.
 name: tiers

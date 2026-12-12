@@ -1,6 +1,8 @@
+import type { z } from "zod";
+import type { HostFns } from "./host-fns.ts";
+import type { Json } from "./source.ts";
 import type { AttemptRef, Bound, CallId, HookName } from "./protocol.ts";
 
-export type Json = null | boolean | number | string | Json[] | { [k: string]: Json };
 
 // What module code can reach: every function is a host call the kernel checks against the live call it runs under.
 export type HostApi = {
@@ -23,8 +25,13 @@ export type HostApi = {
   tools: { call(connection: string, tool: string, args: unknown): Promise<unknown> };
   // One of the module's own declared services (its `services:`), by name; only its own module reaches it.
   services: { call(service: string, req: ServiceRequest): Promise<HttpResponse> };
-  // A host function a later phase registered (and the module declared).
-  host(fn: string, args: unknown): Promise<unknown>;
+  // A host function a later phase registered (and the module declared). A listed one (`HostFns`) called with its arguments answers
+  // its parsed result, typed; every other call stays `(string, unknown)`, as before.
+  host: HostFnCall;
+};
+type HostFnCall = {
+  <K extends keyof HostFns>(fn: K, args: z.input<HostFns[K]["args"]>): Promise<z.output<HostFns[K]["result"]>>;
+  (fn: string, args: unknown): Promise<unknown>;
 };
 
 export type HttpRequest = {

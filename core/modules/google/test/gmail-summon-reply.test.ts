@@ -46,7 +46,7 @@ function setup(o: { addresses?: unknown; sendAs?: { sendAsEmail: string; isPrima
     getText: async () => ({ text: "", truncated: false }),
     readPost: async () => ({}) as never,
   };
-  const host: HostApi["host"] = async (fn) => {
+  const host: HostApi["host"] = async (fn: string) => {
     if (fn === "agent.key") return { key: o.agent ?? "ada", name: "Ada" };
     if (fn === "task.conversation") return { channel: null, thread: null, conversations: o.conversations ?? [] };
     if (fn === "settings.read") return { google_agent_addresses: { value: o.addresses ?? [{ agent: "ada", address: "ada@aidenhq.example" }] } };

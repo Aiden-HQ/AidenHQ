@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { z } from "zod";
-import type { HostApi, Json, ModuleDef } from "./module.ts";
+import type { HostApi, ModuleDef } from "./module.ts";
+import type { Json } from "./source.ts";
 import { parseJson } from "./protocol.ts";
 import { AuthNeed, Envelope, JsonSchema, type FetchFrom, type FetchResult, type Page, type ScopeDecl, type SourceDecl, type StartResult, type Table, type WebhookResult } from "./source.ts";
 
