@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { upsertToolRows, type ToolRow } from "../tool-rows/index.ts";
+import type { ToolRow } from "../tool-rows/index.ts";
 import { Actor, AgentId, Authority, inputSchema, refuse, type AttemptRef, type Refusal, type WorkspaceId, ownerSaid } from "../kinds/index.ts";
 import { holds } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
@@ -259,9 +259,6 @@ const CORE_TOOLS = [
 /** The core tools' rows (written at each start, so a changed row is current). */
 export const coreToolRows = (): ToolRow[] =>
   CORE_TOOLS.map((t) => ({ connection: CORE_CONNECTION, tool: t.tool, access: t.access, needsOwner: t.needsOwner, description: t.description, schema: t.inputSchema, fenced: false, review: "ai", sends: { none: "settings revision; recorded with Undo" } }));
-
-/** Writes the core tools' rows for every workspace (idempotent). */
-export const installCoreTools = (tx: Tx): Promise<void> => upsertToolRows(tx, coreToolRows());
 
 /** The changes with each agent the caller named by its key read to its id; an agent that does not exist is refused by name. */
 async function withAgentIds(tx: Tx, ws: WorkspaceId, args: z.infer<typeof ChangesIn>): Promise<Changes | Refusal> {

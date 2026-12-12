@@ -2,7 +2,8 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { installCoreTools } from "../../src/settings/index.ts";
+import { coreToolRows } from "../../src/settings/index.ts";
+import { upsertToolRows } from "../../src/tool-rows/index.ts";
 import { runAfterSetup } from "../../src/work/index.ts";
 import { hostWorld, type HostWorld } from "../modhost-world.ts";
 import { officialOnly } from "../official-load.ts";
@@ -65,7 +66,7 @@ test("aiden and the researcher load with handbook, skills, prompts and grants", 
   expect(aidenGrants.some((t) => /^(paperclip_tasks|owner_channel|fleet_steward)\./.test(t))).toBe(false);
   expect(await grantsOf("assistant")).toContain("google_workspace.gmail_send");
   // Aiden's settings change is a grant on the core's own tools, held once they are installed.
-  await h.tx((w) => installCoreTools(w.tx));
+  await h.tx((w) => upsertToolRows(w.tx, coreToolRows()));
   const cos = h.host.registry.modules.get("chief-of-staff");
   if (!cos) throw new Error("chief-of-staff did not load");
   expect(await h.host.publish(cos)).toEqual({ ok: true });
