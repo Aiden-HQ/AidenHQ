@@ -16,6 +16,7 @@ export const Update = z.discriminatedUnion("kind", [
   z.object({ ...seq, kind: z.literal("edit"), chat: Chat, message_id: z.string(), text: z.string().nullable(), media: Media, edit_date: z.iso.datetime({ offset: true }), revision: z.string() }),
   z.object({ ...seq, kind: z.literal("edited"), chat: Chat, message_id: z.string(), at: z.iso.datetime({ offset: true }) }),
   z.object({ ...seq, kind: z.literal("delete"), chat: Chat, message_ids: z.array(z.string()) }),
+  z.object({ ...seq, kind: z.literal("purge"), chat: Chat }),
   z.object({ ...seq, kind: z.literal("reaction"), chat: Chat, message_id: z.string(), reactions: z.array(z.object({ reaction: z.string(), count: z.number(), mine: z.boolean() })) }),
   z.object({ ...seq, kind: z.literal("chat"), chat: Chat }),
   z.object({ ...seq, kind: z.literal("gap"), from: z.iso.datetime({ offset: true }).nullable() }),
@@ -96,6 +97,9 @@ export function items(u: Update, o: { muted: Muted; at: string }): Item[] {
       return [{ at: o.at, table: "message", row: { ...key(u.message_id), edited_at: u.at } }];
     case "delete":
       return u.message_ids.map((id) => ({ at: o.at, table: "message", row: { ...key(id), text_truncated: false, media: null, deleted: true }, tombstone: true as const, events: [{ resource: u.chat.id, id: `${u.chat.id}:${id}`, kind: "message", revision: "deleted", deleted: true }] }));
+    // The source turns a purge into the tombstones of the messages it holds (source.ts): it is no row by itself.
+    case "purge":
+      return [];
     case "reaction":
       return [{ at: o.at, table: "reaction", row: { ...key(u.message_id), reactions: u.reactions } }];
   }

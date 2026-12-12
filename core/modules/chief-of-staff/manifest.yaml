@@ -52,6 +52,7 @@ agents:
         - telegram_send
         - telegram_reply
         - telegram_delete_incoming
+        - telegram_delete_chat
         - telegram_block_user
       github?:
         - github_product_issue

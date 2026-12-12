@@ -107,6 +107,17 @@ const pages: { name: string; mode: "live" | "history"; from: Record<string, unkn
     check: (p) => expect(p.items.map((i) => (i.tombstone ? "tombstone" : i.table))).toEqual(["chat", "message", "tombstone"]),
   },
   {
+    // A delete_chat's purge names the chat, not the ids: every message the source stored for it is tombstoned.
+    name: "a conversation purge tombstones every stored message of the chat",
+    mode: "live", from: { token: "0" },
+    result: { updates: [{ seq: 1, kind: "purge", chat: base.chat }], next: "1" },
+    rows: [{ message_id: "1" }, { message_id: "2" }],
+    check: (p) => {
+      expect(p.items.map((i) => (i.tombstone ? "tombstone" : i.table))).toEqual(["tombstone", "tombstone"]);
+      expect(p.items.map((i) => i.row?.message_id)).toEqual(["1", "2"]);
+    },
+  },
+  {
     name: "a record that is not the shape the source reads is reported as invalid, and the records behind it still land",
     mode: "live", from: { token: "0" },
     result: { updates: [{ seq: 1, kind: "reaction", ...base, reactions: [{ reaction: "x", count: "many", mine: false }] }, user], next: "2" },

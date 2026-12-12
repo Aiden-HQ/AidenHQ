@@ -6,7 +6,7 @@ import { FakeTd } from "./fake-td.js";
 import { ME, tmp } from "./helpers.js";
 
 // A sender over a scripted TDLib. `sendMessage` returns a temporary message; the final id arrives as TDLib's own update does.
-function setup(o: { settle?: "succeeded" | "failed" | "never"; excluded?: number[] } = {}) {
+function setup(o: { settle?: "succeeded" | "failed" | "never"; excluded?: number[]; onChatDeleted?: (chatId: number) => void } = {}) {
   const done = confirmations(async () => undefined);
   const fake: FakeTd = new FakeTd()
     .on("getChat", { id: -1, title: "T", type: { _: "chatTypeSupergroup", is_channel: false } })
@@ -22,7 +22,7 @@ function setup(o: { settle?: "succeeded" | "failed" | "never"; excluded?: number
         );
       return temp;
     });
-  const send = sender({ td: () => fake, me: () => ME, excluded: new Set(o.excluded ?? []), confirmations: done, timeoutMs: 50 });
+  const send = sender({ td: () => fake, me: () => ME, excluded: new Set(o.excluded ?? []), confirmations: done, onChatDeleted: o.onChatDeleted, timeoutMs: 50 });
   return { fake, send };
 }
 const args = { chat_id: "-1", text: "hi" };
@@ -84,15 +84,19 @@ test("delete_incoming fails closed until the owner is identified", async () => {
 });
 
 test("delete_chat removes a private conversation only, and an excluded chat is refused before Telegram", async () => {
-  const { fake, send } = setup();
+  const purged: number[] = [];
+  const { fake, send } = setup({ onChatDeleted: (id) => purged.push(id) });
   fake.on("getChat", { id: 7, type: { _: "chatTypePrivate", user_id: 5 }, can_be_deleted_for_all_users: true }).on("deleteChatHistory", {});
   expect(await send.dispatch("delete_chat", { chat_id: "7" })).toEqual({ outcome: "delivered", result: {} });
   expect(fake.calls.filter((c) => c._ === "deleteChatHistory")).toMatchObject([{ chat_id: 7, remove_from_chat_list: true, revoke: true }]);
+  // The source is told to tombstone the chat only after Telegram confirmed the delete.
+  expect(purged).toEqual([7]);
   fake.on("getChat", { id: -1, type: { _: "chatTypeSupergroup", is_channel: false } });
   expect(await send.dispatch("delete_chat", { chat_id: "-1" })).toMatchObject({ outcome: "failed", error: expect.stringContaining("only a private chat") });
   fake.on("getChat", { id: 8, type: { _: "chatTypePrivate", user_id: 6 }, can_be_deleted_for_all_users: false });
   expect(await send.dispatch("delete_chat", { chat_id: "8" })).toMatchObject({ outcome: "failed", error: expect.stringContaining("both sides") });
   expect(fake.calls.filter((c) => c._ === "deleteChatHistory")).toHaveLength(1);
+  expect(purged).toEqual([7]);
   const excluded = sender({ td: () => fake, me: () => ME, excluded: new Set([7]), confirmations: confirmations(), timeoutMs: 50 });
   expect(await excluded.dispatch("delete_chat", { chat_id: "7" })).toMatchObject({ outcome: "failed", error: expect.stringContaining("excluded") });
   expect(fake.calls.filter((c) => c._ === "deleteChatHistory")).toHaveLength(1);

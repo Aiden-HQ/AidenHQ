@@ -73,7 +73,7 @@ const draftText = (m: Td.draftMessage): string | undefined => (m.content._ === "
 /** The last draft text an agent saved in each chat: only a draft still holding exactly that is the agent's to revise. */
 export type Drafts = { get(chatId: number): string | undefined; set(chatId: number, text: string): void };
 
-export function sender(d: { td: () => TdClient | undefined; me: () => Me | undefined; excluded: { has(chatId: number): boolean }; confirmations: Confirmations; drafts?: Drafts; /** Paces the account's actions (`sendPacer`): the 30 an hour and one per chat per 10 s a limited account needs. */ pacer?: { take(chat: string, account?: string): string | undefined }; /** The agent's own sends, persisted: ingest stores their final messages without waking anyone. */ sends?: AgentSends; timeoutMs?: number }) {
+export function sender(d: { td: () => TdClient | undefined; me: () => Me | undefined; excluded: { has(chatId: number): boolean }; confirmations: Confirmations; drafts?: Drafts; /** Paces the account's actions (`sendPacer`): the 30 an hour and one per chat per 10 s a limited account needs. */ pacer?: { take(chat: string, account?: string): string | undefined }; /** The agent's own sends, persisted: ingest stores their final messages without waking anyone. */ sends?: AgentSends; /** A conversation was deleted for both sides: the source tombstones every message it stored for it. */ onChatDeleted?: (chatId: number) => Promise<void> | void; timeoutMs?: number }) {
   const saved = new Map<number, string>();
   const drafts: Drafts = d.drafts ?? { get: (c) => saved.get(c), set: (c, t) => void saved.set(c, t) };
   return {
@@ -148,6 +148,7 @@ export function sender(d: { td: () => TdClient | undefined; me: () => Me | undef
             return { outcome: "delivered", result: { message_id: messageId } };
           case "delete_chat":
             await td.invoke({ _: "deleteChatHistory", chat_id: chatId, remove_from_chat_list: true, revoke: true });
+            await d.onChatDeleted?.(chatId);
             return { outcome: "delivered", result: {} };
           case "block": {
             // Blocking is per user, so only a private chat names one. The pinned TDLib has no blockUser: its method is setMessageSenderBlockList.

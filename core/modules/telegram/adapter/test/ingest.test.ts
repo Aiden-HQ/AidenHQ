@@ -61,6 +61,14 @@ test("the chats the release passes in TELEGRAM_EXCLUDE_CHATS are never stored: t
   expect(w.store.db.prepare("select chat_id from msg order by chat_id").all()).toEqual([{ chat_id: 13 }]);
 });
 
+test("a conversation deleted for both sides is purged from the source, not only the messages TDLib still held", async () => {
+  const w = world();
+  for (const id of [5, 6]) await w.emit({ _: "updateNewMessage", message: msg(id) });
+  await w.ingest.purged(7);
+  expect(w.updates().at(-1)).toMatchObject({ kind: "purge", chat: { id: "7", type: "dm" } });
+  expect(w.store.db.prepare("select message_id, gone from msg where chat_id = 7 order by message_id").all()).toEqual([{ message_id: 5, gone: 1 }, { message_id: 6, gone: 1 }]);
+});
+
 test("a reply names whom it replies to, and the users the text tags by name, never the owner", async () => {
   const w = world();
   w.td.on("getMessageLocally", (r: { message_id: number }) => ({ ...msg(r.message_id), sender_id: { _: "messageSenderUser", user_id: r.message_id === 1 ? 31 : ME.user_id } }));
