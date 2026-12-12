@@ -347,9 +347,13 @@ test("a dev build whose commit contains a required stop has passed it: later rel
   // The next release, whose min_from is the stop: no stop is jumped, and its prerequisite is met.
   expect((await w.run(NEXT.release)).lines.at(-1)).toBe(`${NEXT.release}: good`);
   expect(await w.store.read()).toMatchObject({ phase: "good", to: { release: NEXT.release }, from: { release: devName(DEV_B) } });
-  // A later dev build moves on the same way.
+  // A later dev build moves on the same way, and so does the installer naming the release.
   const b = await onDev();
   expect((await b.run("--build", LATER)).lines.at(-1)).toBe(`${devName(LATER)}: good`);
+  const i = await onDev();
+  const got = await wire(i.opts()).installDeps({ release: NEXT.release }).manifest(NEXT.release, { selfUpdate: false });
+  expect(got).toMatchObject({ manifest: { release: NEXT.release }, reached: PASSED.release });
+  expect(await runUpgrade(i.host, i.store, got.manifest, { origin: "install", manifestSha256: got.sha256, ...(got.reached ? { reached: got.reached } : {}) })).toMatchObject({ phase: "good" });
 
   // A dev build from before a stop has not passed it: the stop is still taken first, either way.
   const before = world(ON_PREVIOUS, { releases: [NEXT] });

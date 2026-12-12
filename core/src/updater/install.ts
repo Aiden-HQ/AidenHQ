@@ -21,7 +21,8 @@ export type InstallDeps = {
   store: StateStore;
   host: Host & { bootstrap(release: CoreManifest): Promise<void> };
   /** The verified manifest for the named release, or the stable channel's newest. */
-  manifest(release: string | undefined, o: { selfUpdate: boolean }): Promise<{ manifest: CoreManifest; sha256: string }>;
+  /** `reached`: for a host on a dev build, the release that stands for it in the target's `min_from` (wire.ts `forwardVerified`). */
+  manifest(release: string | undefined, o: { selfUpdate: boolean }): Promise<{ manifest: CoreManifest; sha256: string; reached?: string }>;
   setup: {
     packages(): Promise<string>;
     dirs(): void;
@@ -157,7 +158,7 @@ async function installSteps(d: InstallDeps, f: InstallFlags, track: Track): Prom
     d.say("install refused: --one-click needs --setup-token-hash <sha256 hex of the setup token>");
     return 1;
   }
-  const { manifest, sha256 } = await d.manifest(f.release, { selfUpdate: !f.dryRun });
+  const { manifest, sha256, reached } = await d.manifest(f.release, { selfUpdate: !f.dryRun });
   if (f.dryRun) {
     d.say(`dry run: would install ${manifest.release} (kernel ${manifest.kernel.slice(0, 12)}) with exposure ${f.exposure}; nothing changed`);
     return 0;
@@ -195,7 +196,7 @@ async function installSteps(d: InstallDeps, f: InstallFlags, track: Track): Prom
     await host.bootstrap(manifest);
     let end: UpdaterState;
     try {
-      end = await runUpgrade(host, d.store, manifest, { origin: "install", manifestSha256: sha256, force: same });
+      end = await runUpgrade(host, d.store, manifest, { origin: "install", manifestSha256: sha256, force: same, ...(reached ? { reached } : {}) });
       track.target = null;
     } catch (e) {
       if (e instanceof Refused) {

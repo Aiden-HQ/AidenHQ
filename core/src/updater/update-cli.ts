@@ -63,7 +63,7 @@ type WorkerDeps = {
   /** A server's own: the root command runs only there. */
   host: Host & ServerSteps;
   /** A published release, verified end to end (it may replace the updater for a newer format first). */
-  verified(release: string): Promise<{ manifest: CoreManifest; sha256: string }>;
+  verified(release: string): Promise<{ manifest: CoreManifest; sha256: string; reached?: string }>;
   build(sha: string, running: CoreManifest, recorded?: CoreManifest): Promise<{ manifest: CoreManifest; sha256: string }>;
   /** What the installed updater was built from, refusing if it lacks the target's updater source (dev-build.ts `updaterCheck`). */
   updater(running: CoreManifest, target: string, recorded?: CoreManifest): Promise<string>;
@@ -219,10 +219,8 @@ export async function updateWorker(d: WorkerDeps, req: UpdateRequest): Promise<n
       }
       // A published release keeps the digest of the bytes it was verified from; a local manifest is hashed as built.
       const next = { manifest, sha256: published?.sha256 ?? createHash("sha256").update(JSON.stringify(manifest)).digest("hex") };
-      // A release's `min_from` is met by a stop the running dev build's commit contains, not only by its base.
-      const at = isDev(running.release) && !isDev(target) ? await reached(running, await d.stops(), d.holds) : undefined;
       // `--force` on a release re-runs the running one (after `restore-dump` stopped it, it has no newer version to update to).
-      return runUpgrade(d.host, d.store, next.manifest, { origin: "cli", manifestSha256: next.sha256, force: what !== null || (!req.build && req.force), ...(at ? { reached: at } : {}) });
+      return runUpgrade(d.host, d.store, next.manifest, { origin: "cli", manifestSha256: next.sha256, force: what !== null || (!req.build && req.force), ...(published?.reached ? { reached: published.reached } : {}) });
     });
     if (typeof end === "string") {
       console.log(end);

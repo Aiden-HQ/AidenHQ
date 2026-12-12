@@ -163,8 +163,8 @@ export function devOnto(m: CoreManifest, running: CoreManifest, digest: string, 
 }
 
 /** The newest core release the host has passed: the running release, or for a dev build the newest required stop its commit
- *  contains, else its base. A commit that contains a stop packages the stop's migrations and settles, and ran them when it
- *  started, which is what the stop guarantees ([R:core.release-stops]). */
+ *  contains, else its base. That commit packages the stop's migrations and settles and ran them as it started, which is what the
+ *  stop guarantees ([R:core.release-stops]); a ledger a squash cannot replace is refused by `migrate` itself. */
 export async function reached(running: CoreManifest, stops: string[], holds: (sha: string, release: string) => Promise<boolean>): Promise<string | undefined> {
   if (!isDev(running.release)) return running.release;
   const base = running.base;
