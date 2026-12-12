@@ -5,12 +5,34 @@ Module API 3.0.0 is the first major after the public module contract was version
 manifest keys into one form each. No module loses a power: whatever an official, local or third-party module could do on
 module API 2, it can still do on 3.
 
-A module made for module API 2 (`core: ^2.x`) is refused by a 3.0.0 kernel, with a line saying so. To move one:
+## Upgrading an install
 
-1. From an AidenHQ checkout, run `bun core/scripts/codemod-api3.ts <module dir>`. It rewrites `manifest.yaml` in place,
-   keeps comments and formatting, and sets `core: ^3.0.0`. Running it again changes nothing. `--check` reports what it
-   would change without writing. `--core "^2.0.0 || ^3.0.0"` writes a range for both majors, but only use it when the
-   manifest uses none of the reshaped keys below.
+A 3.0.0 kernel still loads a module made for module API 2 (`core: ^2.x`), for one deprecation window, ending at module API 4.
+
+- **Translated at load:** every manifest move below has one mechanical translation (`fromApi2`, `core/sdk/src/api2.ts`).
+  The module runs untouched, its agents and routines included. The SDK exports module API 3 moved or dropped are still
+  exported, marked deprecated, so a module's code still builds.
+- **Refused at load:** what has no safe translation. The module is refused with the reason and its fix on its Modules page.
+  For a local module, the fleet gets an incident naming the fix; for a third-party module, the owner gets a notice. Its agents
+  and routines are off until it is fixed; the rest of the install keeps running, and its data stays in its own schema.
+  This covers:
+  - a bad settings declaration;
+  - an official-only rule set by a module that is not official;
+  - a `core:` range older than module API 2.
+- **Fails visibly at runtime:** an event handler that calls out. Event deliveries are database work only, so the delivery
+  fails, and the module's incident names the handler.
+
+To move a module for good, for module API 4:
+
+1. Run `bun core/scripts/codemod-api3.ts <module dir | modules dir>` from an AidenHQ checkout. On an instance repository,
+   that is `bun core/scripts/codemod-api3.ts <instance>/modules`.
+   - It rewrites each `manifest.yaml` in place, keeps comments and formatting, and sets `core: ^3.0.0`.
+   - Running it again changes nothing.
+   - `--check` reports what it would change without writing.
+   - `--core "^2.0.0 || ^3.0.0"` writes a range for both majors. Use it only when the manifest uses none of the reshaped
+     keys below.
+   - An agent improving a local module gets the same rewrite without a checkout: `build_kit` with `module` hands the
+     module down with its manifest already moved.
 2. Make the code changes in "Module code" below by hand. The codemod rewrites manifests only.
 3. Load the module, or run `bun core/scripts/check-local-modules.ts <instance dir>` for an instance's local modules.
 
@@ -69,12 +91,14 @@ These were accepted before but did nothing, or failed later at runtime. Module A
   - `noInstanceDetails` and `withoutInstanceDetails`;
   - `closedIssues` and `issueRefs`;
   - the `linked:state` types.
-- **Dropped SDK exports:**
+
+  `@aidenhq/core-sdk` still re-exports them, deprecated, until module API 4.
+- **Deprecated SDK exports**, removed at module API 4:
   - `AGENT_FIX`, `TRIAGE_CAP_PER_AUTHOR_DAY`, `TRIAGE_ADMISSION_PER_AUTHOR_DAY`;
   - `instanceDetailsIn`, `DriveFile`;
   - `clipTruncated`: use `capText(text, bytes)` instead.
 
-  `SETTING_KEY`, `SECRET_LOOKING` and `MODULE_NAME` are new exports.
+  `SETTING_KEY`, `SECRET_LOOKING`, `MODULE_NAME` and `previousMajor` are new exports.
 - **`ctx.host(name, args)` for a function `HostFns` doesn't list is deprecated.** Call a listed function, typed. The
   untyped form goes at module API 4.
 - **The host function `notify` is now `notify.send`.** `ctx.notify(...)` is unchanged; only a module that speaks the

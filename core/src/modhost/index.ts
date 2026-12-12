@@ -35,6 +35,7 @@ import { findFns } from "./finds.ts";
 import { stagedFns } from "./staged.ts";
 export { CHECK_INPUT_MAX } from "./staged.ts";
 export { moduleRetention } from "./retention.ts";
+export { currentManifest, migrate } from "./api3/index.ts";
 import { accountIdentityFns } from "./account-identity.ts";
 import { ownerCode, pairingFns, type Pairing } from "./owner-code.ts";
 import { signins, type Signin } from "./signin.ts";

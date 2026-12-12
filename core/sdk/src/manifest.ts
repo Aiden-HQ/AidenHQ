@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { ToolName } from "./protocol.ts";
 import { hostMatches, numberProblem } from "./setting-checks.ts";
+import { fromApi2 } from "./api2.ts";
 import { isMap } from "./util.ts";
 
 export { numberProblem } from "./setting-checks.ts";
@@ -49,6 +50,8 @@ export function coreMiss(range: string, api: string = MODULE_API): string {
   const change = API_BREAKS[major];
   return `${head}${change ? ` (module API ${major} changed: ${change})` : ""}: once the module works with module API ${major}, set \`core: ^${major}.0.0\` in its manifest.yaml, or use a version of it made for module API ${major}`;
 }
+/** Whether a `core:` range names the major before this API's (read through its translation, `fromApi2`, for one window). */
+export const previousMajor = (range: string, api: string = MODULE_API): boolean => range.split(" || ").some((t) => triple(t.slice(1)).major === triple(api).major - 1);
 /** Whether a `core:` range covers a module API version: some caret term has its major and is at or below it. */
 export function coreCovers(range: string, api: string = MODULE_API): boolean {
   const a = triple(api);
@@ -1296,8 +1299,14 @@ export type ParsedManifest = { ok: true; manifest: Manifest } | { ok: false; err
 export function parseManifest(raw: unknown, tier: Tier): ParsedManifest {
   // Read before the strict parse: a module written for another module API is told so, not that its newer keys are unknown.
   const core = isMap(raw) ? raw.core : undefined;
-  if (typeof core === "string" && CORE_RANGE.test(core) && !coreCovers(core)) return { ok: false, errors: [coreMiss(core)] };
-  const parsed = Manifest.safeParse(raw);
+  let read = raw;
+  if (typeof core === "string" && CORE_RANGE.test(core) && !coreCovers(core)) {
+    // A module made for the previous major loads through its one mechanical translation for one deprecation window; what
+    // can't be translated is refused below with module API 3's own words. Older majors are refused here.
+    if (!isMap(raw) || !previousMajor(core)) return { ok: false, errors: [coreMiss(core)] };
+    read = fromApi2(raw);
+  }
+  const parsed = Manifest.safeParse(read);
   if (!parsed.success) return { ok: false, errors: parsed.error.issues.flatMap(issueMessages) };
   const manifest = parsed.data;
   const errors = tierErrors(manifest, tier);

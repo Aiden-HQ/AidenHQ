@@ -23,3 +23,4 @@ export * from "./push-stream.ts";
 export * from "./tool.ts";
 export * from "./mail.ts";
 export * from "./feed-source.ts";
+export * from "./api2-exports.ts";

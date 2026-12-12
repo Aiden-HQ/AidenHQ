@@ -1,6 +1,6 @@
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { migrate } from "./api3/index.ts";
+import { migrate } from "../src/modhost/index.ts";
 
 // Rewrites module manifests to module API 3 (docs/design/module-api-3.md). Usage:
 //   bun core/scripts/codemod-api3.ts [--core "<range>"] [--check] <module dir | modules dir>...
@@ -22,13 +22,23 @@ if (!dirs.length) {
 }
 const manifests = dirs.flatMap((d) => (existsSync(join(d, "manifest.yaml")) ? [join(d, "manifest.yaml")] : readdirSync(d).map((m) => join(d, m, "manifest.yaml")).filter((f) => existsSync(f) && statSync(f).isFile())));
 let changed = 0;
+let failed = 0;
 for (const f of manifests) {
   const src = readFileSync(f, "utf8");
-  const out = migrate(src, range);
+  let out: ReturnType<typeof migrate>;
+  try {
+    out = migrate(src, range);
+  } catch (err) {
+    // A layout the text edits don't handle (a whole manifest written as one flow map): the loader still reads it through
+    // its translation; the manifest is moved by hand.
+    failed++;
+    console.log(`${f}: not rewritten (${err instanceof Error ? err.message : String(err)}): move it by hand (docs/design/module-api-3.md)`);
+    continue;
+  }
   if (out.src === src) continue;
   changed++;
   console.log(`${f}: ${[...out.applied, "core"].join(", ")}`);
   if (!check) writeFileSync(f, out.src);
 }
 console.log(`${changed} of ${manifests.length} manifest(s) ${check ? "would change" : "changed"}`);
-process.exit(check && changed ? 1 : 0);
+process.exit(failed || (check && changed) ? 1 : 0);

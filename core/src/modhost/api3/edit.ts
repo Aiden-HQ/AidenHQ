@@ -28,6 +28,7 @@ const rangeOf = (n: Node) => {
 /** The node at `path` (map keys and sequence indexes), or undefined. */
 export function nodeAt(src: string, path: Path): Node | undefined {
   const n = path.length ? parse(src).getIn(path, true) : parse(src).contents;
+  // as: the yaml library types parsed nodes loosely; the source just parsed holds this node kind
   return n && typeof n === "object" && "range" in (n as object) ? (n as Node) : undefined;
 }
 
@@ -35,12 +36,14 @@ export function nodeAt(src: string, path: Path): Node | undefined {
 export function valueAt(src: string, path: Path): unknown {
   return dig(parse(src).toJS(), path);
 }
+// as: the yaml library types parsed nodes loosely; the source just parsed holds this node kind
 const dig = (v: unknown, path: Path): unknown => path.reduce<unknown>((o, k) => (o && typeof o === "object" ? (o as Record<string | number, unknown>)[k] : undefined), v);
 
 function pairOf(src: string, path: Path): { pair: Pair<Node, Node | null>; flow: boolean; parent: Node } | undefined {
   const parent = nodeAt(src, path.slice(0, -1));
   if (!isMap(parent)) return undefined;
   const key = path.at(-1);
+  // as: the yaml library types parsed nodes loosely; the source just parsed holds this node kind
   const pair = parent.items.find((p) => isScalar(p.key) && p.key.value === key) as Pair<Node, Node | null> | undefined;
   return pair ? { pair, flow: Boolean(parent.flow), parent } : undefined;
 }
@@ -54,13 +57,17 @@ function rewriteFlow(src: string, node: Node, parts: string[]): string {
   return splice(src, from, to, `${open}${pad}${parts.join(", ")}${pad}${close}`);
 }
 const flowItems = (src: string, node: Node): string[] => {
+  // as: the yaml library types parsed nodes loosely; the source just parsed holds this node kind
   const items = (isMap(node) || isSeq(node) ? node.items : []) as (Node | Pair<Node, Node | null>)[];
   return items.map((it) => {
     if (isPair(it)) {
+      // as: the yaml library types parsed nodes loosely; the source just parsed holds this node kind
       const k = it.key as Node;
+      // as: the yaml library types parsed nodes loosely; the source just parsed holds this node kind
       const end = it.value ? rangeOf(it.value as Node)[1] : rangeOf(k)[1];
       return src.slice(rangeOf(k)[0], end);
     }
+    // as: the yaml library types parsed nodes loosely; the source just parsed holds this node kind
     const r = rangeOf(it as Node);
     return src.slice(r[0], r[1]);
   });
@@ -82,6 +89,7 @@ export function removeKey(src: string, path: Path): string {
   const at = pairOf(src, path);
   if (!at) return src;
   const { pair, flow, parent } = at;
+  // as: the yaml library types parsed nodes loosely; the source just parsed holds this node kind
   if (flow) return rewriteFlow(src, parent, flowItems(src, parent).filter((_, i) => (parent as unknown as { items: unknown[] }).items[i] !== pair));
   const end = pair.value ? rangeOf(pair.value)[1] : rangeOf(pair.key)[1];
   const [from, to] = blockLines(src, rangeOf(pair.key)[0], end);
@@ -92,13 +100,21 @@ export function removeKey(src: string, path: Path): string {
 export function removeItems(src: string, path: Path, drop: (value: unknown) => boolean): string {
   const seq = nodeAt(src, path);
   if (!isSeq(seq)) return src;
+  // as: the yaml library types parsed nodes loosely; the source just parsed holds this node kind
   const items = seq.items as Node[];
+  // as: the yaml library types parsed nodes loosely; the source just parsed holds this node kind
   const keep = items.map((it) => !drop(isScalar(it) ? it.value : (it as unknown as { toJSON(): unknown }).toJSON()));
   if (keep.every(Boolean)) return src;
   if (seq.flow) return rewriteFlow(src, seq, flowItems(src, seq).filter((_, i) => keep[i]));
+  // A block list emptied whole would leave a bare key (null): it becomes `[]`.
+  if (!keep.some(Boolean)) {
+    const [from, to] = rangeOf(seq);
+    return splice(src, src.lastIndexOf(":", from) + 1, to, " []\n");
+  }
   let out = src;
   for (let i = items.length - 1; i >= 0; i--) {
     if (keep[i]) continue;
+    // as: the yaml library types parsed nodes loosely; the source just parsed holds this node kind
     const [s, e] = rangeOf(items[i] as Node);
     const [from, to] = blockLines(out, s, e);
     out = splice(out, from, to, "");
@@ -155,6 +171,7 @@ export function prependKey(src: string, path: Path, line: string): string {
   const map = nodeAt(src, path);
   if (!isMap(map)) throw new Error(`no map at ${path.join(".")}`);
   if (map.flow || !map.items.length) return rewriteFlow(src, map, [line, ...flowItems(src, map)]);
+  // as: the yaml library types parsed nodes loosely; the source just parsed holds this node kind
   const s = rangeOf(map.items[0]?.key as Node)[0];
   const [from] = blockLines(src, s, s);
   return splice(src, from, from, `${" ".repeat(s - lineStart(src, s))}${line}\n`);
@@ -167,6 +184,7 @@ export function liftKey(src: string, path: Path, line: string): string {
   const { pair, flow, parent } = at;
   const value = pair.value;
   if (!isMap(value)) throw new Error(`${path.join(".")} is not a map`);
+  // as: the yaml library types parsed nodes loosely; the source just parsed holds this node kind
   if (flow) return rewriteFlow(src, parent, flowItems(src, parent).flatMap((part, i) => ((parent as unknown as { items: unknown[] }).items[i] === pair ? [line, ...flowItems(src, value)] : [part])));
   const [ks, ke] = rangeOf(pair.key);
   const colon = src.indexOf(":", ke);
@@ -178,6 +196,7 @@ export function liftKey(src: string, path: Path, line: string): string {
     const entries = flowItems(src, value).map((e) => `${" ".repeat(col)}${e}\n`).join("");
     return `${src.slice(0, ks)}${line}${after.trimEnd() ? ` ${after.trim()}` : ""}\n${entries}${src.slice(lineEnd(src, rangeOf(value)[1]))}`;
   }
+  // as: the yaml library types parsed nodes loosely; the source just parsed holds this node kind
   const first = rangeOf(value.items[0]?.key as Node)[0];
   const end = lineEnd(src, Math.max(first, rangeOf(value)[1] - 1));
   return head + indentBlock(src.slice(keyLineEnd, end), col - (first - lineStart(src, first))) + src.slice(end);

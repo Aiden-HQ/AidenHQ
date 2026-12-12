@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { authKind } from "./auth.ts";
+import { authKind } from "../../src/modhost/api3/auth.ts";
 
 const before = `connections:
   plain:

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { callsTools } from "./calls.ts";
+import { callsTools } from "../../src/modhost/api3/calls.ts";
 
 const OLD = `name: m
 calls:

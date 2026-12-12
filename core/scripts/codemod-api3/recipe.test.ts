@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { recipeBlock } from "./recipe.ts";
+import { recipeBlock } from "../../src/modhost/api3/recipe.ts";
 
 const OLD = `name: digest
 requires:
