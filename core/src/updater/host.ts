@@ -14,7 +14,7 @@ import { BASELINE_MIGRATION, HELD_APPS_FILE, HELD_APPS_MAX_AGE_MS, HeldApps, err
 import { HEADER, PROJECT, Paths, RESERVED, UID, masterKeyFile, provisionPlan, renderCompose, type Exposure, type Front } from "./compose.ts";
 import { composeServices } from "./health.ts";
 import { renderCaddy, renderFrontCaddy } from "./caddy.ts";
-import { TRUSTED_WEB, appOwns, freeTailscalePort, trustedOf, type TrustedWeb } from "./trusted-web.ts";
+import { TRUSTED_WEB, freeTailscalePort, trustedOf, type TrustedWeb } from "./trusted-web.ts";
 import { PLACED_RESOLV, isModuleServices, placedResolv, placeModuleServices, volumeOwners } from "./module-services.ts";
 import { seedMasterKey } from "./seed.ts";
 import apparmor from "./profiles/aidenhq-kernel.apparmor" with { type: "text" };
@@ -317,8 +317,6 @@ export type DockerHostOpts = {
   compose?: string[];
   /** The Postgres container's service and the database to dump (default: the container's own POSTGRES_DB). */
   pg?: { service?: string; db?: string };
-  /** The host runs, or is switching to or from, a Cloudflare tunnel (an update to a release without cloudflared is refused). */
-  tunnel?(): boolean;
   /** What `up` renders: the current exposure, whether the launcher runs, and the foreign-runtime modules the kernel enabled. */
   state(): Promise<{ exposure: Exposure; launcher: boolean; foreignEnabled?: string[]; foreignEnv?: Record<string, Record<string, string>>; moduleServices?: ModuleServiceSpec[]; moduleDoor?: boolean; front?: Front }>;
   /** A module service that was not placed, with the fix (a third-party one on a host without runsc): told to the owner. */
@@ -366,7 +364,7 @@ for p in $pids; do wait "$p" || fail=1; done
 exit "$fail"
 `;
 // The services an update's quiesce leaves running: reserved, with no database login, so none can write what the dump reads.
-const FRONT_SERVICES = new Set(["caddy", "cloudflared", "front"]);
+const FRONT_SERVICES = new Set(["caddy", "front"]);
 // A pull is retried this many times in all: a reset partway through a layer is transient, and containerd resumes what it has.
 const PULL_ATTEMPTS = 3;
 /** The kernel `busy` probe's bound before a package step decides whether sandbox work is live. */
@@ -556,14 +554,6 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
     // or (anything but legacy's Grafana proxy) leaves that site unbound rather than failing the release.
     const web: TrustedWeb[] = [];
     for (const t of trustedOf(enabled).filter((t) => isModuleServices(release.foreign[t.module]))) {
-      // The first render after an upgrade runs before the kernel's host list (no `apps` yet): publish no module site rather
-      // than guess, so a name an app already holds is never taken while that list is unknown.
-      if (exposure.mode === "cloudflare" && exposure.apps === undefined) continue;
-      // In cloudflare an app already shared at the module's tunnel name keeps it: the site would take a live app's address.
-      if (exposure.mode === "cloudflare" && appOwns(t, exposure.domain, exposure.apps)) {
-        await o.disabled?.(t.module, "web", `its address ${t.label}.${exposure.domain} is an app's; move the app to another hostname and apply again`);
-        continue;
-      }
       // The front door (app_front) binds a tailnet address and port of its own; that socket is not Caddy's to take.
       // (A public Caddy publishes the port on every address, the tailnet's included.)
       if (front?.port === t.port && (exposure.mode === "public" || (exposure.mode === "tailscale" && front.address === exposure.ip))) {
@@ -624,7 +614,7 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
       .filter((a) => a.id);
   }
 
-  // `front`: Caddy, cloudflared and the front door keep running (an update's quiesce): they hold no database login, and a browser
+  // `front`: Caddy and the front door keep running (an update's quiesce): they hold no database login, and a browser
   // then gets Caddy's reconnecting page instead of a refused connection.
   async function stopServices(o: { apps?: boolean; front?: boolean } = {}): Promise<string[]> {
     await stopCompose(o.front ? { front: true } : {});
@@ -959,8 +949,6 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
     packagesPending,
     drain: o.drain,
     busy: o.busy,
-
-    ...(o.tunnel ? { onTunnel: () => o.tunnel!() } : {}),
 
     async selfDigest() {
       return `sha256:${createHash("sha256").update(readFileSync(process.execPath)).digest("hex")}`;

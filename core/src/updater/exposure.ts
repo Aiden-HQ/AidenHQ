@@ -1,15 +1,15 @@
 // Exposure (plan p7 Task 4): how the install is reached, the Caddy config for each mode, and applying a change. Every host change
 // goes through the updater: the kernel only asks for a mode through the socket's `config` verb. The modes here are `local`,
-// `public`, `tailscale` and `cloudflare` (`gateway` runs on the hosted platform, which has no updater); the tailnet is optional,
-// and no mode depends on a hosted service.
+// `public` and `tailscale` (`gateway` runs on the hosted platform, which has no updater); the tailnet is optional, and no mode
+// depends on a hosted service.
 import { randomUUID } from "node:crypto";
-import { chmodSync, chownSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { isIP, isIPv4 } from "node:net";
 import { join } from "node:path";
 import { z } from "zod";
 import { DOOR_PORT, Paths, keptPorts, type Exposure, type Front } from "./compose.ts";
 import { TRUSTED_WEB, trustedOf, type TrustedWeb } from "./trusted-web.ts";
-import { checked, publicIPv4Problem, renderCaddy, renderCloudflared } from "./caddy.ts";
+import { checked, publicIPv4Problem, renderCaddy } from "./caddy.ts";
 import { writeWhole, type Exec } from "./host.ts";
 import { errText, until } from "../kinds/index.ts";
 
@@ -59,7 +59,6 @@ const Stored = z.union([
   z.object({ mode: z.literal("local"), lan: z.literal(true), ip: z.string() }),
   z.object({ mode: z.literal("public"), ip: z.string(), redirect: Ports }),
   z.object({ mode: z.literal("tailscale"), name: z.string(), ip: z.string(), port: z.number().int().optional(), redirect: Ports, apps: AppPorts }),
-  z.object({ mode: z.literal("cloudflare"), domain: z.string(), hosts: z.array(z.string()).optional(), apps: z.array(z.string()).optional() }),
 ]);
 
 const Switching = z.object({ previous: Stored, next: Stored });
@@ -97,18 +96,7 @@ export function exposureStore(dir: string) {
       const m = Switching.parse(JSON.parse(text));
       return { previous: checked(m.previous), next: checked(m.next) };
     },
-    /** The host runs, or is switching to or from, a Cloudflare tunnel. */
-    tunnel(): boolean {
-      const cut = this.interrupted();
-      return [this.read(), cut?.previous, cut?.next].some((e) => e?.mode === "cloudflare");
-    },
   };
-}
-
-/** The cloudflare exposure is retired: a host already on it keeps it (routes, restarts, recovery) until it switches away, but no
- * host newly takes it. The reason to refuse `mode` for a host on `current`, else null. */
-export function retiredMode(current: Exposure, mode: string | undefined): string | null {
-  return mode === "cloudflare" && current.mode !== "cloudflare" ? "the cloudflare exposure is retired: choose tailscale or public" : null;
 }
 
 /** What applying an exposure touches. `rerender` writes the compose file for the running release and the new ports. */
@@ -123,14 +111,6 @@ export type ExposureOps = {
   enabled?(): string[];
   /** The web services the last render published (a release without the module's service publishes none); default: those of `enabled`. */
   published?(): TrustedWeb[];
-  /** A vault secret by name (the cloudflared credentials), read through the kernel image. */
-  vault(name: string): Promise<string | undefined>;
-};
-
-const CLOUDFLARED_UID = 65532;
-// The updater is root in production; as anyone else (a test) the credentials stay with their writer.
-const asCloudflared = (path: string) => {
-  if (process.getuid?.() === 0) chownSync(path, 0, CLOUDFLARED_UID);
 };
 
 /** Runs `argv`, throwing with `what` and the command's own words when it fails. */
@@ -141,51 +121,11 @@ async function must(ops: ExposureOps, argv: string[], what: string) {
 }
 const failed = (what: string, r: { code: number; out: string; err: string }) => new Error(`${what} failed (exit ${r.code}): ${(r.err || r.out).trim().slice(0, 300)}`);
 
-/** cloudflared's config for `e` and the tunnel, readable by the updater and the cloudflared runtime's group only. */
-function writeTunnelConfig(dir: string, e: Extract<Exposure, { mode: "cloudflare" }>, id: string) {
-  writeWhole(join(dir, "config.yml"), renderCloudflared(e.domain, id, e.hosts), { mode: 0o640 });
-  asCloudflared(join(dir, "config.yml"));
-}
-
-/** The tunnel the vault's credentials name, checked with the config they render, before anything is written. */
-async function tunnelOf(ops: ExposureOps, e: Extract<Exposure, { mode: "cloudflare" }>): Promise<{ creds: string; id: string }> {
-  const creds = await ops.vault("cloudflared_credentials.json");
-  if (!creds) throw new Error("cloudflare: the vault has no cloudflared_credentials.json (link the tunnel first)");
-  const id = z.object({ TunnelID: z.string() }).safeParse(JSON.parse(creds));
-  if (!id.success) throw new Error("cloudflare: cloudflared_credentials.json carries no TunnelID");
-  renderCloudflared(e.domain, id.data.TunnelID, e.hosts);
-  return { creds, id: id.data.TunnelID };
-}
-
-/**
- * Only the tunnel's routes changed (an app was shared at another hostname): cloudflared's config is written again and cloudflared
- * alone is recreated. Caddy, the firewall and every other container stay up.
- */
-export async function applyRoutes(ops: ExposureOps, e: Exposure): Promise<void> {
-  if (e.mode !== "cloudflare") return;
-  const paths = ops.paths ?? Paths;
-  writeTunnelConfig(join(paths.opt, "cloudflared"), e, (await tunnelOf(ops, e)).id);
-  await must(ops, [...ops.compose, "up", "-d", "--force-recreate", "cloudflared"], "restarting cloudflared");
-}
-
-/** The Caddy config, cloudflared's, the firewall's 443 and the containers for `e`. Throws on the first failure. */
+/** The Caddy config, the firewall's 443 and the containers for `e`. Throws on the first failure. */
 export async function applyExposure(ops: ExposureOps, e: Exposure): Promise<void> {
   checked(e);
   const paths = ops.paths ?? Paths;
-  const dir = join(paths.opt, "cloudflared");
-  // Everything is checked before anything is written: a bad credential never leaves a copy behind.
-  const tunnel = e.mode === "cloudflare" ? await tunnelOf(ops, e) : undefined;
   writeWhole(join(paths.opt, "Caddyfile"), renderCaddy(e, ops.door(), trustedOf(ops.enabled?.())));
-  if (e.mode === "cloudflare" && tunnel) {
-    // The credential is readable by the updater and the cloudflared runtime's group only.
-    writeWhole(join(dir, "credentials.json"), tunnel.creds, { mode: 0o640 });
-    writeTunnelConfig(dir, e, tunnel.id);
-    chmodSync(dir, 0o750);
-    for (const f of [dir, join(dir, "credentials.json")]) asCloudflared(f);
-  } else if (existsSync(dir)) {
-    // Another mode: the staged tunnel credential goes.
-    rmSync(dir, { recursive: true, force: true });
-  }
   await syncFirewall(ops, e);
   const before = JSON.stringify(ops.published?.());
   await ops.rerender(e);
@@ -194,7 +134,7 @@ export async function applyExposure(ops: ExposureOps, e: Exposure): Promise<void
   // The kernel's board origin is part of its environment: compose recreates it only when the new mode changed that. Caddy reads its
   // file once (admin is off), so it is always recreated: that is its reload.
   await must(ops, [...ops.compose, "up", "-d", "--remove-orphans"], "applying the new compose file");
-  await must(ops, [...ops.compose, "up", "-d", "--force-recreate", "caddy", ...(e.mode === "cloudflare" ? ["cloudflared"] : [])], "starting Caddy");
+  await must(ops, [...ops.compose, "up", "-d", "--force-recreate", "caddy"], "starting Caddy");
 }
 
 // 443, the module door's 8447 (only while a door exists), a migrated install's kept addresses and a trusted web service's port

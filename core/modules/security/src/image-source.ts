@@ -52,7 +52,6 @@ const KNOWN: [RegExp, (m: RegExpExecArray) => ImageFix][] = [
   [/^aidenhq-postgres$/, () => built("postgres", "core/postgres/Dockerfile")],
   [/^aidenhq-caddy$/, () => built("caddy", "core/caddy/Dockerfile")],
   [/^caddy$/, () => pinnedBase("caddy", "core/caddy/Dockerfile")],
-  [/^cloudflare\/cloudflared$/, () => pinned("cloudflared")],
 ];
 
 // Images an earlier stack ran that this release does not deploy (its container is gone from the host and no pin names it).

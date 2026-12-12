@@ -160,7 +160,7 @@ function Pane({ cat, settings }: { cat: Category; settings: SettingsHook }) {
         <Page title="Board access" sub="How this board is reached from outside the server.">
           {card(
             "access",
-            { exposure: { sub: "Public, a tailnet, or this machine only. A board still on a Cloudflare tunnel keeps it until you switch to a tailnet or public.", retired: ["cloudflare"], labels: { public: "Public", tailscale: "Tailnet", cloudflare: "Cloudflare", local: "Local", gateway: "Hosted" } }, computers_max: { sub: "How many agent jobs run at once, 1 to 64." } },
+            { exposure: { sub: "Public, a tailnet, or this machine only.", labels: { public: "Public", tailscale: "Tailnet", local: "Local", gateway: "Hosted" } }, computers_max: { sub: "How many agent jobs run at once, 1 to 64." } },
             {
               advanced: pick(rows, ADVANCED_SETTINGS.access),
               trail: (

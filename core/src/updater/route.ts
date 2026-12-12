@@ -80,7 +80,7 @@ async function waitReady(probe: Probe, url: string, ms: number, accept: (r: Repl
 export async function verifyRoute(e: Exposure, probe: Probe, o: { waitMs?: number; gate?: boolean } = {}): Promise<RouteResult> {
   const wait = o.waitMs ?? WAIT_MS;
   const fail = (hop: string): RouteResult => ({ ok: false, hop });
-  // What this kernel itself answers at /ready (its release and install id): a name that points at another AidenHQ's tunnel or
+  // What this kernel itself answers at /ready (its release and install id): a name that points at another AidenHQ's
   // host would answer with that one's, so a route counts only when it returns exactly this body.
   const local = e.mode === "local" ? undefined : await waitReady(probe, "http://127.0.0.1:3121/ready", wait);
   if (local !== undefined && !ready(local)) return fail(`${e.mode}: this kernel does not answer on 127.0.0.1:3121`);
@@ -138,18 +138,6 @@ export async function verifyRoute(e: Exposure, probe: Probe, o: { waitMs?: numbe
       const cb = await callbackHop(probe, board);
       if (cb) return fail(cb);
       return { ok: true, url: board, notes: await redirectNotes(probe, e, e.name) };
-    }
-    case "cloudflare": {
-      const board = `https://board.${e.domain}`;
-      const r = await waitReady(probe, `${board}/ready`, wait, ours);
-      if (!ours(r)) return fail(ready(r) ? elsewhere("cloudflare", `board.${e.domain}`) : answered(r) && (r.status === 530 || /1033|tunnel/i.test(r.body)) ? "cloudflare: tunnel not connected" : `cloudflare: board.${e.domain} did not answer`);
-      const bh = await boardHop(probe, board, "cloudflare");
-      if (bh) return fail(bh);
-      const gh = o.gate === false ? null : await gateHop(probe, "cloudflare");
-      if (gh) return fail(gh);
-      const cb = await callbackHop(probe, `https://signin.${e.domain}`);
-      if (cb) return fail(cb);
-      return { ok: true, url: board, notes: [] };
     }
   }
 }

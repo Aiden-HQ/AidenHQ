@@ -11,7 +11,7 @@ export function manifest(o: Partial<CoreManifest> = {}): CoreManifest {
     release: "core-2026.12.20", format: 1, kernel: KERNEL, schema: 17, min_from: null, upgrade: "auto", notes: ["New: a thing"], foreign: {},
     images: {
       aidenhq: `ghcr.io/aiden-hq/aidenhq@sha256:${h("a")}`, postgres: `docker.io/pgvector/pgvector@sha256:${h("b")}`,
-      caddy: `docker.io/library/caddy@sha256:${h("c")}`, cloudflared: `docker.io/cloudflare/cloudflared@sha256:${h("f")}`,
+      caddy: `docker.io/library/caddy@sha256:${h("c")}`,
     },
     updater: { "linux-amd64": `sha256:${h("d")}`, "linux-arm64": `sha256:${h("e")}` },
     ...o,

@@ -26,7 +26,7 @@ function world(o: { exposure?: Exposure; routeFail?: string; running?: boolean; 
     exposure: {
       read: () => live,
       facts: async () => ({ tailnet: null, publicIPv4: "203.0.113.7" }),
-      resolve: async (mode, domain) => (mode === "public" ? { mode: "public", ip: "203.0.113.7" } : mode === "cloudflare" ? { mode: "cloudflare", domain: domain ?? "x.test" } : { mode: "local", lan: false }),
+      resolve: async (mode) => (mode === "public" ? { mode: "public", ip: "203.0.113.7" } : { mode: "local", lan: false }),
       switch: async (_prev, next) => (log.push(`switch ${next.mode}`), o.routeFail && next.mode !== "local" ? { ok: false, hop: o.routeFail, restored: true } : ((live = next), { ok: true, url: "x", notes: [] })),
       verify: async (e) => (o.verifyFail && e.mode !== "local" ? { ok: false, hop: o.verifyFail } : o.localFail && e.mode === "local" ? { ok: false, hop: "local: the kernel does not answer" } : e.mode === "public" ? { ok: true, url: "https://203.0.113.7", notes: [] } : { ok: true, url: e.mode === "local" && e.lan ? `http://${e.ip}:3121` : "http://localhost:3121", notes: [] }),
     },
@@ -63,15 +63,6 @@ test("a fresh install runs the steps in order and prints only verified lines", a
   // A release runs now: its vault holds auth_secret, and the rerun writes no file of it.
   expect(w.log.filter((l) => l === "seed first-run")).toHaveLength(1);
   expect((await w.store.read())?.phase).toBe("good");
-});
-
-test("the installer refuses a cloudflare exposure before anything changes, unless the host already runs it", async () => {
-  const w = world();
-  expect(await install(w.deps, { ...FLAGS, exposure: "cloudflare", domain: "x.test" })).toBe(1);
-  expect(w.out.join("\n")).toMatch(/retired.*tailscale or public/);
-  expect(w.log).toEqual([]);
-  const on = world({ exposure: { mode: "cloudflare", domain: "x.test" } });
-  expect(await install(on.deps, { ...FLAGS, exposure: "cloudflare", domain: "x.test" })).toBe(0);
 });
 
 test("a failed public route ends in local, names the hop and exits 0; --one-click exits 1", async () => {
