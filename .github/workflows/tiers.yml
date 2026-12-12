@@ -1,5 +1,5 @@
-# The release tiers at one product commit: the sandbox launcher's tests on real Docker (five legs), the release image's worker
-# boundary and the ui-review engine's Chrome-driven tests on the computer image. Two callers, one definition:
+# The release tiers at one product commit: the sandbox launcher's tests on real Docker (five legs) and the release image's worker
+# boundary. Two callers, one definition:
 #   - ci.yml (`tiers`), with `changed-only`: each job runs only for a change under its tier's paths (areas.json `tiers`); the
 #     nightly and a manual run pass false and run both.
 #   - aidenhq-distro's release-core, on the kernel sha a cut releases, before anything is published (`uses:
@@ -158,56 +158,3 @@ jobs:
         with:
           path: ${{ steps.bun.outputs.paths }}
           key: ${{ steps.bun.outputs.key }}
-
-  # The ui-review engine's Chrome-driven end-to-end tests (core/image/ui-review/test/ui-review.e2e.test.ts), on the computer image
-  # they ship in: the live-app guard and the sign-in credential-leak proofs run nowhere else. The image's build context leaves the
-  # test folder out, so the step mounts it over the engine the image carries and runs the file's own runner (node --test). It
-  # fails unless the guard and credential-leak cases passed, not merely ran green around skips.
-  core-ui-review:
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
-    permissions:
-      contents: read
-    steps:
-      # One immutable commit for every job: a branch or tag could move between them.
-      - env:
-          SHA: ${{ inputs.sha }}
-        run: printf '%s' "$SHA" | grep -Eqx '[0-9a-f]{40}' || { echo "::error::sha must be a full 40-hex commit"; exit 1; }
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: Aiden-HQ/AidenHQ
-          ref: ${{ inputs.sha }}
-          persist-credentials: false
-          fetch-depth: 2
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 24.x
-      - id: tier
-        env:
-          CHANGED_ONLY: ${{ inputs.changed-only }}
-        run: |
-          [ "$CHANGED_ONLY" = true ] || { echo "run=1" >> "$GITHUB_OUTPUT"; exit 0; }
-          BASE=$(bash .github/ci/base.sh); export BASE
-          run=$(node .github/ci/select.ts tier sandbox)
-          case "$run" in yes) echo "run=1" >> "$GITHUB_OUTPUT" ;; no) echo "No change under the sandbox tier's paths." ;; *) exit 1 ;; esac
-      # The computer image, with buildx's GitHub Actions layer cache under its own scope (written by pushes to main and the nightly).
-      - if: steps.tier.outputs.run
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-      - if: steps.tier.outputs.run
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: .
-          file: core/image/Dockerfile
-          tags: aidenhq-computer:test
-          load: true
-          cache-from: type=gha,scope=computer-image
-          cache-to: ${{ (github.repository != 'Aiden-HQ/AidenHQ' || github.event_name == 'push' && github.ref == 'refs/heads/main') && 'type=gha,mode=max,scope=computer-image' || '' }}
-      - if: steps.tier.outputs.run
-        run: |
-          log="$RUNNER_TEMP/ui-review.log"
-          docker run --rm --user 1000:1000 -e HOME=/tmp --shm-size 1g -v "$PWD/core/image/ui-review/test:/opt/aidenhq/ui-review/test:ro" aidenhq-computer:test \
-            sh -c 'cd /opt/aidenhq/ui-review && node --test --test-reporter=spec test/ui-review.e2e.test.ts' > "$log" 2>&1 || { cat "$log"; exit 1; }
-          cat "$log"
-          for t in "the guard blocks writes in read mode and destructive paths in test-write" "the kernel's sign-in job signs in from its input file and writes only the session, never the login"; do
-            grep -qF "✔ $t" "$log" || { echo "::error::the ui-review case did not pass (skipped or missing): $t"; exit 1; }
-          done

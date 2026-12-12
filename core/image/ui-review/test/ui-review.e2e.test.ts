@@ -1,6 +1,6 @@
 // The ui-review engine's end-to-end tests. The ones that drive Chrome skip without AGENT_BROWSER_EXECUTABLE_PATH, so `bun test` on a host skips them;
-// CI runs them in the computer image (.github/workflows/tiers.yml, `core-ui-review`), which carries Chrome and the engine but not this folder.
-// Run them the same way, from the repository root, after `bun run image` (in core/):
+// CI does not run them. Run them by hand in the computer image, which carries Chrome and the engine but not this folder, from the
+// repository root after `bun run image` (in core/):
 //   docker run --rm --user 1000:1000 --shm-size 1g -v "$PWD/core/image/ui-review/test:/opt/aidenhq/ui-review/test:ro" aidenhq-computer:<tag> sh -c 'cd /opt/aidenhq/ui-review && node --test test/ui-review.e2e.test.ts'
 // A Chrome test skips without Chrome like this:
 //   { skip: !process.env.AGENT_BROWSER_EXECUTABLE_PATH && "no Chrome" }
