@@ -164,13 +164,15 @@ export type Output<K extends RouteKey> = Of<Routes[K]["output"]>;
 // The `:name` segments of a route's path.
 type ParamsOf<P extends string> = P extends `${string}:${infer N}/${infer R}` ? N | ParamsOf<R> : P extends `${string}:${infer N}` ? N : never;
 type Params<K extends RouteKey> = ParamsOf<K>;
-type Opts<K extends RouteKey> = { input?: Input<K>; timeoutMs?: number } & ([Params<K>] extends [never] ? { params?: undefined } : { params: Record<Params<K>, string> });
+// An input with only optional fields may be left out.
+type Optional<K extends RouteKey> = Input<K> extends Record<string, never> ? true : Partial<Input<K>> extends Input<K> ? true : false;
+type Opts<K extends RouteKey> = { timeoutMs?: number } & (Optional<K> extends true ? { input?: Input<K> } : { input: Input<K> }) & ([Params<K>] extends [never] ? { params?: undefined } : { params: Record<Params<K>, string> });
 
 /**
  * One Board route by its contract key ("POST /api/tasks/:id/plan"): its path segments encoded from `params`, its input as the query
  * string for GET and DELETE and the JSON body otherwise, and its answer typed by the route's output.
  */
-export function api<K extends RouteKey>(key: K, ...[o]: [Params<K>] extends [never] ? [o?: Opts<K>] : [o: Opts<K>]): Promise<Output<K>> {
+export function api<K extends RouteKey>(key: K, ...[o]: [Params<K>] extends [never] ? (Optional<K> extends true ? [o?: Opts<K>] : [o: Opts<K>]) : [o: Opts<K>]): Promise<Output<K>> {
   const [method = "GET", pattern = ""] = key.split(" ");
   const params: Record<string, string> = o?.params ?? {};
   const path = pattern.replace(/:(\w+)/g, (_, name: string) => encodeURIComponent(params[name] ?? ""));

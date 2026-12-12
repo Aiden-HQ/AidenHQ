@@ -41,7 +41,7 @@ export type Http = {
 };
 
 const MAX_BODY = 64 * 1024;
-// The most any registered route may ask for: an attachment sent base64 inside JSON (board/route.ts UPLOAD_MAX).
+// The most any registered route may ask for: an attachment sent base64 inside JSON (board/contract.ts UPLOAD_MAX).
 const SERVER_MAX = 34 * 1024 * 1024;
 const NOT_STATIC = /^\/(?:api|v1|mcp|oauth2|\.well-known|c)\//;
 type Route = { method: string; parts: string[]; h: Handler; maxBody: number; stream: boolean; seconds?: number; json: boolean };

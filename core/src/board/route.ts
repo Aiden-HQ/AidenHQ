@@ -89,18 +89,21 @@ export function on<K extends RouteKey>(key: K, handle: (ctx: HandlerCtx[K]) => P
 type OwnerRoutes = { [K in RouteKey as Routes[K]["auth"] extends "session" ? K : never]: { in: z.input<Routes[K]["input"]>; out: z.output<Routes[K]["output"]> } };
 type OwnerKey = keyof OwnerRoutes;
 /** One owner route in process: its contract-parsed answer, or its refusal. */
-export type OwnerCall = <K extends OwnerKey>(key: K, c?: { params?: Record<string, string>; input?: OwnerRoutes[K]["in"] }) => Promise<OwnerRoutes[K]["out"] | Refusal>;
+// An input with only optional fields may be left out.
+type Optional<T> = T extends Record<string, never> ? true : Partial<T> extends T ? true : false;
+type CallOpts<K extends OwnerKey> = { params?: Record<string, string> } & (Optional<OwnerRoutes[K]["in"]> extends true ? { input?: OwnerRoutes[K]["in"] } : { input: OwnerRoutes[K]["in"] });
+export type OwnerCall = <K extends OwnerKey>(key: K, ...[c]: Optional<OwnerRoutes[K]["in"]> extends true ? [c?: CallOpts<K>] : [c: CallOpts<K>]) => Promise<OwnerRoutes[K]["out"] | Refusal>;
 
 /** The owner's routes in process as `user`, as the web's request would reach them: never one that checks another credential. */
 export function ownerCaller(routes: AnyRoute[]): (ws: WorkspaceId, user: UserId, origin: string) => OwnerCall {
   const table = new Map(routes.flatMap((r) => (isRaw(r) ? [] : [[`${r.method} ${r.path}`, r] as const])));
-  return (ws, user, origin) => async (key, c = {}) => {
+  return (ws, user, origin) => async (key, c?: { params?: Record<string, string>; input?: unknown }) => {
     const r = table.get(key);
     if (!r || r.auth !== "session") throw new Error(`board: no owner route ${key}`);
     if (r.boardOnly) return refuse("board_only", "the owner does this on the Board's own page");
     let out: unknown;
     try {
-      out = await r.handle({ ws, user, via: "mcp", input: c.input ?? {}, params: c.params ?? {}, req: new Request(`${origin}${r.path}`) });
+      out = await r.handle({ ws, user, via: "mcp", input: c?.input ?? {}, params: c?.params ?? {}, req: new Request(`${origin}${r.path}`) });
     } catch (err) {
       if (!(err instanceof InputError)) throw err;
       return refuse("invalid_input", err.errors.map((e) => `${e.field || "input"}: ${e.message}`).join("; "));

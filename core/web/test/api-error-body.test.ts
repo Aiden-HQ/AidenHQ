@@ -85,3 +85,22 @@ describe("kernel across a restart", () => {
     expect(f).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("api by contract key", () => {
+  it("encodes path params, sends GET and DELETE input as the query (undefined left out), and a POST with no input as {}", async () => {
+    const sent: { url: string; method: string; body: unknown }[] = [];
+    stubGlobal("fetch", vi.fn(async (url: string, init: RequestInit) => (sent.push({ url, method: String(init.method), body: init.body }), { ok: true, status: 200, text: async () => "{}" })));
+    await api("GET /api/tasks/:id", { params: { id: "a/b c" } });
+    await api("GET /api/search", { input: { q: "x y", limit: 5, filter: undefined } });
+    await api("DELETE /api/push/:id", { params: { id: "d1" } });
+    await api("POST /api/tasks/:id/read", { params: { id: "t1" } });
+    await api("POST /api/tasks/:id/comments", { params: { id: "t1" }, input: { body: "hi" } });
+    expect(sent).toEqual([
+      { url: "/api/tasks/a%2Fb%20c", method: "GET", body: undefined },
+      { url: "/api/search?q=x+y&limit=5", method: "GET", body: undefined },
+      { url: "/api/push/d1", method: "DELETE", body: undefined },
+      { url: "/api/tasks/t1/read", method: "POST", body: "{}" },
+      { url: "/api/tasks/t1/comments", method: "POST", body: '{"body":"hi"}' },
+    ]);
+  });
+});

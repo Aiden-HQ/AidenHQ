@@ -1,4 +1,4 @@
-export { InputError, isRaw, isRefusal, on, rawRoute, refusalBody, statusOf, type AnyRoute, type Ctx, type Method, type RawRoute, type Route, type Via } from "./route.ts";
+export { InputError, isRaw, isRefusal, on, rawRoute, refusalBody, statusOf, unboundOwnerRoutes, type AnyRoute, type Ctx, type Method, type RawRoute, type Route, type Via } from "./route.ts";
 export { boardRoutes } from "./routes.ts";
 export { costLedger } from "./reads/ledger.ts";
 export type { AfterSetupPort, BoardDeps, BoardPorts, ModelsPort, PageKeysPort, RegistryPort, SourcesPort, StatusFacts, StatusPort, TodayPort } from "./ports.ts";

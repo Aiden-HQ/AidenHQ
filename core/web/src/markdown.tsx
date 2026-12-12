@@ -1,6 +1,7 @@
 import DOMPurify from "dompurify";
 import { Marked, marked } from "marked";
 import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
+import { api } from "./kernel";
 import { slackAppLink } from "./slack";
 
 let appHosts: Record<string, Record<string, string>> = {};
@@ -121,9 +122,8 @@ async function lookup(ids: string[]): Promise<void> {
   // The route reads 100 ids and 2,000 characters at a time: a miss is cached only for a batch that was answered.
   for (let i = 0; i < missing.length; i += 50) {
     const batch = missing.slice(i, i + 50);
-    const res = await fetch(`/api/refs?ids=${encodeURIComponent(batch.join(","))}`);
-    if (!res.ok) continue;
-    const found: Record<string, Ref> = await res.json();
+    const found = await api("GET /api/refs", { input: { ids: batch.join(",") } }).catch(() => undefined);
+    if (!found) continue;
     for (const id of batch) refs.set(id, { at: Date.now(), ref: found[id] ?? null });
   }
 }
