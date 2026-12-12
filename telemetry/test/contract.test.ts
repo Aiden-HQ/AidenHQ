@@ -41,6 +41,7 @@ describe("contract", () => {
     expect(parseEvent("kernel", day.updater[0])).toEqual({ ok: false, why: "producer" });
     expect(parseEvent("kernel", { kind: "chat.message", text: "hi" })).toEqual({ ok: false, why: "kind" });
     expect(parseEvent("kernel", { ...day.kernel[0], reason: "vendor said: bad token" })).toEqual({ ok: false, why: "shape" });
+    expect(parseEvent("kernel", { ...day.kernel[3], day: "2026-02-31" })).toEqual({ ok: false, why: "shape" });
     expect(parseEvent("updater", { kind: "telemetry.gap", id: id("g"), at: "2026-12-11T00:00:00.000Z", lost: 3, pruned: false }).ok).toBe(true);
   });
 

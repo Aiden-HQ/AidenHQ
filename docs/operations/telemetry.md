@@ -14,10 +14,10 @@ the `telemetry` capability on `GET /status`. An older updater refuses a config w
 | Server | Hetzner Cloud `aidenhq-telemetry` (CX33, nbg1, Ubuntu 24.04, daily backups, 7 kept). Its address: `hcloud server ip aidenhq-telemetry` |
 | Public names | `telemetry.aidenhq.ai` (ingest) and `telemetry-grafana.aidenhq.ai` (Grafana), proxied by Cloudflare. Grafana uses a one-level name because the zone's edge certificates cover `*.aidenhq.ai` only. |
 | Firewall | Hetzner firewall `aidenhq-telemetry`: tcp 80 and 443 from Cloudflare's ranges, tcp 22 from the operator's IP. `up.sh` rewrites it. |
-| Origin TLS | One Cloudflare Origin CA certificate for both names. Caddy serves only clients that present Cloudflare's Authenticated Origin Pulls certificate. Pulls are on for the whole `aidenhq.ai` zone, and other origins ignore the certificate. That is why the ingest trusts `CF-Connecting-IP`. |
+| Origin TLS | One Cloudflare Origin CA certificate for both names. Caddy serves only clients that present the zone's Authenticated Origin Pulls certificate. That certificate is issued by our own CA (`aop-ca.pem`), and its key is uploaded to Cloudflare, so only this zone's proxy can reach the origin. That is why the ingest trusts `CF-Connecting-IP`. Zone-level pulls apply to every proxied origin in `aidenhq.ai`; origins that don't ask for a client certificate (the site's Workers) are unaffected. |
 | Services | `/opt/aidenhq-telemetry/compose.yaml`: Caddy, ingest, ClickHouse and Grafana. Only Caddy listens publicly. ClickHouse (8123) and Grafana (3000) listen on the host's loopback. |
 | Data | `/var/lib/aidenhq-telemetry/{clickhouse,grafana}` on the VM's own disk, so the server backups include it. |
-| Secrets | The operator's `~/.config/aidenhq-ops/telemetry.env` (ClickHouse and Grafana passwords) and `~/.config/aidenhq-ops/telemetry-tls/` (origin key and certificate). On the VM they are in `/etc/aidenhq-telemetry/`. They are never in git. |
+| Secrets | The operator's `~/.config/aidenhq-ops/telemetry.env` (ClickHouse and Grafana passwords) and `~/.config/aidenhq-ops/telemetry-tls/` (the origin key and certificate, and the origin-pull CA and client keys). On the VM they are in `/etc/aidenhq-telemetry/`. They are never in git. |
 
 ## Deploy
 
@@ -49,7 +49,7 @@ Database `telemetry`:
 - `contacts`: the Polygon owner email, when sent. It expires 90 days after an install was last seen, and the reader users
   can't read it.
 - `daily_events` and `daily_active`: per-install rollups of closed days, recomputed hourly from deduped raw rows for the last
-  7 days, so late or resent events count once. Kept 13 months.
+  31 days (the whole window the ingest accepts), so late, backlog or resent events count once. Kept 13 months.
 - `first_seen`: each install's first day. It has no expiry and feeds growth.
 - `installs_v`: each install's latest release and host, and its first and last seen.
 
@@ -109,7 +109,7 @@ sh telemetry/deploy/forget.sh "$install"                                    # th
 ## Delete one install's data
 
 `sh telemetry/deploy/forget.sh <install_id>` deletes the install's rows from every table, including the per-install rollups,
-synchronously. It also adds the id to the operator's `~/.config/aidenhq-ops/telemetry-deletions.txt`, which every
+synchronously, with the rollup refreshes stopped meanwhile. It also adds the id to the operator's `~/.config/aidenhq-ops/telemetry-deletions.txt`, which every
 `deploy.sh` re-applies. After restoring a backup, run `deploy.sh` once so that deleted installs stay deleted. Server
 backups age out after 7 days.
 

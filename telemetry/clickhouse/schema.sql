@@ -115,12 +115,12 @@ FROM (
 ) AS r
 LEFT JOIN (SELECT install_id, min(day) AS first_day FROM telemetry.first_seen GROUP BY install_id) AS f ON f.install_id = r.install_id;
 
--- The hourly recompute of the last 7 closed days (late and resent events included). `SYSTEM REFRESH VIEW` runs one now.
+-- The hourly recompute of the last 31 closed days, the whole window the ingest accepts (late, backlog and resent events). `SYSTEM REFRESH VIEW` runs one now.
 DROP VIEW IF EXISTS telemetry.daily_events_refresh;
 CREATE MATERIALIZED VIEW telemetry.daily_events_refresh REFRESH EVERY 1 HOUR APPEND TO telemetry.daily_events AS
 SELECT toDate(at) AS day, install_id, kind, release, telemetry_key(kind, data) AS key, toUInt32(count()) AS n, now() AS computed_at
 FROM telemetry.events FINAL
-WHERE at >= toStartOfDay(now() - INTERVAL 7 DAY) AND at < toStartOfDay(now())
+WHERE at >= toStartOfDay(now() - INTERVAL 31 DAY) AND at < toStartOfDay(now())
 GROUP BY day, install_id, kind, release, key;
 
 DROP VIEW IF EXISTS telemetry.daily_active_refresh;
@@ -132,10 +132,10 @@ LEFT JOIN (
   SELECT install_id, argMax(os, sent_at) AS os, argMax(host_kind, sent_at) AS host_kind, argMax(exposure, sent_at) AS exposure
   FROM telemetry.receipts GROUP BY install_id
 ) AS r ON r.install_id = e.install_id
-WHERE e.kind IN ('usage.daily', 'host.daily') AND e.at >= now() - INTERVAL 9 DAY
-  AND toDate(JSONExtractString(e.data, 'day')) >= today() - 7 AND toDate(JSONExtractString(e.data, 'day')) < today()
+WHERE e.kind IN ('usage.daily', 'host.daily') AND e.at >= now() - INTERVAL 33 DAY
+  AND toDate(JSONExtractString(e.data, 'day')) >= today() - 31 AND toDate(JSONExtractString(e.data, 'day')) < today()
 GROUP BY day, install_id;
 
 DROP VIEW IF EXISTS telemetry.first_seen_refresh;
 CREATE MATERIALIZED VIEW telemetry.first_seen_refresh REFRESH EVERY 1 HOUR APPEND TO telemetry.first_seen AS
-SELECT install_id, min(toDate(at)) AS day FROM telemetry.events WHERE at >= now() - INTERVAL 9 DAY GROUP BY install_id;
+SELECT install_id, min(toDate(at)) AS day FROM telemetry.events WHERE at >= now() - INTERVAL 32 DAY GROUP BY install_id;

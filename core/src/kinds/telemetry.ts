@@ -12,7 +12,7 @@ export const Release = z.string().regex(/^core-\d{4}\.\d{1,2}\.\d{1,2}(\.\d+)?$|
 const OfficialName = z.string().regex(/^[a-z][a-z0-9-]{0,40}$/);
 const EventId = z.string().regex(/^[0-9a-f]{32}$/);
 /** A UTC day. */
-export const Day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+export const Day = z.iso.date();
 const At = z.iso.datetime();
 const Count = z.number().int().min(0).max(10_000_000);
 const Seconds = z.number().int().min(0).max(86_400 * 366);

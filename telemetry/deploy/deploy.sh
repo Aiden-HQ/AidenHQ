@@ -14,7 +14,7 @@ cd "$root"
 [ -z "$(git status --porcelain -- telemetry core/src/kinds/telemetry.ts package.json bun.lock)" ] || { echo "deploy: commit the receiver's files first, so the image is the commit" >&2; exit 1; }
 sha=$(git rev-parse --short=12 HEAD)
 image="aidenhq-telemetry-ingest:$sha"
-for f in "$SECRETS" "$TLS/origin.pem" "$TLS/origin.key"; do [ -s "$f" ] || { echo "deploy: missing $f" >&2; exit 1; }; done
+for f in "$SECRETS" "$TLS/origin.pem" "$TLS/origin.key" "$TLS/aop-ca.pem"; do [ -s "$f" ] || { echo "deploy: missing $f" >&2; exit 1; }; done
 
 docker buildx build --platform linux/amd64 -f telemetry/deploy/Dockerfile.ingest -t "$image" --load .
 remote "docker image inspect $image >/dev/null 2>&1" || docker save "$image" | gzip | remote 'gunzip | docker load'
@@ -27,10 +27,11 @@ remote 'umask 077; mkdir -p /etc/aidenhq-telemetry/tls; cat > /etc/aidenhq-telem
 echo "INGEST_IMAGE=$image" | remote 'cat >> /etc/aidenhq-telemetry/env'
 remote 'umask 077; cat > /etc/aidenhq-telemetry/tls/origin.key' < "$TLS/origin.key"
 remote 'cat > /etc/aidenhq-telemetry/tls/origin.pem' < "$TLS/origin.pem"
-remote 'cat > /etc/aidenhq-telemetry/tls/origin-pull-ca.pem' < telemetry/deploy/origin-pull-ca.pem
+remote 'cat > /etc/aidenhq-telemetry/tls/origin-pull-ca.pem' < "$TLS/aop-ca.pem"
 # Caddy runs as root in its image and reads the key; Grafana's data directory belongs to its uid (472).
 remote 'set -e; chmod 0644 /etc/aidenhq-telemetry/tls/*.pem; mkdir -p /var/lib/aidenhq-telemetry/clickhouse /var/lib/aidenhq-telemetry/grafana; chown -R 472:0 /var/lib/aidenhq-telemetry/grafana
-  cd /opt/aidenhq-telemetry && docker compose --env-file /etc/aidenhq-telemetry/env up -d --remove-orphans'
+  cd /opt/aidenhq-telemetry && docker compose --env-file /etc/aidenhq-telemetry/env up -d --remove-orphans
+  docker compose --env-file /etc/aidenhq-telemetry/env restart caddy'  # it reads its config and certificates only at start
 
 admin='docker compose --env-file /etc/aidenhq-telemetry/env exec -T clickhouse sh -c "clickhouse-client --password \"\$CLICKHOUSE_ADMIN_PASSWORD\" --multiquery"'
 i=0

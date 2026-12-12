@@ -40,9 +40,8 @@ function hourly(limit: number, keys: number, now: () => number) {
   };
 }
 
-/** A retried batch maps to the same receipt: its valid events' ids, else its bytes. */
-const batchKey = (events: TelemetryEvent[], body: string) =>
-  createHash("sha256").update(events.length ? events.map((e) => e.id).sort().join(",") : body).digest("hex").slice(0, 32);
+/** A retried batch maps to the same receipt: its events as sent, whatever this receiver accepts of them. */
+const batchKey = (events: unknown[]) => createHash("sha256").update(JSON.stringify(events)).digest("hex").slice(0, 32);
 
 const ts = (ms: number) => new Date(ms).toISOString();
 
@@ -87,7 +86,7 @@ export function createIngest(d: IngestDeps): { fetch(req: Request): Promise<Resp
         await d.insert("events", events.map(({ id, kind, at, release: r, ...data }) => ({ install_id: b.install_id, id, kind, at, received_at, producer: b.producer, release: r ?? release, data: JSON.stringify(data) })));
       }
       const n = rejected.kind + rejected.producer + rejected.shape + rejected.time;
-      await d.insert("receipts", [{ install_id: b.install_id, batch_key: batchKey(events, body), received_at, sent_at: b.sent_at, producer: b.producer, release, ...b.env, exposure: b.env.exposure ?? "", accepted: events.length, rejected: n, rejected_kind: rejected.kind, rejected_producer: rejected.producer, rejected_shape: rejected.shape, rejected_time: rejected.time }]);
+      await d.insert("receipts", [{ install_id: b.install_id, batch_key: batchKey(b.events), received_at, sent_at: b.sent_at, producer: b.producer, release, ...b.env, exposure: b.env.exposure ?? "", accepted: events.length, rejected: n, rejected_kind: rejected.kind, rejected_producer: rejected.producer, rejected_shape: rejected.shape, rejected_time: rejected.time }]);
       if (b.contact_email) await d.insert("contacts", [{ install_id: b.install_id, email: b.contact_email, seen_at: received_at }]);
       return json(200, { accepted: events.length, rejected: n });
     } catch (err) {

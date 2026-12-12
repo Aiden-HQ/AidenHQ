@@ -7,10 +7,14 @@ set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 if [ "${1:-}" = --local ]; then target=$2; install=$3; else target=; install=${1:?usage: forget.sh <install_id>}; fi
 echo "$install" | grep -Eq '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' || { echo "not an install id: $install" >&2; exit 1; }
+# The rollup refreshes are stopped and any running one cancelled first, so none re-adds rows read before the delete.
+views="first_seen_refresh daily_events_refresh daily_active_refresh"
 sql=""
+for v in $views; do sql="$sql SYSTEM STOP VIEW telemetry.$v; SYSTEM CANCEL VIEW telemetry.$v;"; done
 for t in events receipts contacts daily_events daily_active first_seen; do
   sql="$sql ALTER TABLE telemetry.$t DELETE WHERE install_id = '$install' SETTINGS mutations_sync = 2;"
 done
+for v in $views; do sql="$sql SYSTEM START VIEW telemetry.$v;"; done
 client='clickhouse-client --password "$CLICKHOUSE_ADMIN_PASSWORD" --multiquery'
 if [ -n "$target" ]; then
   echo "$sql" | docker exec -i "$target" sh -c "$client"

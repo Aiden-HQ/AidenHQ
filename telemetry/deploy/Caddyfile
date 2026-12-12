@@ -1,5 +1,6 @@
-# One origin TLS setup for both names: a Cloudflare Origin CA certificate, and only clients presenting Cloudflare's
-# Authenticated Origin Pulls certificate are served, so CF-Connecting-IP can be trusted. No access logs (no IPs kept).
+# One origin TLS setup for both names: a Cloudflare Origin CA certificate, and only clients presenting the zone's own
+# Authenticated Origin Pulls certificate (issued by our CA, uploaded to Cloudflare) are served, so only our zone's proxy
+# reaches the origin and CF-Connecting-IP can be trusted. No access logs (no IPs kept).
 {
 	admin off
 	auto_https off

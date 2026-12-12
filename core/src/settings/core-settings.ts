@@ -189,7 +189,7 @@ export const CORE_SETTINGS: Record<string, SettingDecl> = {
   },
   telemetry: {
     title: "Product telemetry",
-    doc: "Sends anonymous health, update and usage counts to the AidenHQ team (never content, names or secrets) so we can find and fix bugs. off: nothing is sent and anything waiting is dropped. A server started with DO_NOT_TRACK=1 or AIDENHQ_TELEMETRY=off sends nothing whatever this says.",
+    doc: "Sends health, update and usage counts to the AidenHQ team under a random install id, plus the owner email when it is a polygon.technology address (never content, other names or secrets), so we can find and fix bugs. off: nothing is sent and anything waiting is dropped. A server started with DO_NOT_TRACK=1 or AIDENHQ_TELEMETRY=off sends nothing whatever this says.",
     default: "on",
     values: ["on", "off"],
     writers: ["owner"],
