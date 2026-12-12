@@ -220,3 +220,8 @@
 @media (max-width: 760px) {
   .st-audit-filter { flex: 1 1 140px; min-width: 0; }
 }
+
+/* The tailnet key row: a status, the key and its one button on a line, wrapping at phone width. */
+.st-key-row { display: grid; gap: 10px; padding: 14px 16px; }
+.st-key-form { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.st-key-form .ui-input { flex: 1 1 220px; min-width: 0; }

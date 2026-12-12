@@ -6,6 +6,7 @@ import { PoweredBy } from "./components";
 import { ModelProviderPage } from "./ModelProvider";
 import { pushApi } from "./kernel-push";
 import { PhoneApp } from "./PhoneApp";
+import { TailnetKey } from "./TailnetKey";
 import { QUERIES, channelsQuery, updateQuery } from "./queries";
 import { channelName } from "./channel-names";
 import { cap } from "./format";
@@ -175,6 +176,7 @@ function Pane({ cat, settings }: { cat: Category; settings: SettingsHook }) {
               ),
             },
           )}
+          {owner && <TailnetKey />}
           {history("access")}
         </Page>
       );
