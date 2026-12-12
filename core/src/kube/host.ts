@@ -446,6 +446,8 @@ export function kubeHost(o: KubeHostOpts): KubeHost {
     moduleMigrationsChanged: async () => true,
     // The platform rolls out the host's image: the release it runs names this binary.
     selfDigest: async () => o.desired().updater[archKey()],
+    // There is no separate path a rollout could replace under this process: the image is the binary.
+    installedDigest: async () => o.desired().updater[archKey()],
     async pause() {
       const stopped = (await deployments()).filter((n) => n !== "postgres");
       await store.setHost((h) => ({ ...h, paused: [...new Set([...h.paused, ...stopped])] }));

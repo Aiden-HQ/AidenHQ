@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { errText, reserveBytes, type ModuleServiceSpec } from "../kinds/index.ts";
 import { type Exposure, type Front, PROJECT, Paths, UID, keyFingerprint, masterKeyFile } from "./compose.ts";
 import { CoreManifest, isDev, runningOf, settled } from "./decide.ts";
-import { devOnto, forward, skippedStop } from "./dev-build.ts";
+import { devOnto, forward, installedUpdater, skippedStop } from "./dev-build.ts";
 import { applyConfig, applyHost, configStore, hostStore, recoverHost, type Applied, type HostDeps } from "./config.ts";
 import { trustedOf } from "./trusted-web.ts";
 import { ancestorSshSession, chooseDefault, exposureStore, frontAnswers, joinWithVaultKey, sshTunnel, syncFirewall, tailscaleUp, withKeptPort, type ExposureOps, type HostFacts } from "./exposure.ts";
@@ -626,7 +626,12 @@ export function wire(o: { telemetry?: TelemetryOpts; paths?: Paths; source?: Rel
       // A named release moves forward only (checked before it may replace the updater); a re-run takes the installed updater.
       if (release) return forwardVerified(release, x.selfUpdate);
       const picked = await newest(true);
-      return run && isDev(picked.manifest.release) ? { ...picked, manifest: devOnto(picked.manifest, run, await host.selfDigest(), archKey()) } : picked;
+      const digest = await host.selfDigest();
+      // After a rollback the installed binary can be the failed target's, which the channel may no longer list.
+      const recorded = run && s && s.to.release !== run.release ? s.to : undefined;
+      return run && isDev(picked.manifest.release)
+        ? { ...picked, manifest: { ...devOnto(picked.manifest, run, digest, archKey()), updater_kernel: await installedUpdater(doFetch, run, digest, archKey(), recorded) } }
+        : picked;
     },
     setup: { packages: () => hostSetup({ run: exec, paths, ...(o.roots ? { roots: o.roots } : {}), log: say, tailscale: f.tailscale !== false }).packages(), dirs: setup.dirs, unit: (start) => setup.unit(bin, start), removeUnit: setup.removeUnit },
     daemon: async (runsc) => void (await host.applyDaemonConfig(runsc)),
