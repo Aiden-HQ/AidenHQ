@@ -216,8 +216,11 @@ test("the old vault goes only after the release runs again on the database vault
     // A dump holding the secrets replaces the one made before the table, while the old vault is still there.
     "backup",
     "compose config --services",
-    // The launcher's apps and computers keep running: none mounts a file of the vault.
+    // The launcher's apps and computers keep running: none mounts a file of the vault. Each stop's containers are listed first,
+    // for their stop times.
+    "compose ps -q kernel",
     "compose stop kernel",
+    "compose ps -q gate",
     "compose stop gate",
     "systemctl daemon-reload",
     "systemctl is-active --quiet aidenhq-core-vault.service",
@@ -285,7 +288,11 @@ test("every run leaves a terminal cutover state, never none", async () => {
 test("a vault that cannot be opened, or a release without the table, leaves everything as it was", async () => {
   const none = async () => undefined;
   const bad = world({ provisionFails: true });
+  // Never tried: the update waits for the start (or the installer) to try it.
+  expect(bad.host.secretsUnmoved()).toBe("it has not been tried yet");
   await expect(bad.host.tidySecrets(none)).rejects.toThrow("does not decrypt");
+  // The failure holds every onward update, with its reason.
+  expect(bad.host.secretsUnmoved()).toContain("does not decrypt");
   expect(bad.log.some((l) => l.startsWith("compose stop") || l.startsWith("systemctl"))).toBe(false);
   expect(Object.values(bad.gone()).every((g) => !g)).toBe(true);
   // The release has no secrets table, so the vault cannot be taken in: that is said, never silently skipped.
@@ -310,6 +317,7 @@ test("a vault that cannot be opened, or a release without the table, leaves ever
 test("an unmount that settles after the stop is polled for before the plain folder is made", async () => {
   const w = world({ mountChecks: 1 });
   expect(await w.host.tidySecrets(async () => undefined)).toContain("removed");
+  expect(w.host.secretsUnmoved()).toBeNull();
   const stop = w.log.indexOf("systemctl disable --now aidenhq-core-vault.service");
   expect(stop).toBeGreaterThan(-1);
   // The first check after the stop still sees the view; the poll sees it gone on the next attempt.

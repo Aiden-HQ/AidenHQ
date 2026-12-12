@@ -24,6 +24,7 @@ function world(o: { exposure?: Exposure; routeFail?: string; running?: boolean; 
     daemon: async (p) => void log.push(`daemon ${p}`),
     seed: async (x) => void log.push(x.firstRun ? "seed first-run" : "seed"),
     exposure: {
+      recover: async () => void log.push("recover"),
       read: () => live,
       facts: async () => ({ tailnet: null, publicIPv4: "203.0.113.7" }),
       resolve: async (mode) => (mode === "public" ? { mode: "public", ip: "203.0.113.7" } : { mode: "local", lan: false }),

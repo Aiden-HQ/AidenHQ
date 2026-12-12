@@ -8,12 +8,12 @@ import { Paths, UID } from "./compose.ts";
 import { failure, reason, type Exec, type Result } from "./host.ts";
 import pins from "./host-pins.json" with { type: "json" };
 import kernelUpdatesScript from "./kernel-updates.sh" with { type: "text" };
-import { APPS_NODE_UNIT } from "./apps-node.ts";
 
 const PIN_KEYS = ["docker", "tailscale", "gvisor"] as const;
 /** Where the setup writes: `etc` for /etc (tests point it at a temp dir). */
 type Roots = { etc: string };
 const ROOTS: Roots = { etc: "/etc" };
+const RETIRED_APPS_NODE = "aidenhq-apps-node.service";
 
 const UPDATER_UNIT = (bin: string) => `# The host program that installs, verifies and updates AidenHQ.
 [Unit]
@@ -94,10 +94,9 @@ export function hostSetup(o: { run: Exec; paths?: Paths; log(line: string): void
   };
 
   async function codename(): Promise<{ codename: string; arch: string }> {
-    const osr = readFileSync("/etc/os-release", "utf8");
+    const osr = readFileSync(join(roots.etc, "os-release"), "utf8");
     const get = (k: string) => new RegExp(`^${k}="?([^"\\n]*)`, "m").exec(osr)?.[1] ?? "";
     const name = get("UBUNTU_CODENAME") || get("VERSION_CODENAME");
-    if (name !== "noble") throw new Error(`'${name || "unknown"}' is not supported by this installer: it supports Ubuntu 24.04 (noble)`);
     if (!(name in pins.releases)) throw new Error(`'${name || "unknown"}' is not supported: AidenHQ's host setup supports ${Object.keys(pins.releases).join(", ")}`);
     const dpkg = await ok(["dpkg", "--print-architecture"], "reading the architecture");
     const arch = dpkg.out.trim();
@@ -136,6 +135,12 @@ export function hostSetup(o: { run: Exec; paths?: Paths; log(line: string): void
     writeFileSync("/etc/apt/sources.list.d/tailscale.list", `deb [signed-by=/usr/share/keyrings/tailscale-archive-keyring.gpg] ${pins.repos.tailscale.replace("{distro}", distro).replace("{codename}", cn)}\n`);
   }
 
+  // A cut-over tailnet install's apps node redirected old app URLs to sites the core no longer renders: it goes at the next update.
+  const removeRetired = async () => {
+    if (!existsSync(join(unitDir, RETIRED_APPS_NODE))) return;
+    await ok(["systemctl", "disable", "--now", RETIRED_APPS_NODE], "stopping the retired apps node");
+    rmSync(join(unitDir, RETIRED_APPS_NODE), { force: true });
+  };
   return {
     /** Tailscale alone, at its pin from its pinned repository: a host installed without it that later switches to the tailnet. */
     async tailscale(): Promise<void> {
@@ -154,13 +159,13 @@ export function hostSetup(o: { run: Exec; paths?: Paths; log(line: string): void
       const { codename: cn, arch } = await codename();
       const rel = releases[cn];
       if (!rel) throw new Error(`no pins for ${cn}`);
+      if (x.base !== false && !rel.base) throw new Error(`no base package pins for ${cn}`);
       const repo = (k: keyof typeof pins.repos) => pins.repos[k].replace("{distro}", rel.distro).replace("{codename}", cn);
       mkdirSync(paths.opt, { recursive: true });
       noRestarts();
       await aptUpdate(o.run, (line) => o.log(line));
       // The base tools at the exact versions the archive offered when they were pinned (host-pins.json), like Docker and runsc below.
-      if (x.base !== false) {
-        if (!rel.base) throw new Error(`no base package pins for ${cn}`);
+      if (x.base !== false && rel.base) {
         await apt("install", "--allow-downgrades", ...Object.entries(rel.base).map(([k, v]) => `${k}=${v}`));
       }
       await vendorKey("docker", `https://download.docker.com/linux/${rel.distro}/gpg`, "/etc/apt/keyrings/docker.asc", false);
@@ -238,6 +243,7 @@ export function hostSetup(o: { run: Exec; paths?: Paths; log(line: string): void
     /** The updater's own unit: installed, enabled and started (it replaces this process on a rerun). */
     async unit(bin: string, start: boolean): Promise<void> {
       mkdirSync(unitDir, { recursive: true });
+      await removeRetired();
       writeFileSync(join(unitDir, "aidenhq-updater.service"), UPDATER_UNIT(bin));
       await ok(["systemctl", "daemon-reload"], "reloading systemd");
       await ok(["systemctl", "enable", "aidenhq-updater.service"], "enabling the updater");
@@ -246,11 +252,9 @@ export function hostSetup(o: { run: Exec; paths?: Paths; log(line: string): void
     },
 
     async removeUnit(): Promise<void> {
-      // A migrated tailnet install's apps node (apps-node.ts) goes with it: it only redirects to this install's app doors.
-      for (const unit of ["aidenhq-updater.service", APPS_NODE_UNIT]) {
-        await o.run(["systemctl", "disable", "--now", unit]);
-        rmSync(join(unitDir, unit), { force: true });
-      }
+      await removeRetired();
+      await o.run(["systemctl", "disable", "--now", "aidenhq-updater.service"]);
+      rmSync(join(unitDir, "aidenhq-updater.service"), { force: true });
       await o.run(["systemctl", "daemon-reload"]);
     },
   };

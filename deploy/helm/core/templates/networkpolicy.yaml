@@ -53,8 +53,8 @@ spec:
         - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ .Values.networkPolicies.monitoringNamespace }} } }
       ports: [{ protocol: TCP, port: 9464 }]
 ---
-# The gate: visitors on 3130 from the Gateway only; 3131 from the apps; 3132 from a canary's browser. The gate itself runs with
-# GATE_POOL=policy: these are its only check of who calls which door.
+# The gate: visitors on 3130 from the Gateway only; 3131 from the apps; 3132 (the pass door) from the kernel and a page render's
+# or canary's browser. The gate itself runs with GATE_POOL=policy: these are its only check of who calls which door.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -69,7 +69,9 @@ spec:
       ports: [{ protocol: TCP, port: 3130 }]
     - from: [{ podSelector: { matchExpressions: [{ key: aidenhq.ai/app, operator: Exists }] } }]
       ports: [{ protocol: TCP, port: 3131 }]
-    - from: [{ podSelector: { matchLabels: { aidenhq.ai/role: canary } } }]
+    - from:
+        - podSelector: { matchLabels: { aidenhq.ai/role: canary } }
+        - podSelector: { matchLabels: { app.kubernetes.io/component: kernel } }
       ports: [{ protocol: TCP, port: 3132 }]
 ---
 # The host: its updater API (8300) from the kernel and the provisioner's namespace; the launcher (8201) from the kernel; the box
@@ -129,7 +131,7 @@ spec:
       ports: [{ protocol: TCP, port: 5432 }]
     - to: [{ ipBlock: { cidr: 0.0.0.0/0, except: {{ toJson .Values.networkPolicies.internalCidrs }} } }]
 ---
-# A page canary's browser: the gate's test door and nothing else (no internet: no name it looks up leaves the box).
+# A page render's or canary's browser: the gate's pass door and nothing else (no internet: no name it looks up leaves the box).
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:

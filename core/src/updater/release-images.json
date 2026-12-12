@@ -1,0 +1,19 @@
+[
+  {"key": "aidenhq", "file": "core/Dockerfile", "ctx": ".", "repo": "ghcr.io/aiden-hq/aidenhq"},
+  {"key": "telegram-adapter", "file": "core/modules/telegram/adapter/Dockerfile", "ctx": "core", "repo": "ghcr.io/aiden-hq/aidenhq-telegram-adapter"},
+  {"key": "whatsapp-adapter", "file": "core/modules/whatsapp/adapter/Dockerfile", "ctx": "core", "repo": "ghcr.io/aiden-hq/aidenhq-whatsapp-adapter"},
+  {"key": "gate", "file": "core/modules/apps-platform/gate/Dockerfile", "ctx": "core", "repo": "ghcr.io/aiden-hq/aidenhq-gate"},
+  {"key": "computer", "file": "core/image/Dockerfile", "ctx": ".", "repo": "ghcr.io/aiden-hq/aidenhq-computer"},
+  {"key": "monitoring-prometheus", "file": "core/modules/monitoring/prometheus/Dockerfile", "ctx": "core/modules/monitoring/prometheus", "repo": "ghcr.io/aiden-hq/monitoring-prometheus"},
+  {"key": "monitoring-grafana", "file": "core/modules/monitoring/grafana/Dockerfile", "ctx": "core/modules/monitoring/grafana", "repo": "ghcr.io/aiden-hq/monitoring-grafana"},
+  {"key": "monitoring-node-exporter", "file": "core/modules/monitoring/node-exporter/Dockerfile", "ctx": "core/modules/monitoring/node-exporter", "repo": "ghcr.io/aiden-hq/monitoring-node-exporter"},
+  {"key": "monitoring-cadvisor", "file": "core/modules/monitoring/cadvisor/Dockerfile", "ctx": "core/modules/monitoring/cadvisor", "repo": "ghcr.io/aiden-hq/monitoring-cadvisor"},
+  {"key": "monitoring-mcp-grafana", "file": "core/modules/monitoring/mcp-grafana/Dockerfile", "ctx": "core/modules/monitoring/mcp-grafana", "repo": "ghcr.io/aiden-hq/monitoring-mcp-grafana"},
+  {"key": "server-manager-ssh", "file": "core/modules/server-manager/service/Dockerfile", "ctx": "core/modules/server-manager/service", "repo": "ghcr.io/aiden-hq/server-manager-ssh"},
+  {"key": "primer-server", "file": "core/modules/primer/server/Dockerfile", "ctx": "core/modules/primer/server", "repo": "ghcr.io/aiden-hq/primer-server"},
+  {"key": "ci-runner", "file": "core/modules/ci/runner/Dockerfile", "ctx": "core/modules/ci/runner", "repo": "ghcr.io/aiden-hq/ci-runner"},
+  {"key": "voice-whisper", "file": "core/modules/voice/whisper/Dockerfile", "ctx": "core/modules/voice/whisper", "repo": "ghcr.io/aiden-hq/voice-whisper"},
+  {"key": "primer-db", "file": "core/modules/primer/db/Dockerfile", "ctx": "core/modules/primer/db", "repo": "ghcr.io/aiden-hq/primer-db"},
+  {"key": "postgres", "file": "core/postgres/Dockerfile", "ctx": "core/postgres", "repo": "ghcr.io/aiden-hq/aidenhq-postgres"},
+  {"key": "caddy", "file": "core/caddy/Dockerfile", "ctx": "core/caddy", "repo": "ghcr.io/aiden-hq/aidenhq-caddy"}
+]

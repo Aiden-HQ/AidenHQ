@@ -2,9 +2,11 @@ import { z } from "zod";
 import { APP_REQUEST_MAX, AppRequestRefused, AppResponse, AppRun, type AppPort, type AppSpec, AppStats, AppStatus, appRunId } from "../../launcher/protocol.ts";
 
 // The launcher's implementation of the apps platform's deploy port, over its control API.
-export function launcherApps(o: { url: string; key: string }): AppPort {
+// `key`: read on every call, so a launcher restarted with a new control key is reached without a kernel restart.
+export function launcherApps(o: { url: string; key(): string }): AppPort {
+  const base = o.url.replace(/\/$/, "");
   const call = async (path: string, init: RequestInit = {}): Promise<unknown> => {
-    const r = await fetch(`${o.url}${path}`, { ...init, headers: { authorization: `Bearer ${o.key}`, "content-type": "application/json" }, signal: AbortSignal.timeout(15 * 60_000) });
+    const r = await fetch(`${base}${path}`, { ...init, headers: { authorization: `Bearer ${o.key()}`, "content-type": "application/json" }, signal: AbortSignal.timeout(15 * 60_000) });
     if (r.status === 404) return undefined;
     if (!r.ok) throw new Error(`the launcher refused ${init.method ?? "GET"} ${path} (${r.status}): ${(await r.text()).slice(0, 500)}`);
     return r.json();
@@ -38,7 +40,7 @@ export function launcherApps(o: { url: string; key: string }): AppPort {
       if (timeoutMs <= 0) throw new AppRequestRefused("the call's time ran out before it was sent");
       if (Buffer.byteLength(body) > APP_REQUEST_MAX) throw new AppRequestRefused(`the request is over ${APP_REQUEST_MAX} bytes`);
       // Ends with the caller's own call: the launcher sends nothing once this connection is gone.
-      const r = await fetch(`${o.url}/runs/${appRunId(name)}/request`, { method: "POST", body, headers: { authorization: `Bearer ${o.key}`, "content-type": "application/json" }, signal: AbortSignal.timeout(timeoutMs) });
+      const r = await fetch(`${base}/runs/${appRunId(name)}/request`, { method: "POST", body, headers: { authorization: `Bearer ${o.key()}`, "content-type": "application/json" }, signal: AbortSignal.timeout(timeoutMs) });
       // Refused before sending (no such run, another generation, a bad request): the app never saw it.
       if ([400, 404, 408, 409].includes(r.status)) throw new AppRequestRefused(`the launcher didn't send it (${r.status}): ${(await r.text()).slice(0, 500)}`);
       if (!r.ok) throw new Error(`the launcher's request to ${name} failed (${r.status}): ${(await r.text()).slice(0, 500)}`);

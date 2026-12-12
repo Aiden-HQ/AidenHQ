@@ -528,7 +528,7 @@ test("an agent run's streamed text reaches the live preview as the attempt that 
 test("a box's app session browses its app read-only through the gate, as the attempt's agent, while every check holds", async () => {
   const w = await world();
   // A stand-in gate: it asks the kernel about the session's token on every request, as the real one does (/v1/gate/app-session).
-  const seen: { method: string; url: string; host: string | null; token: string | null; cookie: string | null; identity?: string }[] = [];
+  const seen: { method: string; url: string; host: string | null; token: string | null; cookie: string | null; agent?: string }[] = [];
   const gate = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
@@ -537,9 +537,9 @@ test("a box's app session browses its app read-only through the gate, as the att
       const token = req.headers.get("x-aidenhq-app-session");
       const host = req.headers.get("host");
       const s = token && host ? await w.sessions.check(token, host.replace(/\.app-session\.internal$/, "")) : undefined;
-      seen.push({ method: req.method, url: new URL(req.url).pathname + new URL(req.url).search, host, token, cookie: req.headers.get("cookie"), ...(s ? { identity: s.identity } : {}) });
+      seen.push({ method: req.method, url: new URL(req.url).pathname + new URL(req.url).search, host, token, cookie: req.headers.get("cookie"), ...(s ? { agent: s.agent } : {}) });
       if (!s) return new Response("unauthorized", { status: 401 });
-      const h = new Headers({ "content-type": "text/html", "x-aidenhq-identity": s.identity });
+      const h = new Headers({ "content-type": "text/html", "x-aidenhq-identity": "signed.by.the.gate" });
       h.append("set-cookie", "theme=dark; Path=/");
       h.append("set-cookie", "aidenhq-app-session=forged; Path=/");
       return new Response("<h1>roadmap</h1>", { headers: h });
@@ -573,9 +573,8 @@ test("a box's app session browses its app read-only through the gate, as the att
     // Never cached: each load meets the per-request check.
     expect(r.headers.get("cache-control")).toBe("no-store");
     expect(seen[0]).toMatchObject({ method: "GET", url: "/plans?week=2", host: "roadmap.app-session.internal", token: m.cookie.value, cookie: "theme=light" });
-    // The kernel's own read-only member identity, as the attempt's agent: the box never holds it.
-    const claims = JSON.parse(Buffer.from((seen[0]?.identity ?? "").split(".")[1] ?? "", "base64url").toString());
-    expect(claims).toMatchObject({ iss: "aidenhq-apps", aud: "roadmap", sub: "agent:a", kind: "agent", role: "member", methods: ["GET", "HEAD"], idp: "aidenhq-apps" });
+    // The gate signs the read-only member identity for the attempt's agent (gate/test/pass-door.test.ts): the box never holds it.
+    expect(seen[0]?.agent).toBe("a");
     expect(await w.sessions.check(m.cookie.value, "roadmap")).toMatchObject({ origin: "http://roadmap.app-session.localhost:8200" });
     expect((await get("roadmap", {}, "HEAD")).status).toBe(200);
 

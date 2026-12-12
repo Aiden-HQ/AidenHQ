@@ -5,7 +5,6 @@ import { z } from "zod";
 import { pingParent } from "../../src/proc/index.ts";
 import { UserId, WorkspaceId } from "../../src/kinds/index.ts";
 import { adapterClient } from "../../src/modhost/index.ts";
-import { cutoverPart } from "../../src/cutover/index.ts";
 import { startCore } from "../../src/runtime/index.ts";
 import { codeHostFor, localCodeHost } from "../../src/sandbox/index.ts";
 import type { AttemptBody } from "../../src/work/index.ts";
@@ -228,7 +227,7 @@ const stopPing = pingParent();
 const lifecycle = env.AIDENHQ_RELEASE ? createLifecycle(openStore(env.DATABASE_URL), env.AIDENHQ_RELEASE, { backstopMs: 200 }) : undefined;
 const core = await startCore(env.DATABASE_URL, {
   // A kernel restart resumes carried (imported) work, as the kernel does.
-  parts: { cutover: cutoverPart, ...(sandbox ? { code: codePart } : {}) },
+  parts: { ...(sandbox ? { code: codePart } : {}) },
   body,
   ...(models ? { trueUp: (gen: string) => models.trueUp(gen) } : {}),
   secret: () => "test-secret-0123456789-0123456789-0123456789",

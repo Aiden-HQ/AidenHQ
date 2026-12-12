@@ -9,17 +9,17 @@ import { errText, reserveBytes, type ModuleServiceSpec } from "../kinds/index.ts
 import { type Exposure, type Front, PROJECT, Paths, UID, keyFingerprint, masterKeyFile } from "./compose.ts";
 import { CoreManifest, isDev, runningOf, settled } from "./decide.ts";
 import { devOnto, forward, skippedStop } from "./dev-build.ts";
-import { applyConfig, configStore } from "./config.ts";
+import { applyConfig, applyHost, configStore, hostStore, recoverHost, type Applied, type HostDeps } from "./config.ts";
 import { trustedOf } from "./trusted-web.ts";
-import { ancestorSshSession, applyExposure, chooseDefault, exposureStore, frontAnswers, joinWithVaultKey, sshTunnel, switchExposure, syncFirewall, tailscaleUp, type ExposureOps, type HostFacts } from "./exposure.ts";
+import { ancestorSshSession, chooseDefault, exposureStore, frontAnswers, joinWithVaultKey, sshTunnel, syncFirewall, tailscaleUp, withKeptPort, type ExposureOps, type HostFacts } from "./exposure.ts";
 import { publicIPv4Problem } from "./caddy.ts";
 import type { Secrets } from "./grafana-token.ts";
 import { composeServices, createHealth, publicPing } from "./health.ts";
 import { createReboot, flagSince, installedKernel, packageLocked } from "./reboot.ts";
 import { routeWatch } from "./overdue.ts";
 import { textfileDir, writeTextfile, writeHostMetrics, type ContainerExits } from "./host-metrics.ts";
-import { CommandFailed, dockerHost, exec, readSecretsCutover, secretsCutoverFile, writeWhole } from "./host.ts";
-import { launcherPreparing, releaseDigests } from "./images.ts";
+import { CommandFailed, dockerHost, exec, writeWhole } from "./host.ts";
+import { launcherPreparing, releaseDigests, rollbackManifests } from "./images.ts";
 import type { InstallDeps } from "./install.ts";
 import { Refused, github, readChannel, releaseChoice, type ReleaseSource } from "./manifest.ts";
 import { diskUsage, reclaim } from "./reclaim.ts";
@@ -30,7 +30,6 @@ import { Busy, STATE_DIR, cutoverStore, fileStore } from "./state.ts";
 import { legacyHost } from "./legacy-host.ts";
 import { reclaimLegacy } from "./legacy-reclaim.ts";
 import { hostProbe, verifyRoute } from "./route.ts";
-import { keptStore, withKept } from "./kept-addresses.ts";
 import type { ApiDeps, Available, Config, ConfigResult } from "./api.ts";
 import { RESTART_MS, serviceRestart } from "./module-restart.ts";
 
@@ -53,7 +52,6 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
   const store = fileStore(dir);
   const expo = exposureStore(dir);
   const cfg = configStore(dir);
-  const kept = keptStore(dir);
   const compose = ["docker", "compose", "-p", PROJECT, "-f", join(paths.opt, "compose.yaml")];
   // The host facts a route check reads (`ss`, `tailscale`, `ufw`) are bounded: a hung one fails the check, never holds the health tick.
   const probe = () => hostProbe(async (argv) => {
@@ -69,18 +67,9 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
       return false;
     }
   };
-  // The current and previous releases the updater keeps the rollback images for; the previous manifest is absent on a
-  // first install, and a manifest that exists but does not parse is an error its callers report.
-  const releases = (): CoreManifest[] =>
-    ["manifest.json", "manifest.prev.json"].flatMap((f) => {
-      const p = join(paths.opt, f);
-      return existsSync(p) ? [CoreManifest.parse(JSON.parse(readFileSync(p, "utf8")))] : [];
-    });
+  const releases = () => rollbackManifests(paths.opt);
   const verifyExposure = (e: Exposure) => verifyRoute(e, probe(), { gate: shipsGate() });
 
-  // The foreign set and the front door a settings push is applying: an exposure switch in the same push renders them too, never the old ones.
-  let staged: { enabled: string[]; env: Record<string, Record<string, string>>; services: ModuleServiceSpec[]; door: boolean } | undefined;
-  let stagedFront: { front: Front | null } | undefined;
   // One vault secret through the kernel image's `aidenhq secret`, a one-off from the kernel's own definition (so it runs whether or not
   // the kernel is up): the updater holds no master key and no database password. A read is written to a root-only file on a folder the
   // kernel mounts, never stdout (every container logs to the journal), and never argv; an error carries only stderr.
@@ -119,8 +108,8 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     disabled: (module, service, reason) => store.alert(`module-service:${module}/${service}`, `The ${module} module's ${service} service is not running: ${reason}.`),
     told: (id, text) => store.alert(id, text),
     state: async () => {
-      const front = stagedFront ? stagedFront.front : cfg.read().front;
-      return { exposure: expo.read(), launcher: true, foreignEnabled: staged?.enabled ?? cfg.read().foreign_enabled, foreignEnv: staged?.env ?? cfg.read().foreign_env, moduleServices: staged?.services ?? cfg.read().module_services, moduleDoor: staged?.door ?? cfg.read().module_door, ...(front ? { front } : {}) };
+      const c = cfg.read();
+      return { exposure: expo.read(), launcher: true, foreignEnabled: c.foreign_enabled, foreignEnv: c.foreign_env, moduleServices: c.module_services, moduleDoor: c.module_door, ...(c.front ? { front: c.front } : {}) };
     },
     verifyRoute: async () => {
       const r = await verifyExposure(expo.read());
@@ -154,11 +143,41 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
   const ops: ExposureOps = {
     paths,
     run: exec,
-    compose,
-    rerender: (e) => host.rerender(e),
-    door: () => staged?.door ?? cfg.read().module_door,
-    enabled: () => staged?.enabled ?? cfg.read().foreign_enabled,
+    door: () => cfg.read().module_door,
+    enabled: () => cfg.read().foreign_enabled,
     published: () => host.published(),
+  };
+  // The settings' host state, applied as one desired state: rendered from the stores, brought up, the firewall and the kernel's
+  // module networks following it (an `up` may have recreated the kernel, which starts without them).
+  let launcherHeld = false;
+  const hostDeps: HostDeps = {
+    store: hostStore(dir, expo, cfg),
+    up: async () => {
+      await host.rerender(expo.read());
+      // A launcher stopped because its computers' firewall could not load (serve) stays stopped: every other service comes up.
+      let only: string[] = [];
+      if (launcherHeld) {
+        const listed = await exec([...compose, "config", "--services"]);
+        only = listed.out.split("\n").map((l) => l.trim()).filter((n) => n && n !== "launcher");
+        if (listed.code !== 0 || !only.length) throw new Error(`listing the compose services failed (exit ${listed.code}): ${(listed.err || listed.out).trim().slice(0, 300)}`);
+      }
+      // The front door's own Caddy first: a port the old one holds may be one the board's Caddy now publishes.
+      if (cfg.read().front) {
+        const f = await exec([...compose, "up", "-d", "--no-deps", "front"]);
+        if (f.code !== 0) throw new Error(`starting the front door's listener failed (exit ${f.code}): ${(f.err || f.out).trim().slice(0, 300)}`);
+      }
+      const r = await exec([...compose, "up", "-d", "--remove-orphans", ...only]);
+      if (r.code !== 0) throw new Error(`applying the new compose file failed (exit ${r.code}): ${(r.err || r.out).trim().slice(0, 300)}`);
+      await syncFirewall(ops, expo.read());
+      await host.joinModuleNetworks();
+    },
+    verify: verifyExposure,
+    frontAnswers: (f) => frontAnswers(f),
+  };
+  /** The installer's exposure switch: the same apply, with only the route changed. */
+  const switchTo = (previous: Exposure, next: Exposure): Promise<Applied> => {
+    const now = hostDeps.store.read();
+    return applyHost(hostDeps, { ...now, exposure: previous }, { ...now, exposure: next });
   };
 
   async function facts(): Promise<HostFacts> {
@@ -168,10 +187,9 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     const ip = /src (\d+\.\d+\.\d+\.\d+)/.exec(r.out)?.[1] ?? null;
     return { tailnet, publicIPv4: ip && publicIPv4Problem(ip) === null ? ip : null };
   }
-  /** The Exposure for a mode on this host, with the addresses a migrated install kept there (kept-addresses.ts). A front door's
-   * ports are not silently freed here: a settings push refuses one that would move the board's kept origin (config.ts). */
+  /** The Exposure for a mode on this host, with the board port a cut-over install kept there. */
   async function resolve(mode: string): Promise<Exposure> {
-    return withKept(await resolveFresh(mode), kept.read());
+    return withKeptPort(await resolveFresh(mode), dir);
   }
   async function resolveFresh(mode: string): Promise<Exposure> {
     const f = await facts();
@@ -220,16 +238,6 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     });
   };
 
-  const applyOnce = (f: (c: Config) => Promise<ConfigResult>) => async (c: Config) => {
-    try {
-      return await f(c);
-    } finally {
-      staged = undefined;
-      stagedFront = undefined;
-      // An exposure switch (or any `up`) may have recreated the kernel, which starts without its module networks.
-      await host.joinModuleNetworks().catch((e: unknown) => console.error("updater: joining the kernel to the module networks failed", e));
-    }
-  };
   let available: Available | null = null;
   let listing: Promise<string[]> | undefined;
   const apiDeps: ApiDeps = {
@@ -261,34 +269,15 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
       return available;
     },
     available: () => available,
-    config: applyOnce(applyConfig({
+    settings: async () => cfg.read(),
+    config: applyConfig({
       config: cfg,
-      exposure: expo,
-      ops,
-      verify: verifyExposure,
+      store: hostDeps.store,
+      apply: (previous, next, commit) => applyHost(hostDeps, previous, next, commit),
+      recover: () => recoverHost(hostDeps),
       resolve,
-      foreign: async (enabled, env, services, door) => {
-        const was = staged?.door ?? cfg.read().module_door;
-        const wasEnabled = staged?.enabled ?? cfg.read().foreign_enabled;
-        staged = { enabled, env, services, door };
-        await host.rerender(expo.read(), enabled, env, services);
-        const r = await exec([...compose, "up", "-d", "--remove-orphans"]);
-        if (r.code !== 0) throw new Error(`starting the foreign modules failed: ${(r.err || r.out).trim().slice(0, 300)}`);
-        // 8447 opens and closes with the door, and a trusted web service's port with its module: compose republished Caddy's ports above, and the host firewall follows.
-        if (door !== was || JSON.stringify(trustedOf(enabled)) !== JSON.stringify(trustedOf(wasEnabled))) await syncFirewall(ops, expo.read());
-      },
-      front: async (front) => {
-        stagedFront = { front };
-        await host.rerender(expo.read());
-        // The front door's own Caddy: created, recreated for a new address, or removed when unset.
-        const f = await exec([...compose, "up", "-d", "--remove-orphans"]);
-        if (f.code !== 0) throw new Error(`starting the front door's listener failed: ${(f.err || f.out).trim().slice(0, 300)}`);
-        // A front door on a trusted service's port takes that site down (and gives it back): the firewall follows what was published.
-        await syncFirewall(ops, expo.read());
-        if (front) await frontAnswers(front);
-      },
       alert: (id, text) => store.alert(id, text),
-    })),
+    }),
     usedBy: () => health.usedBy(),
     disk: async () => {
       const d = await host.disk();
@@ -470,7 +459,7 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
       // than the rollback targets going (reclaim reports it).
       let keep: string[] | undefined;
       try {
-        keep = existsSync(join(paths.opt, "manifest.json")) ? releaseDigests(releases()) : undefined;
+        keep = releaseDigests(releases());
       } catch (e) {
         console.error("updater: reading the release images failed, so the reclaim keeps every image:", errText(e));
       }
@@ -590,7 +579,10 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
       const { seedFiles } = await import("./seed.ts");
       seedFiles(paths, f.openrouterKey, { firstRun: o.firstRun });
     },
-    exposure: { read: () => expo.read(), facts: async () => (await joinTailnet(f), facts()), resolve: async (mode) => (await joinTailnet(f), resolve(mode)), switch: (prev, next) => switchExposure(ops, verifyExposure, expo, prev, next), verify: async (e) => (e.mode === "tailscale" && (await joinTailnet(f)), verifyExposure(e)) },
+    exposure: { recover: async () => {
+        const r = await recoverHost(hostDeps);
+        if (r && !r.restored) throw new Error(`a settings change (exposure ${r.undone}) the updater was making was cut short and could not be undone: fix what failed and run the installer again`);
+      }, read: () => expo.read(), facts: async () => (await joinTailnet(f), facts()), resolve: async (mode) => (await joinTailnet(f), resolve(mode)), switch: switchTo, verify: async (e) => (e.mode === "tailscale" && (await joinTailnet(f)), verifyExposure(e)) },
     kernel,
     down: async () => {
       const r = await exec([...compose, "down"]);
@@ -608,9 +600,9 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
 
   // The host metrics monitoring's rules join on (host-metrics.ts): one round, run every 30 s by `serve`.
   const containerExits: ContainerExits = new Map();
-  const hostMetrics = () => writeHostMetrics({ run: exec, dir: textfileDir(exec), write: writeTextfile, containerExits, cutover: () => readSecretsCutover(secretsCutoverFile(paths)) });
+  const hostMetrics = () => writeHostMetrics({ run: exec, dir: textfileDir(exec), write: writeTextfile, containerExits });
 
-  return { paths, dir, store, expo, cfg, kept, resolve, host, ops, api: apiDeps, health, reclaim: reclaimRung, networks, route, reboot, hostMetrics, inTurn, settledJob, convergePackages, kernel, installDeps, facts, newest, verified, forwardVerified, running, verifyExposure, compose, secrets };
+  return { paths, dir, store, expo, cfg, resolve, host, ops, hostDeps, holdLauncher: () => void (launcherHeld = true), api: apiDeps, health, reclaim: reclaimRung, networks, route, reboot, hostMetrics, inTurn, settledJob, convergePackages, kernel, installDeps, facts, newest, verified, forwardVerified, running, verifyExposure, compose, secrets };
 }
 
-export { applyExposure, chooseDefault };
+export { chooseDefault };

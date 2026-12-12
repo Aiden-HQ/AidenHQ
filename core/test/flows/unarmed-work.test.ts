@@ -96,6 +96,45 @@ test("the same item failed through both paths (a run that did not finish, then a
   expect(await heard(f.parent, f.ptask)).toHaveLength(1);
 }, 30_000);
 
+test("a standing task (a self-filed log) whose newest run is done is not unarmed; an ordinary self-filed task still is", async () => {
+  w = await world();
+  const a = await w.agent("a");
+  w.bodies.set(a, async () => ({}));
+  const log = await w.tx((x) => createTask(x, { title: "Red team log", body: "log", assignee: { agent: a }, by: as(a), authority: "owner", standing: true }));
+  const plain = await w.tx((x) => createTask(x, { title: "one-off", body: "do it", assignee: { agent: a }, by: as(a), authority: "owner" }));
+  await w.settled(log);
+  await w.settled(plain);
+  const found = async (task: TaskId) => (await w.q(`select 1 from (${unarmedSql("$1", "$2", false)}) u`, [w.ws, task])).length;
+  expect((await w.q("select created_by->>'standing' as standing from core.tasks where id = $1", [log]))[0]?.standing).toBe("true");
+  expect(await found(log)).toBe(0);
+  expect(await found(plain)).toBe(1);
+  expect(await checkUnarmed(w.core.store, deps(), w.ws, log)).toBe(0);
+  expect(await checkUnarmed(w.core.store, deps(), w.ws, plain)).toBe(1);
+});
+
+test("a routine's schedule standing mark does not exempt its orphaned feed task from the unarmed detector", async () => {
+  w = await world();
+  const a = await w.agent("a");
+  w.bodies.set(a, async () => ({}));
+  const feed = await w.tx((x) => createTask(x, { title: "feed", body: "run", assignee: { agent: a }, by: { kind: "schedule", schedule: "s1", standing: true }, authority: "owner" }));
+  await w.settled(feed);
+  expect((await w.q("select created_by->>'standing' as standing from core.tasks where id = $1", [feed]))[0]?.standing).toBe("true");
+  const found = async (task: TaskId) => (await w.q(`select 1 from (${unarmedSql("$1", "$2", false)}) u`, [w.ws, task])).length;
+  // No subscription row: its routine is gone, so the former feed task is ordinary work with nothing armed.
+  expect(await found(feed)).toBe(1);
+});
+
+test("a standing child (a log) does not hold its parent unarmed; an ordinary open child does", async () => {
+  w = await world();
+  const f = await family();
+  const log = await w.tx((x) => createTask(x, { title: "log", body: "log", assignee: { agent: f.child }, parent: f.ptask, by: as(f.parent), authority: "owner", standing: true }));
+  await w.settled(log);
+  const found = async (task: TaskId) => (await w.q(`select 1 from (${unarmedSql("$1", "$2", false)}) u`, [w.ws, task])).length;
+  expect(await found(f.ptask)).toBe(1);
+  await w.tx((x) => createTask(x, { title: "kid", body: "do it", assignee: { agent: f.child }, parent: f.ptask, by: as(f.parent), authority: "owner", hold: true }));
+  expect(await found(f.ptask)).toBe(0);
+});
+
 test("a report already made under the episode key (a parked failure's) is the report: nothing more is said", async () => {
   w = await world();
   const f = await family();

@@ -350,11 +350,7 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
   const decisionRoutes: AnyRoute[] = [
     on("GET /api/writes", async (ctx) => store.tx(async (tx) => ({ rows: await decisionRows(tx, ctx.ws, { pending: ctx.input.pending === "true", limit: ctx.input.limit }) }))),
     on("GET /api/writes/:id", async (ctx) => {
-      const raw = ctx.params.id ?? "";
-      // An imported write opens by its own id or by the legacy record's id it came from.
-      const id = await store.tx(async (tx) =>
-        uuid(raw) ?? uuid(String((await tx.query("select id from core.writes where workspace_id = $1 and origin->>'legacy' = $2 limit 1", [ctx.ws, raw])).rows[0]?.id)),
-      );
+      const id = uuid(ctx.params.id);
       if (!id) return notFound("write");
       return (await explainWrite(store, ctx.ws, id, { full: ctx.input.full === "true", ...(d.summary ? { summary: d.summary } : {}) })) ?? notFound("write");
     }),

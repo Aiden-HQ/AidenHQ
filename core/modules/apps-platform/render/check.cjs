@@ -1,6 +1,6 @@
-// app_check's look at an app from its own network: the quality checks its health path reports (plain HTTP, no browser), then its
-// pages in the browser. (The identity gate is the kernel's own, from the deployer.) Input { origin, headers, app, health_path,
-// pages: [{ path }] }; answers { quality, pages: PageFacts[], error? }.
+// app_check's look at an app through the gate's pass door: the quality checks its health path reports (plain HTTP, no browser),
+// then its pages in the browser. (The identity gate is the kernel's own, from the deployer.) Input { origin, headers, app,
+// health_path, pages: [{ path }] }; answers { quality, pages: PageFacts[], error? }.
 const results = [];
 const answers = { quality: null, pages: results };
 // The job's own budget, when the kernel gives one (a caller with a deadline), wins over the script's: it answers before the launcher stops it.
@@ -18,9 +18,9 @@ const ask = (url, o, read) => fetch(url, { ...o, redirect: "manual", signal: Abo
   try {
     const r = input();
     if (r.health_path) {
-      // The health path answers without an identity; its `checks` (if any) are the app's quality checks.
+      // The health path answers without an identity (the pass only gets it through the gate); its `checks` (if any) are the app's quality checks.
       // `quality_error`: the checks couldn't be read, which is never "the app has none".
-      const h = await ask(r.origin + r.health_path, { method: "GET" }, true);
+      const h = await ask(r.origin + r.health_path, { method: "GET", headers: r.headers || {} }, true);
       if (!h.status || h.status >= 400) answers.quality_error = h.status ? "the health path answered " + h.status : "the health path didn't answer";
       else if (h.body === null) answers.quality_error = "the health answer is larger than 200 kB";
       else if (h.body === undefined) answers.quality_error = "the health answer was cut short";
@@ -28,6 +28,7 @@ const ask = (url, o, read) => fetch(url, { ...o, redirect: "manual", signal: Abo
       else try { const j = JSON.parse(h.body); answers.quality = j && j.checks !== undefined ? JSON.stringify(j.checks).slice(0, 100000) : null; } catch { answers.quality_error = "the health answer isn't JSON"; }
     }
     if (!r.pages || !r.pages.length) return out(answers);
+    await reach(r.origin);
     await ab("open"); // the launch, on about:blank
     await within(ab("set", "viewport", "1280", "900"), 3000, null); // desktop, as app_view's default (the front page's screenshot)
     const dt = await devtools();

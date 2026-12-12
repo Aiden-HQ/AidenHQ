@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { refuse, WorkspaceId, type AttemptRef, type Refusal, FAILED, OPEN_TASK } from "../kinds/index.ts";
+import { refuse, WorkspaceId, type AttemptRef, type Refusal, FAILED, OPEN_TASK, STANDING } from "../kinds/index.ts";
 import { afterCommit, type Store, type Tx, lockSpendKey } from "../store/index.ts";
 import { held, holds, runOf } from "./held.ts";
 import { parseTotals, type MeterLimits, type SpendMeter, type Totals } from "./meter.ts";
@@ -74,9 +74,8 @@ async function inZone(tx: Tx, l: MeterLimits): Promise<void> {
 }
 
 /**
- * The install's spend this day and month as `COUNTED` counts it, with what is spent alone (settled, and what the legacy
- * install spent: E8-4; a task's own imported rows are already inside its day's total, so only the whole-life task cap reads
- * them). Settled rows come from `spend_at` alone; only open reservations join their attempt. The meter's reconcile.
+ * The install's spend this day and month as `COUNTED` counts it, with what is spent alone (settled, and the day totals of
+ * `core.spend_days`). Settled rows come from `spend_at` alone; only open reservations join their attempt. The meter's reconcile.
  */
 export async function readTotals(tx: Tx, l: MeterLimits): Promise<Totals> {
   await inZone(tx, l);
@@ -87,7 +86,7 @@ export async function readTotals(tx: Tx, l: MeterLimits): Promise<Totals> {
              where s.status <> 'reserved' and s.at >= date_trunc('month', now())
            union all select s.at, ${COUNTED}, false from core.spend s left join core.attempts a on a.workspace_id = s.workspace_id and a.id = s.attempt_id
              where s.status = 'reserved' and s.at >= date_trunc('month', now())
-           union all select i.day::timestamptz, i.usd, true from core.spend_imported i where i.task_id is null and i.day >= date_trunc('month', now())) x`,
+           union all select i.day::timestamptz, i.usd, true from core.spend_days i where i.day >= date_trunc('month', now())) x`,
   );
   return parseTotals(rows[0]);
 }
@@ -165,14 +164,12 @@ async function reserve(store: Store, ref: AttemptRef, name: string, key: string,
   return out;
 }
 
-// SQL: a standing task (alias `t`): an agent's chat, or one a subscription feeds. Its cap counts per owner-day, not over its life.
-const STANDING = `(t.chat_agent is not null or exists (select 1 from core.subscriptions b where b.workspace_id = t.workspace_id and b.task_id = t.id))`;
+// SQL: a standing task (alias `t`): an agent's chat, one its agent marked standing, or one a subscription feeds. Its cap counts per owner-day, not over its life.
 // What a task has spent toward its cap: its settled spend and running calls since `since` (a standing task's day; null for its
-// whole life), and for a whole-life cap what retention pruned and what the legacy install spent on it. `$1` is the workspace.
+// whole life), and for a whole-life cap what retention pruned. `$1` is the workspace.
 const taskSpent = (task: string, since: string) => `((select coalesce(sum(${COUNTED}), 0) from core.spend s join core.attempts a on a.workspace_id = s.workspace_id and a.id = s.attempt_id
      where s.workspace_id = $1 and a.task_id = ${task} and (${since} is null or s.at >= ${since}))
-  + case when ${since} is null then coalesce((select usd from core.task_spend_pruned where workspace_id = $1 and task_id = ${task}), 0)
-      + coalesce((select sum(usd) from core.spend_imported where workspace_id = $1 and task_id = ${task}), 0) else 0 end)`;
+  + case when ${since} is null then coalesce((select usd from core.task_spend_pruned where workspace_id = $1 and task_id = ${task}), 0) else 0 end)`;
 
 // Phase 2's per-task cap: the refusal when `usd` more would pass it, else undefined.
 async function taskOver(tx: Tx, ws: WorkspaceId, task: string, usd: number, limits: Limits, since?: Date): Promise<Refusal | undefined> {
@@ -198,7 +195,7 @@ export async function taskSpentUsd(tx: Tx, ws: WorkspaceId, task: string): Promi
 /**
  * The open tasks that have spent the most toward their cap, counted as `taskSpent` counts it (a standing task, an agent's
  * chat or a task a subscription feeds, from the start of the owner's day at `now`; any other for its whole life with its
- * pruned and imported spend), aggregated over the ledger in one pass before ranking.
+ * pruned spend), aggregated over the ledger in one pass before ranking.
  */
 export async function openTaskSpend(tx: Tx, ws: WorkspaceId, o: { now: Date; timezone: string; limit: number }): Promise<{ task: string; spent: number }[]> {
   // Three narrow aggregates instead of one `COUNTED` over every row: settled spend reads two columns, and only the few
@@ -207,7 +204,7 @@ export async function openTaskSpend(tx: Tx, ws: WorkspaceId, o: { now: Date; tim
   const { rows } = await tx.query(
     `with d as (select date_trunc('day', $3::timestamptz at time zone $4) at time zone $4 as start),
      o as (
-       select t.id, case when ${STANDING}
+       select t.id, case when ${STANDING("t")}
          then d.start end as since
        from core.tasks t cross join d
        where t.workspace_id = $1 and ${OPEN_TASK("t")}),
@@ -219,10 +216,9 @@ export async function openTaskSpend(tx: Tx, ws: WorkspaceId, o: { now: Date; tim
        select a.task_id, sum(${COUNTED}) as usd
        from core.spend s join core.attempts a on a.workspace_id = s.workspace_id and a.id = s.attempt_id join o on o.id = a.task_id
        where s.workspace_id = $1 and s.status = 'reserved' and s.at >= coalesce(o.since, '-infinity'::timestamptz) group by a.task_id),
-     imported as (select i.task_id, sum(i.usd) as usd from core.spend_imported i where i.workspace_id = $1 and i.task_id is not null group by i.task_id),
      before as (
-       select o.id, coalesce(p.usd, 0) + coalesce(i.usd, 0) as usd
-       from o left join core.task_spend_pruned p on p.workspace_id = $1 and p.task_id = o.id left join imported i on i.task_id = o.id where o.since is null)
+       select o.id, coalesce(p.usd, 0) as usd
+       from o left join core.task_spend_pruned p on p.workspace_id = $1 and p.task_id = o.id where o.since is null)
      select o.id as task, (coalesce(st.usd, 0) + coalesce(r.usd, 0) + coalesce(before.usd, 0))::float8 as spent
      from o left join settled st on st.task_id = o.id left join running r on r.task_id = o.id left join before on before.id = o.id
      where coalesce(st.usd, 0) + coalesce(r.usd, 0) + coalesce(before.usd, 0) > 0 order by spent desc, o.id limit $2`,
@@ -616,7 +612,7 @@ export async function cappedTasks(tx: Tx, ws: WorkspaceId, o: { now: Date; timez
   const { rows } = await tx.query(
     // Room for what the refused call said it needs (its refusal names it) and for at least a step: a launch asks a cent and is sized to what is left.
     `with o as (
-       select t.id, p.agent_id, l.why, case when ${STANDING}
+       select t.id, p.agent_id, l.why, case when ${STANDING("t")}
          then date_trunc('day', $2::timestamptz at time zone $3) at time zone $3 end as since
        from core.tasks t join core.pending p on p.workspace_id = t.workspace_id and p.task_id = t.id
        join lateral (select a.state, a.why from core.attempts a where a.workspace_id = t.workspace_id and a.task_id = t.id order by a.started_at desc limit 1) l

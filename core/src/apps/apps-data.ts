@@ -1,8 +1,8 @@
 import { z } from "zod";
 import { randomBytes } from "node:crypto";
-import { APP_BODY_CAP, AppRequestRefused, type AppPort, type AppResponse } from "../../launcher/protocol.ts";
+import { APP_BODY_CAP, APP_REQUEST_MAX, type AppRequest, AppRequestRefused, type AppPort, AppResponse } from "../../launcher/protocol.ts";
 import type { AttemptRef, WorkspaceId } from "../kinds/index.ts";
-import { agentSigner, accessView, HostRefused, knownRoles, setRole, type LiveCall, type LoadedModule, type ModuleHost, type Vault } from "../modhost/index.ts";
+import { accessView, GATE_HEADER, HostRefused, knownRoles, setRole, type LiveCall, type LoadedModule, type ModuleHost, type Vault } from "../modhost/index.ts";
 import type { warehouseReader } from "../sources/index.ts";
 import { lockAppRole, type Store } from "../store/index.ts";
 import { agentProbes, authorize, checkRead, METHODS } from "./app-api.ts";
@@ -19,6 +19,8 @@ export type AppsData = {
   store: Store;
   vault: Vault;
   port: AppPort;
+  // The gate's pass door: the one way the kernel's own requests reach an app.
+  door: AppDoor;
   reader: ReturnType<typeof warehouseReader>;
   /** Writes and removes a bounded export file in the calling attempt's own workspace; absent when no launcher runs. */
   workspace?: WorkspaceFiles;
@@ -27,6 +29,28 @@ export type AppsData = {
   /** How long one call waits for a run before it answers with the run's handle (tests shorten it). */
   runWaitMs?: number;
 };
+
+/** Who the kernel's request is for at the app: an agent, its role, and the methods (and for one API call, the path) it may use. */
+type As = { agent: string; role: "admin" | "member"; methods: string[]; path?: string };
+/**
+ * One request to one app, as one agent, through the gate's pass door (`POST /v1/request`): the gate signs the agent's token and
+ * sends the request to `address`, and answers with the launcher's request envelope, the token scrubbed from it. Refused before
+ * sending (AppRequestRefused: the app never saw it), or any other failure (the outcome is unknown).
+ */
+export type AppDoor = (app: string, address: string, as: As, request: AppRequest, o: { timeoutMs: number }) => Promise<AppResponse>;
+export function gateDoor(o: { url: string; secret(): string }): AppDoor {
+  const base = o.url.replace(/\/$/, "");
+  return async (app, address, as, request, { timeoutMs }) => {
+    if (timeoutMs <= 0) throw new AppRequestRefused("the call's time ran out before it was sent");
+    const body = JSON.stringify({ app, address, as, request, timeoutMs: Math.min(Math.ceil(timeoutMs), 10 * 60_000) });
+    if (Buffer.byteLength(body) > APP_REQUEST_MAX) throw new AppRequestRefused(`the request is over ${APP_REQUEST_MAX} bytes`);
+    // The gate's own deadline is the call's; this one only outlasts it, so the gate's answer (with what it knows) comes first.
+    const r = await fetch(`${base}/v1/request`, { method: "POST", body, headers: { [GATE_HEADER]: o.secret(), "content-type": "application/json" }, signal: AbortSignal.timeout(timeoutMs + 5_000) });
+    if ([400, 404, 409, 413].includes(r.status)) throw new AppRequestRefused(`the gate didn't send it (${r.status}): ${(await r.text()).slice(0, 500)}`);
+    if (!r.ok) throw new Error(`the gate's request to ${app} failed (${r.status}): ${(await r.text()).slice(0, 500)}`);
+    return AppResponse.parse(await r.json());
+  };
+}
 
 /** The one channel from a module into an attempt's workspace: a name the kernel made and bytes the kernel bounded. */
 export type WorkspaceFiles = {
@@ -104,40 +128,38 @@ export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
 
   // `tried`: the module's deploy history holds a deploy of the app (what its first-deploy answer must tell apart).
   const Deliver = z.strictObject({ tried: z.boolean().optional(), name: NAME, method: z.enum(METHODS), path: z.string().max(2000), body: z.unknown().optional(), role: z.enum(["admin", "member"]).optional() });
-  // One request to the app as `agent`, signed for exactly that method and path; `hide` takes the token out of what came back.
+  // One request to the app as `agent`, its token (the gate's) for exactly that method and path and scrubbed from the answer.
   async function send(app: Awaited<ReturnType<typeof appOf>>, agent: string, req: { method: (typeof METHODS)[number]; path: string; body?: unknown; deadline: number }, role: "admin" | "member") {
     if (app.gen === null) throw new HostRefused(`app ${app.name} ${app.pending}`);
     if (!app.address) throw new HostRefused(`app ${app.name} isn't running: deploy or restart it first`);
-    const request = d.port.request;
-    if (!request) throw new HostRefused("this install's deploy port cannot reach an app's API");
     const base = "http://app.invalid";
     const url = new URL(base + req.path);
     if (url.origin !== base || url.pathname !== req.path.split("?")[0]) throw new HostRefused(`bad path ${req.path}`);
-    const token = agentSigner(d.vault)(app.name, agent, { role, methods: [req.method], path: url.pathname });
-    const hide = (s: string) => s.replaceAll(token, "***");
-    const headers: Record<string, string> = { "x-aidenhq-identity": token, accept: "application/json" };
+    const headers: Record<string, string> = { accept: "application/json" };
     const body = req.body === undefined ? undefined : typeof req.body === "string" ? req.body : JSON.stringify(req.body);
     if (body !== undefined) headers["content-type"] = "application/json";
     let res: AppResponse;
     try {
-      res = await request(app.name, app.gen, { method: req.method, path: `${url.pathname}${url.search}`, headers, ...(body !== undefined ? { body } : {}) }, { timeoutMs: req.deadline - Date.now() });
+      // The address the kernel routes now (or, for a probe of a candidate, the one the launcher named a moment ago): the gate
+      // sends to it as given, as it does a visitor's request.
+      res = await d.door(app.name, app.address, { agent, role, methods: [req.method], path: url.pathname }, { method: req.method, path: `${url.pathname}${url.search}`, headers, ...(body !== undefined ? { body } : {}) }, { timeoutMs: req.deadline - Date.now() });
     } catch (e) {
-      if (e instanceof AppRequestRefused) throw new HostRefused(hide(`${app.name} API call not sent: ${e.message}`));
+      if (e instanceof AppRequestRefused) throw new HostRefused(`${app.name} API call not sent: ${e.message}`);
       // Not a refusal: the request may have reached the app, so its outcome is unknown.
-      throw new Error(hide(`${app.name} API call failed: ${errText(e)}`));
+      throw new Error(`${app.name} API call failed: ${errText(e)}`);
     }
-    return { res, hide };
+    return { res };
   }
   async function deliver(app: Awaited<ReturnType<typeof appOf>>, agent: string, req: { method: (typeof METHODS)[number]; path: string; body?: unknown; deadline: number }, role: "admin" | "member") {
-    const { res, hide } = await send(app, agent, req, role);
+    const { res } = await send(app, agent, req, role);
     const out: Record<string, string | string[]> = Object.create(null);
     for (const [k, v] of Object.entries(res.headers)) {
       const key = k.toLowerCase();
       if (SESSION_HEADERS.has(key)) continue;
-      const values = (Array.isArray(v) ? v : [v]).map((x) => hide(String(x))).filter((x) => x.length <= HEADER_CAP);
+      const values = (Array.isArray(v) ? v : [v]).map(String).filter((x) => x.length <= HEADER_CAP);
       if (values.length) out[key] = values.length === 1 ? (values[0] ?? "") : values;
     }
-    const text = hide(res.body).slice(0, APP_BODY_CAP);
+    const text = res.body.slice(0, APP_BODY_CAP);
     let parsed: unknown = text;
     try {
       parsed = JSON.parse(text);

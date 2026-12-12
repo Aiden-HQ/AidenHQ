@@ -67,6 +67,7 @@ export const MergeState = z.looseObject({
           headRefName: z.string().optional(),
           headRefOid: z.string(),
           baseRefName: z.string(),
+          baseRefOid: z.string().optional(),
           isInMergeQueue: z.boolean().optional(),
           mergeStateStatus: z.string().nullish(),
           // The PR's node id: what GitHub's enqueue names.
@@ -261,7 +262,7 @@ export function checksOf(pr: Pr, required?: readonly string[]): NamedCheck[] {
  *  approval check apart, `red` when one failed (`failing`, by name), `pending` while one runs or a required one has not reported,
  *  else `green`; `complete` is false when the rollup was cut. The approval check approval-carry posts is judged on its own: its
  *  newest run passed, failed or is pending, or it is `absent` (approval-carry is off here). */
-type CheckSummary = { state: "red" | "pending" | "green"; failing: string[]; complete: boolean };
+type CheckSummary = { state: "red" | "pending" | "green"; failing: string[]; complete: boolean; missing: string[]; running: boolean };
 export function checkSummary(pr: Pr, required?: readonly string[]): { check_summary: CheckSummary; approval_check: "pass" | "fail" | "pending" | "absent" } {
   const rollup = rollupOf(pr);
   const all = contextChecks(rollup).filter((c) => !(c.name === REVIEW_STATUS && c.kind === "status") && c.name !== APPROVAL_OBSERVE);
@@ -272,8 +273,10 @@ export function checkSummary(pr: Pr, required?: readonly string[]): { check_summ
   const missing = missingOf(rollup, required);
   const pending = missing.some((n) => n !== APPROVAL_CHECK) || ci.some((c) => c.pending);
   const approval = latestChecks(judgedRuns(all.filter((c) => c.name === APPROVAL_CHECK)));
+  // `missing`: required names with no run on the head. `running`: any check still going, gating or not (a non-gating job may post a required aggregate).
+  const running = latestChecks(judgedRuns(all.filter((c) => c.name !== APPROVAL_CHECK))).some((c) => c.pending);
   return {
-    check_summary: { state: failing.length ? "red" : pending ? "pending" : "green", failing, complete: rollup?.contexts.pageInfo?.hasNextPage !== true },
+    check_summary: { state: failing.length ? "red" : pending ? "pending" : "green", failing, complete: rollup?.contexts.pageInfo?.hasNextPage !== true, missing: missing.filter((n) => n !== APPROVAL_CHECK), running },
     // A required approval check not posted yet is approval-carry's still to judge, never CI's.
     approval_check: missing.includes(APPROVAL_CHECK) ? "pending" : !approval.length ? "absent" : approval.some(red) ? "fail" : approval.some((c) => c.pending) ? "pending" : "pass",
   };

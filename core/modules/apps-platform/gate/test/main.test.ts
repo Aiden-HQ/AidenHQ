@@ -17,9 +17,9 @@ afterEach(() => {
 async function startGate(kernelUrl: string) {
   dir = mkdtempSync(join(tmpdir(), "gate-main-"));
   writeFileSync(join(dir, "secret"), "gate-secret\n");
-  writeFileSync(join(dir, "key"), generateKeyPairSync("ed25519").privateKey.export({ format: "pem", type: "pkcs8" }).toString());
+  for (const f of ["key", "apps-key"]) writeFileSync(join(dir, f), generateKeyPairSync("ed25519").privateKey.export({ format: "pem", type: "pkcs8" }).toString());
   const child = Bun.spawn([process.execPath, "--preload", join(import.meta.dir, "fixtures/any-port.ts"), join(import.meta.dir, "../src/main.ts")], {
-    env: { ...process.env, GATE_KERNEL_URL: kernelUrl, GATE_POOL: "127.0.0.0/16", GATE_SECRET_FILE: join(dir, "secret"), GATE_KEY_FILE: join(dir, "key") },
+    env: { ...process.env, GATE_KERNEL_URL: kernelUrl, GATE_POOL: "127.0.0.0/16", GATE_SECRET_FILE: join(dir, "secret"), GATE_KEY_FILE: join(dir, "key"), GATE_APPS_KEY_FILE: join(dir, "apps-key") },
     stdout: "pipe",
     stderr: "inherit",
   });

@@ -5,11 +5,10 @@ import { existsSync } from "node:fs";
 import { dirname } from "node:path";
 import { clip } from "@aidenhq/core-sdk";
 import { append, fileDeploySettled, fileHostReboot, recordNotice } from "../events/index.ts";
-import type { WorkspaceId } from "../kinds/index.ts";
+import { compareCore, type WorkspaceId } from "../kinds/index.ts";
 import { loadPrompts, PROMPTS_DIR } from "../loop/index.ts";
 import { keyedTurn, type Models } from "../models/index.ts";
 import { TASK_USD, type KeyedBilling } from "../policy/index.ts";
-import { compareCore, NIGHT_WINDOW } from "../updater/index.ts";
 import { raiseIncident, resolveIncident, type IncidentPort } from "../work/index.ts";
 import type { Settings, SettingsView } from "../settings/index.ts";
 import { lockSigninPage, type Store } from "../store/index.ts";
@@ -124,7 +123,6 @@ function loopDeps(d: Deps) {
       ws: d.ws,
       // A report link to file needs no answer now: an info notice, never a page.
       owner: ownerNotice(d.store, d.ws, "info"),
-      decl: (key) => d.settings?.catalog(d.ws).decl(key)?.module,
       declErrors: () => d.settings?.catalogErrors(d.ws) ?? [],
       // Upgrade problems go to the product's own repository, the one the release came from (owner, 2026-12-09).
       repo: () => PRODUCT_REPO,
@@ -132,9 +130,7 @@ function loopDeps(d: Deps) {
     }),
     modules: { check: (next?: NextRelease) => checkNextRelease({ ws: d.ws, run: d.incidents, added: d.added?.() ?? [], ...(next ? { next } : {}) }) },
     refusals: updateRefusals(d.store, d.ws),
-    autoUpdate: () => d.view.get(d.ws, "auto_update") !== false && d.view.get(d.ws, "auto_update") !== "off",
     platform: () => d.view.get(d.ws, "exposure") === "gateway",
-    timezone: () => String(d.view.get(d.ws, "timezone") ?? "UTC"),
     now: d.now ?? (() => new Date()),
   };
 }
@@ -154,7 +150,8 @@ type OwnerUpdateStatus = {
   error: string | null;
   auto: boolean;
   timezone: string;
-  window: { from: number; to: number };
+  /** The update night's hours, as the updater judges them (null from an updater older than the kernel). */
+  window: { from: number; to: number } | null;
   last: { release: string; outcome: "installed" | "failed"; at: string | null; why: string | null } | null;
 };
 
@@ -179,8 +176,8 @@ export function ownerUpdates(d: Deps): { updateNow(): Promise<string>; retryRefu
         settled: s.phase === "good" || s.phase === "none" || failed,
         error: s.last_run.error ?? null,
         auto,
-        timezone: String(d.view.get(d.ws, "timezone") ?? "UTC"),
-        window: NIGHT_WINDOW,
+        timezone: s.night?.timezone ?? String(d.view.get(d.ws, "timezone") ?? "UTC"),
+        window: s.night?.window ?? null,
         last,
       };
     },

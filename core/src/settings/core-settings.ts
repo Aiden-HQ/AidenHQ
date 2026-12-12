@@ -143,7 +143,7 @@ export const CORE_SETTINGS: Record<string, SettingDecl> = {
   },
   test_user: {
     title: "Test user",
-    doc: "The one non-owner identity app_page_canary signs in as, and the shared apps it may open, as { email, apps } (email: an address no account has, e.g. canary@aidenhq.test; apps: shared apps by name). Only an agent granted app_page_canary, on its own open task, signs it in, for 15 minutes, at one of these apps, through the gate's test door alone: it is a member of that app, never an admin, never on the Board. Unset: the canary is off.",
+    doc: "The one non-owner identity app_page_canary signs in as, and the shared apps it may open, as { email, apps } (email: an address no account has, e.g. canary@aidenhq.test; apps: shared apps by name). Only an agent granted app_page_canary, on its own open task, signs it in, for 15 minutes, at one of these apps, through the gate's pass door alone: it is a member of that app, never an admin, never on the Board. Unset: the canary is off.",
     type: "object",
     writers: ["owner"],
   },

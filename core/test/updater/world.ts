@@ -1,6 +1,6 @@
 // Fakes for the updater tests: release manifests, a distro that serves them, a recording Host and an in-memory Fs.
 import { createHash } from "node:crypto";
-import { Refused, type CoreManifest, type Fs, type Host, type ReleaseSource, type UpdaterState } from "../../src/updater/index.ts";
+import { Refused, type CoreManifest, type Fs, type Host, type ReleaseSource, type ServerSteps, type Stopped, type UpdaterState } from "../../src/updater/index.ts";
 
 export const h = (c: string, n = 64) => c.repeat(n);
 const RUNNING_KERNEL = h("1", 40);
@@ -63,16 +63,16 @@ export class Killed extends Error {}
 
 /** `dbDown`: how many more `dbReady` asks Postgres refuses; `appsFailed`: what `resumeApps` reports did not start. */
 /** `busyReads`: what each `busy` read answers, in turn (the last one repeats; empty: 0). */
-type FakeHost = Host & { calls: string[]; fail: Partial<Record<string, string>>; installed: number; digest: string; modules: boolean; route: { ok: true } | { ok: false; hop: string }; dbDown: number; appsFailed: string[]; busyReads: (number | undefined)[] };
+type FakeHost = Host & ServerSteps & { server: ServerSteps; calls: string[]; fail: Partial<Record<string, string>>; installed: number; digest: string; modules: boolean; route: { ok: true } | { ok: false; hop: string }; dbDown: number; appsFailed: string[]; busyReads: (number | undefined)[]; unmoved: string | null; stops?: Stopped[] };
 
 /** A Host whose every method succeeds and logs its name (and the release for up/open), unless `fail[name]` holds a reason. */
 export function fakeHost(log: string[], o: { installed?: number; digest?: string } = {}): FakeHost {
-  const host: FakeHost = {
-    calls: log, fail: {}, modules: false, dbDown: 0, appsFailed: [], busyReads: [], installed: o.installed ?? 17, digest: o.digest ?? manifest().updater[process.arch === "arm64" ? "linux-arm64" : "linux-amd64"], route: { ok: true },
+  const host: Omit<FakeHost, "server"> = {
+    calls: log, fail: {}, unmoved: null, modules: false, dbDown: 0, appsFailed: [], busyReads: [], installed: o.installed ?? 17, digest: o.digest ?? manifest().updater[process.arch === "arm64" ? "linux-arm64" : "linux-amd64"], route: { ok: true },
     pull: async () => rec("pull"),
     drain: async () => rec("drain"),
     busy: async () => (rec("busy"), host.busyReads.length > 1 ? host.busyReads.shift() : host.busyReads.length ? host.busyReads[0] : 0),
-    stop: async () => rec("stop"),
+    stop: async () => (rec("stop"), host.stops),
     dump: async () => rec("dump"),
     restoreDump: async () => rec("restoreDump"),
     migrate: async () => rec("migrate"),
@@ -83,7 +83,7 @@ export function fakeHost(log: string[], o: { installed?: number; digest?: string
     open: async (r) => rec("open", r),
     ready: async () => rec("ready"),
     verifyRoute: async () => (rec("verifyRoute"), host.route),
-    quiesce: async (o) => rec(o?.all ? "quiesce all" : "quiesce"),
+    quiesce: async (o) => (rec(o?.all ? "quiesce all" : "quiesce"), host.stops),
     resumeApps: async () => (rec("resumeApps"), host.appsFailed),
     // Not recorded unless it says no: every database step asks, and the order of the steps is what the tests read.
     dbReady: async () => (host.dbDown > 0 ? (host.dbDown--, rec("dbDown"), false) : true),
@@ -93,12 +93,11 @@ export function fakeHost(log: string[], o: { installed?: number; digest?: string
     dbBytes: async () => (rec("dbBytes"), 1e9),
     missingImageBytes: async () => (rec("missingImageBytes"), 2e9),
     prune: async () => rec("prune"),
-    capBuildCache: async () => rec("capBuildCache"),
     moduleMigrationsChanged: async () => (rec("moduleMigrationsChanged"), host.modules),
     tidySecrets: async () => (rec("tidySecrets"), null),
+    secretsUnmoved: () => host.unmoved,
     selfDigest: async () => (rec("selfDigest"), host.digest),
     packages: async () => rec("packages"),
-    packagesPending: () => false,
     selfReplace: async () => rec("selfReplace"),
   };
   function rec(name: string, arg?: string) {
@@ -106,7 +105,7 @@ export function fakeHost(log: string[], o: { installed?: number; digest?: string
     const why = host.fail[name];
     if (why) throw new Error(why);
   }
-  return host;
+  return Object.assign(host, { server: host });
 }
 
 export const PREVIOUS = manifest({ release: "core-2026.12.13", kernel: RUNNING_KERNEL, schema: 17 });

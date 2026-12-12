@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { HEADER, Paths, dockerHost, freeTailscalePort, renderCaddy, renderCompose, syncFirewall, trustedOf, type Exec, type Exposure, type ExposureOps, type Gateway } from "../../src/updater/index.ts";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { h, manifest } from "./world.ts";
@@ -50,7 +50,7 @@ test("Caddy publishes 8444 where the site is, joins monitoring's network, and Gr
 test("the public firewall opens 8444 only while monitoring is on", async () => {
   const calls: string[] = [];
   const run: Exec = async (argv) => (calls.push(argv.join(" ")), argv[0] === "ufw" ? { code: 0, out: "Status: active\n", err: "" } : { code: 0, out: "", err: "" });
-  const ops = (enabled: string[]): ExposureOps => ({ paths: { ...Paths, opt: mkdtempSync(join(tmpdir(), "ahq-tw-")) }, run, compose: [], rerender: async () => {}, door: () => false, enabled: () => enabled });
+  const ops = (enabled: string[]): ExposureOps => ({ paths: { ...Paths, opt: mkdtempSync(join(tmpdir(), "ahq-tw-")) }, run, door: () => false, enabled: () => enabled });
   await syncFirewall(ops(["monitoring"]), modes.public!);
   expect(calls).toContain("ufw allow 8444/tcp");
   calls.length = 0;
@@ -120,7 +120,18 @@ test("the host removes the old serve rule before Caddy binds 8444, never fails o
 test("the firewall follows what the render published, not what is enabled", async () => {
   const calls: string[] = [];
   const run: Exec = async (argv) => (calls.push(argv.join(" ")), argv[0] === "ufw" ? { code: 0, out: "Status: active\n", err: "" } : { code: 0, out: "", err: "" });
-  const ops: ExposureOps = { paths: { ...Paths, opt: mkdtempSync(join(tmpdir(), "ahq-tw-")) }, run, compose: [], rerender: async () => {}, door: () => false, enabled: () => ["monitoring"], published: () => [] };
+  const ops: ExposureOps = { paths: { ...Paths, opt: mkdtempSync(join(tmpdir(), "ahq-tw-")) }, run, door: () => false, enabled: () => ["monitoring"], published: () => [] };
   await syncFirewall(ops, modes.public!);
   expect(calls).not.toContain("ufw allow 8444/tcp");
+});
+
+test("a render replaces an unreadable manifest.json and keeps manifest.prev.json for a real release only", async () => {
+  const t = tailnetHost("{}");
+  writeFileSync(join(t.dir, "manifest.json"), "{ not json");
+  await t.h.render(withMonitoring);
+  expect(JSON.parse(readFileSync(join(t.dir, "manifest.json"), "utf8")).release).toBe(withMonitoring.release);
+  expect(existsSync(join(t.dir, "manifest.prev.json"))).toBe(false);
+  const next = { ...withMonitoring, release: "core-2099.1.2" };
+  await t.h.render(next);
+  expect(JSON.parse(readFileSync(join(t.dir, "manifest.prev.json"), "utf8")).release).toBe(withMonitoring.release);
 });

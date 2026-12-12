@@ -1,7 +1,9 @@
 // The updater's pure decisions: the release manifest and state-file shapes, the upgrade reducer, resume, the release choice,
 // the dump rule, preflight and the night window. The shell (run.ts) records the state, calls the Host and feeds results back.
 import { z } from "zod";
-import { isMap, reserveBytes } from "../kinds/index.ts";
+import { compareCore, reserveBytes } from "../kinds/index.ts";
+
+export { compareCore };
 
 // The new-core release line's names and manifest rules, as aidenhq-distro's .github/core/names.ts and manifest.ts define them.
 export const CORE_NAME = /^core-\d{4}\.\d{1,2}\.\d{1,2}(\.\d+)?$/;
@@ -23,16 +25,6 @@ const REQUIRED_PINS = ["postgres", "caddy"];
 /** The manifest format this updater reads. A higher one is read by a newer updater: self-update first. */
 export const FORMAT = 1;
 
-/** Order of two core names, part by part as numbers (core-2026.12.20 < core-2026.12.20.1 < core-2026.12.21). */
-export function compareCore(a: string, b: string): number {
-  const [x, y] = [a, b].map((s) => s.replace(/^core-/, "").split(".").map(Number));
-  for (let i = 0; i < 4; i++) {
-    const d = (x?.[i] ?? 0) - (y?.[i] ?? 0);
-    if (d) return Math.sign(d);
-  }
-  return 0;
-}
-
 /** The updater binary per architecture; every format keeps this field's shape, so an old updater can always self-update. */
 export const UpdaterDigests = z.strictObject({ "linux-amd64": z.string().regex(DIGEST), "linux-arm64": z.string().regex(DIGEST) });
 
@@ -47,8 +39,6 @@ export const CoreManifest = z
     /** How many migrations the release packages (applied out of number order, so a count rather than the highest id). */
     schema: z.number().int().nonnegative(),
     min_from: z.string().regex(CORE_NAME).nullable(),
-    /** The legacy product sha this release's importer reads (release-core's `legacy_sha`): only such a release carries a legacy install's cutover. */
-    legacy: z.string().regex(SHA40, "legacy is not a full 40-hex product sha").optional(),
     upgrade: z.enum(["auto", "manual"]),
     notes: z.array(z.string()),
     /** The module API the release's kernel provides (its `MODULE_API`): the kernel checks the install's own modules against it before the update. */
@@ -110,6 +100,12 @@ const Run = z.object({
   phases: z.record(z.string(), z.string()).optional(),
   /** The hop the route check after `good` failed on (the exposure is left as configured); null once it verified. */
   routeHop: z.string().nullable().optional(),
+  /** What a person saw, read from outside while the run went on (ISO, each absent until seen): the board's last answer from the
+   * running release (`board_last`) and the first from this one (`board_back`), the first agent attempt the new kernel started or woke (`work`), and
+   * when the apps the update stopped all answered again (`apps`). */
+  marks: z.object({ board_last: z.string(), board_back: z.string(), work: z.string(), apps: z.string() }).partial().optional(),
+  /** Each container the stop ended: its seconds from the stop's start to its exit, and its exit code (137: killed at the grace). */
+  stops: z.array(z.object({ name: z.string(), s: z.number(), code: z.number() })).optional(),
 });
 export const UpdaterState = z.discriminatedUnion("phase", [
   Run.extend({ phase: InFlight }),
@@ -150,7 +146,7 @@ export function restoreRefusal(running: string | null, from: CoreManifest, folde
 /** How many nights a release refused only at the image pull is tried again before it waits for Update now. */
 export const NIGHT_RETRIES = 3;
 /** A retry waits this long after the failure it follows: past the same night's 05:00 close, so it lands in a later night. */
-export const RETRY_BACKOFF_MS = 18 * 3_600_000;
+const RETRY_BACKOFF_MS = 18 * 3_600_000;
 
 /** Whether this state is the night's own filing: an older state without the field is the night's only if the kernel started it. */
 export const nightFiling = (s: Pick<UpdaterState, "origin" | "nightly">): boolean => s.nightly ?? s.origin === "kernel";
@@ -167,8 +163,52 @@ export type Retry = Retries[string];
 /** Whether `r`'s backoff has passed: the night may try it again from `after` on. */
 export const retryDue = (r: Pick<Retry, "after">, now: Date): boolean => now.getTime() >= Date.parse(r.after);
 
-const FORWARD = { verified: "preflight", preflight: "pulled", pulled: "stopped", dumped: "migrated", migrated: "started", started: "prepared", prepared: "reopening", reopening: "good", rollback: "restored", restored: "failed", reverting: "failed" } as const;
-const ON_FAIL = { verified: "failed", preflight: "failed", pulled: "failed", stopped: "reverting", dumped: "reverting", migrated: "reverting", started: "rollback", prepared: "rollback", reopening: "failed_forward", rollback: "failed_hard", restored: "failed_hard", reverting: "failed_hard" } as const;
+/** The retry records after a pull-only failure of `release` at `at` (both stores write this): its backoff moves on; `counted` (the
+ * night's own retry, or the first failure) adds one attempt up to the cap, else the attempt is not counted and a release with no
+ * record gets none. Null when nothing changes: the same settled failure told again (a restart's resume) is not another attempt. */
+export function retryAfter(all: Retries, release: string, at: Date, counted: boolean): Retries | null {
+  const seen = all[release];
+  if (seen?.at === at.toISOString()) return null;
+  if (!counted && !seen) return null;
+  // No record yet is the initial failed pull: 0 retries used, not one.
+  const attempts = counted ? Math.min((seen?.attempts ?? -1) + 1, NIGHT_RETRIES) : (seen?.attempts ?? 0);
+  return { ...all, [release]: { attempts, at: at.toISOString(), after: new Date(at.getTime() + RETRY_BACKOFF_MS).toISOString() } };
+}
+
+const MIN = 60_000;
+type Running = z.infer<typeof InFlight>;
+type Row = {
+  /** The phase after this one's step succeeds (`next` decides `pulled` and `stopped` from the run, and a finished revert fails). */
+  next: Running | "good" | "failed";
+  /** The phase after its step fails (a force run's start never rolls back: `next`). Absent: it never fails (`draining`, `good`). */
+  onFail?: "rollback" | "reverting" | z.infer<typeof Failure>;
+  /** Its step reads or writes the database: a failure while Postgres does not answer is not the step's failure. */
+  needsDb: boolean;
+  /** The old release no longer serves and the new one not yet: the health loop's down alerts wait. */
+  dark: boolean;
+  /** Past this the phase is stuck, not slow (overdue.ts): an upper bound from the step's own timeouts. */
+  deadlineMs?: number;
+};
+/** Every phase a run records, in one table. `good` reopened and settles: its own rules are in `next`. */
+const PHASES: Record<Running | "good", Row> = {
+  verified: { next: "preflight", onFail: "failed", needsDb: false, dark: false, deadlineMs: 10 * MIN },
+  preflight: { next: "pulled", onFail: "failed", needsDb: true, dark: false, deadlineMs: 10 * MIN },
+  pulled: { next: "draining", onFail: "failed", needsDb: false, dark: false, deadlineMs: 45 * MIN },
+  // Its own deadline is DRAIN_MS from its first start (run.ts `drainKernel`), kept across a restart.
+  draining: { next: "stopped", needsDb: false, dark: false },
+  stopped: { next: "migrated", onFail: "reverting", needsDb: false, dark: true, deadlineMs: 5 * MIN },
+  dumped: { next: "migrated", onFail: "reverting", needsDb: true, dark: true, deadlineMs: 45 * MIN },
+  migrated: { next: "started", onFail: "reverting", needsDb: true, dark: true, deadlineMs: 30 * MIN },
+  started: { next: "prepared", onFail: "rollback", needsDb: true, dark: true, deadlineMs: 10 * MIN },
+  prepared: { next: "reopening", onFail: "rollback", needsDb: true, dark: true, deadlineMs: 5 * MIN },
+  reopening: { next: "good", onFail: "failed_forward", needsDb: true, dark: true, deadlineMs: 5 * MIN },
+  good: { next: "good", needsDb: true, dark: false, deadlineMs: 30 * MIN },
+  rollback: { next: "restored", onFail: "failed_hard", needsDb: true, dark: true, deadlineMs: 45 * MIN },
+  restored: { next: "failed", onFail: "failed_hard", needsDb: true, dark: true, deadlineMs: 10 * MIN },
+  reverting: { next: "failed", onFail: "failed_hard", needsDb: true, dark: true, deadlineMs: 10 * MIN },
+};
+/** The recorded phase's row; a settled failure has none. */
+export const phaseRow = (p: Phase): Row | undefined => (p === "failed" || p === "failed_forward" || p === "failed_hard" ? undefined : PHASES[p]);
 
 /** The state after the current phase's step returned `r`. */
 export function next(s: UpdaterState, r: StepResult): UpdaterState {
@@ -179,7 +219,7 @@ export function next(s: UpdaterState, r: StepResult): UpdaterState {
   if (s.phase === "draining") return { ...s, phase: "stopped" };
   if (!r.ok) {
     // A force run's kernel opened from its existing reopen row as soon as it started: there is nothing to roll back to.
-    const to = s.force && (s.phase === "started" || s.phase === "prepared") ? "failed" : ON_FAIL[s.phase];
+    const to = s.force && (s.phase === "started" || s.phase === "prepared") ? "failed" : (PHASES[s.phase].onFail ?? "failed");
     const at = r.as ?? s.phase;
     const why = s.why ? `${s.why}; then ${at} failed: ${r.why}` : `${at}: ${r.why}`;
     return to === "rollback" || to === "reverting" ? { ...s, phase: to, why } : { ...s, phase: to, why, last: at };
@@ -191,7 +231,7 @@ export function next(s: UpdaterState, r: StepResult): UpdaterState {
   if (s.phase === "pulled") return { ...s, phase: s.from ? "draining" : "stopped", dumpDue: s.dumpDue || r.dumpDue === true };
   if (s.phase === "stopped") return { ...s, phase: s.dumpDue ? "dumped" : "migrated" };
   if (s.phase === "dumped") return { ...s, phase: "migrated", dumped: true };
-  const to = FORWARD[s.phase];
+  const to = PHASES[s.phase].next;
   if (to === "good") return { ...s, phase: "good", settled: false };
   if (to === "failed") return { ...s, phase: "failed", why: s.why ?? "the update failed", last: s.phase };
   return { ...s, phase: to };
@@ -212,6 +252,21 @@ export function phaseSeconds(s: UpdaterState, end: string): Record<string, numbe
   if (stopped && good) out.dark = Math.max(0, Math.round((Date.parse(good) - Date.parse(stopped)) / 1000));
   return out;
 }
+
+/** Seconds from the board's last answer before the update to its first after (`board`), to the new kernel's first claimed work
+ * (`work`) and to the stopped apps answering again (`apps`), to the tenth; one not seen is left out. */
+export function interruption(s: UpdaterState): Record<string, number> {
+  const m = s.marks ?? {};
+  const from = m.board_last ? Date.parse(m.board_last) : Number.NaN;
+  const out: Record<string, number> = {};
+  for (const [k, at] of [["board", m.board_back], ["work", m.work], ["apps", m.apps]] as const) {
+    if (at && !Number.isNaN(from)) out[k] = Math.max(0, Math.round((Date.parse(at) - from) / 100) / 10);
+  }
+  return out;
+}
+
+/** The last run as `/status` and the CLI show it: each phase's seconds, what a person saw, and each container's stop. */
+export const lastRun = (s: UpdaterState | null) => (s ? { phases: phaseSeconds(s, s.at), interruption: interruption(s), stops: s.stops ?? [] } : { phases: {}, interruption: {}, stops: [] });
 
 /** The phase to run after a restart (a reboot or a kill), from the recorded phase only. `installed` matters only at `migrated`,
  * read once the migrator has ended. */
@@ -263,16 +318,36 @@ export function preflight(z: Sizes): { ok: true } | { ok: false; why: string } {
   return { ok: false, why: `not enough disk: ${z.free} bytes free, ${need} needed (images ${z.missingImages} + dump ${dump} + reserve ${reserve})` };
 }
 
-/** The update night, in hours of the owner's day: from 02:00 up to 05:00. */
-export const NIGHT_WINDOW = { from: 2, to: 5 } as const;
+/** Hours of the owner's day, from inclusive to exclusive. */
+export type Hours = { from: number; to: number };
+/** The update night: from 02:00 up to 05:00. */
+const NIGHT: Hours = { from: 2, to: 5 };
 
-/** Whether `now` is in the update night, 02:00-05:00 in `tz` (an unknown zone reads as UTC). */
-export function inNightWindow(now: Date, tz: string): boolean {
+/** Whether `now` falls in `h` on a clock set to `tz` (an unknown zone reads as UTC). One reader for the update night and the reboot window. */
+export function inHours(now: Date | number, tz: string, h: Hours): boolean {
   let hour: number;
   try {
     hour = Number(new Intl.DateTimeFormat("en-GB", { hour: "numeric", hourCycle: "h23", timeZone: tz || "UTC" }).format(now));
   } catch {
-    hour = now.getUTCHours();
+    hour = new Date(now).getUTCHours();
   }
-  return hour >= NIGHT_WINDOW.from && hour < NIGHT_WINDOW.to;
+  return hour >= h.from && hour < h.to;
+}
+
+/** Whether the night files an update now (`/status.night`), and why not: the owner's auto-update and timezone as last pushed, the
+ * window, and the waiting release's own failure here. The kernel's review and refusals come after; Update now never asks this. */
+type Night = { due: boolean; why: string; window: Hours; timezone: string };
+export function night(o: { auto: boolean; timezone: string; now: Date; available: string | null; failed: string | null; retry: { release: string; attempts: number; after: string } | null }): Night {
+  const out = (due: boolean, why: string): Night => ({ due, why, window: NIGHT, timezone: o.timezone });
+  if (!o.auto) return out(false, "automatic updates are off");
+  if (!inHours(o.now, o.timezone, NIGHT)) return out(false, "waiting for the night window");
+  // Only a release that failed at the image pull with nothing switched is re-filed, once its backoff has passed and under the cap;
+  // any other failure, and one past the cap, waits for Update now.
+  const a = o.available;
+  if (a && o.failed === a) {
+    if (o.retry?.release !== a) return out(false, `${a} waits for Update now: its last attempt here failed`);
+    if (o.retry.attempts >= NIGHT_RETRIES) return out(false, `${a} failed at the image pull ${o.retry.attempts} times: waiting for Update now`);
+    if (!retryDue(o.retry, o.now)) return out(false, "waiting for the retry backoff");
+  }
+  return out(true, "the night window is open");
 }

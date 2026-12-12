@@ -2,7 +2,7 @@ import { z } from "zod";
 import { log } from "./log.ts";
 
 export { log, type LogLevel } from "./log.ts";
-export { ARMED, CLOSED_TASK, ELIGIBLE_SQL, FAILED, OPEN_TASK, OWED, PARKED, SLOTS } from "./sql.ts";
+export { ARMED, CLOSED_TASK, ELIGIBLE_SQL, FAILED, OPEN_TASK, OWED, PARKED, SLOTS, STANDING } from "./sql.ts";
 export { MASK, TRACKED, literalCredential, maskAssignments, maskLog, maskOwnerText, maskValues, maskVendorTokens, secretIn, secretValues } from "./secrets.ts";
 
 /**
@@ -78,7 +78,8 @@ export type Authority = z.infer<typeof Authority>;
 
 export const Actor = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("user"), user: UserId }),
-  z.object({ kind: z.literal("agent"), agent: AgentId, attempt: AttemptId }),
+  // `standing` marks a task its agent filed for itself and keeps open between runs (a log), never a one-off task.
+  z.object({ kind: z.literal("agent"), agent: AgentId, attempt: AttemptId, standing: z.boolean().optional() }),
   z.object({ kind: z.literal("connector"), connection: z.string(), externalId: z.string(), attestedOwner: z.boolean() }),
   // `standing` marks the open task an event routine's feed waits on, so a run of that routine is never taken for it.
   z.object({ kind: z.literal("schedule"), schedule: z.string(), standing: z.boolean().optional() }),
@@ -110,6 +111,16 @@ export const Repo = z.string().regex(REPO, "owner/name");
 export const isRepo = (v: string): boolean => REPO.test(v);
 /** What a caught value says: an Error's message, anything else as text. */
 export const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+
+/** Order of two core release names, part by part as numbers (core-2026.12.20 < core-2026.12.20.1 < core-2026.12.21). */
+export function compareCore(a: string, b: string): number {
+  const [x, y] = [a, b].map((s) => s.replace(/^core-/, "").split(".").map(Number));
+  for (let i = 0; i < 4; i++) {
+    const d = (x?.[i] ?? 0) - (y?.[i] ?? 0);
+    if (d) return Math.sign(d);
+  }
+  return 0;
+}
 
 // `box`: the call comes from an agent box (ADR 0024), which acts for the attempt only while it is at that generation.
 export type AttemptRef = { ws: WorkspaceId; agent: AgentId; task: TaskId; attempt: AttemptId; fence: number; authority: Authority; box?: { sandbox: string; gen: number } };
@@ -290,13 +301,6 @@ export function askForm(body: string): { text: string; options: string[]; questi
   return { text, options: kept[0]?.options ?? [], questions: questions.length ? questions : [{ question: text, options: [] }] };
 }
 
-/**
- * Where the cutover keeps, under the core's data folder, legacy data the import does not carry: what no official module owns
- * (cutover/archive.ts, written by the updater's root one-shot) and each local module left off (`local-modules/<name>/`). Here
- * because the kernel and the updater both name it.
- */
-export const LEGACY_ARCHIVE = "legacy-archive";
-export const LOCAL_ARCHIVE = `${LEGACY_ARCHIVE}/local-modules`;
 
 // ---- The owner profile's "Owner decisions": one standing decision per `- ` line under that heading (settings keeps them).
 

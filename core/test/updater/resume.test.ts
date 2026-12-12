@@ -4,7 +4,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Busy, Refused, Restart, Uncertain, archKey, fileStore, phaseSeconds, repair, replaceBinary, resume, runUpgrade, withLock, type UpdaterState } from "../../src/updater/index.ts";
+import { Busy, Refused, Restart, Uncertain, archKey, fileStore, lastRun, phaseSeconds, repair, replaceBinary, resume, runUpgrade, withLock, type UpdaterState } from "../../src/updater/index.ts";
 import { Killed, PREVIOUS, TARGET, fakeHost, h, manifest, memFs, sha256, source, state } from "./world.ts";
 
 const DIR = "/var/lib/aidenhq/updater";
@@ -153,6 +153,36 @@ describe("runUpgrade", () => {
     expect(await w.alertIds()).toEqual(["route", "good"]);
   });
 
+  test("an unfinished move out of the old vault folder holds the onward hop until a retry finishes it; a stop's min_from holds the older hop", async () => {
+    const w = setup();
+    w.host.unmoved = "the old vault could not mount at /var/lib/aidenhq/secrets";
+    const refused = await runUpgrade(w.host, w.store, TARGET, opts).catch((e: unknown) => e);
+    expect(refused).toBeInstanceOf(Refused);
+    expect((refused as Error).message).toBe(`the secrets are not yet moved out of the old encrypted vault folder (${w.host.unmoved}): ${TARGET.release} installs once that move succeeds, which the updater tries again at every start (and the installer before its update)`);
+    // Nothing was recorded or touched: the running release is as it was.
+    expect(w.hostCalls()).toEqual([]);
+    expect(await w.store.read()).toEqual(RUNNING);
+    // A repair of the running release is not an onward hop.
+    expect(await runUpgrade(w.host, w.store, PREVIOUS, { ...opts, force: true })).toMatchObject({ phase: "good", settled: true });
+    // The installer tries the move itself first: one that fails again is refused the same way, one that succeeds goes on.
+    w.host.tidySecrets = async () => (w.log.push("tidySecrets"), null);
+    await expect(runUpgrade(w.host, w.store, TARGET, { ...opts, origin: "install" })).rejects.toBeInstanceOf(Refused);
+    w.host.tidySecrets = async () => (w.log.push("tidySecrets"), (w.host.unmoved = null), "the secrets now live in the database");
+    expect(await runUpgrade(w.host, w.store, TARGET, { ...opts, origin: "install" })).toMatchObject({ phase: "good", settled: true });
+    // The repair's settle, the two installer tries, the update's settle.
+    expect(w.hostCalls().filter((c) => c === "tidySecrets")).toHaveLength(4);
+    w.host.unmoved = "it stopped part-way";
+    await w.store.write(RUNNING);
+    // Once a retry finished the move, the update goes on.
+    w.host.unmoved = null;
+    expect(await runUpgrade(w.host, w.store, TARGET, opts)).toMatchObject({ phase: "good", settled: true });
+    // A host still on the stop before the one that holds the move is never offered the release after it.
+    const old = setup(state("good", { to: manifest({ release: "core-2026.12.10.22" }), from: null, settled: true }));
+    const next = manifest({ release: "core-2026.12.21", min_from: "core-2026.12.20" });
+    await expect(runUpgrade(old.host, old.store, next, opts)).rejects.toThrow("core-2026.12.21 needs core-2026.12.20 installed first");
+    expect(old.hostCalls()).toEqual([]);
+  });
+
   test("self-update: replace, exit for restart, then the new binary carries the same run on", async () => {
     const w = setup();
     w.host.digest = `sha256:${h("0")}`;
@@ -282,6 +312,81 @@ describe("recovery", () => {
   });
 });
 
+describe("what a person saw", () => {
+  // Probes that read the run's progress from the host's call log: the running release answers until the stop, the target from its
+  // open on; the apps (stopped only with a dump) answer once the settle's route check ran; the kernel started an attempt at 00:01:00.
+  function probed(w: ReturnType<typeof setup>, o: { boardThrows?: boolean } = {}) {
+    const seen = (c: string) => w.hostCalls().some((x) => x.startsWith(c));
+    w.host.probes = {
+      board: async () => {
+        if (o.boardThrows) throw new Error("connection refused");
+        return seen("open") ? TARGET.release : seen("quiesce") || seen("stop") ? null : PREVIOUS.release;
+      },
+      apps: async () => (seen("quiesce") ? seen("verifyRoute") : null),
+      claimed: async () => "2026-12-06T00:01:00.000Z",
+    };
+    w.host.stops = [{ name: "aidenhq-kernel-1", s: 0.4, code: 0 }, { name: "aidenhq-gate-1", s: 10.1, code: 137 }];
+  }
+  // A clock 100 ms on per read; a sleep only yields, so the watches interleave with the run.
+  const opts2 = () => {
+    let t = 0;
+    return { ...opts, now: () => new Date(Date.UTC(2026, 11, 6) + 100 * t++), sleep: async () => {} };
+  };
+
+  test("the board's last answer before the stop, its first after, the first claim and the apps' answers are recorded with each stop", async () => {
+    const w = setup();
+    probed(w);
+    const s = await runUpgrade(w.host, w.store, TARGET, opts2());
+    expect(s).toMatchObject({ phase: "good", settled: true, stops: w.host.stops });
+    const m = s.marks ?? {};
+    expect(Date.parse(m.board_last ?? "")).toBeLessThan(Date.parse(s.phases?.stopped ?? "") + 1000);
+    expect(Date.parse(m.board_back ?? "")).toBeGreaterThan(Date.parse(s.phases?.reopening ?? ""));
+    expect(Date.parse(m.apps ?? "")).toBeGreaterThan(Date.parse(m.board_back ?? ""));
+    expect(m.work).toBe("2026-12-06T00:01:00.000Z");
+    const seen = lastRun(s);
+    expect(seen.interruption.board).toBeGreaterThan(0);
+    expect(seen.interruption.board).toBeLessThan(seen.phases.total ?? 0);
+    expect(Object.keys(seen.interruption)).toEqual(["board", "work", "apps"]);
+    expect(seen.stops).toEqual(w.host.stops ?? []);
+    // The record is state.json's: a fresh process reads the same.
+    expect((await fileStore(DIR, w.fs).read())?.marks).toEqual(m);
+    // The update's notice names the board's real interruption.
+    expect((await w.store.alerts()).at(-1)?.text).toContain(`(the board was down ${seen.interruption.board} s)`);
+  });
+
+  test("a probe that fails never fails the run, and what it did not see stays out", async () => {
+    const w = setup();
+    probed(w, { boardThrows: true });
+    const s = await runUpgrade(w.host, w.store, TARGET, opts2());
+    expect(s).toMatchObject({ phase: "good", settled: true });
+    expect(s.marks?.board_last).toBeUndefined();
+    expect(s.marks?.board_back).toBeUndefined();
+    expect(lastRun(s).interruption).toEqual({});
+  });
+
+  test("a force run counts its own release as back only after a miss once its containers started", async () => {
+    const w = setup();
+    probed(w);
+    let reads = 0;
+    const seen = (c: string) => w.hostCalls().some((x) => x.startsWith(c));
+    // A blip at the first read, while the old kernel still serves.
+    w.host.probes = { ...w.host.probes!, board: async () => (reads++ === 0 ? null : seen("up") ? PREVIOUS.release : seen("stop") || seen("quiesce") ? null : PREVIOUS.release) };
+    const s = await runUpgrade(w.host, w.store, PREVIOUS, { ...opts2(), force: true });
+    expect(s).toMatchObject({ phase: "good", settled: true });
+    expect(Date.parse(s.marks?.board_back ?? "")).toBeGreaterThan(Date.parse(s.phases?.started ?? ""));
+    expect(Date.parse(s.marks?.board_last ?? "")).toBeLessThan(Date.parse(s.phases?.started ?? ""));
+  });
+
+  test("a run without a dump reads no apps (none were stopped)", async () => {
+    const w = setup();
+    probed(w);
+    const s = await runUpgrade(w.host, w.store, manifest({ release: TARGET.release, schema: 17 }), opts2());
+    expect(s).toMatchObject({ phase: "good", dumped: false });
+    expect(s.marks?.apps).toBeUndefined();
+    expect(s.marks?.board_back).toBeDefined();
+  });
+});
+
 describe("draining", () => {
   // A clock that moves only when the drain's wait sleeps, so the deadline is reached without wall time.
   function clock(start = "2026-12-06T00:00:00.000Z") {
@@ -359,7 +464,8 @@ describe("the night's retry record", () => {
 
   test("on a host its platform updates, a pull-only failure says only what failed and the release that keeps running", async () => {
     const w = setup();
-    Object.assign(w.host, { platform: true });
+    // A platform's host has no server steps.
+    Reflect.deleteProperty(w.host, "server");
     w.host.fail.pull = "manifest unknown";
     await runUpgrade(w.host, w.store, TARGET, { ...opts, now: clock() });
     expect((await w.store.alerts())[0]?.text).toBe(`The update to ${TARGET.release} failed at the image pull (pulled: manifest unknown); nothing was switched, ${PREVIOUS.release} keeps running.`);

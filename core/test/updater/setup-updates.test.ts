@@ -3,7 +3,7 @@
 // carried script runs against stub apt tools, so no root and no package change is needed.
 import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { aptUpdate, hostSetup, type Exec, type Paths } from "../../src/updater/index.ts";
@@ -82,4 +82,49 @@ test("a failed update logs its exit code, timedOut flag and stderr without throw
   expect(done.code).toBe(0);
   expect(good.calls).toEqual(["env DEBIAN_FRONTEND=noninteractive apt-get -y -o DPkg::Lock::Timeout=600 update (timeout 900000)"]);
   expect(logs).toHaveLength(1);
+});
+
+test("a cut-over host's apps node unit is disabled and removed at the next update, and a host without one is left alone", async () => {
+  const w = world();
+  const units = join(w.roots.etc, "systemd", "system");
+  await w.setup.unit("/usr/local/lib/aidenhq/aidenhq-updater", false);
+  expect(w.calls.some((c) => c.includes("aidenhq-apps-node"))).toBe(false);
+  mkdirSync(units, { recursive: true });
+  writeFileSync(join(units, "aidenhq-apps-node.service"), "[Unit]\n");
+  await w.setup.unit("/usr/local/lib/aidenhq/aidenhq-updater", false);
+  expect(w.calls).toContain("systemctl disable --now aidenhq-apps-node.service");
+  expect(existsSync(join(units, "aidenhq-apps-node.service"))).toBe(false);
+});
+
+function hostOn(codename: string) {
+  const w = world();
+  mkdirSync(w.roots.etc, { recursive: true });
+  writeFileSync(join(w.roots.etc, "os-release"), `ID=ubuntu\nVERSION_CODENAME=${codename}\nUBUNTU_CODENAME=${codename}\n`);
+  const run: Exec = async (argv) => {
+    w.calls.push(argv.join(" "));
+    return { code: 0, out: argv[0] === "dpkg" ? "amd64\n" : "", err: "" };
+  };
+  return { ...w, setup: hostSetup({ run, paths: w.paths, roots: w.roots, log: () => undefined }) };
+}
+
+test("a codename with no pins fails with the pins message, listing the supported hosts", async () => {
+  for (const name of ["plucky", "jammy", "bookworm"]) await expect(hostOn(name).setup.packages({ base: false })).rejects.toThrow(/is not supported: AidenHQ's host setup supports noble, resolute, trixie/);
+});
+
+test("the supported hosts are noble, resolute and trixie, each pinned for Docker and the base tools from its own vendor repository", async () => {
+  const pins = JSON.parse(readFileSync(join(import.meta.dir, "../../src/updater/host-pins.json"), "utf8")) as { releases: Record<string, { distro: string; apt: Record<string, string>; base: Record<string, string> }> };
+  expect(Object.keys(pins.releases).sort()).toEqual(["noble", "resolute", "trixie"]);
+  const base = Object.keys(pins.releases.noble!.base);
+  for (const [codename, rel] of Object.entries(pins.releases)) {
+    expect(Object.keys(rel.base)).toEqual(base);
+    const tag = rel.distro === "debian" ? `debian.13~${codename}` : `ubuntu.${codename === "noble" ? "24.04" : "26.04"}~${codename}`;
+    for (const v of Object.values(rel.apt)) expect(v).toContain(tag);
+  }
+});
+
+test("a Debian host's kernel lifts name the codename, not a suite", async () => {
+  const w = world();
+  await w.setup.autoUpdates("debian", "trixie");
+  const lifts = ["trixie", "trixie-updates", "trixie-security"].map((p) => `Package: linux*\nPin: release o=debian,n=${p}\nPin-Priority: 990\n\n`).join("");
+  expect(readFileSync(join(w.roots.etc, "apt/preferences.d/52aidenhq-kernel-updates"), "utf8")).toBe(lifts);
 });

@@ -62,8 +62,6 @@ beforeAll(async () => {
       if (u.pathname.startsWith("/v1/gate/access/")) return Response.json(accessAnswer.body, { status: accessAnswer.status });
       if (u.pathname === "/v1/gate/handoff") return body.code === "good" ? Response.json({ token: "t".repeat(43) }) : Response.json({ why: "used" }, { status: 403 });
       if (u.pathname === "/v1/gate/sign-out") return Response.json({ ok: true });
-      if (u.pathname === "/v1/gate/app-session" && body.token === `ahqb_${"a".repeat(43)}` && body.app === "alpha") return Response.json({ identity: "kernel.signed.identity", origin: "http://alpha.app-session.localhost:8200", until: Date.now() + 60_000, read_only: true });
-      if (u.pathname === "/v1/gate/app-session") return body.token === `ahqs_${"a".repeat(43)}` && body.app === "alpha" ? Response.json({ email: "o@x.test", name: "Owner", role: "member", origin: "https://alpha.app-session.invalid", until: Date.now() + 60_000 }) : Response.json({ why: "ended" }, { status: 401 });
       if (u.pathname.startsWith("/v1/gate/app-request/")) return Response.json({ op: u.pathname.split("/").pop(), got: body }, { status: body.text === "refuse me" ? 400 : 200 });
       if (u.pathname.startsWith("/apps/v1/")) return Response.json({ called: u.pathname, auth: req.headers.get("authorization"), cookie: req.headers.get("cookie") });
       return new Response("not found", { status: 404 });
@@ -71,7 +69,7 @@ beforeAll(async () => {
   });
   // Each test reads the table and who-answers afresh: the client's clock moves past its caches between tests.
   const k = kernelClient({ url: `http://127.0.0.1:${kernel.port}`, secret: () => SECRET, now: () => clock });
-  visitorDoor = createGate({ kernel: k, signer: () => sign, pool, secret: () => SECRET, log: () => undefined });
+  visitorDoor = createGate({ kernel: k, signer: () => sign, pool, log: () => undefined });
   gatePort = await listen(visitorDoor, "::");
   appDoor = createAppDoor({ kernel: `http://127.0.0.1:${kernel.port}`, secret: () => SECRET, pool });
   doorPort = await listen(appDoor, "::");
@@ -268,39 +266,9 @@ test("header-jwt: a missing, forged, expired or another host's token is refused 
   expect(await status("other.example.com", { "x-front-identity": await token() })).toBe(404);
 });
 
-test("an app session reaches one app as one role", async () => {
-  const host = "alpha.app-session.internal";
-  expect((await hit({ host })).status).toBe(401);
-  expect((await hit({ host, headers: { "x-aidenhq-app-session": `ahqs_${"b".repeat(43)}` } })).status).toBe(401);
-  expect((await hit({ host: "beta.app-session.internal", headers: { "x-aidenhq-app-session": `ahqs_${"a".repeat(43)}` } })).status).toBe(401);
-  const ok = await hit({ host, path: "/x", headers: { "x-aidenhq-app-session": `ahqs_${"a".repeat(43)}` } });
-  expect(ok.status).toBe(200);
-  expect(seen[0]?.headers.host).toBe("alpha.app-session.invalid");
-  expect(seen[0]?.headers["x-aidenhq-app-session"]).toBeUndefined();
-  expect(await verifyIdentity(String(seen[0]?.headers["x-aidenhq-identity"]), "alpha")).toMatchObject({ role: "member", idp: "app-session" });
-});
-
-test("a box's app session reads one app as the identity the kernel signed, and never writes", async () => {
-  const host = "alpha.app-session.internal";
-  // Only from the kernel's box relay, which sends the gate secret.
-  expect((await hit({ host, path: "/x", headers: { "x-aidenhq-app-session": `ahqb_${"a".repeat(43)}` } })).status).toBe(401);
-  expect((await hit({ host, path: "/x", headers: { "x-aidenhq-app-session": `ahqb_${"a".repeat(43)}`, "x-aidenhq-gate": "wrong" } })).status).toBe(401);
-  const box = { "x-aidenhq-app-session": `ahqb_${"a".repeat(43)}`, "x-aidenhq-gate": SECRET };
-  const ok = await hit({ host, path: "/x", headers: box });
-  expect(ok.status).toBe(200);
-  expect(seen[0]?.headers.host).toBe("alpha.app-session.localhost:8200");
-  expect(seen[0]?.headers["x-forwarded-proto"]).toBe("http");
-  expect(seen[0]?.headers["x-aidenhq-identity"]).toBe("kernel.signed.identity");
-  expect(seen[0]?.headers["x-aidenhq-app-session"]).toBeUndefined();
-  expect(seen[0]?.headers["x-aidenhq-gate"]).toBeUndefined();
-  expect((await hit({ host, path: "/x", method: "POST", headers: { ...box, origin: "http://alpha.app-session.localhost:8200" } })).status).toBe(405);
-  expect((await hit({ host: "beta.app-session.internal", headers: box })).status).toBe(401);
-  expect(seen).toHaveLength(1);
-});
-
 test("an upgraded socket ends when its session's access does, and an event stream with it", async () => {
   const k = kernelClient({ url: `http://127.0.0.1:${kernel.port}`, secret: () => SECRET, now: () => clock });
-  const quick = createGate({ kernel: k, signer: () => sign, pool, secret: () => SECRET, log: () => undefined, recheckMs: 50 });
+  const quick = createGate({ kernel: k, signer: () => sign, pool, log: () => undefined, recheckMs: 50 });
   const port = await listen(quick, "::");
   try {
     const closed = new Promise<string>((resolve) => {
@@ -441,7 +409,7 @@ test("a stopping app door refuses a new call before it reaches the kernel", asyn
 
 test("an upgraded socket ends when its role changes, while the app's access stays", async () => {
   const k = kernelClient({ url: `http://127.0.0.1:${kernel.port}`, secret: () => SECRET, now: () => clock });
-  const quick = createGate({ kernel: k, signer: () => sign, pool, secret: () => SECRET, log: () => undefined, recheckMs: 50 });
+  const quick = createGate({ kernel: k, signer: () => sign, pool, log: () => undefined, recheckMs: 50 });
   const port = await listen(quick, "::");
   try {
     const closed = new Promise<string>((resolve) => {

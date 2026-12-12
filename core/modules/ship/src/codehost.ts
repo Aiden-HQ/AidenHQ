@@ -93,7 +93,7 @@ const State = z.object({
   // Opened by the kernel for the owner's own app code (`code.publish_app`): no task, but the install's own PR as a task's is.
   published: z.boolean().default(false),
   // The code host's judgement of every check at the head: CI (the approval check apart) and the approval check's own result.
-  check_summary: z.object({ state: z.enum(["red", "pending", "green"]), failing: z.array(z.string()), complete: z.boolean() }),
+  check_summary: z.object({ state: z.enum(["red", "pending", "green"]), failing: z.array(z.string()), complete: z.boolean(), missing: z.array(z.string()), running: z.boolean() }),
   approval_check: z.enum(["pass", "fail", "pending", "absent"]),
   open_findings: z.number().int().min(0).nullish().transform((v) => v ?? 0),
   tier: z.enum(TIERS).nullish().transform((v) => v ?? null).catch(null),
@@ -105,6 +105,7 @@ const State = z.object({
   open_threads: z.array(z.object({ id: z.string(), comment: z.number().int(), path: z.string().default(""), author: z.string().default(""), can_resolve: z.boolean().default(true) })).default([]),
   merge: z.object({ do: z.enum(["merge", "wait", "fail", "done"]), why: z.string().optional(), retarget: z.string().optional(), via: z.string().optional(), approval: z.boolean().optional(), appApprove: z.boolean().optional(), settling: z.boolean().optional() }).loose(),
   base_ref: z.string().nullish().transform((v) => v ?? ""),
+  base_sha: z.string().nullish().transform((v) => v ?? ""),
 });
 
 /** What Ship reads of a PR: the code host's state, reduced to the facts the rounds judge. */
@@ -134,6 +135,8 @@ export type Facts = {
   settling: boolean;
   /** The branch the PR merges into: a change (a retarget, by anyone) brings it in before the PR merges, so CI runs against it. */
   base: string;
+  /** The base branch's tip: an update asked before it moved was asked against another base. */
+  baseSha: string;
   /** Everything else passes, and the branch rules need an approving review on the head. */
   needsApproval: boolean;
   /** The App's approval may be sent for that review: GitHub has confirmed it is the rule (a code-owner request on an UNKNOWN read has not). */
@@ -153,8 +156,8 @@ export type Facts = {
   /** A review is asked of someone, and a reviewer's latest verdict asks for changes. */
   reviewRequested: boolean;
   changesRequested: boolean;
-  /** `complete: false`: the code host could not read every check page, so the state judges only part of the list. */
-  checks: { state: "green" | "red" | "pending"; failing: string[]; complete: boolean };
+  /** `complete: false`: the list is only part of the checks. `missing`: gating names the head has no run for; `running`: any check is pending (a non-gating job may post a required aggregate). */
+  checks: { state: "green" | "red" | "pending"; failing: string[]; complete: boolean; missing: string[]; running: boolean };
   tier: (typeof TIERS)[number] | null;
   open_findings: number;
   member_comments: number;
@@ -190,6 +193,7 @@ function factsOf(s: z.infer<typeof State>): Facts {
     appMayApprove: s.merge.do === "wait" && s.merge.approval === true && s.merge.appApprove !== false,
     settling: s.merge.do === "wait" && s.merge.settling === true,
     base: s.base_ref,
+    baseSha: s.base_sha,
     viaQueue: s.merge.do === "merge" && s.merge.via === "queue",
     retarget: s.merge.do === "wait" && s.merge.retarget ? s.merge.retarget : null,
     dirty: s.merge_state.toUpperCase() === "DIRTY",

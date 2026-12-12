@@ -7,7 +7,7 @@ when it has migrations, moves to the new release and records each phase.
 
 | Command | Does |
 |---|---|
-| `sudo aidenhq-updater status` | Running release (and `dev`: the commit, on a dev build), update phase, the last run's phase timings, exposure, unacknowledged alerts (JSON). |
+| `sudo aidenhq-updater status` | Running release (and `dev`: the commit, on a dev build), update phase, the last run (`last_run`: phase timings, what a person saw, each container's stop), exposure, unacknowledged alerts (JSON). |
 | `sudo aidenhq-updater update <release>` | Update to a release. Does nothing when it already runs; `--force` re-runs it (after a restore). |
 | `sudo aidenhq-updater update --build <sha>` | Build a product main commit (full sha, `ci-required` green) on this server and update to it as the release `dev-<sha12>`. |
 | `sudo aidenhq-updater restore-dump` | Restore the one pre-upgrade dump, and stop the services. Then start the release it names. |
@@ -17,7 +17,11 @@ when it has migrations, moves to the new release and records each phase.
 An update runs in its own systemd unit (`aidenhq-update-<time>`), so it carries on if the SSH session drops; the command
 follows its log and exits with its result (`--detach` returns at once). A second update queues behind a running one. The end
 of each run prints its phase timings. `draining` (up to 20 s) lets the kernel finish its work in flight while the board still
-serves; `board dark` runs from `stopped` to the first `/ready`.
+serves; `board dark` runs from `stopped` to the first `/ready`. The `interruption` line is what a person saw, read from outside
+while the run went on, in seconds from the board's last answer from the old release: to the new release's first answer
+(`board`), to the new kernel's first claimed work (`work`) and to the stopped apps answering again (`apps`). One not seen by the
+end of the run is left out. `stops` gives each container's seconds from its stop to its exit; `(killed)` means it ran out its
+grace.
 
 On an update that takes the pre-upgrade dump, Caddy and the front door stay up while every database writer
 stops, so a browser sees the reconnecting page, not a refused connection. A restore's quiesce stops them as well. The dump

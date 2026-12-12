@@ -12,7 +12,7 @@ import { sharedWorld } from "../shared-world.ts";
 import { memVault, testDecl } from "../fixtures/source-world.ts";
 import { USERS } from "@aidenhq/core-sdk";
 import { USERS as GITHUB_USERS } from "../../modules/github/src/decl.ts";
-import { appsImages, appsOfficial } from "../apps-world.ts";
+import { appsImages, appsOfficial, gateFor } from "../apps-world.ts";
 
 // Phase 3b Task 9, the apps platform's data tools: an app's own API (`app_query` reads, `app_api` callers), the warehouse reads
 // and each agent's own cursor, the in-app requests and each viewer's own thread, people roles, one-off scripts, the Studio's
@@ -81,6 +81,7 @@ async function makeWorld(o: { run?: boolean; runWaitMs?: number; hold?: Promise<
     parts: { apps: appsPart },
     apps: {
       port,
+      door: gateFor(port, () => w.vault.vault),
       images,
       toolsUrl: "http://gate:3130/apps/v1",
       workspace: {

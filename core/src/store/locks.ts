@@ -58,8 +58,6 @@ export const lockSpendKey = (tx: Q, ws: WorkspaceId, key: string) => xactExt(tx,
 export const lockMemory = (tx: Q, ws: WorkspaceId, agent: AgentId) => xactExt(tx, "'memory:' || $1 || ':' || $2", [ws, agent]);
 /** The grants the agents' read roles are made from. */
 export const lockAgentsRead = (tx: Q) => tx.query("select pg_advisory_xact_lock(hashtext('core.agents-read'))");
-/** One legacy id being mapped to its new one in the cutover. */
-export const lockIdmap = (tx: Q, ws: WorkspaceId, kind: string, legacy: string) => xact(tx, "hashtext('cutover.idmap:' || $1 || ':' || $2 || ':' || $3)", [ws, kind, legacy]);
 /** One person's role on one app. */
 export const lockAppRole = (tx: Q, ws: WorkspaceId, app: string, subject: string) => xactExt(tx, "$1", [`app-role:${ws}:${app}:${subject}`]);
 /** One app's request thread. */

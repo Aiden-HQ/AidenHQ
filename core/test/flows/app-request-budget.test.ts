@@ -15,7 +15,7 @@ const launcher = Bun.serve({
 afterAll(() => void launcher.stop(true));
 
 test("the launcher is asked to wait the caller's budget for an app's answer, within its cap", async () => {
-  const port = launcherApps({ url: launcher.url.href.replace(/\/$/, ""), key: "k" });
+  const port = launcherApps({ url: launcher.url.href, key: () => "k" });
   const req = { method: "POST", path: "/api/x", headers: {} } as const;
   await port.request?.("a", 1, req, { timeoutMs: 120_000 });
   await port.request?.("a", 1, req, { timeoutMs: 3_600_000 });

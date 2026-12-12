@@ -15,7 +15,6 @@ import { catalogsLoaded, configuredModels, hostSources, mountBusy, mountDrain, o
 import { codePart, computersOpts, githubCodeHost, installApps, listedRepos, provisionInstanceRepo, repoSettings, launcherApps, launcherClient, launcherJobs, reviewTargetsFrom, runCanary } from "../code/index.ts";
 import { mountOps, readAgents, startMetrics } from "../ops/index.ts";
 import { MIGRATION_FILE, migrate, openStore, type Store } from "../store/index.ts";
-import { controlSocket, cutoverPart, hostCredentials, hostImports, serveCutover } from "../cutover/index.ts";
 import { drain, markDrain } from "./drain.ts";
 import { createLifecycle, mountLifecycle } from "./open.ts";
 import { checkPinDrift, checkRefusedModules } from "./module-compat.ts";
@@ -76,7 +75,7 @@ export const kernelFacts = (get: (key: string) => unknown, repos: Pick<ReturnTyp
 };
 
 /** The packaged migrations, plus (tests only) the files in `AIDENHQ_MIGRATIONS_EXTRA` merged into one directory. */
-/** The kernel's run dir: its sockets (the cutover's control socket) and run-time files. */
+/** The kernel's run dir: its sockets and run-time files. */
 export const kernelRunDir = (env: Env): string => env.AIDENHQ_RUN_DIR ?? join(tmpdir(), "aidenhq-run");
 
 export function migrationsDir(env: Env): URL {
@@ -210,8 +209,8 @@ export async function runKernel(env: Env): Promise<void> {
   });
   // The pasted key the Connections door saves: checked on its own (a provider built around the candidate), then kept.
   const keyed = openrouter.key;
-  // One sign-in state for the process (a Claude login's generation, keys saving): the Board, first run and the cutover's check
-  // all reach the same workspace's rows, so a sign-out on one is seen by a check another began.
+  // One sign-in state for the process (a Claude login's generation, keys saving): the Board and first run
+  // both reach the same workspace's rows, so a sign-out on one is seen by a check another began.
   let signins: ReturnType<typeof providerSignin> | undefined;
   const provider = (store: Store) =>
     (signins ??= providerSignin({
@@ -261,7 +260,7 @@ export async function runKernel(env: Env): Promise<void> {
   // where an app reaches the caller route.
   // Page renders run the computer image as one-shot jobs on the same launcher.
   const dataDir = env.AIDENHQ_DATA_DIR ?? join(tmpdir(), "aidenhq-data");
-  const apps = launcherUrl && launcherKey ? { port: launcherApps({ url: launcherUrl, key: readFileSync(launcherKey, "utf8").trim() }), agentsOrgs, dataDir, toolsUrl: "http://gate:3131/apps/v1", jobs: launcherJobs(launcherClient({ url: launcherUrl, key: () => readFileSync(launcherKey, "utf8").trim() })), ...(env.AIDENHQ_COMPUTER_IMAGE ? { renderImage: env.AIDENHQ_COMPUTER_IMAGE } : {}) } : undefined;
+  const apps = launcherUrl && launcherKey ? { port: launcherApps({ url: launcherUrl, key: () => readFileSync(launcherKey, "utf8").trim() }), agentsOrgs, dataDir, toolsUrl: "http://gate:3131/apps/v1", jobs: launcherJobs(launcherClient({ url: launcherUrl, key: () => readFileSync(launcherKey, "utf8").trim() })), ...(env.AIDENHQ_COMPUTER_IMAGE ? { renderImage: env.AIDENHQ_COMPUTER_IMAGE } : {}) } : undefined;
   // The install's one GitHub App client: its installation and token caches serve the code host and the connections' `install` account alike.
   // `owner`: the owner's own GitHub sign-in (the github connection's default account), once the module host is up: the credential where the App is not installed.
   const github = githubCodeHost((name) => vault.get(name), { owner: async () => (await startedCore?.modules?.credentials.get("github"))?.value });
@@ -299,7 +298,7 @@ export async function runKernel(env: Env): Promise<void> {
     : undefined;
   const core = await startCore(databaseUrl, {
     // The kernel composes every part.
-    parts: { board: boardPart, apps: appsPart, cutover: cutoverPart, code: codePart },
+    parts: { board: boardPart, apps: appsPart, code: codePart },
     // What a call really cost, read back from the gateway's generation, so a close or the gateway books the true figure and not an estimate.
     trueUp: (g) => models.trueUp(g).catch(() => undefined),
     generation: (g) => models.generation(g),
@@ -380,45 +379,8 @@ export async function runKernel(env: Env): Promise<void> {
       });
     });
   }
-  // The cutover's control (an import stage, the sign-in check), for `aidenhq` run in this container only.
-  const cutoverOwner = openStore(databaseUrl, { role: "owner" });
   const host = core.modules;
-  const control = host
-    ? serveCutover(controlSocket(runDir), {
-        ws, store: core.store, owner: cutoverOwner, settings: core.settings, writes: core.writes,
-        // A served source's schema exists before the warehouse pre-copy: the copy refuses a table it has no target for.
-        // A declaration that fails stops the copy, since an unapplied source would not be known to be served and its rows skipped.
-        modules: hostImports(host, async () => {
-          const failed = new Set<string>();
-          await hostSources(host, { databaseUrl, admin: () => openStore(databaseUrl, { role: "owner" }), store: core.store, vault }, ws, undefined, failed);
-          if (failed.size) throw new Error(`sources: ${[...failed].join(", ")} did not load; the warehouse copy stops so their legacy rows are not dropped`);
-        }),
-        vault, vaultDir: env.AIDENHQ_SECRETS ?? "/var/lib/aidenhq/secrets",
-        credentials: hostCredentials(host),
-        localPins: { place: (name, from) => placeLocal(library.root, name, from), load: () => host.converge() },
-        signin: {
-          check: (c) => host.signin.check(c),
-          serves: (c) => host.registry.connection(c) !== undefined,
-          ownService: (c) => {
-            const r = host.registry.connection(c);
-            // A module's own mcp service is placed once the core is open: asked again until its check stops waiting.
-            return Boolean(r?.transport === "mcp" && r.endpoint !== undefined && ownServiceUrl(r.module.name, r.module.manifest.services, r.endpoint));
-          },
-        },
-        // The model providers' own check: a carried key or sign-in reads connected once it passes.
-        providers: {
-          ids: PROVIDER_CONNECTIONS,
-          test: async (id) => {
-            const known = PROVIDER_CONNECTIONS.find((p) => p === id);
-            if (!known) return { ok: false, problem: `${id} is not a model provider` };
-            const r = await provider(core.store).test(ws, known);
-            return "kind" in r ? { ok: false, problem: r.why } : r.state === "connected" ? { ok: true } : { ok: false, problem: `${id} is not connected` };
-          },
-        },
-        work: { engine: core.engine, now: () => new Date(), attests: host.registry.attests }, isOpen: () => lifecycle.isOpen(), now: () => new Date(),
-      })
-    : undefined;
-  boot.lap("parts and control");
+  boot.lap("parts");
   lifecycle.markPrepared();
   kernelLog("error", "lifecycle", `kernel ${release}: prepared${lifecycle.isOpen() ? ", open" : ", held until reopened"}`);
   kernelLog("error", "kernel", `boot stages, ${boot.summary()}`);
@@ -479,9 +441,7 @@ export async function runKernel(env: Env): Promise<void> {
     updates?.stop();
     canary?.stop();
     proofs?.stop();
-    control?.stop();
     void metrics?.stop();
-    void cutoverOwner.close();
     models.close();
     void drain(core).then(() => vault.close()).then(() => lifecycle.close()).then(() => process.exit(0));
   });

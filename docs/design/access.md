@@ -177,14 +177,14 @@ feedback signal `POST /.aidenhq/ask` `{kind: "feedback"}`, the only kind it may 
 sign-in screen. The caller is `app_page_canary` (one feedback submission), only on instances that name a test user.
 
 1. **The setting.** `test_user: { email, apps }` names one non-owner account (e.g. `canary@aidenhq.test`, non-routable) and the
-   shared apps it may reach. Unset, the canary is off: no session is minted and the test door serves nothing.
+   shared apps it may reach. Unset, the canary is off: no session is minted and the gate serves it nothing.
 2. **The session.** Only an agent granted `app_page_canary`, on its own open task, gets one: 15 minutes, for one of those apps,
    as a member of that app, never an admin, never on the board. The kernel sets the **live-app mode**: `read` for every caller,
    and `test-write` only for `app_page_canary`'s own submission; a body asking for more is refused. It answers a one-time,
    single-use, host- and state-bound handoff code, and the session ends with the task.
-3. **The test door** (`core/modules/apps-platform/gate/src/test-door.ts`, port 3132). The gate's test door is the one door the
-   canary's headless browser reaches; only a peer in the canary network range is served (on Kubernetes, the chart's
-   NetworkPolicy admits only the canary's browser pods). It serves nothing without a live test session: it redeems
+3. **The pass door** (`core/modules/apps-platform/gate/src/pass-door.ts`, port 3132). The canary's headless browser reaches the
+   gate's pass door at `<app>.canary.localhost`; only a peer in the canary network range is served there (on Kubernetes, the
+   chart's NetworkPolicy admits only the kernel and these browsers to the door). It serves nothing without a live test session: it redeems
    `/.auth/handoff?code=…&state=…` with the kernel once and sets a host-only `__Host-` cookie on `<app>.canary.localhost`. It
    never accepts the front-door identity header and never an anonymous request (401, no page), checks the cookie with the
    kernel on every request, and refuses every other host. The session's mode decides each request and upgrade: `read` serves
@@ -192,7 +192,7 @@ sign-in screen. The caller is `app_page_canary` (one feedback submission), only 
    matching `delete|destroy|remove|purge|archive|cancel|refund|pay|checkout|billing|invite|send|transfer|publish|deploy`
    (a feedback or intake path may carry `send`). A refusal is 403 `blocked by live-app mode` and never reaches the app.
 4. **The identity.** Each request is minted per request by the gate's own signer as the test user, `role: "member"`, for that
-   one app (`idp: "test"`). The cookie is valid only on the test door's origin for the named app's host: not at the visitor
+   one app (`idp: "test"`). The cookie is valid only on the pass door's canary origin for the named app's host: not at the visitor
    door, not at the app's public URL, not for another app. An expired or revoked session is a 401.
 
 Negative checks are part of the acceptance, not polish: no setting means the mint refuses and the door serves no page; an

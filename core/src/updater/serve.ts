@@ -5,10 +5,12 @@ import { mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { UID } from "./compose.ts";
 import { createApi, serveSocket } from "./api.ts";
-import { recoverExposure, syncFirewall } from "./exposure.ts";
+import { recoverHost } from "./config.ts";
+import { syncFirewall } from "./exposure.ts";
 import { GRAFANA_TOKEN_MS, ensureGrafanaToken } from "./grafana-token.ts";
 import { HOST_METRICS_MS } from "./host-metrics.ts";
 import { checkPhases } from "./overdue.ts";
+import { runningOf } from "./decide.ts";
 import { EXIT_RESTART, Restart, resume, unfinished, withSettled } from "./run.ts";
 import { Busy, withLock } from "./state.ts";
 import { wire } from "./wire.ts";
@@ -26,9 +28,9 @@ function carryOn(w: ReturnType<typeof wire>): () => Promise<void> {
   let done = false;
   let running: Promise<void> | undefined;
   const pass = async () => {
-    // Under the updater lock: a switch the root installer is making now is not an interrupted one.
-    const undone = await withLock(w.dir, () => recoverExposure(w.ops, w.verifyExposure, w.expo));
-    if (undone) await w.store.alert(`exposure-recovered:${Date.now()}`, undone.restored ? `An exposure switch to ${undone.undone} was cut short and has been undone: the board is back on its previous address.` : `An exposure switch to ${undone.undone} was cut short and could not be undone: run the installer again to repair access.`);
+    // Under the updater lock: an apply the root installer is making now is not an interrupted one.
+    const undone = await withLock(w.dir, () => recoverHost(w.hostDeps));
+    if (undone) await w.store.alert(`exposure-recovered:${Date.now()}`, undone.restored ? `A settings change (exposure ${undone.undone}) was cut short and has been undone: the board is back on its previous settings.` : `A settings change (exposure ${undone.undone}) was cut short and could not be undone: run the installer again to repair access.`);
     await withLock(w.dir, () => resume(w.host, w.store));
     if (!done) {
       // A boot rendered legacy's public firewall afresh (a host moved from legacy keeps it): the published ports go back into it.
@@ -36,13 +38,21 @@ function carryOn(w: ReturnType<typeof wire>): () => Promise<void> {
         if (e instanceof Busy) throw e;
         console.error("updater: syncing the firewall at the start failed", e);
       });
-      // A move of the secrets out of the old encrypted vault folder that a settled update could not finish is finished now.
+      // A move of the secrets out of the old encrypted vault folder that a settled update could not finish is finished now (whatever
+      // the last run's outcome: no further update installs until it is).
       await withSettled(w.dir, w.store, async () => {
         const s = await w.store.read();
-        if (s?.phase !== "good" || !s.settled) return;
-        const line = await w.host.tidySecrets(() => w.host.dump(s.to));
+        const running = s ? runningOf(s) : null;
+        // Only on a database that is the running release's own: a hard failure waits for the installer's repair, and a failed
+        // reopen keeps the pre-upgrade dump of the release before it (the move's backup would replace it).
+        if (!running || (s?.phase !== "good" && s?.phase !== "failed")) return;
+        const line = await w.host.tidySecrets(() => w.host.dump(running));
         if (line) console.error(`updater: ${line}`);
-      }).catch((e: unknown) => console.error("updater: moving the secrets out of the old vault folder failed", e));
+      }).catch((e: unknown) => {
+        // Busy: another command holds the lock; the next pass tries the start's work again.
+        if (e instanceof Busy) throw e;
+        console.error("updater: moving the secrets out of the old vault folder failed", e);
+      });
     }
     done = true;
   };
@@ -67,6 +77,7 @@ export async function serve(): Promise<void> {
   // rules cannot be loaded the launcher is stopped (and the owner told) rather than left running without them.
   await w.host.networkUp().catch(async (e: unknown) => {
     console.error("updater: the computers network did not come up", e);
+    w.holdLauncher();
     await w.ops.run([...w.compose, "stop", "launcher"]);
     // The launcher's containers outlive it (Docker's live restore keeps them): none runs without its firewall rule. CI runners go;
     // agent computers, jobs and checks stop; apps keep running on their own networks.

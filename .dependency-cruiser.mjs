@@ -107,9 +107,9 @@ export default {
     {
       name: "parts-opt-in",
       severity: "error",
-      comment: "The runtime and the test fixture import the Board, apps, cutover and code parts, the sandbox and the loop as types only: a world composes the parts a test hands it (`parts: { board, apps, cutover, code }`, the loop as `loop`), and a value import here would make every flow depend on them again. [R:core.parts-opt-in]",
+      comment: "The runtime and the test fixture import the Board, apps and code parts, the sandbox and the loop as types only: a world composes the parts a test hands it (`parts: { board, apps, code }`, the loop as `loop`), and a value import here would make every flow depend on them again. [R:core.parts-opt-in]",
       from: { path: "^core/(src/runtime/index|test/fixture)\\.ts$" },
-      to: { path: "^core/src/(board|apps|cutover|code|sandbox|loop)/", dependencyTypesNot: ["type-only"] },
+      to: { path: "^core/src/(board|apps|code|sandbox|loop)/", dependencyTypesNot: ["type-only"] },
     },
     {
       name: "launcher-standalone",

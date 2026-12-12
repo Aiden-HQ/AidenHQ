@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { Actor, type AttemptRef, type Authority, type Input, isMap, type WorkspaceId } from "../kinds/index.ts";
+import { Actor, STANDING, type AttemptRef, type Authority, type Input, isMap, type WorkspaceId } from "../kinds/index.ts";
 import { ModelError, type Models, type TurnRequest } from "../models/index.ts";
 import type { Store } from "../store/index.ts";
 import type { ReviewHook } from "../writes/index.ts";
@@ -103,7 +103,7 @@ export function createReviewer(d: ReviewerDeps): ReviewHook {
         await d.store.tx((tx) =>
           tx.query(
             `select t.id, t.title, t.body, p.title as ptitle, p.body as pbody, a.work_item as item,
-                    (t.chat_agent is not null or exists (select 1 from core.subscriptions s where s.workspace_id = t.workspace_id and s.task_id = t.id)) as standing
+                    ${STANDING("t")} as standing
              from core.attempts a join core.tasks t on t.workspace_id = a.workspace_id and t.id = a.task_id
              join core.agents g on g.workspace_id = a.workspace_id and g.id = a.agent_id
              left join core.tasks p on p.workspace_id = t.workspace_id and p.id = t.parent_id

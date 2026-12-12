@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ModuleServiceSpec } from "../../src/kinds/index.ts";
 import { CheckDeferred, createUpdateLoop, updaterClient, type FullClient } from "../../src/lifecycle/index.ts";
-import { RateLimited, Refused, RestartUnknown, applyConfig, serviceRestart, configStore, createApi, exposureStore, fileStore, serveSocket, withKept, type ApiDeps, type Available, type Config, type Exposure, type ExposureOps, type Kept } from "../../src/updater/index.ts";
+import { RateLimited, Refused, RestartUnknown, applyConfig, applyHost, recoverHost, serviceRestart, configStore, createApi, exposureStore, fileStore, hostStore, serveSocket, type ApiDeps, type Available, type Config, type Exposure, type HostDeps } from "../../src/updater/index.ts";
 import { PREVIOUS, TARGET, h, memFs, state } from "./world.ts";
 
 const DIR = "/var/lib/aidenhq/updater";
@@ -34,6 +34,7 @@ function setup(o: { check?: ApiDeps["check"]; verify?: ApiDeps["verify"]; lock?:
     },
     check: o.check ?? (async () => (avail = { release: TARGET.release, kernel: TARGET.kernel, manifest_sha256: SHA, upgrade: "auto", notes: [], manifest: { release: TARGET.release } })),
     available: () => avail,
+    settings: async () => ({ auto_update: true, timezone: "UTC" }),
     config: async (c) => ({ revision: c.revision, state: "applied" }),
     disk: async () => ({ free: 100e9, reserve: 15e9 }),
     moduleServices: async () => ["code-review", "monitoring-grafana", "postgres"],
@@ -160,6 +161,8 @@ test("status reports the running release, what is available, the last run, the d
   const w = setup();
   await w.store.alert("a1", "told once");
   expect((await w.call("GET", "/status")).body).toMatchObject({ running: PREVIOUS.release, available: null, disk: { free: 100e9, reserve: 15e9 }, alerts: [{ id: "a1", text: "told once" }] });
+  // The last run keeps `phases` numbers only (an older kernel reads it so); what a person saw and each stop sit beside it.
+  expect((await w.call("GET", "/status")).body.last_run).toMatchObject({ phases: expect.any(Object), interruption: {}, stops: [] });
   const checked = (await w.call("POST", "/check")).body;
   expect(checked.available).toMatchObject({ release: TARGET.release, manifest_sha256: SHA });
   expect((await w.call("POST", "/alerts/ack", { ids: ["a1"] })).status).toBe(200);
@@ -201,146 +204,106 @@ test("a reviewed update starts the run; a second one during it is busy; force ru
   expect(locked.started).toEqual([]);
 });
 
-function applier(o: { verifyOk?: (e: Exposure) => boolean; frontUp?: (address: string) => boolean; foreignFails?: (services: ModuleServiceSpec[]) => boolean; rerenderFails?: (e: Exposure) => boolean; kept?: Kept | null } = {}) {
+type Fails = { verifyOk?: (e: Exposure) => boolean; frontUp?: (address: string) => boolean; foreignFails?: (services: ModuleServiceSpec[]) => boolean; upFails?: () => boolean };
+/** What the host runs after a push: the route, the module set, the services, the door and the front door. */
+type Live = { mode: string; enabled: string[]; env: Record<string, Record<string, string>>; services: string[]; door: boolean; front: string | null };
+
+function applier(o: Fails = {}) {
   const dir = mkdtempSync(join(tmpdir(), "ahq-cfg-"));
   const config = configStore(dir);
   const exposure = exposureStore(dir);
-  const calls: string[] = [];
-  const ops: ExposureOps = {
-    paths: { opt: join(dir, "opt"), data: dir, secrets: dir, dumps: dir, run: dir }, run: async () => ({ code: 0, out: "", err: "" }), compose: ["docker", "compose"],
-    rerender: async (e) => {
-      calls.push(`rerender ${e.mode}`);
-      if (o.rerenderFails?.(e)) throw new Error("caddy did not start");
+  const store = hostStore(dir, exposure, config);
+  const live: Live = { mode: "local", enabled: [], env: {}, services: [], door: false, front: null };
+  let applies = 0;
+  const host: HostDeps = {
+    store,
+    up: async () => {
+      applies++;
+      const s = store.read();
+      Object.assign(live, { mode: s.exposure.mode, enabled: s.enabled, env: s.env, services: s.services.map((x) => `${x.module}/${x.service}`), door: s.door, front: s.front ? `${s.front.address}:${s.front.port}` : null });
+      if (o.foreignFails?.(s.services) || o.upFails?.()) throw new Error("docker compose up failed");
     },
-    door: () => false,
+    verify: async (e) => (o.verifyOk?.(e) ?? true ? { ok: true } : { ok: false, hop: `${e.mode}: did not answer` }),
+    frontAnswers: async (f) => {
+      if (o.frontUp && !o.frontUp(f.address)) throw new Error(`cannot assign ${f.address}`);
+    },
   };
   const alerts: string[] = [];
   const apply = applyConfig({
-    config, exposure, ops,
-    verify: async (e) => (o.verifyOk?.(e) ?? true ? { ok: true, url: "http://localhost:3121", notes: [] } : { ok: false, hop: `${e.mode}: did not answer` }),
+    config, store,
+    apply: (previous, next, commit) => applyHost(host, previous, next, commit),
+    recover: () => recoverHost(host),
     resolve: async (mode) => {
-      let fresh: Exposure;
-      if (mode === "public") fresh = { mode: "public", ip: "203.0.113.7" };
-      else if (mode === "tailscale") fresh = { mode: "tailscale", name: "h.ts.net", ip: "100.64.0.7" };
-      else if (mode === "local") fresh = { mode: "local", lan: false };
-      else throw new Error(`${mode} is not an exposure this host can serve`);
-      return withKept(fresh, o.kept ?? null);
-    },
-    foreign: async (names, env, services, door) => {
-      calls.push(`foreign ${names.join(",")}${door ? " door" : ""}${Object.keys(env).length ? ` ${JSON.stringify(env)}` : ""}${services.length ? ` svc:${services.map((x) => `${x.module}/${x.service}`).join(",")}` : ""}`);
-      if (o.foreignFails?.(services)) throw new Error("docker compose up failed");
-    },
-    front: async (f) => {
-      calls.push(`front ${f ? `${f.address}:${f.port}` : "none"}`);
-      if (f && o.frontUp && !o.frontUp(f.address)) throw new Error(`cannot assign ${f.address}`);
+      if (mode === "public") return { mode: "public", ip: "203.0.113.7" };
+      if (mode === "tailscale") return { mode: "tailscale", name: "h.ts.net", ip: "100.64.0.7" };
+      if (mode === "local") return { mode: "local", lan: false };
+      throw new Error(`${mode} is not an exposure this host can serve`);
     },
     alert: async (id, text) => void alerts.push(`${id}: ${text}`),
   });
   const push = (c: Partial<Config> = {}) => apply({ revision: "r1", auto_update: true, timezone: "Asia/Dubai", exposure: "local", foreign_enabled: [], ...c });
-  return { push, config, exposure, calls, alerts };
+  return { push, config, exposure, alerts, live, applies: () => applies };
 }
 
-test("a new exposure is applied, verified and stored; settings are kept", async () => {
-  const a = applier();
-  expect(await a.push({ exposure: "tailscale", auto_update: false, deadman_url: "https://ping.example.test/x" })).toEqual({ revision: "r1", state: "applied" });
-  expect(a.exposure.read()).toMatchObject({ mode: "tailscale" });
-  expect(a.config.read()).toMatchObject({ auto_update: false, timezone: "Asia/Dubai", deadman_url: "https://ping.example.test/x", revision: "r1" });
-});
-
-const KEPT: Kept = { mode: "tailscale", host: "h.ts.net", port: 8443, redirect: [8446] };
-
-test("a front door on a kept address is refused so the board's origin cannot move", async () => {
-  const a = applier({ kept: KEPT });
-  // 8443 is the board's kept port and 8446 its kept redirect: neither may go to the front door.
-  for (const port of [8443, 8446]) {
-    const r = await a.push({ revision: `r${port}`, exposure: "tailscale", app_front: `100.64.0.7:${port}` });
-    expect(r.state).toBe("failed");
-    expect(r.detail).toContain("choose another port");
-  }
-  expect(a.exposure.read()).toEqual({ mode: "local", lan: false });
-  expect(a.calls).not.toContain("front 100.64.0.7:8443");
-  // A port the board does not publish is fine, and the board keeps the address it had.
-  expect((await a.push({ revision: "r3", exposure: "tailscale", app_front: "100.64.0.7:8445" })).state).toBe("applied");
-  expect(a.exposure.read()).toEqual({ mode: "tailscale", name: "h.ts.net", ip: "100.64.0.7", port: 8443, redirect: [8446] });
-  expect(a.calls).toContain("front 100.64.0.7:8445");
-});
-
-test("a new front door waits until the exposure has released its port", async () => {
-  const a = applier({ kept: KEPT });
-  a.exposure.write({ mode: "tailscale", name: "h.ts.net", ip: "100.64.0.7", port: 8443, redirect: [8446] });
-  // The owner switches to local, which releases 8443, so the front door may take it without moving the kept board origin.
-  expect((await a.push({ exposure: "local", app_front: "100.64.0.7:8443" })).state).toBe("applied");
-  expect(a.exposure.read()).toEqual({ mode: "local", lan: false });
-  expect(a.config.read().front).toEqual({ address: "100.64.0.7", port: 8443 });
-  expect(a.calls.indexOf("rerender local")).toBeLessThan(a.calls.indexOf("front 100.64.0.7:8443"));
-});
-
-test("a failed switch shows the old mode and tells the owner once", async () => {
-  const a = applier({ verifyOk: (e) => e.mode !== "public" });
-  const r = await a.push({ revision: "r2", exposure: "public" });
-  expect(r).toEqual({ revision: "r2", state: "failed", detail: "public: did not answer" });
-  expect(a.exposure.read()).toEqual({ mode: "local", lan: false });
-  expect(a.alerts).toHaveLength(1);
-  expect(a.alerts[0]).toContain("stays on local");
-  expect(a.config.read().revision).toBe("");
-});
-
-test("a module the kernel holds (enabled, not loaded) keeps its services, environment and door; one it no longer lists is stopped", async () => {
-  const a = applier();
-  const svc = { module: "svc", service: "echo", tier: "local", image: `registry.example/echo@sha256:${"1".repeat(64)}`, port: 8080, env: {}, volume: false, limits: { memoryMb: 128, cpus: 0.25, pids: 64 } } as const;
-  await a.push({ foreign_enabled: ["voice", "mon"], foreign_env: { mon: { A: "1" } }, module_services: [svc], module_door: true });
-  // A startup push before the modules loaded: everything held, nothing listed. Nothing is re-rendered.
-  const before = a.calls.length;
-  await a.push({ revision: "r2", foreign_enabled: [], foreign_env: {}, module_services: [], module_door: false, foreign_hold: ["voice", "mon", "svc"] });
-  expect(a.calls.length).toBe(before);
-  expect(a.config.read()).toMatchObject({ foreign_enabled: ["mon", "voice"], foreign_env: { mon: { A: "1" } }, module_services: [svc], module_door: true });
-  // Only voice is held now: mon is off (not held, not listed) and goes; the rest stays.
-  await a.push({ revision: "r3", foreign_enabled: [], foreign_env: {}, module_services: [], module_door: false, foreign_hold: ["voice", "svc"] });
-  expect(a.config.read()).toMatchObject({ foreign_enabled: ["voice"], foreign_env: {}, module_services: [svc], module_door: true });
-  // Nothing held and nothing listed: the intentional disable of the last modules removes them.
-  await a.push({ revision: "r4", foreign_enabled: [], foreign_env: {}, module_services: [], module_door: false });
-  expect(a.config.read()).toMatchObject({ foreign_enabled: [], module_services: [], module_door: false });
-});
-
 const spec = (module: string, service: string, o: Partial<ModuleServiceSpec> = {}): ModuleServiceSpec => ({ module, service, tier: "local", image: `docker.io/library/${service}@sha256:${"a".repeat(64)}`, port: 80, env: {}, volume: false, limits: { memoryMb: 128, cpus: 0.5, pids: 256 }, ...o });
+const echo = spec("svc", "echo");
+const BASE: Live = { mode: "local", enabled: [], env: {}, services: [], door: false, front: null };
 
-test("module services arrive whole, are stored and handed to every render, and an unrelated push keeps them", async () => {
-  const a = applier();
-  const echo = spec("svc", "echo");
-  expect(await a.push({ module_services: [echo] })).toEqual({ revision: "r1", state: "applied" });
-  expect(a.config.read().module_services).toEqual([echo]);
-  expect(a.calls.filter((c) => c.startsWith("foreign"))).toEqual(["foreign  svc:svc/echo"]);
-  // The kernel sends the same list with every push: not a change, and a push that omits it keeps what is stored.
-  await a.push({ revision: "r2", timezone: "UTC", module_services: [echo] });
-  await a.push({ revision: "r3", timezone: "Asia/Dubai" });
-  expect(a.calls.filter((c) => c.startsWith("foreign"))).toHaveLength(1);
-  expect(a.config.read()).toMatchObject({ revision: "r3", module_services: [echo] });
-  // A changed spec (another image) re-renders; the same specs in another order do not.
-  const two = spec("svc", "zed");
-  await a.push({ revision: "r4", module_services: [two, echo] });
-  await a.push({ revision: "r5", module_services: [echo, two] });
-  expect(a.calls.filter((c) => c.startsWith("foreign")).slice(1)).toEqual(["foreign  svc:svc/zed,svc/echo"]);
-  await a.push({ revision: "r6", module_services: [] });
-  expect(a.config.read().module_services).toEqual([]);
-  expect(a.calls.at(-1)).toBe("foreign ");
+// One push table: each row's pushes in order, the last push's result, and what the host runs and the stored settings hold after it.
+const PUSHES: { name: string; fails?: Fails; pushes: Partial<Config>[]; result: { state: "applied" | "failed"; detail?: string }; live: Partial<Live>; stored: Record<string, unknown>; alerts?: string }[] = [
+  { name: "a new exposure is applied, verified and stored; settings are kept", pushes: [{ exposure: "tailscale", auto_update: false, deadman_url: "https://ping.example.test/x" }], result: { state: "applied" }, live: { mode: "tailscale" }, stored: { auto_update: false, timezone: "Asia/Dubai", deadman_url: "https://ping.example.test/x", revision: "r1" } },
+  { name: "a failed switch keeps the old mode and settings and tells the owner once", fails: { verifyOk: (e) => e.mode !== "public" }, pushes: [{ revision: "r2", exposure: "public" }], result: { state: "failed", detail: "public: did not answer" }, live: { mode: "local" }, stored: { revision: "" }, alerts: "stays on local" },
+  { name: "a switch to cloudflare is refused: the mode is retired", pushes: [{ exposure: "cloudflare" }], result: { state: "failed" }, live: BASE, stored: { revision: "" } },
+  { name: "module services arrive whole and are stored", pushes: [{ module_services: [echo] }], result: { state: "applied" }, live: { services: ["svc/echo"] }, stored: { module_services: [echo] } },
+  { name: "a push that omits the services keeps them", pushes: [{ module_services: [echo] }, { revision: "r3", timezone: "UTC" }], result: { state: "applied" }, live: { services: ["svc/echo"] }, stored: { revision: "r3", timezone: "UTC", module_services: [echo] } },
+  { name: "a failed module-service apply puts the old services back and keeps the old settings", fails: { foreignFails: (l) => l.some((x) => x.service === "bad") }, pushes: [{ revision: "r0", module_services: [echo] }, { timezone: "UTC", module_services: [echo, spec("svc", "bad")] }], result: { state: "failed", detail: "docker compose up failed" }, live: { services: ["svc/echo"] }, stored: { revision: "r0", timezone: "Asia/Dubai", module_services: [echo] } },
+  { name: "a repeated service is refused", pushes: [{ module_services: [echo, spec("svc", "echo", { port: 81 })] }], result: { state: "failed", detail: "module service svc/echo is listed twice" }, live: BASE, stored: { revision: "" } },
+  { name: "a push that fails at the exposure puts the old services back", fails: { verifyOk: (e) => e.mode !== "public" }, pushes: [{ revision: "r0", module_services: [echo] }, { exposure: "public", module_services: [] }], result: { state: "failed" }, live: { mode: "local", services: ["svc/echo"] }, stored: { revision: "r0", module_services: [echo] }, alerts: "stays on local" },
+  { name: "a front door is brought up and stored", pushes: [{ exposure: "tailscale", app_front: "100.64.0.7:8445" }], result: { state: "applied" }, live: { mode: "tailscale", front: "100.64.0.7:8445" }, stored: { front: { address: "100.64.0.7", port: 8445 } } },
+  { name: "a front door that does not come up is taken down again", fails: { frontUp: () => false }, pushes: [{ exposure: "tailscale", app_front: "100.64.0.7:8445" }], result: { state: "failed", detail: "the front door at 100.64.0.7:8445 did not come up: cannot assign 100.64.0.7" }, live: { front: null }, stored: { front: null, revision: "" }, alerts: "stays on local" },
+  { name: "a front door whose exposure fails goes with it", fails: { verifyOk: (e) => e.mode !== "tailscale" }, pushes: [{ exposure: "tailscale", app_front: "100.64.0.7:8445" }], result: { state: "failed" }, live: { mode: "local", front: null }, stored: { front: null, revision: "" }, alerts: "stays on local" },
+  { name: "a module the kernel holds keeps its services, environment and door", pushes: [{ foreign_enabled: ["voice", "mon"], foreign_env: { mon: { A: "1" } }, module_services: [echo], module_door: true }, { revision: "r2", foreign_enabled: [], foreign_env: {}, module_services: [], module_door: false, foreign_hold: ["voice", "mon", "svc"] }], result: { state: "applied" }, live: { enabled: ["mon", "voice"], env: { mon: { A: "1" } }, services: ["svc/echo"], door: true }, stored: { foreign_enabled: ["mon", "voice"], foreign_env: { mon: { A: "1" } }, module_services: [echo], module_door: true } },
+  { name: "a held module no longer held or listed is stopped; the rest stays", pushes: [{ foreign_enabled: ["voice", "mon"], foreign_env: { mon: { A: "1" } }, module_services: [echo], module_door: true }, { revision: "r3", foreign_enabled: [], foreign_env: {}, module_services: [], module_door: false, foreign_hold: ["voice", "svc"] }], result: { state: "applied" }, live: { enabled: ["voice"], env: {}, services: ["svc/echo"], door: true }, stored: { foreign_enabled: ["voice"], foreign_env: {}, module_services: [echo], module_door: true } },
+  { name: "nothing held and nothing listed removes the last modules", pushes: [{ foreign_enabled: ["voice"], module_services: [echo], module_door: true }, { revision: "r4", foreign_enabled: [], foreign_env: {}, module_services: [], module_door: false }], result: { state: "applied" }, live: { enabled: [], services: [], door: false }, stored: { foreign_enabled: [], module_services: [], module_door: false } },
+];
+
+for (const row of PUSHES) {
+  test(`push: ${row.name}`, async () => {
+    const a = applier(row.fails);
+    let r: Awaited<ReturnType<typeof a.push>> | undefined;
+    for (const p of row.pushes) r = await a.push(p);
+    expect(r).toMatchObject(row.result);
+    if (row.result.detail) expect(r?.detail).toBe(row.result.detail);
+    expect(a.live).toMatchObject({ ...BASE, ...row.live });
+    expect(a.config.read()).toMatchObject(row.stored);
+    expect(a.alerts.length).toBe(row.alerts ? 1 : 0);
+    if (row.alerts) expect(a.alerts[0]).toContain(row.alerts);
+  });
+}
+
+test("after a rollback that failed too, a push first undoes that apply again, and refuses while it can't", async () => {
+  let down = true;
+  const a = applier({ upFails: () => down });
+  expect((await a.push({ module_services: [echo] })).detail).toContain("putting the previous settings back failed too");
+  // The kernel's next push (its undo) finds the marker: the host is not taken as running what the stores say.
+  const refused = await a.push({ revision: "r2" });
+  expect(refused.state).toBe("failed");
+  expect(refused.detail).toContain("could not be undone (docker compose up failed)");
+  expect(a.alerts[0]).toContain("previous settings did not come back");
+  down = false;
+  expect(await a.push({ revision: "r3" })).toEqual({ revision: "r3", state: "applied" });
+  expect(a.live.services).toEqual([]);
 });
 
-test("a failed module-service apply puts the old services back and keeps the old settings; a repeated service is refused", async () => {
-  const a = applier({ foreignFails: (s) => s.some((x) => x.service === "bad") });
-  const echo = spec("svc", "echo");
-  await a.push({ revision: "r0", module_services: [echo] });
-  const r = await a.push({ revision: "r1", timezone: "UTC", module_services: [echo, spec("svc", "bad")] });
-  expect(r).toEqual({ revision: "r1", state: "failed", detail: "docker compose up failed" });
-  expect(a.calls.filter((c) => c.startsWith("foreign")).slice(-2)).toEqual(["foreign  svc:svc/echo,svc/bad", "foreign  svc:svc/echo"]);
-  expect(a.config.read()).toMatchObject({ revision: "r0", module_services: [echo] });
-  const twice = await a.push({ revision: "r2", module_services: [echo, spec("svc", "echo", { port: 81 })] });
-  expect(twice.detail).toContain("listed twice");
-  // A revision that fails at the exposure puts the old services back too.
-  const b = applier({ verifyOk: (e) => e.mode !== "public" });
-  await b.push({ revision: "r0", module_services: [echo] });
-  expect((await b.push({ revision: "r1", exposure: "public", module_services: [] })).state).toBe("failed");
-  expect(b.calls.filter((c) => c.startsWith("foreign"))).toEqual(["foreign  svc:svc/echo", "foreign ", "foreign  svc:svc/echo"]);
-  expect(b.config.read().module_services).toEqual([echo]);
+test("a push that changes nothing on the host applies nothing: a startup push with every module held, the same specs in another order", async () => {
+  const a = applier();
+  const zed = spec("svc", "zed");
+  await a.push({ foreign_enabled: ["voice"], module_services: [echo, zed], module_door: true });
+  const before = a.applies();
+  await a.push({ revision: "r2", foreign_enabled: [], module_services: [], module_door: false, foreign_hold: ["voice", "svc"] });
+  await a.push({ revision: "r3", foreign_enabled: ["voice"], module_services: [zed, echo], module_door: true, timezone: "UTC" });
+  expect(a.applies()).toBe(before);
+  expect(a.config.read()).toMatchObject({ revision: "r3", timezone: "UTC" });
 });
 
 test("the socket takes only the closed spec: a mount, an unpinned image or an extra field is a 400", async () => {
@@ -380,13 +343,6 @@ test("the updater refuses a night filing before the backoff and at the cap, and 
   expect(w.started).toEqual([TARGET.release, TARGET.release, TARGET.release]);
 });
 
-test("a switch to cloudflare is refused: the mode is retired", async () => {
-  const a = applier();
-  const r = await a.push({ exposure: "cloudflare" });
-  expect(r.state).toBe("failed");
-  expect(a.exposure.read()).toEqual({ mode: "local", lan: false });
-});
-
 test("a spent GitHub budget answers 429 with the reset time; the kernel's loop checks again then, not an hour later", async () => {
   const resetAt = Date.now() + 20 * 60_000;
   const w = setup({ check: async () => Promise.reject(new RateLimited("GitHub's rate limit for this server is used up: it resets soon", resetAt)) });
@@ -405,7 +361,7 @@ test("a spent GitHub budget answers 429 with the reset time; the kernel's loop c
   let checks = 0;
   let clock = new Date("2026-12-07T10:00:00Z");
   const stub = { ...client, state: client.state, check: async () => (checks++, checks === 1 ? Promise.reject(new CheckDeferred("spent", clock.getTime() + 20 * 60_000)) : ({ available: null } as never)) } as unknown as FullClient;
-  const loop = createUpdateLoop({ client: { ...stub, state: async () => ({ alerts: [], phase: "none", settled: false, running: null, running_kernel: null, previous: null }) as never }, review: async () => ({ decision: "approve", reason: "" }), owner: { once: async () => undefined }, incidents: { raise: async () => undefined, resolve: async () => true }, rebooted: async () => undefined, deployed: async () => undefined, refusals: { has: async () => false, add: async () => undefined, latest: async () => undefined, clear: async () => undefined }, autoUpdate: () => false, timezone: () => "UTC", now: () => clock });
+  const loop = createUpdateLoop({ client: { ...stub, state: async () => ({ alerts: [], phase: "none", settled: false, running: null, running_kernel: null, previous: null }) as never }, review: async () => ({ decision: "approve", reason: "" }), owner: { once: async () => undefined }, incidents: { raise: async () => undefined, resolve: async () => true }, rebooted: async () => undefined, deployed: async () => undefined, refusals: { has: async () => false, add: async () => undefined, latest: async () => undefined, clear: async () => undefined }, now: () => clock });
   await expect(loop.tick()).rejects.toBeInstanceOf(CheckDeferred);
   clock = new Date(clock.getTime() + 10 * 60_000);
   await loop.tick();
@@ -416,7 +372,7 @@ test("a spent GitHub budget answers 429 with the reset time; the kernel's loop c
   // A deadline past the hour is honoured: no check before it.
   checks = 0;
   const far = { ...stub, check: async () => (checks++, Promise.reject(new CheckDeferred("GitHub rate limit spent", clock.getTime() + 3 * 3_600_000))) } as unknown as FullClient;
-  const slow = createUpdateLoop({ client: { ...far, state: async () => ({ alerts: [], phase: "none", settled: false, running: null, running_kernel: null, previous: null }) as never }, review: async () => ({ decision: "approve", reason: "" }), owner: { once: async () => undefined }, incidents: { raise: async () => undefined, resolve: async () => true }, rebooted: async () => undefined, deployed: async () => undefined, refusals: { has: async () => false, add: async () => undefined, latest: async () => undefined, clear: async () => undefined }, autoUpdate: () => false, timezone: () => "UTC", now: () => clock });
+  const slow = createUpdateLoop({ client: { ...far, state: async () => ({ alerts: [], phase: "none", settled: false, running: null, running_kernel: null, previous: null }) as never }, review: async () => ({ decision: "approve", reason: "" }), owner: { once: async () => undefined }, incidents: { raise: async () => undefined, resolve: async () => true }, rebooted: async () => undefined, deployed: async () => undefined, refusals: { has: async () => false, add: async () => undefined, latest: async () => undefined, clear: async () => undefined }, now: () => clock });
   await expect(slow.tick()).rejects.toBeInstanceOf(CheckDeferred);
   clock = new Date(clock.getTime() + 2 * 3_600_000);
   await slow.tick();

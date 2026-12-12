@@ -25,7 +25,7 @@ release takes. Operator steps: [updates](../operations/updates.md).
    cut after the commit is not jumped by it).
 2. **Source.** The commit's tarball from GitHub, unpacked under `/var/lib/aidenhq/dev-builds/` and removed after.
 3. **Images.** Every image release-core builds (Caddy's front-door image included), from the same Dockerfiles and contexts, for this host's architecture only
-   (`DEV_IMAGES`; release-core.yml is its source). Each is tagged in its official repository (`<repo>:dev-<sha12>`) and named
+   (`core/src/updater/release-images.json` at the commit, the file release-core.yml builds from). Each is tagged in its official repository (`<repo>:dev-<sha12>`) and named
    in the manifest as `<repo>@<image id>`. On Docker's containerd image store a local build's id is its manifest digest, so
    the name resolves, compose starts it and the pull step finds it here, with no registry. The prune keeps it as a release
    image like any other. A store that cannot resolve it (the classic one) is refused with the reason. The build first checks

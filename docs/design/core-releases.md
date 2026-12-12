@@ -45,7 +45,9 @@ before reopening when a migration is missing. Signed manifests are a follow-up.
 
 ## Discovery and promotion
 
-The updater checks hourly, and the kernel files the update at night (02:00 to 05:00) or on Update now:
+The updater checks hourly, and the kernel files the update at night or on Update now. The updater judges the night (`/status.night`,
+`night` in `core/src/updater/decide.ts`): 02:00 to 05:00 in the timezone last pushed, with `auto_update` on, and a release that failed
+here only once its pull-only retry is due and under the cap. The kernel keeps the review and its refusals:
 
 1. It reads the channel.
 2. It verifies each listed release newer than the one it runs (`newest` and `stops`).

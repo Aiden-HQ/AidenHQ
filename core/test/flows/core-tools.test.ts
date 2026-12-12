@@ -928,6 +928,41 @@ test("task_create is idempotent per marker: a task carrying it (or a related mar
   expect(await childrenOf(w, t2)).toHaveLength(1);
 });
 
+test("task_create's `standing` marks only the caller's own task; another agent's or the owner's is refused", async () => {
+  w = await fresh();
+  const agent = await w.agent("logger");
+  await w.agent("other");
+  w.replyAs(agent, { events: calls(
+    call("c1", "core__task_create", { title: "Red team log", body: "log", assignee: "me", marker: "red-team:log", standing: true }),
+    call("c2", "core__task_create", { title: "not mine", body: "log", assignee: "other", standing: true }),
+    call("c3", "core__task_create", { title: "the owner's", body: "log", assignee: "owner", standing: true }),
+  ) }, { events: answer("NO_REPLY") }, { events: answer("NO_REPLY") });
+  const t = await w.task(agent, { title: "filing" });
+  await w.settled(t);
+  const kids = await w.q("select title, created_by->>'standing' as standing from core.tasks where parent_id = $1 order by number", [t]);
+  expect(kids).toEqual([{ title: "Red team log", standing: "true" }]);
+  const out = w.calls(agent).map((c) => c.text);
+  expect(out.filter((o) => o.startsWith("error: standing_not_self:")).length).toBe(2);
+});
+
+test("a standing task filed from a chat gets no stalled-work check; an ordinary one still does", async () => {
+  w = await fresh();
+  const { agent, chat } = await chatAgent(w, "logger");
+  w.replyAs(agent, { events: calls(
+    call("c1", "core__task_create", { title: "Red team log", body: "log", assignee: "me", marker: "red-team:log", standing: true }),
+    call("c2", "core__task_create", { title: "one-off", body: "do it", assignee: "me" }),
+  ) }, { events: answer("NO_REPLY") });
+  await say(w, chat, "file them");
+  await w.settled(chat, 2);
+  const kids = await w.q("select id, title, created_by->>'standing' as standing from core.tasks where parent_id = $1 order by number", [chat]);
+  const log = kids.find((k) => k.title === "Red team log");
+  const once = kids.find((k) => k.title === "one-off");
+  expect(log?.standing).toBe("true");
+  const checked = async (id: unknown) => w!.q("select 1 from core.task_markers where marker = $1", [`check:${String(id)}`]);
+  expect(await checked(log?.id)).toHaveLength(0);
+  expect(await checked(once?.id)).toHaveLength(1);
+});
+
 test("task_create takes an assignee by key or display name, goes to the owner without one, and refuses an unclear name", async () => {
   w = await fresh();
   const agent = await w.agent("filer");
@@ -1003,13 +1038,16 @@ test("task_comment with `note` is a line for the record: a scheduled run's note 
   await w.settled(log);
   const n = await numberOf(log);
   const runs = async () => (await w?.attempts(log))?.length ?? 0;
+  const items = async () => Number((await w?.q("select count(*) from core.work_items where task_id = $1", [log]))?.[0]?.count);
   expect(await runs()).toBe(1);
+  const before = await items();
   w.replyAs(agent, { events: calls(call("c1", "core__task_comment", { task: n, body: "log · 02:47Z · nothing new", note: true })) }, { events: answer("NO_REPLY") });
   const first = await w.task(agent, { title: "check", by: { kind: "schedule", schedule: "s1" } });
   await w.settled(first);
   expect(outputs(w).join("\n")).toContain("noted: it wakes no one");
   await w.core.pass();
   expect(await runs()).toBe(1);
+  expect(await items()).toBe(before);
   expect((await w.comments(log)).map((c) => c.body)).toContain("log · 02:47Z · nothing new");
   w.replyAs(agent, { events: calls(call("c1", "core__task_comment", { task: n, body: "something moved" })) }, { events: answer("NO_REPLY") });
   w.replyAs(agent, { events: answer("NO_REPLY") });

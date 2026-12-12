@@ -2,7 +2,7 @@
 // image, so the steps that need it (migrate, provision, open, the vault's named inputs, the settings seed) run as its child
 // processes; the database steps that need Postgres's own tools (dump, restore) and the image check run as one-shot pods on the
 // person's node; everything a release runs is rendered from the shared plan (services.ts).
-import { chownSync, mkdirSync, readFileSync, renameSync, rmSync, statfsSync, writeFileSync } from "node:fs";
+import { chownSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statfsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import { CoreManifest, archKey, type Host, planCompose, provisionPlan, ROLES_SQL, restorableRoles, volumeOwners } from "../updater/index.ts";
@@ -165,7 +165,7 @@ export function kubeHost(o: KubeHostOpts): KubeHost {
   async function render(release: CoreManifest, gen: number, keep?: (service: string) => boolean): Promise<Rendered> {
     const cfg = (await store.host()).config;
     const workspace = await workspaceId();
-    const doc = planCompose(release, { mode: "gateway", domain: o.appDomain }, { launcher: true, foreignEnabled: cfg?.foreign_enabled ?? [], foreignEnv: cfg?.foreign_env ?? {}, moduleServices: cfg?.module_services ?? [], runsc: true, ...(workspace ? { workspace } : {}) }, HOSTED_PATHS);
+    const doc = planCompose(release, { mode: "gateway", domain: o.appDomain }, { launcher: true, foreignEnabled: cfg?.foreign_enabled ?? [], foreignEnv: cfg?.foreign_env ?? {}, moduleServices: cfg?.module_services ?? [], runsc: true, appsKey: existsSync(join(files, "identity", "apps.pem")), ...(workspace ? { workspace } : {}) }, HOSTED_PATHS);
     return renderServices(doc, {
       placement: o.placement,
       gen,
@@ -267,7 +267,6 @@ export function kubeHost(o: KubeHostOpts): KubeHost {
   };
 
   const host: KubeHost = {
-    platform: true,
     render,
     // Each image is pulled onto the person's node by a pod that runs nothing: a missing image fails the update before anything stops.
     async pull(images) {
@@ -435,7 +434,6 @@ export function kubeHost(o: KubeHostOpts): KubeHost {
     async ready(ms) {
       await waitFor("/ready to answer 200", ms, () => probeReady(kernel, "ready"));
     },
-    verifyRoute: async () => ({ ok: true }),
     async disk() {
       if (o.disk) return o.disk();
       mkdirSync(root, { recursive: true });
@@ -446,17 +444,8 @@ export function kubeHost(o: KubeHostOpts): KubeHost {
     missingImageBytes: async () => 0,
     // This host cannot run the other release's image to compare: it counts as changed, so the dump is taken.
     moduleMigrationsChanged: async () => true,
-    tidySecrets: async () => null,
-    prune: async () => undefined,
-    capBuildCache: async () => undefined,
-    // The platform replaces the host's image: the manifest's own digest stands for this binary.
+    // The platform rolls out the host's image: the release it runs names this binary.
     selfDigest: async () => o.desired().updater[archKey()],
-    // The platform updates its own nodes' packages; an update here only changes the workloads.
-    packages: async () => undefined,
-    packagesPending: () => false,
-    async selfReplace() {
-      throw new Error("the platform replaces this host's image; it never replaces itself");
-    },
     async pause() {
       const stopped = (await deployments()).filter((n) => n !== "postgres");
       await store.setHost((h) => ({ ...h, paused: [...new Set([...h.paused, ...stopped])] }));

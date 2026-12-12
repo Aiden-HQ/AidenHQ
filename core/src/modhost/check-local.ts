@@ -20,7 +20,7 @@ function load(dir: string, tier: "official" | "local", problems: string[]): Load
   for (const name of readdirSync(dir).sort()) {
     const file = join(dir, name, "manifest.yaml");
     if (!existsSync(file)) {
-      if (tier === "local" && existsSync(join(dir, name, "module.yaml"))) problems.push(`${name}: has a legacy module.yaml and no manifest.yaml: port it (the cutover does, or core/scripts/port-module.ts)`);
+      if (tier === "local" && existsSync(join(dir, name, "module.yaml"))) problems.push(`${name}: has a legacy module.yaml and no manifest.yaml: it is not a module of this core`);
       continue;
     }
     let raw: unknown;

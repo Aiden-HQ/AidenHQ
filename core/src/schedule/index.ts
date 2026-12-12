@@ -67,6 +67,7 @@ export function cronProblem(cron: string): string | undefined {
 /** Whether two of the cron lines fire at the same moment: a routine files one task per line and slot, so that moment would run it twice.
  * The rarer line's next runs (its sample reaches further) are each matched against the other. */
 export function coincide(crons: string[]): boolean {
+  if (crons.length < 2) return false;
   const lines = crons.map(cronOf);
   const runs = lines.map((l) => l.nextRuns(500, SCAN_FROM));
   for (let i = 0; i < lines.length; i++)

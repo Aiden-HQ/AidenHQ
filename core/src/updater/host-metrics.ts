@@ -6,9 +6,8 @@
 import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
-import { APPS_NODE_UNIT } from "./apps-node.ts";
 import { PROJECT } from "./compose.ts";
-import { writeWhole, type Result, type SecretsCutoverState } from "./host.ts";
+import { writeWhole, type Result } from "./host.ts";
 import { moduleVolume } from "./module-services.ts";
 import { maskLogText } from "./log-mask.ts";
 
@@ -18,10 +17,10 @@ export const HOST_METRICS_MS = 30_000;
 /** Textfiles a past release wrote and this one no longer does: removed by name, or node-exporter keeps serving the last copy and
  *  `HostMetricsStale` fires forever. Never "every name this round did not write": a failed source keeps its file on purpose, and the
  *  kernel writes its own files in the same folder. */
-const RETIRED_TEXTFILES: readonly string[] = ["reclaim.prom", "http.prom"];
+const RETIRED_TEXTFILES: readonly string[] = ["reclaim.prom", "http.prom", "secrets.prom"];
 
 /** The units the updater installs on the host: itself, the daily kernel-updates run with its timer, and a migrated install's apps node. */
-const UNITS = ["aidenhq-updater.service", "aidenhq-kernel-updates.service", "aidenhq-kernel-updates.timer", APPS_NODE_UNIT];
+const UNITS = ["aidenhq-updater.service", "aidenhq-kernel-updates.service", "aidenhq-kernel-updates.timer"];
 
 type Run = (argv: string[], o?: { timeoutMs?: number }) => Promise<Result>;
 
@@ -51,16 +50,6 @@ function renderUnits(listed: string): string {
     lines.push(`aidenhq_unit_failed{unit="${unit}"} ${active === "failed" ? 1 : 0}`);
   }
   return `${lines.join("\n")}\n`;
-}
-
-/** `secrets.prom`: the old vault's last cutover state and its one-line reason, so a live check needs no host shell. */
-function renderSecretsCutover(state: SecretsCutoverState | null): string {
-  const detail = (state?.detail ?? "no cutover recorded").slice(0, 300);
-  return [
-    "# HELP aidenhq_secrets_cutover 1 for the last state the secrets cutover recorded.",
-    "# TYPE aidenhq_secrets_cutover gauge",
-    `aidenhq_secrets_cutover{state="${labelValue(state?.state ?? "none")}",detail="${labelValue(detail)}"} 1`,
-  ].join("\n") + "\n";
 }
 
 const Inspect = z.array(
@@ -219,8 +208,6 @@ type HostMetricsDeps = {
   write(dir: string, name: string, text: string): void;
   /** The last exit read for each container, kept across rounds so its labels never change (wire keeps one across rounds). */
   containerExits: ContainerExits;
-  /** The last secrets cutover outcome (`secrets-cutover.json`), null before one was recorded. */
-  cutover?(): SecretsCutoverState | null;
 };
 
 /** One round: every file. A failing systemd or Docker source leaves its own file as it was (it goes stale, which `HostMetricsStale`
@@ -251,10 +238,6 @@ export async function writeHostMetrics(d: HostMetricsDeps): Promise<string[]> {
   }
   d.write(dir, "docker.prom", renderDocker(ids.code === 0));
   wrote.push("docker.prom");
-  if (d.cutover) {
-    d.write(dir, "secrets.prom", renderSecretsCutover(d.cutover()));
-    wrote.push("secrets.prom");
-  }
   for (const name of RETIRED_TEXTFILES) rmSync(join(dir, name), { force: true });
   if (problems.length) throw new Error(`host metrics: ${problems.join("; ")}`);
   return wrote;

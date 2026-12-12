@@ -7,7 +7,7 @@ import { AgentId, DECISIONS_HEAD, DECISIONS_HEADING, isMap, ownerDecisions, Mark
 // The pure half of settings: value rules, subjects, the authority table, the autonomy gate and undo planning. Setting
 // declarations are the SDK's `SettingDecl`, so a third-party manifest validates with no core import.
 
-export { numberProblem, SettingDecl, typeOf, urlProblem };
+export { numberProblem, SettingDecl, urlProblem };
 
 export const SETTING_KEY = /^[a-z][a-z0-9_]{0,60}$/;
 export const SECRET_LOOKING = /token|secret|password/i;
@@ -276,33 +276,3 @@ export function withDecision(profile: string, decision: string, replaces?: strin
 }
 
 
-/**
- * The profile `current` with what `incoming` (another copy of the owner's profile, e.g. the instance repository's) holds and it lacks,
- * keyed per decision line (`normalise`: a line already there, dated or not, is not added again). Missing decisions go in incoming's
- * order at the top of the "Owner decisions" block, so lines recorded since stay the newest (`ownerDecisionsBlock` keeps the newest when
- * it trims). Text above the heading comes over only when current has none. `current` itself is returned when nothing is missing.
- */
-export function mergeProfile(current: string, incoming: string): string | Refusal {
-  if (!incoming.trim()) return current;
-  if (!current.trim()) return `${incoming.trim()}\n`;
-  const have = new Set(ownerDecisions(current).map(normalise));
-  const missing = ownerDecisions(incoming).filter((l) => !have.has(normalise(l)));
-  const inLines = incoming.replace(/\n+$/, "").split("\n");
-  const inHead = inLines.findIndex((l) => DECISIONS_HEAD.test(l));
-  const preamble = inLines.slice(0, inHead < 0 ? inLines.length : inHead).join("\n").trim();
-  const lines = current.replace(/\n+$/, "").split("\n");
-  const head = lines.findIndex((l) => DECISIONS_HEAD.test(l));
-  const above = lines.slice(0, head < 0 ? lines.length : head).join("\n").trim();
-  const addPreamble = above === "" && preamble !== "";
-  if (!missing.length && !addPreamble) return current;
-  if (missing.length) {
-    if (head < 0) {
-      if (lines.at(-1)?.trim()) lines.push("");
-      lines.push("## Owner decisions", "", ...missing);
-    } else if (lines[head + 1]?.trim() === "") lines.splice(head + 2, 0, ...missing);
-    else lines.splice(head + 1, 0, "", ...missing);
-  }
-  const out = `${addPreamble ? `${preamble}\n\n` : ""}${lines.join("\n").replace(/^\n+/, "")}\n`;
-  if (Buffer.byteLength(out.trim()) > PROFILE_MAX) return refuse("invalid", `profile: merged, the profile is over ${PROFILE_MAX} bytes, past what agents read: shorten it first`);
-  return out;
-}

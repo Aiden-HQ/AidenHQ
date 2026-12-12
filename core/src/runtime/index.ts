@@ -3,13 +3,12 @@ import { dirname, join } from "node:path";
 import { effectKey, startEngine, type Engine } from "../engine/index.ts";
 import type { BoardOpts, BoardPart, OwnerUpdates } from "../board/index.ts";
 import type { AppsPart, AppsStart } from "../apps/index.ts";
-import type { CutoverPart } from "../cutover/index.ts";
 import { startHttp, type Http } from "../http/index.ts";
 import { createIdentity, type Identity, type KeyWrapper } from "../identity/index.ts";
 import type { HostPorts } from "../loop/index.ts";
 import { installLocalTools, installWebTools } from "../tool-rows/index.ts";
 import { CODE, onceEvery, refuse, secretValues, taskIdentifier, WorkspaceId, type Actor, type AgentId, type AttemptRef, type Refusal, type SandboxId, type TaskId, log } from "../kinds/index.ts";
-import { channelReceipts, moduleRetention, appSources, asText, createGate, gateSecret, markSignedOut, readModuleSecret, mountAppCalls, mountSignin, startModuleHost, type GateDeps, type ModuleHost, type ModuleHostOpts } from "../modhost/index.ts";
+import { channelReceipts, moduleRetention, appPasses, appSources, asText, createGate, gateSecret, PASS_DOOR, markSignedOut, readModuleSecret, mountAppCalls, mountSignin, startModuleHost, type GateDeps, type ModuleHost, type ModuleHostOpts } from "../modhost/index.ts";
 import { EMBEDDING_MODEL, type Models } from "../models/index.ts";
 import { startSearchIndexer, type SearchPorts } from "../search/index.ts";
 import { createNotices, type Channel, type Notices } from "../notify/index.ts";
@@ -125,15 +124,16 @@ type CoreDeps = {
   // they serve); absent, the host's.
   consumer?: Pick<ConsumerPorts, "subscribers" | "callsOf" | "trusted" | "dbOnly">;
   // The apps gate (core/modules/apps-platform/gate), with the module host: `appOrigin` is AIDENHQ_APP_ORIGIN (each exposed
-  // app's door, `{app}` in an origin; absent, no doors) and `url` the gate's visitor door the app-session relay reaches.
+  // app's door, `{app}` in an origin; absent, no doors) and `url` the gate's pass door (the app-session relays and the kernel's
+  // own requests to apps; default PASS_DOOR).
   appsGate?: { appOrigin?: string; doorOrigin?: string; url?: string };
   sandbox?: SandboxOpts;
   // Seconds.
   decisionExpiry?: number;
   deliveryExpiry?: number;
   // The optional subsystems, as values: a build composes only the parts it is handed (the kernel hands every one). The Board
-  // and the apps need theirs; without `cutover` no carried work resumes and no legacy import runs.
-  parts: { board?: BoardPart; apps?: AppsPart; cutover?: CutoverPart; code?: CodePart };
+  // and the apps need theirs.
+  parts: { board?: BoardPart; apps?: AppsPart; code?: CodePart };
 };
 
 // One retry path: a transient model failure fails its step and the engine retries it, backing off 1 s, 2 s, 4 s, 8 s.
@@ -203,7 +203,7 @@ export async function startCore(
   if (deps.board && !deps.modules) throw new Error("runtime: a Board runs beside the module host (modules)");
   if (deps.apps && !deps.parts.apps) throw new Error("runtime: the apps need their part (parts.apps)");
   if (deps.sandbox && !deps.parts.code) throw new Error("runtime: a sandbox needs its part (parts.code)");
-  const { board: boardPart, apps: appsPart, cutover, code: kit } = deps.parts;
+  const { board: boardPart, apps: appsPart, code: kit } = deps.parts;
   if (deps.board && deps.modules && deps.board.ws !== deps.modules.ws) throw new Error("runtime: the Board and the module host serve different workspaces");
   // The module host's sign-ins return to the board's https address, when it has one.
   const boardHttps = deps.board?.origin?.startsWith("https:") ? deps.board.origin : undefined;
@@ -300,7 +300,7 @@ export async function startCore(
   const boxPort = deps.sandbox ? new URL(deps.sandbox.launcher.boxUrl).port : "";
   const appSessions =
     host && deps.modules && kit
-      ? kit.boxAppSessions({ store, vault: deps.modules.vault, limits, gateSecret: () => gateSecret(deps.modules!.vault), gateUrl: deps.appsGate?.url ?? "http://gate:3130", origin: (app) => `http://${app}.app-session.localhost${boxPort ? `:${boxPort}` : ""}` })
+      ? kit.boxAppSessions({ store, limits, gateSecret: () => gateSecret(deps.modules!.vault), gateUrl: deps.appsGate?.url ?? PASS_DOOR, origin: (app) => `http://${app}.app-session.localhost${boxPort ? `:${boxPort}` : ""}` })
       : undefined;
   const boxOp =
     host && deps.modules
@@ -356,10 +356,8 @@ export async function startCore(
   const runSecrets = sb?.secrets ?? (deps.modules ? () => deps.modules!.vault.list().flatMap((name) => secretValues(deps.modules!.vault.get(name) ?? "")) : undefined);
   const runs = sb && launcher ? sb.kit.agentRuns({ store, limits, launcher, boxUrl: sb.launcher.boxUrl, now, ...(runSecrets ? { secrets: runSecrets } : {}), ...(named ? { named } : {}), ...(host ? { reviewModels: sb.kit.reviewModelsFrom(host, ...(sb.resolve ? [sb.resolve] : [])) } : {}), log: (msg, f) => log("error", "runtime", msg, f ?? {}), ...(deps.trueUp ? { trueUp: deps.trueUp } : {}) }) : undefined;
   const loop = deps.loop?.({ store, billing, ...(runs ? { runs } : {}), ...(host ? { host: { modules: host.loaded, skills: host.skills, guides: host.guides, declared: host.declared, fleet: consumerGate(host), linkedState: linkedStateFrom(host), ...(named && sb ? { filing: sb.kit.filingGate({ store, named: named.clone }) } : {}), ...(boardPart ? { setupGuide: boardPart.setupGuide(host, boardHttps, deps.board?.origin) } : {}) } } : {}) });
-  const loopBody = loop?.body ?? deps.body;
-  if (!loopBody) throw new Error("runtime: startCore needs a body or a loop");
-  // An imported write's self-task runs its obligation, every other task the loop.
-  const body = cutover ? cutover.importBody(store, loopBody) : loopBody;
+  const body = loop?.body ?? deps.body;
+  if (!body) throw new Error("runtime: startCore needs a body or a loop");
   // A hook the caller supplies wins; otherwise the loop's own one decides.
   const review = deps.review ?? loop?.review ?? escalate;
   const failedReply = loop?.failedReply;
@@ -439,7 +437,7 @@ export async function startCore(
   if (host) registerSourceOps(host);
   // The apps gate's view of the install (its route table, who a visitor is): the deployed apps' keys and addresses come from it too.
   const gateDeps: GateDeps | undefined = host && deps.modules
-    ? { store, ws: host.registry.ws, vault: deps.modules.vault, ...(appSessions ? { boxSession: appSessions.check } : {}), signin: () => deps.board?.origin ?? http?.url ?? "", ...(deps.appsGate?.appOrigin ? { appOrigin: deps.appsGate.appOrigin } : {}), ...(deps.appsGate?.doorOrigin ? { doorOrigin: deps.appsGate.doorOrigin } : {}), setting: (k) => view.get(host.registry.ws, k), session: (c) => identity.session(c) }
+    ? { store, ws: host.registry.ws, vault: deps.modules.vault, passes: appPasses(), url: deps.appsGate?.url ?? PASS_DOOR, ...(appSessions ? { boxSession: appSessions.check } : {}), signin: () => deps.board?.origin ?? http?.url ?? "", ...(deps.appsGate?.appOrigin ? { appOrigin: deps.appsGate.appOrigin } : {}), ...(deps.appsGate?.doorOrigin ? { doorOrigin: deps.appsGate.doorOrigin } : {}), setting: (k) => view.get(host.registry.ws, k), session: (c) => identity.session(c) }
     : undefined;
   // `schemaDeps`, the warehouse's: the apps' data reads and every source's schema go through it.
   const schemaDeps = srcCfg ? { databaseUrl, admin: () => openStore(databaseUrl, { role: "owner" }), store, vault: srcCfg.vault } : undefined;
@@ -470,10 +468,6 @@ export async function startCore(
   // `<module>/<source>` of each source whose declaration failed (a worker still starting): read again on a later reconcile pass.
   const declFailed = new Set<string>();
   const declRetryDue = onceEvery(30_000);
-  // A cutover's unknown deliveries, settled from the system of record at start and then hourly (a vendor that was down is asked again).
-  const DOUBTS_MS = 3_600_000;
-  let lastDoubts = 0;
-  let doubting = false;
   // A slow vendor lookup holds up nothing else and never overlaps itself.
   const estimates = singleFlight(async () => {
     const n = await settleEstimates(store, deps.generation);
@@ -524,9 +518,6 @@ export async function startCore(
   // The accounts signed in to a connection, for the sources on it; undefined when it signs nobody in.
   const signedIn: SignedIn = async (c) => (host?.credentials.signsIn(c) ? (await host.credentials.accounts(c)).map((a) => a.account) : await host?.pairedAccounts(c));
   const opened = deps.reopen ? deps.reopen.whenOpen() : Promise.resolve();
-  // With the cutover part, no run is claimed until the imported writes still waiting to be sent are settled (K97, below).
-  let retired!: () => void;
-  const engineOpen = cutover ? Promise.all([opened, new Promise<void>((r) => (retired = r))]).then(() => undefined) : deps.reopen ? opened : undefined;
   const started = await startEngine(
     store,
     (engine) => {
@@ -568,7 +559,7 @@ export async function startCore(
       const summon = settleSummon({ ...work, store, summonOf, summonsOn, signature: (ws) => signatureOf(view, ws, DEFAULT_SIGNATURE), calls: { summonCheck }, systemWrite: (ws, x) => w.systemWrite(ws, x) });
       return { attempt, summon, ...(sd ? { accounts: accountsHandler(sd, signedIn) } : {}) };
     },
-    { leaseSeconds: deps.leaseSeconds ?? LEASE_SECONDS, retry: deps.retry ?? ATTEMPT_RETRY, ...(engineOpen ? { open: engineOpen } : {}) },
+    { leaseSeconds: deps.leaseSeconds ?? LEASE_SECONDS, retry: deps.retry ?? ATTEMPT_RETRY, ...(deps.reopen ? { open: opened } : {}) },
   );
   if (!writes) throw new Error("runtime: the engine started without building its handlers");
   // Owner notices: the intake follows the log's `notice.owner` events and delivers each through a channel's system write.
@@ -597,14 +588,6 @@ export async function startCore(
   const work: WorkDeps = { ...base, engine: started.engine };
   if (host) bindFactWaits(host, { store, ws: host.registry.ws, work });
   const w = writes;
-  // Before the engine claims any run (its open waits on this), so no carried write's self-task resumes one (K97).
-  if (cutover) {
-    const n = await cutover.retireImports({ store, writes: w, work });
-    if (n) log("error", "cutover", `settled ${n} writes carried from before the cutover that were never sent`);
-    retired();
-    // Held by nothing else, the claim loop starts now: its failure is the start's, as it is without the cutover part.
-    if (!deps.reopen) await started.ready;
-  }
   if (sd && host && runSources) await connectBuiltinSources(host, sd, runSources.ws);
   // A slow module's proof holds up no other reconciling and never overlaps itself.
   const proving = singleFlight(() => w.proveUnknowns());
@@ -733,14 +716,6 @@ export async function startCore(
         await modulesLive?.kick();
         await w.reconcileSends();
         void proving.run().catch((err: unknown) => log("error", "writes", "proving unknown deliveries failed", err));
-        // On its own pass, so a slow vendor holds up nothing below and never overlaps itself.
-        if (cutover && !doubting && Date.now() - lastDoubts >= DOUBTS_MS) {
-          lastDoubts = Date.now();
-          doubting = true;
-          void cutover.settleDoubts({ store, writes: w, work, facts: sb ? cutover.githubDoubtFacts({ credential: async (repo) => (await sb.codeHost.as(repo, "pulls")).token }) : {} })
-            .catch((err: unknown) => log("error", "cutover", "settling unknown deliveries failed", err))
-            .finally(() => void (doubting = false));
-        }
         if (declFailed.size && declRetryDue()) {
           const retry = new Set(declFailed);
           await modulesChanged([...new Set([...retry].map((k) => k.split("/")[0] ?? ""))], retry).catch((err: unknown) => {
@@ -803,7 +778,7 @@ export async function startCore(
   const gate = http && gateDeps ? createGate(gateDeps) : undefined;
   if (http && gate) {
     gate.mount(http);
-    gate.relay(http, deps.appsGate?.url ?? "http://gate:3130");
+    gate.relay(http, deps.appsGate?.url ?? PASS_DOOR);
   }
   if (http && host) mountSignin(http, host.signin, { ws: host.registry.ws, session: identity.session, ...(deps.board?.origin ? { origin: deps.board.origin } : {}), ...(deps.probeKey ? { probeKey: deps.probeKey } : {}) });
   if (http && host && gate) {
@@ -875,24 +850,6 @@ export async function startCore(
   }
   // Last: every kernel route is registered, so a module's webhook path that one already holds turns that webhook off, never the boot.
   if (sd && runSources && listeners && reader && http) mountWebhooks(http, { ...sd, ws: runSources.ws, secret: (module, name) => readModuleSecret(runSources.vault, module, name) });
-  // An install that crossed before the cutover carried `owner/profile.md` gets it at this start (once; see cutover/profile-repair.ts).
-  if (cutover && sb && git && deps.modules) {
-    const repo = sb.publish?.instanceRepo;
-    void cutover.repairOwnerProfile({
-      store,
-      settings,
-      ws: deps.modules.ws,
-      log: (m) => log("error", "kernel", `${m}`),
-      instanceProfile: async () => {
-        const name = repo?.();
-        if (!name) throw new Error("no instance repository is set");
-        const entry = (await git.tree(name, (await git.fetch(name)).head, "owner", 1024 * 1024))?.find((e) => e.path === "profile.md");
-        if (!entry) return "";
-        if (!entry.bytes) throw new Error("owner/profile.md is not a readable file under 1 MiB");
-        return entry.bytes.toString("utf8");
-      },
-    }).catch((e: unknown) => log("error", "kernel", "the owner profile repair failed", e));
-  }
   return {
     store,
     identity,

@@ -2,7 +2,7 @@
 // CLI before. `link` and `reset` run the kernel's entries inside its container, where the database and the vault are.
 import { chownSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { isDev, phaseSeconds, restoreRefusal, restoreSteps, runningOf, settled } from "./decide.ts";
+import { isDev, lastRun, restoreRefusal, restoreSteps, runningOf, settled } from "./decide.ts";
 import { UID, keyFingerprint, masterKeyFile, originOf } from "./compose.ts";
 import { writeWhole } from "./host.ts";
 import { POINTER, adopt, backupDirOf, checkGeneration, generationIn, readRecord } from "./dumps.ts";
@@ -56,7 +56,7 @@ export async function ownerVerb(cmd: string, args: string[]): Promise<number> {
       case "status": {
         const s = await w.store.read();
         const running = s ? runningOf(s) : null;
-        console.log(JSON.stringify({ running: running?.release ?? null, ...(running && isDev(running.release) ? { dev: running.kernel } : {}), phase: s?.phase ?? "none", last_run: s ? phaseSeconds(s, s.at) : {}, exposure: w.expo.read(), alerts: (await w.store.alerts()).filter((a) => !a.acked) }, null, 2));
+        console.log(JSON.stringify({ running: running?.release ?? null, ...(running && isDev(running.release) ? { dev: running.kernel } : {}), phase: s?.phase ?? "none", last_run: lastRun(s), exposure: w.expo.read(), alerts: (await w.store.alerts()).filter((a) => !a.acked) }, null, 2));
         return 0;
       }
       case "update": {

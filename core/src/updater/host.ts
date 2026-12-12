@@ -20,7 +20,7 @@ import { seedMasterKey } from "./seed.ts";
 import apparmor from "./profiles/aidenhq-kernel.apparmor" with { type: "text" };
 import seccomp from "./profiles/kernel.seccomp" with { type: "text" };
 import computerNetScript from "../../launcher/computer-net.sh" with { type: "text" };
-import type { Host } from "./run.ts";
+import type { Host, Probes, ServerSteps, Stopped } from "./run.ts";
 import { writeWhole } from "./durable.ts";
 import { checkGeneration, dumpDigest, generationIn, newGeneration, publish, readRecord, sha256File, sweep } from "./dumps.ts";
 export { writeWhole };
@@ -336,19 +336,23 @@ export type DockerHostOpts = {
   pullBackoff?: (attempt: number) => Promise<void>;
   /** The wait between poll attempts (default `Bun.sleep`); tests replace it so no test waits on wall time. */
   sleep?: (ms: number) => Promise<void>;
+  /** The HTTP reads of the board and the apps (default `fetch`). */
+  fetch?: (url: string, init: RequestInit) => Promise<Response>;
   now?(): number;
   /** What a new dump's record says besides its digests: the release it is the database of (`of` when the caller knows) and the
    *  master key's fingerprint. Absent, the record names `of` (or no release) and no key. */
   recordOf?(of?: CoreManifest): Promise<{ from: CoreManifest | null; key?: string | undefined }>;
   /** After every `up`: what follows a start (the host firewall follows the ports it published). */
   afterUp?(): Promise<void>;
-} & Pick<Host, "verifyRoute" | "selfReplace" | "packages" | "drain" | "busy">;
+} & Pick<Host, "drain" | "busy"> & Pick<ServerSteps, "verifyRoute" | "selfReplace" | "packages">;
 
 const ident = (s: string) => {
   if (!/^[A-Za-z0-9_]+$/.test(s)) throw new Error(`${s} is not a plain database name`);
   return s;
 };
 const POLL_MS = 250;
+/** The bound on each read taken only for the run's record (stop times, the apps, the first claim): it never holds an update. */
+const PROBE_MS = 5_000;
 // A dump folder decoded in full by `$1` pg_restore processes at once: its table of contents dealt round-robin into that many lists,
 // each restored to /dev/null (which reads and decompresses every data file the list names). An empty database (a fresh install's,
 // dumped before its first migration) lists no entry, so no list is written and the unmatched glob stays literal: it is skipped.
@@ -372,30 +376,39 @@ const PACKAGES_BUSY_MS = 5_000;
 /** A package run that failed is retried by the idle pass after this long, so an apt outage is not hammered every minute. */
 const PACKAGES_RETRY_MS = 60 * 60_000;
 
-/** The old vault's last cutover outcome, which `secrets.prom` publishes: the updater's host-metrics loop reads it, so a live
- *  check needs no host shell. */
+/** The old vault's last cutover outcome, for an operator reading the host. */
 const SecretsCutoverState = z.object({ state: z.enum(["running", "complete", "failed", "none"]), detail: z.string(), at: z.number() });
-export type SecretsCutoverState = z.infer<typeof SecretsCutoverState>;
+type SecretsCutoverState = z.infer<typeof SecretsCutoverState>;
 /** Where `tidySecrets` records its outcome. */
-export const secretsCutoverFile = (paths: Pick<Paths, "opt">) => join(paths.opt, "secrets-cutover.json");
-export function readSecretsCutover(path: string): SecretsCutoverState | null {
-  try {
-    return SecretsCutoverState.parse(JSON.parse(readFileSync(path, "utf8")));
-  } catch {
-    return null;
-  }
-}
-
+const secretsCutoverFile = (paths: Pick<Paths, "opt">) => join(paths.opt, "secrets-cutover.json");
 const Services = z.object({ services: z.object({ kernel: z.object({ image: z.string(), environment: z.object({ AIDENHQ_RELEASE: z.string() }) }) }) });
 
+/** A server's Host: every step, its own server-only steps both flat and as `server`, and what only this host's callers use. */
+type DockerHost = Host & ServerSteps & { server: ServerSteps; probes: Probes; packagesPending(): boolean; capBuildCache(tight?: boolean): Promise<void>; restoreRoles(): Promise<void>; stopServices(): Promise<string[]>; startApps(ids: string[]): Promise<string[]>; pendingApps(): string[]; rememberApps(ids: string[]): Promise<string[]>; forgetApps(): Promise<void>; restoreApps(ids: string[], dbRestored: boolean): Promise<string[]>; withAppsStopped(fn: (restored: () => void) => Promise<void>): Promise<string[]>; installProfiles(): Promise<void>; render(release: CoreManifest, x?: { provision?: boolean }): Promise<void>; bootstrap(release: CoreManifest): Promise<void>; networkUp(): Promise<{ ci: boolean }>; rerender(e: Exposure, foreignEnabled?: string[], foreignEnv?: Record<string, Record<string, string>>, moduleServices?: ModuleServiceSpec[]): Promise<void>; joinModuleNetworks(): Promise<void>; reconcilePlacement(): Promise<void>; applyDaemonConfig(runscPath: string): Promise<boolean>; /** The modules' web services the last render published. */ published(): TrustedWeb[] };
+
 /** The Host, plus `installProfiles` (what `up` does first), which the worker-boundary test calls on its own. */
-export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<void>; stopServices(): Promise<string[]>; startApps(ids: string[]): Promise<string[]>; pendingApps(): string[]; rememberApps(ids: string[]): Promise<string[]>; forgetApps(): Promise<void>; restoreApps(ids: string[], dbRestored: boolean): Promise<string[]>; withAppsStopped(fn: (restored: () => void) => Promise<void>): Promise<string[]>; installProfiles(): Promise<void>; render(release: CoreManifest, x?: { provision?: boolean }): Promise<void>; bootstrap(release: CoreManifest): Promise<void>; networkUp(): Promise<{ ci: boolean }>; rerender(e: Exposure, foreignEnabled?: string[], foreignEnv?: Record<string, Record<string, string>>, moduleServices?: ModuleServiceSpec[]): Promise<void>; joinModuleNetworks(): Promise<void>; reconcilePlacement(): Promise<void>; applyDaemonConfig(runscPath: string): Promise<boolean>; /** The modules' web services the last render published. */ published(): TrustedWeb[] } {
+export function dockerHost(o: DockerHostOpts): DockerHost {
   const paths = o.paths ?? Paths;
   const run = o.exec ?? exec;
   // Until this process renders, what the compose file on disk publishes (an updater restart renders nothing).
   let published: TrustedWeb[] | undefined;
   const now = o.now ?? (() => Date.now());
   const sleep = o.sleep ?? ((ms: number) => Bun.sleep(ms));
+  const get = o.fetch ?? fetch;
+  // The app boxes this process's last `resumeApps` started again: the ones `probes.apps` reads.
+  let resumed: string[] = [];
+  // The board's `/ready` through Caddy's loopback site (127.0.0.1:3121, in every mode): what a browser reaches, not only the kernel.
+  const board = async (timeoutMs = 5_000) => {
+    let r = { status: 0, body: "no answer" };
+    try {
+      const x = await get("http://127.0.0.1:3121/ready", { redirect: "manual", signal: AbortSignal.timeout(Math.max(1, Math.min(5_000, timeoutMs))) });
+      r = { status: x.status, body: (await x.text()).trim() };
+    } catch (e) {
+      // A reply cut short is no answer too (the reply names why): the wait reads again.
+      r = { status: 0, body: errText(e) };
+    }
+    return { ...r, state: readyState(r.status, r.body) };
+  };
   const composeFile = join(paths.opt, "compose.yaml");
   const CaddyPorts = z.object({ services: z.object({ caddy: z.object({ ports: z.array(z.string()).optional() }).loose().optional() }).loose() }).loose();
   const publishedOnDisk = (): TrustedWeb[] => {
@@ -571,9 +584,19 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
     const frontCaddy = front ? renderFrontCaddy(front) : undefined;
     const digest = (t: string) => createHash("sha256").update(t).digest("hex");
     const dataBytes = dataFsBytes();
-    const compose_ = renderCompose(release, exposure, { launcher, moduleDoor: door, caddyfile: digest(caddy), ...(frontCaddy ? { frontCaddyfile: digest(frontCaddy) } : {}), foreignEnabled: enabled, foreignEnv: env, web, moduleServices: modules, runsc, memoryBytes: totalmem(), ...(dataBytes ? { dataBytes } : {}), ...(workspace ? { workspace } : {}), ...(front ? { front } : {}) }, paths);
+    const compose_ = renderCompose(release, exposure, { launcher, moduleDoor: door, caddyfile: digest(caddy), ...(frontCaddy ? { frontCaddyfile: digest(frontCaddy) } : {}), foreignEnabled: enabled, foreignEnv: env, web, moduleServices: modules, runsc, memoryBytes: totalmem(), appsKey: existsSync(join(paths.secrets, "identity", "apps.pem")), ...(dataBytes ? { dataBytes } : {}), ...(workspace ? { workspace } : {}), ...(front ? { front } : {}) }, paths);
     const current = join(paths.opt, "manifest.json");
-    if (existsSync(current) && JSON.parse(readFileSync(current, "utf8")).release !== release.release) writeWhole(join(paths.opt, "manifest.prev.json"), readFileSync(current, "utf8"));
+    // Only a release becomes the rollback's manifest: an unreadable file is replaced, never carried.
+    const was = existsSync(current) ? readFileSync(current, "utf8") : null;
+    const prior = (() => {
+      try {
+        const r: unknown = was === null ? null : JSON.parse(was).release;
+        return typeof r === "string" ? r : null;
+      } catch {
+        return null;
+      }
+    })();
+    if (was !== null && prior !== null && prior !== release.release) writeWhole(join(paths.opt, "manifest.prev.json"), was);
     writeWhole(join(paths.opt, "Caddyfile"), caddy);
     if (frontCaddy) writeWhole(join(paths.opt, "Caddyfile.front"), frontCaddy);
     writeWhole(composeFile, compose_);
@@ -585,16 +608,38 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
   // still be using the launcher or the gate. The running kernel gets this release's AppArmor profile first: a profile from before
   // a rule it needs (`signal (receive) peer=runc`) turns Docker's SIGTERM into a denied signal and a SIGKILL 20 s later, so the
   // drain never runs.
-  async function stopInOrder(names: string[]) {
+  // Each returns every container's stop time, read from Docker right after the stop (its event log rolls over before anyone looks).
+  async function stopInOrder(names: string[]): Promise<Stopped[]> {
     await loadApparmor();
-    if (names.includes("kernel")) await ok([...compose, "stop", "kernel"], "stopping the kernel");
+    const times: Stopped[] = [];
+    const stop = async (group: string[], what: string) => {
+      const ids = (await run([...compose, "ps", "-q", ...group], { timeoutMs: PROBE_MS })).out.split("\n").map((l) => l.trim()).filter(Boolean);
+      const at = now();
+      await ok([...compose, "stop", ...group], what);
+      times.push(...(await stopTimes(ids, at)));
+    };
+    if (names.includes("kernel")) await stop(["kernel"], "stopping the kernel");
     const rest = names.filter((n) => n !== "kernel");
-    if (rest.length) await ok([...compose, "stop", ...rest], "stopping the services");
+    if (rest.length) await stop(rest, "stopping the services");
+    return times;
+  }
+
+  // Seconds from `at` to each container's exit, to the tenth, with its exit code; a container Docker cannot read is left out.
+  async function stopTimes(ids: string[], at: number): Promise<Stopped[]> {
+    if (!ids.length) return [];
+    const r = await run(["docker", "inspect", "--format", "{{.Name}} {{.State.FinishedAt}} {{.State.ExitCode}}", ...ids], { timeoutMs: PROBE_MS });
+    return r.out
+      .split("\n")
+      .map((l) => l.trim().split(" "))
+      .flatMap(([name = "", end = "", code = ""]) => {
+        const t = Date.parse(end);
+        return name && !Number.isNaN(t) && t >= at ? [{ name: name.replace(/^\//, ""), s: Math.round((t - at) / 100) / 10, code: Number(code) }] : [];
+      });
   }
 
   // Every service of the release but Postgres, stopped. `front`: the release's front services stay up too (below).
-  async function stopCompose(o: { front?: boolean } = {}) {
-    await stopInOrder((await ok([...compose, "config", "--services"], "listing the services")).out.split("\n").map((l) => l.trim()).filter((n) => n && n !== pgService && !(o.front && FRONT_SERVICES.has(n))));
+  async function stopCompose(o: { front?: boolean } = {}): Promise<Stopped[]> {
+    return stopInOrder((await ok([...compose, "config", "--services"], "listing the services")).out.split("\n").map((l) => l.trim()).filter((n) => n && n !== pgService && !(o.front && FRONT_SERVICES.has(n))));
   }
 
   // And the launcher's boxes, for a restore. The app boxes among them are returned: a restore starts exactly those again once the
@@ -617,7 +662,10 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
   // `front`: Caddy and the front door keep running (an update's quiesce): they hold no database login, and a browser
   // then gets Caddy's reconnecting page instead of a refused connection.
   async function stopServices(o: { apps?: boolean; front?: boolean } = {}): Promise<string[]> {
-    await stopCompose(o.front ? { front: true } : {});
+    return (await stopTimed(o)).apps;
+  }
+  async function stopTimed(o: { apps?: boolean; front?: boolean }): Promise<{ apps: string[]; times: Stopped[] }> {
+    const times = await stopCompose(o.front ? { front: true } : {});
     // The launcher's boxes outlive it (Docker's live restore keeps them): an app or a session may hold a database writer or a
     // login the restore replaces, so every one of them stops with the services. The apps come back afterwards; the rest do not.
     // They come back in the launcher's own start order (`aidenhq.order`, an older box has none): a service whose restart policy is
@@ -632,8 +680,12 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
     // retry would not know to start those.
     await rememberApps(running);
     await rememberHeldApps(boxes.map((a) => a.name).filter(Boolean));
-    if (ids.length) await ok(["docker", "stop", ...ids], "stopping the launcher's computers and apps");
-    return running;
+    if (ids.length) {
+      const at = now();
+      await ok(["docker", "stop", ...ids], "stopping the launcher's computers and apps");
+      times.push(...(await stopTimes(ids, at)));
+    }
+    return { apps: running, times };
   }
 
   // The app boxes `stopServices` stopped (already in their start order), started again after the restore as the same containers:
@@ -879,7 +931,7 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
   // rather than holding the wait past it.
   const poll = (what: string, timeoutMs: number, probe: (leftMs: number) => Promise<boolean>, every = POLL_MS) => until(what, timeoutMs, probe, { every, now, sleep });
 
-  return {
+  const host: Omit<DockerHost, "server"> = {
     published: () => published ?? publishedOnDisk(),
     installProfiles: loadProfiles,
     networkUp,
@@ -982,12 +1034,13 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
     // own database roles; recorded first, in `restore-apps.pending`, so a kill leaves the record). `all`: every launcher box too, as
     // the manual restore does, before the database is dropped and restored under them. Already stopped is fine: a replay does it again.
     async quiesce(o = {}) {
-      await stopServices({ apps: !o.all, front: !o.all });
+      return (await stopTimed({ apps: !o.all, front: !o.all })).times;
     },
 
     // The apps the record holds, started again once the release (or the restored one) answers /ready. Nothing recorded: nothing to do.
     async resumeApps() {
       const ids = pendingApps();
+      resumed = ids;
       return ids.length ? restoreApps(ids, true) : [];
     },
 
@@ -1017,12 +1070,9 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
       if (down.length) throw new Error(`${down.join(", ")} ${down.length === 1 ? "is" : "are"} not running while ${release} is held`);
       let last = "no answer";
       await poll(`the board's loopback route to reach ${release}`, 60_000, async () => {
-        const r = await fetch("http://127.0.0.1:3121/ready", { redirect: "manual", signal: AbortSignal.timeout(5_000) }).then(
-          async (x) => ({ status: x.status, body: (await x.text()).trim() }),
-          (e: unknown) => ({ status: 0, body: errText(e) }),
-        );
+        const r = await board();
         last = `${r.status} ${r.body.slice(0, 120)}`;
-        const s = readyState(r.status, r.body);
+        const s = r.state;
         return (s.state === "held" && s.prepared === release) || (force && s.state === "ready" && s.release === release);
       }).catch(() => {
         throw new Error(`the board's loopback route did not reach the held ${release} (last answer: ${last})`);
@@ -1031,7 +1081,7 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
 
     async stop() {
       const have = new Set(await services());
-      await stopInOrder(["kernel", "launcher"].filter((s) => have.has(s)));
+      return stopInOrder(["kernel", "launcher"].filter((s) => have.has(s)));
     },
 
     // The dump, as a new generation (dumps.ts): `pg_dump -Fd -j`, compressed per table with zstd level 1, decoded in full, with its
@@ -1109,15 +1159,31 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
       return a === null || b === null || a !== b;
     },
 
+    secretsUnmoved() {
+      // Only a record that says so is a finished move: none (never tried: the updater's start or the installer tries it) and one
+      // that cannot be read hold the update too.
+      let r: ReturnType<typeof SecretsCutoverState.safeParse>;
+      try {
+        r = SecretsCutoverState.safeParse(JSON.parse(readFileSync(secretsCutoverFile(paths), "utf8")));
+      } catch (e) {
+        return e instanceof Error && "code" in e && e.code === "ENOENT" ? "it has not been tried yet" : "its record cannot be read";
+      }
+      if (!r.success) return "its record cannot be read";
+      return r.data.state === "complete" || r.data.state === "none" ? null : r.data.state === "running" ? "it stopped part-way" : r.data.detail;
+    },
+
     async tidySecrets(backup) {
+      const write = (state: SecretsCutoverState["state"], detail: string) =>
+        writeWhole(secretsCutoverFile(paths), `${JSON.stringify({ state, detail: detail.replace(/\s+/g, " ").trim().slice(0, 500), at: Math.floor(now() / 1000) })}\n`);
       const record = (state: SecretsCutoverState["state"], detail: string) => {
         try {
-          writeWhole(secretsCutoverFile(paths), `${JSON.stringify({ state, detail: detail.replace(/\s+/g, " ").trim().slice(0, 500), at: Math.floor(now() / 1000) })}\n`);
+          write(state, detail);
         } catch (e) {
           console.error("updater: recording the secrets cutover failed:", errText(e));
         }
       };
-      record("running", "checking for the old encrypted vault");
+      // The first write must land: a later one that cannot be written then leaves "running", which holds every onward update.
+      write("running", "checking for the old encrypted vault");
       const tidySecretsNow = async (): Promise<string | null> => {
       const etc = o.etc ?? "/etc";
       const home = o.home ?? "/root";
@@ -1619,8 +1685,12 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
     joinModuleNetworks,
     reconcilePlacement,
 
+    // Both read the board's route, not a process in the kernel's container (a `compose exec` costs about a second a read).
     async prepared(timeoutMs) {
-      await poll("the held kernel to report prepared", timeoutMs, async (left) => (await run([...compose, "exec", "-T", "kernel", "aidenhq", "prepared"], { timeoutMs: left })).code === 0);
+      await poll("the held kernel to report prepared", timeoutMs, async (left) => {
+        const s = (await board(left)).state;
+        return s.state === "ready" || (s.state === "held" && s.prepared !== undefined);
+      });
     },
 
     // On the target image like `migrate`, so it works while the kernel container is down; the image is the one in the compose
@@ -1634,7 +1704,52 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
     },
 
     async ready(timeoutMs) {
-      await poll("/ready to answer 200", timeoutMs, async (left) => (await run([...compose, "exec", "-T", "kernel", "aidenhq", "ready"], { timeoutMs: left })).code === 0);
+      await poll("/ready to answer 200", timeoutMs, async (left) => (await board(left)).state.state === "ready");
+    },
+
+    probes: {
+      board: async () => {
+        const s = (await board()).state;
+        return s.state === "ready" ? s.release : null;
+      },
+      // The boxes the last resume started, each where the launcher's health look reads it (`appAddress` in launcher/apps-docker.ts):
+      // its `aidenhq.health` path at its `aidenhq.health-port` (else its `aidenhq.port`), on its own address or, with an
+      // `aidenhq.health-service`, on that service's container (`<box>_<service>`, the launcher's `serviceContainer`). Any HTTP
+      // answer counts, since an app's health path may want a sign-in; a box that is not running does not answer.
+      apps: async () => {
+        if (!resumed.length) return null;
+        const label = (k: string) => `{{index .Config.Labels "${k}"}}`;
+        const ipOf = "{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}";
+        const fmt = `{{.Name}}|{{.State.Running}}|${label("aidenhq.port")}|${label("aidenhq.health")}|${label("aidenhq.health-port")}|${label("aidenhq.health-service")}|${ipOf}`;
+        // A box removed since its record (a redeploy) is not inspected: it is no longer this update's to wait for.
+        const lines = (await run(["docker", "inspect", "--format", fmt, ...resumed], { timeoutMs: PROBE_MS })).out.split("\n").filter((l) => l.trim());
+        if (!lines.length) return null;
+        const first = (ips: string) => ips.trim().split(" ")[0] ?? "";
+        const answers = await Promise.all(
+          lines.map(async (l) => {
+            const [name = "", running = "", port = "", health = "", healthPort = "", healthService = "", ips = ""] = l.trim().split("|");
+            if (running !== "true") return false;
+            // A service box with no serving port (a sidecar): running is all it does.
+            if (!port) return true;
+            const at = healthService ? first((await run(["docker", "inspect", "--format", ipOf, `${name.replace(/^\//, "")}_${healthService}`], { timeoutMs: PROBE_MS })).out) : first(ips);
+            if (!at) return false;
+            try {
+              await (await get(`http://${at}:${healthPort || port}${health.startsWith("/") ? health : "/"}`, { redirect: "manual", signal: AbortSignal.timeout(2_000) })).body?.cancel();
+              return true;
+            } catch {
+              // No answer yet: the next read asks again.
+              return false;
+            }
+          }),
+        );
+        return answers.every(Boolean);
+      },
+      // The first agent attempt the kernel started since then.
+      claimed: async (since) => {
+        const r = await inPg(`psql -U ${USER} -d ${DB} -tAc "select extract(epoch from min(started_at)) from core.attempts where started_at >= '${new Date(since).toISOString()}'"`, "reading the first attempt", { timeoutMs: PROBE_MS });
+        const t = Number(r.out.trim());
+        return r.out.trim() && Number.isFinite(t) ? new Date(t * 1000).toISOString() : null;
+      },
     },
 
     async disk() {
@@ -1675,4 +1790,6 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
       if (problems.length) throw new Error(problems.join("; "));
     },
   };
+  // The server-only steps are this host's own.
+  return Object.assign(host, { server: host });
 }

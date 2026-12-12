@@ -52,20 +52,11 @@ export function judgeIdentity(answers: { probe: IdentityProbe; status: number }[
 }
 
 const b64 = (o: unknown) => Buffer.from(JSON.stringify(o)).toString("base64url");
-const kidOf = (token: string) => {
-  try {
-    const head: unknown = JSON.parse(Buffer.from(token.split(".")[0] ?? "", "base64url").toString());
-    return typeof head === "object" && head !== null && "kid" in head && typeof head.kid === "string" ? head.kid : "aidenhq-forged-probe";
-  } catch {
-    // ignore: without a real token's header the forgery names a kid of its own
-    return "aidenhq-forged-probe";
-  }
-};
 /** A token for the app that is well formed in every way (the platform's own kid, fresh times, an agent subject) but signed by a
  * throwaway key: only a signature check refuses it. */
-export function forgedIdentity(app: string, real: string): string {
+export function forgedIdentity(app: string, kid: string): string {
   const iat = Math.floor(Date.now() / 1000);
-  const body = `${b64({ alg: "EdDSA", kid: kidOf(real), typ: "JWT" })}.${b64({ iss: "aidenhq-apps", aud: app, sub: "agent:deploy-check", kind: "agent", email: "", name: "deploy-check", role: "admin", idp: "aidenhq-apps", iat, exp: iat + 300 })}`;
+  const body = `${b64({ alg: "EdDSA", kid, typ: "JWT" })}.${b64({ iss: "aidenhq-apps", aud: app, sub: "agent:deploy-check", kind: "agent", email: "", name: "deploy-check", role: "admin", idp: "aidenhq-apps", iat, exp: iat + 300 })}`;
   return `${body}.${sign(null, Buffer.from(body), generateKeyPairSync("ed25519").privateKey).toString("base64url")}`;
 }
 

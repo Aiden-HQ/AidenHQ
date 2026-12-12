@@ -1,6 +1,6 @@
 // The idle reboot's decision (needs a reboot x idle x window x blocked too long) and its steps: what it records and what it never does.
 import { expect, test } from "bun:test";
-import { BLOCKED_MS, REBOOT_DRAIN_MS, createReboot, decideReboot, fileStore, inWindow, kernelRebootTried, newerKernel, packageLocked, type RebootDeps } from "../../src/updater/index.ts";
+import { BLOCKED_MS, REBOOT_DRAIN_MS, REBOOT_WINDOW, createReboot, decideReboot, fileStore, inHours, kernelRebootTried, newerKernel, packageLocked, type RebootDeps } from "../../src/updater/index.ts";
 import { memFs } from "./world.ts";
 
 const base = { needed: true, updating: false, inWindow: true, busy: 0 as number | undefined, neededFor: 1000, drainedFor: null as number | null };
@@ -35,11 +35,11 @@ test("decideReboot: every combination of needed, updating, window, busy and bloc
 
 test("the window is 03:00-05:00 in the owner's timezone, and an unknown zone reads as UTC", () => {
   const at = Date.UTC(2026, 11, 9, 23, 30); // 23:30 UTC = 03:30 in Dubai
-  expect(inWindow(at, "Asia/Dubai")).toBe(true);
-  expect(inWindow(at, "UTC")).toBe(false);
-  expect(inWindow(Date.UTC(2026, 11, 9, 5, 0), "UTC")).toBe(false);
-  expect(inWindow(Date.UTC(2026, 11, 9, 3, 0), "UTC")).toBe(true);
-  expect(inWindow(Date.UTC(2026, 11, 9, 4, 59), "Not/AZone")).toBe(true);
+  expect(inHours(at, "Asia/Dubai", REBOOT_WINDOW)).toBe(true);
+  expect(inHours(at, "UTC", REBOOT_WINDOW)).toBe(false);
+  expect(inHours(Date.UTC(2026, 11, 9, 5, 0), "UTC", REBOOT_WINDOW)).toBe(false);
+  expect(inHours(Date.UTC(2026, 11, 9, 3, 0), "UTC", REBOOT_WINDOW)).toBe(true);
+  expect(inHours(Date.UTC(2026, 11, 9, 4, 59), "Not/AZone", REBOOT_WINDOW)).toBe(true);
 });
 
 test("a kernel newer than the running one is a pending reboot (Debian installs one without writing the flag)", () => {

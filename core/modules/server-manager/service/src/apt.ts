@@ -247,7 +247,7 @@ const installArgv = (list: string[], simulate = false) => aptInstallArgv(list, s
 const estimateArgv = (list: string[]) => aptInstallArgv(list, "--print-uris");
 
 /** The two lock guards: apt waits for the dpkg lock up to its timeout and `flock -w 600` holds the lock file, so a concurrent unattended-upgrades run is waited out, never raced; past the bound it fails as a lock timeout. */
-export const LOCKED = ["flock", "-w", "600", "-x", "/var/lib/dpkg/lock-frontend"];
+const LOCKED = ["flock", "-w", "600", "-x", "/var/lib/dpkg/lock-frontend"];
 
 /** `sudo -n` (never a prompt: no passwordless sudo fails as no-passwordless-sudo), then `flock` on the dpkg lock, then the non-interactive environment. `sudo` precedes `flock`: the lock file is root's. */
 export const installCommand = (list: string[], simulate = false) => ["sudo", "-n", ...LOCKED, "env", "DEBIAN_FRONTEND=noninteractive", ...installArgv(list, simulate)];

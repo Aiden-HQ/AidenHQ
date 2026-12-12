@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseManifest } from "@aidenhq/core-sdk";
 import { appTokenSecret, identityKeys } from "../../src/modhost/index.ts";
-import { BuildFailed, appImages, retireApps } from "../../src/apps/index.ts";
+import { BuildFailed, appImages, retireApps, type Pulls } from "../../src/apps/index.ts";
 import type { GitCache } from "../../src/sandbox/index.ts";
 import { replaceAsk } from "../../modules/apps-platform/src/main.ts";
 import type { ReviewHook } from "../../src/writes/index.ts";
@@ -748,7 +748,7 @@ test("a third-party module's app deploys a digest-pinned image, untrusted, and n
     // The real image source over a git cache and a launcher that nothing may touch.
     const touched: string[] = [];
     const never = <T extends object>(what: string) => new Proxy({} as T, { get: (_t, k) => (touched.push(`${what}.${String(k)}`), () => Promise.reject(new Error("touched"))) });
-    a.use.images = appImages({ ws: a.ws, git: never<GitCache>("git"), builds: never<Parameters<typeof appImages>[0]["builds"]>("builds"), buildable: () => true });
+    a.use.images = appImages({ ws: a.ws, git: never<GitCache>("git"), builds: never<Parameters<typeof appImages>[0]["builds"]>("builds"), pulls: never<Pulls>("pulls"), buildable: () => true });
     // The reconcile pass gives it no first deploy.
     expect(await (await healthTicks(a))()).toEqual([]);
     expect(await a.write("app_deploy", { name: "tp-app" })).toMatchObject({ ok: false, detail: expect.stringContaining("digest-pinned images only") });

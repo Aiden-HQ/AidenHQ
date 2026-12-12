@@ -154,9 +154,10 @@ export async function armedFor(task: string, ctx: HostApi): Promise<boolean> {
   return rowCount > 0;
 }
 
-const Effects = z.array(z.object({ position: z.string(), kind: z.literal("comment"), task: z.string(), body: z.string() }));
+const Effects = z.array(z.object({ position: z.string(), kind: z.literal("comment"), task: z.string(), body: z.string(), wake: z.literal(true).optional() }));
 type Effect = z.infer<typeof Effects>[number];
-const stored = (effects: unknown): Effect[] => Effects.parse(effects);
+// Every comment this handler stores is a wait ending; a receipt stored before `wake` existed is one too.
+const stored = (effects: unknown): Effect[] => Effects.parse(effects).map((e) => ({ ...e, wake: true }));
 const Ev = z.object({
   position: z.string(),
   kind: z.string(),
@@ -179,7 +180,7 @@ async function wakeFlipped(q: Query, position: string, repo: string, flipped: Re
   const live = (await q("select repo, release, product from live_deploy where repo = $1", [repo.toLowerCase()])).rows[0];
   if (!live || flipped.length === 0) return [];
   await q("delete from task_deploy_waits w where repo = $1 and exists (select 1 from unnest($2::text[], $3::text[]) f(task, ref) where f.task = w.task and f.ref = w.ref)", [repo.toLowerCase(), flipped.map((f) => String(f.task)), flipped.map((f) => String(f.ref))]);
-  return flipped.map((f) => ({ position, kind: "comment", task: String(f.task), body: wakeText(String(live.release), String(live.product), repo, String(f.ref)) }));
+  return flipped.map((f) => ({ position, kind: "comment", task: String(f.task), body: wakeText(String(live.release), String(live.product), repo, String(f.ref)), wake: true }));
 }
 
 /** The feed's closes (a PR closed or merged, an issue closed, the code host's own merge or close) end the waits armed before
@@ -197,21 +198,21 @@ export function onWait(input: unknown, ctx: HostApi): Promise<Effect[]> {
       // GitHub's times are whole seconds, so a close in the second a wait was armed counts; with no close time, the event's logged time.
       const when = [d.closed_at, e.at].map((t) => (t && !Number.isNaN(Date.parse(t)) ? new Date(t) : null)).find((t) => t !== null) ?? null;
       const rows = (await q("delete from task_waits where repo = $1 and number = $2 and ($3::timestamptz is null or date_trunc('second', armed_at) <= $3) returning task", [repo, d.number, when])).rows;
-      for (const r of rows) effects.push({ position: e.position, kind: "comment", task: String(r.task), body: said(e.body.resource, d.number, { merged, reason: d.state_reason, pr }) });
+      for (const r of rows) effects.push({ position: e.position, kind: "comment", task: String(r.task), body: said(e.body.resource, d.number, { merged, reason: d.state_reason, pr }), wake: true });
       // A pull request waited on for its deploy: a merge makes the next settled deploy worth asking about (no comment: the deploy wakes it); a close without one ends it.
       if (pr && merged) {
         const flipped = (await q("update task_deploy_waits set ready = true where repo = $1 and ref = $2 and not ready and ($3::timestamptz is null or date_trunc('second', armed_at) <= $3) returning task, ref", [repo, `#${d.number}`, when])).rows;
         effects.push(...(await wakeFlipped(q, e.position, e.body.resource, flipped)));
       } else if (pr) {
         const gone = (await q("delete from task_deploy_waits where repo = $1 and ref = $2 and ($3::timestamptz is null or date_trunc('second', armed_at) <= $3) returning task", [repo, `#${d.number}`, when])).rows;
-        for (const r of gone) effects.push({ position: e.position, kind: "comment", task: String(r.task), body: `${said(e.body.resource, d.number, { merged, reason: d.state_reason, pr })} No deploy will carry it.` });
+        for (const r of gone) effects.push({ position: e.position, kind: "comment", task: String(r.task), body: `${said(e.body.resource, d.number, { merged, reason: d.state_reason, pr })} No deploy will carry it.`, wake: true });
       }
     }
     if (e.kind === "push" && d?.after) {
       // Any move that brought it ends the wait, whenever the feed logged it: a commit on the default branch stays there.
       const brought = [...new Set([...(d.commits ?? []), d.after].map((c) => c.toLowerCase()))];
       const rows = (await q("delete from task_sha_waits w where repo = $1 and exists (select 1 from unnest($2::text[]) c where c like w.sha || '%') returning task, sha", [e.body.resource.toLowerCase(), brought])).rows;
-      for (const r of rows) effects.push({ position: e.position, kind: "comment", task: String(r.task), body: landed(e.body.resource, String(r.sha)) });
+      for (const r of rows) effects.push({ position: e.position, kind: "comment", task: String(r.task), body: landed(e.body.resource, String(r.sha)), wake: true });
       // A commit waited on for its deploy is now on the default branch: the next settled deploy is worth asking about.
       const flipped = (await q("update task_deploy_waits w set ready = true where repo = $1 and not ready and ref not like '#%' and exists (select 1 from unnest($2::text[]) c where c like w.ref || '%') returning task, ref", [e.body.resource.toLowerCase(), brought])).rows;
       effects.push(...(await wakeFlipped(q, e.position, e.body.resource, flipped)));
@@ -226,6 +227,6 @@ export function onDeploy(input: unknown, ctx: HostApi): Promise<Effect[]> {
     const { release, product, repo } = e.body;
     await q("insert into live_deploy (repo, release, product) values ($1, $2, $3) on conflict (repo) do update set release = excluded.release, product = excluded.product, at = now()", [repo.toLowerCase(), release, product.toLowerCase()]);
     const rows = (await q("delete from task_deploy_waits where repo = $1 and ready returning task, ref", [repo.toLowerCase()])).rows;
-    return rows.map((r) => ({ position: e.position, kind: "comment" as const, task: String(r.task), body: wakeText(release, product, repo, String(r.ref)) }));
+    return rows.map((r) => ({ position: e.position, kind: "comment" as const, task: String(r.task), body: wakeText(release, product, repo, String(r.ref)), wake: true as const }));
   });
 }

@@ -18,7 +18,7 @@ them), `conventions-safety-delivery.md` follows.
   - Within a major, changes are additive: a new optional key, export or host function. A minor or patch bump never
     refuses a manifest or breaks module code that worked before.
   - A breaking change waits for the next major. The old form keeps working, marked deprecated, for one deprecation
-    window (one major), and the major ships a codemod that rewrites modules to the new form (as `core/scripts/port-module.ts`).
+    window (one major), and the major ships a codemod that rewrites modules to the new form.
   - Bumping zod's major, or any SDK dependency whose types modules see, is a breaking change.
   - Every manifest names its `version` and the `core` range it works with. A local module written before module API 1.0.0
     named them loads as `version: 1.0.0`, `core: ^2.0.0` (the current major's base).

@@ -2,6 +2,7 @@ setTimeout(() => out({ error: "render timed out (40 s)" }), 40000);
 (async () => {
   try {
     const r = input();
+    await reach(r.url);
     await ab("open"); // the launch, on about:blank
     const dt = await devtools();
     await guard(dt, r.headers || {}, new URL(r.url).origin); // the read-only guard holds for every view; headers only add the identity

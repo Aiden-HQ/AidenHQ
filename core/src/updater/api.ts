@@ -5,7 +5,7 @@
 import { chmodSync, chownSync } from "node:fs";
 import { z } from "zod";
 import type { CoreManifest, UpdaterState } from "./decide.ts";
-import { NIGHT_RETRIES, compareCore, isDev, phaseSeconds, pullOnlyFailure, retryDue, runningOf, settled } from "./decide.ts";
+import { NIGHT_RETRIES, compareCore, isDev, lastRun, night, pullOnlyFailure, retryDue, runningOf, settled } from "./decide.ts";
 import { ModuleServiceSpec } from "../kinds/index.ts";
 import { RateLimited, Refused } from "./manifest.ts";
 import { Busy, type Alert, type StateStore } from "./state.ts";
@@ -69,7 +69,9 @@ export type ApiDeps = {
   moduleServices(): Promise<string[]>;
   /** Recreates one compose service (`up -d --force-recreate --no-deps`); the caller holds the lock. */
   restart(service: string): Promise<void>;
-  /** The clock the retry gate reads; the real one unless a test passes its own. */
+  /** The owner's auto-update and timezone as last pushed (config.json), which `/status.night` judges the night by. */
+  settings(): Promise<{ auto_update: boolean; timezone: string }>;
+  /** The clock the retry gate and the night read; the real one unless a test passes its own. */
   now?(): Date;
   /** Where the last settings push and its result outlive this process (the hosted host keeps it in its ConfigMap); absent: memory only. */
   lastConfig?: { read(): Promise<ConfigResult | null>; write(r: ConfigResult): Promise<void> };
@@ -105,6 +107,10 @@ export function createApi(d: ApiDeps) {
     const s = await d.store.read();
     const now = s ? runningOf(s) : null;
     const alerts: Alert[] = (await d.store.alerts()).filter((a) => !a.acked && (incidents || (!a.cause && a.kind !== "resolved")));
+    const available = now && isDev(now.release) ? null : d.available();
+    const failed = s && s.phase.startsWith("failed") ? s.to.release : null;
+    const due = await retry(s);
+    const cfg = await d.settings();
     return {
       running: now?.release ?? null,
       running_kernel: now?.kernel ?? null,
@@ -113,15 +119,18 @@ export function createApi(d: ApiDeps) {
       why: s?.why ?? null,
       good: s && (s.phase === "good" || s.phase === "failed_forward") ? s.to.release : (s?.from?.release ?? null),
       previous: s?.from?.release ?? null,
-      available: now && isDev(now.release) ? null : d.available(),
+      available,
       config: lastConfig ?? (await d.lastConfig?.read()) ?? null,
       phase: s ? (settled(s) ? s.phase : `${s.phase}`) : "none",
       settled: s ? settled(s) : false,
       // The release whose last run failed here, and the pull-only record (its count and due time) the night re-files it by.
-      failed: s && s.phase.startsWith("failed") ? s.to.release : null,
-      retry: await retry(s),
-      // How long each phase of the last run took (from state.json, so a restart mid-run loses nothing), and what ended it.
-      last_run: { phases: s ? phaseSeconds(s, s.at) : {}, ...(refused ? { error: refused } : s?.phase.startsWith("failed") && s.why ? { error: s.why } : {}) },
+      failed,
+      retry: due,
+      // Whether the night files the waiting release now (the kernel reviews it first), and why not.
+      night: night({ auto: cfg.auto_update, timezone: cfg.timezone, now: clock(), available: available?.release ?? null, failed, retry: due }),
+      // How long each phase of the last run took and what a person saw of it (from state.json, so a restart mid-run loses nothing),
+      // and what ended it.
+      last_run: { ...lastRun(s), ...(refused ? { error: refused } : s?.phase.startsWith("failed") && s.why ? { error: s.why } : {}) },
       disk: { ...(await d.disk()), used_by: d.usedBy?.() ?? null },
       alerts,
     };

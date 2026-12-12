@@ -3,11 +3,12 @@ import { createPrivateKey, createPublicKey, type KeyObject, verify } from "node:
 import { join } from "node:path";
 import type { AppPort } from "../../launcher/protocol.ts";
 import { appsPart, identityProbes } from "../../src/apps/index.ts";
+import { GATE_HEADER, gateSecret } from "../../src/modhost/index.ts";
 import type { JobOutcome, JobPort, JobRun } from "../../src/sandbox/index.ts";
 import { fixtures, hostWorld } from "../modhost-world.ts";
 import { eventsBase, sharedWorld } from "../shared-world.ts";
 import { until } from "../until.ts";
-import { appsImages, appsOfficial, appsPort } from "../apps-world.ts";
+import { appsImages, appsOfficial, appsPort, gateFor } from "../apps-world.ts";
 
 // Phase 3b Task 9, the page tools: app_view, web_view and app_check through the real apps-platform module and the
 // kernel's `apps.render`, on a fake launcher (its `job` kind recorded, its answers scripted). The kernel picks the network
@@ -81,9 +82,10 @@ async function makeWorld(o: { image?: boolean } = {}) {
   const launcher = appsPort({ request: launcherRequest });
   const images = appsImages(async (_app, sha) => ({ image: `example.test/site@sha256:${"1".repeat(64)}`, sha: sha ?? "a".repeat(40) }));
   const w = await hostWorld({
+    http: true,
     livenessMs: 30_000,
     dirs: { official, local: join(RENDER, "local") },
-    parts: { apps: appsPart }, apps: { port: launcher.port, images, toolsUrl: "http://gate:3131/apps/v1", jobs: fake.jobs, ...(o.image === false ? {} : { renderImage: IMAGE }), lookup: async (host) => (dns[host] ?? []).map((address) => ({ address })) },
+    parts: { apps: appsPart }, apps: { port: launcher.port, door: gateFor(launcher.port, () => w.vault.vault), images, toolsUrl: "http://gate:3131/apps/v1", jobs: fake.jobs, ...(o.image === false ? {} : { renderImage: IMAGE }), lookup: async (host) => (dns[host] ?? []).map((address) => ({ address })) },
   });
   const refused = [...w.host.registry.refused.entries()];
   if (refused.length) throw new Error(`refused: ${JSON.stringify(refused)}`);
@@ -131,28 +133,33 @@ const bareWorld = sharedWorld(() => makeWorld({ image: false }), (w) => w.reset(
 
 const claims = (token: string) => JSON.parse(Buffer.from(token.split(".")[1] ?? "", "base64url").toString());
 
-test("app_view renders the app on its own network as a read-only member, and the identity never comes back", async () => {
+test("app_view renders the app through the gate's pass door as a read-only member, and the pass never comes back", async () => {
   const w = await world();
-  let token = "";
-  w.fake.answer((_job, input) => {
-    token = String((input.headers as Record<string, string>)["x-aidenhq-identity"]);
-    // A page that echoes what it was sent: the token in its address, title, snapshot and an error-ish field.
-    return { status: 200, url: `${input.url}?k=${token}`, title: `hello ${token}`, timed_out: false, snapshot: `- text "${token}"`, truncated: false, png: "iVBORw0KGgo=" };
+  const http = w.core.http;
+  if (!http) throw new Error("no kernel http");
+  // What the gate learns when it redeems a pass at the kernel (/v1/gate/app-session).
+  const redeem = (token: string) => fetch(`${http.url}/v1/gate/app-session`, { method: "POST", headers: { "content-type": "application/json", [GATE_HEADER]: gateSecret(w.vault.vault) }, body: JSON.stringify({ token }) }).then(async (r) => ({ status: r.status, body: await r.json() }));
+  let pass = "";
+  let held: unknown;
+  w.fake.answer(async (_job, input) => {
+    pass = String((input.headers as Record<string, string>)["x-aidenhq-app-session"]);
+    held = await redeem(pass);
+    // A page that echoes what it was sent: the pass in its address, title, snapshot and an error-ish field.
+    return { status: 200, url: `${input.url}?k=${pass}`, title: `hello ${pass}`, timed_out: false, snapshot: `- text "${pass}"`, truncated: false, png: "iVBORw0KGgo=" };
   });
   const r = await w.ok("app_view", { name: "site", path: "/board?tab=q1", screenshot: true });
   const [run] = w.fake.runs;
   if (!run) throw new Error("nothing rendered");
-  expect(run).toMatchObject({ image: IMAGE, network: { app: "site" }, command: ["node", "-e", expect.stringContaining("Fetch.failRequest")] });
+  // On a network of its own whose one other member is the gate (Kubernetes: its NetworkPolicy), so it renders hosted too.
+  expect(run).toMatchObject({ image: IMAGE, network: { canary: "site" }, command: ["node", "-e", expect.stringContaining("Fetch.failRequest")] });
   const input = JSON.parse(run.input);
-  expect(input).toMatchObject({ url: `http://${ADDRESS}/board?tab=q1`, origin: `http://${ADDRESS}`, width: 1280, screenshot: true });
-  // A five-minute member token for this app and this agent, that may only read, signed with the apps platform's key.
-  expect(claims(token)).toMatchObject({ iss: "aidenhq-apps", aud: "site", sub: "agent:scout", kind: "agent", role: "member", methods: ["GET", "HEAD"] });
-  const c = claims(token);
-  expect(c.exp - c.iat).toBe(300);
-  const [head = "", body = "", sig = ""] = token.split(".");
-  const key = createPublicKey(createPrivateKey(w.vault.vault.get("identity/apps.pem") ?? ""));
-  expect(verify(null, Buffer.from(`${head}.${body}`), key, Buffer.from(sig, "base64url"))).toBe(true);
-  expect(JSON.stringify(r)).not.toContain(token);
+  expect(input).toMatchObject({ url: "http://gate:3132/board?tab=q1", origin: "http://gate:3132", width: 1280, screenshot: true });
+  expect(pass).toMatch(/^ahqr_[A-Za-z0-9_-]{43}$/);
+  // While it renders, the pass names this app, the calling agent and the generation's address: the gate signs a read-only member.
+  expect(held).toEqual({ status: 200, body: { app: "site", agent: "scout", origin: "http://gate:3132", until: expect.any(Number), read_only: true, address: ADDRESS } });
+  // Once the render is over, it is gone.
+  expect((await redeem(pass)).status).toBe(401);
+  expect(JSON.stringify(r)).not.toContain(pass);
   expect(r).toMatchObject({ app: "site", status: 200, title: "hello ***", untrusted_page_snapshot: '- text "***"', screenshot_png_base64: "iVBORw0KGgo=" });
 }, 60_000);
 
@@ -221,10 +228,10 @@ test("app_check reads the kernel's identity gate and the renderer's pages, and f
   }));
   const good = await w.ok("app_check", { name: "site" });
   const run = w.fake.runs[0];
-  expect(run?.network).toEqual({ app: "site" });
+  expect(run?.network).toEqual({ canary: "site" });
   const input = JSON.parse(run?.input ?? "{}");
   // The browser renders only: the identity gate is plain HTTP from the kernel to the exact generation, a forged identity and none.
-  expect(input).toMatchObject({ app: "site", health_path: "/health", pages: [{ path: "/" }], url: `http://${ADDRESS}/` });
+  expect(input).toMatchObject({ app: "site", health_path: "/health", pages: [{ path: "/" }], url: "http://gate:3132/", origin: "http://gate:3132" });
   expect(input).not.toHaveProperty("probes");
   expect(doors).toEqual(["1 GET / forged", "1 GET / none", "1 GET /api/agent forged", "1 GET /api/agent none", "1 HEAD /health forged", "1 HEAD /health none"]);
   expect(good).toMatchObject({

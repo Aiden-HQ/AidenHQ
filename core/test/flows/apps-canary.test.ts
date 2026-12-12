@@ -11,7 +11,7 @@ import { appsImages, appsOfficial, appsPort } from "../apps-world.ts";
 // app_page_canary (legacy apps-mcp canary.ts, kernel test-session.ts): the kernel mints a test-user session for the calling
 // agent's own open task, runs its own renderer on the canary's network with the one-time handoff code only in the job's
 // input, and revokes the session after, whatever happened. The fake job plays the browser against the kernel's own gate
-// routes, as the gate's test door would: the handoff, the session check and the page's feedback signal.
+// routes, as the gate's pass door would: the handoff, the session check and the page's feedback signal.
 
 const RENDER = join(fixtures, "apps-render");
 const IMAGE = "example.test/computer@sha256:" + "c".repeat(64);
@@ -49,7 +49,7 @@ async function makeWorld() {
   const http = w.core.http;
   if (!http) throw new Error("no listener");
   const secret = gateSecret(w.vault.vault);
-  // The gate's calls to the kernel, as the test door makes them.
+  // The gate's calls to the kernel, as the pass door makes them.
   const gate = async (path: string, body: unknown) => {
     const r = await fetch(`${http.url}${path}`, { method: "POST", headers: { "content-type": "application/json", [GATE_HEADER]: secret }, body: JSON.stringify(body) });
     return { status: r.status, body: await r.json().catch(() => undefined) };
@@ -89,7 +89,7 @@ async function makeWorld() {
 }
 const world = sharedWorld(makeWorld, (w) => w.reset());
 
-// The browser as the test door drives it: the handoff (spent once), a session check per request, and the page's feedback signal.
+// The browser as the pass door drives it: the handoff (spent once), a session check per request, and the page's feedback signal.
 const honestBrowser = (w: Awaited<ReturnType<typeof makeWorld>>, seen: { token?: string; code?: string; state?: string } = {}): Browser => async (_job, input) => {
   const code = String(input.code), state = String(input.state);
   Object.assign(seen, { code, state });
@@ -161,7 +161,8 @@ test("a canary is refused without the setting, outside its apps, on an unshared 
   expect(await w.canary(await w.held("scout"), { name: "site", action: "send-feedback", text: "hi" })).toMatchObject({ why: expect.stringContaining("isn't a shared app") });
   // Another tool's call never mints, even inside an attempt.
   expect(await w.host.workers.invoke("apps-platform", "tool:apps.app_view", { name: "site" }, 10_000, { ref: (await w.held("scout")) as never })).toBeDefined();
-  expect(w.fake.runs.filter((r) => r.network !== "boxes" && "canary" in r.network)).toHaveLength(0);
+  // (app_view renders on a gate-only network too: the canary is the run whose input carries a test sign-in.)
+  expect(w.fake.runs.filter((r) => "listener" in JSON.parse(r.input))).toHaveLength(0);
   expect(await w.sessions()).toEqual([]);
 }, 60_000);
 

@@ -6,7 +6,7 @@ import { BASELINE_MIGRATION, WorkspaceId, log } from "../kinds/index.ts";
 import { backoff } from "@aidenhq/core-sdk";
 
 export { cut, LIMIT, list, type List } from "./list.ts";
-export { lockNumbering, lockDeclarations, lockPart, lockChat, lockBlockers, lockTeam, lockRoutine, lockAppsReconcile, lockIncident, lockSigninPage, lockAutonomy, lockRevisions, lockHostRevisions, lockNotice, lockNotifyBrake, lockSpendKey, lockMemory, lockAgentsRead, lockIdmap, lockAppRole, lockAppThread, lockSummon, lockKeyWraps, lockSetupLink, lockProof, lockAppSchema, lockFiling, lockVolume, tryLockVolume, lockCredentials } from "./locks.ts";
+export { lockNumbering, lockDeclarations, lockPart, lockChat, lockBlockers, lockTeam, lockRoutine, lockAppsReconcile, lockIncident, lockSigninPage, lockAutonomy, lockRevisions, lockHostRevisions, lockNotice, lockNotifyBrake, lockSpendKey, lockMemory, lockAgentsRead, lockAppRole, lockAppThread, lockSummon, lockKeyWraps, lockSetupLink, lockProof, lockAppSchema, lockFiling, lockVolume, tryLockVolume, lockCredentials } from "./locks.ts";
 import { lockMigrations } from "./locks.ts";
 export { setBySql } from "./set-by.ts";
 export { RESERVED_TABLES, scopesEmpty, sourceEmpty, type RowsQuery } from "./source-probe.ts";

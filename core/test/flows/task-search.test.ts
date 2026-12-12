@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { EMBEDDING_MODEL, createModels, createOpenRouter, type Models } from "../../src/models/index.ts";
 import { SearchResult } from "../../src/board/index.ts";
 import { indexTask, queryVector, search, searchTasks, startSearchIndexer, type SearchPorts } from "../../src/search/index.ts";
-import { close, comment, createAgent, createTask, importHistory, reopen } from "../../src/work/index.ts";
+import { close, comment, createAgent, createTask, reopen } from "../../src/work/index.ts";
 import { AttemptId } from "../../src/kinds/index.ts";
 import { world, type World } from "../fixture.ts";
 
@@ -13,14 +13,6 @@ afterEach(async () => {
   await w?.close();
 });
 
-const waitFor = async (ok: () => Promise<boolean>, ms = 2000) => {
-  const until = Date.now() + ms;
-  while (Date.now() < until) {
-    if (await ok()) return;
-    await new Promise((r) => setTimeout(r, 20));
-  }
-  expect(await ok()).toBe(true);
-};
 
 // A scripted OpenRouter embeddings endpoint: a text's vector points along the axis of the concept its words name.
 const CONCEPTS = [/invoice|billing|statement|payment/i, /deploy|release|rollout/i];
@@ -495,34 +487,6 @@ test("a task no event named is indexed, and hidden text never reaches the index 
   expect(s.fake.requests.flatMap((q) => q.input).filter((x) => x.startsWith("T-1 ")).join()).not.toContain("hunter2");
 });
 
-test("a task imported after the bootstrap scan is indexed", async () => {
-  const s = await setup({ embeddings: false });
-  await s.task("Existing task");
-  await s.indexer.pass();
-  // The cutover's import emits no event, so nothing in the log names this task; the import's notice re-runs the scan.
-  const at = new Date("2026-01-02T03:04:05Z");
-  const imported = await w.tx((x) =>
-    importHistory(x.tx, w.ws, {
-      number: 901,
-      title: "Zeppelin archive",
-      body: "",
-      assignee: { user: w.ownerId },
-      createdBy: w.owner,
-      createdAuthority: "owner",
-      createdAt: at,
-      updatedAt: at,
-      comments: [],
-      status: "done",
-    }),
-  );
-  let hits: string[] = [];
-  await waitFor(async () => {
-    hits = (await s.find("zeppelin")).rows.map((x) => x.id);
-    return hits.length === 1 && hits[0] === imported.task;
-  });
-  expect(hits).toEqual([imported.task]);
-});
-
 test("while the embedder is not ready nothing is reserved, sent or marked failed", async () => {
   let ready = false;
   const s = await setup({ ready: () => ready });
@@ -594,7 +558,7 @@ test("a rebuild drops a summary written for older words, even when the task is o
   expect((await s.find("paid")).rows.map((x) => x.id)).toEqual([t]);
 });
 
-test("a task's close time is set on close, cleared on reopen and kept by an import", async () => {
+test("a task's close time is set on close and cleared on reopen", async () => {
   const s = await setup({ embeddings: false });
   const t = await s.task("Closing task");
   const closedAt = async () => (await w.q("select closed_at from core.tasks where id = $1", [t]))[0]?.closed_at;
@@ -603,7 +567,4 @@ test("a task's close time is set on close, cleared on reopen and kept by an impo
   expect(await closedAt()).toBeInstanceOf(Date);
   await w.tx((x) => reopen(x, t, { by: w.owner, authority: "owner" }));
   expect(await closedAt()).toBeNull();
-  const at = new Date("2026-01-02T03:04:05Z");
-  const imported = await w.tx((x) => importHistory(x.tx, w.ws, { number: 900, title: "Old", body: "", assignee: { user: w.ownerId }, createdBy: w.owner, createdAuthority: "owner", createdAt: at, updatedAt: at, comments: [], attachments: [], status: "done" }));
-  expect((await w.q("select closed_at from core.tasks where id = $1", [imported.task]))[0]?.closed_at).toEqual(at);
 });

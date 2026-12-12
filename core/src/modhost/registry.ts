@@ -293,7 +293,7 @@ function publishTx(store: Store, ws: WorkspaceId, m: LoadedModule, o: PublishOpt
         await tx.query("delete from core.grant_seeds where workspace_id = $1 and connection = $2", [ws, name]);
       }
       const tools = toolsOf(c);
-      for (const t of tools) await upsertTool(tx, ws, name, c, t);
+      await upsertTools(tx, ws, name, c, tools);
       await tx.query("delete from core.tools where workspace_id = $1 and connection = $2 and not (tool = any($3))", [ws, name, tools.map((t) => t.tool)]);
     }
     const stale = await tx.query("delete from core.connections where workspace_id = $1 and module = $2 and not (name = any($3)) returning name", [ws, m.name, names]);
@@ -312,15 +312,28 @@ function publishTx(store: Store, ws: WorkspaceId, m: LoadedModule, o: PublishOpt
   });
 }
 
-// One declared tool's row: its access, signing, review, send declaration and whether its results are fenced. The
-// description, input schema and drift are the catalog's (tools.ts), which a reload leaves as they are.
-async function upsertTool(tx: Tx, ws: WorkspaceId, connection: string, c: Connection, t: ReturnType<typeof toolsOf>[number]) {
-  // A `${settings.x}` review resolves through live settings (phase 5); until then it is the strictest, never weaker.
-  const review = t.review === "none" ? "none" : t.review === "ai" ? "ai" : "owner";
+// A connection's declared tools, one statement: each row holds its access, signing, review, send declaration and whether its
+// results are fenced. The description, input schema and drift are the catalog's (tools.ts), which a reload leaves as they are.
+async function upsertTools(tx: Tx, ws: WorkspaceId, connection: string, c: Connection, tools: ReturnType<typeof toolsOf>) {
+  // A name declared twice keeps the last, as one upsert after another did.
+  const rows = [...new Map(tools.map((t) => [t.tool, t])).values()];
+  if (!rows.length) return;
   await tx.query(
-    `insert into core.tools (workspace_id, connection, tool, access, signs, review, sends, fenced, owner_actions) values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+    `insert into core.tools (workspace_id, connection, tool, access, signs, review, sends, fenced, owner_actions)
+     select $1, $2, t.tool, t.access, t.signs, t.review, t.sends::jsonb, $8, t.owner_actions::jsonb from unnest($3::text[], $4::text[], $5::text[], $6::text[], $7::text[], $9::text[]) as t(tool, access, signs, review, sends, owner_actions)
      on conflict (workspace_id, connection, tool) do update set access = excluded.access, signs = excluded.signs, review = excluded.review, sends = excluded.sends, fenced = excluded.fenced, owner_actions = excluded.owner_actions`,
-    [ws, connection, t.tool, t.access, t.signs, review, Object.hasOwn(c.sends, t.tool) ? JSON.stringify(c.sends[t.tool]) : null, c.returns === "untrusted", JSON.stringify(c.tools.owner_actions?.[t.tool] ?? [])],
+    [
+      ws,
+      connection,
+      rows.map((t) => t.tool),
+      rows.map((t) => t.access),
+      rows.map((t) => t.signs),
+      // A `${settings.x}` review resolves through live settings (phase 5); until then it is the strictest, never weaker.
+      rows.map((t) => (t.review === "none" ? "none" : t.review === "ai" ? "ai" : "owner")),
+      rows.map((t) => (Object.hasOwn(c.sends, t.tool) ? JSON.stringify(c.sends[t.tool]) : null)),
+      c.returns === "untrusted",
+      rows.map((t) => JSON.stringify(c.tools.owner_actions?.[t.tool] ?? [])),
+    ],
   );
 }
 

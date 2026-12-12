@@ -854,7 +854,7 @@ export const UpdateStatus = z
     // The install night (`window`: hours of the day in `timezone`) and whether the setting lets the update wait for it.
     auto: z.boolean(),
     timezone: z.string(),
-    window: z.object({ from: z.number(), to: z.number() }),
+    window: z.object({ from: z.number(), to: z.number() }).nullable(),
     last: z.object({ release: z.string(), outcome: z.enum(["installed", "failed"]), at: z.string().nullable(), why: z.string().nullable() }).nullable(),
   })
   .nullable();

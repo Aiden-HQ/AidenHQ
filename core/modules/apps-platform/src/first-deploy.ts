@@ -7,7 +7,7 @@ const AutoDeploying = z.array(z.object({ app: z.string() }));
 export async function pendingFirstDeploy(ctx: HostApi, name: string): Promise<string> {
   const auto = AutoDeploying.parse(await ctx.host("apps.auto_deploying", {})).some((a) => a.app === name);
   return auto
-    ? "has no generation on this core yet: it deploys itself within a few minutes of the cutover, so ask again shortly"
+    ? "has no generation on this core yet: it deploys itself within a few minutes, so ask again shortly"
     : "has no generation on this core yet and does not deploy itself: deploy it (app_deploy, or app_deploy_stateful for a stateful app)";
 }
 
