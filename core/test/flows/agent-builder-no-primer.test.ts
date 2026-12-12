@@ -2,8 +2,11 @@ import { afterEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { AgentId, WorkspaceId } from "../../src/kinds/index.ts";
+import { AgentId, TaskId, WorkspaceId } from "../../src/kinds/index.ts";
 import { reportStatus } from "../../src/modhost/index.ts";
+import { comment } from "../../src/work/index.ts";
+import { channelChat } from "../chat-fixture.ts";
+import { until } from "../until.ts";
 import { fileVault } from "../file-vault.ts";
 import { loopWorld, answer, type LoopWorld } from "../loop-world.ts";
 import { officialOnly } from "../official-load.ts";
@@ -27,14 +30,26 @@ async function boot(modules: string[], without: string[] = []): Promise<LoopWorl
   return loopWorld({ modules: { dirs: { official: root }, runDir: mkdtempSync(join(tmpdir(), "ahq-architect-run-")), vault, livenessMs: 30_000, credentials: { headers: async () => undefined } } });
 }
 
-/** The tool names the architect's computer is served for one more run. */
-async function served(l: LoopWorld, title: string): Promise<string[]> {
+/** The tool names the architect's computer is served for one more turn of its owner chat (the chat is made on the first call). */
+async function served(l: LoopWorld, say: string): Promise<string[]> {
   const architect = AgentId.parse((await l.q("select id from core.agents where key = 'architect'"))[0]?.id);
   l.replyAs(architect, { events: answer("ok") });
+  let chat = (await l.q("select chat_task from core.agents where id = $1", [architect]))[0]?.chat_task;
+  if (!chat) {
+    const first = await l.task(architect, { title: "chat" });
+    await l.settled(first);
+    await channelChat(l.q, architect, first);
+    chat = first;
+    l.replyAs(architect, { events: answer("ok") });
+  }
+  const task = TaskId.parse(chat);
   const before = l.served(architect).length;
-  const task = await l.task(architect, { title });
-  await l.settled(task);
-  return l.served(architect)[before] ?? [];
+  const by = l.owner;
+  await l.tx((x) => comment(x, task, { body: say, by }));
+  await until("the chat turn is served a catalog", async () => l.served(architect).length > before || undefined);
+  const names = l.served(architect)[before];
+  if (!names) throw new Error("the chat turn was served no catalog");
+  return names;
 }
 
 test("Agent Architect loads and reviews in chat with Primer absent", async () => {
