@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { append } from "../../src/events/index.ts";
 import { AttemptId, TaskId, UserId, type AgentId } from "../../src/kinds/index.ts";
-import { agentReview, close, comment, connectionGrants, createTask, fleetStatus, syncModuleSubscriptions, type Delivered } from "../../src/work/index.ts";
+import { agentReview, close, comment, connectionGrants, createTask, enqueue, fleetStatus, syncModuleSubscriptions, type Delivered } from "../../src/work/index.ts";
 import { coreTools } from "../../src/loop/index.ts";
 import { external, world, type World } from "../fixture.ts";
 import { settingsWorld } from "../settings-fixture.ts";
@@ -466,6 +466,18 @@ test("a decision deep in fleet work (a task an engineer filed under the Steward'
   // `report` is for a run a schedule started, whatever the task.
   expect(texts(l, iris).at(-1)).toContain("not_scheduled");
   expect((await l.events("notice.owner")).length).toBe(1);
+}, 30_000);
+
+test("a routine's event work batched to a schedule slot files the report its schedule asked for", async () => {
+  l = await loopWorld();
+  const a = await l.agent("runner");
+  // A standing task with no input yet: the batched event is its first, as after the routine's first run.
+  const task = await l.tx((t) => createTask(t, { title: "routine", body: "work", assignee: { agent: a }, by: { kind: "schedule", schedule: "s" }, authority: "owner", quiet: true }));
+  l.replyAs(a, { events: calls(call("r1", "core__task_create", { title: "Weekly report", assignee: "owner", report: true })) }, { events: answer("Reported.") });
+  await l.tx((t) => enqueue(t, { agent: a, task, due: new Date(Date.now() - 1000), key: "event:1", input: { sender: { kind: "system" }, authority: "external", body: { kind: "event", position: "1", source: "connector", event: "connector.thing", body: {}, scheduled: true } } }));
+  await l.settled(task);
+  expect(texts(l, a).at(-1)).toContain("created task");
+  expect(await l.q("select title from core.tasks where title = 'Weekly report' and assignee_user_id is not null")).toHaveLength(1);
 }, 30_000);
 
 test("work the Steward files for the chief of staff that a decision settles goes back to the Steward and reaches the owner nowhere", async () => {

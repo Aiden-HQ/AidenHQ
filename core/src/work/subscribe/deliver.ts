@@ -11,7 +11,7 @@ import { openIncidents, raiseIncident } from "../incidents.ts";
 import { matches, Selector, type SelectedEvent } from "../selector.ts";
 import { applyPending, authorityFor, enqueue, type W, type WorkDeps } from "../tasks.ts";
 import { applyEffects, CALL_RECEIPT, COMMENT_RECEIPT, effectAuthority, Effect, RECEIPT, refusedResult, STOP_RECEIPT, type ApplyCtx, type Delivered, type Tap, type Keyed, type KeyOf } from "./effects.ts";
-import { AGENT_COLS, AgentSub, behind, ROUTINE_DUE, ROUTINE_HELD, ROUTINE_TOOLS, routineTask, subscriptionDisposition, withinWindow } from "./routines.ts";
+import { AGENT_COLS, AgentSub, behind, routineInput, ROUTINE_DUE, ROUTINE_HELD, ROUTINE_TOOLS, routineTask, subscriptionDisposition, withinWindow } from "./routines.ts";
 
 // The ports runtime binds: module subscriber code in workers, a module's own write as its `calls.as` agent, the module's
 // `calls` list, and each source connection's designated read tools (absent: not a source connection).
@@ -421,7 +421,7 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
       if (connection !== undefined && !(await gate.reads(connection))) continue;
       const copy = e.source.startsWith(RELEASE);
       const sender: Actor = copy ? (originals.get(e.position)?.actor ?? { kind: "system" }) : e.actor;
-      const body = { kind: "event", position: e.position.toString(), source: connection ?? e.source, event: e.kind, body: strip(e.body, connection !== undefined && deps.attests(connection)), ...(copy ? { released: true } : {}) };
+      const body = routineInput(s.due_at, { kind: "event", position: e.position.toString(), source: connection ?? e.source, event: e.kind, body: strip(e.body, connection !== undefined && deps.attests(connection)), ...(copy ? { released: true } : {}) });
       out.push({ position: e.position, agent: s.agent_id, input: { sender, authority: await authorityFor(w, sender), body }, ...(s.due_at ? { due: s.due_at } : {}), ...(s.tools ? { tools: s.tools } : {}) });
     }
     return { owed: out, refused: gate.refused, granted: gate.granted, settled: gate.settled };

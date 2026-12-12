@@ -42,6 +42,8 @@ export const ROUTINE_HELD = `exists (select 1 from core.schedules sc join core.a
     or exists (select 1 from unnest(sc.needs) n where not exists (select 1 from core.connections c where c.workspace_id = sc.workspace_id and c.name = n and c.status = 'connected'))))`;
 export const ROUTINE_DUE = `(select min(x.next_at) from core.schedules sc join core.schedules x on x.workspace_id = sc.workspace_id and (x.key = sc.key or starts_with(x.key, sc.key || '#'))
   where sc.workspace_id = s.workspace_id and sc.id = s.schedule_id and x.cron is not null and not x.paused)`;
+/** An input an event routine batches to one of its slots: marked so the run it starts is one a schedule started (`loop/scheduled`). */
+export const routineInput = (due: Date | null, body: Record<string, unknown>): Record<string, unknown> => (due ? { ...body, scheduled: true } : body);
 const ROUTINE_PAUSED = `exists (select 1 from core.schedules sc where sc.workspace_id = s.workspace_id and sc.id = s.schedule_id and sc.paused)`;
 // A recipe routine's scope is its schedule's resolved tools, read live, so a refresh that narrows them narrows delivery.
 export const ROUTINE_TOOLS = `(select case when sc.task_template ? 'tools' then array(select jsonb_array_elements_text(sc.task_template->'tools')) end
@@ -270,7 +272,7 @@ export async function enqueueRoutineWork(w: W, b: { agent: string; routine: stri
   if (sub.held) return `routine ${b.routine} may not run now (paused, its agent off, or a connection it needs disconnected)`;
   const task = await routineTask(w, sub);
   if (!task) return `routine ${b.routine} has no standing task`;
-  await enqueue(w, { agent, task, key: b.key, hold: true, ...(sub.due_at ? { due: sub.due_at } : {}), input: { sender: { kind: "system" }, authority: "external", body: { kind: "subscriber", module: b.module, body: b.body } } });
+  await enqueue(w, { agent, task, key: b.key, hold: true, ...(sub.due_at ? { due: sub.due_at } : {}), input: { sender: { kind: "system" }, authority: "external", body: routineInput(sub.due_at, { kind: "subscriber", module: b.module, body: b.body }) } });
   await applyPending(w, { agent, task }, { kind: "due", now: w.now() });
   return undefined;
 }
@@ -293,7 +295,7 @@ export async function resync(w: W, sub: string, by: Actor): Promise<void | Refus
   const task = s.owner_kind === "agent" && s.agent_id && !s.held ? (s.routine ? await routineTask(w, { ...s, agent_id: s.agent_id }) : (s.task_id ?? undefined)) : undefined;
   if (s.agent_id && task) {
     const body = { kind: "subscription.missed", from: s.position.toString(), to: through.toString() };
-    await enqueue(w, { agent: s.agent_id, task, ...(s.due_at ? { due: s.due_at } : {}), key: `missed:${sub}:${through}`, input: { sender: by, authority: await authorityFor(w, by), body } });
+    await enqueue(w, { agent: s.agent_id, task, ...(s.due_at ? { due: s.due_at } : {}), key: `missed:${sub}:${through}`, input: { sender: by, authority: await authorityFor(w, by), body: routineInput(s.due_at, body) } });
   }
   await emit(w, "subscription.resynced", { actor: by, body: { subscription: sub, from: s.position.toString(), to: through.toString() } });
 }
