@@ -384,6 +384,11 @@ test("a plain task's spend adds what was pruned and imported, a standing task's 
   const t2 = (await x.q("select id from core.tasks where number = 2"))[0].id;
   // 0.25 live + 2.5 pruned + 2.25 imported, ahead of the other task's 3 imported.
   expect(await rank()).toEqual([{ task: x.task, spent: 5 }, { task: t2, spent: 3 }]);
+  // Folding a task's imported rows into its pruned total changes no task's spend, and leaves the install's own legacy days.
+  await x.db.owner.pool.query("insert into core.spend_imported (workspace_id, day, agent_id, task_id, usd) values ($1, '2026-12-04', $2, null, 7)", [x.ws, x.agent]);
+  await x.db.owner.pool.query(await Bun.file(new URL("../../migrations/202612121730_fold_imported_task_spend.sql", import.meta.url)).text());
+  expect(await rank()).toEqual([{ task: x.task, spent: 5 }, { task: t2, spent: 3 }]);
+  expect(await x.q("select task_id, usd::float8 as usd from core.spend_imported")).toEqual([{ task_id: null, usd: 7 }]);
   // A standing task is read from its own day: the pruned and imported totals are from before it.
   await x.db.owner.pool.query("update core.tasks set chat_agent = assignee_agent_id where id = $1", [x.task]);
   expect(await rank()).toEqual([{ task: t2, spent: 3 }, { task: x.task, spent: 0.25 }]);

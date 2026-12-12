@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { askForm, type UserId, type WorkspaceId } from "../../kinds/index.ts";
+import { askForm, type UserId, type WorkspaceId, FAILED } from "../../kinds/index.ts";
 import type { Tx } from "../../store/index.ts";
 import type { NeedRow, Needs } from "../contract.ts";
 import { decisionRows } from "./decisions.ts";
@@ -50,7 +50,7 @@ const NEEDS_BODY = `with n as (
     select 'failed', t.id::text, coalesce(f.at, t.updated_at), t.id, t.number, t.title, g.key, g.name, f.why, null
     from core.pending p join core.tasks t on t.workspace_id = p.workspace_id and t.id = p.task_id join core.agents g on g.workspace_id = p.workspace_id and g.id = p.agent_id
       left join lateral (select coalesce(a.ended_at, a.started_at) as at, a.why from core.attempts a where a.workspace_id = t.workspace_id and a.task_id = t.id and a.state = 'failed' order by a.started_at desc limit 1) f on true
-    where p.workspace_id = $1 and p.failed_rev is not null and p.live_run is null and t.status = 'open' and t.created_by->>'kind' = 'user' and t.merged_into is null and ${awake("'task:' || t.id")}
+    where p.workspace_id = $1 and ${FAILED("p")} and t.status = 'open' and t.created_by->>'kind' = 'user' and t.merged_into is null and ${awake("'task:' || t.id")}
     union all
     select 'delivery', t.id::text, t.updated_at, t.id, t.number, t.title, g.key, g.name, t.waiting_on->>'write', null
     from core.tasks t left join core.agents g on g.workspace_id = t.workspace_id and g.id = t.assignee_agent_id

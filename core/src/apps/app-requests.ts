@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { z } from "zod";
-import { AgentId, TaskId, type WorkspaceId } from "../kinds/index.ts";
+import { AgentId, TaskId, type WorkspaceId, OPEN_TASK } from "../kinds/index.ts";
 import type { Http } from "../http/index.ts";
 import { canaryApp, checkTestSession, whoIs, type GateDeps, type ModuleHost } from "../modhost/index.ts";
 import { comment, createTask, type WorkDeps } from "../work/index.ts";
@@ -76,7 +76,7 @@ export function mountAppRequests(http: Http, d: AppRequests): void {
       // Only a task still assigned to the app's current owner is reused: after a transfer the old owner's threads are left behind
       // and a new one is made, so the message reaches the agent that now answers for the app.
       const live = async (marker: string) => {
-        const r = (await tx.query("select t.id from core.task_markers m join core.tasks t on t.workspace_id = m.workspace_id and t.id = m.task_id where m.workspace_id = $1 and m.marker = $2 and t.assignee_agent_id = $3 and t.status in ('open', 'waiting_owner') order by t.number desc limit 1", [ws, marker, assignee.agent])).rows[0];
+        const r = (await tx.query(`select t.id from core.task_markers m join core.tasks t on t.workspace_id = m.workspace_id and t.id = m.task_id where m.workspace_id = $1 and m.marker = $2 and t.assignee_agent_id = $3 and ${OPEN_TASK("t")} order by t.number desc limit 1`, [ws, marker, assignee.agent])).rows[0];
         return r ? TaskId.parse(r.id) : undefined;
       };
       const appMarker = `app:${app}`;
@@ -89,7 +89,7 @@ export function mountAppRequests(http: Http, d: AppRequests): void {
   async function post(task: TaskId, viewer: { email: string }, id: string, body: string): Promise<void> {
     await d.gate.store.tx(async (tx) => {
       // A thread its agent closed since is not woken by a comment: refused here, so the request is taken back and a retry starts a new one.
-      const open = await tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and status in ('open', 'waiting_owner') for no key update", [ws, task]);
+      const open = await tx.query(`select 1 from core.tasks where workspace_id = $1 and id = $2 and ${OPEN_TASK()} for no key update`, [ws, task]);
       if (!open.rowCount) throw new Error("the viewer's thread was closed");
       await comment({ ...d.work, tx, ws }, task, { body, by: { kind: "connector", connection: "apps", externalId: viewer.email, attestedOwner: false }, effect: { key: `app-request:${id}`, item: id } });
     });

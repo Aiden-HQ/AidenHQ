@@ -116,6 +116,7 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
   const host = dockerHost({
     paths,
     exec,
+    tunnel: () => expo.tunnel(),
     disabled: (module, service, reason) => store.alert(`module-service:${module}/${service}`, `The ${module} module's ${service} service is not running: ${reason}.`),
     told: (id, text) => store.alert(id, text),
     state: async () => {
@@ -201,10 +202,11 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     const s = await store.read();
     return s ? runningOf(s) : null;
   };
-  const { verified, choose, newest } = releaseChoice({
+  const { verified, choose, newest, pick } = releaseChoice({
     source,
     running,
     arch: archKey(),
+    tunnel: () => expo.tunnel(),
     // The caller runs the same command again, by the binary that can read this release, once its own lock is released.
     selfUpdate: async (release, sha256) => {
       await replaceBinary({ source, release, sha256, bin: BIN, stateDir: dir });
@@ -260,7 +262,9 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     check: async () => {
       available = null;
       // Only a host that runs a release has an update; a fresh one installs through the installer.
-      const got = (await running()) ? await choose(false) : null;
+      const { found: got, held } = (await running()) ? await pick(false) : { found: null, held: undefined };
+      // A release this host's own state refuses (a tunnel host and a release without cloudflared) is told, not skipped: one alert, kept until acknowledged.
+      if (held && !got) await store.alert("update:tunnel-hold", `An update is waiting, but ${held.message}`);
       if (got) available = { release: got.manifest.release, kernel: got.manifest.kernel, manifest_sha256: got.sha256, upgrade: got.manifest.upgrade, notes: got.manifest.notes, manifest: z.record(z.string(), z.unknown()).parse(JSON.parse(JSON.stringify(got.manifest))) };
       return available;
     },

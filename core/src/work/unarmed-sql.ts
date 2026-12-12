@@ -1,3 +1,5 @@
+import { ARMED, OPEN_TASK, PARKED } from "../kinds/index.ts";
+
 
 // The one predicate for work left open with nothing armed (see unarmed.ts); its own file so the subscriber can recheck it under a lock.
 
@@ -5,13 +7,12 @@
  *  the item runs again, so each execution gets its own unarmed report. */
 export const episodeKey = (item: string) => `failed:${item}`;
 
-const OPEN = "('open', 'waiting_owner')";
 // A dependency (blocker or child) is a reachable exit while it is open, is not itself waiting on this task, and is not held by a disabled agent.
-const reachable = (via: string, dep: string) => `${via}.status in ${OPEN} and (${via}.assignee_agent_id is null or ${dep}.enabled)
+const reachable = (via: string, dep: string) => `${OPEN_TASK(via)} and (${via}.assignee_agent_id is null or ${dep}.enabled)
   and not exists (select 1 from core.task_blockers back where back.workspace_id = t.workspace_id and back.task_id = ${via}.id and back.blocker_id = t.id)`;
 
-const PARKED = `li.state = 'open' and exists (select 1 from core.pending pk where pk.workspace_id = t.workspace_id and pk.task_id = t.id and pk.agent_id = t.assignee_agent_id
-  and pk.item = li.id and pk.live_run is null and pk.failed_rev is not null and pk.revision <= pk.failed_rev)`;
+const PARKED_NEWEST = `li.state = 'open' and exists (select 1 from core.pending pk where pk.workspace_id = t.workspace_id and pk.task_id = t.id and pk.agent_id = t.assignee_agent_id
+  and pk.item = li.id and ${PARKED("pk")})`;
 
 /**
  * Open tasks an enabled agent holds whose newest work item finished and that have nothing armed in the core's own rows: no run or owed
@@ -26,12 +27,12 @@ export const unarmedSql = (ws: string, task: string | null, claimed: boolean, pa
   from core.tasks t
   join core.agents a on a.workspace_id = t.workspace_id and a.id = t.assignee_agent_id and a.enabled
   join lateral (select i.id, i.state, i.exec_gen from core.work_items i where i.workspace_id = t.workspace_id and i.agent_id = t.assignee_agent_id and i.task_id = t.id
-                order by i.ended_at desc nulls first, i.id desc limit 1) li on ${parked ? PARKED : "li.state = 'done'"}
+                order by i.ended_at desc nulls first, i.id desc limit 1) li on ${parked ? PARKED_NEWEST : "li.state = 'done'"}
   where t.workspace_id = ${ws} and ${task === null ? "true" : `t.id = ${task}`} and t.status = 'open' and t.chat_agent is null and t.merged_into is null
     and not exists (select 1 from core.subscriptions s where s.workspace_id = t.workspace_id and s.task_id = t.id)
     and not exists (select 1 from core.attempts x where x.workspace_id = t.workspace_id and x.task_id = t.id and x.state = 'running')
     and not exists (select 1 from core.pending p where p.workspace_id = t.workspace_id and p.task_id = t.id and p.agent_id = t.assignee_agent_id
-                    and (p.live_run is not null or (p.revision > p.acked and (p.failed_rev is null or p.revision > p.failed_rev))))
+                    and ${ARMED("p")})
     and not exists (select 1 from core.wakes k where k.workspace_id = t.workspace_id and k.task_id = t.id)
     and not exists (select 1 from core.fact_waits f where f.workspace_id = t.workspace_id and f.task_id = t.id and f.ended_at is null and f.agent_id = t.assignee_agent_id)
     and not exists (select 1 from core.task_blockers b join core.tasks bt on bt.workspace_id = b.workspace_id and bt.id = b.blocker_id

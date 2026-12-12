@@ -9,7 +9,7 @@ install's exposure:
 | `local` with a LAN board | Caddy on the host's LAN address, port 3130, to the gate, plain http | `http://<app>.<lan-ip-with-dashes>.sslip.io:3130` | the board |
 | `tailscale` | Caddy on the host's tailnet address, port 3130, to the gate, plain http (the tailnet carries it encrypted) | `http://<app>.<tailnet-ip-with-dashes>.sslip.io:3130` | the board |
 | `public` (Caddy on the IP) | Caddy to the gate | `https://<app>.<ip-with-dashes>.sslip.io` | the board |
-| `cloudflare` (setup's `--domain`) | the tunnel's `*.<domain>` rule to the gate | `https://<app>.<domain>` | the board |
+| `cloudflare` (retired; a host still on it) | the tunnel's `*.<domain>` rule to the gate | `https://<app>.<domain>` | the board |
 | a shared app (`share.host`) | the gate's shared host, behind the exposure's front door | `https://<share.host>` | per `app_login` (the board's account, Cloudflare Access or a front door's identity header) |
 
 Every door is one gate that tells apps apart by name: each app has a host name of its own in every mode, never a shared origin.

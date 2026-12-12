@@ -317,6 +317,8 @@ export type DockerHostOpts = {
   compose?: string[];
   /** The Postgres container's service and the database to dump (default: the container's own POSTGRES_DB). */
   pg?: { service?: string; db?: string };
+  /** The host runs, or is switching to or from, a Cloudflare tunnel (an update to a release without cloudflared is refused). */
+  tunnel?(): boolean;
   /** What `up` renders: the current exposure, whether the launcher runs, and the foreign-runtime modules the kernel enabled. */
   state(): Promise<{ exposure: Exposure; launcher: boolean; foreignEnabled?: string[]; foreignEnv?: Record<string, Record<string, string>>; moduleServices?: ModuleServiceSpec[]; moduleDoor?: boolean; front?: Front }>;
   /** A module service that was not placed, with the fix (a third-party one on a host without runsc): told to the owner. */
@@ -957,6 +959,8 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
     packagesPending,
     drain: o.drain,
     busy: o.busy,
+
+    ...(o.tunnel ? { onTunnel: () => o.tunnel!() } : {}),
 
     async selfDigest() {
       return `sha256:${createHash("sha256").update(readFileSync(process.execPath)).digest("hex")}`;

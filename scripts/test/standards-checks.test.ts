@@ -56,6 +56,21 @@ test("a swallowed failure in core code needs its reason on record", () => {
   reset();
 });
 
+test("core code writes a task's open or closed status through kinds/sql.ts", () => {
+  const lint = () => run("node_modules/.bin/oxlint", ["--disable-nested-config", "-c", ".oxlintrc.json", "core/src"]);
+  // The planted lines are split so this file holds none itself.
+  put("core/src/a/index.ts", `export const q = "select 1 from core.tasks t where t.${"status"} in ('open', 'waiting_owner')";\n`);
+  fails(lint(), /OPEN_TASK/);
+  put("core/src/a/index.ts", "export const q = `select 1 from core.tasks t where t.status not in ('done', 'cancelled')`;\n");
+  fails(lint(), /OPEN_TASK/);
+  put("core/src/a/index.ts", `export const q = "select 1 from core.tasks t where t.${"status"} IN ('waiting_owner', 'open')";\n`);
+  fails(lint(), /OPEN_TASK/);
+  // Another column that ends in "status", and a status that is no task's, are not a task's open or closed status.
+  put("core/src/a/index.ts", "export const q = `select 1 from core.jobs j where j.job_status in ('done', 'archived') or j.status = 'open'`;\n");
+  assert.ok(lint().ok);
+  reset();
+});
+
 test("the whole tree is judged by the root lint: core and the scripts alike", () => {
   const lint = (dir: string) => run("node_modules/.bin/oxlint", ["--disable-nested-config", "-c", ".oxlintrc.json", dir]);
   put("core/src/a/index.ts", "export const a: any = 1\n");

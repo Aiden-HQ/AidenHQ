@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { AgentId, RECORD_DAYS, refuse, TaskId, type Actor, type Refusal, type UserId, type WorkspaceId } from "../kinds/index.ts";
+import { AgentId, RECORD_DAYS, refuse, TaskId, type Actor, type Refusal, type UserId, type WorkspaceId, FAILED } from "../kinds/index.ts";
 import type { Tx } from "../store/index.ts";
 import { scheduleProblem } from "../settings/index.ts";
 import { facts } from "../memory/index.ts";
@@ -351,7 +351,7 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
         asOwner(ctx, async (tx, o) => {
           const t = await taskIn(tx, ctx.ws, ctx.params.id);
           if (!t) return notFound("task");
-          const failed = t.agent ? await tx.query("select 1 from core.pending where workspace_id = $1 and agent_id = $2 and task_id = $3 and failed_rev is not null and live_run is null", [ctx.ws, t.agent, t.id]) : undefined;
+          const failed = t.agent ? await tx.query(`select 1 from core.pending where workspace_id = $1 and agent_id = $2 and task_id = $3 and ${FAILED()}`, [ctx.ws, t.agent, t.id]) : undefined;
           if (!t.agent || !failed?.rowCount) return refuse("not_failed", "this task has no failed work to retry");
           await retry(w(tx, ctx.ws), t.agent, t.id, o.by);
           return { ok: true as const };

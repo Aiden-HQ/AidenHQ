@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { isEngineControl } from "../engine/index.ts";
 import { recordNotice } from "../events/index.ts";
-import { refuse, SandboxId, WriteId, ownerSaid } from "../kinds/index.ts";
+import { refuse, SandboxId, WriteId, ownerSaid, CLOSED_TASK } from "../kinds/index.ts";
 import { AgentModels, PROVIDER_IDS, type ProviderId } from "../models/index.ts";
 import { PolicyRefused, scopeOf } from "../policy/index.ts";
 import { fromComputer, sandboxIdOf, suspends, thirdPartyAgent, type AgentRunAsk, type AgentRuns } from "../sandbox/index.ts";
@@ -105,7 +105,7 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
     const settled = await store.tx((tx) =>
       tx.query(
         `select 1 from core.task_markers m join core.tasks t on t.workspace_id = m.workspace_id and t.id::text = substr(m.marker, 7)
-         where m.workspace_id = $1 and m.task_id = $2 and m.marker like 'check:%' and t.status in ('done', 'cancelled')`,
+         where m.workspace_id = $1 and m.task_id = $2 and m.marker like 'check:%' and ${CLOSED_TASK("t")}`,
         [a.ws, a.task],
       ),
     );

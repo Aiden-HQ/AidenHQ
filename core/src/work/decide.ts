@@ -187,6 +187,7 @@ type PendingEffect =
 
 const spawnKey = (agent: AgentId, task: TaskId, seq: number) => `attempt:${agent}:${task}:${seq}`;
 
+// The scheduler's SQL reads the same rule: kinds/sql.ts ELIGIBLE_SQL, with the cap and the agent beside it.
 const eligible = (p: PendingState, now: Date) =>
   p.atCap !== true && p.agentOff !== true && p.targetGone !== true && p.liveRun === null && p.revision > p.acked && p.dueAt <= now && (p.failedRev === null || p.revision > p.failedRev);
 

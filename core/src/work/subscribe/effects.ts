@@ -2,7 +2,7 @@
 // subscription's checkpoint.
 import { z } from "zod";
 import { AgentNotice, append, lockHead, recordNotice } from "../../events/index.ts";
-import { Actor, AgentId, Authority, CHECK_INPUT_PREFIX, TaskId, UserId, WorkspaceId, type Refusal } from "../../kinds/index.ts";
+import { Actor, AgentId, Authority, CHECK_INPUT_PREFIX, TaskId, UserId, WorkspaceId, type Refusal, OPEN_TASK } from "../../kinds/index.ts";
 import type { Tx } from "../../store/index.ts";
 import type { ToolResult } from "../../writes/index.ts";
 import { applyPending, attachFiling, attachFilingToTask, attachOnce, lockNumbering, authorityFor, chatTask, close, comment, createTask, enqueue, eventConversation, notice, stop, type Conversation, type W } from "../tasks.ts";
@@ -156,17 +156,17 @@ const assertLocked = (locked: Prelocked, task: string, what: string) => {
 };
 
 const filingTasks = async (w: W, key: string, closed: boolean): Promise<string[]> =>
-  (await w.tx.query("select t.id from core.task_markers m join core.tasks t on t.workspace_id = m.workspace_id and t.id = m.task_id where m.workspace_id = $1 and m.marker = $2 and m.filer is not null and ($3::boolean or t.status in ('open', 'waiting_owner'))", [w.ws, key, closed])).rows.map((r) => String(r.id));
+  (await w.tx.query(`select t.id from core.task_markers m join core.tasks t on t.workspace_id = m.workspace_id and t.id = m.task_id where m.workspace_id = $1 and m.marker = $2 and m.filer is not null and ($3::boolean or ${OPEN_TASK("t")})`, [w.ws, key, closed])).rows.map((r) => String(r.id));
 
 const markedOpen = async (w: W, markers: string[]): Promise<string[]> =>
-  (await w.tx.query("select t.id from core.tasks t where t.workspace_id = $1 and t.status in ('open', 'waiting_owner') and exists (select 1 from core.task_markers m where m.workspace_id = t.workspace_id and m.task_id = t.id and m.marker = any($2::text[]))", [w.ws, markers])).rows.map((r) => String(r.id));
+  (await w.tx.query(`select t.id from core.tasks t where t.workspace_id = $1 and ${OPEN_TASK("t")} and exists (select 1 from core.task_markers m where m.workspace_id = t.workspace_id and m.task_id = t.id and m.marker = any($2::text[]))`, [w.ws, markers])).rows.map((r) => String(r.id));
 
 // The open task carrying the filing `key` that this module may end: it filed it (role 'owner'), or its manifest closes one of
 // the task's labels. A send whose delivery is unknown is the owner's to resolve first (as a stop refuses): that task stays.
 async function closableByKey(w: W, module: string, key: string, labels: readonly string[]): Promise<TaskId[]> {
   const { rows } = await w.tx.query(
     `select t.id from core.task_markers m join core.tasks t on t.workspace_id = m.workspace_id and t.id = m.task_id
-     where m.workspace_id = $1 and m.marker = $2 and m.filer is not null and t.status in ('open', 'waiting_owner')
+     where m.workspace_id = $1 and m.marker = $2 and m.filer is not null and ${OPEN_TASK("t")}
        and ((m.filer = $3 and m.role = 'owner') or t.labels && $4::text[])
        and t.waiting_on->>'kind' is distinct from 'delivery'
      order by t.id`,
@@ -324,7 +324,7 @@ async function applyEach(w: W, s: { id: string; module: string; handler: string 
         // Every task row is locked, in one order, before the first comment takes the event head's lock (the order an attempt's transaction takes them).
         const open = await w.tx.query(
           `select t.id, t.assignee_agent_id from core.tasks t
-           where t.workspace_id = $1 and t.status in ('open', 'waiting_owner')
+           where t.workspace_id = $1 and ${OPEN_TASK("t")}
              and exists (select 1 from core.task_markers m where m.workspace_id = t.workspace_id and m.task_id = t.id and m.marker = any($2::text[]))
            order by t.id for no key update`,
           [w.ws, e.markers],
@@ -342,7 +342,7 @@ async function applyEach(w: W, s: { id: string; module: string; handler: string 
         // Rows locked in one order, as comment_marked takes them; each close is keyed by its task, so a redelivery closes nothing twice.
         const open = await w.tx.query(
           `select t.id from core.tasks t
-           where t.workspace_id = $1 and t.status in ('open', 'waiting_owner')
+           where t.workspace_id = $1 and ${OPEN_TASK("t")}
              and exists (select 1 from core.task_markers m where m.workspace_id = t.workspace_id and m.task_id = t.id and m.marker = any($2::text[]))
              and t.filed_by = $3
              -- A send whose delivery is unknown is the owner's to resolve first (as a stop refuses): that task stays.

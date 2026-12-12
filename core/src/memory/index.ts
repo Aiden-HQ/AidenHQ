@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { maskVendorTokens, refuse, type AgentId, type Refusal, type WorkspaceId } from "../kinds/index.ts";
+import { maskVendorTokens, refuse, type AgentId, type Refusal, type WorkspaceId, CLOSED_TASK, OPEN_TASK } from "../kinds/index.ts";
 import { claimEffect, recordEffect } from "../engine/index.ts";
 import type { Tx } from "../store/index.ts";
 
@@ -66,7 +66,7 @@ const Named = z.object({ id: z.string(), number: z.coerce.number(), closed: z.bo
 async function namedTask(tx: Tx, ws: WorkspaceId, texts: string[]): Promise<z.infer<typeof Named> | undefined> {
   const refs = refsOf(...texts);
   if (!refs.length) return undefined;
-  const { rows } = await tx.query("select id, number, status in ('done', 'cancelled') as closed from core.tasks where workspace_id = $1 and number = any($2) and chat_agent is null", [ws, refs]);
+  const { rows } = await tx.query(`select id, number, ${CLOSED_TASK()} as closed from core.tasks where workspace_id = $1 and number = any($2) and chat_agent is null`, [ws, refs]);
   return rows.map((r) => Named.parse(r)).sort((a, b) => Number(b.closed) - Number(a.closed) || refs.indexOf(a.number) - refs.indexOf(b.number))[0];
 }
 
@@ -91,7 +91,7 @@ async function live(tx: Tx, ws: WorkspaceId, agent: AgentId, now: Date): Promise
     `select m.id, m.fact, m.src, to_char(m.day, 'YYYY-MM-DD') as day, m.ends_at, t.number as ends_number
        from core.memory m left join core.tasks t on t.workspace_id = m.workspace_id and t.id = m.ends_task
       where m.workspace_id = $1 and m.agent_id = $2 and m.forgotten_at is null
-        and (m.ends_at is null or m.ends_at > $3) and (m.ends_task is null or t.status not in ('done', 'cancelled'))
+        and (m.ends_at is null or m.ends_at > $3) and (m.ends_task is null or ${OPEN_TASK("t")})
       order by m.at, m.id`,
     [ws, agent, now],
   );
