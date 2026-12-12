@@ -124,12 +124,21 @@ const Gap = z.strictObject({
 // call, and a once-only setup milestone. Every dimension is a literal the kernel records at the call site.
 /** The start of a closed UTC hour. */
 const Hour = z.iso.datetime().regex(/T\d{2}:00:00(\.000)?Z$/);
-const Ms = z.number().int().min(0).max(86_400_000);
 const Tokens = z.number().int().min(0).max(1e12);
+/**
+ * Fixed bucket bounds (upper, inclusive; one more bucket holds everything above the last): an hourly event carries counts per
+ * bucket, never a percentile, so the receiver merges any set of hours and installs into one distribution.
+ */
+export const MS_BUCKETS = [100, 250, 500, 1_000, 2_500, 5_000, 10_000, 30_000, 60_000, 120_000] as const;
+export const S_BUCKETS = [10, 30, 60, 120, 300, 600, 1_200, 1_800, 3_600] as const;
+export const STEP_BUCKETS = [1, 2, 5, 10, 20, 50, 100] as const;
+const Buckets = (bounds: readonly number[]) => z.array(Count).length(bounds.length + 1);
 /** The model providers (core/src/models/types.ts `PROVIDER_IDS`; pinned equal in the kernel's tests). */
 export const ModelProvider = z.enum(["openrouter", "chatgpt", "claude"]);
 /** A model id as its provider's own catalog lists it (the producer checks the catalog before it names one); `other` otherwise. */
 const ModelId = z.union([z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,99}$/), z.literal("other")]);
+/** Whose work it was: an agent an official module ships (its key), `custom` (any other agent) or `kernel` (no agent's run). */
+const AgentRole = z.union([OfficialName, z.literal("custom"), z.literal("kernel")]);
 /** How a model call came to: `ok`, or its `ModelErrorKind` (core/src/models/types.ts; pinned equal in the kernel's tests). */
 export const ModelOutcome = z.enum(["ok", "quota", "auth", "request", "model_unavailable", "transient", "ambiguous", "other"]);
 /** How a run ended, as the kernel recorded it where the run ended (never read from its text); `failed`: a failure with no code. */
@@ -148,31 +157,32 @@ const RunHourly = z.strictObject({
   ...base,
   kind: z.literal("run.hourly"),
   hour: Hour,
+  agent: AgentRole,
   harness: z.enum(["codex", "claude", "none"]),
   provider: ModelProvider.nullable(),
   model: ModelId.nullable(),
   end: RunEndCode,
   runs: Count,
-  dur_p50_s: Seconds,
-  dur_p95_s: Seconds,
-  // Model calls per run.
-  steps_p50: Count,
-  steps_p95: Count,
+  // Per S_BUCKETS: how long the runs took; per STEP_BUCKETS: how many model calls each made.
+  dur_s: Buckets(S_BUCKETS),
+  steps: Buckets(STEP_BUCKETS),
 });
+// The spend ledger's one rollup: calls, tokens, cost and latency per provider, public model, agent role and outcome.
 const ModelHourly = z.strictObject({
   ...base,
   kind: z.literal("model.hourly"),
   hour: Hour,
+  agent: AgentRole,
   provider: ModelProvider.nullable(),
   model: ModelId,
   outcome: ModelOutcome,
   http_status: z.number().int().min(100).max(599).nullable(),
   calls: Count,
-  latency_p50_ms: Ms.nullable(),
-  latency_p95_ms: Ms.nullable(),
-  first_token_p50_ms: Ms.nullable(),
-  first_token_p95_ms: Ms.nullable(),
+  // Per MS_BUCKETS: the calls that recorded a time, and the ones that recorded a first output.
+  latency_ms: Buckets(MS_BUCKETS),
+  first_token_ms: Buckets(MS_BUCKETS),
   tokens_in: Tokens,
+  tokens_cached: Tokens,
   tokens_out: Tokens,
   cost_usd: z.number().min(0).max(1_000_000),
 });
@@ -180,14 +190,14 @@ const ToolHourly = z.strictObject({
   ...base,
   kind: z.literal("tool.hourly"),
   hour: Hour,
-  // The official connection, `core` (the kernel's own tools), `custom` (any other) or `none` (a tool that wasn't offered).
+  // The official connection (`core`: the kernel's own tools), `custom` (any other) or `none` (a tool that wasn't offered).
   connection: z.union([OfficialName, z.literal("custom"), z.literal("none")]),
   access: z.enum(["read", "write", "destructive", "unknown"]),
   calls: Count,
   failed: Count,
   failures: z.partialRecord(ToolFailure, Count),
-  p50_ms: Ms.nullable(),
-  p95_ms: Ms.nullable(),
+  // Per MS_BUCKETS: the dispatched calls' times.
+  ms: Buckets(MS_BUCKETS),
 });
 const SetupMilestone = z.strictObject({
   ...base,

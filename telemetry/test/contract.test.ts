@@ -57,6 +57,10 @@ describe("contract", () => {
     expect(parseEvent("kernel", { ...tool, tool: "list_repos" })).toEqual({ ok: false, why: "shape" });
     expect(parseEvent("kernel", { ...tool, failures: { "vendor text": 1 } })).toEqual({ ok: false, why: "shape" });
     expect(parseEvent("kernel", { ...milestone, milestone: "first_app" })).toEqual({ ok: false, why: "shape" });
+    // Bucket counts have the contract's fixed length, so any hours and installs merge; a percentile has no field.
+    expect(parseEvent("kernel", { ...model, latency_ms: [1, 2, 3] })).toEqual({ ok: false, why: "shape" });
+    expect(parseEvent("kernel", { ...model, latency_p95_ms: 900 })).toEqual({ ok: false, why: "shape" });
+    expect(parseEvent("kernel", { ...run, agent: "Mudit's private helper" })).toEqual({ ok: false, why: "shape" });
   });
 
   test("only a polygon.technology owner email is sent", () => {
