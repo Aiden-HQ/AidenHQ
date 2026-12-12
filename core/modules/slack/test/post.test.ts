@@ -56,11 +56,11 @@ describe("slack_live.post's legs", () => {
     expect(send).toMatchObject({ signs: "text", route: { first: "slack_bot.slack_post", then: "slack_user.post" } });
   });
 
-  test("only the bot's reach refusals, or no bot token at all, are marked unreached", async () => {
-    for (const error of ["not_in_channel", "channel_not_found", "cannot_dm_bot", "not_allowed_token_type"]) {
+  test("only the bot's reach refusals, a dead bot token, or no bot token at all, are marked unreached", async () => {
+    for (const error of ["not_in_channel", "channel_not_found", "cannot_dm_bot", "not_allowed_token_type", "invalid_auth", "not_authed", "account_inactive", "token_revoked", "token_expired"]) {
       expect((await send({ connection: "slack_bot", tool: "slack_post", channel: "C0PRIVATE", answer: () => ({ ok: false, error }) })).out).toMatchObject({ outcome: "failed", unreached: true });
     }
-    for (const error of ["msg_too_long", "is_archived", "restricted_action", "invalid_auth", "token_revoked"]) {
+    for (const error of ["msg_too_long", "is_archived", "restricted_action", "missing_scope"]) {
       const { out } = await send({ connection: "slack_bot", tool: "slack_post", channel: "C0PRIVATE", answer: () => ({ ok: false, error }) });
       expect(out).toMatchObject({ outcome: "failed" });
       expect("unreached" in out).toBe(false);
