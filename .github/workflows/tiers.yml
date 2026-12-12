@@ -1,9 +1,9 @@
 # The release tiers at one product commit: the sandbox launcher's tests on real Docker (five legs) and the release image's worker
 # boundary. Two callers, one definition:
-#   - ci.yml (`tiers`), with `changed-only`: each job runs only for a change under its tier's paths (areas.json `tiers`); the
-#     nightly and a manual run pass false and run both.
+#   - ci.yml (`tiers`), with `sandbox` and `image` as its `images` job decided them (areas.json `tiers`, select.ts tier).
 #   - aidenhq-distro's release-core, on the kernel sha a cut releases, before anything is published (`uses:
-#     Aiden-HQ/AidenHQ/.github/workflows/tiers.yml@main`): the file comes from main, the code under test from `sha`.
+#     Aiden-HQ/AidenHQ/.github/workflows/tiers.yml@<product commit>`, both tiers): the file comes from that pin, the code
+#     under test from `sha`.
 # The checkout is always this repository at `sha`, whoever calls. The code under test gets no token or secret: `contents: read`,
 # `persist-credentials: false`, nothing in a step's environment. A run by hand tests any sha.
 name: tiers
@@ -15,15 +15,27 @@ on:
         description: The Aiden-HQ/AidenHQ commit to test.
         type: string
         required: true
-      changed-only:
-        description: Run a tier only for a change under its paths (from the caller's push or pull request).
+      sandbox:
+        description: Run the sandbox tier.
         type: boolean
-        default: false
+        default: true
+      image:
+        description: Run the release image tier.
+        type: boolean
+        default: true
   workflow_dispatch:
     inputs:
       sha:
         description: The Aiden-HQ/AidenHQ commit to test.
         required: true
+      sandbox:
+        description: Run the sandbox tier.
+        type: boolean
+        default: true
+      image:
+        description: Run the release image tier.
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -38,6 +50,7 @@ jobs:
   # firewall). The network test fails, never skips, on Linux without nft or sudo.
   core-sandbox:
     name: core-sandbox (${{ matrix.leg }}/5)
+    if: inputs.sandbox
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -60,19 +73,10 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24.x
-      - id: tier
-        env:
-          CHANGED_ONLY: ${{ inputs.changed-only }}
-        run: |
-          [ "$CHANGED_ONLY" = true ] || { echo "run=1" >> "$GITHUB_OUTPUT"; exit 0; }
-          BASE=$(bash .github/ci/base.sh); export BASE
-          run=$(node .github/ci/select.ts tier sandbox)
-          case "$run" in yes) echo "run=1" >> "$GITHUB_OUTPUT" ;; no) echo "No change under the sandbox tier's paths." ;; *) exit 1 ;; esac
       # code_session end to end runs the kernel too, on Postgres: it starts with nftables, in the background. So do the pulls of
       # the base images the tests build on (the digest pins in core/test/sandbox/fake/*Dockerfile: node, bun, syft), which the
       # tests otherwise wait on; a test that needs one before its pull ends shares that pull.
-      - if: steps.tier.outputs.run
-        run: |
+      - run: |
           # A kernel older than the mirror helper (a weekly rebuild's) starts Compose itself.
           if [ -f .github/ci/mirror.sh ]; then up="bash .github/ci/mirror.sh up"; else up="docker compose -f core/compose.dev.yaml up -d --wait"; fi
           { if $up; then s=0; else s=1; fi; echo $s > "$RUNNER_TEMP/pg.st"; mv "$RUNNER_TEMP/pg.st" "$RUNNER_TEMP/pg.done"; } > "$RUNNER_TEMP/pg.log" 2>&1 &
@@ -81,12 +85,10 @@ jobs:
           command -v nft > /dev/null || { echo "::error::nft is not on this runner image any more: add it to the image's installed packages"; exit 1; }
           sudo bash core/launcher/computer-net.sh
       - id: bun
-        if: steps.tier.outputs.run
         uses: ./.github/actions/bun
         with:
           cache: core-sandbox
-      - if: steps.tier.outputs.run
-        env:
+      - env:
           # The launcher's host scan (syft over /) reads this runner's ~40 GB of preinstalled toolchains and runs past the job's
           # limit; the tests need its shape and the OS package list (/var/lib/dpkg, /etc), so the runner's trees are left out.
           LAUNCHER_HOST_SKIP: /usr,/opt,/snap,/mnt,/srv,/boot,/var/lib/snapd,/var/log,/var/cache,/var/lib/apt,/var/lib/mysql,/var/lib/postgresql
@@ -106,6 +108,7 @@ jobs:
   # runs the compose topology on real Docker, as root like the updater (it writes /etc/apparmor.d). It fails, never skips, without
   # AppArmor.
   core-image:
+    if: inputs.image
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -124,21 +127,11 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24.x
-      - id: tier
-        env:
-          CHANGED_ONLY: ${{ inputs.changed-only }}
-        run: |
-          [ "$CHANGED_ONLY" = true ] || { echo "run=1" >> "$GITHUB_OUTPUT"; exit 0; }
-          BASE=$(bash .github/ci/base.sh); export BASE
-          run=$(node .github/ci/select.ts tier image)
-          case "$run" in yes) echo "run=1" >> "$GITHUB_OUTPUT" ;; no) echo "No change under the image tier's paths." ;; *) exit 1 ;; esac
       # The image is built here, with buildx's GitHub Actions layer cache (written by pushes to main, read by pull requests), and
       # the test uses it (AIDENHQ_TEST_IMAGE) instead of building it again: a cache hit is seconds, not a minute. In this repository
       # only a push to main writes it; the release cut keeps its own in the distro's scope.
-      - if: steps.tier.outputs.run
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-      - if: steps.tier.outputs.run
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           file: core/Dockerfile
@@ -147,12 +140,10 @@ jobs:
           cache-from: type=gha
           cache-to: ${{ (github.repository != 'Aiden-HQ/AidenHQ' || github.event_name == 'push' && github.ref == 'refs/heads/main') && 'type=gha,mode=max' || '' }}
       - id: bun
-        if: steps.tier.outputs.run
         uses: ./.github/actions/bun
         with:
           cache: core-image
-      - if: steps.tier.outputs.run
-        run: cd core && bun install --frozen-lockfile --ignore-scripts && sudo env "PATH=$PATH" AIDENHQ_TEST_IMAGE=aidenhq-boundary:test bun test --timeout 900000 ./test/image/
+      - run: cd core && bun install --frozen-lockfile --ignore-scripts && sudo env "PATH=$PATH" AIDENHQ_TEST_IMAGE=aidenhq-boundary:test bun test --timeout 900000 ./test/image/
       - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.bun.outcome == 'success' && steps.bun.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:

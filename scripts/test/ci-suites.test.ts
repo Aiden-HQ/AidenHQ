@@ -50,5 +50,7 @@ test("the slow tiers run only for their own paths: core/src runs none of them", 
   assert.equal(tierFor(map, "image", ["core/Dockerfile"]), true);
   assert.equal(tierFor(map, "restart", ["core/test/restart/kill.ts"]), true);
   assert.equal(tierFor(map, "bench", null), true);
+  assert.equal(tierFor(map, "helm", ["deploy/helm/core/values.yaml"]), true);
+  assert.equal(tierFor(map, "helm", ["core/src/store/index.ts"]), false);
   assert.equal(coreScope(map, ["core/test/sandbox/gate.test.ts", "core/Dockerfile"]), "none");
 });
