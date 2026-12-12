@@ -52,6 +52,8 @@ export type CredentialStore = Credentials & {
   folded(connection: string): Binding | undefined;
   // Whether a binding saved with a sign-in still names this connection's destination: the current shape, or the folded one.
   bindingMatches(connection: string, saved: string): boolean;
+  /** The checkpoint's settle (K96): every saved token of a loaded connection still in the folded shape is stored in today's. */
+  restampAll(): Promise<number>;
   /** The connection's own destination, without what the connections borrowing its sign-in add to the binding. */
   destination(connection: string): Binding;
   setStatus(connection: string, status: "connected" | "needs_connect", tx?: Tx, o?: { observedAt?: number; forget?: true; selfOnly?: true }): Promise<void>;
@@ -365,6 +367,17 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
     binding,
     folded,
     bindingMatches,
+    async restampAll() {
+      const { rows } = await d.store.pool.query("select connection, account from core.connection_accounts where workspace_id = $1", [d.ws]);
+      let n = 0;
+      for (const r of rows) {
+        const connection = z.string().parse(r.connection);
+        const account = z.string().parse(r.account);
+        const t = connOf(connection) ? read(connection, account) : undefined;
+        if (t && bindingState(connection, t) === "legacy" && (await restampLocked(connection, account))) n++;
+      }
+      return n;
+    },
     destination,
     setStatus,
     async headers(b) {

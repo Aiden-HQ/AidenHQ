@@ -75,7 +75,7 @@ export { TIER } from "./module.ts";
 export { redirectOf, resolveRoute, signinOrigin, SIGNIN_LOOPBACK, type RouteInput } from "./route.ts";
 export { authOf, resolveConnections, signingSecret } from "./connection.ts";
 export { channelReceipts, KERNEL_DIGEST, notReadOnly, readNamed, refuseModule, reservedNameClaim, seedKernelModule } from "./registry.ts";
-export { browse, fetchListed, fetchLocal, fetchThirdParty, libraryListings, listedAt, placeLocal, marketplacesOf, pinnedRoots, resolveRef, savedMarketplaces, type FetchOpts, type Marketplace, type Run } from "./fetch.ts";
+export { browse, settleUnsplitCaches, fetchListed, fetchLocal, fetchThirdParty, libraryListings, listedAt, placeLocal, marketplacesOf, pinnedRoots, resolveRef, savedMarketplaces, type FetchOpts, type Marketplace, type Run } from "./fetch.ts";
 export { bwrapSandbox, detectSandbox, isolatedRunner, type Sandbox } from "./sandbox.ts";
 export { catalogue, suggestions, type Facts } from "./suggest.ts";
 export { consentOf } from "./consent.ts";
