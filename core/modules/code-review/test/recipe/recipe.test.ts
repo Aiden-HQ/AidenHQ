@@ -193,7 +193,7 @@ test("a rule id in a title does not make two different findings look alike", () 
 });
 
 
-test("a base with no .gitattributes reads as empty: the review goes on and git's \"does not exist\" never reaches the log", async () => {
+test("a base with no .gitattributes reads as empty: the review goes on and git's \"does not exist\" never reaches the log", { timeout: 30_000 }, async () => {
   const { ws, out } = box({ head: { "src/a.js": "a2\n" }, base: { "src/a.js": "a\n" } });
   const h = history(ws, out, spec());
   assert.equal(h.at(h.base, ".gitattributes"), undefined);

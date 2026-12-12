@@ -703,7 +703,7 @@
     return out;
   }
   function finding(f, run) {
-    const where = whereOf(f), blob = `https://github.com/${run.repo}/blob/${run.head}/${f.path.split("/").map(encodeURIComponent).join("/")}#L${f.line}${f.end_line ? `-L${f.end_line}` : ""}` : "";
+    const where = whereOf(f), blob = `https://github.com/${run.repo}/blob/${run.head}/${f.path.split("/").map(encodeURIComponent).join("/")}#L${f.line}${f.end_line ? `-L${f.end_line}` : ""}`;
     const brief = briefOf(f, run), area = h("textarea", { readOnly: true, value: brief, ariaLabel: "Fix brief", rows: 6, spellcheck: false });
     return h("div", { className: `finding ${f.severity}` },
       h("div", { className: "bar" }, h("h4", { textContent: f.title }), f.outcome ? t("span", "tag", OUTCOMES[f.outcome] ?? f.outcome) : null),

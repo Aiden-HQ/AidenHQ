@@ -766,6 +766,9 @@ test("the page shows each watched repo's open pull requests with the gate's verd
   expect(page.contents[0]).toMatchObject({ uri: "ui://code-review/page", mimeType: "text/html;profile=mcp-app" });
   expect(page.contents[0]?.text).toContain("/*kit:css*/");
   expect(page.contents[0]?.text).toContain("/*kit:js*/");
+  // Its script parses: a syntax error would leave the owner a blank page.
+  const script = /\/\*kit:js\*\/([\s\S]*?)<\/script>/.exec(page.contents[0]!.text)![1]!;
+  expect(() => new Function(script)).not.toThrow();
 });
 
 test("watching a repo is proposed to the owner's Save bar, whole and valid, never applied by the page", async () => {
