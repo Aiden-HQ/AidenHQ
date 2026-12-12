@@ -967,14 +967,14 @@ export async function startCore(
       // drain may give up on it first.
       const stage = async (name: string, run: () => Promise<unknown> | undefined) => {
         const began = performance.now();
-        const slow = setTimeout(() => log("warn", "runtime", JSON.stringify({ msg: "close stage still running", stage: name, ms: 1000 })), 1000);
+        const slow = setTimeout(() => log("warn", "runtime", "close stage still running", { stage: name, ms: 1000 }), 1000);
         try {
           await run();
         } finally {
           clearTimeout(slow);
         }
         const ms = Math.round(performance.now() - began);
-        if (ms >= 1000) log("warn", "runtime", JSON.stringify({ msg: "close stage", stage: name, ms }));
+        if (ms >= 1000) log("warn", "runtime", "close stage", { stage: name, ms });
       };
       await stage("http", () => http?.stop());
       await stage("listeners", () => listeners?.stop());

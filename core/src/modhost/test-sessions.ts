@@ -87,7 +87,7 @@ export async function mintTestSession(d: Deps, a: { agent: AgentId; task: TaskId
     [d.ws, sha256(code), sha256(state), new Date(Date.now() + CODE_MS), a.agent, a.task, a.app, host, tu.email, a.mode, expires],
   );
   const id = String(rows[0]?.id);
-  log("info", "modhost", JSON.stringify({ msg: "test session minted", session: id, agent: a.agent, task: a.task, app: a.app, mode: a.mode, expires: expires.toISOString() }));
+  log("info", "modhost", "test session minted", { session: id, agent: a.agent, task: a.task, app: a.app, mode: a.mode, expires: expires.toISOString() });
   return { id, expires: expires.toISOString(), code, state };
 }
 
@@ -97,7 +97,7 @@ export async function endTestSession(d: Db, id: string, reason: string): Promise
     "update core.test_sessions set revoked_at = now(), revoke_reason = $3, code_hash = null, state = null, code_expires_at = null where workspace_id = $1 and id = $2 and revoked_at is null",
     [d.ws, id, reason],
   );
-  if (r.rowCount) log("info", "modhost", JSON.stringify({ msg: "test session revoked", session: id, reason }));
+  if (r.rowCount) log("info", "modhost", "test session revoked", { session: id, reason });
   return Boolean(r.rowCount);
 }
 

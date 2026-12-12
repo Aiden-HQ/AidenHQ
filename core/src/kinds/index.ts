@@ -389,7 +389,11 @@ export function every(name: string, ms: number, fn: () => Promise<unknown>): { s
       last = "";
     } catch (e) {
       const text = errText(e);
-      if (text !== last) log("error", name, "failed", text);
+      if (text !== last) {
+        // `name` is usually `component: what` (the updater's jobs, the kernel's loops).
+        const at = name.indexOf(": ");
+        log("error", at < 0 ? "kernel" : name.slice(0, at), `${at < 0 ? name : name.slice(at + 2)} failed:`, text);
+      }
       last = text;
     } finally {
       busy = false;
