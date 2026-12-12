@@ -12,7 +12,7 @@ The release image, the updater, how module services are placed, and what the ker
   `release-pins.json` pins the upstream and official-module images a release names (`release-core.yml` adds the aidenhq image and the
   ones it builds: the adapters, the gate, the computer, monitoring's Prometheus and Grafana, the server manager's SSH service, Primer's server and the CI runner). `src/updater/` also renders the
   compose file (`compose.ts`) and runs the host (`host.ts`: dump, restore, pull, up, prune; `run.ts` `Host` is what every adapter does, and
-  `ServerSteps` what only a server's does: its own binary, packages, route check, the old vault's move and the prune; the kernel's AppArmor and seccomp profiles are
+  `ServerSteps` what only a server's does: its own binary, packages, route check and the prune; the kernel's AppArmor and seccomp profiles are
   in `src/updater/profiles/`). `bun run test:image` builds the image and proves the worker boundary (Linux, AppArmor; CI job `core-image`).
   The updater also writes monitoring's host metrics (`src/updater/host-metrics.ts`, legacy's `aidenhq-host-metrics` timer): `units.prom` and
   `containers.prom` into the monitoring textfile volume every 30 s, the series `modules/monitoring/prometheus/rules.yml` and the Containers dashboard join on

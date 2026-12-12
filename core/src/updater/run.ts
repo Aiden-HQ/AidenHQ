@@ -82,16 +82,10 @@ export interface Probes {
   claimed(since: string): Promise<string | null>;
 }
 
-/** A server's own steps: replacing its updater binary and the host's packages before an update, and after one the route check, the old
- * vault's move and the images' prune. */
+/** A server's own steps: replacing its updater binary and the host's packages before an update, and after one the route check and
+ * the images' prune. */
 export interface ServerSteps {
   verifyRoute(): Promise<{ ok: true } | { ok: false; hop: string }>;
-  /** Once a release keeps its secrets in the database: the old encrypted vault folder retired, its files moved out of the way.
-   * A line when it did something, null when there was nothing to do. */
-  tidySecrets(backup: () => Promise<void>): Promise<string | null>;
-  /** Why the last move out of the old vault folder is unfinished (it failed, or stopped part-way), or null once it completed or found
-   * nothing to move. */
-  secretsUnmoved(): string | null;
   /** The reclaim ladder's reserve rung for these releases (reclaim.ts), or its settle rung with `cache: false`: images only, as an
    * update's settle does. */
   prune(keep: CoreManifest[], o?: { cache?: boolean }): Promise<void>;
@@ -127,7 +121,7 @@ const incident = (store: StateStore, s: UpdaterState, what: string, text: string
   store.alert(`update:${what}:${s.attempt}`, text, "alert", { cause: `update:${what}`, episode: s.attempt, ...(critical ? { severity: "critical" as const } : {}) });
 
 // A server's own settle: the route is checked (a miss records the failed hop and leaves the configured exposure alone: an update does
-// not change it), then the secrets' move out of the old vault folder, then the prune. Returns the failed hop.
+// not change it), then the prune. Returns the failed hop.
 async function serverSettle(host: Host, server: ServerSteps, store: StateStore, s: UpdaterState): Promise<string | null> {
   const r = s.to.release;
   let hop: string | null = null;
@@ -139,18 +133,6 @@ async function serverSettle(host: Host, server: ServerSteps, store: StateStore, 
   }
   // The board's route cause, whoever raised it (overdue.ts `routeWatch`): one open episode at a time, resolved by the next verified check.
   if (hop && !routeOpen(openEpisodes(await store.alerts()))) await store.alert(`${ROUTE_CAUSE}:${s.attempt}`, `${r} is installed and serving, but its route failed (${hop}). The board keeps its configured address; the route is checked again every 15 minutes until it answers.`, "alert", { cause: ROUTE_CAUSE, episode: s.attempt });
-  let tidied: string | null = null;
-  try {
-    tidied = await server.tidySecrets(() => host.dump(s.to));
-  } catch (e) {
-    await incident(store, s, "secrets", `${r} is installed, but moving its secrets out of the old encrypted vault folder failed (${errText(e)}): it is tried again when the updater next starts, and no further update installs until it succeeds.`);
-  }
-  if (tidied) {
-    console.error(`updater: ${tidied}`);
-    // The tidy restarted the services on the vault's files: the release must answer again before the run settles. A miss throws,
-    // so the run stays unsettled and the next pass starts the services and waits for /ready again.
-    await host.ready(GATE_MS);
-  }
   try {
     await server.prune(s.from ? [s.to, s.from] : [s.to], { cache: false });
   } catch (e) {
@@ -525,17 +507,6 @@ export async function runUpgrade(host: Host, store: StateStore, target: CoreMani
   if (ran && target.min_from && compareCore(ran, target.min_from) < 0) throw new Refused(`${target.release} needs ${target.min_from} installed first`);
   if (force && from?.release !== target.release) throw new Refused(`force re-runs only the running release, not ${target.release}`);
   if (!force && from && (onDev || isDev(target.release) ? target.release === from.release : compareCore(target.release, from.release) <= 0)) throw new Refused(`${target.release} is not newer than the running ${from.release}`);
-  // An onward hop waits for the secrets' move out of the old encrypted vault folder: until a settle or the updater's start finishes
-  // it, the host stays here, so no host reaches a release that no longer makes the move with it unfinished.
-  // The installer may run with no updater service to have tried the move (a reinstall onto kept state): it makes it itself, under its
-  // lock, on a database that is the running release's own (a failed reopen keeps the pre-upgrade dump the move's backup would replace).
-  const server = host.server;
-  if (server && from && !force && o.origin === "install" && (cur?.phase === "good" || cur?.phase === "failed")) {
-    const line = await server.tidySecrets(() => host.dump(from)).catch((e: unknown) => (console.error(`updater: moving the secrets out of the old vault folder failed: ${errText(e)}`), null));
-    if (line) await host.ready(GATE_MS).catch(() => undefined);
-  }
-  const unmoved = from && !force ? (server?.secretsUnmoved() ?? null) : null;
-  if (unmoved) throw new Refused(`the secrets are not yet moved out of the old encrypted vault folder (${unmoved}): ${target.release} installs once that move succeeds, which the updater tries again at every start (and the installer before its update)`);
   const now = o.now ?? (() => new Date());
   // Only the kernel's night filing is `nightly`; the root CLI and the installer are the owner's own runs, so their failures
   // never use up a nightly retry. An older kernel's request reads as the night's (the default), which is what holds it to the
