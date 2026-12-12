@@ -114,14 +114,6 @@ export function replaceNode(src: string, path: Path, text: string): string {
   return splice(src, from, to, text);
 }
 
-/** Renames the key at `path`, keeping its value as written. */
-export function renameKey(src: string, path: Path, to: string): string {
-  const at = pairOf(src, path);
-  if (!at) return src;
-  const [s, e] = rangeOf(at.pair.key);
-  return splice(src, s, e, to);
-}
-
 /** The source text of a block entry's value, re-indented by `by` spaces (negative to dedent). */
 export function indentBlock(text: string, by: number): string {
   return text
