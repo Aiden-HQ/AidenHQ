@@ -5,6 +5,7 @@ import { echoOf, wholeId } from "../writes/index.ts";
 import { pointEntries } from "./declarations.ts";
 import type { Registry } from "./registry.ts";
 import { HostRefused, type HostFn } from "./workers.ts";
+import { OPEN_TASK } from "../kinds/index.ts";
 
 // Lookups a module needs: the entries of its own points, the team directory, which task made the thing its source's news
 // is about (Primer's comment on a document an agent published), and the tasks a marker or filing names. Never an
@@ -79,7 +80,7 @@ export function findFns(d: { store: Store; ws: WorkspaceId; registry: Pick<Regis
         const a = Found.parse(args);
         const own = Object.keys(call.module.manifest.connections ?? {});
         const { rows } = await d.store.pool.query(
-          `select w.task_id, g.key, t.status in ('open', 'waiting_owner') and t.assignee_agent_id = w.agent_id as open
+          `select w.task_id, g.key, ${OPEN_TASK("t")} and t.assignee_agent_id = w.agent_id as open
              from core.writes w join core.tasks t on t.workspace_id = w.workspace_id and t.id = w.task_id
              join core.agents g on g.workspace_id = w.workspace_id and g.id = w.agent_id
             where w.workspace_id = $1 and w.connection = any($2) and w.tool = any($3) and w.state = 'delivered' and w.outcome::text ~ $4
@@ -145,8 +146,8 @@ export function findFns(d: { store: Store; ws: WorkspaceId; registry: Pick<Regis
                when $2::text[] is not null then exists (select 1 from core.task_markers m where m.workspace_id = t.workspace_id and m.task_id = t.id and m.marker = any($2) and m.filer is not null)
                when $3::text[] is not null then exists (select 1 from core.task_markers m where m.workspace_id = t.workspace_id and m.task_id = t.id and m.marker = any($3))
                when $4::uuid is not null then t.id = $4
-               when $5::text is not null then $5 = any(t.labels) and t.status in ('open', 'waiting_owner')
-               else t.status in ('open', 'waiting_owner') and exists (select 1 from core.task_markers m where m.workspace_id = t.workspace_id and m.task_id = t.id and m.filer is not null and m.evidence->'counterparty'->>'address' = $6)
+               when $5::text is not null then $5 = any(t.labels) and ${OPEN_TASK("t")}
+               else ${OPEN_TASK("t")} and exists (select 1 from core.task_markers m where m.workspace_id = t.workspace_id and m.task_id = t.id and m.filer is not null and m.evidence->'counterparty'->>'address' = $6)
              end
            order by t.number desc limit ${PAGE + 1}`,
           [d.ws, a.keys ?? null, a.markers ?? null, a.task ?? null, a.label ?? null, a.counterparty ?? null, after, evidence, only],

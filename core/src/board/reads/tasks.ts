@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { askForm, type UserId, type WorkspaceId } from "../../kinds/index.ts";
+import { askForm, type UserId, type WorkspaceId, CLOSED_TASK, FAILED, OPEN_TASK } from "../../kinds/index.ts";
 import { isEnvelope, openTaskSpend, spent, TASK_USD, type Limits } from "../../policy/index.ts";
 import type { Tx } from "../../store/index.ts";
 import type { Registry } from "../../modhost/index.ts";
@@ -70,9 +70,9 @@ export type Row = z.infer<typeof Row>;
 const cardSql = (body: boolean) => `select t.id, t.number, t.title, ${body ? "t.body, " : ""}t.status, t.priority, t.labels, t.assignee_agent_id, t.assignee_user_id, g.name as agent_name,
     (select f.name from core.agents f where f.workspace_id = t.workspace_id and f.id = case when t.created_by->>'agent' ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (t.created_by->>'agent')::uuid end) as filed_by,
     t.created_at, t.updated_at, t.bucket, t.bucket_since::text as bucket_since, t.plan_on::text as plan_on, t.executor, t.project_id, t.parent_id, t.schedule_id, t.merged_into,
-    p.live_run, coalesce(p.revision > p.acked, false) as owed, coalesce(p.failed_rev is not null and p.live_run is null, false) as failed,
+    p.live_run, coalesce(p.revision > p.acked, false) as owed, coalesce(${FAILED("p")}, false) as failed,
     r.state as run_state, r.started_at as run_started,
-    (select count(*) from core.tasks c where c.workspace_id = t.workspace_id and c.parent_id = t.id and c.status in ('open', 'waiting_owner')) as open_children,
+    (select count(*) from core.tasks c where c.workspace_id = t.workspace_id and c.parent_id = t.id and ${OPEN_TASK("c")}) as open_children,
     (select count(*) from core.task_blockers b where b.workspace_id = t.workspace_id and b.task_id = t.id) as blockers,
     coalesce(t.waiting_on->>'kind' <> 'reply' or t.waiting_on->'requester'->>'kind' = 'owner', false) as needs_owner,
     coalesce(tr.at < t.updated_at, true) as unread, s.cron, s.tz, s.next_at, s.paused,
@@ -196,13 +196,13 @@ export async function boardRead(tx: Tx, i: BoardIn): Promise<Board> {
   // Owner chats have their own lists (an agent's Chats, a task's side chat), never the Tasks boards.
   const base = `${CARD} where t.workspace_id = $1 and t.merged_into is null and t.chat_agent is null`;
   const rows = async (where: string, params: unknown[], tail: string) => (await tx.query(`${base} and ${where} ${tail}`, [i.ws, i.user, ...params])).rows.map((r) => Row.parse(r));
-  const mine = await rows("t.assignee_user_id = $2 and t.status in ('open', 'waiting_owner')", [], `order by t.bucket_rank nulls last, t.updated_at desc limit ${MINE_MAX}`);
-  const done = await rows("t.assignee_user_id = $2 and t.status in ('done', 'cancelled') and t.updated_at > $3", [new Date(i.now.getTime() - 2 * 86_400_000)], "order by t.updated_at desc limit 100");
+  const mine = await rows(`t.assignee_user_id = $2 and ${OPEN_TASK("t")}`, [], `order by t.bucket_rank nulls last, t.updated_at desc limit ${MINE_MAX}`);
+  const done = await rows(`t.assignee_user_id = $2 and ${CLOSED_TASK("t")} and t.updated_at > $3`, [new Date(i.now.getTime() - 2 * 86_400_000)], "order by t.updated_at desc limit 100");
   // A closed agent task stays on the Delegated board for the rest of the owner's day.
   const work = await rows(
     // An internal identity's work (the kernel's release proofs) is nobody's delegated work.
     `t.assignee_agent_id is not null and not exists (select 1 from core.agents ia where ia.workspace_id = t.workspace_id and ia.id = t.assignee_agent_id and ia.internal)
-     and (t.status in ('open', 'waiting_owner') or (t.updated_at at time zone $3)::date = ($4::timestamptz at time zone $3)::date)`,
+     and (${OPEN_TASK("t")} or (t.updated_at at time zone $3)::date = ($4::timestamptz at time zone $3)::date)`,
     [tz, i.now],
     `order by t.updated_at desc limit ${WORK_MAX}`,
   );

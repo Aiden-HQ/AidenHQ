@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { refuse, WorkspaceId, type AttemptRef, type Refusal } from "../kinds/index.ts";
+import { refuse, WorkspaceId, type AttemptRef, type Refusal, FAILED, OPEN_TASK } from "../kinds/index.ts";
 import { afterCommit, type Store, type Tx } from "../store/index.ts";
 import { held, holds, runOf } from "./held.ts";
 import { parseTotals, type MeterLimits, type SpendMeter, type Totals } from "./meter.ts";
@@ -211,7 +211,7 @@ export async function openTaskSpend(tx: Tx, ws: WorkspaceId, o: { now: Date; tim
        select t.id, case when ${STANDING}
          then d.start end as since
        from core.tasks t cross join d
-       where t.workspace_id = $1 and t.status not in ('done', 'cancelled')),
+       where t.workspace_id = $1 and ${OPEN_TASK("t")}),
      settled as (
        select a.task_id, sum(case when s.status = 'estimated' then 0 else s.cost_usd end) as usd
        from core.spend s join core.attempts a on a.workspace_id = s.workspace_id and a.id = s.attempt_id join o on o.id = a.task_id
@@ -622,8 +622,8 @@ export async function cappedTasks(tx: Tx, ws: WorkspaceId, o: { now: Date; timez
        from core.tasks t join core.pending p on p.workspace_id = t.workspace_id and p.task_id = t.id
        join lateral (select a.state, a.why from core.attempts a where a.workspace_id = t.workspace_id and a.task_id = t.id order by a.started_at desc limit 1) l
          on l.state = 'failed' and l.why like $4 || '%'
-       where t.workspace_id = $1 and t.status not in ('done', 'cancelled') and t.merged_into is null
-         and p.live_run is null and p.failed_rev is not null and p.item is not null)
+       where t.workspace_id = $1 and ${OPEN_TASK("t")} and t.merged_into is null
+         and ${FAILED("p")} and p.item is not null)
      select o.id as task, o.agent_id as agent from o
      where ${taskSpent("o.id", "o.since")} + greatest(coalesce(substring(o.why from 'needs [$]([0-9.]+)')::numeric, 0), least($5::numeric, $6::numeric / 2)) <= $6::numeric`,
     [ws, o.now, o.timezone, CAP_REFUSAL, envelopeStepUsd, o.cap],

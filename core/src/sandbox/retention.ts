@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { reserveBytes } from "../kinds/index.ts";
+import { reserveBytes, CLOSED_TASK } from "../kinds/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { RECORD_DAYS } from "../kinds/index.ts";
 import type { LauncherClient } from "./client.ts";
@@ -53,8 +53,8 @@ export async function reclaimVolumes(store: Store, launcher: LauncherClient, now
        left join core.tasks t on t.workspace_id = v.workspace_id and t.id = v.task_id
        where not v.live and (
          v.ended < $1
-         or (t.status in ('done', 'cancelled') and t.updated_at < $2 and v.started <= t.updated_at))
-       order by (t.status in ('done', 'cancelled') and v.started <= t.updated_at) desc, v.ended
+         or (${CLOSED_TASK("t")} and t.updated_at < $2 and v.started <= t.updated_at))
+       order by (${CLOSED_TASK("t")} and v.started <= t.updated_at) desc, v.ended
        limit $3`,
       [cutoff(ages.idleMs), cutoff(ages.closedMs), limit, volume ?? null],
     );
@@ -121,7 +121,7 @@ export async function trimClosedVolumes(store: Store, launcher: LauncherClient, 
          select task_id, volume, workspace_id, bool_or(state in ${LIVE}) as live, max(created_at) as started, bool_or(volume_trimmed_at is null) as untrimmed
          from core.sandboxes where volume is not null and volume = coalesce($2, volume) group by workspace_id, volume, task_id) v
        join core.tasks t on t.workspace_id = v.workspace_id and t.id = v.task_id
-       where not v.live and v.untrimmed and t.status in ('done', 'cancelled') and v.started <= t.updated_at
+       where not v.live and v.untrimmed and ${CLOSED_TASK("t")} and v.started <= t.updated_at
        order by v.started, v.volume
        limit $1`,
       [limit, volume],

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { AgentId, TaskId, type WorkspaceId, errText } from "../kinds/index.ts";
+import { AgentId, TaskId, type WorkspaceId, errText, OPEN_TASK } from "../kinds/index.ts";
 import { AgentModels, ModelError, PROVIDER_IDS, ProviderIdSchema, ROLES, type Models, type ProviderId } from "../models/index.ts";
 import type { ReviewTarget } from "../sandbox/index.ts";
 import type { Store, Tx } from "../store/index.ts";
@@ -88,7 +88,7 @@ export async function boxInventory(d: InventoryDeps): Promise<Inventory> {
     for (const r of routines.rows) declared(z.string().parse(r.model));
     const pinned = await tx.query(
       `select distinct executor->>'model' as model, executor->>'effort' as effort from core.tasks
-       where workspace_id = $1 and status not in ('done', 'cancelled') and executor ? 'model' and not executor ? 'proof' and coalesce(executor->>'provider', $2) = $2`,
+       where workspace_id = $1 and ${OPEN_TASK()} and executor ? 'model' and not executor ? 'proof' and coalesce(executor->>'provider', $2) = $2`,
       [d.ws, provider],
     );
     for (const r of pinned.rows) {

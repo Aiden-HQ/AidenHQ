@@ -1,4 +1,4 @@
-import { TaskId, UserId } from "../kinds/index.ts";
+import { TaskId, UserId, OPEN_TASK } from "../kinds/index.ts";
 import { close, createTask, type W } from "../work/index.ts";
 
 // A kernel with no launcher runs no agent: one owner task in Needs you says so, raised by the first run that can't start and
@@ -11,7 +11,7 @@ const BODY =
 const openTasks = async (w: W) =>
   (
     await w.tx.query(
-      "select t.id from core.task_markers m join core.tasks t on t.workspace_id = m.workspace_id and t.id = m.task_id where m.workspace_id = $1 and m.marker = $2 and t.status in ('open', 'waiting_owner')",
+      `select t.id from core.task_markers m join core.tasks t on t.workspace_id = m.workspace_id and t.id = m.task_id where m.workspace_id = $1 and m.marker = $2 and ${OPEN_TASK("t")}`,
       [w.ws, MARKER],
     )
   ).rows.map((r) => TaskId.parse(r.id));

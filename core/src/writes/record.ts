@@ -3,7 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import { effectKey, waitName, type Engine, type StepCtx } from "../engine/index.ts";
 import { append, recordNotice } from "../events/index.ts";
-import { Actor, AgentId, AttemptId, Authority, refuse, TaskId, UserId, WorkspaceId, WriteId, type AttemptRef, type Input, type Refusal, errText } from "../kinds/index.ts";
+import { Actor, AgentId, AttemptId, Authority, refuse, TaskId, UserId, WorkspaceId, WriteId, type AttemptRef, type Input, type Refusal, errText, OPEN_TASK } from "../kinds/index.ts";
 import { holds, PolicyRefused, type Authorized, type Verdict } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { signedFieldsIn, signedPaths, withField, fieldAt } from "@aidenhq/core-sdk";
@@ -631,7 +631,7 @@ export function createWrites(d: WriteDeps) {
       // An imported write is sent only while its legacy task still holds it and any carried approval is still in date,
       // checked under the claim, not only when the resume began.
       if (w.origin?.kind === "import") {
-        const own = await tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and assignee_agent_id = $3 and status in ('open', 'waiting_owner') for share", [a.ws, w.task_id, w.agent_id]);
+        const own = await tx.query(`select 1 from core.tasks where workspace_id = $1 and id = $2 and assignee_agent_id = $3 and ${OPEN_TASK()} for share`, [a.ws, w.task_id, w.agent_id]);
         if (!own.rowCount) return refuse("stale_authority", "the task this write was approved on has been reassigned or closed");
         if (approved && approval.lapsed) return refuse("stale_authority", "the approval carried from before the cutover has expired");
       }
@@ -703,7 +703,7 @@ export function createWrites(d: WriteDeps) {
             if (w.rules && !sameRules(v, w.rules)) return changed();
             // An imported write's authority is its legacy task's: reassigned or closed since, the self-task is no authority.
             if (imported) {
-              const own = await tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and assignee_agent_id = $3 and status in ('open', 'waiting_owner')", [a.ws, w.task_id, w.agent_id]);
+              const own = await tx.query(`select 1 from core.tasks where workspace_id = $1 and id = $2 and assignee_agent_id = $3 and ${OPEN_TASK()}`, [a.ws, w.task_id, w.agent_id]);
               if (!own.rowCount) return refuse("stale_authority", "the task this write was approved on has been reassigned or closed");
             }
             const approval = await approvalOf(tx, a.ws, w);
@@ -1124,7 +1124,7 @@ export function createWrites(d: WriteDeps) {
          and (w.proved_at is null
            or (w.proved_at < now() - make_interval(secs => $1) and exists (
                 select 1 from core.fact_waits f join core.tasks t on t.workspace_id = f.workspace_id and t.id = f.task_id
-                where f.workspace_id = w.workspace_id and f.source = 'core:writes' and f.key = 'write:' || w.id and f.ended_at is null and t.status in ('open', 'waiting_owner'))
+                where f.workspace_id = w.workspace_id and f.source = 'core:writes' and f.key = 'write:' || w.id and f.ended_at is null and ${OPEN_TASK("t")})
              -- a run an earlier kernel suspended on this write's delivery waits for the same proof
              or exists (select 1 from core.tasks t where t.workspace_id = w.workspace_id and t.id = w.task_id and t.waiting_on->>'kind' = 'delivery' and t.waiting_on->>'write' = w.id::text)))
        order by coalesce(w.proved_at, '-infinity'::timestamptz) limit 100`,
