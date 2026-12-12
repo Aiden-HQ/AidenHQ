@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { parseManifest } from "@aidenhq/core-sdk";
 import { classify, validateDecl } from "../../../src/sources/index.ts";
@@ -71,12 +71,12 @@ test("a scan files one fix task per new finding", async () => {
   ]);
   expect(effects[0]).toMatchObject({ kind: "create_task", agent: "security-watch", title: expect.stringContaining("openssl 3.0.1") });
   expect(String(effects[0]?.body)).toContain("Fixed in 3.0.2 for openssl 3.0.1");
-  // A batch delivered again returns the same effects; a changed row or a repeat scan under new positions asks for nothing more:
-  // the vulnerability's task was decided (and the kernel files nothing twice under the same group's filing key, a closed task included).
+  // A batch delivered again returns the same effects; a changed row or a repeat scan under new positions asks for the same keys again,
+  // and the kernel files nothing twice under a group's filing key, a closed task included.
   expect(effects.every((e) => typeof e.key === "string" && e.key.startsWith("finding-group:") && e.dedupe_closed === true)).toBe(true);
   expect(await op(h, "subscriber:security.on_security", { events: batch })).toEqual(effects);
   const again = (await op(h, "subscriber:security.on_security", { events: page.items.map((i) => announced(i.row)) })) as Record<string, unknown>[];
-  expect(again).toEqual([]);
+  expect(again.map((e) => e.key)).toEqual(effects.map((e) => e.key));
   // A resolved finding and a reviewed false positive are no work.
   const gone = announced({ ...finding({ finding_id: "f9" }), present: false });
   const cleared = announced({ ...finding({ finding_id: "f8" }), present: true, verdict: "not-affected" });
@@ -133,25 +133,19 @@ for (const c of FILING) {
   });
 }
 
-test("a per-vulnerability claim from before the source key no longer blocks its source-version task", async () => {
+test("a batch delivered twice returns the same effects, and a source version's later findings ask for the same filing key", async () => {
   h = await fresh();
-  // The pre-upgrade code recorded this claim even when the day cap meant the finding never got a task.
-  const legacy = createHash("sha256").update("libcurl4|7.88.1-10|CVE-2026-0501").digest("hex").slice(0, 16);
-  await h.db.owner.pool.query("insert into mod_security.task_groups (grp) values ($1)", [legacy]);
-  const again = announced({ ...finding({ finding_id: "v1", package: "libcurl4", version: "7.88.1-10", vuln_id: "CVE-2026-0501", purl: "pkg:deb/ubuntu/libcurl4@7.88.1-10?arch=amd64&upstream=curl" }), present: true });
-  const effects = (await op(h, "subscriber:security.on_security", { events: [again] })) as Record<string, unknown>[];
-  expect(effects).toHaveLength(1);
-  expect(effects[0]?.markers).toEqual([expect.stringMatching(/^finding-group:/), "finding:v1", "security:source::curl@7.88.1-10"]);
-  // The claim cannot prove a task exists, so this possible no-op spends no slot.
-  expect((await h.db.owner.pool.query("select n from mod_security.task_days")).rows).toEqual([]);
-  // The group's filing key is what the kernel dedupes by, so a legacy task that does exist still files nothing twice.
-  // Another CVE in the same source version is covered by this one task.
-  const next = announced({ ...finding({ finding_id: "v2", package: "libcurl4", version: "7.88.1-10", vuln_id: "CVE-2026-0502", purl: "pkg:deb/ubuntu/libcurl4@7.88.1-10?arch=amd64&upstream=curl" }), present: true });
-  expect(await op(h, "subscriber:security.on_security", { events: [next] })).toEqual([]);
-  // A group with no legacy claim still counts against the day.
-  const other = announced({ ...finding({ finding_id: "v3", package: "zlib", version: "1.3", vuln_id: "CVE-2026-0503" }), present: true });
-  expect(await op(h, "subscriber:security.on_security", { events: [other] })).toHaveLength(1);
-  expect((await h.db.owner.pool.query("select n from mod_security.task_days")).rows).toEqual([{ n: 1 }]);
+  const curl = (id: string, vuln: string, package_ = "libcurl4") => announced({ ...finding({ finding_id: id, package: package_, version: "7.88.1-10", vuln_id: vuln, purl: "pkg:deb/ubuntu/libcurl4@7.88.1-10?arch=amd64&upstream=curl" }), present: true });
+  const batch = [curl("v1", "CVE-2026-0501"), curl("v2", "CVE-2026-0502")];
+  const first = (await op(h, "subscriber:security.on_security", { events: batch })) as Record<string, unknown>[];
+  // One effect for the batch's one source version, bound to the position of the event that asked.
+  expect(first).toHaveLength(1);
+  expect(first[0]).toMatchObject({ position: batch[0]?.position, key: expect.stringMatching(/^finding-group:/), dedupe_closed: true });
+  expect(first[0]?.markers).toEqual([expect.stringMatching(/^finding-group:/), "finding:v1", "security:source::curl@7.88.1-10"]);
+  expect(await op(h, "subscriber:security.on_security", { events: batch })).toEqual(first);
+  // A later batch for the same source version asks for the same key: the kernel's filing returns the task that exists.
+  const later = (await op(h, "subscriber:security.on_security", { events: [curl("v3", "CVE-2026-0503")] })) as Record<string, unknown>[];
+  expect(later.map((e) => e.key)).toEqual([first[0]?.key]);
 });
 
 test("security replay twice changes nothing", async () => {
@@ -448,14 +442,14 @@ test("a pass that scanned no target is recorded failed and keeps the findings it
 
 test("an image absent from a complete batch retires, against its replacement when one was scanned", async () => {
   h = await fresh();
-  const old = "image:aidenhq/github-mcp:local";
-  const live = "image:aidenhq/github-github:local";
+  const old = "image:aidenhq/board:1";
+  const live = "image:aidenhq/board:2";
   await scanned(h, { finishedAt: FRESH, imagesComplete: true, targets: [{ target: old, findings: [finding({ target: old, finding_id: "o1" }), finding({ target: old, package: "zlib", finding_id: "o2", vuln_id: "CVE-2026-0002" })] }], zerowire: [] });
   await scanned(h, { finishedAt: FRESH, imagesComplete: true, targets: [{ target: live, findings: [finding({ target: live, finding_id: "n1" })] }], zerowire: [] });
-  const got = await rows(h, "select finding_id, present, out_of_scope_reason from mod_security.findings where target = 'image:aidenhq/github-mcp:local' order by finding_id");
+  const got = await rows(h, "select finding_id, present, out_of_scope_reason from mod_security.findings where target = 'image:aidenhq/board:1' order by finding_id");
   expect(got.map((r) => r.present)).toEqual([false, false]);
-  expect(String(got[0]?.out_of_scope_reason)).toContain("covered by replacement image:aidenhq/github-github:local");
-  expect(String(got[1]?.out_of_scope_reason)).toContain("gone: replacement image:aidenhq/github-github:local");
+  expect(String(got[0]?.out_of_scope_reason)).toContain("covered by replacement image:aidenhq/board:2");
+  expect(String(got[1]?.out_of_scope_reason)).toContain("gone: replacement image:aidenhq/board:2");
   // A short batch (not every image listed) proves nothing: the finding stays present and unverified.
   await scanned(h, { finishedAt: FRESH, imagesComplete: false, targets: [{ target: live, findings: [] }], zerowire: [] });
   expect((await rows(h, "select present from mod_security.findings where finding_id = 'n1'"))[0]).toEqual({ present: false });

@@ -77,10 +77,8 @@ events:
     - security.scan_done
     - security.due
 migrations: true
-# Event receipts: the log keeps 14 days, so a position is never delivered again after that.
 # Recorded rounds (their scans go with them) and passes a later pass replaced go after 90 days.
 retention:
-  - { table: deliveries, time_column: at, days: 21 }
   - { table: rounds, time_column: recorded_at, days: 90 }
   - { table: passes, time_column: superseded_at, days: 90 }
 setup_flows:
