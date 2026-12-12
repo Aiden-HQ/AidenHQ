@@ -180,8 +180,8 @@ test("a closed task's volume is trimmed once, after its boxes are done, and agai
     seedTask(x, a, name, { status: c.status, closed: 0.01 * DAY, boxes: [{ state: c.state, ended: 0.02 * DAY }] }, now);
   const closed = await mk("closed", { status: "done", state: "collected" });
   await mk("open", { status: "open", state: "collected" });
-  await mk("running", { status: "done", state: "running" });
   launcher.running.add("sbx-running-0");
+  await mk("running", { status: "done", state: "running" });
   const trims = () => launcher.calls.filter((c) => c.call.startsWith("POST /volumes/")).map((c) => c.call.replace(/^POST \/volumes\/|\/trim.*$/g, ""));
   await retained(x);
   expect(trims()).toEqual([closed]);
@@ -256,8 +256,8 @@ test("a nearly full disk reclaims closed tasks' volumes, then the longest idle, 
   const idleShort = await mk("idle-short", { state: "collected", ended: 0.3 });
   const idleNewest = await mk("idle-newest", { state: "collected", ended: 0.2 });
   // Past its idle days, so it would go if a live box's volume could: its box is running as far as the launcher says.
-  const live = await mk("live", { state: "running", ended: 5 });
   launcher.running.add("sbx-live-0");
+  const live = await mk("live", { state: "running", ended: 5 });
   const volumesOf = async () => Object.fromEntries((await x.q("select id, volume from core.sandboxes")).map((r) => [r.id, r.volume]));
   const removed = () => removedVolumes(launcher);
 

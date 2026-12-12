@@ -68,7 +68,7 @@ async function world() {
   });
   const l = await loopWorld({
     manualBoxes: true,
-    sandbox: { launcher: { url: `http://127.0.0.1:${server.port}`, key: () => "launcher-key", boxUrl: "http://10.231.10.1:8200" }, backstopMs: 100 },
+    sandbox: { launcher: { url: `http://127.0.0.1:${server.port}`, key: () => "launcher-key", boxUrl: "http://10.231.10.1:8200" }, backstopMs: 100, computersMax: () => 1000 },
   });
   rig = { l, stop: () => void server.stop(true) };
   return l;
@@ -175,9 +175,10 @@ test("a memory kill's sampled processes reach the task that was waiting on the b
 test("a verdict-only check finishes on its first exit and is never relaunched", async () => {
   const l = await world();
   const check = { exitCode: 0, timedOut: false, verdict: '{"ok":true}', result: null, log: "" };
-  await l.q("insert into core.sandboxes (workspace_id, id, kind, state, spec, gen, queued_at, started_at, deadline_at) values ($1, 'chk-verdict', 'check', 'running', $2, 1, now(), now(), now() + interval '1 hour')", [l.ws, JSON.stringify(checkSpec)]);
+  // What the launcher shows is in place before the row is.
   stub.views.set("chk-verdict", { gen: 1, state: "exited", exitCode: 0, hasResult: true });
   stub.results.set("chk-verdict", check);
+  await l.q("insert into core.sandboxes (workspace_id, id, kind, state, spec, gen, queued_at, started_at, deadline_at) values ($1, 'chk-verdict', 'check', 'running', $2, 1, now(), now(), now() + interval '1 hour')", [l.ws, JSON.stringify(checkSpec)]);
   await until("the check ends", async () => {
     await l.core.sandbox?.pass();
     return (await l.q("select 1 from core.sandboxes where id = 'chk-verdict' and state = 'exited'"))[0];
@@ -231,7 +232,7 @@ test("a stale generation's result is never this generation's", async () => {
 test("a stale generation's view counts as missing: the live generation is launched", async () => {
   const b = await launching();
   await b.l.q("update core.sandboxes set gen = 2, relaunches = 1 where id = $1", [b.id]);
-  stub.views.set(b.id, { gen: 1, state: "running" });
+  stub.views.set(b.id, { gen: 1, state: "exited" });
   await driven(b, "generation 2 is asked for", async () => (b.putsOf().some((p) => p.gen === 2) ? true : undefined));
   expect(await b.row()).toMatchObject({ gen: 2, relaunches: 1 });
 });
