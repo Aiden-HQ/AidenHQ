@@ -13,3 +13,4 @@ case "${GITHUB_REF:-}" in
 esac
 if [ -n "$base" ] && ! [[ "$base" =~ ^0+$ ]] && git cat-file -e "$base^{commit}" 2>/dev/null; then echo "$base"; fi
 
+
