@@ -2,7 +2,7 @@
 // it, and feeds the result to the reducer. The rollback rule: before `reopening` a failure goes back to the previous release;
 // from `reopening` on it only recovers forward. Callers hold the updater lock (withLock) around runUpgrade and resume.
 import { createHash } from "node:crypto";
-import { DRAIN_MS } from "../kinds/index.ts";
+import { DRAIN_MS, errText } from "../kinds/index.ts";
 import { closeSync, fsyncSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { NIGHT_RETRIES, type CoreManifest, type Phase, type Retry, type StepResult, type UpdaterState, compareCore, coreDue, dumpDue, isDev, nightFiling, next, phaseSeconds, preflight, pullOnlyFailure, resumeAction, runningOf, settled } from "./decide.ts";
@@ -100,7 +100,6 @@ const BUSY_POLL_MS = 250;
 
 export const archKey = (): "linux-amd64" | "linux-arm64" => (process.arch === "arm64" ? "linux-arm64" : "linux-amd64");
 const images = (m: CoreManifest) => Object.values(m.images);
-const why = (e: unknown) => (e instanceof Error ? e.message : String(e));
 /** An alert id: once per attempt (a resumed step never tells twice; a retry of the same release tells again). */
 const said = (s: UpdaterState, what: string) => `${s.to.release}:${s.attempt}:${what}`;
 /** An update incident (incident-contract.md): cause `update:<what>`, the attempt its episode. Its id is `<cause>:<episode>`. */
@@ -117,19 +116,19 @@ async function settle(host: Host, store: StateStore, s: UpdaterState): Promise<s
     try {
       await host.up(s.to);
     } catch (e) {
-      await incident(store, s, "module-start", `${r} is installed and serving, but starting its module services after the update failed (${why(e)}).`);
+      await incident(store, s, "module-start", `${r} is installed and serving, but starting its module services after the update failed (${errText(e)}).`);
     }
   }
   // Every app an update stopped and that is still recorded (this run's dump, or an earlier attempt that ended before it could
   // restart them, such as a failed_forward its repair now fixes) starts once the release answers.
-  const failed = await host.resumeApps().catch((e: unknown) => [why(e)]);
+  const failed = await host.resumeApps().catch((e: unknown) => [errText(e)]);
   if (failed.length) await incident(store, s, "app-start", `${r} is installed, but ${failed.length} app${failed.length === 1 ? "" : "s"} stopped for an update did not start again: ${failed.join("; ")}.`);
   let hop: string | null = null;
   try {
     const route = await host.verifyRoute();
     if (!route.ok) hop = route.hop;
   } catch (e) {
-    hop = `the route check failed: ${why(e)}`;
+    hop = `the route check failed: ${errText(e)}`;
   }
   // The board's route cause, whoever raised it (overdue.ts `routeWatch`): one open episode at a time, resolved by the next verified check.
   if (hop && !routeOpen(openEpisodes(await store.alerts()))) await store.alert(`${ROUTE_CAUSE}:${s.attempt}`, `${r} is installed and serving, but its route failed (${hop}). The board keeps its configured address; the route is checked again every 15 minutes until it answers.`, "alert", { cause: ROUTE_CAUSE, episode: s.attempt });
@@ -137,7 +136,7 @@ async function settle(host: Host, store: StateStore, s: UpdaterState): Promise<s
   try {
     tidied = await host.tidySecrets(() => host.dump(s.to));
   } catch (e) {
-    await incident(store, s, "secrets", `${r} is installed, but moving its secrets out of the old encrypted vault folder failed (${why(e)}): it is tried again when the updater next starts.`);
+    await incident(store, s, "secrets", `${r} is installed, but moving its secrets out of the old encrypted vault folder failed (${errText(e)}): it is tried again when the updater next starts.`);
   }
   if (tidied) {
     console.error(`updater: ${tidied}`);
@@ -148,7 +147,7 @@ async function settle(host: Host, store: StateStore, s: UpdaterState): Promise<s
   try {
     await host.prune(s.from ? [s.to, s.from] : [s.to], { cache: false });
   } catch (e) {
-    await incident(store, s, "prune", `Pruning old images after ${s.to.release} failed: ${why(e)}`);
+    await incident(store, s, "prune", `Pruning old images after ${s.to.release} failed: ${errText(e)}`);
   }
   // This run settled the release: a failure an earlier attempt raised is over (and an app or module start an earlier attempt could not
   // make, once this run's own starts went through).
@@ -177,7 +176,7 @@ async function drainKernel(host: Host, s: UpdaterState, clock: Clock): Promise<v
   try {
     await host.drain(Math.max(1_000, Math.min(10_000, left())));
   } catch (e) {
-    console.error(`updater: draining the kernel failed (${why(e)}); it is stopped now`);
+    console.error(`updater: draining the kernel failed (${errText(e)}); it is stopped now`);
     return;
   }
   while (left() > 0) {
@@ -242,7 +241,7 @@ async function step(host: Host, store: StateStore, s: UpdaterState, clock: Clock
           // the state stays `migrated` (Uncertain) for the next start.
           if (!coreDue(s)) throw e;
           const installed = await host.migrationEnded().then(() => host.installedSchema()).catch((u: unknown) => {
-            throw new Uncertain(`the migration's outcome is unknown (${why(e)}; ${why(u)})`);
+            throw new Uncertain(`the migration's outcome is unknown (${errText(e)}; ${errText(u)})`);
           });
           if (installed !== s.to.schema) throw e;
         }
@@ -258,9 +257,9 @@ async function step(host: Host, store: StateStore, s: UpdaterState, clock: Clock
       // e.g. while the vault's retirement had the services stopped) starts the release's services again first.
       case "reopening": {
         if (s.phases?.good) await host.up(s.to);
-        const opened = await host.open(s.to.release).then(() => null, (e: unknown) => why(e));
+        const opened = await host.open(s.to.release).then(() => null, (e: unknown) => errText(e));
         await host.ready(GATE_MS).catch((e: unknown) => {
-          throw new Error(opened ? `${opened}; /ready: ${why(e)}` : why(e));
+          throw new Error(opened ? `${opened}; /ready: ${errText(e)}` : errText(e));
         });
         break;
       }
@@ -291,8 +290,8 @@ async function step(host: Host, store: StateStore, s: UpdaterState, clock: Clock
   } catch (e) {
     if (e instanceof Uncertain) throw e;
     // Postgres went away during the step: its outcome is the next attempt's to read, never a rollback or a hard failure.
-    if (await dbDown()) throw new Uncertain(`the database stopped answering (${why(e)})`);
-    return { ok: false, why: why(e) };
+    if (await dbDown()) throw new Uncertain(`the database stopped answering (${errText(e)})`);
+    return { ok: false, why: errText(e) };
   }
 }
 

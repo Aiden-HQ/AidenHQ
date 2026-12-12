@@ -8,9 +8,9 @@ import { z } from "zod";
 import { CONNECTION_LABELS } from "./connections.ts";
 import { AgentState, Bucket, DecisionState, Explanation, Lane, NotifyTestResult as NotifyTestOut, Priority, SettingsSave, Teammates as TeammatesOut, WriteState } from "./contract.ts";
 import { type Actor, errText, type Refusal, refuse, type UserId, type WorkspaceId } from "../kinds/index.ts";
-import { FENCE_CLOSE, FENCE_OPEN } from "../loop/index.ts";
+import { FENCE_CLOSE, FENCE_OPEN } from "@aidenhq/core-sdk/fence";
 import { scheduleProblem, Subject, type Settings } from "../settings/index.ts";
-import { RECORD_DAYS } from "../work/index.ts";
+import { RECORD_DAYS } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
 import { bodyOf, InputError, isRaw, isRefusal, rawRoute, refusalBody, UPLOAD_MAX, type AnyRoute, type Method, type RawRoute, type Route } from "./route.ts";
 

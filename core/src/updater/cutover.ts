@@ -18,6 +18,7 @@ import { carryExposure } from "./kept-addresses.ts";
 import { type LegacyHost, type LegacyRecord, hasWarehouse, isWarehouse, legacyHost } from "./legacy-host.ts";
 import { Refused, fetchPublished, github, verifyManifest } from "./manifest.ts";
 import { type CutoverStore, type StateStore, STATE_DIR, cutoverStore, withLock } from "./state.ts";
+import { errText } from "../kinds/index.ts";
 
 export type CutoverDeps = {
   legacy: LegacyHost;
@@ -38,7 +39,6 @@ export const DRAIN_MS = 20 * 60_000;
 // legacy is frozen (an executor that died with the kernel, a fleet op queued behind the apply lock this verb holds).
 export const CLAIMED_MS = 30_000;
 const DRAIN_POLL_MS = 15_000;
-const why = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 const ownerArgs = (s: CutoverState) => (s.owner ? ["--owner", s.owner] : []);
 const recOf = (s: CutoverState): LegacyRecord => s.legacy ?? { units: [], containers: [] };
@@ -246,11 +246,11 @@ async function step(d: CutoverDeps, s: CutoverState): Promise<CutoverResult> {
         const git = await legacy.instanceGit().catch(() => null);
         if (git)
           await git.revert(s.attempt, `revert: protocol 2 manifests for the local modules (the cutover to ${s.to.release} was rolled back)`).catch((e: unknown) =>
-            d.alerts.alert(said(s, "local-revert"), `The cutover was rolled back, but its commit of the local modules' manifests in the instance repository could not be reverted (${why(e)}): legacy ignores those files, so revert it by hand when convenient.`),
+            d.alerts.alert(said(s, "local-revert"), `The cutover was rolled back, but its commit of the local modules' manifests in the instance repository could not be reverted (${errText(e)}): legacy ignores those files, so revert it by hand when convenient.`),
           );
         // Every step from here runs even when one before it failed: one failure never leaves legacy frozen or stopped.
         const failed: string[] = [];
-        for (const [what, run] of undo) await run().catch((e: unknown) => void failed.push(`${what}: ${why(e)}`));
+        for (const [what, run] of undo) await run().catch((e: unknown) => void failed.push(`${what}: ${errText(e)}`));
         if (failed.length) return { ok: false, why: failed.join("; ") };
         break;
       }
@@ -259,7 +259,7 @@ async function step(d: CutoverDeps, s: CutoverState): Promise<CutoverResult> {
   } catch (e) {
     // A layout that got as far as its mark left a core this attempt owns, whatever failed after it.
     const marked = s.phase === "installed" && (await core.layoutMark().catch(() => null)) === s.attempt;
-    return { ok: false, why: why(e), ...(marked ? { marked } : {}) };
+    return { ok: false, why: errText(e), ...(marked ? { marked } : {}) };
   }
 }
 
@@ -299,7 +299,7 @@ function leftByImport(local: CutoverState["local"], out: string): CutoverState["
 async function finish(d: CutoverDeps, s: CutoverState) {
   // The local modules' commit reaches the instance repository's remote as legacy's instance bumps did; a failure is told, not fatal.
   const git = await d.legacy.instanceGit().catch(() => null);
-  if (git && s.local?.made) await git.push().then((line) => line && d.say?.(`cutover: instance repository ${line}`), (e: unknown) => d.alerts.alert(said(s, "local-push"), `AidenHQ runs on ${s.to.release}, but the commit of the local modules' manifests could not be pushed from the instance repository (${why(e)}): push it from ${git.dir}.`));
+  if (git && s.local?.made) await git.push().then((line) => line && d.say?.(`cutover: instance repository ${line}`), (e: unknown) => d.alerts.alert(said(s, "local-push"), `AidenHQ runs on ${s.to.release}, but the commit of the local modules' manifests could not be pushed from the instance repository (${errText(e)}): push it from ${git.dir}.`));
   const left = s.local?.modules.filter((m) => s.local?.left.includes(m.module)) ?? [];
   if (left.length) {
     const facts = await d.legacy.appHost();
@@ -307,12 +307,12 @@ async function finish(d: CutoverDeps, s: CutoverState) {
       // After the commit point a failed archive is told, never a reason to skip the rest of the finish.
       await d.core.archiveLocal(m, facts).then(
         (at) => d.say?.(`cutover: local module ${m.module} stays off; its legacy data is kept in ${at}`),
-        (e: unknown) => d.alerts.alert(said(s, `archive:${m.module}`), `Local module ${m.module} stays off, and its legacy data could not be archived (${why(e)}): it is still where legacy kept it.`),
+        (e: unknown) => d.alerts.alert(said(s, `archive:${m.module}`), `Local module ${m.module} stays off, and its legacy data could not be archived (${errText(e)}): it is still where legacy kept it.`),
       );
     }
   }
-  await d.core.exposure().catch((e: unknown) => d.alerts.alert(said(s, "exposure"), `AidenHQ runs on ${s.to.release}, but your board's address could not be carried over (${why(e)}): it is on local for now.`));
-  const route = await d.core.verifyRoute().catch((e: unknown) => ({ ok: false as const, hop: why(e) }));
+  await d.core.exposure().catch((e: unknown) => d.alerts.alert(said(s, "exposure"), `AidenHQ runs on ${s.to.release}, but your board's address could not be carried over (${errText(e)}): it is on local for now.`));
+  const route = await d.core.verifyRoute().catch((e: unknown) => ({ ok: false as const, hop: errText(e) }));
   if (!route.ok) await d.alerts.alert(said(s, "route"), `AidenHQ runs on ${s.to.release}, but its route failed (${route.hop}): run the installer again to repair access.`);
   await d.core.kernel(["import", "--report", "--post"], s.to);
 }
@@ -325,7 +325,7 @@ async function finish(d: CutoverDeps, s: CutoverState) {
  */
 export async function afterGood(d: Pick<CutoverDeps, "core" | "alerts" | "say">, s: CutoverState) {
   // Each connection's live sign-in check: one still starting is retried, and a definite failure marks it needs_connect and is told once.
-  await d.core.kernel(["signin-check"], s.to).catch((e: unknown) => d.alerts.alert(said(s, "signin"), `A connection could not be checked after the cutover: ${why(e)}`));
+  await d.core.kernel(["signin-check"], s.to).catch((e: unknown) => d.alerts.alert(said(s, "signin"), `A connection could not be checked after the cutover: ${errText(e)}`));
 }
 
 function tell(d: CutoverDeps, s: CutoverState) {
@@ -416,7 +416,7 @@ export async function cutoverDryRun(d: FactsDeps & { core: Pick<CoreSide, "appsP
     if (facts.files.includes("grafana_admin_password")) d.say("dry run: grafana: legacy's database is not carried; once the release has placed monitoring's Grafana, the updater makes a Viewer service-account token through its API with the admin password (carried) as soon as Grafana is up, and stores it in the vault (grafana_service_account_token)");
   } catch (e) {
     // The cutover reads the same plan, so a dry run that cannot is a failed one.
-    const p = `the apps and connections could not be read: ${why(e)}`;
+    const p = `the apps and connections could not be read: ${errText(e)}`;
     d.say(`dry run: ${p}`);
     problems.push(p);
   }
@@ -510,7 +510,7 @@ export async function cutoverCli(o: { root: string; release: string; owner?: str
     say(`cutover: ${end.phase}${end.why ? ` (${end.why})` : ""}`);
     return end.phase === "good" || (end.phase === "rolled_back" && o.rollback) ? 0 : 1;
   } catch (e) {
-    console.error(`cutover: ${e instanceof Error ? e.message : String(e)}`);
+    console.error(`cutover: ${errText(e)}`);
     return 1;
   }
 }

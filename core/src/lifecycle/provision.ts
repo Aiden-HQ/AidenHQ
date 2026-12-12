@@ -3,9 +3,9 @@
 // secrets that are missing, never replacing one (the kernel's own keys, the adapters' bearers and the kernel's send key with the
 // same code the kernel uses at first use, the apps gate's secret and key, module services' keys), and writes each mounted file
 // from the vault (empty while a pasted one is unset).
-import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes } from "node:crypto";
+import { createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes } from "node:crypto";
 import { chmodSync, rmSync } from "node:fs";
-import { adapterKeys, secretPath } from "../modhost/index.ts";
+import { adapterKeys, keyId, secretPath } from "../modhost/index.ts";
 import { withVault } from "./links.ts";
 
 type Env = Record<string, string | undefined>;
@@ -58,7 +58,7 @@ export function runProvision(env: Env, o: { gate: boolean; adapters: string[]; g
       if (pem === undefined) throw new Error("provision: the gate's key is not made yet (run with --gate first)");
       const jwk = createPublicKey(createPrivateKey(pem)).export({ format: "jwk" });
       const x = typeof jwk.x === "string" ? jwk.x : "";
-      const kid = createHash("sha256").update(Buffer.from(x, "base64url")).digest("base64url").slice(0, 16);
+      const kid = keyId(x);
       const keys = `${JSON.stringify({ keys: [{ iss: "aidenhq-gate", kid, kty: jwk.kty, crv: jwk.crv, x }] })}\n`;
       if (vault.get("identity/keys.json") !== keys.trim()) void vault.put("identity/keys.json", keys);
       await vault.project("identity/keys.json");

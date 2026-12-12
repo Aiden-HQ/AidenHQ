@@ -9,7 +9,7 @@ import { forgedIdentity, identityProbes, probeIdentity } from "./app-identity.ts
 import type { JobPort } from "../sandbox/index.ts";
 import { ComposeRun } from "./app-compose.ts";
 import { plainPath, publicUrl, type Lookup } from "./app-render.ts";
-import { HELD_APPS_FILE, HELD_APPS_MAX_AGE_MS, HeldApps, type WorkspaceId } from "../kinds/index.ts";
+import { HELD_APPS_FILE, HELD_APPS_MAX_AGE_MS, HeldApps, type WorkspaceId, errText } from "../kinds/index.ts";
 import { agentSigner, IDENTITY_HEADER, READ_ONLY_MEMBER, endTestSession, HostRefused, mintTestSession, type LiveCall, type LoadedModule, type ModuleHost } from "../modhost/index.ts";
 import { CANARY_SCRIPT, CANARY_TIMEOUT_MS, canaryOrigin, scrubHandoff } from "./canary.ts";
 import type { Store } from "../store/index.ts";
@@ -190,7 +190,7 @@ export const healthHost = (d: Decl): { healthHost?: string } => {
 const DB_LIMIT = /canceling statement due to statement timeout|temporary file size exceeds temp_file_limit|idle-in-transaction timeout|transaction timeout/i;
 // A little over the health tick's minute, so no line falls between two looks (a line seen twice joins the open incident).
 const DB_LIMIT_SINCE_S = 90;
-const errOf = (e: unknown) => (e instanceof Error ? e.message : String(e)).slice(0, 200);
+const errOf = (e: unknown) => errText(e).slice(0, 200);
 
 /**
  * Whether `origin` opens: fetched as a visitor's browser would (its name through DNS, the proxy, TLS), never following a redirect. It
@@ -350,7 +350,7 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): { deployBranches(
         try {
           return { ...probe, status: await withTimeout(d.port.status(probe.name), "the launcher") };
         } catch (err) {
-          return { ...probe, fault: (err instanceof Error ? err.message : String(err)).slice(0, 300) };
+          return { ...probe, fault: errText(err).slice(0, 300) };
         }
       }),
     );
@@ -585,7 +585,7 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): { deployBranches(
       } catch (e) {
         // Its credential didn't take over: the route goes back to the generation that still holds the app's credential.
         await d.store.pool.query("update core.apps set address = $3, gen = $4 where workspace_id = $1 and name = $2 and gen = $5", [d.ws, name, row?.address ?? null, row?.gen ?? null, gen]);
-        return `generation ${gen}'s credential could not be activated: ${e instanceof Error ? e.message : String(e)}`.slice(0, 400);
+        return `generation ${gen}'s credential could not be activated: ${errText(e)}`.slice(0, 400);
       }
       // The generation it replaced was kept for a restore: no longer needed.
       await d.port.release(name, gen).catch((e: unknown) => console.error(`apps: removing ${name}'s replaced generation failed`, e));
@@ -659,7 +659,7 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): { deployBranches(
         if ((await Promise.all(refs.map((r) => pulled(r, waitMs)))).includes(undefined)) throw new HostRefused(`app ${a.name}'s image is still downloading: the running app keeps serving; deploy again in a few minutes`);
         spec = await specOf(a.name, decl, a.image, a.run, Date.now() + START_WINDOW_MS, () => host.apps.stage(a.name, a.gen));
       } catch (e) {
-        return { healthy: false, started: false, detail: e instanceof Error ? e.message : String(e) };
+        return { healthy: false, started: false, detail: errText(e) };
       }
       const v = await rollout({ ...deployJudging(a.name, a.gen, decl, a.prev), start: () => startGen(a.name, a.gen, spec), grace: decl.health?.grace_sec ?? DEFAULT_GRACE_S, shorter: a.grace_sec, until: a.until });
       return v.started ? { ...v, config: configOf(spec) } : v;
@@ -787,7 +787,7 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): { deployBranches(
         try {
           return plainPath(a.target.path);
         } catch (e) {
-          throw new HostRefused(e instanceof Error ? e.message : String(e));
+          throw new HostRefused(errText(e));
         }
       })();
       const v = await viewer(call, a.target.app, a.target.gen);
@@ -800,7 +800,7 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): { deployBranches(
       try {
         u = await publicUrl(a.target.url, d.lookup ?? (async (h) => dnsLookup(h, { all: true })));
       } catch (e) {
-        throw new HostRefused(e instanceof Error ? e.message : String(e));
+        throw new HostRefused(errText(e));
       }
       at = { url: u.href, origin: u.origin, network: "boxes" };
     }
@@ -829,7 +829,7 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): { deployBranches(
       }
       return { result, exit_code: r.exitCode, timed_out: r.timedOut, log: redact(r.log).slice(-2000) };
     } catch (e) {
-      throw new Error(redact(e instanceof Error ? e.message : String(e)));
+      throw new Error(redact(errText(e)));
     } finally {
       done();
     }
@@ -873,7 +873,7 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): { deployBranches(
       return { result, timed_out: r.timedOut, log: redact(r.log).slice(-2000), session };
     } catch (e) {
       if (e instanceof HostRefused) throw e;
-      throw new Error(redact(e instanceof Error ? e.message : String(e)));
+      throw new Error(redact(errText(e)));
     } finally {
       // The session never outlives the run, whatever happened above (a refused mint has none to revoke).
       if (session) session.revoked = await endTestSession({ store: d.store, ws: d.ws }, session.id, "run-finished").catch((e: unknown) => (console.error("apps: revoking a test session failed", e), false));

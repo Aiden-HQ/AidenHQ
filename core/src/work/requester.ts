@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { Actor, AgentId, refuse, TaskId, type Refusal, type WorkspaceId } from "../kinds/index.ts";
-import { checkOwnerCall, fleetWork, notOwners, type OwnerCall } from "./owner-call.ts";
+import { alertOnly, checkOwnerCall, fleetWork, notOwners, type OwnerCall } from "./owner-call.ts";
 import type { Tx } from "../store/index.ts";
 
 /** How an agent's question is routed: whether it is a checked owner call, and what its notice is about. */
@@ -75,7 +75,8 @@ export const requesterOf = async (w: { tx: Tx; ws: WorkspaceId }, task: TaskId, 
  * A wrong owner call is refused with why.
  */
 export async function questionRoute(w: { tx: Tx; ws: WorkspaceId }, task: TaskId, call: OwnerCall | undefined): Promise<{ ownerCall: boolean; ownerDecision?: boolean } | Refusal> {
-  if (call?.class === "security") return refuse("alert_only", "a security signal goes to the owner as an alert (`notify`), never as a question that waits");
+  const alert = alertOnly(call, "send it to the owner with `notify`, never as a question that waits");
+  if (alert) return alert;
   if (call) return (await checkOwnerCall(w.tx, w.ws, call)) ?? { ownerCall: true };
   // The marker routes only while the task is still with the agent the Steward reports to: a reassigned task is no longer
   // the manager's question, so it goes back through the ordinary fleet route.

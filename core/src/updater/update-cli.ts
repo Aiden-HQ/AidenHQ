@@ -11,7 +11,7 @@ import { Refused, github, readChannel } from "./manifest.ts";
 import { Restart, archKey, runUpgrade, type Host } from "./run.ts";
 import { Busy, withLock, type StateStore } from "./state.ts";
 import { exec } from "./host.ts";
-import { reserveBytes } from "../kinds/index.ts";
+import { reserveBytes, errText } from "../kinds/index.ts";
 import type { wire } from "./wire.ts";
 
 /** Set on the unit: this process is the worker, not the command that starts it. */
@@ -100,7 +100,7 @@ export function workerDeps(w: ReturnType<typeof wire>): WorkerDeps {
         say: (l) => console.log(l),
         images: DEV_IMAGES,
       }, sha, running);
-      await w.host.capBuildCache().catch((e: unknown) => console.log(`capping the build cache failed: ${e instanceof Error ? e.message : String(e)}`));
+      await w.host.capBuildCache().catch((e: unknown) => console.log(`capping the build cache failed: ${errText(e)}`));
       return built;
     },
     forward: (running, target) => forward(fetch, running, target),

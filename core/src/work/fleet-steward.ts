@@ -4,6 +4,7 @@ import type { Tx } from "../store/index.ts";
 import { DAY, HOUR } from "./fleet-detector.ts";
 import { fleetStatus, STEWARD_SKIPS } from "./fleet.ts";
 import type { ModuleGate } from "./subscribe/deliver.ts";
+import { errText } from "../kinds/index.ts";
 
 // The settler's own reads beyond `fleet_status`, ported from the legacy Fleet Steward (its kernel's `ownerCards`, the Coach's
 // `coach_due` / `coach_record`, and `owner_tasks_recheck`). Code decides who is due and what to recheck; judging stays with the agent.
@@ -204,8 +205,6 @@ export async function reviewHistory(tx: Tx, ws: string, caller: string, now: Dat
   return { reviews, ...(rows.length > REVIEWS_PAGE ? { more_before: reviews.at(-1)?.at } : {}) };
 }
 
-// `filed`: task references as legacy took them (an identifier, a number with or without its hash).
-export const REF_ID = /^[A-Za-z0-9_.#/-]{1,80}$/;
 type ReviewRecord = { agent_key: string; outcome: "reviewed" | "inconclusive"; findings: number; filed: string[]; window_from?: string | undefined; window_to?: string | undefined; note?: string | undefined };
 
 /** One finished review on the caller's log, once per agent per run: a second record of the same agent in the same run is refused. */
@@ -381,7 +380,7 @@ export async function readLinked(ask: (tasks: LinkedTask[]) => Promise<{ items: 
     const s = await ask(tasks);
     return { items: [...s.items], unread: [...s.unread], skipped: [...s.skipped], ...(s.unavailable ? { unavailable: s.unavailable } : {}) };
   } catch (err) {
-    return { items: [], unread: [], skipped: [], unavailable: String(err instanceof Error ? err.message : err).slice(0, 200) };
+    return { items: [], unread: [], skipped: [], unavailable: errText(err).slice(0, 200) };
   }
 }
 export function linkedSaid(read: unknown) {

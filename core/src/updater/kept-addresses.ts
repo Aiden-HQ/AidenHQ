@@ -7,6 +7,7 @@ import type { LegacyAppsNode } from "./apps-node.ts";
 import { checked, portProblem } from "./caddy.ts";
 import type { Switch } from "./exposure.ts";
 import { writeWhole } from "./host.ts";
+import { errText } from "../kinds/index.ts";
 
 /** `apps`: a tailnet install's old apps-node URLs (apps-node.ts), each redirecting to its app's door. */
 export const Kept = z.object({ mode: z.enum(["tailscale", "public"]), host: z.string(), port: z.number().int().optional(), redirect: z.array(z.number().int()), apps: z.array(z.object({ port: z.number().int(), app: z.string(), site: z.number().int().optional() })).optional() });
@@ -161,7 +162,7 @@ export async function carryExposure(d: CarryDeps): Promise<string[]> {
 }
 
 async function startNode(d: CarryDeps, ip: string, apps: AppPort[]): Promise<string[]> {
-  const why = (e: unknown) => (e instanceof Error ? e.message : String(e));
+  const why = (e: unknown) => errText(e);
   try {
     const node = await d.appsNode();
     if (!node) return ["the old app URLs do not redirect: legacy's apps node was not found"];

@@ -95,7 +95,7 @@ export const exec: Exec = async (argv, o = {}) => {
     }
   } catch (e) {
     // A missing executable (no ufw, no tailscale) answers like the shell does: 127.
-    return { code: 127, out: "", err: e instanceof Error ? e.message : String(e) };
+    return { code: 127, out: "", err: errText(e) };
   }
   let timedOut = false;
   const timer = o.timeoutMs ? setTimeout(() => { timedOut = true; started.kill(); }, o.timeoutMs) : undefined;

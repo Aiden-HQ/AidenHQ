@@ -24,6 +24,13 @@ export function onceEvery(ms: number, clock: () => number = Date.now): () => boo
   };
 }
 
+/** How long spend rows (and the other run records) are kept: the Board's cost windows reach no further. */
+export const RECORD_DAYS = 62;
+/** The catalog's sections, as `fleet_catalog` takes them. */
+export const CATALOG_SECTIONS = ["agents", "modules", "apps", "connections"] as const;
+// `filed`: task references as legacy took them (an identifier, a number with or without its hash).
+export const REF_ID = /^[A-Za-z0-9_.#/-]{1,80}$/;
+
 // The coding tools' connection, served by the core itself (its sandbox), not a module.
 export const CODE = "code";
 

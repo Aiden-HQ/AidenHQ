@@ -1,6 +1,7 @@
 import { join, normalize, resolve, sep } from "node:path";
 import type { z } from "zod";
 import { serverTiming } from "./timings.ts";
+import { errText } from "../kinds/index.ts";
 
 /** A request's JSON body as its schema reads it; undefined when it isn't JSON or doesn't match. */
 export async function readJson<S extends z.ZodType>(req: Request, schema: S): Promise<z.infer<S> | undefined> {
@@ -176,7 +177,7 @@ export function startHttp(o: HttpOptions): Http {
       return { res: file ?? notFound(), label: file ? "static" : "other" };
     } catch (err) {
       // A one-time address carries its credential in the path (`/mcp/files/<token>`): the log never holds it.
-      console.error(`http: ${req.method} ${path.replace(/^(\/mcp\/files\/).+/, "$1<token>")} failed`, err instanceof Error ? err.message : err);
+      console.error(`http: ${req.method} ${path.replace(/^(\/mcp\/files\/).+/, "$1<token>")} failed`, errText(err));
       return { res: Response.json({ code: "internal", why: "the kernel failed to answer" }, { status: 500 }), label: "other" };
     }
   };

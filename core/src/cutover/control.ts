@@ -21,6 +21,7 @@ import { CI_RUNNERS } from "./settings.ts";
 import { LEGACY_RELEASE } from "./map.ts";
 import { ArchiveOut } from "./archive.ts";
 import type { CredentialsPort, ImportReport, LocalPins, ModuleImports } from "./step.ts";
+import { errText } from "../kinds/index.ts";
 
 // The held kernel's cutover control: `aidenhq import --stage …` and `aidenhq signin-check`, run beside the kernel in its own
 // container, ask the kernel process over a Unix socket in its private run directory, because only that process holds the
@@ -216,7 +217,6 @@ export async function signinCheck(d: Pick<ControlDeps, "ws" | "store" | "signin"
 }
 
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
-const why = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 /** Serves the control on `path` (a socket only the kernel's own user reaches). */
 export function serveCutover(path: string, d: ControlDeps): { stop(): void } {
@@ -255,7 +255,7 @@ export function serveCutover(path: string, d: ControlDeps): { stop(): void } {
         }
         return json(404, { error: "no such control" });
       } catch (e) {
-        return json(500, { ok: false, error: why(e) });
+        return json(500, { ok: false, error: errText(e) });
       }
     },
   };

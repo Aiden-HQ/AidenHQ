@@ -3,7 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import { effectKey, waitName, type Engine, type StepCtx } from "../engine/index.ts";
 import { append, recordNotice } from "../events/index.ts";
-import { Actor, AgentId, AttemptId, Authority, refuse, TaskId, UserId, WorkspaceId, WriteId, type AttemptRef, type Input, type Refusal } from "../kinds/index.ts";
+import { Actor, AgentId, AttemptId, Authority, refuse, TaskId, UserId, WorkspaceId, WriteId, type AttemptRef, type Input, type Refusal, errText } from "../kinds/index.ts";
 import { holds, PolicyRefused, type Authorized, type Verdict } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { signedFieldsIn, signedPaths, withField, fieldAt } from "@aidenhq/core-sdk";
@@ -473,7 +473,7 @@ export function createWrites(d: WriteDeps) {
           ...(w.rendered !== null ? { rendered: w.rendered } : {}),
           effectKey: w.effect_key,
         })
-        .catch((err: unknown): Awaited<ReturnType<Executor["execute"]>> => ({ outcome: "unknown", why: err instanceof Error ? err.message : String(err) }));
+        .catch((err: unknown): Awaited<ReturnType<Executor["execute"]>> => ({ outcome: "unknown", why: errText(err) }));
       return store.tx(async (tx) => {
         const sending = { ...w, state: "sending" as const };
         if (out.outcome === "delivered") await move(tx, ws, sending, { kind: "sent", ok: true }, actor, out.result ?? null);

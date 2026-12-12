@@ -391,7 +391,6 @@ const CatalogAgent = z.object({ id: z.string(), key: z.string(), name: z.string(
 const CatalogModule = z.object({ name: z.string(), tier: z.string(), state: z.string(), enabled: z.boolean(), enabled_by: z.string() });
 const CatalogApp = z.object({ name: z.string(), module: z.string(), owner: z.string(), enabled: z.boolean() });
 const CatalogConnection = z.object({ name: z.string(), module: z.string(), status: z.string() });
-export const CATALOG_SECTIONS = ["agents", "modules", "apps", "connections"] as const;
 /** What the fleet can do and who owns what: its agents (with their routines), modules, apps and connections. */
 export async function fleetCatalog(tx: Tx, ws: string) {
   const agents = await tx.query(

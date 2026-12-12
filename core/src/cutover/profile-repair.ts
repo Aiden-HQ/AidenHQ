@@ -2,6 +2,7 @@ import { z } from "zod";
 import type { WorkspaceId } from "../kinds/index.ts";
 import { mergeProfile, type Settings } from "../settings/index.ts";
 import type { Store } from "../store/index.ts";
+import { errText } from "../kinds/index.ts";
 
 // Checkpoint code, like the rest of the cutover: an install that crossed before the import carried `owner/profile.md` (the owner's
 // standing decisions) is repaired at its next start. The instance repository's profile is merged into the core's `owner_profile`
@@ -34,7 +35,7 @@ export async function repairOwnerProfile(d: {
   try {
     text = await d.instanceProfile();
   } catch (e) {
-    d.log(`owner profile repair: the instance repository cannot be read yet (${e instanceof Error ? e.message : String(e)}); it is tried again at the next start`);
+    d.log(`owner profile repair: the instance repository cannot be read yet (${errText(e)}); it is tried again at the next start`);
     return "unreachable";
   }
   const [cur] = await d.settings.read(d.ws, [SUBJECT]);

@@ -174,6 +174,10 @@ export async function fleetWork(tx: Tx, ws: WorkspaceId, task: TaskId, agent?: A
   return rowCount === 1;
 }
 
+/** A security signal is an alert (`notify`), never a question, decision or task: the refusal for a call that says otherwise. */
+export const alertOnly = (call: OwnerCall | undefined, how: string): Refusal | undefined =>
+  call?.class === "security" ? refuse("alert_only", `a security signal is an alert with no answers: ${how}`) : undefined;
+
 /**
  * The one gate an agent's word to the owner passes from fleet work (fleetWork): `notify`'s decision or alert, a question
  * (questionRoute) that would reach them, and a task filed on the owner's board. `asks`: the notice wants an answer (a decision,
@@ -183,7 +187,8 @@ export async function fleetWork(tx: Tx, ws: WorkspaceId, task: TaskId, agent?: A
  */
 export async function ownerGate(tx: Tx, ws: WorkspaceId, o: { task: TaskId; agent?: AgentId; call: OwnerCall | undefined; asks: boolean; noCall?: "security-filing" }): Promise<Refusal | undefined> {
   if (!(await fleetWork(tx, ws, o.task, o.agent))) return undefined;
-  if (o.call?.class === "security" && o.asks) return refuse("alert_only", "a security signal is an alert with no answers (`kind: alert`, no `questions` or `actions`), never a decision");
+  const alert = o.asks ? alertOnly(o.call, "send it as `kind: alert` with no `questions` or `actions`, never as a decision") : undefined;
+  if (alert) return alert;
   if (!o.call && o.noCall === "security-filing") return undefined;
   if (!o.call) return notOwners();
   return checkOwnerCall(tx, ws, o.call);

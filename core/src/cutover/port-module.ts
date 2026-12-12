@@ -4,6 +4,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { PORT_TODO, parseManifest } from "@aidenhq/core-sdk";
 import YAML, { LineCounter, isNode } from "yaml";
 import { isObj, mapModule, type Finding } from "./port-map.ts";
+import { errText } from "../kinds/index.ts";
 
 export type { Finding } from "./port-map.ts";
 
@@ -120,7 +121,7 @@ function validate(manifestText: string, tier: "official" | "local"): Finding[] {
   try {
     raw = Bun.YAML.parse(manifestText);
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
+    const message = errText(err);
     return [{ level: "invalid", path: "manifest", line: doc.errors[0]?.linePos?.[0].line, message: `manifest.yaml is not valid YAML (${message})`, fix: "fix the YAML syntax at that line (--force would regenerate the file and discard your edits)" }];
   }
   const find = (e: string, level: Finding["level"], fix: (rest: string[]) => string, message: (rest: string[]) => string): Finding => {
