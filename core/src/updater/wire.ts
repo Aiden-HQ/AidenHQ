@@ -568,7 +568,6 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
   };
   const installDeps = (f: { release?: string; openrouterKey?: string; tailscale?: boolean; tsKeyFile?: string }): InstallDeps => ({
     say,
-    tty: process.stdout.isTTY === true,
     store,
     host,
     manifest: async (release, x) => {
@@ -594,8 +593,7 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     daemon: async (runsc) => void (await host.applyDaemonConfig(runsc)),
     seed: async (o) => {
       const { seedFiles } = await import("./seed.ts");
-      const key = seedFiles(paths, f.openrouterKey, { firstRun: o.firstRun });
-      return key ? { key, file: masterKeyFile(paths) } : null;
+      seedFiles(paths, f.openrouterKey, { firstRun: o.firstRun });
     },
     exposure: { read: () => expo.read(), facts: async () => (await joinTailnet(f), facts()), resolve: async (mode, domain) => (await joinTailnet(f), resolve(mode, domain)), switch: (prev, next) => switchExposure(ops, verifyExposure, expo, prev, next), verify: async (e) => (e.mode === "tailscale" && (await joinTailnet(f)), verifyExposure(e)) },
     kernel,

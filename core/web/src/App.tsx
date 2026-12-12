@@ -5,6 +5,7 @@ import { SettingsView } from "./Settings";
 import { Invite } from "./Invite";
 import { PasswordReset } from "./PasswordReset";
 import { Consent, SignIn } from "./SignIn";
+import { RecoveryStep } from "./RecoveryCode";
 import { isCategory, type Category } from "./settings-layout";
 import { clearCache, clearSession, setAccount, useQuery } from "./cache";
 import { listen } from "./events";
@@ -465,6 +466,8 @@ function Frame({ route, view, page, closeOverlay }: { route: Route; view: View; 
       </div>
     );
 
+  // An owner who signs in through the company's identity provider saves a recovery code before the board: a backup opens with it.
+  if (session.recoveryNeeded) return <RecoveryStep onDone={() => void reloadSession()} />;
   // Every section has its own address, so the hash and the page never disagree (a click on the page already shown is a no-op).
   const nav = (v: NavView) => go(hrefOf(v));
   // A settings category open on a phone takes the whole screen (back arrow to the list).

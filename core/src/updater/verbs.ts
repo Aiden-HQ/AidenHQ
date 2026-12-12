@@ -1,7 +1,7 @@
 // The owner's own root verbs: their authority is root on this host, so no review stands between them and the run, as with the host
 // CLI before. `link` and `reset` run the kernel's entries inside its container, where the database and the vault are.
 import { chownSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { isDev, phaseSeconds, restoreRefusal, restoreSteps, runningOf, settled } from "./decide.ts";
 import { UID, keyFingerprint, masterKeyFile, originOf } from "./compose.ts";
 import { writeWhole } from "./host.ts";
@@ -9,6 +9,7 @@ import { POINTER, adopt, backupDirOf, checkGeneration, generationIn, readRecord 
 import { holdsRelease, rebuildBase } from "./dev-build.ts";
 import { Refused, fetchPublished, github, readChannel } from "./manifest.ts";
 import { LOCAL_REPOS_FILE, addLocalRepos, localReposDir, pairedLocalRepos, restoreLocalRepos } from "./local-repos.ts";
+import { KEY_WRAPS_FILE, NoKeyWraps, askSecret, keyWraps, type Exported } from "./key-wraps.ts";
 
 import { withLockWait as withLock } from "./state.ts";
 import { exec } from "./host.ts";
@@ -17,6 +18,18 @@ import { WORKER, launch, updateRequest, updateWorker, workerDeps } from "./updat
 import { errText } from "../kinds/index.ts";
 
 /** The container files go; the release's next start writes each one again from the vault. */
+/** 32 bytes in canonical base64, as the kernel reads a master key (`readMasterKey`). */
+const canonicalKey = (text: string) => Buffer.from(text, "base64").length === 32 && Buffer.from(text, "base64").toString("base64") === text;
+
+/** What a backup needs first, said to the owner. */
+const NEEDS: Record<"first-run" | "signin" | "password" | "wrong-password" | "recovery", string> = {
+  "first-run": "first run has not finished (the owner has not signed in for the first time, or a setup link is open): finish it, then back up",
+  signin: "the owner has no password and the board signs in with its own accounts: set the `login` setting back to oidc, then back up",
+  password: "the owner's password did not wrap the key: run the backup again",
+  "wrong-password": "that is not the owner's password: nothing was written; run the backup again",
+  recovery: "the owner signs in through an identity provider and has no recovery code yet: sign in to the board, save the code it shows, then back up",
+};
+
 const clearFolder = (dir: string) => {
   for (const f of existsSync(dir) ? readdirSync(dir) : []) rmSync(join(dir, f), { recursive: true, force: true });
 };
@@ -70,6 +83,8 @@ export async function ownerVerb(cmd: string, args: string[]): Promise<number> {
           // again before the drop): a newer roles file than the one recorded can drop a role the dump's grants name. A record
           // written before roles were kept has none: this cluster's own roles are the ones the dump expects.
           await checkGeneration(g, rec);
+          // The dump's vault opens only with the master key it was made under (an interrupted `restore` may have written another).
+          if (rec.key && !(existsSync(masterKeyFile(w.paths)) && canonicalKey(readFileSync(masterKeyFile(w.paths), "utf8").trim()) && keyFingerprint(readFileSync(masterKeyFile(w.paths), "utf8")) === rec.key)) throw new Error(`${masterKeyFile(w.paths)} is not the master key this dump was made with: restoring it would leave its secrets unreadable`);
           const haveRoles = rec.roles !== undefined;
           const notStarted = await w.host.withAppsStopped(async (restored) => {
             await w.host.restoreDump({ roles: haveRoles });
@@ -87,8 +102,11 @@ export async function ownerVerb(cmd: string, args: string[]): Promise<number> {
         return 0;
       }
       case "backup": {
-        // A dump of the database now, with the local repositories, in a dumps folder of its own (`backup`): an update's dump never
-        // replaces it, and a backup that fails leaves the last good one. Copy the folder and the master key off the server.
+        // A dump of the database now, with the local repositories and the owner's key wraps, in a dumps folder of its own (`backup`):
+        // an update's dump never replaces it, and a backup that fails leaves the last good one. It opens on any server with the
+        // owner's password or recovery code (docs/design/master-key.md); the master key stays here.
+        const keys = keyWraps(exec, w.compose, w.paths);
+        let withWraps = false;
         await withLock(w.dir, async () => {
           const s = await w.store.read();
           if (!s || !settled(s) || !runningOf(s)) throw new Error("no release is running and settled: nothing to back up");
@@ -96,34 +114,67 @@ export async function ownerVerb(cmd: string, args: string[]): Promise<number> {
           if (s.phase === "failed_hard") throw new Error("the last rollback failed: run the installer again to repair it first; the dump on disk is the good one");
           // Nor the database of a release that never started.
           if (s.phase === "failed_forward") throw new Error("the last update's release never started: fix it forward or restore its pre-upgrade dump (`aidenhq-updater restore-dump`) first");
-          // The key on disk opens the vault (every row decrypts) before the dump that names it replaces the last one.
-          if (!existsSync(masterKeyFile(w.paths))) throw new Error(`there is no master key at ${masterKeyFile(w.paths)}: a backup without it cannot be restored`);
+          // The key on disk opens the vault (every row decrypts) before anything is dumped.
+          if (!existsSync(masterKeyFile(w.paths))) throw new Error(`there is no master key at ${masterKeyFile(w.paths)}: the vault cannot be opened`);
           await w.secrets.get("auth_secret");
+          // The owner's wraps before the dump, enrolling an owner who has none from the password (one attempt): a backup is never made
+          // that a clean server cannot open.
+          // A release from before password-opened backups (the newest updater runs it after a rollback) makes the backup as it did:
+          // it opens with this server's master key.
+          let first: Exported | undefined;
+          try {
+            first = await keys.export({});
+            if ("need" in first && first.need === "password") first = await keys.export({ password: await askSecret("password", args.includes("--password-stdin")) });
+          } catch (e) {
+            if (!(e instanceof NoKeyWraps)) throw e;
+          }
+          if (first && "need" in first) throw new Error(NEEDS[first.need]);
+          withWraps = first !== undefined;
           // The local code host's repositories, which may be the only copy of the instance repository, go into the same generation.
           const repos = localReposDir(w.paths.data);
           const image = runningOf(s)?.images.aidenhq;
           if (!image) throw new Error("the running release pins no kernel image");
-          await w.host.dump(undefined, { into: backupDirOf(w.paths.dumps), add: (gen, sha256) => addLocalRepos(exec, image, { repos, exists: existsSync(repos), gen, sha256 }) });
+          await w.host.dump(undefined, {
+            into: backupDirOf(w.paths.dumps),
+            add: async (gen, sha256) => {
+              // Read again once the dump is taken: a password change, a new recovery code or a sign-in switch meanwhile would leave
+              // wraps that do not open the dumped database's owner, so nothing is published.
+              if (first) {
+                const again = await keys.export({ dump: sha256 });
+                if ("need" in again || "need" in first || again.stamp !== first.stamp || JSON.stringify(again.wraps) !== JSON.stringify(first.wraps) || again.file === undefined)
+                  throw new Error("the owner's sign-in changed while the backup ran (a password change, a recovery code or the sign-in setting): nothing was published; run the backup again");
+                writeWhole(join(gen, KEY_WRAPS_FILE), JSON.stringify(again.file));
+              }
+              await addLocalRepos(exec, image, { repos, exists: existsSync(repos), gen, sha256 });
+            },
+          });
         });
-        console.log(`the backup is the folder ${backupDirOf(w.paths.dumps)} (\`${POINTER}\` and the dump folder it names, with ${LOCAL_REPOS_FILE} when this install keeps repositories locally): copy it whole, and keep it with the master key ${masterKeyFile(w.paths)}`);
+        console.log(
+          withWraps
+            ? `the backup is the folder ${backupDirOf(w.paths.dumps)} (\`${POINTER}\` and the dump folder it names, with ${KEY_WRAPS_FILE}, and ${LOCAL_REPOS_FILE} when this install keeps repositories locally): copy it whole. It restores on any server with the owner's password, or with the recovery code for an owner who signs in through an identity provider.`
+            : `the backup is the folder ${backupDirOf(w.paths.dumps)}: copy it whole. This release predates password-opened backups, so keep this server's master key ${masterKeyFile(w.paths)} with it.`,
+        );
         return 0;
       }
       case "restore": {
-        const from = args[0] ? resolve(args[0]) : undefined;
-        if (!from) throw new Error(`usage: aidenhq-updater restore <a copy of the dumps folder (\`${POINTER}\` and the dump folder it names, or pre-upgrade.dump, pre-upgrade.roles.sql and pre-upgrade.dump.release from an older backup), with master.key, and codehost-local.tar with codehost-local.tar.for if the backup has them>`);
+        const fromArg = args.find((a) => !a.startsWith("--"));
+        const from = fromArg ? resolve(fromArg) : undefined;
+        if (!from) throw new Error(`usage: aidenhq-updater restore [--password-stdin] <a copy of the backup folder (\`${POINTER}\` and the dump folder it names, or pre-upgrade.dump, pre-upgrade.roles.sql and pre-upgrade.dump.release with master.key from an older backup)>`);
         const KEY = "master.key";
         const g = generationIn(from);
         if (!g) throw new Error(`${from} holds no dump: neither \`${POINTER}\` nor pre-upgrade.dump`);
-        for (const f of [g.roles, g.record, join(from, KEY)]) if (!existsSync(f)) throw new Error(`${from} has no ${f.slice(from.length + 1)}`);
+        for (const f of [g.roles, g.record]) if (!existsSync(f)) throw new Error(`${from} has no ${f.slice(from.length + 1)}`);
         const rec = readRecord(g);
         if (!rec?.from || !rec.roles) throw new Error("this dump records no release or no roles: it was not made by `backup` or an update of this version");
         await checkGeneration(g, rec).catch(() => {
           throw new Error("the dump or its roles file is not the one its record was written for");
         });
-        const key = readFileSync(join(from, KEY), "utf8").trim();
-        if (Buffer.from(key, "base64").length !== 32 || Buffer.from(key, "base64").toString("base64") !== key) throw new Error(`${KEY} is not a master key`);
         if (!rec.key) throw new Error("this dump records no master key: it was made before the install had one");
-        if (keyFingerprint(key) !== rec.key) throw new Error(`${KEY} is not the master key this dump was made with`);
+        const recKey = rec.key;
+        const kept = existsSync(join(from, KEY)) ? readFileSync(join(from, KEY), "utf8").trim() : undefined;
+        if (kept !== undefined && !canonicalKey(kept)) throw new Error(`${KEY} is not a master key`);
+        if (kept !== undefined && keyFingerprint(kept) !== recKey) throw new Error(`${KEY} is not the master key this dump was made with`);
+        const wrapsFile = g.name ? join(dirname(g.record), KEY_WRAPS_FILE) : undefined;
         const dumped = rec.from;
         // An archive from another dump would put repositories missing commits the restored database names.
         const repos = await pairedLocalRepos(from, g, rec);
@@ -140,6 +191,16 @@ export async function ownerVerb(cmd: string, args: string[]): Promise<number> {
             const instead = build ? await (async () => rebuildBase(install, build, { published, stops: (await readChannel(github())).stops, holds: (sha, r) => holdsRelease(fetch, sha, r) }))().catch((e: unknown) => { if (e instanceof Refused) throw e; return install; }) : install;
             throw new Error(restoreRefusal(running?.release ?? null, dumped, from, instead));
           }
+          // The key that opens the backup (docs/design/master-key.md), found under the lock and before anything changes: the master key
+          // kept in the folder (an older backup, or the old server's key), else this server's own when the dump was made here, else the
+          // owner's password or recovery code over the backup's wraps, opened in a one-shot of this release's kernel image that answers
+          // only a wrap under this server's master key. A wrong one is refused here, before anything stops.
+          const own = existsSync(masterKeyFile(w.paths)) && canonicalKey(readFileSync(masterKeyFile(w.paths), "utf8").trim()) && keyFingerprint(readFileSync(masterKeyFile(w.paths), "utf8")) === recKey;
+          const asked = kept === undefined && !own;
+          if (asked && !(wrapsFile && existsSync(wrapsFile))) throw new Error(`${from} has no ${KEY_WRAPS_FILE} (a backup made before an owner's password could open it): copy the old server's ${KEY} into the folder`);
+          const keys = keyWraps(exec, w.compose, w.paths);
+          const wrap = asked && wrapsFile ? await keys.open(wrapsFile, rec.sha256, await askSecret("password or recovery code", args.includes("--password-stdin"))) : undefined;
+          if (asked && wrap === undefined) throw new Error("that password or recovery code does not open this backup: nothing was changed");
           // Nothing holds this server's own secret files while they are replaced by the backup's; the app boxes come back once the
           // restored release is up.
           const notStarted = await w.host.withAppsStopped(async (restored) => {
@@ -155,16 +216,24 @@ export async function ownerVerb(cmd: string, args: string[]): Promise<number> {
               await restoreLocalRepos(exec, image, { tar: repos, repos: into });
             }
             await w.host.restoreDump({ from });
-            // From here the database is whole again: a start below this line writes to the restored one.
-            restored();
-            // The key as soon as the database it seals is restored, written whole while every container is stopped, before anything
-            // else can fail.
-            writeWhole(masterKeyFile(w.paths), `${key}\n`, { mode: 0o640 });
-            if (process.getuid?.() === 0) chownSync(masterKeyFile(w.paths), 0, UID);
-            // Then the dump this server keeps for its own rollback: the backup's, copied in as a new generation and published.
-            adopt(w.paths.dumps, g, running);
+            // Opened by the password: the data key is wrapped under this server's master key before anything may write to the
+            // restored database (a failure leaves the app boxes stopped, and a rerun starts over).
+            if (wrap !== undefined) await keys.server(wrap);
+            // A kept key as soon as the database it opens is restored, written whole while every container is stopped, before
+            // anything else can fail.
+            if (kept !== undefined) {
+              writeWhole(masterKeyFile(w.paths), `${kept}\n`, { mode: 0o640 });
+              if (process.getuid?.() === 0) chownSync(masterKeyFile(w.paths), 0, UID);
+            }
+            // Then the dump this server keeps for its own rollback. The backup's is adopted when this server's key opens it; a database
+            // opened by the password now holds this server's own wrap, so it is dumped again instead.
+            if (wrap !== undefined) await w.host.dump(running);
+            else adopt(w.paths.dumps, g, running);
             // This server's own container files go; the release's start writes each one again from the restored vault.
             clearFolder(w.paths.secrets);
+            // From here the restore is whole (database, key, rollback dump): a start below this line writes to it. A failure above
+            // leaves the app boxes stopped, so a rerun drops nothing they wrote.
+            restored();
             // The installed manifest, not the record's copy, and every container recreated: none keeps a single-file mount of the
             // old vault after the files and key changed.
             await w.host.up(running, { force: true });

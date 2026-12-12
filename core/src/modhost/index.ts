@@ -63,7 +63,7 @@ export { canRefresh, refresh, SignInError, SignInUnavailable, StoredToken } from
 export { createMcp } from "./mcp.ts";
 export type { Vault } from "./moddb.ts";
 export { MASTER_KEY_FILE, newMasterKey, openVault, readMasterKey, rewrapServer, secretPath, type DbVault } from "./vault.ts";
-export { newRecoveryCode, openServerWrap, openWrapsFile, parseWrapsFile, serverWrap, Wrap, type WrapsFile } from "./keywrap.ts";
+export { openServerWrap, openWrapsFile, parseWrapsFile, serverWrap, Wrap, type WrapsFile } from "./keywrap.ts";
 export { netPolicy, type NetPolicy } from "./netpolicy.ts";
 export { KIT_KINDS, kitFiles, type KitKind } from "./kits.ts";
 export { ownerAction } from "./setup.ts";

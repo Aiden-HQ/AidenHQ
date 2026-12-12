@@ -8,8 +8,8 @@
 //                                              update to a release, or build a product main commit here and update to it
 //                                              (docs/design/dev-deploy.md); it runs in its own systemd unit and queues
 //   restore-dump                               restore the one pre-upgrade dump
-//   backup                                     dump the database now (with its roles and release record) into the dumps folder
-//   restore <folder>                           restore a backup from another server: its dump, roles, record and master key
+//   backup [--password-stdin]                  dump the database now (with its roles, release record and the owner's key wraps) into the backup folder
+//   restore [--password-stdin] <folder>        restore a backup from another server, opened with the owner's password or recovery code
 //   reconcile                                  hosted (Kubernetes): ask the running host for one pass to the release the platform names (exit 0 once it is settled)
 //   selftest [--dir <state dir>]               parse state.json and print the manifest format this binary reads
 //   cutover --legacy-root <dir> --release <core-…> [--connections <file>] [--owner <email>] [--rollback] [--dry-run]
@@ -25,7 +25,7 @@ const flag = (name: string) => {
   if (!v || v.startsWith("--")) throw new Error(`${name} needs a value`);
   return v;
 };
-const usage = "usage: aidenhq-updater install | serve | reconcile | link | reset <email> | status | update <release> | update --build <sha> | restore-dump | backup | restore <folder> | selftest [--dir <state dir>] | cutover --legacy-root <dir> --release <core-…> [--connections <file>] [--owner <email>] [--rollback] [--dry-run]";
+const usage = "usage: aidenhq-updater install | serve | reconcile | link | reset <email> | status | update <release> | update --build <sha> | restore-dump | backup [--password-stdin] | restore [--password-stdin] <folder> | selftest [--dir <state dir>] | cutover --legacy-root <dir> --release <core-…> [--connections <file>] [--owner <email>] [--rollback] [--dry-run]";
 
 if (cmd === "selftest") {
   await fileStore(flag("--dir") ?? STATE_DIR).read();

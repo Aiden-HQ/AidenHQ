@@ -52,7 +52,7 @@ goes through approval gates that code enforces, below the model.
 - **Its own computer.** Every agent job runs in an isolated container.
 - **Only the tools you grant.** Each tool is read or write, and every call is checked against the agent's grants.
 - **One spend limit.** Model calls stop at the install's limit (default $50 a day, $1000 a month) until you raise it.
-- **Your data stays on your server,** and your secrets are sealed in the database under one master key. The
+- **Your data stays on your server,** and your secrets are sealed in the database; a backup opens with your password. The
   prompts a model reads go to your model provider (OpenRouter by default, with zero data retention); choose it before you
   connect sensitive accounts.
 - **Every change can be read and rolled back.** Your local modules (agents, handbooks, skills, apps) live in your private

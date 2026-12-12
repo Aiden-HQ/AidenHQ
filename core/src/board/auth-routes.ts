@@ -23,6 +23,8 @@ import {
   InviteCreate,
   PasswordChange,
   People,
+  RecoveryCode,
+  RecoveryConfirm,
   PersonAdd,
   PersonAdded,
   PersonChange,
@@ -58,6 +60,7 @@ export type AuthDeps = {
 
 // Asked again as a session is issued: a switch to OIDC committed after the gate read the policy still closes the door.
 const OIDC_ONLY = refuse("oidc_only", "this install signs in with its OIDC provider only");
+const NO_RECOVERY = refuse("not_found", "a recovery code is for an owner who signs in through an identity provider");
 // The provider returns here, or to a shared relay that forwards `code` and `state` here (docs/design/access.md).
 const OIDC_CALLBACK = "/auth/oidc/callback";
 const Str = z.string().min(1);
@@ -77,6 +80,8 @@ export function authRoutes(d: AuthDeps): AnyRoute[] {
   const audit = (ws: WorkspaceId, user: UserId, a: { kind: string; target: string; detail: string }) =>
     d.store.tx((tx) => recordUserAction(tx, ws, user, a));
   const oidcMode = (ws: WorkspaceId) => d.settingOf(ws, "login") === "oidc";
+  // The committed sign-in policy, not the settings view (which follows a save a moment later): a recovery code is minted only for it.
+  const committedOidc = async (ws: WorkspaceId) => (await d.store.tx((tx) => d.login(tx, ws))).oidc;
   const oidcSettings = (): OidcSettings | undefined => {
     const s = (k: string) => Str.safeParse(d.settingOf(d.ws, k)).data;
     const issuer = s("oidc_issuer");
@@ -166,6 +171,31 @@ export function authRoutes(d: AuthDeps): AnyRoute[] {
         const { rows } = await d.store.pool.query("select email from core.users where id = $1", [user]);
         await audit(ws, user, { kind: "account.password_changed", target: z.string().parse(rows[0]?.email), detail: "Password changed" });
         return new WithCookies({ ok: true }, setCookies(r.cookie));
+      },
+    }),
+    route({
+      // The owner's recovery code (docs/design/master-key.md): a backup opens with it when the owner has no password. Shown once;
+      // only a code typed back replaces the one that works.
+      method: "POST",
+      path: "/api/recovery-code",
+      auth: "session",
+      input: NoInput,
+      output: RecoveryCode,
+      // A password owner's backups open with the password: the code is for an owner the identity provider signs in.
+      handle: async ({ ws, user }) => ((await committedOidc(ws)) ? d.identity.offerRecovery(ws, user) : NO_RECOVERY),
+    }),
+    route({
+      method: "POST",
+      path: "/api/recovery-code/confirm",
+      auth: "session",
+      input: RecoveryConfirm,
+      output: Ok,
+      handle: async ({ ws, user, input }) => {
+        if (!(await committedOidc(ws))) return NO_RECOVERY;
+        const r = await d.identity.confirmRecovery(ws, user, input.code);
+        if ("kind" in r) return r;
+        await audit(ws, user, { kind: "account.recovery_code", target: "recovery code", detail: "New recovery code saved" });
+        return r;
       },
     }),
     route({
@@ -328,7 +358,8 @@ export function authRoutes(d: AuthDeps): AnyRoute[] {
       handle: async ({ ws, user }) => {
         const { rows } = await d.store.pool.query("select name, role from core.users where id = $1", [user]);
         // Every session the core holds is ready: TOTP confirmed at sign-in, or the OIDC provider's second factor.
-        return { user, name: rows[0]?.name, role: rows[0]?.role, ready: true, login: oidcMode(ws) ? "oidc" : "password", build: d.build ?? "" };
+        const oidc = oidcMode(ws);
+        return { user, name: rows[0]?.name, role: rows[0]?.role, ready: true, login: oidc ? "oidc" : "password", build: d.build ?? "", recoveryNeeded: oidc && (await d.identity.recoveryNeeded(ws, user)) };
       },
     }),
     route({
