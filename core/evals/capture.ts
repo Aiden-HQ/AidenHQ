@@ -6,6 +6,8 @@ import { gunzipSync, gzipSync } from "node:zlib";
 import pg from "pg";
 import { z } from "zod";
 import { CAPTURE_DIR, EvalCase, type Who } from "./cases.ts";
+import { MODULE_EVALS } from "./modules.ts";
+import type { Q } from "./tape.ts";
 import { STORE_DIR } from "./run.ts";
 
 // `bun run eval:capture --agent <key> --from YYYY-MM-DD --to YYYY-MM-DD [--attempts id,…]`: an install's finished agent runs, as
@@ -22,7 +24,6 @@ const parseJson = (s: string): unknown => {
 };
 const RUN_COMMENTS = 50;
 const SEEN_COMMENTS = 20;
-type Q = (sql: string, params?: unknown[]) => Promise<Record<string, unknown>[]>;
 const str = (v: unknown) => z.string().parse(v);
 const num = (v: unknown) => z.coerce.number().parse(v);
 const ms = (v: unknown) => z.date().parse(v).getTime();
@@ -86,19 +87,26 @@ export async function captureAttempt(q: Q, ws: string, attempt: string): Promise
     namedTasks(c.args, named);
     if (!c.is_error) namedTasks(parseJson(c.text), named);
   }
+  // The agent's module keeps what its own scoring needs (its rows the run acted on, the owner's corrections since), and names
+  // the tasks the run found through its own reads.
+  const own = a.module === null ? undefined : MODULE_EVALS.get(str(a.module));
+  const kept = own ? await own.capture(q, ws, { attempt, started, ended: a.ended_at === null ? null : z.date().parse(a.ended_at), calls }) : undefined;
+  for (const n of kept?.tasks ?? []) named.add(n);
   named.delete(num(a.number));
   const tasks = [];
   for (const n of [...named].sort((x, y) => x - y)) {
     // A task the run itself filed did not exist when it began.
     const [t] = await q(
-      `select t.id, t.number, t.title, t.body, t.status, t.updated_at >= $3 as changed, t.closed_at is not null and t.closed_at < $3 as closed_before, g.key as agent, t.assignee_user_id is not null as owner from core.tasks t left join core.agents g on g.id = t.assignee_agent_id
+      `select t.id, t.number, t.title, t.body, t.status, t.created_at, t.updated_at >= $3 as changed, t.closed_at is not null and t.closed_at < $3 as closed_before, g.key as agent, t.assignee_user_id is not null as owner from core.tasks t left join core.agents g on g.id = t.assignee_agent_id
        where t.workspace_id = $1 and t.number = $2 and t.created_at < $3`,
       [ws, n, started],
     );
     // Its state is kept as it stands now when nothing changed it since the run began, or when it was closed before; one changed
     // since (the run may have closed it) starts open, as the run most likely found it.
-    const markers = (await q("select marker from core.task_markers where workspace_id = $1 and task_id = $2 order by marker", [ws, t?.id])).map((r) => str(r.marker));
-    if (t) tasks.push({ number: num(t.number), title: str(t.title), body: str(t.body), status: t.changed === true && t.closed_before !== true ? "open" : str(t.status), assignee: t.agent ? str(t.agent) : t.owner === true ? "owner" : null, markers, comments: await commentsOf(t.id, SEEN_COMMENTS) });
+    const rows = await q("select marker, filer, role, evidence from core.task_markers where workspace_id = $1 and task_id = $2 order by marker", [ws, t?.id]);
+    const markers = rows.flatMap((r) => (r.filer === null ? [str(r.marker)] : []));
+    const filings = rows.flatMap((r) => (r.filer === null ? [] : [{ marker: str(r.marker), filer: str(r.filer), role: z.enum(["owner", "evidence"]).parse(r.role), evidence: r.evidence }]));
+    if (t) tasks.push({ number: num(t.number), title: str(t.title), body: str(t.body), status: t.changed === true && t.closed_before !== true ? "open" : str(t.status), assignee: t.agent ? str(t.agent) : t.owner === true ? "owner" : null, markers, filings, created: ms(t.created_at), comments: await commentsOf(t.id, SEEN_COMMENTS) });
   }
   const day = started.toISOString().slice(0, 10);
   const memory = (
@@ -153,6 +161,8 @@ export async function captureAttempt(q: Q, ws: string, attempt: string): Promise
     complete,
     reference: { final: final ? str(final.body) : "", delegated, ...(next ? { nextOwnerComment: str(next.body) } : {}) },
     baseline: { calls: spend.length, usd: spend.reduce((n, r) => n + z.number().catch(0).parse(r.cost), 0), cachedShare: input + cached > 0 ? cached / (input + cached) : 0 },
+    captured: Date.now(),
+    ...(kept ? { own: kept.own } : {}),
   });
 }
 

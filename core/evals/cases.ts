@@ -25,8 +25,14 @@ const Comment = z.object({ by: Who, text: z.string(), notice: z.boolean() });
 // `tools`: the scope the input carried (a recipe's run), as the core scopes the run's tools by it.
 const Input = z.object({ by: Who, authority: z.enum(["owner", "external"]), body: z.unknown(), comment: z.string().optional(), tools: z.array(z.string()).optional() });
 const Fact = z.object({ fact: z.string(), src: z.string(), day: z.string() });
-/** A task the run's calls named, as it stood when the run began. */
-const Seen = z.object({ number: z.number(), title: z.string(), body: z.string(), status: z.string(), assignee: z.string().nullable(), markers: z.array(z.string()), comments: z.array(Comment) });
+/** A filing on a task: the marker a module filed or attached it under, and what its evidence says. */
+const Filing = z.object({ marker: z.string(), filer: z.string(), role: z.enum(["owner", "evidence"]), evidence: z.unknown() });
+/**
+ * A task the run's calls named (or its module's capture asked for), as it stood when the run began: its plain markers, its
+ * filings, and when it was filed.
+ */
+const Seen = z.object({ number: z.number(), title: z.string(), body: z.string(), status: z.string(), assignee: z.string().nullable(), markers: z.array(z.string()), filings: z.array(Filing).default([]), created: z.number().optional(), comments: z.array(Comment) });
+export type Seen = z.infer<typeof Seen>;
 
 export const EvalCase = z.object({
   v: z.literal(1),
@@ -55,6 +61,10 @@ export const EvalCase = z.object({
   // What the recorded run said last, the teammates it handed work to, and the owner's next words on the task.
   reference: z.object({ final: z.string(), delegated: z.array(z.string()), nextOwnerComment: z.string().optional() }),
   baseline: z.object({ calls: z.number(), usd: z.number(), cachedShare: z.number() }),
+  // When it was captured: a correction the owner makes after this is in a later capture only.
+  captured: z.number().optional(),
+  // What the agent's module captured beside the run for its own scoring (`modules.ts`), read only by that module's eval.
+  own: z.unknown().optional(),
 });
 export type EvalCase = z.infer<typeof EvalCase>;
 

@@ -86,6 +86,8 @@ export async function loopWorld(
     // Values the install's vault holds, masked out of a run log as the live core does.
     secrets?: () => Iterable<string>;
     sources?: WorldOpts["sources"];
+    // A module host whose modules serve their own connections (the `reads` stub then serves none).
+    modules?: WorldOpts["modules"];
     attests?: (connection: string) => boolean;
   } = {},
 ): Promise<LoopWorld> {
@@ -152,7 +154,7 @@ export async function loopWorld(
   };
   const w = await world({
     loop: (x) => loop.build({ ...x, ...(o.deploy ? { deploy: o.deploy } : {}), ...(o.setupGuide || o.filing ? { host: { modules: () => [], skills: () => o.skills ?? new Map(), guides: () => new Map(), ...(o.setupGuide ? { setupGuide: o.setupGuide } : {}), ...(o.filing ? { filing: o.filing } : {}) } } : {}) }),
-    tools,
+    ...(o.modules ? { modules: o.modules } : { tools }),
     ...(o.executor ? { executor: o.executor } : {}),
     ...(o.review ? { review: o.review } : {}),
     ...(o.gate ? { gate: o.gate } : {}),
