@@ -2,6 +2,7 @@
 import { readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { ask, DEFAULT_MODEL, visionVerdict } from "./model.ts";
+import { errText, isRecord } from "./text.ts";
 
 const file = (f: string) => readFileSync(new URL(f, import.meta.url), "utf8").trim();
 const rules = `${file("./prompts/pairwise.md")}\n\n## Design rules\n\n${file("./rules/taste-never.md")}`;
@@ -22,8 +23,8 @@ export async function fixCheck(o: { before: string; after: string; width: number
     const a = await ask({
       model: o.model, system, images, schema, base: o.base, key: o.key,
       text: `Two versions of the same page at ${o.width}px wide: image 1 is version A, image 2 is version B.`,
-      validate: (x) => { if (!["A", "B"].includes((x as { better?: string })?.better ?? "")) throw new Error('"better" must be "A" or "B"'); },
-    }) as { better: "A" | "B" };
+      validate: (x): { better: "A" | "B" } => { if (!isRecord(x) || (x.better !== "A" && x.better !== "B")) throw new Error('"better" must be "A" or "B"'); return { better: x.better }; },
+    });
     if (a.better === (order === 0 ? "B" : "A")) wins[order]++;
   }));
   await Promise.all(calls);
@@ -37,5 +38,5 @@ export async function fixCheckCommand(argv: string[]): Promise<number> {
     const r = await fixCheck({ before: positionals[0], after: positionals[1], width: Number(v.width), model: v.model ?? DEFAULT_MODEL, taste: v.taste ? readFileSync(v.taste, "utf8").trim() : undefined });
     console.log(JSON.stringify(r));
     return 0;
-  } catch (e) { const v = visionVerdict(e); if (v) console.log(v); console.error(`ui-review fix-check: ${(e as Error).message}`); return 1; }
+  } catch (e) { const v = visionVerdict(e); if (v) console.log(v); console.error(`ui-review fix-check: ${errText(e)}`); return 1; }
 }

@@ -4,6 +4,9 @@
   "private": true,
   "type": "module",
   "description": "The UI review engine: capture, coverage queue, measurements, model review. Runs in the computer image (node main.ts).",
+  "scripts": {
+    "typecheck": "../../node_modules/.bin/tsc -p tsconfig.json --noEmit"
+  },
   "dependencies": {
     "axe-core": "4.14.1",
     "playwright-core": "1.65.2"

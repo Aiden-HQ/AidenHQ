@@ -4,6 +4,7 @@ import type { PageUi } from "./browser.ts";
 import type { Capture, Measures } from "./types.ts";
 
 type Component = keyof Measures["signatures"];
+const COMPONENTS: Component[] = ["button", "card", "heading", "input"];
 
 const MEASURE = () => {
   const vw = innerWidth, vh = innerHeight;
@@ -48,7 +49,7 @@ const MEASURE = () => {
   const cs = new Map(all.map((e) => [e, getComputedStyle(e)]));
   const count = (m: Map<string, number>, k: string) => m.set(k, (m.get(k) ?? 0) + 1);
   const top = (m: Map<string, number>, n: number) => [...m.entries()].sort((a, b) => b[1] - a[1]).slice(0, n);
-  const { sel } = (window as unknown as { __ui: PageUi }).__ui; // as: PAGE_PRELUDE (browser.ts) sets it
+  const { sel } = window.__ui;
 
   const textEls = all.filter((e) => [...e.childNodes].some((c) => c.nodeType === 3 && (c.textContent ?? "").trim()));
   const fonts = new Map<string, number>(), colours = new Map<string, number>();
@@ -111,7 +112,7 @@ const MEASURE = () => {
     .map((e) => {
       const s = cs.get(e)!, r = e.getBoundingClientRect(), bg = parse(s.backgroundColor), fg = parse(s.color);
       const filled = !!(bg && bg.a > 0.5 && ratio(over(bg, pageBg), pageBg) > 1.05);
-      return { label: ((e as HTMLElement).innerText || (e as HTMLInputElement).value || e.getAttribute("aria-label") || "").trim().slice(0, 30), filled, contrast: Math.round(ratio(filled ? over(bg!, pageBg) : fg ? over(fg, pageBg) : [0, 0, 0], pageBg) * 100) / 100, area: Math.round(r.width * r.height) };
+      return { label: ((e instanceof HTMLElement ? e.innerText : "") || (e instanceof HTMLInputElement ? e.value : "") || e.getAttribute("aria-label") || "").trim().slice(0, 30), filled, contrast: Math.round(ratio(filled ? over(bg!, pageBg) : fg ? over(fg, pageBg) : [0, 0, 0], pageBg) * 100) / 100, area: Math.round(r.width * r.height) };
     }).sort((a, b) => b.area - a.area).slice(0, 8);
 
   const set = (list: Element[], key: (e: Element) => string) => [...new Set(list.map(key))].slice(0, 12);
@@ -131,7 +132,8 @@ const MEASURE = () => {
 };
 
 export async function measurePage(page: PwPage): Promise<Measures> {
-  return page.evaluate(MEASURE) as Promise<Measures>;
+  const m: Measures = await page.evaluate(MEASURE);
+  return m;
 }
 
 /** Cross-page consistency: components whose look differs between pages, compared within one width, theme and state. A variant on every page is the system's own; one on only some pages is the inconsistency. */
@@ -140,7 +142,7 @@ export function crossPage(caps: Capture[]): { component: string; variants: { sig
   const groups = new Map<string, Capture[]>();
   for (const c of caps) { const k = `${c.width} ${c.theme} ${c.state}`; groups.set(k, [...(groups.get(k) ?? []), c]); }
   for (const [group, list] of groups) {
-    for (const component of ["button", "card", "heading", "input"] as Component[]) {
+    for (const component of COMPONENTS) {
       const by = new Map<string, Set<string>>();
       for (const c of list) for (const s of c.measures.signatures[component]) (by.get(s) ?? by.set(s, new Set()).get(s)!).add(c.page);
       const showing = new Set(list.filter((c) => c.measures.signatures[component].length).map((c) => c.page));

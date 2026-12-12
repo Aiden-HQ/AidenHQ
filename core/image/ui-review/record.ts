@@ -21,10 +21,12 @@ const FLOW_MOTION = `(() => { if (window.__uiReviewFlow) return; const f = (wind
 })();`;
 const DRAIN = `(() => { const f = window.__uiReviewFlow; if (!f) return { shifts: [], longFrames: [] }; const out = { shifts: f.shifts.splice(0), longFrames: f.longFrames.splice(0) }; return out; })()`;
 
-type Msg = { id?: number; method?: string; params?: Record<string, any>; sessionId?: string; result?: any; error?: { message: string } };
+// A DevTools message: the method of an event says which of its params exist.
+type Params = { targetInfo: { type: string; targetId: string; url: string }; sessionId: string; data: string; frame: { parentId?: string; url: string; urlFragment?: string }; frameId: string; url: string };
+type Msg = { id?: number; method?: string; params?: Params; sessionId?: string; result?: { sessionId?: string; result?: { value?: { shifts?: number[]; longFrames?: number[] } } }; error?: { message: string } };
 
 class Clip {
-  ff: ChildProcess; frames = 0; ended: Promise<void>; dead = false; motion = { shifts: [] as number[], longFrames: [] as number[] };
+  ff: ChildProcess; frames = 0; ended: Promise<void>; dead = false; motion: { shifts: number[]; longFrames: number[] } = { shifts: [], longFrames: [] };
   readonly file: string; readonly page: string; readonly flow?: string;
   constructor(file: string, page: string, flow?: string) {
     this.file = file; this.page = page; this.flow = flow;
@@ -65,7 +67,7 @@ export async function recordPages(cdp: string, dir: string, o: { marks?: string 
   const stamp = Date.now().toString(36);
   // The flow's motion samples are read into its clip. The request goes out at once so a sample taken before the cut lands in the closing clip; bounded so a vanished Chrome never blocks saving.
   const drain = (session: string, c: Clip) => Promise.race([send("Runtime.evaluate", { expression: DRAIN, returnByValue: true }, session), new Promise<Msg>((ok) => setTimeout(() => ok({}), 2000).unref())]).then((r) => {
-    const v = r.result?.result?.value as { shifts?: number[]; longFrames?: number[] } | undefined;
+    const v = r.result?.result?.value;
     if (v) { c.motion.shifts.push(...(v.shifts ?? [])); c.motion.longFrames.push(...(v.longFrames ?? [])); }
   });
   const finish = (t: Tab) => {
@@ -80,12 +82,13 @@ export async function recordPages(cdp: string, dir: string, o: { marks?: string 
     }));
   };
   ws.onmessage = (ev) => {
-    const m = JSON.parse(String(ev.data)) as Msg;
+    const m = JSON.parse(String(ev.data)) as Msg; // as: the DevTools wire format
     if (m.id !== undefined) { waiting.get(m.id)?.(m); waiting.delete(m.id); return; }
-    const p = m.params ?? {};
+    const p = m.params;
+    if (!p) return;
     if (m.method === "Target.targetCreated" && p.targetInfo.type === "page") {
       void send("Target.attachToTarget", { targetId: p.targetInfo.targetId, flatten: true }).then(async (r) => {
-        const session = r.result?.sessionId as string | undefined;
+        const session = r.result?.sessionId;
         if (!session) return;
         tabs.set(session, { session, target: p.targetInfo.targetId, url: p.targetInfo.url, full: false });
         await send("Page.enable", {}, session);
@@ -143,7 +146,7 @@ export async function recordPages(cdp: string, dir: string, o: { marks?: string 
       done.sort((a, b) => a.file.localeCompare(b.file));
       const list = join(dir, "recordings.json");
       let before: Recording[] = [];
-      try { before = JSON.parse(readFileSync(list, "utf8")) as Recording[]; } catch { /* ignore: the folder's first recorder */ }
+      try { before = JSON.parse(readFileSync(list, "utf8")) as Recording[]; } catch { /* ignore: the folder's first recorder */ } // as: this run's own recordings.json
       writeFileSync(list, JSON.stringify([...before, ...done], null, 2));
       return done;
     },

@@ -8,6 +8,7 @@
 //   job [--in input.json] [--result result.json]   the kernel's sign-in job: the entry from its input file, the storage state
 //                                           and login page to its result file; no box runs it
 // Each box rung writes Playwright storage state (0600) and state.meta.json (SessionMeta, no secret) and prints only `signed in (<rung>) at <login path>`. Login material is read only by this process and never printed, logged or written beyond the state and password file; a failed login says a fixed reason, never a browser error (its call log may quote what was typed).
+import { isRecord } from "./text.ts";
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -30,6 +31,7 @@ const MAILPIT = { smtp: "127.0.0.1:1025", api: "http://127.0.0.1:8025" };
 const metaFile = (state: string) => state.replace(/\.json$/, "") + ".meta.json";
 
 export function readSession(file: string): { state: StorageState; meta: SessionMeta } {
+  // as: the files `ui-review login` wrote
   try { return { state: JSON.parse(readFileSync(file, "utf8")) as StorageState, meta: JSON.parse(readFileSync(metaFile(file), "utf8")) as SessionMeta }; }
   catch { return fail(`no session at ${file} (run ui-review login first)`); }
 }
@@ -40,11 +42,12 @@ type Login = Omit<SessionMeta, "rung" | keyof Args>;
 async function signedIn(fn: (page: PwPage, leaked: () => string) => Promise<Login>, rung: Rung, mode: Mode = "any", initial?: StorageState, guarded?: { own: string; password: string }): Promise<{ state: StorageState; login: Login }> {
   const b = await launch({ mode, login: guarded });
   try {
-    const ctx = await b.browser.newContext({ viewport: { width: 1512, height: 900 }, serviceWorkers: "block", ...(initial ? { storageState: initial as never } : {}) });
+    const ctx = await b.browser.newContext({ viewport: { width: 1512, height: 900 }, serviceWorkers: "block", ...(initial ? { storageState: initial } : {}) });
     const page = await ctx.newPage();
     let login: Login;
     try { login = await fn(page, b.guard.leaked); } catch (e) { throw e instanceof LoginError ? e : new LoginError(`the ${rung} sign-in failed in the browser`); }
-    return { state: (await ctx.storageState()) as StorageState, login };
+    const state: StorageState = await ctx.storageState();
+    return { state, login };
   } finally { await b.close(); }
 }
 
@@ -72,7 +75,7 @@ async function suppliedLogin(o: { app: string; out: string }) {
   // The kernel signs in itself (a Chrome job, up to three minutes) and answers only the session it got.
   let got: Record<string, unknown>;
   try { got = await boxOp("login", { app: o.app }, 240_000); } catch (e) { return fail(e instanceof BoxOpError ? e.message : "the login tool failed"); }
-  const login = got.login as Partial<Login> | undefined, state = got.state as StorageState | undefined;
+  const login = got.login as Partial<Login> | undefined, state = got.state as StorageState | undefined; // as: the login tool's answer, checked on the next line
   if (!state || !Array.isArray(state.cookies) || typeof login?.loginPath !== "string" || typeof login.origin !== "string") return fail("the login tool's answer has no session");
   return save(o.out, state, { loginPath: login.loginPath, loginTitle: String(login.loginTitle ?? ""), origin: login.origin }, "supplied", { app: o.app });
 }
@@ -81,7 +84,7 @@ async function suppliedLogin(o: { app: string; out: string }) {
 async function jobLogin(o: { input: string; result: string }): Promise<number> {
   let answer: unknown;
   try {
-    const e = JSON.parse(readFileSync(o.input, "utf8")) as { login_url?: unknown; username?: unknown; password?: unknown; totp_secret?: unknown };
+    const e: { login_url?: unknown; username?: unknown; password?: unknown; totp_secret?: unknown } = JSON.parse(readFileSync(o.input, "utf8"));
     const { login_url: url, username: user, password } = e;
     if (typeof url !== "string" || typeof user !== "string" || typeof password !== "string") return fail("the login has no URL, user or password");
     const seed = typeof e.totp_secret === "string" && e.totp_secret ? e.totp_secret : undefined;
@@ -100,7 +103,7 @@ async function aidenhqLogin(o: { app: string; out: string }) {
   if (!APP.test(o.app)) fail("--app is an app name (lowercase letters, digits and -)");
   let got: Record<string, unknown>;
   try { got = await boxOp("app-session", { app: o.app }, 30_000); } catch (e) { return fail(e instanceof BoxOpError ? e.message : "the app-session tool failed"); }
-  const c = got.cookie as { name?: unknown; value?: unknown; expires?: unknown } | undefined;
+  const c = isRecord(got.cookie) ? got.cookie : undefined;
   if (typeof c?.name !== "string" || typeof c.value !== "string" || typeof c.expires !== "string") return fail("the app-session tool's answer has no session");
   const origin = appSessionOrigin(o.app);
   const initial: StorageState = { cookies: [{ name: c.name, value: c.value, domain: new URL(origin).hostname, path: "/", expires: Math.floor(Date.parse(c.expires) / 1000), httpOnly: true, secure: false, sameSite: "Lax" }], origins: [] };
@@ -125,9 +128,9 @@ async function mailpit(): Promise<void> {
 async function mailTo(to: string, ms = 30_000): Promise<string> {
   const until = Date.now() + ms;
   while (Date.now() < until) {
-    const list = (await fetch(`${MAILPIT.api}/api/v1/search?query=${encodeURIComponent(`to:"${to}"`)}`).then((r) => r.json(), () => ({}))) as { messages?: { ID: string }[] };
+    const list: { messages?: { ID: string }[] } = await fetch(`${MAILPIT.api}/api/v1/search?query=${encodeURIComponent(`to:"${to}"`)}`).then((r) => r.json(), () => ({}));
     const id = list.messages?.[0]?.ID;
-    if (id) { const m = (await (await fetch(`${MAILPIT.api}/api/v1/message/${id}`)).json()) as { Text?: string; HTML?: string }; return `${m.Text ?? ""}\n${m.HTML ?? ""}`; }
+    if (id) { const m: { Text?: string; HTML?: string } = await (await fetch(`${MAILPIT.api}/api/v1/message/${id}`)).json(); return `${m.Text ?? ""}\n${m.HTML ?? ""}`; }
     await new Promise((ok) => setTimeout(ok, 500));
   }
   return fail("no sign-up mail arrived");

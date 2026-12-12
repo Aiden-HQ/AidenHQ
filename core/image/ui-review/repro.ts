@@ -10,6 +10,7 @@ import { signedOut } from "./signin.ts";
 import { ask, DEFAULT_MODEL, fence, spend, VisionUnavailable, visionVerdict } from "./model.ts";
 import { saveReport } from "./report.ts";
 import type { Blocked, Bug, Click, Report, Step } from "./types.ts";
+import { errText, isRecord } from "./text.ts";
 
 const STEP_MS = 5000;
 const judgePrompt = readFileSync(new URL("./prompts/repro-judge.md", import.meta.url), "utf8").trim();
@@ -28,8 +29,8 @@ function stepText(s: Step): string {
 }
 const targetOf = (s: Step): string => ("open" in s ? s.open : "click" in s ? s.click : "fill" in s ? s.fill[0] : "press" in s ? s.press : s.wait);
 const validStep = (s: unknown): s is Step => {
-  const o = s as Record<string, unknown> | null;
-  if (!o || typeof o !== "object") return false;
+  if (!isRecord(s)) return false;
+  const o = s;
   const keys = Object.keys(o);
   if (keys.length !== 1) return false;
   const v = o[keys[0]];
@@ -56,7 +57,7 @@ async function replay(newContext: () => Promise<BrowserContext>, base: string, c
   const ctx = await newContext();
   try {
     const page = await ctx.newPage();
-    const steps = c.steps as Step[], last = steps.length - 1;
+    const steps = c.steps ?? [], last = steps.length - 1;
     const text = () => page.evaluate(() => document.body?.innerText ?? "").catch(() => "");
     let before = "", textBefore = "", urlBefore = "", writes = 0, refused = 0, socketsBefore = 0, acting = false;
     page.on("request", (r) => { if (before && !["GET", "HEAD", "OPTIONS"].includes(r.method())) writes++; });
@@ -79,7 +80,7 @@ async function replay(newContext: () => Promise<BrowserContext>, base: string, c
     // Read after the evidence so a socket opened late counts (matched by page label: an overlapping replay of the same page can only drop a bug as untestable, never verify one).
     refused += sockets().slice(socketsBefore).filter((b) => b.page === pageOf(urlBefore) || b.page === pageOf(page.url())).length;
     return { ok: true, before, after, changed, writes, refused };
-  } catch (e) { return { ok: false, why: (e as Error).message.split("\n")[0] }; }
+  } catch (e) { return { ok: false, why: errText(e).split("\n")[0] }; }
   // ignore: closing what is already closed
   finally { await ctx.close().catch(() => {}); }
 }
@@ -92,12 +93,15 @@ async function judge(c: Click, r: Extract<Replay, { ok: true }>, out: string, o:
     text: [
       `Image 1 is the page just before the last step, image 2 just after it. The page is at ${c.width}px wide.`,
       `The reported defect:\n${fence(`${c.title}\nSaw: ${c.saw}\nExpected: ${c.expected}`)}`,
-      `The steps:\n${fence((c.steps as Step[]).map(stepText).join("\n"))}`,
+      `The steps:\n${fence((c.steps ?? []).map(stepText).join("\n"))}`,
       `Measured across the last step: the page's text ${r.changed.text ? "changed" : "did not change"}; the address ${r.changed.url ? "changed" : "did not change"}; the page sent ${r.writes} write request${r.writes === 1 ? "" : "s"} (a live-app guard may have refused them).`,
     ].join("\n\n"),
     over: () => o.maxUsd !== undefined && spend.usd >= o.maxUsd,
-    schema: judgeSchema, validate: (x) => { for (const k of ["shows", "clear"]) if (typeof (x as Record<string, unknown>)?.[k] !== "boolean") throw new Error(`"${k}" must be true or false`); },
-  }) as { shows: boolean; clear: boolean };
+    schema: judgeSchema, validate: (x) => {
+      for (const k of ["shows", "clear"]) if (!isRecord(x) || typeof x[k] !== "boolean") throw new Error(`"${k}" must be true or false`);
+      return { shows: isRecord(x) && x.shows === true, clear: isRecord(x) && x.clear === true };
+    },
+  });
   return { shows: a.shows, clear: a.clear };
 }
 
@@ -105,8 +109,8 @@ type ReproResult = { bugs: Bug[]; friction: number; dropped: string[] };
 
 export async function repro(base: string, clicksFile: string, o: ReproOptions): Promise<ReproResult> {
   const list = JSON.parse(readFileSync(clicksFile, "utf8")) as unknown;
-  if (!Array.isArray(list) || list.some((c) => (c as Click)?.kind !== "bug" && (c as Click)?.kind !== "friction")) throw new Error("candidates have no steps: replay needs clicks.json");
-  const clicks = list as Click[];
+  if (!Array.isArray(list) || list.some((c) => c?.kind !== "bug" && c?.kind !== "friction")) throw new Error("candidates have no steps: replay needs clicks.json");
+  const clicks: Click[] = list; // the kind of each is checked above; the steps are checked when replayed
   if (!existsSync(join(o.out, "report.json"))) throw new Error(`${o.out}/report.json is missing: capture the app first, then replay into the same folder`);
   const dropped: string[] = [];
   const todo = clicks.filter((c) => {
@@ -137,7 +141,7 @@ export async function repro(base: string, clicksFile: string, o: ReproOptions): 
       for (let item = queue.shift(); item; item = queue.shift()) {
         const { c, id } = item;
         if (over()) { dropped.push(`${c.title}: the --max-usd budget was reached`); continue; }
-        const steps = c.steps as Step[], last = steps[steps.length - 1];
+        const steps = c.steps ?? [], last = steps[steps.length - 1];
         const runs: Extract<Replay, { ok: true }>[] = [];
         let verified = true;
         for (const k of c.kind === "bug" ? [1, 2] : [1]) {
@@ -151,7 +155,7 @@ export async function repro(base: string, clicksFile: string, o: ReproOptions): 
               const j = await judge(c, r, o.out, o);
               if (!j.shows) { dropped.push(`${c.title}: replay ${k} ${j.clear ? "did not show it" : "could not tell"}`); if (j.clear) disproved.add(`${c.page}|${c.title}`); verified = false; break; }
             }
-            catch (e) { if (e instanceof VisionUnavailable) throw e; dropped.push(`${c.title}: judging failed: ${(e as Error).message.split("\n")[0]}`); verified = false; break; }
+            catch (e) { if (e instanceof VisionUnavailable) throw e; dropped.push(`${c.title}: judging failed: ${errText(e).split("\n")[0]}`); verified = false; break; }
           }
         }
         if (!verified || !runs.length) continue;
@@ -170,7 +174,7 @@ export async function repro(base: string, clicksFile: string, o: ReproOptions): 
     await Promise.all([worker(), worker()]);
   } finally { blocked = l.blocked(); await l.close(); }
 
-  const r = JSON.parse(readFileSync(join(o.out, "report.json"), "utf8")) as Report;
+  const r = JSON.parse(readFileSync(join(o.out, "report.json"), "utf8")) as Report; // as: this run's own report
   // An earlier verified bug leaves the report only when this run verified it again or a replay disproved it; a run that couldn't tell keeps it.
   const mine = new Set([...disproved, ...bugs.map((b) => `${b.page}|${b.title}`)]);
   r.bugs = [...r.bugs.filter((b) => !mine.has(`${b.page}|${b.title}`)), ...bugs];
@@ -185,7 +189,7 @@ export async function repro(base: string, clicksFile: string, o: ReproOptions): 
 export async function reproCommand(argv: string[]): Promise<number> {
   const { values: v, positionals } = parseArgs({ args: argv, allowPositionals: true, options: { out: { type: "string" }, url: { type: "string" }, session: { type: "string" }, mode: { type: "string" }, model: { type: "string" }, "max-usd": { type: "string" } } });
   if (!positionals[0] || !v.out) { console.error("usage: ui-review repro <clicks.json> --out <dir> [--url <app url>] [--session state.json] [--mode read|test-write|any] [--model id] [--max-usd n]"); return 2; }
-  const report = existsSync(join(v.out, "report.json")) ? (JSON.parse(readFileSync(join(v.out, "report.json"), "utf8")) as Report) : null;
+  const report = existsSync(join(v.out, "report.json")) ? (JSON.parse(readFileSync(join(v.out, "report.json"), "utf8")) as Report) : null; // as: this run's own report
   const url = v.url ?? report?.target;
   if (!url) { console.error("ui-review repro: --url is required when --out has no report.json"); return 2; }
   const mode = modeOf(v.mode, url);
@@ -197,7 +201,7 @@ export async function reproCommand(argv: string[]): Promise<number> {
   } catch (e) {
     const verdict = visionVerdict(e);
     if (verdict) console.log(verdict);
-    console.error(`ui-review repro: ${(e as Error).message}`);
-    return (e as Error).message.startsWith("candidates have no steps") ? 2 : 1;
+    console.error(`ui-review repro: ${errText(e)}`);
+    return errText(e).startsWith("candidates have no steps") ? 2 : 1;
   }
 }

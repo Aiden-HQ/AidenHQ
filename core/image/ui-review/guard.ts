@@ -45,7 +45,9 @@ const NO_CHANNELS = `(() => {
   for (const k of ["WebTransport", "RTCPeerConnection", "webkitRTCPeerConnection"]) try { delete globalThis[k]; } catch {}
 })();`;
 
-type Msg = { id?: number; method?: string; params?: Record<string, unknown>; sessionId?: string; result?: unknown; error?: { message: string } };
+// A DevTools message: the method of an event says which of its params exist.
+type TargetInfo = { targetId: string; type: string; url: string; browserContextId?: string };
+type Msg = { id?: number; method?: string; params?: { sessionId: string; targetInfo: TargetInfo; request: Paused; requestId: string; name: string; payload: string }; sessionId?: string; result?: unknown; error?: { message: string } };
 export type Guard = { mode: Mode; blocked(): Blocked[]; seed(state: StorageState | null): void; close(): void; leaked(): string };
 type Paused = { url: string; method: string; headers?: Record<string, string>; postData?: string; hasPostData?: boolean };
 
@@ -99,11 +101,11 @@ export async function installGuard(cdp: string, mode: Mode, o: { log?: string; s
     if (items && !localStorage.getItem("__uiReviewSeeded")) { for (const i of items) localStorage.setItem(i.name, i.value); localStorage.setItem("__uiReviewSeeded", "1"); }
   } catch {} })();`;
 
-  const attached = async (sessionId: string, info: { targetId: string; type: string; url: string; browserContextId?: string }) => {
+  const attached = async (sessionId: string, info: TargetInfo) => {
     urls.set(sessionId, info.url); targetOf.set(info.targetId, sessionId);
     const page = info.type === "page" || info.type === "iframe";
-    const pageOn = page ? send("Page.enable", {}, sessionId) : Promise.resolve();
-    const steps: Promise<unknown>[] = [send("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: true, flatten: true }, sessionId)];
+    const pageOn: Promise<Msg | undefined> = page ? send("Page.enable", {}, sessionId) : Promise.resolve(undefined);
+    const steps: Promise<Msg | undefined>[] = [send("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: true, flatten: true }, sessionId)];
     // A dedicated worker's requests pause in its page's Fetch; it has none of its own (enabling it fails and would leave the worker held).
     if ((mode !== "any" || login) && info.type !== "worker") steps.push(send("Fetch.enable", { patterns: [{ urlPattern: "*", requestStage: "Request" }] }, sessionId));
     if (mode === "read" || login) {
@@ -118,20 +120,21 @@ export async function installGuard(cdp: string, mode: Mode, o: { log?: string; s
     }
     if (state && page && state.origins.length) steps.push(pageOn.then(() => send("Page.addScriptToEvaluateOnNewDocument", { source: seedScript(state!) }, sessionId)));
     // Fail closed: a target whose rules didn't all take is closed, never resumed.
-    if ((await Promise.all(steps)).some((m) => (m as Msg | undefined)?.error)) { await send("Target.closeTarget", { targetId: info.targetId }); return; }
+    if ((await Promise.all(steps)).some((m) => m?.error)) { await send("Target.closeTarget", { targetId: info.targetId }); return; }
     await send("Runtime.runIfWaitingForDebugger", {}, sessionId);
   };
 
   ws.onmessage = (ev) => {
-    const m = JSON.parse(String(ev.data)) as Msg;
+    const m = JSON.parse(String(ev.data)) as Msg; // as: the DevTools wire format
     if (m.id !== undefined) { waiting.get(m.id)?.(m); waiting.delete(m.id); return; }
-    const p = m.params ?? {};
+    const p = m.params;
+    if (!p) return;
     // ignore: a target that detached has nothing to guard
-    if (m.method === "Target.attachedToTarget") void attached(p.sessionId as string, p.targetInfo as never).catch(() => {});
-    else if (m.method === "Target.detachedFromTarget") urls.delete(p.sessionId as string);
-    else if (m.method === "Target.targetInfoChanged") { const t = p.targetInfo as { targetId: string; url: string }, s = targetOf.get(t.targetId); if (s) urls.set(s, t.url); }
+    if (m.method === "Target.attachedToTarget") void attached(p.sessionId, p.targetInfo).catch(() => {});
+    else if (m.method === "Target.detachedFromTarget") urls.delete(p.sessionId);
+    else if (m.method === "Target.targetInfoChanged") { const t = p.targetInfo, s = targetOf.get(t.targetId); if (s) urls.set(s, t.url); }
     else if (m.method === "Fetch.requestPaused") {
-      const r = p.request as Paused;
+      const r = p.request;
       const held = login ? loginCheck(login.own, login.password, r) : undefined;
       if (held?.why) {
         if (held.carried) leaked ||= held.why;
@@ -159,6 +162,6 @@ export async function installGuard(cdp: string, mode: Mode, o: { log?: string; s
 
 /** A command's --mode: the one given, else `any` for a local build (127.0.0.1, localhost), `read` for everything else. */
 export function modeOf(given: string | undefined, target: string): Mode | undefined {
-  if (given !== undefined) return (MODES as string[]).includes(given) ? (given as Mode) : undefined;
+  if (given !== undefined) return MODES.find((m) => m === given);
   return ["127.0.0.1", "localhost", "[::1]"].includes(new URL(target).hostname) ? "any" : "read";
 }

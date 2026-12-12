@@ -15,6 +15,7 @@ import { keyOf, openQueue } from "./queue.ts";
 import { CHANGED_PCT, CHANGED_PX, readReport, readRun, writeReport } from "./report.ts";
 import { rules } from "./rules.ts";
 import type { Blocked, Capture, Measures, Page, QueueItem, RuleHit, ShotDiff, State, Theme } from "./types.ts";
+import { errText } from "./text.ts";
 
 const MAX_STEPS = 6;
 const NOT_MEASURED: Measures = { fonts: [], colours: [], radii: [], shadows: [], spacing: { values: [], offScale: [] }, nearMisses: [], content: { width: 0, viewport: 0 }, ctas: [], contrastFails: 0, signatures: { button: [], card: [], heading: [], input: [] } };
@@ -106,7 +107,7 @@ export async function capture(ctx: BrowserContext, base: string, item: QueueItem
     if (!settled) notes.push({ rule: "not-settled", blocking: false, text: `${where} ${width}px ${item.theme}: not settled within 4 s${loading ? ` (${loading} loading indicators still showing)` : ""}; captured as it was` });
   }
   let measures: Measures;
-  try { measures = await measurePage(page); } catch (e) { measures = NOT_MEASURED; notes.push({ rule: "measures", blocking: false, text: `${where} ${width}px ${item.theme}: not measured: ${String((e as Error).message).split("\n")[0]}` }); }
+  try { measures = await measurePage(page); } catch (e) { measures = NOT_MEASURED; notes.push({ rule: "measures", blocking: false, text: `${where} ${width}px ${item.theme}: not measured: ${errText(e).split("\n")[0]}` }); }
 
   const shots: string[] = [];
   const sc = await page.evaluate(SCROLLER);
@@ -151,6 +152,7 @@ async function diffShots(dp: PwPage, baseline: string, out: string, shots: strin
     if (!existsSync(before)) continue;
     const a = readFileSync(before), b = readFileSync(join(out, shot));
     if (a.equals(b)) { diffs.push({ shot, pct: 0 }); continue; }
+    const args: [string, string, number, number] = [a.toString("base64"), b.toString("base64"), CHANGED_PCT, CHANGED_PX];
     const r = await dp.evaluate(async ([a, b, min, minPx]) => {
       const load = async (s: string) => createImageBitmap(await (await fetch(`data:image/png;base64,${s}`)).blob());
       const [A, B] = await Promise.all([load(a), load(b)]);
@@ -177,7 +179,7 @@ async function diffShots(dp: PwPage, baseline: string, out: string, shots: strin
       const s = new OffscreenCanvas(A.width + 16 + B.width, h), sx = s.getContext("2d")!;
       sx.fillStyle = "#fff"; sx.fillRect(0, 0, s.width, h); sx.drawImage(A, 0, 0); sx.drawImage(B, A.width + 16, 0);
       return { pct, diff: await toJpeg(d), compare: await toJpeg(s) };
-    }, [a.toString("base64"), b.toString("base64"), CHANGED_PCT, CHANGED_PX] as [string, string, number, number]);
+    }, args);
     const d: ShotDiff = { shot, pct: r.pct };
     if (r.diff && r.compare) {
       d.diff = `diff-${shot.replace(/\.png$/, ".jpg")}`; d.compare = `compare-${shot.replace(/\.png$/, ".jpg")}`;
@@ -207,7 +209,12 @@ function slugs(pages: Page[]): Map<string, string> {
   return m;
 }
 
-const list = <T extends string | number>(v: string | undefined, d: T[], f: (s: string) => T): T[] => (v ? v.split(",").filter(Boolean).map(f) : d);
+const list = (v: string | undefined, d: number[]): number[] => (v ? v.split(",").filter(Boolean).map(Number) : d);
+// A --themes or --states value: only the names the engine knows, or null.
+const names = <T extends string>(v: string | undefined, all: readonly T[], d: T[]): T[] | null => {
+  const got = v ? v.split(",").filter(Boolean).map((s) => all.find((x) => x === s)) : d;
+  return got.every((x): x is T => x !== undefined) ? got : null;
+};
 const PAGE_MAX = 120, CAPTURE_TIMEOUT = 60_000;
 export const WIDTHS = [390, 768, 1024, 1280, 1512, 1920, 2560];
 
@@ -223,22 +230,23 @@ export async function captureCommand(argv: string[]): Promise<number> {
   const mode = modeOf(v.mode, base);
   if (!mode) { console.error("ui-review capture: --mode is read, test-write or any"); return 2; }
   let session: ReturnType<typeof readSession> | null = null;
-  try { session = v.session ? readSession(v.session) : null; } catch (e) { console.error(`ui-review: ${(e as Error).message}`); return 2; }
+  try { session = v.session ? readSession(v.session) : null; } catch (e) { console.error(`ui-review: ${errText(e)}`); return 2; }
   const out = v.out!;
   mkdirSync(out, { recursive: true });
   const runFile = join(out, "run.json");
   const prior = v.resume && existsSync(runFile) ? readRun(out) : null;
   const commit = commitOf(v.commit);
   if (prior && (prior.base !== base || prior.commit !== commit)) { console.error(`ui-review: --resume of a run of ${prior.base} at ${prior.commit ?? "an unknown commit"}, not ${base} at ${commit ?? "an unknown commit"}: start a new --out`); return 2; }
-  const widths = prior?.widths ?? list(v.widths, WIDTHS, Number);
-  const themes = prior?.themes ?? list(v.themes, ["light", "dark"] as Theme[], (s) => s as Theme);
-  const states = prior?.states ?? list(v.states, ["default"] as State[], (s) => s as State);
+  const widths = prior?.widths ?? list(v.widths, WIDTHS);
+  const themes = prior?.themes ?? names<Theme>(v.themes, ["light", "dark"], ["light", "dark"]);
+  const states = prior?.states ?? names<State>(v.states, ["default", "empty", "error", "loading"], ["default"]);
+  if (!themes || !states) { console.error("ui-review capture: --themes are light or dark; --states are default, empty, error or loading"); return 2; }
   const baseline = v.baseline ?? prior?.baseline;
   let pages = prior?.pages;
   if (!pages) {
     try {
       pages = v.paths ? v.paths.split(",").map((path): Page => ({ path, source: "feature-map" })) : await pageList(base, { featureMap: v.map, pagesFile: v["pages-file"], crawl: true, session: session?.state, mode });
-    } catch (e) { console.error(`ui-review: ${(e as Error).message}`); return 2; }
+    } catch (e) { console.error(`ui-review: ${errText(e)}`); return 2; }
   }
   const frozenAt = (baseline && readReport(baseline)?.frozenAt) || prior?.frozenAt || new Date().toISOString();
   writeFileSync(runFile, JSON.stringify({ base, commit, frozenAt, pages, widths, themes, states, baseline }, null, 2));
@@ -283,7 +291,7 @@ export async function captureCommand(argv: string[]): Promise<number> {
           q.done(it, c);
           capturedNow++;
         } catch (e) {
-          q.failed(it, String((e as Error).message).split("\n")[0].slice(0, 200));
+          q.failed(it, errText(e).split("\n")[0].slice(0, 200));
           await fresh();
         } finally { clearTimeout(timer); }
       }

@@ -5,7 +5,7 @@ import { RISKY_LABEL } from "./guard.ts";
 import type { Motion } from "./types.ts";
 
 const SETTLE = async () => {
-  const { sel } = (window as unknown as { __ui: PageUi }).__ui; // as: PAGE_PRELUDE (browser.ts) sets it
+  const { sel } = window.__ui;
   const ms = (d: string) => (d.endsWith("ms") ? parseFloat(d) : parseFloat(d) * 1000);
   const groups = new Map<string, { property: string; duration: number; easing: string; n: number; ex: Set<string> }>();
   for (const e of document.querySelectorAll("body *")) {
@@ -23,10 +23,10 @@ const SETTLE = async () => {
   }
   const transitions = [...groups.values()].sort((a, b) => b.n - a.n).slice(0, 20).map((g) => ({ property: g.property, duration: g.duration, easing: g.easing, n: g.n, examples: [...g.ex] }));
   const animations = document.getAnimations().filter((a) => a.playState === "running").slice(0, 25).map((a) => {
-    const t = a.effect?.getTiming?.() ?? ({} as OptionalEffectTiming), el = (a.effect as KeyframeEffect | null)?.target;
+    const t = a.effect?.getTiming?.(), el = a.effect instanceof KeyframeEffect ? a.effect.target : null;
     return {
-      name: (a as CSSAnimation).animationName ?? (a as CSSTransition).transitionProperty ?? a.constructor.name,
-      target: el ? sel(el) : "", duration: Number(t.duration) || 0, easing: String(t.easing ?? "linear"), iterations: Number(t.iterations ?? 1), playState: a.playState,
+      name: a instanceof CSSAnimation ? a.animationName : a instanceof CSSTransition ? a.transitionProperty : a.constructor.name,
+      target: el ? sel(el) : "", duration: Number(t?.duration) || 0, easing: String(t?.easing ?? "linear"), iterations: Number(t?.iterations ?? 1), playState: a.playState,
     };
   });
   const hover: string[] = [], active: string[] = [], keyframes: { name: string; css: string }[] = [];
@@ -37,7 +37,7 @@ const SETTLE = async () => {
         const text = r.cssText.slice(0, 240);
         if (r.selectorText.includes(":hover") && hover.length < 30) hover.push(text);
         if (r.selectorText.includes(":active") && active.length < 30) active.push(text);
-      } else if ("cssRules" in r) walk((r as CSSGroupingRule).cssRules);
+      } else if (r instanceof CSSGroupingRule) walk(r.cssRules);
     }
   };
   for (const sheet of document.styleSheets) { try { walk(sheet.cssRules); } catch { /* ignore: cross-origin */ } }
@@ -56,15 +56,15 @@ const SETTLE = async () => {
 const RISKY = new RegExp(RISKY_LABEL, "i");
 
 export async function measureMotion(page: PwPage, opts: { click?: string } = {}): Promise<Motion> {
-  const base = (await page.evaluate(SETTLE)) as Omit<Motion, "shifts">;
+  const base: Omit<Motion, "shifts"> = await page.evaluate(SETTLE);
   await page.evaluate(() => {
-    const w = window as unknown as { __shift?: number };
+    const w = window;
     w.__shift = 0;
-    new PerformanceObserver((l) => { for (const e of l.getEntries() as (PerformanceEntry & { value: number })[]) w.__shift! += e.value; }).observe({ type: "layout-shift" });
+    new PerformanceObserver((l) => { for (const e of l.getEntries()) if ("value" in e && typeof e.value === "number") w.__shift = (w.__shift ?? 0) + e.value; }).observe({ type: "layout-shift" });
   // ignore: a page that refuses the observer reports no shifts
   }).catch(() => {});
   const shifts: number[] = [];
-  const read = () => page.evaluate(() => { const w = window as unknown as { __shift?: number }; const v = w.__shift ?? 0; w.__shift = 0; return v; });
+  const read = () => page.evaluate(() => { const w = window; const v = w.__shift ?? 0; w.__shift = 0; return v; });
   const controls = await page.locator("button, [role=button], a[href]").all();
   let tried = 0;
   for (const c of controls) {
@@ -81,7 +81,7 @@ export async function measureMotion(page: PwPage, opts: { click?: string } = {})
     if (hovered > 0) shifts.push(Math.round(hovered * 10000) / 10000);
     // Only buttons (a link would navigate), never one in a form or named like a write.
     const label = ((await c.innerText().catch(() => "")) || (await c.getAttribute("aria-label").catch(() => "")) || "").trim();
-    if (opts.click && new URL(page.url()).origin === opts.click && (await c.evaluate((e) => !(e as HTMLButtonElement).form && (e.tagName === "BUTTON" || e.getAttribute("role") === "button")).catch(() => false)) && !RISKY.test(label)) {
+    if (opts.click && new URL(page.url()).origin === opts.click && (await c.evaluate((e) => !("form" in e && e.form) && (e.tagName === "BUTTON" || e.getAttribute("role") === "button")).catch(() => false)) && !RISKY.test(label)) {
       // ignore: a control that vanished or won't take the action is skipped
       await c.click({ timeout: 1000 }).catch(() => {});
       await page.waitForTimeout(250);

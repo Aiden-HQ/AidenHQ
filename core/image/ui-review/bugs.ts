@@ -5,6 +5,7 @@ import { parseArgs } from "node:util";
 import { ask, DEFAULT_MODEL, fence, spend, visionVerdict } from "./model.ts";
 import { readReport, readRun } from "./report.ts";
 import type { Capture, Theme } from "./types.ts";
+import { errText, isRecord } from "./text.ts";
 
 export type Candidate = { page: string; width: number; theme: Theme; title: string; evidence: string; capture: string };
 const system = readFileSync(new URL("./prompts/bugs.md", import.meta.url), "utf8").trim();
@@ -29,7 +30,7 @@ function shown(caps: Capture[]): { file: string; cite: string; compared: boolean
 export async function bugs(dir: string, o: { model?: string; base?: string; key?: string } = {}): Promise<{ candidates: Candidate[]; usd: number }> {
   const report = readReport(dir);
   if (!report) throw new Error(`${dir} has no report.json: capture first`);
-  const shows = new Map((readRun(dir)?.pages ?? []).filter((p) => p.shows).map((p) => [p.path, p.shows as string]));
+  const shows = new Map((readRun(dir)?.pages ?? []).flatMap((p): [string, string][] => (p.shows ? [[p.path, p.shows]] : [])));
   spend.usd = 0;
   const byPage = new Map<string, Capture[]>();
   for (const c of report.captures) byPage.set(c.page, [...(byPage.get(c.page) ?? []), c]);
@@ -44,9 +45,9 @@ export async function bugs(dir: string, o: { model?: string; base?: string; key?
       const facts = caps.filter((c) => pics.some((p) => p.cite === c.shots[0])).map((c) => `${c.width}px: content ${c.measures.content.width}px of ${c.measures.content.viewport}px; ${c.settled ? "settled" : "not settled"}; checks: ${c.rules.map((r) => r.text).join(" | ") || "none"}`);
       const a = await ask({
         model: o.model ?? DEFAULT_MODEL, system, base: o.base, key: o.key, schema, images: pics.map((p) => join(dir, p.file)),
-        text: `Page: ${fence(page)}${shows.has(page) ? `\nIt should show: ${fence(shows.get(page) as string)}` : ""}\n${pics.map((p) => `Capture: ${p.cite}${p.compared ? "\n  (the picture shown for it is its before|after comparison)" : ""}`).join("\n")}\nMeasured:\n${fence(facts.join("\n"))}`,
-        validate: (x) => { if (!Array.isArray((x as { candidates?: unknown })?.candidates)) throw new Error('"candidates" must be an array'); },
-      }) as { candidates: Omit<Candidate, "page">[] };
+        text: `Page: ${fence(page)}${shows.has(page) ? `\nIt should show: ${fence(shows.get(page) ?? "")}` : ""}\n${pics.map((p) => `Capture: ${p.cite}${p.compared ? "\n  (the picture shown for it is its before|after comparison)" : ""}`).join("\n")}\nMeasured:\n${fence(facts.join("\n"))}`,
+        validate: (x): { candidates: Omit<Candidate, "page">[] } => { if (!isRecord(x) || !Array.isArray(x.candidates) || x.candidates.some((c) => !isRecord(c))) throw new Error('"candidates" must be an array of objects'); return { candidates: x.candidates }; },
+      });
       const cited = new Set(pics.map((p) => p.cite));
       for (const c of a.candidates) if (known.has(c.capture) && cited.has(c.capture)) all.push({ ...c, page });
     }
@@ -63,5 +64,5 @@ export async function bugsCommand(argv: string[]): Promise<number> {
     const r = await bugs(positionals[0], { model: v.model });
     console.log(`${join(positionals[0], "candidates.json")}: ${r.candidates.length} candidates (leads to turn into clicks.json steps, never bugs yet), $${r.usd.toFixed(2)}`);
     return 0;
-  } catch (e) { const v = visionVerdict(e); if (v) console.log(v); console.error(`ui-review bugs: ${(e as Error).message}`); return 1; }
+  } catch (e) { const v = visionVerdict(e); if (v) console.log(v); console.error(`ui-review bugs: ${errText(e)}`); return 1; }
 }

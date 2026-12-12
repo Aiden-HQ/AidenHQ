@@ -6,7 +6,7 @@ export type View = { route: string; status: number; blank: boolean; text: string
 export type Snap = { origin: string; route: string; scrollY: number; focus: string; html: string; live: string; reqs: number };
 
 export const HELPERS = (risky: string) => {
-  const { routeOf } = (window as unknown as { __ui: PageUi }).__ui; // as: PAGE_PRELUDE (browser.ts) sets it
+  const { routeOf } = window.__ui;
   const seen = (e: Element) => { const r = e.getBoundingClientRect(), s = getComputedStyle(e); return r.width > 0 && r.height > 0 && s.visibility !== "hidden" && !e.closest("[inert], [aria-hidden=true]"); };
   const label = (e: Element) => (e.getAttribute("aria-label") || e.textContent || e.getAttribute("title") || e.tagName).trim().replace(/\s+/g, " ").slice(0, 40);
   const here = () => routeOf(new URL(location.href));
@@ -49,6 +49,6 @@ export const HELPERS = (risky: string) => {
     return { origin: location.origin, route: here(), scrollY: Math.round(scrollY + inner), focus: f && f !== document.body ? (f.tagName + " " + label(f)) : "", html: h + ":" + html.length, live, reqs: (window as unknown as { __uiReview?: { started: number } }).__uiReview?.started ?? 0 }; // as: DOM narrowing of an element its selector names
   };
   const mark = (attr: string, e: Element | undefined) => { document.querySelectorAll(`[${attr}]`).forEach((x) => x.removeAttribute(attr)); if (!e) return false; e.setAttribute(attr, ""); return true; };
-  (window as unknown as { __uiRoutes: unknown }).__uiRoutes = { routeLinks, sameLinks, controls, kindOf, label, brand, view, snap, mark, here }; // as: DOM narrowing of an element its selector names
+  window.__uiRoutes = { routeLinks, sameLinks, controls, kindOf, label, brand, view, snap, mark };
 };
-export type R = { routeLinks(): { href: string; to: string; label: string; nav: boolean }[]; sameLinks(): HTMLAnchorElement[]; controls(): Element[]; kindOf(e: Element): string; label(e: Element): string; brand(home: string): HTMLAnchorElement | undefined; view(): View; snap(): Snap; mark(attr: string, e: Element | undefined): boolean };
+export type R = { routeLinks(): { href: string | null; to: string; label: string; nav: boolean }[]; sameLinks(): HTMLAnchorElement[]; controls(): Element[]; kindOf(e: Element): string; label(e: Element): string; brand(home: string): HTMLAnchorElement | undefined; view(): View; snap(): Snap; mark(attr: string, e: Element | undefined): boolean };

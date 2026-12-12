@@ -1,13 +1,15 @@
 // The model client: the Responses format through the gateway (responses.ts), images as input_image parts, JSON schema output. Reads only OPENROUTER_BASE_URL and OPENROUTER_API_KEY. Hard timeout per call; `respond({ retry: true })` is the one retry owner (a transient failure is tried again, a model error such as a plan limit never). The first image call is the vision probe: an `unsupported` answer is VisionUnavailable and no later call sends images. A non-JSON answer is retried once with the parse error quoted.
 import { readFileSync } from "node:fs";
 import { ModelError, respond } from "./responses.ts";
+import { errText } from "./text.ts";
 
 export const DEFAULT_MODEL = "role:default";
 const CALL_TIMEOUT_MS = 180_000;
 
-type AskOptions = {
+type AskOptions<T> = {
   model: string; system: string; text: string; images: string[]; schema: object;
-  validate?: (answer: unknown) => void;
+  /** Reads the answer as what the caller expects, or throws what is wrong with it (the model is asked once more). */
+  validate: (answer: unknown) => T;
   base?: string; key?: string;
   over?: () => boolean;
   effort?: "low" | "medium" | "high";
@@ -31,7 +33,7 @@ type Message = { role: string; content: unknown };
 const noVision = new Set<string>(), probes = new Map<string, Promise<unknown>>();
 
 /** One streamed Responses call through the gateway. `respond` retries a transient failure (reset, timeout, 5xx, plain 429); `quota`, `auth`, `unsupported` and other model answers never. */
-async function complete(o: AskOptions, input: Message[], withImages: boolean): Promise<string> {
+async function complete(o: AskOptions<unknown>, input: Message[], withImages: boolean): Promise<string> {
   const base = o.base ?? process.env.OPENROUTER_BASE_URL;
   const key = o.key ?? process.env.OPENROUTER_API_KEY;
   if (!base || !key) throw new Error("ui-review: OPENROUTER_BASE_URL and OPENROUTER_API_KEY are required for a model call");
@@ -64,16 +66,14 @@ async function complete(o: AskOptions, input: Message[], withImages: boolean): P
   return first;
 }
 
-export async function ask(o: AskOptions): Promise<unknown> {
+export async function ask<T>(o: AskOptions<T>): Promise<T> {
   const content: unknown[] = [{ type: "input_text", text: o.text }, ...o.images.map((p) => ({ type: "input_image", image_url: dataUri(p) }))];
   const messages: Message[] = [{ role: "user", content }];
   const pics = o.images.length > 0;
-  const parse = (raw: string): { value?: unknown; error?: string } => {
+  const parse = (raw: string): { value: T; error?: undefined } | { error: string } => {
     try {
-      const value = JSON.parse(raw.trim().replace(/^```(?:json)?\s*|\s*```$/g, ""));
-      o.validate?.(value);
-      return { value };
-    } catch (e) { return { error: (e as Error).message }; }
+      return { value: o.validate(JSON.parse(raw.trim().replace(/^```(?:json)?\s*|\s*```$/g, ""))) };
+    } catch (e) { return { error: errText(e) }; }
   };
   const first = await complete(o, messages, pics);
   const a = parse(first);

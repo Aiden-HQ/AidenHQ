@@ -23,7 +23,6 @@
     { "files": ["scripts/**"], "rules": { "aidenhq/no-silent-catch": "warn" } },
     { "files": ["**/*.test.ts", "**/*.test.tsx", "**/test/**", "**/fixtures/**"], "rules": { "aidenhq/no-test-env": "off", "aidenhq/no-legacy-names": "off", "aidenhq/no-silent-catch": "off", "max-params": "off" } },
     { "files": ["core/**/*.test.ts", "core/test/**"], "rules": { "typescript/no-explicit-any": "off", "aidenhq/no-as-assertion": "off" } },
-    { "files": ["core/image/ui-review/**"], "rules": { "typescript/no-explicit-any": "off", "aidenhq/no-as-assertion": "off" } },
     { "files": ["core/modules/apps-platform/starter/src/components/ui/**"], "rules": { "aidenhq/no-legacy-names": "off" } },
     { "files": ["core/modules/apps-platform/starter/**"], "rules": { "typescript/no-explicit-any": "off", "aidenhq/no-as-assertion": "off", "aidenhq/no-lint-suppress": "off" } },
     // Browser code formats in the viewer's zone; tests and fixtures are not server code.

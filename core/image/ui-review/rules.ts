@@ -3,35 +3,36 @@ import { readFileSync } from "node:fs";
 import type { Page as PwPage } from "playwright-core";
 import type { PageUi } from "./browser.ts";
 import type { RuleHit } from "./types.ts";
+import { errText } from "./text.ts";
 
 const AXE = readFileSync(new URL("./node_modules/axe-core/axe.min.js", import.meta.url), "utf8");
-const COPY = JSON.parse(readFileSync(new URL("./copy.json", import.meta.url), "utf8")) as { filler: string[]; chat: string[]; figures: string[] };
+const COPY = JSON.parse(readFileSync(new URL("./copy.json", import.meta.url), "utf8")) as { filler: string[]; chat: string[]; figures: string[] }; // as: copy.json, shipped beside this file
 const TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"];
 
 // Horizontal scroll, text under 12px, controls under our 44px phone rule (axe covers the WCAG 24px floor), failed loads.
 const LAYOUT = () => {
   const vw = document.documentElement.clientWidth;
-  const { sel: label, visible } = (window as unknown as { __ui: PageUi }).__ui; // as: PAGE_PRELUDE (browser.ts) sets it
+  const { sel: label, visible } = window.__ui;
   const sel = (e: Element) => label(e, true);
   const overflow = document.documentElement.scrollWidth - vw;
   const wide = overflow > 1 ? [...document.querySelectorAll("body *")].filter((e) => visible(e) && e.getBoundingClientRect().right > vw + 1 && !e.closest(".table-wrap,.board,.tabs,[data-slot=table-container],[style*=overflow]")).slice(0, 5).map(sel) : [];
   const targets = [...document.querySelectorAll("a[href],button,input:not([type=hidden]),select,textarea,[role=button],[role=tab],[role=option]")].filter(visible).map((e) => { const r = e.getBoundingClientRect(); return { h: Math.round(r.height), w: Math.round(r.width), inline: e.tagName === "A" && getComputedStyle(e).display === "inline" }; });
   const small = targets.filter((t) => !t.inline && t.h >= 24 && t.h < 44 && t.w >= 24).length;
   const tiny = [...document.querySelectorAll("body *")].filter((e) => visible(e) && [...e.childNodes].some((n) => n.nodeType === 3 && n.textContent!.trim()) && parseFloat(getComputedStyle(e).fontSize) < 12).slice(0, 5).map(sel);
-  const failed = (performance.getEntriesByType("resource") as PerformanceResourceTiming[]).filter((r) => r.responseStatus >= 400).map((r) => r.responseStatus + " " + (URL.canParse(r.name) ? new URL(r.name).origin + new URL(r.name).pathname : r.name.split(/[?#]/)[0])).slice(0, 5); // no query, fragment or credentials: a signed URL's token never reaches a report
-  const u = (window as unknown as { __uiReview?: { lcp: number; cls: number } }).__uiReview;
+  const failed = performance.getEntriesByType("resource").filter((r): r is PerformanceResourceTiming => r instanceof PerformanceResourceTiming).filter((r) => r.responseStatus >= 400).map((r) => r.responseStatus + " " + (URL.canParse(r.name) ? new URL(r.name).origin + new URL(r.name).pathname : r.name.split(/[?#]/)[0])).slice(0, 5); // no query, fragment or credentials: a signed URL's token never reaches a report
+  const u = window.__uiReview;
   return { overflow: Math.max(0, overflow), wide, small, tiny, failed, lcp: u?.lcp ?? 0, cls: u?.cls ?? 0 };
 };
 
 const SYSTEM = () => {
-  const { visible } = (window as unknown as { __ui: PageUi }).__ui; // as: PAGE_PRELUDE (browser.ts) sets it
+  const { visible } = window.__ui;
   const all = [...document.body.querySelectorAll("*")].filter(visible), cs = new Map(all.map((e) => [e, getComputedStyle(e)]));
   const clear = (c: string) => c === "rgba(0, 0, 0, 0)" || c === "transparent";
   const box = (e: Element) => { const s = cs.get(e)!, p = e.parentElement && cs.get(e.parentElement); return parseFloat(s.borderTopWidth) > 0 || s.boxShadow !== "none" || (!clear(s.backgroundColor) && (!p || p.backgroundColor !== s.backgroundColor)); };
   const boxes = all.filter(box), isBox = new Set(boxes);
   const round = (r: string) => /%|999/.test(r) || parseFloat(r) > 50;
   const set = (list: Element[], key: (e: Element) => string) => [...new Set(list.map(key))];
-  const texts = [...document.body.querySelectorAll("h1,h2,h3,h4,h5,h6,p,li,td,th,label,button,a,summary,figcaption,[role=button],[role=heading]")].filter(visible).map((e) => (e as HTMLElement).innerText.trim().replace(/\s+/g, " ")).filter(Boolean).slice(0, 400);
+  const texts = [...document.body.querySelectorAll("h1,h2,h3,h4,h5,h6,p,li,td,th,label,button,a,summary,figcaption,[role=button],[role=heading]")].filter(visible).map((e) => (e instanceof HTMLElement ? e.innerText : "").trim().replace(/\s+/g, " ")).filter(Boolean).slice(0, 400);
   return {
     buttons: set(all.filter((e) => e.matches("button,[role=button],[data-slot=button]")), (e) => cs.get(e)!.borderRadius + " / " + Math.round(e.getBoundingClientRect().height) + "px").length,
     radii: set(boxes.filter((e) => !round(cs.get(e)!.borderRadius) && parseFloat(cs.get(e)!.borderRadius) > 0), (e) => cs.get(e)!.borderRadius).length,
@@ -65,10 +66,10 @@ export async function rules(page: PwPage, o: { where: string; width: number; the
   if (o.errors.length) hit("page-errors", true, `${o.where} ${o.theme}: page errors: ${o.errors[0].split("\n")[0].slice(0, 200)}`);
   try {
     await page.evaluate(AXE);
-    const a = await page.evaluate((tags) => (window as unknown as { axe: { run(c: Document, o: unknown): Promise<{ violations: { id: string; impact: string; help: string; nodes: { target: string[] }[] }[] }> } }).axe.run(document, { runOnly: { type: "tag", values: tags }, resultTypes: ["violations"] }), TAGS);
+    const a = await page.evaluate((tags) => window.axe.run(document, { runOnly: { type: "tag", values: tags }, resultTypes: ["violations"] }), TAGS);
     for (const v of a.violations) if (v.impact === "serious" || v.impact === "critical")
       hit(`axe:${v.id}`, true, `${o.where} ${o.theme}: axe ${v.id} (${v.impact}, ${v.nodes.length}x): ${v.help} at ${v.nodes.slice(0, 3).map((n) => n.target.join(" ")).join("; ")}`);
-  } catch (e) { hit("axe", false, `${o.where} ${o.theme}: accessibility not checked: ${String((e as Error).message).split("\n")[0]}`); }
+  } catch (e) { hit("axe", false, `${o.where} ${o.theme}: accessibility not checked: ${errText(e).split("\n")[0]}`); }
   if (!o.first) return hits;
   if (lay.lcp > 2500) hit("lcp", false, `${o.where}: LCP ${Math.round(lay.lcp)} ms (over 2.5 s; a headless run's timing)`);
   if (lay.cls > 0.1) hit("cls", false, `${o.where}: layout shift CLS ${lay.cls.toFixed(3)} (over 0.1; look at the page loading)`);
@@ -76,6 +77,6 @@ export async function rules(page: PwPage, o: { where: string; width: number; the
     const s = await page.evaluate(SYSTEM);
     hit("one-system", false, `${o.where}: One system (fewer is better): ${s.buttons} button shapes · ${s.radii} border radii · ${s.cards} card styles · ${s.headings} heading sizes · ${s.nested} boxes nested more than 2 deep`);
     for (const c of copyFindings(s.texts)) hit("copy", false, `${o.where}: Copy: ${c}`);
-  } catch (e) { hit("copy", false, `${o.where}: copy not checked: ${String((e as Error).message).split("\n")[0]}`); }
+  } catch (e) { hit("copy", false, `${o.where}: copy not checked: ${errText(e).split("\n")[0]}`); }
   return hits;
 }
