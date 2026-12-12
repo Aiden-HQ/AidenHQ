@@ -13,9 +13,8 @@ The launcher's `LaunchSpec` (`core/launcher/protocol.ts`) names each kind:
 
 | Kind | What runs there |
 |---|---|
-| `session` | an agent's attempt or an Engineer's turn: the task's repositories as bundles, tests, installs, the harness (Codex, or Claude Code on the Claude plan; [ADR 0024](../adr/0024-codex-runtime.md)) |
+| `session` | an agent's run: the task's repositories as bundles, tests, installs, the harness (Codex, or Claude Code on the Claude plan; [ADR 0024](../adr/0024-codex-runtime.md)) |
 | `check` | a repo's checks, the reviewer eval, a module's contract kit, the CI code review; credential-free |
-| `build` | one image build of an app or module service, in rootless BuildKit by digest |
 | `job` | one small program, run as `nobody`, read-only root, no capabilities |
 | `app` | an agent-built app's services, on the app's own network |
 | `claude` | the standing box that holds the owner's Claude plan login |
@@ -33,9 +32,9 @@ trusted) with `--memory`/`--memory-swap`, `--cpus` and `--pids-limit` set, `--sh
   ([R:core.box-no-credentials], [R:core.box-token]). It arrives in a 0600 env file the launcher deletes once the runtime has
   read it. The model key and every connection's key stay in the kernel: the box reaches the model gateway and the tools only
   through the launcher's box listener, with the token, and the kernel checks grants. Repos arrive as kernel-made git bundles
-  and pushes go through `code.push`. Two exceptions, both narrow: a session on the Claude plan gets the plan's login folder
+  and pushes go through `code.publish`. Two exceptions, both narrow: a run on the Claude plan gets the plan's login folder
   mounted read-write at `/claude-login` (`PLAN_LOGIN`, `core/launcher/protocol.ts`), which its shell can read; and a trusted
-  session's `gh` asks the kernel for a one-hour GitHub read token narrowed to one repo (`core/image/bin/gh`). The owner's own
+  run's `gh` asks the kernel for a one-hour GitHub read token narrowed to one repo (`core/image/bin/gh`). The owner's own
   tokens never enter a box.
 - **Network.** `core/launcher/computer-net.sh` makes the computers network: no traffic between boxes (`enable_icc=false`), and
   an nft table that drops anything addressed to the host (its LAN, tailnet and bridge addresses) except the launcher's one
@@ -49,7 +48,7 @@ trusted) with `--memory`/`--memory-swap`, `--cpus` and `--pids-limit` set, `--sh
   `core/image/pip.conf`.
 - **Harness inside.** The box is the boundary, so Codex's own sandbox is off (`danger-full-access`, approval `never`:
   `core/image/runner/harness-codex.ts`).
-- **Limits.** A session gets 8 GB, 4 CPUs and 4096 pids; a check or build 6 GB, 2 CPUs and 1024 pids. They are ceilings, not
+- **Limits.** A session gets 8 GB, 4 CPUs and 4096 pids; a check 6 GB, 2 CPUs and 1024 pids. They are ceilings, not
   reservations.
 - **Lifecycle.** `core.sandboxes` is the one record of a box and the launcher keeps no state ([ADR 0022](../adr/0022-sandbox-launcher-and-coding-tool.md)):
   one reconciler drives the launcher toward the row, a relaunch commits `gen + 1` before it spawns, and a box is found by its

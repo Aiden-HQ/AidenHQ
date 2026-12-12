@@ -1,6 +1,6 @@
 // Builds and runners on Kubernetes, through the launcher's own control API: an app's source goes to the build broker (the host's
-// token, the app's Dockerfile, target and build args) and its pushed image runs as the app; the `build` kind's repo image is built
-// on the release's computer image; a CI runner runs the release's runner image with its start file given to it alone.
+// token, the app's Dockerfile, target and build args) and its pushed image runs as the app; a CI runner runs the release's runner
+// image with its start file given to it alone.
 import { afterAll, describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -8,7 +8,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { controlServer } from "../../launcher/api.ts";
 import { loadConfig } from "../../launcher/config.ts";
-import { BUILDKIT_IMAGE } from "../../launcher/protocol.ts";
 import { broker, kubeRuntime } from "../../src/kube/index.ts";
 import { fakeApi, type FakeApi } from "./fake-api.ts";
 
@@ -17,7 +16,6 @@ afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 const placement = { class: "aiden-sandbox", runtimeClass: "gvisor", tolerations: [], node: "node-a" };
 const REGISTRY = "europe-docker.pkg.dev/p/aidenhq";
 const PUSHED = (service: string) => `europe-docker.pkg.dev/p/builds/example/${service}@sha256:${"b".repeat(64)}`;
-const COMPUTER = `ghcr.io/aiden-hq/computer@sha256:${"c".repeat(64)}`;
 const RUNNER = `ghcr.io/aiden-hq/ci-runner@sha256:${"d".repeat(64)}`;
 
 // The broker as the provisioner answers: an upload URL of its own, a build per submit (running once, then done).
@@ -127,27 +125,6 @@ describe("builds and runners on Kubernetes", () => {
       // Stopped, then removed: the generation's objects go with it.
       expect((await l.call("DELETE", "/runs/app-notes?gen=1&purge=1")).status).toBe(200);
       for (const x of ["deployments/app--app-notes-g1", "services/app--app-notes-g1", "secrets/app--app-notes-g1-secrets"]) expect(k.objects.has(x)).toBe(false);
-    } finally {
-      l.stop();
-      b.stop();
-    }
-  });
-
-  test("the build kind's repo image is built on the release's computer image, and its result names the pushed image", async () => {
-    const b = stubBroker();
-    const k = fakeApi();
-    const l = await launcher({ k, brokerUrl: b.url });
-    try {
-      expect((await l.call("PUT", "/runs/rb-1/context", tarOf({ "repo.bundle": "bundle", Dockerfile: "FROM base\nRUN true\n" }), false)).status).toBe(200);
-      const put = await l.call("PUT", "/runs/rb-1", JSON.stringify({ gen: 1, spec: { kind: "build", builder: BUILDKIT_IMAGE, tag: "aidenhq-repo/o-r:0123456789ab", timeoutMs: 600_000, base: COMPUTER } }));
-      expect(put).toMatchObject({ status: 200, body: { id: "rb-1", gen: 1 } });
-      const done = await until(() => l.call("GET", "/runs/rb-1/result"), (r) => r.body.result !== null);
-      expect(done.body.result).toMatchObject({ exitCode: 0, tag: PUSHED("repo-o-r") });
-      const submit = b.seen.find((s) => s.path === "POST /v1/builds")?.body as { object: string };
-      expect(b.file(submit.object, "Dockerfile")).toBe(`FROM ${REGISTRY}/aiden-hq/computer@sha256:${"c".repeat(64)}\nRUN true\n`);
-      expect(b.file(submit.object, "repo.bundle")).toBe("bundle");
-      // No pod is made for it: the broker builds.
-      expect([...k.objects.keys()].filter((x) => x.startsWith("pods/"))).toEqual([]);
     } finally {
       l.stop();
       b.stop();

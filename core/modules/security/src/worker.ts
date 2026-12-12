@@ -2,7 +2,7 @@ import { defineModule, isMap, objectSchema } from "@aidenhq/core-sdk";
 import { sourceOp } from "./source.ts";
 import { onCheck } from "./rounds.ts";
 import { onSecurity } from "./subscriber.ts";
-import { findingVerdict, recordScan, scanStatus, securityAppAudit, securityAuditStarted, securityReport } from "./tools.ts";
+import { findingVerdict, recordScan, scanStatus, securityAppAudit, securityAuditStarted } from "./tools.ts";
 
 const DECLARED = {
   security: {
@@ -43,10 +43,6 @@ const DECLARED = {
         },
       }, ["verdict", "reason", "seq", "zerowire_seq"]),
     },
-    security_report: {
-      description: "The Red Teamer's report of what it broke: the finding and its proof of concept. { target, severity (critical, high, medium or low), title, proof, impact, suggested_fix? }. It takes no patch and writes to no code. Returns the report's number.",
-      input_schema: objectSchema({ target: { type: "string", maxLength: 200 }, severity: { enum: ["critical", "high", "medium", "low"] }, title: { type: "string", maxLength: 300 }, proof: { type: "string", maxLength: 20000 }, impact: { type: "string", maxLength: 4000 }, suggested_fix: { type: "string", maxLength: 4000 } }, ["target", "severity", "title", "proof", "impact"]),
-    },
     security_app_audit: {
       description: "One App Auditor step over the apps you name (from app_list): collects finished audits of the agents org's repos and records their findings, and returns what is due and any notes. { apps: [{ name, repo }] } (at most 200). Off while the App Auditor address is not set.",
       input_schema: objectSchema({ apps: { type: "array", maxItems: 200, items: objectSchema({ name: { type: "string" }, repo: { type: "string", description: "owner/name" } }, ["name", "repo"]) } }, ["apps"]),
@@ -59,7 +55,7 @@ const DECLARED = {
 };
 
 export default defineModule({
-  tools: { security: { scan_status: scanStatus, security_record_scan: recordScan, finding_verdict: findingVerdict, security_report: securityReport, security_app_audit: securityAppAudit, security_audit_started: securityAuditStarted } },
+  tools: { security: { scan_status: scanStatus, security_record_scan: recordScan, finding_verdict: findingVerdict, security_app_audit: securityAppAudit, security_audit_started: securityAuditStarted } },
   hooks: { tools: () => DECLARED },
   ops: {
     source: sourceOp,

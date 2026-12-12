@@ -1,14 +1,14 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import { controlServer, loadBuild } from "../../launcher/api.ts";
+import { join } from "node:path";
+import { controlServer } from "../../launcher/api.ts";
 import { loadConfig } from "../../launcher/config.ts";
 import { daemonGone, dockerArgs } from "../../launcher/docker.ts";
 import { boxServer } from "../../launcher/forward.ts";
-import { launchInputs, loadedMarker, outDir, runArgs } from "../../launcher/kinds.ts";
+import { launchInputs, runArgs } from "../../launcher/kinds.ts";
 import { containerName, KERNEL_ANSWER, LABEL, PutRun } from "../../launcher/protocol.ts";
 import { type Box, type LaunchInputs, podName, type Runtime } from "../../launcher/runtime.ts";
 
@@ -19,48 +19,6 @@ test("only Docker's own can't-connect answer reads as the daemon gone", () => {
   expect(daemonGone(new Error("docker ps failed: failed to connect to the docker API at unix:///var/run/docker.sock; check if the path is correct and if the daemon is running: dial unix /var/run/docker.sock: connect: no such file or directory"))).toBe(true);
   expect(daemonGone(new Error("docker inspect failed: Error: No such object: x"))).toBe(false);
   expect(daemonGone("network computer-net is missing")).toBe(false);
-});
-
-// ── build: a build's out folder is the builder's to write: nothing it leaves there makes the launcher call its tag ready. None of
-// these reach Docker; importing a real image is covered by the sandbox suite.
-const dirs: string[] = [];
-afterEach(() => {
-  for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
-});
-
-const buildWorld = () => {
-  const state = mkdtempSync(join(tmpdir(), "ahq-build-"));
-  dirs.push(state);
-  const b: Box = { name: "aidenhq-sbx-b1-g1", cid: "c1", id: "b1", gen: 1, kind: "build", deadline: null, tag: "aidenhq-repo/x:1", state: "exited", exitCode: 0, oom: false, restarts: 0, startedAt: null, finishedAt: null, config: null, image: null, service: null };
-  const out = outDir(state, b.id, b.gen);
-  mkdirSync(out, { recursive: true });
-  return { state, b, out };
-};
-
-test("a marker the builder plants in its out folder does not report its tag ready", async () => {
-  const { state, b, out } = buildWorld();
-  writeFileSync(join(out, "loaded"), "");
-  expect(await loadBuild(state, b)).toEqual({ tag: null, why: "the build left no image" });
-});
-
-test("an image archive that is a link is never handed to Docker", async () => {
-  const { state, b, out } = buildWorld();
-  const elsewhere = join(state, "elsewhere.tar");
-  writeFileSync(elsewhere, "not the build's");
-  symlinkSync(elsewhere, join(out, "image.tar"));
-  writeFileSync(join(out, "loaded"), "");
-  expect(await loadBuild(state, b)).toEqual({ tag: null, why: "the build left no image" });
-  expect(existsSync(elsewhere)).toBe(true);
-});
-
-test("the launcher's own marker reports the imported tag and drops the archive", async () => {
-  const { state, b, out } = buildWorld();
-  writeFileSync(join(out, "image.tar"), "already imported");
-  const marker = loadedMarker(state, b.id, b.gen);
-  mkdirSync(dirname(marker), { recursive: true });
-  writeFileSync(marker, "");
-  expect(await loadBuild(state, b)).toEqual({ tag: "aidenhq-repo/x:1" });
-  expect(existsSync(join(out, "image.tar"))).toBe(false);
 });
 
 // ── runtime: the launcher's control API on a runtime of the test's own: every start is seen as structured inputs, and the boxes it lists
@@ -76,7 +34,7 @@ describe("the launcher control API", () => {
     async list(sandbox) {
       return started
         .filter((i) => !sandbox || i.labels[LABEL.sandbox] === sandbox)
-        .map((i): Box => ({ name: i.name, cid: i.name, id: i.labels[LABEL.sandbox] ?? "", gen: Number(i.labels[LABEL.gen]), kind: i.labels[LABEL.kind] ?? "", deadline: null, tag: null, config: null, image: i.image, service: null, state: "running", exitCode: null, oom: false, restarts: 0, startedAt: "2026-12-10T00:00:00Z", finishedAt: null }));
+        .map((i): Box => ({ name: i.name, cid: i.name, id: i.labels[LABEL.sandbox] ?? "", gen: Number(i.labels[LABEL.gen]), kind: i.labels[LABEL.kind] ?? "", deadline: null, config: null, image: i.image, service: null, state: "running", exitCode: null, oom: false, restarts: 0, startedAt: "2026-12-10T00:00:00Z", finishedAt: null }));
     },
     async remove() {},
     async stop() {},
@@ -115,7 +73,7 @@ describe("the launcher control API", () => {
       gen,
       spec: {
         kind: "session", image: "img", token: `token-${id}`, limits: { memoryMb: 256, cpus: 1, pids: 256 }, deadlineAt: iso(), ownCache: true,
-        sessionJson: { sandbox: id, repo: "o/r", branch: "b", base: "a".repeat(40), also: [], prompt: "p", preamble: "", agent: "Engineer", harness: "codex", model: "m", effort: "high", models: ["m"], skills: [], computer: {}, computerFrom: "b".repeat(40), declared: [], deadlineAt: iso(), kernelUrl: "http://kernel.invalid" },
+        sessionJson: { sandbox: id, mode: "agent", prompt: "p", handbook: "", fresh: true, web: true, repos: [], agent: "Aiden", harness: "codex", model: "m", effort: "high", models: ["m"], skills: [], deadlineAt: iso(), kernelUrl: "http://kernel.invalid" },
       },
     });
   const put = (id: string, body: unknown) => fetch(`${base}/runs/${id}`, { method: "PUT", headers: { authorization: "Bearer k", "content-type": "application/json" }, body: JSON.stringify(body) });

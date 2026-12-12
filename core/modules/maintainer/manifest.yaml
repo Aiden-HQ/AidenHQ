@@ -75,7 +75,6 @@ agents:
         - github_issue_state
         - github_repo_tree
         - github_repo_file
-        - github_release_graduate
       apps?:
         - app_status
         - app_logs

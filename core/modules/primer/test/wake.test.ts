@@ -51,6 +51,14 @@ async function setup() {
   return { x, agent, task, woken, write, push, comment, settle };
 }
 
+// Passes made while a write stays in flight, each after the deferral's retry time (the deferral is what is under test, so real time must pass).
+async function held(s: Awaited<ReturnType<typeof setup>>, passes: number): Promise<void> {
+  for (let i = 0; i < passes; i++) {
+    const at = Date.now() + 1100;
+    await until("the retry time", async () => (await s.x.core.pass(), Date.now() >= at));
+  }
+}
+
 test("a comment on a document an agent published wakes that agent on its task, once per comment, and the connection's own reply wakes nobody", async () => {
   const s = await setup();
   await s.comment("d1", "c1");
@@ -59,10 +67,11 @@ test("a comment on a document an agent published wakes that agent on its task, o
   // The connection's own reply comes back as a comment: a write of its answered with that id.
   await s.write("primer_reply_to_thread", "Replied: comment c2 in thread th-c1");
   await s.comment("d1", "c2");
-  // The reply's own comment can beat the record of the write that made it: classification waits for that write to settle.
+  // The reply's own comment can beat the record of the write that made it: the batch waits for that write's receipt, then matches the id it returned.
   await s.write("primer_reply_to_thread", "").then(() => s.x.q("update core.writes set state = 'sending', outcome = null, args = '{\"document_id\":\"d1\"}' where tool = 'primer_reply_to_thread' and outcome = '\"\"'"));
   const late = s.comment("d1", "c5");
-  await new Promise((r) => setTimeout(r, 2500));
+  await held(s, 1);
+  expect(s.woken).toHaveLength(2);
   await s.x.q("update core.writes set state = 'delivered', outcome = '\"Replied: comment c5\"' where tool = 'primer_reply_to_thread' and state = 'sending'");
   await late;
   // A document nobody here published wakes nobody.
@@ -90,4 +99,22 @@ test("a document whose task is closed gets one Revisions task for its agent, whi
   await s.comment("d1", "c4");
   await s.settle("the next comment reaches it", async () => s.woken.length >= 3);
   expect(await s.x.q("select 1 from core.tasks where title = 'Revisions: d1'")).toHaveLength(1);
+}, 120_000);
+
+test("a person's comment made while the agent's own write is in flight wakes the agent once the write settles; so does the echo of a write that ends unknown", async () => {
+  const s = await setup();
+  const inFlight = () => s.x.q("insert into core.writes (workspace_id, attempt_id, task_id, agent_id, connection, tool, args, digest, effect_key, authority, state) select $1, attempt_id, task_id, agent_id, 'primer', 'primer_reply_to_thread', '{\"document_id\":\"d1\"}', 'd', $2, 'owner', 'sending' from core.writes where tool = 'primer_create_document'", [s.x.ws, `fl${++n}`]);
+  await inFlight();
+  await s.comment("d1", "c7");
+  // Held across several passes it is deferred, not failed: no try is counted, so the event is never set aside as poison.
+  await held(s, 4);
+  expect(s.woken).toHaveLength(1);
+  expect(await s.x.q("select tries from core.subscriptions where module = 'primer' and handler = 'doc_activity'")).toEqual([{ tries: 0 }]);
+  await s.x.q("update core.writes set state = 'delivered', outcome = '\"Replied: comment c6\"' where state = 'sending'");
+  await s.settle("the person's comment wakes it", async () => s.woken.length === 2);
+  expect(s.woken[1]).toContain("comment c7");
+  await inFlight();
+  await s.comment("d1", "c8");
+  await s.x.q("update core.writes set state = 'unknown' where state = 'sending'");
+  await s.settle("an echo with no receipt wakes it", async () => s.woken.length === 3);
 }, 120_000);

@@ -31,7 +31,7 @@ export type Inbox = { poll(signal: AbortSignal): Promise<{ id: string; text: str
 export type HarnessResult = { exit: "done" | "timeout" | "failed"; final: string; session: string | null; costUsd?: number; error?: string; steps?: number; commands?: { cmd: string; at: string; ms: number; exit: number | null }[]; resetAt?: string };
 export type Harness = { name: "codex" | "claude"; run(spec: SessionSpec, o: HarnessOpts): Promise<HarnessResult> };
 
-// An adapter writes the session id here the moment it knows it, so it travels in the checkpoint's harness.tar.
+// An adapter writes the session id here the moment it knows it, so the next run on the volume resumes the thread.
 const SESSION_FILE = "aidenhq-session";
 export function saveSession(stateDir: string, id: string) {
   const f = join(stateDir, SESSION_FILE);
@@ -41,7 +41,7 @@ export function saveSession(stateDir: string, id: string) {
 }
 /** The marker goes (a link there included, never followed): the next run starts a fresh session. */
 export const forgetSession = (stateDir: string) => rmSync(join(stateDir, SESSION_FILE), { force: true });
-// Restored from a checkpoint the box wrote: read only through a descriptor that never follows a link (on the plan one could reach
+// Written on the agent's own volume: read only through a descriptor that never follows a link (on the plan one could reach
 // the login), small, holding a session id; written by replacing the marker, so a link left there is never written through.
 const SESSION_ID = /^[A-Za-z0-9._:-]{1,200}$/;
 export function loadSession(stateDir: string): string | null {
@@ -144,7 +144,7 @@ export function installSkills(stateDir: string, from: string, names: string[]) {
 }
 
 const CONNECTION = /ECONN|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|socket|connection|fetch failed|network|503|stream disconnected|error sending request/i;
-export const CONTINUE = "You were interrupted by a restart. Your working tree is restored as it was. Continue the task where you left off.";
+const CONTINUE = "You were interrupted by a restart. Your working tree is as you left it. Continue the task where you left off.";
 
 // The listener can be gone for minutes (an upgrade). The adapter's own retry config rides most of that; when a turn still fails
 // with a connection-class error, the session resumes once the listener answers, a few times at most.

@@ -58,7 +58,7 @@ shared with colleagues through the gate ([access](design/access.md)).
 **Board.** The owner's daily web surface: Home, Tasks, Agents, Connections and Settings, with approvals, chats with agents,
 apps and costs inside them. Sign-in is the owner's account with a password and TOTP, or your own identity provider.
 
-**Agent computers.** The gVisor containers every agent run, check and coding session runs in.
+**Agent computers.** The gVisor containers every agent run and check runs in.
 
 **Self-improvement.** Corrections are captured; agents propose handbook, skill and config changes for themselves; an AI
 reviewer checks each one and it lands in git (for local modules) or as a revisioned setting, so it can be rolled back.

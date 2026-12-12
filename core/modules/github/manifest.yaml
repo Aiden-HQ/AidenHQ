@@ -170,7 +170,6 @@ connections:
         - github_issue_label
         - github_issue_state
         - github_issue_verdict
-        - github_release_graduate
       named:
         - github_rerun_state
         - github_maintained_repos
@@ -209,7 +208,7 @@ connections:
       # No AI review (owner, 2026-12-07: "reduce the red tape"): a close reopens, a thread resolve carries no text, and a
       # post (comment, issue, review, reply) is signed, with the instance's details and any credential taken out in code
       # before it goes. They stay destructive so only a grant that names one reaches it. A module's close is still bound by
-      # its own check above. github_rerun_failed (any run URL) and release_graduate stay reviewed.
+      # its own check above. github_rerun_failed (any run URL) stays reviewed.
       review:
         repo_create: none
         repo_settings: none
@@ -662,17 +661,6 @@ connections:
           allowed:
             /state: [closed]
             /state_reason: [completed, not_planned]
-      github_release_graduate:
-        recheck: true
-        none: promotes a stalled pre-release to a full release, closes the graduation issues it settles and mirrors the release; the comments it posts are fixed words naming the tag and the failed run
-        verify:
-          format: json
-          routes:
-            - PATCH /repos/[^/]+/[^/]+/releases/\d+
-            - POST /repos/[^/]+/[^/]+/releases
-            - POST /repos/[^/]+/[^/]+/issues/\d+/comments
-            - PATCH /repos/[^/]+/[^/]+/issues/\d+
-          only: { body: [prerelease, make_latest, body, state, state_reason, tag_name, name, target_commitish] }
   # GitHub as the install's App alone, for the one approving review (legacy `github.approve`): no sign-in is ever used here, because the
   # owner's own approval would count as a person's (a code owner's included), so a write the App can't send is refused. Only Ship's module
   # calls are granted `pr_approve` (no agent is), each bound to the head it names and checked again right before sending, with no review

@@ -114,9 +114,9 @@ const rows: Row[] = [
       ],
     },
   },
-  // A review recipe no longer waits out a retryable outcome itself; the gateway is the one place it is waited out.
+  // A run does not wait out a retryable outcome itself; the gateway is the one place it is waited out.
   {
-    title: "a review's model call rides out rate limits and transient errors with no attempt cap, and ends only on a non-retryable error",
+    title: "a run's model call rides out rate limits and transient errors with no attempt cap, and ends only on a non-retryable error",
     replies: [
       { status: 429, headers: { "retry-after": "0" }, body: JSON.stringify({ error: { message: "temporarily rate-limited upstream", code: 429 } }) },
       { status: 503, body: JSON.stringify({ error: { message: "upstream unavailable", code: 503 } }) },
@@ -126,7 +126,7 @@ const rows: Row[] = [
       { body: { model: MODEL, input: "review", stream: true }, status: 200 },
       async (w) => expect(w.or.requests).toHaveLength(3),
       // A sign-in or request error is final: one upstream call, answered typed, never waited on.
-      { reply: { status: 401, body: JSON.stringify({ error: { message: "refused", code: 401 } }) }, body: { model: MODEL, input: "review" }, status: 400, error: { type: "auth" } },
+      { reply: { status: 401, body: JSON.stringify({ error: { message: "refused", code: 401 } }) }, body: { model: MODEL, input: "review" }, status: 400, error: { type: "provider_signed_out" } },
       { reply: { status: 400, body: JSON.stringify({ error: { message: "refused", code: 400 } }) }, body: { model: MODEL, input: "review" }, status: 400, error: { type: "request" } },
     ],
     upstream: 5,
@@ -135,7 +135,7 @@ const rows: Row[] = [
   {
     title: "a 402 costs nothing in every shape the vendor sends it: an answer, a typed stream failure, a chat-shaped error chunk",
     asks: [
-      { reply: { status: 402, headers: { "x-generation-id": "gen-402a" }, body: JSON.stringify(credits) }, body: { model: MODEL, input: "a" }, status: 400, error: { type: "quota" } },
+      { reply: { status: 402, headers: { "x-generation-id": "gen-402a" }, body: JSON.stringify(credits) }, body: { model: MODEL, input: "a" }, status: 400, error: { type: "provider_paused" } },
       { reply: sse({ type: "response.created", response: { id: "gen-402b" } }, { type: "response.failed", response: { id: "gen-402b", status: "failed", error: { code: 402, message: "Insufficient credits" } } }), body: { model: MODEL, input: "b", stream: true }, has: "response.failed" },
       // OpenRouter's mid-stream failure carries no event type: the id, a finish reason and a top-level error.
       { reply: sse({ id: "gen-402c", choices: [{ delta: { role: "assistant", content: "" } }] }, { id: "gen-402c", choices: [{ finish_reason: "error", delta: { content: "" } }], error: credits.error }), body: { model: MODEL, input: "c", stream: true }, has: "Insufficient credits" },
@@ -575,14 +575,11 @@ test("an agent run on the ChatGPT plan calls the Codex backend through the gatew
   // The plan serves the Responses API only, and a model it doesn't list is refused.
   expect((await w.post("/api/v1/chat/completions", { model: MODEL, messages: [] })).status).toBe(400);
   expect((await w.post("/api/v1/responses", { model: "other/model", input: "a" })).status).toBe(400);
-  // A coding session on the plan's provider gets no model calls here.
-  const code = await world({ provider: "chatgpt", chatgpt: () => new Response("{}") });
-  expect((await code.post("/api/v1/responses", { model: MODEL, input: "a" })).status).toBe(403);
 });
 
 // Legacy's gateway served a plan's box calls through the plan's adapter: an agent's Claude Code run calls Anthropic itself, and
 // its box tools (self-review) call the review models on the plan.
-test("an agent run on the Claude plan calls its box tools' models on the plan, billed to its envelope; a coding session there calls none", async () => {
+test("an agent run on the Claude plan calls its box tools' models on the plan, billed to its envelope", async () => {
   const sent: Record<string, unknown>[] = [];
   const done = { type: "response.completed", response: { id: "resp_1", usage: { input_tokens: 10, output_tokens: 2 } } };
   const w = await world({ agent: {}, provider: "claude", claude: (body) => (sent.push(body), new Response(`data: ${JSON.stringify(done)}\n\n`, { headers: { "content-type": "text/event-stream" } })) });
@@ -593,8 +590,6 @@ test("an agent run on the Claude plan calls its box tools' models on the plan, b
   expect(w.or.requests).toHaveLength(0);
   await until("settled", async () => (await w.children())[0]?.status === "settled");
   expect((await w.children())[0]?.cost).toBeCloseTo((10 * 2 + 2 * PRICE.out) / 1e6, 9);
-  const code = await world({ provider: "claude", spec: { harness: "claude", model: "sonnet", plan: { budgetUsd: 5 } }, claude: () => new Response("{}") });
-  expect((await code.post("/api/v1/responses", { model: MODEL, input: "a" })).status).toBe(403);
   // A review model the plan doesn't list (an OpenRouter id) goes to OpenRouter, under the same envelope.
   const mixed = await world({ agent: {}, provider: "claude", price: (m) => (m === "other/model" ? PRICE : "unlisted"), claude: () => new Response("{}") });
   await mixed.db.owner.tx((tx) => tx.query("update core.sandboxes set spec = jsonb_set(spec, '{models}', $1::jsonb)", [JSON.stringify([MODEL, "other/model"])]));

@@ -1,4 +1,5 @@
 // The apps platform's kernel side: deploys, images, previews, an app's data and requests, bound into the module host.
+import { inOrgs } from "@aidenhq/core-sdk";
 import type { Http } from "../http/index.ts";
 import { appUrl, appUrls, gateSecret, identityKeys, type GateDeps, type ModuleHost } from "../modhost/index.ts";
 import { authorize, type LimitsOf } from "../policy/index.ts";
@@ -63,12 +64,11 @@ async function bindApps(d: AppsStart, o: NonNullable<AppsStart["apps"]>) {
   const ws = host.registry.ws;
   const store = g.store;
   const database = String((await store.pool.query("select current_database() as db")).rows[0]?.db);
-  const owner = (repo: string) => repo.split("/")[0]?.toLowerCase() ?? "";
   const pulls = joinedPulls((ref) => o.port.pull(ref));
   const images =
     o.images ??
     (d.build
-      ? appImages({ ws, git: d.build.git, builds: launcherBuilds(d.build.launcher), pulls, buildable: (repo) => owner(repo) === "local" || d.build!.orgs().map((x) => x.toLowerCase()).includes(owner(repo)), never: d.build.never })
+      ? appImages({ ws, git: d.build.git, builds: launcherBuilds(d.build.launcher), pulls, buildable: (repo) => inOrgs(repo, ["local", ...d.build!.orgs()]), never: d.build.never })
       : undefined);
   const moduleWrite: AppsHost["moduleWrite"] = (w) => {
     const writes = d.writes();

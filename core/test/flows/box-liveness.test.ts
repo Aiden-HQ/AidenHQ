@@ -145,8 +145,6 @@ test("a spec patch the row's reader would refuse is rejected before it is writte
   // An unknown key (the reader would strip it, and launch would refuse it) and a field of the wrong type are refused.
   expect(() => patchedSpec(row, JSON.parse('{"toolCatalogGenn": 2}'))).toThrow();
   expect(() => patchedSpec(row, JSON.parse('{"toolCatalogGen": "two"}'))).toThrow();
-  // A field of the other mode's spec is refused: a coding session's `resumeFrom` never lands on an agent run's row.
-  expect(() => patchedSpec(row, { resumeFrom: { sandbox: "a1", checkpoint: 1 } })).toThrow();
   // A patch onto a row the reader already refuses is refused too: nothing broken is written over.
   expect(() => patchedSpec({ ...row, models: [] }, { replaced: true })).toThrow();
 });

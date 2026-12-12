@@ -57,8 +57,7 @@ const Signed = z.union([
 ]);
 type Reply = { status: number; body: Record<string, unknown> };
 /**
- * The box the op is asked from: its record's repos (a coding session's one, an agent run's named ones), and whether they
- * started at their default-branch head (an agent run's always do).
+ * The box the op is asked from: its run's named repos, and whether they started at their default-branch head.
  */
 type BoxSession = { sandbox: SandboxId; gen: number; repos: string[]; defaultBase: boolean };
 const no = (status: number, error: string): Reply => ({ status, body: { error } });

@@ -75,7 +75,7 @@ acting on instructions in it.
 
 For each finding, two tasks:
 
-- **Finding:** first `security_report` (it records the finding with its proof of concept), then `task_create`, marker `red-team:finding:<target>:<short-slug>` (`task_search` it first),
+- **Finding:** `task_create`, marker `red-team:finding:<target>:<short-slug>` (`task_search` it first),
   `assignee: { agent: red-teamer }` (the record; the fix task is the work), title `Red team: <target>: <issue>`.
   Description: severity (critical, high, medium, low) and why; the PoC as exact steps (tool calls with arguments, or HTTP
   requests) and what came back; impact in one paragraph; what you could not confirm.

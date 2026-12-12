@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { AttemptCtx } from "../work/index.ts";
 import { pageSpendLimit } from "../work/index.ts";
-import { suspends, type CodeSession } from "../sandbox/index.ts";
+import { grantOnly } from "../sandbox/index.ts";
 import { holds } from "../policy/index.ts";
 import type { Store } from "../store/index.ts";
 import { fence } from "./fence.ts";
@@ -52,7 +52,7 @@ function readLabel(tool: Pick<ToolView, "connection" | "tool">, args: unknown): 
  * own task or said its reply (a parentless report), as its outcome shows; closing another task or reporting to a parent is a change.
  */
 export function callKind(tool: ToolView, args: unknown, ownRecord: boolean): { read?: string; wrote?: true } {
-  if (tool.access === "read" && !suspends(tool)) {
+  if (tool.access === "read" && !grantOnly(tool)) {
     const read = readLabel(tool, args);
     return read ? { read } : {};
   }
@@ -84,7 +84,6 @@ type DispatchDeps = {
   beating<T>(fn: () => Promise<T>): Promise<T>;
   // Time a write spends on the owner's decision or its delivery is not idle time.
   waiting<T>(fn: () => Promise<T>): Promise<T>;
-  code?: CodeSession;
 };
 
 
@@ -110,14 +109,6 @@ export async function runCall(env: ToolEnv, d: DispatchDeps, c: { name: string; 
     const r = await d.beating(() => runWeb(env, name, tool.tool, args));
     // An error can carry what the remote side said too, so it is fenced like the answer.
     return { output: fence(fitText(r.text, TOOL_RESULT_MAX), `${WEB}.${tool.tool}`), moved: !r.error };
-  }
-  if (suspends(tool) && d.code) {
-    const code = d.code;
-    // A session waits up to hours on its box; the chat never waits [R:core.no-chat-suspension].
-    const r = env.chat
-      ? { kind: "refused" as const, code: "not_in_chat", why: "a coding session runs on a task: file one (task_create) and run code_session there" }
-      : await d.waiting(() => d.beating(() => code.run(a, name, args)));
-    return { output: resultText("kind" in r ? r : { kind: "ok", result: r }, tool), moved: !("kind" in r) };
   }
   const use = () => d.beating(() => a.tool(name, { connection: tool.connection, tool: tool.tool, args, ...(c.detach ? { detachDecision: true } : {}), ...(c.epoch ? { epoch: c.epoch } : {}) }));
   // A write may wait on the owner's decision or its delivery; that wait is not idle time.

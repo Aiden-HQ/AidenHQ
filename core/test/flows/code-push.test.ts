@@ -1,28 +1,34 @@
 import { afterEach, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { z } from "zod";
 import { writeDigest } from "@aidenhq/core-sdk";
-import { AttemptId, type TaskId } from "../../src/kinds/index.ts";
+import { AttemptId, SandboxId, WorkspaceId, type TaskId } from "../../src/kinds/index.ts";
 
 import { computersOpts, githubCodeHost } from "../../src/code/index.ts";
-import { codeHostFor, codePush, gitCache, launcherClient, localCodeHost, openPrFacts, publishParts, type CodeHost, type PublishFacts } from "../../src/sandbox/index.ts";
+import { codeHostFor, codePush, gitCache, localCodeHost, openPrFacts, publishParts, stagedRef, type CodeHost, type PublishFacts } from "../../src/sandbox/index.ts";
 import type { ToolResult } from "../../src/writes/index.ts";
-import { comment, createTask, grant, type AttemptCtx } from "../../src/work/index.ts";
+import { comment, createTask, grant, itemOwner, type AttemptCtx } from "../../src/work/index.ts";
 import { world, type World } from "../fixture.ts";
+import { loopWorld, type LoopWorld } from "../loop-world.ts";
 import { until } from "../until.ts";
 import { codePart } from "../../src/code/index.ts";
 import { fileVault } from "../file-vault.ts";
 
-// code.push through the write record, on real Postgres and real git: a session's final state is a real state bundle
-// served by a stub launcher from its run folder, and the remotes are local bare repos (the local arm needs no token).
+// The code connection's writes through the write record, on real Postgres and real git, the remotes local bare repos (the
+// local arm needs no token). A publish is an Engineer's run's `code.publish`: its computer uploaded the branch (a bundle the
+// kernel stages per run and branch) and its box calls the tool while its attempt waits on it. A proposal is an agent's call.
 
 let w: World | undefined;
+let l: LoopWorld | undefined;
 const cleanup: (() => void | Promise<void>)[] = [];
 afterEach(async () => {
   await w?.close();
   w = undefined;
+  await l?.close();
+  l = undefined;
   for (const f of cleanup.splice(0).reverse()) await f();
 });
 
@@ -34,9 +40,9 @@ const run = async (cwd: string, ...cmd: string[]) => {
 };
 const git = (cwd: string, ...args: string[]) => run(cwd, "git", ...args);
 
-type Rig = Awaited<ReturnType<typeof setup>>;
-async function setup(o: { kernelWiring?: boolean; facts?: PublishFacts; codeHost?: (local: CodeHost) => CodeHost; securityPrs?: (repo: string) => boolean | undefined; review?: "approve" | "reject"; holders?: string[] } = {}) {
-  const dir = mkdtempSync(join(tmpdir(), "p6d-"));
+// The remotes (local/demo, local/instance) and a work clone at their one base commit.
+async function remotesAt(prefix: string) {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
   cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
   const remotes = join(dir, "codehost-local");
   mkdirSync(remotes);
@@ -47,22 +53,14 @@ async function setup(o: { kernelWiring?: boolean; facts?: PublishFacts; codeHost
   await git(work, "commit", "-q", "-m", "base");
   const base = await git(work, "rev-parse", "HEAD");
   for (const r of ["demo", "instance"]) await git(dir, "clone", "-q", "--bare", work, join(remotes, `${r}.git`));
-  // The run folders the stub launcher serves: runs/<id>/checkpoint/<n>/state.bundle.
-  const runs = join(dir, "runs");
-  const server = Bun.serve({
-    port: 0,
-    fetch(req) {
-      const u = new URL(req.url);
-      if (u.pathname === "/runs") return Response.json([]);
-      const m = /^\/runs\/([^/]+)\/files\/(.+)$/.exec(u.pathname);
-      if (req.method === "GET" && m) {
-        const f = Bun.file(join(runs, m[1] ?? "", decodeURIComponent(m[2] ?? "")));
-        return f.size ? new Response(f) : new Response("{}", { status: 404 });
-      }
-      return new Response("{}", { status: 503 });
-    },
-  });
-  cleanup.push(() => void server.stop(true));
+  await git(work, "fetch", "-q", join(remotes, "demo.git"), "+refs/heads/*:refs/remotes/origin/*");
+  return { dir, remotes, work, base };
+}
+
+type Box = Awaited<ReturnType<typeof boxRig>>;
+type BoxOpts = { kernelWiring?: boolean; facts?: PublishFacts; codeHost?: (local: CodeHost) => CodeHost; securityPrs?: (repo: string) => boolean | undefined; review?: "approve" | "reject"; holders?: string[] };
+async function boxRig(o: BoxOpts = {}) {
+  const { dir, remotes, work, base } = await remotesAt("publish-");
   const local = localCodeHost(remotes);
   const codeHost = o.codeHost ? o.codeHost(codeHostFor({ local })) : codeHostFor({ local });
   const reviews: string[] = [];
@@ -70,116 +68,87 @@ async function setup(o: { kernelWiring?: boolean; facts?: PublishFacts; codeHost
   const unlisted = new Set<string>();
   const scope = { listed: (repo: string) => repo.startsWith("local/") && !unlisted.has(repo), agentsOrgs: () => [] };
   const publish = { instanceRepo: () => "local/instance", productRepo: () => undefined, platform: () => false, securityPrs: o.securityPrs ?? (() => undefined), holderTools: () => o.holders ?? ["security.finding_verdict"] };
-  // The release kernel's own wiring: the same options `runKernel` builds from its environment (launcher address and key file, local code host
-  // under the data dir, publish facts), instead of the literal ones.
+  // The release kernel's own wiring: the options `runKernel` builds from its environment (the launcher's address and key file, the
+  // local code host under the data dir, the publish facts), instead of the literal ones.
   const keyFile = join(dir, "launcher-key");
   await Bun.write(keyFile, "k\n");
   const wired = o.kernelWiring
     ? computersOpts(
-        { AIDENHQ_COMPUTER_IMAGE: "img", AIDENHQ_LAUNCHER_URL: `http://127.0.0.1:${server.port}`, AIDENHQ_LAUNCHER_BOX_URL: "http://10.231.10.1:8200", AIDENHQ_LAUNCHER_KEY_FILE: keyFile },
+        { AIDENHQ_COMPUTER_IMAGE: "img", AIDENHQ_LAUNCHER_URL: "http://127.0.0.1:9", AIDENHQ_LAUNCHER_BOX_URL: "http://10.231.10.1:8200", AIDENHQ_LAUNCHER_KEY_FILE: keyFile },
         { vault: fileVault(join(dir, "vault")), github: githubCodeHost(() => undefined), models: { catalog: () => "cold" } as never, dataDir: dir, agentsOrgs: () => [], instanceRepo: () => "local/instance", productRepo: () => undefined },
       )
     : undefined;
-  const x = await world({
-    parts: { code: codePart },
+  const x = (l = await loopWorld({
+    manualBoxes: true,
     review: async (r) => (reviews.push(r.write.tool), reviewed.push(r.write.args), { decision: o.review ?? "approve", reason: "test" }),
-    sandbox: wired ?? {
-      launcher: { url: `http://127.0.0.1:${server.port}`, key: () => "k", boxUrl: "http://10.231.10.1:8200" },
-      codeHost,
-      dataDir: dir,
-      scope,
-      publish,
-      ...(o.facts ? { facts: o.facts } : {}),
-      price: () => "unlisted",
-      openrouterKey: () => undefined,
-      image: () => "img",
-      backstopMs: 60_000,
-    },
-  });
-  w = x;
-  return { x, dir, work, base, runs, remotes, reviews, reviewed, unlisted, codeHost, scope, publish, launcherUrl: `http://127.0.0.1:${server.port}` };
+    sandbox: wired ? { codeHost: wired.codeHost, dataDir: dir, scope: wired.scope, ...(wired.publish ? { publish: wired.publish } : {}) } : { codeHost, dataDir: dir, scope, publish, ...(o.facts ? { facts: o.facts } : {}) },
+  }));
+  return { x, dir, work, base, remotes, reviews, reviewed, unlisted, codeHost, scope, publish, cache: gitCache(dir, codeHost) };
 }
 
-// A collected session on `task` by `agent`: its commits are made in the work clone on `branch`, and its final state bundle
-// is put in its run folder exactly as the runner's checkpoint writes it.
-async function session(r: Rig, o: { id: string; task: TaskId; agent: string; repo?: string; branch: string; files?: Record<string, string>; untrusted?: boolean; from?: string; merge?: string }) {
-  await git(r.work, "checkout", "-q", "-B", o.branch, o.from ?? r.base);
-  if (o.merge) await git(r.work, "merge", "-q", "--no-edit", o.merge);
-  for (const [f, text] of Object.entries(o.files ?? { "VERSION": `${o.id}\n` })) {
-    await Bun.write(join(r.work, f), text);
-    await git(r.work, "add", "-A");
-    await git(r.work, "commit", "-q", "-m", `${o.id} ${f}`);
-  }
-  const head = await git(r.work, "rev-parse", "HEAD");
-  const base = o.from ?? r.base;
-  mkdirSync(join(r.runs, o.id, "checkpoint", "1"), { recursive: true });
-  await git(r.work, "bundle", "create", "-q", join(r.runs, o.id, "checkpoint", "1", "state.bundle"), "HEAD", `^${base}`);
-  const repo = o.repo ?? "local/demo";
-  const spec = {
-    sandbox: o.id, repo, branch: o.branch, base, also: [], prompt: "p", preamble: "", agent: "A", harness: "codex", model: "m", effort: "high",
-    models: ["m"], skills: [], computer: {}, computerFrom: base, declared: [], deadlineAt: new Date().toISOString(), kernelUrl: "http://k.invalid",
+// An Engineer granted both publishes, its run's attempt waiting on its agent box: `upload` is `aidenhq publish` in its computer
+// (commits on `branch`, bundled and staged as the upload route stages them), `push` the box's calls, each answer kept by name.
+async function engineer(r: Box) {
+  const a = await r.x.agent("eng");
+  for (const t of ["publish", "publish_reviewed"]) await r.x.tx((x) => grant(x, a, "code", t));
+  const task = await r.x.task(a, { title: "Fix local/demo" });
+  const row = await until("the run waits on its box", async () => (await r.x.q("select s.id, s.work_item from core.sandboxes s join core.attempts a on a.task_id = s.task_id and a.waiting->>'name' = s.wait where s.task_id = $1 and s.spec->>'mode' = 'agent'", [task]))[0]);
+  const sbx = SandboxId.parse(row.id);
+  const item = String(row.work_item);
+  const owner = await r.x.core.store.tx((tx) => itemOwner(tx, WorkspaceId.parse(r.x.ws), item));
+  const ac = r.x.core.agentCalls;
+  if (!owner.ref || !ac) throw new Error("no attempt or no agent calls");
+  const caller = { ws: WorkspaceId.parse(r.x.ws), sandbox: sbx, gen: 1, kind: "session" as const, ref: owner.ref, item, untrusted: false, envelope: null };
+  const number = z.coerce.number().parse((await r.x.q("select number from core.tasks where id = $1", [task]))[0].number);
+  const heads = new Map<string, string>();
+  const upload = async (u: { repo?: string; branch: string; files?: Record<string, string>; from?: string; merge?: string }) => {
+    await git(r.work, "checkout", "-q", "-B", u.branch, u.from ?? r.base);
+    if (u.merge) await git(r.work, "merge", "-q", "--no-edit", u.merge);
+    for (const [f, text] of Object.entries(u.files ?? { VERSION: `${u.branch}\n` })) {
+      await mkdir(dirname(join(r.work, f)), { recursive: true });
+      await Bun.write(join(r.work, f), text);
+      await git(r.work, "add", "-A");
+      await git(r.work, "commit", "-q", "-m", `${u.branch} ${f}`);
+    }
+    const head = await git(r.work, "rev-parse", "HEAD");
+    await git(r.work, "update-ref", `refs/aidenhq/publish/${head}`, head);
+    const file = join(r.dir, `${head}.bundle`);
+    await git(r.work, "bundle", "create", "-q", file, `refs/aidenhq/publish/${head}`, `^${r.base}`);
+    const repo = u.repo ?? "local/demo";
+    await r.cache.fetch(repo);
+    expect(await r.cache.stage(repo, file, stagedRef(sbx, u.branch))).toBe(head);
+    heads.set(`${repo} ${u.branch}`, head);
+    return head;
   };
-  const code = {
-    session: o.id, status: "unverified", repo, branch: o.branch, base, head, commits: Object.keys(o.files ?? { VERSION: "" }).length, diffstat: { files: 1, added: 1, removed: 1 },
-    summary: "", evidence: [], screenshots: [], costUsd: 0, relaunches: 0, steered: [], provider: "openrouter",
+  const got = new Map<string, { text: string; isError: boolean }>();
+  const push = async (...cs: { name: string; tool?: string; branch: string; repo?: string }[]) => {
+    for (const c of cs) {
+      const repo = c.repo ?? "local/demo";
+      got.set(c.name, await ac.call(caller, `code__${c.tool ?? "publish"}`, { repo, branch: c.branch, head: heads.get(`${repo} ${c.branch}`) ?? "0".repeat(40) }));
+    }
   };
-  await r.x.db.owner.tx(async (t) => {
-    const item = `wi-${o.id}`;
-    await t.query("insert into core.work_items (workspace_id, id, agent_id, task_id, from_rev, to_rev, origin_key, state) values ($1, $2, $3, $4, 0, 1, $2, 'done')", [r.x.ws, item, o.agent, o.task]);
-    await t.query(
-      `insert into core.sandboxes (workspace_id, id, kind, work_item, agent_id, task_id, state, spec, result, code_result, untrusted, removed_at)
-       values ($1, $2, 'session', $3, $4, $5, 'collected', $6, $7, $8, $9, now())`,
-      [r.x.ws, o.id, item, o.agent, o.task, JSON.stringify(spec), JSON.stringify({ exit: "done", checkpoint: 1 }), JSON.stringify(code), o.untrusted ?? false],
-    );
-  });
-  return head;
+  return { agent: a, task, number, sbx, upload, push, got };
 }
+const said = (o: { text: string; isError: boolean } | undefined) => (o && !o.isError ? "ok" : /^error: ([^:\n]+):/.exec(o?.text ?? "")?.[1]);
+const pushed = (x: World) => x.q("select body from events.log where kind = 'code.pushed'");
 
-const tip = async (r: Rig, branch: string, repo = "demo") => {
+const tip = async (r: { remotes: string }, branch: string, repo = "demo") => {
   const p = Bun.spawn(["git", "--git-dir", join(r.remotes, `${repo}.git`), "rev-parse", "--verify", "-q", `refs/heads/${branch}`], { stdout: "pipe" });
   const out = (await new Response(p.stdout).text()).trim();
   return (await p.exited) === 0 ? out : null;
 };
+const executor = (r: Box) => codePush({ store: r.x.core.store, git: r.cache, codeHost: r.codeHost, facts: openPrFacts(r.codeHost), scope: { ...r.scope, ...r.publish } }).executor;
 
-// An agent granted both pushes whose body files the given calls on its first work item, keeping each result by name.
-async function pusher(r: Rig, key = "eng", module?: string) {
-  const a = await r.x.agent(key, false, module);
-  for (const t of ["push", "push_reviewed", "code_session", "propose_module", "library_change"]) await r.x.tx((x) => grant(x, a, "code", t));
-  const got = new Map<string, ToolResult>();
-  const calls: { name: string; tool: string; args: unknown }[] = [];
-  // Only the pusher's own task makes the calls: a task filed for the same agent meanwhile (a security parent) wakes it too.
-  const own = Promise.withResolvers<TaskId>();
-  r.x.bodies.set(a, async (ctx: AttemptCtx) => {
-    if (ctx.task !== (await own.promise)) return {};
-    for (const c of calls.splice(0)) got.set(c.name, await ctx.tool(c.name, { connection: "code", tool: c.tool, args: c.args }));
-    return {};
-  });
-  const task = await r.x.task(a);
-  own.resolve(task);
-  await r.x.settled(task);
-  const number = z.coerce.number().parse((await r.x.q("select number from core.tasks where id = $1", [task]))[0].number);
-  // Runs the calls on a fresh work item of the task.
-  const push = async (...cs: ({ name: string; tool?: string; session: string } | { name: string; tool: string; args: unknown })[]) => {
-    const n = (await r.x.attempts(task)).length;
-    calls.push(...cs.map((c) => ({ name: c.name, tool: c.tool ?? "push", args: "args" in c ? c.args : { session: c.session } })));
-    await r.x.tx((x) => comment(x, task, { body: "push", by: r.x.owner }));
-    await until("the push attempt", async () => (await r.x.q("select 1 from core.attempts where task_id = $1 and state <> 'running'", [task])).length > n || undefined, 30_000);
-  };
-  return { agent: a, task, number, got, push };
-}
-const code = (r: ToolResult | undefined) => (r?.kind === "refused" ? r.code : r?.kind);
-const pushed = (r: Rig) => r.x.q("select body from events.log where kind = 'code.pushed'");
-
-test("push lands the session's head once", async () => {
-  const r = await setup();
-  const p = await pusher(r);
-  const head = await session(r, { id: "sbx_a", task: p.task, agent: p.agent, branch: `agent/${p.number}/topic` });
-  await p.push({ name: "p1", session: "sbx_a" });
-  expect(code(p.got.get("p1"))).toBe("ok");
+test("publish lands the uploaded head once", async () => {
+  const r = await boxRig();
+  const p = await engineer(r);
+  const head = await p.upload({ branch: `agent/${p.number}/topic` });
+  await p.push({ name: "p1", branch: `agent/${p.number}/topic` });
+  expect(said(p.got.get("p1"))).toBe("ok");
   expect(await tip(r, `agent/${p.number}/topic`)).toBe(head);
-  expect(await pushed(r)).toHaveLength(1);
+  expect(await pushed(r.x)).toHaveLength(1);
   // What status proves: the remote branch at the head, and nothing else.
-  const exec = codePush({ store: r.x.core.store, git: gitCache(r.dir, r.codeHost), codeHost: r.codeHost, launcher: launcherClient({ url: r.launcherUrl, key: () => "k" }), facts: openPrFacts(r.codeHost), scope: { ...r.scope, ...r.publish } }).executor;
+  const exec = executor(r);
   const [row] = await r.x.q("select effect_key from core.writes where connection = 'code'");
   expect(await exec.status?.({ ws: r.x.ws, connection: "code", effectKey: row.effect_key })).toMatchObject({ state: "delivered" });
   // A push proved only after a restart still gets its event, once.
@@ -187,65 +156,65 @@ test("push lands the session's head once", async () => {
   await r.x.db.owner.pool.query("with gone as (delete from events.log where kind = 'code.pushed' returning workspace_id, source, source_id) delete from events.keys k using gone g where k.workspace_id = g.workspace_id and k.source = g.source and k.source_id = g.source_id");
   await exec.status?.({ ws: r.x.ws, connection: "code", effectKey: row.effect_key });
   await exec.status?.({ ws: r.x.ws, connection: "code", effectKey: row.effect_key });
-  expect(await pushed(r)).toHaveLength(1);
+  expect(await pushed(r.x)).toHaveLength(1);
   // A stored request changed after it was authorized is never sent.
-  const [w] = await r.x.q("select id, tool, args from core.writes where connection = 'code'");
-  await r.x.db.owner.pool.query("update core.writes set args = jsonb_set(args, '{branch}', '\"agent/x/other\"') where id = $1", [w.id]);
-  expect(await exec.execute({ ws: r.x.ws, writeId: w.id, connection: "code", tool: w.tool, args: w.args, effectKey: "k2" })).toMatchObject({ outcome: "failed", error: expect.stringContaining("no longer matches") });
+  const [wr] = await r.x.q("select id, tool, args from core.writes where connection = 'code'");
+  await r.x.db.owner.pool.query("update core.writes set args = jsonb_set(args, '{branch}', '\"agent/x/other\"') where id = $1", [wr.id]);
+  expect(await exec.execute({ ws: r.x.ws, writeId: wr.id, connection: "code", tool: wr.tool, args: wr.args, effectKey: "k2" })).toMatchObject({ outcome: "failed", error: expect.stringContaining("no longer matches") });
   expect(await exec.status?.({ ws: r.x.ws, connection: "code", effectKey: row.effect_key })).toBe("unknown");
   await git(r.remotes, "--git-dir", join(r.remotes, "demo.git"), "update-ref", `refs/heads/agent/${p.number}/topic`, r.base);
   expect(await exec.status?.({ ws: r.x.ws, connection: "code", effectKey: row.effect_key })).toBe("unknown");
 }, 60_000);
 
 test("a lost answer with the tip at remoteBefore is unknown", async () => {
-  const r = await setup();
-  const p = await pusher(r);
+  const r = await boxRig();
+  const p = await engineer(r);
   const branch = `agent/${p.number}/topic`;
   // The branch already exists at the base: that is the push's remoteBefore.
   await git(r.work, "push", "-q", join(r.remotes, "demo.git"), `${r.base}:refs/heads/${branch}`);
-  const head = await session(r, { id: "sbx_rb", task: p.task, agent: p.agent, branch });
-  await p.push({ name: "p1", session: "sbx_rb" });
-  expect(code(p.got.get("p1"))).toBe("ok");
+  const head = await p.upload({ branch });
+  await p.push({ name: "p1", branch });
+  expect(said(p.got.get("p1"))).toBe("ok");
   expect(await tip(r, branch)).toBe(head);
-  const exec = codePush({ store: r.x.core.store, git: gitCache(r.dir, r.codeHost), codeHost: r.codeHost, launcher: launcherClient({ url: r.launcherUrl, key: () => "k" }), facts: openPrFacts(r.codeHost), scope: { ...r.scope, ...r.publish } }).executor;
   const [row] = await r.x.q("select effect_key from core.writes where connection = 'code'");
   // The tip back at remoteBefore proves nothing either way (the push may land late, or the branch was reset): unknown, never failed.
   await git(r.remotes, "--git-dir", join(r.remotes, "demo.git"), "update-ref", `refs/heads/${branch}`, r.base);
-  expect(await exec.status?.({ ws: r.x.ws, connection: "code", effectKey: row.effect_key })).toBe("unknown");
+  expect(await executor(r).status?.({ ws: r.x.ws, connection: "code", effectKey: row.effect_key })).toBe("unknown");
 }, 60_000);
 
-test("the release kernel's computers wiring pushes a session's head to the code host", async () => {
-  const r = await setup({ kernelWiring: true });
-  const p = await pusher(r);
-  const head = await session(r, { id: "sbx_k", task: p.task, agent: p.agent, branch: `agent/${p.number}/topic` });
-  await p.push({ name: "p1", session: "sbx_k" });
-  // Not `not_wired`: the launcher, the code host and the publish facts all came from the kernel's environment.
-  expect(code(p.got.get("p1"))).toBe("ok");
+test("the release kernel's computers wiring publishes an uploaded head to the code host", async () => {
+  const r = await boxRig({ kernelWiring: true });
+  const p = await engineer(r);
+  const head = await p.upload({ branch: `agent/${p.number}/topic` });
+  await p.push({ name: "p1", branch: `agent/${p.number}/topic` });
+  // Not `not_wired`: the code host and the publish facts came from the kernel's environment.
+  expect(said(p.got.get("p1"))).toBe("ok");
   expect(await tip(r, `agent/${p.number}/topic`)).toBe(head);
   // And the instance repo named in the environment is outside the scope, so it is never pushed to (the publish rule `instance-repo` is tested below).
-  await session(r, { id: "sbx_i", task: p.task, agent: p.agent, repo: "local/instance", branch: `agent/${p.number}/x` });
-  await p.push({ name: "p2", session: "sbx_i" });
-  expect(code(p.got.get("p2"))).toBe("repo_out_of_scope");
+  await p.upload({ repo: "local/instance", branch: `agent/${p.number}/x` });
+  await p.push({ name: "p2", repo: "local/instance", branch: `agent/${p.number}/x` });
+  expect(said(p.got.get("p2"))).toBe("repo_out_of_scope");
 }, 60_000);
 
 test("publish rules refuse what legacy refuses", async () => {
-  const r = await setup();
-  const p = await pusher(r);
-  const other = await r.x.tx((x) => createTask(x, { title: "other", assignee: { agent: p.agent }, by: r.x.owner, authority: "owner" }));
-  await session(r, { id: "sbx_inst", task: p.task, agent: p.agent, repo: "local/instance", branch: `agent/${p.number}/x` });
-  await session(r, { id: "sbx_ns", task: p.task, agent: p.agent, branch: "agent/9999/topic" });
-  await session(r, { id: "sbx_main", task: p.task, agent: p.agent, branch: "main" });
-  await session(r, { id: "sbx_other", task: other, agent: p.agent, branch: `agent/${p.number}/y` });
-  await session(r, { id: "sbx_bad", task: p.task, agent: p.agent, branch: `agent/${p.number}/z`, untrusted: true });
-  await p.push({ name: "a", session: "sbx_inst" }, { name: "b", session: "sbx_ns" }, { name: "c", session: "sbx_main" }, { name: "d", session: "sbx_other" }, { name: "e", session: "sbx_bad" });
-  expect(["a", "b", "c", "d", "e"].map((n) => code(p.got.get(n)))).toEqual(["instance-repo", "branch-namespace", "outside-default-branch", "not_your_session", "untrusted_session"]);
+  const r = await boxRig();
+  const p = await engineer(r);
+  await p.upload({ repo: "local/instance", branch: `agent/${p.number}/x` });
+  await p.upload({ branch: "agent/9999/topic" });
+  await p.upload({ branch: "main" });
+  await p.push({ name: "a", repo: "local/instance", branch: `agent/${p.number}/x` }, { name: "b", branch: "agent/9999/topic" }, { name: "c", branch: "main" });
+  // A task marked untrusted publishes nothing.
+  await p.upload({ branch: `agent/${p.number}/z` });
+  await r.x.q("insert into core.code_untrusted (workspace_id, task_id, why) values ($1, $2, 'fork')", [r.x.ws, p.task]);
+  await p.push({ name: "e", branch: `agent/${p.number}/z` });
+  expect(["a", "b", "c", "e"].map((n) => said(p.got.get(n)))).toEqual(["instance-repo", "branch-namespace", "outside-default-branch", "untrusted_session"]);
   expect(await tip(r, "agent/9999/topic")).toBeNull();
   expect(await tip(r, "main")).toBe(r.base);
-  expect(await pushed(r)).toHaveLength(0);
+  expect(await pushed(r.x)).toHaveLength(0);
   // The ported table cases (legacy plan.test.ts), the push rows.
   const s = { agentsOrgs: ["acme-agents", "local"], productRepo: "acme/aidenhq", instanceRepo: "local/aidenhq-instance", requester: { platform: false }, namespace: "7" };
   const b = (branch: string, extra: object = {}, repo = s.productRepo) => ({ repo, branch, defaultBranch: "main", files: ["src/a.ts"], ...extra });
-  const rules = (x: ReturnType<typeof b>, st = s) => publishParts(x, st).map((p) => [p.tier, p.rule]);
+  const rules = (x: ReturnType<typeof b>, st = s) => publishParts(x, st).map((q) => [q.tier, q.rule]);
   expect(rules(b("fix/x"))).toEqual([[2, "branch-namespace"]]);
   expect(rules(b("agent/8/fix"))).toEqual([[2, "branch-namespace"]]);
   expect(rules(b("agent/7/fix", {}, "other/lib"))).toEqual([[0, "outside-push"]]);
@@ -273,19 +242,20 @@ test("publish rules refuse what legacy refuses", async () => {
 
 test("an open PR inside the namespace needs a verified owner", async () => {
   const pulls = (local: CodeHost): CodeHost => ({ ...local, openPulls: async () => [{ number: 5, repo: "local/demo" }] });
-  const r = await setup({ codeHost: pulls });
-  const p = await pusher(r);
-  await session(r, { id: "sbx_pr", task: p.task, agent: p.agent, branch: `agent/${p.number}/topic` });
-  await p.push({ name: "p1", session: "sbx_pr" });
-  expect(p.got.get("p1")).toMatchObject({ kind: "refused", code: "ship-generation", why: expect.stringContaining("isn't installed") });
+  const r = await boxRig({ codeHost: pulls });
+  const p = await engineer(r);
+  await p.upload({ branch: `agent/${p.number}/topic` });
+  await p.push({ name: "p1", branch: `agent/${p.number}/topic` });
+  expect(said(p.got.get("p1"))).toBe("ship-generation");
+  expect(p.got.get("p1")?.text).toContain("isn't installed");
   await r.x.close();
-  w = undefined;
+  l = undefined;
 
-  const bound = await setup({ codeHost: pulls, facts: { facts: async () => ({ adopted: true }) } });
-  const q = await pusher(bound);
-  const head = await session(bound, { id: "sbx_pr2", task: q.task, agent: q.agent, branch: `agent/${q.number}/topic` });
-  await q.push({ name: "p1", session: "sbx_pr2" });
-  expect(code(q.got.get("p1"))).toBe("ok");
+  const bound = await boxRig({ codeHost: pulls, facts: { facts: async () => ({ adopted: true }) } });
+  const q = await engineer(bound);
+  const head = await q.upload({ branch: `agent/${q.number}/topic` });
+  await q.push({ name: "p1", branch: `agent/${q.number}/topic` });
+  expect(said(q.got.get("p1"))).toBe("ok");
   expect(await tip(bound, `agent/${q.number}/topic`)).toBe(head);
 }, 60_000);
 
@@ -293,24 +263,23 @@ test("a filed fix pushes while Ship states no hold; fork, stopped and paused hol
   let hold: { kind: string; reason?: string } | undefined;
   let task = "";
   let expected = "";
-  const r = await setup({
+  const r = await boxRig({
     facts: {
       facts: async (_repo, branch) => ({ ship: { number: 9, generation: 1, expected, head: expected, headRef: branch, branch, current: 1, task, filedOn: [task], ...(hold ? { hold } : {}) } }),
     },
   });
-  const p = await pusher(r);
+  const p = await engineer(r);
   task = p.task;
   expected = r.base;
   const land = async (name: string) => {
     const branch = `agent/${p.number}/${name}`;
-    const sessionId = `sbx_${name}`;
-    const head = await session(r, { id: sessionId, task: p.task, agent: p.agent, branch });
-    await p.push({ name, session: sessionId });
+    const head = await p.upload({ branch });
+    await p.push({ name, branch });
     return { branch, head };
   };
-  const pushed = await land("fix");
-  expect(code(p.got.get("fix"))).toBe("ok");
-  expect(await tip(r, pushed.branch)).toBe(pushed.head);
+  const landed = await land("fix");
+  expect(said(p.got.get("fix"))).toBe("ok");
+  expect(await tip(r, landed.branch)).toBe(landed.head);
   for (const [name, next] of [
     ["fork", { kind: "fork", reason: "a fork's PR needs a new hand-off" }],
     ["stopped", { kind: "stopped" }],
@@ -318,7 +287,7 @@ test("a filed fix pushes while Ship states no hold; fork, stopped and paused hol
   ] as const) {
     hold = next;
     const refused = await land(name);
-    expect(code(p.got.get(name))).toBe("ship-generation");
+    expect(said(p.got.get(name))).toBe("ship-generation");
     expect(await tip(r, refused.branch)).toBeNull();
   }
 }, 60_000);
@@ -327,19 +296,19 @@ test("a changed fact before sending pushes nothing", async () => {
   // The ship generation moves between prepare and execute.
   let n = 0;
   const head = "b".repeat(40);
-  const r = await setup({ facts: { facts: async () => (++n === 1 ? { adopted: true } : { ship: { number: 3, generation: 1, expected: head, head, branch: "x", headRef: "x", current: 2 } }) } });
-  const p = await pusher(r);
-  await session(r, { id: "sbx_f", task: p.task, agent: p.agent, branch: `agent/${p.number}/topic` });
-  await p.push({ name: "p1", session: "sbx_f" });
-  expect(p.got.get("p1")).toMatchObject({ kind: "failed" });
+  const r = await boxRig({ facts: { facts: async () => (++n === 1 ? { adopted: true } : { ship: { number: 3, generation: 1, expected: head, head, branch: "x", headRef: "x", current: 2 } }) } });
+  const p = await engineer(r);
+  await p.upload({ branch: `agent/${p.number}/topic` });
+  await p.push({ name: "p1", branch: `agent/${p.number}/topic` });
+  expect(said(p.got.get("p1"))).toBe("failed");
   expect(await tip(r, `agent/${p.number}/topic`)).toBeNull();
   await r.x.close();
-  w = undefined;
+  l = undefined;
 
   // The remote tip moves between prepare and execute.
   let m = 0;
-  let rig: Rig | undefined;
-  const moved = await setup({
+  let rig: Box | undefined;
+  const moved = await boxRig({
     facts: {
       facts: async () => {
         if (++m === 2 && rig) await git(rig.remotes, "--git-dir", join(rig.remotes, "demo.git"), "update-ref", `refs/heads/agent/${q.number}/topic`, rig.base);
@@ -348,28 +317,30 @@ test("a changed fact before sending pushes nothing", async () => {
     },
   });
   rig = moved;
-  const q = await pusher(moved);
-  await session(moved, { id: "sbx_t", task: q.task, agent: q.agent, branch: `agent/${q.number}/topic` });
-  await q.push({ name: "p1", session: "sbx_t" });
+  const q = await engineer(moved);
+  await q.upload({ branch: `agent/${q.number}/topic` });
+  await q.push({ name: "p1", branch: `agent/${q.number}/topic` });
   // The tip moved after the last check: the lease refuses it at the remote.
-  expect(q.got.get("p1")).toMatchObject({ kind: "failed", error: expect.stringMatching(new RegExp(`refs/heads/agent/${q.number}/topic.*\\[rejected\\]`)) });
+  expect(said(q.got.get("p1"))).toBe("failed");
+  expect(q.got.get("p1")?.text).toMatch(new RegExp(`refs/heads/agent/${q.number}/topic.*\\[reject`));
   expect(await tip(moved, `agent/${q.number}/topic`)).toBe(moved.base);
 }, 60_000);
 
 test("a signed-commits refusal says the repository requires signed commits", async () => {
-  const r = await setup();
-  const p = await pusher(r);
+  const r = await boxRig();
+  const p = await engineer(r);
   const hook = join(r.remotes, "demo.git", "hooks", "pre-receive");
   writeFileSync(hook, '#!/bin/sh\nwhile read old new ref; do echo "remote: error: GH013: Repository rule violations found. Commits must have verified signatures." >&2; exit 1; done\n', { mode: 0o755 });
-  await session(r, { id: "sbx_signed", task: p.task, agent: p.agent, branch: `agent/${p.number}/topic` });
-  await p.push({ name: "p1", session: "sbx_signed" });
-  expect(p.got.get("p1")).toMatchObject({ kind: "failed", error: expect.stringMatching(/GH013: Repository rule violations found.*the repository requires signed commits/s) });
+  await p.upload({ branch: `agent/${p.number}/topic` });
+  await p.push({ name: "p1", branch: `agent/${p.number}/topic` });
+  expect(said(p.got.get("p1"))).toBe("failed");
+  expect(p.got.get("p1")?.text).toMatch(/GH013: Repository rule violations found.*the repository requires signed commits/s);
   expect(await tip(r, `agent/${p.number}/topic`)).toBeNull();
 }, 60_000);
 
 test("a ruleset refusal keeps the specific violation in the error", async () => {
-  const r = await setup();
-  const p = await pusher(r);
+  const r = await boxRig();
+  const p = await engineer(r);
   const hook = join(r.remotes, "demo.git", "hooks", "pre-receive");
   writeFileSync(hook, [
     "#!/bin/sh",
@@ -386,71 +357,75 @@ test("a ruleset refusal keeps the specific violation in the error", async () => 
     "done",
     "",
   ].join("\n"), { mode: 0o755 });
-  await session(r, { id: "sbx_rules", task: p.task, agent: p.agent, branch: `agent/${p.number}/topic` });
-  await p.push({ name: "p1", session: "sbx_rules" });
-  expect(p.got.get("p1")).toMatchObject({ kind: "failed", error: expect.stringMatching(/GH013: Repository rule violations found.*Push cannot contain secrets/s) });
+  await p.upload({ branch: `agent/${p.number}/topic` });
+  await p.push({ name: "p1", branch: `agent/${p.number}/topic` });
+  expect(said(p.got.get("p1"))).toBe("failed");
+  expect(p.got.get("p1")?.text).toMatch(/GH013: Repository rule violations found.*Push cannot contain secrets/s);
   expect(await tip(r, `agent/${p.number}/topic`)).toBeNull();
 }, 60_000);
 
 test("no force: a branch moved by someone else is not overwritten", async () => {
-  const r = await setup();
-  const p = await pusher(r);
+  const r = await boxRig();
+  const p = await engineer(r);
   const branch = `agent/${p.number}/topic`;
-  // Someone else's commit is already on the remote branch; the session started from the base, so its push is not a fast-forward.
+  // Someone else's commit is already on the remote branch; the upload started from the base, so its push is not a fast-forward.
   await git(r.work, "checkout", "-q", "-B", "theirs", r.base);
   await Bun.write(join(r.work, "THEIRS"), "x\n");
   await git(r.work, "add", "-A");
   await git(r.work, "commit", "-q", "-m", "theirs");
   await git(r.work, "push", "-q", join(r.remotes, "demo.git"), `theirs:refs/heads/${branch}`);
   const theirs = await tip(r, branch);
-  await session(r, { id: "sbx_nf", task: p.task, agent: p.agent, branch });
-  await p.push({ name: "p1", session: "sbx_nf" });
-  expect(p.got.get("p1")).toMatchObject({ kind: "refused", code: "branch_moved" });
+  await p.upload({ branch });
+  await p.push({ name: "p1", branch });
+  expect(said(p.got.get("p1"))).toBe("branch_moved");
   expect(await tip(r, branch)).toBe(theirs);
 }, 60_000);
 
 test("tier 1 pushes go to the reviewer", async () => {
-  const r = await setup({ review: "reject" });
-  const p = await pusher(r);
+  const r = await boxRig({ review: "reject" });
+  const p = await engineer(r);
   const branch = `agent/${p.number}/ci`;
-  await session(r, { id: "sbx_gh", task: p.task, agent: p.agent, branch, files: { ".github/workflows/ci.yml": "on: push\n" } });
-  await session(r, { id: "sbx_plain", task: p.task, agent: p.agent, branch: `agent/${p.number}/plain` });
-  await p.push({ name: "a", session: "sbx_gh" }, { name: "b", tool: "push_reviewed", session: "sbx_plain" }, { name: "c", tool: "push_reviewed", session: "sbx_gh" });
-  expect(code(p.got.get("a"))).toBe("needs_review");
-  expect(code(p.got.get("b"))).toBe("no_review_needed");
-  expect(r.reviews).toEqual(["push_reviewed"]);
-  expect(p.got.get("c")?.kind).toBe("refused");
+  await p.upload({ branch, files: { ".github/workflows/ci.yml": "on: push\n" } });
+  await p.upload({ branch: `agent/${p.number}/plain` });
+  await p.push({ name: "a", branch }, { name: "b", tool: "publish_reviewed", branch: `agent/${p.number}/plain` }, { name: "c", tool: "publish_reviewed", branch });
+  expect(said(p.got.get("a"))).toBe("needs_review");
+  expect(said(p.got.get("b"))).toBe("no_review_needed");
+  expect(r.reviews).toEqual(["publish_reviewed"]);
+  expect(said(p.got.get("c"))).not.toBe("ok");
   expect(await tip(r, branch)).toBeNull();
 }, 60_000);
 
 // The refusal names which it is: the repo's setting says no, or the repo is in no Maintainer entry at all.
 for (const [off, listed, refused] of [[false, false, "security_prs_off"], [true, false, "security_prs_off"], [false, undefined, "repo_not_maintained"]] as const)
 test(`security work publishes only where security fixes open PRs${off ? ", also while the module that declared the rule is off" : ""}${listed === undefined ? ", and an unlisted repo is told apart" : ""}`, async () => {
-  const r = await setup({ securityPrs: (repo) => (repo === "local/instance" ? true : listed), ...(off ? { holders: [] } : {}) });
+  const r = await boxRig({ securityPrs: (repo) => (repo === "local/instance" ? true : listed), ...(off ? { holders: [] } : {}) });
   const sec = await r.x.agent("security-watch");
   // The rule as the security module declared it when it last loaded; off, no loaded module names it and its grant is retracted.
   if (off) await r.x.db.owner.pool.query("insert into core.publish_scopes (workspace_id, module, holder_tool) values ($1, 'security', 'security.finding_verdict')", [r.x.ws]);
   await r.x.tx((x) => grant(x, sec, "security", "finding_verdict"));
   if (off) await r.x.db.owner.pool.query("delete from core.grants where workspace_id = $1 and agent_id = $2", [r.x.ws, sec]);
-  const p = await pusher(r);
+  const p = await engineer(r);
   // A child of a task the security agent created: security work, whoever does it.
   const parent = await r.x.tx((x) => createTask(x, { title: "finding", assignee: { agent: p.agent }, by: { kind: "agent", agent: sec, attempt: AttemptId.parse("a-1") }, authority: "owner" }));
   await r.x.db.owner.tx((t) => t.query("update core.tasks set parent_id = $1 where id = $2", [parent, p.task]));
-  await session(r, { id: "sbx_sec", task: p.task, agent: p.agent, branch: `agent/${p.number}/fix` });
-  await p.push({ name: "p1", session: "sbx_sec" });
-  expect(code(p.got.get("p1"))).toBe(refused);
-  expect(p.got.get("p1")).toMatchObject({ why: expect.stringContaining(listed === undefined ? "not one of the Maintainer's repositories" : "\"Security fixes open PRs\" is off") });
+  await p.upload({ branch: `agent/${p.number}/fix` });
+  await p.push({ name: "p1", branch: `agent/${p.number}/fix` });
+  expect(said(p.got.get("p1"))).toBe(refused);
+  expect(p.got.get("p1")?.text).toContain(listed === undefined ? "not one of the Maintainer's repositories" : "\"Security fixes open PRs\" is off");
   expect(await tip(r, `agent/${p.number}/fix`)).toBeNull();
 }, 60_000);
 
-// What the reviewer is shown and what the push does when the session's history involves the default branch. `history` builds the
-// remote's state before the session: files on `main`, a branch on the remote (`remote`, from the base or from `main`), and the
+// What the reviewer is shown and what the push does when the branch's history involves the default branch. `history` builds the
+// remote's state before the upload: files on `main`, a branch on the remote (`remote`, from the base or from `main`), and the
 // head that merged `main` into that branch and dropped files (`merged`).
 type Files = Record<string, string>;
-async function history(r: Rig, h: { main?: Files; remote?: { ref: string; files: Files; fromMain?: true }; merged?: { drop: string[] } }) {
+async function history(r: Box, h: { main?: Files; remote?: { ref: string; files: Files; fromMain?: true }; merged?: { drop: string[] } }) {
   const repo = join(r.remotes, "demo.git");
   const commit = async (files: Files, msg: string) => {
-    for (const [f, text] of Object.entries(files)) await Bun.write(join(r.work, f), text);
+    for (const [f, text] of Object.entries(files)) {
+      await mkdir(dirname(join(r.work, f)), { recursive: true });
+      await Bun.write(join(r.work, f), text);
+    }
     await git(r.work, "add", "-A");
     await git(r.work, "commit", "-q", "-m", msg);
   };
@@ -472,7 +447,7 @@ async function history(r: Rig, h: { main?: Files; remote?: { ref: string; files:
     await git(r.work, "rm", "-q", ...h.merged.drop);
     await git(r.work, "commit", "-q", "-m", "drop");
     from = await git(r.work, "rev-parse", "HEAD");
-    // The session's base is reachable from a remote ref, so the kernel can fetch it by sha.
+    // The upload's base is reachable from a remote ref, as a computer's clone fetched it.
     await git(r.work, "push", "-q", repo, "HEAD:refs/heads/merge-tmp");
   }
   return from;
@@ -480,27 +455,27 @@ async function history(r: Rig, h: { main?: Files; remote?: { ref: string; files:
 
 const CI = ".github/workflows/ci.yml";
 const DEPENDABOT = ".github/dependabot.yml";
-const reviewDiffs: { title: string; review: "approve" | "reject"; main?: Files; remote?: { ref: "branch" | "topic"; files: Files; fromMain?: true }; merged?: string[]; mergeMain?: true; session: Files; calls: { name: string; tool: string }[]; first: string; reviews?: string[]; tip: "head" | "from" | "set" | null; contains: string[]; excludes?: string[] }[] = [
-  // A topic branch on the remote already changes a workflow; the session starts there and adds an unrelated file.
-  { title: "a push is classified and reviewed against the default branch, with its diff", review: "reject", remote: { ref: "topic", files: { [CI]: "on: push\n" } }, session: { NOTES: "x\n" }, calls: [{ name: "a", tool: "push" }, { name: "b", tool: "push_reviewed" }], first: "needs_review", reviews: ["push_reviewed"], tip: null, contains: [CI] },
+const reviewDiffs: { title: string; review: "approve" | "reject"; main?: Files; remote?: { ref: "branch" | "topic"; files: Files; fromMain?: true }; merged?: string[]; mergeMain?: true; upload: Files; calls: { name: string; tool: string }[]; first: string; reviews?: string[]; tip: "head" | "from" | "set" | null; contains: string[]; excludes?: string[] }[] = [
+  // A topic branch on the remote already changes a workflow; the upload starts there and adds an unrelated file.
+  { title: "a push is classified and reviewed against the default branch, with its diff", review: "reject", remote: { ref: "topic", files: { [CI]: "on: push\n" } }, upload: { NOTES: "x\n" }, calls: [{ name: "a", tool: "publish" }, { name: "b", tool: "publish_reviewed" }], first: "needs_review", reviews: ["publish_reviewed"], tip: null, contains: [CI] },
   // The PR branch changes a workflow (tier 1) and is on the remote; the default branch then gains a file far past the review's size.
-  { title: "merging a large default branch into a small PR branch publishes: only the branch's own change counts", review: "approve", main: { BIG: "x".repeat(400_000) + "\n" }, remote: { ref: "branch", files: { [CI]: "on: push\n" } }, mergeMain: true, session: { NOTES: "x\n" }, calls: [{ name: "a", tool: "push_reviewed" }], first: "ok", tip: "set", contains: [CI], excludes: ["BIG"] },
-  // The remote branch already changes a workflow; the session puts it back as the default branch has it.
-  { title: "a change to the branch's own tip is reviewed even when it matches the default branch", review: "reject", main: { [CI]: "on: push\n" }, remote: { ref: "branch", files: { [CI]: "on: [push, pull_request]\n" }, fromMain: true }, session: { [CI]: "on: push\n" }, calls: [{ name: "a", tool: "push" }], first: "needs_review", tip: "from", contains: [] },
+  { title: "merging a large default branch into a small PR branch publishes: only the branch's own change counts", review: "approve", main: { BIG: "x".repeat(400_000) + "\n" }, remote: { ref: "branch", files: { [CI]: "on: push\n" } }, mergeMain: true, upload: { NOTES: "x\n" }, calls: [{ name: "a", tool: "publish_reviewed" }], first: "ok", tip: "set", contains: [CI], excludes: ["BIG"] },
+  // The remote branch already changes a workflow; the upload puts it back as the default branch has it.
+  { title: "a change to the branch's own tip is reviewed even when it matches the default branch", review: "reject", main: { [CI]: "on: push\n" }, remote: { ref: "branch", files: { [CI]: "on: [push, pull_request]\n" }, fromMain: true }, upload: { [CI]: "on: push\n" }, calls: [{ name: "a", tool: "publish" }], first: "needs_review", tip: "from", contains: [] },
   // The branch's own tip has a .github file the default branch does not: deleting it is this push's change to review, however far the
   // default branch has advanced (more than a reviewed diff may carry).
-  { title: "a reviewed push that merged a far-advanced default branch keeps its own changes", review: "approve", main: Object.fromEntries(Array.from({ length: 220 }, (_, i) => [`docs/upstream-${i}.txt`, `${"x".repeat(1024)}\n`])), remote: { ref: "branch", files: { [DEPENDABOT]: "version: 2\n" } }, merged: [DEPENDABOT], session: { [CI]: "on: push\n" }, calls: [{ name: "a", tool: "push_reviewed" }], first: "ok", tip: "head", contains: ["dependabot.yml", CI], excludes: ["upstream-0.txt"] },
+  { title: "a reviewed push that merged a far-advanced default branch keeps its own changes", review: "approve", main: Object.fromEntries(Array.from({ length: 220 }, (_, i) => [`docs/upstream-${i}.txt`, `${"x".repeat(1024)}\n`])), remote: { ref: "branch", files: { [DEPENDABOT]: "version: 2\n" } }, merged: [DEPENDABOT], upload: { [CI]: "on: push\n" }, calls: [{ name: "a", tool: "publish_reviewed" }], first: "ok", tip: "head", contains: ["dependabot.yml", CI], excludes: ["upstream-0.txt"] },
   // The branch's own tip has a workflow the default branch does not, and a file it later loses.
-  { title: "a branch's own changes stay reviewed when the push merged the default branch", review: "approve", main: { UPSTREAM: "x\n" }, remote: { ref: "branch", files: { [CI]: "on: workflow_dispatch\n", [DEPENDABOT]: "version: 2\n" } }, merged: [DEPENDABOT], session: { VERSION: "v1\n" }, calls: [{ name: "a", tool: "push_reviewed" }], first: "ok", tip: "head", contains: [CI, "dependabot.yml"], excludes: ["UPSTREAM"] },
+  { title: "a branch's own changes stay reviewed when the push merged the default branch", review: "approve", main: { UPSTREAM: "x\n" }, remote: { ref: "branch", files: { [CI]: "on: workflow_dispatch\n", [DEPENDABOT]: "version: 2\n" } }, merged: [DEPENDABOT], upload: { VERSION: "v1\n" }, calls: [{ name: "a", tool: "publish_reviewed" }], first: "ok", tip: "head", contains: [CI, "dependabot.yml"], excludes: ["UPSTREAM"] },
 ];
 test.each(reviewDiffs)("$title", async (row) => {
-  const r = await setup({ review: row.review });
-  const p = await pusher(r);
+  const r = await boxRig({ review: row.review });
+  const p = await engineer(r);
   const branch = `agent/${p.number}/diffs`;
   const from = await history(r, { ...(row.main ? { main: row.main } : {}), ...(row.remote ? { remote: { ...row.remote, ref: row.remote.ref === "topic" ? "topic" : branch } } : {}), ...(row.merged ? { merged: { drop: row.merged } } : {}) });
-  const head = await session(r, { id: "sbx_diffs", task: p.task, agent: p.agent, branch, from, ...(row.mergeMain ? { merge: "main" } : {}), files: row.session });
-  await p.push(...row.calls.map((c) => ({ name: c.name, tool: c.tool, session: "sbx_diffs" })));
-  expect(code(p.got.get("a"))).toBe(row.first);
+  const head = await p.upload({ branch, from, ...(row.mergeMain ? { merge: "main" } : {}), files: row.upload });
+  await p.push(...row.calls.map((c) => ({ name: c.name, tool: c.tool, branch })));
+  expect(said(p.got.get("a"))).toBe(row.first);
   if (row.reviews) expect(r.reviews).toEqual(row.reviews);
   if (row.contains.length) {
     const seen = r.reviewed[0] as { reviewed: boolean; diff: string };
@@ -515,39 +490,89 @@ test.each(reviewDiffs)("$title", async (row) => {
 }, 60_000);
 
 test("a repo taken out of scope is never pushed", async () => {
-  const r = await setup();
-  const p = await pusher(r);
+  const r = await boxRig();
+  const p = await engineer(r);
   const branch = `agent/${p.number}/gone`;
-  await session(r, { id: "sbx_out", task: p.task, agent: p.agent, branch });
+  await p.upload({ branch });
   r.unlisted.add("local/demo");
-  await p.push({ name: "p1", session: "sbx_out" });
-  expect(code(p.got.get("p1"))).toBe("repo_out_of_scope");
+  await p.push({ name: "p1", branch });
+  expect(said(p.got.get("p1"))).toBe("repo_out_of_scope");
   expect(await tip(r, branch)).toBeNull();
 }, 60_000);
 
 test("a PR opened while the push waits in the queue stops it", async () => {
   // Prepare and execute see no PR; the last look inside the push queue sees one opened meanwhile.
   let n = 0;
-  const r = await setup({ facts: { facts: async () => (++n >= 3 ? { ship: { number: 9, generation: 0, expected: "", branch: "x" } } : {}) } });
-  const p = await pusher(r);
+  const r = await boxRig({ facts: { facts: async () => (++n >= 3 ? { ship: { number: 9, generation: 0, expected: "", branch: "x" } } : {}) } });
+  const p = await engineer(r);
   const branch = `agent/${p.number}/late-pr`;
-  await session(r, { id: "sbx_late", task: p.task, agent: p.agent, branch });
-  await p.push({ name: "p1", session: "sbx_late" });
-  expect(p.got.get("p1")).toMatchObject({ kind: "failed", error: expect.stringContaining("no longer allowed") });
+  await p.upload({ branch });
+  await p.push({ name: "p1", branch });
+  expect(said(p.got.get("p1"))).toBe("failed");
+  expect(p.got.get("p1")?.text).toContain("no longer allowed");
   expect(n).toBe(3);
   expect(await tip(r, branch)).toBeNull();
 }, 60_000);
 
 test("a reviewed push with a binary file is refused, and an unreviewed one lands it", async () => {
-  const r = await setup();
-  const p = await pusher(r);
-  await session(r, { id: "sbx_bin_ci", task: p.task, agent: p.agent, branch: `agent/${p.number}/bin-ci`, files: { ".github/workflows/ci.yml": "on: push\n", "logo.png": "\u0000\u0001png" } });
-  const head = await session(r, { id: "sbx_bin", task: p.task, agent: p.agent, branch: `agent/${p.number}/bin`, files: { "logo.png": "\u0000\u0001png" } });
-  await p.push({ name: "a", tool: "push_reviewed", session: "sbx_bin_ci" }, { name: "b", session: "sbx_bin" });
-  expect(code(p.got.get("a"))).toBe("binary_in_review");
-  expect(code(p.got.get("b"))).toBe("ok");
+  const r = await boxRig();
+  const p = await engineer(r);
+  await p.upload({ branch: `agent/${p.number}/bin-ci`, files: { ".github/workflows/ci.yml": "on: push\n", "logo.png": "\u0000\u0001png" } });
+  const head = await p.upload({ branch: `agent/${p.number}/bin`, files: { "logo.png": "\u0000\u0001png" } });
+  await p.push({ name: "a", tool: "publish_reviewed", branch: `agent/${p.number}/bin-ci` }, { name: "b", branch: `agent/${p.number}/bin` });
+  expect(said(p.got.get("a"))).toBe("binary_in_review");
+  expect(said(p.got.get("b"))).toBe("ok");
   expect(await tip(r, `agent/${p.number}/bin`)).toBe(head);
 }, 60_000);
+
+// The retired coding-session pushes stay declared until the next major, and refuse: nothing a session could name exists.
+test("code.push and code.push_reviewed refuse", async () => {
+  const r = await setup();
+  const p = await pusher(r);
+  await p.push({ name: "a", tool: "push", args: { session: "sbx_gone" } }, { name: "b", tool: "push_reviewed", args: { session: "sbx_gone" } });
+  expect([code(p.got.get("a")), code(p.got.get("b"))]).toEqual(["not_your_session", "not_your_session"]);
+}, 60_000);
+
+// A proposal's world: the remotes and an agent whose body files the given calls on its first work item.
+type Rig = Awaited<ReturnType<typeof setup>>;
+async function setup() {
+  const { dir, remotes, base } = await remotesAt("propose-");
+  const codeHost = codeHostFor({ local: localCodeHost(remotes) });
+  const scope = { listed: (repo: string) => repo.startsWith("local/"), agentsOrgs: () => [] };
+  const publish = { instanceRepo: () => "local/instance", productRepo: () => undefined, platform: () => false, securityPrs: () => undefined, holderTools: () => ["security.finding_verdict"] };
+  const x = (w = await world({
+    parts: { code: codePart },
+    review: async () => ({ decision: "approve", reason: "test" }),
+    sandbox: { launcher: { url: "http://127.0.0.1:9", key: () => "k", boxUrl: "http://10.231.10.1:8200" }, codeHost, dataDir: dir, scope, publish, price: () => "unlisted", openrouterKey: () => undefined, image: () => "img", backstopMs: 60_000 },
+  }));
+  return { x, dir, base, remotes, codeHost, scope, publish };
+}
+
+async function pusher(r: Rig, key = "eng", module?: string) {
+  const a = await r.x.agent(key, false, module);
+  for (const t of ["push", "push_reviewed", "propose_module", "library_change"]) await r.x.tx((x) => grant(x, a, "code", t));
+  const got = new Map<string, ToolResult>();
+  const calls: { name: string; tool: string; args: unknown }[] = [];
+  // Only the pusher's own task makes the calls: a task filed for the same agent meanwhile wakes it too.
+  const own = Promise.withResolvers<TaskId>();
+  r.x.bodies.set(a, async (ctx: AttemptCtx) => {
+    if (ctx.task !== (await own.promise)) return {};
+    for (const c of calls.splice(0)) got.set(c.name, await ctx.tool(c.name, { connection: "code", tool: c.tool, args: c.args }));
+    return {};
+  });
+  const task = await r.x.task(a);
+  own.resolve(task);
+  await r.x.settled(task);
+  // Runs the calls on a fresh work item of the task.
+  const push = async (...cs: { name: string; tool: string; args: unknown }[]) => {
+    const n = (await r.x.attempts(task)).length;
+    calls.push(...cs);
+    await r.x.tx((x) => comment(x, task, { body: "push", by: r.x.owner }));
+    await until("the push attempt", async () => (await r.x.q("select 1 from core.attempts where task_id = $1 and state <> 'running'", [task])).length > n || undefined, 30_000);
+  };
+  return { agent: a, task, got, push };
+}
+const code = (r: ToolResult | undefined) => (r?.kind === "refused" ? r.code : r?.kind);
 
 test("a library change lands the local library module's files in one commit, on the instance's main", async () => {
   const r = await setup();
@@ -647,7 +672,7 @@ test("a module proposal writes only its module path at its base", async () => {
   await git(clone, "commit", "-q", "--allow-empty", "-m", "later");
   await git(clone, "push", "-q", "origin", "HEAD:main");
   expect(await main()).not.toBe(landed);
-  const exec = codePush({ store: r.x.core.store, git: gitCache(r.dir, r.codeHost), codeHost: r.codeHost, launcher: launcherClient({ url: r.launcherUrl, key: () => "k" }), facts: openPrFacts(r.codeHost), scope: { ...r.scope, ...r.publish } }).executor;
+  const exec = codePush({ store: r.x.core.store, git: gitCache(r.dir, r.codeHost), codeHost: r.codeHost, facts: openPrFacts(r.codeHost), scope: { ...r.scope, ...r.publish } }).executor;
   expect(await exec.status?.({ ws: r.x.ws, connection: "code", effectKey: row.effect_key })).toMatchObject({ state: "delivered" });
   // A write stored by an older kernel, before it bound the pin change, still decodes: its landed commit still proves delivered.
   // The digest is over the stored args, so an old-shaped row carries its own (recomputed here as that kernel stored it).

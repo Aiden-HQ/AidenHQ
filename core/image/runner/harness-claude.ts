@@ -10,21 +10,16 @@ const TOOLS = ["Task", "Bash", "Read", "Edit", "Write", "NotebookEdit", "Glob", 
 const WEB = ["WebSearch", "WebFetch"];
 // An agent run's tool calls may wait minutes on AI review (legacy's longest per-server tool timeout, as Codex's agent runs get).
 const AGENT_TOOL_TIMEOUT_MS = 600_000;
-// `user` is the config folder (CLAUDE_CONFIG_DIR, the agent's state), where its skills are installed and the only place Claude Code
-// lists them from. The repo's own .claude/settings.json (untrusted) stays unread; nothing in the folder sets permissions or tools.
 const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 
 // The prompt goes on stdin as a stream-json user line (the protocol that also takes steering messages mid-turn). The MCP config
-// names the token by its env var, so no token is written to disk. A code session reads the `user` setting source (its config
-// folder, where its skills are installed) unless it is on the plan, whose shared login folder no session may set for another;
-// an agent's run reads none: its frozen handbook (AGENTS.md in its home) is the system prompt, its web tools come only with the
-// web, and `--replay-user-messages` (a code session's steering acknowledgement) is not asked for. On the plan the run is held to
-// its budget (Claude Code counts it from this process, though its reported total includes a resumed conversation's) and the
+// names the token by its env var, so no token is written to disk. No setting source is read (the repo's own .claude/settings.json
+// is untrusted): the frozen handbook (AGENTS.md in its home) is the system prompt, and its web tools come only with the web. On the
+// plan the run is held to its budget (Claude Code counts it from this process, though its reported total includes a resumed conversation's) and the
 // session's skills come as a plugin of only its skills folder.
 export function claudeArgv(spec: SessionSpec, o: { home: string; mcpConfig: string; resume: string | null; plugin?: string | undefined }): string[] {
-  const agent = spec.mode === "agent";
-  return ["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", ...(agent ? ["--system-prompt-file", join(o.home, "AGENTS.md")] : ["--replay-user-messages"]), "--verbose",
-    "--mcp-config", o.mcpConfig, "--strict-mcp-config", "--setting-sources", agent || spec.plan ? "" : "user", "--tools", [...TOOLS, ...(agent && spec.web ? WEB : [])].join(","), "--permission-mode", "bypassPermissions",
+  return ["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--system-prompt-file", join(o.home, "AGENTS.md"), "--verbose",
+    "--mcp-config", o.mcpConfig, "--strict-mcp-config", "--setting-sources", "", "--tools", [...TOOLS, ...(spec.web ? WEB : [])].join(","), "--permission-mode", "bypassPermissions",
     "--model", spec.model, ...(EFFORTS.includes(spec.effort) ? ["--effort", spec.effort] : []), ...(o.resume ? ["--resume", o.resume] : []),
     ...(spec.plan ? ["--max-budget-usd", String(spec.plan.budgetUsd)] : []), ...(o.plugin ? ["--plugin-dir", o.plugin] : [])];
 }
@@ -36,17 +31,17 @@ export function claudeArgv(spec: SessionSpec, o: { home: string; mcpConfig: stri
 // replaces the file and rotates the refresh token), and no vendor variable is set, so the unmodified CLI calls Anthropic on
 // the login itself. AidenHQ never reads, relays or refreshes it.
 const VENDOR_ENV = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "ANTHROPIC_MODEL", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY", "OPENROUTER_API_KEY"];
-export const claudeEnv = (base: NodeJS.ProcessEnv, spec: Pick<SessionSpec, "kernelUrl" | "plan" | "mode">, stateDir: string, token: string): NodeJS.ProcessEnv => {
+export const claudeEnv = (base: NodeJS.ProcessEnv, spec: Pick<SessionSpec, "kernelUrl" | "plan">, stateDir: string, token: string): NodeJS.ProcessEnv => {
   const env: NodeJS.ProcessEnv = {
     ...base, AIDENHQ_SANDBOX_TOKEN: token, IS_SANDBOX: "1",
     DISABLE_AUTOUPDATER: "1", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1", CLAUDE_CODE_MAX_RETRIES: "20", CLAUDE_CODE_DISABLE_FILE_MENTIONS: "1",
-    ...(spec.mode === "agent" ? { MCP_TOOL_TIMEOUT: String(AGENT_TOOL_TIMEOUT_MS) } : {}),
+    MCP_TOOL_TIMEOUT: String(AGENT_TOOL_TIMEOUT_MS),
   };
   if (!spec.plan) return { ...env, CLAUDE_CONFIG_DIR: stateDir, ANTHROPIC_BASE_URL: `${spec.kernelUrl}/api`, ANTHROPIC_AUTH_TOKEN: token };
   for (const k of VENDOR_ENV) delete env[k];
   // An agent run's shell tools (`ui-review`, self-review) reach the box gateway with the box token under OpenRouter's name, as
   // the launcher sets it; Claude Code itself never reads that variable.
-  if (spec.mode === "agent") env.OPENROUTER_API_KEY = token;
+  env.OPENROUTER_API_KEY = token;
   return { ...env, CLAUDE_CONFIG_DIR: base.AIDENHQ_CLAUDE_LOGIN || PLAN_LOGIN };
 };
 
@@ -103,13 +98,13 @@ export const claude: Harness = {
    * sign-in), with when the limit resets; the kernel pauses the run on it. No retry starts another process (it would get its budget again).
    */
   async run(spec: SessionSpec, o: HarnessOpts): Promise<HarnessResult> {
-    // The `user` source also reads settings.json (hooks, env, permissions). The folder is writable by the session and checkpointed, so
+    // The `user` source also reads settings.json (hooks, env, permissions). The folder is writable by the session and kept on its volume, so
     // a file left there never carries into a turn: the settings of a turn are the flags and env above, and the folder holds skills.
     rmSync(join(o.stateDir, "settings.json"), { force: true });
     const mcp = join(o.stateDir, "mcp.json");
     writeFileSync(mcp, JSON.stringify({ mcpServers: { aidenhq: { type: "http", url: `${spec.kernelUrl}/mcp`, headers: { Authorization: "Bearer ${AIDENHQ_SANDBOX_TOKEN}" } } } }), { mode: 0o600 });
     // On the plan the config folder is the login's, so the session's own skills come as a plugin of only that folder (legacy).
-    // Made fresh each run: never a folder a restored checkpoint or an earlier run left.
+    // Made fresh each run: never a folder an earlier run left.
     let plugin: string | undefined;
     if (spec.plan && existsSync(join(o.stateDir, "skills"))) {
       plugin = join(o.stateDir, "plugin");

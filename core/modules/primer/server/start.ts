@@ -4,13 +4,14 @@
 //   Primer makes) is the one compile gives the service: the module door or the share host (AIDENHQ_APP_URL).
 // - The connector (primer-mcp): the agent user "AidenHQ agents", acting via the owner, with the token primer_pat_<generated
 //   primer_connector_token>. After Primer's migrations this seeds, idempotently on every start, the owner as the gate names
-//   them (proxy:<the gate's subOf(owner_email)>, the row Primer's proxy sign-in upserts), that agent user (an existing one is
+//   them (proxy:<subOf(owner_email)>, person-id.ts, the row Primer's proxy sign-in upserts), that agent user (an existing one is
 //   kept, so its documents stay its own) and the token's row (hashed as Primer's auth/tokens.ts does, no scope limit).
 // Then the server.
 import { spawn, spawnSync } from "node:child_process";
 import { createHash, createPublicKey, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
+import { subOf } from "./person-id.ts";
 
 const need = (name: string) => process.env[name] || (() => { throw new Error(`${name} is not set: ${name === "AIDENHQ_APP_URL" ? "Primer has no address on this install (with settings.edge, set primer_host)" : "see core/modules/primer/manifest.yaml"}`); })();
 const keys = JSON.parse(readFileSync("/run/secrets/AIDENHQ_IDENTITY_KEYS", "utf8")).keys.filter((k: { iss: string }) => k.iss === "aidenhq-gate");
@@ -31,7 +32,7 @@ if (spawnSync("node", ["dist/db/migrate.js"], { env, stdio: "inherit" }).status 
 
 const AGENT = "AidenHQ agents";
 const email = need("OWNER_EMAIL").trim().toLowerCase();
-const owner = `proxy:u_${createHash("sha256").update(`aidenhq-user:${email}`).digest("base64url").slice(0, 22)}`; // the gate's subOf
+const owner = `proxy:${subOf(email)}`;
 const connectorKey = readFileSync(need("PRIMER_CONNECTOR_TOKEN_FILE"), "utf8").trim();
 if (!/^[0-9a-f]{64}$/.test(connectorKey)) throw new Error("primer_connector_token is not a generated token");
 const postgres = createRequire("/app/api/package.json")("postgres");
