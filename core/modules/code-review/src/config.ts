@@ -35,7 +35,7 @@ export type Entry = {
   hash: string;
 };
 /** `fleet`: the fleet's GitHub org (lower case, or ""): a repo in it is reviewed with the default entry unless the setting lists it (legacy). */
-export type Config = { repos: Entry[]; errors: string[]; fleet: string; named: string[] };
+export type Config = { repos: Entry[]; errors: string[]; fleet: string; named: string[]; notices: string[] };
 
 /** Whether the module reviews a head by itself: a draft only when the entry reviews drafts, a fork only when it reviews forks automatically. */
 export const reviewsItself = (entry: Entry, p: { draft: boolean; fork: boolean }): boolean => !(p.draft && !entry.drafts) && !(p.fork && entry.forks === "manual");
@@ -110,8 +110,12 @@ export const sameCombo = (a: Pick<Combo, "engine" | "model" | "effort">, b: Pick
 
 const MAX_COMBOS = 4;
 
-export function combo(raw: unknown): Combo | { error: string } {
-  if (!isMap(raw)) return { error: "a combo is { engine, model, effort }" };
+/** The engine's old name, renamed `codex` (2026-12-12). A file we can't edit may still name it: it reads as `codex`, with a notice from readConfig. */
+const RENAMED_ENGINE = "codex-native";
+
+export function combo(given: unknown): Combo | { error: string } {
+  if (!isMap(given)) return { error: "a combo is { engine, model, effort }" };
+  const raw = given.engine === RENAMED_ENGINE ? { ...given, engine: "codex" } : given;
   const extra = Object.keys(raw).filter((k) => !["engine", "model", "effort", "mandatory"].includes(k));
   if (extra.length) return { error: `unknown field ${extra.join(", ")} (a combo is engine, model, effort and optionally mandatory)` };
   if (!isEngine(raw.engine)) return { error: `engine is one of ${ENGINE_NAMES.join(", ")}` };
@@ -198,7 +202,7 @@ export function readConfig(raw: unknown, fleet = ""): Config {
   const errors: string[] = [];
   const repos: Entry[] = [];
   const doc = raw === undefined || raw === null || raw === "" ? {} : raw;
-  if (!isMap(doc)) return { repos, errors: ["settings.code_review is a map"], fleet: fleet.toLowerCase(), named: [] };
+  if (!isMap(doc)) return { repos, errors: ["settings.code_review is a map"], fleet: fleet.toLowerCase(), named: [], notices: [] };
   if (doc.repos !== undefined && !Array.isArray(doc.repos)) errors.push("settings.code_review.repos is a list of { repo: owner/name, … }");
   const given = Array.isArray(doc.repos) ? doc.repos : [];
   // A repo listed twice is refused whole: which entry counts would be a guess.
@@ -210,5 +214,6 @@ export function readConfig(raw: unknown, fleet = ""): Config {
     else if (twice.has(v.repo)) errors.push(`repos[${i}]: ${v.repo} is listed more than once`);
     else repos.push(v);
   }
-  return { repos, errors, fleet: fleet.toLowerCase(), named: names.filter(Boolean) };
+  const notices = JSON.stringify(doc).includes(`"engine":"${RENAMED_ENGINE}"`) ? [`The reviewer engine "${RENAMED_ENGINE}" is now called "codex"; the setting is read that way. Save the setting to use the new name.`] : [];
+  return { repos, errors, fleet: fleet.toLowerCase(), named: names.filter(Boolean), notices };
 }
