@@ -38,7 +38,7 @@ test("a client-bound grant reads as signed out once the owner pastes another app
 });
 
 test("fresh connect and reconnect", async () => {
-  const s = await setup();
+  const s = await setup({ kernelCredentials: true });
   expect(await s.status("sgn-dyn")).toEqual({ status: "needs_connect", problem: null });
   const first = await s.authorize("sgn-dyn");
   // Opened on the loopback address: the vendor returns to the board's loopback callback, which the tunnel lands on.
@@ -160,20 +160,29 @@ test("a sign-in whose destination moves while it refreshes is not restored as co
   expect(await s.status("sgn-use")).toEqual({ status: "needs_connect", problem: null });
 });
 
-test("a connection that worked once and reads problem is rechecked and comes back connected", async () => {
-  const s = await setup();
+test("a connection that worked once and reads problem is rechecked, and its server answering brings it back", async () => {
+  const s = await setup({ kernelCredentials: true });
   await s.connect("sgn-dyn");
   await s.w.q("update core.connections set status = 'problem', problem = 'its health probe failed' where workspace_id = $1 and name = 'sgn-dyn'", [s.w.ws]);
+  // No probe declared: the MCP server's tool list is the proof, never the saved sign-in alone.
+  const listed = s.v.stats.mcp.filter((m) => m.method === "tools/list").length;
   expect(await s.w.host.signin.recheckProblems()).toEqual(["sgn-dyn"]);
   expect(await s.status("sgn-dyn")).toEqual({ status: "connected", problem: null });
+  expect(s.v.stats.mcp.filter((m) => m.method === "tools/list").length).toBe(listed + 1);
   // A row the same pass already checked is skipped.
   await s.w.q("update core.connections set status = 'problem', problem = 'its health probe failed' where workspace_id = $1 and name = 'sgn-dyn'", [s.w.ws]);
   expect(await s.w.host.signin.recheckProblems({ skip: new Set(["sgn-dyn"]) })).toEqual([]);
   expect(await s.status("sgn-dyn")).toEqual({ status: "problem", problem: "its health probe failed" });
+  // A server that does not answer its list leaves the problem, and the next recheck waits a minute.
+  s.v.cfg.mcp = () => ({ status: 503 });
+  const now = Date.now();
+  expect(await s.w.host.signin.recheckProblems({ now })).toEqual(["sgn-dyn"]);
+  expect(await s.status("sgn-dyn")).toMatchObject({ status: "problem" });
+  expect(await s.w.host.signin.recheckProblems({ now: now + 30_000 })).toEqual([]);
 });
 
 test("rechecking a lender's problem leaves a borrower's own problem to its own check", async () => {
-  const s = await setup();
+  const s = await setup({ kernelCredentials: true });
   await s.connect("sgn-lend");
   await s.w.q("update core.connections set status = 'problem', problem = 'its own endpoint failed', last_ok_at = now() where workspace_id = $1 and name = any($2)", [s.w.ws, ["sgn-lend", "sgn-use"]]);
   // The borrower is skipped (it borrows the sign-in, so only its own check can prove it), and the lender coming back

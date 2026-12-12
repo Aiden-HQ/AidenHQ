@@ -53,7 +53,10 @@ export function declsOf(modules: Iterable<{ name: string; manifest: Manifest }>,
       // Ticked to start: the module's recommended groups, and a group named for a loaded module that requires this one (github's `ci` while the ci module runs its runners).
       const wanted = (id: string) => oauth?.scopes.recommended?.includes(id) === true || mods.some((x) => x.name === id && x.manifest.requires?.includes(m.name) === true);
       const groups = Object.entries(optional).map(([id, scopes]) => ({ id, label: oauth?.scopes.labels?.[id] ?? id, scopes, on: wanted(id) }));
-      return { ...base, why: s.missing, signin: { id: s.id, label: s.label, callbackPath: s.callback_path ?? `/${s.id}/callback`, mode, ...(s.phone ? { phone: true } : {}), ...(groups.length ? { groups } : {}), route } };
+      // The setup flow that pastes the sign-in app's client id or secret: where a refused app is fixed.
+      const client = [oauth?.client?.id_secret, oauth?.client?.secret_secret].filter((x): x is string => x !== undefined);
+      const app = client.length ? flowsNow(m.name, m.manifest, setting).find((f) => f.steps.some((x) => x.kind === "paste" && x.secret !== undefined && client.includes(x.secret))) : undefined;
+      return { ...base, why: s.missing, ...(app ? { appSetup: app.id } : {}), signin: { id: s.id, label: s.label, callbackPath: s.callback_path ?? `/${s.id}/callback`, mode, ...(s.phone ? { phone: true } : {}), ...(groups.length ? { groups } : {}), route } };
     }),
   );
 }

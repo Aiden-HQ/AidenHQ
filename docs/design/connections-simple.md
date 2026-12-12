@@ -43,8 +43,17 @@ bot is never shared (a bot token is the app's one install in a workspace), so ad
    reviewed push, PR and merge records, as the owner and labelled as AidenHQ (trailer and footer).
 7. **An outage is not a sign-out.** A token refresh that has run out and that the vendor can't answer (502, 503, 504 or a
    timeout) is retried three times within one ~18 s budget, then reads "<vendor> is unavailable"; a token not yet run out is
-   refreshed with one attempt, then keeps serving, so a caller's deadline isn't spent. A 429 and a 4xx refusal are not
-   retried, and an outage never marks the sign-in expired.
+   refreshed with one attempt, then keeps serving, so a caller's deadline isn't spent. A refresh is refused (the owner
+   reconnects) only on `invalid_grant`, `invalid_client` or `unauthorized_client`; the last two mark the sign-in app refused,
+   whose tile asks to fix the app's settings. Any other answer (another 4xx, a 429, an answer that can't be read) is the vendor
+   being unavailable, and a new refresh token in an unreadable answer is still kept.
+8. **Health comes from real use.** Every vendor exchange (an agent's read, a write's send, a module's credentialed
+   `http.fetch`, a probe) tells the connection's health in `outbound.ts`'s terms: any answer is healthy, a 5xx, 429, 408 or no
+   answer within the connection's own time is unavailable, and a caller's end is no evidence. A 401 renews the exact credential
+   sent, once, under its account lock: a read goes again with the replacement, a write never does. An unavailable vendor reads
+   "Not answering, retrying" (no Reconnect); the minute pass rechecks it four at a time, 30 s each, backing off 1 to 30 minutes.
+   After 24 hours it reads "Not answering" under Needs you, and the owner hears once a day. A saved token or a refresh is
+   never proof it is back: a probe, an MCP tool list, an adapter's pairing or a real call is.
 
 A fresh install shows each vendor with its honest path: "Sign in" where possible, else "Create a small app" with the
 manifest link, with the organisation pre-selected from the email domain when listed. Nothing is required to reach Aiden.

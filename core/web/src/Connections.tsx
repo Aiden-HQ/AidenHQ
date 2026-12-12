@@ -23,12 +23,17 @@ import "./connections.css";
 
 const message = (e: unknown) => (e instanceof HttpStatusError ? e.body.why : errText(e));
 
-/** The tile's one action: the kernel's own (Connect, Reconnect, Change access, Set up); none leaves the tile without a footer. */
+/** The tile's one action: the kernel's own (Connect, Reconnect, Change access, Set up); none leaves the tile without a footer.
+ *  A second way out the kernel names (Reconnect beside "Fix app settings") follows it, never as the primary. */
 export function actionOf(t: ConnectionTile, primary?: boolean) {
+  const one = (a: NonNullable<ConnectionTile["view"]["action"]>, main: boolean) => {
+    if (a.kind === "setup" || a.kind === "link") return <a className={`btn sm${main ? " primary" : ""}`} href={a.href ?? `#/connections/setup/${t.module}`}>{a.label}</a>;
+    return canSignIn(t) ? <ConnectButton c={{ id: t.name, label: t.title, module: t.module, signin: t.signin }} word={a.label} size="sm" variant={main ? "primary" : undefined} /> : undefined;
+  };
   const a = t.view.action;
   if (!a) return undefined;
-  if (a.kind === "setup" || a.kind === "link") return <a className={`btn sm${primary ? " primary" : ""}`} href={a.href ?? `#/connections/setup/${t.module}`}>{a.label}</a>;
-  return canSignIn(t) ? <ConnectButton c={{ id: t.name, label: t.title, module: t.module, signin: t.signin }} word={a.label} size="sm" variant={primary ? "primary" : undefined} /> : undefined;
+  const second = t.view.secondary && one(t.view.secondary, false);
+  return second ? <span className="conn-fail-acts">{one(a, primary === true)}{second}</span> : one(a, primary === true);
 }
 
 /** A tile's facts: who uses it, what needs fixing in its sign-in lines, and a problem's detail. */
@@ -115,7 +120,7 @@ export function ConnectionsView({ add }: { add?: boolean }) {
   const check = (t: ConnectionTile, primary?: boolean) => <Button size="sm" variant={primary ? "primary" : undefined} onClick={(e) => (e.stopPropagation(), void connectionsApi.test(t.name).finally(() => void q.reload()))}>Check again</Button>;
   // An added connection that is signed in but lists no tools yet: its tools are the next step.
   const addTools = (t: ConnectionTile) => (added.has(t.name) && t.view.state === "connected" && d?.added.find((x) => x.name === t.name)?.def.tools.length === 0 ? <Button size="sm" onClick={(e) => (e.stopPropagation(), setOpen(t.name))}>Add its tools</Button> : undefined);
-  const tileAction = (t: ConnectionTile, primary?: boolean) => (t.view.state === "connected" ? addTools(t) : actionOf(t, primary) ?? (t.view.state === "problem" ? check(t, primary) : undefined));
+  const tileAction = (t: ConnectionTile, primary?: boolean) => (t.view.state === "connected" ? addTools(t) : actionOf(t, primary) ?? (t.view.state === "problem" || t.view.state === "retrying" ? check(t, primary && t.view.state === "problem") : undefined));
   const tileOf = (t: ConnectionTile, primary?: boolean) => {
     // A need a connected connection raised (the GitHub App, a repository outside the list) shows on the tile itself; its hint is
     // the tile's action. One that stopped working keeps its own explanation and action: a line left from when it worked must not
@@ -240,13 +245,13 @@ function Detail({ t, failure, addedTile, onClose, reload }: { t: ConnectionTile;
     connectionsApi.flows(t.module).then((r) => live && setWays(r.flows.map((f) => ({ id: f.id, label: f.label }))), () => {});
     return () => void (live = false);
   }, [t.module]);
-  const connectedAny = t.view.state === "connected" || t.view.state === "needs_reconnect" || t.view.state === "problem";
+  const connectedAny = t.view.state === "connected" || t.view.state === "retrying" || t.view.state === "needs_reconnect" || t.view.state === "problem";
   return (
     <Dialog open onClose={onClose} title={t.title} wide actions={<Button onClick={onClose}>Close</Button>}>
       <div className="conn-detail">
         {failure}
-        <p className="conn-state"><StatusDot tone={tonesFor(t.view.state)}>{t.view.label}</StatusDot> {t.view.state === "problem" ? "Not working right now." : (t.view.why ?? "")}</p>
-        {t.view.state === "problem" && t.view.why && <Disclosure summary="Details"><p className="conn-why">{t.view.why}</p></Disclosure>}
+        <p className="conn-state"><StatusDot tone={tonesFor(t.view.state)}>{t.view.label}</StatusDot> {t.view.state === "problem" ? "Not working right now." : t.view.state === "retrying" ? "AidenHQ retries it by itself; no need to reconnect." : (t.view.why ?? "")}</p>
+        {(t.view.state === "problem" || t.view.state === "retrying") && t.view.why && <Disclosure summary="Details"><p className="conn-why">{t.view.why}</p></Disclosure>}
         {error && <Banner tone="danger">{error}</Banner>}
         {result && <p className="setup-ok-line" role="status">{result}</p>}
         <div className="conn-actions">
