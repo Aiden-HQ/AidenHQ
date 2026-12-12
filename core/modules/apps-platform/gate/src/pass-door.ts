@@ -227,10 +227,15 @@ export function createPassDoor(d: PassDoorDeps): Server & { recheck(): Promise<v
         r.on("error", () => done({ interrupted: true }));
         r.on("close", () => (r.complete ? undefined : done({ interrupted: true })));
       });
-      // No connection made: nothing was sent (a stopped generation's address), so it is refused, not of unknown outcome.
+      // No connection made (a connect-phase error): nothing was sent (a stopped generation's address), so it is refused, not of
+      // unknown outcome.
       let connected = false;
       up.on("socket", (sock) => (sock.connecting ? sock.once("connect", () => (connected = true)) : (connected = true)));
-      up.on("error", (e) => finish(connected ? { failed: hide(`the app didn't answer: ${e.message}`) } : { refused: `the app's address took no connection: ${e.message}` }));
+      up.on("error", (e) => {
+        const code = "code" in e ? String(e.code) : "";
+        const unsent = !connected || ["ECONNREFUSED", "EHOSTUNREACH", "ENETUNREACH", "ENOTFOUND", "EAI_AGAIN"].includes(code);
+        finish(unsent ? { refused: `the app's address took no connection: ${e.message}` } : { failed: hide(`the app didn't answer: ${e.message}`) });
+      });
       up.end(q.request.body);
     });
     if ("refused" in answer) return json(409, { error: "not_sent", message: answer.refused });
