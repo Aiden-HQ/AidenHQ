@@ -323,7 +323,7 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
   if (d.kind === "fix") {
     // A marker is unique per filing of the same fix set at this head, whatever the retry count the decision read (the wanted kinds move).
     const same = markerOf(e.repo, n, at, d.fixes, 0);
-    const filed = Number((await q("select count(*)::int as n from fixes where marker = $1 or marker like $2", [same, `${same}:r%`])).rows[0]?.n ?? 0);
+    const filed = Number((await q("select count(*)::int as n from fixes where marker = $1 or starts_with(marker, $2)", [same, `${same}:r%`])).rows[0]?.n ?? 0);
     const task = fixTask(e, n, at, d.fixes, Math.max(d.retry, filed), s, f, d.fixes.includes("conflicts") ? leftover : undefined, r.intent_broken);
     // A conflict fix carries the PR's own change as it stands now (what its merge must keep); a fix of a merge that undid it carries
     // the change from before that merge.
