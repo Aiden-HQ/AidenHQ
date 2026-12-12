@@ -5,9 +5,42 @@ import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "nod
 const dir = new URL("../src/styles/", import.meta.url);
 export const readPresets = () => JSON.parse(readFileSync(new URL("presets.json", dir), "utf8"));
 
-const decls = (vars, pad) => Object.entries(vars).map(([k, v]) => `${pad}--${k}: ${v};\n`).join("");
+/** Top-level `sep`-separated parts of `s` (parentheses nest). */
+const split = (s, sep) => {
+  const out = [];
+  let depth = 0, cur = "";
+  for (const ch of s) {
+    if (ch === "(") depth++;
+    if (ch === ")") depth--;
+    if (ch === sep && depth === 0) { out.push(cur); cur = ""; } else cur += ch;
+  }
+  return [...out, cur].map((x) => x.trim()).filter(Boolean);
+};
+const isColor = (t) => /^(#[0-9a-f]{3,8}|(rgb|hsl|oklch)a?\()/i.test(t);
 
-/** One preset's stylesheet: the light block, the pointer rule, and the dark block for the system and for data-theme. */
+/** One value for both modes: the value itself when they match, else each colour in it as `light-dark(light, dark)` (a shadow keeps its geometry). */
+export function lightDark(light, dark) {
+  if (light === dark) return light;
+  const layers = (v) => split(v, ",").map((l) => split(l, " "));
+  const [a, b] = [layers(light), layers(dark)];
+  if (a.length !== b.length) throw new Error(`"${light}" and "${dark}" differ in more than colour`);
+  return a.map((layer, i) => layer.map((t, j) => {
+    const u = b[i][j];
+    if (t === u) return t;
+    if (layer.length !== b[i].length || !isColor(t) || !isColor(u)) throw new Error(`"${light}" and "${dark}" differ in more than colour`);
+    return `light-dark(${t}, ${u})`;
+  }).join(" ")).join(", ");
+}
+
+/** A preset's custom properties as written once: `dark` keys are the dark value of a key `light` also sets (a key only in `light` is the same in both modes). */
+export function presetVars(name, p) {
+  for (const k of Object.keys(p.dark)) if (!(k in p.light)) throw new Error(`preset ${name}: --${k} is in dark but not in light`);
+  return Object.entries(p.light).map(([k, v]) => [k, lightDark(v, p.dark[k] ?? v)]);
+}
+
+const decls = (vars, pad) => vars.map(([k, v]) => `${pad}--${k}: ${v};\n`).join("");
+
+/** One preset's stylesheet: its differences from tokens.css, each colour written once as light-dark(). */
 export function presetCss(name, p) {
   const root = `:root[data-palette="${name}"]`;
   return `/* AidenHQ design system preset "${name}". ${p.about}
@@ -15,16 +48,8 @@ export function presetCss(name, p) {
    Generated from src/styles/presets.json (scripts/presets.mjs): change the data, or copy the output into the app's theme.css. */
 
 ${root} {
-${decls(p.light, "  ")}}
-${p.coarse ? `\n@media (pointer: coarse) {\n  ${root} { --spacing: ${p.coarse}; }\n}\n` : ""}${p.light["font-heading"] ? `\n${root} :is(h1, h2, h3) { font-family: var(--font-heading); }\n` : ""}${p.light["accent-2"] ? `\n${root} { --accent-grad: linear-gradient(135deg, var(--accent-2) 0%, var(--accent) 100%); }\n` : ""}
-@media (prefers-color-scheme: dark) {
-  ${root}:not([data-theme="light"]) {
-${decls(p.dark, "    ")}  }
-}
-
-${root}[data-theme="dark"] {
-${decls(p.dark, "  ")}}
-`;
+${decls(presetVars(name, p), "  ")}}
+${p.coarse ? `\n@media (pointer: coarse) {\n  ${root} {\n${decls(Object.entries(p.coarse), "    ")}  }\n}\n` : ""}${p.light["font-heading"] ? `\n${root} :is(h1, h2, h3) { font-family: var(--font-heading); }\n` : ""}${p.light["accent-2"] ? `\n${root} { --accent-grad: linear-gradient(135deg, var(--accent-2) 0%, var(--accent) 100%); }\n` : ""}`;
 }
 
 export function writePresets() {
