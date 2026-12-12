@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { AttemptId, TaskId, type Actor, type AgentId } from "../../src/kinds/index.ts";
-import { block, checkUnarmed, close, createTask, drainUnarmed, episodeKey, moduleSelects, remind, retry, Selector, stop, sweepUnarmed, unarmedSql, UNARMED_EVENT, waitOn, type AttemptCtx, type WorkDeps } from "../../src/work/index.ts";
+import { block, checkUnarmed, close, comment, createTask, drainUnarmed, episodeKey, moduleSelects, remind, retry, Selector, stop, sweepUnarmed, unarmedSql, UNARMED_EVENT, waitOn, type AttemptCtx, type WorkDeps } from "../../src/work/index.ts";
 import { PolicyRefused } from "../../src/policy/index.ts";
 import { world, type World } from "../fixture.ts";
 import { until } from "../until.ts";
@@ -279,3 +279,20 @@ test("a task waiting on the owner, a typed wait or an open owner task is armed: 
   expect(await w.events(UNARMED_EVENT)).toHaveLength(0);
   expect(await w.q("select status from core.tasks where id = $1", [t1])).toEqual([{ status: "waiting_owner" }]);
 });
+
+test("a parked failure's report carries no more authority than the task was filed with, though the run that failed held the owner's", async () => {
+  w = await world({ attempts: 1 });
+  const f = await family();
+  let runs = 0;
+  w.bodies.set(f.child, async () => (runs++ === 0 ? {} : { unfinished: { why: "stuck", cause: "failed" as const } }));
+  const kid = await w.tx((x) => createTask(x, { title: "kid", assignee: { agent: f.child }, parent: f.ptask, by: as(f.parent), authority: "external" }));
+  await w.settled(kid);
+  await until("the first episode is told", async () => (await heard(f.parent, f.ptask)).length === 1);
+  // The owner's word starts a run that holds the owner's authority alone; the task was still filed from outside.
+  await w.tx((x) => comment(x, kid, { body: "go on", by: w.owner }));
+  await w.settled(kid, 2);
+  await until("the failure is told", async () => (await heard(f.parent, f.ptask)).length === 2);
+  expect((await w.q("select authority from core.attempts where task_id = $1 order by started_at", [kid])).map((r) => r.authority)).toEqual(["external", "owner"]);
+  const told = await w.q("select authority from core.inputs where agent_id = $1 and task_id = $2 and body->>'kind' in ('child.unarmed', 'child.failed') order by revision", [f.parent, f.ptask]);
+  expect(told.map((r) => r.authority)).toEqual(["external", "external"]);
+}, 30_000);

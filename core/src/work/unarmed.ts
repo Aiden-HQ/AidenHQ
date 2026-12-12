@@ -78,8 +78,8 @@ export async function reportEpisode(w: W, e: Episode): Promise<boolean> {
   const told = TOLD[e.kind === "idle" ? "idle" : "parked"];
   const why = e.kind === "idle" ? IDLE_WHY : (e.reason ?? "");
   const earlier = await saidOn(w, e.task);
-  // No more than the run that ended held, whatever the filing and earlier words carried.
-  const authority = lowest([...(e.ran ? [e.ran] : await filedAndRan(w, e)), ...earlier.map((x) => x.authority)]);
+  // No more than the task was filed with or the run that ended held, whatever the earlier words carried.
+  const authority = lowest([...(await filedAndRan(w, e)), ...earlier.map((x) => x.authority)]);
   const to = await tellRequester(w, e.task, told.purpose, {
     key: episodeKey(e.item),
     item: e.item,
@@ -93,9 +93,10 @@ export async function reportEpisode(w: W, e: Episode): Promise<boolean> {
   return false;
 }
 
-/** The task's filing authority and its newest attempt's. */
+/** The task's filing authority and the ending run's (`ran`, else its newest attempt's). */
 const filedAndRan = async (w: W, e: Episode): Promise<Authority[]> => {
   const created = z.object({ created_authority: Authority }).parse((await w.tx.query("select created_authority from core.tasks where workspace_id = $1 and id = $2", [w.ws, e.task])).rows[0]);
+  if (e.ran) return [created.created_authority, e.ran];
   const ran = (await w.tx.query("select authority from core.attempts where workspace_id = $1 and task_id = $2 and agent_id = $3 order by started_at desc limit 1", [w.ws, e.task, e.agent])).rows[0];
   return [created.created_authority, ...(ran ? [Authority.parse(ran.authority)] : [])];
 };

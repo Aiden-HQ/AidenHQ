@@ -256,6 +256,7 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
         if (chat && end.exit === "done" && PROMISE.test(end.final) && state.created === 0 && turn <= CONTINUE_TRIES) {
           const verdict = await sideCall(env, `judge:${turn}`, "checker", d.prompts.deferred.text, `The reply:\n${fence(end.final, "reply")}`);
           if ("text" in verdict && deferred(verdict.text)) {
+            carried = carryOf(state, steps);
             continueWith(CONTINUE);
             continue;
           }
@@ -266,6 +267,7 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
         const given = a.inputs.length > 0 && a.inputs.every((n) => InputKind.safeParse(n.body).data?.kind === "assigned");
         if (!chat && !held.length && given && madeNoCall({ ...end, steps }, state)) {
           if (nudged++ < NO_CALL_RETRIES) {
+            carried = carryOf(state, steps);
             continueWith(NO_WORK_CONTINUE);
             continue;
           }
