@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { Actor, AgentId, refuse, TaskId, type Refusal, type WorkspaceId } from "../kinds/index.ts";
+import { Actor, AgentId, TaskId, type Refusal, type WorkspaceId } from "../kinds/index.ts";
 import { alertOnly, checkOwnerCall, fleetWork, notOwners, type OwnerCall } from "./owner-call.ts";
 import type { Tx } from "../store/index.ts";
 
