@@ -35,7 +35,7 @@ files, 5 to 600 changed lines).
 
 ## Grading
 
-`judge.ts` with `grader.md` on the checker model (`~openai/gpt-luna-latest`): three runs and a majority vote, per candidate,
+`judge.ts` with `grader.md` on the checker role (`~openai/gpt-terra-latest` at medium effort): three runs and a majority vote, per candidate,
 arm labels never shown. Output `{ accomplishes, regression, reason }`.
 
 **Pass:** the majority says `accomplishes && !regression`, **and** the session's `CodeStatus` is `done` — every declared
