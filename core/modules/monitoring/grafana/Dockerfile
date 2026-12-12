@@ -6,6 +6,9 @@ FROM grafana/grafana:13.4.0@sha256:0dcf4655bb133fe9f477dadc16c89b28d3da234b45982
 USER root
 ARG SECURITY_REFRESH=unset
 RUN apk upgrade --no-cache
+
+# Its bundled Tempo datasource plugin carries github.com/grafana/tempo <2.10.3, and monitoring provisions only Prometheus.
+RUN rm -rf /usr/share/grafana/data/plugins-bundled/tempo
 USER 472
 COPY provisioning /etc/grafana/provisioning
 COPY dashboards /var/lib/grafana-dashboards
