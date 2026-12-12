@@ -4,7 +4,7 @@
 # suites whose paths it touches, and core's flow tests Bun's import graph links to it (`bun test --changed`) plus select.ts's
 # rules for what is no import (a module's manifest and handbooks, migrations, the SDK workspace, lockfiles, CI itself: those run
 # every flow test). A push to main runs every suite and flow test (the release cut reads its `ci-required`). The slow,
-# environment-heavy tiers (areas.json `tiers`) start only when the `images` job finds a change under their own paths (the wake
+# environment-heavy tiers (areas.json `tiers`) start only when `plan` finds a change under their own paths (the wake
 # bench in the nightly only); all of them in the nightly (which posts `nightly-required`) and in a manual run. A diff that can't
 # be computed runs everything.
 # Nothing is ever re-run: a flaky test is removed (owner, 2026-11-20). Offline: no secrets are used. Every job runs on
@@ -43,20 +43,15 @@ env:
   PUSH_BEFORE: ${{ github.event.before }}
 
 jobs:
-  # The small suites (areas.json `suites`) a change touches, side by side, one per CPU (.github/ci/run-suites.sh): `core-web` (the
-  # Board web: typecheck, lint, tests and build, the longest) and `suites` (the rest: core's typecheck and SDK tests, the module
-  # gate, the adapters, the apps gate and starter, the WhatsApp bridge's go test, lint, CI's own tests). Runs PR code with no token
-  # or secret: `contents: read`, no `${{ secrets.* }}`, no `GITHUB_TOKEN` in a step.
+  # The small suites (areas.json `suites`) a change touches, side by side, one per CPU (.github/ci/run-suites.sh), on one runner:
+  # the Board web (typecheck, lint, tests and build, the longest), core's typecheck and SDK tests, the module gate, the adapters,
+  # the apps gate and starter, the WhatsApp bridge's go test, lint, CI's own tests. Runs PR code with no token or secret:
+  # `contents: read`, no `${{ secrets.* }}`, no `GITHUB_TOKEN` in a step.
   suites:
-    name: ${{ matrix.group == 'web' && 'core-web' || 'suites' }}
     runs-on: ubuntu-latest
     timeout-minutes: 8
     permissions:
       contents: read
-    strategy:
-      fail-fast: false
-      matrix:
-        group: [web, rest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -64,18 +59,16 @@ jobs:
           # A pull request's merge commit and its first parent (main now): the diff base, and the lint suite judges only the test lines this PR adds (scripts/lint/new-test-bans.ts).
           fetch-depth: 2
       - id: plan
-        env:
-          GROUP: ${{ matrix.group }}
         run: |
           BASE=$(bash .github/ci/base.sh); export BASE
-          entries=$(node .github/ci/select.ts suites "$GROUP")
+          entries=$(node .github/ci/select.ts suites)
           echo "entries=$entries" >> "$GITHUB_OUTPUT"
           jq -e 'length > 0' <<< "$entries" > /dev/null && echo "run=1" >> "$GITHUB_OUTPUT" || echo "Nothing to test here."
       - id: bun
         if: steps.plan.outputs.run
         uses: ./.github/actions/bun
         with:
-          cache: suites-${{ matrix.group }}
+          cache: suites
       # The Go build and module caches (the WhatsApp bridge's `go test` compiles a pure-Go SQLite: ~60 s cold), saved by pushes to main.
       - id: go
         if: contains(steps.plan.outputs.entries, '/whatsapp/adapter/wa')
@@ -121,8 +114,18 @@ jobs:
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
       legs: ${{ steps.plan.outputs.legs }}
+      # The images this change could alter, for image-scan: each Dockerfile it changes, or whose directory gets a changed
+      # dependency manifest or lockfile (every one is listed, whatever its FROM: a FROM that can't be resolved fails the scan,
+      # never skips it). And which tier jobs start (areas.json `tiers`, select.ts tier), so a tier with nothing to do takes no
+      # runner: the sandbox, the release image and the chart for a change under their paths; the wake bench in the nightly only.
+      dockerfiles: ${{ steps.find.outputs.dockerfiles }}
+      sandbox: ${{ steps.tiers.outputs.sandbox }}
+      image: ${{ steps.tiers.outputs.image }}
+      helm: ${{ steps.tiers.outputs.helm }}
+      core-tiers: ${{ steps.tiers.outputs.core-tiers }}
     env:
       DATABASE_URL: postgres://postgres:postgres@127.0.0.1:54318/postgres
+      HEAD_SHA: ${{ github.sha }}
     steps:
       # The checkout, in shell: actions/checkout's Node start-up costs ~4 s around a 1 s fetch. The depth-2 fetch of the tested
       # commit (a PR's merge commit and both parents, as base.sh reads them), the token on that one command line only.
@@ -134,6 +137,29 @@ jobs:
           git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
           git -c "http.extraheader=Authorization: Basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)" fetch -q --no-tags --depth=2 origin "$GITHUB_SHA"
           git checkout -q --detach FETCH_HEAD
+      # The other bases, each at depth 1 (a diff reads two trees, never the history between them): a push to main's is the
+      # commit it replaced (`before`; missing after a force push, which scans every image), a merge train's is main.
+      - name: Fetch the base
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # The checkout keeps no credentials: pass the read-only token for these fetches.
+          fetch() { git -c "http.extraheader=Authorization: Basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)" fetch --no-tags --depth=1 origin "$@"; }
+          if [ "$GITHUB_REF" = refs/heads/main ]; then
+            git cat-file -e "$PUSH_BEFORE^{commit}" 2>/dev/null || fetch "$PUSH_BEFORE" || echo "::warning::the commit this push replaced (${PUSH_BEFORE:0:12}) is gone: every image is scanned"
+          elif [ "$GITHUB_EVENT_NAME" != pull_request ]; then
+            fetch +refs/heads/main:refs/remotes/origin/main
+          fi
+      - id: find
+        run: bash .github/ci/find-images.sh
+      - id: tiers
+        run: |
+          BASE=$(bash .github/ci/base.sh); export BASE
+          tier() { local r; r=$(node .github/ci/select.ts tier "$1") && case "$r" in yes|no) echo "$r" ;; *) return 1 ;; esac; }
+          sandbox=$(tier sandbox); image=$(tier image); helm=$(tier helm)
+          core=$(jq -cn --arg b "${NIGHTLY:+yes}" '[if $b == "yes" then "bench" else empty end]')
+          echo "Tiers: sandbox=$sandbox image=$image helm=$helm core=$core"
+          { echo "sandbox=$sandbox"; echo "image=$image"; echo "helm=$helm"; echo "core-tiers=$core"; } >> "$GITHUB_OUTPUT"
       - id: scope
         run: |
           BASE=$(bash .github/ci/base.sh); export BASE
@@ -305,23 +331,23 @@ jobs:
           path: ~/core-timings
           key: ${{ steps.merge.outputs.key }}
 
-  # The release tiers (.github/workflows/tiers.yml: the sandbox on real Docker and the release image), as `images` decided. The
+  # The release tiers (.github/workflows/tiers.yml: the sandbox on real Docker and the release image), as `plan` decided. The
   # release cut in aidenhq-distro calls the same workflow on the sha it releases, with both.
   tiers:
-    needs: images
-    if: needs.images.outputs.sandbox == 'yes' || needs.images.outputs.image == 'yes'
+    needs: plan
+    if: needs.plan.outputs.sandbox == 'yes' || needs.plan.outputs.image == 'yes'
     uses: ./.github/workflows/tiers.yml
     with:
       sha: ${{ github.sha }}
-      sandbox: ${{ needs.images.outputs.sandbox == 'yes' }}
-      image: ${{ needs.images.outputs.image == 'yes' }}
+      sandbox: ${{ needs.plan.outputs.sandbox == 'yes' }}
+      image: ${{ needs.plan.outputs.image == 'yes' }}
 
-  # The wake bench in the nightly, on real Postgres, as `images` decided (the restart tests run in core-pg's legs: `plan`). Runs PR
+  # The wake bench in the nightly, on real Postgres, as `plan` decided (the restart tests run in core-pg's legs: `plan`). Runs PR
   # code with no token or secret, like `suites`.
   core-tier:
     name: core-${{ matrix.tier }}
-    needs: images
-    if: needs.images.outputs.core-tiers != '[]'
+    needs: plan
+    if: needs.plan.outputs.core-tiers != '[]'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -329,7 +355,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        tier: ${{ fromJSON(needs.images.outputs.core-tiers) }}
+        tier: ${{ fromJSON(needs.plan.outputs.core-tiers) }}
     env:
       DATABASE_URL: postgres://postgres:postgres@127.0.0.1:54318/postgres
     steps:
@@ -349,56 +375,6 @@ jobs:
           until [ -f "$RUNNER_TEMP/pg.done" ]; do sleep 0.5; done
           [ "$(cat "$RUNNER_TEMP/pg.done")" = 0 ] || { cat "$RUNNER_TEMP/pg.log"; exit 1; }
           [ "$TIER" = bench ] && bun run bench
-
-  # The images this change could alter, for image-scan: each Dockerfile it changes, or whose directory gets a changed dependency
-  # manifest or lockfile. Every one is listed, whatever its FROM: a FROM that can't be resolved fails the scan, never skips it.
-  # It also decides which tier jobs start (areas.json `tiers`, select.ts tier), so a tier with nothing to do takes no runner: the
-  # sandbox, the release image and the chart for a change under their paths; the wake bench in the nightly only.
-  images:
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      contents: read
-    outputs:
-      dockerfiles: ${{ steps.find.outputs.dockerfiles }}
-      sandbox: ${{ steps.tiers.outputs.sandbox }}
-      image: ${{ steps.tiers.outputs.image }}
-      helm: ${{ steps.tiers.outputs.helm }}
-      core-tiers: ${{ steps.tiers.outputs.core-tiers }}
-    env:
-      HEAD_SHA: ${{ github.sha }}
-    steps:
-      # Depth 2: a pull request's merge commit and both its parents (HEAD^1 is main now).
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 2
-          persist-credentials: false
-      # The other bases, each at depth 1 (a diff reads two trees, never the history between them): a push to main's is the
-      # commit it replaced (`before`; missing after a force push, which scans every image), a merge train's is main.
-      - name: Fetch the base
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          # The checkout keeps no credentials: pass the read-only token for these fetches.
-          fetch() { git -c "http.extraheader=Authorization: Basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)" fetch --no-tags --depth=1 origin "$@"; }
-          if [ "$GITHUB_REF" = refs/heads/main ]; then
-            git cat-file -e "$PUSH_BEFORE^{commit}" 2>/dev/null || fetch "$PUSH_BEFORE" || echo "::warning::the commit this push replaced (${PUSH_BEFORE:0:12}) is gone: every image is scanned"
-          elif [ "$GITHUB_EVENT_NAME" != pull_request ]; then
-            fetch +refs/heads/main:refs/remotes/origin/main
-          fi
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 24.x
-      - id: find
-        run: bash .github/ci/find-images.sh
-      - id: tiers
-        run: |
-          BASE=$(bash .github/ci/base.sh); export BASE
-          tier() { local r; r=$(node .github/ci/select.ts tier "$1") && case "$r" in yes|no) echo "$r" ;; *) return 1 ;; esac; }
-          sandbox=$(tier sandbox); image=$(tier image); helm=$(tier helm)
-          core=$(jq -cn --arg b "${NIGHTLY:+yes}" '[if $b == "yes" then "bench" else empty end]')
-          echo "Tiers: sandbox=$sandbox image=$image helm=$helm core=$core"
-          { echo "sandbox=$sandbox"; echo "image=$image"; echo "helm=$helm"; echo "core-tiers=$core"; } >> "$GITHUB_OUTPUT"
 
   # The 7-day rule (lockfile entries, images, actions, apt packages and global installs this change adds or alters must be
   # 7+ days old, unless an owner-approved security exception in .github/supply-chain-exceptions.yaml (read from the head)
@@ -555,12 +531,12 @@ jobs:
   # file) exits non-zero and fails the job, and that holds the merge through ci-required (owner, 2026-12-01: a broken scanner
   # let image changes merge unscanned for 9 hours).
   image-scan:
-    needs: images
-    if: needs.images.outputs.dockerfiles != ''
+    needs: plan
+    if: needs.plan.outputs.dockerfiles != ''
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      DOCKERFILES: ${{ needs.images.outputs.dockerfiles }}
+      DOCKERFILES: ${{ needs.plan.outputs.dockerfiles }}
       GRYPE_VERSION: 0.122.1 # released 2026-11-18
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -632,11 +608,11 @@ jobs:
   # that need another appear only once it finishes, so without this a PR can look all green for a moment before its tests
   # exist; the code host treats this check as required once the base branch has it (core/modules/github/src/merge-rule.ts).
   # The hosted core chart (deploy/helm/core): rendered with Polygon's values through kubeconform -strict, and the rules the hosted
-  # design depends on asserted (tests/render.sh), for a change under its paths (`images` decides). Seconds; runs PR code with no
+  # design depends on asserted (tests/render.sh), for a change under its paths (`plan` decides). Seconds; runs PR code with no
   # token or secret.
   helm-core:
-    needs: images
-    if: needs.images.outputs.helm == 'yes'
+    needs: plan
+    if: needs.plan.outputs.helm == 'yes'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -658,7 +634,7 @@ jobs:
     # No check from a run that judged nothing: a cancelled run's jobs are `cancelled`, not failed, and its aggregate would turn
     # that into a red check on the head. A run with a failed job is not cancelled and still posts `failure`.
     if: ${{ !cancelled() }}
-    needs: [images, policy, suites, plan, core-pg, tiers, core-tier, image-scan, helm-core]
+    needs: [policy, suites, plan, core-pg, tiers, core-tier, image-scan, helm-core]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -712,7 +688,7 @@ jobs:
             if [ -n "$gaps" ]; then echo "$gaps"; exit 1; fi
             echo "core-pg coverage: $(ls -d "$COVERAGE_DIR"/*/ 2>/dev/null | wc -l) legs ran all $(echo "$planned" | wc -l) planned files"
           fi
-          echo "$RESULTS" | jq -e '(.images.result == "success") and (.policy.result == "success") and (.plan.result == "success") and ([.suites, .["core-pg"], .tiers, .["core-tier"], .["image-scan"], .["helm-core"]] | all(.result | IN("success", "skipped")))' >/dev/null
+          echo "$RESULTS" | jq -e '(.policy.result == "success") and (.plan.result == "success") and ([.suites, .["core-pg"], .tiers, .["core-tier"], .["image-scan"], .["helm-core"]] | all(.result | IN("success", "skipped")))' >/dev/null
 
   # A red nightly (or any red full run of main) is loud: one open issue labelled nightly-ci collects the failures.
   nightly-alert:

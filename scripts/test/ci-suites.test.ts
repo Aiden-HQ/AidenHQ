@@ -82,7 +82,7 @@ test("the plan packs files into legs sized to their timings, longest first", () 
   assert.equal(legs.flat().length, 10);
   // A narrow change is one leg; a full selection stays under the cap.
   assert.equal(packLegs(["x", "y"], {}).length, 1);
-  assert.equal(packLegs(all, {}).length <= 24, true);
+  assert.equal(packLegs(all, {}).length <= 8, true);
   // The restart tests get their own longer timeout; a page test gets Chromium.
   // The restart tests get legs of their own with a longer timeout; the flow tests keep 30 s.
   const mixed = legsFor(`${root}core`, ["test/schedule.test.ts", ...restartTests(`${root}core`)], {});

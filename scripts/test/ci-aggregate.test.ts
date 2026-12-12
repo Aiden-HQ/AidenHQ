@@ -21,7 +21,7 @@ test("ci-required posts nothing for a cancelled run", () => {
 test("ci-required's gate fails a failed suite and passes skipped ones", () => {
   const run = workflow.jobs["ci-required"]!.steps!.find((step) => step.run?.includes(".policy.result"))!.run!;
   const results = (over: Record<string, { result: string }>) => ({
-    images: { result: "success" }, policy: { result: "success" }, suites: { result: "success" },
+    policy: { result: "success" }, suites: { result: "success" },
     plan: { result: "success" }, "core-pg": { result: "success" }, tiers: { result: "success" }, "core-tier": { result: "success" }, "image-scan": { result: "skipped" }, "helm-core": { result: "success" }, ...over,
   });
   const gate = (needs: unknown) => {
@@ -29,13 +29,13 @@ test("ci-required's gate fails a failed suite and passes skipped ones", () => {
     catch (error) { return (error as { status?: number }).status; } // as: a failed child process carries its exit status
   };
   assert.equal(gate(results({})), 0, "all passed or skipped");
-  for (const job of ["images", "policy", "suites", "plan", "core-pg", "tiers", "core-tier", "image-scan", "helm-core"]) assert.equal(gate(results({ [job]: { result: "failure" } })), 1, `${job} failed`);
+  for (const job of ["policy", "suites", "plan", "core-pg", "tiers", "core-tier", "image-scan", "helm-core"]) assert.equal(gate(results({ [job]: { result: "failure" } })), 1, `${job} failed`);
 });
 
 test("ci-required fails a planned file that no core-pg leg ran, and a missing plan", () => {
   const run = workflow.jobs["ci-required"]!.steps!.find((step) => step.run?.includes(".policy.result"))!.run!;
   const ok = { result: "success" };
-  const needs = { images: ok, policy: ok, suites: ok, plan: ok, "core-pg": ok, tiers: ok, "core-tier": ok, "image-scan": ok, "helm-core": ok };
+  const needs = { policy: ok, suites: ok, plan: ok, "core-pg": ok, tiers: ok, "core-tier": ok, "image-scan": ok, "helm-core": ok };
   const plan = (...legs: string[]) => JSON.stringify({ include: legs.map((files, i) => ({ leg: i + 1, files, timeout: 30000, pw: false, web: false })) });
   // legs: leg number -> the files in its core-ran artifact's ran.txt.
   const gate = (planJson: string | undefined, legs: Record<string, string>) => {

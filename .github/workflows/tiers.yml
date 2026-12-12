@@ -1,6 +1,6 @@
 # The release tiers at one product commit: the sandbox launcher's tests on real Docker (five legs) and the release image's worker
 # boundary. Two callers, one definition:
-#   - ci.yml (`tiers`), with `sandbox` and `image` as its `images` job decided them (areas.json `tiers`, select.ts tier).
+#   - ci.yml (`tiers`), with `sandbox` and `image` as its `plan` job decided them (areas.json `tiers`, select.ts tier).
 #   - aidenhq-distro's release-core, on the kernel sha a cut releases, before anything is published (`uses:
 #     Aiden-HQ/AidenHQ/.github/workflows/tiers.yml@<product commit>`, both tiers): the file comes from that pin, the code
 #     under test from `sha`.

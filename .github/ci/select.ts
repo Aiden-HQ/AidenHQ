@@ -2,7 +2,7 @@
 // in their first seconds (one with nothing to do ends at once and counts as passed), and ci.yml's `plan` job runs it once for
 // core-pg's legs. No dependencies except for `core`/`plan` on a `some` change, which ask the installed Bun for core's import graph.
 //
-//   select.ts suites <web|rest>    the small suites' entries (JSON) for .github/ci/run-suites.sh
+//   select.ts suites               the small suites' entries (JSON) for .github/ci/run-suites.sh
 //   select.ts core                 core's flow test files to run (core-relative `./x.test.ts`, one per line); none prints nothing
 //   select.ts core-scope           none | some | all: whether core's flow tests run at all, before anything is installed
 //   select.ts tier <name>          yes | no: whether a local/nightly tier (areas.json `tiers`) runs for this change
@@ -129,16 +129,17 @@ export const restartTests = (core: string) => readdirSync(join(core, "test/resta
   .filter((f) => /\.test\.tsx?$/.test(f)).map((f) => `test/restart/${f}`).sort();
 
 interface Leg { leg: number; files: string; timeout: number; pw: boolean; web: boolean }
-// A leg runs four files at a time and costs ~20 s of setup, so legs are sized to about LEG_SECS of tests each: a narrow change
-// starts one or two runners, a full one up to MAX_LEGS. A file with no timing yet counts UNKNOWN_MS.
-const LEG_SECS = 45, MAX_LEGS = 24, UNKNOWN_MS = 10_000;
+// A leg runs four files at a time and costs ~15 s of setup, so legs are sized to about LEG_SECS of tests each: a narrow change
+// starts one or two runners, a full one MAX_LEGS in all (restart legs included), so a full PR takes about 12 runners with the
+// other jobs. A file with no timing yet counts UNKNOWN_MS.
+const LEG_SECS = 60, MAX_LEGS = 8, UNKNOWN_MS = 10_000;
 
 /** The files dealt into legs, longest first onto the least-loaded leg, by measured milliseconds (core-relative keys). */
-export function packLegs(files: string[], ms: Record<string, number>): string[][] {
+export function packLegs(files: string[], ms: Record<string, number>, max = MAX_LEGS): string[][] {
   if (files.length === 0) return [];
   const t = (f: string) => ms[f] ?? UNKNOWN_MS;
   const total = files.reduce((n, f) => n + t(f), 0);
-  const n = Math.min(MAX_LEGS, files.length, Math.max(1, Math.ceil(total / 1000 / (4 * LEG_SECS))));
+  const n = Math.min(max, files.length, Math.max(1, Math.ceil(total / 1000 / (4 * LEG_SECS))));
   const legs = Array.from({ length: n }, (): { ms: number; files: string[] } => ({ ms: 0, files: [] }));
   for (const f of [...files].sort((a, b) => t(b) - t(a) || a.localeCompare(b))) {
     const leg = legs.reduce((min, l) => (l.ms < min.ms ? l : min));
@@ -154,7 +155,11 @@ export function packLegs(files: string[], ms: Record<string, number>): string[][
  */
 export function legsFor(core: string, files: string[], ms: Record<string, number>): Leg[] {
   const restart = (f: string) => f.startsWith("test/restart/");
-  const groups = [...packLegs(files.filter((f) => !restart(f)), ms), ...packLegs(files.filter(restart), ms)];
+  // MAX_LEGS shared by measured time, so neither kind waits on the other's legs.
+  const t = (fs: string[]) => fs.reduce((n, f) => n + (ms[f] ?? UNKNOWN_MS), 0);
+  const flows = files.filter((f) => !restart(f)), restarts = files.filter(restart);
+  const share = Math.min(MAX_LEGS - 1, Math.max(1, Math.round((MAX_LEGS * t(restarts)) / (t(flows) + t(restarts) || 1))));
+  const groups = [...packLegs(flows, ms, restarts.length ? MAX_LEGS - share : MAX_LEGS), ...packLegs(restarts, ms, share)];
   return groups.map((own, i) => ({
     leg: i + 1,
     files: own.map((f) => `./${f}`).join(" "),
@@ -182,7 +187,7 @@ function cli(cmd: string | undefined, arg: string | undefined) {
   if (cmd === "suites") {
     const sel = files === null ? { all: true, why: "everything", names: map.suites.map((s) => s.name) } : suitesFor(map, files);
     if (sel.all && sel.why) console.error(`Every suite: ${sel.why}`);
-    const mine = map.suites.filter((s) => sel.names.includes(s.name) && (arg === "web") === (s.name === "core/web"));
+    const mine = map.suites.filter((s) => sel.names.includes(s.name));
     console.error(`Suites: ${mine.map((s) => s.name).join(" ") || "none"}`);
     process.stdout.write(`${JSON.stringify(mine.map((s) => ({ name: s.name, dir: s.dir ?? s.name, run: s.run, secs: s.secs ?? 5 })))}\n`);
   } else if (cmd === "tier") {
@@ -211,7 +216,7 @@ function cli(cmd: string | undefined, arg: string | undefined) {
     console.error(`Legs: ${legs.length}`);
     process.stdout.write(`${JSON.stringify({ include: legs })}\n`);
   } else {
-    console.error("usage: select.ts suites <web|rest> | core | core-scope | tier <name> | plan");
+    console.error("usage: select.ts suites | core | core-scope | tier <name> | plan");
     process.exit(2);
   }
 }
