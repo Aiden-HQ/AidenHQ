@@ -1,12 +1,12 @@
-import { expect, test } from "bun:test";
-import { existsSync, readFileSync, rmSync } from "node:fs";
+import { expect, spyOn, test } from "bun:test";
+import { readFileSync } from "node:fs";
 import { parseManifest, z } from "@aidenhq/core-sdk";
 import { createTask } from "../../../src/work/index.ts";
 import type { HostWorld } from "../../../test/modhost-world.ts";
 import { admit } from "../src/rules.ts";
 import { applyChange } from "../src/tools.ts";
 import { sharedWorld } from "../../../test/shared-world.ts";
-import { maintainerWorld, REPOS_CALLS } from "./world.ts";
+import { maintainerWorld } from "./world.ts";
 
 // One world for the file, emptied before each journey; journeys use their own ids and read only theirs.
 const fresh = sharedWorld(() => maintainerWorld());
@@ -325,11 +325,15 @@ test("the Maintainer page is a served view over tools Maintainer declares and th
 
 test("the github and core handlers read the maintained repos from the setting and make no tool call", async () => {
   h = await fresh();
-  rmSync(REPOS_CALLS, { force: true });
-  await deliver(h, [ev("issues.opened", { number: 901, title: "t", author_kind: "stranger" })]);
-  await invoke(h, "on_core", [{ position: String(pos++), source: "core", kind: "deploy.settled", body: { release: "v1" } }]);
-  expect(await rows(h, "select 1 from mod_maintainer.pending where kind = 'recheck_repo' and number = 1")).toHaveLength(2);
-  expect(existsSync(REPOS_CALLS)).toBe(false);
+  const calls = spyOn(h.host.workers, "invoke");
+  try {
+    await deliver(h, [ev("issues.opened", { number: 901, title: "t", author_kind: "stranger" })]);
+    await invoke(h, "on_core", [{ position: String(pos++), source: "core", kind: "deploy.settled", body: { release: "v1" } }]);
+    expect(await rows(h, "select 1 from mod_maintainer.pending where kind = 'recheck_repo' and number = 1")).toHaveLength(2);
+    expect(calls.mock.calls.filter(([module]) => module === "github").map(([, op]) => op)).toEqual([]);
+  } finally {
+    calls.mockRestore();
+  }
 });
 test("the cap counts only rejected runs and the unanswered ceiling, and never members", () => {
   const run = (over: Partial<Parameters<typeof admit>[0][number]> = {}) => ({ author: "a", reject_labels: [], closed_reject: false, answered: false, ...over });
