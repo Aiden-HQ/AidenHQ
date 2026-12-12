@@ -2,7 +2,7 @@ import { z } from "zod";
 import { log } from "./log.ts";
 
 export { log, type LogLevel } from "./log.ts";
-export { ARMED, CLOSED_TASK, ELIGIBLE_SQL, FAILED, OPEN_TASK, OWED, PARKED, SLOTS } from "./sql.ts";
+export { ARMED, CLOSED_TASK, ELIGIBLE_SQL, FAILED, OPEN_TASK, OWED, PARKED, SLOTS, STANDING } from "./sql.ts";
 export { MASK, TRACKED, literalCredential, maskAssignments, maskLog, maskOwnerText, maskValues, maskVendorTokens, secretIn, secretValues } from "./secrets.ts";
 
 /**
@@ -78,7 +78,8 @@ export type Authority = z.infer<typeof Authority>;
 
 export const Actor = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("user"), user: UserId }),
-  z.object({ kind: z.literal("agent"), agent: AgentId, attempt: AttemptId }),
+  // `standing` marks a task its agent filed for itself and keeps open between runs (a log), never a one-off task.
+  z.object({ kind: z.literal("agent"), agent: AgentId, attempt: AttemptId, standing: z.boolean().optional() }),
   z.object({ kind: z.literal("connector"), connection: z.string(), externalId: z.string(), attestedOwner: z.boolean() }),
   // `standing` marks the open task an event routine's feed waits on, so a run of that routine is never taken for it.
   z.object({ kind: z.literal("schedule"), schedule: z.string(), standing: z.boolean().optional() }),

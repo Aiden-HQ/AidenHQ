@@ -3,7 +3,7 @@ import { NEVER_RUNS, nextSlot } from "../schedule/index.ts";
 import { z } from "zod";
 import { claimEffect, claimOnce, recordEffect, type Engine } from "../engine/index.ts";
 import { append, lockHead, NOTICE_EVENT, recordNotice } from "../events/index.ts";
-import { Actor as ActorSchema, AgentId, Authority, maskOwnerText, refuse, stripHidden, TaskId, UserId, WorkspaceId, WriteId, type Actor, type AttemptRef, type Input, type Refusal, ELIGIBLE_SQL, OPEN_TASK, SLOTS } from "../kinds/index.ts";
+import { Actor as ActorSchema, AgentId, Authority, maskOwnerText, refuse, stripHidden, TaskId, UserId, WorkspaceId, WriteId, type Actor, type AttemptRef, type Input, type Refusal, ELIGIBLE_SQL, OPEN_TASK, SLOTS, STANDING } from "../kinds/index.ts";
 import { authorityOf, isOwnerPrincipal, lowest, scopeOf } from "../policy/index.ts";
 import { taskTitle } from "../text/index.ts";
 import { lockChat, lockNumbering, lockPart, type Tx } from "../store/index.ts";
@@ -506,7 +506,7 @@ export async function correct(w: W, task: TaskId, b0: { text: string; reply?: st
 // `due` delays the assignee's first input (a reminder); `markers` let a source conversation find the task later; `tools`
 // is a recipe scope (`<connection>.<tool>`), inherited from a scoped agent run when absent.
 // `needsRequest`: the Board or an agent's tool made it, so one with no body starts nothing and its asker is told (`greetEmpty`).
-export type NewTask = { title: string; body?: string; assignee: Assignee; parent?: TaskId; project?: string; due?: Date; markers?: string[]; tools?: string[]; needsRequest?: boolean; labels?: string[]; priority?: "none" | "low" | "medium" | "high" | "urgent"; ownerDecision?: boolean };
+export type NewTask = { title: string; body?: string; assignee: Assignee; parent?: TaskId; project?: string; due?: Date; markers?: string[]; tools?: string[]; needsRequest?: boolean; labels?: string[]; priority?: "none" | "low" | "medium" | "high" | "urgent"; ownerDecision?: boolean; standing?: boolean };
 
 // A filing (C4): the producer's own key for the work, on the task it filed. `role` 'owner' (the producer, which may close it) or
 // 'evidence' (attached to another producer's task). `closed`: a closed task carrying the key also counts, so nothing the owner
@@ -678,7 +678,7 @@ export async function createTask(
       b.parent ?? null,
       "agent" in assignee ? assignee.agent : null,
       "user" in assignee ? assignee.user : null,
-      JSON.stringify(b.by),
+      JSON.stringify(b.standing === true ? { ...b.by, standing: true } : b.by),
       b.authority,
       b.waiting ? "waiting_owner" : "open",
       b.waiting ? JSON.stringify(b.waiting) : null,
@@ -750,11 +750,11 @@ export async function ownerWaitStarts(w: Pick<W, "tx" | "ws">, task: TaskId): Pr
 }
 
 // The sender's authority, loaded fresh: an agent's is that of the attempt that acted.
-/** SQL over task `t`: nothing is armed to wake it (no reminder, blocker, open child task, subscription or open fact wait). A wait a module holds is not here. */
+/** SQL over task `t`: nothing is armed to wake it (no reminder, blocker, open child task, standing mark or open fact wait). A wait a module holds is not here. */
 export const UNARMED = `not exists (select 1 from core.wakes k where k.workspace_id = t.workspace_id and k.task_id = t.id)
   and not exists (select 1 from core.task_blockers b where b.workspace_id = t.workspace_id and b.task_id = t.id)
-  and not exists (select 1 from core.tasks c where c.workspace_id = t.workspace_id and c.parent_id = t.id and ${OPEN_TASK("c")})
-  and not exists (select 1 from core.subscriptions s where s.workspace_id = t.workspace_id and s.task_id = t.id)
+  and not exists (select 1 from core.tasks c where c.workspace_id = t.workspace_id and c.parent_id = t.id and not ${STANDING("c")} and ${OPEN_TASK("c")})
+  and not ${STANDING("t")}
   and not exists (select 1 from core.fact_waits f where f.workspace_id = t.workspace_id and f.task_id = t.id and f.ended_at is null)`;
 
 export async function authorityFor(w: W, actor: Actor): Promise<Authority> {
@@ -952,8 +952,8 @@ export async function assign(w: W, task: TaskId, b: { to: Assignee; by: Actor; a
   return out;
 }
 
-// A routine's standing task moved to another agent, or to the owner, is theirs now: it is no longer the routine's to adopt
-// or retire, so the marker goes with the move. A standing task the routine keeps (an unchanged assignee) stays marked.
+// A standing task (a routine's, an agent's own log) moved to another agent, or to the owner, is theirs now: it is no longer
+// the task's maker's to keep open, so the marker goes with the move. A standing task that keeps its assignee stays marked.
 async function dropStandingMark(
   tx: Pick<Tx, "query">,
   ws: WorkspaceId,
@@ -964,8 +964,7 @@ async function dropStandingMark(
   const moved = "agent" in now ? was.assignee_agent_id !== now.agent || was.assignee_user_id !== null : was.assignee_user_id !== now.user || was.assignee_agent_id !== null;
   if (!moved) return;
   await tx.query(
-    `update core.tasks set created_by = created_by - 'standing' where workspace_id = $1 and id = $2
-       and created_by->>'kind' = 'schedule' and created_by->>'standing' = 'true'`,
+    `update core.tasks set created_by = created_by - 'standing' where workspace_id = $1 and id = $2 and created_by->>'standing' = 'true'`,
     [ws, task],
   );
 }

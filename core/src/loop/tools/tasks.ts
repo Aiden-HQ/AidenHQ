@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { AgentId, TaskId } from "../../kinds/index.ts";
+import { AgentId, STANDING, TaskId } from "../../kinds/index.ts";
 import { recordBoardPage } from "../../notify/index.ts";
 import type { Store } from "../../store/index.ts";
 import { alertOnly, annotateClosedTasks, assign, checkOwnerCall, comment, fleetWork, ownerGate, questionRoute, reopen, startsWork, subjectOf, unblock, type AttemptCtx } from "../../work/index.ts";
@@ -29,6 +29,10 @@ export const TASK_HANDLERS = {
     const held = named === undefined ? await ownerHolder(store, ws) : await resolveHolder(store, ws, named, a.agent);
     if (!("found" in held)) return error(held.code, held.error);
     const assignee = held.found;
+    // A standing task is the caller's own long-lived one (a log it appends to between runs): no other holder may be given it.
+    if (p.standing === true && !("agent" in assignee && assignee.agent === a.agent)) {
+      return error("standing_not_self", "`standing: true` marks a long-lived task the calling agent keeps itself: name the caller as `assignee` (or use \"me\")");
+    }
     // A heads-up the owner's operator posted into the chat is no ask of the owner: filing it back to them is noise on their board.
     // A typed `owner` call is a different thing, a need only the owner can act on, so it still files when live state backs it
     // (`checkOwnerCall`, which `ownerGate` runs for fleet work but a chat run skips): never on the agent's say-so.
@@ -86,7 +90,7 @@ export const TASK_HANDLERS = {
     const owned = "user" in assignee;
     const title = owned ? await store.tx((tx) => annotateClosedTasks(tx, ws, p.title)) : p.title;
     const body = owned && p.body ? await store.tx((tx) => annotateClosedTasks(tx, ws, p.body ?? "")) : p.body;
-    const fields = { title, needsRequest: true as const, ...(body ? { body } : {}), assignee, ...(p.project ? { project: p.project } : {}), ...(p.markers ? { markers: p.markers } : {}), ...(p.priority ? { priority: p.priority } : {}), ...(p.labels?.length ? { labels: p.labels } : {}), ...(parent ? { parent } : {}), ...(p.owner_decision === true ? { ownerDecision: true } : {}) };
+    const fields = { title, needsRequest: true as const, ...(body ? { body } : {}), assignee, ...(p.project ? { project: p.project } : {}), ...(p.markers ? { markers: p.markers } : {}), ...(p.priority ? { priority: p.priority } : {}), ...(p.labels?.length ? { labels: p.labels } : {}), ...(parent ? { parent } : {}), ...(p.owner_decision === true ? { ownerDecision: true } : {}), ...(p.standing === true ? { standing: true } : {}) };
     // Idempotent per `marker`, as legacy: under the numbering lock, the task already carrying it comes back unchanged.
     // Every filing goes through the one journaled step; a task that needs no owner gate carries a no-op check.
     const gateCheck = check ?? (async () => undefined);
@@ -251,9 +255,7 @@ ${fence(r.reply, "answer")}`);
 } satisfies Partial<Handlers>;
 
 const standingTask = async (store: Store, ws: string, id: TaskId) =>
-  ((
-    await store.tx((tx) => tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and chat_agent is not null union all select 1 from core.subscriptions where workspace_id = $1 and task_id = $2", [ws, id]))
-  ).rowCount ?? 0) > 0;
+  ((await store.tx((tx) => tx.query(`select 1 from core.tasks t where t.workspace_id = $1 and t.id = $2 and ${STANDING("t")}`, [ws, id]))).rowCount ?? 0) > 0;
 const numberOf = async (store: Store, ws: string, id: TaskId) =>
   z.coerce.number().parse((await store.tx((tx) => tx.query("select number from core.tasks where workspace_id = $1 and id = $2", [ws, id]))).rows[0]?.number);
 

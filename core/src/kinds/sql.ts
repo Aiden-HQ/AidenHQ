@@ -9,6 +9,10 @@ export const OPEN_TASK = (t?: string): string => `${col(t, "status")} in ('open'
 /** A closed task: done or cancelled. */
 export const CLOSED_TASK = (t?: string): string => `${col(t, "status")} in ('done', 'cancelled')`;
 
+/** A task that stays open by design: an agent's chat, a task a subscription feeds, or one its agent marked `standing` (a log). */
+export const STANDING = (t?: string): string =>
+  `(${col(t, "chat_agent")} is not null or coalesce(${col(t, "created_by")}->>'standing' = 'true', false) or exists (select 1 from core.subscriptions s where s.workspace_id = ${col(t, "workspace_id")} and s.task_id = ${col(t, "id")}))`;
+
 /** A pending row whose agent holds a run (spawned, started or parked). */
 const LIVE = (p?: string): string => `${col(p, "live_run")} is not null`;
 /** A pending row with input the agent has not answered (a failed revision counts as answered). */

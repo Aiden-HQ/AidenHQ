@@ -6,7 +6,7 @@ import { ProofSpec, type AttemptCtx } from "../work/index.ts";
 import { AgentModels, ModelError, type Models, type Role } from "../models/index.ts";
 import type { ContextDeps } from "./context.ts";
 import { pickPorts, type BilledCall, type Ports, type ToolEnv } from "./core-kit.ts";
-import { log } from "../kinds/index.ts";
+import { log, STANDING } from "../kinds/index.ts";
 
 
 // What a run's tools act with, read for its attempt: the loop's own run and a Codex box's calls (ADR 0024) build it alike.
@@ -27,7 +27,7 @@ export async function runEnv(d: EnvDeps, a: AttemptCtx): Promise<{ row: AgentRow
     (
       await store.tx((tx) =>
         tx.query(
-          `select t.chat_agent is not null as chat, t.executor, (select value from core.settings s where s.workspace_id = $1 and s.key = 'agent_skills_all') as every, g.models, g.model, g.effort, g.skills, (t.chat_agent is not null or exists (select 1 from core.subscriptions s where s.workspace_id = $1 and s.task_id = $3)) as standing
+          `select t.chat_agent is not null as chat, t.executor, (select value from core.settings s where s.workspace_id = $1 and s.key = 'agent_skills_all') as every, g.models, g.model, g.effort, g.skills, ${STANDING("t")} as standing
            from core.agents g join core.tasks t on t.workspace_id = g.workspace_id and t.id = $3 where g.workspace_id = $1 and g.id = $2`,
           [a.ws, a.agent, a.task],
         ),
