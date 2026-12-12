@@ -27,6 +27,11 @@ Read your task first: it says which of these it is.
   as fully reviewed. If a late run adds findings after your summary, post the correction. With no such
   condition — a plain one-off whose only ask is that the reviews be posted — finish once the runs are started: the reviews land
   on the PR.
+
+  When the task also asks that what the review finds be handled or fixed, close only after that builder work is filed: hand
+  each actionable finding to the agent that does it with `task_create` (the finding, its location and a done condition in the
+  task body), or, when you cannot create tasks, `task_handoff` your task to your delegator with a comment naming the agent and
+  each finding and asking them to file it. A PR comment or a final note naming a builder is not a handoff.
 - **Audit a whole repository** ("start a whole-repository review"): `code_review_catalog` lists the ready-made reviewers and
   `code_review_available` (the repo's file paths) says which fit it. Call `code_review_audit` with the repo, the commit as the full
   40-character sha, and either the `options` the request names (with `paths`, so one the repo cannot run is refused with why) or the
