@@ -1046,6 +1046,10 @@ test("the sign-in, password and first-run doors answer the same statuses and bod
   got["sign-in from another origin"] = await ans(await json("/api/sign-in", { ...owner, totp: "000000" }, { origin: "https://evil.test" }));
   got["sign-in, malformed"] = await ans(await json("/api/sign-in", { email: owner.email }));
   got["sign-in, wrong code"] = await ans(await json("/api/sign-in", { ...owner, totp: "000000" }));
+  // Four sign-ins hold every password check (the cap) and four more were refused: a sign-in over the wire now is refused too.
+  await burstHeld(8, 4, (i) => b.w.core.identity.signIn({ email: `nobody${i}@example.com`, password: "a wrong password", totp: "000000" }), async () => {
+    got["sign-in, over the in-flight cap"] = await ans(await json("/api/sign-in", { email: "over@example.com", password: "a wrong password", totp: "000000" }));
+  });
   const signed = await json("/api/sign-in", { ...owner, totp: await b.totp() });
   const cookie = cookieOf(signed.clone());
   got["sign-in, a script with no Origin"] = await ans(signed);
@@ -1086,6 +1090,7 @@ test("the sign-in, password and first-run doors answer the same statuses and bod
     "sign-in from another site's form": refused(403, "cross_site"),
     "sign-in from another origin": refused(403, "cross_site"),
     "sign-in, malformed": refused(400, "invalid_input", MALFORMED_EXTRA),
+    "sign-in, over the in-flight cap": { ...refused(429, "rate_limited"), retry: "1" },
     "sign-in, wrong code": refused(401, "invalid_credentials"),
     "sign-in, a script with no Origin": ok(["ok"], true),
     "enroll, malformed": refused(400, "invalid_input", MALFORMED_EXTRA),

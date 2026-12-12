@@ -16,14 +16,18 @@ function holdPasswordChecks(): () => void {
   };
 }
 
-/** Fires `n` calls with every password check held, waits for the `refused` that answer without one, then lets the rest finish. */
-export async function burstHeld<T>(n: number, refused: number, fire: (i: number) => Promise<T>): Promise<T[]> {
+/**
+ * Fires `n` calls with every password check held, waits for the `refused` that answer without one, runs `during` while the rest
+ * still hold their checks (the cap is full then), then lets the rest finish.
+ */
+export async function burstHeld<T>(n: number, refused: number, fire: (i: number) => Promise<T>, during?: () => Promise<unknown>): Promise<T[]> {
   const release = holdPasswordChecks();
   try {
     const calls = Array.from({ length: n }, (_, i) => fire(i));
     let answered = 0;
     for (const c of calls) void c.then(() => answered++, () => answered++);
     await until(`${refused} calls answered while the password checks were held`, async () => answered >= refused && true);
+    await during?.();
     release();
     return await Promise.all(calls);
   } finally {
