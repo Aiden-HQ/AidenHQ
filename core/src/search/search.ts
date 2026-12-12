@@ -373,19 +373,15 @@ const DOC_EVENT = /^(task\.|comment\.added$|write\.delivered$|attempt\.(done|fai
 export function startSearchIndexer(store: Store, p: SearchPorts, o: { backstopMs?: number } = {}) {
   let coolUntil = 0;
   const booted = new Set<WorkspaceId>();
-  // Bumped by every import notice; a pass only marks a workspace booted when no notice arrived while it scanned, so a
-  // notice that races the pass is not erased by the pass's own late "booted" mark.
-  let notices = 0;
   const summarised = new Set<WorkspaceId>();
   const indexWorkspace = async (ws: WorkspaceId) => {
     for (;;) {
       const first = !booted.has(ws);
-      const seen = notices;
       const more = await store.tx(async (tx): Promise<boolean | undefined> => {
         await tx.query("insert into core.task_search_cursor (workspace_id) values ($1) on conflict do nothing", [ws]);
         const locked = await tx.query("select position from core.task_search_cursor where workspace_id = $1 for update skip locked", [ws]);
         // Another process holds the cursor (an old kernel during a restart): this scan did not run, so the workspace is
-        // not booted and the next pass retries rather than leaving imported history unindexed for this process's life.
+        // not booted and the next pass retries rather than leaving unindexed tasks for this process's life.
         if (!locked.rowCount) return undefined;
         const after = Cursor.parse(locked.rows[0]?.position);
         const { rows, gap, prunedThrough } = await read(tx, ws, after, { limit: BATCH });
@@ -396,7 +392,7 @@ export function startSearchIndexer(store: Store, p: SearchPorts, o: { backstopMs
         // A renamed agent: every task it holds carries the new name.
         const renamed = rows.filter((e) => e.kind === "settings.changed").flatMap((e) => Changed.safeParse(e.body).data?.subjects ?? []).flatMap((k) => AGENT_NAME.exec(k)?.[1] ?? []);
         if (renamed.length) for (const r of (await tx.query("select id from core.tasks where workspace_id = $1 and assignee_agent_id = any($2::uuid[])", [ws, renamed])).rows) tasks.add(TaskId.parse(r.id));
-        // A task no event ever named (the cutover's imported history emits none) has no row yet: it is indexed here, a batch at a time.
+        // A task no event ever named has no row yet: it is indexed here, a batch at a time.
         const unindexed = first ? await tx.query("select t.id from core.tasks t where t.workspace_id = $1 and not exists (select 1 from core.task_search s where s.workspace_id = t.workspace_id and s.task_id = t.id) limit $2", [ws, BATCH]) : undefined;
         for (const r of unindexed?.rows ?? []) tasks.add(TaskId.parse(r.id));
         for (const t of tasks) await indexTask(tx, ws, t, p.summaries?.on() === true);
@@ -406,7 +402,7 @@ export function startSearchIndexer(store: Store, p: SearchPorts, o: { backstopMs
         return rows.length === BATCH || unindexed?.rowCount === BATCH;
       });
       if (more === undefined) return;
-      if (first && !more && notices === seen) booted.add(ws);
+      if (first && !more) booted.add(ws);
       if (!more) return;
     }
   };
@@ -446,22 +442,6 @@ export function startSearchIndexer(store: Store, p: SearchPorts, o: { backstopMs
   const summaries = serialPass("search-summary", summarizeAll, backstopMs);
   const loop = serialPass("search", pass, backstopMs);
   const listening = store.listen("events", { notify: loop.kick, reconnected: loop.kick });
-  // History imported after the bootstrap (the cutover's `importHistory` emits no event) names its workspace here: the
-  // next pass runs the unindexed scan again. A lost connection may have missed an import, so a reconnect re-boots all.
-  const imported = store.listen("task-search", {
-    notify: (payload) => {
-      const ws = WorkspaceId.safeParse(payload);
-      if (!ws.success) return;
-      notices++;
-      booted.delete(ws.data);
-      loop.kick();
-    },
-    reconnected: () => {
-      notices++;
-      booted.clear();
-      loop.kick();
-    },
-  });
   return {
     // Index every pending event, then summarise and embed what changed.
     async pass() {
@@ -471,7 +451,6 @@ export function startSearchIndexer(store: Store, p: SearchPorts, o: { backstopMs
     },
     async close() {
       await (await listening).close();
-      await (await imported).close();
       await loop.close();
       await summaries.close();
       await embeds.close();

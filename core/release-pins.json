@@ -206,16 +206,6 @@
       "owners": {
         "blobs": "1000:1000",
         "db": "999:999"
-      },
-      "legacy": {
-        "volumes": {
-          "db": "modules/primer/db",
-          "blobs": "modules/primer/blobs"
-        },
-        "secrets": [
-          "primer_db_password",
-          "primer_connector_token"
-        ]
       }
     },
     "server-manager": {
@@ -238,11 +228,6 @@
       },
       "owners": {
         "state": "1000:1000"
-      },
-      "legacy": {
-        "volumes": {
-          "state": "modules/server-manager/state"
-        }
       }
     },
     "telegram": {
@@ -258,13 +243,7 @@
         ],
         "env": [
           "TELEGRAM_EXCLUDE_CHATS"
-        ],
-        "legacy": {
-          "dir": "modules/telegram/telegram-live",
-          "copy": [
-            "tdlib"
-          ]
-        }
+        ]
       },
       "service": {}
     },
@@ -302,13 +281,7 @@
         "generated": [],
         "env": [
           "WHATSAPP_EXCLUDE_CHATS"
-        ],
-        "legacy": {
-          "dir": "modules/whatsapp/whatsapp-live",
-          "copy": [
-            "wa"
-          ]
-        }
+        ]
       },
       "service": {}
     }

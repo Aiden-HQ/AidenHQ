@@ -13,7 +13,6 @@ import { HELD_APPS_FILE, HELD_APPS_MAX_AGE_MS, HeldApps, type WorkspaceId, errTe
 import { agentSigner, IDENTITY_HEADER, READ_ONLY_MEMBER, endTestSession, HostRefused, mintTestSession, type LiveCall, type LoadedModule, type ModuleHost } from "../modhost/index.ts";
 import { CANARY_SCRIPT, CANARY_TIMEOUT_MS, canaryOrigin, scrubHandoff } from "./canary.ts";
 import type { Store } from "../store/index.ts";
-import { bindLegacyGate } from "./apps-legacy.ts";
 import { appGone, firstDeployPending } from "./app-gone.ts";
 import { BuildFailed, type AppImages } from "./app-images.ts";
 
@@ -240,7 +239,6 @@ function readHeldApps(dataDir: string | undefined, now = Date.now()): HeldAppsRe
 
 /** Binds the `apps.*` host functions; answers the auto-deploying apps' branches, which the kernel serves as `codehost.deploy_branches`. */
 export function bindAppHostFns(host: ModuleHost, d: AppsHost): { deployBranches(): Promise<{ repo: string; branch: string }[]> } {
-  bindLegacyGate(host, d);
   const declared = (m: LoadedModule) => m.manifest.powers?.includes("apps_host") === true;
   // The app's live declaration, refused for a caller that is neither its owner nor one of the apps platform's own agents.
   // The caller is the attempt's agent, or the agent a call outside an attempt was filed as (a module write, an app's call,
@@ -452,10 +450,6 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): { deployBranches(
   add("apps.deploy_when_built", z.strictObject({ name: NAME, sha: z.string().regex(/^[0-9a-f]{40}$/), req: z.string().regex(/^[0-9a-f-]{36}$/), attempt: z.number().int().positive(), grace_sec: z.number().int().positive().optional() }), async (call, a) => {
     const decl = async () => (await d.store.pool.query("select decl from core.apps where workspace_id = $1 and name = $2 and enabled", [d.ws, a.name])).rows[0]?.decl;
     return fileLater(call, "app_deploy", { name: a.name, sha: a.sha, waited: true, req: a.req, ...(a.grace_sec ? { grace_sec: a.grace_sec } : {}) }, `deploy-built:${a.req}:${a.attempt}`, { resumed: true, before: async () => {
-      // The commit is fetched first: an ask carried from legacy (its import) names one this server's cache may not hold yet.
-      // ignore: one that can't be fetched now is the deploy's own answer
-      const first = await decl();
-      if (first) await images().commit(await sourceOf(a.name, Decl.parse(first)), a.sha).catch(() => undefined);
       // The launcher ends a build at 30 minutes: past this the deploy is filed whatever the build says, and decides itself.
       for (const end = Date.now() + WATCH_MAX_MS; Date.now() < end; ) {
         if (d.closed?.()) return false;
