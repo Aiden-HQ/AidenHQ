@@ -94,10 +94,9 @@ export function hostSetup(o: { run: Exec; paths?: Paths; log(line: string): void
   };
 
   async function codename(): Promise<{ codename: string; arch: string }> {
-    const osr = readFileSync("/etc/os-release", "utf8");
+    const osr = readFileSync(join(roots.etc, "os-release"), "utf8");
     const get = (k: string) => new RegExp(`^${k}="?([^"\\n]*)`, "m").exec(osr)?.[1] ?? "";
     const name = get("UBUNTU_CODENAME") || get("VERSION_CODENAME");
-    if (name !== "noble") throw new Error(`'${name || "unknown"}' is not supported by this installer: it supports Ubuntu 24.04 (noble)`);
     if (!(name in pins.releases)) throw new Error(`'${name || "unknown"}' is not supported: AidenHQ's host setup supports ${Object.keys(pins.releases).join(", ")}`);
     const dpkg = await ok(["dpkg", "--print-architecture"], "reading the architecture");
     const arch = dpkg.out.trim();
