@@ -36,6 +36,7 @@ export type WorldOpts = {
   replyExpiryMs?: number;
   attempts?: number;
   executor?: Executor;
+  accountOf?: (connection: string) => Promise<string | null | undefined>;
   review?: ReviewHook;
   tools?: ToolPorts;
   limits?: Limits;
@@ -146,6 +147,7 @@ export async function world(o: WorldOpts = {}) {
     ...(o.fleetHost ? { fleetHost: o.fleetHost } : {}),
     ...(o.gate ? { gate: o.gate } : {}),
     ...(o.executor ? { executor: o.executor } : {}),
+    ...(o.accountOf ? { accountOf: o.accountOf } : {}),
     ...(o.review ? { review: o.review } : {}),
     ...(o.tools ? { tools: o.tools } : {}),
     // The Board runs beside a module host: a world with a Board and no modules gets one over an empty official folder.
