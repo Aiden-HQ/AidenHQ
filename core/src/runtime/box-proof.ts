@@ -14,10 +14,10 @@ const FILER = PROOF_FILER;
 const Evidence = ProofEvidence;
 
 /** One route a configured agent run takes: the harness its provider runs on, the provider and the model. `unavailable`: the pick does not resolve. */
-export type BoxRoute = ProofSpec["route"];
+type BoxRoute = ProofSpec["route"];
 
 /** The kernel's own proof agent: internal (no teammate list, no assignment tool reaches it), no module, no grants. */
-export async function proofAgent(tx: Tx, ws: WorkspaceId): Promise<AgentId> {
+async function proofAgent(tx: Tx, ws: WorkspaceId): Promise<AgentId> {
   const { rows } = await tx.query(
     `insert into core.agents (workspace_id, key, name, model, internal, max_parallel) values ($1, $2, 'Release proof', 'role:default', true, 4)
      on conflict (workspace_id, key) do update set internal = true, enabled = true where core.agents.module is null
@@ -49,7 +49,7 @@ export async function providerConnected(store: Pick<Store, "pool">, ws: Workspac
  * own, marked unavailable (its proof fails without a run). An unreadable inventory throws. `notConfigured`: the provider was never
  * connected (or the owner disabled it), so there is nothing to prove; an expired login is configured and its proof fails.
  */
-export async function boxInventory(d: InventoryDeps): Promise<Inventory> {
+async function boxInventory(d: InventoryDeps): Promise<Inventory> {
   const provider = d.models.provider();
   const harness = harnessOf(provider);
   return d.store.tx(async (tx) => {
@@ -110,7 +110,7 @@ const markerOf = (release: string, cause: string, occasion: string) => `box-proo
  * (a restart buys nothing); an owner's ask joins a proof running or passed for this release and route, and files a fresh one only
  * after a failed or inconclusive one; an hourly recheck is always its own evidence, once per hour and episode.
  */
-export async function fileProof(w: W, o: { release: string; route: BoxRoute; occasion: Occasion }): Promise<ProofRef> {
+async function fileProof(w: W, o: { release: string; route: BoxRoute; occasion: Occasion }): Promise<ProofRef> {
   const cause = proofCause(o.route);
   const prefix = markerOf(o.release, cause, "");
   await lockProof(w.tx, w.ws, prefix);
@@ -181,7 +181,7 @@ export async function proofResults(tx: Tx, ws: WorkspaceId, release: string): Pr
  * becomes that route's box incident, whole. One the review models still need stays, and so does every one while the review
  * inventory can't be read.
  */
-export async function carryForward(run: IncidentPort, ws: WorkspaceId, inv: Inventory, review: ReviewTarget[] | undefined): Promise<number> {
+async function carryForward(run: IncidentPort, ws: WorkspaceId, inv: Inventory, review: ReviewTarget[] | undefined): Promise<number> {
   if (!review) return 0;
   const reviewed = new Set(review.map((t) => `openrouter:${t.model}`));
   const box = new Map(inv.routes.filter((r) => !r.unavailable).map((r) => [`${r.provider}:${r.model}`, r]));

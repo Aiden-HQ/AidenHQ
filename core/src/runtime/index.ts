@@ -39,13 +39,10 @@ import { moduleWaits } from "./task-waits.ts";
 import { bindDeployBranches, bindReviewGate, registerCodeOps } from "./code-ops.ts";
 import { linkedStateFrom, registerLinkedOps } from "./linked-state.ts";
 
-export { linkedStateFrom } from "./linked-state.ts";
 export type { FleetHost } from "./fleet-ops.ts";
 export { hostSources, workerSourceCalls } from "./sources.ts";
-export { consumerGate } from "./routing.ts";
-export { routineDue } from "./routine-due.ts";
 export { catalogsLoaded, configuredModels, mountBusy, mountDrain, openCanaryTargets, settleCanary, startCanary } from "./canary.ts";
-export { boxInventory, carryForward, fileProof, proofAgent, proofResults, providerConnected, proveRelease, startBoxProof, type BoxRoute } from "./box-proof.ts";
+export { proofResults, providerConnected, proveRelease, startBoxProof } from "./box-proof.ts";
 
 // The parts built on the core's own store and billing (the agent loop): its body, reviewer and failure reply.
 type LoopParts = { body: AttemptBody; review?: ReviewHook; failedReply?(tx: Tx, ref: AttemptRef): Promise<string | undefined>; agentCalls?(attempt: (ref: AttemptRef, item: string, sandbox: string) => Promise<AttemptCtx | undefined>): AgentCalls; agentInbox?: AgentInbox; agentStream?(ref: AttemptRef, delta: string): void };

@@ -1,11 +1,15 @@
 import { afterEach, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { z } from "zod";
 import { append } from "../../src/events/index.ts";
 import { AttemptId, TaskId, UserId, type AgentId } from "../../src/kinds/index.ts";
 import { agentReview, close, comment, connectionGrants, createTask, enqueue, fleetStatus, syncModuleSubscriptions } from "../../src/work/index.ts";
 import { coreTools } from "../../src/loop/index.ts";
 import { external, world, type Delivered, type World } from "../fixture.ts";
+import { fileVault } from "../file-vault.ts";
 import { settingsWorld } from "../settings-fixture.ts";
 import { answer, calls, fnCall, loopWorld, type LoopWorld } from "../loop-world.ts";
 import { fakeVendor } from "../fixtures/fake-source.ts";
@@ -507,7 +511,15 @@ test("work the Steward files for the chief of staff that a decision settles goes
 
 test("owner_tasks_recheck closes in code a task whose ask's own PR merged after the ask, and leaves the undecided to the model", async () => {
   const URL = "https://github.com/acme/app/pull/12";
-  l = await loopWorld({ linkedState: async (tasks) => ({ items: new Map(tasks.map((t) => [t.task, [{ url: URL, state: "merged", merged_at: new Date().toISOString() }]])), unread: new Map(), skipped: new Map() }) });
+  // The code host's module says every link it is sent is merged (as its worker answers `linked:state`).
+  const dir = mkdtempSync(join(tmpdir(), "ahq-forge-"));
+  mkdirSync(join(dir, "forge", "src"), { recursive: true });
+  writeFileSync(join(dir, "forge", "manifest.yaml"), "protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: forge\ntitle: forge\ndescription: A test code host.\nworker: { entry: src/main.ts }\nprovides: [linked_state]\n");
+  writeFileSync(join(dir, "forge", "src", "main.ts"), 'export default { ops: { linked: async (_rest, input) => ({ tasks: input.tasks.map((t) => ({ task: t.task, items: t.links.map((url) => ({ url, state: "merged", merged_at: new Date().toISOString() })) })) }) } };');
+  const vault = fileVault(mkdtempSync(join(tmpdir(), "ahq-forge-vault-")));
+  await vault.put("agent_token_key", "k".repeat(48));
+  await vault.put("send_auth_key", "send-auth-key-0123456789-0123456789");
+  l = await loopWorld({ modules: { dirs: { official: dir }, runDir: mkdtempSync(join(tmpdir(), "ahq-forge-run-")), vault, livenessMs: 10_000, credentials: { headers: async () => undefined } } });
   const steward = await l.agent("steward", true);
   const make = async (title: string, body: string) => {
     const t = await l!.tx((x) => createTask(x, { title, body, assignee: { user: l!.ownerId }, by: l!.owner, authority: "owner" }));

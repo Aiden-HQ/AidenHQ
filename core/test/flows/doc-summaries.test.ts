@@ -1,6 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
 import { z } from "zod";
-import { routineDue } from "../../src/runtime/index.ts";
 import type { ToolResult } from "../../src/writes/index.ts";
 import { googleWorld, type GoogleWorld } from "../google-world.ts";
 import { until } from "../until.ts";
@@ -80,8 +79,16 @@ test("the hourly run's pre-check lists in code as the routine's own agent: due w
   const modifiedTime = new Date(Date.now() - 5 * 3_600_000).toISOString();
   vendor.state.answer = () => ({ status: 200, body: { files: [{ id: "workDocA00001", name: "plan", mimeType: DOC, modifiedTime, version: "7" }] } });
   const check = { tool: "google_docs.doc_summaries_due", nonempty: ["files"] };
-  const due = routineDue(h.host, h.core.store, h.ws);
-  expect(await due(agent, check)).toBe(true);
+  // The routine's slot, as the scheduler takes it: a run is filed unless its pre-check says nothing is due.
+  let n = 0;
+  const due = async (only_if: unknown): Promise<boolean> => {
+    const filed = async () => Number((await h.q("select count(*)::int as n from core.tasks where title = 'summaries'"))[0]?.n);
+    const before = await filed();
+    await h.q("insert into core.schedules (workspace_id, agent_id, task_template, cron, tz, next_at, module, key) values ($1, $2, $3, '0 * * * *', 'UTC', now() - interval '1 minute', 'chief-of-staff', $4)", [h.ws, agent, JSON.stringify({ title: "summaries", only_if }), `chief-of-staff.summaries-${n++}`]);
+    await h.core.pass();
+    return (await filed()) > before;
+  };
+  expect(await due(check)).toBe(true);
   const call = async (tool: string, args: unknown): Promise<ToolResult> => {
     let result: ToolResult | undefined;
     h.bodies.set(agent, async (a) => ((result = await a.tool(tool, { connection: "google_docs", tool, args })), {}));
@@ -89,10 +96,10 @@ test("the hourly run's pre-check lists in code as the routine's own agent: due w
     return until(`${tool} to answer`, async () => result, 20_000);
   };
   expect(await call("doc_summary_save", { file_id: "workDocA00001", account: "work", title: "plan", mime: DOC, revision: modifiedTime, summary: "A plan." })).toMatchObject({ kind: "ok" });
-  expect(await due(agent, check)).toBe(false);
+  expect(await due(check)).toBe(false);
   // The agent's own grants decide: one that lost the check's tool is refused, and a refused check never silences the routine.
   await h.db.owner.pool.query("delete from core.grants where workspace_id = $1 and agent_id = $2 and tool = 'doc_summaries_due'", [h.ws, agent]);
-  expect(await due(agent, check)).toBe(true);
+  expect(await due(check)).toBe(true);
   // An answer without the named key is not "nothing due".
-  expect(await due(agent, { tool: "google_docs.doc_summaries", nonempty: ["files"] })).toBe(true);
+  expect(await due({ tool: "google_docs.doc_summaries", nonempty: ["files"] })).toBe(true);
 }, 60_000);
