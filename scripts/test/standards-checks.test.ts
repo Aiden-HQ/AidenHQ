@@ -52,6 +52,14 @@ test("the whole tree is judged by the root lint: core and the scripts alike", ()
   put("scripts/a.ts", "export const a = 1 as number\n");
   fails(lint("scripts"), /\[R:code\.as-at-boundaries\]/);
   reset();
+  // The zones inside core that once had their own exemption.
+  for (const zone of ["core/modules/ci/template/.github/supply-chain"]) {
+    put(`${zone}/t.ts`, "export const a = 1 as number\n");
+    fails(lint(zone), /\[R:code\.as-at-boundaries\]/);
+    put(`${zone}/t.ts`, "export const a: any = 1\n");
+    fails(lint(zone), /Unexpected `any`/);
+    reset();
+  }
   put("core/src/b/index.ts", "export const b = 1\n"); put("core/src/b/internal.ts", "export const x = 1\n");
   put("core/src/a/index.ts", "import { x } from '../b/internal.ts'\nexport const a = x\n"); git("add", "-A");
   put("core/src/a/index.ts", "export const a = 1\n"); // the fix is not staged: the staged tree is what is judged

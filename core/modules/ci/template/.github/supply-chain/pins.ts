@@ -24,8 +24,8 @@
 // source lists) is a printed warning, not a failure (the gates fail open); a pin the registry contradicts (an action's tag is another commit) fails.
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { DAY, fetchRetry, parseImage, publishedAt, readExceptions } from "./best-version.ts";
-import type { Exception, FetchError } from "./best-version.ts";
+import { DAY, errText, fetchError, fetchRetry, parseImage, publishedAt, readExceptions } from "./best-version.ts";
+import type { Exception } from "./best-version.ts";
 
 export interface Pin { kind: string; name: string; package: string; version?: string; digest?: string; sha?: string; at: string; sources?: string[]; release?: string }
 // What the `# apt-source:` lines above the next apt install hold: `sources` are the repositories (`url suite component`) its
@@ -198,7 +198,7 @@ function commands(text: string, at: string, state: State, pins: Pin[], problems:
     let undeclared = false;
     installs = true;
     for (const a of args.filter((x) => !x.startsWith("-") && !x.startsWith("./") && !x.startsWith("/") && !x.startsWith("$"))) {
-      const [pkg, ver] = a.split("=") as [string, string | undefined];
+      const [pkg = "", ver] = a.split("=");
       if (!ver) { if (state.repo || state.added || m.index! > added) state.apt.push(`${at}: apt install ${pkg} after an apt repository is declared or added: pin it (${pkg}=<version>) or install it before the repository`); }
       else if (!state.sources.length) {
         // One report per line: every pin on it needs the same declaration.
@@ -365,7 +365,7 @@ export function scanFile(path: string, text: string): { pins: Pin[]; problems: s
           const ref = uses[1]!.slice(9);
           DIGEST.test(ref) ? pins.push(imagePin(ref, at(i + 1))) : problems.push(`${at(i + 1)}: ${uses[1]} has no digest`);
         } else {
-          const [action, ref] = uses[1]!.split("@") as [string, string | undefined];
+          const [action = "", ref] = uses[1]!.split("@");
           if (!/^[0-9a-f]{40}$/.test(ref || "")) problems.push(`${at(i + 1)}: ${uses[1]} is not pinned to a commit SHA`);
           else if (!uses[2]) problems.push(`${at(i + 1)}: ${uses[1]} has no version comment (# v1.2.3)`);
           else pins.push({ kind: "github-action", name: action.split("/").slice(0, 2).join("/"), package: action.split("/").slice(0, 2).join("/"), version: uses[2], sha: ref, at: at(i + 1) });
@@ -424,8 +424,8 @@ export async function checkAges({ pins, basePins = [], exceptions = [], date = d
       problems.push(`${label} was published ${(age / DAY).toFixed(1)} days ago (${via}, under 7): use an older version (best-version.ts), or add a security exception`);
     } catch (e) {
       // Only a pin that can't be dated is let through; one the registry contradicts (an action's tag is another commit) fails.
-      if ((e as FetchError).mismatch) { problems.push(`${label}: ${(e as Error).message}`); continue; }
-      warn(`warning: ${label}: could not be dated, not checked: ${(e as Error).message}`);
+      if (fetchError(e).mismatch) { problems.push(`${label}: ${errText(e)}`); continue; }
+      warn(`warning: ${label}: could not be dated, not checked: ${errText(e)}`);
     }
   }
   return problems;
@@ -447,7 +447,8 @@ export async function dateApt(p: Pin, lookup: typeof publishedAt = publishedAt) 
       return await lookup("apt", p.name, { version: p.version, source });
     } catch (e) {
       // A 404 index is a suite the host doesn't carry; a 403 or any other failure is an unreadable source, which fails.
-      if (!(e as FetchError).notListed && !((e as FetchError).noIndex && (e as FetchError).status === 404)) throw e;
+      const err = fetchError(e);
+      if (!err.notListed && !(err.noIndex && err.status === 404)) throw e;
     }
   }
   throw new Error(`${p.name}=${p.version}: no declared apt source lists it`);
