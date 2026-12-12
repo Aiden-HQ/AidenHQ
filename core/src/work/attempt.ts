@@ -13,8 +13,9 @@ import { lockHead, recordNotice } from "../events/index.ts";
 import { spendLimitNotice } from "./owner-call.ts";
 import { episodeKey } from "./unarmed-sql.ts";
 import { reportEpisode } from "./unarmed.ts";
-import {applyPending, applyTask, ATTEMPT_CONTRACT, AttemptInput, assign, cancelRun, close, comment, createTask, filingKey, priorFiling, emit, enqueue, lockQuestions, remind, wake, notice, RequesterRow, saidOn, startsWork, tellRequester, requestUnarmed, waitOn, type NewTask, UNARMED, type W, type WorkDeps} from "./tasks.ts";
-import { claimEffect, claimOnce, recordEffect } from "../engine/index.ts";
+import {applyPending, applyTask, ATTEMPT_CONTRACT, AttemptInput, assign, cancelRun, close, closeOneRun, comment, createTask, filingKey, priorFiling, emit, enqueue, lockQuestions, remind, wake, notice, ONE_RUN, ONE_RUN_IDLE, RequesterRow, saidOn, startsWork, tellRequester, requestUnarmed, waitOn, type NewTask, type W, type WorkDeps} from "./tasks.ts";
+export { ONE_RUN } from "./tasks.ts";
+import { claimEffect, recordEffect } from "../engine/index.ts";
 
 export type AttemptCtx = {
   ws: WorkspaceId;
@@ -88,7 +89,6 @@ export type AttemptCtx = {
 // `settle`: what a finished run's outcome records beside its task (a release proof's verdict), in the finish transaction once its
 // fence holds and before its close, so a refused finish records nothing.
 /** The task label a filer sets on work that is one run: the run's end closes it (see the finish step). */
-export const ONE_RUN = "one-run";
 
 // `answered`: a `conversationReply` answered the owner's chat in its own conversation, so finish sends no notice of the same words.
 export type AttemptBody = (a: AttemptCtx) => Promise<{ reply?: string; note?: string; close?: "done" | "cancelled"; unfinished?: Unfinished; settle?: (w: W) => Promise<void>; answered?: true }>;
@@ -391,13 +391,14 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
               // is closed this way.
               const oneRun =
                 !heldByModule && !out.close && !out.unfinished && next.revision <= next.acked &&
-                Boolean((await w.tx.query(`select 1 from core.tasks t where t.workspace_id = $1 and t.id = $2 and t.status = 'open' and $3 = any(t.labels) and t.parent_id is null and not exists (select 1 from core.task_blockers b where b.workspace_id = t.workspace_id and b.blocker_id = t.id) and ${UNARMED}`, [w.ws, i.task, ONE_RUN])).rowCount);
+                Boolean((await w.tx.query(`select 1 from core.tasks t where t.workspace_id = $1 and t.id = $2 and $3 = any(t.labels) and ${ONE_RUN_IDLE}`, [w.ws, i.task, ONE_RUN])).rowCount);
               const closeAs = out.close ?? (oneRun ? "done" : undefined);
               if (closeAs && next.revision <= next.acked) {
                 // A module's wait can end between this close and its wake's comment (that end is in the module's transaction);
                 // the marker lets that system comment reopen the task rather than lose the news the run waited on.
-                if (oneRun) await claimOnce(w, `one-run-close:${i.task}`, i.task, "one_run_close");
-                await close(w, i.task, closeAs, actor, undefined, { ...(answer ? { reply: answer } : {}), earlier: out.close ? earlier : said });
+                const told = { ...(answer ? { reply: answer } : {}), earlier: out.close ? earlier : said };
+                if (oneRun) await closeOneRun(w, i.task, actor, told);
+                else await close(w, i.task, closeAs, actor, undefined, told);
               }
               // A run that ends with nothing armed on a task it still holds is looked at right after commit (`work/unarmed.ts`).
               await requestUnarmed(w, [i.task]);

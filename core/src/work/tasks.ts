@@ -757,6 +757,13 @@ export const UNARMED = `not exists (select 1 from core.wakes k where k.workspace
   and not exists (select 1 from core.subscriptions s where s.workspace_id = t.workspace_id and s.task_id = t.id)
   and not exists (select 1 from core.fact_waits f where f.workspace_id = t.workspace_id and f.task_id = t.id and f.ended_at is null)`;
 
+export const ONE_RUN = "one-run";
+
+/** SQL over task `t`: the one-run close may end it: open, labelled one run, no requester or dependent, nothing armed. */
+export const ONE_RUN_IDLE = `t.status = 'open' and t.parent_id is null
+  and not exists (select 1 from core.task_blockers b where b.workspace_id = t.workspace_id and b.blocker_id = t.id)
+  and ${UNARMED}`;
+
 export async function authorityFor(w: W, actor: Actor): Promise<Authority> {
   let role: "owner" | "member" | undefined;
   let attempt: Authority = "external";
@@ -1028,6 +1035,12 @@ export async function close(w: W, task: TaskId, as: "done" | "cancelled", by: Ac
     await enqueue(w, { agent: f.agent, task: f.task, key: `unblocked:${f.task}:${task}:${f.since.toISOString()}`, input: { sender: by, authority: f.authority, body: { kind: "unblocked", last: number } } });
   }
   if (effect) await recordEffect(w, effect.key, task);
+}
+
+/** The one-run close, with the marker a module's wait wake consumes to reopen it. */
+export async function closeOneRun(w: W, task: TaskId, by: Actor, said?: { reply?: string; earlier: { body: string; authority: Authority; by: Actor }[] }): Promise<void> {
+  await claimOnce(w, `one-run-close:${task}`, task, "one_run_close");
+  await close(w, task, "done", by, undefined, said);
 }
 
 const parentOf = async (w: Pick<W, "tx" | "ws">, task: TaskId): Promise<TaskId[]> =>
