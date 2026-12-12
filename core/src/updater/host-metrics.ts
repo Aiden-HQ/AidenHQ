@@ -6,6 +6,7 @@
 import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
+import { ContainerRole } from "../kinds/telemetry.ts";
 import { PROJECT, RESERVED } from "./compose.ts";
 import { writeWhole, type Result } from "./host.ts";
 import { moduleVolume } from "./module-services.ts";
@@ -202,14 +203,15 @@ async function renderContainers(inspected: unknown, run: Run, exits: ContainerEx
  * state, Docker's restart count and its last exit (seen while it is stopped or restarting: Docker resets both once it runs again).
  * Never a container's name, image, labels or logs.
  */
-export function containerHealth(inspected: unknown): { role: "postgres" | "kernel" | "caddy" | "launcher" | "gate" | "front" | "module" | "app"; running: boolean; restarts: number; exit_code: number | null; oom_killed: boolean }[] {
+export function containerHealth(inspected: unknown): { role: z.infer<typeof ContainerRole>; running: boolean; restarts: number; exit_code: number | null; oom_killed: boolean }[] {
   return Inspect.parse(inspected).flatMap((r) => {
     const labels = r.Config.Labels ?? {};
     const service = labels["com.docker.compose.service"] ?? "";
     const ours = labels["com.docker.compose.project"] === PROJECT;
     const app = labels["aidenhq.kind"] === "app";
     if (!ours && !app) return [];
-    const role = ours && RESERVED.has(service) ? (service as "postgres") : app ? "app" : "module";
+    const own = ContainerRole.safeParse(service);
+    const role = ours && RESERVED.has(service) && own.success ? own.data : app ? "app" : "module";
     const exited = hasExit(r.State.FinishedAt) && exitObserved(r);
     return [{ role, running: r.State.Running, restarts: Math.max(0, r.RestartCount), exit_code: exited && r.State.ExitCode >= 0 && r.State.ExitCode <= 255 ? r.State.ExitCode : null, oom_killed: exited && r.State.OOMKilled }];
   });

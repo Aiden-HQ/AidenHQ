@@ -81,8 +81,10 @@ function nameOf(e: Error | undefined): z.infer<typeof ErrorName> {
 function codeOf(e: unknown, depth = 2): string | null {
   if (!(e instanceof Error) || depth < 0) return null;
   const code = "code" in e ? e.code : undefined;
-  if (Errno.safeParse(code).success) return code as string;
-  if ("severity" in e && SqlState.safeParse(code).success) return code as string;
+  const errno = Errno.safeParse(code);
+  if (errno.success) return errno.data;
+  const sql = SqlState.safeParse(code);
+  if ("severity" in e && sql.success) return sql.data;
   return codeOf(e.cause, depth - 1);
 }
 
