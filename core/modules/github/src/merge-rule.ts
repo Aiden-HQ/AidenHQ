@@ -261,7 +261,7 @@ export function checksOf(pr: Pr, required?: readonly string[]): NamedCheck[] {
  *  approval check apart, `red` when one failed (`failing`, by name), `pending` while one runs or a required one has not reported,
  *  else `green`; `complete` is false when the rollup was cut. The approval check approval-carry posts is judged on its own: its
  *  newest run passed, failed or is pending, or it is `absent` (approval-carry is off here). */
-export type CheckSummary = { state: "red" | "pending" | "green"; failing: string[]; complete: boolean };
+type CheckSummary = { state: "red" | "pending" | "green"; failing: string[]; complete: boolean };
 export function checkSummary(pr: Pr, required?: readonly string[]): { check_summary: CheckSummary; approval_check: "pass" | "fail" | "pending" | "absent" } {
   const rollup = rollupOf(pr);
   const all = contextChecks(rollup).filter((c) => !(c.name === REVIEW_STATUS && c.kind === "status") && c.name !== APPROVAL_OBSERVE);
