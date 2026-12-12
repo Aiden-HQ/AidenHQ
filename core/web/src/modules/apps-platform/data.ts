@@ -110,13 +110,13 @@ function appRow(v: unknown): AppRow | undefined {
   };
 }
 
-const STAGES = new Set(["plan", "design", "build", "live"]);
+const STAGES: readonly BuildRow["stage"][] = ["plan", "design", "build", "live"];
 /** A build record, as app_build_update keeps it. */
 function buildRow(v: unknown): BuildRow | undefined {
   if (!isObj(v)) return undefined;
   const { name, title, task, stage, builder } = { name: str(v.name), title: str(v.title), task: str(v.task), stage: str(v.stage), builder: str(v.builder) };
   const updated = ms(v.updated_at);
-  if (!name || !title || !task || !stage || !STAGES.has(stage) || (builder !== "fleet" && builder !== "claude") || updated === undefined) return undefined;
+  if (!name || !title || !task || !stage || !STAGES.some((s) => s === stage) || (builder !== "fleet" && builder !== "claude") || updated === undefined) return undefined;
   const designs = Array.isArray(v.designs) ? v.designs.flatMap((d) => (isObj(d) && str(d.name) && str(d.does) && str(d.image) ? [{ name: str(d.name)!, does: str(d.does)!, image: str(d.image)! }] : [])) : undefined;
   const c = isObj(v.checks) ? v.checks : undefined;
   return {
@@ -124,7 +124,7 @@ function buildRow(v: unknown): BuildRow | undefined {
     title,
     task,
     builder,
-    stage: stage as BuildRow["stage"],
+    stage: STAGES.find((s) => s === stage) ?? "plan",
     updated_at: updated,
     kind: v.kind === "teammate" ? "teammate" : "app",
     ...(str(v.does) ? { does: str(v.does)! } : {}),

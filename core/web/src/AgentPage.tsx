@@ -13,7 +13,7 @@ import { needHref, needText } from "./needs";
 import { QUERIES, agentPageQuery, scorecardQuery } from "./queries";
 import { useQuery } from "./cache";
 import { SkeletonLines } from "./Skeleton";
-import { ago, stamp, stampOpts } from "./util";
+import { ago, stamp, stampOpts, errText } from "./util";
 import { TASK_TONE, TASK_WORD } from "./own-tasks";
 import { Button, EmptyState, Face, ListRow, ListRows, Menu, PageHeader, Section, StatBlock, StatusDot, Tabs, hueClass, faceProps, faceStateOf } from "./ui";
 import "./settings.css";
@@ -134,7 +134,7 @@ function Behind({ rows, onDone }: { rows: BehindRow[]; onDone: () => unknown }) 
       await agentsApi.resync(b.id);
       await onDone();
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(errText(e));
     } finally {
       setBusy(null);
     }

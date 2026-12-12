@@ -13,7 +13,7 @@ import { AnswerForm } from "./AnswerForm";
 import { useQuery } from "./cache";
 import { taskQuery } from "./queries";
 import { LaterButton, LaterItems, TaskActions, TaskFacts } from "./TaskDetail";
-import { answerTask, BUCKETS, BUCKET_NAMES, prefixOf, StaleAnswer, tasksApi, type Board, type Bucket, type Card, type IssueView, type WorkCard } from "./kernel-tasks";
+import { answerTask, isWork, BUCKETS, BUCKET_NAMES, prefixOf, StaleAnswer, tasksApi, type Board, type Bucket, type Card, type IssueView, type WorkCard } from "./kernel-tasks";
 import { cap } from "./format";
 import { Markdown } from "./markdown";
 import { cronText } from "./settings-format";
@@ -26,7 +26,7 @@ import type { TasksState } from "./tasks-state";
 import { Button, Dialog, DigestRow, Kbd, Monogram, RowDrawer } from "./ui";
 import type { DigestItem } from "./ui/DigestList";
 import { Icon, type IconName } from "./ui/icons";
-import { ago, agoLabel, clockTime, todayIn, when, useMobile } from "./util";
+import { ago, agoLabel, clockTime, todayIn, when, useMobile, errText, cssVars } from "./util";
 import { isTyping, overlayOpen, useGlobalKey } from "./ui/keys";
 import "./tasks.css";
 import { toast } from "./toast";
@@ -218,7 +218,7 @@ export function TasksPage({ t, view, show, create, onCreate }: TasksPageProps) {
   // Hits asked under other chips are stale while the next answer is on its way: they filter nothing.
   const asked = found.key === searchKey(searchFilter);
   const keep = keeps(filters, query.trim() && asked ? found.hits : undefined, board);
-  const mine = useMemo(() => Object.fromEntries(BUCKETS.map((b) => [b, board.buckets[b].filter(keep)])) as Board["buckets"], [board, filters, found.hits, query, asked]);
+  const mine = useMemo(() => Object.fromEntries(BUCKETS.map((b) => [b, board.buckets[b].filter(keep)])) as Board["buckets"], /* as: one entry per bucket */ [board, filters, found.hits, query, asked]);
   const lanes = useMemo(() => delegatedOf(board.work.filter(keep)), [board, filters, found.hits, query, asked]);
   const done = board.done.filter(keep);
   // Matches no section shows (closed a while ago, or done and its column off): listed by title, each opening its task page.
@@ -234,21 +234,23 @@ export function TasksPage({ t, view, show, create, onCreate }: TasksPageProps) {
   const counts = { mine: mineCount(board.buckets), delegated: delegatedCount(delegatedOf(board.work)) };
   const today = todayIn(board.timezone);
 
+  const attention: Block = { id: "attention", name: "Needs attention", glyph: "needs_you", groups: [{ cards: [...lanes.needs_you, ...lanes.blocked] }], limit: 12 };
+  const doneBlock: Block = { id: "done", name: "Done", glyph: "done_today", groups: [{ cards: tab === "all" ? [...done, ...lanes.done_today] : done }], limit: 12 };
   const blocks: Block[] =
     tab === "mine"
       ? SECTIONS.map((s) => ({ id: s.id, name: s.name, glyph: s.id, groups: s.id === "upcoming" ? upcomingGroups(mine, today) : [{ cards: cardsOf(mine, s.id) }], ...(s.id === "new" ? { limit: NEW_ROWS } : {}) }))
       : tab === "delegated"
         ? DELEGATED.map((l) => ({ id: l.id, name: l.name, glyph: l.id, groups: [{ cards: lanes[l.id] }], limit: 10 }))
         : [
-            ...(tab === "all" ? [{ id: "attention", name: "Needs attention", glyph: "needs_you" as Glyph, groups: [{ cards: [...lanes.needs_you, ...lanes.blocked] }], limit: 12 }] : []),
-            ...BUCKETS.map((b) => ({
+            ...(tab === "all" ? [attention] : []),
+            ...BUCKETS.map((b): Block => ({
               id: b,
               name: BUCKET_NAMES[b],
-              glyph: b as Glyph,
+              glyph: b,
               groups: [{ cards: tab === "all" && b === "today" ? [...mine.today, ...lanes.working, ...lanes.queued] : mine[b] }],
               limit: 12,
             })),
-            ...(showDone ? [{ id: "done", name: "Done", glyph: "done_today" as Glyph, groups: [{ cards: tab === "all" ? [...done, ...lanes.done_today] : done }], limit: 12 }] : []),
+            ...(showDone ? [doneBlock] : []),
           ];
   const cardsIn = (b: Block) => b.groups.flatMap((g) => g.cards);
   // The rows a section shows before "Show all": a list's own limit, every board column BOARD_ROWS. J/K walk exactly these.
@@ -261,7 +263,6 @@ export function TasksPage({ t, view, show, create, onCreate }: TasksPageProps) {
   const cardOf = (id: string | null) => (id ? rows.find((c) => c.id === id) ?? null : null);
   const columns = tab === "mine" ? SECTIONS.map((s) => s.name) : tab === "planning" ? BUCKETS.map((b) => BUCKET_NAMES[b]) : tab === "all" ? ["Needs attention", ...BUCKETS.map((b) => BUCKET_NAMES[b]), ...(showDone ? ["Done"] : [])] : [];
   const owned = (c: Card) => c.assignee === "me";
-  const isWorkCard = (c: Card): c is WorkCard => "lane" in c;
 
   const act = (action: Exclude<TaskAction, "down" | "up" | "left" | "right">, id: string, anchor: HTMLElement | null) => {
     if (action === "showDone") return void ((tab === "planning" || tab === "all") && setShowDone((x) => !x));
@@ -318,7 +319,7 @@ export function TasksPage({ t, view, show, create, onCreate }: TasksPageProps) {
   useLayoutEffect(() => void (open && !openCard && setOpen(null)), [open, openCard]);
 
   const rowOf = (c: Card, block: Block): DigestItem => {
-    const w = tab === "delegated" ? (c as WorkCard) : undefined;
+    const w = tab === "delegated" && isWork(c) ? c : undefined;
     const wait = w ? undefined : waitingOf(c);
     const src = sourceOf(c);
     const filer = filerOf(board.assignees, c.filedBy);
@@ -378,7 +379,7 @@ export function TasksPage({ t, view, show, create, onCreate }: TasksPageProps) {
         const cut = b.limit && !narrowed && !expanded.has(b.id) ? b.limit : Infinity;
         let left = cut;
         return (
-          <section key={b.id} className="tk-grp" style={{ "--e": EDGE[b.glyph] } as React.CSSProperties}>
+          <section key={b.id} className="tk-grp" style={cssVars({ "--e": EDGE[b.glyph] })}>
             <header className="tk-sh" onClick={() => setCollapsed((s) => { const n = new Set(s); if (!n.delete(b.id)) n.add(b.id); return n; })}>
               <button type="button" className="tk-tog" aria-expanded={!collapsed.has(b.id)} aria-label={`${collapsed.has(b.id) ? "Expand" : "Collapse"} ${b.name}`}><Icon name="chevron" size={14} /></button>
               <SectionGlyph glyph={b.glyph} />
@@ -411,9 +412,21 @@ export function TasksPage({ t, view, show, create, onCreate }: TasksPageProps) {
 
   // The bucket a column's cards keep an order in, when they have one: All's buckets, and Mine's New, Today and Later (Upcoming
   // mixes buckets, so it has no order of its own).
+  /** A board column that is a bucket carries its quick-add. */
+  const addFor = (id: string) => {
+    const bucket = BUCKETS.find((b) => b === id);
+    return (tab === "planning" || tab === "all") && bucket ? { add: <QuickAdd bucket={bucket} draft={drafts[id] ?? ""} setDraft={setDraft(bucket)} onAdd={(title) => t.actions.add(title, bucket)} /> } : {};
+  };
   const bucketOfColumn = (col: string): Bucket | undefined => (tab === "planning" || tab === "all" ? BUCKETS.find((b) => b === col) : tab === "mine" && col !== "upcoming" ? SECTIONS.find((s) => s.id === col)?.into : undefined);
   /** Every task the column ranks, as the board holds them (a filter hides some, which keep their places). */
-  const rankedIn = (col: string): Card[] => (tab === "mine" ? cardsOf(board.buckets, col as Section) : board.buckets[col as Bucket]);
+  const rankedIn = (col: string): Card[] => {
+    if (tab === "mine") {
+      const section = SECTIONS.find((s) => s.id === col);
+      return section ? cardsOf(board.buckets, section.id) : [];
+    }
+    const bucket = BUCKETS.find((b) => b === col);
+    return bucket ? board.buckets[bucket] : [];
+  };
   /** The ranked list with `id` taken out and put before `before` (last when null or not in the list, after the last card on screen). */
   const placed = (col: string, id: string, before: string | null): string[] => {
     const rest = rankedIn(col).map((x) => x.id).filter((x) => x !== id);
@@ -469,7 +482,7 @@ export function TasksPage({ t, view, show, create, onCreate }: TasksPageProps) {
         name: b.name,
         cards: cardsIn(b),
         ...(hintOf(b.id, today) ? { hint: hintOf(b.id, today) } : {}),
-        ...((tab === "planning" || tab === "all") && BUCKETS.includes(b.id as Bucket) ? { add: <QuickAdd bucket={b.id as Bucket} draft={drafts[b.id] ?? ""} setDraft={setDraft(b.id as Bucket)} onAdd={(title) => t.actions.add(title, b.id as Bucket)} /> } : {}),
+        ...addFor(b.id),
         ...((tab === "planning" || tab === "all") && b.id === "today" && carried.length && !narrowed ? { note: <div className="aw-carry"><span>{carried.length} carried over</span><Button size="sm" onClick={() => void t.actions.carryOn(carried)}>Move to Tomorrow</Button></div> } : {}),
       }))}
       phone={onCol}
@@ -479,12 +492,12 @@ export function TasksPage({ t, view, show, create, onCreate }: TasksPageProps) {
       onFlip={flip}
       limit={BOARD_ROWS}
       onDrop={tab === "delegated" ? undefined : drop}
-      droppable={tab === "all" ? (col) => BUCKETS.includes(col as Bucket) : undefined}
+      droppable={tab === "all" ? (col) => BUCKETS.some((b) => b === col) : undefined}
       ranks={(col) => !!bucketOfColumn(col)}
       card={(c) => {
         // as: every Delegated block holds the board's work cards.
         if (tab === "delegated") return <BoardCard key={c.id} c={c as WorkCard} board={board} active={at === c.id} onOpen={() => (setAt(c.id), setOpen(c.id))} onAssign={onAssign} assigning={assigning?.card.id} onRetry={() => void t.actions.retry(c)} />;
-        if (isWorkCard(c)) return <BoardCard key={c.id} c={c} board={board} active={at === c.id} onOpen={() => (setAt(c.id), setOpen(c.id))} onAssign={onAssign} assigning={assigning?.card.id} onRetry={() => void t.actions.retry(c)} queuedBadge={tab === "all"} />;
+        if (isWork(c)) return <BoardCard key={c.id} c={c} board={board} active={at === c.id} onOpen={() => (setAt(c.id), setOpen(c.id))} onAssign={onAssign} assigning={assigning?.card.id} onRetry={() => void t.actions.retry(c)} queuedBadge={tab === "all"} />;
         return <MineCard key={c.id} c={c} board={board} active={at === c.id} onOpen={() => (setAt(c.id), setOpen(c.id))} onAssign={onAssign} assigning={assigning?.card.id} onDone={() => void t.actions.done(c)} />;
       }}
     />
@@ -569,7 +582,7 @@ function TaskDrawer({ card, board, t, section, onClose, onAssign, assigning }: {
 }) {
   const q = useQuery(taskQuery(card.id));
   const issue = q.data ?? null;
-  const w = "lane" in card ? (card as WorkCard) : undefined;
+  const w = isWork(card) ? card : undefined;
   const owner = personOf(board.assignees, card.assignee, card.assigneeName);
   // Stop names the run this card shows working, once its details are loaded: never whichever run is current by then.
   const runningId = issue?.attempts.find((a) => a.state === "running")?.id;
@@ -678,7 +691,7 @@ function Activity({ issue, prefix, onChanged }: { issue: IssueView; prefix: stri
       if ((commentDrafts.get(issue.id) ?? "") === sent) setText("");
       onChanged();
     } catch (e) {
-      toast(`Couldn't send: ${(e as Error).message}`);
+      toast(`Couldn't send: ${errText(e)}`);
     } finally {
       setSending(false);
     }
@@ -741,7 +754,7 @@ function NewTask({ board, onClose, onCreated }: { board: Board; onClose: () => v
       await tasksApi.create({ title: title.trim(), assignee: to, ...(agent && text.trim() ? { body: text.trim() } : {}) });
       onCreated(title.trim(), agent?.name);
     } catch (e) {
-      setError(`Couldn't add: ${(e as Error).message}`);
+      setError(`Couldn't add: ${errText(e)}`);
       setBusy(false);
     }
   };

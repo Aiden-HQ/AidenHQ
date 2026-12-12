@@ -3,7 +3,7 @@
 // then what can be added (a module that is off turns on at once; one a marketplace lists installs from the Library).
 // The bar at the top describes one that isn't listed: the Agent Architect looks for an existing teammate first, then builds one, and the
 // hire opens in its Studio (#/agents/m/apps/hire/<request>). `?setup=<ref>` marks that teammate's card.
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { agentsApi, type TeammateRow } from "./kernel-agents";
 import { FirstLook } from "./FirstLook";
 import { chatApi, sendRequests } from "./kernel-chat";
@@ -24,6 +24,7 @@ import { useBuildInClaude } from "./modules/apps-platform/build-in-claude";
 import { RenameDialog } from "./Team";
 import { Button, Dialog, Disclosure, EmptyState, Face, Input, LinkButton, Page, PageHeader, Section, Segmented, StatusDot, Tag, Tile, TileGrid, faceProps } from "./ui";
 import "./hire.css";
+import { cssVars, errText } from "./util.js";
 
 /** The teammate a deep link (`?install=<module>` or a `<module>:<key>` ref) names: the one its module declares, first not-yet-added. */
 const teammateFor = (rows: TeammateRow[], ref: string) => rows.find((r) => r.ref === ref) ?? rows.find((r) => r.module === ref && !r.onTeam) ?? rows.find((r) => r.module === ref);
@@ -182,7 +183,7 @@ function HireBar() {
       // The owner may have moved on while it was filed: only the page that asked is taken to the Studio.
       if (location.hash.startsWith("#/agents/hire")) location.hash = `#/agents/m/apps/hire/${identifier.toLowerCase()}`;
     } catch (e) {
-      setError(`Couldn't ask the Agent Architect: ${e instanceof Error ? e.message : String(e)}`);
+      setError(`Couldn't ask the Agent Architect: ${errText(e)}`);
     } finally {
       setBusy(false);
     }
@@ -222,14 +223,14 @@ function TeammateCard({ row, i, marked, mod, onAdd, onOpen }: { row: TeammateRow
       setStarted(true);
       setNote(r.resumed ? `${row.name} is set up: ${r.resumed === 1 ? "one routine" : `${r.resumed} routines`} resumed.` : `${row.name} is set up.`);
     } catch (e) {
-      setNote(e instanceof Error ? e.message : String(e));
+      setNote(errText(e));
     } finally {
       setBusy(false);
     }
   };
   const needs = row.onTeam && row.connections.length > 0;
   return (
-    <article className={`hire-card ui-card lift enter${marked ? " on" : ""}`} style={{ "--i": Math.min(i, 12) } as CSSProperties}>
+    <article className={`hire-card ui-card lift enter${marked ? " on" : ""}`} style={cssVars({ "--i": Math.min(i, 12) })}>
       <div className="hire-card-head">
         <Face seed={row.key} {...faceProps(row.face)} size={48} label={row.name} />
         <div className="hire-card-who">

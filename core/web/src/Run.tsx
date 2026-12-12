@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { opsApi, type RunTrace } from "./kernel-ops";
 import { SkeletonLines } from "./Skeleton";
 import { StatusDot, type StatusTone } from "./ui/StatusDot";
-import { ago, clockOpts, stampOpts } from "./util";
+import { ago, clockOpts, stampOpts, errText } from "./util";
 import { duration as dur, usdMin as usd } from "./format";
 
 const tok = (n: number) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : String(n));
@@ -20,7 +20,7 @@ export function RunPage({ id, onClose }: { id: string; onClose: () => void }) {
     let live = true;
     opsApi.trace(id).then(
       (r) => live && setRun(r),
-      (e) => live && setError(e instanceof Error ? e.message : String(e)),
+      (e) => live && setError(errText(e)),
     );
     return () => void (live = false);
   }, [id]);

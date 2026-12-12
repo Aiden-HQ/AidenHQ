@@ -10,6 +10,7 @@ import { accountApi, type SignInOptions } from "./kernel-account";
 import "./sign-in.css";
 import { QrCode } from "./qr";
 import { Button, Input } from "./ui";
+import { errText, isRecord } from "./util.js";
 
 export function Screen({ title, sub, children }: { title: string; sub?: ReactNode; children: ReactNode }) {
   return (
@@ -92,7 +93,7 @@ export function SignIn({ invited }: { invited?: { email: string; password: strin
       setCode("");
     } catch (err) {
       // An enrolled account, a wrong password and an unknown email all answer 401 alike.
-      setError(err instanceof SignInRequired ? "The email or password is wrong, or this account already has an authenticator: sign in with its code." : (err as Error).message);
+      setError(err instanceof SignInRequired ? "The email or password is wrong, or this account already has an authenticator: sign in with its code." : errText(err));
     } finally {
       setBusy(false);
     }
@@ -120,7 +121,7 @@ export function SignIn({ invited }: { invited?: { email: string; password: strin
       }
     } catch (err) {
       // A wrong email, password or code answers 401, which the client reads as "signed out": here it is the form's answer.
-      setError(err instanceof SignInRequired ? "The email, password or code is wrong." : err instanceof HttpStatusError ? err.message : (err as Error).message);
+      setError(err instanceof SignInRequired ? "The email, password or code is wrong." : err instanceof HttpStatusError ? err.message : errText(err));
     } finally {
       setBusy(false);
     }
@@ -169,9 +170,9 @@ export function SignIn({ invited }: { invited?: { email: string; password: strin
 
 /** Where the consent answer sends the browser: the client's redirect, as Better Auth names it. */
 const redirectOf = (r: unknown): string | null => {
-  if (!r || typeof r !== "object") return null;
+  if (!isRecord(r)) return null;
   for (const k of ["url", "redirectTo", "redirect_uri", "redirectURI"]) {
-    const v = (r as Record<string, unknown>)[k];
+    const v = r[k];
     if (typeof v === "string") return v;
   }
   return null;
@@ -212,7 +213,7 @@ export function Consent() {
       else if (!accept) history.replaceState(null, "", "#/"), location.reload();
       else setError("The app was allowed, but there is nowhere to send you back to. You can close this page.");
     } catch (e) {
-      setError(e instanceof SignInRequired ? "Sign in again, then retry from your app." : (e as Error).message);
+      setError(e instanceof SignInRequired ? "Sign in again, then retry from your app." : errText(e));
     } finally {
       setBusy(false);
     }

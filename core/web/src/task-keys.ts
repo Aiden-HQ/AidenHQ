@@ -48,7 +48,8 @@ export function useTaskKeys(v: TaskKeysView, on = true) {
   useGlobalKey(
     (e) => {
       if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return;
-      const el = e.target as HTMLElement;
+      if (!(e.target instanceof HTMLElement)) return;
+      const el = e.target;
       if (isTyping(el)) return;
       if (overlayOpen(OWN_DRAWER) || el.closest("#ask-aiden")) return;
       const k = keyOf(e.key, e.shiftKey);
@@ -94,20 +95,24 @@ export function useTaskKeys(v: TaskKeysView, on = true) {
         return v.toColumn(cur, col);
       }
       if (k.action === "open" && (v.drawer || (el.closest("button, a") && !el.matches(OPEN)))) return;
+      const { action } = k;
+      if (action === "down" || action === "up" || action === "left" || action === "right") return;
       e.preventDefault();
-      v.act(k.action as Exclude<TaskAction, "down" | "up" | "left" | "right">, cur, rowEl(cur));
+      v.act(action, cur, rowEl(cur));
     },
     on,
   );
 }
 
 /** The key hint beside the filters: the shared keys (Later only where the rows are the owner's), then this view's columns as number keys. */
+const RANK_HINT: [string, string] = ["⇧J ⇧K", "rank"];
+const LATER_HINT: [string, string] = ["L", "later"];
 export const hintOf = (columns: readonly string[], later = true, ranks = false): [string, string][] => [
   ["J K", "move"],
-  ...(ranks ? [["⇧J ⇧K", "rank"] as [string, string]] : []),
+  ...(ranks ? [RANK_HINT] : []),
   ["E", "done"],
   ["X", "dismiss"],
   ["A", "assign"],
-  ...(later ? [["L", "later"] as [string, string]] : []),
+  ...(later ? [LATER_HINT] : []),
   ...columns.map((c, i): [string, string] => [String(i + 1), c]),
 ];

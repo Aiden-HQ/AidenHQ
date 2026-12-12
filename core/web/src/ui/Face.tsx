@@ -3,6 +3,7 @@
 // the seed (the agent's key, so a rename never changes it); a module that ships an image gets the same ring and dot over
 // it. Motion is CSS (ui.css .ui-face*), so reduced motion stills it. The label carries the state: never colour alone.
 import { useState, type CSSProperties } from "react";
+import { cssVars } from "../util.js";
 import { ACCESSORY, BODY, EXPRESSION, HAIR, blinkSeconds, faceKitProblem, kitFromSeed, type FaceKit, type FaceState } from "./face-kit";
 
 const WORDS: Record<FaceState, string> = { idle: "idle", working: "working", needs: "needs you" };
@@ -20,7 +21,7 @@ export function Face({ seed, src, kit, state = "idle", size = 32, label }: { see
   const [broken, setBroken] = useState<string | null>(null);
   const px = Math.min(96, Math.max(16, Math.round(size)));
   const image = src && broken !== src ? src : null;
-  const style = { width: px, height: px, "--blink": `${blinkSeconds(seed)}s` } as CSSProperties;
+  const style = cssVars({ "--blink": `${blinkSeconds(seed)}s` }, { width: px, height: px });
   const ring = state === "needs" && <circle className="ui-face-ring" cx="50" cy="50" r="47" fill="none" strokeWidth="3" style={{ stroke: "var(--warn)" }} />;
   const dot = px >= 28 && (
     <>

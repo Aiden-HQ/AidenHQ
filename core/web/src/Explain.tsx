@@ -6,6 +6,7 @@ import { opsApi, type Explanation } from "./kernel-ops";
 import { SkeletonLines } from "./Skeleton";
 import { Tag, type TagTone } from "./ui";
 import "./explain.css";
+import { errText } from "./util";
 
 const WHO: Record<Explanation["decider"]["kind"], { label: string; tone: TagTone }> = {
   code: { label: "Code rule", tone: "neutral" },
@@ -24,7 +25,7 @@ export function Explain({ id, version }: { id: string; version?: string }) {
     let live = true;
     opsApi.explain(id, full).then(
       (r) => live && setX(r),
-      (e) => live && setError(e instanceof Error ? e.message : String(e)),
+      (e) => live && setError(errText(e)),
     );
     return () => void (live = false);
   }, [id, full, version]);

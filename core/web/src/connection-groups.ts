@@ -38,4 +38,4 @@ export const canSignIn = (t: Pick<ConnectionTile, "signin">) => !!t.signin && t.
 export const displayName = (name: string) => name.replace(/[_-]+/g, " ").replace(/^./, (c) => c.toUpperCase());
 
 /** The tiles with something the owner can do now (a banner lists the ones that worked and stopped). */
-export const tonesFor = (s: ConnectionTile["view"]["state"]) => (s === "connected" ? "ok" : s === "problem" ? "failed" : s === "needs_reconnect" || s === "needs_setup" ? "needs" : "idle") as "ok" | "failed" | "needs" | "idle";
+export const tonesFor = (s: ConnectionTile["view"]["state"]): "ok" | "failed" | "needs" | "idle" => (s === "connected" ? "ok" : s === "problem" ? "failed" : s === "needs_reconnect" || s === "needs_setup" ? "needs" : "idle");

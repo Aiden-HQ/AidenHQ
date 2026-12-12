@@ -6,6 +6,7 @@ import { connectionsApi } from "./kernel-connections";
 import { displayName } from "./connection-groups";
 import { Banner, Button } from "./ui";
 import "./setup-flow.css";
+import { errText } from "./util.js";
 
 /** The Connections read's organisations: which is chosen, which matches the owner's email, and the apps each fills. */
 interface Organisations {
@@ -78,7 +79,7 @@ export function OrganisationPicker({ choices, chosen: savedChoice, suggested, on
         onContinue?.();
       }
     } catch (e) {
-      setProblem(/only the owner/.test((e as Error).message) ? "Only the owner can choose the organisation." : (e as Error).message);
+      setProblem(/only the owner/.test(errText(e)) ? "Only the owner can choose the organisation." : errText(e));
     } finally {
       setBusy(false);
     }

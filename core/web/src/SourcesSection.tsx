@@ -6,7 +6,7 @@ import { connectionsApi, type SourceRow } from "./kernel-connections";
 import { QUERIES } from "./queries";
 import { useQuery } from "./cache";
 import { Button, Section, StatusDot, safeHref } from "./ui";
-import { ago, stamp } from "./util";
+import { ago, stamp, errText } from "./util";
 
 type Standing = { tone: "ok" | "needs" | "failed" | "busy"; word: string; why: string };
 
@@ -44,7 +44,7 @@ export function SourcesSection() {
       await connectionsApi.resync(s.source, s.account, s.scope);
       await q.reload();
     } catch (e) {
-      setError(e instanceof HttpStatusError ? e.body.why : e instanceof Error ? e.message : String(e));
+      setError(e instanceof HttpStatusError ? e.body.why : errText(e));
     } finally {
       setBusy(null);
     }

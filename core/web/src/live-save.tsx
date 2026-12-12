@@ -5,6 +5,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { HttpStatusError, type RefusalBody } from "./kernel";
 import "./live-save.css";
 import { settingsApi, type Change } from "./kernel-settings";
+import { errText } from "./util";
 
 const UNDO_MS = 30_000;
 
@@ -14,7 +15,7 @@ export interface Receipt {
 
 /** What a failed save says: a stale base names what changed it, anything else is the board's reason. */
 const saveProblem = (e: unknown) =>
-  e instanceof HttpStatusError && e.code === "stale_base" ? "Changed elsewhere. The latest value is shown." : e instanceof Error ? e.message : String(e);
+  e instanceof HttpStatusError && e.code === "stale_base" ? "Changed elsewhere. The latest value is shown." : errText(e);
 
 /**
  * `save` files the changes and resolves true when they landed (`onChange` then refetches the page); `receipt` is the

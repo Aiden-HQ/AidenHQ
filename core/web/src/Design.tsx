@@ -44,7 +44,7 @@ export function DesignView() {
 function Catalogue() {
   const [seg, setSeg] = useState<"all" | "done" | "stopped">("all");
   const [on, setOn] = useState(true);
-  const [picked, setPicked] = useState<string[]>(["telegram"]);
+  const [picked, setPicked] = useState<("telegram" | "slack" | "voice")[]>(["telegram"]);
   const [zone, setZone] = useState<"utc" | "dubai">("dubai");
   const [url, setUrl] = useState("grafana.example");
   const [dialog, setDialog] = useState(false);
@@ -144,7 +144,7 @@ function Catalogue() {
             <Switch on={on} onChange={setOn} label="Outbound sends" danger />
           </FieldRow>
           <FieldRow title="Channels" help="Where agents reach you.">
-            <Checks label="Channels" options={["telegram", "slack", "voice"] as const} value={picked as ("telegram" | "slack" | "voice")[]} onChange={setPicked} />
+            <Checks label="Channels" options={["telegram", "slack", "voice"] as const} value={picked} onChange={setPicked} />
           </FieldRow>
           <FieldRow title="Owner name" help="As agents address you.">
             <span>Alex Example</span>

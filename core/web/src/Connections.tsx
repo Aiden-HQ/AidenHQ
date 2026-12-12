@@ -18,10 +18,10 @@ import { SkeletonLines } from "./Skeleton";
 import { SourcesSection } from "./SourcesSection";
 import { Suggestions } from "./Suggestions";
 import { Banner, Button, Dialog, Disclosure, EmptyState, Facts, Field, FieldRow, Input, LinkButton, PageHeader, Section, StatusDot, Switch, Tag, Tile, TileGrid } from "./ui";
-import { when } from "./util";
+import { when, errText } from "./util";
 import "./connections.css";
 
-const message = (e: unknown) => (e instanceof HttpStatusError ? e.body.why : e instanceof Error ? e.message : String(e));
+const message = (e: unknown) => (e instanceof HttpStatusError ? e.body.why : errText(e));
 
 /** The tile's one action: the kernel's own (Connect, Reconnect, Change access, Set up); none leaves the tile without a footer. */
 export function actionOf(t: ConnectionTile, primary?: boolean) {

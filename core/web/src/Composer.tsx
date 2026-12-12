@@ -2,7 +2,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { CloseIcon } from "./components";
 import { HttpStatusError } from "./kernel";
-import { MAX_FILE, fileSize, useMobile } from "./util";
+import { MAX_FILE, fileSize, useMobile, errText, nodeOf } from "./util";
 
 /** A send whose outcome the page can't know (a network failure may still have landed): the words stay a draft and the note says to check. */
 export class UnconfirmedSend extends Error {}
@@ -58,7 +58,8 @@ export function Composer({ initialText, onSeeded, placeholder, draftKey, draftFr
     // Words handed in (a module's message, a prefilled ask) go after the unsent draft, never over it.
     return initialText ? (draft.trim() ? `${draft.trimEnd()}\n\n${initialText}` : initialText) : draft;
   });
-  useEffect(() => void (initialText && onSeeded?.()), []); // eslint-disable-line react-hooks/exhaustive-deps
+  // Once per mount: a new seed remounts this box (the parents key it by the seed's number).
+  useEffect(() => void (initialText && onSeeded?.()), []);
   const [files, setFiles] = useState<File[]>([]);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState("");
@@ -115,17 +116,17 @@ export function Composer({ initialText, onSeeded, placeholder, draftKey, draftFr
   // Drop anywhere on the conversation, not only on the box.
   useEffect(() => {
     if (!dropZone) return;
-    const pane = box.current?.closest(".ws-main");
+    const pane = box.current?.closest<HTMLElement>(".ws-main");
     if (!pane) return;
-    const over = (e: Event) => {
-      const d = (e as DragEvent).dataTransfer;
+    const over = (e: DragEvent) => {
+      const d = e.dataTransfer;
       if (d?.types.includes("Files")) (e.preventDefault(), setDragging(true));
     };
-    const leave = (e: Event) => {
-      if (e.target === pane || !(pane as HTMLElement).contains((e as DragEvent).relatedTarget as Node)) setDragging(false);
+    const leave = (e: DragEvent) => {
+      if (e.target === pane || !pane.contains(nodeOf(e.relatedTarget))) setDragging(false);
     };
-    const drop = (e: Event) => {
-      const d = (e as DragEvent).dataTransfer;
+    const drop = (e: DragEvent) => {
+      const d = e.dataTransfer;
       setDragging(false);
       if (d?.files.length && !locked) (e.preventDefault(), add(d.files));
     };
@@ -169,7 +170,7 @@ export function Composer({ initialText, onSeeded, placeholder, draftKey, draftFr
       setText("");
       setFiles([]);
     } catch (e) {
-      setNote(e instanceof UnconfirmedSend ? e.message : `Couldn't send: ${(e as Error).message}`);
+      setNote(e instanceof UnconfirmedSend ? e.message : `Couldn't send: ${errText(e)}`);
       setNoModel(e instanceof HttpStatusError && e.code === "model_not_ready");
     } finally {
       setBusy(false);
@@ -218,7 +219,7 @@ export function Composer({ initialText, onSeeded, placeholder, draftKey, draftFr
           placeholder={placeholder}
           value={text}
           onChange={(e) => (setText(e.target.value), setCaret(e.target.selectionStart))}
-          onSelect={(e) => setCaret((e.target as HTMLTextAreaElement).selectionStart)}
+          onSelect={(e) => setCaret(e.currentTarget.selectionStart)}
           onPaste={(e) => {
             if (!e.clipboardData.files.length) return;
             e.preventDefault();

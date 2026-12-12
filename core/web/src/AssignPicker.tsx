@@ -144,7 +144,7 @@ function Sheet({ title, onClose, children }: { title: string; onClose: () => voi
   const box = useRef<HTMLDivElement>(null);
   // Focus moves into the sheet and stays there (Tab wraps), and goes back to the trigger when it closes.
   useEffect(() => {
-    const opener = document.activeElement as HTMLElement | null;
+    const active = document.activeElement, opener = active instanceof HTMLElement ? active : null;
     box.current?.focus({ preventScroll: true });
     return () => void (opener?.isConnected && opener.focus({ preventScroll: true }));
   }, []);
@@ -153,7 +153,7 @@ function Sheet({ title, onClose, children }: { title: string; onClose: () => voi
       if (e.key === "Escape") return e.stopPropagation(), onClose();
       if (e.key !== "Tab" || !box.current) return;
       const f = [...box.current.querySelectorAll<HTMLElement>("button:not([disabled]), input, textarea")];
-      const at = f.indexOf(document.activeElement as HTMLElement);
+      const at = f.findIndex((x) => x === document.activeElement);
       const next = f[(at + (e.shiftKey ? -1 : 1) + f.length) % f.length];
       if (next && (at < 0 || at === (e.shiftKey ? 0 : f.length - 1))) (e.preventDefault(), next.focus());
     },

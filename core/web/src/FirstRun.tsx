@@ -72,7 +72,10 @@ export function FirstRun({ token }: { token: string }) {
     // Another tab submitting a step answers 409 for a moment: the state is asked again, up to a few times.
     const ask = (tries: number): Promise<void> =>
       fetch(`/v1/firstrun/state?token=${encodeURIComponent(token)}`)
-        .then(async (r) => ({ ok: r.ok, status: r.status, body: (await r.json().catch(() => ({}))) as { step?: string; email?: string | null; name?: string | null } }))
+        .then(async (r) => {
+          const body: { step?: string; email?: string | null; name?: string | null } = await r.json().catch(() => ({}));
+          return { ok: r.ok, status: r.status, body };
+        })
         .then(async ({ ok, status, body }) => {
           if (status === 409 && tries > 0) {
             await new Promise((r) => setTimeout(r, 1_000));

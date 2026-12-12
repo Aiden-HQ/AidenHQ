@@ -5,6 +5,7 @@
 // 60 s backstop while the stream is not live (nothing heard for a minute: refused, signed out, or buffered by a proxy), and every five
 // minutes for a live stream too.
 import { activeQueries, readAgain } from "./cache";
+import { frameOf } from "./util";
 
 export type EventName = "approvals" | "tasks" | "chat" | "fleet" | "connections" | "setup" | "home" | "settings" | "updates" | "apps";
 /** What an event names besides its task: a `connections` event names the connection and its module. */
@@ -70,7 +71,7 @@ export function listen(): () => void {
       let task: string | undefined;
       const info: EventInfo = {};
       try {
-        const d = JSON.parse((e as MessageEvent).data);
+        const d = JSON.parse(frameOf(e));
         task = d?.task;
         if (typeof d?.connection === "string") info.connection = d.connection;
         if (typeof d?.module === "string") info.module = d.module;

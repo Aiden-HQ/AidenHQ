@@ -7,7 +7,7 @@ import { opsApi } from "./kernel-ops";
 import { homeApi, type DecisionRow, type Explanation, type Fenced } from "./kernel-home";
 import { Bone } from "./Skeleton";
 import { useClampedOverflow } from "./components";
-import { ago } from "./util";
+import { ago, errText } from "./util";
 import { Button, Input } from "./ui";
 
 /** Words from outside AidenHQ, quoted. */
@@ -71,7 +71,7 @@ export function Decide({ d, shown, hold, size, onDecided, onBusy }: { d: Decisio
       await homeApi.decide(pending.id, pending.digest, as, as === "reject" ? reason.trim() || undefined : undefined);
       onDecided?.(as);
     } catch (e) {
-      setError(e instanceof HttpStatusError && e.status === 409 ? `${e.message}. Reload to see its current state.` : (e as Error).message);
+      setError(e instanceof HttpStatusError && e.status === 409 ? `${e.message}. Reload to see its current state.` : errText(e));
       setBusy(null);
     } finally {
       onBusy?.(false);
@@ -112,7 +112,7 @@ export function ExplainPanel({ write, onShown, onRow, onSummary }: { write: stri
         onSummary?.(r.summary);
         if (!r.request.partial && more.current?.open) onShown?.(r.digest);
       },
-      (e) => live && setError((e as Error).message),
+      (e) => live && setError(errText(e)),
     );
     return () => void (live = false);
   }, [write, onShown, onRow, onSummary]);

@@ -123,7 +123,7 @@ async function lookup(ids: string[]): Promise<void> {
     const batch = missing.slice(i, i + 50);
     const res = await fetch(`/api/refs?ids=${encodeURIComponent(batch.join(","))}`);
     if (!res.ok) continue;
-    const found = (await res.json()) as Record<string, Ref>;
+    const found: Record<string, Ref> = await res.json();
     for (const id of batch) refs.set(id, { at: Date.now(), ref: found[id] ?? null });
   }
 }

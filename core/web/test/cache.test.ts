@@ -7,7 +7,7 @@ import { clearCache, clearSession, setAccount, useQuery, type Persist } from "..
 import { fakeEvents, mountNode } from "./render";
 
 const tick = (ms = 30) => act(() => new Promise<void>((r) => setTimeout(r, ms)));
-const mount = async <T,>(key: string, fetch: () => Promise<T>, persist: Persist = true) => {
+const mount = async <T,>(key: string, fetch: () => Promise<T>, persist: Persist<T> = true) => {
   const seen: { data: T | undefined; error: string; reload: () => Promise<void> }[] = [];
   const View = () => (seen.push(useQuery({ key, fetch, persist })), null);
   await mountNode(createElement(View));

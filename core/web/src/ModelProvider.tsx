@@ -13,6 +13,7 @@ import { Group, Page, type SettingsHook } from "./settings-ui";
 import { Banner, Button, Input, ModelPicker, StatusDot, Tag, type StatusTone } from "./ui";
 import { useModelCatalog } from "./useModelCatalog";
 import "./model-provider.css";
+import { errText } from "./util";
 
 type Pick = { model?: string };
 type Picks = Record<string, Partial<Record<string, Pick>>>;
@@ -34,7 +35,7 @@ function ProviderChoice({ value, set, tiles, owner, refresh }: { value: string; 
   const [text, setText] = useState("");
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
-  const fail = (e: unknown) => (setNote(e instanceof Error ? e.message : String(e)));
+  const fail = (e: unknown) => (setNote(errText(e)));
   const run = async (f: () => Promise<unknown>) => {
     setBusy(true);
     setNote("");
@@ -156,7 +157,7 @@ function ProviderChoice({ value, set, tiles, owner, refresh }: { value: string; 
 
 /** The role picks of the active provider: one `{ model, effort }` pick per role, empty meaning the provider's own default. */
 function PicksControl({ value, set, provider, suggestions }: { value: unknown; set: (v: unknown) => void; provider: string; suggestions: string[] }) {
-  const all: Picks = value && typeof value === "object" && !Array.isArray(value) ? (value as Picks) : {};
+  const all: Picks = value && typeof value === "object" && !Array.isArray(value) ? (value as Picks) : {}; // as: the picks setting, checked by its schema
   const mine = all[provider] ?? {};
   const write = (role: string, model: string) => {
     const next: Partial<Record<string, Pick>> = { ...mine };

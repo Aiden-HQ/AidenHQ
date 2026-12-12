@@ -11,7 +11,7 @@ import { useQuery } from "./cache";
 import { QueryPage } from "./QueryPage";
 import { SkeletonLines } from "./Skeleton";
 import { cronText } from "./settings-format";
-import { agoLabel, runTime } from "./util";
+import { agoLabel, runTime, errText } from "./util";
 import { EmptyState, PageHeader, Tag } from "./ui";
 import { ScheduleField, readSchedule } from "./ScheduleField";
 import { cap } from "./format";
@@ -29,7 +29,7 @@ const inZone = (iso: string, tz: string) => {
   }
 };
 const message = (e: unknown) =>
-  e instanceof HttpStatusError && e.code === "stale_base" ? "This schedule changed elsewhere. It now shows the latest." : e instanceof Error ? e.message : String(e);
+  e instanceof HttpStatusError && e.code === "stale_base" ? "This schedule changed elsewhere. It now shows the latest." : errText(e);
 
 export function ScheduledView() {
   const q = useQuery(QUERIES.board);

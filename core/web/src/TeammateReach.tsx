@@ -1,7 +1,7 @@
 // A teammate page's "How to reach" card: every way people get to it, each with its state. Your own chats are always on; the ways a
 // channel module offers (its own Slack app, an email address) come from the kernel with the module's own word on each: connected,
 // waiting for its tokens, or what is wrong with them.
-import type { CSSProperties } from "react";
+import { cssVars } from "./util.js";
 import { Icon, type IconName } from "./ui/icons";
 import { SectionCard, StatusDot, type StatusTone } from "./ui";
 import { reachQuery } from "./queries";
@@ -18,9 +18,10 @@ const STATE: Record<"on" | "needs" | "off", { tone: StatusTone; word: string }> 
 
 export function TeammateReach({ agent, name }: { agent: string; name: string }) {
   const reach = useQuery(reachQuery(agent));
+  const bot: Line = { id: "bot", icon: "agents", tone: 6, title: "AidenHQ bot", detail: `Anyone can DM or @mention the Slack bot and name ${name}; it answers under ${name}'s name.`, state: { tone: "ok", word: "On" } };
   const lines: Line[] = [
     { id: "chats", icon: "chat", tone: 0, title: "Your chats", detail: `Write “cc ${name}” in a chat${reach.data?.address ? ", or cc its address in an email" : ""}.`, state: { tone: "ok", word: "Always on" } },
-    ...(reach.data?.bot ? [{ id: "bot", icon: "agents" as IconName, tone: 6, title: "AidenHQ bot", detail: `Anyone can DM or @mention the Slack bot and name ${name}; it answers under ${name}'s name.`, state: { tone: "ok" as StatusTone, word: "On" } }] : []),
+    ...(reach.data?.bot ? [bot] : []),
     ...(reach.data?.rows ?? []).map((r): Line => ({
       id: r.id,
       icon: r.kind === "app" ? "apps" : "chat",
@@ -36,7 +37,7 @@ export function TeammateReach({ agent, name }: { agent: string; name: string }) 
     <SectionCard title={`How to reach ${name}`}>
       <ul className="reach">
         {lines.map((l) => (
-          <li key={l.id} className="reach-row" style={{ "--tone-bg": `var(--tone-${l.tone}-bg)`, "--tone-fg": `var(--tone-${l.tone}-fg)` } as CSSProperties}>
+          <li key={l.id} className="reach-row" style={cssVars({ "--tone-bg": `var(--tone-${l.tone}-bg)`, "--tone-fg": `var(--tone-${l.tone}-fg)` })}>
             <span className="reach-ico" aria-hidden><Icon name={l.icon} size={16} /></span>
             <span className="reach-body">
               <span className="reach-top">

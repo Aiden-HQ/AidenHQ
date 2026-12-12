@@ -1,7 +1,7 @@
 // Agents › All agents (#/agents/all): every agent as an org tree, where it stands, what it is on now, its next scheduled run and its
 // last result; a row opens in place to the rest. Above it, what needs attention: failed work, work with nothing to wake it and
 // subscriptions that fell behind (Resync). "Pause every agent" is one save with Undo.
-import { useEffect, useState, type CSSProperties, type MouseEvent } from "react";
+import { useEffect, useState, type MouseEvent } from "react";
 import { agentChange, agentsApi, enabledRev, takesChat, type BehindRow, type RosterAgent, type Scorecard, type TaskRef } from "./kernel-agents";
 import { SavedReceipt, useLiveSave } from "./live-save";
 import { QUERIES, useHome } from "./queries";
@@ -11,7 +11,7 @@ import { useBuildInClaude } from "./modules/apps-platform/build-in-claude";
 import { usdShort } from "./format";
 import { Button, Dialog, Face, LinkButton, ListRow, ListRows, StatusDot, faceStateOf, type StatusTone } from "./ui";
 import { titleOf } from "./shared/library-title";
-import { ago, elapsed, runAt as when } from "./util";
+import { ago, elapsed, runAt as when, cssVars, closestTo, errText } from "./util";
 import "./agent-work.css";
 
 const OUTCOME: Record<string, { text: string; tone: "ok" | "bad" | "meh" }> = {
@@ -63,7 +63,7 @@ const nextRun = (a: RosterAgent) => a.schedules.filter((r) => !r.paused && r.nex
 
 /** A click on the row's background opens it; links and buttons inside keep their own clicks. */
 const fromRow = (e: MouseEvent, f: () => void) => {
-  if (!(e.target as HTMLElement).closest("a, button")) f();
+  if (!closestTo(e.target, "a, button")) f();
 };
 
 export function CrewView() {
@@ -176,7 +176,7 @@ function FleetAttention({ attention, onChange }: { attention: { failed: { task: 
       await agentsApi.resync(b.id);
       await onChange();
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(errText(e));
     } finally {
       setSyncing(null);
     }
@@ -210,7 +210,7 @@ function AgentRow({ a, depth, now, open, toggle, needs, partial }: { a: RosterAg
   const flag = st.tone === "needs" || st.tone === "failed" ? " flag" : last?.tone === "bad" ? " flag-bad" : "";
   const busy = a.running > 0 || a.queued > 0;
   return (
-    <li style={depth ? ({ "--depth": depth } as CSSProperties) : undefined} className={`fleet-row${a.running ? " busy" : ""}${open ? " open" : ""}${flag}${depth ? " nested" : ""}`}>
+    <li style={depth ? (cssVars({ "--depth": depth })) : undefined} className={`fleet-row${a.running ? " busy" : ""}${open ? " open" : ""}${flag}${depth ? " nested" : ""}`}>
       <div className="fleet-main" onClick={(e) => fromRow(e, toggle)}>
         <div className="fleet-who">
           <span className="crew-portrait"><Face seed={a.key} state={faceStateOf(a)} size={36} label={a.name} /></span>

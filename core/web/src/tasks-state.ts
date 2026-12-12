@@ -5,7 +5,7 @@ import { BUCKETS, BUCKET_NAMES, tasksApi, type Board, type Bucket, type Card, ty
 import { parkOf } from "./own-tasks";
 import { QUERIES } from "./queries";
 import { useQuery } from "./cache";
-import { addDays, dayDate, todayIn } from "./util";
+import { addDays, dayDate, todayIn, errText } from "./util";
 import { toast } from "./toast";
 
 
@@ -23,7 +23,7 @@ const rankedBy = <C extends { id: string }>(cards: C[], ids: readonly string[] |
 function applyLocal(b: Board, l: Local): Board {
   if (!l.gone.size && !l.moved.size && !l.ranked.size) return b;
   const all = BUCKETS.flatMap((k) => b.buckets[k]);
-  const buckets = Object.fromEntries(BUCKETS.map((k) => [k, rankedBy(all.filter((c) => !l.gone.has(c.id) && (l.moved.get(c.id) ?? BUCKETS.find((x) => b.buckets[x].includes(c))) === k), l.ranked.get(k))])) as Board["buckets"];
+  const buckets = Object.fromEntries(BUCKETS.map((k) => [k, rankedBy(all.filter((c) => !l.gone.has(c.id) && (l.moved.get(c.id) ?? BUCKETS.find((x) => b.buckets[x].includes(c))) === k), l.ranked.get(k))])) as Board["buckets"]; // as: one entry per bucket
   return { ...b, buckets, work: b.work.filter((c) => !l.gone.has(c.id)) };
 }
 
@@ -37,7 +37,7 @@ export function useTasks() {
   boardRef.current = board;
   const reload = q.reload;
 
-  const fail = (what: string) => (e: unknown) => toast(`Couldn't ${what}: ${(e as Error).message}`);
+  const fail = (what: string) => (e: unknown) => toast(`Couldn't ${what}: ${errText(e)}`);
   /** Shows `l` now, runs the write, reads the board back and drops `l`; a failure says so and puts the task back. */
   const write = useCallback(async <T,>(l: Partial<Local>, run: () => Promise<T>, what: string): Promise<T | undefined> => {
     flying.current++;
@@ -120,7 +120,7 @@ export function useTasks() {
     /** Today's carried-over tasks, all at once, to Tomorrow: dated tomorrow in the board's zone, so they return to Today on the day. */
     carryOn: (cards: Card[]) => {
       const date = addDays(today(), 1);
-      return write({ moved: new Map(cards.map((c) => [c.id, "tomorrow" as Bucket])) }, () => Promise.all(cards.map((c) => tasksApi.plan(c.id, { bucket: "tomorrow", planOn: date }))), "move").then((r) => r && toast(`Moved ${cards.length} to Tomorrow`));
+      return write({ moved: new Map(cards.map((c): [string, Bucket] => [c.id, "tomorrow"])) }, () => Promise.all(cards.map((c) => tasksApi.plan(c.id, { bucket: "tomorrow", planOn: date }))), "move").then((r) => r && toast(`Moved ${cards.length} to Tomorrow`));
     },
     /** Whether the task was added: a failed add hands the typed title back to the quick-add. */
     add: async (title: string, bucket: Bucket): Promise<boolean> => {

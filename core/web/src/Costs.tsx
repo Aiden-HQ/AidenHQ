@@ -7,7 +7,7 @@ import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxi
 import { agentsApi, type CostLedger, type CostsQuery, type CostTop } from "./kernel-agents";
 import { Segmented } from "./ui";
 import { cap, usdTotal as usd } from "./format";
-import { when } from "./util";
+import { when, errText } from "./util";
 import { clockOpts } from "./time-format";
 import { hashQuery, replaceHash, useHash } from "./route";
 
@@ -83,7 +83,7 @@ export function CostsView() {
   const [loading, setLoading] = useState(false);
   const latest = useRef(0);
   const load = useCallback(async () => {
-    const q = JSON.parse(key) as CostsQuery | null;
+    const q = JSON.parse(key) as CostsQuery | null; // as: the key this page built from its own query
     const n = ++latest.current;
     if (!q) return void (setLoading(false), setError(""));
     setLoading(true);
@@ -92,7 +92,7 @@ export function CostsView() {
       if (n === latest.current) (setGot({ key, d: r }), setError(""));
     } catch (e) {
       if (n !== latest.current) return;
-      setError(e instanceof Error ? e.message : String(e));
+      setError(errText(e));
     } finally {
       if (n === latest.current) setLoading(false);
     }
@@ -239,7 +239,7 @@ function TimeChart({ d }: { d: CostLedger }) {
   const present = new Set(d.series.map((s) => seriesKey(order, s.model)));
   const keys = [...order.slice(0, SLOTS), "Other"].filter((k) => present.has(k));
   // One row per slot (idle ones at zero, so the bars keep their spacing), one column per model.
-  const rows = slotsOf(d).map((t) => ({ t, ...Object.fromEntries(keys.map((k) => [k, 0])) }) as { t: string } & Record<string, number>);
+  const rows = slotsOf(d).map((t) => ({ t, ...Object.fromEntries(keys.map((k) => [k, 0])) }) as { t: string } & Record<string, number>); // as: t plus one number per model; the spread of fromEntries cannot say so
   const at = new Map(rows.map((r) => [r.t, r]));
   for (const s of d.series) {
     const r = at.get(s.t);
@@ -435,7 +435,7 @@ function Drill({ query, focus, label, onClose }: { query: CostsQuery; focus: { a
     setError("");
     agentsApi.costsTop(query, focus).then(
       (r) => live && setTop(r),
-      (e: unknown) => live && (setError(e instanceof Error ? e.message : String(e))),
+      (e: unknown) => live && (setError(errText(e))),
     );
     return () => void (live = false);
   }, [key]);

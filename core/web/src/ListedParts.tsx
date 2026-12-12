@@ -69,7 +69,7 @@ export function WhoUses({ agents, grants, onChange, destructive, disabled, canWr
         return (
           <li key={a.id} className="lc-who-row">
             <span className="lc-who-name">{agentLabel(a)}</span>
-            <Select value={(g?.access === "write" && !canWrite ? "read" : g?.access ?? "off") as Use} options={canWrite ? USES : USES.filter(([u]) => u !== "write")} disabled={disabled} aria-label={`What ${agentLabel(a)} may do`} onChange={(v) => set(a.id, v)} />
+            <Select value={g?.access === "write" && !canWrite ? "read" : g?.access ?? "off"} options={canWrite ? USES : USES.filter(([u]) => u !== "write")} disabled={disabled} aria-label={`What ${agentLabel(a)} may do`} onChange={(v) => set(a.id, v)} />
             {g && destructive.length > 0 && (
               <div className="lc-who-destructive">
                 <span className="lc-muted">Also may run, by name</span>

@@ -10,7 +10,7 @@ import { whoOpens, type AppAccess, type AppRow, type AppsData } from "./data";
 import { BuildCard } from "./BuildCard";
 import { Studio, type ThreadProps } from "./Studio";
 import { Banner, EmptyState, Monogram, Page, Tile } from "../../ui";
-import { agoLabel } from "../../util";
+import { agoLabel, errText } from "../../util";
 import "./apps.css";
 import { go } from "../../route";
 
@@ -52,7 +52,7 @@ function Launcher({ data, error, access, reload }: { data?: AppsData; error: str
     try {
       ({ identifier } = await chatApi.start(builder.key, `New app: ${text}`));
     } catch (e) {
-      return setFiling(`Couldn't ask the App builder: ${(e as Error).message}`);
+      return setFiling(`Couldn't ask the App builder: ${errText(e)}`);
     }
     // Filed: whatever the lookup says, the request is open, so the owner lands on it (its Studio once the record exists).
     const fresh = await appsApi.list().then((r) => r.builds.find((b) => b.task === identifier), () => undefined);

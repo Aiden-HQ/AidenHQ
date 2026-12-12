@@ -13,7 +13,7 @@ import type { DecisionRow } from "./kernel-ops";
 import { LaterMenu } from "./LaterMenu";
 import { Markdown } from "./markdown";
 import { Bone } from "./Skeleton";
-import { agoLabel } from "./util";
+import { agoLabel, errText } from "./util";
 import { Button, Facts, Monogram, RowDrawer, TeammateChip } from "./ui";
 
 /** What a row's buttons do: each reports a receipt or says why it could not. */
@@ -178,7 +178,7 @@ export function CardAlone({ write, onClose }: { write: string; onClose: () => vo
       await homeApi.resolve(row.id, outcome);
       setResolved(outcome);
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(errText(e));
     } finally {
       setBusy(false);
     }

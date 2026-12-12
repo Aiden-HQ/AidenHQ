@@ -6,7 +6,7 @@ import { settingsApi, type RevisionRow } from "./kernel-settings";
 import type { useLiveSave } from "./live-save";
 import { SkeletonLines } from "./Skeleton";
 import { Button, Disclosure, Section } from "./ui";
-import { ago } from "./util";
+import { ago, errText } from "./util";
 import "./modules.css";
 
 export function AgentHandbook({ page, live }: { page: AgentPage; live: ReturnType<typeof useLiveSave> }) {
@@ -106,7 +106,7 @@ function History({ page, live }: { page: AgentPage; live: ReturnType<typeof useL
 function Memory({ agentKey, name }: { agentKey: string; name: string }) {
   const [m, setM] = useState<AgentMemory | null>(null);
   const [error, setError] = useState("");
-  useEffect(() => void agentsApi.memory(agentKey).then(setM, (e) => setError(e instanceof Error ? e.message : String(e))), [agentKey]);
+  useEffect(() => void agentsApi.memory(agentKey).then(setM, (e) => setError(errText(e))), [agentKey]);
   const hint = `What ${name} has learned, in every run's handbook. Ask it to remember or forget something to change it.`;
   return (
     <Section title="Memory" hint={m?.updated ? `${hint} Updated ${ago(m.updated)}.` : hint}>

@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { Banner, Button } from "../../ui";
 import "./build-in-claude.css";
+import { errText } from "../../util.js";
 
 // Build in Claude (docs/design/build-in-claude.md): copies a short prompt the owner pastes into Claude Code or Codex. The template is
 // this file's (the one place the words live); it is filled with what the owner typed, the connect commands (the ones Settings,
@@ -42,7 +43,7 @@ export function useBuildInClaude(kind: "app" | "teammate") {
       const copied = (await navigator.clipboard?.writeText(text).then(() => true, () => false)) ?? false;
       setDone({ text, copied });
     } catch (e) {
-      setError(`Couldn't prepare the prompt: ${(e as Error).message}`);
+      setError(`Couldn't prepare the prompt: ${errText(e)}`);
     }
   }
   const lands = kind === "app" ? "Claude posts its plan and each step here; the app shows on this page." : "Claude posts its plan and each step; the teammate shows on Team.";

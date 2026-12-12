@@ -28,10 +28,10 @@ const RANGES: Record<string, number> = { skin: SKINS, hair_color: HAIR_COLORS, p
 /** Why `v` isn't a face spec, or undefined when it is: exactly these six keys, all required. */
 export function faceKitProblem(v: unknown): string | undefined {
   if (!v || typeof v !== "object" || Array.isArray(v)) return "a face spec is a map of hair, accessory, body, skin, hair_color and palette";
-  const o = v as Record<string, unknown>;
+  const o: Record<string, unknown> = Object.fromEntries(Object.entries(v));
   for (const k of Object.keys(o)) if (!(k in ENUMS) && !(k in RANGES)) return `a face spec has no ${k}`;
   for (const [k, values] of Object.entries(ENUMS)) {
-    if (!values.includes(o[k] as string)) return `face ${k} is one of ${values.join(", ")}`;
+    if (!values.some((x) => x === o[k])) return `face ${k} is one of ${values.join(", ")}`;
   }
   for (const [k, n] of Object.entries(RANGES)) {
     const x = o[k];

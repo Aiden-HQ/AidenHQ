@@ -4,6 +4,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { modulesApi, type SecretMaps as Maps } from "./kernel-modules";
 import { Button, Field, Input, Section, StatusDot } from "./ui";
+import { errText } from "./util.js";
 
 type MapView = Maps["maps"][number];
 type Key = MapView["keys"][number];
@@ -25,7 +26,7 @@ export function SecretMaps({ page, reload }: { page: string; /** Changes when th
       setSaid(v ? `Saved the sign-in for ${k.key}.` : `Cleared the sign-in for ${k.key}.`);
       close();
     } catch (e) {
-      setSaid(`Not saved: ${(e as Error).message}`);
+      setSaid(`Not saved: ${errText(e)}`);
     } finally {
       setBusy(false);
       void read();

@@ -5,6 +5,7 @@ import { HttpStatusError } from "./kernel";
 import { accessOf, type Access } from "./kernel-added";
 import { SkeletonLines } from "./Skeleton";
 import { Banner, Button, Dialog, Tag } from "./ui";
+import { errText } from "./util";
 
 const CLASSES = [["read", "Reads"], ["write", "Writes"], ["destructive", "Deletes or changes for good"]] as const;
 
@@ -29,7 +30,7 @@ export function ConnectionTools({ connection, title }: { connection: string; tit
     let live = true;
     setError("");
     setTools(null);
-    accessOf(connection).then((a) => live && setTools(toolsOf(a)), (e: unknown) => live && setError(e instanceof HttpStatusError ? e.body.why : e instanceof Error ? e.message : String(e)));
+    accessOf(connection).then((a) => live && setTools(toolsOf(a)), (e: unknown) => live && setError(e instanceof HttpStatusError ? e.body.why : errText(e)));
     return () => void (live = false);
   }, [open, connection]);
   return (

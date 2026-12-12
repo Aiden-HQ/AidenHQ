@@ -5,6 +5,8 @@ import { HttpStatusError, kernel, path, type C, type In, type Of } from "./kerne
 export type Board = Of<typeof C.Board>;
 export type Card = Of<typeof C.Card>;
 export type WorkCard = Of<typeof C.WorkCard>;
+/** A card the board holds in a lane (an agent's task): only those carry a `lane`. */
+export const isWork = (c: Card): c is WorkCard => "lane" in c;
 export type Bucket = Of<typeof C.Bucket>;
 export type Lane = Of<typeof C.Lane>;
 export type Assignee = Of<typeof C.Assignee>;

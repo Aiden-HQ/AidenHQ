@@ -14,7 +14,7 @@ import { QUERIES, moduleContentsQuery, moduleRevisionsQuery, settingsQuery } fro
 import { useQuery } from "./cache";
 import { SkeletonLines } from "./Skeleton";
 import { Banner, Button, Disclosure, EmptyState, Monogram, PageHeader, Section, StatusDot, Tabs, hueClass, type StatusTone } from "./ui";
-import { ago } from "./util";
+import { ago, errText, isRecord } from "./util";
 import "./modules.css";
 
 export type ModuleTab = "overview" | "contents" | "settings" | "changes";
@@ -63,7 +63,7 @@ export function ModulePage({ name, tab }: { name: string; tab: ModuleTab }) {
       await q.reload();
     } catch (e) {
       {
-        setProblem(e instanceof HttpStatusError ? e.body.why : (e as Error).message);
+        setProblem(e instanceof HttpStatusError ? e.body.why : errText(e));
         if (e instanceof HttpStatusError && e.code === "moved") await q.reload();
       }
     } finally {
@@ -159,7 +159,7 @@ function ModuleChanges({ name, title }: { name: string; title: string }) {
       {rows.map((r) => (
         <li key={r.id}>
           <span className="mod-change-what">
-            {r.changes.map((c) => (c.subject === `module:${name}` ? `${title} turned ${(c.after as { on?: boolean } | null)?.on ? "on" : "off"}` : `${titles.get(c.subject) ?? c.subject}: ${shown(c.before)} → ${shown(c.after)}`)).join("; ")}
+            {r.changes.map((c) => (c.subject === `module:${name}` ? `${title} turned ${(isRecord(c.after) && c.after.on) ? "on" : "off"}` : `${titles.get(c.subject) ?? c.subject}: ${shown(c.before)} → ${shown(c.after)}`)).join("; ")}
             {r.undoes ? " (undone)" : ""}
           </span>
           <span className="mod-change-who">{r.by.name}, {ago(r.at)}</span>

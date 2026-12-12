@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { pushApi, type PushDevice } from "./kernel-push";
 import { hereId, platformOf, preparePush, pushSupported, removeDevice, standalone, subscribeHere, type Prepared } from "./phone";
-import { agoLabel } from "./util";
+import { agoLabel, errText } from "./util";
 import { Button, FieldRow, Input, StatusDot } from "./ui";
 
 const INSTALL = {
@@ -23,9 +23,9 @@ export function PhoneApp({ owner }: { owner: boolean }) {
   // iOS subscribes only from an installed app.
   const needsInstall = platform === "ios" && !app;
 
-  const fail = useCallback((e: unknown) => setNote((e as Error).message), []);
+  const fail = useCallback((e: unknown) => setNote(errText(e)), []);
   // The worker and the key load now, so the tap below can subscribe at once (iOS needs the subscribe call to come from the tap).
-  const refused = useCallback((e: unknown) => setOff((e as Error).message), []);
+  const refused = useCallback((e: unknown) => setOff(errText(e)), []);
   useEffect(() => {
     if (!owner) return;
     // Any browser lists the enrolled devices; only one that can subscribe loads the worker for the tap.

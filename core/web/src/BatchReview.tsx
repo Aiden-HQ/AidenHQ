@@ -6,6 +6,7 @@ import { ExplainPanel, asks } from "./ApprovalCard";
 import { homeApi, type NeedRow } from "./kernel-home";
 import { SignInRequired } from "./kernel";
 import { Button, Dialog } from "./ui";
+import { errText } from "./util.js";
 
 export type CardRow = NeedRow & { kind: "approval" };
 
@@ -30,7 +31,7 @@ export function BatchReview({ rows, onClose, onDecided }: { rows: CardRow[]; onC
         setDone((s) => new Set(s).add(r.decision.id));
         onDecided(r, "approve");
       } catch (e) {
-        setErrors((x) => ({ ...x, [r.decision.id]: (e as Error).message }));
+        setErrors((x) => ({ ...x, [r.decision.id]: errText(e) }));
         // Signed out: the rest are not sent.
         if (e instanceof SignInRequired) break;
       }
