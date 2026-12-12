@@ -23,17 +23,12 @@ export function hashPath(): string {
   return q < 0 ? decoded : `${decoded}${raw.slice(q)}`;
 }
 
-const watchers = new Set<() => void>();
-const watch = (f: () => void) => {
-  watchers.add(f);
-  addEventListener("hashchange", f);
-  return () => (watchers.delete(f), removeEventListener("hashchange", f));
-};
+const watch = (f: () => void) => (addEventListener("hashchange", f), () => removeEventListener("hashchange", f));
 
-/** Rewrites the address in place (no history entry, no `hashchange`); every `useHash` reader sees it. */
+/** Rewrites the address in place (no history entry). A `hashchange` follows, so everything that keeps the address (the page's own return address under an overlay too) sees it. */
 export function replaceHash(hash: string) {
   history.replaceState(null, "", hash);
-  watchers.forEach((f) => f());
+  dispatchEvent(new HashChangeEvent("hashchange"));
 }
 
 /** The query of the address shown. */
