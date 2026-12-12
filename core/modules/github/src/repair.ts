@@ -132,7 +132,7 @@ function treeOf(changes: z.infer<typeof Change>[], upload: { sha: string; conten
 /** The write's requests: the new binary blobs, the tree over the base's, the merge commit, the branch's fast-forward. A merge whose
  *  tree is the base's own (the PR's change already sits in the base) makes no tree request: GitHub refuses an empty one ("Invalid
  *  tree info"), and the commit names the tree that exists. */
-export function repairRequests(a: Apply, branch: string, tree: string, baseTree: string, changes: z.infer<typeof Change>[], upload: { sha: string; content?: string | undefined }[], message: string, owner: string, name: string) {
+function repairRequests(a: Apply, branch: string, tree: string, baseTree: string, changes: z.infer<typeof Change>[], upload: { sha: string; content?: string | undefined }[], message: string, owner: string, name: string) {
   const { blobs, tree: entries } = treeOf(changes, upload, a.entries);
   const at = `/repos/${owner}/${name}/git`;
   const requests = [
