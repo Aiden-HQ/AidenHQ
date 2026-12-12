@@ -37,7 +37,7 @@ it("warns when a mounted read could not refresh, keeps its data, and clears when
 });
 
 it("shows one quiet Reconnecting line while a read waits out a restart", async () => {
-  const { kernel, reconnect, reconnecting } = await import("../src/kernel");
+  const { api, reconnect, reconnecting } = await import("../src/kernel");
   const saved = { ...reconnect };
   Object.assign(reconnect, { everyMs: 20, forMs: 5_000 });
   let up = false;
@@ -45,7 +45,7 @@ it("shows one quiet Reconnecting line while a read waits out a restart", async (
   globalThis.fetch = (async () => (up ? new Response('{"n":1}') : new Response("Bad Gateway", { status: 502 }))) as unknown as typeof fetch;
   try {
     const el = await mountNode(createElement(FreshnessStrip));
-    const read = kernel.get("/api/x");
+    const read = api("GET /api/home");
     for (let i = 0; i < 100 && !reconnecting.get(); i++) await tick(10);
     expect(el.querySelector(".fresh")?.textContent).toBe("Reconnecting…");
     up = true;
@@ -77,11 +77,11 @@ it("the boot frame says Reconnecting while the session check waits out a restart
 });
 
 it("a kernel's own 422 unavailable refusal is an answer, not an outage", async () => {
-  const { kernel } = await import("../src/kernel");
+  const { api } = await import("../src/kernel");
   const orig = globalThis.fetch;
   globalThis.fetch = (async () => new Response('{"code":"unavailable","why":"the adapter is down"}', { status: 422 })) as unknown as typeof fetch;
   try {
-    await expect(kernel.get("/api/x")).rejects.toMatchObject({ status: 422 });
+    await expect(api("GET /api/home")).rejects.toMatchObject({ status: 422 });
   } finally {
     globalThis.fetch = orig;
   }

@@ -104,8 +104,6 @@ const Listed = z.array(z.unknown()).transform((rows): { apps: unknown[]; builds:
   const obj = rows.filter((r): r is Record<string, unknown> => typeof r === "object" && r !== null && !Array.isArray(r));
   return { apps: obj.filter((r) => r.build_only !== true), builds: obj.flatMap((r) => (r.build ? [r.build] : [])) };
 });
-const AppsAnswer = z.object({ result: z.unknown() });
-const Teammates = z.object({ rows: z.array(z.object({ name: z.string(), job: z.string(), onTeam: z.boolean() }).loose()).default([]) }).loose();
 const ConnRows = z.array(z.object({ connection: z.string(), tool: z.string(), access: z.string() }));
 
 export function appsOwnerTools(d: AppsToolsDeps): OwnerTool[] {
@@ -115,9 +113,9 @@ export function appsOwnerTools(d: AppsToolsDeps): OwnerTool[] {
   };
   // The apps platform's app_list as the owner's page route answers it: the app rows (each with its build record, if any).
   const list = async (call: ToolCtx["call"]): Promise<z.infer<typeof Listed> | Refusal> => {
-    const r = await call("POST", "/api/pages/:id/tools/:tool", { params: { id: "apps", tool: "app_list" }, input: { arguments: {} } });
+    const r = await call("POST /api/pages/:id/tools/:tool", { params: { id: "apps", tool: "app_list" }, input: { arguments: {} } });
     if (fail(r)) return r;
-    const parsed = Listed.safeParse(AppsAnswer.parse(r).result);
+    const parsed = Listed.safeParse(r.result);
     return parsed.success ? parsed.data : refuse("tool_failed", "the apps platform answered no list of apps");
   };
 
@@ -197,7 +195,7 @@ export function appsOwnerTools(d: AppsToolsDeps): OwnerTool[] {
         const text = paged(guide.text);
         // The instance's facts, one short line each; every string is fenced as the data it is.
         const apps = await list(c.call);
-        const team = Teammates.safeParse(await c.call("GET", "/api/teammates"));
+        const team = await c.call("GET /api/teammates");
         const tools = ConnRows.parse((await c.store.pool.query("select connection, tool, access from core.tools where workspace_id = $1 order by connection, tool", [c.ws])).rows);
         const byConn = new Map<string, { read: string[]; write: string[] }>();
         for (const t of tools) {
@@ -210,7 +208,7 @@ export function appsOwnerTools(d: AppsToolsDeps): OwnerTool[] {
         const facts: { title: string; data: string[] }[] = [
           ...chunks([...byConn].map(([n, t]) => `${n}: read [${t.read.join(", ")}]; write [${t.write.join(", ")}]`)).map((data) => ({ title: "connection tools (read, write)", data })),
           ...(fail(apps) ? [] : chunks(apps.apps.map((x) => `${String(row(x).name)} (owner ${String(row(x).owner ?? "none")})`))).map((data) => ({ title: "existing apps (look first)", data })),
-          ...(team.success ? chunks(team.data.rows.map((t) => `${t.name}: ${t.job}${t.onTeam ? " (on the team)" : ""}`)) : []).map((data) => ({ title: "existing teammates (look first)", data })),
+          ...(fail(team) ? [] : chunks(team.rows.map((t) => `${t.name}: ${t.job}${t.onTeam ? " (on the team)" : ""}`))).map((data) => ({ title: "existing teammates (look first)", data })),
           ...(a.kind === "app" ? chunks([tokens(dir).join(" ")]).map((data) => ({ title: "design tokens", data })) : []),
         ].filter((f) => f.data.some(Boolean));
         const n = text.length + facts.length;

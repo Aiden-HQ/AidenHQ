@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { base32 } from "@better-auth/utils/base32";
 import { createOTP } from "@better-auth/utils/otp";
 import { z } from "zod";
-import { authRoutes, buildIdOf, DEVICE_HEADER, firstRunRoutes, isRaw, issueSetupLink, NoInput, route, type Route } from "../../src/board/index.ts";
+import { authRoutes, buildIdOf, DEVICE_HEADER, firstRunRoutes, isRaw, issueSetupLink, type Route } from "../../src/board/index.ts";
 import { UserId, WorkspaceId } from "../../src/kinds/index.ts";
 import { runReset } from "../../src/lifecycle/index.ts";
 import { newMasterKey, openVault, readMasterKey } from "../../src/modhost/index.ts";
@@ -197,7 +197,7 @@ test("device decides only while it stands", async () => {
 test("a cookie session, a paired device and an MCP bearer each reach only their own routes, as their own user", async () => {
   const Echo = z.object({ user: z.string().nullable(), device: z.string().nullable() });
   const probe = (auth: "session" | "bearer" | "device" | "none") =>
-    route({ method: "POST", path: `/api/probe/${auth}`, auth, input: NoInput, output: Echo, handle: async (c) => ({ user: c.user ?? null, device: c.device ?? null }) });
+    ({ method: "POST", path: `/api/probe/${auth}`, auth, output: Echo, handle: async (c) => ({ user: c.user ?? null, device: c.device ?? null }) }) satisfies Route;
   const b = await setup({ routes: [probe("session"), probe("bearer"), probe("device"), probe("none")] });
   const cookie = await b.signIn();
   const paired = await phone(b, b.user);

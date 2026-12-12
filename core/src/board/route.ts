@@ -1,11 +1,10 @@
-import { z } from "zod";
+import type { z } from "zod";
+import { RefusalBody, ROUTES, type RouteAuth, type RouteKey, type Routes, type RouteSpec } from "./contract.ts";
 import { refuse, type Refusal, type UserId, type WorkspaceId } from "../kinds/index.ts";
 import type { ToolResult } from "../writes/index.ts";
 
-// Who may call a route, each checked its own way (Decision 12): the owner's session cookie (plus the CSRF check on
-// mutations), the owner MCP's OAuth bearer, a paired device key, or nothing (the route checks its own single-use state).
-type RouteAuth = "session" | "bearer" | "device" | "none";
-export type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
+const METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE"] as const;
+export type Method = (typeof METHODS)[number];
 export type Via = "board" | "mcp";
 
 // What the gate proved of the caller: every credentialed route has its user, a device route its device too.
@@ -34,25 +33,8 @@ const proves = <A extends RouteAuth, C extends CallerCtx>(auth: A, ctx: C): ctx 
   auth === "none" || (ctx.user !== undefined && (auth !== "device" || ctx.device !== undefined));
 const unproven = (r: { method: Method; path: string }) => new Error(`board: ${r.method} ${r.path} was called without its credential`);
 
-type Common = {
-  method: Method;
-  path: string;
-  auth: RouteAuth;
-  // Never through the owner MCP: the owner does this on the Board's own page.
-  boardOnly?: true;
-  // A credential-free mutation guarded as a cookie one is: `strict` like a session's; `scripts` also lets a
-  // request with no Origin through (a sign-in that sets the session cookies may come from a script with no browser headers).
-  csrf?: "strict" | "scripts";
-  // A way in that `login: oidc` closes (`password`: a password, an authenticator or a setup link), or one only it opens (`oidc`),
-  // read from the committed policy on every request.
-  door?: "password" | "oidc";
-  // The listener's bounds for this route: its body in bytes (1 MiB unless set) and the seconds its answer may take.
-  maxBody?: number;
-  seconds?: number;
-};
-
-// A task attachment: 25 MiB decoded, sent base64 inside JSON (4/3 of it, plus the fields), by the Board or the owner MCP's attach_file.
-export const UPLOAD_MAX = 34 * 1024 * 1024;
+// What every route carries besides its handler: its place, its credential and its bounds (contract.ts `RouteSpec`).
+type Common = { method: Method; path: string; auth: RouteAuth; boardOnly?: true; csrf?: "strict" | "scripts"; door?: "password" | "oidc"; maxBody?: number; seconds?: number };
 
 // A JSON route: the gate parses `input` (query string for GET, JSON body otherwise), calls `handle`, parses the answer
 // with `output`, and turns a returned Refusal into its status with `{ code, why, ...extra }`.
@@ -71,25 +53,6 @@ export type RawRoute = Common & {
 export type AnyRoute = Route | RawRoute;
 export const isRaw = (r: AnyRoute): r is RawRoute => "raw" in r;
 
-// Extra query keys (a cache buster) are dropped.
-export const NoInput = z.object({});
-
-type Def<S extends z.ZodType, A extends RouteAuth> = {
-  method: Method;
-  path: string;
-  auth: A;
-  boardOnly?: true;
-  csrf?: "strict" | "scripts";
-  door?: "password" | "oidc";
-  maxBody?: number;
-  seconds?: number;
-  statuses?: Record<string, number>;
-  // `NoInput` for a route that takes none.
-  input: S;
-  output: z.ZodType;
-  handle(ctx: Ctx<z.infer<S>, A>): Promise<unknown>;
-};
-
 /** The request's input didn't match the route's schema (a handler's own parse failure stays an error). */
 export class InputError extends Error {
   readonly errors: { field: string; message: string }[];
@@ -99,21 +62,65 @@ export class InputError extends Error {
   }
 }
 
-/** One typed route: its handler sees the parsed input and the caller its auth proves; the gate sees one shape for every route. */
-export function route<S extends z.ZodType, A extends RouteAuth>(d: Def<S, A>): Route {
-  const { input, handle, ...rest } = d;
+// The context a key's handler sees: its input as its schema parses it, and the caller its auth proves.
+type HandlerCtx = { [K in RouteKey]: Ctx<z.output<Routes[K]["input"]>, Routes[K]["auth"]> };
+
+/** A route of the table bound to its handler; the gate sees one shape for every route. */
+export function on<K extends RouteKey>(key: K, handle: (ctx: HandlerCtx[K]) => Promise<unknown>): Route {
+  const spec: RouteSpec = ROUTES[key];
+  const [m, path = ""] = key.split(" ");
+  const method = METHODS.find((x) => x === m);
+  if (!method) throw new Error(`board: the route key ${key} names no method`);
+  const r = { method, path, auth: spec.auth };
   return {
-    ...rest,
+    ...spec,
+    ...r,
     handle: (ctx) => {
-      if (!proves(d.auth, ctx)) throw unproven(d);
-      const parsed = input.safeParse(ctx.input);
+      if (!proves(spec.auth, ctx)) throw unproven(r);
+      const parsed = spec.input.safeParse(ctx.input);
       if (!parsed.success) throw new InputError(parsed.error.issues.map((i) => ({ field: i.path.join("."), message: i.message })));
-      return handle({ ...ctx, input: parsed.data });
+      // as: the key's own input schema parsed `input`, and `proves` checked the caller carries what the key's auth names
+      return handle({ ...ctx, input: parsed.data } as HandlerCtx[K]);
     },
   };
 }
 
-/** A route that answers with its own Response, its context typed by its auth as `route`'s is. */
+// The routes the owner may call in process (the owner MCP's tools, module pages): what each takes and answers.
+type OwnerRoutes = { [K in RouteKey as Routes[K]["auth"] extends "session" ? K : never]: { in: z.input<Routes[K]["input"]>; out: z.output<Routes[K]["output"]> } };
+type OwnerKey = keyof OwnerRoutes;
+/** One owner route in process: its contract-parsed answer, or its refusal. */
+export type OwnerCall = <K extends OwnerKey>(key: K, c?: { params?: Record<string, string>; input?: OwnerRoutes[K]["in"] }) => Promise<OwnerRoutes[K]["out"] | Refusal>;
+
+/** The owner's routes in process as `user`, as the web's request would reach them: never one that checks another credential. */
+export function ownerCaller(routes: AnyRoute[]): (ws: WorkspaceId, user: UserId, origin: string) => OwnerCall {
+  const table = new Map(routes.flatMap((r) => (isRaw(r) ? [] : [[`${r.method} ${r.path}`, r] as const])));
+  return (ws, user, origin) => async (key, c = {}) => {
+    const r = table.get(key);
+    if (!r || r.auth !== "session") throw new Error(`board: no owner route ${key}`);
+    if (r.boardOnly) return refuse("board_only", "the owner does this on the Board's own page");
+    let out: unknown;
+    try {
+      out = await r.handle({ ws, user, via: "mcp", input: c.input ?? {}, params: c.params ?? {}, req: new Request(`${origin}${r.path}`) });
+    } catch (err) {
+      if (!(err instanceof InputError)) throw err;
+      return refuse("invalid_input", err.errors.map((e) => `${e.field || "input"}: ${e.message}`).join("; "));
+    }
+    if (isRefusal(out)) return out;
+    // What the web would receive: wire JSON, parsed by the route's own contract. A mismatch is the kernel's fault.
+    const parsed = r.output.safeParse(JSON.parse(JSON.stringify(bodyOf(out))));
+    if (!parsed.success) throw new Error(`board: ${key} answered outside its contract: ${parsed.error.message}`);
+    // as: the key's own output schema parsed the answer
+    return parsed.data as OwnerRoutes[typeof key]["out"];
+  };
+}
+
+/** The owner routes of the table that `routes` leaves without a handler: a tool or page calling one would fail on the owner's call. */
+export function unboundOwnerRoutes(routes: AnyRoute[]): string[] {
+  const bound = new Set(routes.map((r) => `${r.method} ${r.path}`));
+  return Object.entries(ROUTES).flatMap(([key, r]) => (r.auth === "session" && !bound.has(key) ? [key] : []));
+}
+
+/** A route that answers with its own Response, its context typed by its auth as `on`'s is. */
 export function rawRoute<A extends RouteAuth>(d: Common & { auth: A; raw(req: Request, ctx: RawCtx<A>): Promise<Response> }): RawRoute {
   const { raw, ...rest } = d;
   return {
@@ -159,16 +166,6 @@ export function statusOf(code: string, statuses: Record<string, number> = {}): n
   return statuses["*"] ?? 422;
 }
 
-// The refusal as the web and the owner MCP see it: code, why, and a SaveRefusal's subject, value and rev.
-export const RefusalBody = z.object({
-  code: z.string(),
-  why: z.string(),
-  subject: z.string().optional(),
-  value: z.unknown().optional(),
-  rev: z.number().optional(),
-  errors: z.array(z.object({ field: z.string(), message: z.string() })).optional(),
-});
-export type RefusalBody = z.infer<typeof RefusalBody>;
 export function refusalBody(r: Refusal & Record<string, unknown>): RefusalBody {
   const { kind: _kind, ...rest } = r;
   return RefusalBody.parse(rest);

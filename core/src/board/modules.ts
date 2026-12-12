@@ -7,8 +7,8 @@ import { browse, fetchListed, KERNEL_DIGEST, listedAt, marketplacesOf, resolveRe
 import { urlProblem, type Settings } from "../settings/index.ts";
 import { within } from "../proc/index.ts";
 import type { Store } from "../store/index.ts";
-import { LibraryInstall, LibrarySuggestions, MarketplaceResolve, MarketplaceResolved, ModuleRow, ModulesIn, ModulesList, ModuleUpdate, SettingsSaved, SharePreview, SharePreviewInput, ShareSave, ShareSaved } from "./contract.ts";
-import { NoInput, route, type Route } from "./route.ts";
+import { ModuleRow, SharePreview, ShareSave } from "./contract.ts";
+import { on, type Route } from "./route.ts";
 
 /** The module host as these routes read it, and the owner's marketplace list as their settings hold it (phase 3b's `marketplace` kind). */
 export type LibraryPort = {
@@ -67,133 +67,92 @@ export function moduleRoutes(d: ModulesDeps): Route[] {
   };
 
   return [
-    route({
-      method: "GET",
-      path: "/api/modules",
-      auth: "session",
-      // A Library browse (90 s).
-      seconds: 100,
-      input: ModulesIn,
-      output: ModulesList,
-      async handle(ctx) {
-        // `library=false` never reads a marketplace: no hints, no listings.
-        const lean = ctx.input.library === "false";
-        const { rows } = await d.store.pool.query("select name, tier, state, why, enabled, source from core.modules where workspace_id = $1 and digest <> $2 order by name", [ctx.ws, KERNEL_DIGEST]);
-        const mods = rows.map((r) => Row.parse(r));
-        const revs = new Map((await d.settings.read(ctx.ws, mods.map((m) => subject(m.name)))).map((r) => [r.key, r.rev]));
-        const reg = d.modules.registry(ctx.ws);
-        const mkts = lean ? [] : await marketplaces(ctx.ws);
-        const open = z.array(Advisory).catch([]).parse(await d.modules.advisories?.(ctx.ws).catch(() => []));
-        const enabled = new Set(mods.filter((m) => m.enabled).map((m) => m.name));
-        const needs = (name: string) => reg?.modules.get(name)?.manifest.requires ?? [];
-        const giveUpAt = Date.now() + UPDATE_HINT_MS;
-        const modules = await Promise.all(
-          mods.map(async (m) => {
-            const loaded = reg?.modules.get(m.name);
-            const src = z.object({ marketplace: z.string(), url: z.string(), path: z.string(), sha: z.string() }).safeParse(m.source);
-            const market = src.success && Array.isArray(mkts) ? mkts.find((k) => k.name === src.data.marketplace) : undefined;
-            // Where its marketplace lists it now, at the marketplace's own pin (an index read from the warm cache).
-            const listed = market && src.success ? await within(listedAt(d.fetch, market, m.name), giveUpAt - Date.now()) : undefined;
-            return ModuleRow.parse({
-              name: m.name,
-              title: loaded?.manifest.title ?? m.name,
-              description: loaded?.manifest.description ?? "",
-              tier: m.tier,
-              on: m.enabled,
-              running: loaded !== undefined,
-              why: m.state === "refused" ? m.why : null,
-              source: m.source ?? null,
-              rev: revs.get(`module:${m.name}`) ?? 0,
-              requires: needs(m.name),
-              neededBy: [...enabled].filter((n) => n !== m.name && needs(n).includes(m.name)).sort(),
-              advisories: open.filter((a) => a.module === m.name).map(({ id, severity, summary, url, fixed }) => ({ id, severity, summary, url, fixed })),
-              newer: listed !== undefined && !("refused" in listed) && src.success && (listed.sha !== src.data.sha || listed.url !== src.data.url || listed.path !== src.data.path) ? { url: listed.url, path: listed.path, sha: listed.sha } : null,
-            });
-          }),
-        );
-        if (typeof mkts === "string") return { modules, library: [], problems: [`marketplaces: ${mkts}`] };
-        if (lean) return { modules, library: [], problems: [] };
-        const { listings, problems } = await browse(d.fetch, mkts, new Set(mods.map((m) => m.name)));
-        return { modules, library: listings, problems };
-      },
+    on("GET /api/modules", async (ctx) => {
+      // `library=false` never reads a marketplace: no hints, no listings.
+      const lean = ctx.input.library === "false";
+      const { rows } = await d.store.pool.query("select name, tier, state, why, enabled, source from core.modules where workspace_id = $1 and digest <> $2 order by name", [ctx.ws, KERNEL_DIGEST]);
+      const mods = rows.map((r) => Row.parse(r));
+      const revs = new Map((await d.settings.read(ctx.ws, mods.map((m) => subject(m.name)))).map((r) => [r.key, r.rev]));
+      const reg = d.modules.registry(ctx.ws);
+      const mkts = lean ? [] : await marketplaces(ctx.ws);
+      const open = z.array(Advisory).catch([]).parse(await d.modules.advisories?.(ctx.ws).catch(() => []));
+      const enabled = new Set(mods.filter((m) => m.enabled).map((m) => m.name));
+      const needs = (name: string) => reg?.modules.get(name)?.manifest.requires ?? [];
+      const giveUpAt = Date.now() + UPDATE_HINT_MS;
+      const modules = await Promise.all(
+        mods.map(async (m) => {
+          const loaded = reg?.modules.get(m.name);
+          const src = z.object({ marketplace: z.string(), url: z.string(), path: z.string(), sha: z.string() }).safeParse(m.source);
+          const market = src.success && Array.isArray(mkts) ? mkts.find((k) => k.name === src.data.marketplace) : undefined;
+          // Where its marketplace lists it now, at the marketplace's own pin (an index read from the warm cache).
+          const listed = market && src.success ? await within(listedAt(d.fetch, market, m.name), giveUpAt - Date.now()) : undefined;
+          return ModuleRow.parse({
+            name: m.name,
+            title: loaded?.manifest.title ?? m.name,
+            description: loaded?.manifest.description ?? "",
+            tier: m.tier,
+            on: m.enabled,
+            running: loaded !== undefined,
+            why: m.state === "refused" ? m.why : null,
+            source: m.source ?? null,
+            rev: revs.get(`module:${m.name}`) ?? 0,
+            requires: needs(m.name),
+            neededBy: [...enabled].filter((n) => n !== m.name && needs(n).includes(m.name)).sort(),
+            advisories: open.filter((a) => a.module === m.name).map(({ id, severity, summary, url, fixed }) => ({ id, severity, summary, url, fixed })),
+            newer: listed !== undefined && !("refused" in listed) && src.success && (listed.sha !== src.data.sha || listed.url !== src.data.url || listed.path !== src.data.path) ? { url: listed.url, path: listed.path, sha: listed.sha } : null,
+          });
+        }),
+      );
+      if (typeof mkts === "string") return { modules, library: [], problems: [`marketplaces: ${mkts}`] };
+      if (lean) return { modules, library: [], problems: [] };
+      const { listings, problems } = await browse(d.fetch, mkts, new Set(mods.map((m) => m.name)));
+      return { modules, library: listings, problems };
     }),
-    route({
-      method: "GET",
-      path: "/api/library/suggestions",
-      auth: "session",
-      input: NoInput,
-      output: LibrarySuggestions,
-      // Official modules only (the catalogue the product ships, not a marketplace): the off ones whose needs are all connected now.
-      async handle(ctx) {
-        const q = (sql: string) => d.store.pool.query(sql, [ctx.ws]).then((r) => r.rows.map((x) => z.object({ name: z.string() }).parse(x).name));
-        const off = new Set(await q("select name from core.modules where workspace_id = $1 and tier = 'official' and not enabled"));
-        const connected = new Set(await q("select c.name from core.connections c join core.modules m on m.workspace_id = c.workspace_id and m.name = c.module where c.workspace_id = $1 and c.status = 'connected' and m.enabled and m.state = 'loaded'"));
-        const fit = suggestions(d.modules.catalogue(), off, connected);
-        // `rev` is the module setting's revision, so Turn on needs nothing from the marketplace-reading modules list.
-        const revs = new Map((await d.settings.read(ctx.ws, fit.map((f) => subject(f.name)))).map((r) => [r.key, r.rev]));
-        return { suggestions: fit.map((f) => ({ ...f, rev: revs.get(`module:${f.name}`) ?? 0 })) };
-      },
+    // Official modules only (the catalogue the product ships, not a marketplace): the off ones whose needs are all connected now.
+    on("GET /api/library/suggestions", async (ctx) => {
+      const q = (sql: string) => d.store.pool.query(sql, [ctx.ws]).then((r) => r.rows.map((x) => z.object({ name: z.string() }).parse(x).name));
+      const off = new Set(await q("select name from core.modules where workspace_id = $1 and tier = 'official' and not enabled"));
+      const connected = new Set(await q("select c.name from core.connections c join core.modules m on m.workspace_id = c.workspace_id and m.name = c.module where c.workspace_id = $1 and c.status = 'connected' and m.enabled and m.state = 'loaded'"));
+      const fit = suggestions(d.modules.catalogue(), off, connected);
+      // `rev` is the module setting's revision, so Turn on needs nothing from the marketplace-reading modules list.
+      const revs = new Map((await d.settings.read(ctx.ws, fit.map((f) => subject(f.name)))).map((r) => [r.key, r.rev]));
+      return { suggestions: fit.map((f) => ({ ...f, rev: revs.get(`module:${f.name}`) ?? 0 })) };
     }),
-    route({
-      method: "POST",
-      path: "/api/marketplaces/resolve",
-      auth: "session",
-      // Resolving a marketplace's branch is one bounded git fetch (120 s).
-      seconds: 125,
-      input: MarketplaceResolve,
-      output: MarketplaceResolved,
-      // A saved marketplace is pinned at a commit, never a ref: this turns the owner's branch or tag into that commit and
-      // its date, the way a save checks the address.
-      async handle(ctx): Promise<unknown> {
-        const bad = urlProblem(ctx.input.url);
-        if (bad || !PIN_URL.test(ctx.input.url)) return refuse("invalid", `url: ${bad ?? "an address starting https://"}`);
-        const got = await resolveRef(d.fetch, ctx.input.url, ctx.input.ref);
-        if ("refused" in got) return refuse("fetch_refused", got.refused);
-        const named = ctx.input.name ? (await d.settings.read(ctx.ws, [{ kind: "marketplace" as const, name: ctx.input.name }]))[0] : undefined;
-        // A name in use is moved, never added over: its owner reads a refusal, not the revision that would replace it.
-        if (named && named.value !== null) return refuse("name_taken", `a marketplace named ${ctx.input.name} is already saved`);
-        return { ...got, rev: named?.rev ?? 0 };
-      },
+    // A saved marketplace is pinned at a commit, never a ref: this turns the owner's branch or tag into that commit and
+    // its date, the way a save checks the address.
+    on("POST /api/marketplaces/resolve", async (ctx) => {
+      const bad = urlProblem(ctx.input.url);
+      if (bad || !PIN_URL.test(ctx.input.url)) return refuse("invalid", `url: ${bad ?? "an address starting https://"}`);
+      const got = await resolveRef(d.fetch, ctx.input.url, ctx.input.ref);
+      if ("refused" in got) return refuse("fetch_refused", got.refused);
+      const named = ctx.input.name ? (await d.settings.read(ctx.ws, [{ kind: "marketplace" as const, name: ctx.input.name }]))[0] : undefined;
+      // A name in use is moved, never added over: its owner reads a refusal, not the revision that would replace it.
+      if (named && named.value !== null) return refuse("name_taken", `a marketplace named ${ctx.input.name} is already saved`);
+      return { ...got, rev: named?.rev ?? 0 };
     }),
-    route({
-      method: "POST",
-      path: "/api/modules/:name/update",
-      auth: "session",
-      input: ModuleUpdate,
-      output: SettingsSaved,
-      // Moves an installed module to where its marketplace lists it now, keeping it on or off: one `module` save, so Undo works.
-      // The page names the pin it showed: a listing that moved since is refused (`moved`) before anything is fetched. A module already there answers `up_to_date`.
-      async handle(ctx): Promise<unknown> {
-        const name = ctx.params.name ?? "";
-        const cur = await current(ctx.ws, name);
-        if (!cur) return refuse("unknown_module", `there is no module ${name}`);
-        const held = z.object({ on: z.boolean(), source: MarketSource.loose() }).safeParse(cur.value);
-        if (!held.success) return refuse("not_updatable", `${name} is not installed from a marketplace: it has no pin to move`);
-        const mkts = await marketplaces(ctx.ws);
-        if (typeof mkts === "string") return refuse("invalid", `marketplaces: ${mkts}`);
-        const got = await fetchShownPin(ctx.ws, mkts, held.data.source.marketplace, name, ctx.input.pin, "update");
-        if ("code" in got) return got;
-        if (got.sha === held.data.source.sha && got.url === held.data.source.url && got.path === held.data.source.path) return refuse("up_to_date", `${name} is already at its marketplace's pin`);
-        return save(ctx.ws, ctx.user, name, { on: held.data.on, source: got }, cur.rev, ctx.via);
-      },
+    // Moves an installed module to where its marketplace lists it now, keeping it on or off: one `module` save, so Undo works.
+    // The page names the pin it showed: a listing that moved since is refused (`moved`) before anything is fetched. A module already there answers `up_to_date`.
+    on("POST /api/modules/:name/update", async (ctx) => {
+      const name = ctx.params.name ?? "";
+      const cur = await current(ctx.ws, name);
+      if (!cur) return refuse("unknown_module", `there is no module ${name}`);
+      const held = z.object({ on: z.boolean(), source: MarketSource.loose() }).safeParse(cur.value);
+      if (!held.success) return refuse("not_updatable", `${name} is not installed from a marketplace: it has no pin to move`);
+      const mkts = await marketplaces(ctx.ws);
+      if (typeof mkts === "string") return refuse("invalid", `marketplaces: ${mkts}`);
+      const got = await fetchShownPin(ctx.ws, mkts, held.data.source.marketplace, name, ctx.input.pin, "update");
+      if ("code" in got) return got;
+      if (got.sha === held.data.source.sha && got.url === held.data.source.url && got.path === held.data.source.path) return refuse("up_to_date", `${name} is already at its marketplace's pin`);
+      return save(ctx.ws, ctx.user, name, { on: held.data.on, source: got }, cur.rev, ctx.via);
     }),
-    route({
-      method: "POST",
-      path: "/api/library/install",
-      auth: "session",
-      // An install's two pinned git fetches (120 s each).
-      seconds: 255,
-      input: LibraryInstall,
-      output: SettingsSaved,
-      async handle(ctx): Promise<unknown> {
-        const mkts = await marketplaces(ctx.ws);
-        if (typeof mkts === "string") return refuse("invalid", `marketplaces: ${mkts}`);
-        const got = await fetchShownPin(ctx.ws, mkts, ctx.input.marketplace, ctx.input.name, ctx.input.pin, "install");
-        if ("code" in got) return got;
-        const cur = await current(ctx.ws, ctx.input.name);
-        if (!cur) return refuse("unknown_module", `there is no module ${ctx.input.name}`);
-        return save(ctx.ws, ctx.user, ctx.input.name, { on: true, source: got }, cur.rev, ctx.via);
-      },
+    on("POST /api/library/install", async (ctx) => {
+      const mkts = await marketplaces(ctx.ws);
+      if (typeof mkts === "string") return refuse("invalid", `marketplaces: ${mkts}`);
+      const got = await fetchShownPin(ctx.ws, mkts, ctx.input.marketplace, ctx.input.name, ctx.input.pin, "install");
+      if ("code" in got) return got;
+      const cur = await current(ctx.ws, ctx.input.name);
+      if (!cur) return refuse("unknown_module", `there is no module ${ctx.input.name}`);
+      return save(ctx.ws, ctx.user, ctx.input.name, { on: true, source: got }, cur.rev, ctx.via);
     }),
     ...(d.share ? shareRoutes(d.share) : []),
   ];
@@ -201,29 +160,13 @@ export function moduleRoutes(d: ModulesDeps): Route[] {
 
 function shareRoutes(share: SharePort): Route[] {
   return [
-    route({
-      method: "POST",
-      path: "/api/library/share/preview",
-      auth: "session",
-      input: SharePreviewInput,
-      output: SharePreview,
-      // What would leave this instance and where it lands; nothing is sent.
-      async handle(ctx): Promise<unknown> {
-        return share.preview(ctx.ws, ctx.input);
-      },
+    // What would leave this instance and where it lands; nothing is sent.
+    on("POST /api/library/share/preview", async (ctx) => {
+      return share.preview(ctx.ws, ctx.input);
     }),
-    route({
-      method: "POST",
-      path: "/api/library/share",
-      auth: "session",
-      input: ShareSave,
-      output: ShareSaved,
-      // The owner's own save, on the Board where its preview is shown: it publishes the instance's files to a public repository.
-      boardOnly: true,
-      async handle(ctx): Promise<unknown> {
-        const done = await share.publish(ctx.ws, ctx.user, ctx.input);
-        return "kind" in done ? done : { ok: true, commit: done.commit };
-      },
+    on("POST /api/library/share", async (ctx) => {
+      const done = await share.publish(ctx.ws, ctx.user, ctx.input);
+      return "kind" in done ? done : { ok: true, commit: done.commit };
     }),
   ];
 }

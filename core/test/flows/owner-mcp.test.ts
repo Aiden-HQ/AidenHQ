@@ -8,7 +8,7 @@ import { base32 } from "@better-auth/utils/base32";
 import { createOTP } from "@better-auth/utils/otp";
 import { z } from "zod";
 import type { Store } from "../../src/store/index.ts";
-import { appsOwnerTools, boardRoutes, buildKit, connectionRoutes, type ConnectionDecl, isRaw, isRefusal, OWNER_TOOLS, ownerMcp, ownerTool, pushRoutes, refusalBody, statusOf, type BoardPorts, type McpPorts, route, type RawRoute, type Route } from "../../src/board/index.ts";
+import { appsOwnerTools, boardRoutes, buildKit, connectionRoutes, type ConnectionDecl, isRaw, isRefusal, OWNER_TOOLS, ownerMcp, ownerTool, pushRoutes, refusalBody, statusOf, type BoardPorts, type McpPorts, type RawRoute, type Route } from "../../src/board/index.ts";
 import { refuse, TaskId, type UserId } from "../../src/kinds/index.ts";
 import { KIT_KINDS, kitFiles } from "../../src/modhost/index.ts";
 import { ownRepo } from "../../src/sandbox/index.ts";
@@ -163,17 +163,17 @@ const KIT = [
 const KIT_DECLS: ConnectionDecl[] = KIT.map((k) => ({ name: k.name, module: "kit", title: k.name === "kit-api" ? "Kit API" : k.name, kind: "connection", ...(k.optional ? { optional: true } : {}) }));
 const modulesDoor = (listing: { library?: unknown[]; fail?: Error } = {}) => (rs: Route[]): Route[] => [
   ...rs,
-  route({
+  {
     method: "GET",
     path: "/api/modules",
     auth: "session",
-    input: z.object({ library: z.enum(["true", "false"]).default("true") }),
     output: z.object({ modules: z.array(z.unknown()), library: z.array(z.unknown()), problems: z.array(z.string()) }),
     handle: async (ctx) => {
       if (listing.fail) throw listing.fail;
-      return { modules: [{ name: "kit", description: "A kit module", tier: "local", on: true, why: null }], library: ctx.input.library === "false" ? [] : (listing.library ?? []), problems: [] };
+      const lean = z.object({ library: z.enum(["true", "false"]).default("true") }).parse(ctx.input).library === "false";
+      return { modules: [{ name: "kit", description: "A kit module", tier: "local", on: true, why: null }], library: lean ? [] : (listing.library ?? []), problems: [] };
     },
-  }),
+  },
 ];
 const seedKit = async (w: Awaited<ReturnType<typeof core>>) => {
   await w.q("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'kit', 'official', 'd', 'loaded') on conflict do nothing", [w.ws]);

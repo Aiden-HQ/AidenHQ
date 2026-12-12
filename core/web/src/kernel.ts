@@ -149,21 +149,38 @@ async function once<T>(method: string, path: string, body?: unknown, timeoutMs?:
   return data as T; // as: the caller names the answer type; the routes' contract schemas are the source of it
 }
 
-const query = (params?: Record<string, string | number | undefined>) => {
+const query = (params: object | undefined) => {
   const q = new URLSearchParams();
   for (const [k, v] of Object.entries(params ?? {})) if (v !== undefined) q.set(k, String(v));
   const s = q.toString();
   return s ? `?${s}` : "";
 };
 
-/** Path segments are encoded here, so a caller never builds a path from raw ids. */
+type Routes = C.Routes;
+export type RouteKey = keyof Routes;
+/** What a route takes, before its defaults apply, and what it answers. */
+export type Input<K extends RouteKey> = In<Routes[K]["input"]>;
+export type Output<K extends RouteKey> = Of<Routes[K]["output"]>;
+// The `:name` segments of a route's path.
+type ParamsOf<P extends string> = P extends `${string}:${infer N}/${infer R}` ? N | ParamsOf<R> : P extends `${string}:${infer N}` ? N : never;
+type Params<K extends RouteKey> = ParamsOf<K>;
+type Opts<K extends RouteKey> = { input?: Input<K>; timeoutMs?: number } & ([Params<K>] extends [never] ? { params?: undefined } : { params: Record<Params<K>, string> });
+
+/**
+ * One Board route by its contract key ("POST /api/tasks/:id/plan"): its path segments encoded from `params`, its input as the query
+ * string for GET and DELETE and the JSON body otherwise, and its answer typed by the route's output.
+ */
+export function api<K extends RouteKey>(key: K, ...[o]: [Params<K>] extends [never] ? [o?: Opts<K>] : [o: Opts<K>]): Promise<Output<K>> {
+  const [method = "GET", pattern = ""] = key.split(" ");
+  const params: Record<string, string> = o?.params ?? {};
+  const path = pattern.replace(/:(\w+)/g, (_, name: string) => encodeURIComponent(params[name] ?? ""));
+  const bodyless = method === "GET" || method === "DELETE";
+  return call<Output<K>>(method, bodyless ? path + query(o?.input) : path, bodyless ? undefined : (o?.input ?? {}), o?.timeoutMs);
+}
+
+/** Path segments are encoded here, so a caller never builds a path from raw ids: the addresses of routes outside the table (a stream, a file). */
 export const path = (strings: TemplateStringsArray, ...parts: string[]) =>
   strings.reduce((out, s, i) => out + s + (i < parts.length ? encodeURIComponent(parts[i]!) : ""), "");
 
-export const kernel = {
-  get: <T>(p: string, params?: Record<string, string | number | undefined>, timeoutMs?: number) => call<T>("GET", p + query(params), undefined, timeoutMs),
-  post: <T>(p: string, body: unknown = {}, timeoutMs?: number) => call<T>("POST", p, body, timeoutMs),
-  put: <T>(p: string, body: unknown = {}) => call<T>("PUT", p, body),
-  patch: <T>(p: string, body: unknown = {}) => call<T>("PATCH", p, body),
-  del: <T>(p: string) => call<T>("DELETE", p),
-};
+/** A POST to one of the kernel's JSON endpoints outside the Board's table (the OAuth consent answer, a sign-in's paste-back). */
+export const postOutside = <T>(path: string, body: unknown) => call<T>("POST", path, body);

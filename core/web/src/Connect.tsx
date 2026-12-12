@@ -4,7 +4,7 @@
 // open the dialog asks the kernel where it stands (`/test`) until the connection says connected.
 import { useEffect, useRef, useState } from "react";
 import { HttpStatusError } from "./kernel";
-import { connectionsApi, type ConnectionTile, type ConnectStarted, type PairStarted, type PairStep } from "./kernel-connections";
+import { connectionsApi, type ConnectionTile, type ConnectStarted, type PairStep } from "./kernel-connections";
 import { subscribe } from "./events";
 import { QrCode } from "./qr";
 import { Banner, Button, Dialog, Field, Input, OptionCard, type ButtonVariant } from "./ui";
@@ -285,7 +285,7 @@ export function DeviceSignIn({ c, label, phone, onClose }: { c: Connectable; lab
     setWrong("");
     setTyped(null);
     setByPhone(false);
-    connectionsApi.connect<PairStarted>(c.id).then(
+    connectionsApi.pair(c.id).then(
       (r) => {
         lastOk.current = Date.now();
         setLink(r.pair.kind === "qr" ? (r.pair.value ?? "") : "");
@@ -348,7 +348,7 @@ export function DeviceSignIn({ c, label, phone, onClose }: { c: Connectable; lab
     if (!validNumber || busy) return;
     setBusy(true);
     setNumberWrong("");
-    connectionsApi.connect<PairStarted>(c.id, { phone: clean }).then(
+    connectionsApi.pair(c.id, { phone: clean }).then(
       (r) => setTyped({ code: r.pair.value ?? "", until: r.pair.expiresAt ?? Date.now() + 160_000 }),
       (e) => setNumberWrong(errText(e)),
     ).finally(() => setBusy(false));

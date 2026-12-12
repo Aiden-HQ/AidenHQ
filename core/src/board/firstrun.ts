@@ -11,8 +11,8 @@ import { UserId, type Refusal, type WorkspaceId } from "../kinds/index.ts";
 import { refuse } from "../kinds/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { setCookies } from "./cookies.ts";
-import { FirstRunAccount, FirstRunAccountMade, FirstRunFinish, FirstRunQuery, FirstRunState, FirstRunTotp, FirstRunTotpAnswer, Ok } from "./contract.ts";
-import { route, WithCookies, type AnyRoute } from "./route.ts";
+
+import { on, WithCookies, type AnyRoute } from "./route.ts";
 
 const TTL_MS = 24 * 3_600_000;
 export const hashToken = (raw: string) => createHash("sha256").update(raw).digest("hex");
@@ -102,32 +102,15 @@ export function firstRunRoutes(d: FirstRunDeps): AnyRoute[] {
   // Each step answers a used, expired or unknown link 410, a wrong password or code 401, and another request on the same link 409.
   const LINK = { setup_link_used: 410, invalid_credentials: 401, busy: 409 };
 
-  const state = route({
-    method: "GET",
-    path: "/v1/firstrun/state",
-    auth: "none",
-    door: "password",
-    statuses: { busy: 409, "*": 410 },
-    input: FirstRunQuery,
-    output: FirstRunState,
-    handle: ({ input }) =>
+  const state = on("GET /v1/firstrun/state", ({ input }) =>
       withToken(input.token, async (tx, t) => {
         const o = await owner(tx);
         if (foreign(o, t) && !(o && t.pending_user === null && !o.enrolled)) return USED;
         // The first unfinished step: no account yet, an account without a confirmed authenticator, or one that only needs `finish`.
         return { step: t.pending_user === null ? "account" : o?.enrolled ? "finish" : "totp", email: t.email, name: t.name };
-      }),
-  });
+      }));
 
-  const account = route({
-    method: "POST",
-    path: "/v1/firstrun/account",
-    auth: "none",
-    door: "password",
-    statuses: { ...LINK, email_bound: 403 },
-    input: FirstRunAccount,
-    output: FirstRunAccountMade,
-    handle: async ({ input: b }) => {
+  const account = on("POST /v1/firstrun/account", async ({ input: b }) => {
       const r = await withToken(b.token, async (tx, t, h) => {
         const email = b.email.toLowerCase();
         // A recovery link presented to the running kernel lifts the account's sign-in lockout (the CLI's own counters are another process's).
@@ -155,18 +138,9 @@ export function firstRunRoutes(d: FirstRunDeps): AnyRoute[] {
         return { enrolled: false };
       });
       return "kind" in r ? r : { ok: true as const, enrolled: r.enrolled };
-    },
-  });
+    });
 
-  const totp = route({
-    method: "POST",
-    path: "/v1/firstrun/totp",
-    auth: "none",
-    door: "password",
-    statuses: LINK,
-    input: FirstRunTotp,
-    output: FirstRunTotpAnswer,
-    handle: ({ input: b }) =>
+  const totp = on("POST /v1/firstrun/totp", ({ input: b }) =>
       withToken(b.token, async (tx, t) => {
         const o = await owner(tx);
         if (!o || o.id !== t.pending_user) return refuse("account_first", "make the account first");
@@ -178,22 +152,9 @@ export function firstRunRoutes(d: FirstRunDeps): AnyRoute[] {
         if ("kind" in e) return e;
         d.after?.("enrollTotp");
         return { enrolled: false as const, uri: e.uri };
-      }),
-  });
+      }));
 
-  const finish = route({
-    method: "POST",
-    path: "/v1/firstrun/finish",
-    auth: "none",
-    door: "password",
-    // OpenRouter's own key check (10 s) and the provider's test call (90 s) before the setup token closes.
-    seconds: 120,
-    // It sets the session cookies, so a cross-site form post (text/plain JSON) must not reach it.
-    csrf: "scripts",
-    statuses: LINK,
-    input: FirstRunFinish,
-    output: Ok,
-    handle: async ({ input: b }) => {
+  const finish = on("POST /v1/firstrun/finish", async ({ input: b }) => {
       let cookie = "";
       const r = await withToken(b.token, async (tx, t, h) => {
         const o = await owner(tx);
@@ -230,8 +191,7 @@ export function firstRunRoutes(d: FirstRunDeps): AnyRoute[] {
         return { ok: true as const };
       });
       return "kind" in r ? r : new WithCookies({ ok: true }, setCookies(cookie));
-    },
-  });
+    });
 
   return [state, account, totp, finish];
 }

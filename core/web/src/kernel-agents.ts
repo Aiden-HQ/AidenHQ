@@ -1,6 +1,6 @@
 // The Agents door's reads and actions on the kernel's Board API: the roster and its attention strip, one agent's page, its chat,
 // Costs, Flow and the sources' Resync and Replay. Saves go through kernel-settings.ts.
-import { kernel, path, type C, type In, type Of } from "./kernel";
+import { api, type C, type Of } from "./kernel";
 
 export type RosterAgent = Of<typeof C.RosterAgent>;
 export type BehindRow = Of<typeof C.BehindRow>;
@@ -21,31 +21,30 @@ export type IssueView = Of<typeof C.IssueView>;
 export type TeammateRow = Of<typeof C.TeammateRow>;
 export type Scorecard = Of<typeof C.Scorecard>;
 export type AgentMemory = Of<typeof C.AgentMemory>;
-type Ok = Of<typeof C.Ok>;
 
 export const agentsApi = {
-  read: () => kernel.get<Of<typeof C.Agents>>("/api/agents"),
-  page: (key: string) => kernel.get<AgentPage>(path`/api/agents/${key}`),
+  read: () => api("GET /api/agents"),
+  page: (key: string) => api("GET /api/agents/:key", { params: { key } }),
   /** A subscription that fell behind the log's retention starts again from now. */
-  resync: (subscription: string) => kernel.post<Ok>(path`/api/subscriptions/${subscription}/resync`),
+  resync: (subscription: string) => api("POST /api/subscriptions/:id/resync", { params: { id: subscription } }),
   /** Re-delivers one poisoned or skipped event. */
-  replay: (subscription: string, position: string) => kernel.post<Ok>(path`/api/subscriptions/${subscription}/replay`, { position }),
-  why: (q: string) => kernel.get<Of<typeof C.Why>>("/api/why", { q }),
-  costs: (q: CostsQuery) => kernel.get<CostLedger>("/api/costs", q),
+  replay: (subscription: string, position: string) => api("POST /api/subscriptions/:id/replay", { params: { id: subscription }, input: { position } }),
+  why: (q: string) => api("GET /api/why", { input: { q } }),
+  costs: (q: CostsQuery) => api("GET /api/costs", { input: q }),
   /** Where one agent's or one model's spend in the window went. */
-  costsTop: (q: CostsQuery, focus: { agent: string } | { model: string }) => kernel.get<CostTop>("/api/costs/top", { ...q, ...focus }),
-  flow: (days: number) => kernel.get<FlowRead>("/api/flow", { days }),
-  memory: (key: string) => kernel.get<AgentMemory>(path`/api/agents/${key}/memory`),
-  scorecard: (key: string) => kernel.get<Scorecard>(path`/api/agents/${key}/scorecard`),
+  costsTop: (q: CostsQuery, focus: { agent: string } | { model: string }) => api("GET /api/costs/top", { input: { ...q, ...focus } }),
+  flow: (days: number) => api("GET /api/flow", { input: { days } }),
+  memory: (key: string) => api("GET /api/agents/:key/memory", { params: { key } }),
+  scorecard: (key: string) => api("GET /api/agents/:key/scorecard", { params: { key } }),
   /** Pause and stop now: the pause is a settings save on `base` (its `revision` is what Undo takes); each running attempt stops. */
-  stop: (key: string, base: number) => kernel.post<Of<typeof C.AgentStopped>>(path`/api/agents/${key}/stop`, { base } satisfies In<typeof C.AgentStop>),
-  teammates: () => kernel.get<Of<typeof C.Teammates>>("/api/teammates"),
+  stop: (key: string, base: number) => api("POST /api/agents/:key/stop", { params: { key }, input: { base } }),
+  teammates: () => api("GET /api/teammates"),
   /** Sets a teammate on the team up: its paused routines (and its staff's) resume, as one settings save. */
-  start: (ref: string) => kernel.post<Of<typeof C.TeammateStarted>>(path`/api/teammates/${ref}/start`),
+  start: (ref: string) => api("POST /api/teammates/:ref/start", { params: { ref } }),
   /** Where a teammate's first look stands and what it filed. */
-  trial: (ref: string) => kernel.get<Of<typeof C.TeammateTrial>>(path`/api/teammates/${ref}/trial`),
+  trial: (ref: string) => api("GET /api/teammates/:ref/trial", { params: { ref } }),
   /** Runs a failed first look again. */
-  retry: (ref: string) => kernel.post<Of<typeof C.TeammateRetried>>(path`/api/teammates/${ref}/retry`),
+  retry: (ref: string) => api("POST /api/teammates/:ref/retry", { params: { ref } }),
 };
 
 /** The agent's teammate card (job, face, staff), or null for a hidden agent. */
