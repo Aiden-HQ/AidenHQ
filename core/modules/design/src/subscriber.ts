@@ -2,7 +2,7 @@
 // one UI review pass of an app. A pass is a run holding the app's one slot plus one keyed task for the UI Reviewer: while a pass
 // holds the slot a second event files nothing (the reviewer reads the app as it stands when it opens it). Rows and effects of
 // one event are recorded together under its position, so a replayed batch returns what it returned before.
-import { z, type HostApi, isMap } from "@aidenhq/core-sdk";
+import { deliverBatch, z, type HostApi, isMap } from "@aidenhq/core-sdk";
 import { budgetOf, ceiling, DEPTHS, depthOf, MODES, readApps, type App, type Depth, type Mode } from "./apps.ts";
 import { claimPass } from "./store.ts";
 
@@ -55,27 +55,18 @@ export async function handle(handler: string, input: unknown, ctx: HostApi): Pro
   if (handler !== "on_apps" && handler !== "on_github" && handler !== "on_pass") throw new Error(`design has no subscriber ${handler}`);
   const events = isMap(input) && Array.isArray(input.events) ? input.events.filter(isDelivered) : [];
   const apps = await appsOf(ctx);
-  return ctx.db.tx(async ({ query }) => {
-    const out: Effect[] = [];
-    for (const e of events) {
-      const prior = (await query("select effects from deliveries where handler = $1 and position = $2", [handler, e.position])).rows[0];
-      let mine: Effect[];
-      if (prior) mine = Array.isArray(prior.effects) ? prior.effects.filter(isMap).flatMap(asEffect) : [];
-      else {
-        mine = [];
-        const resource = (isMap(e.body) ? text(e.body.resource) : "").toLowerCase();
-        for (const a of apps) {
-          if (handler === "on_pass") {
-            const asked = Ask.safeParse(isMap(e.body) ? e.body.data : undefined);
-            if (a.name === resource) mine.push(...(await passEffects(query, e.position, a, { trigger: "request", ...(asked.success ? asked.data : {}) })));
-          } else if (a.schedule === "after-deploy" && (handler === "on_apps" ? a.name === resource : a.repo?.toLowerCase() === resource)) {
-            mine.push(...(await passEffects(query, e.position, a, { trigger: "deploy" })));
-          }
-        }
-        await query("insert into deliveries (handler, position, effects) values ($1, $2, $3)", [handler, e.position, JSON.stringify(mine)]);
+  const stored = (effects: unknown) => (Array.isArray(effects) ? effects.filter(isMap).flatMap(asEffect) : []);
+  return deliverBatch(ctx, events, stored, async (e, { query }) => {
+    const mine: Effect[] = [];
+    const resource = (isMap(e.body) ? text(e.body.resource) : "").toLowerCase();
+    for (const a of apps) {
+      if (handler === "on_pass") {
+        const asked = Ask.safeParse(isMap(e.body) ? e.body.data : undefined);
+        if (a.name === resource) mine.push(...(await passEffects(query, e.position, a, { trigger: "request", ...(asked.success ? asked.data : {}) })));
+      } else if (a.schedule === "after-deploy" && (handler === "on_apps" ? a.name === resource : a.repo?.toLowerCase() === resource)) {
+        mine.push(...(await passEffects(query, e.position, a, { trigger: "deploy" })));
       }
-      out.push(...mine);
     }
-    return out;
-  });
+    return mine;
+  }, handler);
 }

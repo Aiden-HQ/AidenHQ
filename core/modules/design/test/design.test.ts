@@ -7,6 +7,7 @@ import { codeHostFor, localCodeHost, type JobPort } from "../../../src/sandbox/i
 import { readFileSync } from "node:fs";
 import { parseManifest, z } from "@aidenhq/core-sdk";
 import type { HostWorld } from "../../../test/modhost-world.ts";
+import { until } from "../../../test/until.ts";
 import { sharedWorld } from "../../../test/shared-world.ts";
 import { designWorld } from "./world.ts";
 
@@ -46,8 +47,7 @@ async function deliver(x: HostWorld, handler: string, events: unknown[]) {
 const rows = async (x: HostWorld, sql: string) => (await x.db.owner.pool.query(sql)).rows;
 // The core delivers each requested pass to on_pass by itself: wait until it has handled `n`, so its slot claims don't race the test's.
 async function delivered(x: HostWorld, n: number) {
-  for (let i = 0; i < 200 && (await rows(x, "select 1 from mod_design.deliveries where handler = 'on_pass'")).length < n; i++) await Bun.sleep(50);
-  expect(await rows(x, "select 1 from mod_design.deliveries where handler = 'on_pass'")).toHaveLength(n);
+  await until(`${n} passes delivered to on_pass`, async () => (await rows(x, "select 1 from mod_design.deliveries where position like 'on_pass|%'")).length === n);
 }
 
 test("a deployed ui_testing app gets one review", async () => {
@@ -75,6 +75,18 @@ test("a deployed ui_testing app gets one review", async () => {
   expect(await tool(h, "design_run_start", { target: "https://acme.example.com", kind: "pass", model: "m", app: "acme", run: waiting }, true)).toEqual({ ok: { run: waiting } });
   expect(await tool(h, "design_run_start", { target: "t", kind: "pass", model: "m", app: "acme", run: waiting }, true)).toEqual({ error: expect.stringContaining("not a waiting pass") });
   expect(await tool(h, "design_run_finish", { run: "x", report: {} }, true)).toEqual({ error: expect.stringContaining("no run") });
+});
+
+test("one event reaching two handlers is acted on by each once, and a replayed batch acts once", async () => {
+  h = await fresh();
+  await setting(h, "ui_testing", { apps: [APP] });
+  const e = event("app.deployed", "acme");
+  expect(await deliver(h, "on_apps", [e])).toHaveLength(1);
+  expect(await deliver(h, "on_apps", [e])).toHaveLength(1);
+  // The same position at another handler is its own receipt: the app's slot is held, so it files nothing.
+  expect(await deliver(h, "on_github", [{ ...e, source: "github", kind: "push", body: { resource: "acme/web" } }])).toEqual([]);
+  expect(await rows(h, "select position from mod_design.deliveries order by position")).toEqual([{ position: `on_apps|${e.position}` }, { position: `on_github|${e.position}` }]);
+  expect(await rows(h, "select 1 from mod_design.runs")).toHaveLength(1);
 });
 
 test("a push to an app's repo reviews it, a requested pass goes through the same slot, and a stop frees it", async () => {

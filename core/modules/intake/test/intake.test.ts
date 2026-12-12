@@ -129,19 +129,19 @@ test("a closed task closes its conversations: the Gmail label clear is a call as
   // The task is still open (a reopened one): the label stays, and nothing is owed any more.
   expect((await batch(h, [wake], "work")).filter((o) => o.kind === "call")).toEqual([]);
   expect(await sql(h, "select 1 from intake.label_clears")).toEqual([]);
-  await sql(h, "delete from intake.deliveries where position = $1", [cancelled.position]);
+  await sql(h, "delete from intake.deliveries where position = $1", [`on_task|${cancelled.position}`]);
   await batch(h, [cancelled], "on_task");
   await h.db.owner.pool.query("update core.tasks set status = 'cancelled' where id = $1", [t.id]);
   const wake1 = logged("intake", "intake.due", {}, { actor: { kind: "system" } });
   expect(await batch(h, [wake1], "work")).toContainEqual({ position: wake1.position, kind: "call", connection: "google_workspace", tool: "gmail_label", args: { thread_id: "t5", remove: ["Aiden"], account: "owner@example.com" }, of: [cancelled.position] });
   expect(await sql(h, "select 1 from intake.label_clears")).toEqual([]);
-  // A delivery stored before the clear moved is owed from the work pass too, once.
-  const old = logged("core", "task.cancelled", { number: t.number }, { taskId: t.id, actor: { kind: "owner", user: randomUUID() } });
-  await sql(h, "insert into intake.deliveries (handler, position, effects) values ('on_task', $1, $2)", [old.position, JSON.stringify([{ kind: "call", connection: "google_workspace", tool: "gmail_label", args: { thread_id: "t5", remove: ["Aiden"], account: "owner@example.com" } }])]);
-  expect(await batch(h, [old], "on_task")).toEqual([{ position: old.position, kind: "emit", event: "intake.due", body: {} }]);
-  expect(await batch(h, [old], "on_task")).toEqual([{ position: old.position, kind: "emit", event: "intake.due", body: {} }]);
-  const wake2 = logged("intake", "intake.due", {}, { actor: { kind: "system" } });
-  expect((await batch(h, [wake2], "work")).filter((o) => o.kind === "call")).toHaveLength(1);
+  // The same close delivered again returns what the first returned, and owes the clear once.
+  const again = await batch(h, [cancelled], "on_task");
+  expect(await batch(h, [cancelled], "on_task")).toEqual(again);
+  expect(await sql(h, "select 1 from intake.deliveries where position = $1", [`on_task|${cancelled.position}`])).toHaveLength(1);
+  // The work pass delivered again makes the same call, not a second one.
+  const sent = await batch(h, [wake1], "work");
+  expect(sent.filter((o) => o.kind === "call")).toHaveLength(1);
   expect(await sql(h, "select 1 from intake.rules")).toEqual([]);
   // A task Intake never filed clears nothing.
   const other = await coreTask(h, { markers: ["source:gmail:t7"] });
