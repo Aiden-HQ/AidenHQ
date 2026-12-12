@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { manifestSchema, SCHEMA_FILE } from "../../scripts/manifest-schema.ts";
-import { coreCovers, MODULE_API, PRODUCT_ONLY, parseManifest, type Tier } from "../src/index.ts";
+import { coreCovers, MODULE_API, PRODUCT_ONLY, parseManifest, toolsOf, type Tier } from "../src/index.ts";
 
 const conn = (over: Record<string, unknown> = {}) => ({
   transport: { kind: "worker" },
@@ -226,7 +226,7 @@ describe("manifest", () => {
   test("load-time refusals", () => {
     const refuse = (c: Record<string, unknown>, text: string) => expect(errorsOf(base({ connections: { demo: c } })).join("\n")).toContain(text);
     refuse(conn({ tools: { read: ["list"], write: ["list"], destructive: [] }, sends: { list: { signs: "t" } } }), "listed under read and write");
-    refuse(conn({ tools: { read: ["list"], write: [], destructive: [], named: ["x"] }, sends: {} }), "named tool x must be a read tool");
+    refuse(conn({ tools: { read: [], write: ["x"], destructive: [], named: ["x"] }, sends: { x: { signs: "t" } } }), "tool x is listed under read and write");
     refuse(conn({ tools: { read: ["list"], write: [], destructive: [], review: { list: "none" } }, sends: {} }), "destructive tools only");
     refuse(conn({ tools: { read: ["delete_item"], write: [], destructive: [] }, sends: {} }), "tag it under tools.destructive");
     refuse(conn({ tools: { read: [], write: [], destructive: ["wipe"], gated: ["wipe"] }, sends: { wipe: { none: "no outward words here" } } }), "gated tool wipe must be destructive and declare sends.wipe.recheck");
@@ -237,6 +237,17 @@ describe("manifest", () => {
     refuse(conn({ sends: { post: { signs: "t" }, list: { none: "not a write tool at all" } } }), "not a write or destructive tool");
     for (const hosts of [["*"], ["*.com"], ["**.x.com"]]) expect(errorsOf(base({ http: { hosts } })).join("\n")).toContain("too broad");
     expect(errorsOf(base({ http: { hosts: ["*.example.com", "api.example.com"] } }))).toEqual([]);
+  });
+
+  test("a named tool is a read tool listed once: under named alone or in both lists, it reads the same", () => {
+    const rows = (tools: Record<string, unknown>) => {
+      const r = parseManifest(base({ connections: { demo: conn({ tools: { write: [], destructive: [], ...tools }, sends: {} }) } }), "official");
+      if (!r.ok) throw new Error(r.errors.join("; "));
+      return toolsOf(r.manifest.connections!.demo!).map(({ tool, access, named }) => ({ tool, access, named }));
+    };
+    const want = [{ tool: "list", access: "read" as const, named: false }, { tool: "secret_list", access: "read" as const, named: true }];
+    expect(rows({ read: ["list"], named: ["secret_list"] })).toEqual(want);
+    expect(rows({ read: ["list", "secret_list"], named: ["secret_list"] })).toEqual(want);
   });
 
   test("an agent key can't be one of the board's page names", () => {

@@ -20,7 +20,6 @@ connections:
       read:
         - server_manager_config
         - server_manager_status
-        - server_manager_check
         - server_manager_due
       write:
         - server_manager_host_key_reset

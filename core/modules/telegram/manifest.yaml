@@ -22,10 +22,6 @@ connections:
         - telegram_get_message
         - telegram_chat_info
         - telegram_owner
-        - telegram_notices
-        - telegram_updates
-        - telegram_wait
-        - telegram_history
       write:
         - telegram_save_draft
         # The kernel's 👀 on a summoning message (sources.telegram.summon.react): its acknowledgement, never an agent's reaction.

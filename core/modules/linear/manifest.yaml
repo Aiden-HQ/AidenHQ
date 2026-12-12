@@ -40,7 +40,6 @@ connections:
         - get_attachment
         - search_documentation
         - extract_images
-        - get_notifications
       write: []
       destructive:
         - save_issue

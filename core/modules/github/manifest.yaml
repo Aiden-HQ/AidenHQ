@@ -108,24 +108,12 @@ connections:
         # A share preview's destination (the Board's Share on a local module's page): the branch tip and what the share would remove, or why it can't go there.
         - publish_tip
         - branch_sweep
-        - github_pr_threads
         - github_product_issue_status
-        - github_maintained_repos
-        - github_issue_list
-        - github_maintained_issues
-        - github_issue_fixes
-        - github_pr_fixes
-        - github_label_events
-        - github_decision_comment
-        - github_repo_tree
-        - github_repo_file
         - github_wait
         # Flow's churn of one merged PR, called by the module's own tick (src/churn-pass.ts).
         - flow_churn_merge
         # Flow's code-churn section, which the Board declares below as a `board.reads`.
         - flow_churn_stats
-        # The run `pr_rerun` cancelled, read by the tick before it re-runs it (src/upkeep.ts `rerunTick`).
-        - github_rerun_state
       write:
         - pr_open
         - pr_update
@@ -175,6 +163,7 @@ connections:
         - github_issue_state
         - github_issue_verdict
       named:
+        # The run `pr_rerun` cancelled, read by the tick before it re-runs it (src/upkeep.ts `rerunTick`).
         - github_rerun_state
         - github_maintained_repos
         - github_issue_list
@@ -773,7 +762,6 @@ connections:
     returns: untrusted
     guide: "A product bug as a one-click new-issue link on the product repo, for the owner to submit, when GitHub isn't connected."
     tools:
-      read: [github_issue_link]
       named: [github_issue_link]
   github_official:
     transport:
