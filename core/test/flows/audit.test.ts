@@ -9,7 +9,7 @@ import { boardPart } from "../../src/board/index.ts";
 import { append } from "../../src/events/index.ts";
 import { startHttp, type Http } from "../../src/http/index.ts";
 import { AttemptId, TaskId } from "../../src/kinds/index.ts";
-import { adapterClient, netPolicy, type AdapterCall, type AdapterClient } from "../../src/modhost/index.ts";
+import { adapterClient, netPolicy } from "../../src/modhost/index.ts";
 import { mountOps } from "../../src/ops/index.ts";
 import { comment } from "../../src/work/index.ts";
 import type { Executor, ReviewHook } from "../../src/writes/index.ts";
@@ -72,7 +72,7 @@ async function open() {
   const review: ReviewHook = async () => ({ decision: "approve", reason: "fine" });
   const mcp = await fakeMcp({ tools: [] });
   closers.push(() => mcp.close());
-  let client: AdapterClient | undefined;
+  let client: ReturnType<typeof adapterClient> | undefined;
   const lazy = () => {
     if (!client) throw new Error("the world is not up yet");
     return client;
@@ -92,7 +92,7 @@ async function open() {
     },
   }));
   const text = (v: unknown) => ({ sent: true as const, result: { content: [{ type: "text", text: JSON.stringify(v) }] } });
-  const call: AdapterCall = async (c) => (c.tool === PAIR_START_TOOL ? text({ kind: "qr", value: "vendor://login", expires_in: 300, interval: 2 }) : c.tool === ACCOUNT_TOOL ? text({ account: "chat:1" }) : text({ ok: true }));
+  const call: NonNullable<Parameters<typeof adapterClient>[0]["call"]> = async (c) => (c.tool === PAIR_START_TOOL ? text({ kind: "qr", value: "vendor://login", expires_in: 300, interval: 2 }) : c.tool === ACCOUNT_TOOL ? text({ account: "chat:1" }) : text({ ok: true }));
   client = adapterClient({ store: w.core.store, ws: w.ws, vault: w.vault.vault, locate: () => ({ service: "vendor-live", url: "http://adapter.test/vendor" }), call });
   const owner = w.ownerId;
   await w.q("update core.connections set status = 'connected', account = 'chat:1' where workspace_id = $1 and name = 'chat'", [w.ws]);

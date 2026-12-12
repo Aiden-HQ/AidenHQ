@@ -1,6 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
 import { TaskId, type AgentId } from "../../src/kinds/index.ts";
-import { ACK } from "../../src/loop/index.ts";
 import { block, close, comment, createTask, resumeWait, startChat } from "../../src/work/index.ts";
 import type { Executor } from "../../src/writes/index.ts";
 import { answer, calls, fnCall, loopWorld, type LoopWorld } from "../loop-world.ts";
@@ -10,6 +9,7 @@ import { channelChat } from "../chat-fixture.ts";
 // Owner chat on the same loop: streaming, mid-turn messages, the acknowledgement, the promise check, the failure reply,
 // and a chat that never waits on a timer, a decision or a delivery.
 
+const ACK = "On it: this needs a little longer. I'll follow up here.";
 let w: LoopWorld | undefined;
 afterEach(async () => {
   await w?.close();

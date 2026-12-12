@@ -164,6 +164,21 @@ test("a side call's rate limit and 503 are retried by its one owner until it ans
   expect(rows.every((r) => r.timed === true)).toBe(true);
 });
 
+test("a side call waiting out a Retry-After stops when its attempt stops holding the task, and makes no further call", async () => {
+  const l = (w = await fresh());
+  const agent = await l.agent("a");
+  const brief = { question: "Which of the two rollout plans should go first?", context: "Plan A is safer; plan B is faster, and the owner acts on the answer." };
+  const limited = { status: 429, headers: { "retry-after": "120" }, body: JSON.stringify({ error: { code: 429, message: "Rate limit exceeded upstream" } }) };
+  l.replyAs(agent, { events: calls(call("c1", "core__advisor_ask", brief)) }, limited, { events: answer("late advice") });
+  const task = await l.task(agent);
+  await until("the advisor call is rate limited", async () => (await l.q("select 1 from core.spend where step like '%:advice' and outcome = 'transient'")).length > 0 || undefined);
+  await l.tx((x) => close(x, task, "cancelled", l.owner));
+  await l.drain();
+  expect(l.bodies(agent)).toHaveLength(1);
+  expect(await l.q("select count(*)::int as n from core.spend where step like '%:advice'")).toEqual([{ n: 1 }]);
+  // The wait polls whether the attempt still holds the task every five seconds: the drain takes up to that long.
+}, 30_000);
+
 test("an upstream's rate limit is read from its status or a stream's failure code, and its Retry-After as a wait", () => {
   const or = createOpenRouter({ secret: { secret: () => "k" } });
   expect(or.classify(429, JSON.stringify({ error: { message: "slow down" } }))).toMatchObject({ kind: "transient", message: "slow down" });

@@ -2,7 +2,7 @@ import { afterAll, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { appSources, checkLocalModules, readNamed } from "../../src/modhost/index.ts";
+import { appSources, checkLocalModules } from "../../src/modhost/index.ts";
 import { loginPool } from "../../src/store/index.ts";
 import { fixtures, hostWorld, type HostWorld } from "../modhost-world.ts";
 import { testDecl } from "../fixtures/source-world.ts";
@@ -114,8 +114,11 @@ test("turning an official module on while an unpinned third-party folder's manif
     const why = async () => String((await w.q("select why from core.modules where workspace_id = $1 and name = 'probe'", [w.ws]))[0]?.why);
     expect(await why()).toContain("probe is an official module's name, and the third-party module");
     // Turned on while the host runs, the module is read again: the live read finds the same clash.
-    const got = await readNamed(w.core.store, w.ws, { official: join(fixtures, "official"), thirdParty: [tp] }, "probe", { bundles: { lib: "", out: "", sdk: "", builder: "" }, sandbox: { unavailable: "test" } });
-    expect(got?.why).toContain("probe is an official module's name, and the third-party module");
+    const subject = { kind: "module" as const, module: "probe" };
+    const saved = await w.core.settings.ownerSave(w.ws, w.ownerId, [{ subject, value: { on: true }, base: (await w.core.settings.read(w.ws, [subject]))[0]?.rev ?? 0 }], "board");
+    expect(saved).not.toMatchObject({ kind: "refused" });
+    await w.host.converge();
+    expect(await why()).toContain("probe is an official module's name, and the third-party module");
   } finally {
     await w.close();
   }
