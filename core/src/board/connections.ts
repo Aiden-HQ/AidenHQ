@@ -4,15 +4,15 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { append, recordUserAction } from "../events/index.ts";
 import { AUTH_FAILS, HISTORY_ALL_DAYS } from "../sources/index.ts";
-import { refuse, type Refusal, type UserId, type WorkspaceId } from "../kinds/index.ts";
+import { refuse, type Refusal, type UserId, type WorkspaceId, log } from "../kinds/index.ts";
 import { reportStatus, STATUS_COLS, StatusAccount, StatusRow as StatusCols, type Added, type Pairing, type Signin, type Status } from "../modhost/index.ts";
 import { PROVIDER_CONNECTIONS, type ProviderId, type ProviderSignin } from "../models/index.ts";
 import type { Settings } from "../settings/index.ts";
 import { sourceEmpty, type Store, type Tx } from "../store/index.ts";
 import type { ConnectionStateView, ConnectionTile } from "./contract.ts";
-import { SourceRow, SourceRows, AddedRefreshed, AddedRemove, AddedSave, AddedSaved, AddedTried, AddedTry, ConnectInput, ConnectionDismiss, SetupSkip, Connections, ConnectionSetupDone, ConnectionSetupFlows, ConnectionSetupStep, ConnectionTested, ConnectionTestInput, ConnectStarted, Disconnected, DisconnectInput, IngestInput, Ok, OrganisationApplied, OrganisationChoice, OwnerPaired, PairCode, PairState, PairSubmit, PrimaryInput, ProviderKeyInput, ReconnectBanner, SecretSave } from "./contract.ts";
+import { Connections, ConnectionSetupFlows, Disconnected, SourceRow } from "./contract.ts";
 import type { SecretsPort, StatusFacts, StatusPort } from "./ports.ts";
-import { NoInput, rawRoute, route, type RawRoute, type Route } from "./route.ts";
+import { on, rawRoute, type RawRoute, type Route } from "./route.ts";
 
 const esc = (v: string) => v.replace(/[&"'<>]/g, (c) => `&#${c.charCodeAt(0)};`);
 const isProvider = (id: string): id is ProviderId => PROVIDER_CONNECTIONS.some((p) => p === id);
@@ -300,512 +300,305 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     };
   };
 
-  const list = route({
-    method: "GET",
-    path: "/api/connections",
-    auth: "session",
-    input: NoInput,
-    output: Connections,
-    async handle(ctx) {
-      const ds = decls(ctx.ws);
-      // Now that GitHub is signed in, its tile says the App is still missing before a box has to fail for it.
-      if (ctx.via !== "mcp") await d.appState(ctx.ws).catch((err: unknown) => console.error("connections: the GitHub App's need was not recorded:", err instanceof Error ? err.message : "failed"));
-      const rows = await store.tx((tx) => joined(tx, ctx.ws, ds));
-      const users = await usedBy(ctx.ws);
-      const counts = await toolCounts(ctx.ws);
-      const paired = new Set((await store.pool.query("select connection from core.connection_owners where workspace_id = $1", [ctx.ws])).rows.map((r) => String(r.connection)));
-      const defs = new Map((await d.added.list()).map((r) => [r.name, r]));
-      const mine = rows.filter((j) => !isProvider(j.name) && listed(j.decl, j.row.status));
-      const active = await activeProvider(d.settings, ctx.ws);
-      // What Connect may ask each connection that has scope groups: whether an organisation's read-only app refuses them, and which its grant holds.
-      const access = new Map(await Promise.all(mine.filter((j) => j.decl?.signin?.groups?.length || j.decl?.many).map(async (j) => [j.name, await d.signin.access(j.name)] as const)));
-      const [chosen, email] = await d.settings.read(ctx.ws, [ORGANISATION, { kind: "setting", key: "owner_email" }]);
-      const orgs = d.connections.organisations?.(ctx.ws) ?? [];
-      const picked = z.string().catch("").parse(chosen?.value);
-      const domain = z.string().catch("").parse(email?.value).split("@")[1]?.toLowerCase() ?? "";
-      return {
-        tiles: mine.filter((j) => !j.decl?.added).map((j) => tile(j, users, counts, access, paired)),
-        added: mine.flatMap((j) => {
-          const r = defs.get(j.name);
-          if (!j.decl?.added || !r) return [];
-          return [{ ...tile(j, users, counts, access, paired), title: r.label || j.name, def: { label: r.label, kind: r.kind, url: r.url, auth: r.auth, tools: r.tools, guide: r.guide ?? null, reviewAll: r.reviewAll === true, testPath: r.testPath ?? null, revision: r.revision } }];
+  const list = on("GET /api/connections", async (ctx) => {
+    const ds = decls(ctx.ws);
+    // Now that GitHub is signed in, its tile says the App is still missing before a box has to fail for it.
+    if (ctx.via !== "mcp") await d.appState(ctx.ws).catch((err: unknown) => log("error", "connections", "the GitHub App's need was not recorded:", err instanceof Error ? err.message : "failed"));
+    const rows = await store.tx((tx) => joined(tx, ctx.ws, ds));
+    const users = await usedBy(ctx.ws);
+    const counts = await toolCounts(ctx.ws);
+    const paired = new Set((await store.pool.query("select connection from core.connection_owners where workspace_id = $1", [ctx.ws])).rows.map((r) => String(r.connection)));
+    const defs = new Map((await d.added.list()).map((r) => [r.name, r]));
+    const mine = rows.filter((j) => !isProvider(j.name) && listed(j.decl, j.row.status));
+    const active = await activeProvider(d.settings, ctx.ws);
+    // What Connect may ask each connection that has scope groups: whether an organisation's read-only app refuses them, and which its grant holds.
+    const access = new Map(await Promise.all(mine.filter((j) => j.decl?.signin?.groups?.length || j.decl?.many).map(async (j) => [j.name, await d.signin.access(j.name)] as const)));
+    const [chosen, email] = await d.settings.read(ctx.ws, [ORGANISATION, { kind: "setting", key: "owner_email" }]);
+    const orgs = d.connections.organisations?.(ctx.ws) ?? [];
+    const picked = z.string().catch("").parse(chosen?.value);
+    const domain = z.string().catch("").parse(email?.value).split("@")[1]?.toLowerCase() ?? "";
+    return {
+      tiles: mine.filter((j) => !j.decl?.added).map((j) => tile(j, users, counts, access, paired)),
+      added: mine.flatMap((j) => {
+        const r = defs.get(j.name);
+        if (!j.decl?.added || !r) return [];
+        return [{ ...tile(j, users, counts, access, paired), title: r.label || j.name, def: { label: r.label, kind: r.kind, url: r.url, auth: r.auth, tools: r.tools, guide: r.guide ?? null, reviewAll: r.reviewAll === true, testPath: r.testPath ?? null, revision: r.revision } }];
+      }),
+      organisations: orgs.map((o) => ({ id: o.id, name: o.name, domains: o.domains, connections: [...new Set(o.clients.map((c) => c.module))] })),
+      organisation: {
+        chosen: orgs.some((o) => o.id === picked) ? picked : null,
+        // The one the owner's sign-in email is at (a subdomain counts), offered first.
+        suggested: (domain && orgs.find((o) => o.domains.some((x) => domain === x || domain.endsWith(`.${x}`)))?.id) || null,
+      },
+      model: {
+        active,
+        providers: d.providers.map((p) => {
+          const j = rows.find((x) => x.name === p.id);
+          const view = connectionView(j ? { status: j.row.status, problem: j.row.problem, lastOkAt: j.row.last_ok_at } : { status: "needs_connect", problem: null, lastOkAt: null }, { signin: { id: p.id, label: p.label, callbackPath: "", mode: p.key ? "none" : "redirect", route: { via: "none", why: "" } } });
+          return { id: p.id, label: p.label, terms: p.terms, connection: p.id, view, account: j?.row.account ?? null, key: p.key === true };
         }),
-        organisations: orgs.map((o) => ({ id: o.id, name: o.name, domains: o.domains, connections: [...new Set(o.clients.map((c) => c.module))] })),
-        organisation: {
-          chosen: orgs.some((o) => o.id === picked) ? picked : null,
-          // The one the owner's sign-in email is at (a subdomain counts), offered first.
-          suggested: (domain && orgs.find((o) => o.domains.some((x) => domain === x || domain.endsWith(`.${x}`)))?.id) || null,
-        },
-        model: {
-          active,
-          providers: d.providers.map((p) => {
-            const j = rows.find((x) => x.name === p.id);
-            const view = connectionView(j ? { status: j.row.status, problem: j.row.problem, lastOkAt: j.row.last_ok_at } : { status: "needs_connect", problem: null, lastOkAt: null }, { signin: { id: p.id, label: p.label, callbackPath: "", mode: p.key ? "none" : "redirect", route: { via: "none", why: "" } } });
-            return { id: p.id, label: p.label, terms: p.terms, connection: p.id, view, account: j?.row.account ?? null, key: p.key === true };
-          }),
-        },
-      };
-    },
+      },
+    };
   });
 
-  const banner = route({
-    method: "GET",
-    path: "/api/connections/banner",
-    auth: "session",
-    input: NoInput,
-    output: ReconnectBanner,
-    async handle(ctx) {
-      const ds = decls(ctx.ws);
-      return { rows: bannerRows(await store.tx((tx) => joined(tx, ctx.ws, ds))) };
-    },
+  const banner = on("GET /api/connections/banner", async (ctx) => {
+    const ds = decls(ctx.ws);
+    return { rows: bannerRows(await store.tx((tx) => joined(tx, ctx.ws, ds))) };
   });
 
-  const connect = route({
-    method: "POST",
-    path: "/api/connections/:id/connect",
-    auth: "session",
-    // An adapter's pairing waits for the vendor's first step or its logout (60 s each, after a 60 s session setup and a status read).
-    seconds: 250,
-    boardOnly: true,
-    input: ConnectInput,
-    output: ConnectStarted,
-    async handle(ctx) {
-      const id = ctx.params.id ?? "";
-      if (!localPath(ctx.input.returnTo)) return refuse("invalid", "return to a page on this board");
-      if (id === "chatgpt" || id === "claude") {
-        const r = await d.provider.connect(ctx.ws, id);
-        if ("kind" in r) return r;
-        await audit(ctx.ws, ctx.user, { kind: "connection.connect_started", target: id, detail: "Connect started" });
-        return r;
-      }
-      if (!(await exists(ctx.ws, id))) return refuse("unknown_connection", `no connection ${id}`);
-      const { account, groups, paste, phone } = ctx.input;
-      const r = await d.signin.start(id, { host: new URL(ctx.req.url).host, returnTo: ctx.input.returnTo, ...(account ? { account } : {}), ...(groups ? { groups } : {}), ...(paste ? { paste: true } : {}), ...(phone ? { phone } : {}) });
+  const connect = on("POST /api/connections/:id/connect", async (ctx) => {
+    const id = ctx.params.id ?? "";
+    if (!localPath(ctx.input.returnTo)) return refuse("invalid", "return to a page on this board");
+    if (id === "chatgpt" || id === "claude") {
+      const r = await d.provider.connect(ctx.ws, id);
       if ("kind" in r) return r;
       await audit(ctx.ws, ctx.user, { kind: "connection.connect_started", target: id, detail: "Connect started" });
-      // A loopback return may not load in this browser: the owner pastes the address it ended on into Test.
-      if ("url" in r) return r.route.via === "loopback" ? { url: r.url, paste: "url" as const } : { url: r.url };
-      if ("device" in r) return { device: r.device };
-      const { expires_in: seconds, interval, ...step } = r.pair;
-      return { pair: { ...step, ...(seconds ? { expiresAt: Date.now() + seconds * 1000 } : {}), ...(interval ? { interval } : {}) } };
-    },
+      return r;
+    }
+    if (!(await exists(ctx.ws, id))) return refuse("unknown_connection", `no connection ${id}`);
+    const { account, groups, paste, phone } = ctx.input;
+    const r = await d.signin.start(id, { host: new URL(ctx.req.url).host, returnTo: ctx.input.returnTo, ...(account ? { account } : {}), ...(groups ? { groups } : {}), ...(paste ? { paste: true } : {}), ...(phone ? { phone } : {}) });
+    if ("kind" in r) return r;
+    await audit(ctx.ws, ctx.user, { kind: "connection.connect_started", target: id, detail: "Connect started" });
+    // A loopback return may not load in this browser: the owner pastes the address it ended on into Test.
+    if ("url" in r) return r.route.via === "loopback" ? { url: r.url, paste: "url" as const } : { url: r.url };
+    if ("device" in r) return { device: r.device };
+    const { expires_in: seconds, interval, ...step } = r.pair;
+    return { pair: { ...step, ...(seconds ? { expiresAt: Date.now() + seconds * 1000 } : {}), ...(interval ? { interval } : {}) } };
   });
 
-  const disconnect = route({
-    method: "POST",
-    path: "/api/connections/:id/disconnect",
-    auth: "session",
-    // An adapter's pairing waits for the vendor's first step or its logout (60 s each, after a 60 s session setup and a status read).
-    seconds: 250,
-    boardOnly: true,
-    input: DisconnectInput,
-    output: Disconnected,
-    async handle(ctx) {
-      const id = ctx.params.id ?? "";
-      const said = ctx.input.account ? `Disconnected ${ctx.input.account}` : "Disconnected";
-      if (id === "chatgpt" || id === "claude") {
-        const r = await d.provider.disconnect(ctx.ws, id);
-        if ("kind" in r) return r;
-        await audit(ctx.ws, ctx.user, { kind: "connection.disconnected", target: id, detail: said });
-        return r;
-      }
-      if (!(await exists(ctx.ws, id))) return refuse("unknown_connection", `no connection ${id}`);
-      const r = await d.signin.disconnect(id, ctx.input.account);
+  const disconnect = on("POST /api/connections/:id/disconnect", async (ctx) => {
+    const id = ctx.params.id ?? "";
+    const said = ctx.input.account ? `Disconnected ${ctx.input.account}` : "Disconnected";
+    if (id === "chatgpt" || id === "claude") {
+      const r = await d.provider.disconnect(ctx.ws, id);
       if ("kind" in r) return r;
       await audit(ctx.ws, ctx.user, { kind: "connection.disconnected", target: id, detail: said });
       return r;
-    },
+    }
+    if (!(await exists(ctx.ws, id))) return refuse("unknown_connection", `no connection ${id}`);
+    const r = await d.signin.disconnect(id, ctx.input.account);
+    if ("kind" in r) return r;
+    await audit(ctx.ws, ctx.user, { kind: "connection.disconnected", target: id, detail: said });
+    return r;
   });
 
   // What each warehouse source last brought in, and which ones the owner may resync: the scopes the source engine runs, plus a scope
   // the bulk rule retired (it keeps its reason and can be re-baselined) and any source whose tables are empty while a pass reports rows.
-  const sourceList = route({
-    method: "GET",
-    path: "/api/connections/sources",
-    auth: "session",
-    boardOnly: true,
-    input: NoInput,
-    output: SourceRows,
-    async handle(ctx) {
-      const Auth = z.object({ cause: z.string(), message: z.string(), url: z.string().optional(), fails: z.number() });
-      return store.tx(async (tx) => {
-        const { rows } = await tx.query(
-          `select s.source, s.account, s.scope, s.state, s.covered_to, s.baseline_from, s.fails, s.last_error, s.auth, s.history_days,
-             (s.state = 'live' and s.every_ms > 0 and s.covered_to is not null and s.covered_to < now() - greatest(s.every_ms * 5, 900000) * interval '1 millisecond') as behind,
-             exists (select 1 from core.dispositions d where d.workspace_id = s.workspace_id and d.source = s.source and d.account = s.account and d.scope = s.scope and d.outcome = 'window_expired' and d.resolved_at is null) as gap,
-             r.why as retired_why
-           from core.source_scopes s left join lateral (
-             select d.why, d.detail->>'bulk' as bulk from core.dispositions d
-             where d.workspace_id = s.workspace_id and d.source = s.source and d.account = s.account and d.scope = s.scope and d.outcome = 'retired'
-             order by d.at desc limit 1
-           ) r on true
-           where s.workspace_id = $1 and (s.state <> 'retired' or r.bulk = 'true') order by s.source, s.account, s.scope`,
-          [ctx.ws],
-        );
-        const parsed = rows.map((raw) => z.object({ source: z.string(), account: z.string(), scope: z.string(), state: SourceRow.shape.state, covered_to: z.date().nullable(), baseline_from: z.date().nullable(), fails: z.number(), last_error: z.string().nullable(), auth: Auth.nullable(), history_days: z.number(), behind: z.boolean(), gap: z.boolean(), retired_why: z.string().nullable() }).parse(raw));
-        // "Empty" is a contradiction, not just a state: only a running scope whose own rows are gone while a finished pass of
-        // that scope this recent reported rows. A new connection with nothing yet, or one still starting, is not flagged.
-        const empty = new Map<string, boolean>();
-        const wholeSource = async (t: Tx, ws: WorkspaceId, source: string, scopes: readonly string[]) => {
-          const gone = (await sourceEmpty(t, ws, source)).empty;
-          return new Map(scopes.map((s) => [s, gone]));
-        };
-        const probe = d.scopesEmpty ?? wholeSource;
-        for (const source of new Set(parsed.map((r) => r.source))) {
-          const running = parsed.filter((r) => r.source === source && (r.state === "live" || r.state === "history"));
-          if (!running.length) continue;
-          const reported = new Set((await tx.query(
-            `select distinct scope from src_meta.ingest_run
-             where workspace_id = $1 and source = $2 and status is null and error is null and finished is true and rows > 0
-               and finished_at >= now() - interval '2 hours'`,
-            [ctx.ws, source],
-          )).rows.map((r) => String(r.scope)));
-          const reporting = running.filter((r) => reported.has(`${r.account}/${r.scope}`));
-          if (!reporting.length) continue;
-          const scopes = reporting.map((r) => r.scope);
-          const gone = await probe(tx, ctx.ws, source, scopes);
-          for (const r of reporting) empty.set(`${source}\0${r.account}\0${r.scope}`, gone.get(r.scope) === true);
-        }
-        const sources: z.infer<typeof SourceRow>[] = parsed.map((row) => {
-          // A scope that is not running is not "Empty": the probe proves a running scope's tables lost the rows a pass reported.
-          const running = row.state === "live" || row.state === "history";
-          const isEmpty = running && empty.get(`${row.source}\0${row.account}\0${row.scope}`) === true;
-          // An empty source is flagged on every row, but Resync is offered only on a scope that walks history: a feed scope
-          // with none writes no warehouse rows, so resyncing it would report success without repairing the empty tables.
-          return { source: row.source, account: row.account, scope: row.scope, state: row.state, coveredTo: row.covered_to?.toISOString() ?? null, baselineFrom: row.baseline_from?.toISOString() ?? null, historyAll: row.history_days === HISTORY_ALL_DAYS, fails: row.fails, error: row.last_error ? { text: row.last_error.slice(0, 500), untrusted: true } : null, auth: row.auth && row.auth.fails >= AUTH_FAILS ? { cause: row.auth.cause, message: { text: row.auth.message.slice(0, 500), untrusted: true }, ...(row.auth.url ? { url: row.auth.url } : {}) } : null, behind: row.behind, gap: row.gap, empty: isEmpty, why: row.state === "retired" ? row.retired_why : null, resync: row.auth !== null || row.gap || row.state === "retired" || (isEmpty && row.history_days !== 0) };
-        });
-        return { sources };
+  const sourceList = on("GET /api/connections/sources", async (ctx) => {
+    const Auth = z.object({ cause: z.string(), message: z.string(), url: z.string().optional(), fails: z.number() });
+    return store.tx(async (tx) => {
+      const { rows } = await tx.query(
+        `select s.source, s.account, s.scope, s.state, s.covered_to, s.baseline_from, s.fails, s.last_error, s.auth, s.history_days,
+           (s.state = 'live' and s.every_ms > 0 and s.covered_to is not null and s.covered_to < now() - greatest(s.every_ms * 5, 900000) * interval '1 millisecond') as behind,
+           exists (select 1 from core.dispositions d where d.workspace_id = s.workspace_id and d.source = s.source and d.account = s.account and d.scope = s.scope and d.outcome = 'window_expired' and d.resolved_at is null) as gap,
+           r.why as retired_why
+         from core.source_scopes s left join lateral (
+           select d.why, d.detail->>'bulk' as bulk from core.dispositions d
+           where d.workspace_id = s.workspace_id and d.source = s.source and d.account = s.account and d.scope = s.scope and d.outcome = 'retired'
+           order by d.at desc limit 1
+         ) r on true
+         where s.workspace_id = $1 and (s.state <> 'retired' or r.bulk = 'true') order by s.source, s.account, s.scope`,
+        [ctx.ws],
+      );
+      const parsed = rows.map((raw) => z.object({ source: z.string(), account: z.string(), scope: z.string(), state: SourceRow.shape.state, covered_to: z.date().nullable(), baseline_from: z.date().nullable(), fails: z.number(), last_error: z.string().nullable(), auth: Auth.nullable(), history_days: z.number(), behind: z.boolean(), gap: z.boolean(), retired_why: z.string().nullable() }).parse(raw));
+      // "Empty" is a contradiction, not just a state: only a running scope whose own rows are gone while a finished pass of
+      // that scope this recent reported rows. A new connection with nothing yet, or one still starting, is not flagged.
+      const empty = new Map<string, boolean>();
+      const wholeSource = async (t: Tx, ws: WorkspaceId, source: string, scopes: readonly string[]) => {
+        const gone = (await sourceEmpty(t, ws, source)).empty;
+        return new Map(scopes.map((s) => [s, gone]));
+      };
+      const probe = d.scopesEmpty ?? wholeSource;
+      for (const source of new Set(parsed.map((r) => r.source))) {
+        const running = parsed.filter((r) => r.source === source && (r.state === "live" || r.state === "history"));
+        if (!running.length) continue;
+        const reported = new Set((await tx.query(
+          `select distinct scope from src_meta.ingest_run
+           where workspace_id = $1 and source = $2 and status is null and error is null and finished is true and rows > 0
+             and finished_at >= now() - interval '2 hours'`,
+          [ctx.ws, source],
+        )).rows.map((r) => String(r.scope)));
+        const reporting = running.filter((r) => reported.has(`${r.account}/${r.scope}`));
+        if (!reporting.length) continue;
+        const scopes = reporting.map((r) => r.scope);
+        const gone = await probe(tx, ctx.ws, source, scopes);
+        for (const r of reporting) empty.set(`${source}\0${r.account}\0${r.scope}`, gone.get(r.scope) === true);
+      }
+      const sources: z.infer<typeof SourceRow>[] = parsed.map((row) => {
+        // A scope that is not running is not "Empty": the probe proves a running scope's tables lost the rows a pass reported.
+        const running = row.state === "live" || row.state === "history";
+        const isEmpty = running && empty.get(`${row.source}\0${row.account}\0${row.scope}`) === true;
+        // An empty source is flagged on every row, but Resync is offered only on a scope that walks history: a feed scope
+        // with none writes no warehouse rows, so resyncing it would report success without repairing the empty tables.
+        return { source: row.source, account: row.account, scope: row.scope, state: row.state, coveredTo: row.covered_to?.toISOString() ?? null, baselineFrom: row.baseline_from?.toISOString() ?? null, historyAll: row.history_days === HISTORY_ALL_DAYS, fails: row.fails, error: row.last_error ? { text: row.last_error.slice(0, 500), untrusted: true } : null, auth: row.auth && row.auth.fails >= AUTH_FAILS ? { cause: row.auth.cause, message: { text: row.auth.message.slice(0, 500), untrusted: true }, ...(row.auth.url ? { url: row.auth.url } : {}) } : null, behind: row.behind, gap: row.gap, empty: isEmpty, why: row.state === "retired" ? row.retired_why : null, resync: row.auth !== null || row.gap || row.state === "retired" || (isEmpty && row.history_days !== 0) };
       });
-    },
+      return { sources };
+    });
   });
 
-  const primary = route({
-    method: "POST",
-    path: "/api/connections/:id/primary",
-    auth: "session",
-    boardOnly: true,
-    input: PrimaryInput,
-    output: Ok,
-    async handle(ctx) {
-      const id = ctx.params.id ?? "";
-      if (!(await exists(ctx.ws, id))) return refuse("unknown_connection", `no connection ${id}`);
-      return d.signin.primary(id, ctx.input.account);
-    },
+  const primary = on("POST /api/connections/:id/primary", async (ctx) => {
+    const id = ctx.params.id ?? "";
+    if (!(await exists(ctx.ws, id))) return refuse("unknown_connection", `no connection ${id}`);
+    return d.signin.primary(id, ctx.input.account);
   });
 
   // Where a sign-in stands: a device login in progress is polled once, Claude's pasted code is finished, anything else is
   // checked live.
-  const test = route({
-    method: "POST",
-    path: "/api/connections/:id/test",
-    auth: "session",
-    // A model sign-in's test call (90 s).
-    seconds: 100,
-    boardOnly: true,
-    input: ConnectionTestInput,
-    output: ConnectionTested,
-    async handle(ctx) {
-      const id = ctx.params.id ?? "";
-      if (isProvider(id)) return d.provider.test(ctx.ws, id, ctx.input.code);
-      if (!(await exists(ctx.ws, id))) return refuse("unknown_connection", `no connection ${id}`);
-      // The paste way: the address a loopback sign-in ended on redeems its single-use state, for this connection only.
-      if (ctx.input.url) {
-        if (!URL.canParse(ctx.input.url)) return refuse("invalid", "paste the whole address the sign-in ended on");
-        const u = new URL(ctx.input.url);
-        const r = await d.signin.callback(u.pathname, u.searchParams, id);
-        return "kind" in r ? r : { state: "connected" as const, account: r.account };
-      }
-      // A dialog on one account reads that account's device attempt: still waiting, or ended (expired or denied). A plain Test reads the connection.
-      const attempt = ctx.input.account === undefined ? undefined : await d.signin.device(id, ctx.input.account);
-      if (attempt?.state === "ended") return { state: "ended" as const, problem: attempt.why ?? "the sign-in ended before it finished" };
-      if (attempt?.state === "pending") return { state: "pending" as const };
-      // The check records what it found on the row; the answer is the row, so a never-connected one isn't a problem.
-      // A vendor's outage is not a row status (it must never read needs_connect): its answer is the check's own problem.
-      const checked = await d.signin.check(id);
-      const { rows } = await store.pool.query("select status, problem from core.connections where workspace_id = $1 and name = $2", [ctx.ws, id]);
-      // Removed between the check above and this read.
-      if (!rows[0]) return refuse("unknown_connection", `no connection ${id}`);
-      const row = z.object({ status: z.string(), problem: z.string().nullable() }).parse(rows[0]);
-      // The status is the row's ([R:core.connection-status]); the check's own problem goes beside it when it says more.
-      const live = !checked.ok && (checked.outage === true || checked.waiting === true || row.status === "connected" || row.status === "problem");
-      return { state: "checked" as const, status: row.status, problem: live ? checked.problem : row.problem };
-    },
+  const test = on("POST /api/connections/:id/test", async (ctx) => {
+    const id = ctx.params.id ?? "";
+    if (isProvider(id)) return d.provider.test(ctx.ws, id, ctx.input.code);
+    if (!(await exists(ctx.ws, id))) return refuse("unknown_connection", `no connection ${id}`);
+    // The paste way: the address a loopback sign-in ended on redeems its single-use state, for this connection only.
+    if (ctx.input.url) {
+      if (!URL.canParse(ctx.input.url)) return refuse("invalid", "paste the whole address the sign-in ended on");
+      const u = new URL(ctx.input.url);
+      const r = await d.signin.callback(u.pathname, u.searchParams, id);
+      return "kind" in r ? r : { state: "connected" as const, account: r.account };
+    }
+    // A dialog on one account reads that account's device attempt: still waiting, or ended (expired or denied). A plain Test reads the connection.
+    const attempt = ctx.input.account === undefined ? undefined : await d.signin.device(id, ctx.input.account);
+    if (attempt?.state === "ended") return { state: "ended" as const, problem: attempt.why ?? "the sign-in ended before it finished" };
+    if (attempt?.state === "pending") return { state: "pending" as const };
+    // The check records what it found on the row; the answer is the row, so a never-connected one isn't a problem.
+    // A vendor's outage is not a row status (it must never read needs_connect): its answer is the check's own problem.
+    const checked = await d.signin.check(id);
+    const { rows } = await store.pool.query("select status, problem from core.connections where workspace_id = $1 and name = $2", [ctx.ws, id]);
+    // Removed between the check above and this read.
+    if (!rows[0]) return refuse("unknown_connection", `no connection ${id}`);
+    const row = z.object({ status: z.string(), problem: z.string().nullable() }).parse(rows[0]);
+    // The status is the row's ([R:core.connection-status]); the check's own problem goes beside it when it says more.
+    const live = !checked.ok && (checked.outage === true || checked.waiting === true || row.status === "connected" || row.status === "problem");
+    return { state: "checked" as const, status: row.status, problem: live ? checked.problem : row.problem };
   });
 
   // An adapter's pairing in progress. Reading it records the account once linked; a login code or password passes through
   // `submit` to the adapter and is neither stored nor echoed (the answer is `{ ok }`).
-  const pairState = route({
-    method: "GET",
-    path: "/api/connections/:id/pair",
-    auth: "session",
-    boardOnly: true,
-    input: NoInput,
-    output: PairState,
-    async handle(ctx) {
-      return d.signin.pairStatus(ctx.params.id ?? "");
-    },
+  const pairState = on("GET /api/connections/:id/pair", async (ctx) => {
+    return d.signin.pairStatus(ctx.params.id ?? "");
   });
 
-  const pairSubmit = route({
-    method: "POST",
-    path: "/api/connections/:id/pair/submit",
-    auth: "session",
-    boardOnly: true,
-    input: PairSubmit,
-    output: Ok,
-    async handle(ctx) {
-      return d.signin.submit(ctx.params.id ?? "", ctx.input.value);
-    },
+  const pairSubmit = on("POST /api/connections/:id/pair/submit", async (ctx) => {
+    return d.signin.submit(ctx.params.id ?? "", ctx.input.value);
   });
 
-  const pairCancel = route({
-    method: "POST",
-    path: "/api/connections/:id/pair/cancel",
-    auth: "session",
-    boardOnly: true,
-    input: NoInput,
-    output: Ok,
-    async handle(ctx) {
-      return d.signin.cancel(ctx.params.id ?? "");
-    },
+  const pairCancel = on("POST /api/connections/:id/pair/cancel", async (ctx) => {
+    return d.signin.cancel(ctx.params.id ?? "");
   });
 
-  const ingest = route({
-    method: "POST",
-    path: "/api/connections/:id/ingest",
-    auth: "session",
-    boardOnly: true,
-    input: IngestInput,
-    output: Ok,
-    async handle(ctx) {
-      const user = ctx.user;
-      const id = ctx.params.id ?? "";
-      return store.tx(async (tx) => {
-        const { rows } = await tx.query("select module, bulk_ingest from core.connections where workspace_id = $1 and name = $2 for update", [ctx.ws, id]);
-        if (!rows[0]) return refuse("unknown_connection", `no connection ${id}`);
-        if (rows[0].bulk_ingest !== ctx.input.on) {
-          await tx.query("update core.connections set bulk_ingest = $3 where workspace_id = $1 and name = $2", [ctx.ws, id, ctx.input.on]);
-          await append(tx, ctx.ws, { source: "connections", sourceId: `${id}:ingest:${randomUUID()}`, kind: "connection.status", actor: { kind: "user", user }, body: { connection: id, module: z.string().parse(rows[0].module), bulkIngest: ctx.input.on } });
-        }
-        return { ok: true as const };
-      });
-    },
+  const ingest = on("POST /api/connections/:id/ingest", async (ctx) => {
+    const user = ctx.user;
+    const id = ctx.params.id ?? "";
+    return store.tx(async (tx) => {
+      const { rows } = await tx.query("select module, bulk_ingest from core.connections where workspace_id = $1 and name = $2 for update", [ctx.ws, id]);
+      if (!rows[0]) return refuse("unknown_connection", `no connection ${id}`);
+      if (rows[0].bulk_ingest !== ctx.input.on) {
+        await tx.query("update core.connections set bulk_ingest = $3 where workspace_id = $1 and name = $2", [ctx.ws, id, ctx.input.on]);
+        await append(tx, ctx.ws, { source: "connections", sourceId: `${id}:ingest:${randomUUID()}`, kind: "connection.status", actor: { kind: "user", user }, body: { connection: id, module: z.string().parse(rows[0].module), bulkIngest: ctx.input.on } });
+      }
+      return { ok: true as const };
+    });
   });
 
-  const flows = route({
-    method: "GET",
-    path: "/api/connections/setup/:module",
-    auth: "session",
-    // A setup step's worker op (30 s).
-    seconds: 40,
-    input: NoInput,
-    output: ConnectionSetupFlows,
-    async handle(ctx) {
-      const module = ctx.params.module ?? "";
-      const g = await setupGuide({ flows: (m) => d.setup.flows(ctx.ws, m), connection: (m) => decls(ctx.ws).find((c) => c.module === m && c.signin)?.name, status: d.signin.status }, module, new URL(ctx.req.url).host);
-      return g ?? refuse("unknown_module", `no module ${module} with a setup`);
-    },
+  const flows = on("GET /api/connections/setup/:module", async (ctx) => {
+    const module = ctx.params.module ?? "";
+    const g = await setupGuide({ flows: (m) => d.setup.flows(ctx.ws, m), connection: (m) => decls(ctx.ws).find((c) => c.module === m && c.signin)?.name, status: d.signin.status }, module, new URL(ctx.req.url).host);
+    return g ?? refuse("unknown_module", `no module ${module} with a setup`);
   });
 
-  const step = route({
-    method: "POST",
-    path: "/api/connections/setup/:module",
-    auth: "session",
-    // A setup step's worker op (30 s).
-    seconds: 40,
-    boardOnly: true,
-    input: ConnectionSetupStep,
-    output: ConnectionSetupDone,
-    async handle(ctx) {
-      const user = ctx.user;
-      const module = ctx.params.module ?? "";
-      if (!d.setup.flows(ctx.ws, module)) return refuse("unknown_module", `no module ${module} with a setup`);
-      const r = await d.setup.run(ctx.ws, module, ctx.input.flow, ctx.input.step, ctx.input.input, { user, request: ctx.input.request ?? randomUUID(), origin: ctx.req.headers.get("origin") ?? new URL(ctx.req.url).origin });
-      return "ok" in r ? { result: r.value, ...(r.unsaved ? { unsaved: r.unsaved } : {}) } : r;
-    },
+  const step = on("POST /api/connections/setup/:module", async (ctx) => {
+    const user = ctx.user;
+    const module = ctx.params.module ?? "";
+    if (!d.setup.flows(ctx.ws, module)) return refuse("unknown_module", `no module ${module} with a setup`);
+    const r = await d.setup.run(ctx.ws, module, ctx.input.flow, ctx.input.step, ctx.input.input, { user, request: ctx.input.request ?? randomUUID(), origin: ctx.req.headers.get("origin") ?? new URL(ctx.req.url).origin });
+    return "ok" in r ? { result: r.value, ...(r.unsaved ? { unsaved: r.unsaved } : {}) } : r;
   });
 
   // Nothing here echoes the value: the answer is `{ ok }`, and a refusal names the secret, never its content.
-  const secret = route({
-    method: "POST",
-    path: "/api/secrets",
-    auth: "session",
-    boardOnly: true,
-    input: SecretSave,
-    output: Ok,
-    async handle(ctx) {
-      const { module, secret: name, value } = ctx.input;
-      return d.secrets.save(ctx.ws, module, name, value);
-    },
+  const secret = on("POST /api/secrets", async (ctx) => {
+    const { module, secret: name, value } = ctx.input;
+    return d.secrets.save(ctx.ws, module, name, value);
   });
 
   // The owner's own connections: try a draft, save (add or replace, by revision), remove, and list the vendor's tools again.
   // Keys and client values go to the kernel's stores and never come back.
-  const addedTry = route({
-    method: "POST",
-    path: "/api/connections/added/try",
-    auth: "session",
-    // An owner-added connection's try, save and refresh read one vendor's tool list (60 s).
-    seconds: 100,
-    boardOnly: true,
-    input: AddedTry,
-    output: AddedTried,
-    async handle(ctx) {
-      const { kind, url, auth, value, testPath } = ctx.input;
-      return d.added.test({ kind, url, auth, ...(value ? { value } : {}), ...(testPath ? { testPath } : {}) });
-    },
+  const addedTry = on("POST /api/connections/added/try", async (ctx) => {
+    const { kind, url, auth, value, testPath } = ctx.input;
+    return d.added.test({ kind, url, auth, ...(value ? { value } : {}), ...(testPath ? { testPath } : {}) });
   });
-  const addedSave = route({
-    method: "POST",
-    path: "/api/connections/added",
-    auth: "session",
-    // An owner-added connection's try, save and refresh read one vendor's tool list (60 s).
-    seconds: 100,
-    boardOnly: true,
-    input: AddedSave,
-    output: AddedSaved,
-    async handle(ctx) {
-      const { name, revision, value, clientId, clientSecret, guide, reviewAll, testPath, ...rest } = ctx.input;
-      const def = { ...rest, ...(guide ? { guide } : {}), ...(reviewAll ? { reviewAll } : {}), ...(testPath ? { testPath } : {}) };
-      const r = await d.added.save(name, def, { ...(value ? { value } : {}), ...(clientId ? { clientId } : {}), ...(clientSecret ? { clientSecret } : {}) }, revision);
-      if ("kind" in r) return r;
-      await audit(ctx.ws, ctx.user, { kind: revision === undefined ? "connection.added" : "connection.changed", target: name, detail: revision === undefined ? "Added" : "Changed" });
-      return r;
-    },
+  const addedSave = on("POST /api/connections/added", async (ctx) => {
+    const { name, revision, value, clientId, clientSecret, guide, reviewAll, testPath, ...rest } = ctx.input;
+    const def = { ...rest, ...(guide ? { guide } : {}), ...(reviewAll ? { reviewAll } : {}), ...(testPath ? { testPath } : {}) };
+    const r = await d.added.save(name, def, { ...(value ? { value } : {}), ...(clientId ? { clientId } : {}), ...(clientSecret ? { clientSecret } : {}) }, revision);
+    if ("kind" in r) return r;
+    await audit(ctx.ws, ctx.user, { kind: revision === undefined ? "connection.added" : "connection.changed", target: name, detail: revision === undefined ? "Added" : "Changed" });
+    return r;
   });
-  const addedRemove = route({
-    method: "POST",
-    path: "/api/connections/added/:name/remove",
-    auth: "session",
-    boardOnly: true,
-    input: AddedRemove,
-    output: Ok,
-    async handle(ctx) {
-      const name = ctx.params.name ?? "";
-      const r = await d.added.remove(name, ctx.input.revision);
-      if ("kind" in r) return r;
-      await audit(ctx.ws, ctx.user, { kind: "connection.removed", target: name, detail: "Removed" });
-      return r;
-    },
+  const addedRemove = on("POST /api/connections/added/:name/remove", async (ctx) => {
+    const name = ctx.params.name ?? "";
+    const r = await d.added.remove(name, ctx.input.revision);
+    if ("kind" in r) return r;
+    await audit(ctx.ws, ctx.user, { kind: "connection.removed", target: name, detail: "Removed" });
+    return r;
   });
-  const addedRefresh = route({
-    method: "POST",
-    path: "/api/connections/added/:name/refresh",
-    auth: "session",
-    // An owner-added connection's try, save and refresh read one vendor's tool list (60 s).
-    seconds: 100,
-    boardOnly: true,
-    input: NoInput,
-    output: AddedRefreshed,
-    async handle(ctx) {
-      const r = await d.added.refresh(ctx.params.name ?? "");
-      return "kind" in r ? r : { tools: r.tools, revision: r.revision };
-    },
+  const addedRefresh = on("POST /api/connections/added/:name/refresh", async (ctx) => {
+    const r = await d.added.refresh(ctx.params.name ?? "");
+    return "kind" in r ? r : { tools: r.tools, revision: r.revision };
   });
 
   // Choosing an organisation is a save of the `organisation` setting: the settings service swaps the sign-in clients'
   // secrets (the one switch every change runs). `null` returns to the owner's own apps.
-  const organisation = route({
-    method: "POST",
-    path: "/api/connections/organisation",
-    auth: "session",
-    boardOnly: true,
-    input: OrganisationChoice,
-    output: OrganisationApplied,
-    async handle(ctx) {
-      const { id } = ctx.input;
-      const orgs = d.connections.organisations?.(ctx.ws) ?? [];
-      const org = id === null ? undefined : orgs.find((o) => o.id === id);
-      if (id !== null && !org) return refuse("not_found", `no organisation ${id}`);
-      const [cur] = await d.settings.read(ctx.ws, [ORGANISATION]);
-      const set = org?.clients ?? [];
-      const saved = await d.settings.ownerSave(ctx.ws, ctx.user, [{ subject: ORGANISATION, value: id ?? "", base: cur?.rev ?? 0 }], "board");
-      if ("kind" in saved) return saved;
-      return { ok: true, results: set.map((c) => ({ module: c.module, secret: c.secret, ok: true })) };
-    },
+  const organisation = on("POST /api/connections/organisation", async (ctx) => {
+    const { id } = ctx.input;
+    const orgs = d.connections.organisations?.(ctx.ws) ?? [];
+    const org = id === null ? undefined : orgs.find((o) => o.id === id);
+    if (id !== null && !org) return refuse("not_found", `no organisation ${id}`);
+    const [cur] = await d.settings.read(ctx.ws, [ORGANISATION]);
+    const set = org?.clients ?? [];
+    const saved = await d.settings.ownerSave(ctx.ws, ctx.user, [{ subject: ORGANISATION, value: id ?? "", base: cur?.rev ?? 0 }], "board");
+    if ("kind" in saved) return saved;
+    return { ok: true, results: set.map((c) => ({ module: c.module, secret: c.secret, ok: true })) };
   });
 
   // A model provider's pasted key: written to the vault secret that provider declares, checked, and never echoed.
-  const providerKey = route({
-    method: "POST",
-    path: "/api/models/providers/:id/key",
-    auth: "session",
-    // A provider key's test call (90 s).
-    seconds: 100,
-    boardOnly: true,
-    input: ProviderKeyInput,
-    output: ConnectionTested,
-    async handle(ctx) {
-      const p = d.providers.find((x) => x.id === ctx.params.id);
-      if (!p?.key) return refuse("no_key", `${ctx.params.id ?? ""} takes no pasted key`);
-      return d.provider.setKey(ctx.ws, p.id, ctx.input.key);
-    },
+  const providerKey = on("POST /api/models/providers/:id/key", async (ctx) => {
+    const p = d.providers.find((x) => x.id === ctx.params.id);
+    if (!p?.key) return refuse("no_key", `${ctx.params.id ?? ""} takes no pasted key`);
+    return d.provider.setKey(ctx.ws, p.id, ctx.input.key);
   });
 
   // A one-time code the owner sends from their own account, so the connection's module learns which identity is theirs.
-  const pair = route({
-    method: "POST",
-    path: "/api/connections/:id/owner-pairing",
-    auth: "session",
-    boardOnly: true,
-    input: NoInput,
-    output: PairCode,
-    async handle(ctx) {
-      return d.pairing.mint(ctx.params.id ?? "");
-    },
+  const pair = on("POST /api/connections/:id/owner-pairing", async (ctx) => {
+    return d.pairing.mint(ctx.params.id ?? "");
   });
 
   // Whether the owner is paired yet, and when: the Board's pairing step reads it until the code is used.
-  const paired = route({
-    method: "GET",
-    path: "/api/connections/:id/owner-pairing",
-    auth: "session",
-    boardOnly: true,
-    input: NoInput,
-    output: OwnerPaired,
-    async handle(ctx) {
-      return d.pairing.status(ctx.params.id ?? "");
-    },
+  const paired = on("GET /api/connections/:id/owner-pairing", async (ctx) => {
+    return d.pairing.status(ctx.params.id ?? "");
   });
 
   // Set aside, for good: one suggestion a connection's sign-in report makes (a line's `key`), or the connection's module's setup (the
   // setup page's "Skip this step"; `skipped: false` takes it back). Neither changes what the connection does.
-  const dismiss = route({
-    method: "POST",
-    path: "/api/connections/:id/dismiss",
-    auth: "session",
-    boardOnly: true,
-    input: ConnectionDismiss,
-    output: Ok,
-    async handle(ctx) {
-      const user = ctx.user;
-      const id = ctx.params.id ?? "";
-      return store.tx(async (tx) => {
-        const { rows } = await tx.query("update core.connections set dismissed = array(select distinct unnest(dismissed || $3::text)) where workspace_id = $1 and name = $2 returning module", [ctx.ws, id, ctx.input.key]);
-        if (!rows[0]) return refuse("unknown_connection", `no connection ${id}`);
-        await append(tx, ctx.ws, { source: "connections", sourceId: `${id}:dismiss:${randomUUID()}`, kind: "connection.status", actor: { kind: "user", user }, body: { connection: id, module: z.string().parse(rows[0].module) } });
-        return { ok: true as const };
-      });
-    },
+  const dismiss = on("POST /api/connections/:id/dismiss", async (ctx) => {
+    const user = ctx.user;
+    const id = ctx.params.id ?? "";
+    return store.tx(async (tx) => {
+      const { rows } = await tx.query("update core.connections set dismissed = array(select distinct unnest(dismissed || $3::text)) where workspace_id = $1 and name = $2 returning module", [ctx.ws, id, ctx.input.key]);
+      if (!rows[0]) return refuse("unknown_connection", `no connection ${id}`);
+      await append(tx, ctx.ws, { source: "connections", sourceId: `${id}:dismiss:${randomUUID()}`, kind: "connection.status", actor: { kind: "user", user }, body: { connection: id, module: z.string().parse(rows[0].module) } });
+      return { ok: true as const };
+    });
   });
 
-  const skipSetup = route({
-    method: "POST",
-    path: "/api/connections/setup/:module/skip",
-    auth: "session",
-    boardOnly: true,
-    input: SetupSkip,
-    output: Ok,
-    async handle(ctx) {
-      const user = ctx.user;
-      const module = ctx.params.module ?? "";
-      return store.tx(async (tx) => {
-        const { rows } = await tx.query("update core.connections set setup_skipped = $3 where workspace_id = $1 and module = $2 returning name", [ctx.ws, module, ctx.input.skipped]);
-        if (rows.length === 0) return refuse("unknown_module", `no module ${module} with a connection`);
-        for (const r of rows) await append(tx, ctx.ws, { source: "connections", sourceId: `${z.string().parse(r.name)}:skip:${randomUUID()}`, kind: "connection.status", actor: { kind: "user", user }, body: { connection: z.string().parse(r.name), module } });
-        return { ok: true as const };
-      });
-    },
+  const skipSetup = on("POST /api/connections/setup/:module/skip", async (ctx) => {
+    const user = ctx.user;
+    const module = ctx.params.module ?? "";
+    return store.tx(async (tx) => {
+      const { rows } = await tx.query("update core.connections set setup_skipped = $3 where workspace_id = $1 and module = $2 returning name", [ctx.ws, module, ctx.input.skipped]);
+      if (rows.length === 0) return refuse("unknown_module", `no module ${module} with a connection`);
+      for (const r of rows) await append(tx, ctx.ws, { source: "connections", sourceId: `${z.string().parse(r.name)}:skip:${randomUUID()}`, kind: "connection.status", actor: { kind: "user", user }, body: { connection: z.string().parse(r.name), module } });
+      return { ok: true as const };
+    });
   });
 
   return [dismiss, skipSetup, list, sourceList, banner, flows, step, secret, organisation, providerKey, addedTry, addedSave, addedRemove, addedRefresh, connect, disconnect, primary, test, pairState, pairSubmit, pairCancel, ingest, pair, paired];

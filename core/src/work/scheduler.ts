@@ -1,10 +1,10 @@
 import { OnlyIf } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import { append } from "../events/index.ts";
-import { AgentId, AttemptId, Authority, onceEvery, TaskId, WorkspaceId, type Actor } from "../kinds/index.ts";
+import { AgentId, AttemptId, Authority, onceEvery, TaskId, WorkspaceId, type Actor, ARMED, ELIGIBLE_SQL, OPEN_TASK, SLOTS, log } from "../kinds/index.ts";
 import { lowest } from "../policy/index.ts";
-import type { Store, Tx } from "../store/index.ts";
-import { lastSlot, nextSlot } from "../schedule/index.ts";
+import { lockDeclarations, lockRoutine, type Store, type Tx } from "../store/index.ts";
+import { dayIn, lastSlot, nextSlot, zoneOr } from "../schedule/index.ts";
 import { end, parkUnclaimed } from "./attempt.ts";
 import { serialPass, singleFlight, steps, within } from "../proc/index.ts";
 import { retain, type InWs } from "./retention.ts";
@@ -45,8 +45,8 @@ async function render(w: W, t: z.infer<typeof Template>, at: Date, tz: string | 
   const keys = Object.keys(t.settings ?? {});
   const saved = keys.length ? new Map((await w.tx.query("select key, value from core.settings where workspace_id = $1 and key = any($2)", [w.ws, keys])).rows.map((r) => [String(r.key), r.value])) : new Map<string, unknown>();
   // A routine with no schedule line (its one-off runs) has no zone of its own: the install's time zone.
-  const zone = tz ?? z.string().catch("UTC").parse((await w.tx.query("select value from core.settings where workspace_id = $1 and key = 'timezone'", [w.ws])).rows[0]?.value);
-  const date = new Intl.DateTimeFormat("en-CA", { timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit" }).format(at);
+  const zone = tz ?? zoneOr((await w.tx.query("select value from core.settings where workspace_id = $1 and key = 'timezone'", [w.ws])).rows[0]?.value)
+  const date = dayIn(zone, at);
   return t.body.replace(/\{\{(date|timestamp)\}\}|\$\{settings\.([A-Za-z0-9_.-]+)\}/g, (whole, word: string | undefined, key: string | undefined) => {
     if (word === "date") return date;
     if (word === "timestamp") return at.toISOString();
@@ -75,13 +75,24 @@ async function fileRun(w: W, s: { id: string; agent_id: AgentId; task_template: 
 }
 
 // A routine's run (from any of its schedule lines: `<module>.<routine>` and `#2`, `#3`...) is active while its task is open and its agent holds a live attempt or has input it has not yet answered
-// (a failed revision is answered). A task waiting on the owner still counts while its attempt is parked.
+// (a failed revision is answered). Its event subscription's standing task (`schedule_id` null, linked by `core.subscriptions`) counts too. A task waiting on the owner still counts while its attempt is parked.
 async function active(w: W, schedule: string): Promise<boolean> {
   const { rowCount } = await w.tx.query(
-    `select 1 from core.schedules s join core.schedules me on me.workspace_id = s.workspace_id and me.module = s.module and split_part(me.key, '#', 1) = split_part(s.key, '#', 1)
-       join core.tasks t on t.workspace_id = s.workspace_id and t.schedule_id = s.id join core.pending p on p.workspace_id = t.workspace_id and p.task_id = t.id
-     where me.workspace_id = $1 and me.id = $2 and t.status in ('open', 'waiting_owner')
-       and (p.live_run is not null or (p.revision > p.acked and (p.failed_rev is null or p.revision > p.failed_rev))) limit 1`,
+    `select 1 from core.schedules me
+     where me.workspace_id = $1 and me.id = $2
+       and (
+         exists (select 1 from core.schedules s
+                   join core.tasks t on t.workspace_id = s.workspace_id and t.schedule_id = s.id
+                   join core.pending p on p.workspace_id = t.workspace_id and p.task_id = t.id
+                 where s.workspace_id = me.workspace_id and s.module = me.module and split_part(s.key, '#', 1) = split_part(me.key, '#', 1)
+                   and ${OPEN_TASK("t")} and ${ARMED("p")})
+         or exists (select 1 from core.subscriptions sb
+                      join core.tasks t on t.workspace_id = sb.workspace_id and t.id = sb.task_id
+                      join core.pending p on p.workspace_id = t.workspace_id and p.task_id = t.id
+                    where sb.workspace_id = me.workspace_id and sb.agent_id = me.agent_id and sb.routine = split_part(me.key, '#', 1)
+                      and t.schedule_id is null and t.assignee_agent_id = me.agent_id and p.agent_id = me.agent_id
+                      and ${OPEN_TASK("t")} and ${ARMED("p")}))
+     limit 1`,
     [w.ws, schedule],
   );
   return (rowCount ?? 0) > 0;
@@ -90,7 +101,7 @@ async function active(w: W, schedule: string): Promise<boolean> {
 // An agent has open work while a task of its own (not a routine's run of either kind, not a standing chat) is open or waits on the owner.
 async function hasOpenWork(w: W, agent: AgentId): Promise<boolean> {
   const { rowCount } = await w.tx.query(
-    "select 1 from core.tasks where workspace_id = $1 and assignee_agent_id = $2 and status in ('open', 'waiting_owner') and schedule_id is null and coalesce(created_by->>'kind', '') <> 'schedule' and chat_agent is null and merged_into is null limit 1",
+    `select 1 from core.tasks where workspace_id = $1 and assignee_agent_id = $2 and ${OPEN_TASK()} and schedule_id is null and coalesce(created_by->>'kind', '') <> 'schedule' and chat_agent is null and merged_into is null limit 1`,
     [w.ws, agent],
   );
   return (rowCount ?? 0) > 0;
@@ -132,15 +143,14 @@ const filedSql = (why: Why) =>
      where m.workspace_id = s.workspace_id and m.marker = 'run:${why}:' || s.key and t.created_by->>'kind' = 'schedule')`;
 
 // Taken before any schedule row is read or locked, by owing and filing alike.
-const lockDeclarations = (w: W) => w.tx.query("select pg_advisory_xact_lock(hashtext('core.declarations:' || $1))", [w.ws]);
 
 async function owe(w: W, why: Why, where: string, params: unknown[]) {
-  await lockDeclarations(w);
+  await lockDeclarations(w.tx, w.ws);
   await w.tx.query(`update core.schedules s set owed = array_append(owed, '${why}') where workspace_id = $1 and ${where} and not ('${why}' = any(owed)) and not ${filedSql(why)}`, [w.ws, ...params]);
 }
 
 async function fileOwed(w: W): Promise<number> {
-  await lockDeclarations(w);
+  await lockDeclarations(w.tx, w.ws);
   const { rows } = await w.tx.query(
     `select id, agent_id, key, task_template, tz, owed from core.schedules s where workspace_id = $1 and cardinality(owed) > 0 and not paused
        and exists (select 1 from core.agents a where a.workspace_id = s.workspace_id and a.id = s.agent_id and a.enabled)
@@ -171,7 +181,7 @@ export async function runTrial(w: W, module: string, agents: AgentId[]): Promise
   return fileOwed(w);
 }
 
-export type TrialRun = { key: string; agent: AgentId; task: TaskId; createdAt: Date; state: "running" | "done" | "failed" };
+type TrialRun = { key: string; agent: AgentId; task: TaskId; createdAt: Date; state: "running" | "done" | "failed" };
 const TrialRow = z.object({ key: z.string(), agent: AgentId, task: TaskId, created_at: z.date(), state: z.string() });
 /**
  * The latest run of each trial routine of the module's agents, and when its first run was filed. Only the scheduler's own
@@ -203,7 +213,7 @@ export async function trialRuns(tx: Tx, ws: WorkspaceId, module: string, agents:
  * under its own marker, `run:trial:<routine>:retry:<n>`, so a resent press files it once. Returns how many filed.
  */
 export async function retryTrial(w: W, module: string, agents: AgentId[]): Promise<number> {
-  await lockDeclarations(w);
+  await lockDeclarations(w.tx, w.ws);
   const { rows } = await w.tx.query(
     `select id, agent_id, key, task_template, tz from core.schedules s where workspace_id = $1 and trial and module = $2 and agent_id = any($3) and not paused
        and exists (select 1 from core.agents a where a.workspace_id = s.workspace_id and a.id = s.agent_id and a.enabled)
@@ -279,12 +289,9 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { ticks?: boolea
     const now = deps.now();
     const { rows } = await store.pool.query(
       `select workspace_id, agent_id, task_id from core.pending
-       where live_run is null and revision > acked and due_at <= $1 and (failed_rev is null or revision > failed_rev)
+       where ${ELIGIBLE_SQL(undefined, "$1")}
          -- Agents already at max_parallel are skipped here so they never crowd the batch; the spawn rechecks under lock.
-         and (select enabled from core.agents g where g.workspace_id = core.pending.workspace_id and g.id = core.pending.agent_id)
-         and (select count(*) from core.pending q join core.engine_runs r on r.run = q.live_run
-              where q.workspace_id = core.pending.workspace_id and q.agent_id = core.pending.agent_id and r.holds_slot)
-             < (select max_parallel from core.agents g where g.workspace_id = core.pending.workspace_id and g.id = core.pending.agent_id)
+         and (select g.enabled and ${SLOTS("g")} < g.max_parallel from core.agents g where g.workspace_id = core.pending.workspace_id and g.id = core.pending.agent_id)
        limit 500`,
       [now],
     );
@@ -329,7 +336,7 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { ticks?: boolea
         throw new Error(`no answer in ${bound} ms`);
       });
     } catch (err) {
-      console.error(`scheduler: the check of schedule ${id} failed, its slot runs`, err);
+      log("error", "scheduler", `the check of schedule ${id} failed, its slot runs`, err);
       return undefined;
     }
   };
@@ -362,7 +369,7 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { ticks?: boolea
         // `skip_if_active`: while an earlier run of the routine is still going, its slots pass with one event saying why.
         const skipping = files && (s.task_template.concurrency === "skip_if_active" || s.task_template.concurrency === "coalesce_if_active");
         // One claim at a time across the routine's cron lines (sibling rows, other schedulers): the check and the filing are one step.
-        if (skipping) await w.tx.query("select pg_advisory_xact_lock(hashtext('core.routine:' || $1 || ':' || $2 || ':' || split_part($3, '#', 1)))", [w.ws, s.module ?? "", s.key ?? ""]);
+        if (skipping) await lockRoutine(w.tx, w.ws, s.module ?? "", s.key ?? "");
         let running = skipping && (await active(w, s.id));
         const dropped: Date[] = [];
         while (slot && slot <= now) {
@@ -402,7 +409,7 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { ticks?: boolea
     const now = deps.now();
     const idle = new Date(now.getTime() - STALE_DAYS * DAY);
     // A task agent work waits on is never stale: its age is the agent's wait, not the owner's neglect.
-    const triage = `assignee_user_id is not null and status in ('open', 'waiting_owner') and coalesce(bucket, 'triage') = 'triage' and schedule_id is null and merged_into is null and not ${blocksAgentWork("core.tasks")}`;
+    const triage = `assignee_user_id is not null and ${OPEN_TASK()} and coalesce(bucket, 'triage') = 'triage' and schedule_id is null and merged_into is null and not ${blocksAgentWork("core.tasks")}`;
     await store.pool.query(`update core.tasks set stale_at = null where stale_at is not null and (updated_at > stale_at or ${blocksAgentWork("core.tasks")})`);
     const marks = await store.pool.query(`select workspace_id, id from core.tasks where ${triage} and stale_at is null and updated_at <= $1 limit 500`, [idle]);
     for (const r of marks.rows.map((x) => StaleKey.parse(x))) {
@@ -461,13 +468,13 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { ticks?: boolea
     async () => {
       await step("wakes", STEP_MS, () => wakes());
       await step("due", STEP_MS, () => due());
-      if (!unarming.busy) void unarming.run(hourly.net()).catch((err: unknown) => console.error("scheduler: the unarmed checks failed", err));
+      if (!unarming.busy) void unarming.run(hourly.net()).catch((err: unknown) => log("error", "scheduler", "the unarmed checks failed", err));
       if (o.ticks !== false) await step("ticks", STEP_MS, () => ticks());
       await step("beat", STEP_MS, () => beat());
       if (hourly.stale()) await step("stale", STEP_MS, () => stale());
       if (minutely.retired()) await step("retired routines", STEP_MS, () => closeRetiredRoutineTasks(store, deps));
       if (o.due) await step("module due", STEP_MS, o.due);
-      if (o.reconcile && !reconciling.busy && minutely.reconcile()) void reconciling.run().catch((err: unknown) => console.error("scheduler: reconcile failed", err));
+      if (o.reconcile && !reconciling.busy && minutely.reconcile()) void reconciling.run().catch((err: unknown) => log("error", "scheduler", "reconcile failed", err));
       if (hourly.retention()) await step("retention", STEP_MS * 2, () => retention());
     },
     o.backstopMs ?? 1000,

@@ -13,7 +13,7 @@ import { errText } from "../kinds/index.ts";
 
 export type Mode = Exposure["mode"];
 /** `exposure` is `auto` when unset (the installer script passes it that way): a rerun keeps the stored mode, a first install picks the default. */
-export type InstallFlags = { exposure: "auto" | Mode; domain?: string; oneClick: boolean; setupTokenHash?: string; dryRun: boolean; ownerEmail?: string; ownerName?: string; uninstall: boolean; release?: string };
+export type InstallFlags = { exposure: "auto" | Mode; oneClick: boolean; setupTokenHash?: string; dryRun: boolean; ownerEmail?: string; ownerName?: string; uninstall: boolean; release?: string };
 
 export type InstallDeps = {
   say(line: string): void;
@@ -34,7 +34,8 @@ export type InstallDeps = {
   exposure: {
     read(): Exposure;
     facts(): Promise<HostFacts>;
-    resolve(mode: string, domain: string | undefined): Promise<Exposure>;
+    /** `domain`: the cutover's kept-addresses still passes legacy's (ignored; it goes with the cutover). */
+    resolve(mode: string, domain?: string): Promise<Exposure>;
     switch(previous: Exposure, next: Exposure): Promise<Switch>;
     /** Verifies the route of the exposure that is live; the URL is the only one safe to print. */
     verify(e: Exposure): Promise<{ ok: true; url: string; notes: string[] } | { ok: false; hop: string }>;
@@ -213,9 +214,9 @@ async function installSteps(d: InstallDeps, f: InstallFlags, track: Track): Prom
   // A switch that failed and could not put the previous mode back either (switchExposure's own recovery): only then, or on a first
   // install, does the board fall back to local.
   let unrestored = false;
-  if (mode !== current.mode || f.domain !== undefined) {
+  if (mode !== current.mode) {
     try {
-      const next = await d.exposure.resolve(mode, f.domain);
+      const next = await d.exposure.resolve(mode);
       const r = await d.exposure.switch(current, next);
       if (r.ok) live = next;
       else {
@@ -238,7 +239,7 @@ async function installSteps(d: InstallDeps, f: InstallFlags, track: Track): Prom
       await told(`${mode} could not be set up (${failed}): the install stopped without a fallback. Run the installer again to retry.`);
       return 1;
     }
-    const retry = `Run the installer again with --exposure ${mode}${f.domain ? ` --domain ${f.domain}` : ""} to retry.`;
+    const retry = `Run the installer again with --exposure ${mode} to retry.`;
     // A rerun keeps the configured exposure: a route that fails here (a certificate, DNS or a tunnel) is said with its hop and the
     // installer exits non-zero, never moving an existing board to local. Only a first install, or a switch whose previous mode could
     // not be restored, falls back to local (switched to and verified, never assumed).

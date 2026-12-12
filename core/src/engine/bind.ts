@@ -1,5 +1,6 @@
 import { Absurd, CancelledTask, FailedTask, SuspendTask, TimeoutError, type ClaimedTask, type JsonValue, type TaskContext } from "absurd-sdk";
 import { z } from "zod";
+import { log } from "../kinds/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { claimScope, WAKE, wakeLoop } from "./wake.ts";
 
@@ -72,7 +73,7 @@ type EngineOpts = {
 
 // Handlers are built from the engine, since a run spawns and signals through it.
 export async function startEngine(store: Store, handlersFor: (engine: Engine) => Record<string, Handler>, o: EngineOpts) {
-  const absurd = new Absurd({ db: store.pool, queueName: QUEUE, log: { log() {}, info() {}, warn: console.warn, error: console.error } });
+  const absurd = new Absurd({ db: store.pool, queueName: QUEUE, log: { log() {}, info() {}, warn: (msg: unknown, ...rest: unknown[]) => log("warn", "engine", String(msg), rest.length ? rest : undefined), error: (msg: unknown, ...rest: unknown[]) => log("error", "engine", String(msg), rest.length ? rest : undefined) } });
   const retry = o.retry ?? { attempts: 5, baseSeconds: 2 };
   const engine: Engine = {
     async spawn(tx, run) {
@@ -135,6 +136,8 @@ export async function startEngine(store: Store, handlersFor: (engine: Engine) =>
   if (!o.open) await started;
   return {
     engine,
+    /** Settles once claims began (or the start was abandoned); rejects when the claim loop could not start. */
+    ready: started,
     // No more claims; steps already running go on.
     pause() {
       abandoned = true;

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { Actor, Authority, refuse, type AgentId, type AttemptRef, type Refusal, type UserId, type WorkspaceId } from "../kinds/index.ts";
+import { Actor, Authority, refuse, type AgentId, type AttemptRef, type Refusal, type UserId, type WorkspaceId, ownerSaid } from "../kinds/index.ts";
 import { holds, lowest } from "../policy/index.ts";
 import type { Tx } from "../store/index.ts";
 import type { ReviewHook } from "../writes/index.ts";
@@ -7,6 +7,7 @@ import type { ModuleFacts } from "./catalog.ts";
 import { classifySave, shapeProblem, subjectKey, type ClassifyInput, type Rating, type Subject } from "./decide.ts";
 import { rowTier, type KindCtx, type SettingsPorts } from "./kinds.ts";
 import { current, effectiveAfter, lockSubjects, parseChanges, save, type Change, type Saved, type SaveRefusal, type Via } from "./revisions.ts";
+import { isOwner } from "../identity/index.ts";
 
 type Effective = { key: string; before: unknown; after: unknown };
 
@@ -67,11 +68,6 @@ export async function rate(tx: Tx, ws: WorkspaceId, changes: Change[], ctx: Kind
   return typeof rating === "string" ? { rating, effective: e.effective } : rating;
 }
 
-async function isOwner(tx: Tx, ws: WorkspaceId, user: UserId): Promise<boolean> {
-  const { rowCount } = await tx.query("select 1 from core.users where workspace_id = $1 and id = $2 and role = 'owner' and disabled_at is null for share", [ws, user]);
-  return Boolean(rowCount);
-}
-
 /**
  * The owner's own save: it applies at once. A module page's proposal names only that page's keys (`allowedKeys`); it is
  * inert until the owner clicks Save, which is this call.
@@ -82,7 +78,7 @@ export async function ownerSave(tx: Tx, ws: WorkspaceId, user: UserId, changes: 
     const outside = changes.filter((c) => c.subject.kind !== "setting" || !allowed.has(c.subject.key)).map((c) => subjectKey(c.subject));
     if (outside.length) return { ...refuse("outside_page", `this page may propose only its own settings, not ${outside.join(", ")}`), subject: outside.join(",") };
   }
-  if (!(await isOwner(tx, ws, user))) return refuse("not_owner", "only the owner's own session saves settings directly");
+  if (!(await isOwner(tx, ws, user, { lock: "share" }))) return refuse("not_owner", "only the owner's own session saves settings directly");
   return save(tx, ws, { changes, by: { kind: "user", user }, authority: "owner", via }, ctx);
 }
 
@@ -105,7 +101,7 @@ export async function ownerSet(tx: Tx, ws: WorkspaceId, effective: { key: string
   const theirs: { key: string; via: string; at: Date }[] = [];
   for (const e of effective) {
     const last = await lastRevision(tx, ws, e.key);
-    if (!last.success || !(last.data.by.kind === "user" || (last.data.by.kind === "connector" && last.data.by.attestedOwner))) continue;
+    if (!last.success || !ownerSaid(last.data.by)) continue;
     theirs.push({ key: e.key, via: last.data.via, at: last.data.at });
   }
   // The owner's words lift the guard only for the subjects they name: each owner-set subject in the change must be named.

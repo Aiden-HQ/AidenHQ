@@ -7,7 +7,7 @@ import { Kind, OperationTypeNode, parse, type DefinitionNode } from "graphql";
 import { z } from "zod";
 import type { WorkspaceId } from "../kinds/index.ts";
 import type { Channel } from "../notify/index.ts";
-import type { Store, Tx } from "../store/index.ts";
+import { lockDeclarations, type Store, type Tx } from "../store/index.ts";
 import { buildModule } from "./bundle.ts";
 import { TIER, type LoadedModule } from "./module.ts";
 import { byTrust, contested, ownersOf } from "./claims.ts";
@@ -18,7 +18,7 @@ import { writeApps } from "./apps.ts";
 import { loadDeclarations, Refused as DeclRefused, refreshRecipes, retractDeclarations, seedGrants, settleContributions, type DeclOpts } from "./declarations.ts";
 import { GIB, type Sandbox } from "./sandbox.ts";
 import { reportModuleStatus, reportStatus } from "./status.ts";
-import { errText } from "../kinds/index.ts";
+import { errText, log } from "../kinds/index.ts";
 import { dropParked, parkSubscriptions } from "../work/index.ts";
 
 export type Registry = {
@@ -255,7 +255,6 @@ export async function publishModule(store: Store, ws: WorkspaceId, m: LoadedModu
 const BUILT_IN_CONNECTIONS = new Set(["core", "code", "web"]);
 
 // Revisions of one workspace publish one at a time: each seeds every module agent's grants.
-export const lockDeclarations = (tx: Tx, ws: WorkspaceId) => tx.query("select pg_advisory_xact_lock(hashtext('core.declarations:' || $1))", [ws]);
 
 function publishTx(store: Store, ws: WorkspaceId, m: LoadedModule, o: PublishOpts): Promise<{ ok: true } | Refused> {
   return store.tx(async (tx) => {
@@ -530,7 +529,7 @@ export async function readModules(store: Store, ws: WorkspaceId, dirs: ModuleDir
     // Otherwise a later folder claiming a name already taken, readable or not, is skipped: the first (a pin before a local
     // folder before a third-party one) keeps it.
     if (read.has(name) || refused.has(name)) {
-      console.error(`modhost: ${f.dir} is not loaded: another module is already named ${name}`);
+      log("error", "modhost", `${f.dir} is not loaded: another module is already named ${name}`);
       continue;
     }
     if (why) await refuse(name, tier, why, digest);

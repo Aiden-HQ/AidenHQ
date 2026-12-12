@@ -5,6 +5,7 @@ import { list, setBySql, type List, type Tx } from "../store/index.ts";
 import { detectorLists, HOUR, TITLE, type DetectorLists } from "./fleet-detector.ts";
 import type { ModuleGate } from "./subscribe/deliver.ts";
 import { unarmedSql } from "./unarmed-sql.ts";
+import { OPEN_TASK, OWED, PARKED } from "../kinds/index.ts";
 
 // The fleet read the settler (the agent of the module providing `fleet_ops`) works from: what the core's leases, journal and
 // wait expiry leave for a judgement. Each list names the task or routine and the fact that put it there; nothing here acts.
@@ -90,7 +91,7 @@ export async function fleetStatus(tx: Tx, ws: string, now: Date, ownerAfter = 0,
          from core.pending p join core.tasks t on t.workspace_id = p.workspace_id and t.id = p.task_id
          join core.agents a on a.workspace_id = p.workspace_id and a.id = p.agent_id and a.enabled
          left join core.effects e on e.workspace_id = p.workspace_id and e.effect_key = 'failed:' || p.item
-         where p.workspace_id = $1 and p.failed_rev is not null and p.live_run is null and p.revision <= p.failed_rev and t.status = 'open' and t.chat_agent is null
+         where p.workspace_id = $1 and ${PARKED("p")} and t.status = 'open' and t.chat_agent is null
        ) x order by since`,
       [ws],
     ),
@@ -100,8 +101,8 @@ export async function fleetStatus(tx: Tx, ws: string, now: Date, ownerAfter = 0,
       Queued,
       `select t.number, ${title}, a.key as agent, a.enabled as agent_enabled, p.due_at as since from core.pending p
        join core.tasks t on t.workspace_id = p.workspace_id and t.id = p.task_id join core.agents a on a.workspace_id = p.workspace_id and a.id = p.agent_id
-       where p.workspace_id = $1 and p.revision > p.acked and p.live_run is null and (p.failed_rev is null or p.revision > p.failed_rev)
-         and p.due_at < $2 and t.status not in ('done', 'cancelled')
+       where p.workspace_id = $1 and p.live_run is null and ${OWED("p")}
+         and p.due_at < $2 and ${OPEN_TASK("t")}
        order by p.due_at`,
       [ws, before(QUEUED_MS)],
     ),
@@ -119,7 +120,7 @@ export async function fleetStatus(tx: Tx, ws: string, now: Date, ownerAfter = 0,
       tx,
       Owner,
       `select t.number, ${title}, t.updated_at as since from core.tasks t join core.users u on u.workspace_id = t.workspace_id and u.id = t.assignee_user_id
-       where t.workspace_id = $1 and u.role = 'owner' and t.status in ('open', 'waiting_owner') and t.merged_into is null and t.updated_at < $2 and t.number > $3
+       where t.workspace_id = $1 and u.role = 'owner' and ${OPEN_TASK("t")} and t.merged_into is null and t.updated_at < $2 and t.number > $3
          and not exists (select 1 from core.snoozes z where z.workspace_id = t.workspace_id and z.user_id = u.id and z.ref = 'task:' || t.id::text and z.until > $4)
        order by t.number`,
       [ws, before(OWNER_STALE_MS), ownerAfter, now],
@@ -139,7 +140,7 @@ export async function fleetStatus(tx: Tx, ws: string, now: Date, ownerAfter = 0,
                             || case when w.n > 0 then ' (' || w.n || ' task' || case when w.n = 1 then '' else 's' end || ' waiting)' else '' end, 300)
          from core.agents a left join core.modules m on m.workspace_id = a.workspace_id and m.name = a.module
          cross join lateral (select count(*) as n from core.pending p join core.tasks t on t.workspace_id = p.workspace_id and t.id = p.task_id
-                             where p.workspace_id = a.workspace_id and p.agent_id = a.id and p.revision > p.acked and p.live_run is null and t.status not in ('done', 'cancelled')) w
+                             where p.workspace_id = a.workspace_id and p.agent_id = a.id and p.revision > p.acked and p.live_run is null and ${OPEN_TASK("t")}) w
          where a.workspace_id = $1 and not a.enabled and (w.n > 0 or (m.state = 'refused' and m.enabled))
        ) f order by name`,
       [ws],
@@ -391,7 +392,6 @@ const CatalogAgent = z.object({ id: z.string(), key: z.string(), name: z.string(
 const CatalogModule = z.object({ name: z.string(), tier: z.string(), state: z.string(), enabled: z.boolean(), enabled_by: z.string() });
 const CatalogApp = z.object({ name: z.string(), module: z.string(), owner: z.string(), enabled: z.boolean() });
 const CatalogConnection = z.object({ name: z.string(), module: z.string(), status: z.string() });
-export const CATALOG_SECTIONS = ["agents", "modules", "apps", "connections"] as const;
 /** What the fleet can do and who owns what: its agents (with their routines), modules, apps and connections. */
 export async function fleetCatalog(tx: Tx, ws: string) {
   const agents = await tx.query(

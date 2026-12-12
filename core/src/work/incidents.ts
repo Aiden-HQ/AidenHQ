@@ -1,9 +1,10 @@
 import { z } from "zod";
 import { clip } from "@aidenhq/core-sdk";
 import { recordNotice } from "../events/index.ts";
-import { AgentId, TaskId, UserId, type WorkspaceId } from "../kinds/index.ts";
-import type { Tx } from "../store/index.ts";
+import { AgentId, TaskId, UserId, type WorkspaceId, OPEN_TASK } from "../kinds/index.ts";
+import { lockIncident, type Tx } from "../store/index.ts";
 import { close, createTask, notice, type W, type WorkDeps } from "./tasks.ts";
+import { ownerId } from "../identity/index.ts";
 
 // One incident lifecycle for every producer (the updater's host observer, the CI runners, modules through `incident.*` host
 // functions), built on what exists: a marked task for the agent responsible and `core.effects` receipts.
@@ -31,7 +32,7 @@ export const IncidentRaise = z.strictObject({
 export type IncidentRaise = z.infer<typeof IncidentRaise>;
 export const IncidentResolve = z.strictObject({ cause: Cause, episode: Episode, evidence: z.string().trim().min(1).max(500) });
 export type IncidentResolve = z.infer<typeof IncidentResolve>;
-export type OpenIncident = { cause: string; episode: string; since: string; facts: Record<string, string> };
+type OpenIncident = { cause: string; episode: string; since: string; facts: Record<string, string> };
 /** Runs `fn` in one transaction with the work deps (bound by the runtime once its engine runs). */
 export type IncidentPort = <T>(ws: WorkspaceId, fn: (w: W) => Promise<T>) => Promise<T>;
 
@@ -54,14 +55,14 @@ export function incidentPort(tx: <T>(fn: (tx: Tx) => Promise<T>) => Promise<T>, 
 }
 
 async function lock(w: W, producer: string, cause: string) {
-  await w.tx.query("select pg_advisory_xact_lock(hashtextextended($1, 0))", [`${w.ws}:${marker(producer, cause)}`]);
+  await lockIncident(w.tx, w.ws, marker(producer, cause));
 }
 
 /** The open task of this producer's cause: carrying its marker and its own incident record (never an agent's look-alike). */
 async function openTask(w: W, producer: string, cause: string): Promise<{ id: TaskId; record: Rec } | undefined> {
   const { rows } = await w.tx.query(
     `select t.id, fx.result from core.task_markers m
-     join core.tasks t on t.workspace_id = m.workspace_id and t.id = m.task_id and t.status in ('open', 'waiting_owner')
+     join core.tasks t on t.workspace_id = m.workspace_id and t.id = m.task_id and ${OPEN_TASK("t")}
      join core.effects fx on fx.workspace_id = t.workspace_id and fx.effect_key = 'incident-task:' || t.id::text
      where m.workspace_id = $1 and m.marker = $2 and fx.result->>'producer' = $3 and fx.result->>'cause' = $4
      order by t.created_at desc limit 1 for no key update of t`,
@@ -79,8 +80,8 @@ async function responsible(w: W, to: string | undefined): Promise<{ agent: Agent
     [w.ws, to ?? null, FALLBACK],
   );
   if (rows[0]) return { agent: AgentId.parse(rows[0].id) };
-  const owner = await w.tx.query("select id from core.users where workspace_id = $1 and role = 'owner' and disabled_at is null order by id limit 1", [w.ws]);
-  return owner.rows[0] ? { user: UserId.parse(owner.rows[0].id) } : undefined;
+  const owner = await ownerId(w.tx, w.ws);
+  return owner ? { user: owner } : undefined;
 }
 
 /**
@@ -168,7 +169,7 @@ export async function rekeyIncident(w: W, producer: string, from: string, to: st
 export async function openIncidents(w: Pick<W, "tx" | "ws">, producer: string): Promise<OpenIncident[]> {
   const { rows } = await w.tx.query(
     `select fx.result, t.created_at from core.task_markers m
-     join core.tasks t on t.workspace_id = m.workspace_id and t.id = m.task_id and t.status in ('open', 'waiting_owner')
+     join core.tasks t on t.workspace_id = m.workspace_id and t.id = m.task_id and ${OPEN_TASK("t")}
      join core.effects fx on fx.workspace_id = t.workspace_id and fx.effect_key = 'incident-task:' || t.id::text
      where m.workspace_id = $1 and m.marker = $2 and fx.result->>'producer' = $3
      order by t.created_at`,

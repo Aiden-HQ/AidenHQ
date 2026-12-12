@@ -1,4 +1,4 @@
-import { refuse, type Actor, type AgentId, type AttemptId, type Authority, type Refusal, type UserId } from "../kinds/index.ts";
+import { ownerSaid, refuse, type Actor, type AgentId, type AttemptId, type Authority, type Refusal, type UserId } from "../kinds/index.ts";
 
 /** What AUTH(run) decides on; `attempt` and `task` are absent only for a module's own call made outside any attempt (its `calls.as` agent). */
 export type Run = { attempt?: { state: string; fence: number; storedFence: number }; task?: { status: string; assignee: AgentId | null }; agent: AgentId; enabled: boolean };
@@ -30,20 +30,8 @@ export function admit(r: Omit<Run, "attempt"> & Required<Pick<Run, "task">>): { 
 
 // Who the owner is, by identity: never an agent, even one acting with inherited owner authority.
 export function isOwnerPrincipal(actor: Actor, p: Principals): boolean {
-  switch (actor.kind) {
-    case "user":
-      return p.userRole(actor.user) === "owner";
-    case "connector":
-      return actor.attestedOwner && p.attests(actor.connection);
-    case "agent":
-    case "schedule":
-    case "system":
-      return false;
-    default: {
-      const never: never = actor;
-      return never;
-    }
-  }
+  if (!ownerSaid(actor)) return false;
+  return actor.kind === "user" ? p.userRole(actor.user) === "owner" : actor.kind === "connector" && p.attests(actor.connection);
 }
 
 // Authority follows the verified sender: an agent carries the authority of the attempt that acted.

@@ -4,6 +4,7 @@ import { isWebTool, WEB, WEB_TOOLS, type WebTool } from "../tool-rows/index.ts";
 import { error, ok, refOf, type CoreResult, type ToolEnv } from "./core-kit.ts";
 import { isPdf, pdfText } from "./pdf.ts";
 import { sideCall } from "./tools/side.ts";
+import { errText } from "../kinds/index.ts";
 
 // The web (connection `web`, served by the core like `code`): a search on the model provider's own hosted search, billed
 // to the run like any model call, and one public page read as text. Every agent holds both unless its manifest says
@@ -76,7 +77,7 @@ export async function runWeb(e: ToolEnv, name: string, tool: string, raw: unknow
           const [start, end] = [whole(page.text, from), whole(page.text, from + PAGE_CHARS)];
           return { page: { url: page.url, title: page.title, part: page.text.slice(start, end), next: end < page.text.length ? end : null, total: page.text.length } };
         } catch (err) {
-          return { failed: (err instanceof Error ? err.message : String(err)).slice(0, 300) };
+          return { failed: errText(err).slice(0, 300) };
         }
       });
       const r = z.union([z.object({ page: z.object({ url: z.string(), title: z.string(), part: z.string(), next: z.number().nullable(), total: z.number() }) }), z.object({ failed: z.string() })]).parse(got);

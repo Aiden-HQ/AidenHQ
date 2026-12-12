@@ -5,7 +5,7 @@ import { GENERATION, backoffMs, createMemory, deadlines, judged, FIRST_TOKEN_MS,
 import { chargeChild, leaveUnpriced, noteCall, releaseUnstarted, settle as settleRow, stampGeneration, type LimitsOf, type SpendRef, type SpendRow, type TrueUp } from "../policy/index.ts";
 import type { Store } from "../store/index.ts";
 import { append } from "../events/index.ts";
-import { isMap, TOOL_SEARCH_LIMIT, type WorkspaceId } from "../kinds/index.ts";
+import { isMap, TOOL_SEARCH_LIMIT, type WorkspaceId, log } from "../kinds/index.ts";
 
 // A box's harness calls, passed through to the provider the session launched on and billed as children of its spend
 // envelope: OpenRouter with ZDR forced, or the ChatGPT plan's Codex backend (an agent run's Responses calls, as legacy's
@@ -232,11 +232,11 @@ async function reportAtLimit(store: Store, ws: WorkspaceId, affinity: string | u
   try {
     const row = (await store.tx((tx) => tx.query("select key from core.agents where workspace_id = $1 and id = $2", [ws, agent]))).rows[0];
     const key = row ? String(row.key).slice(0, 80) : "unknown";
-    console.warn(`sandbox gateway: agent ${key} sent a request of ${functions} tools, at or over the ${TOOL_SEARCH_LIMIT} OpenRouter can carry`);
+    log("warn", "sandbox gateway", `agent ${key} sent a request of ${functions} tools, at or over the ${TOOL_SEARCH_LIMIT} OpenRouter can carry`);
     await store.tx((tx) => append(tx, ws, { source: "gateway", sourceId: `tool.over_limit:${agent}`, kind: "tool.over_limit", actor: { kind: "system" }, body: { agent: key, offered: functions } }));
     toldAtLimit.add(agent);
   } catch (e) {
-    console.error("sandbox gateway: recording an agent at the tool limit failed", e);
+    log("error", "sandbox gateway", "recording an agent at the tool limit failed", e);
   }
 }
 
@@ -253,11 +253,11 @@ async function recordLostArguments(store: Store, ws: WorkspaceId, lost: { affini
     const row = agent ? (await store.tx((tx) => tx.query("select key from core.agents where workspace_id = $1 and id = $2", [ws, agent]))).rows[0] : undefined;
     const key = row ? String(row.key).slice(0, 80) : "unknown";
     for (const tool of tools) {
-      console.warn(`sandbox gateway: lost arguments: agent ${key} model ${model} tool ${tool.slice(0, 80)} (${offered} tools offered)`);
+      log("warn", "sandbox gateway", `lost arguments: agent ${key} model ${model} tool ${tool.slice(0, 80)} (${offered} tools offered)`);
       await store.tx((tx) => append(tx, ws, { source: "gateway", sourceId: `tool.args_lost:${randomUUID()}`, kind: "tool.args_lost", actor: { kind: "system" }, body: { agent: key, model, tool: tool.slice(0, 80), offered } }));
     }
   } catch (e) {
-    console.error("sandbox gateway: recording lost tool arguments failed", e);
+    log("error", "sandbox gateway", "recording lost tool arguments failed", e);
   }
 }
 
@@ -334,7 +334,7 @@ type Out = { res: Response; inspect?: Inspect } | { retry: { afterMs?: number | 
 export async function forwardModel(call: { confirm?: boolean; env: SpendRef; models: readonly string[] | null; route: ModelRoute; req: Request; token: string; web?: boolean; provider?: BoxProvider; affinity?: string; paused?(p: Pause): Promise<void>; failed?(kind: ModelErrorKind, message: string): Promise<void> }, d: GatewayDeps): Promise<Response> {
   const { env, models, route, req } = call;
   // A terminal answer is also told to the run (its box's state), so the run's recovery reads the typed outcome rather than text.
-  const refuse = async (kind: ModelErrorKind, message: string, extra: Record<string, unknown> = {}) => (await call.failed?.(kind, message).catch((e: unknown) => console.error("sandbox gateway: recording a call's outcome failed", e)), typed(kind, message, extra));
+  const refuse = async (kind: ModelErrorKind, message: string, extra: Record<string, unknown> = {}) => (await call.failed?.(kind, message).catch((e: unknown) => log("error", "sandbox gateway", "recording a call's outcome failed", e)), typed(kind, message, extra));
   let provider = call.provider ?? "openrouter";
   if (provider !== "openrouter" && route !== "responses") return error(400, "unsupported", `the ${provider} provider serves the Responses API only`);
   const raw = await req.text();
@@ -403,7 +403,7 @@ export async function forwardModel(call: { confirm?: boolean; env: SpendRef; mod
     if (!held.whole || !lost.length) return replay(first, held);
     const upstream = generation && key ? await servedBy({ upstream: d.upstream ?? OPENROUTER, key, generation, signal: req.signal }) : undefined;
     if (!upstream) {
-      console.error("sandbox gateway: an answer called a tool without its required arguments, and OpenRouter did not say which upstream served it: passed on as it came");
+      log("error", "sandbox gateway", "an answer called a tool without its required arguments, and OpenRouter did not say which upstream served it: passed on as it came");
       return replay(first, held);
     }
     if (req.signal.aborted) return replay(first, held);
@@ -412,7 +412,7 @@ export async function forwardModel(call: { confirm?: boolean; env: SpendRef; mod
     // No other upstream would take it (or the retry failed): the first answer goes on, and the run keeps its routing.
     if (!("res" in second) || !second.res.ok || !second.res.body) {
       if ("res" in second) await second.res.body?.cancel().catch(() => undefined);
-      console.error(`sandbox gateway: ${upstream} answered a tool call without its required arguments, and asking again without it failed: passed on as it came`);
+      log("error", "sandbox gateway", `${upstream} answered a tool call without its required arguments, and asking again without it failed: passed on as it came`);
       return replay(first, held);
     }
     // A 200 can still be a failed stream, and a hold that timed out never judged the fallback at all: judged before the box is
@@ -421,11 +421,11 @@ export async function forwardModel(call: { confirm?: boolean; env: SpendRef; mod
     const judged = retried.failed === undefined && (retried.whole ? second.inspect?.().failure === undefined : retried.why === "visible");
     if (!judged) {
       await retried.reader.cancel().catch(() => undefined);
-      console.error(`sandbox gateway: ${upstream} answered a tool call without its required arguments, and asking again without it ${retried.whole ? "failed in its stream" : "did not finish in time"}: passed on as it came`);
+      log("error", "sandbox gateway", `${upstream} answered a tool call without its required arguments, and asking again without it ${retried.whole ? "failed in its stream" : "did not finish in time"}: passed on as it came`);
       return replay(first, held);
     }
     rememberAvoided(avoidKey, upstream);
-    console.warn(`sandbox gateway: ${upstream} answered a tool call without its required arguments; asked again without it, and this run avoids it from now on`);
+    log("warn", "sandbox gateway", `${upstream} answered a tool call without its required arguments; asked again without it, and this run avoids it from now on`);
     return replay(second.res, retried);
   }
 
@@ -570,17 +570,17 @@ export async function forwardModel(call: { confirm?: boolean; env: SpendRef; mod
       // Cut off before its usage: the call is over, so it stops holding its worst case before the box sees the end; OpenRouter's
       // record of the generation, when it already has one, then says what it cost (else `settleEstimates` asks later).
       await leaveUnpriced(d.store, c, rec(settleOutcome(), res.status));
-      console.warn(`sandbox gateway: a ${model} call ended without usage (${generation ?? "no generation"}): ${failure?.slice(0, 300) ?? "its stream just stopped"}`);
+      log("warn", "sandbox gateway", `a ${model} call ended without usage (${generation ?? "no generation"}): ${failure?.slice(0, 300) ?? "its stream just stopped"}`);
       if (generation && d.trueUp) {
         const gen = generation;
         void d.trueUp(gen).then(
           (cost) => (cost === undefined ? undefined : d.store.tx((tx) => settleRow(tx, c, { costUsd: cost, generationId: gen, tokens: {} }))),
           () => undefined,
-        ).catch((e) => console.error("sandbox gateway: pricing a cut-off call failed", e));
+        ).catch((e) => log("error", "sandbox gateway", "pricing a cut-off call failed", e));
       }
     };
     let settled: Promise<void> | undefined;
-    const settle = () => (settled ??= (limit.clear(), finish().catch((e) => console.error("sandbox gateway: settling a harness call failed", e))));
+    const settle = () => (settled ??= (limit.clear(), finish().catch((e) => log("error", "sandbox gateway", "settling a harness call failed", e))));
 
     // What was read before any of it went on: a streamed answer is read until its first output, so a call that fails before
     // any (and named no generation) is made again with the box none the wiser. Nothing after the first output is held.

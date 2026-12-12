@@ -1,9 +1,9 @@
 import { z } from "zod";
 import { pacedUntil } from "@aidenhq/core-sdk/adapter";
 import { effectKey, handler, isEngineControl, waitName, type Handler, type StepCtx } from "../engine/index.ts";
-import { Actor, AgentId, askForm, AttemptId, type AttemptRef, Authority, errText, Input, type Refusal, TaskId, type WorkspaceId } from "../kinds/index.ts";
+import { Actor, AgentId, askForm, AttemptId, type AttemptRef, Authority, errText, Input, type Refusal, TaskId, type WorkspaceId, ownerSaid, OWNER_AUTHOR_SQL, OPEN_TASK } from "../kinds/index.ts";
 import { admit, boxHolds, holds, holdsUnderTaskLock, lowest, PolicyRefused, type ModelAttempt, type ModelStep } from "../policy/index.ts";
-import type { Store, Tx } from "../store/index.ts";
+import { lockNumbering, type Store, type Tx } from "../store/index.ts";
 import { plan, type Priority } from "./board.ts";
 import type { Recovery } from "./decide.ts";
 import type { ToolAttempt, ToolResult, ToolStep } from "../writes/index.ts";
@@ -13,7 +13,7 @@ import { lockHead, recordNotice } from "../events/index.ts";
 import { spendLimitNotice } from "./owner-call.ts";
 import { episodeKey } from "./unarmed-sql.ts";
 import { reportEpisode } from "./unarmed.ts";
-import {applyPending, applyTask, ATTEMPT_CONTRACT, AttemptInput, assign, cancelRun, close, comment, createTask, filingKey, lockNumbering, priorFiling, emit, enqueue, lockQuestions, remind, wake, notice, RequesterRow, saidOn, startsWork, tellRequester, requestUnarmed, waitOn, type NewTask, UNARMED, type W, type WorkDeps} from "./tasks.ts";
+import {applyPending, applyTask, ATTEMPT_CONTRACT, AttemptInput, assign, cancelRun, close, comment, createTask, filingKey, priorFiling, emit, enqueue, lockQuestions, remind, wake, notice, RequesterRow, saidOn, startsWork, tellRequester, requestUnarmed, waitOn, type NewTask, UNARMED, type W, type WorkDeps} from "./tasks.ts";
 import { claimEffect, recordEffect } from "../engine/index.ts";
 
 export type AttemptCtx = {
@@ -355,7 +355,7 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
               `update core.attempts a set state = $5, outcome = $6, why = $7, waiting = null, ended_at = $4
                from core.tasks t, core.agents g
                where a.workspace_id = $1 and a.id = $2 and a.state = 'running' and a.fence = $3
-                 and t.workspace_id = a.workspace_id and t.id = a.task_id and t.assignee_agent_id = a.agent_id and t.status not in ('done', 'cancelled')
+                 and t.workspace_id = a.workspace_id and t.id = a.task_id and t.assignee_agent_id = a.agent_id and ${OPEN_TASK("t")}
                  and g.workspace_id = a.workspace_id and g.id = a.agent_id and g.enabled`,
               [w.ws, ref.attempt, ref.fence, w.now(), ended.kind, JSON.stringify(ended), out.unfinished?.why ?? null],
             );
@@ -525,7 +525,7 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
         // The settler (the agent of the module providing fleet_ops) moves any open agent task (a plain move; an owner-held one moves with its comment, in the tool's own locked step): it settles stuck work.
         const mine = await w.tx.query(
           `select 1 from core.tasks t where t.workspace_id = $1 and t.id = $2 and (t.id = $3 or t.parent_id = $3
-             or (t.status not in ('done', 'cancelled') and t.assignee_agent_id is not null and exists (select 1 from core.agents a where a.workspace_id = t.workspace_id and a.id = $4 and a.settler and a.enabled)))
+             or (${OPEN_TASK("t")} and t.assignee_agent_id is not null and exists (select 1 from core.agents a where a.workspace_id = t.workspace_id and a.id = $4 and a.settler and a.enabled)))
            for no key update of t`,
           [w.ws, task, i.task, i.agent],
         );
@@ -734,7 +734,7 @@ async function superseded(w: W, ref: AttemptRef): Promise<boolean> {
 export async function itemOwner(tx: Tx, ws: WorkspaceId, item: string): Promise<{ live: boolean; ref: AttemptRef | null }> {
   const { rows } = await tx.query(
     `select p.live_run, a.id as attempt, a.fence, a.authority, a.agent_id, a.task_id,
-            (t.assignee_agent_id = p.agent_id and t.status not in ('done', 'cancelled') and g.enabled) as holds
+            (t.assignee_agent_id = p.agent_id and ${OPEN_TASK("t")} and g.enabled) as holds
      from core.pending p
      join core.tasks t on t.workspace_id = p.workspace_id and t.id = p.task_id
      join core.agents g on g.workspace_id = p.workspace_id and g.id = p.agent_id
@@ -760,7 +760,7 @@ const OwnerRow = z.object({
 // A chat run answering the owner's word from a channel says it started (the kernel's `chat.working`, naming that
 // connection), so the notice queue shows the owner "typing…" there. Once per run.
 function askedOn(inputs: Input[]): string | undefined {
-  const asked = inputs.findLast((n) => n.authority === "owner" && ownerWord(n.sender))?.sender;
+  const asked = inputs.findLast((n) => n.authority === "owner" && ownerSaid(n.sender))?.sender;
   return asked?.kind === "connector" ? asked.connection : undefined;
 }
 
@@ -777,7 +777,6 @@ const NOTICE_MAX = 4_000;
 // through a channel (an attested connection), the answer is a `reply` notice to that connection's channel first, sent at
 // once (a run no word of theirs started answers where they last wrote there). A chat the owner keeps on the Board stays there.
 // One notice per run.
-const ownerWord = (a: Actor) => a.kind === "user" || (a.kind === "connector" && a.attestedOwner === true);
 // The owner's word this run answers, as a channel's actor: their answer to its `ask` (the stored answer's sender), else the last of
 // the inputs it answers, else where they last wrote on the chat. Undefined when the Board is where they spoke.
 async function askedBy(w: W, r: { task: TaskId; origKey: string }, inputs: Input[]): Promise<Actor | undefined> {
@@ -785,13 +784,13 @@ async function askedBy(w: W, r: { task: TaskId; origKey: string }, inputs: Input
   const answer = Actor.safeParse(answered.rows[0]?.sender);
   // A run the owner's word did not start (their reminder, a wait's answer) answers where they last wrote on this chat.
   const { rows } = await w.tx.query(`select author, at from core.comments where workspace_id = $1 and task_id = $2 and kind = 'comment' and authority = 'owner'
-       and (author->>'kind' = 'user' or (author->>'kind' = 'connector' and author->>'attestedOwner' = 'true')) order by at desc, id desc limit 1`, [w.ws, r.task]);
+       and ${OWNER_AUTHOR_SQL("author")} order by at desc, id desc limit 1`, [w.ws, r.task]);
   const wrote = Actor.safeParse(rows[0]?.author);
-  const last = wrote.success && ownerWord(wrote.data) ? wrote.data : undefined;
+  const last = wrote.success && ownerSaid(wrote.data) ? wrote.data : undefined;
   // A wait's answer leads unless the owner wrote since (a resumed item keeps its key, so an older answer can be on it).
   const newer = rows[0] && answered.rows[0] && new Date(rows[0].at) > new Date(answered.rows[0].at);
-  if (answer.success && ownerWord(answer.data)) return newer ? last : answer.data;
-  return inputs.findLast((n) => n.authority === "owner" && ownerWord(n.sender))?.sender ?? last;
+  if (answer.success && ownerSaid(answer.data)) return newer ? last : answer.data;
+  return inputs.findLast((n) => n.authority === "owner" && ownerSaid(n.sender))?.sender ?? last;
 }
 async function replyToChannel(w: W, r: { agent: AgentId; task: TaskId; attempt: string; origKey: string }, inputs: Input[], reply: string, actor: Actor, asked: Actor | undefined) {
   if (asked?.kind !== "connector") return;

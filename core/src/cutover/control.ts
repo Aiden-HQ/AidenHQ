@@ -20,6 +20,7 @@ import { CI_RUNNERS } from "./settings.ts";
 import { LEGACY_RELEASE } from "./map.ts";
 import { ArchiveOut } from "./archive.ts";
 import type { CredentialsPort, ImportReport, LocalPins, ModuleImports } from "./step.ts";
+import { errText } from "../kinds/index.ts";
 
 // The held kernel's cutover control: `aidenhq import --stage …` and `aidenhq signin-check`, run beside the kernel in its own
 // container, ask the kernel process over a Unix socket in its private run directory, because only that process holds the
@@ -52,13 +53,13 @@ export const ImportRequest = z.object({
 });
 export type ImportRequest = z.infer<typeof ImportRequest>;
 /** `/apps`: each legacy app of the staged root and what carries into the apps the held kernel loaded. */
-export const AppsRequest = z.object({ from: z.string().min(1), appHost: AppHost.default({ secrets: [], volumes: [] }) });
+const AppsRequest = z.object({ from: z.string().min(1), appHost: AppHost.default({ secrets: [], volumes: [] }) });
 
 /** `/reimport`: one module's import of its declared legacy warehouse tables, again, from a copy of legacy's warehouse (`reimportModuleWarehouse`). */
-export const ReimportRequest = z.object({ module: z.string().min(1), warehouseUrl: z.string().min(1), pcSchema: z.string().default("cutover_pc") });
+const ReimportRequest = z.object({ module: z.string().min(1), warehouseUrl: z.string().min(1), pcSchema: z.string().default("cutover_pc") });
 
 /** The held kernel's apps plan: the one the tail writes by and the cutover verb copies volumes by. */
-export async function heldAppsPlan(d: Pick<ControlDeps, "ws" | "store">, r: z.infer<typeof AppsRequest>): Promise<AppPlan[]> {
+async function heldAppsPlan(d: Pick<ControlDeps, "ws" | "store">, r: z.infer<typeof AppsRequest>): Promise<AppPlan[]> {
   return appsPlan(await loadedApps(d.store, d.ws), legacyApps(r.from), r.appHost);
 }
 
@@ -215,7 +216,6 @@ export async function signinCheck(d: Pick<ControlDeps, "ws" | "store" | "signin"
 }
 
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
-const why = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 /** Serves the control on `path` (a socket only the kernel's own user reaches). */
 export function serveCutover(path: string, d: ControlDeps): { stop(): void } {
@@ -254,7 +254,7 @@ export function serveCutover(path: string, d: ControlDeps): { stop(): void } {
         }
         return json(404, { error: "no such control" });
       } catch (e) {
-        return json(500, { ok: false, error: why(e) });
+        return json(500, { ok: false, error: errText(e) });
       }
     },
   };

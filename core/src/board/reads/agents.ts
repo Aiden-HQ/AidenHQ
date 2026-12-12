@@ -1,9 +1,9 @@
 import { z } from "zod";
-import { AgentId, type UserId, type WorkspaceId } from "../../kinds/index.ts";
+import { AgentId, type UserId, type WorkspaceId, CLOSED_TASK, FAILED, OWED } from "../../kinds/index.ts";
 import type { Facts, Registry } from "../../modhost/index.ts";
 import { COUNTED, isEnvelope } from "../../policy/index.ts";
 import { trialRuns, unarmedSql } from "../../work/index.ts";
-import { validZone } from "../../settings/index.ts";
+import { zoneOr } from "../../schedule/index.ts";
 import type { Tx } from "../../store/index.ts";
 import type { AgentPage, AgentRun, Attention, BehindRow, ChatRow, GrantConnection, RosterAgent, Scorecard, TeammateCard, TeammateRow, Teammates, TeammateTrial } from "../contract.ts";
 import { agentRef, identifier, iso, isoOrNull, Num, revsOf, revsSql, taskRef } from "./common.ts";
@@ -56,9 +56,9 @@ const Roster = z.object({
 // What an agent's state is read from: its running and parked attempts, its queued and failing work.
 const LIVE = `cross join lateral (select count(*) filter (where a.waiting is null) as running, count(*) filter (where a.waiting is not null) as parked, min(a.started_at) as working_since
     from core.attempts a where a.workspace_id = g.workspace_id and a.agent_id = g.id and a.state = 'running') live`;
-const QUEUED = `(select count(*) from core.pending p where p.workspace_id = g.workspace_id and p.agent_id = g.id and p.revision > p.acked and (p.failed_rev is null or p.revision > p.failed_rev)
+const QUEUED = `(select count(*) from core.pending p where p.workspace_id = g.workspace_id and p.agent_id = g.id and ${OWED("p")}
        and not exists (select 1 from core.attempts a where a.workspace_id = p.workspace_id and a.id = p.live_run and a.state = 'running'))`;
-const FAILING = `(select count(*) from core.pending p where p.workspace_id = g.workspace_id and p.agent_id = g.id and p.failed_rev is not null and p.live_run is null)`;
+const FAILING = `(select count(*) from core.pending p where p.workspace_id = g.workspace_id and p.agent_id = g.id and ${FAILED("p")})`;
 
 const ROSTER = `select g.id, g.key, g.name, g.model, g.reports_to, g.enabled, g.max_parallel, g.chat_task, g.module, g.title, g.description,
     (select m.tier from core.modules m where m.workspace_id = g.workspace_id and m.name = g.module) as module_tier,
@@ -157,7 +157,7 @@ export async function attention(tx: Tx, ws: WorkspaceId, now: Date): Promise<Att
     `select t.id, t.number, t.title, g.key, g.name, t.updated_at as since,
        (select a.why from core.attempts a where a.workspace_id = t.workspace_id and a.task_id = t.id and a.state = 'failed' order by a.started_at desc limit 1) as why
      from core.pending p join core.tasks t on t.workspace_id = p.workspace_id and t.id = p.task_id join core.agents g on g.workspace_id = p.workspace_id and g.id = p.agent_id
-     where p.workspace_id = $1 and p.failed_rev is not null and p.live_run is null and t.status = 'open' order by t.updated_at desc limit 50`,
+     where p.workspace_id = $1 and ${FAILED("p")} and t.status = 'open' order by t.updated_at desc limit 50`,
     [ws],
   );
   // Open work with nothing armed to move it, as the core reported it (work/unarmed.ts: one definition, one report).
@@ -254,7 +254,7 @@ export async function agentPageRest(tx: Tx, ws: WorkspaceId, key: string, user: 
   // The page shows live work and finished work apart: each gets its own newest 20, so recent finished tasks never push open ones off.
   const tasks = await tx.query(
     `select id, number, title, status, updated_at from (
-       select id, number, title, status, updated_at, row_number() over (partition by status in ('done', 'cancelled') order by updated_at desc) as n
+       select id, number, title, status, updated_at, row_number() over (partition by ${CLOSED_TASK()} order by updated_at desc) as n
        from core.tasks where workspace_id = $1 and assignee_agent_id = $2 and merged_into is null and chat_agent is null
      ) x where n <= 20 order by updated_at desc`,
     [ws, profile.id],
@@ -290,7 +290,7 @@ export async function chatsOf(tx: Tx, ws: WorkspaceId, key: string, page: { offs
   const own = current ? await tx.query(`select ${CHAT_COLUMNS} from core.tasks t where t.workspace_id = $1 and t.id = $2`, [ws, current]) : undefined;
   const { rows } = await tx.query(
     `select ${CHAT_COLUMNS} from core.tasks t where t.workspace_id = $1 and t.chat_agent = $2 and t.aside_of is null and t.id is distinct from $3::uuid
-     order by (t.settled_at is not null or t.status in ('done', 'cancelled')), t.updated_at desc, t.id offset $4 limit $5`,
+     order by (t.settled_at is not null or ${CLOSED_TASK("t")}), t.updated_at desc, t.id offset $4 limit $5`,
     [ws, cur.rows[0].id, current, page.offset, page.limit + 1],
   );
   return { current, currentRow: own?.rows[0] ? row(own.rows[0]) : null, earlier: rows.slice(0, page.limit).map(row), more: rows.length > page.limit };
@@ -394,7 +394,7 @@ const addDays = (day: string, n: number) => new Date(Date.parse(`${day}T00:00:00
 /** One agent's last 7 days in the owner's zone against the 7 before: tasks done (when their latest `task.done` event
  * landed), cards filed and rejected, failed runs, and its spend. */
 export async function scorecard(tx: Tx, ws: WorkspaceId, agent: AgentId, o: { now: Date; tz: string }): Promise<Scorecard> {
-  await tx.query("select set_config('timezone', $1, true)", [validZone(o.tz) ? o.tz : "UTC"]);
+  await tx.query("select set_config('timezone', $1, true)", [zoneOr(o.tz)]);
   const day = z.object({ today: z.string(), from: z.date() }).parse((await tx.query("select ($1::timestamptz)::date::text as today, (($1::timestamptz)::date - 6)::timestamptz as from", [o.now])).rows[0]);
   const week = addDays(day.today, -6);
   const prior = addDays(day.today, -13);

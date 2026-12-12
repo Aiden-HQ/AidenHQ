@@ -1,7 +1,7 @@
 import { z } from "zod";
-import { reserveBytes } from "../kinds/index.ts";
-import type { Store, Tx } from "../store/index.ts";
-import { RECORD_DAYS } from "../work/index.ts";
+import { reserveBytes, CLOSED_TASK, log } from "../kinds/index.ts";
+import { lockVolume, tryLockVolume, type Store, type Tx } from "../store/index.ts";
+import { RECORD_DAYS } from "../kinds/index.ts";
 import type { LauncherClient } from "./client.ts";
 import type { GitCache } from "./git.ts";
 
@@ -53,8 +53,8 @@ export async function reclaimVolumes(store: Store, launcher: LauncherClient, now
        left join core.tasks t on t.workspace_id = v.workspace_id and t.id = v.task_id
        where not v.live and (
          v.ended < $1
-         or (t.status in ('done', 'cancelled') and t.updated_at < $2 and v.started <= t.updated_at))
-       order by (t.status in ('done', 'cancelled') and v.started <= t.updated_at) desc, v.ended
+         or (${CLOSED_TASK("t")} and t.updated_at < $2 and v.started <= t.updated_at))
+       order by (${CLOSED_TASK("t")} and v.started <= t.updated_at) desc, v.ended
        limit $3`,
       [cutoff(ages.idleMs), cutoff(ages.closedMs), limit, volume ?? null],
     );
@@ -64,7 +64,7 @@ export async function reclaimVolumes(store: Store, launcher: LauncherClient, now
     try {
       return await store.tx(async (tx) => {
         // A volume a trim or a launch holds is left for the next pass: waiting here would hold the reconciler's lock.
-        if (!(await tx.query("select pg_try_advisory_xact_lock(hashtextextended($1, 0)) as ok", [volume])).rows[0]?.ok) return false;
+        if (!(await tryLockVolume(tx, volume))) return false;
         // The task row stays as read until the removal commits: a reopen waits for it, then finds the volume gone and starts afresh.
         if (r.task_id) await tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 for share", [r.workspace_id, r.task_id]);
         if (!(await due(tx, ages, volume, 1)).rowCount) return false;
@@ -74,7 +74,7 @@ export async function reclaimVolumes(store: Store, launcher: LauncherClient, now
         return true;
       });
     } catch (e) {
-      console.error(`sandbox: volume ${volume} could not be reclaimed`, e);
+      log("error", "sandbox", `volume ${volume} could not be reclaimed`, e);
       return false;
     }
   };
@@ -105,7 +105,7 @@ export async function reclaimVolumes(store: Store, launcher: LauncherClient, now
     }
   } catch (e) {
     // The days above ran; a launcher that cannot say how much room is left is the next pass's to ask again.
-    console.error("sandbox: the launcher's disk could not be read", e);
+    log("error", "sandbox", "the launcher's disk could not be read", e);
   }
   return more;
 }
@@ -121,7 +121,7 @@ export async function trimClosedVolumes(store: Store, launcher: LauncherClient, 
          select task_id, volume, workspace_id, bool_or(state in ${LIVE}) as live, max(created_at) as started, bool_or(volume_trimmed_at is null) as untrimmed
          from core.sandboxes where volume is not null and volume = coalesce($2, volume) group by workspace_id, volume, task_id) v
        join core.tasks t on t.workspace_id = v.workspace_id and t.id = v.task_id
-       where not v.live and v.untrimmed and t.status in ('done', 'cancelled') and v.started <= t.updated_at
+       where not v.live and v.untrimmed and ${CLOSED_TASK("t")} and v.started <= t.updated_at
        order by v.started, v.volume
        limit $1`,
       [limit, volume],
@@ -130,7 +130,7 @@ export async function trimClosedVolumes(store: Store, launcher: LauncherClient, 
     try {
       const volume = z.string().parse(r.volume);
       await store.tx(async (tx) => {
-        await tx.query("select pg_advisory_xact_lock(hashtextextended($1, 0))", [volume]);
+        await lockVolume(tx, volume);
         // A task reopened or a box queued since the read keeps its dependencies. A run admitted after this check waits on the lock
         // above and finds the volume trimmed, with the note to install again.
         if (!(await due(tx, volume, 1)).rowCount) return;
@@ -138,7 +138,7 @@ export async function trimClosedVolumes(store: Store, launcher: LauncherClient, 
         await tx.query("update core.sandboxes set volume_trimmed_at = $2 where volume = $1 and volume_trimmed_at is null", [volume, now]);
       });
     } catch (e) {
-      console.error(`sandbox: volume ${String(r.volume)} could not be trimmed`, e);
+      log("error", "sandbox", `volume ${String(r.volume)} could not be trimmed`, e);
     }
   }
 }

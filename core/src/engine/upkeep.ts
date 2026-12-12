@@ -1,6 +1,7 @@
 import pg from "pg";
 import { z } from "zod";
 import type { Store } from "../store/index.ts";
+import { log } from "../kinds/index.ts";
 
 const LAG_ALERT_SECONDS = 6 * 3600;
 
@@ -23,7 +24,7 @@ export async function cleanupLag(store: Store): Promise<number> {
 export async function engineUpkeep(store: Store, owner?: Store): Promise<void> {
   await store.pool.query("select * from absurd.cleanup_all_queues()");
   const behind = await cleanupLag(store);
-  if (behind > LAG_ALERT_SECONDS) console.error(`engine: cleanup is ${Math.round(behind / 3600)} h behind: finished runs older than the queue's TTL are not being removed as fast as they arrive`);
+  if (behind > LAG_ALERT_SECONDS) log("error", "engine", `cleanup is ${Math.round(behind / 3600)} h behind: finished runs older than the queue's TTL are not being removed as fast as they arrive`);
   if (!owner) return;
   await owner.pool.query("select absurd.ensure_partitions()");
   const { rows } = await owner.pool.query("select parent_table, partition_table from absurd.list_detach_candidates()");

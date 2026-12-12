@@ -1,6 +1,8 @@
 import { z } from "zod";
-import { ianaZone } from "../../sdk/src/setting-checks.ts";
+import { log } from "./log.ts";
 
+export { log, type LogLevel } from "./log.ts";
+export { ARMED, CLOSED_TASK, ELIGIBLE_SQL, FAILED, OPEN_TASK, OWED, PARKED, SLOTS } from "./sql.ts";
 export { MASK, TRACKED, literalCredential, maskAssignments, maskLog, maskOwnerText, maskValues, maskVendorTokens, secretIn, secretValues } from "./secrets.ts";
 
 /**
@@ -23,6 +25,13 @@ export function onceEvery(ms: number, clock: () => number = Date.now): () => boo
     return true;
   };
 }
+
+/** How long spend rows (and the other run records) are kept: the Board's cost windows reach no further. */
+export const RECORD_DAYS = 62;
+/** The catalog's sections, as `fleet_catalog` takes them. */
+export const CATALOG_SECTIONS = ["agents", "modules", "apps", "connections"] as const;
+// `filed`: task references as legacy took them (an identifier, a number with or without its hash).
+export const REF_ID = /^[A-Za-z0-9_.#/-]{1,80}$/;
 
 // The coding tools' connection, served by the core itself (its sandbox), not a module.
 export const CODE = "code";
@@ -76,6 +85,11 @@ export const Actor = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("system") }),
 ]);
 export type Actor = z.infer<typeof Actor>;
+/** Whether an actor is the owner speaking by shape: a user, or a connector the connection attests as the owner. Who the user is
+ *  (and that the connection may attest) is `policy.isOwnerPrincipal`'s to check; `OWNER_AUTHOR_SQL` is this rule over a JSON column. */
+export const ownerSaid = (a: Actor): boolean => a.kind === "user" || (a.kind === "connector" && a.attestedOwner === true);
+/** `ownerSaid` over an `Actor` JSON column (`col` is the column's SQL name). */
+export const OWNER_AUTHOR_SQL = (col: string): string => `(${col}->>'kind' = 'user' or (${col}->>'kind' = 'connector' and ${col}->>'attestedOwner' = 'true'))`;
 
 export const Input = z.object({ sender: Actor, authority: Authority, body: z.unknown() });
 export type Input = z.infer<typeof Input>;
@@ -147,11 +161,8 @@ export const HostConfig = z.strictObject({
   revision: z.string().min(1),
   auto_update: z.enum(["on", "off"]).nullable(),
   timezone: z.string().nullable(),
-  exposure: z.enum(["public", "tailscale", "cloudflare", "local", "gateway"]).nullable(),
-  domain: z.string().optional(),
+  exposure: z.enum(["public", "tailscale", "local", "gateway"]).nullable(),
   app_front: z.string().optional(),
-  // Every hostname an enabled app, or My apps, is shared at: the Cloudflare tunnel routes each, whatever its zone.
-  app_hosts: z.array(z.string()).optional(),
   deadman_url: z.string().optional(),
   // Official modules' foreign runtimes on (the release's `foreign`), by module name.
   foreign_enabled: z.array(z.string()),
@@ -191,8 +202,6 @@ export const MarketplacePin = z.strictObject({
   sha: z.string().regex(/^[0-9a-f]{40}$/),
 });
 export type MarketplacePin = z.infer<typeof MarketplacePin>;
-
-export const validZone = ianaZone;
 
 /** A tool's name as a model calls it: `<connection>__<tool>`, 1-64 of a-z, A-Z, 0-9, _ and -. */
 export const TOOL_NAME = /^[a-zA-Z0-9_-]{1,64}$/;
@@ -377,7 +386,11 @@ export function every(name: string, ms: number, fn: () => Promise<unknown>): { s
       last = "";
     } catch (e) {
       const text = errText(e);
-      if (text !== last) console.error(`${name} failed:`, text);
+      if (text !== last) {
+        // `name` is usually `component: what` (the updater's jobs, the kernel's loops).
+        const at = name.indexOf(": ");
+        log("error", at < 0 ? "kernel" : name.slice(0, at), `${at < 0 ? name : name.slice(at + 2)} failed:`, text);
+      }
       last = text;
     } finally {
       busy = false;

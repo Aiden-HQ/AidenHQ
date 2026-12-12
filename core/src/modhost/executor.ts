@@ -1,7 +1,7 @@
 import { endsSigned, fieldAt, signedFieldsIn, writeDigest, type Connection } from "@aidenhq/core-sdk";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
-import { AgentId, AttemptId, type AttemptRef, Authority, errText, isMap, type Refusal, TaskId, type WorkspaceId } from "../kinds/index.ts";
+import { AgentId, AttemptId, type AttemptRef, Authority, errText, isMap, type Refusal, TaskId, type WorkspaceId, log } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
 import type { Executor } from "../writes/index.ts";
 import { appOf, LACKED, lacks, planNeed, type AppMints } from "./app-account.ts";
@@ -234,14 +234,14 @@ export function createExecutor(d: Deps): Executor {
   // logged and changes nothing about the delivery.
   async function delivered(r: Row, m: LoadedModule, result: unknown): Promise<void> {
     const out = await d.workers.invoke(m.name, "hook:delivered", { connection: r.connection, tool: r.tool, args: r.args, result, task: r.task_id }, timeoutOf(r.connection), callOpts(r, m));
-    if (!("ok" in out) && out.error !== "no_handler") console.error(`executor: ${r.connection}.${r.tool}'s hook:delivered failed: ${out.why}`);
+    if (!("ok" in out) && out.error !== "no_handler") log("error", "executor", `${r.connection}.${r.tool}'s hook:delivered failed: ${out.why}`);
   }
 
   async function answered(r: Row, answer: { status: number; headers: Record<string, string>; body: string; path: string }): Promise<void> {
     const m = d.registry.connection(r.connection)?.module;
     if (!m?.bundle) return;
     const out = await d.workers.invoke(m.name, "hook:answered", { connection: r.connection, tool: r.tool, ...answer }, timeoutOf(r.connection), callOpts(r, m));
-    if (!("ok" in out) && out.error !== "no_handler") console.error(`executor: ${r.connection}.${r.tool}'s hook:answered failed: ${out.why}`);
+    if (!("ok" in out) && out.error !== "no_handler") log("error", "executor", `${r.connection}.${r.tool}'s hook:answered failed: ${out.why}`);
   }
 
   async function worker(r: Row, m: LoadedModule, c: Connection): Promise<Outcome> {

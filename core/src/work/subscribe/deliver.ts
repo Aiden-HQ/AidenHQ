@@ -3,7 +3,7 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { read, type Logged } from "../../events/index.ts";
-import { Actor, AgentId, Authority, refuse, WorkspaceId, type Refusal } from "../../kinds/index.ts";
+import { Actor, AgentId, Authority, refuse, WorkspaceId, type Refusal, log } from "../../kinds/index.ts";
 import type { Store, Tx } from "../../store/index.ts";
 import type { ToolResult } from "../../writes/index.ts";
 import { serialLane, serialPass } from "../../proc/index.ts";
@@ -11,7 +11,7 @@ import { openIncidents, raiseIncident } from "../incidents.ts";
 import { matches, Selector, type SelectedEvent } from "../selector.ts";
 import { applyPending, authorityFor, enqueue, type W, type WorkDeps } from "../tasks.ts";
 import { applyEffects, CALL_RECEIPT, COMMENT_RECEIPT, effectAuthority, Effect, RECEIPT, refusedResult, STOP_RECEIPT, type ApplyCtx, type Delivered, type Tap, type Keyed, type KeyOf } from "./effects.ts";
-import { AGENT_COLS, AgentSub, behind, ROUTINE_DUE, ROUTINE_HELD, ROUTINE_TOOLS, routineTask, subscriptionDisposition, withinWindow } from "./routines.ts";
+import { AGENT_COLS, AgentSub, behind, routineInput, ROUTINE_DUE, ROUTINE_HELD, ROUTINE_TOOLS, routineTask, subscriptionDisposition, withinWindow } from "./routines.ts";
 
 // The ports runtime binds: module subscriber code in workers, a module's own write as its `calls.as` agent, the module's
 // `calls` list, and each source connection's designated read tools (absent: not a source connection).
@@ -85,7 +85,7 @@ const WORK_MS = 30_000;
 const POISON_TRIES = 3;
 /** The producer of the incidents the consumer raises about a module's delivery; one cause per module. */
 export const DELIVERY = "core:consumer";
-export const deliveryCause = (module: string) => `module:${module}`;
+const deliveryCause = (module: string) => `module:${module}`;
 
 /** A handler's failure that cannot succeed before `at` (epoch ms), as the module said it (the SDK's `RetryAt`): the subscription waits for it, and no try is counted. */
 export class HandlerRetry extends Error {
@@ -421,7 +421,7 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
       if (connection !== undefined && !(await gate.reads(connection))) continue;
       const copy = e.source.startsWith(RELEASE);
       const sender: Actor = copy ? (originals.get(e.position)?.actor ?? { kind: "system" }) : e.actor;
-      const body = { kind: "event", position: e.position.toString(), source: connection ?? e.source, event: e.kind, body: strip(e.body, connection !== undefined && deps.attests(connection)), ...(copy ? { released: true } : {}) };
+      const body = routineInput(s.due_at, { kind: "event", position: e.position.toString(), source: connection ?? e.source, event: e.kind, body: strip(e.body, connection !== undefined && deps.attests(connection)), ...(copy ? { released: true } : {}) });
       out.push({ position: e.position, agent: s.agent_id, input: { sender, authority: await authorityFor(w, sender), body }, ...(s.due_at ? { due: s.due_at } : {}), ...(s.tools ? { tools: s.tools } : {}) });
     }
     return { owed: out, refused: gate.refused, granted: gate.granted, settled: gate.settled };
@@ -547,7 +547,7 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
         if ((await openIncidents(w, DELIVERY)).some((i) => i.cause === deliveryCause(s.module))) return;
         await raiseIncident(w, DELIVERY, { cause: deliveryCause(s.module), episode: String(deps.now().getTime()), title: `${s.module}'s event delivery broke its contract`.slice(0, 200), body: body.slice(0, 4_000), facts: { module: s.module, handler: s.handler, reason: b.reason, position: events[0]?.position ?? "" } });
       })
-      .catch((err: unknown) => console.error(`consumer: raising ${s.module}'s delivery incident failed`, err));
+      .catch((err: unknown) => log("error", "consumer", `raising ${s.module}'s delivery incident failed`, err));
   };
   // Resolves true when the subscription moved its cursor over a full page, so more may be waiting for it.
   const modulePass = async (s: z.infer<typeof ModuleSub>): Promise<boolean> => {
@@ -652,7 +652,7 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
       // The delivery's cost per handler, its calls filed included, to find the ones doing slow work on the event path.
       const took = Math.round(performance.now() - started);
       timed(s.module, { handler: s.handler, kind, ms: took, events: events.length, outcome, at: deps.now() });
-      if (took >= SLOW_HANDLER_MS) console.warn(`consumer: ${kind === "work" ? "work pass" : "handler"} ${s.module}.${s.handler} took ${took} ms for ${events.length} events (${Math.round(took / events.length)} ms/event)`);
+      if (took >= SLOW_HANDLER_MS) log("warn", "consumer", `${kind === "work" ? "work pass" : "handler"} ${s.module}.${s.handler} took ${took} ms for ${events.length} events (${Math.round(took / events.length)} ms/event)`);
     }
     // A call's own failure to be filed is not the handler's: it is thrown, and the batch runs again with no try counted.
     async function answer(): Promise<Handled> {
@@ -723,11 +723,11 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
     const agents = await store.pool.query("select s.workspace_id, s.id from core.subscriptions s where (s.task_id is not null or s.routine is not null) and s.owner_kind = 'agent' and s.state = 'active'");
     // One subscription's failure is logged and the rest go on.
     const each = async <T extends { id: string }>(list: T[], fn: (s: T) => Promise<void>) => {
-      for (const s of list) await fn(s).catch((err: unknown) => console.error(`consumer: subscription ${s.id} failed`, err));
+      for (const s of list) await fn(s).catch((err: unknown) => log("error", "consumer", `subscription ${s.id} failed`, err));
     };
     await each(agents.rows.map((r) => z.object({ workspace_id: WorkspaceId, id: z.string() }).parse(r)), agentPass);
     const t2 = performance.now();
-    if (t2 - t0 >= SLOW_PASS_MS) console.warn(`consumer: pass took ${Math.round(t2 - t0)} ms (route ${Math.round(t1 - t0)}, agents ${Math.round(t2 - t1)})`);
+    if (t2 - t0 >= SLOW_PASS_MS) log("warn", "consumer", `pass took ${Math.round(t2 - t0)} ms (route ${Math.round(t1 - t0)}, agents ${Math.round(t2 - t1)})`);
     // Each module's lanes run on their own: the pass kicks them and never waits for a handler.
     await kickLanes();
   };
@@ -746,7 +746,7 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
       let more = false;
       for (const s of rows.map((r) => ModuleSub.parse(r))) {
         // A subscription still behind after a full page goes again at once, rather than one page per kick.
-        if (await modulePass(s).catch((err: unknown) => (console.error(`consumer: subscription ${s.id} failed`, err), false))) more = true;
+        if (await modulePass(s).catch((err: unknown) => (log("error", "consumer", `subscription ${s.id} failed`, err), false))) more = true;
       }
       return more;
     });

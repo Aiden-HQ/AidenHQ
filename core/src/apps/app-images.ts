@@ -5,6 +5,7 @@ import { type ComposePart, type ComposeRun, parseCompose } from "./app-compose.t
 import type { WorkspaceId } from "../kinds/index.ts";
 import { HostRefused } from "../modhost/index.ts";
 import type { GitCache } from "../sandbox/index.ts";
+import { errText, log } from "../kinds/index.ts";
 
 // Where an app's image comes from (legacy apps-mcp's checkout and `compose up --build`): the app's folder at one commit of
 // its repository, built by the launcher on the host daemon's BuildKit (core/launcher/appbuild.ts). A deploy takes its
@@ -140,7 +141,7 @@ export function appImages(d: { ws: WorkspaceId; git: GitCache; builds: LauncherB
     // A file at the commit, undefined when there is none; a link, a folder or one too big is refused.
     const read = async (p: string) => {
       const b = await d.git.blob(app.repo, full, p, COMPOSE_MAX).catch((e: unknown) => {
-        throw new HostRefused(`app ${app.name}'s ${p} at ${full.slice(0, 12)}: ${e instanceof Error ? e.message : String(e)}`);
+        throw new HostRefused(`app ${app.name}'s ${p} at ${full.slice(0, 12)}: ${errText(e)}`);
       });
       return b === "absent" ? undefined : b.toString("utf8");
     };
@@ -164,7 +165,7 @@ export function appImages(d: { ws: WorkspaceId; git: GitCache; builds: LauncherB
   const uploads = new Map<string, Promise<z.infer<typeof AppBuildView>>>();
   async function upload(app: AppSource & { repo: string }, plan: { id: string; context: string; opts: AppBuildOptions }, full: string) {
     const ctx = await d.git.appContext(app.repo, full, plan.context, CONTEXT_MAX).catch((e: unknown) => {
-      throw new HostRefused(e instanceof Error ? e.message : String(e));
+      throw new HostRefused(errText(e));
     });
     if (!ctx) throw new HostRefused(`${app.repo} has no folder ${plan.context} at ${full.slice(0, 12)}`);
     try {
@@ -192,7 +193,7 @@ export function appImages(d: { ws: WorkspaceId; git: GitCache; builds: LauncherB
       const app = sourceOf(raw);
       const folder = app.path === "." ? ":(top)" : `:(top,literal)${app.path}`;
       const subject = ((await d.git.message(app.repo, sha).catch(() => undefined)) ?? "").split("\n")[0] ?? "";
-      const got = await d.git.diffOf(app.repo, sha, from ?? null, [folder], CHANGE_MAX).catch((e: unknown) => (console.error(`apps: reading ${app.name}'s change at ${sha.slice(0, 12)} failed`, e), undefined));
+      const got = await d.git.diffOf(app.repo, sha, from ?? null, [folder], CHANGE_MAX).catch((e: unknown) => (log("error", "apps", `reading ${app.name}'s change at ${sha.slice(0, 12)} failed`, e), undefined));
       return { diff: got?.diff ?? "", truncated: got === undefined || got.cut, subject };
     },
     async image(raw, sha, o = {}) {
@@ -224,7 +225,7 @@ export function appImages(d: { ws: WorkspaceId; git: GitCache; builds: LauncherB
             sent = true;
             const started = await Promise.race([up, Bun.sleep(Math.max(deadline - now(), 0)).then(() => undefined)]);
             if (started === undefined) {
-              up.catch((e: unknown) => console.error(`apps: sending ${app.name}'s build context at ${full.slice(0, 12)} failed`, e));
+              up.catch((e: unknown) => log("error", "apps", `sending ${app.name}'s build context at ${full.slice(0, 12)} failed`, e));
               return undefined;
             }
             if (started.state === "ready") return started.image;
@@ -243,7 +244,7 @@ export function appImages(d: { ws: WorkspaceId; git: GitCache; builds: LauncherB
         Promise.all(plan.builds.map(async (b) => [b.id, await built(b)] as const)),
         Promise.race([pending, Bun.sleep(Math.max(deadline - now(), 0)).then(() => undefined)]),
       ]);
-      if (pinned === undefined) pending.catch((e: unknown) => console.error(`apps: pulling ${app.name}'s images failed`, e));
+      if (pinned === undefined) pending.catch((e: unknown) => log("error", "apps", `pulling ${app.name}'s images failed`, e));
       const byBuild = new Map(images);
       const byRef = new Map(pinned ?? []);
       if (pinned === undefined || images.some(([, i]) => i === undefined)) return { building: true, sha: full };

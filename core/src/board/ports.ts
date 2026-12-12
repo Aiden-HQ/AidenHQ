@@ -29,13 +29,13 @@ export type SourcesPort = {
 };
 
 /** A module page's own setting keys (its `board.pages` `settings`), which a page-limited save may touch. */
-export type PageKeysPort = { keysOf(ws: WorkspaceId, page: string): string[] | undefined };
+type PageKeysPort = { keysOf(ws: WorkspaceId, page: string): string[] | undefined };
 
 /** 3a's routines: enqueue one run of each enabled `after_setup` routine (effect key `after_setup:<module>.<routine>`), in the caller's transaction. */
-export type AfterSetupPort = { runAfterSetup(tx: Tx, ws: WorkspaceId, by: Actor): Promise<void> };
+type AfterSetupPort = { runAfterSetup(tx: Tx, ws: WorkspaceId, by: Actor): Promise<void> };
 
 /** The module host's loaded modules (the same `registry` as the Library's port): teammates, routines' modules and READMEs. */
-export type RegistryPort = { registry(ws: WorkspaceId): Registry | undefined; /** The shipped modules' manifest facts, loaded or not: an off module's teammate is previewed from them. */ catalogue(): Facts[] };
+type RegistryPort = { registry(ws: WorkspaceId): Registry | undefined; /** The shipped modules' manifest facts, loaded or not: an off module's teammate is previewed from them. */ catalogue(): Facts[] };
 
 /** The models' catalog (`Models.catalog`): the active provider's models with their prices, `cold` until loaded. */
 export type ModelsPort = { catalog(): { provider: string; models: CatalogModel[] } | "cold" };

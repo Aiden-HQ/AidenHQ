@@ -45,7 +45,7 @@ const VerifyArgs = z.strictObject({
 });
 
 /** The caller's recipe `name`, its folder (inside the module) and its hash. */
-export function recipeOf(m: LoadedModule, name: string): { decl: CheckRecipe; dir: string; hash: string } {
+function recipeOf(m: LoadedModule, name: string): { decl: CheckRecipe; dir: string; hash: string } {
   const decl = m.manifest.checks?.[name];
   if (!decl) throw new HostRefused(`module ${m.name} declares no check ${name}`);
   const root = realpathSync(m.dir);

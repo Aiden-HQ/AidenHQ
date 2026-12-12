@@ -8,7 +8,7 @@ import { exec, renderCaddy, type Exposure } from "../../src/updater/index.ts";
 // The board's proxy config as the updater generates it, on the release's own pinned Caddy, for every exposure mode of a minimal
 // install (no optional modules, no module door, no trusted web service): Caddy accepts each file, and in every mode the loopback
 // site the updater probes (127.0.0.1:3121) reaches the kernel and 3130 the apps gate, so the pre-open held check sees the candidate
-// through the real proxy. The external hops (certificates, tailnet, tunnel) are each install's own and are checked after open.
+// through the real proxy. The external hops (certificates, tailnet) are each install's own and are checked after open.
 // CI: job core-image (real Docker).
 const pins = z.object({ images: z.record(z.string(), z.string()) }).parse(await Bun.file(new URL("../../release-pins.json", import.meta.url)).json());
 const CADDY = pins.images.caddy ?? "";
@@ -18,7 +18,6 @@ const MODES: Record<string, Exposure> = {
   lan: { mode: "local", lan: true, ip: "192.168.1.20" },
   public: { mode: "public", ip: "203.0.113.7" },
   tailscale: { mode: "tailscale", name: "host.tailnet.ts.net", ip: "100.64.0.7" },
-  cloudflare: { mode: "cloudflare", domain: "example.test" },
 };
 const dir = mkdtempSync(join(tmpdir(), "ahq-exposure-"));
 const id = crypto.randomUUID().slice(0, 8);

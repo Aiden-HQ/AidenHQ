@@ -114,13 +114,13 @@ test("a canary signs in for its own task, submits through the page, proves the s
   const seen: { token?: string; code?: string; state?: string } = {};
   w.fake.browser(honestBrowser(w, seen));
   const logs: string[] = [];
-  const log = console.log;
-  console.log = (...a: unknown[]) => void logs.push(a.map(String).join(" "));
+  const info = console.info;
+  console.info = (...a: unknown[]) => void logs.push(a.map(String).join(" "));
   let r;
   try {
     r = await w.canary(await w.held("scout"), { name: "site", action: "send-feedback", text: "The roadmap is out of date", path: "/?intake=feedback" });
   } finally {
-    console.log = log;
+    console.info = info;
   }
   if (!("ok" in r)) throw new Error(JSON.stringify(r));
   const run = w.fake.runs[0];

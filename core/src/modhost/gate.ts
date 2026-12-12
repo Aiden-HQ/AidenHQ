@@ -4,10 +4,11 @@ import { z } from "zod";
 import { readJson, type Http } from "../http/index.ts";
 import type { Session } from "../identity/index.ts";
 import { errText, type Refusal, refuse, serviceName, type WorkspaceId } from "../kinds/index.ts";
-import type { Store } from "../store/index.ts";
-import { accessView, knownRoles, lockRole, setDefault, setRole, type AccessView } from "./app-roles.ts";
+import { lockAppRole, type Store } from "../store/index.ts";
+import { accessView, knownRoles, setDefault, setRole, type AccessView } from "./app-roles.ts";
 import type { Vault } from "./moddb.ts";
 import { mountTestSessions, testUserOf } from "./test-sessions.ts";
+import { isOwner } from "../identity/index.ts";
 
 // The kernel's half of the apps gate (phase 3b Task 9; the gate itself is core/modules/apps-platform/gate). The gate holds no
 // state of its own: it reads the route table here, asks here who a visitor is and their role on an app, redeems the Board's
@@ -343,7 +344,7 @@ async function accessChangeFor(d: GateDeps, q: AccessWho, app: string, c: { emai
   if ("status" in pre) return pre;
   const subject = "default" in c ? "(default)" : c.email.trim().toLowerCase();
   return d.store.tx(async (tx) => {
-    for (const s of [...new Set([pre.email, subject])].sort()) await lockRole(tx, d.ws, app, s);
+    for (const s of [...new Set([pre.email, subject])].sort()) await lockAppRole(tx, d.ws, app, s);
     const a = await adminOf(d, q, app, t, tx);
     if ("status" in a) return a;
     const known = await knownRoles(tx, d.ws, app);
@@ -519,8 +520,7 @@ export function createGate(d: GateDeps) {
         const s = q ? appSessions.get(sha256(q.token)) : undefined;
         if (!q || !s || s.app !== q.app || s.until <= now()) return json(401, { why: "this app session has ended" });
         // Good only while its owner is: a disabled or demoted account ends every app session it holds.
-        const live = await d.store.pool.query("select 1 from core.users where workspace_id = $1 and id = $2 and role = 'owner' and disabled_at is null", [d.ws, s.user]);
-        if (!live.rowCount) {
+        if (!(await isOwner(d.store.pool, d.ws, s.user))) {
           appSessions.delete(sha256(q.token));
           return json(401, { why: "this app session has ended" });
         }

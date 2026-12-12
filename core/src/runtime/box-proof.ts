@@ -1,15 +1,15 @@
 import { z } from "zod";
-import { AgentId, TaskId, type WorkspaceId } from "../kinds/index.ts";
+import { AgentId, TaskId, type WorkspaceId, errText, OPEN_TASK } from "../kinds/index.ts";
 import { AgentModels, ModelError, PROVIDER_IDS, ProviderIdSchema, ROLES, type Models, type ProviderId } from "../models/index.ts";
 import type { ReviewTarget } from "../sandbox/index.ts";
-import type { Store, Tx } from "../store/index.ts";
+import { lockProof, type Store, type Tx } from "../store/index.ts";
 import { CANARY, createTask, openIncidents, PROOF_FILER, ProofEvidence, proofCause, rekeyIncident, type IncidentPort, type ProofSpec, type ProofVerdict, type W } from "../work/index.ts";
 
 // The release proof (docs/design: one real agent run per configured route): a task for the kernel's own proof agent whose one turn
 // must call core__task_get on itself through the box's MCP, the way every agent's run does. Its verdict (loop/proof.ts) is the
 // canary's incident for that route (`box:<harness>:<provider>:<model>`), and what graduation reads.
 
-export const PROOF_AGENT = "core-box-proof";
+const PROOF_AGENT = "core-box-proof";
 const FILER = PROOF_FILER;
 const Evidence = ProofEvidence;
 
@@ -88,7 +88,7 @@ export async function boxInventory(d: InventoryDeps): Promise<Inventory> {
     for (const r of routines.rows) declared(z.string().parse(r.model));
     const pinned = await tx.query(
       `select distinct executor->>'model' as model, executor->>'effort' as effort from core.tasks
-       where workspace_id = $1 and status not in ('done', 'cancelled') and executor ? 'model' and not executor ? 'proof' and coalesce(executor->>'provider', $2) = $2`,
+       where workspace_id = $1 and ${OPEN_TASK()} and executor ? 'model' and not executor ? 'proof' and coalesce(executor->>'provider', $2) = $2`,
       [d.ws, provider],
     );
     for (const r of pinned.rows) {
@@ -101,7 +101,7 @@ export async function boxInventory(d: InventoryDeps): Promise<Inventory> {
 }
 
 type Occasion = { kind: "reopen" } | { kind: "ask" } | { kind: "hour"; episode: string; hour: string };
-export type ProofRef = { cause: string; task: TaskId; number: number; verdict?: ProofVerdict["verdict"] | undefined; detail?: string | undefined };
+type ProofRef = { cause: string; task: TaskId; number: number; verdict?: ProofVerdict["verdict"] | undefined; detail?: string | undefined };
 
 const markerOf = (release: string, cause: string, occasion: string) => `box-proof:${release}|${cause}|${occasion}`;
 
@@ -113,7 +113,7 @@ const markerOf = (release: string, cause: string, occasion: string) => `box-proo
 export async function fileProof(w: W, o: { release: string; route: BoxRoute; occasion: Occasion }): Promise<ProofRef> {
   const cause = proofCause(o.route);
   const prefix = markerOf(o.release, cause, "");
-  await w.tx.query("select pg_advisory_xact_lock(hashtextextended($1, 0))", [`${w.ws}:${prefix}`]);
+  await lockProof(w.tx, w.ws, prefix);
   const { rows } = await w.tx.query(
     `select m.marker, m.evidence, t.id, t.number, t.status from core.task_markers m join core.tasks t on t.workspace_id = m.workspace_id and t.id = m.task_id
      where m.workspace_id = $1 and m.filer = $2 and starts_with(m.marker, $3) order by t.created_at desc`,
@@ -197,7 +197,7 @@ export async function carryForward(run: IncidentPort, ws: WorkspaceId, inv: Inve
   });
 }
 
-export type BoxProofDeps = InventoryDeps & { release: string; run: IncidentPort; review?(): Promise<ReviewTarget[]>; log(msg: string, fields?: Record<string, unknown>): void };
+type BoxProofDeps = InventoryDeps & { release: string; run: IncidentPort; review?(): Promise<ReviewTarget[]>; log(msg: string, fields?: Record<string, unknown>): void };
 
 /** Files (or joins) one proof per route the install's agents take now. */
 export async function proveRelease(d: BoxProofDeps, occasion: Exclude<Occasion, { kind: "hour" }>): Promise<{ inventory: Inventory; proofs: ProofRef[] }> {
@@ -216,7 +216,7 @@ const RECHECK_MS = 60 * 60_000;
  * open box incident gets a fresh proof of its route.
  */
 export function startBoxProof(d: BoxProofDeps & { everyMs?: number; now?(): Date }): { ready: Promise<void>; stop(): void } {
-  const fail = (what: string) => (e: unknown) => d.log(`release proof: ${what} failed`, { err: String(e instanceof Error ? e.message : e).slice(0, 300) });
+  const fail = (what: string) => (e: unknown) => d.log(`release proof: ${what} failed`, { err: errText(e).slice(0, 300) });
   const ready = (async () => {
     const inventory = await boxInventory(d);
     const review = d.review ? await d.review().then((r) => r, () => undefined) : [];

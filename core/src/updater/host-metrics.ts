@@ -39,7 +39,7 @@ function unitRows(out: string): { unit: string; active: string }[] {
 }
 
 /** `units.prom`: the systemd units the updater installs (`UNITS`), active and failed. */
-export function renderUnits(listed: string): string {
+function renderUnits(listed: string): string {
   const lines = [
     "# HELP aidenhq_unit_active 1 when the AidenHQ systemd unit is active.",
     "# TYPE aidenhq_unit_active gauge",
@@ -89,7 +89,7 @@ const TAIL_CHARS = 600;
 
 /** The last exit read for a container, kept across rounds: Docker resets ExitCode and OOMKilled on start, so a running container
  *  reports the facts captured while it was stopped or restarting, and no facts when that exit was never seen. */
-export type ContainerExit = { finished: string; exitCode: string; signal: string; oomKilled: string; tail: string | null };
+type ContainerExit = { finished: string; exitCode: string; signal: string; oomKilled: string; tail: string | null };
 export type ContainerExits = Map<string, ContainerExit>;
 
 /** A Docker `--timestamps` stamp in nanoseconds: RFC3339Nano trims the fraction's trailing zeros, so the text is not a
@@ -211,7 +211,7 @@ export async function renderContainers(inspected: unknown, run: Run, exits: Cont
  *  reads as 0, never as a stale 1. */
 const renderDocker = (ok: boolean) => ["# HELP aidenhq_docker_collect_ok 1 when the Docker daemon answered the round's container listing.", "# TYPE aidenhq_docker_collect_ok gauge", `aidenhq_docker_collect_ok ${ok ? 1 : 0}`].join("\n") + "\n";
 
-export type HostMetricsDeps = {
+type HostMetricsDeps = {
   run: Run;
   /** The folder the textfile volume is at on the host, or null when there is none (the module is off). */
   dir(): Promise<string | null>;

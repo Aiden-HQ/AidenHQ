@@ -12,11 +12,11 @@ import { mountAppRequests } from "./app-requests.ts";
 import { bindAppDataHostFns, type ExportAuthority, type WorkspaceFiles } from "./apps-data.ts";
 import { bindAppHostFns, retireApps, type AppsHost } from "./apps.ts";
 
-export { confinement, Decl as AppDecl, readHeldApps, retireApps, runOf, type AppImages, type AppsHost } from "./apps.ts";
+export { confinement, Decl as AppDecl, retireApps, runOf, type AppImages } from "./apps.ts";
 export { appImages, BuildFailed, launcherBuilds, type AppImage, type AppSource } from "./app-images.ts";
 export { CANARY_DISCOVERY, CANARY_SCRIPT } from "./canary.ts";
 export { authorize, checkRead, parseRoute, plainPath, type ApiDecl } from "./app-api.ts";
-export type { AppsData, ExportAuthority, WorkspaceFiles } from "./apps-data.ts";
+
 export { identityProbes, judgeIdentity } from "./app-identity.ts";
 
 /** What the kernel hands the apps platform: its deploy port and the parts of the install the platform reads. */

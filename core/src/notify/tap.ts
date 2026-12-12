@@ -53,7 +53,7 @@ export async function tapDecision(tx: Tx, ws: WorkspaceId, d: TapDeps, t: Tap): 
 }
 
 /** `all`: every decision whose notification this channel delivered, and that showed its whole request, delivered no later than `before` (epoch milliseconds: when the button's notification was composed), and the decision (`decision`) that notification is about. */
-export type ChannelTap = { answer: "approve" | "reject"; decision?: string | undefined; digest?: string | undefined; shown?: string | undefined; all?: boolean | undefined; before?: number | undefined; quoted?: { at: string; id: string } | undefined };
+type ChannelTap = { answer: "approve" | "reject"; decision?: string | undefined; digest?: string | undefined; shown?: string | undefined; all?: boolean | undefined; before?: number | undefined; quoted?: { at: string; id: string } | undefined };
 
 const sentence = (text: unknown) => String(text ?? "").split("\n")[0]?.replace(/\s+/g, " ").trim().slice(0, 200) || "the request";
 

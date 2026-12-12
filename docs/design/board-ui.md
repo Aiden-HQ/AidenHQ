@@ -39,10 +39,11 @@ Also `#/help`, `#/sign-in` and `#/consent` (no door).
 
 ## Talking to the kernel
 
-- **One typed client:** `core/web/src/kernel.ts` (the fetch wrapper, `SignInRequired`, `HttpStatusError`) and one
-  `kernel-<area>.ts` per area (`-agents`, `-chat`, `-connections`, `-home`, `-modules`, `-settings`, `-tasks`, …). The web
-  imports the contract as types only (`core/src/board/contract.ts`; dependency-cruiser `web-contract-only`), so a shape
-  lives once, in the contract. A component calls a client function, never `fetch`.
+- **One typed client:** `core/web/src/kernel.ts` (`api(key, { params, input })`, `SignInRequired`, `HttpStatusError`) and
+  one `kernel-<area>.ts` per area (`-agents`, `-chat`, `-connections`, `-home`, `-modules`, `-settings`, `-tasks`, …). A call
+  names its route by the contract's key (`api("POST /api/tasks/:id/plan", …)`), and its input and answer take the route's
+  types. The web imports the contract as types only (`core/src/board/contract.ts`; dependency-cruiser `web-contract-only`),
+  so a shape lives once, in the contract. A component calls a client function, never `fetch`.
 - **Cache:** `queries.ts` names the reads (`QUERIES` and factories such as `taskQuery(id)` or `settingsQuery(scope)`), each
   with the live events that change it (`on`); `cache.ts` holds them and `useQuery(query)` reads one. A view shows its last
   answer while it refetches.

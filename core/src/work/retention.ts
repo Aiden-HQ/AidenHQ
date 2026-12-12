@@ -1,12 +1,10 @@
 import { engineUpkeep } from "../engine/index.ts";
 import { LOG_DAYS, prune, pruneKeys } from "../events/index.ts";
-import type { WorkspaceId } from "../kinds/index.ts";
+import { RECORD_DAYS, type WorkspaceId } from "../kinds/index.ts";
 import { workspaces, type Store } from "../store/index.ts";
 import type { W, WorkDeps } from "./tasks.ts";
 
 const DAY = 86_400_000;
-/** How long spend rows (and the other run records) are kept: the Board's cost windows reach no further. */
-export const RECORD_DAYS = 62;
 /** A finished work item's model outputs (transcripts) are kept this long: the run-history rule, shorter than the record's own window. */
 const OUTPUT_DAYS = 30;
 const OUTPUT_BATCH = 5000;

@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
-import { AgentId, TaskId, UserId, type WorkspaceId } from "../kinds/index.ts";
+import { AgentId, TaskId, UserId, type WorkspaceId, errText } from "../kinds/index.ts";
 import { importMemory } from "../memory/index.ts";
 import type { Tx } from "../store/index.ts";
 import { BUCKETS } from "../work/index.ts";
@@ -141,7 +141,7 @@ export async function importBoard(ctx: StepCtx): Promise<Counts> {
       const steward = existsSync(join(ctx.src.root, STEWARD)) ? StewardSnoozes.parse(JSON.parse(readFileSync(join(ctx.src.root, STEWARD), "utf8"))).followup_snoozes : undefined;
       briefSnoozes = Object.entries(z.record(z.string(), z.string()).parse(JSON.parse(steward ?? "{}")));
     } catch (e) {
-      unreadable = String(e instanceof Error ? e.message : e).slice(0, 300);
+      unreadable = errText(e).slice(0, 300);
     }
     await ctx.owner.tx(async (tx) => {
       const owner = UserId.optional().parse((await tx.query("select id from core.users where workspace_id = $1 and role = 'owner'", [ctx.ws])).rows[0]?.id);

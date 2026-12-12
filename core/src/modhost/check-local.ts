@@ -2,6 +2,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseManifest, withLegacyLocalHeader, type Manifest } from "@aidenhq/core-sdk";
 import { readSkillTools } from "./declarations.ts";
+import { errText } from "../kinds/index.ts";
 
 // Checks an instance's local modules (`<instance>/modules/<name>/manifest.yaml`) against the product's official ones
 // (`core/modules/`), as product CI checks the synthetic look-alikes in core/test/fixtures/modules/local: each manifest
@@ -26,7 +27,7 @@ function load(dir: string, tier: "official" | "local", problems: string[]): Load
     try {
       raw = Bun.YAML.parse(readFileSync(file, "utf8"));
     } catch (e) {
-      problems.push(`${name}: manifest.yaml is not YAML (${e instanceof Error ? e.message : String(e)})`);
+      problems.push(`${name}: manifest.yaml is not YAML (${errText(e)})`);
       continue;
     }
     const parsed = parseManifest(tier === "local" ? withLegacyLocalHeader(raw) : raw, tier);

@@ -11,7 +11,7 @@ import { CoreManifest, isDev, runningOf, settled } from "./decide.ts";
 import { devOnto, forward, skippedStop } from "./dev-build.ts";
 import { applyConfig, configStore } from "./config.ts";
 import { trustedOf } from "./trusted-web.ts";
-import { ancestorSshSession, applyExposure, applyRoutes, chooseDefault, exposureStore, frontAnswers, joinWithVaultKey, sshTunnel, switchExposure, syncFirewall, tailscaleUp, type ExposureOps, type HostFacts } from "./exposure.ts";
+import { ancestorSshSession, applyExposure, chooseDefault, exposureStore, frontAnswers, joinWithVaultKey, sshTunnel, switchExposure, syncFirewall, tailscaleUp, type ExposureOps, type HostFacts } from "./exposure.ts";
 import { publicIPv4Problem } from "./caddy.ts";
 import type { Secrets } from "./grafana-token.ts";
 import { composeServices, createHealth, publicPing } from "./health.ts";
@@ -159,7 +159,6 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     door: () => staged?.door ?? cfg.read().module_door,
     enabled: () => staged?.enabled ?? cfg.read().foreign_enabled,
     published: () => host.published(),
-    vault: (name) => secrets.get(name),
   };
 
   async function facts(): Promise<HostFacts> {
@@ -171,10 +170,10 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
   }
   /** The Exposure for a mode on this host, with the addresses a migrated install kept there (kept-addresses.ts). A front door's
    * ports are not silently freed here: a settings push refuses one that would move the board's kept origin (config.ts). */
-  async function resolve(mode: string, domain: string | undefined): Promise<Exposure> {
-    return withKept(await resolveFresh(mode, domain), kept.read());
+  async function resolve(mode: string): Promise<Exposure> {
+    return withKept(await resolveFresh(mode), kept.read());
   }
-  async function resolveFresh(mode: string, domain: string | undefined): Promise<Exposure> {
+  async function resolveFresh(mode: string): Promise<Exposure> {
     const f = await facts();
     switch (mode) {
       case "local":
@@ -189,9 +188,6 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
         if (!tailnet) throw new Error("this host is not on a tailnet: run `tailscale up` first, or put a tailnet auth key in the vault as tailscale_authkey");
         return { mode: "tailscale", name: tailnet.name, ip: tailnet.ip };
       }
-      case "cloudflare":
-        if (!domain) throw new Error("cloudflare needs a domain");
-        return { mode: "cloudflare", domain };
       default:
         throw new Error(`${mode} is not an exposure this host can serve`);
     }
@@ -271,7 +267,6 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
       ops,
       verify: verifyExposure,
       resolve,
-      routes: (e) => applyRoutes(ops, e),
       foreign: async (enabled, env, services, door) => {
         const was = staged?.door ?? cfg.read().module_door;
         const wasEnabled = staged?.enabled ?? cfg.read().foreign_enabled;
@@ -595,7 +590,7 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
       const { seedFiles } = await import("./seed.ts");
       seedFiles(paths, f.openrouterKey, { firstRun: o.firstRun });
     },
-    exposure: { read: () => expo.read(), facts: async () => (await joinTailnet(f), facts()), resolve: async (mode, domain) => (await joinTailnet(f), resolve(mode, domain)), switch: (prev, next) => switchExposure(ops, verifyExposure, expo, prev, next), verify: async (e) => (e.mode === "tailscale" && (await joinTailnet(f)), verifyExposure(e)) },
+    exposure: { read: () => expo.read(), facts: async () => (await joinTailnet(f), facts()), resolve: async (mode) => (await joinTailnet(f), resolve(mode)), switch: (prev, next) => switchExposure(ops, verifyExposure, expo, prev, next), verify: async (e) => (e.mode === "tailscale" && (await joinTailnet(f)), verifyExposure(e)) },
     kernel,
     down: async () => {
       const r = await exec([...compose, "down"]);

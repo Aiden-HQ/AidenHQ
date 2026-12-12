@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { LoggedRow, type Logged } from "../events/index.ts";
-import { WorkspaceId } from "../kinds/index.ts";
+import { WorkspaceId, OWNER_AUTHOR_SQL, OPEN_TASK } from "../kinds/index.ts";
 import { cut, LIMIT, type List, type Tx } from "../store/index.ts";
 import { Selector } from "./selector.ts";
 import { moduleOwnsEvent, moduleReadable, moduleSelects, routesOf, RELEASE, type ModuleGate } from "./subscribe/deliver.ts";
@@ -453,7 +453,7 @@ export async function detectorLists(tx: Tx, ws: string, now: Date, o: { gate?: M
            and not exists (select 1 from core.decisions d where d.workspace_id = w.workspace_id and d.write_id = w.id)
          group by w.task_id, w.connection, w.tool having count(*) >= ${REJECT_LOOP.n}) r
        join core.tasks t on t.workspace_id = $1 and t.id = r.task_id
-       where t.status not in ('done', 'cancelled') and r.last < $3
+       where ${OPEN_TASK("t")} and r.last < $3
          and not exists (select 1 from core.writes p where p.workspace_id = $1 and p.task_id = r.task_id and p.connection = r.connection and p.tool = r.tool
                          and p.created_at > r.last and p.state in ('sending', 'delivered', 'failed', 'unknown'))
          and not exists (select 1 from core.comments c where c.workspace_id = $1 and c.task_id = r.task_id and c.at > r.last
@@ -479,7 +479,7 @@ export async function detectorLists(tx: Tx, ws: string, now: Date, o: { gate?: M
     await tx.query(
       `select a.key as agent, min(left(t.title, ${TITLE})) as title, array_agg(t.number order by t.number) as tasks from core.tasks t
        join core.agents a on a.workspace_id = t.workspace_id and a.id = t.assignee_agent_id
-       where t.workspace_id = $1 and t.status in ('open', 'waiting_owner') and t.schedule_id is null and t.chat_agent is null and t.merged_into is null
+       where t.workspace_id = $1 and ${OPEN_TASK("t")} and t.schedule_id is null and t.chat_agent is null and t.merged_into is null
          and length(trim(regexp_replace(lower(t.title), '[^a-z0-9]+', ' ', 'g'))) >= 12
        group by a.key, t.parent_id, trim(regexp_replace(lower(t.title), '[^a-z0-9]+', ' ', 'g')) having count(*) > 1
        order by min(t.number) limit ${LIMIT + 1}`,
@@ -491,7 +491,7 @@ export async function detectorLists(tx: Tx, ws: string, now: Date, o: { gate?: M
     await tx.query(
       `select t.number as task, b.number as blocker from core.task_blockers k
        join core.tasks t on t.workspace_id = k.workspace_id and t.id = k.task_id join core.tasks b on b.workspace_id = k.workspace_id and b.id = k.blocker_id
-       where k.workspace_id = $1 and t.status not in ('done', 'cancelled') and b.status not in ('done', 'cancelled')`,
+       where k.workspace_id = $1 and ${OPEN_TASK("t")} and ${OPEN_TASK("b")}`,
       [ws],
     )
   ).rows.map((r) => z.object({ task: z.coerce.number(), blocker: z.coerce.number() }).parse(r));
@@ -502,7 +502,7 @@ export async function detectorLists(tx: Tx, ws: string, now: Date, o: { gate?: M
     await tx.query(
       `select t.number as task, a.key as agent, o.at as since from core.tasks t join core.agents a on a.workspace_id = t.workspace_id and a.id = t.chat_agent
        join lateral (select c.at from core.comments c where c.workspace_id = t.workspace_id and c.task_id = t.id
-                       and (c.author->>'kind' = 'user' or (c.author->>'kind' = 'connector' and (c.author->>'attestedOwner')::boolean)) order by c.at desc limit 1) o on true
+                       and ${OWNER_AUTHOR_SQL("c.author")} order by c.at desc limit 1) o on true
        where t.workspace_id = $1 and t.chat_agent is not null and o.at < $2 and o.at > $3
          and not exists (select 1 from core.comments c where c.workspace_id = t.workspace_id and c.task_id = t.id and c.at > o.at and c.author->>'kind' = 'agent')
        order by o.at limit ${LIMIT + 1}`,

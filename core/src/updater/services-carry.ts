@@ -10,7 +10,7 @@ import { isModuleServices, moduleServicesOf, moduleVolume } from "./module-servi
 /** What the host tells of legacy, names only: whether a path under its data directory exists, and the vault's flat file names. */
 type ServiceFacts = { dataHas(rel: string): boolean; vaultNames: readonly string[] };
 
-export type ServicePlan = {
+type ServicePlan = {
   module: string;
   /** Each legacy folder and the compose volume (`aidenhq_<module>-<name>`) it is copied into, with the owner its files take. */
   volumes: { from: string; volume: string; owner: string }[];

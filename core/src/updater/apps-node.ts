@@ -42,7 +42,7 @@ export function legacyAppsNode(urlBase: string | undefined, serveJson: string | 
 export const APPS_NODE_UNIT = "aidenhq-apps-node.service";
 const SOCKET = "/run/aidenhq-apps-node/tailscaled.sock";
 
-export const appsNodeUnit = (dir: string) => `[Unit]
+const appsNodeUnit = (dir: string) => `[Unit]
 Description=AidenHQ: a migrated install's old tailnet apps node, redirecting each old app URL to the app's door
 After=network-online.target tailscaled.service
 Wants=network-online.target
@@ -63,7 +63,7 @@ WantedBy=multi-user.target
 /** The node's whole serve config: each old port over HTTPS on the node's own name, to its redirect site on the host's tailnet address
  * `ip`. It replaces the carried one (which still names legacy's app containers, previews included). Set raw, as legacy's container set
  * it: the CLI's per-port form refuses a non-loopback target before tailscale 1.92. */
-export function appsServeConfig(node: Pick<LegacyAppsNode, "name" | "ports">, ip: string): string {
+function appsServeConfig(node: Pick<LegacyAppsNode, "name" | "ports">, ip: string): string {
   const port = (p: AppPort) => String(p.port);
   return JSON.stringify({
     TCP: Object.fromEntries(node.ports.map((p) => [port(p), { HTTPS: true }])),

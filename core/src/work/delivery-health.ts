@@ -5,12 +5,13 @@ import { openIncidents, raiseIncident, resolveIncident } from "./incidents.ts";
 import { serialPass } from "../proc/index.ts";
 import { DELIVERY, type ModuleGate } from "./subscribe/deliver.ts";
 import type { WorkDeps } from "./tasks.ts";
+import { log } from "../kinds/index.ts";
 
 const QUIET_MS = 10 * 60_000;
 const MODULE = "module:";
 
 /** What the consumer measured of one module's delivery (in memory: since its start, or since the module's last incident closed). */
-export type DeliveryView = {
+type DeliveryView = {
   slowest(module: string): { handler: string; kind: string; ms: number; events: number; outcome: string } | undefined;
   breachAt(module: string): Date | undefined;
   settled(module: string): void;
@@ -38,7 +39,7 @@ export function startDeliveryHealth(store: Store, deps: WorkDeps, o: { ws: Works
       ].join("\n");
       await store
         .tx((tx) => raiseIncident({ ...deps, tx, ws: o.ws }, DELIVERY, { cause: `${MODULE}${module}`, episode: String(now.getTime()), title: `${module} is falling behind on its events`.slice(0, 200), body: body.slice(0, 4_000), facts: { module } }))
-        .catch((err: unknown) => console.error(`delivery health: raising ${module}'s incident failed`, err));
+        .catch((err: unknown) => log("error", "delivery health", `raising ${module}'s incident failed`, err));
     }
     for (const [module, inc] of open) {
       const t = trouble.get(module);
@@ -51,7 +52,7 @@ export function startDeliveryHealth(store: Store, deps: WorkDeps, o: { ws: Works
       const state = await store
         .tx((tx) => resolveIncident({ ...deps, tx, ws: o.ws }, DELIVERY, { cause: inc.cause, episode: inc.episode, evidence: `${module}'s subscriptions are caught up, nothing is set aside, and no delivery broke for ten minutes.` }))
         .catch((err: unknown) => {
-          console.error(`delivery health: resolving ${module}'s incident failed`, err);
+          log("error", "delivery health", `resolving ${module}'s incident failed`, err);
           return undefined;
         });
       if (state === "closed") o.delivery.settled(module);

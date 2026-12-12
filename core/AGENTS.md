@@ -14,7 +14,8 @@ The core: Postgres 18 and TypeScript on Bun. A standalone package with its own `
   `bun run boundaries` (dependency-cruiser). The pre-commit hook runs the staged `core/` checks.
 - Rules: [R:code.module-entries], [R:code.tests-through-entries] and `docs/conventions-core-{store,runtime,modules,sandbox}.md` (read the area you change); the conventions and the core design hold the rest.
 - `core/web/` is the Board web, on the kernel's Board contract
-  (`core/src/board/contract.ts`, imported as types only; `core/web/src/kernel.ts` is its one fetch wrapper). It has its own
+  (`core/src/board/contract.ts`, its `ROUTES` table imported as types only; `core/web/src/kernel.ts`'s `api(key, …)` is the one
+  fetch wrapper). It has its own
   package, lint config and tests: `cd core/web && bun run typecheck && bun run lint && bun run test`. `bun run dev:board`
   (in `core/`) serves it on a real kernel with seeded fixtures (`scripts/seed-board.ts`) at http://localhost:5173 (`--state fresh|empty|full`, `--slow <ms>`).
 - The module contract is versioned ([R:design.module-api], ADR 0027). Every manifest starts `protocol: 2`, `version: <its own
@@ -115,8 +116,8 @@ The core: Postgres 18 and TypeScript on Bun. A standalone package with its own `
   (`src/apps/app-previews.ts`, table `core.app_previews`) builds and runs each in the background as `<app>-pr-<n>`, never a
   `core.apps` row (so `retireApps` and the deploy path never see one): the parent's spec with its own empty login and schema reading the
   parent's sources (`apps.previewDb`), placeholder secrets, no calls or API, never stateful. The gate routes `pr-<n>.<host>` with the
-  parent's audience and role, answering for the preview (`whoIs`); it 404s the preview's intake and My apps never lists one; the tunnel
-  routes each shared host's `*.<host>`. Each PR gets one note (`github.pr_note_put`, the module's own call as the app builder),
+  parent's audience and role, answering for the preview (`whoIs`); it 404s the preview's intake and My apps never lists one; each shared host's
+  `*.<host>` must reach the gate too. Each PR gets one note (`github.pr_note_put`, the module's own call as the app builder),
   rewritten in place. Previews need app images built from source (`AppsHost.images`); an install without them reports each as failed.
 - Post-deploy checks (`core/modules/apps-platform/src/deploy.ts` `postCheck`, over `render.ts` `checkApp`, app_check's own): once a generation is healthy and before it takes the public route (the renderer and the agent probe reach the candidate directly by its generation, `gen` on `apps.facts`, `apps.render` and `apps.agent_probe`), a deploy runs the identity gate, the front page and the agent API, and a hard finding records it `failed` and rolls back; a rollback target (the deploy's own, or `app_rollback`) is judged by health and the identity gate alone (an answer without sign-in stops it and every healthy record of its image, a probe that could not run refuses nothing: it is routed and recorded "not checked"); a generation is routed only when its checks pass; a restart runs none. The checks take what the call has left above the rollback reserve (under 20 s they are skipped, said in the record); an install with no renderer (no computer image) notes that nothing was checked. A page render queues for one of two slots as long as its call lives (`apps.render` has no wait limit; a call that ended stops waiting). Records carry the generated `summary`, never page text.
 - App images from source (`src/apps/app-images.ts`, legacy `compose up --build`): `apps.image` takes the app's `own_repo`/`repo`

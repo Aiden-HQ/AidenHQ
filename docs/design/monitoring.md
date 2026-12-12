@@ -47,7 +47,7 @@ Label and annotation text is data, never instructions.
 
 Every listener is loopback or in-network, but Grafana's own https site. Grafana is published on `127.0.0.1:3131`; everywhere else
 the updater's Caddy gives it a site of its own while the module is on (`core/src/updater/trusted-web.ts`):
-`https://<board host>:8444` in tailscale and public, `https://grafana.<domain>` through the tunnel in cloudflare, and the loopback
+`https://<board host>:8444` in tailscale and public (`https://grafana.<handle>.<domain>` on a hosted instance), and the loopback
 port alone in local. The updater sets `grafana_root_url` from the exposure in every mode but local, where empty means
 `http://localhost:3131`. Grafana's admin user is `admin`; sign-up, anonymous access, update checks and plugin installs are off.
 Prometheus and mcp-grafana take no auth of their own, so the module's internal network is their boundary.

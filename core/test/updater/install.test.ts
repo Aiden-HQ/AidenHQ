@@ -26,7 +26,7 @@ function world(o: { exposure?: Exposure; routeFail?: string; running?: boolean; 
     exposure: {
       read: () => live,
       facts: async () => ({ tailnet: null, publicIPv4: "203.0.113.7" }),
-      resolve: async (mode, domain) => (mode === "public" ? { mode: "public", ip: "203.0.113.7" } : mode === "cloudflare" ? { mode: "cloudflare", domain: domain ?? "x.test" } : { mode: "local", lan: false }),
+      resolve: async (mode) => (mode === "public" ? { mode: "public", ip: "203.0.113.7" } : { mode: "local", lan: false }),
       switch: async (_prev, next) => (log.push(`switch ${next.mode}`), o.routeFail && next.mode !== "local" ? { ok: false, hop: o.routeFail, restored: true } : ((live = next), { ok: true, url: "x", notes: [] })),
       verify: async (e) => (o.verifyFail && e.mode !== "local" ? { ok: false, hop: o.verifyFail } : o.localFail && e.mode === "local" ? { ok: false, hop: "local: the kernel does not answer" } : e.mode === "public" ? { ok: true, url: "https://203.0.113.7", notes: [] } : { ok: true, url: e.mode === "local" && e.lan ? `http://${e.ip}:3121` : "http://localhost:3121", notes: [] }),
     },

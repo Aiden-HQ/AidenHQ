@@ -4,6 +4,7 @@ import { setBySql } from "../../store/index.ts";
 import { cap, head, stripHidden } from "../fence.ts";
 import { error, ok, type Handlers, LIST_MAX } from "../core-kit.ts";
 import { LIST_LIMIT_MAX } from "../../tool-rows/index.ts";
+import { CLOSED_TASK, OPEN_TASK } from "../../kinds/index.ts";
 
 // Reading tasks: the team, the task list, one task with its comments and runs, a run's logs and a search. Each read is the
 // call's journaled step, so a replay sees the same answer.
@@ -70,7 +71,7 @@ export const TASK_READS = {
         `select t.number, t.title, t.status, least(case when pe.due_at > $5 and pe.revision > pe.acked then pe.due_at end, k.due_at) as due_at from core.tasks t
          left join core.pending pe on pe.workspace_id = t.workspace_id and pe.task_id = t.id and pe.agent_id = t.assignee_agent_id
          left join lateral (select min(due_at) as due_at from core.wakes k where k.workspace_id = t.workspace_id and k.task_id = t.id and k.agent_id = $3 and k.agent_id = t.assignee_agent_id and k.due_at > $5) k on true
-         where t.workspace_id = $1 and (case when $7::timestamptz is null then t.status not in ('done', 'cancelled') else t.status = 'done' and exists (select 1 from events.log l where l.workspace_id = t.workspace_id and l.task_id = t.id and l.kind = 'task.done' and l.at >= $7) end)
+         where t.workspace_id = $1 and (case when $7::timestamptz is null then ${OPEN_TASK("t")} else t.status = 'done' and exists (select 1 from events.log l where l.workspace_id = t.workspace_id and l.task_id = t.id and l.kind = 'task.done' and l.at >= $7) end)
            and ($2::boolean is not true or t.assignee_agent_id = $3)
            and ($4::boolean is not true or (t.assignee_agent_id = $3 and ((pe.due_at > $5 and pe.revision > pe.acked) or k.due_at is not null)))
            and ($6::text is null or $6 = any(t.labels))
@@ -209,8 +210,8 @@ export const TASK_READS = {
       (
         await tx.query(
           `select t.number, t.title, t.status from core.task_markers m join core.tasks t on t.workspace_id = m.workspace_id and t.id = m.task_id
-           where m.workspace_id = $1 and m.marker = $2 and ($3::boolean or t.status not in ('done', 'cancelled'))
-           order by t.status in ('done', 'cancelled'), case when t.status in ('done', 'cancelled') then -t.number else t.number end limit ${LIST_MAX}`,
+           where m.workspace_id = $1 and m.marker = $2 and ($3::boolean or ${OPEN_TASK("t")})
+           order by ${CLOSED_TASK("t")}, case when ${CLOSED_TASK("t")} then -t.number else t.number end limit ${LIST_MAX}`,
           [ws, p.marker ?? "", p.closed === true],
         )
       ).rows.map((r) => `#${Number(r.number)} [${String(r.status)}] ${String(r.title)}`),

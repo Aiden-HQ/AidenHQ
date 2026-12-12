@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { signedPaths, toolsOf, type Connection } from "@aidenhq/core-sdk";
 import { z } from "zod";
-import { type AttemptRef, errText, GOAL_ARG, inputValidator, isMap, type Refusal, refuse, TOOL_RESULT_MAX, toolUnavailable, wantsGoalArg, type WorkspaceId } from "../kinds/index.ts";
+import { type AttemptRef, errText, GOAL_ARG, inputValidator, isMap, type Refusal, refuse, TOOL_RESULT_MAX, toolUnavailable, wantsGoalArg, type WorkspaceId, log } from "../kinds/index.ts";
 import { keyedSerial } from "../proc/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { ToolPorts, ToolResult } from "../writes/index.ts";
@@ -592,10 +592,10 @@ export function createToolHost(d: Deps): ToolHost {
       if (!stopped) await pass(true, { module }, true);
     });
   const refresh = (o: { live: boolean; module?: string; connection?: string } = { live: true }): Promise<void> => {
-    if (o.connection !== undefined) return stopped ? Promise.resolve() : pass(o.live, { connection: o.connection }).catch((err: unknown) => console.error("modhost: a tool refresh failed", err));
+    if (o.connection !== undefined) return stopped ? Promise.resolve() : pass(o.live, { connection: o.connection }).catch((err: unknown) => log("error", "modhost", "a tool refresh failed", err));
     return serial(PASSES, async () => {
       if (!stopped) await pass(o.live, o.module === undefined ? {} : { module: o.module });
-    }).catch((err: unknown) => console.error("modhost: a tool refresh failed", err));
+    }).catch((err: unknown) => log("error", "modhost", "a tool refresh failed", err));
   };
   async function pass(live: boolean, only: { module?: string; connection?: string } = {}, strict = false): Promise<void> {
     // The startup pass waits on worker hooks before prepared: bound it, so a broken module's hook cannot hold the kernel
@@ -613,7 +613,7 @@ export function createToolHost(d: Deps): ToolHost {
         const run = lane(name, () => refreshOne(name, r, { live, ...(deadline === undefined ? {} : { deadline }) })).catch((err: unknown) => {
           if (strict) throw err;
           // One vendor's failure never stops the others; the next pass tries again.
-          console.error(`modhost: refreshing ${name}'s tools failed`, err);
+          log("error", "modhost", `refreshing ${name}'s tools failed`, err);
         });
         if (live) await run;
         else started.push(run);

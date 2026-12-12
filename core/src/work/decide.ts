@@ -1,4 +1,5 @@
 import type { Actor, AgentId, Authority, Input, TaskId, UserId, WriteId } from "../kinds/index.ts";
+import { backoff } from "../../sdk/src/backoff.ts";
 
 // The task and pending-work rows of the transition table, as pure reducers. The shells in index.ts load a row under
 // lock, apply one of these and write the result back with the effects in the same transaction.
@@ -187,6 +188,7 @@ type PendingEffect =
 
 const spawnKey = (agent: AgentId, task: TaskId, seq: number) => `attempt:${agent}:${task}:${seq}`;
 
+// The scheduler's SQL reads the same rule: kinds/sql.ts ELIGIBLE_SQL, with the cap and the agent beside it.
 const eligible = (p: PendingState, now: Date) =>
   p.atCap !== true && p.agentOff !== true && p.targetGone !== true && p.liveRun === null && p.revision > p.acked && p.dueAt <= now && (p.failedRev === null || p.revision > p.failedRev);
 
@@ -211,7 +213,7 @@ function spawnIfDue(p: PendingState, now: Date, effects: PendingEffect[]): { sta
 }
 
 // Machinery's backoff between resumes: 1 min doubling to 1 h, counted by the row's failures since its last finished run.
-const backoffMs = (fails: number) => Math.min(60_000 * 2 ** Math.max(0, fails - 1), 3_600_000);
+const backoffMs = (fails: number) => backoff(Math.max(0, fails - 1), { firstMs: 60_000, maxMs: 3_600_000 });
 
 export function pendingStep(p: PendingState, e: PendingEvent): { state: PendingState; effects: PendingEffect[] } {
   const effects: PendingEffect[] = [];

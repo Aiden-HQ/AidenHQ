@@ -1,11 +1,11 @@
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
-import type { Tx } from "../store/index.ts";
-import { errText, inputValidator, modelToolName, type AttemptRef } from "../kinds/index.ts";
+import { lockNumbering, type Tx } from "../store/index.ts";
+import { errText, inputValidator, modelToolName, type AttemptRef, log } from "../kinds/index.ts";
 import { ModelErrorKind } from "../models/index.ts";
 import { catalogDigest, patchedSpec, suspends, type AgentCalls, type AgentTool } from "../sandbox/index.ts";
 import { PolicyRefused } from "../policy/index.ts";
-import { lockNumbering, OwnerCall, questionRoute, subjectOf, type AttemptCtx } from "../work/index.ts";
+import { OwnerCall, questionRoute, subjectOf, type AttemptCtx } from "../work/index.ts";
 import { readContext } from "./context.ts";
 import { callKind, pageSpendLimitFor, runCall } from "./dispatch.ts";
 import { runEnv, type EnvDeps } from "./env.ts";
@@ -134,7 +134,7 @@ const listedTools = (tools: readonly ToolView[]): ToolView[] => {
 export const catalogTools = (tools: readonly ToolView[], untrusted: boolean): string[] => listedTools(codexTools(tools, untrusted)).map((t) => t.name);
 const asMcp = (t: ToolView): AgentTool => ({ name: t.name, description: t.description, inputSchema: t.parameters, ack: t.connection === "core" && t.access !== "read" });
 
-export type CodexCallsDeps = EnvDeps & {
+type CodexCallsDeps = EnvDeps & {
   // The attempt as a box's call acts for it (work's `boxAttempt`).
   attempt(ref: AttemptRef, item: string, sandbox: string): Promise<AttemptCtx | undefined>;
 };
@@ -303,7 +303,7 @@ export function codexCalls(d: CodexCallsDeps): AgentCalls {
       await tx.query("release savepoint tool_call");
     } catch (e) {
       await tx.query("rollback to savepoint tool_call");
-      console.error("box call: its record was refused; the run's record is marked not whole", errText(e).slice(0, 200));
+      log("error", "box call", "its record was refused; the run's record is marked not whole", errText(e).slice(0, 200));
       s.unrecorded = true;
     }
     s.failing = !out || out.isError ? s.failing + 1 : 0;

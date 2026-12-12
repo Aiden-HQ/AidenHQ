@@ -1,12 +1,15 @@
 import { createHash, randomBytes } from "node:crypto";
 import { APIError } from "better-auth/api";
 import { z } from "zod";
-import { refuse, UserId, WorkspaceId, type AttemptId, type Refusal, type SandboxId } from "../kinds/index.ts";
+import { refuse, UserId, WorkspaceId, type AttemptId, type Refusal, type SandboxId, log } from "../kinds/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { cookiesOf, makeAuth, makeOauth, type Oauth } from "./auth.ts";
 import { newRecoveryCode, recoveryDigest } from "./recovery-code.ts";
 export { SESSION_S } from "./auth.ts";
+export { isOwner, ownerId } from "./owner.ts";
+import { ownerId } from "./owner.ts";
 import { agentTokens, capTokens, inviteTokens, sandboxTokens, type AgentTokenClaims, type CapClaims } from "./tokens.ts";
+import { backoff } from "@aidenhq/core-sdk";
 
 const SESSION_TTL_MS = 15_000;
 const SESSION_CACHE_MAX = 256;
@@ -82,15 +85,15 @@ export function createIdentity(store: Store, secret: (name: string) => string, h
     known.clear();
   };
   // Announce a revocation to every process, this one's listener included. In a transaction the notice fires at commit.
-  const announce = () => store.pool.query("select pg_notify('identity', '')").catch((e: unknown) => console.error("identity: could not announce a revocation", e));
+  const announce = () => store.pool.query("select pg_notify('identity', '')").catch((e: unknown) => log("error", "identity", "could not announce a revocation", e));
   const announceIn = (tx: Tx) => tx.query("select pg_notify('identity', '')");
   // A listener that failed to start is retried with backoff, so a revocation still reaches this process; the TTL bounds the gap meanwhile.
-  const listening = async (delay = 1000): Promise<void> => {
+  const listening = async (tries = 0): Promise<void> => {
     try {
       await store.listen("identity", { notify: forget, reconnected: forget });
     } catch (e) {
-      console.error("identity: could not listen for revocations", e);
-      if (!store.pool.ended) setTimeout(() => void listening(Math.min(delay * 2, 30_000)), delay).unref();
+      log("error", "identity", "could not listen for revocations", e);
+      if (!store.pool.ended) setTimeout(() => void listening(tries + 1), backoff(tries, { firstMs: 1000, maxMs: 30_000 })).unref();
     }
   };
   void listening();
@@ -345,8 +348,8 @@ export function createIdentity(store: Store, secret: (name: string) => string, h
     /** A portable backup's enrolment (`aidenhq key-wraps`): the owner's password, checked against the stored hash, wraps the data key
      *  when no wrap is bound to that hash. True when one now is. No session, and no sign-in lockout to count against: the verb is root's. */
     enrolOwner: async (ws: WorkspaceId, pw: string): Promise<boolean> => {
-      const { rows } = await store.pool.query("select id from core.users where workspace_id = $1 and role = 'owner' and disabled_at is null", [ws]);
-      return rows[0] ? settleCredential(ws, UserId.parse(rows[0].id), pw, true) : false;
+      const owner = await store.tx((tx) => ownerId(tx, ws));
+      return owner ? settleCredential(ws, owner, pw, true) : false;
     },
 
     /** Whether the owner of an install that signs in through an identity provider still has no recovery code: a backup then cannot
@@ -624,9 +627,8 @@ export function createIdentity(store: Store, secret: (name: string) => string, h
     // `admit` rechecks the login policy under the owner's lock, before the account row (which makes the owner live) exists.
     async oidcSession(ws: WorkspaceId, who: { issuer: string; subject: string }, admit: (tx: Tx) => Promise<boolean>): Promise<{ cookie: string } | Refusal> {
       const user = await store.tx(async (tx) => {
-        const { rows } = await tx.query("select id from core.users where workspace_id = $1 and role = 'owner' and disabled_at is null for update", [ws]);
-        if (!rows[0] || !(await admit(tx))) return undefined;
-        const id = UserId.parse(rows[0].id);
+        const id = await ownerId(tx, ws, { lock: "update" });
+        if (!id || !(await admit(tx))) return undefined;
         // The owner is bound to one issuer and subject; another pair is never adopted onto the same account.
         const other = await tx.query(`select 1 from auth.account where "userId" = $1 and "providerId" like 'oidc:%' and ("providerId" <> $3 or "accountId" <> $2)`, [id, who.subject, `oidc:${who.issuer}`]);
         if (other.rowCount) return undefined;

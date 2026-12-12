@@ -1,5 +1,4 @@
 import { defineModule, isMap, objectSchema } from "@aidenhq/core-sdk";
-import legacyImport from "./legacy-import.ts";
 import { sourceOp } from "./source.ts";
 import { onCheck } from "./rounds.ts";
 import { onSecurity } from "./subscriber.ts";
@@ -8,7 +7,7 @@ import { findingVerdict, recordScan, scanStatus, securityAppAudit, securityAudit
 const DECLARED = {
   security: {
     scan_status: {
-      description: "The scanner's state and why ({ state: seeding | not_started | running | failed | idle, why }), when its last pass was recorded and finished, how many rows it wrote, any failure and how many notes on what it could not verify, and the open findings by severity. Read the findings themselves with source_new.",
+      description: "The scanner's state and why ({ state: not_started | running | failed | idle, why }), when its last pass was recorded and finished, how many rows it wrote, any failure and how many notes on what it could not verify, and the open findings by severity. Read the findings themselves with source_new.",
       input_schema: objectSchema({}),
     },
     security_record_scan: {
@@ -64,7 +63,6 @@ export default defineModule({
   hooks: { tools: () => DECLARED },
   ops: {
     source: sourceOp,
-    legacy_import: legacyImport,
     // `on_security`: a finding the mirror announced (database only, an event) and the module's own `security.tick` and `security.due`
     // (the work pass, which alone calls out); `on_check`: the kernel's `check.finished`, database only.
     subscriber: async (rest, input, ctx) => {

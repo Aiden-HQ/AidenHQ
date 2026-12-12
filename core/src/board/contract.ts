@@ -3,7 +3,21 @@
 // port keeps component props. Ids are strings on the wire.
 import { z } from "zod";
 
-export { RefusalBody } from "./route.ts";
+
+// The refusal as the web and the owner MCP see it: code, why, and a SaveRefusal's subject, value and rev.
+export const RefusalBody = z.object({
+  code: z.string(),
+  why: z.string(),
+  subject: z.string().optional(),
+  value: z.unknown().optional(),
+  rev: z.number().optional(),
+  errors: z.array(z.object({ field: z.string(), message: z.string() })).optional(),
+});
+export type RefusalBody = z.infer<typeof RefusalBody>;
+// Extra query keys (a cache buster) are dropped.
+const NoInput = z.object({});
+// A task attachment: 25 MiB decoded, sent base64 inside JSON (4/3 of it, plus the fields), by the Board or the owner MCP's attach_file.
+export const UPLOAD_MAX = 34 * 1024 * 1024;
 
 // --- Session and sign-in ---
 
@@ -17,23 +31,23 @@ export const SignInInput = z.union([Credentials.extend({ totp: z.string().regex(
 export const SessionView = z.object({ user: z.string(), name: z.string(), role: z.enum(["owner", "member"]), ready: z.boolean(), login: Login, build: z.string(), recoveryNeeded: z.boolean() });
 /** The owner's recovery code, shown once; it opens backups only once typed back. */
 export const RecoveryCode = z.object({ code: z.string() });
-export const RecoveryConfirm = z.object({ code: z.string().max(200) });
+const RecoveryConfirm = z.object({ code: z.string().max(200) });
 /** `current`: the session this request came with ("This browser"). */
 export const SessionRow = z.object({ id: z.string(), created: z.string(), seen: z.string(), expires: z.string(), agent: z.string().nullable(), current: z.boolean() });
 export const Sessions = z.object({ sessions: z.array(SessionRow) });
 export const McpClient = z.object({ id: z.string(), client: z.string(), name: z.string(), lastUsed: z.string().nullable() });
-export const McpClients = z.object({ clients: z.array(McpClient) });
-export const BackupCodesInput = z.object({ password: z.string().max(1024) });
-export const BackupCodes = z.object({ codes: z.array(z.string()) });
+const McpClients = z.object({ clients: z.array(McpClient) });
+const BackupCodesInput = z.object({ password: z.string().max(1024) });
+const BackupCodes = z.object({ codes: z.array(z.string()) });
 // `stale`: a reject clearing a stale or duplicate decision, which never counts as the owner's veto.
-export const DecisionDecide = z.object({ digest: z.string(), decision: z.enum(["approve", "reject"]), reason: z.string().max(2000).optional(), stale: z.boolean().optional() });
+const DecisionDecide = z.object({ digest: z.string(), decision: z.enum(["approve", "reject"]), reason: z.string().max(2000).optional(), stale: z.boolean().optional() });
 // A paired device's decision. A push device's tap also names the notification text it was made under, which must be the
 // kernel's own for that decision.
-export const DeviceDecision = DecisionDecide.extend({ shown: z.string().max(8_000).optional() });
+const DeviceDecision = DecisionDecide.extend({ shown: z.string().max(8_000).optional() });
 export const Decided = z.object({ id: z.string(), state: z.enum(["approved", "rejected"]) });
 // The consent page's client: the name the app registered under (the app's own claim), null when it registered none.
-export const ConsentClientQuery = z.object({ client_id: z.string().min(1).max(2048) });
-export const ConsentClient = z.object({ name: z.string().nullable() });
+const ConsentClientQuery = z.object({ client_id: z.string().min(1).max(2048) });
+const ConsentClient = z.object({ name: z.string().nullable() });
 export const ConsentInput = z.object({ accept: z.boolean(), oauth_query: z.string() });
 // Enrolment: an account's first authenticator, before its first sign-in. Refused once one is confirmed.
 export const EnrollInput = Credentials;
@@ -42,13 +56,15 @@ export const PasswordChange = z.object({ current: z.string().max(1024), password
 
 // First run's four steps, each bound to the one-time setup token (an unknown or missing one is a used link).
 const SetupToken = z.string().min(16).max(200);
-export const FirstRunQuery = z.object({ token: z.string().max(200).default("") });
-export const FirstRunState = z.object({ step: z.enum(["account", "totp", "finish"]), email: z.string().nullable(), name: z.string().nullable() });
-export const FirstRunAccount = z.strictObject({ token: SetupToken, email: z.email(), name: z.string().trim().min(1).max(200), password: z.string().min(1).max(1_000) });
-export const FirstRunAccountMade = z.object({ ok: z.literal(true), enrolled: z.boolean() });
-export const FirstRunTotp = z.strictObject({ token: SetupToken, password: z.string().min(1).max(1_000) });
-export const FirstRunTotpAnswer = z.union([z.object({ enrolled: z.literal(true) }), z.object({ enrolled: z.literal(false), uri: z.string() })]);
-export const FirstRunFinish = z.strictObject({ token: SetupToken, password: z.string().min(1).max(1_000), totp_code: z.string().regex(/^\d{6}$/), openrouter_key: z.string().trim().min(8).max(500).optional() });
+const FirstRunQuery = z.object({ token: z.string().max(200).default("") });
+const FirstRunState = z.object({ step: z.enum(["account", "totp", "finish"]), email: z.string().nullable(), name: z.string().nullable() });
+const FirstRunAccount = z.strictObject({ token: SetupToken, email: z.email(), name: z.string().trim().min(1).max(200), password: z.string().min(1).max(1_000) });
+const FirstRunAccountMade = z.object({ ok: z.literal(true), enrolled: z.boolean() });
+const FirstRunTotp = z.strictObject({ token: SetupToken, password: z.string().min(1).max(1_000) });
+const FirstRunTotpAnswer = z.union([z.object({ enrolled: z.literal(true) }), z.object({ enrolled: z.literal(false), uri: z.string() })]);
+// A setup link that was used, a wrong password, or a step already running.
+const SETUP_LINK_STATUSES = { setup_link_used: 410, invalid_credentials: 401, busy: 409 };
+const FirstRunFinish = z.strictObject({ token: SetupToken, password: z.string().min(1).max(1_000), totp_code: z.string().regex(/^\d{6}$/), openrouter_key: z.string().trim().min(8).max(500).optional() });
 
 // --- People ---
 /** `enrolled`: the account has confirmed an authenticator (a member signs in with it; until then they enrol at the sign-in page). */
@@ -56,11 +72,11 @@ export const Person = z.object({ id: z.string(), email: z.string(), name: z.stri
 export const People = z.object({ people: z.array(Person) });
 // A second person, as a member: they enrol an authenticator, then sign in with the password and its code.
 export const PersonAdd = z.object({ email: z.string().max(320), name: z.string().trim().min(1).max(100), password: z.string().max(1024) });
-export const PersonAdded = z.object({ id: z.string() });
+const PersonAdded = z.object({ id: z.string() });
 /** Ends (or restores) a member's access. */
-export const PersonChange = z.object({ disabled: z.boolean() });
+const PersonChange = z.object({ disabled: z.boolean() });
 /** An invitation for one address: a link the owner passes on, which that person opens to choose their name and password, once, before it expires. */
-export const InviteCreate = z.object({ email: z.string().max(320) });
+const InviteCreate = z.object({ email: z.string().max(320) });
 export const Invite = z.object({ link: z.string(), expires: z.string() });
 /** A member's new password, with the one-time link the owner gave them. */
 export const PasswordReset = z.object({ code: z.string().min(1).max(1000), password: z.string().max(1024) });
@@ -76,7 +92,7 @@ export const SearchResult = z.object({ rows: z.array(SearchHit), semantic: z.boo
 /** The Tasks page's project, label and agent chips, applied before the page is cut: the same values and meanings as the board's chips (`none` = no project or no one, `me` = the owner's own). */
 export const SearchFilter = z.object({ project: z.array(z.string()).optional(), label: z.array(z.string()).optional(), agent: z.array(z.string()).optional() });
 export type SearchFilter = z.infer<typeof SearchFilter>;
-export const SearchQuery = z.object({ q: z.string().trim().min(1).max(200), filter: z.string().max(4000).optional().transform((s, ctx) => {
+const SearchQuery = z.object({ q: z.string().trim().min(1).max(200), filter: z.string().max(4000).optional().transform((s, ctx) => {
   if (s === undefined) return undefined;
   try { return SearchFilter.parse(JSON.parse(s)); } catch { ctx.addIssue({ code: "custom", message: "filter is not valid" }); return z.NEVER; }
 }), limit: z.coerce.number().int().min(1).max(100).default(30), offset: z.coerce.number().int().min(0).max(500).default(0) });
@@ -93,7 +109,7 @@ export const TaskPlan = z.object({
 // The values `plan` replaced: Undo is one more plan with them.
 export const Planned = z.object({ undo: z.object({ bucket: Bucket.nullable(), planOn: z.string().nullable(), rank: z.number().nullable(), labels: z.array(z.string()), priority: Priority, since: z.string().nullable() }) });
 /** A reassignment's Undo: who held the task (an agent's id, or `me`) and, for a task that was the owner's, the placement the hand-over cleared. */
-export const Assigned = z.object({ ok: z.literal(true), undo: z.object({ to: z.string(), plan: Planned.shape.undo.nullable() }) });
+const Assigned = z.object({ ok: z.literal(true), undo: z.object({ to: z.string(), plan: Planned.shape.undo.nullable() }) });
 /** Each field present is changed: a task's own words, its project (by name; null clears it) and the model and effort it runs on instead of its agent's (null clears it). */
 export const TaskEdit = z.object({
   title: z.string().trim().min(1).max(200).optional(),
@@ -103,10 +119,10 @@ export const TaskEdit = z.object({
   executor: z.object({ model: z.string().min(1).max(200).optional(), effort: z.string().regex(/^[a-z]{1,20}$/).optional(), provider: z.enum(["openrouter", "chatgpt", "claude"]).optional() }).nullable().optional(),
 });
 /** The owner's tasks in the order they are to rank, first on top; `move` first plans one of them (a drop from another column). */
-export const TaskOrder = z.object({ ids: z.array(z.uuid()).min(1).max(1000), move: z.object({ task: z.uuid(), bucket: Bucket, planOn: z.iso.date().nullable().optional(), since: z.iso.date().nullable().optional() }).optional() });
+const TaskOrder = z.object({ ids: z.array(z.uuid()).min(1).max(1000), move: z.object({ task: z.uuid(), bucket: Bucket, planOn: z.iso.date().nullable().optional(), since: z.iso.date().nullable().optional() }).optional() });
 /** What a `move` replaced (the web's Undo is one more plan with it), or null without one. */
 export const Ordered = z.object({ undo: Planned.shape.undo.nullable() });
-export const TaskMerge = z.object({ into: z.uuid() });
+const TaskMerge = z.object({ into: z.uuid() });
 
 // --- Home ---
 
@@ -296,7 +312,7 @@ export const IssueView = Card.extend({
 });
 export type IssueView = z.infer<typeof IssueView>;
 
-export const TaskCreate = z.object({
+const TaskCreate = z.object({
   title: z.string().trim().min(1).max(200),
   body: z.string().max(20_000).optional(),
   /** "me" or an agent id. */
@@ -308,40 +324,41 @@ export const TaskCreate = z.object({
   bucket: Bucket.optional(),
   planOn: z.iso.date().optional(),
 });
-export const TaskCreated = z.object({ id: Id, identifier: z.string() });
+const TaskCreated = z.object({ id: Id, identifier: z.string() });
 /** `wait`: the wait a reply answers (`TaskWait.wait`, a Needs row's `wait`); if the task no longer waits on it, the reply is refused as stale. */
 // `request`: made once per send and resent on a retry, so a chat message is posted once (the chat route's own key).
-export const TaskComment = z.object({ body: z.string().trim().min(1).max(20_000), wait: Id.optional(), request: z.uuid().optional() });
-export const TaskAssign = z.object({ to: z.string(), note: z.string().trim().max(20_000).optional() });
-export const TaskClose = z.object({ as: z.enum(["done", "cancelled"]).default("done") });
-export const TaskAttach = z.object({ name: z.string().min(1).max(200), mime: z.string().min(1).max(100), data: z.string() });
+const TaskComment = z.object({ body: z.string().trim().min(1).max(20_000), wait: Id.optional(), request: z.uuid().optional() });
+const TaskAssign = z.object({ to: z.string(), note: z.string().trim().max(20_000).optional() });
+const TaskClose = z.object({ as: z.enum(["done", "cancelled"]).default("done") });
+const TaskAttach = z.object({ name: z.string().min(1).max(200), mime: z.string().min(1).max(100), data: z.string() });
+const AttachmentAdded = z.object({ id: z.string() });
 // `agent`: the agent that runs the copies of a task the owner holds (an agent's own task repeats with its holder).
-export const TaskRecurring = z.object({ cron: z.string().min(1).max(100), tz: z.string().min(1).max(60), agent: z.string().max(80).optional() });
-export const WriteResolve = z.object({ outcome: z.enum(["delivered", "failed"]) });
-export const ScheduleRun = z.object({ request: z.uuid() });
+const TaskRecurring = z.object({ cron: z.string().min(1).max(100), tz: z.string().min(1).max(60), agent: z.string().max(80).optional() });
+const WriteResolve = z.object({ outcome: z.enum(["delivered", "failed"]) });
+const ScheduleRun = z.object({ request: z.uuid() });
 // `request` is made once per send and resent on a retry: a repeat returns the message already posted.
-export const ChatMessage = z.object({ body: z.string().trim().min(1).max(20_000), request: z.uuid().optional() });
+const ChatMessage = z.object({ body: z.string().trim().min(1).max(20_000), request: z.uuid().optional() });
 // What was not right, tied to the agent reply it corrects (a comment on the task) when the owner names one.
-export const NotRight = z.object({ text: z.string().trim().min(1).max(500), reply: z.uuid().optional() });
+const NotRight = z.object({ text: z.string().trim().min(1).max(500), reply: z.uuid().optional() });
 export const Stopped = z.object({ stopped: z.boolean() });
 /** `run`: the run the page showed working; a Stop never ends another (one that started since stops nothing). */
-export const StopRun = z.object({ run: Id.optional() });
+const StopRun = z.object({ run: Id.optional() });
 // `request`: made once per send and resent on a retry, so a chat is started once.
-export const NewChat = z.object({ text: z.string().trim().min(1).max(20_000), agent: z.string().max(80).optional(), request: z.uuid().optional() });
-export const NewChatOut = z.object({ identifier: z.string(), task: Id, comment: Id });
-export const ChatSettle = z.object({ settled: z.boolean() });
-export const ChatSettled = z.object({ settled: z.boolean() });
+const NewChat = z.object({ text: z.string().trim().min(1).max(20_000), agent: z.string().max(80).optional(), request: z.uuid().optional() });
+const NewChatOut = z.object({ identifier: z.string(), task: Id, comment: Id });
+const ChatSettle = z.object({ settled: z.boolean() });
+const ChatSettled = z.object({ settled: z.boolean() });
 // `agent`: the key of the agent that answers (the front agent, Aiden unless named), as for a new chat.
-export const SideChatAsk = z.object({ text: z.string().trim().min(1).max(20_000), agent: z.string().max(80).optional() });
+const SideChatAsk = z.object({ text: z.string().trim().min(1).max(20_000), agent: z.string().max(80).optional() });
 export const SideChat = z.object({ task: Id, identifier: z.string(), comment: Id });
 export const Posted = z.object({ task: Id, comment: Id });
 /** Task references in text (`T-12`): each one's status and title, so its link shows whether it is done. Keyed by the reference as asked. */
 export const Refs = z.record(z.string(), z.object({ status: z.enum(["open", "waiting_owner", "done", "cancelled"]), title: z.string() }));
-export const RefsQuery = z.object({ ids: z.string().max(2000) });
+const RefsQuery = z.object({ ids: z.string().max(2000) });
 export const Resolved = z.object({ id: Id });
-export const RunStarted = z.object({ task: Id });
-export const RecurringSet = z.object({ schedule: Id });
-export const RecurringStopped = z.object({ stopped: z.boolean() });
+const RunStarted = z.object({ task: Id });
+const RecurringSet = z.object({ schedule: Id });
+const RecurringStopped = z.object({ stopped: z.boolean() });
 
 /** A multiple-choice question an agent asks (its recommended option first); the owner may always answer in their own words. */
 export const Question = z.object({ question: z.string(), options: z.array(z.string()), multi: z.boolean().optional() });
@@ -397,16 +414,16 @@ export const Home = z.object({
 });
 export type Home = z.infer<typeof Home>;
 // `ref` is task:<id> or decision:<id>; `until: null` wakes it at once.
-export const HomeSnooze = z.object({ ref: z.string().max(80), until: z.iso.datetime({ offset: true }).nullable() });
+const HomeSnooze = z.object({ ref: z.string().max(80), until: z.iso.datetime({ offset: true }).nullable() });
 export const Needs = z.object({ total: z.number(), rows: z.array(NeedRow) });
 export type Needs = z.infer<typeof Needs>;
-export const NeedsPage = z.object({ offset: z.coerce.number().int().min(0).default(0), limit: z.coerce.number().int().min(1).max(100).default(50) });
+const NeedsPage = z.object({ offset: z.coerce.number().int().min(0).default(0), limit: z.coerce.number().int().min(1).max(100).default(50) });
 // The model step can't be skipped: nothing runs without one.
 // Hide or bring back all Tips, or dismiss one of them.
-export const GetStartedTips = z.object({ hidden: z.boolean().optional(), dismiss: z.string().regex(/^[a-z][a-z0-9-]{0,30}$/).optional() }).refine((t) => (t.hidden === undefined) !== (t.dismiss === undefined), "name one thing: hidden or dismiss");
-export const GetStartedSkip = z.object({ step: z.enum(["teammate", "reach"]), skipped: z.boolean().default(true) });
+const GetStartedTips = z.object({ hidden: z.boolean().optional(), dismiss: z.string().regex(/^[a-z][a-z0-9-]{0,30}$/).optional() }).refine((t) => (t.hidden === undefined) !== (t.dismiss === undefined), "name one thing: hidden or dismiss");
+const GetStartedSkip = z.object({ step: z.enum(["teammate", "reach"]), skipped: z.boolean().default(true) });
 // The newest event position the owner has seen.
-export const HomeSeen = z.object({ position: z.string().regex(/^\d{1,18}$/) });
+const HomeSeen = z.object({ position: z.string().regex(/^\d{1,18}$/) });
 
 // --- Agents, decisions, costs, flow, trace ---
 
@@ -556,7 +573,7 @@ export type ChatRow = z.infer<typeof ChatRow>;
  * `more`: older chats follow past this page (`offset` in `ChatsPage`).
  */
 export const Chats = z.object({ current: Id.nullable(), currentRow: ChatRow.nullable(), earlier: z.array(ChatRow), more: z.boolean() });
-export const ChatsPage = z.object({ offset: z.coerce.number().int().min(0).default(0), limit: z.coerce.number().int().min(1).max(100).default(50) });
+const ChatsPage = z.object({ offset: z.coerce.number().int().min(0).default(0), limit: z.coerce.number().int().min(1).max(100).default(50) });
 
 // --- Agents door: teammates, memory, scorecard, stop now, a module page's contents ---
 /** `ref` is `<module>:<key>`, what start takes; `connections` are its module's connections not yet connected. */
@@ -584,13 +601,13 @@ export const TeammateReach = z.object({
 });
 export type Teammates = z.infer<typeof Teammates>;
 /** Setting a teammate up resumed this many paused routines (its own and its staff's in its module). */
-export const TeammateStarted = z.object({ resumed: z.number() });
+const TeammateStarted = z.object({ resumed: z.number() });
 /** A teammate's first look: `state` of its trial runs (`none` before it is owed, `failed` when its latest run did not finish) and
  * the tasks its agents filed since it began, newest first. */
 export const TeammateTrial = z.object({ state: z.enum(["none", "running", "done", "failed"]), found: z.array(z.object({ identifier: z.string(), title: z.string() })) });
 export type TeammateTrial = z.infer<typeof TeammateTrial>;
 /** Retry of a failed first look: how many runs were filed again. */
-export const TeammateRetried = z.object({ retried: z.number() });
+const TeammateRetried = z.object({ retried: z.number() });
 /** The agent's live memory, newest first; `updated`: its last change (a note or a forget). */
 export const AgentMemory = z.object({ facts: z.array(z.object({ date: z.string(), src: z.string(), fact: z.string(), ends: z.string() })), updated: At.nullable() });
 export type AgentMemory = z.infer<typeof AgentMemory>;
@@ -605,9 +622,9 @@ export const Scorecard = z.object({
 });
 export type Scorecard = z.infer<typeof Scorecard>;
 /** Pause and stop now: `base` is the agent's `enabled` revision. */
-export const AgentStop = z.object({ base: z.number().int().min(0) });
+const AgentStop = z.object({ base: z.number().int().min(0) });
 /** The pause's settings revision (Undo resumes) and how many running attempts were stopped. */
-export const AgentStopped = z.object({ revision: z.string(), stopped: z.number() });
+const AgentStopped = z.object({ revision: z.string(), stopped: z.number() });
 const ContentsRoutine = z.object({ id: Id, key: z.string(), title: z.string(), agent: FaceRef.nullable(), cron: z.string().nullable(), tz: z.string().nullable(), paused: z.boolean(), nextRunAt: At.nullable(), /** The connections it needs that are not connected. */ waiting: z.array(z.string()), revs: z.object({ paused: z.number(), cron: z.number(), tz: z.number(), model: z.number() }) });
 /** A module page's Contents: its connections, routines and README (null when the module isn't loaded or has none). */
 export const ModuleContents = z.object({
@@ -621,8 +638,9 @@ export const ModuleContents = z.object({
 export type ModuleContents = z.infer<typeof ModuleContents>;
 
 // --- Decisions ---
-export const DecisionsList = z.object({ rows: z.array(DecisionRow) });
-export const ExplainQuery = z.object({ full: z.enum(["true", "false"]).optional() });
+const DecisionsList = z.object({ rows: z.array(DecisionRow) });
+const WritesQuery = z.object({ pending: z.enum(["true", "false"]).optional(), limit: z.coerce.number().int().min(1).max(200).default(50) });
+const ExplainQuery = z.object({ full: z.enum(["true", "false"]).optional() });
 /** The short plain-language summary a card opens with: the decision and why it is this person's, the visible change, and the need. */
 export const ApprovalSummary = z.object({
   why: z.string(),
@@ -681,6 +699,7 @@ export type CostLedger = z.infer<typeof CostLedger>;
 /** The window of a Costs read: the last `days`, or `from` to `to` (a custom range, at most as long as spend is kept). */
 export const CostsWindow = z.object({ days: z.coerce.number().int().min(1).optional(), from: z.iso.datetime().optional(), to: z.iso.datetime().optional(), bucket: z.enum(["hour", "day"]).optional() });
 /** Where one agent's or model's spend went: split by model (an agent) or by agent (a model), its costliest tasks and runs, and the part no task claims. */
+const CostsTopQuery = CostsWindow.extend({ agent: z.uuid().optional(), model: z.string().min(1).max(200).optional() });
 export const CostTop = z.object({
   total: LedgerMetrics,
   split: z.array(LedgerMetrics.extend({ key: z.string(), name: z.string() })),
@@ -748,6 +767,7 @@ export type Churn = z.infer<typeof Churn>;
 /** The period's own counts, over every task (the journeys list is cut at its limit): tasks created, tasks finished, tasks with activity still open, failed attempts. */
 export const FlowTotals = z.object({ started: z.number(), finished: z.number(), open: z.number(), failed: z.number() });
 export const Flow = z.object({ journeys: z.array(Journey), lifecycles: z.array(Lifecycle), churn: Churn.nullable(), totals: FlowTotals });
+const FlowQuery = z.object({ days: z.coerce.number().int().min(1).max(14).default(7), limit: z.coerce.number().int().min(1).max(200).default(50) });
 export type Flow = z.infer<typeof Flow>;
 
 // --- Trace ---
@@ -779,7 +799,7 @@ export const WhyHit = z.object({
   resolved: z.boolean(),
 });
 export type WhyHit = z.infer<typeof WhyHit>;
-export const WhyInput = z.object({ q: z.string().min(1).max(200), limit: z.coerce.number().int().min(1).max(100).default(30) });
+const WhyInput = z.object({ q: z.string().min(1).max(200), limit: z.coerce.number().int().min(1).max(100).default(30) });
 export const Why = z.object({ hits: z.array(WhyHit) });
 export const Replay = z.object({ position: z.string().regex(/^\d{1,18}$/) });
 
@@ -795,10 +815,9 @@ export const RevisionRow = z.object({
   changes: z.array(z.object({ subject: z.string(), before: z.unknown(), after: z.unknown() })),
 });
 export type RevisionRow = z.infer<typeof RevisionRow>;
-export const SettingsRead = z.object({ rows: z.array(SettingRow), revisions: z.array(RevisionRow) });
-export type SettingsRead = z.infer<typeof SettingsRead>;
+const SettingsRead = z.object({ rows: z.array(SettingRow), revisions: z.array(RevisionRow) });
 /** `page`: read the settings that module page may propose (its module's own and the others its `settings:` names) instead of a module's. */
-export const SettingsScope = z.object({ scope: z.string().min(1).max(63).default("core"), page: z.string().min(1).max(31).optional() });
+const SettingsScope = z.object({ scope: z.string().min(1).max(63).default("core"), page: z.string().min(1).max(31).optional() });
 // `null` resets to the default; a missing value is refused, never read as a reset.
 const Value = z.unknown().refine((v) => v !== undefined, "a value is required (null resets to the default)");
 export const SettingsSave = z.object({
@@ -808,19 +827,18 @@ export const SettingsSave = z.object({
 });
 export const SettingsSaved = z.object({ revision: z.string(), rev: z.record(z.string(), z.number()) });
 export type SettingsSaved = z.infer<typeof SettingsSaved>;
-export const SettingsUndo = z.object({ revision: z.uuid() });
-export const RevisionsQuery = z.object({ subject: z.string().optional(), limit: z.coerce.number().int().min(1).max(200).default(30) });
+const SettingsUndo = z.object({ revision: z.uuid() });
+const RevisionsQuery = z.object({ subject: z.string().optional(), limit: z.coerce.number().int().min(1).max(200).default(30) });
 export const Revisions = z.object({ revisions: z.array(RevisionRow) });
 /** The update the reviewer refused, as Settings › Updates offers Retry: the exact release, why, and when. */
 export const RefusedUpdate = z.object({ release: z.string(), manifestSha256: z.string(), reason: z.string(), at: At }).nullable();
 export type RefusedUpdate = z.infer<typeof RefusedUpdate>;
 /** The Retry names the manifest the owner saw, so a refusal recorded since is never retried in its place. */
-export const UpdateRetry = z.object({ manifestSha256: z.string().regex(/^[0-9a-f]{64}$/) });
-export type UpdateRetry = z.infer<typeof UpdateRetry>;
+const UpdateRetry = z.object({ manifestSha256: z.string().regex(/^[0-9a-f]{64}$/) });
 /** What the update loop answered to Retry (started, or why not). */
-export const UpdateRetried = z.object({ said: z.string() });
+const UpdateRetried = z.object({ said: z.string() });
 /** Every skill the loaded modules offer. */
-export const SkillList = z.object({ skills: z.array(z.object({ id: z.string(), summary: z.string() })) });
+const SkillList = z.object({ skills: z.array(z.object({ id: z.string(), summary: z.string() })) });
 /**
  * What runs, what the updater found and its last error; `null` when this build has no updater.
  * `settled`: no update step is under way (the last run finished, or failed).
@@ -851,32 +869,32 @@ const PushSubscription = z.object({
   keys: z.object({ p256dh: z.string().min(1).max(200), auth: z.string().min(1).max(100) }),
 });
 // `rekey`: a listed device of this browser takes a new key; it never enrolls a device removed meanwhile.
-export const PushAdd = z.object({ subscription: PushSubscription, label: PushLabel, rekey: z.string().optional() });
-export const PushRename = z.object({ label: PushLabel });
-export const NotifyTestInput = z.object({ transport: z.string().min(1).max(100) });
+const PushAdd = z.object({ subscription: PushSubscription, label: PushLabel, rekey: z.string().optional() });
+const PushRename = z.object({ label: PushLabel });
+const NotifyTestInput = z.object({ transport: z.string().min(1).max(100) });
 // Every installed notice transport and whether it can send now (its connection is connected).
-export const NotifyChannels = z.object({ channels: z.array(z.object({ module: z.string(), up: z.boolean() })) });
-export const PushList = z.object({ key: z.string(), devices: z.array(PushDevice) });
+const NotifyChannels = z.object({ channels: z.array(z.object({ module: z.string(), up: z.boolean() })) });
+const PushList = z.object({ key: z.string(), devices: z.array(PushDevice) });
 // `key`: the device's own paired-device key, shown once to the browser that enrolled: its worker decides a tap with it.
-export const PushAdded = z.object({ id: z.string(), key: z.string() });
+const PushAdded = z.object({ id: z.string(), key: z.string() });
 // One channel's own answer to the owner's test message.
-export const NotifyTestResult = z.object({ sent: z.boolean(), off: z.literal(true).optional(), reason: z.string().optional(), note: z.string().optional() });
+const NotifyTestResult = z.object({ sent: z.boolean(), off: z.literal(true).optional(), reason: z.string().optional(), note: z.string().optional() });
 
 // --- Module pages ---
 
 // `request`: the client's id for one press, so a retried write applies once.
-export const PageToolInput = z.object({ arguments: z.record(z.string(), z.unknown()).default({}), request: z.string().regex(/^[A-Za-z0-9_-]{8,64}$/).optional() });
+const PageToolInput = z.object({ arguments: z.record(z.string(), z.unknown()).default({}), request: z.string().regex(/^[A-Za-z0-9_-]{8,64}$/).optional() });
 // `proposal`: the tool's settings change, shown on the bar outside the frame and saved only by the owner's click.
-export const PageToolAnswer = z.object({ result: z.unknown(), proposal: z.array(z.unknown()).optional() });
+const PageToolAnswer = z.object({ result: z.unknown(), proposal: z.array(z.unknown()).optional() });
 // The Agents sidebar's module pages: one row per page an enabled module declares.
 export const PageRow = z.object({ id: z.string(), title: z.string(), icon: z.string(), order: z.number(), module: z.string() });
-export const PagesList = z.object({ pages: z.array(PageRow) });
+const PagesList = z.object({ pages: z.array(PageRow) });
 const SecretField = z.object({ name: z.string(), label: z.string(), kind: z.enum(["text", "password", "key", "totp"]), maxLength: z.number().int().positive().optional() });
 export const SecretMaps = z.object({
   maps: z.array(z.object({ secret: z.string(), fields: z.array(SecretField), keys: z.array(z.object({ key: z.string(), set: z.boolean(), listed: z.boolean() })) })),
 });
 // `values` null clears the key; otherwise it is the whole entry (Set and Replace are the same write).
-export const SecretMapInput = z.object({
+const SecretMapInput = z.object({
   secret: z.string().regex(/^[a-z][a-z0-9_]{1,63}$/),
   key: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,62}$/),
   values: z.record(z.string().max(64), z.string().max(65536)).nullable(),
@@ -884,15 +902,15 @@ export const SecretMapInput = z.object({
 // --- Models: the active provider's catalog, for the role picker (USD per million tokens; `output` the most a reply may write) ---
 // `name` is what the provider calls it (the id when it gives none); `created` is when the provider released it (null when unknown), the order the list comes in.
 // The release proof graduation runs (runtime/box-proof.ts): one proof per route this release's agents take, and each one's verdict.
-export const BoxProofAsk = z.strictObject({ release: z.string().min(1).max(200) });
-export const BoxProofQuery = z.strictObject({ release: z.string().min(1).max(200) });
-export const BoxProofs = z.object({
+const BoxProofAsk = z.strictObject({ release: z.string().min(1).max(200) });
+const BoxProofQuery = z.strictObject({ release: z.string().min(1).max(200) });
+const BoxProofs = z.object({
   release: z.string(),
   notConfigured: z.boolean(),
   routes: z.array(z.object({ cause: z.string(), task: z.string(), number: z.number(), verdict: z.enum(["pass", "failed", "inconclusive"]).nullable(), detail: z.string().nullable() })),
 });
 
-export const ModelCatalog = z.object({
+const ModelCatalog = z.object({
   provider: z.string(),
   models: z.array(
     z.object({
@@ -916,14 +934,14 @@ export const ModelCatalog = z.object({
 
 // --- Marketplaces: the owner's saved sources (settings subject `marketplace`; save and remove through /api/settings) ---
 export const MarketplaceRow = z.object({ name: z.string(), url: z.string(), sha: z.string(), rev: z.number(), usedBy: z.array(z.string()) });
-export const Marketplaces = z.object({ marketplaces: z.array(MarketplaceRow) });
+const Marketplaces = z.object({ marketplaces: z.array(MarketplaceRow) });
 /**
  * A branch, tag or commit of a marketplace's repository (default: its default branch), resolved to the commit it names now.
  * `name`: the marketplace being added, so the answer carries that name's revision (a name removed earlier keeps its revision, and an add must base on it).
  */
-export const MarketplaceResolve = z.object({ url: z.string().max(300), ref: z.string().regex(/^[\w][\w./-]{0,199}$/).default("HEAD"), name: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,62}$/).optional() });
+const MarketplaceResolve = z.object({ url: z.string().max(300), ref: z.string().regex(/^[\w][\w./-]{0,199}$/).default("HEAD"), name: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,62}$/).optional() });
 /** `rev`: the named marketplace's revision now (0 without a name or a history): the `base` of the save that adds it. */
-export const MarketplaceResolved = z.object({ sha: z.string(), date: z.string(), rev: z.number() });
+const MarketplaceResolved = z.object({ sha: z.string(), date: z.string(), rev: z.number() });
 
 export const Ok = z.object({ ok: z.literal(true) });
 /** A disconnect: `revoked` is whether the vendor took the revoke (absent when it has no revocation endpoint); the disconnect stands either way. */
@@ -968,16 +986,14 @@ const LibraryListing = z.object({
   consent: z.object({ lines: z.array(ConsentLine), needs: z.array(z.string()), settings: z.array(z.object({ key: z.string(), title: z.string() })), sample: z.string(), recipe: z.boolean() }),
 });
 /** `library: "false"` leaves out the marketplaces (their listings, their "newer version" hints): the cheap list the owner MCP reads. */
-export const ModulesIn = z.object({ library: z.enum(["true", "false"]).default("true") });
-export const ModulesList = z.object({ modules: z.array(ModuleRow), library: z.array(LibraryListing), problems: z.array(z.string()) });
-export type ModulesList = z.infer<typeof ModulesList>;
+const ModulesIn = z.object({ library: z.enum(["true", "false"]).default("true") });
+const ModulesList = z.object({ modules: z.array(ModuleRow), library: z.array(LibraryListing), problems: z.array(z.string()) });
 /** The official modules that fit what is connected now (at most three): each `because` names the connected modules it waits on and `rev` is its `module` setting's revision (the base of Turn on). */
-export const LibrarySuggestions = z.object({ suggestions: z.array(z.object({ name: z.string(), title: z.string(), description: z.string(), because: z.array(z.string()), rev: z.number() })) });
-export type LibrarySuggestions = z.infer<typeof LibrarySuggestions>;
+const LibrarySuggestions = z.object({ suggestions: z.array(z.object({ name: z.string(), title: z.string(), description: z.string(), because: z.array(z.string()), rev: z.number() })) });
 /** The repository, folder and commit a listing shows or an update moves to. */
 const ListedPin = z.strictObject({ url: z.string().max(2048), path: z.string().max(2048), sha: z.string().regex(/^[0-9a-f]{40}$/) });
 /** `pin` (required: a request without it, or from a board tab that still sends `sha`, is refused as invalid): the repository, folder and commit the dialog showed; if the marketplace lists another since, the install is refused (`moved`) before anything is recorded, so what the owner read is what installs. */
-export const LibraryInstall = z.strictObject({
+const LibraryInstall = z.strictObject({
   marketplace: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,62}$/),
   name: ModuleName,
   pin: ListedPin,
@@ -1001,9 +1017,9 @@ export const SharePreview = z.object({
 });
 /** Save of a preview: only what the preview showed. The files are read again at `source`, never taken from the page. */
 export const ShareSave = z.strictObject({ module: ModuleName, repo: ShareRepo, ref: ShareRef, source: z.string().regex(/^[0-9a-f]{40}$/), base: z.string().regex(/^[0-9a-f]{40}$/), digest: z.string().regex(/^sha256:[0-9a-f]{64}$/) });
-export const ShareSaved = z.object({ ok: z.literal(true), commit: z.string().nullable() });
+const ShareSaved = z.object({ ok: z.literal(true), commit: z.string().nullable() });
 /** The module's page showed an update to this pin; one that moved since is refused (`moved`). */
-export const ModuleUpdate = z.strictObject({ pin: ListedPin });
+const ModuleUpdate = z.strictObject({ pin: ListedPin });
 
 // --- Connections ---
 
@@ -1075,13 +1091,13 @@ export const SourceRow = z.object({
   resync: z.boolean(),
 });
 export type SourceRow = z.infer<typeof SourceRow>;
-export const SourceRows = z.object({ sources: z.array(SourceRow) });
+const SourceRows = z.object({ sources: z.array(SourceRow) });
 /** `key`: the provider takes a pasted key (`POST /api/models/providers/:id/key`); otherwise it signs in through Connect. */
 const ProviderTile = z.object({ id: z.enum(["openrouter", "chatgpt", "claude"]), label: z.string(), terms: z.string(), connection: z.string(), view: ConnectionStateView, account: z.string().nullable(), key: z.boolean() });
 // --- Connections the owner adds (an MCP server or an HTTP API) ---
 const AddedName = z.string().regex(/^[a-z][a-z0-9_]{1,30}$/);
 /** How it signs in: nothing, a key sent in one header, or OAuth (`client`: with a client id the vendor issued). */
-export const AddedAuth = z.discriminatedUnion("mode", [
+const AddedAuth = z.discriminatedUnion("mode", [
   z.object({ mode: z.literal("none") }),
   z.object({ mode: z.literal("header"), header: z.string().regex(/^[A-Za-z][A-Za-z0-9-]{0,63}$/) }),
   z.object({ mode: z.literal("oauth"), client: z.boolean().optional() }),
@@ -1123,10 +1139,10 @@ export const AddedSave = z.object({
   clientSecret: z.string().min(1).max(4096).optional(),
   revision: z.number().int().min(1).optional(),
 });
-export const AddedSaved = z.object({ revision: z.number().int() });
-export const AddedRemove = z.object({ revision: z.number().int().min(1) });
+const AddedSaved = z.object({ revision: z.number().int() });
+const AddedRemove = z.object({ revision: z.number().int().min(1) });
 /** One connection's tools as every agent holds them: `rev` is the grant subject's revision, the `base` of a save. */
-export const ConnectionAccess = z.object({ agents: z.array(z.object({ id: z.string(), key: z.string(), name: z.string(), job: z.string().nullable(), rev: z.number(), tools: z.array(z.object({ name: z.string(), class: ToolClass, granted: z.boolean() })) })) });
+const ConnectionAccess = z.object({ agents: z.array(z.object({ id: z.string(), key: z.string(), name: z.string(), job: z.string().nullable(), rev: z.number(), tools: z.array(z.object({ name: z.string(), class: ToolClass, granted: z.boolean() })) })) });
 export const AddedRefreshed = z.object({ tools: z.array(AddedTool), revision: z.number().int() });
 
 export const Connections = z.object({
@@ -1140,7 +1156,7 @@ export const Connections = z.object({
   model: z.object({ active: z.string(), providers: z.array(ProviderTile) }),
 });
 /** `groups`: the optional scope groups to ask for; `paste`: the owner will paste the address the sign-in ends on; `phone`: link an adapter by a code typed in the vendor's app for this number, instead of a QR code. */
-export const ConnectInput = z.object({ account: z.string().max(200).optional(), groups: z.array(z.string().max(80)).max(20).optional(), paste: z.boolean().optional(), returnTo: z.string().max(500).default("/"), phone: z.string().max(20).optional() });
+const ConnectInput = z.object({ account: z.string().max(200).optional(), groups: z.array(z.string().max(80)).max(20).optional(), paste: z.boolean().optional(), returnTo: z.string().max(500).default("/"), phone: z.string().max(20).optional() });
 /** What the owner does next to link their own account: scan `value` as a QR code, type `value` in the vendor's app, or give the password (`label`, `hint`). */
 export const PairStep = z.object({ kind: z.enum(["qr", "code", "password_needed"]), value: z.string().optional(), label: z.string().optional(), hint: z.string().optional() });
 /** `paste`: what the owner pastes back into Test, `code` (Claude's code) or `url` (the address a loopback sign-in ended on). */
@@ -1151,27 +1167,27 @@ export const ConnectStarted = z.union([
   z.object({ pair: PairStep.extend({ expiresAt: z.number().optional(), interval: z.number().optional() }) }),
 ]);
 /** A pairing in progress: waiting (its current step: a QR code refreshes, a wrong password asks again with `why`), linked, or failed. */
-export const PairState = z.object({ state: z.enum(["waiting", "linked", "failed"]), step: PairStep.optional(), account: z.string().optional(), why: z.string().optional() });
-export const PairSubmit = z.object({ value: z.string().min(1).max(256) });
+const PairState = z.object({ state: z.enum(["waiting", "linked", "failed"]), step: PairStep.optional(), account: z.string().optional(), why: z.string().optional() });
+const PairSubmit = z.object({ value: z.string().min(1).max(256) });
 /**
  * `code`: what the vendor showed after sign-in (Claude's paste-back); `url`: the address a loopback sign-in ended on.
  * `account`: the account a device sign-in was started for, so its dialog reads its own attempt.
  */
-export const ConnectionTestInput = z.object({ code: z.string().max(4096).optional(), url: z.string().max(8192).optional(), account: z.string().max(200).optional() });
+const ConnectionTestInput = z.object({ code: z.string().max(4096).optional(), url: z.string().max(8192).optional(), account: z.string().max(200).optional() });
 /** The key of a line the connection's sign-in report raised as a suggestion. */
-export const ConnectionDismiss = z.object({ key: z.string().min(1).max(120) });
+const ConnectionDismiss = z.object({ key: z.string().min(1).max(120) });
 /** `skipped: false` takes the skip back. */
-export const SetupSkip = z.object({ skipped: z.boolean().default(true) });
+const SetupSkip = z.object({ skipped: z.boolean().default(true) });
 /** `account`: which account of a connection holding several; absent, the default one. */
-export const PrimaryInput = z.object({ account: z.string().min(1).max(200) });
-export const DisconnectInput = z.object({ account: z.string().max(200).optional() });
+const PrimaryInput = z.object({ account: z.string().min(1).max(200) });
+const DisconnectInput = z.object({ account: z.string().max(200).optional() });
 // A one-time pairing code: the owner sends it from their own account (Telegram's `/start <code>`) within 15 minutes.
 // `link_label`: the link opens the conversation as it is (it carries no code): the owner sends the code as a message, and the button says this.
-export const PairCode = z.object({ code: z.string(), expires_at: z.string(), link: z.string().optional(), link_label: z.string().optional(), command: z.string().optional() });
+const PairCode = z.object({ code: z.string(), expires_at: z.string(), link: z.string().optional(), link_label: z.string().optional(), command: z.string().optional() });
 // `stalled`: a code has gone a minute unused; `observed` is what the connection's module can see of why.
-export const OwnerPaired = z.object({ paired: z.boolean(), paired_at: z.string().optional(), stalled: z.object({ observed: z.array(z.string()) }).optional() });
+const OwnerPaired = z.object({ paired: z.boolean(), paired_at: z.string().optional(), stalled: z.object({ observed: z.array(z.string()) }).optional() });
 /** `ended`: a device sign-in attempt that expired or was denied (`problem` says which). */
-export const ConnectionTested = z.object({ state: z.enum(["pending", "connected", "checked", "ended"]), status: z.string().optional(), account: z.string().optional(), problem: z.string().nullable().optional() });
+const ConnectionTested = z.object({ state: z.enum(["pending", "connected", "checked", "ended"]), status: z.string().optional(), account: z.string().optional(), problem: z.string().nullable().optional() });
 /**
  * `title`, `text`: a step's heading and markdown instructions, with `{redirect_url}`, `{callback_note}` and `{scopes}` already filled.
  * `redirect`: the address the vendor's app registers for this module's sign-in, and how a sign-in returns (`callback`: the tab
@@ -1183,16 +1199,19 @@ export const ConnectionSetupFlows = z.object({
   flows: z.array(z.object({ id: z.string(), label: z.string(), steps: z.array(z.object({ id: z.string(), kind: z.enum(["paste", "choose", "action", "wait", "redirect"]), title: z.string().optional(), text: z.string().optional(), pairs: z.string().optional(), link: z.object({ label: z.string(), href: z.string() }).optional(), confirm: z.string().optional(), check: z.array(z.string()).optional(), ask: z.array(z.string()).optional(), secret: z.string().optional(), saved: z.boolean().optional(), if_unsaved: z.boolean().optional(), values: z.array(z.string()).optional() })) })),
 });
 /** `request`: this press's own id; an action sent again with it runs once. */
-export const ConnectionSetupStep = z.object({ flow: z.string().max(80), step: z.string().max(80), input: z.record(z.string(), z.unknown()).default({}), request: z.string().min(8).max(100).optional() });
-export const ConnectionSetupDone = z.object({ result: z.unknown(), unsaved: z.array(z.object({ secret: z.string(), why: z.string() })).optional() });
+const ConnectionSetupStep = z.object({ flow: z.string().max(80), step: z.string().max(80), input: z.record(z.string(), z.unknown()).default({}), request: z.string().min(8).max(100).optional() });
+const ConnectionSetupDone = z.object({ result: z.unknown(), unsaved: z.array(z.object({ secret: z.string(), why: z.string() })).optional() });
 /** `id: null` returns to the owner's own apps. */
-export const OrganisationChoice = z.object({ id: z.string().regex(/^[a-z][a-z0-9-]{1,40}$/).nullable() });
-export const OrganisationApplied = z.object({ ok: z.boolean(), results: z.array(z.object({ module: z.string(), secret: z.string(), ok: z.boolean(), why: z.string().optional() })) });
-export const ProviderKeyInput = z.object({ key: z.string().trim().min(1).max(4096) });
+const OrganisationChoice = z.object({ id: z.string().regex(/^[a-z][a-z0-9-]{1,40}$/).nullable() });
+const OrganisationApplied = z.object({ ok: z.boolean(), results: z.array(z.object({ module: z.string(), secret: z.string(), ok: z.boolean(), why: z.string().optional() })) });
+const ProviderKeyInput = z.object({ key: z.string().trim().min(1).max(4096) });
+/** The tailnet auth key a switch to the tailnet joins with: what Tailscale issues, kept in the vault as `tailscale_authkey`. */
+const TailnetKeyInput = z.object({ key: z.string().trim().regex(/^tskey-auth-\S{8,}$/, "a Tailscale auth key starts with tskey-auth-").max(512) });
+const TailnetKeyState = z.object({ set: z.boolean() });
 /** An empty `value` clears the secret. */
-export const SecretSave = z.object({ module: z.string().max(80), secret: z.string().regex(/^[a-z][a-z0-9_]{1,63}$/), value: z.string().max(65536) });
+const SecretSave = z.object({ module: z.string().max(80), secret: z.string().regex(/^[a-z][a-z0-9_]{1,63}$/), value: z.string().max(65536) });
 export const ReconnectBanner = z.object({ rows: z.array(z.object({ connection: z.string(), name: z.string() })) });
-export const IngestInput = z.object({ on: z.boolean() });
+const IngestInput = z.object({ on: z.boolean() });
 // --- App sharing (the apps platform's page; the gate reads these rows) ---
 
 const APP_NAME = z.string().regex(/^[a-z0-9][a-z0-9-]{0,39}$/);
@@ -1209,13 +1228,13 @@ export const AppAccess = z.object({
   default_role: z.string(),
   roles: z.array(z.object({ email: z.string(), role: z.string() })),
 });
-export const AppAccessList = z.object({ apps: z.array(AppAccess) });
+const AppAccessList = z.object({ apps: z.array(AppAccess) });
 export const AppAccessSet = z.object({
   host: APP_HOST.nullable().optional(),
   aud: z.string().trim().min(1).max(200).nullable().optional(),
   default_role: APP_ROLE.refine((r) => r !== "admin", "everyone cannot be admin").optional(),
 });
-export const AppRoleSet = z.object({
+const AppRoleSet = z.object({
   email: z.string().trim().toLowerCase().max(200).refine((e) => /^[^@\s]+@[^@\s]+$/.test(e), "an email address"),
   // null removes the person's row.
   role: APP_ROLE.nullable(),
@@ -1225,7 +1244,7 @@ export const AppNameParam = APP_NAME;
 // --- Audit log (the event log, read by the owner only) ---
 
 // `after` is the last row's position (a string: positions are bigints on the wire).
-export const AuditQuery = z.object({
+const AuditQuery = z.object({
   person: z.uuid().optional(),
   action: z.string().min(1).max(200).optional(),
   from: z.string().min(1).max(60).optional(),
@@ -1249,3 +1268,222 @@ export const AuditRead = z.object({
   actions: z.array(z.string()),
   windowDays: z.number().int(),
 });
+
+// --- The route table: every JSON route, keyed "METHOD /path". The server binds a handler to a key (`on` in route.ts), the
+// owner MCP and the web call by key and get the output's type; the routes that answer with their own Response stay outside it.
+
+// Who may call a route, each checked its own way (Decision 12): the owner's session cookie (plus the CSRF check on
+// mutations), the owner MCP's OAuth bearer, a paired device key, or nothing (the route checks its own single-use state).
+export type RouteAuth = "session" | "bearer" | "device" | "none";
+export type RouteSpec = {
+  auth: RouteAuth;
+  // `NoInput` for a route that takes none: the query string for GET and DELETE, the JSON body otherwise.
+  input: z.ZodType;
+  output: z.ZodType;
+  // A way in that `login: oidc` closes (`password`: a password, an authenticator or a setup link), or one only it opens (`oidc`),
+  // read from the committed policy on every request.
+  door?: "password" | "oidc";
+  // A credential-free mutation guarded as a cookie one is: `strict` like a session's; `scripts` also lets a
+  // request with no Origin through (a sign-in that sets the session cookies may come from a script with no browser headers).
+  csrf?: "strict" | "scripts";
+  // Never through the owner MCP: the owner does this on the Board's own page.
+  boardOnly?: true;
+  // The listener's bounds for this route: its body in bytes (1 MiB unless set) and the seconds its answer may take.
+  maxBody?: number;
+  seconds?: number;
+  // The status of a refusal code this route answers other than `statusOf` does; `*` is every code not named here or there.
+  statuses?: Record<string, number>;
+};
+
+export const ROUTES = {
+  // Apps: who may open each app
+  "GET /api/app-access": { auth: "session", input: NoInput, output: AppAccessList },
+  "GET /api/apps/:app/access": { auth: "session", input: NoInput, output: AppAccess },
+  "POST /api/apps/:app/access": { auth: "session", input: AppAccessSet, output: AppAccess },
+  "POST /api/apps/:app/roles": { auth: "session", input: AppRoleSet, output: AppAccess },
+
+  // Audit log
+  "GET /api/access/tailnet-key": { auth: "session", input: NoInput, output: TailnetKeyState, boardOnly: true },
+  "POST /api/access/tailnet-key": { auth: "session", input: TailnetKeyInput, output: Ok, boardOnly: true },
+  "GET /api/audit": { auth: "session", input: AuditQuery, output: AuditRead },
+
+  // Sign-in, people, sessions and devices
+  "GET /api/sign-in": { auth: "none", input: NoInput, output: SignInOptions },
+  "POST /api/sign-in": { auth: "none", input: SignInInput, output: Ok, door: "password", csrf: "scripts", statuses: { "*": 401 } },
+  "POST /api/sign-in/enroll": { auth: "none", input: EnrollInput, output: Enrolled, door: "password", statuses: { "*": 401 } },
+  // A wrong current password is 422, not 401: the web reads every 401 as signed out.
+  "POST /api/password": { auth: "session", input: PasswordChange, output: Ok, door: "password", statuses: { weak_password: 400 } },
+  "POST /api/recovery-code": { auth: "session", input: NoInput, output: RecoveryCode },
+  "POST /api/recovery-code/confirm": { auth: "session", input: RecoveryConfirm, output: Ok },
+  "GET /api/people": { auth: "session", input: NoInput, output: People },
+  "POST /api/people": { auth: "session", input: PersonAdd, output: PersonAdded, door: "password" },
+  "POST /api/people/:id/reset": { auth: "session", input: NoInput, output: Ok, door: "password" },
+  "POST /api/people/:id": { auth: "session", input: PersonChange, output: Ok },
+  "POST /api/invites": { auth: "session", input: InviteCreate, output: Invite, door: "password" },
+  "POST /api/people/:id/link": { auth: "session", input: NoInput, output: Invite, door: "password" },
+  "POST /api/password/reset": { auth: "none", input: PasswordReset, output: Ok, door: "password" },
+  "POST /api/invites/accept": { auth: "none", input: InviteAccept, output: PersonAdded, door: "password" },
+  "POST /api/sign-out": { auth: "none", input: NoInput, output: Ok, csrf: "strict" },
+  "GET /api/session": { auth: "session", input: NoInput, output: SessionView },
+  "GET /api/sessions": { auth: "session", input: NoInput, output: Sessions },
+  "DELETE /api/sessions/:id": { auth: "session", input: NoInput, output: Ok },
+  "GET /api/mcp-clients": { auth: "session", input: NoInput, output: McpClients },
+  "DELETE /api/mcp-clients/:id": { auth: "session", input: NoInput, output: Ok },
+  "POST /api/backup-codes": { auth: "session", input: BackupCodesInput, output: BackupCodes, door: "password" },
+  "POST /api/decisions/:id": { auth: "device", input: DeviceDecision, output: Decided },
+  "GET /api/consent-client": { auth: "session", input: ConsentClientQuery, output: ConsentClient },
+
+  // Connections
+  "GET /api/connections": { auth: "session", input: NoInput, output: Connections },
+  "GET /api/connections/banner": { auth: "session", input: NoInput, output: ReconnectBanner },
+  // An adapter's pairing waits for the vendor's first step or its logout (60 s each, after a 60 s session setup and a status read).
+  "POST /api/connections/:id/connect": { auth: "session", input: ConnectInput, output: ConnectStarted, boardOnly: true, seconds: 250 },
+  // An adapter's pairing waits for the vendor's first step or its logout (60 s each, after a 60 s session setup and a status read).
+  "POST /api/connections/:id/disconnect": { auth: "session", input: DisconnectInput, output: Disconnected, boardOnly: true, seconds: 250 },
+  "GET /api/connections/sources": { auth: "session", input: NoInput, output: SourceRows, boardOnly: true },
+  "POST /api/connections/:id/primary": { auth: "session", input: PrimaryInput, output: Ok, boardOnly: true },
+  // A model sign-in's test call (90 s).
+  "POST /api/connections/:id/test": { auth: "session", input: ConnectionTestInput, output: ConnectionTested, boardOnly: true, seconds: 100 },
+  "GET /api/connections/:id/pair": { auth: "session", input: NoInput, output: PairState, boardOnly: true },
+  "POST /api/connections/:id/pair/submit": { auth: "session", input: PairSubmit, output: Ok, boardOnly: true },
+  "POST /api/connections/:id/pair/cancel": { auth: "session", input: NoInput, output: Ok, boardOnly: true },
+  "POST /api/connections/:id/ingest": { auth: "session", input: IngestInput, output: Ok, boardOnly: true },
+  // A setup step's worker op (30 s).
+  "GET /api/connections/setup/:module": { auth: "session", input: NoInput, output: ConnectionSetupFlows, seconds: 40 },
+  // A setup step's worker op (30 s).
+  "POST /api/connections/setup/:module": { auth: "session", input: ConnectionSetupStep, output: ConnectionSetupDone, boardOnly: true, seconds: 40 },
+  "POST /api/secrets": { auth: "session", input: SecretSave, output: Ok, boardOnly: true },
+  // An owner-added connection's try, save and refresh read one vendor's tool list (60 s).
+  "POST /api/connections/added/try": { auth: "session", input: AddedTry, output: AddedTried, boardOnly: true, seconds: 100 },
+  // An owner-added connection's try, save and refresh read one vendor's tool list (60 s).
+  "POST /api/connections/added": { auth: "session", input: AddedSave, output: AddedSaved, boardOnly: true, seconds: 100 },
+  "POST /api/connections/added/:name/remove": { auth: "session", input: AddedRemove, output: Ok, boardOnly: true },
+  // An owner-added connection's try, save and refresh read one vendor's tool list (60 s).
+  "POST /api/connections/added/:name/refresh": { auth: "session", input: NoInput, output: AddedRefreshed, boardOnly: true, seconds: 100 },
+  "POST /api/connections/organisation": { auth: "session", input: OrganisationChoice, output: OrganisationApplied, boardOnly: true },
+  // A provider key's test call (90 s).
+  "POST /api/models/providers/:id/key": { auth: "session", input: ProviderKeyInput, output: ConnectionTested, boardOnly: true, seconds: 100 },
+  "POST /api/connections/:id/owner-pairing": { auth: "session", input: NoInput, output: PairCode, boardOnly: true },
+  "GET /api/connections/:id/owner-pairing": { auth: "session", input: NoInput, output: OwnerPaired, boardOnly: true },
+  "POST /api/connections/:id/dismiss": { auth: "session", input: ConnectionDismiss, output: Ok, boardOnly: true },
+  "POST /api/connections/setup/:module/skip": { auth: "session", input: SetupSkip, output: Ok, boardOnly: true },
+
+  // First run
+  "GET /v1/firstrun/state": { auth: "none", input: FirstRunQuery, output: FirstRunState, door: "password", statuses: { busy: 409, "*": 410 } },
+  "POST /v1/firstrun/account": { auth: "none", input: FirstRunAccount, output: FirstRunAccountMade, door: "password", statuses: { ...SETUP_LINK_STATUSES, email_bound: 403 } },
+  "POST /v1/firstrun/totp": { auth: "none", input: FirstRunTotp, output: FirstRunTotpAnswer, door: "password", statuses: SETUP_LINK_STATUSES },
+  // OpenRouter's own key check (10 s) and the provider's test call (90 s) before the setup token closes.
+  // It sets the session cookies, so a cross-site form post (text/plain JSON) must not reach it.
+  "POST /v1/firstrun/finish": { auth: "none", input: FirstRunFinish, output: Ok, door: "password", csrf: "scripts", seconds: 120, statuses: SETUP_LINK_STATUSES },
+
+  // Modules and the Library
+  // A Library browse (90 s).
+  "GET /api/modules": { auth: "session", input: ModulesIn, output: ModulesList, seconds: 100 },
+  "GET /api/library/suggestions": { auth: "session", input: NoInput, output: LibrarySuggestions },
+  // Resolving a marketplace's branch is one bounded git fetch (120 s).
+  "POST /api/marketplaces/resolve": { auth: "session", input: MarketplaceResolve, output: MarketplaceResolved, seconds: 125 },
+  "POST /api/modules/:name/update": { auth: "session", input: ModuleUpdate, output: SettingsSaved },
+  // An install's two pinned git fetches (120 s each).
+  "POST /api/library/install": { auth: "session", input: LibraryInstall, output: SettingsSaved, seconds: 255 },
+  "POST /api/library/share/preview": { auth: "session", input: SharePreviewInput, output: SharePreview },
+  // The owner's own save, on the Board where its preview is shown: it publishes the instance's files to a public repository.
+  "POST /api/library/share": { auth: "session", input: ShareSave, output: ShareSaved, boardOnly: true },
+
+  // Module pages
+  // A page's tool may be the apps platform's deploy (its connection's 300 s).
+  "POST /api/pages/:id/tools/:tool": { auth: "session", input: PageToolInput, output: PageToolAnswer, seconds: 320 },
+  "GET /api/pages/:id/secret-maps": { auth: "session", input: NoInput, output: SecretMaps, seconds: 320 },
+  "POST /api/pages/:id/secret-maps": { auth: "session", input: SecretMapInput, output: Ok, seconds: 320 },
+  "GET /api/pages": { auth: "session", input: NoInput, output: PagesList },
+
+  // Phone notifications and notice channels
+  "GET /api/push": { auth: "session", input: NoInput, output: PushList },
+  "POST /api/push": { auth: "session", input: PushAdd, output: PushAdded },
+  "PATCH /api/push/:id": { auth: "session", input: PushRename, output: Ok },
+  "DELETE /api/push/:id": { auth: "session", input: NoInput, output: Ok },
+  "GET /api/notify/channels": { auth: "session", input: NoInput, output: NotifyChannels },
+  // A channel test waits for the channel's own send, which a push service may take 15 s to accept.
+  "POST /api/notify/test": { auth: "session", input: NotifyTestInput, output: NotifyTestResult, seconds: 90 },
+
+  // Reach
+  "GET /api/teammates/:key/reach": { auth: "session", input: NoInput, output: TeammateReach },
+
+  // Tasks, chats, agents, Home, decisions, costs and flow
+  "GET /api/board": { auth: "session", input: NoInput, output: Board },
+  "GET /api/tasks/:id": { auth: "session", input: NoInput, output: IssueView },
+  "POST /api/tasks": { auth: "session", input: TaskCreate, output: TaskCreated },
+  "POST /api/tasks/:id/comments": { auth: "session", input: TaskComment, output: Posted },
+  "POST /api/tasks/:id/aside": { auth: "session", input: SideChatAsk, output: SideChat },
+  "POST /api/tasks/:id/assign": { auth: "session", input: TaskAssign, output: Assigned },
+  "POST /api/tasks/:id/close": { auth: "session", input: TaskClose, output: Ok },
+  "POST /api/tasks/:id/reopen": { auth: "session", input: NoInput, output: Ok },
+  "POST /api/tasks/:id/plan": { auth: "session", input: TaskPlan, output: Planned },
+  "POST /api/tasks/:id/edit": { auth: "session", input: TaskEdit, output: Ok },
+  "POST /api/board/order": { auth: "session", input: TaskOrder, output: Ordered },
+  "POST /api/tasks/:id/merge": { auth: "session", input: TaskMerge, output: Ok },
+  "POST /api/tasks/:id/read": { auth: "session", input: NoInput, output: Ok },
+  "POST /api/tasks/:id/retry": { auth: "session", input: NoInput, output: Ok },
+  "POST /api/tasks/:id/stop": { auth: "session", input: StopRun, output: Stopped },
+  "POST /api/tasks/:id/not-right": { auth: "session", input: NotRight, output: Posted },
+  "POST /api/tasks/:id/attachments": { auth: "session", input: TaskAttach, output: AttachmentAdded, maxBody: UPLOAD_MAX },
+  "POST /api/tasks/:id/recurring": { auth: "session", input: TaskRecurring, output: RecurringSet },
+  "POST /api/tasks/:id/recurring/stop": { auth: "session", input: NoInput, output: RecurringStopped },
+  "POST /api/schedules/:id/run": { auth: "session", input: ScheduleRun, output: RunStarted },
+  "GET /api/writes": { auth: "session", input: WritesQuery, output: DecisionsList },
+  // An approval card's first read may wait on its summary model, which is bounded at 60 s.
+  "GET /api/writes/:id": { auth: "session", input: ExplainQuery, output: Explanation, seconds: 70 },
+  "POST /api/decisions/:id/decide": { auth: "session", input: DecisionDecide, output: Decided },
+  "POST /api/writes/:id/resolve": { auth: "session", input: WriteResolve, output: Resolved },
+  "GET /api/agents": { auth: "session", input: NoInput, output: Agents },
+  "GET /api/connections/added/:name/access": { auth: "session", input: NoInput, output: ConnectionAccess },
+  "GET /api/agents/:key": { auth: "session", input: NoInput, output: AgentPage },
+  "GET /api/agents/:key/chats": { auth: "session", input: ChatsPage, output: Chats },
+  "POST /api/chats": { auth: "session", input: NewChat, output: NewChatOut },
+  "POST /api/chats/:id/settle": { auth: "session", input: ChatSettle, output: ChatSettled },
+  "POST /api/agents/:key/chat": { auth: "session", input: ChatMessage, output: Posted },
+  "GET /api/agents/:key/memory": { auth: "session", input: NoInput, output: AgentMemory },
+  "GET /api/agents/:key/scorecard": { auth: "session", input: NoInput, output: Scorecard },
+  "POST /api/agents/:key/stop": { auth: "session", input: AgentStop, output: AgentStopped },
+  "GET /api/teammates": { auth: "session", input: NoInput, output: Teammates },
+  "POST /api/teammates/:ref/start": { auth: "session", input: NoInput, output: TeammateStarted },
+  "GET /api/teammates/:ref/trial": { auth: "session", input: NoInput, output: TeammateTrial },
+  "POST /api/teammates/:ref/retry": { auth: "session", input: NoInput, output: TeammateRetried },
+  "GET /api/modules/:name/contents": { auth: "session", input: NoInput, output: ModuleContents },
+  "GET /api/home": { auth: "session", input: NoInput, output: Home },
+  "GET /api/home/needs": { auth: "session", input: NeedsPage, output: Needs },
+  "POST /api/home/snooze": { auth: "session", input: HomeSnooze, output: Ok },
+  "POST /api/home/seen": { auth: "session", input: HomeSeen, output: Ok },
+  "POST /api/get-started": { auth: "session", input: NoInput, output: Ok },
+  "POST /api/get-started/skip": { auth: "session", input: GetStartedSkip, output: Ok },
+  "POST /api/get-started/tips": { auth: "session", input: GetStartedTips, output: Ok },
+  "GET /api/refs": { auth: "session", input: RefsQuery, output: Refs },
+  // A search's query embedding takes up to 30 s.
+  "GET /api/search": { auth: "session", input: SearchQuery, output: SearchResult, seconds: 45 },
+  "POST /api/box-proof": { auth: "session", input: BoxProofAsk, output: BoxProofs },
+  "GET /api/box-proof": { auth: "session", input: BoxProofQuery, output: BoxProofs },
+  "GET /api/models": { auth: "session", input: NoInput, output: ModelCatalog },
+  "GET /api/costs": { auth: "session", input: CostsWindow, output: CostLedger },
+  "GET /api/costs/top": { auth: "session", input: CostsTopQuery, output: CostTop },
+  "GET /api/flow": { auth: "session", input: FlowQuery, output: Flow },
+  "GET /api/attempts/:id": { auth: "session", input: NoInput, output: RunTrace },
+  "GET /api/why": { auth: "session", input: WhyInput, output: Why },
+  "POST /api/sources/:source/:account/:scope/resync": { auth: "session", input: NoInput, output: Ok },
+  "POST /api/subscriptions/:id/resync": { auth: "session", input: NoInput, output: Ok },
+  "POST /api/subscriptions/:id/replay": { auth: "session", input: Replay, output: Ok },
+
+  // Settings and updates
+  "GET /api/settings": { auth: "session", input: SettingsScope, output: SettingsRead },
+  "POST /api/settings": { auth: "session", input: SettingsSave, output: SettingsSaved },
+  "POST /api/settings/undo": { auth: "session", input: SettingsUndo, output: SettingsSaved },
+  "GET /api/marketplaces": { auth: "session", input: NoInput, output: Marketplaces },
+  "GET /api/settings/revisions": { auth: "session", input: RevisionsQuery, output: Revisions },
+  "GET /api/settings/updates/refused": { auth: "session", input: NoInput, output: RefusedUpdate },
+  "GET /api/skills": { auth: "session", input: NoInput, output: SkillList },
+  "GET /api/settings/updates/status": { auth: "session", input: NoInput, output: UpdateStatus },
+  // The update review's two bounded checker calls (120 s each), then the updater starts it.
+  "POST /api/settings/updates/now": { auth: "session", input: NoInput, output: UpdateRetried, seconds: 255 },
+  // The update review's two bounded checker calls (120 s each), then the updater starts it.
+  "POST /api/settings/updates/retry": { auth: "session", input: UpdateRetry, output: UpdateRetried, seconds: 255 },
+} as const satisfies Record<string, RouteSpec>;
+export type Routes = typeof ROUTES;
+export type RouteKey = keyof Routes;

@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { isEngineControl } from "../engine/index.ts";
 import { recordNotice } from "../events/index.ts";
-import { refuse, SandboxId, WriteId } from "../kinds/index.ts";
+import { refuse, SandboxId, WriteId, ownerSaid, CLOSED_TASK } from "../kinds/index.ts";
 import { AgentModels, PROVIDER_IDS, type ProviderId } from "../models/index.ts";
 import { PolicyRefused, scopeOf } from "../policy/index.ts";
 import { fromComputer, sandboxIdOf, suspends, thirdPartyAgent, type AgentRunAsk, type AgentRuns } from "../sandbox/index.ts";
@@ -22,6 +22,7 @@ import { runProof } from "./proof.ts";
 import { searchesWeb } from "./web.ts";
 import { sideCall } from "./tools/side.ts";
 import type { StreamBus } from "./stream.ts";
+import { backoff } from "@aidenhq/core-sdk";
 
 // An input that is a message on the task (not an assignment, an unblock or a part's result).
 const OwnerComment = z.object({ kind: z.literal("comment") });
@@ -76,7 +77,7 @@ type CodexBodyDeps = ContextDeps &
   };
 
 /** How long a run waits out a provider pause that names no reset time. */
-export const PAUSE_MS = 5 * 60_000;
+const PAUSE_MS = 5 * 60_000;
 const NO_CALL_RETRIES = 1;
 const NO_CALL_STOPPED = "**Stopped before finishing:** the run stopped after only writing a message, without using a tool. Say continue to try again.";
 
@@ -105,7 +106,7 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
     const settled = await store.tx((tx) =>
       tx.query(
         `select 1 from core.task_markers m join core.tasks t on t.workspace_id = m.workspace_id and t.id::text = substr(m.marker, 7)
-         where m.workspace_id = $1 and m.task_id = $2 and m.marker like 'check:%' and t.status in ('done', 'cancelled')`,
+         where m.workspace_id = $1 and m.task_id = $2 and m.marker like 'check:%' and ${CLOSED_TASK("t")}`,
         [a.ws, a.task],
       ),
     );
@@ -167,7 +168,7 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
     // restarts in between. A run woken only by the fleet (a part's result, a reminder, an event) owes the owner nothing, so it
     // promises nothing, whatever authority the wake carries.
     let suspended = false;
-    const fromOwner = a.inputs.some((i) => i.authority === "owner" && OwnerComment.safeParse(i.body).success && (i.sender.kind === "user" || (i.sender.kind === "connector" && i.sender.attestedOwner)));
+    const fromOwner = a.inputs.some((i) => i.authority === "owner" && OwnerComment.safeParse(i.body).success && ownerSaid(i.sender));
     const ack = chat ? setTimeout(() => void ackIfOwed(a, fromOwner).catch((e: unknown) => d.log("codex: acknowledgement not posted", { error: String(e) })), d.ackAfterMs) : undefined;
     try {
       let turn = 1;
@@ -255,6 +256,7 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
         if (chat && end.exit === "done" && PROMISE.test(end.final) && state.created === 0 && turn <= CONTINUE_TRIES) {
           const verdict = await sideCall(env, `judge:${turn}`, "checker", d.prompts.deferred.text, `The reply:\n${fence(end.final, "reply")}`);
           if ("text" in verdict && deferred(verdict.text)) {
+            carried = carryOf(state, steps);
             continueWith(CONTINUE);
             continue;
           }
@@ -265,6 +267,7 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
         const given = a.inputs.length > 0 && a.inputs.every((n) => InputKind.safeParse(n.body).data?.kind === "assigned");
         if (!chat && !held.length && given && madeNoCall({ ...end, steps }, state)) {
           if (nudged++ < NO_CALL_RETRIES) {
+            carried = carryOf(state, steps);
             continueWith(NO_WORK_CONTINUE);
             continue;
           }
@@ -364,7 +367,7 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
       if (!("kind" in launched) || launched.code !== "spend_held" || o.once) break;
       // Open reservations hold the rest of the limit (a burst of launches): the launch waits for them to settle and tries
       // again, as legacy's spend-held job did on a later tick.
-      const at = z.number().parse(await a.step(`${name}:held:${held}`, async () => d.now().getTime() + Math.min((d.pauseMs ?? HELD.base) * 2 ** held, HELD.max)));
+      const at = z.number().parse(await a.step(`${name}:held:${held}`, async () => d.now().getTime() + backoff(held, { firstMs: d.pauseMs ?? HELD.base, maxMs: HELD.max })));
       await a.sleepUntil(`${name}:held:${held}`, new Date(at));
     }
     // The install's limit itself ends the attempt: refused, its work item left to retry. The task's own cap fails it the same

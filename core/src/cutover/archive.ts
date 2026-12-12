@@ -16,7 +16,7 @@ import type { ArchivedItem as Item, Counts, StepCtx } from "./step.ts";
 
 
 /** One archived item: where it is under the archive folder, what legacy path it came from, its size and the module it probably belongs to. */
-export const ArchivedItem: z.ZodType<Item> = z.object({ path: z.string(), from: z.string(), size: z.number(), module: z.string().nullable(), tables: z.array(z.string()).optional() });
+const ArchivedItem: z.ZodType<Item> = z.object({ path: z.string(), from: z.string(), size: z.number(), module: z.string().nullable(), tables: z.array(z.string()).optional() });
 export const ArchiveOut = z.object({ archived: z.array(ArchivedItem) });
 
 const moduleOf = (rel: string) => /^data\/modules\/([^/]+)\//.exec(rel)?.[1] ?? null;

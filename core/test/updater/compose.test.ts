@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { HEADER, INTERNAL_NETWORK, Paths, provisionPlan, renderCaddy, renderCompose, type Exposure } from "../../src/updater/index.ts";
+import { HEADER, INTERNAL_NETWORK, Paths, provisionPlan, renderCaddy, renderCompose, type Exposure, type Gateway } from "../../src/updater/index.ts";
 import { h, manifest } from "./world.ts";
 
 const exposures: Record<string, Exposure> = {
@@ -10,7 +10,6 @@ const exposures: Record<string, Exposure> = {
   lan: { mode: "local", lan: true, ip: "192.168.1.20" },
   public: { mode: "public", ip: "203.0.113.7" },
   tailscale: { mode: "tailscale", name: "host.tailnet.ts.net", ip: "100.64.0.7" },
-  cloudflare: { mode: "cloudflare", domain: "example.test" },
 };
 type Svc = { image: string; networks?: unknown; environment?: Record<string, string>; ports?: string[]; volumes?: string[]; security_opt?: string[]; cap_add?: string[]; restart?: string; stop_grace_period?: string; network_mode?: string; init?: boolean };
 const parse = (text: string) => {
@@ -122,13 +121,20 @@ test("the module door has one origin per exposure, handed to the kernel and (wit
     lan: undefined,
     public: "https://203.0.113.7:8447",
     tailscale: "https://host.tailnet.ts.net:8447",
-    cloudflare: "https://door.example.test",
   });
   expect(renderCaddy(exposures.public!, true)).toContain("https://203.0.113.7:8447 {");
   expect(renderCaddy(exposures.tailscale!, true)).toContain("https://host.tailnet.ts.net:8447 {\n\timport gate_outside");
-  for (const k of ["local", "cloudflare"] as const) expect(renderCaddy(exposures[k]!, true)).not.toContain("8447");
+  expect(renderCaddy(exposures.local!, true)).not.toContain("8447");
   // No door, no 8447 site.
   for (const k of ["public", "tailscale"] as const) expect(renderCaddy(exposures[k]!)).not.toContain("8447");
+});
+
+test("the hosted gateway names the board, the door and every app under its domain, and publishes nothing of its own", () => {
+  const gateway: Gateway = { mode: "gateway", domain: "example.test" };
+  const { services } = parse(renderCompose(m, gateway, { launcher: false, moduleDoor: true }));
+  expect(services.kernel?.environment).toMatchObject({ AIDENHQ_BOARD_ORIGIN: "https://board.example.test", AIDENHQ_DOOR_ORIGIN: "https://door.example.test", AIDENHQ_APP_ORIGIN: "https://{app}.example.test" });
+  expect(services.caddy?.ports).toEqual(["127.0.0.1:3121:3121", "127.0.0.1:3130:3130"]);
+  expect(services.cloudflared).toBeUndefined();
 });
 
 test("every app has a host of its own in every mode: on a LAN or tailnet address, one http name per app on port 3130 through the gate", () => {
@@ -138,7 +144,6 @@ test("every app has a host of its own in every mode: on a LAN or tailnet address
     lan: "http://{app}.192-168-1-20.sslip.io:3130",
     public: "https://{app}.203-0-113-7.sslip.io",
     tailscale: "http://{app}.100-64-0-7.sslip.io:3130",
-    cloudflare: "https://{app}.example.test",
   });
   // Published on the private address only, into Caddy's outside gate listener (the loopback 3130 stays the gate's own).
   expect(render(exposures.lan!).services.caddy?.ports).toContain("192.168.1.20:3130:3132");

@@ -11,6 +11,7 @@ import { INSTANCE_REPO, INSTANCE_SHA } from "./local-modules.ts";
 import { ENV_REPO_SETTINGS, instanceDir, legacyEnv } from "./settings.ts";
 import { STORAGE } from "./tasks.ts";
 import { LEGACY_VAPID } from "./vault.ts";
+import { log } from "../kinds/index.ts";
 
 // `aidenhq import --stage-copy`: what the import reads, copied out of the legacy checkout by legacy's own user (the held
 // kernel runs as another uid and cannot read legacy's private stores). Each SQLite store is a consistent snapshot (`vacuum
@@ -69,7 +70,7 @@ function copyEditedNotes(stagedStore: string, vault: string, to: string): number
     if (!st.isFile()) continue;
     // Too large to carry in one state file: said, never dropped quietly (the importer renders that meeting's note instead).
     if (st.size > NOTE_MAX) {
-      console.error(`stage-copy: the note ${r.canonical_note_path} is over ${NOTE_MAX} bytes and is not carried: its hand edits, if any, are not kept`);
+      log("error", "stage-copy", `the note ${r.canonical_note_path} is over ${NOTE_MAX} bytes and is not carried: its hand edits, if any, are not kept`);
       continue;
     }
     const text = readFileSync(real, "utf8");

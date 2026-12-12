@@ -48,6 +48,16 @@ const rules = {
     { selector: "Literal[value=/\\babsurd\\./]", message: "Only core/src/engine names the engine's `absurd.*` schema: read `core.engine_runs` or add a function to engine/." },
     { selector: "TemplateElement[value.raw=/\\babsurd\\./]", message: "Only core/src/engine names the engine's `absurd.*` schema: read `core.engine_runs` or add a function to engine/." },
   ]),
+  // A task's open or closed status is one predicate: kinds/sql.ts `OPEN_TASK(alias)` and `CLOSED_TASK(alias)`.
+  "no-task-status-sql": restricted([
+    { selector: "Literal[value=/(?<![\\w])status\\s+(not\\s+)?in\\s*\\(\\s*'(open|waiting_owner|done|cancelled)'/i]", message: "Write a task's open or closed status with OPEN_TASK(alias) / CLOSED_TASK(alias) from core/src/kinds (sql.ts), not a literal `status in (...)`." },
+    { selector: "TemplateElement[value.raw=/(?<![\\w])status\\s+(not\\s+)?in\\s*\\(\\s*'(open|waiting_owner|done|cancelled)'/i]", message: "Write a task's open or closed status with OPEN_TASK(alias) / CLOSED_TASK(alias) from core/src/kinds (sql.ts), not a literal `status in (...)`." },
+  ]),
+  // Every transaction-scoped advisory lock is taken through its function in core/src/store/locks.ts, with the lock order beside it.
+  "no-advisory-key-sql": restricted([
+    { selector: "Literal[value=/advisory_xact_lock/i]", message: "Take an advisory lock through its function in core/src/store/locks.ts (add one there, with its place in the lock order), not an inline `pg_advisory_xact_lock` call." },
+    { selector: "TemplateElement[value.raw=/advisory_xact_lock/i]", message: "Take an advisory lock through its function in core/src/store/locks.ts (add one there, with its place in the lock order), not an inline `pg_advisory_xact_lock` call." },
+  ]),
   // A spread call argument puts every element on the stack: a few hundred thousand rows throw RangeError.
   "no-spread-args": restricted([
     { selector: "CallExpression[callee.property.name='push'] > SpreadElement[argument.type!='ArrayExpression']", message: "Spreading a list into push() overflows the stack on a large list: loop with `for (const x of list) out.push(x)`, or build the array with concat/flatMap." },

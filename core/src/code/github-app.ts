@@ -4,6 +4,7 @@ import { HostRefused, moduleSecretName, reportNeed, type ModuleHost, type Vault 
 import { APP_GAP, APP_SETUP, AppGap, githubCodeHost, type AppGapKind } from "../sandbox/index.ts";
 import type { Store } from "../store/index.ts";
 import { provides } from "./codehost.ts";
+import { log } from "../kinds/index.ts";
 
 // The install's own GitHub App (docs/design/github-identity.md), made from the board with GitHub's manifest flow: the github module's
 // setup steps build the manifest and send the owner's browser to GitHub, and these host functions turn GitHub's one-time code into
@@ -144,7 +145,7 @@ export function bindAppSetup(host: ModuleHost, store: Store, vault: Vault, o: { 
       if (!app.success) throw new HostRefused("GitHub's answer had no App key: start again");
       await saveAppPair(String(app.data.id), app.data.pem);
       await clear(store, ws, (await needKeys(store, ws)).filter((k) => k === NEED));
-      console.log(`github app created: ${app.data.slug} (${app.data.id})`);
+      log("info", "github app created", `${app.data.slug} (${app.data.id})`);
       return { slug: app.data.slug, owner: app.data.owner?.login ?? "" };
     },
     codeHost,
@@ -173,7 +174,7 @@ export function bindAppSetup(host: ModuleHost, store: Store, vault: Vault, o: { 
       await vault.put(pasted.id, "");
       await vault.put(pasted.key, "");
       await clear(store, ws, (await needKeys(store, ws)).filter((k) => k === NEED));
-      console.log(`github app adopted: ${who.id}`);
+      log("info", "github app adopted", `${who.id}`);
       const slug = who.login.replace(/\[bot\]$/, "");
       return { slug, said: `Saved the App ${slug}. Next: install and test it under "GitHub App for agents".` };
     },
@@ -201,7 +202,7 @@ export function bindAppSetup(host: ModuleHost, store: Store, vault: Vault, o: { 
       });
       // Nothing asks the App any more, so what it was missing is moot; a box's next refusal says so again.
       await clear(store, ws, await needKeys(store, ws));
-      console.log("github app removed");
+      log("info", "code", "github app removed");
       // `slug` empty: the setup's remembered App name is cleared, so the page opens at Create again.
       return { slug: "" };
     },

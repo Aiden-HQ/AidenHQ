@@ -2,10 +2,10 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { AGENT_REPO, AGENT_REPOS_MAX, AgentSessionSpec, SessionResult, ToolCatalog } from "../../launcher/protocol.ts";
 import { append } from "../events/index.ts";
-import { MASK, maskLog, maskValues, refuse, SandboxId, secretValues, TaskId, type AttemptRef, type Refusal, type WorkspaceId } from "../kinds/index.ts";
+import { MASK, maskLog, maskValues, refuse, SandboxId, secretValues, TaskId, type AttemptRef, type Refusal, type WorkspaceId, log } from "../kinds/index.ts";
 import type { ProviderId } from "../models/index.ts";
 import { closeEnvelope, envelopeUsd, holds, reserveEnvelope, type LimitsOf, type TrueUp } from "../policy/index.ts";
-import type { Store, Tx } from "../store/index.ts";
+import { lockVolume, type Store, type Tx } from "../store/index.ts";
 import type { AttemptCtx } from "../work/index.ts";
 import type { LauncherClient } from "./client.ts";
 import { whyText } from "./decide.ts";
@@ -20,7 +20,7 @@ import { sandboxIdOf } from "./session.ts";
 // thread starts fresh and freezes the handbook it started under.
 
 /** Jobs one Codex thread serves on a task before the next starts fresh (legacy MAX_SESSION_JOBS). */
-export const THREAD_RUNS = 20;
+const THREAD_RUNS = 20;
 // Legacy's run timeout on the owner's server (runner `timeout_minutes`).
 const RUN_MIN = 120;
 const LATE_MS = 15 * 60_000;
@@ -99,7 +99,7 @@ export function filingGate(d: { store: Store; named: NamedDeps }): FilingGate {
       const off = repos.length ? await d.store.tx((tx) => securityPrsOff(tx, from, repos, d.named)) : [];
       return off.length ? { off: off.sort(), words: securityPrsWords(off, repos) } : undefined;
     } catch (e) {
-      console.error("tasks: the push policy for a filing is not read", String(e).slice(0, 200));
+      log("error", "tasks", "the push policy for a filing is not read", String(e).slice(0, 200));
       return undefined;
     }
   };
@@ -181,7 +181,7 @@ export type AgentRuns = {
   stopWaitMs: number;
 };
 
-export type RunLogFile = "events" | "harness";
+type RunLogFile = "events" | "harness";
 export type RunLogPage = { name: string; size: number; text: string; from: number; more: boolean };
 export type RunLogView = { run: string; task: number; files: Partial<Record<RunLogFile, RunLogPage>>; withheld?: string };
 export type RunLogPort = (a: Pick<AttemptCtx, "ws" | "agent">, run: string, file?: RunLogFile, from?: number, max?: number) => Promise<RunLogView | Refusal>;
@@ -328,7 +328,7 @@ export function agentRuns(d: { store: Store; limits: LimitsOf; launcher: Launche
         const volume = agentVolume(a.ws, a.agent, a.task);
         // Held until this commits, so a reclaim of the volume (reclaimVolumes) either finished first and the thread starts
         // fresh, or sees this box and leaves the volume.
-        await tx.query("select pg_advisory_xact_lock(hashtextextended($1, 0))", [volume]);
+        await lockVolume(tx, volume);
         // A task already marked untrusted asks for no hosted search (the gateway would refuse its every call): ADR 0022.
         const untrusted = Boolean((await tx.query("select 1 from core.code_untrusted where workspace_id = $1 and task_id = $2", [a.ws, a.task])).rowCount);
         const plan = ask.provider === "claude";

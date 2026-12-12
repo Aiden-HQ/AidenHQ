@@ -7,6 +7,7 @@ import type { ComposeRun } from "./app-compose.ts";
 import { BuildFailed } from "./app-images.ts";
 import { forgedIdentity, identityProbes } from "./app-identity.ts";
 import { rollout } from "./rollout.ts";
+import { errText, log } from "../kinds/index.ts";
 
 // Pull request previews (ported from legacy apps-mcp previews.ts): an open PR on a shared app's repository runs at its head
 // as `<app>-pr-<n>` (a name no declared app may take), at https://pr-<n>.<the app's host> through the gate with the app's own
@@ -35,7 +36,7 @@ const Row = z.object({ name: z.string(), app: z.string(), pr: z.number(), sha: z
 type Row = z.infer<typeof Row>;
 type Parent = { app: string; repo: string; branch: string; host: string; decl: Decl };
 
-const message = (e: unknown) => (e instanceof Error ? e.message : String(e)).replace(/\s+/g, " ").slice(0, 300);
+const message = (e: unknown) => errText(e).replace(/\s+/g, " ").slice(0, 300);
 
 /** What the preview runs: its parent's declaration with the overrides above (the one place they are made). */
 function previewSpec(decl: Decl, o: { image: string; name: string; url: string; secrets: Record<string, string>; startBy: number; run?: ComposeRun | undefined }): AppSpec {
@@ -87,7 +88,7 @@ export function bindPreviewHostFns(host: ModuleHost, d: AppsHost): void {
         await deploy(row);
       }
     })()
-      .catch((e: unknown) => console.error(`apps: preview ${name} failed`, e))
+      .catch((e: unknown) => log("error", "apps", `preview ${name} failed`, e))
       .finally(() => running.delete(name));
     running.set(name, work);
   };
@@ -147,11 +148,11 @@ export function bindPreviewHostFns(host: ModuleHost, d: AppsHost): void {
       });
       if (v.healthy) {
         // The preview's earlier heads' images go; this one stays while it serves.
-        await d.images.keep(row.name, [image]).catch((e: unknown) => console.error(`apps: removing preview ${row.name}'s old images failed`, e));
+        await d.images.keep(row.name, [image]).catch((e: unknown) => log("error", "apps", `removing preview ${row.name}'s old images failed`, e));
         return;
       }
       // A start the launcher refused may have left a container behind.
-      if (!v.started) await d.port.stop(row.name, gen).catch((err: unknown) => console.error(`apps: stopping preview ${row.name} failed`, err));
+      if (!v.started) await d.port.stop(row.name, gen).catch((err: unknown) => log("error", "apps", `stopping preview ${row.name} failed`, err));
       // A check the platform couldn't run is not the head's: `unknown`, so the next pass tries the same head again (a `failed` head
       // waits for a push).
       await settle(row, v.unchecked ? { state: "unknown", reason: `not checked: ${v.detail ?? ""}` } : { state: "failed", reason: v.started ? (v.detail ?? "") : `it couldn't be built or started (${message(v.detail)})` });

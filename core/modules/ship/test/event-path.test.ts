@@ -286,7 +286,7 @@ test("a fix task's start makes its PR due; a read that fails backs the PR off, a
   await h.setting("ship", { defaults: "cautious", repos: { [REPO]: "cautious" } });
   await h.facts({ state: "closed", readFails: 1, checks: { state: "pending", failing: 0 } });
   await h.db.owner.pool.query("insert into mod_ship.adoptions (repo, number, state, via, head) values ($1, 760, 'active', 'task', 'h1')", [REPO]);
-  await h.db.owner.pool.query("insert into mod_ship.fixes (marker, repo, number, head, task, filed) values ('ship:fix:760', $1, 760, 'h1', 't-start', true)", [REPO]);
+  await h.db.owner.pool.query("insert into mod_ship.fixes (marker, repo, number, head, task) values ('ship:fix:760', $1, 760, 'h1', 't-start')", [REPO]);
   const started = await h.host.workers.invoke("ship", "subscriber:ship.on_task", { events: [{ position: "76000", kind: "attempt.started", taskId: "t-start", body: { markers: [] } }] }, 30_000, {});
   if (!("ok" in started)) throw new Error(started.why);
   expect((await h.db.owner.pool.query("select next_at <= now() as due from mod_ship.due where number = 760")).rows).toEqual([{ due: true }]);
@@ -411,7 +411,7 @@ test("a round's thread resolutions go a page at a time: the PR waits on them, an
   await h.db.owner.pool.query("insert into mod_ship.adoptions (repo, number, state, via, head, generation) values ($1, 830, 'active', 'label', 'h1', 0)", [REPO]);
   await dueAt(h, [830]);
   // One fix answered every thread at the earlier head and its push landed: they are Ship's to resolve.
-  await h.db.owner.pool.query("insert into mod_ship.fixes (marker, repo, number, head, generation, threads, filed, run, pushed) values ($1, $2, 830, 'h1', 0, $3, true, 'ended', 'h2')", [
+  await h.db.owner.pool.query("insert into mod_ship.fixes (marker, repo, number, head, generation, threads, run, pushed) values ($1, $2, 830, 'h1', 0, $3, 'ended', 'h2')", [
     "ship:fix:review:830-0-0", REPO, JSON.stringify(threads.map((t) => t.comment)),
   ]);
   const first = await due(h, 87_000);

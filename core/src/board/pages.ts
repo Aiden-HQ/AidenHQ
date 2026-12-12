@@ -5,14 +5,14 @@ import { readFileSync } from "node:fs";
 import type { InvokeResult, LoadedModule } from "../modhost/index.ts";
 import { NATIVE_APPS_PAGE, PAGE_ID } from "@aidenhq/core-sdk";
 import { z } from "zod";
-import { isMap, type Refusal, refuse, type WorkspaceId } from "../kinds/index.ts";
+import { isMap, type Refusal, refuse, type WorkspaceId, log } from "../kinds/index.ts";
 import type { SecretsPort } from "./ports.ts";
 import { CORE_CONNECTION, moduleScope, type Catalog, type ModuleFacts, type Settings, type SettingsPorts } from "../settings/index.ts";
 import type { Store } from "../store/index.ts";
 import type { ToolResult, Writes } from "../writes/index.ts";
-import { Ok, PagesList, PageToolAnswer, PageToolInput, SecretMapInput, SecretMaps } from "./contract.ts";
+import { SecretMaps } from "./contract.ts";
 import type { McpPagesPort } from "./mcp.ts";
-import { isRaw, isRefusal, NoInput, rawRoute, refusalOf, route, type AnyRoute } from "./route.ts";
+import { isRaw, isRefusal, on, ownerCaller, rawRoute, refusalOf, type AnyRoute } from "./route.ts";
 
 const VIEW_MIME = "text/html;profile=mcp-app";
 // Copied byte for byte from services/board/src/module-views.ts: an opaque origin with no network, cookies or navigation.
@@ -37,11 +37,11 @@ export function declaredPages(modules: Iterable<Pick<LoadedModule, "name" | "man
     for (const [id, { view, settings, secret_maps, static: fixed, ...rest }] of Object.entries(m.manifest.pages ?? {})) {
       // The Board draws `apps` itself on the apps host's tools: no other module serves that id.
       if (id === NATIVE_APPS_PAGE && !m.manifest.powers?.includes("apps_host")) {
-        console.error(`board: module ${m.name}'s page ${id} is left out: the Apps page is the apps platform's`);
+        log("error", "board", `module ${m.name}'s page ${id} is left out: the Apps page is the apps platform's`);
         continue;
       }
       if (out.some((p) => p.id === id)) {
-        console.error(`board: module ${m.name}'s page ${id} is left out: module ${out.find((p) => p.id === id)?.module ?? "?"} already has a page by that id`);
+        log("error", "board", `module ${m.name}'s page ${id} is left out: module ${out.find((p) => p.id === id)?.module ?? "?"} already has a page by that id`);
         continue;
       }
       out.push({ id, module: m.name, view: view ?? `ui://${m.name}/page`, ...rest, ...(settings ? { settings } : {}), ...(secret_maps ? { secret_maps } : {}), ...(fixed ? { static: true } : {}) });
@@ -158,35 +158,26 @@ export function pageRoutes(d: PagesDeps): AnyRoute[] {
     },
   });
 
-  const tool = route({
-    method: "POST",
-    path: "/api/pages/:id/tools/:tool",
-    auth: "session",
-    // A page's tool may be the apps platform's deploy (its connection's 300 s).
-    seconds: 320,
-    input: PageToolInput,
-    output: PageToolAnswer,
-    async handle(ctx) {
-      const page = pageOf(ctx.ws, ctx.params.id ?? "");
-      if (!page) return refuse("not_found", "no such page");
-      const name = ctx.params.tool ?? "";
-      // The `core` connection changes settings and authority: a page proposes those through the Save bar, never a tool.
-      if (!page.tools.includes(name) || page.connection === CORE_CONNECTION) return refuse("not_declared", `the page ${page.id} doesn't declare ${name}`);
-      const { rows } = await d.store.pool.query("select access from core.tools where workspace_id = $1 and connection = $2 and tool = $3", [ctx.ws, page.connection, name]);
-      const access = z.enum(["read", "write", "destructive"]).safeParse(rows[0]?.access);
-      if (!access.success) return refuse("not_declared", `${page.connection} serves no tool ${name}`);
-      // A read runs through the module host's read path (argument checks, hooks, account binding, MCP transport).
-      if (access.data === "read") return toolAnswer(await d.pages.read(page.connection, name, ctx.input.arguments));
-      // The executor dispatches by connection, so a write must be the page module's own: never another module's tool.
-      const own = d.modules(ctx.ws).find((m) => m.name === page.module && m.writeTools.includes(`${page.connection}.${name}`));
-      if (!own) return refuse("not_declared", `${name} isn't a write tool of ${page.module}`);
-      // A frame's script can call a tool without a press: only an official module's own page code is trusted with a destructive one.
-      if (access.data === "destructive" && own.tier !== "official") return refuse("destructive", `${name} is destructive: only an official module's page calls it`);
-      // A write, a destructive one too, is the owner's own press: the owner's action on the write record (no review), keyed by the press, so a retry applies once and has a receipt.
-      if (!ctx.input.request) return refuse("needs_request", "a page's write carries the request id of its press");
-      const out = await d.writes.ownerWrite(ctx.ws, { connection: page.connection, tool: name, args: ctx.input.arguments, user: ctx.user, key: `page:${page.id}:${name}:${ctx.input.request}` });
-      return out.kind === "refused" && out.code === "conflict" ? refuse("duplicate", "this request id already sent different arguments") : toolAnswer(out);
-    },
+  const tool = on("POST /api/pages/:id/tools/:tool", async (ctx) => {
+    const page = pageOf(ctx.ws, ctx.params.id ?? "");
+    if (!page) return refuse("not_found", "no such page");
+    const name = ctx.params.tool ?? "";
+    // The `core` connection changes settings and authority: a page proposes those through the Save bar, never a tool.
+    if (!page.tools.includes(name) || page.connection === CORE_CONNECTION) return refuse("not_declared", `the page ${page.id} doesn't declare ${name}`);
+    const { rows } = await d.store.pool.query("select access from core.tools where workspace_id = $1 and connection = $2 and tool = $3", [ctx.ws, page.connection, name]);
+    const access = z.enum(["read", "write", "destructive"]).safeParse(rows[0]?.access);
+    if (!access.success) return refuse("not_declared", `${page.connection} serves no tool ${name}`);
+    // A read runs through the module host's read path (argument checks, hooks, account binding, MCP transport).
+    if (access.data === "read") return toolAnswer(await d.pages.read(page.connection, name, ctx.input.arguments));
+    // The executor dispatches by connection, so a write must be the page module's own: never another module's tool.
+    const own = d.modules(ctx.ws).find((m) => m.name === page.module && m.writeTools.includes(`${page.connection}.${name}`));
+    if (!own) return refuse("not_declared", `${name} isn't a write tool of ${page.module}`);
+    // A frame's script can call a tool without a press: only an official module's own page code is trusted with a destructive one.
+    if (access.data === "destructive" && own.tier !== "official") return refuse("destructive", `${name} is destructive: only an official module's page calls it`);
+    // A write, a destructive one too, is the owner's own press: the owner's action on the write record (no review), keyed by the press, so a retry applies once and has a receipt.
+    if (!ctx.input.request) return refuse("needs_request", "a page's write carries the request id of its press");
+    const out = await d.writes.ownerWrite(ctx.ws, { connection: page.connection, tool: name, args: ctx.input.arguments, user: ctx.user, key: `page:${page.id}:${name}:${ctx.input.request}` });
+    return out.kind === "refused" && out.code === "conflict" ? refuse("duplicate", "this request id already sent different arguments") : toolAnswer(out);
   });
 
   const toolAnswer = (out: ToolResult) => (out.kind === "ok" ? answer(out.result) : refusalOf(out, "the module may or may not have acted: the owner's task view shows the write"));
@@ -196,72 +187,49 @@ export function pageRoutes(d: PagesDeps): AnyRoute[] {
     return (await d.settings.read(ws, [{ kind: "setting", key }]))[0]?.value;
   };
 
-  const listMaps = route({
-    method: "GET",
-    path: "/api/pages/:id/secret-maps",
-    auth: "session",
-    seconds: 320,
-    input: NoInput,
-    output: SecretMaps,
-    async handle(ctx) {
-      const page = pageOf(ctx.ws, ctx.params.id ?? "");
-      if (!page) return refuse("not_found", "no such page");
-      const maps = [];
-      for (const sm of page.secret_maps ?? []) {
-        const stored = await d.secrets.keys(ctx.ws, page.module, sm.secret);
-        const wanted = mapKeys(sm.keys_from, await secretValue(ctx.ws, sm.keys_from));
-        // Every key the setting names, then any stored key it no longer names: that one can only be cleared.
-        const keys = [...wanted.map((key) => ({ key, set: stored.includes(key), listed: true })), ...stored.filter((k) => !wanted.includes(k)).map((key) => ({ key, set: true, listed: false }))];
-        maps.push({ secret: sm.secret, fields: sm.fields, keys });
-      }
-      return { maps };
-    },
+  const listMaps = on("GET /api/pages/:id/secret-maps", async (ctx) => {
+    const page = pageOf(ctx.ws, ctx.params.id ?? "");
+    if (!page) return refuse("not_found", "no such page");
+    const maps = [];
+    for (const sm of page.secret_maps ?? []) {
+      const stored = await d.secrets.keys(ctx.ws, page.module, sm.secret);
+      const wanted = mapKeys(sm.keys_from, await secretValue(ctx.ws, sm.keys_from));
+      // Every key the setting names, then any stored key it no longer names: that one can only be cleared.
+      const keys = [...wanted.map((key) => ({ key, set: stored.includes(key), listed: true })), ...stored.filter((k) => !wanted.includes(k)).map((key) => ({ key, set: true, listed: false }))];
+      maps.push({ secret: sm.secret, fields: sm.fields, keys });
+    }
+    return { maps };
   });
 
-  const putMap = route({
-    method: "POST",
-    path: "/api/pages/:id/secret-maps",
-    auth: "session",
-    seconds: 320,
-    input: SecretMapInput,
-    output: Ok,
-    async handle(ctx) {
-      const page = pageOf(ctx.ws, ctx.params.id ?? "");
-      if (!page) return refuse("not_found", "no such page");
-      const { secret, key, values } = ctx.input;
-      const sm = (page.secret_maps ?? []).find((x) => x.secret === secret);
-      if (!sm) return refuse("not_found", "this page keeps no such sign-ins");
-      let entry: Record<string, string> | null = null;
-      if (values) {
-        const unknown = Object.keys(values).find((k) => !sm.fields.some((f) => f.name === k));
-        if (unknown !== undefined) return refuse("invalid", "not one of this page's fields");
-        // A password and a key keep their whitespace exactly as typed (a key's trailing newline is part of it); the rest is trimmed.
-        entry = {};
-        for (const f of sm.fields) {
-          const v = f.kind === "password" || f.kind === "key" ? values[f.name] : values[f.name]?.trim();
-          if (!v) {
-            if (f.kind !== "totp") return refuse("invalid", `fill in ${f.label} (a TOTP seed is optional)`);
-            continue;
-          }
-          if (v.length > (f.maxLength ?? 300)) return refuse("invalid", `${f.label} is longer than ${f.maxLength ?? 300} characters`);
-          entry[f.name] = v;
+  const putMap = on("POST /api/pages/:id/secret-maps", async (ctx) => {
+    const page = pageOf(ctx.ws, ctx.params.id ?? "");
+    if (!page) return refuse("not_found", "no such page");
+    const { secret, key, values } = ctx.input;
+    const sm = (page.secret_maps ?? []).find((x) => x.secret === secret);
+    if (!sm) return refuse("not_found", "this page keeps no such sign-ins");
+    let entry: Record<string, string> | null = null;
+    if (values) {
+      const unknown = Object.keys(values).find((k) => !sm.fields.some((f) => f.name === k));
+      if (unknown !== undefined) return refuse("invalid", "not one of this page's fields");
+      // A password and a key keep their whitespace exactly as typed (a key's trailing newline is part of it); the rest is trimmed.
+      entry = {};
+      for (const f of sm.fields) {
+        const v = f.kind === "password" || f.kind === "key" ? values[f.name] : values[f.name]?.trim();
+        if (!v) {
+          if (f.kind !== "totp") return refuse("invalid", `fill in ${f.label} (a TOTP seed is optional)`);
+          continue;
         }
-        // A new entry only for a key the setting names; a clear works for any stored key.
-        if (!mapKeys(sm.keys_from, await secretValue(ctx.ws, sm.keys_from)).includes(key)) return refuse("invalid", "that isn't one of the keys this page lists");
+        if (v.length > (f.maxLength ?? 300)) return refuse("invalid", `${f.label} is longer than ${f.maxLength ?? 300} characters`);
+        entry[f.name] = v;
       }
-      return d.secrets.putEntry(ctx.ws, page.module, sm.secret, key, entry);
-    },
+      // A new entry only for a key the setting names; a clear works for any stored key.
+      if (!mapKeys(sm.keys_from, await secretValue(ctx.ws, sm.keys_from)).includes(key)) return refuse("invalid", "that isn't one of the keys this page lists");
+    }
+    return d.secrets.putEntry(ctx.ws, page.module, sm.secret, key, entry);
   });
 
-  const list = route({
-    method: "GET",
-    path: "/api/pages",
-    auth: "session",
-    input: NoInput,
-    output: PagesList,
-    handle: async (ctx) => {
-      return { pages: d.pages.pages(ctx.ws).map((p) => ({ id: p.id, title: p.title, icon: p.icon, order: p.order, module: p.module })) };
-    },
+  const list = on("GET /api/pages", async (ctx) => {
+    return { pages: d.pages.pages(ctx.ws).map((p) => ({ id: p.id, title: p.title, icon: p.icon, order: p.order, module: p.module })) };
   });
 
   return [list, frame, tool, listMaps, putMap];
@@ -278,12 +246,12 @@ const Envelope = z.object({
  * write is the owner's press (a fresh request id per call); a refusal is the route's own.
  */
 export function mcpPagesPort(routes: AnyRoute[], pages: PagesPort, origin: () => string): McpPagesPort {
-  const find = (method: string, path: string) => routes.find((r) => r.method === method && r.path === path);
+  const caller = ownerCaller(routes);
   return {
     // The Board draws `apps` itself (its tools are the owner MCP's `apps`): the platform serves no MCP view for it.
     pages: (ws) => pages.pages(ws).filter((p) => p.id !== NATIVE_APPS_PAGE).map((p) => ({ id: p.id, module: p.module, title: p.title, view: p.view, tools: p.tools })),
     async html(ws, user, id) {
-      const frame = find("GET", "/api/pages/:id/frame");
+      const frame = routes.find((r) => r.method === "GET" && r.path === "/api/pages/:id/frame");
       if (!frame || !isRaw(frame)) throw new Error("the page frame route is missing");
       const req = new Request(`${origin()}/api/pages/${encodeURIComponent(id)}/frame`);
       const res = await frame.raw(req, { ws, user, via: "mcp", params: { id }, req });
@@ -291,11 +259,8 @@ export function mcpPagesPort(routes: AnyRoute[], pages: PagesPort, origin: () =>
       return res.text();
     },
     async call(ws, user, page, tool, args) {
-      const t = find("POST", "/api/pages/:id/tools/:tool");
-      if (!t || isRaw(t)) throw new Error("the page tool route is missing");
-      const out = await t.handle({ ws, user, via: "mcp", params: { id: page, tool }, input: { arguments: args, request: crypto.randomUUID() }, req: new Request(`${origin()}/api/pages/${encodeURIComponent(page)}/tools/${encodeURIComponent(tool)}`) });
-      if (isRefusal(out)) return out;
-      const done = PageToolAnswer.parse(JSON.parse(JSON.stringify(out)));
+      const done = await caller(ws, user, origin())("POST /api/pages/:id/tools/:tool", { params: { id: page, tool }, input: { arguments: args, request: crypto.randomUUID() } });
+      if ("kind" in done) return done;
       // A tool that answered an MCP result keeps its envelope; any other answer is wrapped. A settings proposal stays inert: it is saved on the Board.
       const env = Envelope.safeParse(done.result);
       if (env.success) return { content: env.data.content, ...(env.data.structuredContent ? { structuredContent: env.data.structuredContent } : {}), ...(env.data.isError ? { isError: true } : {}) };

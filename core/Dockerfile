@@ -1,5 +1,5 @@
 # The release image (plan p7 Task 1): the kernel, the bundled module worker's code, the Board web and the sandbox launcher entry, in one
-# image run by compose beside Postgres, Caddy and (cloudflare mode) cloudflared. Built from the repository root by release-core.yml
+# image run by compose beside Postgres and Caddy. Built from the repository root by release-core.yml
 # (`docker buildx build --file core/Dockerfile .`) for linux/amd64 and linux/arm64; ENTRYPOINT is `aidenhq` (core/bin/aidenhq.ts).
 # Pins: the base by its multi-arch index digest (Bun 1.4.5 on Debian 13). Debian packages take the distro's security upgrade at build time,
 # except the bounded no-DSA curl exception in the final stage.
@@ -21,6 +21,14 @@ WORKDIR /opt/aidenhq/core
 COPY core/package.json core/bun.lock core/bunfig.toml ./
 COPY core/sdk/package.json sdk/package.json
 RUN bun install --frozen-lockfile --ignore-scripts --production
+
+# docker:29-cli's buildx v0.39.1 pins github.com/moby/go-archive v0.2.0 (GHSA-hfg8-hc9c-6c3h) and no newer buildx
+# release exists: build the plugin from the v0.39.1 tag with go-archive raised to v0.3.0 (core/buildx/go.mod, go.sum).
+FROM golang:1.27.4-bookworm@sha256:ce59b41415e2524ae99926fe1f37ce48ba8c194dcbd2a56a65436cdcefa2bd34 AS buildx
+WORKDIR /src
+COPY core/buildx/go.mod core/buildx/go.sum ./
+RUN go mod download
+RUN CGO_ENABLED=0 go build -trimpath -ldflags "-w -s -X github.com/docker/buildx/version.Version=v0.39.1" -o /out/docker-buildx github.com/docker/buildx/cmd/buildx
 
 FROM base
 # bubblewrap is the sandbox of every module worker (`official` included); util-linux's prlimit (already in the base) sets its limits.
@@ -46,8 +54,8 @@ RUN printf 'deb http://deb.debian.org/debian trixie-backports main\n' > /etc/apt
 WORKDIR /opt/aidenhq/core
 # The launcher runs `docker` against the mounted socket: the client only, pinned by digest (Docker 29.10).
 COPY --from=docker:29-cli@sha256:4e60c31615e83523afbb59773b25d055c0da9edcd5f80a4c6a6eebad49de1a25 /usr/local/bin/docker /usr/local/bin/docker
-# Its buildx plugin, from the same image: app images build on the host daemon's BuildKit (core/launcher/appbuild.ts).
-COPY --from=docker:29-cli@sha256:4e60c31615e83523afbb59773b25d055c0da9edcd5f80a4c6a6eebad49de1a25 /usr/local/libexec/docker/cli-plugins/docker-buildx /usr/local/libexec/docker/cli-plugins/docker-buildx
+# Its buildx plugin, built above: app images build on the host daemon's BuildKit (core/launcher/appbuild.ts).
+COPY --from=buildx /out/docker-buildx /usr/local/libexec/docker/cli-plugins/docker-buildx
 COPY --from=deps /opt/aidenhq/core/node_modules node_modules
 COPY core/package.json core/bun.lock core/bunfig.toml core/tsconfig.json ./
 COPY core/bin bin

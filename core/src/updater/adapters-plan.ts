@@ -6,9 +6,9 @@ import { adaptersOf } from "./compose.ts";
 import type { CoreManifest } from "./decide.ts";
 
 /** What the host tells of legacy, names only: whether a path under its data directory exists, and the vault's file names (and nested paths). */
-export type AdapterFacts = { dataHas(rel: string): boolean; vaultNames: readonly string[] };
+type AdapterFacts = { dataHas(rel: string): boolean; vaultNames: readonly string[] };
 
-export type AdapterPlan = {
+type AdapterPlan = {
   module: string;
   /** Session folders under legacy's data directory, copied into the adapter's volume. */
   copy: { from: string; entries: string[] } | null;

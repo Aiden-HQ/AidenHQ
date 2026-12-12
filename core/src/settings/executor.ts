@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { Actor, AgentId, Authority, inputSchema, refuse, type AttemptRef, type Refusal, type WorkspaceId } from "../kinds/index.ts";
+import { Actor, AgentId, Authority, inputSchema, refuse, type AttemptRef, type Refusal, type WorkspaceId, ownerSaid } from "../kinds/index.ts";
 import { holds } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { canonicalJson } from "@aidenhq/core-sdk";
@@ -205,7 +205,7 @@ async function ownerSaidAt(tx: Tx, ref: AttemptRef, quote: string, inherited = f
   let latest: Date | undefined;
   for (const r of rows) {
     const from = Actor.safeParse(r.sender);
-    const owner = from.success && (from.data.kind === "user" || (from.data.kind === "connector" && from.data.attestedOwner));
+    const owner = from.success && ownerSaid(from.data);
     const text = typeof r.text === "string" ? r.text : "";
     if (!owner || /<!--\s*aidenhq-/.test(text) || /^\[\w+\] Forwarded from /m.test(text)) continue;
     if (!items(prose(text)).some((part) => said(plain(part), want))) continue;

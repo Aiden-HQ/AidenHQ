@@ -241,8 +241,6 @@ test("members' comments and code review's findings file one review fix per head,
 test("one fix at a time per PR: a push while a fix task works files nothing and repairs nothing until that task ends", async () => {
   h = await fresh();
   await h.setting("ship", ship);
-  // A fix the legacy import carried over keeps nothing waiting: its task may have closed before the import.
-  await h.db.owner.pool.query("insert into mod_ship.fixes (marker, repo, number, head, generation, task, kinds) values ('ship:fix:acme/api#21:old:g1:review', 'acme/api', 21, 'old', 1, 'legacy-task', '{review}')");
   await h.facts({ review: { passed: false, open_findings: 2 } });
   const first = await feed(h, event("pull_request.labeled", { number: 21, label: "ship", actor: "maya" }));
   expect(tasks(first)).toEqual([expect.objectContaining({ markers: [`ship:fix:${REPO}#21:h1:g1:review`] })]);
@@ -332,39 +330,6 @@ test("the cap counters a dropped row gives back are the ones its round decides w
   expect(tasks(await feed(h, event("status", { head: "h1", prs: [30] })))).toEqual([expect.objectContaining({ markers: [`ship:fix:${REPO}#30:h1:g1:review`] })]);
 });
 
-test("an imported fix row does not wait at this head, and a new fix re-files it", async () => {
-  h = await fresh();
-  await h.setting("ship", ship);
-  // The import cannot know the task's status: its row is not Ship-filed, so it must not park the PR.
-  await h.db.owner.pool.query("insert into mod_ship.fixes (marker, repo, number, head, generation, task, kinds) values ('ship:fix:acme/api#31:h1:g1:review', 'acme/api', 31, 'h1', 1, 'legacy-task', '{review}')");
-  await h.facts({ holds: "pass", review: { passed: false, open_findings: 1 }, threads: [{ id: "T1", comment: 101 }] });
-  const out = await feed(h, event("pull_request.labeled", { number: 31, label: "ship", actor: "maya" }));
-  expect(tasks(out)).toEqual([expect.objectContaining({ markers: [`ship:fix:${REPO}#31:h1:g1:review`] })]);
-  expect((await rows(h, "select filed, task, run = 'ended' as ended, threads from mod_ship.fixes where number = 31"))[0]).toEqual({ filed: true, task: null, ended: false, threads: [101] });
-});
-
-test("an imported fix task at work can still push to its PR", async () => {
-  h = await fresh();
-  await h.setting("ship", ship);
-  // The import carries the task that was asked at this head; it is still at work, so its push must land.
-  await h.db.owner.pool.query("insert into mod_ship.fixes (marker, repo, number, head, generation, task, kinds) values ('ship:fix:acme/api#38:h1:g1:review', 'acme/api', 38, 'h1', 1, 'legacy-task', '{review}')");
-  await h.facts({ review: { passed: true, open_findings: 0 } });
-  await feed(h, event("pull_request.labeled", { number: 38, label: "ship", actor: "maya" }));
-  expect(await op(h, "codehost:facts", { repo: REPO, branch: "agent/1/x", task: "legacy-task" })).toMatchObject({ ship: { filedOn: ["legacy-task"] } });
-});
-
-test("an imported row from an earlier hand-off never takes the opener's push", async () => {
-  h = await fresh();
-  await h.setting("ship", ship);
-  // The import cannot know its task ended: a row from the old hand-off must not outlive it.
-  await h.db.owner.pool.query("insert into mod_ship.fixes (marker, repo, number, head, generation, task, kinds) values ('ship:fix:acme/api#39:h1:g1:review', 'acme/api', 39, 'h1', 1, 'legacy-task', '{review}')");
-  await h.facts({ task: "t1", checks: { state: "pending", failing: 0 } });
-  await feed(h, event("pull_request.opened", { number: 39, head: "h1" }, { author: "aidenhq" }));
-  await feed(h, event("issue_comment.created", { number: 39, pr: true }, { author: "maya", text: "/ship" }));
-  expect((await rows(h, "select generation from mod_ship.adoptions where number = 39"))[0]).toEqual({ generation: 2 });
-  expect(await op(h, "codehost:facts", { repo: REPO, branch: "agent/1/x", task: "t1" })).toMatchObject({ ship: { filedOn: ["t1"] } });
-});
-
 test("a reopened fix stays ended while a newer fix is at work", async () => {
   h = await fresh();
   await h.setting("ship", ship);
@@ -406,7 +371,7 @@ test("a Dependabot bump row is filed, so its task keeps the PR busy after the ta
   const opened = await feed(h, event("pull_request.opened", { number: 27, head: "h1" }, { author: "dependabot[bot]", bot: true }));
   const marker = `ship:dependabot:${repo}#27`;
   expect(tasks(opened)).toEqual([expect.objectContaining({ markers: expect.arrayContaining([marker]) })]);
-  expect((await rows(h, "select filed from mod_ship.fixes where number = 27"))[0]).toEqual({ filed: true });
+  expect(await rows(h, "select marker from mod_ship.fixes where number = 27")).toEqual([{ marker }]);
   await taskEvent(h, "task.created", "t27", [marker]);
   // A red check at the next head does not file a fix while the bump task is still changing the branch.
   await h.facts({ author: "dependabot[bot]", head: "h2", checks: { state: "red", failing: 1 } });
@@ -429,7 +394,7 @@ test("a fix row whose task is not linked yet still keeps the PR busy", async () 
 test("a fix row whose task was never created stops holding the PR once the create window has passed", async () => {
   h = await fresh();
   await h.setting("ship", ship);
-  await h.db.owner.pool.query("insert into mod_ship.fixes (marker, repo, number, head, generation, filed, at, kinds) values ('ship:fix:acme/api#29:h1:g1:ci', 'acme/api', 29, 'h1', 1, true, now() - interval '11 minutes', '{ci}')");
+  await h.db.owner.pool.query("insert into mod_ship.fixes (marker, repo, number, head, generation, at, kinds) values ('ship:fix:acme/api#29:h1:g1:ci', 'acme/api', 29, 'h1', 1, now() - interval '11 minutes', '{ci}')");
   await h.facts({ head: "h2" });
   const out = await feed(h, event("pull_request.labeled", { number: 29, label: "ship", actor: "maya" }));
   expect(calls(out, "pr_merge")).toEqual([{ repo: REPO, number: 29, head: "h2", ask: expect.stringMatching(/^ship:/), stop_label: "ship:stop" }]);
@@ -578,7 +543,7 @@ test("a fix row with no task never takes the opener's push, and a close without 
   await h.setting("ship", ship);
   await h.facts({ task: "t1" });
   await feed(h, event("pull_request.opened", { number: 14, head: "h1" }, { author: "aidenhq" }));
-  // A legacy import records a CI round with no task (its `:ci` count): no task could push under that row.
+  // A CI round row with no task: no task could push under it.
   await h.db.owner.pool.query("insert into mod_ship.fixes (marker, repo, number, head, generation, kinds) values ('ship:fix:acme/api#14:imported-1:g1:ci', 'acme/api', 14, 'imported-1', 1, '{ci}')");
   const pushes = await op(h as ShipWorld, "codehost:facts", { repo: REPO, branch: "agent/1/x", task: "t1" });
   expect(pushes).toMatchObject({ ship: { filedOn: ["t1"] } });
@@ -596,7 +561,7 @@ test("codehost:facts links a filed fix from the task's own marker before its tas
   await feed(h, event("pull_request.opened", { number: 16, head: "h1" }, { author: "aidenhq" }));
   // Filed with no task: the task's `task.created` event has not linked the row yet.
   const marker = `ship:fix:${REPO}#16:h1:g1:review`;
-  await h.db.owner.pool.query("insert into mod_ship.fixes (marker, repo, number, head, generation, filed) values ($1, 'acme/api', 16, 'h1', 1, true)", [marker]);
+  await h.db.owner.pool.query("insert into mod_ship.fixes (marker, repo, number, head, generation) values ($1, 'acme/api', 16, 'h1', 1)", [marker]);
   const pushes = await op(h as ShipWorld, "codehost:facts", { repo: REPO, branch: "agent/1/x", task: "fix16", markers: [marker] });
   expect(pushes).toMatchObject({ ship: { filedOn: ["fix16"] } });
   expect(await rows(h, `select task from mod_ship.fixes where marker = '${marker}'`)).toEqual([{ task: "fix16" }]);
@@ -616,7 +581,7 @@ test("a blocker outside the repo's fixes is a repair hold that admits the opener
   const pushes = () => op(h as ShipWorld, "codehost:facts", { repo: REPO, branch: "agent/1/x", task: "t1" });
   expect(await pushes()).toMatchObject({ ship: { filedOn: ["t1"] } });
   expect(await pushes()).not.toMatchObject({ ship: { hold: expect.anything() } });
-  await h.db.owner.pool.query("insert into mod_ship.fixes (marker, repo, number, head, generation, filed, task, kinds) values ('ship:fix:acme/api#15:h1:g1:review', 'acme/api', 15, 'h1', 1, true, 'fix15', '{review}')");
+  await h.db.owner.pool.query("insert into mod_ship.fixes (marker, repo, number, head, generation, task, kinds) values ('ship:fix:acme/api#15:h1:g1:review', 'acme/api', 15, 'h1', 1, 'fix15', '{review}')");
   expect(await pushes()).toMatchObject({ ship: { filedOn: ["fix15"] } });
   // A filed fix that is still at work keeps the PR waiting even once the blocker clears: end it, as a re-run that went
   // green leaves nothing for it to push.
@@ -2405,7 +2370,7 @@ test("a retargeted PR waits for a fix at work instead of updating its branch und
   await h.facts({ retarget: true });
   expect(calls(await feed(h, event("pull_request.labeled", { number: 35, label: "ship", actor: "maya" })), "pr_retarget")).toHaveLength(1);
   // A fix is at work on the branch: the retarget's update must not move the head out from under it.
-  await h.db.owner.pool.query("insert into mod_ship.fixes (marker, repo, number, head, generation, filed, task, kinds) values ('ship:fix:acme/api#35:h1:g1:review', 'acme/api', 35, 'h1', 1, true, 't35', '{review}')");
+  await h.db.owner.pool.query("insert into mod_ship.fixes (marker, repo, number, head, generation, task, kinds) values ('ship:fix:acme/api#35:h1:g1:review', 'acme/api', 35, 'h1', 1, 't35', '{review}')");
   await h.facts({ head: "h1", retarget: false });
   const out = await feed(h, event("pull_request.edited", { number: 35 }));
   expect(calls(out, "pr_update_branch")).toEqual([]);

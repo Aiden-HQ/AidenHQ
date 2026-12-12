@@ -7,11 +7,6 @@ description: Builds, runs and updates the small apps your agents make for you. A
 powers: [apps_host, owner_words]
 migrations: true
 worker: { entry: src/worker.ts }
-# The accounts database's app tables, the platform's own store and every SQLite file of an app's volume; from the warehouse,
-# the people and their identity links (confirmed, rejected and still proposed).
-legacy_import:
-  files: [data/kernel/auth/auth.db, data/apps-mcp/apps-mcp.sqlite]
-  warehouse: [src_meta.person, src_meta.person_identity]
 connections:
   apps:
     transport: { kind: worker }

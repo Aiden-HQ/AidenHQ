@@ -104,9 +104,6 @@ migrations: true
 # Event receipts: the log keeps 14 days, so a position is never delivered again after that.
 retention:
   - { table: deliveries, time_column: at, days: 21 }
-# The cutover carries the legacy engine's store: the open PRs with their tier, runs and findings (src/legacy-import.ts).
-legacy_import:
-  files: [data/modules/code-review/reviews/code-review.sqlite]
 worker:
   entry: src/worker.ts
 # The subscriber reads a PR's changed files, sets commit statuses and posts each recorded review as `review-status`, an agent no

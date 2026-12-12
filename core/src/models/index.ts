@@ -32,31 +32,16 @@ export { createOpenRouter, OPENROUTER, OPENROUTER_KEY, OPENROUTER_PICKS, OPENROU
 export { createChatGPT } from "./providers/chatgpt.ts";
 export { keyCheck, type ProviderSignin } from "./check.ts";
 export { providerSignin } from "./signin.ts";
-export { CLIENT_ID as CHATGPT_CLIENT_ID, TOKENS as CHATGPT_TOKENS, read as readChatgptTokens, tokenSet as chatgptTokenSet, usable as chatgptUsable, TokenSet as ChatgptTokenSet } from "./providers/chatgpt-tokens.ts";
-export { createClaude, CLAUDE_PICKS, kindOf as claudeErrorKind, type BoxProcess } from "./providers/claude.ts";
+
+export { createClaude, CLAUDE_PICKS, kindOf as claudeErrorKind } from "./providers/claude.ts";
 export { launcherClaudeBox } from "./providers/claude-box.ts";
 export { activeFromSettings, ModelPicksSetting } from "./live.ts";
 export { MAX_OUTPUT, type CatalogStore } from "./prices.ts";
 export { backoffMs, deadlines, disposition, judged, ranNothing, retryable, retryAfterMs, type Disposition } from "./outcome.ts";
 export { GENERATION } from "./stream.ts";
-export { AgentModels, ModelError, ModelErrorKind, PLAN_TERMS, PROVIDER_CONNECTIONS, PROVIDER_IDS, ProviderIdSchema, ROLES, Turn } from "./types.ts";
-export type {
-  CallRecord,
-  CatalogModel,
-  Classified,
-  GenerationRecord,
-  Item,
-  ModelPick,
-  Picks,
-  Provider,
-  ProviderId,
-  Receipt,
-  RequestBody,
-  Role,
-  SaveSecretPort,
-  SecretPort,
-  TurnRequest,
-} from "./types.ts";
+export { AgentModels, ModelError, ModelErrorKind, PROVIDER_CONNECTIONS, PROVIDER_IDS, ProviderIdSchema, ROLES, Turn } from "./types.ts";
+export type { CallRecord, CatalogModel, Classified, GenerationRecord, Item, ModelPick, Picks, Provider, ProviderId, Receipt, Role, TurnRequest } from "./types.ts";
+import { errText } from "../kinds/index.ts";
 
 /** The deadlines of a call: its first output within this of the start, then each parsed event within `STREAM_IDLE_MS` of the last. */
 export const FIRST_TOKEN_MS = 300_000;
@@ -261,7 +246,7 @@ export function createModels(o: ModelsOptions): Models {
       await Promise.all([active.refresh(), ...(or && or !== active ? [or.refresh()] : [])]);
       memory.clear();
     } catch (e) {
-      o.log("model catalog refresh failed", { err: String(e instanceof Error ? e.message : e).slice(0, 200) });
+      o.log("model catalog refresh failed", { err: errText(e).slice(0, 200) });
     }
   };
   void refreshActive();
@@ -270,7 +255,7 @@ export function createModels(o: ModelsOptions): Models {
 
   // A failed record never hides the call's own error.
   const failure = async (id: string, startedAt: number, kind: ModelErrorKind, c: Classified, x: { status?: number; retryAfter?: string | null }) => {
-    if (kind === "auth") await o.authFailed?.(id, startedAt).catch((e: unknown) => o.log("recording a provider sign-in failure failed", { err: String(e instanceof Error ? e.message : e).slice(0, 200) }));
+    if (kind === "auth") await o.authFailed?.(id, startedAt).catch((e: unknown) => o.log("recording a provider sign-in failure failed", { err: errText(e).slice(0, 200) }));
     return new ModelError(kind, c.message, { resetAt: c.resetAt, retryAfterMs: retryAfterMs(x.retryAfter), status: x.status });
   };
 
@@ -316,7 +301,7 @@ export function createModels(o: ModelsOptions): Models {
         // Only a refused connection proves nothing reached the vendor; any other transport failure keeps the hold.
         if (!signal.aborted && unconnected(e)) {
           await x.release(rec("transient"));
-          throw new ModelError("transient", `the model could not be reached: ${String(e instanceof Error ? e.message : e).slice(0, 200)}`, { unsent: true });
+          throw new ModelError("transient", `the model could not be reached: ${errText(e).slice(0, 200)}`, { unsent: true });
         }
         throw e;
       }
@@ -417,7 +402,7 @@ export function createModels(o: ModelsOptions): Models {
       }
       // A failure after the request left: the vendor may have it, so the hold stays and the call is never replayed.
       await x.note?.(rec("ambiguous"));
-      throw new ModelError("ambiguous", `the model call failed after it was sent: ${String(e instanceof Error ? e.message : e).slice(0, 300)}`);
+      throw new ModelError("ambiguous", `the model call failed after it was sent: ${errText(e).slice(0, 300)}`);
     } finally {
       limit.clear();
     }
@@ -454,7 +439,7 @@ export function createModels(o: ModelsOptions): Models {
         } catch (e) {
           // As for a turn: only a refused connection proves nothing reached the vendor.
           const unsent = !signal.aborted && unconnected(e);
-          throw new ModelError(unsent ? "transient" : "ambiguous", `the embedding call failed: ${String(e instanceof Error ? e.message : e).slice(0, 300)}`, { unsent });
+          throw new ModelError(unsent ? "transient" : "ambiguous", `the embedding call failed: ${errText(e).slice(0, 300)}`, { unsent });
         }
         if (!res.ok) {
           const text = await res.text().catch(() => "");
@@ -469,9 +454,9 @@ export function createModels(o: ModelsOptions): Models {
         const vectors = [...body.data].sort((a, b) => (a.index ?? 0) - (b.index ?? 0)).map((d) => d.embedding);
         return { vectors, receipt: { model: body.model ?? EMBEDDING_MODEL, tokens: { input: tokens ?? 0, cached: 0, output: 0 }, ...(costUsd === undefined ? {} : { costUsd }), ...(body.id ? { generationId: body.id } : {}) } };
       } catch (e) {
-        o.log("embedding call failed", { effectKey: x.effectKey, err: String(e instanceof Error ? e.message : e).slice(0, 200) });
+        o.log("embedding call failed", { effectKey: x.effectKey, err: errText(e).slice(0, 200) });
         if (e instanceof ModelError) throw e;
-        throw new ModelError("ambiguous", `the embedding call failed: ${String(e instanceof Error ? e.message : e).slice(0, 300)}`);
+        throw new ModelError("ambiguous", `the embedding call failed: ${errText(e).slice(0, 300)}`);
       }
     },
     generation,

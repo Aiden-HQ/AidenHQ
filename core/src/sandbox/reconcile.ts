@@ -6,7 +6,7 @@ import { z } from "zod";
 import { BuildResult, CheckResult, CodeSessionSpec, CONTEXT_MAX, patchedSpec, redactTokens, SessionResult, SessionRow, sessionRowError, SessionSpec, type LaunchSpec, type Limits, type RunView } from "../../launcher/protocol.ts";
 import type { Engine } from "../engine/index.ts";
 import { append } from "../events/index.ts";
-import { SandboxId, TaskId, WorkspaceId, checkInputKey, errText } from "../kinds/index.ts";
+import { SandboxId, TaskId, WorkspaceId, checkInputKey, errText, CLOSED_TASK, log } from "../kinds/index.ts";
 import { claudeErrorKind } from "../models/index.ts";
 import { closeEnvelope, interruptChildren, recordPlanCost, type TrueUp } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
@@ -73,7 +73,7 @@ const PURGE_CANDIDATES = 10;
 const PURGE_DUE = `s.purged_done_at is null and s.removed_at < $1 and (
   (s.kind in ('check', 'build') and s.state = 'exited')
   or (s.kind = 'session' and s.state = 'collected' and (s.spec->>'mode' = 'agent'
-    or exists (select 1 from core.tasks t where t.workspace_id = s.workspace_id and t.id = s.task_id and t.status in ('done', 'cancelled') and t.updated_at < $1))))`;
+    or exists (select 1 from core.tasks t where t.workspace_id = s.workspace_id and t.id = s.task_id and ${CLOSED_TASK("t")} and t.updated_at < $1))))`;
 // Pages of a box's progress file one pass reads before it moves on to the next box.
 const PROGRESS_PAGES = 16;
 
@@ -148,7 +148,7 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
     const { rows } = await store.pool.query(
       `select s.workspace_id, s.id, s.kind, s.state, s.gen, s.relaunches, s.stop_reason, s.queued_at, s.deadline_at, s.spec, s.envelope::text as envelope,
               s.wait, s.task_id, s.volume, s.provider,
-              case when t.status in ('done', 'cancelled') then 'done' else wi.state end as item,
+              case when ${CLOSED_TASK("t")} then 'done' else wi.state end as item,
               t.assignee_agent_id = wi.agent_id as assigned, g.enabled, (p.live_run is not null) as live
        from core.sandboxes s
        left join core.work_items wi on wi.workspace_id = s.workspace_id and wi.id = s.work_item
@@ -175,12 +175,12 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
       try {
         await watch(r, runs.get(r.id));
       } catch (e) {
-        console.error(`sandbox: ${r.id}'s progress could not be read`, e);
+        log("error", "sandbox", `${r.id}'s progress could not be read`, e);
       }
       try {
         await one(r, runs.get(r.id), busy);
       } catch (e) {
-        console.error(`sandbox: ${r.id} could not be reconciled`, e);
+        log("error", "sandbox", `${r.id} could not be reconciled`, e);
       }
     };
     // A box committed while the pass runs is reached at once, not after the pass: launching rows go first, and a launching row
@@ -227,7 +227,7 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
     );
     if (!stopped.rowCount) return;
     r.stop_reason = "progress";
-    console.error(`sandbox: ${r.id} stopped for lack of progress: ${why}`);
+    log("error", "sandbox", `${r.id} stopped for lack of progress: ${why}`);
   }
 
   async function one(r: Row, view: RunView | undefined, busy: Map<string, number>) {
@@ -295,7 +295,7 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
   // A session the kernel proved can never be served (its record or launch spec is one its box would refuse) ends once, as a `fault`
   // whose words its task is told: the same stop the box listener makes when such a box calls.
   async function fault(r: Row, gen: number, why: string, checkpoint: number | null) {
-    console.error(`sandbox: ${r.id} generation ${gen} stopped: ${why}`);
+    log("error", "sandbox", `${r.id} generation ${gen} stopped: ${why}`);
     await store.pool.query(
       `update core.sandboxes set stop_reason = coalesce(stop_reason, 'fault'), run_state = coalesce(run_state, '{}'::jsonb) || jsonb_build_object('stalled', $4::text), updated_at = now()
        where workspace_id = $1 and id = $2 and gen = $3 and state in ('launching', 'running', 'stopping')`,
@@ -352,11 +352,11 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
   async function settleLaunch(r: Row, gen: number, out: Awaited<ReturnType<LauncherClient["put"]>>): Promise<boolean | "refused"> {
     if ("busy" in out) return false;
     if ("refused" in out) {
-      console.error(`sandbox: the launcher refused ${r.id}: ${out.refused}`);
+      log("error", "sandbox", `the launcher refused ${r.id}: ${out.refused}`);
       // A plan session with no Claude sign-in says so; any other refusal is a computer that couldn't start.
       const signedOut = out.refused.startsWith("refused: claude_signed_out");
       await exited({ ...r, gen }, { exit: "lost", why: signedOut ? "claude_signed_out" : "no_computer", checkpoint: null }, r.stop_reason);
-      if (signedOut) await d.planSignedOut?.(r.workspace_id, r.queued_at.getTime()).catch((e: unknown) => console.error("sandbox: recording the Claude sign-out failed", errText(e)));
+      if (signedOut) await d.planSignedOut?.(r.workspace_id, r.queued_at.getTime()).catch((e: unknown) => log("error", "sandbox", "recording the Claude sign-out failed", errText(e)));
       return "refused";
     }
     return true;
@@ -378,7 +378,7 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
         });
       } catch (e) {
         // No snapshot, no run: lost with no receipt, as legacy; asking again runs it again.
-        console.error(`sandbox: check ${r.id} has no snapshot`, e);
+        log("error", "sandbox", `check ${r.id} has no snapshot`, e);
         await exited({ ...r, gen }, { exit: "lost", why: "no_snapshot", checkpoint: null }, r.stop_reason);
         return "refused";
       }
@@ -396,7 +396,7 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
     try {
       scope = images ? await d.scanScope?.(spec.repo) : undefined;
     } catch (e) {
-      console.error(`sandbox: check ${r.id}'s scan scope is not known yet`, errText(e));
+      log("error", "sandbox", `check ${r.id}'s scan scope is not known yet`, errText(e));
       return false;
     }
     const out = await launch_(r, gen, {
@@ -478,7 +478,7 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
     const ended = SessionResult.safeParse(result).data;
     const error = ended?.exit === "harness_failed" ? ended.harnessError : undefined;
     if (moved && r.kind === "session" && r.provider === "claude" && error && claudeErrorKind(error) === "auth") {
-      await d.planSignedOut?.(r.workspace_id, r.queued_at.getTime()).catch((e: unknown) => console.error("sandbox: recording the Claude sign-out failed", errText(e)));
+      await d.planSignedOut?.(r.workspace_id, r.queued_at.getTime()).catch((e: unknown) => log("error", "sandbox", "recording the Claude sign-out failed", errText(e)));
     }
   }
 
@@ -502,7 +502,7 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
     const secret = d.receiptSecret();
     // An install with no receipt key signs nothing: the check ends with its record and no receipt, said loudly.
     if (!secret) {
-      console.error(`sandbox: check ${r.id} ended with no receipt: the vault has no receipt_secret`);
+      log("error", "sandbox", `check ${r.id} ended with no receipt: the vault has no receipt_secret`);
       return undefined;
     }
     return signReceipt(secret, {
@@ -527,7 +527,7 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
         await d.launcher.stop(z.string().parse(r.id), z.number().parse(r.gen), "remove");
         await store.pool.query("update core.sandboxes set removed_at = now() where workspace_id = $1 and id = $2", [r.workspace_id, r.id]);
       } catch (e) {
-        console.error(`sandbox: ${String(r.id)}'s containers could not be removed`, e);
+        log("error", "sandbox", `${String(r.id)}'s containers could not be removed`, e);
       }
     }
     const cutoff = new Date(d.now().getTime() - PURGE_AFTER_MS);
@@ -554,7 +554,7 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
         await store.pool.query("update core.sandboxes set purged_done_at = now() where workspace_id = $1 and id = $2", [r.workspace_id, id]);
         purged++;
       } catch (e) {
-        console.error(`sandbox: ${id}'s run folder could not be purged`, e);
+        log("error", "sandbox", `${id}'s run folder could not be purged`, e);
       }
     }
   }
@@ -594,7 +594,7 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
         do await loop.run();
         while (!closed && (await retainBatch(true)));
       })()
-        .catch((e: unknown) => console.error("sandbox: retention could not drain", e))
+        .catch((e: unknown) => log("error", "sandbox", "retention could not drain", e))
         .finally(() => (draining = undefined));
     }
     // Volumes apart from the launcher lock, and every due volume at once: each removal is rechecked under its own volume's lock, which a
@@ -609,7 +609,7 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
           await reclaimVolumes(store, d.launcher, d.now(), null, () => closed);
         } while (reclaimAgain && !closed);
       })()
-        .catch((e: unknown) => console.error("sandbox: volumes could not be reclaimed", e))
+        .catch((e: unknown) => log("error", "sandbox", "volumes could not be reclaimed", e))
         .finally(() => (reclaiming = undefined));
     }
     // Apart from the launcher lock too: a trim holds its volume's lock for a whole container run, and other volumes' stops and launches must not wait on it.
@@ -623,13 +623,13 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
           if (at - cappedAt < CAP_EVERY_MS) return;
           if (await capPackageCache(store, d.launcher, d.image())) cappedAt = at;
         })
-        .catch((e: unknown) => console.error("sandbox: volumes could not be trimmed", e))
+        .catch((e: unknown) => log("error", "sandbox", "volumes could not be trimmed", e))
         .finally(() => (trimming = undefined));
     }
     // Apart from the pass and the launcher lock: a repo's git queue may be slow, and nothing waits on it. One sweep at a time.
     if (!sweeping) {
       sweeping = sweepStaged(store, d.git)
-        .catch((e: unknown) => console.error("sandbox: staged branches could not be swept", e))
+        .catch((e: unknown) => log("error", "sandbox", "staged branches could not be swept", e))
         .finally(() => (sweeping = undefined));
     }
   }

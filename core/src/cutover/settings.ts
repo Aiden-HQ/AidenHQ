@@ -643,9 +643,9 @@ export async function grantsFinal(ctx: StepCtx): Promise<Counts> {
 /** Legacy's per-channel approval settings, all folded into `push_decide`. */
 const CHANNEL_DECIDE = ["whatsapp_decide", "telegram_decide"];
 /** Legacy routines the new core runs under another key: Intake's day 0 and judgment are one standing routine; Meetings' Drive routine is its work routine. */
-export const ROUTINE_RENAMES: Record<string, string> = { "inbox-day0": "intake.intake-work", "intake-judgment": "intake.intake-work", "meeting-drive": "meetings.meeting-work" };
+const ROUTINE_RENAMES: Record<string, string> = { "inbox-day0": "intake.intake-work", "intake-judgment": "intake.intake-work", "meeting-drive": "meetings.meeting-work" };
 /** Legacy routines the new core does not run, each with why. */
-export const ROUTINES_RETIRED: Record<string, string> = {
+const ROUTINES_RETIRED: Record<string, string> = {
   "routing-review": "dropped deliberately in the core rebuild",
   "fork-switchback": "the new core runs no forks: it runs the official code",
   "meeting-scan": "Meetings learns of Meet documents from the Drive log, and recovery re-announces what it missed",

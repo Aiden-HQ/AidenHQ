@@ -1,9 +1,10 @@
 import { randomBytes } from "node:crypto";
 import { z } from "zod";
-import { AgentId, TaskId, type WorkspaceId } from "../kinds/index.ts";
+import { AgentId, TaskId, type WorkspaceId, OPEN_TASK, log } from "../kinds/index.ts";
 import type { Http } from "../http/index.ts";
 import { canaryApp, checkTestSession, whoIs, type GateDeps, type ModuleHost } from "../modhost/index.ts";
 import { comment, createTask, type WorkDeps } from "../work/index.ts";
+import { lockAppThread } from "../store/index.ts";
 
 // What people in an app ask of it (phase 3b Task 9; the legacy board's `app-request` routes). The gate verifies the visitor and
 // forwards the request here with its secret; the kernel decides who the visitor is on that app (never the request's body).
@@ -72,11 +73,11 @@ export function mountAppRequests(http: Http, d: AppRequests): void {
       const agent = (await tx.query("select id from core.agents where workspace_id = $1 and key = $2 and enabled", [ws, owner])).rows[0];
       if (!agent) throw new Error(`app ${app}'s owner agent ${owner} is not available`);
       const assignee = { agent: AgentId.parse(agent.id) };
-      await tx.query("select pg_advisory_xact_lock(hashtext($1))", [`app-thread:${ws}:${app}`]);
+      await lockAppThread(tx, ws, app);
       // Only a task still assigned to the app's current owner is reused: after a transfer the old owner's threads are left behind
       // and a new one is made, so the message reaches the agent that now answers for the app.
       const live = async (marker: string) => {
-        const r = (await tx.query("select t.id from core.task_markers m join core.tasks t on t.workspace_id = m.workspace_id and t.id = m.task_id where m.workspace_id = $1 and m.marker = $2 and t.assignee_agent_id = $3 and t.status in ('open', 'waiting_owner') order by t.number desc limit 1", [ws, marker, assignee.agent])).rows[0];
+        const r = (await tx.query(`select t.id from core.task_markers m join core.tasks t on t.workspace_id = m.workspace_id and t.id = m.task_id where m.workspace_id = $1 and m.marker = $2 and t.assignee_agent_id = $3 and ${OPEN_TASK("t")} order by t.number desc limit 1`, [ws, marker, assignee.agent])).rows[0];
         return r ? TaskId.parse(r.id) : undefined;
       };
       const appMarker = `app:${app}`;
@@ -89,7 +90,7 @@ export function mountAppRequests(http: Http, d: AppRequests): void {
   async function post(task: TaskId, viewer: { email: string }, id: string, body: string): Promise<void> {
     await d.gate.store.tx(async (tx) => {
       // A thread its agent closed since is not woken by a comment: refused here, so the request is taken back and a retry starts a new one.
-      const open = await tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and status in ('open', 'waiting_owner') for no key update", [ws, task]);
+      const open = await tx.query(`select 1 from core.tasks where workspace_id = $1 and id = $2 and ${OPEN_TASK()} for no key update`, [ws, task]);
       if (!open.rowCount) throw new Error("the viewer's thread was closed");
       await comment({ ...d.work, tx, ws }, task, { body, by: { kind: "connector", connection: "apps", externalId: viewer.email, attestedOwner: false }, effect: { key: `app-request:${id}`, item: id } });
     });
@@ -104,7 +105,7 @@ export function mountAppRequests(http: Http, d: AppRequests): void {
     if ((kind === "ask" || kind === "access") && !text) return json(400, { error: `${kind} needs text` });
     if (kind === "ask" && b.data.context !== undefined) return json(400, { error: "context belongs to an access request" });
     if (kind === "action" && b.data.action === undefined) return json(400, { error: "an action needs its name" });
-    const v = await visitor(b.data).catch((e: unknown) => (console.error("app request: the visitor check failed", e), { status: 503 as const, why: "unavailable: try again" }));
+    const v = await visitor(b.data).catch((e: unknown) => (log("error", "app request", "the visitor check failed", e), { status: 503 as const, why: "unavailable: try again" }));
     if ("status" in v) return json(v.status, { error: v.why });
     const { app, email, name, role } = v.ok;
     // The test user's page only signals feedback: its asks or actions would wake the app's agent.
@@ -138,13 +139,13 @@ export function mountAppRequests(http: Http, d: AppRequests): void {
           await post(task, viewer, id, `Request ${id} (${kind}) from ${name || email}, role ${role}:\n${said}`);
         } catch (e) {
           // Nobody was told: the request goes too, so a retry does not leave a second one nobody will answer.
-          await worker("request_drop", { id }).catch((err: unknown) => console.error("app request drop failed", err));
+          await worker("request_drop", { id }).catch((err: unknown) => log("error", "apps", "app request drop failed", err));
           throw e;
         }
       }
       return json(200, made);
     } catch (e) {
-      console.error("app request failed", e);
+      log("error", "apps", "app request failed", e);
       return json(503, { error: "unavailable: try again" });
     }
   });
@@ -162,7 +163,7 @@ export function mountAppRequests(http: Http, d: AppRequests): void {
         const out = await worker(op, { app: v.ok.app, email: v.ok.email, ...("id" in b.data ? { id: b.data.id } : {}) });
         return out === null ? json(404, { error: "no such request" }) : json(200, out);
       } catch (e) {
-        console.error("app request read failed", e);
+        log("error", "apps", "app request read failed", e);
         return json(503, { error: "unavailable: try again" });
       }
     };

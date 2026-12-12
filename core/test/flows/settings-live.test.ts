@@ -357,7 +357,7 @@ test("a stale failure never undoes a newer save", async () => {
   u.box.answer = async (b) => {
     if (b.exposure === "tailscale") {
       // A newer save lands while the updater is still applying r1.
-      r2 = await save("exposure", "cloudflare");
+      r2 = await save("exposure", "local");
       return { revision: b.revision, state: "failed" };
     }
     return { revision: b.revision, state: "applied" };
@@ -370,7 +370,7 @@ test("a stale failure never undoes a newer save", async () => {
     { id: r1, state: "failed", undoes: null },
     { id: r2, state: "applied", undoes: null },
   ]);
-  expect(await x.value("exposure")).toBe("cloudflare");
+  expect(await x.value("exposure")).toBe("local");
   expect((await x.events("notice.owner"))[0]?.body).toMatchObject({ kind: "alert" });
 });
 
@@ -381,7 +381,7 @@ test("host apply settles after a restart", async () => {
     u.box.last = { revision: b.revision, state: "applied" };
     throw new Error("kernel killed");
   };
-  const r = await save("domain", "agents.example.com");
+  const r = await save("deadman_url", "https://hc.example.com/ping");
   await host.kick();
   await host.close();
   u.box.answer = async (b) => ({ revision: b.revision, state: "applied" });
@@ -392,6 +392,14 @@ test("host apply settles after a restart", async () => {
   expect(u.pushes).toHaveLength(1);
 });
 
+test("a retired exposure value left in the journal is pushed as unset, so it blocks no host push", async () => {
+  const { x, u, host, save } = await hostWorld();
+  const r = await save("exposure", "local");
+  await x.q("update core.revision_changes set after = to_jsonb('cloudflare'::text) where workspace_id = $1 and revision_id = $2 and subject_key = 'setting:exposure'", [x.ws, r]);
+  await host.kick();
+  expect(u.pushes.at(-1)?.exposure).toBeNull();
+});
+
 test("no updater reads as waiting, never applying forever", async () => {
   const x = (w = await settingsWorld());
   const none = startHostApply(x.core.store, NO_MODULES, undefined);
@@ -399,52 +407,6 @@ test("no updater reads as waiting, never applying forever", async () => {
   await x.s.ownerSave(x.ws, x.ownerId, [set("timezone", "Asia/Dubai", 0)], "board");
   await none.kick();
   expect((await x.s.revisions(x.ws, { limit: 5 }))[0]?.host_state).toBe("pending");
-});
-
-test("every hostname an app or My apps is shared at reaches the updater, and a Board change of one is pushed with nothing pending", async () => {
-  const x = (w = await settingsWorld());
-  await x.q("insert into core.modules (workspace_id, name, tier, digest, state, enabled) values ($1, 'apps-platform', 'official', 'd', 'loaded', true)", [x.ws]);
-  const app = (name: string) => x.q("insert into core.apps (workspace_id, name, module, owner, decl) values ($1, $2, 'apps-platform', 'agent', '{}')", [x.ws, name]);
-  await app("roadmap");
-  await app("velocity");
-  const share = (name: string, host: string) => x.q("insert into core.app_access (workspace_id, app, host) values ($1, $2, $3)", [x.ws, name, host]);
-  await share("roadmap", "roadmap.other.test");
-  const u = fakeUpdater();
-  const host = startHostApply(x.core.store, NO_MODULES, u.client, { pollMs: 3_600_000 });
-  cleanups.push(() => host.close());
-  await host.kick();
-  // The startup push names the shared host; a settled state is not pushed again.
-  expect(u.pushes.map((p) => [p.revision, p.app_hosts])).toEqual([["startup", ["roadmap.other.test"]]]);
-  await host.kick();
-  expect(u.pushes).toHaveLength(1);
-  // An app shared elsewhere on the Board: no settings revision, yet the routes follow.
-  await share("velocity", "velocity.third.test");
-  await host.kick();
-  expect(u.pushes.at(-1)?.app_hosts).toEqual(["roadmap.other.test", "velocity.third.test"]);
-  expect(u.pushes).toHaveLength(2);
-  // A refused push is tried again at the next pass, and a disabled app's host leaves.
-  u.box.answer = async (b) => ({ revision: b.revision, state: "failed", detail: "no" });
-  await x.q("update core.apps set enabled = false where workspace_id = $1 and name = 'velocity'", [x.ws]);
-  await host.kick();
-  u.box.answer = async (b) => ({ revision: b.revision, state: "applied" });
-  await host.kick();
-  expect(u.pushes.map((p) => p.app_hosts?.join(","))).toEqual(["roadmap.other.test", "roadmap.other.test,velocity.third.test", "roadmap.other.test", "roadmap.other.test"]);
-  // My apps rides along as a host setting; the Board's own hostname never does.
-  const r = await x.s.ownerSave(x.ws, x.ownerId, [set("my_apps", { host: "aidenhq-apps.app.example.test" }, await x.rev("setting:my_apps"))], "board");
-  if ("kind" in r) throw new Error(r.why);
-  await host.kick();
-  expect(u.pushes.at(-1)?.app_hosts).toEqual(["aidenhq-apps.app.example.test", "roadmap.other.test"]);
-  // A shared name no tunnel can route (a label over 63 characters) is never pushed, so it can't fail an unrelated apply.
-  await x.q("update core.apps set enabled = true where workspace_id = $1 and name = 'velocity'", [x.ws]);
-  await x.q("update core.app_access set host = $3 where workspace_id = $1 and app = $2", [x.ws, "velocity", `${"a".repeat(64)}.test`]);
-  await share("velocity", `${"a".repeat(64)}.test`).catch(() => undefined);
-  await host.kick();
-  expect(u.pushes.at(-1)?.app_hosts).toEqual(["aidenhq-apps.app.example.test", "roadmap.other.test"]);
-  // Pull request previews on: each shared app's pr-<n>.<host> through one wildcard rule (never My apps').
-  const p = await x.s.ownerSave(x.ws, x.ownerId, [set("app_previews", true, await x.rev("setting:app_previews"))], "board");
-  if ("kind" in p) throw new Error(p.why);
-  await host.kick();
-  expect(u.pushes.at(-1)?.app_hosts).toEqual(["aidenhq-apps.app.example.test", "roadmap.other.test", "*.roadmap.other.test"]);
 });
 
 // A module subscription naming `core` hears `settings.changed` for the settings that module declares, and only those keys.

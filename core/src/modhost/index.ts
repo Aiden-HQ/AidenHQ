@@ -5,7 +5,7 @@ import { read as readEvents, recordNotice, type OwnerNotice } from "../events/in
 import { notifyBrake } from "../notify/index.ts";
 import type { AttemptRef, Authority, Refusal, WorkspaceId } from "../kinds/index.ts";
 import { authorize, authorizeAgent, holds, type LimitsOf } from "../policy/index.ts";
-import type { Store } from "../store/index.ts";
+import { lockDeclarations, type Store } from "../store/index.ts";
 import type { Executor, ReviewHook, ToolPorts, ToolResult } from "../writes/index.ts";
 import { addedConnections, type Added } from "./added.ts";
 import { ADDED_MODULE } from "./module.ts";
@@ -24,7 +24,7 @@ import { loadSkills, type SkillIndex } from "./skills.ts";
 import { rezoneRoutines, uncoveredRequiredConnection, type Seed } from "./declarations.ts";
 import { TIER } from "./module.ts";
 import { claimPass } from "./claims.ts";
-import { codeRefused, KERNEL_DIGEST, lockDeclarations, publishOrder, readModules, readNamed, refuseModule, publishModule, registryOf, retractModule, seedKernelModule, settleDeclarations, type LoadedModule, type ModuleDirs, type PinnedDir, type Registry, type SettingsView } from "./registry.ts";
+import { codeRefused, KERNEL_DIGEST, publishOrder, readModules, readNamed, refuseModule, publishModule, registryOf, retractModule, seedKernelModule, settleDeclarations, type LoadedModule, type ModuleDirs, type PinnedDir, type Registry, type SettingsView } from "./registry.ts";
 import { dropParked } from "../work/index.ts";
 import { fetchLocal, marketplacesOf, pinnedRoots, savedMarketplaces, type FetchOpts, type InstanceAt, type Marketplace } from "./fetch.ts";
 import type { AdapterPairing } from "./adapter-client.ts";
@@ -40,20 +40,20 @@ import { ownerCode, pairingFns, type Pairing } from "./owner-code.ts";
 import { signins, type Signin } from "./signin.ts";
 import { shareFns, type MarketplaceHeads, type RepoTrees } from "./share.ts";
 import { moduleSecrets, type ModuleSecrets, type SecretCheck } from "./module-secrets.ts";
-export { moduleSecretName, moduleSecrets, pasteableSecrets, readModuleSecret, type ModuleSecrets } from "./module-secrets.ts";
+export { moduleSecretName, moduleSecrets, pasteableSecrets, readModuleSecret } from "./module-secrets.ts";
 import { reportModuleStatus, reportStatus } from "./status.ts";
 import { createToolHost } from "./tools.ts";
 import { HostRefused, opNamespaces, OWNER_CALL, startWorkers, type CallBy, type HostFn, type LiveCall, type Workers } from "./workers.ts";
-import { errText } from "../kinds/index.ts";
+import { errText, log } from "../kinds/index.ts";
 
 export { adapterClient, adapterKeys, mcpCall, type AdapterAt, type AdapterCall, type AdapterClient } from "./adapter-client.ts";
 export { ADDED_MODULE } from "./module.ts";
-export { ADDED_CALLBACK, propose, type Added, type AddedAuth, type AddedDef, type AddedTool } from "./added.ts";
-export { appLogin, appSchema, appSources, appTokenSecret, mountAppCalls, type Apps } from "./apps.ts";
-export { accessView, knownRoles, log as logRole, lockRole, setRole } from "./app-roles.ts";
+export { ADDED_CALLBACK, type Added } from "./added.ts";
+export { appLogin, appSchema, appSources, appTokenSecret, mountAppCalls } from "./apps.ts";
+export { accessView, knownRoles, log as logRole, setRole } from "./app-roles.ts";
 export { canaryApp, checkTestSession, endTestSession, mintTestSession, TestUser } from "./test-sessions.ts";
-export { AppIdentity, MyApps, appUrl, appUrls, createGate, doorService, gateSecret, gateTable, identityKeys, whoIs, myAppsFor, GATE_HEADER, type Gate, type GateDeps } from "./gate.ts";
-export { agentSigner, IDENTITY_HEADER, READ_ONLY_MEMBER } from "./app-identity.ts";
+export { AppIdentity, MyApps, appUrl, appUrls, createGate, doorService, gateSecret, gateTable, identityKeys, whoIs, myAppsFor, GATE_HEADER, type GateDeps } from "./gate.ts";
+export { agentSigner, IDENTITY_HEADER, keyId, READ_ONLY_MEMBER } from "./app-identity.ts";
 export { connectionDir, credentialStore } from "./credentials.ts";
 export { createExecutor } from "./executor.ts";
 export type { AppMint, AppMints } from "./app-account.ts";
@@ -68,27 +68,27 @@ export { netPolicy, type NetPolicy } from "./netpolicy.ts";
 export { KIT_KINDS, kitFiles, type KitKind } from "./kits.ts";
 export { ownerAction } from "./setup.ts";
 export { readOrganisations } from "./organisations.ts";
-export { ceilingOf, readSkillTools, syncTeams, type Seed, type Subject } from "./declarations.ts";
+export { ceilingOf, syncTeams } from "./declarations.ts";
 export { checkLocalModules } from "./check-local.ts";
 export { type LoadedModule, type ModuleDirs, type Registry, type SettingsView } from "./registry.ts";
 export { TIER } from "./module.ts";
-export { callbackOrigin, redirectOf, resolveRoute, signinOrigin, SIGNIN_LOOPBACK, type Route, type RouteInput } from "./route.ts";
-export { authOf, hasSettingRef, resolveConnections, signingSecret, type ConnectionAuth, type ResolvedConnection } from "./connection.ts";
+export { callbackOrigin, redirectOf, resolveRoute, signinOrigin, SIGNIN_LOOPBACK, type RouteInput } from "./route.ts";
+export { authOf, hasSettingRef, resolveConnections, signingSecret } from "./connection.ts";
 export { channelReceipts, KERNEL_DIGEST, notReadOnly, readNamed, refuseModule, reservedNameClaim, seedKernelModule } from "./registry.ts";
-export { browse, fetchListed, fetchLocal, fetchThirdParty, libraryListings, listedAt, placeLocal, marketplacesOf, pinnedRoots, resolveRef, savedMarketplaces, SHA, sourceOf, type FetchOpts, type Instance, type Listing, type Marketplace, type Run, type Where } from "./fetch.ts";
-export { bwrapSandbox, detectSandbox, isolatedRunner, type IsolatedRun, type Sandbox } from "./sandbox.ts";
-export { catalogue, suggestions, type Facts, type Suggestion } from "./suggest.ts";
-export { consentOf, type Consent, type ConsentLine } from "./consent.ts";
+export { browse, fetchListed, fetchLocal, fetchThirdParty, libraryListings, listedAt, placeLocal, marketplacesOf, pinnedRoots, resolveRef, savedMarketplaces, type FetchOpts, type Marketplace, type Run } from "./fetch.ts";
+export { bwrapSandbox, detectSandbox, isolatedRunner, type Sandbox } from "./sandbox.ts";
+export { catalogue, suggestions, type Facts } from "./suggest.ts";
+export { consentOf } from "./consent.ts";
 export { asEnv, connectedValue, moduleServices, ownServiceUrl, SERVICE_CORE_SETTINGS, serviceSettings } from "./services.ts";
 export { mountSignin, probeAuthorized, signins, type Signin, type SigninCheck } from "./signin.ts";
 export { type Pairing } from "./owner-code.ts";
 export { accountIdentityFns } from "./account-identity.ts";
-export { shareFns, type Finding, type MarketplaceHeads, type RepoTrees } from "./share.ts";
-export { LEGACY_SIGNED_OUT, legacySignedOut, markSignedOut, reportNeed, reportStatus, statusWriter, STATUS_COLS, StatusAccount, StatusRow, type Status, type StatusReport } from "./status.ts";
-export { loadSkills, type Skill, type SkillIndex } from "./skills.ts";
+export { shareFns, type MarketplaceHeads, type RepoTrees } from "./share.ts";
+export { LEGACY_SIGNED_OUT, legacySignedOut, markSignedOut, reportNeed, reportStatus, statusWriter, STATUS_COLS, StatusAccount, StatusRow, type Status } from "./status.ts";
+export { loadSkills, type SkillIndex } from "./skills.ts";
 export { oversized } from "./tools.ts";
 export { normaliseToolSchema } from "./tool-schema.ts";
-export { HostRefused, type InvokeResult, type LiveCall, type Workers } from "./workers.ts";
+export { HostRefused, type InvokeResult, type LiveCall } from "./workers.ts";
 
 export type ModuleHostOpts = {
   ws: WorkspaceId;
@@ -267,7 +267,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     try {
       return marketplacesOf(await savedMarketplaces(store, o.ws));
     } catch (e) {
-      console.error("modhost: the saved marketplaces can't be read", e);
+      log("error", "modhost", "the saved marketplaces can't be read", e);
       return [];
     }
   };
@@ -300,7 +300,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     () => undefined,
     (err: unknown) => `a module named ${ADDED_MODULE} holds the name the owner's connections use: ${errText(err)}`,
   );
-  if (addedTaken) console.error(`modhost: ${addedTaken}`);
+  if (addedTaken) log("error", "modhost", `${addedTaken}`);
   const loadRead = await readModules(store, o.ws, await dirsNow(), { bundles, sandbox });
   // Filled by the start's admission below, as by every live pass after it.
   const registry = registryOf(o.ws, new Map(), loadRead.refused, settingOf);
@@ -340,7 +340,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   const putBack = async (m: LoadedModule, before: LoadedModule | undefined, why: string, opts: Parameters<typeof publishModule>[3], start: boolean) => {
     if (before) {
       const back = await publishModule(store, o.ws, before, { ...opts, rivals: registry.modules });
-      if ("refused" in back) console.error(`modhost: module ${m.name}'s running revision could not be restored: ${back.refused}`);
+      if ("refused" in back) log("error", "modhost", `module ${m.name}'s running revision could not be restored: ${back.refused}`);
       return;
     }
     await refuseModule(store, o.ws, m.name, m.tier, why, m.digest);
@@ -404,7 +404,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
       // a settle that fails is run again by each pass until it succeeds.
       await settleDeclarations(store, o.ws, registry.modules, decl.seed).catch((err: unknown) => {
         regrant = true;
-        console.error("modhost: the declarations were not settled after a publish; they are tried again", err);
+        log("error", "modhost", "the declarations were not settled after a publish; they are tried again", err);
       });
       for (const name of admitted) await finish(name).catch((err: unknown) => void out.set(name, { error: err }));
       return out;
@@ -461,7 +461,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
       } catch (err) {
         for (const name of mods.keys()) a.retry.add(name);
         errors.push(err);
-        console.error("modhost: the modules' names could not be claimed; they are tried again", err);
+        log("error", "modhost", "the modules' names could not be claimed; they are tried again", err);
         return again;
       }
       const refuse = async (m: LoadedModule, why: string, final = false) => {
@@ -489,7 +489,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
           errors.push(r.error);
           // Still a claimant in the pass's last try, so a lower one never takes its names meanwhile.
           if (!last) again.push(m);
-          console.error(`modhost: module ${m.name} did not start; it is tried again`, r.error);
+          log("error", "modhost", `module ${m.name} did not start; it is tried again`, r.error);
         }
       }
       // In the last try, a winner refused here frees its names: the candidates it beat get the last try again.
@@ -571,7 +571,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
           }
         } catch (err) {
           retry.add(name);
-          console.error(`modhost: module ${name} did not converge on its row; it is tried again`, err);
+          log("error", "modhost", `module ${name} did not converge on its row; it is tried again`, err);
         }
       }
       for (const name of finishing) {
@@ -582,7 +582,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
           changed.push(name);
         } catch (err) {
           retry.add(name);
-          console.error(`modhost: module ${name}'s revision runs but its apps, bindings or tools are not updated; it is tried again`, err);
+          log("error", "modhost", `module ${name}'s revision runs but its apps, bindings or tools are not updated; it is tried again`, err);
         }
       }
       changed.push(...(await admit(starting, { retry })).changed);
@@ -593,7 +593,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
           await settleDeclarations(store, o.ws, registry.modules, decl.seed);
           regrant = false;
         } catch (err) {
-          console.error("modhost: the grants a list setting drives were not seeded; they are tried again", err);
+          log("error", "modhost", "the grants a list setting drives were not seeded; they are tried again", err);
         }
       }
       return { changed, retry: retry.size > 0 || regrant };
@@ -603,7 +603,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   };
   // A module that can't start: a running one keeps its revision, one not running records why on its row.
   const refused = async (name: string, tier: LoadedModule["tier"], why: string, digest?: string) => {
-    if (registry.modules.has(name)) return console.error(`modhost: module ${name}'s new source is refused, its running revision stays: ${why}`);
+    if (registry.modules.has(name)) return log("error", "modhost", `module ${name}'s new source is refused, its running revision stays: ${why}`);
     registry.refused.set(name, why);
     await refuseModule(store, o.ws, name, tier, why, digest);
   };
@@ -727,7 +727,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
       if (kills < HUNG_KILLS) return;
       void store
         .tx((tx) => reportModuleStatus(tx, o.ws, module, { status: "problem", problem: "keeps hanging" }))
-        .catch((err: unknown) => console.error("modhost: recording a hanging module failed", err));
+        .catch((err: unknown) => log("error", "modhost", "recording a hanging module failed", err));
     },
   });
 
@@ -795,7 +795,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
         unfinished.delete(name);
       } catch (err) {
         retry.add(name);
-        console.error(`modhost: module ${name}'s apps are not provisioned; it is tried again`, err);
+        log("error", "modhost", `module ${name}'s apps are not provisioned; it is tried again`, err);
       }
     }
     await apps.reconcile();
@@ -810,11 +810,11 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   }
   const added = addedConnections({ store, ws: o.ws, vault: o.vault, net, creds, runDir: o.runDir, publish, refreshTools: (connection) => toolHost.refresh({ live: true, connection }), resetSessions: (c) => mcp.reset(c), ...(addedTaken ? { unavailable: addedTaken } : {}) });
   const mine = addedTaken ? undefined : await added.module();
-  if (mine && "kind" in mine) console.error(`modhost: the owner's connections can't be served: ${mine.why}`);
+  if (mine && "kind" in mine) log("error", "modhost", `the owner's connections can't be served: ${mine.why}`);
   else if (mine) {
     // A start never fails on it: the failure is logged, and the module's next change publishes it again.
     const r = await publish(mine).catch((err: unknown) => ({ refused: errText(err) }));
-    if ("refused" in r) console.error(`modhost: the owner's connections can't be served: ${r.refused}`);
+    if ("refused" in r) log("error", "modhost", `the owner's connections can't be served: ${r.refused}`);
   }
 
   // A drift found before applies at once; the vendors are asked again in the background, then every 10 minutes.

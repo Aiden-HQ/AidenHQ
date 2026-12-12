@@ -1,13 +1,13 @@
 // The updater's pure decisions: the release manifest and state-file shapes, the upgrade reducer, resume, the release choice,
 // the dump rule, preflight and the night window. The shell (run.ts) records the state, calls the Host and feeds results back.
 import { z } from "zod";
-import { reserveBytes } from "../kinds/index.ts";
+import { isMap, reserveBytes } from "../kinds/index.ts";
 
 // The new-core release line's names and manifest rules, as aidenhq-distro's .github/core/names.ts and manifest.ts define them.
 export const CORE_NAME = /^core-\d{4}\.\d{1,2}\.\d{1,2}(\.\d+)?$/;
 /** A dev build: a product main commit the owner built on this host (`update --build`, dev-build.ts). Its manifest never leaves the
  * host, so it is only ever an installed release, never a published one. */
-export const DEV_NAME = /^dev-[0-9a-f]{12}$/;
+const DEV_NAME = /^dev-[0-9a-f]{12}$/;
 export const isDev = (release: string): boolean => DEV_NAME.test(release);
 const SHA40 = /^[0-9a-f]{40}$/;
 const DIGEST = /^sha256:[0-9a-f]{64}$/;
@@ -18,7 +18,8 @@ const OFFICIAL_IMAGES = "ghcr.io/aiden-hq/";
  * registry namespace. */
 // Postgres is pgvector's image (task search needs the extension); a release still pinning the stock image installs until the migration runs.
 const UPSTREAM: Record<string, string[]> = { postgres: ["docker.io/pgvector/pgvector@", "docker.io/library/postgres@"], caddy: ["docker.io/library/caddy@"], cloudflared: ["docker.io/cloudflare/cloudflared@"] };
-const UPSTREAM_PINS = Object.keys(UPSTREAM);
+// The pins every release carries. cloudflared is only an older release's (a manifest that still names it verifies; none requires it).
+const REQUIRED_PINS = ["postgres", "caddy"];
 /** The manifest format this updater reads. A higher one is read by a newer updater: self-update first. */
 export const FORMAT = 1;
 
@@ -59,7 +60,7 @@ export const CoreManifest = z
     const bad = (message: string) => ctx.addIssue({ code: "custom", message });
     if (!m.images.aidenhq?.startsWith(`${IMAGE_REPO}@`)) bad(`images.aidenhq must be ${IMAGE_REPO}@sha256:<digest>`);
     for (const [k, v] of Object.entries(m.images)) if (k !== "aidenhq" && v.startsWith(`${IMAGE_REPO}@`)) bad(`images.${k} reuses the aidenhq image`);
-    for (const k of UPSTREAM_PINS) if (!m.images[k]) bad(`images.${k} (a pinned upstream digest) is missing`);
+    for (const k of REQUIRED_PINS) if (!m.images[k]) bad(`images.${k} (a pinned upstream digest) is missing`);
     if (isDev(m.release)) {
       if (m.release !== `dev-${m.kernel.slice(0, 12)}`) bad("a dev build is named dev-<the first 12 of its kernel sha>");
       if (!m.base || m.min_from !== null) bad("a dev build names its base release and no min_from");

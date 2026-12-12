@@ -1,7 +1,8 @@
 import { z } from "zod";
 import { AgentNotice } from "../events/index.ts";
 import { NOTICE_CURSOR, NOTIFY_LIMIT } from "../notify/index.ts";
-import { BUCKETS, CATALOG_SECTIONS, OWNER_CALL_DOC, OwnerCall, PRIORITIES, REF_ID } from "../work/index.ts";
+import { CATALOG_SECTIONS, REF_ID } from "../kinds/index.ts";
+import { BUCKETS, OWNER_CALL_DOC, OwnerCall, PRIORITIES } from "../work/index.ts";
 
 // Every core tool (connection `core`) as it is offered: its words, its arguments and what the loop knows about it beyond its
 // handler. The loop binds a handler to each (loop/tools.ts); a granted one's row is written from here at start.

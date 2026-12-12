@@ -42,11 +42,13 @@ export function mountRoutes(http: Http, g: Gate, routes: AnyRoute[]): void {
   for (const r of routes) http.route(r.method, r.path, gate(r), { json: true, maxBody: r.maxBody ?? BODY_MAX, ...(r.seconds === undefined ? {} : { seconds: r.seconds }) });
 }
 
-/** The Board on the kernel's one listener: each of its routes, sign-in's and the owner MCP's OAuth server's among them. */
-export function mountBoard(http: Http, d: BoardMountDeps): void {
+/** The Board on the kernel's one listener: each of its routes, sign-in's and the owner MCP's OAuth server's among them. Answers the routes it mounted. */
+export function mountBoard(http: Http, d: BoardMountDeps): AnyRoute[] {
   const origin = d.origin ?? http.url;
   const login = async () => ((await d.store.tx((tx) => d.login(tx, d.ws))).oidc ? ("oidc" as const) : ("password" as const));
-  mountRoutes(http, { identity: d.identity, ws: d.ws, origin: () => origin, login }, [...authRoutes({ ...d, origin: () => origin }), ...(d.routes ?? [])]);
+  const routes = [...authRoutes({ ...d, origin: () => origin }), ...(d.routes ?? [])];
+  mountRoutes(http, { identity: d.identity, ws: d.ws, origin: () => origin, login }, routes);
+  return routes;
 }
 
 /**

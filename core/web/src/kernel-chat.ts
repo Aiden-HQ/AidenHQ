@@ -1,7 +1,7 @@
 // The chat's calls on the kernel's Board API (core/src/board/routes.ts). A chat is a task that names its agent, whose comments
 // are the conversation; an agent has as many as the owner starts, and `chat_task` is the one channels land in. Ids in paths
 // are task ids (uuids), never identifiers.
-import { kernel, path, type C, type In, type Of } from "./kernel";
+import { api, path, type C, type Of } from "./kernel";
 
 export type Chats = Of<typeof C.Chats>;
 export type ChatRow = Of<typeof C.ChatRow>;
@@ -39,19 +39,19 @@ export function sendRequests() {
 
 export const chatApi = {
   /** An agent's chats: the channel chat (`current`, `currentRow`) and a page of the others in `earlier` (`more`: older ones follow from `offset`), active before settled, newest first. */
-  chats: (agent: string, offset = 0) => (offset ? kernel.get<Chats>(path`/api/agents/${agent}/chats`, { offset }) : kernel.get<Chats>(path`/api/agents/${agent}/chats`)),
+  chats: (agent: string, offset = 0) => (offset ? api("GET /api/agents/:key/chats", { params: { key: agent }, input: { offset } }) : api("GET /api/agents/:key/chats", { params: { key: agent } })),
   /** The first message of a new chat with the agent (made beside its others). `request` is made once per send and resent on a retry: a repeat returns the chat already made. */
-  start: (agent: string, text: string, request?: string) => kernel.post<Of<typeof C.NewChatOut>>("/api/chats", { agent, text, ...(request ? { request } : {}) } satisfies In<typeof C.NewChat>),
+  start: (agent: string, text: string, request?: string) => api("POST /api/chats", { input: { agent, text, ...(request ? { request } : {}) } }),
   /** Out of the active list once the chat is at rest (refused while it works), or back. Anything said on it brings it back by itself. */
-  settle: (task: string, settled: boolean) => kernel.post<Of<typeof C.ChatSettled>>(path`/api/chats/${task}/settle`, { settled }),
+  settle: (task: string, settled: boolean) => api("POST /api/chats/:id/settle", { params: { id: task }, input: { settled } }),
   /** A question about a task, in its side chat with `agent` (made by the first one): nothing is posted on the task and its agent is not woken. */
-  ask: (task: string, text: string, agent: string) => kernel.post<SideChat>(path`/api/tasks/${task}/aside`, { text, agent }),
+  ask: (task: string, text: string, agent: string) => api("POST /api/tasks/:id/aside", { params: { id: task }, input: { text, agent } }),
   /** A message from the owner to the agent's channel chat (made by the first one): where an @-handoff lands. `request` as for `say`. */
-  send: (agent: string, body: string, request: string) => kernel.post<Of<typeof C.Posted>>(path`/api/agents/${agent}/chat`, { body, request }),
+  send: (agent: string, body: string, request: string) => api("POST /api/agents/:key/chat", { params: { key: agent }, input: { body, request } }),
   /** "Not right": the owner's correction, tied to the agent reply it names. It wakes the agent. */
-  notRight: (task: string, text: string, reply: string) => kernel.post<Of<typeof C.Posted>>(path`/api/tasks/${task}/not-right`, { text, reply }),
+  notRight: (task: string, text: string, reply: string) => api("POST /api/tasks/:id/not-right", { params: { id: task }, input: { text, reply } }),
   attach: async (task: string, file: File) =>
-    kernel.post(path`/api/tasks/${task}/attachments`, { name: file.name, mime: file.type || "application/octet-stream", data: await base64(file) }),
+    api("POST /api/tasks/:id/attachments", { params: { id: task }, input: { name: file.name, mime: file.type || "application/octet-stream", data: await base64(file) } }),
 };
 
 /** A task's live reply text: `event: delta` with `{ attempt, delta }`, then `event: done`. */

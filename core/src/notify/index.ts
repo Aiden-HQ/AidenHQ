@@ -1,13 +1,13 @@
 import { createHash, randomUUID } from "node:crypto";
-import { clip } from "@aidenhq/core-sdk";
+import { backoff, clip } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import { NOTICE_EVENT, NOTICE_KINDS, OwnerNotice, read } from "../events/index.ts";
-import { isMap, NOTICE_CHANNELS, TaskId, type WorkspaceId } from "../kinds/index.ts";
-import type { Store, Tx } from "../store/index.ts";
+import { isMap, NOTICE_CHANNELS, TaskId, type WorkspaceId, OPEN_TASK, log } from "../kinds/index.ts";
+import { ownerClock, zoneOr } from "../schedule/index.ts";
+import { lockNotice, type Store, type Tx } from "../store/index.ts";
 export { NOTIFY_LIMIT, notifyBrake } from "./brake.ts";
-export { startOfDay } from "./day.ts";
 import { shownTexts } from "./tap.ts";
-export { tapDecision, tapFromChannel, type ChannelTap, type TapDeps } from "./tap.ts";
+export { tapDecision, tapFromChannel, type TapDeps } from "./tap.ts";
 import { decisionText } from "./text.ts";
 export { decisionText };
 import { serialPass } from "../proc/index.ts";
@@ -58,7 +58,7 @@ const UNPAIRED_PER_MINUTE = 5;
 // Longer than any channel's send can take, so a pass that still holds its notice is never taken for dead.
 // Longer than the executor's 10-minute plan deadline, so a live send is never taken for a dead pass's.
 const LEASE_MS = 12 * 60_000;
-const BACKOFF_MS = { first: 60_000, max: 30 * 60_000 };
+const BACKOFF_MS = { firstMs: 60_000, maxMs: 30 * 60_000 };
 const RECENT_DAYS = 14;
 const IN_FLIGHT_MS = 15_000;
 const BATCH = 100;
@@ -125,18 +125,6 @@ export async function recentNotices(tx: Tx, ws: WorkspaceId, now: Date, limit: n
 
 const jsonBytes = (s: string) => Buffer.byteLength(JSON.stringify(s)) - 2;
 
-/** The owner's local date (YYYY-MM-DD) and hour; an unknown zone reads as UTC. */
-function ownerClock(zone: string, at: Date): { date: string; hour: number } {
-  let f: Intl.DateTimeFormat;
-  try {
-    f = new Intl.DateTimeFormat("en-CA", { timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit", hour: "numeric", hourCycle: "h23" });
-  } catch {
-    f = new Intl.DateTimeFormat("en-CA", { timeZone: "UTC", year: "numeric", month: "2-digit", day: "2-digit", hour: "numeric", hourCycle: "h23" });
-  }
-  const p = Object.fromEntries(f.formatToParts(at).map((x) => [x.type, x.value]));
-  return { date: `${p.year}-${p.month}-${p.day}`, hour: Number(p.hour) };
-}
-
 /**
  * Records the owner's own board task as the page for a connection outage: the task is the work they already have, so a
  * later producer's request about the same connection is refused as already told, with no second message on a channel.
@@ -166,7 +154,7 @@ export function createNotices(d: Deps) {
     // Within one task: the same key (or, without one, the same words) on another task is a different notice.
     const key = sha256(`${n.task ?? ""}\n${n.dedupe_key === undefined ? `text:${n.text}` : `key:${n.dedupe_key}`}`);
     // One writer per key at a time, so two notices with the same words can't both pass the dedupe.
-    await tx.query("select pg_advisory_xact_lock(hashtextextended($1, 0))", [`core.notices:${d.ws}:${key}`]);
+    await lockNotice(tx, d.ws, key);
     // A notice with one-tap answers asks the owner something: muting news never hides it (legacy kept actions unmuted).
     const muted = n.kind === "info" && !n.questions && d.setting("notify_fyi") === "mute";
     // A notice with options waits for no digest: the owner is asked something.
@@ -219,7 +207,7 @@ export function createNotices(d: Deps) {
     chores = chores.then(async () => {
       for (const c of list) {
         const r = await d.systemWrite(d.ws, { connection: c.connection, tool: c.tool, args: c.args, run: c.run, name: "send", claim: c.run }).catch((err: unknown) => ({ kind: "failed" as const, error: String(err) }));
-        if (r.kind !== "ok") console.error(`notify: ${c.connection} ${c.tool} (${c.run}) did not go: ${JSON.stringify(r).slice(0, 300)}`);
+        if (r.kind !== "ok") log("error", "notify", `${c.connection} ${c.tool} (${c.run}) did not go: ${JSON.stringify(r).slice(0, 300)}`);
       }
     });
   };
@@ -237,13 +225,13 @@ export function createNotices(d: Deps) {
       // Every channel is kept in the notice's order, connected now or not: one that comes back later still gets it.
       const all = await d.channels();
       found.push(...choresOf(rows, all));
-      if (gap) console.error(`notify: events up to ${prunedThrough} were pruned before the notice intake read them`);
+      if (gap) log("error", "notify", `events up to ${prunedThrough} were pruned before the notice intake read them`);
       for (const e of rows) {
         if (e.actor.kind === "connector" && e.actor.attestedOwner) last = d.moduleOf(e.actor.connection) ?? last;
         // Only `recordNotice` writes this kind (the event log refuses it from anything else), so every one is a notice.
         if (e.kind !== NOTICE_EVENT) continue;
         const b = OwnerNotice.safeParse(e.body);
-        if (!b.success) console.error(`notify: event ${e.position} (${e.source}) is not a notice: ${b.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ")}`);
+        if (!b.success) log("error", "notify", `event ${e.position} (${e.source}) is not a notice: ${b.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ")}`);
         // Keyed by the id the recorder gave it, so the notice is the same one however often it was handed over.
         else {
           // Only the kernel's own notice names a decision to answer: from anything else the field is dropped.
@@ -267,7 +255,7 @@ export function createNotices(d: Deps) {
   // through the ordinary queue; the held rows become `digested` in the same transaction, so each is in one digest.
   async function digest(): Promise<void> {
     const zone = d.setting("timezone");
-    const local = ownerClock(typeof zone === "string" ? zone : "UTC", now());
+    const local = ownerClock(zoneOr(zone), now());
     if (local.hour < DIGEST_HOUR) return;
     await d.store.tx(async (tx) => {
       const c = await tx.query("select digest_date, last_channel from core.notice_cursor where workspace_id = $1 for update", [d.ws]);
@@ -325,7 +313,7 @@ async function stillWaiting(tx: Tx, ws: WorkspaceId, at: Date): Promise<string |
     // An owner task's wait began when the first agent task blocked on it (else when it was last touched), an ask's when it was asked.
     `select count(*) as n, min(coalesce((select min(b.since) from core.task_blockers b where b.workspace_id = t.workspace_id and b.blocker_id = t.id), t.updated_at)) as since from core.tasks t
      where t.workspace_id = $1 and t.merged_into is null and (
-       (t.assignee_user_id in (select id from core.users where workspace_id = $1 and role = 'owner') and t.status in ('open', 'waiting_owner') and ${blocksAgentWork("t")})
+       (t.assignee_user_id in (select id from core.users where workspace_id = $1 and role = 'owner') and ${OPEN_TASK("t")} and ${blocksAgentWork("t")})
        or (t.status = 'waiting_owner' and t.waiting_on->>'kind' = 'reply' and t.waiting_on->'requester'->>'kind' = 'owner'))`,
     [ws],
   );
@@ -417,7 +405,7 @@ async function stillWaiting(tx: Tx, ws: WorkspaceId, at: Date): Promise<string |
       await setNotice(n.id, { write_id: write });
     }
     // Every channel failed (or none is connected): the notice waits, 1 minute doubling to 30, and starts over.
-    const wait = Math.min(BACKOFF_MS.max, BACKOFF_MS.first * 2 ** n.attempts);
+    const wait = backoff(n.attempts, BACKOFF_MS);
     await d.store.pool.query("update core.notices set at = 0, channel = null, attempts = attempts + 1, next_at = $3 where workspace_id = $1 and id = $2 and state = 'queued'", [d.ws, n.id, new Date(now().getTime() + wait)]);
   }
 

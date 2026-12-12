@@ -6,7 +6,6 @@ import { proposeIdentities } from "./people.ts";
 import { onGithub, onPreviews } from "./previews.ts";
 import { DUE } from "./util.ts";
 import { onPush, reconcileTick } from "./reconcile.ts";
-import legacyImport from "./legacy-import.ts";
 import tools from "./main.ts";
 
 // `subscriber:apps-platform.<handler>`: pull request previews (previews.ts).
@@ -50,7 +49,6 @@ export default defineModule({
   ...tools,
   ops: {
     ...tools.ops,
-    legacy_import: legacyImport,
     subscriber: (rest, input, ctx) => {
       const fn = subscribers[rest.replace(/^apps-platform\./, "")];
       if (!fn) throw new Error(`apps-platform has no subscriber ${rest}`);

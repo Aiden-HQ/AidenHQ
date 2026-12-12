@@ -134,18 +134,22 @@ export async function onDue(input: unknown, ctx: HostApi): Promise<Effect[]> {
     } catch (err) {
       if (!(err instanceof Cut)) throw err;
       const { position, work, cause } = err;
-      await ctx.db.tx(async (tx) => {
-        // The read used the pass's room: the item waits a minute (never failed or backed off).
-        if (cause instanceof NoRoom) await deferWork(tx.query, work);
-        // The checker App cannot read the repo: its set-up state is recorded (its work rows go) instead of a backoff.
-        else if (cause instanceof AppRequired && cause.repo) await needApp(tx.query, cause.repo);
-        else {
-          console.error(`approval-carry: judging ${work.kind === "pr" ? `${work.repo}#${work.number}` : `a ${work.kind === "listing" ? `listing of ${work.repo}` : work.kind}`} failed; it is tried again after a backoff`, cause);
-          await backOffWork(tx.query, work);
-        }
-        const mine = await moreDue(tx.query, position);
-        await tx.query("insert into deliveries (position, effects) values ($1, $2) on conflict (position) do nothing", [position, JSON.stringify(mine)]);
-      });
+      await deliverBatch(
+        ctx,
+        [{ position }],
+        (effects) => Stored.parse(effects),
+        async (_e, tx) => {
+          // The read used the pass's room: the item waits a minute (never failed or backed off).
+          if (cause instanceof NoRoom) await deferWork(tx.query, work);
+          // The checker App cannot read the repo: its set-up state is recorded (its work rows go) instead of a backoff.
+          else if (cause instanceof AppRequired && cause.repo) await needApp(tx.query, cause.repo);
+          else {
+            console.error(`approval-carry: judging ${work.kind === "pr" ? `${work.repo}#${work.number}` : `a ${work.kind === "listing" ? `listing of ${work.repo}` : work.kind}`} failed; it is tried again after a backoff`, cause);
+            await backOffWork(tx.query, work);
+          }
+          return moreDue(tx.query, position);
+        },
+      );
     }
   }
 }

@@ -17,7 +17,7 @@ const fails = (r: { ok: boolean; out: string }, message: RegExp) => { assert.equ
 
 before(() => {
   dir = mkdtempSync(join(tmpdir(), "standards-"));
-  for (const f of ["lint", ".oxlintrc.json", ".dependency-cruiser.mjs", ".githooks", "package.json", "bun.lock", "bunfig.toml", "scripts/lint/lib.ts", "scripts/lint/rule-ids.ts", "scripts/lint/new-test-bans.ts", "scripts/lint/image-policy.ts", "scripts/sync-shared.ts", "docs/conventions-code.md", ".github/ci/areas.json"]) cpSync(join(real, f), join(dir, f), { recursive: true });
+  for (const f of ["lint", ".oxlintrc.json", ".dependency-cruiser.mjs", ".githooks", "package.json", "bun.lock", "bunfig.toml", "scripts/lint/lib.ts", "scripts/lint/rule-ids.ts", "scripts/lint/new-test-bans.ts", "scripts/lint/image-policy.ts", "scripts/lint/dead-exports.ts", "scripts/lint/run.ts", "scripts/sync-shared.ts", "docs/conventions-code.md", ".github/ci/areas.json"]) cpSync(join(real, f), join(dir, f), { recursive: true });
   assert.ok(run("bun", ["install", "--frozen-lockfile", "--ignore-scripts", "--silent"]).ok, "the pinned dependencies install");
   put(".gitignore", "node_modules\nmodules.away\n");
   put("app/src/old.ts", "export const old = 1\n");
@@ -43,6 +43,80 @@ test("an added test line that sleeps or skips without a gate fails; a marked pau
     assert.ok(r.ok, r.out);
   }
   git("reset", "-q", "--hard", "HEAD~1");
+});
+
+test("a swallowed failure in core code needs its reason on record", () => {
+  const lint = () => run("node_modules/.bin/oxlint", ["--disable-nested-config", "-c", ".oxlintrc.json", "--deny-warnings", "core/src"]);
+  put("core/src/a/index.ts", "export const a = () => { try { return 1; } catch {} };\n");
+  fails(lint(), /ignore: <why>/);
+  put("core/src/a/index.ts", "export const a = () => { try { return 1; } catch { /* nothing */ } };\n");
+  fails(lint(), /ignore: <why>/);
+  put("core/src/a/index.ts", "export const a = () => { try { return 1; } catch {\n // ignore: the file may not exist yet\n } };\n");
+  assert.ok(lint().ok);
+  reset();
+});
+
+test("core code logs through log() and never writes to the console", () => {
+  const lint = () => run("node_modules/.bin/oxlint", ["--disable-nested-config", "-c", ".oxlintrc.json", "core/src"]);
+  put("core/src/a/index.ts", "export const a = () => console.error('a: failed');\n");
+  fails(lint(), /no-console/);
+  put("core/src/kinds/log.ts", "export const a = () => console.error('a: failed');\n");
+  put("core/src/a/index.ts", "export const a = 1;\n");
+  assert.ok(lint().ok);
+  reset();
+});
+
+test("core code takes an advisory lock through store/locks.ts", () => {
+  const lint = () => run("node_modules/.bin/oxlint", ["--disable-nested-config", "-c", ".oxlintrc.json", "core/src"]);
+  // The planted lines are split so this file holds none itself.
+  put("core/src/a/index.ts", `export const q = "select pg_advisory_xact_lock(${"hashtext"}('core.tasks.number:' || $1))";\n`);
+  fails(lint(), /store\/locks\.ts/);
+  // A key passed as a parameter is the same lock written another way.
+  put("core/src/a/index.ts", "export const q = `select pg_try_advisory_xact_lock(hashtextextended($1, 0))`;\n");
+  fails(lint(), /store\/locks\.ts/);
+  put("core/src/a/index.ts", "export const q = `select PG_ADVISORY_XACT_LOCK(hashtext('x'))`;\n");
+  fails(lint(), /store\/locks\.ts/);
+  put("core/src/a/index.ts", "export const a = 1\n");
+  put("core/src/store/locks.ts", `export const q = "select pg_advisory_xact_lock(${"hashtext"}('core.tasks.number:' || $1))";\n`);
+  assert.ok(lint().ok);
+  reset();
+});
+
+test("core code writes a task's open or closed status through kinds/sql.ts", () => {
+  const lint = () => run("node_modules/.bin/oxlint", ["--disable-nested-config", "-c", ".oxlintrc.json", "core/src"]);
+  // The planted lines are split so this file holds none itself.
+  put("core/src/a/index.ts", `export const q = "select 1 from core.tasks t where t.${"status"} in ('open', 'waiting_owner')";\n`);
+  fails(lint(), /OPEN_TASK/);
+  put("core/src/a/index.ts", "export const q = `select 1 from core.tasks t where t.status not in ('done', 'cancelled')`;\n");
+  fails(lint(), /OPEN_TASK/);
+  put("core/src/a/index.ts", `export const q = "select 1 from core.tasks t where t.${"status"} IN ('waiting_owner', 'open')";\n`);
+  fails(lint(), /OPEN_TASK/);
+  // Another column that ends in "status", and a status that is no task's, are not a task's open or closed status.
+  put("core/src/a/index.ts", "export const q = `select 1 from core.jobs j where j.job_status in ('done', 'archived') or j.status = 'open'`;\n");
+  assert.ok(lint().ok);
+  reset();
+});
+
+test("a module entry's re-export that nothing outside the module imports is dead, however a sibling reaches it", () => {
+  const dead = () => run("bun", ["scripts/lint/run.ts"]);
+  put("core/src/m/index.ts", "export { used, /* a comment (with parentheses) */ unused } from \"./a.ts\";\n");
+  put("core/src/m/a.ts", "export const used = 1;\nexport const unused = 2;\n");
+  put("core/src/m/b.ts", "import { unused } from \"./a.ts\";\nexport const b = unused;\n");
+  put("core/src/n/index.ts", "import { used } from \"../m/index.ts\";\nexport const n = used;\n");
+  git("add", "-A");
+  fails(dead(), /core\/src\/m\/index\.ts: unused \(remove it from the entry's export list\)/);
+  // A word in a comment is no consumer, an extensionless import is one, and `export *` hides what a module gives out.
+  put("core/src/n/index.ts", "// import { unused } from \"../m/index.ts\";\nimport { used } from \"../m/index\";\nexport const n = used;\n");
+  git("add", "-A");
+  fails(dead(), /core\/src\/m\/index\.ts: unused/);
+  assert.doesNotMatch(dead().out, /core\/src\/m\/index\.ts: used/);
+  put("core/src/m/index.ts", "export * from \"./a.ts\";\n");
+  git("add", "-A");
+  fails(dead(), /export \*.*list the names/);
+  put("core/src/m/index.ts", "export { used } from \"./a.ts\";\n");
+  git("add", "-A");
+  assert.doesNotMatch(dead().out, /core\/src\/m\/index\.ts: used/);
+  reset();
 });
 
 test("the whole tree is judged by the root lint: core and the scripts alike", () => {

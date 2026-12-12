@@ -3,16 +3,17 @@ import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import { effectKey, waitName, type Engine, type StepCtx } from "../engine/index.ts";
 import { append, recordNotice } from "../events/index.ts";
-import { Actor, AgentId, AttemptId, Authority, refuse, TaskId, UserId, WorkspaceId, WriteId, type AttemptRef, type Input, type Refusal } from "../kinds/index.ts";
+import { Actor, AgentId, AttemptId, Authority, refuse, TaskId, UserId, WorkspaceId, WriteId, type AttemptRef, type Input, type Refusal, errText, OPEN_TASK, log } from "../kinds/index.ts";
 import { holds, PolicyRefused, type Authorized, type Verdict } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { signedFieldsIn, signedPaths, withField, fieldAt } from "@aidenhq/core-sdk";
 import { writeStep, type WriteEvent, type WriteState } from "./decide.ts";
 import { agentSignature, signText, SYSTEM_SIGNER } from "./signature.ts";
 import { defaultPorts, type Executor, type ReviewHook, type SendGate, type TaskWaits, type ToolCall, type ToolPorts, type ToolResult, type ToolStep, type WriteRecord } from "./types.ts";
+import { isOwner, ownerId } from "../identity/index.ts";
 
 type Refused = Extract<Verdict, { kind: "refused" }>;
-export type WriteDeps = {
+type WriteDeps = {
   store: Store;
   engine: Engine;
   taskWaits: TaskWaits;
@@ -473,7 +474,7 @@ export function createWrites(d: WriteDeps) {
           ...(w.rendered !== null ? { rendered: w.rendered } : {}),
           effectKey: w.effect_key,
         })
-        .catch((err: unknown): Awaited<ReturnType<Executor["execute"]>> => ({ outcome: "unknown", why: err instanceof Error ? err.message : String(err) }));
+        .catch((err: unknown): Awaited<ReturnType<Executor["execute"]>> => ({ outcome: "unknown", why: errText(err) }));
       return store.tx(async (tx) => {
         const sending = { ...w, state: "sending" as const };
         if (out.outcome === "delivered") await move(tx, ws, sending, { kind: "sent", ok: true }, actor, out.result ?? null);
@@ -631,7 +632,7 @@ export function createWrites(d: WriteDeps) {
       // An imported write is sent only while its legacy task still holds it and any carried approval is still in date,
       // checked under the claim, not only when the resume began.
       if (w.origin?.kind === "import") {
-        const own = await tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and assignee_agent_id = $3 and status in ('open', 'waiting_owner') for share", [a.ws, w.task_id, w.agent_id]);
+        const own = await tx.query(`select 1 from core.tasks where workspace_id = $1 and id = $2 and assignee_agent_id = $3 and ${OPEN_TASK()} for share`, [a.ws, w.task_id, w.agent_id]);
         if (!own.rowCount) return refuse("stale_authority", "the task this write was approved on has been reassigned or closed");
         if (approved && approval.lapsed) return refuse("stale_authority", "the approval carried from before the cutover has expired");
       }
@@ -703,7 +704,7 @@ export function createWrites(d: WriteDeps) {
             if (w.rules && !sameRules(v, w.rules)) return changed();
             // An imported write's authority is its legacy task's: reassigned or closed since, the self-task is no authority.
             if (imported) {
-              const own = await tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and assignee_agent_id = $3 and status in ('open', 'waiting_owner')", [a.ws, w.task_id, w.agent_id]);
+              const own = await tx.query(`select 1 from core.tasks where workspace_id = $1 and id = $2 and assignee_agent_id = $3 and ${OPEN_TASK()}`, [a.ws, w.task_id, w.agent_id]);
               if (!own.rowCount) return refuse("stale_authority", "the task this write was approved on has been reassigned or closed");
             }
             const approval = await approvalOf(tx, a.ws, w);
@@ -983,16 +984,13 @@ export function createWrites(d: WriteDeps) {
 
   // The owner, by identity: an enabled owner user, or a paired device of one that is not revoked.
   async function ownerOf(tx: Tx, ws: WorkspaceId, by: Decider): Promise<UserId | undefined> {
-    const { rows } =
-      "user" in by
-        ? await tx.query("select id from core.users where workspace_id = $1 and id = $2 and role = 'owner' and disabled_at is null for share", [ws, by.user])
-        : "channel" in by
-          ? await tx.query("select id from core.users where workspace_id = $1 and role = 'owner' and disabled_at is null order by created_at limit 1 for share", [ws])
-          : await tx.query(
-            `select u.id from core.devices dv join core.users u on u.workspace_id = dv.workspace_id and u.id = dv.user_id
-             where dv.workspace_id = $1 and dv.id = $2 and dv.revoked_at is null and u.role = 'owner' and u.disabled_at is null for share of dv, u`,
-            [ws, by.device],
-          );
+    if ("user" in by) return (await isOwner(tx, ws, by.user, { lock: "share" })) ? by.user : undefined;
+    if ("channel" in by) return ownerId(tx, ws, { lock: "share" });
+    const { rows } = await tx.query(
+      `select u.id from core.devices dv join core.users u on u.workspace_id = dv.workspace_id and u.id = dv.user_id
+       where dv.workspace_id = $1 and dv.id = $2 and dv.revoked_at is null and u.role = 'owner' and u.disabled_at is null for share of dv, u`,
+      [ws, by.device],
+    );
     return rows[0] ? UserId.parse(rows[0].id) : undefined;
   }
 
@@ -1100,7 +1098,7 @@ export function createWrites(d: WriteDeps) {
   async function proveUnknown(ws: WorkspaceId, id: WriteId): Promise<"delivered" | "failed" | "unknown" | "unsupported"> {
     const w = await store.tx((tx) => loadWrite(tx, ws, id));
     if (w.state !== "unknown") return w.state === "delivered" || w.state === "failed" ? w.state : "unknown";
-    const s = await statusOf(ws, w).catch((err: unknown) => (console.error(`writes: proving ${id} failed`, err), { status: "unknown" as const }));
+    const s = await statusOf(ws, w).catch((err: unknown) => (log("error", "writes", `proving ${id} failed`, err), { status: "unknown" as const }));
     if (s.status === "unknown" || s.status === "unsupported") {
       // Tried and nothing proven: the backlog pass tries each write once, the retry pass spaces the ones a task still waits on.
       await store.pool.query("update core.writes set proved_at = now() where workspace_id = $1 and id = $2 and state = 'unknown'", [ws, id]);
@@ -1124,7 +1122,7 @@ export function createWrites(d: WriteDeps) {
          and (w.proved_at is null
            or (w.proved_at < now() - make_interval(secs => $1) and exists (
                 select 1 from core.fact_waits f join core.tasks t on t.workspace_id = f.workspace_id and t.id = f.task_id
-                where f.workspace_id = w.workspace_id and f.source = 'core:writes' and f.key = 'write:' || w.id and f.ended_at is null and t.status in ('open', 'waiting_owner'))
+                where f.workspace_id = w.workspace_id and f.source = 'core:writes' and f.key = 'write:' || w.id and f.ended_at is null and ${OPEN_TASK("t")})
              -- a run an earlier kernel suspended on this write's delivery waits for the same proof
              or exists (select 1 from core.tasks t where t.workspace_id = w.workspace_id and t.id = w.task_id and t.waiting_on->>'kind' = 'delivery' and t.waiting_on->>'write' = w.id::text)))
        order by coalesce(w.proved_at, '-infinity'::timestamptz) limit 100`,
@@ -1134,7 +1132,7 @@ export function createWrites(d: WriteDeps) {
       try {
         await proveUnknown(WorkspaceId.parse(r.workspace_id), WriteId.parse(r.id));
       } catch (err) {
-        console.error(`writes: proving ${String(r.id)} failed`, err);
+        log("error", "writes", `proving ${String(r.id)} failed`, err);
       }
     }
   }
@@ -1144,6 +1142,20 @@ export function createWrites(d: WriteDeps) {
   async function settleUnknown(tx: Tx, ws: WorkspaceId, id: string, outcome: "delivered" | "failed", proof: string): Promise<{ waitTask: TaskId | null } | Refusal> {
     const r = await resolve(tx, ws, id, outcome, { kind: "system" }, outcome === "delivered" ? { resolvedBy: "proof", proof } : proof);
     return "kind" in r ? r : { waitTask: r.waitTask };
+  }
+
+  // K97: an imported write still waiting to be sent (never claimed, so never sent) is settled at the upgrade that retires the
+  // cutover's resume path: its pending decision is cancelled and it is cancelled (asked about) or refused (an intent). The caller
+  // holds its tasks' locks. Null: it is no longer pending. Goes with the cutover.
+  async function retireImported(tx: Tx, ws: WorkspaceId, id: string): Promise<{ task: TaskId | null; holder: TaskId | null; call: string } | null> {
+    const w = await loadWrite(tx, ws, id);
+    if (w.origin?.kind !== "import" || (w.state !== "intent" && w.state !== "awaiting_decision")) return null;
+    const system: Actor = { kind: "system" };
+    const pending = await tx.query("update core.decisions set state = 'cancelled' where workspace_id = $1 and write_id = $2 and state = 'pending' returning id, task_id", [ws, id]);
+    if (w.state === "awaiting_decision") await move(tx, ws, w, { kind: "decided", decision: "cancelled" }, system);
+    else await move(tx, ws, w, { kind: "refuse" }, system, "not sent: a write carried from before the cutover that never went out");
+    for (const r of pending.rows) await event(tx, ws, "decision.cancelled", String(r.id), system, TaskId.parse(r.task_id), { write: id });
+    return { task: w.task_id, holder: w.wait_task, call: `${w.connection}.${w.tool}` };
   }
 
   // An attempt's write left in `intent` (its review never ran or never answered: the run ended, the kernel restarted) is refused
@@ -1171,7 +1183,7 @@ export function createWrites(d: WriteDeps) {
           if (w.state === "intent" && !live.rowCount) await move(tx, ws, w, { kind: "refuse" }, { kind: "system" }, "abandoned: the run that made this write ended before its review answered");
         });
       } catch (err) {
-        console.error(`writes: refusing the abandoned intent ${String(r.id)} failed`, err);
+        log("error", "writes", `refusing the abandoned intent ${String(r.id)} failed`, err);
       }
     }
   }
@@ -1200,11 +1212,11 @@ export function createWrites(d: WriteDeps) {
         await store.tx((tx) => move(tx, ws, w, { kind: "lost", status: s.status === "unsupported" ? "unknown" : s.status }, { kind: "system" }, s.result));
       } catch (err) {
         // One vendor's failed status lookup never holds up the other writes; the next pass retries this one.
-        console.error(`writes: reconciling ${String(r.id)} failed`, err);
+        log("error", "writes", `reconciling ${String(r.id)} failed`, err);
       }
     }
   }
 
-  return { toolStep, systemWrite, systemResume, ownerWrite, ownerWriteOnce, moduleWrite, decide, resolveUnknown, settleUnknown, reconcileSends, proveUnknown, proveUnknowns, prepareImported, importWrite };
+  return { toolStep, systemWrite, systemResume, ownerWrite, ownerWriteOnce, moduleWrite, decide, resolveUnknown, settleUnknown, reconcileSends, proveUnknown, proveUnknowns, prepareImported, importWrite, retireImported };
 }
 export type Writes = ReturnType<typeof createWrites>;

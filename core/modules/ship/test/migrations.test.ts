@@ -39,7 +39,7 @@ test("the fix back-fill reads every live row's kinds and run state as its marker
     let i = 0;
     for (const marker of markers) {
       for (const s of states) {
-        await c.query("insert into ship_before_0026.fixes (marker, repo, number, head, generation, task, filed, ran, working, capped, ended) values ($1, 'acme/api', 1, 'h', 1, 't', true, $2, $3, $4, $5)", [`${marker}~${i++}`, s.ran, s.working, s.capped, s.ended]);
+        await c.query("insert into ship_before_0026.fixes (marker, repo, number, head, generation, task, ran, working, capped, ended) values ($1, 'acme/api', 1, 'h', 1, 't', $2, $3, $4, $5)", [`${marker}~${i++}`, s.ran, s.working, s.capped, s.ended]);
       }
     }
     // The marker's state suffix is only the test's key: the old regexes and the back-fill read the marker as it was.

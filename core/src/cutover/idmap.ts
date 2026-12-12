@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { WorkspaceId } from "../kinds/index.ts";
-import type { Tx } from "../store/index.ts";
+import { lockIdmap, type Tx } from "../store/index.ts";
 
 // `cutover.idmap(kind, legacy_id) → new_id`: every import step is an upsert keyed through it, so a stage that runs again
 // finds what it made the first time and changes nothing.
@@ -34,7 +34,7 @@ export async function mapped(tx: Tx, ws: WorkspaceId, kind: string, legacy: stri
  */
 export async function upsertMapped(tx: Tx, ws: WorkspaceId, kind: string, legacy: string, make: () => Promise<string>): Promise<{ id: string; fresh: boolean }> {
   // Two stages never run at once (the cutover verb holds its flock), so a lookup then an insert under this lock is enough.
-  await tx.query("select pg_advisory_xact_lock(hashtext('cutover.idmap:' || $1 || ':' || $2 || ':' || $3))", [ws, kind, legacy]);
+  await lockIdmap(tx, ws, kind, legacy);
   const had = await mapped(tx, ws, kind, legacy);
   if (had !== undefined) return { id: had, fresh: false };
   const id = await make();

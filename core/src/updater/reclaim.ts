@@ -11,8 +11,8 @@ import { pruneUnusedImages, type Preparing } from "./images.ts";
 type Run = (argv: string[], o?: { timeoutMs?: number }) => Promise<Result>;
 
 /** Containers older than this, stopped, and outside every owner's labels go. */
-export const ONEOFF_LABEL = "aidenhq.oneoff=1";
-export const ONEOFF_STOPPED_MS = 24 * 60 * 60_000;
+const ONEOFF_LABEL = "aidenhq.oneoff=1";
+const ONEOFF_STOPPED_MS = 24 * 60 * 60_000;
 /** How long the one-off step may take in all: it runs under the updater lock. */
 const SWEEP_MS = 5 * 60_000;
 
@@ -128,7 +128,7 @@ export type ReclaimDeps = {
   preparing?: Preparing;
 };
 
-export type ReclaimOutcome = { removedContainers: number; removedImages: number; problems: string[] };
+type ReclaimOutcome = { removedContainers: number; removedImages: number; problems: string[] };
 
 /** Whether Docker still lists `id`: a container that vanished between a read and its removal is not a failure. */
 const listed = async (run: Run, id: string): Promise<boolean | null> => {

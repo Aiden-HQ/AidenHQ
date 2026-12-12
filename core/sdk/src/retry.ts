@@ -10,5 +10,4 @@ export function retryAfterMs(headers: Record<string, string>, now: number = Date
   return Number.isNaN(at) ? undefined : Math.max(0, at - now);
 }
 
-/** The wait before try `n` (0 first): `firstMs`, doubling each try, never over `maxMs`. */
-export const backoff = (n: number, { firstMs, maxMs }: { firstMs: number; maxMs: number }): number => Math.min(firstMs * 2 ** n, maxMs);
+export { backoff } from "./backoff.ts";

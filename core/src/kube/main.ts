@@ -7,7 +7,7 @@ import { dirname, join } from "node:path";
 import { Pool } from "pg";
 import { z } from "zod";
 import { Config, CoreManifest, Refused, createApi, runningOf, settled, untrustedImage, type ConfigResult } from "../updater/index.ts";
-import { reserveBytes } from "../kinds/index.ts";
+import { reserveBytes, errText, log } from "../kinds/index.ts";
 import { Conflict, apply, inCluster, type KubeClient } from "./client.ts";
 import { kubeHost, type Cli, type KubeHost } from "./host.ts";
 import { annotated } from "./pods.ts";
@@ -67,8 +67,8 @@ export function hostApi(o: { k: KubeClient; store: KubeStore; host: KubeHost; re
         return { revision: c.revision, state: "applied" };
       } catch (e) {
         await store.setHost((h) => ({ ...h, config: before }));
-        await host.applyConfig(await running()).catch((u: unknown) => console.error("host: restoring the last good services failed", u));
-        return { revision: c.revision, state: "failed", detail: e instanceof Error ? e.message : String(e) };
+        await host.applyConfig(await running()).catch((u: unknown) => log("error", "host", "restoring the last good services failed", u));
+        return { revision: c.revision, state: "failed", detail: errText(e) };
       }
     },
     disk: async () => {
@@ -134,7 +134,7 @@ export function hostApi(o: { k: KubeClient; store: KubeStore; host: KubeHost; re
       return await api.fetch(req);
     } catch (e) {
       if (e instanceof Refused) return json({ error: "refused", why: e.message }, 409);
-      console.error(`host: ${req.method} ${pathname} failed`, e);
+      log("error", "host", `${req.method} ${pathname} failed`, e);
       return json({ error: "internal" }, 500);
     }
   };
@@ -150,7 +150,7 @@ const need = (env: Env, name: string): string => {
 export async function reconcileOnce(env: Env): Promise<boolean> {
   const url = env.AIDENHQ_HOST_URL ?? `http://host:${UPDATER_PORT}`;
   const r = await fetch(`${url}/reconcile`, { method: "POST", headers: { authorization: `Bearer ${readFileSync(need(env, "AIDENHQ_OPS_KEY_FILE"), "utf8").trim()}` } });
-  console.log(await r.text());
+  process.stdout.write(`${await r.text()}\n`);
   return r.ok;
 }
 
@@ -196,15 +196,15 @@ export async function hostMain(env: Env): Promise<boolean> {
     void (async () => {
       if (await rec.held()) return;
       await syncRoutes(k, { appDomain: need(env, "AIDENHQ_APP_DOMAIN"), parents, hosts: await hosts(), alert: (id, text) => store.alert(id, text, "alert") });
-    })().catch((e: unknown) => console.error("host: the app routes were not synced (again in 30 s):", e instanceof Error ? e.message : e));
+    })().catch((e: unknown) => log("error", "host", "the app routes were not synced (again in 30 s):", errText(e)));
   }, 30_000);
   process.on("SIGTERM", () => (launcher.stop(), process.exit(0)));
   // Readiness is the process answering: the kernel reaches this API during an upgrade. Release health is `/release`.
   Bun.serve({ port: UPDATER_PORT, hostname: "0.0.0.0", development: false, fetch: (req, srv) => (srv.timeout(req, 0), fetch(req)) });
-  console.error(`host: serving on ${UPDATER_PORT}; reconciling ${desired.manifest.release}`);
+  log("error", "host", `serving on ${UPDATER_PORT}; reconciling ${desired.manifest.release}`);
   // The start reconciles; until a release runs (Postgres not up yet, a first install that failed) it is tried again each minute.
   for (;;) {
-    const s = await rec.reconcile().catch((e: unknown) => (console.error("host: reconciling failed (tried again in a minute):", e instanceof Error ? e.message : e), null));
+    const s = await rec.reconcile().catch((e: unknown) => (log("error", "host", "reconciling failed (tried again in a minute):", errText(e)), null));
     if (s && settled(s) && runningOf(s)) return true;
     await Bun.sleep(60_000);
   }

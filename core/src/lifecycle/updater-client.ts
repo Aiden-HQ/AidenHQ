@@ -9,6 +9,7 @@ import type { DeployPort } from "../loop/index.ts";
 import type { FleetHost } from "../runtime/index.ts";
 import type { NextRelease } from "./module-compat.ts";
 import { reviewUpdate, type OwnerNotice, type RefusedUpdate, type Refusals, type UpdateReviewer } from "./review.ts";
+import { log } from "../kinds/index.ts";
 
 const Available = z.object({ release: z.string(), kernel: z.string(), manifest_sha256: z.string(), upgrade: z.enum(["auto", "manual"]), notes: z.array(z.string()), manifest: z.record(z.string(), z.unknown()) });
 // With `cause` and `episode` an entry is the fleet's incident (raised, or `resolved` on the recovery the updater saw); without, the owner's notice.
@@ -251,7 +252,7 @@ export function createUpdateLoop(d: UpdateLoopDeps) {
   async function nextRelease(s: UpdaterStatus): Promise<void> {
     const a = s.available && s.available.release !== s.running ? s.available : undefined;
     const api = a?.manifest.module_api;
-    await d.modules?.check(a && typeof api === "string" ? { release: a.release, api } : undefined).catch((e: unknown) => console.error("update loop: the module check failed", e));
+    await d.modules?.check(a && typeof api === "string" ? { release: a.release, api } : undefined).catch((e: unknown) => log("error", "update loop", "the module check failed", e));
   }
 
   async function consider(s: UpdaterStatus, now: boolean, retry?: RefusedUpdate, ownerAsked = false): Promise<string> {
@@ -343,6 +344,6 @@ export function createUpdateLoop(d: UpdateLoopDeps) {
 
 /** Polls every minute; a failed poll (the updater restarting) is retried by the next one. */
 export function startUpdateLoop(loop: ReturnType<typeof createUpdateLoop>, ms = POLL_MS): { stop(): void } {
-  const timer = setInterval(() => void loop.tick().catch((e: unknown) => console.error("update loop: poll failed", e)), ms);
+  const timer = setInterval(() => void loop.tick().catch((e: unknown) => log("error", "update loop", "poll failed", e)), ms);
   return { stop: () => clearInterval(timer) };
 }

@@ -3,7 +3,7 @@ import { errText } from "../kinds/index.ts";
 
 // Live text of a running model call, in memory in the kernel process and never persisted: a preview for the Board and
 // channels. A rerun of a step republishes its deltas; the final rendering is always the reply comment `finish` posts.
-export type StreamEvent = { attempt: AttemptId; delta: string } | { attempt: AttemptId; done: true };
+type StreamEvent = { attempt: AttemptId; delta: string } | { attempt: AttemptId; done: true };
 export type StreamBus = {
   publish(ref: Pick<AttemptRef, "ws" | "task" | "attempt">, delta: string): void;
   done(ref: Pick<AttemptRef, "ws" | "task" | "attempt">): void;

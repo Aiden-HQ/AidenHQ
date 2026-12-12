@@ -1,10 +1,11 @@
 import { allowedKeysOf, declaredPages, mcpPagesPort, pageRoutes, type PageDecl, type PagesPort } from "./pages.ts";
 import { appAccessRoutes } from "./app-access.ts";
+import { accessRoutes } from "./access.ts";
 import { auditRoutes } from "./audit.ts";
 import { appsOwnerTools } from "./apps-tools.ts";
 import { connectionRoutes, connectionStatusPort, setupTripRoutes, type ConnectionDeps, type ProviderInfo } from "./connections.ts";
 import { contributed, taskLinesPort } from "./contributions.ts";
-import type { AnyRoute } from "./route.ts";
+import { unboundOwnerRoutes, type AnyRoute } from "./route.ts";
 import { boardRoutes } from "./routes.ts";
 import { buildIdOf, mountBoard } from "./serve.ts";
 import { buildKit, proposeModule } from "./build-kit.ts";
@@ -32,6 +33,7 @@ import type { Settings, SettingsPorts, SettingsView } from "../settings/index.ts
 import type { Store } from "../store/index.ts";
 import { runAfterSetup, type WorkDeps } from "../work/index.ts";
 import type { Writes } from "../writes/index.ts";
+import { isOwner } from "../identity/index.ts";
 
 /** The update loop as the Board asks it (lifecycle `ownerUpdates`). */
 export type OwnerUpdates = { updateNow(): Promise<string>; retryRefused(manifestSha256?: string): Promise<string>; refused(): Promise<{ release: string; manifestSha256: string; reason: string; at: Date } | undefined>; status(): Promise<NonNullable<UpdateStatus>> };
@@ -174,6 +176,7 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
     ...sseRoutes(store, hub, o.stream ?? createStream(), p.identity),
     ...pageRoutes({ store, pages, settings, modules: p.ports.modules, writes: p.writes, secrets }),
     ...appAccessRoutes({ store, origin: () => origin }),
+    ...accessRoutes({ vault: p.vault }),
     ...auditRoutes({ store }),
     ...pushRoutes({ store, devices: p.identity, vault: p.vault, notices: p.notices }),
     ...reachRoutes({
@@ -236,10 +239,13 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
     bounds: MODULE_BOUNDS,
     existing: async (name) => (p.instanceModule ? p.instanceModule(name) : refuse("no_instance_repo", "this install has no instance repository")),
     propose: proposeModule({ store, writes: p.writes, instanceBase: p.instanceBase, instanceModule: p.instanceModule, pin: p.pin, appCode: p.appCode, appTickets: p.appTickets }),
-    stillOwner: async (ws, user) => (await store.pool.query("select 1 from core.users where workspace_id = $1 and id = $2 and role = 'owner' and disabled_at is null", [ws, user])).rowCount === 1,
+    stillOwner: (ws, user) => isOwner(store.pool, ws, user),
   });
   for (const t of kit.tools) mcp.registerOwnerTool(t);
-  mountBoard(http, { store, identity: p.identity, writes: p.writes, ws: o.ws, settingOf: (ws, k) => p.view.get(ws, k), catalog: (ws) => settings.catalog(ws), login: (tx, ws) => settings.login(tx, ws), secret: p.secret, origin, routes: [...routes, ...mcp.routes, ...kit.routes], build: buildIdOf(o.listen.webDir) });
+  const mounted = mountBoard(http, { store, identity: p.identity, writes: p.writes, ws: o.ws, settingOf: (ws, k) => p.view.get(ws, k), catalog: (ws) => settings.catalog(ws), login: (tx, ws) => settings.login(tx, ws), secret: p.secret, origin, routes: [...routes, ...mcp.routes, ...kit.routes], build: buildIdOf(o.listen.webDir) });
+  // Every owner route of the contract has its handler, so a tool's call never finds one missing on the owner's first try.
+  const unbound = unboundOwnerRoutes(mounted);
+  if (unbound.length) throw new Error(`board: owner routes without a handler: ${unbound.join(", ")}`);
   return {
     async close() {
       today.stop();

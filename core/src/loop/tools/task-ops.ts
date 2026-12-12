@@ -1,11 +1,13 @@
 import { z } from "zod";
 import { CODE, CODING_TOOLS } from "../../sandbox/index.ts";
-import { AgentId, TaskId, Actor, UserId, type Authority, type Refusal } from "../../kinds/index.ts";
+import { AgentId, TaskId, Actor, type Authority, type Refusal, ownerSaid, CLOSED_TASK, OPEN_TASK } from "../../kinds/index.ts";
 
 
-import { assign, comment, ownerGate, questionRoute, subjectOf, block, chatTask, claimOnce, createTask, claimEffect, edit, lockNumbering, merge, onePart, plan, recordEffect, recur, runNow, snooze, tellRequester, askNotice, waitOn, type AskRoute, type W, myChat, ownerWords } from "../../work/index.ts";
+import { assign, comment, ownerGate, questionRoute, subjectOf, block, chatTask, claimOnce, createTask, claimEffect, edit, merge, plan, recordEffect, recur, runNow, snooze, tellRequester, askNotice, waitOn, type AskRoute, type W, myChat, ownerWords } from "../../work/index.ts";
 import { cap } from "../fence.ts";
 import { error, formMarker, ok, infoByNumber, type Handlers, choicesText, infoById, type Info, task, answer, isRefusal, refused, LIST_MAX } from "../core-kit.ts";
+import { ownerId } from "../../identity/index.ts";
+import { lockNumbering, lockPart } from "../../store/index.ts";
 
 // The task tools that act through the work module's own ops: editing and planning a task, blockers and hand-backs, joining
 // the owner's task, the cards filed on it, recurring work, merges and passing on the owner's own words. Each acts in one
@@ -114,14 +116,14 @@ export const TASK_OPS = {
           if (live.rowCount) return refused("already_waiting", `task #${t.number} already waits on an answer`);
         }
         const parent = t.parent_id ? await infoById(w.tx, ws, t.parent_id) : undefined;
-        const ownerFiled = t.created_by.kind === "user" || (t.created_by.kind === "connector" && t.created_by.attestedOwner);
+        const ownerFiled = ownerSaid(t.created_by);
         // The owner's own task goes back to them.
         if (ownerFiled && !parent?.owner_held && t.id === a.task) {
-          const owner = z.string().optional().parse((await w.tx.query("select id from core.users where workspace_id = $1 and role = 'owner' and disabled_at is null order by id limit 1", [ws])).rows[0]?.id);
+          const owner = await ownerId(w.tx, ws);
           if (!owner) return refused("no_owner", "this install has no owner to hand it to");
           // The task leaves the agent, so no answer form waits on it: the choices are written out where the owner reads.
           await comment(w, t.id, { body: `${raw.comment}${choicesText(raw.questions)}`, by: by.actor });
-          await assign(w, t.id, { to: { user: UserId.parse(owner) }, by: by.actor, authority: by.authority });
+          await assign(w, t.id, { to: { user: owner }, by: by.actor, authority: by.authority });
           return { text: `task #${t.number} is back with the owner` };
         }
         // Your part of the owner's task stays yours and waits for their reply.
@@ -152,9 +154,9 @@ export const TASK_OPS = {
       act(async (w, by) => {
         const parent = await infoByNumber(w.tx, ws, p.parent);
         if (!parent || !parent.owner_held) return refused("owner_task_only", "you join one of the owner's tasks");
-        await onePart(w, parent.id, a.agent);
+        await lockPart(w.tx, parent.id, a.agent);
         const { rows } = await w.tx.query(
-          "select number from core.tasks where workspace_id = $1 and parent_id = $2 and assignee_agent_id = $3 order by status in ('done', 'cancelled'), number desc limit 1",
+          `select number from core.tasks where workspace_id = $1 and parent_id = $2 and assignee_agent_id = $3 order by ${CLOSED_TASK()}, number desc limit 1`,
           [ws, parent.id, a.agent],
         );
         if (rows[0]) return { text: `your part is task #${Number(rows[0].number)} (already there)` };
@@ -199,7 +201,7 @@ export const TASK_OPS = {
       (
         await tx.query(
           `select t.number, left(t.title, 120) as title, floor(extract(epoch from ($2::timestamptz - t.updated_at)) / 86400) as idle from core.tasks t
-           where t.workspace_id = $1 and t.stale_at is not null and t.status in ('open', 'waiting_owner')
+           where t.workspace_id = $1 and t.stale_at is not null and ${OPEN_TASK("t")}
              and not exists (select 1 from core.snoozes z where z.workspace_id = t.workspace_id and z.user_id = t.assignee_user_id and z.ref = 'task:' || t.id::text and z.until > $2)
            order by t.number limit ${LIST_MAX}`,
           [ws, e.now()],
@@ -262,7 +264,7 @@ export const TASK_OPS = {
         if (from.schedule_id) return refused("recurring", `task #${from.number} repeats; stop its schedule first`);
         // A coding agent's work (its workspace and branches) doesn't move: an open part held by an agent granted a coding tool.
         const working = await w.tx.query(
-          "select 1 from core.tasks t where t.workspace_id = $1 and t.parent_id = $2 and t.status not in ('done', 'cancelled') and exists (select 1 from core.grants g where g.workspace_id = t.workspace_id and g.agent_id = t.assignee_agent_id and g.connection = $3 and g.tool = any($4::text[]))",
+          `select 1 from core.tasks t where t.workspace_id = $1 and t.parent_id = $2 and ${OPEN_TASK("t")} and exists (select 1 from core.grants g where g.workspace_id = t.workspace_id and g.agent_id = t.assignee_agent_id and g.connection = $3 and g.tool = any($4::text[]))`,
           [ws, from.id, CODE, CODING_TOOLS],
         );
         if (working.rowCount) return refused("agent_work", `an Engineer still works under task #${from.number}: merge the other task into it instead`);
@@ -291,10 +293,10 @@ export const TASK_OPS = {
         const source = await infoById(w.tx, ws, words.task);
         const owners = source?.owner_held ? source : source?.parent_id ? await infoById(w.tx, ws, source.parent_id) : undefined;
         if (!owners?.owner_held || closed(owners)) return refused("owner_task_only", "a comment passes on to an agent's part of the owner's open task");
-        await onePart(w, owners.id, AgentId.parse(to));
+        await lockPart(w.tx, owners.id, AgentId.parse(to));
         // Its part, or (for a team's address) the part one of its members already holds; a new one goes to a member.
         const { rows } = await w.tx.query(
-          `select t.id from core.tasks t where t.workspace_id = $1 and t.parent_id = $2 and t.status not in ('done', 'cancelled')
+          `select t.id from core.tasks t where t.workspace_id = $1 and t.parent_id = $2 and ${OPEN_TASK("t")}
              and (t.assignee_agent_id = $3 or t.assignee_agent_id in (select m.id from core.agents m join core.agents a on a.workspace_id = m.workspace_id and a.id = $3 where m.workspace_id = $1 and m.template = a.key and m.module = a.module))
            order by t.number limit 1`,
           [ws, owners.id, to],

@@ -6,7 +6,7 @@ import { chownSync, mkdirSync, readFileSync, renameSync, rmSync, statfsSync, wri
 import { join } from "node:path";
 import { z } from "zod";
 import { CoreManifest, archKey, type Host, planCompose, provisionPlan, ROLES_SQL, restorableRoles, volumeOwners } from "../updater/index.ts";
-import { BASELINE_MIGRATION, readyState, until } from "../kinds/index.ts";
+import { BASELINE_MIGRATION, readyState, until, errText } from "../kinds/index.ts";
 import { probeReady } from "../lifecycle/index.ts";
 import { apply, type KubeClient, type Obj } from "./client.ts";
 import { WANT_ANNOTATION, COMPONENT_LABEL, DATA_ROOT, FILES_DIR, GEN_LABEL, HOSTED_RESERVED, HOST_KEYS_SECRET, LAUNCHER_PORT, BOX_PORT, OWNER, OWNER_LABEL, PART_LABEL, POSTGRES_SECRET, UPDATER_KEY_FILE, UPDATER_PORT, dnsLabel } from "./names.ts";
@@ -165,7 +165,7 @@ export function kubeHost(o: KubeHostOpts): KubeHost {
   async function render(release: CoreManifest, gen: number, keep?: (service: string) => boolean): Promise<Rendered> {
     const cfg = (await store.host()).config;
     const workspace = await workspaceId();
-    const doc = planCompose(release, { mode: "cloudflare", domain: o.appDomain }, { launcher: true, foreignEnabled: cfg?.foreign_enabled ?? [], foreignEnv: cfg?.foreign_env ?? {}, moduleServices: cfg?.module_services ?? [], runsc: true, ...(workspace ? { workspace } : {}) }, HOSTED_PATHS);
+    const doc = planCompose(release, { mode: "gateway", domain: o.appDomain }, { launcher: true, foreignEnabled: cfg?.foreign_enabled ?? [], foreignEnv: cfg?.foreign_env ?? {}, moduleServices: cfg?.module_services ?? [], runsc: true, ...(workspace ? { workspace } : {}) }, HOSTED_PATHS);
     return renderServices(doc, {
       placement: o.placement,
       gen,
@@ -231,7 +231,7 @@ export function kubeHost(o: KubeHostOpts): KubeHost {
     try {
       await rollout(deps.map((d) => d.metadata.name));
     } catch (e) {
-      await store.setHost((h) => ({ ...h, applied: { gen, release: release.release, ok: false, why: e instanceof Error ? e.message : String(e) } }));
+      await store.setHost((h) => ({ ...h, applied: { gen, release: release.release, ok: false, why: errText(e) } }));
       throw e;
     }
     // A whole apply removes what an earlier generation rendered and this one does not.
@@ -318,7 +318,7 @@ export function kubeHost(o: KubeHostOpts): KubeHost {
       for (const d of await k.list("deployments", APPS)) {
         if ((d.metadata.annotations?.[WANT_ANNOTATION] ?? "up") !== "up" || (d.spec?.replicas ?? 1) > 0) continue;
         const t = d.spec?.template ?? {};
-        await k.replace("deployments", { ...d, spec: { ...d.spec, replicas: 1, template: { ...t, spec: placed(t.spec ?? {}, o.placement) } } }).catch((e: unknown) => void failed.push(`${d.metadata.name}: ${e instanceof Error ? e.message : String(e)}`));
+        await k.replace("deployments", { ...d, spec: { ...d.spec, replicas: 1, template: { ...t, spec: placed(t.spec ?? {}, o.placement) } } }).catch((e: unknown) => void failed.push(`${d.metadata.name}: ${errText(e)}`));
       }
       return failed;
     },

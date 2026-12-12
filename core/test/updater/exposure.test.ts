@@ -1,14 +1,14 @@
 import { expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { joinWithVaultKey, renderFrontCaddy, applyExposure, applyRoutes, checked, tunnelHosts, chooseDefault, exposureStore, sshTunnel, ancestorSshSession, Paths, publicIPv4Problem, recoverExposure, renderCaddy, renderCloudflared, switchExposure, syncFirewall, type Exec, type Exposure, type ExposureOps } from "../../src/updater/index.ts";
+import { CoreManifest, untrustedImage, verifyManifest, joinWithVaultKey, renderFrontCaddy, applyExposure, checked, chooseDefault, exposureStore, sshTunnel, ancestorSshSession, Paths, publicIPv4Problem, recoverExposure, renderCaddy, switchExposure, syncFirewall, type Exec, type Exposure, type ExposureOps } from "../../src/updater/index.ts";
+import { manifest } from "./world.ts";
 
 const modes: Record<string, Exposure> = {
   local: { mode: "local", lan: false },
   public: { mode: "public", ip: "203.0.113.7" },
   tailscale: { mode: "tailscale", name: "host.tailnet.ts.net", ip: "100.64.0.7" },
-  cloudflare: { mode: "cloudflare", domain: "example.test" },
 };
 const sites = (text: string) => [...text.matchAll(/^((?:https?:\/\/)[^\s{]+) \{/gm)].map((m) => m[1]);
 const block = (text: string, site: string) => text.slice(text.indexOf(`${site} {`)).split(/\n\}\n/)[0] ?? "";
@@ -54,7 +54,7 @@ test("public serves the IP, the sign-in name and the app doors, certificates by 
 });
 
 test("a value that is not an address or a name never reaches a config file", () => {
-  for (const e of [{ mode: "public", ip: "10.0.0.5" }, { mode: "public", ip: "1.2.3.4\n}" }, { mode: "tailscale", name: "x y", ip: "100.64.0.1" }, { mode: "tailscale", name: "h.ts.net", ip: "300.1.1.1" }, { mode: "cloudflare", domain: "a.test {" }, { mode: "cloudflare", domain: "a..test" }, { mode: "cloudflare", domain: "-a.test" }, { mode: "local", lan: true, ip: "not-an-ip" }] as Exposure[]) {
+  for (const e of [{ mode: "public", ip: "10.0.0.5" }, { mode: "public", ip: "1.2.3.4\n}" }, { mode: "tailscale", name: "x y", ip: "100.64.0.1" }, { mode: "tailscale", name: "h.ts.net", ip: "300.1.1.1" }, { mode: "local", lan: true, ip: "not-an-ip" }] as Exposure[]) {
     expect(() => renderCaddy(e)).toThrow();
   }
   expect(publicIPv4Problem("100.64.1.1")).toContain("carrier-grade");
@@ -62,19 +62,7 @@ test("a value that is not an address or a name never reaches a config file", () 
   expect(publicIPv4Problem("8.8.8.8")).toBeNull();
 });
 
-test("only the routes changed: cloudflared's config is rewritten and cloudflared alone is recreated", async () => {
-  const w = world({ vault: { "cloudflared_credentials.json": JSON.stringify({ TunnelID: "123e4567-e89b-12d3-a456-426614174000", TunnelSecret: "s" }) } });
-  await applyExposure(w.ops, modes.cloudflare!);
-  w.calls.length = 0;
-  await applyRoutes(w.ops, { mode: "cloudflare", domain: "example.test", hosts: ["roadmap.other.test"] });
-  expect(readFileSync(join(w.opt, "cloudflared", "config.yml"), "utf8")).toContain("hostname: roadmap.other.test");
-  expect(w.calls).toEqual(["docker compose up -d --force-recreate cloudflared"]);
-  // Another mode has no tunnel to change.
-  await applyRoutes(w.ops, modes.local!);
-  expect(w.calls).toHaveLength(1);
-});
-
-function world(o: { ufw?: string; nft?: () => string; failUp?: (e: Exposure) => boolean; vault?: Record<string, string>; door?: boolean } = {}) {
+function world(o: { ufw?: string; nft?: () => string; failUp?: (e: Exposure) => boolean; door?: boolean } = {}) {
   const opt = mkdtempSync(join(tmpdir(), "ahq-exp-"));
   const calls: string[] = [];
   let current: Exposure = modes.local!;
@@ -85,7 +73,7 @@ function world(o: { ufw?: string; nft?: () => string; failUp?: (e: Exposure) => 
     if (argv.includes("up") && o.failUp?.(current)) return { code: 1, out: "", err: "port is already allocated" };
     return { code: 0, out: "", err: "" };
   };
-  const ops: ExposureOps = { paths: { ...Paths, opt }, run, compose: ["docker", "compose"], rerender: async (e) => void ((current = e), calls.push(`rerender ${e.mode}`)), door: () => o.door ?? true, vault: async (n) => o.vault?.[n] };
+  const ops: ExposureOps = { paths: { ...Paths, opt }, run, compose: ["docker", "compose"], rerender: async (e) => void ((current = e), calls.push(`rerender ${e.mode}`)), door: () => o.door ?? true };
   return { opt, calls, ops };
 }
 
@@ -137,24 +125,6 @@ test("a host that kept legacy's public firewall lets the published ports through
   expect(writes()[2]).toBe("nft delete rule inet aidenhq_public forward handle 18");
 });
 
-test("applying cloudflare reads the credentials from the vault by name and starts cloudflared", async () => {
-  const missing = world();
-  await expect(applyExposure(missing.ops, modes.cloudflare!)).rejects.toThrow("cloudflared_credentials.json");
-  const w = world({ vault: { "cloudflared_credentials.json": JSON.stringify({ TunnelID: "123e4567-e89b-12d3-a456-426614174000", TunnelSecret: "s" }) } });
-  await applyExposure(w.ops, modes.cloudflare!);
-  expect(readFileSync(join(w.opt, "cloudflared", "config.yml"), "utf8")).toContain("tunnel: 123e4567-e89b-12d3-a456-426614174000");
-  expect(existsSync(join(w.opt, "cloudflared", "credentials.json"))).toBe(true);
-  expect(w.calls.at(-1)).toContain("caddy cloudflared");
-  // The staged credential is private to the updater and the cloudflared group, and goes when another mode takes over.
-  expect(statSync(join(w.opt, "cloudflared", "credentials.json")).mode & 0o777).toBe(0o640);
-  await applyExposure(w.ops, modes.local!);
-  expect(existsSync(join(w.opt, "cloudflared"))).toBe(false);
-  // A credential with no tunnel id is refused before anything is written.
-  const bad = world({ vault: { "cloudflared_credentials.json": JSON.stringify({ TunnelSecret: "s" }) } });
-  await expect(applyExposure(bad.ops, modes.cloudflare!)).rejects.toThrow("no TunnelID");
-  expect(existsSync(join(bad.opt, "cloudflared"))).toBe(false);
-});
-
 test("a failed switch puts the previous mode back, verifies it, and stores nothing new", async () => {
   const w = world();
   const store = exposureStore(mkdtempSync(join(tmpdir(), "ahq-exp-state-")));
@@ -190,14 +160,11 @@ test("a switch cut short is undone at the next start, and the marker stays until
   expect(await recoverExposure(w.ops, async () => ({ ok: true, url: "x", notes: [] }), store)).toBeNull();
 });
 
-test("the public and cloudflare modes send the apps to the gate and everything else to the kernel", () => {
+test("public sends the apps to the gate and everything else to the kernel", () => {
   const pub = renderCaddy(modes.public!);
   expect(block(pub, "https://*.203-0-113-7.sslip.io")).toContain("import gate_outside");
   expect(block(pub, "https://203.0.113.7")).toContain("import outside");
   expect(block(pub, "https://0-signin.203-0-113-7.sslip.io")).toContain("import outside");
-  const cf = renderCaddy(modes.cloudflare!);
-  expect(cf).toContain("@boardhost host board.example.test signin.example.test");
-  expect(cf).toMatch(/handle @kernel \{\s+import outside\s+\}\s+handle \{\s+import gate_outside\s+\}/);
 });
 
 test("the front door listens on any private address, a tailnet's or a private network's, and never a public one", () => {
@@ -261,8 +228,26 @@ test("every mode's board sites answer a down kernel with Caddy's own page, JSON 
   expect(block(renderCaddy(modes.public!), "https://203.0.113.7")).toContain("import down");
   expect(block(renderCaddy(modes.public!), "https://0-signin.203-0-113-7.sslip.io")).toContain("import down");
   expect(block(renderCaddy(modes.tailscale!), "https://host.tailnet.ts.net")).toContain("import down");
-  const cf = block(renderCaddy(modes.cloudflare!), "http://:8080");
-  expect(cf).toContain("@boardhost host board.example.test signin.example.test");
-  expect(cf).toContain("import down_reply");
-  expect(cf).not.toContain("import down\n");
+});
+
+const raw = (images: Record<string, string>, o: Record<string, unknown> = {}) => ({ ...manifest(), images, ...o });
+const IMAGES = manifest().images;
+
+test("an old release manifest that still names a cloudflared image parses and verifies; postgres and caddy stay required; an upstream image of any other key is untrusted", () => {
+  const OLD = { ...IMAGES, cloudflared: `docker.io/cloudflare/cloudflared@sha256:${"f".repeat(64)}` };
+  expect(CoreManifest.safeParse(raw(IMAGES)).success).toBe(true);
+  expect(CoreManifest.safeParse(raw(OLD)).success).toBe(true);
+  for (const k of ["postgres", "caddy"]) expect(CoreManifest.safeParse(raw(Object.fromEntries(Object.entries(IMAGES).filter(([n]) => n !== k)))).success).toBe(false);
+  // Verified end to end too: an older release (a restore on the release that made the backup) still installs.
+  const full = (m: Record<string, unknown>) => verifyManifest(m, { assetSha256: "a".repeat(64), running: null, origin: "cli", review: null });
+  expect(full(raw(IMAGES))).toMatchObject({ release: manifest().release });
+  expect(full(raw(OLD))).toMatchObject({ release: manifest().release });
+  expect(untrustedImage(manifest({ images: { ...IMAGES, extra: `docker.io/evil/extra@sha256:${"f".repeat(64)}` } }))).toBe("images.extra");
+  expect(untrustedImage(manifest({ images: IMAGES }))).toBeNull();
+});
+
+test("a stored cloudflare exposure no longer parses", () => {
+  const dir = mkdtempSync(join(tmpdir(), "ahq-exp-state-"));
+  writeFileSync(join(dir, "exposure.json"), JSON.stringify({ mode: "cloudflare", domain: "example.test" }));
+  expect(() => exposureStore(dir).read()).toThrow();
 });
