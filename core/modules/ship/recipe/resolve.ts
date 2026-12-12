@@ -126,7 +126,7 @@ function applyAnswer(p: Parsed, texts: string[]): { text: string } | { why: stri
     const known = new Set([part.ours, part.base, part.theirs].flatMap((s) => s.split("\n")));
     if (t.split("\n").some((l) => MARKER.test(l) && !known.has(l))) return { why: `its resolution of conflict ${n + 1} left a conflict marker` };
     // Both sides' changes stand: every copy of a line a side added to BASE (indentation counts) is in the resolution, or the Engineer decides.
-    const count = (x: string) => { const m = new Map<string, number>(); for (const l of x.split("\n")) if (l.trim()) m.set(l.trimEnd(), (m.get(l.trimEnd()) ?? 0) + 1); return m; };
+    const count = (x: string) => { const m = new Map<string, number>(); for (const l of x.split("\n")) if (l.trim()) m.set(l, (m.get(l) ?? 0) + 1); return m; };
     const [kept, baseLines] = [count(t), count(part.base)];
     for (const [side, text] of [["OURS", part.ours], ["THEIRS", part.theirs]] as const) {
       const lost = [...count(text)].find(([l, c]) => c > (baseLines.get(l) ?? 0) && (kept.get(l) ?? 0) < c - (baseLines.get(l) ?? 0));
