@@ -48,8 +48,8 @@ test("the imported writes still waiting to be sent are settled at start, and not
   expect((await x.q("select state from core.decisions where write_id = $1", [asked]))[0]?.state).toBe("cancelled");
   for (const t of [askTask, resumeTask]) expect((await x.q("select status from core.tasks where id = $1", [t]))[0]?.status).toBe("cancelled");
   // The owner is told once per write, on the task it was made on.
-  const told = await x.q("select task_id from events.log where source = 'import' and source_id like 'retired:%'");
-  expect(told.map((r) => r.task_id)).toEqual([legacyTask, legacyTask]);
+  const told = await x.q("select task_id, body->>'dedupe_key' as key from events.log where source = 'import' and source_id like 'retired:%' order by position");
+  expect(told).toEqual([{ task_id: legacyTask, key: `import:retired:${asked}` }, { task_id: legacyTask, key: `import:retired:${intent}` }]);
   // A second start finds nothing left, and the deadline pass has no pending decision on a moved write to trip on.
   expect(await retire()).toBe(0);
   await x.core.writes.reconcileSends();

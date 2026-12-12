@@ -33,7 +33,7 @@ export async function retireImports(d: { store: Store; writes: Writes; work: Wor
         key: `retired:${id}`,
         actor: SYSTEM,
         ...(done.task ? { task: done.task } : {}),
-        notice: { kind: "alert", text: `A write from before the cutover (${done.call}) was never sent and is now cancelled. Ask for it again if it is still wanted.` },
+        notice: { kind: "alert", dedupe_key: `import:retired:${id}`, text: `A write from before the cutover (${done.call}, write ${id.slice(0, 8)}) was never sent and is now cancelled. Ask for it again if it is still wanted.` },
       });
       n++;
     });
