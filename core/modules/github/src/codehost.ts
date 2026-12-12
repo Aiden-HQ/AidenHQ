@@ -644,6 +644,7 @@ export const codehostReads: Record<string, Read> = {
         head: pr.headRefOid,
         head_ref: pr.headRefName ?? null,
         base_ref: pr.baseRefName,
+        base_sha: pr.baseRefOid && SHA.test(pr.baseRefOid) ? pr.baseRefOid : null,
         title: pr.title ?? null,
         author: pr.author?.login ?? null,
         author_bot: pr.author?.__typename === "Bot",

@@ -36,3 +36,15 @@ test("code review's expected mirror is judged apart, never as a CI check that ca
   const facts = await readFacts(ctx, "acme/api", 1);
   expect(facts.checks).toMatchObject({ state: "green", missing: [], running: false });
 });
+
+test("a non-gating job still running is workflow activity, not proof that a required aggregate cannot come", async () => {
+  const ctx = {
+    call: { deadline: () => Date.now() + PASS_RESERVE_MS + 1_000 },
+    tools: {
+      call: async () => ({ kind: "ok", result: { state: "OPEN", head: "h1", checks: [{ name: "ci-required", status: "EXPECTED" }, { name: "lint", status: "IN_PROGRESS", required: false }], merge: { do: "wait" } } }),
+    },
+  } as unknown as HostApi;
+  // as: readFacts reads only the tools and the call it is given, which this stand-in provides.
+  const facts = await readFacts(ctx, "acme/api", 1);
+  expect(facts.checks).toMatchObject({ missing: ["ci-required"], running: true });
+});

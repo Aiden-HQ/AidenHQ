@@ -28,6 +28,8 @@ export type Book = {
   ciRounds: number;
   /** How long ago (ms) each code-made write was last asked at this head, how many times, whether GitHub took it, and the words of a refusal that keeps it from going again at this head. */
   asked: Partial<Record<Asked, number>>;
+  /** The base tip the update at this head was asked against: a later tip is asked afresh, even at the same head. */
+  updateBase: string | null;
   tries: Partial<Record<Asked, number>>;
   landed: Partial<Record<Asked, boolean>>;
   refusedAsk: Partial<Record<Asked, string>>;
@@ -286,12 +288,20 @@ export function decide(s: Settings, b: Book & { stopped: boolean }, f: Facts, pa
   }
   if (!f.checks.complete) return wait("checks_unread", "its checks could not all be read");
   // A required check the head's workflow does not produce (EXPECTED) never finishes there: bring in the base's workflow with a branch update, never re-run a run that does not exist.
-  if (f.checks.missing.length > 0 && !f.checks.running && b.headAgeMs >= WEDGE_MS) {
+  if (f.checks.missing.length > 0) {
     const n = f.checks.missing.length;
+    // A non-gating job may still be what posts the required aggregate check: wait while the workflow is active, never update under it.
+    if (f.checks.running) {
+      const left = WEDGE_MS - b.headAgeMs;
+      return left > 0 ? wait("checks_running", "checks are still running", left) : wait("checks_running", "checks are still running");
+    }
+    if (b.headAgeMs < WEDGE_MS) return wait("checks_running", "checks are still running", WEDGE_MS - b.headAgeMs);
     if (b.fork) return wait("fork_behind", `${n} required check(s) are not produced by this head's workflow, and Ship doesn't push to a fork`);
     if (b.refusedAsk.update) return wait("update_refused", b.refusedAsk.update);
     const why = `${n} required check(s) are not produced by this head's workflow: the base is being brought in`;
-    if (b.asked.update === undefined) return { kind: "ask", ask: "update", then: { code: "updating", why } };
+    // Once the base moves, the update asked at the old tip may now bring in the workflow that supplies the check.
+    const moved = f.baseSha !== "" && b.updateBase !== f.baseSha;
+    if (b.asked.update === undefined || moved) return { kind: "ask", ask: "update", then: { code: "updating", why } };
     const ago = b.asked.update;
     if (ago < LAND_MS) return wait("updating", why, LAND_MS - ago);
     return wait("required_missing", `${n} required check(s) have not reported on its head and no run can produce them: a new commit whose workflow defines them, or a base whose workflow does, resumes it`);
