@@ -27,7 +27,9 @@ RUN apt-get update --error-on=any \
 # where core/compose.dev.yaml starts it in Docker (none here). /opt/aidenhq/pg-start starts it in about a second from the data directory made
 # below. Versions match that pin (Postgres 18, pgvector 1.0.0); pgvector 1.0.0's noble build is under 7 days old (2026-12-10), taken anyway to
 # match CI and production (owner, 2026-12-12: the age rule is soft). The PGDG signing key is vendored (pgdg.asc,
-# B97B 0AFC AA1A 47F0 44F2 44A0 7FCC 7D46 ACCC 4CF8); no main cluster is created.
+# B97B 0AFC AA1A 47F0 44F2 44A0 7FCC 7D46 ACCC 4CF8); no main cluster is created. The pins are the floor: the upgrade after them takes PGDG's
+# security fixes on every SECURITY_REFRESH rebuild, as the distro's own packages get theirs (mirror.sh fails a leg whose pgvector then
+# differs from core/compose.dev.yaml's pin).
 COPY --chown=root:root --chmod=0444 pgdg.asc /etc/apt/keyrings/pgdg.asc
 # apt-source: https://apt.postgresql.org/pub/repos/apt noble-pgdg main
 # apt-pins: postgresql-18 postgresql-client-18 postgresql-18-pgvector
@@ -35,6 +37,7 @@ RUN echo "deb [signed-by=/etc/apt/keyrings/pgdg.asc] https://apt.postgresql.org/
  && mkdir -p /etc/postgresql-common && echo "create_main_cluster = false" > /etc/postgresql-common/createcluster.conf \
  && apt-get update --error-on=any \
  && apt-get install -y --no-install-recommends postgresql-18=18.7-1.pgdg24.04+5 postgresql-client-18=18.7-1.pgdg24.04+5 postgresql-18-pgvector=1.0.0-1.pgdg24.04+1 \
+ && apt-get upgrade -y --with-new-pkgs \
  && rm -rf /var/lib/apt/lists/* \
  && install -d -o runner -g runner -m 0700 /opt/aidenhq/pgdata \
  && runuser -u runner -- /usr/lib/postgresql/18/bin/initdb -D /opt/aidenhq/pgdata -U postgres --auth=trust --no-sync -E UTF8 --locale=C.UTF-8 > /dev/null
