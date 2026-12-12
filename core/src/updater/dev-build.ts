@@ -14,25 +14,11 @@ const CHECK = "ci-required";
 const SHA = /^[0-9a-f]{40}$/;
 
 /**
- * The images release-core.yml builds (aidenhq-distro, `image` and `service` jobs): manifest key, Dockerfile and context from the
- * product root, and the official repository each is tagged in. Keep in step with that workflow. A Dockerfile the commit lacks keeps
- * the image `core/release-pins.json` pins, as the release does.
+ * One official image the release builds and a dev build rebuilds: `core/release-images.json` at the commit lists them (manifest
+ * key, Dockerfile and context from the product root, the official repository each is tagged in); the distro's release-core.yml reads
+ * the same file. A Dockerfile the commit lacks keeps the image `core/release-pins.json` pins, as the release does.
  */
-export const DEV_IMAGES: { key: string; file: string; ctx: string; repo: string }[] = [
-  { key: "aidenhq", file: "core/Dockerfile", ctx: ".", repo: "ghcr.io/aiden-hq/aidenhq" },
-  { key: "telegram-adapter", file: "core/modules/telegram/adapter/Dockerfile", ctx: "core", repo: "ghcr.io/aiden-hq/aidenhq-telegram-adapter" },
-  { key: "whatsapp-adapter", file: "core/modules/whatsapp/adapter/Dockerfile", ctx: "core", repo: "ghcr.io/aiden-hq/aidenhq-whatsapp-adapter" },
-  { key: "gate", file: "core/modules/apps-platform/gate/Dockerfile", ctx: "core", repo: "ghcr.io/aiden-hq/aidenhq-gate" },
-  { key: "computer", file: "core/image/Dockerfile", ctx: ".", repo: "ghcr.io/aiden-hq/aidenhq-computer" },
-  ...["prometheus", "grafana", "node-exporter", "cadvisor", "mcp-grafana"].map((n) => ({ key: `monitoring-${n}`, file: `core/modules/monitoring/${n}/Dockerfile`, ctx: `core/modules/monitoring/${n}`, repo: `ghcr.io/aiden-hq/monitoring-${n}` })),
-  { key: "server-manager-ssh", file: "core/modules/server-manager/service/Dockerfile", ctx: "core/modules/server-manager/service", repo: "ghcr.io/aiden-hq/server-manager-ssh" },
-  { key: "primer-server", file: "core/modules/primer/server/Dockerfile", ctx: "core/modules/primer/server", repo: "ghcr.io/aiden-hq/primer-server" },
-  { key: "ci-runner", file: "core/modules/ci/runner/Dockerfile", ctx: "core/modules/ci/runner", repo: "ghcr.io/aiden-hq/ci-runner" },
-  { key: "voice-whisper", file: "core/modules/voice/whisper/Dockerfile", ctx: "core/modules/voice/whisper", repo: "ghcr.io/aiden-hq/voice-whisper" },
-  { key: "primer-db", file: "core/modules/primer/db/Dockerfile", ctx: "core/modules/primer/db", repo: "ghcr.io/aiden-hq/primer-db" },
-  { key: "postgres", file: "core/postgres/Dockerfile", ctx: "core/postgres", repo: "ghcr.io/aiden-hq/aidenhq-postgres" },
-  { key: "caddy", file: "core/caddy/Dockerfile", ctx: "core/caddy", repo: "ghcr.io/aiden-hq/aidenhq-caddy" },
-];
+const ReleaseImages = z.array(z.strictObject({ key: z.string().min(1), file: z.string().min(1), ctx: z.string().min(1), repo: z.string().min(1) }));
 
 export type DevDeps = {
   run: Exec;
@@ -45,7 +31,6 @@ export type DevDeps = {
   arch: "linux-amd64" | "linux-arm64";
   disk(): Promise<{ free: number; total: number }>;
   say(line: string): void;
-  images?: typeof DEV_IMAGES;
 };
 
 async function api(get: typeof fetch, path: string): Promise<unknown> {
@@ -140,8 +125,9 @@ export async function buildDev(d: DevDeps, sha: string, running: CoreManifest): 
     rmSync(tarball, { force: true });
     if (untar.code !== 0) throw new Error(`unpacking ${PRODUCT}@${sha.slice(0, 12)}: ${untar.err.trim().slice(0, 300)}`);
     const pins = z.object({ images: z.record(z.string(), z.string()).default({}), foreign: z.record(z.string(), z.unknown()).default({}) }).parse(JSON.parse(readFileSync(join(src, "core/release-pins.json"), "utf8")));
+    const inventory = ReleaseImages.parse(JSON.parse(readFileSync(join(src, "core/release-images.json"), "utf8")));
     const built: Record<string, string> = {};
-    for (const img of d.images ?? DEV_IMAGES) {
+    for (const img of inventory) {
       if (!existsSync(join(src, img.file))) {
         d.say(`${img.key}: ${img.file} is not in ${sha.slice(0, 12)}, the pinned image stays`);
         continue;
@@ -167,7 +153,7 @@ export async function buildDev(d: DevDeps, sha: string, running: CoreManifest): 
     const schema = Number(probe.out.trim());
     const images = { ...pins.images, ...built };
     const missing = foreignImages(pins.foreign).filter((k) => !images[k]);
-    if (missing.length) throw new Error(`${name} names module images it neither builds nor pins: ${missing.join(", ")} (dev-build.ts DEV_IMAGES is behind release-core.yml)`);
+    if (missing.length) throw new Error(`${name} names module images it neither builds nor pins: ${missing.join(", ")} (core/release-images.json lacks them)`);
     const manifest = devOnto({ release: name, format: 1, kernel: sha, images, foreign: pins.foreign, updater: running.updater, schema, min_from: null, upgrade: "auto", notes: [`dev build of ${PRODUCT}@${sha}`] }, running, await d.selfDigest(), d.arch);
     const outside = untrustedImage(manifest);
     if (outside) throw new Refused(`${name}'s ${outside} is outside the official registry`);
