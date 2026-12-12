@@ -180,6 +180,9 @@ jobs:
         env:
           BASE: ${{ steps.scope.outputs.base }}
           GRAPH: ${{ steps.scope.outputs.graph }}
+          # A change that starts an image or tier job keeps its one leg on a runner of its own: those jobs wait on `plan`, and a
+          # failed flow test here would skip them.
+          OTHERS: ${{ steps.find.outputs.dockerfiles != '' || steps.tiers.outputs.sandbox == 'yes' || steps.tiers.outputs.image == 'yes' || steps.tiers.outputs.helm == 'yes' || steps.tiers.outputs.core-tiers != '[]' }}
         run: |
           if [ -n "$GRAPH" ]; then
             (cd core && bun install --frozen-lockfile --ignore-scripts --silent)
@@ -190,7 +193,7 @@ jobs:
           jq -r '.include[] | "leg \(.leg): \(.files | split(" ") | length) files\(if .pw then ", Chromium" else "" end)"' "$RUNNER_TEMP/plan.json"
           legs=$(jq '.include | length' "$RUNNER_TEMP/plan.json")
           echo "matrix=$(jq -c . "$RUNNER_TEMP/plan.json")" >> "$GITHUB_OUTPUT"
-          if [ -n "$GRAPH" ] && [ "$legs" = 1 ]; then
+          if [ -n "$GRAPH" ] && [ "$legs" = 1 ] && [ "$OTHERS" != true ]; then
             jq -r '.include[0] | "files=\(.files)\ntimeout=\(.timeout)\nweb=\(.web)\npw=\(.pw)"' "$RUNNER_TEMP/plan.json" >> "$GITHUB_OUTPUT"
             echo "here=1" >> "$GITHUB_OUTPUT"
             legs=0

@@ -187,7 +187,8 @@ function cli(cmd: string | undefined, arg: string | undefined) {
   if (cmd === "suites") {
     const sel = files === null ? { all: true, why: "everything", names: map.suites.map((s) => s.name) } : suitesFor(map, files);
     if (sel.all && sel.why) console.error(`Every suite: ${sel.why}`);
-    const mine = map.suites.filter((s) => sel.names.includes(s.name));
+    // Longest first, so the slowest suite starts at once on the shared runner.
+    const mine = map.suites.filter((s) => sel.names.includes(s.name)).sort((a, b) => (b.secs ?? 5) - (a.secs ?? 5));
     console.error(`Suites: ${mine.map((s) => s.name).join(" ") || "none"}`);
     process.stdout.write(`${JSON.stringify(mine.map((s) => ({ name: s.name, dir: s.dir ?? s.name, run: s.run, secs: s.secs ?? 5 })))}\n`);
   } else if (cmd === "tier") {
