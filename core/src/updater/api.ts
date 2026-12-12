@@ -155,6 +155,18 @@ export function createApi(d: ApiDeps) {
     }
     const release = await d.lock();
     if (!release) return refuse(409, "busy", { why: "an update or another updater command is running" });
+    // The night's filing is judged again under the lock, for the release verified: a failure since the kernel read /status (the
+    // owner's own try) may have put it in backoff. Update now (`false`) always starts.
+    if (body.data.nightly) {
+      const cur = await d.store.read();
+      const cfg = await d.settings();
+      const rec = (await d.store.retries())[target.manifest.release];
+      const n = night({ auto: cfg.auto_update, timezone: cfg.timezone, now: clock(), available: target.manifest.release, failed: cur?.phase.startsWith("failed") ? cur.to.release : null, retry: rec ? { release: target.manifest.release, ...rec } : null });
+      if (!n.due) {
+        release();
+        return refuse(409, "not_due", { why: n.why });
+      }
+    }
     refused = null;
     const run = d
       .upgrade(target.manifest, { sha256: target.sha256, force: body.data.force === true, nightly: body.data.nightly })

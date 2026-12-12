@@ -91,7 +91,8 @@ export async function ownerVerb(cmd: string, args: string[]): Promise<number> {
             // From here the database is whole again: a start below this line writes to the restored one.
             restored();
             // The secrets are the restored database's: a container file written since (no row for it there) must not be taken in again.
-            clearFolder(w.paths.secrets);
+            // The old encrypted vault, while it is still mounted, is that release's own and stays.
+            if ((await exec(["mountpoint", "-q", w.paths.secrets])).code !== 0) clearFolder(w.paths.secrets);
             // The database is the one before the upgrade, so the record says the previous release runs (the attempted one is newer again).
             if (s) await w.store.write({ ...s, from, phase: "failed", last: "restored", why: `the pre-upgrade dump of ${from.release} was restored by hand`, at: new Date().toISOString() });
           });
@@ -177,6 +178,9 @@ export async function ownerVerb(cmd: string, args: string[]): Promise<number> {
         const dumped = rec.from;
         // An archive from another dump would put repositories missing commits the restored database names.
         const repos = await pairedLocalRepos(from, g, rec);
+        // An old encrypted vault whose move never finished (its secrets are in the database already) is still mounted there: its files are
+        // never cleared for a restore.
+        if ((await exec(["mountpoint", "-q", w.paths.secrets])).code === 0) throw new Error(`${w.paths.secrets} is still the old encrypted vault: stop and remove its unit (aidenhq-core-vault or aidenhq-vault), then restore`);
         await withLock(w.dir, async () => {
           const s = await w.store.read();
           const running = s && settled(s) ? runningOf(s) : null;

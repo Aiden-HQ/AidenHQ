@@ -95,8 +95,9 @@ const Run = z.object({
   why: z.string().nullable(),
   at: z.string(),
   /** When each phase of this attempt started (ISO), first entry only: a resumed phase keeps its start. `good` is the first
-   * `/ready` after reopen, so `good - stopped` is the time the board was dark. */
-  phases: z.record(z.string(), z.string()),
+   * `/ready` after reopen, so `good - stopped` is the time the board was dark. Absent from a state an older updater wrote (the
+   * installer's newest updater reads a state any stop's updater wrote). */
+  phases: z.record(z.string(), z.string()).optional(),
   /** The hop the route check after `good` failed on (the exposure is left as configured); null once it verified. */
   routeHop: z.string().nullable().optional(),
   /** What a person saw, read from outside while the run went on (ISO, each absent until seen): the board's last answer from the
@@ -236,7 +237,7 @@ export function next(s: UpdaterState, r: StepResult): UpdaterState {
 /** Each recorded phase's seconds (to the next recorded start, the last to `end`), plus `total` and, once it reopened, `dark`:
  * stopped to the first `/ready`. Read by `/status` and the CLI; the durable replacement of legacy's `apply timing:` lines. */
 export function phaseSeconds(s: UpdaterState, end: string): Record<string, number> {
-  const at = Object.entries(s.phases).map(([p, t]) => [p, Date.parse(t)] as const).sort((a, b) => a[1] - b[1]);
+  const at = Object.entries(s.phases ?? {}).map(([p, t]) => [p, Date.parse(t)] as const).sort((a, b) => a[1] - b[1]);
   const out: Record<string, number> = {};
   const stop = Date.parse(end);
   at.forEach(([p, t], i) => {
@@ -244,7 +245,7 @@ export function phaseSeconds(s: UpdaterState, end: string): Record<string, numbe
   });
   const first = at[0]?.[1];
   if (first !== undefined) out.total = Math.max(0, Math.round((stop - first) / 1000));
-  const stopped = s.phases.stopped, good = s.phases.good;
+  const stopped = s.phases?.stopped, good = s.phases?.good;
   if (stopped && good) out.dark = Math.max(0, Math.round((Date.parse(good) - Date.parse(stopped)) / 1000));
   return out;
 }

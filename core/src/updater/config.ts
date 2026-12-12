@@ -1,7 +1,7 @@
 // The owner's host settings as the updater holds them (`config.json` beside state.json, the route in exposure.json) and the one
 // function that applies a push: the host state it describes (route, foreign modules, module services, door, front door) is applied
 // as one desired state, verified where it changed, and on failure the previous state is applied again the same way.
-import { readFileSync, rmSync } from "node:fs";
+import { existsSync, readFileSync, rmSync } from "node:fs";
 import { isIPv4 } from "node:net";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -56,6 +56,7 @@ export type HostState = { exposure: Exposure; enabled: string[]; env: Record<str
 const HostStateSchema = z.object({ exposure: StoredExposure, enabled: z.array(z.string()), env: z.record(z.string(), z.record(z.string(), z.string())), services: z.array(ModuleServiceSpec), door: z.boolean(), front: z.object({ address: z.string(), port: z.number() }).nullable() });
 // `settings`: config.json as it was before the apply, so a crash after the push's settings were written puts them back too.
 const Applying = z.object({ previous: HostStateSchema, next: HostStateSchema, settings: Stored });
+const LegacySwitch = z.object({ previous: StoredExposure, next: StoredExposure });
 const byName = (l: ModuleServiceSpec[]) => [...l].sort((a, b) => `${a.module}/${a.service}`.localeCompare(`${b.module}/${b.service}`));
 /** The same host state, whatever order the kernel listed the modules and services in. */
 const sameHost = (a: HostState, b: HostState) => isDeepStrictEqual({ ...a, enabled: [...a.enabled].sort(), services: byName(a.services) }, { ...b, enabled: [...b.enabled].sort(), services: byName(b.services) });
@@ -64,6 +65,7 @@ const sameHost = (a: HostState, b: HostState) => isDeepStrictEqual({ ...a, enabl
  *  died in the middle of is put back at its next start. */
 export function hostStore(dir: string, exposure: ReturnType<typeof exposureStore>, config: ReturnType<typeof configStore>) {
   const marker = join(dir, "applying.json");
+  const legacyMarker = join(dir, "switch.json");
   const read = (): HostState => {
     const c = config.read();
     return { exposure: exposure.read(), enabled: c.foreign_enabled, env: c.foreign_env, services: c.module_services, door: c.module_door, front: c.front };
@@ -84,8 +86,15 @@ export function hostStore(dir: string, exposure: ReturnType<typeof exposureStore
     },
     end() {
       rmSync(marker, { force: true });
+      rmSync(legacyMarker, { force: true });
     },
-    interrupted(): { previous: HostState; next: HostState; settings: StoredConfig } | null {
+    interrupted(): { previous: HostState; next: HostState; settings?: StoredConfig } | null {
+      // An older updater's marker covered the route alone: the rest of its state is what is stored.
+      if (existsSync(legacyMarker)) {
+        const m = LegacySwitch.parse(JSON.parse(readFileSync(legacyMarker, "utf8")));
+        const rest = read();
+        return { previous: { ...rest, exposure: checked(m.previous) }, next: { ...rest, exposure: checked(m.next) } };
+      }
       let text: string;
       try {
         text = readFileSync(marker, "utf8");
@@ -151,7 +160,7 @@ export async function applyHost(d: HostDeps, previous: HostState, next: HostStat
 export async function recoverHost(d: HostDeps): Promise<{ undone: Exposure["mode"]; restored: boolean; hop?: string } | null> {
   const cut = d.store.interrupted();
   if (!cut) return null;
-  d.store.rewind(cut.settings);
+  if (cut.settings) d.store.rewind(cut.settings);
   const back = await bring(d, cut.next, cut.previous);
   if (back === null) d.store.end();
   return back === null ? { undone: cut.next.exposure.mode, restored: true } : { undone: cut.next.exposure.mode, restored: false, hop: back };

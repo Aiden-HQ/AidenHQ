@@ -181,7 +181,7 @@ async function settle(host: Host, store: StateStore, s: UpdaterState, run: Run):
   } finally {
     await apps?.stop();
   }
-  const since = s.phases.reopening;
+  const since = s.phases?.reopening;
   if (probes && since && !rec.marks.work) {
     // ignore: an unreadable claim is left out of the record; it never fails the settle.
     const at = await probes.claimed(since).catch(() => null);
@@ -202,7 +202,7 @@ async function settle(host: Host, store: StateStore, s: UpdaterState, run: Run):
     if ((await probes.board().catch(() => null)) === s.to.release && !rec.marks.board_back) rec.marks.board_back = at;
   }
   // A fresh install (no release was running before) is not an update: it announces nothing here.
-  const dark = interruption({ ...s, marks: rec.marks }).board ?? phaseSeconds(s, s.phases.good ?? s.at).dark;
+  const dark = interruption({ ...s, marks: rec.marks }).board ?? phaseSeconds(s, s.phases?.good ?? s.at).dark;
   if (s.from) await store.alert(said(s, "good"), `AidenHQ is updated to ${s.to.release}${dark !== undefined ? ` (the board was down ${dark} s)` : ""}.`, "info");
   return hop;
 }
@@ -258,7 +258,7 @@ function watchBoard(probes: Probes, run: Run, s: UpdaterState): { stop(): Promis
 // and asks again (the pause is idempotent). Nothing here fails the update: a kernel that did not take the pause is stopped at once
 // (its SIGTERM drain gets the whole grace, as before), and an unreadable count waits on to the deadline.
 async function drainKernel(host: Host, s: UpdaterState, clock: Clock): Promise<void> {
-  const started = Date.parse(s.phases.draining ?? "");
+  const started = Date.parse(s.phases?.draining ?? "");
   const by = Number.isNaN(started) ? 0 : started + DRAIN_MS;
   const left = () => by - clock.now().getTime();
   try {
@@ -348,7 +348,7 @@ async function step(host: Host, store: StateStore, s: UpdaterState, run: Run): P
       // A lost reply from open may still have written the row: /ready decides. A run resumed after it reopened (a kill in settle)
       // starts the release's services again first.
       case "reopening": {
-        if (s.phases.good) await host.up(s.to);
+        if (s.phases?.good) await host.up(s.to);
         const opened = await host.open(s.to.release).then(() => null, (e: unknown) => errText(e));
         await host.ready(GATE_MS).catch((e: unknown) => {
           throw new Error(opened ? `${opened}; /ready: ${errText(e)}` : errText(e));
@@ -444,7 +444,7 @@ async function drive(host: Host, store: StateStore, from: UpdaterState, now: () 
       if (board && !WATCHED.has(s.phase) && s.phase !== "good") await board.stop();
       const at = now().toISOString();
       // A phase's first start stays: a resumed or retried phase keeps it, so its time covers the whole wait.
-      s = { ...s, ...seen(), at, phases: s.phases[s.phase] ? s.phases : { ...s.phases, [s.phase]: at } };
+      s = { ...s, ...seen(), at, phases: s.phases?.[s.phase] ? s.phases : { ...s.phases, [s.phase]: at } };
       await store.write(s);
       if (settled(s)) {
         await keepRetries(store, s, now);
@@ -535,8 +535,10 @@ export async function resume(host: Host, store: StateStore, now: () => Date = ()
   const p: Phase = resumeAction(s, s.phase === "migrated" ? await host.installedSchema() : 0);
   // resumeAction maps an unsettled phase to an in-flight one; the guard only narrows the type.
   if (p === "good" || p === "failed" || p === "failed_forward" || p === "failed_hard") return s;
-  // An unsettled `good` had reopened: `reopening` starts its services again first.
-  return drive(host, store, { ...s, phase: p }, now, sleep);
+  // An unsettled `good` had reopened: `reopening` starts its services again first (an older state has no phase times: its last
+  // write stands for the reopen).
+  const phases = s.phase === "good" ? { ...s.phases, good: s.phases?.good ?? s.at } : s.phases;
+  return drive(host, store, { ...s, phase: p, ...(phases ? { phases } : {}) }, now, sleep);
 }
 
 /** An executable written whole and fsynced, so a power loss never leaves a half binary behind a later rename. */

@@ -370,7 +370,9 @@ export function dockerHost(o: DockerHostOpts): DockerHost {
       if (!kernelImage) throw new Error(`${release.release} pins no kernel image`);
       const files = [...(plan.generated.length ? ["--generate", plan.generated.join(",")] : []), ...(plan.empty.length ? ["--empty", plan.empty.join(",")] : []), ...(plan.shared.length ? ["--shared", plan.shared.join(",")] : []), ...(plan.identity ? ["--identity-keys"] : [])];
       const key = masterKeyFile(paths);
-      await ok(["docker", "run", "--rm", "--user", `${UID}:${UID}`, "--network", network, "--env-file", join(paths.opt, "kernel.env"), "-e", `AIDENHQ_SECRETS=${paths.secrets}`, "-e", `AIDENHQ_MASTER_KEY_FILE=${key}`, "-v", `${paths.secrets}:${paths.secrets}`, "-v", `${key}:${key}:ro`, kernelImage, "provision", ...(plan.gate ? ["--gate"] : []), ...files, "--prune", ...plan.adapters], "provisioning the vault files");
+      // Only once no old encrypted vault is mounted on the folder is anything there a copy (`--prune`): a host whose move never finished keeps it.
+      const prune = (await run(["mountpoint", "-q", paths.secrets])).code !== 0 ? ["--prune"] : [];
+      await ok(["docker", "run", "--rm", "--user", `${UID}:${UID}`, "--network", network, "--env-file", join(paths.opt, "kernel.env"), "-e", `AIDENHQ_SECRETS=${paths.secrets}`, "-e", `AIDENHQ_MASTER_KEY_FILE=${key}`, "-v", `${paths.secrets}:${paths.secrets}`, "-v", `${key}:${key}:ro`, kernelImage, "provision", ...(plan.gate ? ["--gate"] : []), ...files, ...prune, ...plan.adapters], "provisioning the vault files");
     }
     for (const v of volumeOwners(release, enabled)) await ownVolume(release, v);
     const workspace = plan.adapters.length ? await workspaceId() : undefined;

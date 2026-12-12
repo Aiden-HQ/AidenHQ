@@ -184,12 +184,14 @@ const Foreign = z.strictObject({
   image: z.string(),
   // A foreign-runtime adapter (Telegram, WhatsApp): `adapter` is the kernel's transport service name (its bearer file is named after
   // it) and `secrets` the vault files it reads. The updater, never the fragment, sets its environment and mounts only those files.
+  // `legacy`: accepted and ignored (an older release's manifest, rendered on a revert, still names it; a failing entry is skipped).
   adapter: z.strictObject({
     service: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/),
     secrets: z.array(z.string().regex(/^[A-Za-z0-9_][A-Za-z0-9_.-]*$/)).default([]),
     generated: z.array(z.string().regex(/^[A-Za-z0-9_][A-Za-z0-9_.-]*$/)).default([]),
     // The variables the module's `adapter_env` may set in the container (its settings' values, pushed by the kernel): nothing else is taken from the push.
     env: z.array(z.string().regex(/^[A-Z][A-Z0-9_]*$/)).default([]),
+    legacy: z.unknown().optional(),
   }).optional(),
   service: z.strictObject({
     command: z.array(z.string()).optional(),

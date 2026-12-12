@@ -33,7 +33,7 @@ export async function checkPhases(store: StateStore, now: number): Promise<void>
     }
   }
   if (done) return;
-  const at = s.phases[s.phase];
+  const at = s.phases?.[s.phase];
   const limit = phaseRow(s.phase)?.deadlineMs;
   const id = `${cause(s.phase)}:${s.attempt}`;
   if (!at || limit === undefined || !(now - Date.parse(at) > limit) || all.some((a) => a.id === id)) return;

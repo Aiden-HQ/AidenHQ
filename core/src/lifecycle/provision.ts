@@ -13,7 +13,8 @@ type Env = Record<string, string | undefined>;
 /** The secrets the kernel cannot start without besides `auth_secret` (the installer's, or a cutover's from the old install). */
 const KERNEL_KEYS = ["agent_token_key", "receipt_secret"];
 
-/** `prune`: every other file of the folder whose secret the vault holds goes (a copy the vault took in, the installer's or a cutover's). */
+/** `prune`: every other file of the folder whose secret the vault holds goes (a copy the vault took in, the installer's or a cutover's);
+ * never while the old encrypted vault is mounted there, so the updater asks for it only when it is not. */
 export function runProvision(env: Env, o: { gate: boolean; adapters: string[]; generate?: string[]; empty?: string[]; shared?: string[]; identityKeys?: boolean; prune?: boolean }): Promise<string[]> {
   const dir = env.AIDENHQ_SECRETS ?? "/var/lib/aidenhq/secrets";
   return withVault(env, async (v) => {
