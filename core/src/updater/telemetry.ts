@@ -34,6 +34,8 @@ const Journal = z.object({
   daily: z.string().nullable().default(null),
   /** The owner's setting as the last settings push carried it: the gate's one source (config.json's value only until a push records one). */
   consent: z.boolean().nullable().default(null),
+  /** The owner's last consent change the kernel named (an opaque token): a new one is a boundary even when the value is the same. */
+  cut: z.string().nullable().default(null),
 });
 type Journal = Omit<z.infer<typeof Journal>, "events"> & { events: TelemetryEvent[] };
 
@@ -415,13 +417,16 @@ export function productTelemetry(d: TelemetryDeps) {
         save(jPath, j);
       }),
     /** The owner's setting from a settings push, recorded before anything else of the push can fail: a change clears what waits. */
-    consent: (on: boolean) =>
+    consent: (on: boolean, cut?: string) =>
       locked(() => {
         const j = readJournal();
-        if (j.consent === on) return;
+        // The owner turned it off and on again before this push reached here: the value is the same, the boundary is not.
+        const moved = cut !== undefined && cut !== j.cut;
+        if (j.consent === on && !moved) return;
         const was = j.consent ?? d.settings().telemetry;
         j.consent = on;
-        if (was !== on) goOff(j);
+        if (cut !== undefined) j.cut = cut;
+        if (was !== on || moved) goOff(j);
         save(jPath, j);
       }),
     /** What `GET /status` tells the kernel; null until telemetry.json exists. Reads only, and Docker from the cache. */

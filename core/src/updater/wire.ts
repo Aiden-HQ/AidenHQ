@@ -343,7 +343,7 @@ export function wire(o: { telemetry?: TelemetryOpts; paths?: Paths; source?: Rel
         if (r.code !== 0) throw new Error(`listing the compose services failed: ${(r.err || r.out).trim().slice(0, 300)}`);
         return r.out.split("\n").map((l) => l.trim()).filter((n) => n && !NOT_RESTARTABLE.has(n));
       })().finally(() => (listing = undefined))),
-    telemetry: { host: () => telemetry.host(), consent: (on) => telemetry.consent(on) },
+    telemetry: { host: () => telemetry.host(), consent: (on, cut) => telemetry.consent(on, cut) },
     // A deadline, so a hung Docker daemon never keeps the lock; a recreate cut off by it may have happened.
     restart: serviceRestart({ exec, compose, joinModuleNetworks: () => host.joinModuleNetworks(), ...(o.now ? { now: o.now } : {}), ...(o.sleep ? { sleep: o.sleep } : {}) }),
   };

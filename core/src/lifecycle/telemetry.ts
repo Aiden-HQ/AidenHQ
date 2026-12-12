@@ -145,18 +145,25 @@ export function startTelemetry(d: Deps) {
 
   /** The cursor for this install, as `plan` says, written (a clone or a moved boundary voids a send in flight). */
   async function cursor(host: Host): Promise<Row> {
-    const p = await plan(d.store.pool, host, await load());
-    if (!p.changed) return p.row;
-    const r = p.row;
-    await d.store.pool.query(
+    // Planned and written under the row's lock, the lock a consent boundary takes too: a boundary is never overwritten by a plan
+    // read before it.
+    return d.store.tx(async (tx) => {
+      const found = (await tx.query(`select ${COLS} from core.telemetry where workspace_id = $1 for update`, [d.ws])).rows[0];
+      const p = await plan(tx, host, found ? Row.parse(found) : undefined);
+      if (!p.changed) return p.row;
+      const r = p.row;
+      // A first cursor loses to a boundary written meanwhile (`do nothing` on a row that is not ours): that one is newer.
+      await tx.query(
       `insert into core.telemetry (workspace_id, install_id, position, usage_through, lost, failures, next_at, host_since, cut_at) values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
        on conflict (workspace_id) do update set install_id = excluded.install_id, position = excluded.position, usage_through = excluded.usage_through, lost = excluded.lost,
-         failures = excluded.failures, next_at = excluded.next_at, host_since = excluded.host_since, cut_at = excluded.cut_at, gen = core.telemetry.gen + 1`,
-      [d.ws, r.install_id, r.position.toString(), r.usage_through, r.lost, r.failures, r.next_at, r.host_since, r.cut_at],
-    );
-    const fresh = await load();
-    if (!fresh) throw new Error("the telemetry cursor was not written");
-    return fresh;
+         failures = excluded.failures, next_at = excluded.next_at, host_since = excluded.host_since, cut_at = excluded.cut_at, gen = core.telemetry.gen + 1
+       where $10::boolean`,
+      [d.ws, r.install_id, r.position.toString(), r.usage_through, r.lost, r.failures, r.next_at, r.host_since, r.cut_at, found !== undefined],
+      );
+      const fresh = await load(tx);
+      if (!fresh) throw new Error("the telemetry cursor was not written");
+      return fresh;
+    });
   }
 
   /** The release running at each instant, from the reopen record (a backlog sent after an update keeps its own). */

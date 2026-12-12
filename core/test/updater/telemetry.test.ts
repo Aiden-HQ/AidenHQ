@@ -204,7 +204,7 @@ test("a process killed mid-send leaves the batch queued; the next one sends the 
   expect(again.journal().events).toEqual([]);
 });
 
-const push = (api: ReturnType<typeof world>["api"], telemetry?: boolean) => api.fetch(new Request("http://updater/config", { method: "PUT", body: JSON.stringify({ revision: "r", auto_update: true, timezone: "UTC", exposure: "local", foreign_enabled: [], ...(telemetry === undefined ? {} : { telemetry }) }) }));
+const push = (api: ReturnType<typeof world>["api"], telemetry?: boolean, cut?: string) => api.fetch(new Request("http://updater/config", { method: "PUT", body: JSON.stringify({ revision: "r", auto_update: true, timezone: "UTC", exposure: "local", foreign_enabled: [], ...(telemetry === undefined ? {} : { telemetry }), ...(cut ? { telemetry_cut: cut } : {}) }) }));
 
 test("turned off while a batch is out: everything goes and nothing comes back", async () => {
   let api: ReturnType<typeof world>["api"] | undefined;
@@ -292,4 +292,18 @@ test("the server's opt-out coming and going moves the boundary the kernel reads 
   const back = world({ dir, env: { AIDENHQ_TELEMETRY: "on" }, clock: { t: T0 + 120_000 } });
   await back.w.telemetry.tick();
   expect(back.w.api.telemetry?.host()).toMatchObject({ off: false, since: iso(120_000) });
+});
+
+test("off and on again before a push reached the updater: the same value with a new change is still a boundary", async () => {
+  const t = world();
+  expect((await push(t.api, true, "rev-1")).status).toBe(200);
+  t.clock.t += 60_000;
+  await settle(t.w, state("failed", { attempt: iso(30_000), at: iso(30_000) }));
+  expect(t.journal().events).toHaveLength(1);
+  t.clock.t += 60_000;
+  // The owner turned it off (rev-2) and on (rev-3) before the kernel pushed: only `on` arrives, with the newer change.
+  expect((await push(t.api, true, "rev-3")).status).toBe(200);
+  expect(t.journal()).toMatchObject({ events: [], cut: "rev-3", consent: true });
+  await settle(t.w, state("failed", { attempt: iso(30_000), at: iso(30_000) }));
+  expect(t.journal().events).toEqual([]);
 });

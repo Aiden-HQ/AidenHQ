@@ -23,6 +23,8 @@ export const Config = z.strictObject({
   domain: z.unknown().optional(),
   app_hosts: z.unknown().optional(),
   telemetry: z.boolean().optional(),
+  // The owner's latest telemetry change (an opaque token): sent with `telemetry`, so an off and on again between two pushes is still a boundary.
+  telemetry_cut: z.string().max(100).optional(),
   app_front: z.unknown().optional(),
   deadman_url: z.unknown().optional(),
   foreign_enabled: z.array(z.string().regex(/^[a-z][a-z0-9-]{0,40}$/)),
@@ -82,7 +84,7 @@ export type ApiDeps = {
     /** The install id, the opt-out and the host facts the kernel sends with; null until telemetry.json exists. */
     host(): z.infer<typeof TelemetryHost> | null;
     /** The owner's setting from a push, recorded before the push is applied (an apply that fails would never store it). */
-    consent(on: boolean): Promise<void>;
+    consent(on: boolean, cut?: string): Promise<void>;
   };
 };
 
@@ -204,7 +206,7 @@ export function createApi(d: ApiDeps) {
     const body = Config.safeParse(await req.json().catch(() => null));
     if (!body.success) return refuse(400, "bad_request", { why: body.error.issues[0]?.message ?? "unknown shape" });
     // Consent first, outside the lock: a busy lock or a failed apply never leaves telemetry on after the owner turned it off.
-    if (body.data.telemetry !== undefined) await d.telemetry?.consent(body.data.telemetry);
+    if (body.data.telemetry !== undefined) await d.telemetry?.consent(body.data.telemetry, body.data.telemetry_cut);
     // The same lock as an upgrade: a settings push never rewrites compose or Caddy while one is being rendered or started. The
     // kernel keeps the revision pending on a busy answer and pushes again.
     const release = await d.lock();
