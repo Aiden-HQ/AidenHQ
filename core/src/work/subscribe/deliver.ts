@@ -38,6 +38,8 @@ export type ConsumerPorts = {
   ownerOf?(connection: string): string | undefined;
   // The task labels a module's manifest lets it close by key (`closes_labelled`), honoured only for a trusted module.
   closesLabelled?(module: string): readonly string[];
+  // Tests: a work pass's handler deadline, in ms (default 30 s).
+  workMs?: number;
 };
 
 
@@ -532,7 +534,7 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
   // A broken delivery opens the module's incident at once (one while it is open), even when the batch then succeeds event by event.
   const breached = async (s: z.infer<typeof ModuleSub>, kind: DeliveryKind, b: { reason: HandlerBreach["reason"]; ms: number }, events: Delivered[]) => {
     lastBreach.set(s.module, deps.now());
-    const budget = `${(strict(s.module, kind) ? EVENT_MS : WORK_MS) / 1000} s budget`;
+    const budget = `${(strict(s.module, kind) ? EVENT_MS : (ports.workMs ?? WORK_MS)) / 1000} s budget`;
     const what = b.reason === "timeout" ? `ran past its ${budget}` : "made a host call or returned a call an event handler may not make (event handlers do database work only)";
     const slow = slowestOf(s.module);
     const body = [
@@ -659,7 +661,7 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
       const dbOnly = strict(s.module, kind);
       let raw: unknown;
       try {
-        raw = await calls.handle(s.module, s.handler, events, { deadlineMs: dbOnly ? EVENT_MS : WORK_MS, dbOnly });
+        raw = await calls.handle(s.module, s.handler, events, { deadlineMs: dbOnly ? EVENT_MS : (ports.workMs ?? WORK_MS), dbOnly });
       } catch (err) {
         outcome = err instanceof HandlerBreach ? err.reason : "failed";
         return { error: err instanceof Error ? err.message.slice(0, 500) : String(err), ...(err instanceof HandlerRetry ? { retryAt: err.at } : {}), ...(err instanceof HandlerBreach ? { breach: { reason: err.reason, ms: Math.round(performance.now() - started) } } : {}) };
