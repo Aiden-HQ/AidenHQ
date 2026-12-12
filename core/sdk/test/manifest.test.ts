@@ -351,6 +351,39 @@ describe("oauth scope groups", () => {
     expect(errorsOf(two({}, flow({ pairs: "demo", pending_on: "nope" }))).join()).toContain("nope must be one of this module's connections");
     expect(errorsOf(two({}, flow({ check: ["Check the thing"] }))).join()).toContain("pending_on and check belong to a step that pairs");
   });
+
+  test("a setup step takes only its kind's keys", () => {
+    const step = (st: Record<string, unknown>) => base({ settings: { app_id: { title: "App", default: "" } }, setup_flows: [{ id: "f", label: "F", steps: [{ id: "token", kind: "paste", secret: "demo_token" }, { id: "s", ...st }] }] });
+    for (const ok of [
+      { kind: "paste", secret: "demo_token", if_unsaved: true },
+      { kind: "choose", values: ["own", "org"], op: "setup:f.way" },
+      { kind: "action", op: "setup:f.make", ask: ["name"], args: { a: 1 }, remember: { app_id: "app_id" }, forget: ["demo_token"] },
+      { kind: "wait", link: { label: "Phone", href: "#/settings/phone" }, confirm: "I did it" },
+      { kind: "redirect", op: "setup:f.go", finish: "setup:f.back", ask: ["name"], remember: { app_id: "app_id" } },
+    ])
+      expect(errorsOf(step(ok))).toEqual([]);
+    for (const wrong of [{ kind: "paste", op: "setup:f.x" }, { kind: "wait", secret: "demo_token" }, { kind: "choose", forget: ["demo_token"] }, { kind: "redirect", op: "setup:f.go" }, { kind: "action", finish: "setup:f.back" }, { kind: "paste", if_unsaved: true }]) expect(errorsOf(step(wrong)).length).toBeGreaterThan(0);
+    expect(errorsOf(step({ kind: "action", op: "setup:f.make", remember: { app_id: "nope" } })).join()).toContain("remember saves into one of this module's settings: nope");
+    expect(errorsOf(step({ kind: "action", op: "setup:f.make", forget: ["other"] })).join()).toContain("forget other has no paste step");
+    expect(errorsOf(step({ kind: "wait", pairs: "demo", confirm: "Done" })).join()).toContain("link and confirm belong to a wait step that does not pair");
+  });
+
+  test("calls holds as, paused_by and the tools per connection, nothing else", () => {
+    expect(errorsOf(base({ settings: { off: { title: "Off", default: false } }, calls: { as: "bot", paused_by: "off", tools: { demo: ["list"] } } }))).toEqual([]);
+    expect(errorsOf(base({ calls: { as: "bot", demo: ["list"] } })).length).toBeGreaterThan(0);
+  });
+
+  test("a recipe is its recipe block: one routine on an existing agent, held to the tools it uses", () => {
+    const routine = { title: "R", agent: "assistant", description: "Reads.", schedules: [{ schedule: "0 8 * * 1-5" }] };
+    const recipe = (over: Record<string, unknown> = {}) => base({ connections: undefined, routines: { r: routine }, recipe: { needs: ["demo"], uses: { core: ["notify"] }, web_search: true, group: "g", sample: "Two things.", ...over } });
+    expect(errorsOf(recipe())).toEqual([]);
+    expect(errorsOf(recipe({ uses: {} })).join()).toContain("a recipe lists the tools its run calls under uses");
+    expect(errorsOf(recipe({ kind: "recipe" })).length).toBeGreaterThan(0);
+    expect(errorsOf({ ...recipe(), connections: { demo: conn() } }).join()).toContain("a recipe has no connections of its own");
+    expect(errorsOf({ ...recipe(), routines: { r: { ...routine, uses: { core: ["notify"] } } } }).join()).toContain("its routine names none of its own");
+    // The old top-level keys are gone with `kind: recipe`.
+    for (const k of ["kind", "needs", "uses", "web_search", "group", "sample"]) expect(errorsOf(base({ [k]: k === "kind" ? "recipe" : ["x"] })).length).toBeGreaterThan(0);
+  });
 });
 
 describe("the public module contract", () => {

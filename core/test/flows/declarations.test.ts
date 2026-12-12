@@ -28,6 +28,7 @@ function root(mods: Record<string, string>): string {
 }
 const world = (dirs: Partial<ModuleDirs>) => hostWorld({ dirs: { official: root({}), ...dirs } });
 const mod = (x: HostWorld, name: string): LoadedModule => x.host.registry.modules.get(name) ?? fail(`${name} did not load: ${x.host.registry.refused.get(name) ?? "absent"}`);
+const uses = (m: LoadedModule["manifest"]) => m.recipe ?? fail(`${m.name} is no recipe`);
 // The clock offset that lands `hours` hourly slots after now, at half past, so a pass crosses exactly that many slots.
 // The clock offset that puts the core half an hour past the schedule's stored first slot, plus `later` hours: measured
 // from the slot the loader wrote, so the real clock rolling over an hour never shifts a step.
@@ -383,7 +384,7 @@ test("a recipe run is held to its uses on every route", async () => {
   // The event block gives the recipe an agent subscription: the route an open standing task can be adopted from.
   const digest = recipe.manifest.routines?.["kit-digest"] ?? fail("no kit-digest routine");
   const asEvent = (manifest: typeof recipe.manifest) => ({ ...manifest, routines: { ...manifest.routines, "kit-digest": { ...digest, event: { connection: "kit", resource: "*" as const } } } });
-  expect(await h.host.publish({ ...recipe, manifest: asEvent({ ...recipe.manifest, uses: { kit: "write" } }) })).toEqual({ ok: true });
+  expect(await h.host.publish({ ...recipe, manifest: asEvent({ ...recipe.manifest, recipe: { ...uses(recipe.manifest), uses: { kit: "write" } } }) })).toEqual({ ok: true });
   const [w] = await h.q("select task_template from core.schedules where key = 'kit-recipe.kit-digest'");
   expect(w?.task_template.tools).toEqual(["kit.kit_list", "kit.kit_note", "kit.kit_points", "web.fetch", "web.search"]);
   // A same-title standing task an earlier routine left has no tools of its own; the recipe's subscription adopted it, so
@@ -402,8 +403,8 @@ test("a recipe run is held to its uses on every route", async () => {
   });
   // A revision that narrows its uses narrows the recipe's open runs too.
   await h.q("update core.tasks set status = 'open' where workspace_id = $1 and created_by->>'kind' = 'schedule'", [h.ws]);
-  const { web_search: _web, ...plain } = recipe.manifest;
-  expect(await h.host.publish({ ...recipe, manifest: asEvent({ ...plain, uses: { kit: ["kit_list"] } }) })).toEqual({ ok: true });
+  const { web_search: _web, ...plain } = uses(recipe.manifest);
+  expect(await h.host.publish({ ...recipe, manifest: asEvent({ ...recipe.manifest, recipe: { ...plain, uses: { kit: ["kit_list"] } } }) })).toEqual({ ok: true });
   const open = await h.q("select tools from core.tasks where workspace_id = $1 and created_by->>'kind' = 'schedule' and title = 'Kit digest'", [h.ws]);
   expect(open).toHaveLength(2);
   for (const t of open) expect(t.tools).toEqual(["kit.kit_list"]);
@@ -459,7 +460,7 @@ test("a calls.as agent keeps a read from a manifest whose owner publishes later"
     "    name: Consumer",
     "    connections:",
     '      "peer?": read',
-    "calls: { as: consumer-bot, peer: [peer_read] }",
+    "calls: { as: consumer-bot, tools: { peer: [peer_read] } }",
     "",
   ].join("\n"), { "agents/consumer-bot/AGENTS.md": "# Consumer\n\nReads the peer once it loads.\n" });
   write("provider", head("provider") + [
@@ -703,7 +704,7 @@ test("only a required need holds a routine or a recipe: an optional one is never
     const routine = kitModule.manifest.routines?.["kit-daily"] ?? fail("no routine");
     const needs = async (key: string) => (await x.q("select needs from core.schedules where key = $1", [key]))[0]?.needs;
     expect(await x.host.publish({ ...kitModule, manifest: { ...kitModule.manifest, routines: { "kit-daily": { ...routine, needs: ["kit", "peer?"] } } } })).toEqual({ ok: true });
-    expect(await x.host.publish({ ...recipe, manifest: { ...recipe.manifest, needs: ["kit", "peer?"] } })).toEqual({ ok: true });
+    expect(await x.host.publish({ ...recipe, manifest: { ...recipe.manifest, recipe: { ...uses(recipe.manifest), needs: ["kit", "peer?"] } } })).toEqual({ ok: true });
     expect(await needs("kit.kit-daily")).toEqual(["kit"]);
     expect(await needs("kit-recipe.kit-digest")).toEqual(["kit"]);
     // Peer drops its connection and publishes it again while the host runs: neither waits on it.

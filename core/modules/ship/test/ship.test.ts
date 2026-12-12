@@ -1312,7 +1312,7 @@ test("ship's manifest loads and calls the code host's tools as its own, and reac
   if (!r.ok) throw new Error(JSON.stringify(r));
   const m = r.manifest;
   expect(m.calls).toMatchObject({ as: "ship" });
-  expect(m.calls?.code_review).toEqual(["code_review_run", "code_review_runs"]);
+  expect(m.calls?.tools?.code_review).toEqual(["code_review_run", "code_review_runs"]);
   expect(Object.keys(m.settings ?? {}).sort()).toEqual(["ship", "ship_fleet", "ship_paused"]);
 });
 

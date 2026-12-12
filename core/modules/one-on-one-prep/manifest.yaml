@@ -6,22 +6,22 @@ title: 1:1 prep
 description: "Every Monday morning, a short prep for each 1:1 this week: what you owe them, what they owe you, and what you last talked about."
 requires:
   - chief-of-staff
-kind: recipe
-needs:
-  - google
-  - meetings?
-uses:
-  google_workspace:
-    - calendar_list_events
-    - gmail_search
-    - gmail_read_thread
-  core:
-    - notify
-    - task_get
-    - task_list
-    - task_search
-group: meetings
-sample: "**4 one-on-ones this week.** Tue Priya: you owe the budget answer; she owes the audit scope (TASK-210). Wed Sam: last time you discussed the promotion case. Thu Lee, Fri Dana: nothing open."
+recipe:
+  needs:
+    - google
+    - meetings?
+  uses:
+    google_workspace:
+      - calendar_list_events
+      - gmail_search
+      - gmail_read_thread
+    core:
+      - notify
+      - task_get
+      - task_list
+      - task_search
+  group: meetings
+  sample: "**4 one-on-ones this week.** Tue Priya: you owe the budget answer; she owes the audit scope (TASK-210). Wed Sam: last time you discussed the promotion case. Thu Lee, Fri Dana: nothing open."
 settings:
   one_on_one_prep_max:
     title: Most 1:1s per week

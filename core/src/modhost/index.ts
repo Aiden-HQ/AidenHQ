@@ -643,7 +643,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     // app's or the owner's call never does.
     if (call.by && call.by.agent !== OWNER_CALL && !call.by.app) return readAs(call.by, c, "external", call);
     const as = call.module.manifest.calls?.as;
-    if (typeof as !== "string") return { kind: "refused", code: "no_identity", why: `module ${call.module.name} declares no calls.as agent for calls outside an attempt` };
+    if (as === undefined) return { kind: "refused", code: "no_identity", why: `module ${call.module.name} declares no calls.as agent for calls outside an attempt` };
     return readAs({ module: call.module.name, agent: as }, c, "external", call);
   };
 

@@ -6,27 +6,27 @@ title: Standup draft
 description: Every weekday morning, your standup update drafted from what you did yesterday (pull requests, tickets, Slack threads), ready to paste.
 requires:
   - chief-of-staff
-kind: recipe
-needs:
-  - github
-  - jira?
-  - slack?
-uses:
-  github:
-    - github_whoami
-    - github_search_issues
-    - github_issue_read
-  jira?:
-    - searchJiraIssuesUsingJql
-    - listJiraIssueChangelogs
-  slack?:
-    - slack_search_public_and_private
-    - slack_read_thread
-    - slack_read_user_profile
-  core:
-    - notify
-group: start-your-day
-sample: "Standup draft is ready. Yesterday: merged #412 (retry on webhook timeouts), reviewed #418 and #421, moved APP-88 to Done. Today: finish #425. Blocked: none. Full text to paste is below."
+recipe:
+  needs:
+    - github
+    - jira?
+    - slack?
+  uses:
+    github:
+      - github_whoami
+      - github_search_issues
+      - github_issue_read
+    jira?:
+      - searchJiraIssuesUsingJql
+      - listJiraIssueChangelogs
+    slack?:
+      - slack_search_public_and_private
+      - slack_read_thread
+      - slack_read_user_profile
+    core:
+      - notify
+  group: start-your-day
+  sample: "Standup draft is ready. Yesterday: merged #412 (retry on webhook timeouts), reviewed #418 and #421, moved APP-88 to Done. Today: finish #425. Blocked: none. Full text to paste is below."
 settings:
   standup_draft_repos:
     title: Repositories

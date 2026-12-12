@@ -7,17 +7,17 @@ title: Pull request digest
 description: "Every weekday morning, the pull requests that need you: waiting on your review, failing checks on yours, reviews that went stale, and your own that went quiet, each with its next step."
 requires:
   - chief-of-staff
-kind: recipe
-needs:
-  - github
-uses:
-  github:
-    - github_search_issues
-    - github_issue_read
-  core:
-    - notify
-group: code
-sample: "**4 pull requests need you.** Review requested: api#412 (2 days), web#98. Yours, failing: api#405 (lint). Waiting 5 days on your review: infra#77. Quiet: web#90 (4 days), approved and green."
+recipe:
+  needs:
+    - github
+  uses:
+    github:
+      - github_search_issues
+      - github_issue_read
+    core:
+      - notify
+  group: code
+  sample: "**4 pull requests need you.** Review requested: api#412 (2 days), web#98. Yours, failing: api#405 (lint). Waiting 5 days on your review: infra#77. Quiet: web#90 (4 days), approved and green."
 settings:
   pr_digest_repos:
     title: Repositories

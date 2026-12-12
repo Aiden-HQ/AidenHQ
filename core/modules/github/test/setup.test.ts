@@ -24,7 +24,7 @@ const OLD = "c".repeat(40);
 const FILES = { ".deepsec/deepsec.config.ts": "export default {};\n", ".deepsec/package.json": "{}\n", ".deepsec/data/api/INFO.md": "# api\n" };
 
 const setuper = (listed: boolean, args: unknown) => ({
-  manifest: `calls:\n  as: setuper\n${listed ? "  github: [pr_setup]\n" : ""}agents:\n  setuper:\n    name: setuper\n    connections:\n      github: [pr_setup]\nworker: { entry: src/main.ts }\nsubscribes:\n  core:\n    handler: on_task\n    filter:\n      kind: [task.created]`,
+  manifest: `calls:\n  as: setuper\n${listed ? "  tools:\n    github: [pr_setup]\n" : ""}agents:\n  setuper:\n    name: setuper\n    connections:\n      github: [pr_setup]\nworker: { entry: src/main.ts }\nsubscribes:\n  core:\n    handler: on_task\n    filter:\n      kind: [task.created]`,
   main: `export default { ops: { subscriber: (_rest, input) => input.events.map((e) => ({ position: e.position, kind: "call", connection: "github", tool: "pr_setup", args: ${JSON.stringify(args)} })) } };`,
   agent: "setuper",
 });

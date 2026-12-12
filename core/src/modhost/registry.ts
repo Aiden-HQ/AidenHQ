@@ -383,8 +383,8 @@ export function publishOrder(mods: LoadedModule[]): LoadedModule[] {
       return [
         ...(opt ? [] : [...(man.requires ?? []), ...Object.values(man.routines ?? {}).map((r) => owner.get(`agent:${r.agent}`)), ...Object.values(man.agents ?? {}).map((a) => owner.get(`agent:${a.reports_to ?? ""}`))]),
         ...Object.values(man.agents ?? {}).flatMap((a) => pick(Object.keys(a.connections ?? {})).map(conn)),
-        ...pick(Object.keys(man.uses ?? {})).map(conn),
-        ...pick(man.needs ?? []).map((n) => conn(n) ?? bare(n)),
+        ...pick(Object.keys(man.recipe?.uses ?? {})).map(conn),
+        ...pick(man.recipe?.needs ?? []).map((n) => conn(n) ?? bare(n)),
         ...pick(Object.keys(man.contributes ?? {})).map((k) => bare(k).split(".")[0]),
       ].filter((n): n is string => typeof n === "string" && n !== m.name);
     };

@@ -747,16 +747,16 @@ test("suggestions offer only official modules that are off, run something and wh
     writeFileSync(join(official, name, "manifest.yaml"), manifest(name, extra));
   };
   const conn = (...names: string[]) => `connections:\n${names.map((n) => `  ${n}:\n    transport: { kind: http, base: 'https://x.test', auth: none }\n    tools: { read: [t] }\n`).join("")}`;
-  const routine = (status = "active") => `uses: { gmail: read }\nroutines:\n  r:\n    title: R\n    agent: a\n    description: d\n    status: ${status}\n`;
+  const recipe = (needs: string, status = "active") => `recipe:\n  needs: ${needs}\n  uses: { gmail: read }\nroutines:\n  r:\n    title: R\n    agent: a\n    description: d\n    status: ${status}\n`;
   put("mailbox", conn("gmail", "docs"));
-  put("digest", `kind: recipe\nneeds: [mailbox]\n${routine()}`);
-  put("by-connection", `kind: recipe\nneeds: [gmail]\n${routine()}`);
-  put("optional-only", `kind: recipe\nneeds: [mailbox?]\n${routine()}`);
-  put("other", `kind: recipe\nneeds: [elsewhere]\n${routine()}`);
-  put("two", `kind: recipe\nneeds: [mailbox, elsewhere]\n${routine()}`);
-  put("with-optional", `kind: recipe\nneeds: [mailbox, side?]\n${routine()}`);
+  put("digest", recipe("[mailbox]"));
+  put("by-connection", recipe("[gmail]"));
+  put("optional-only", recipe("[mailbox?]"));
+  put("other", recipe("[elsewhere]"));
+  put("two", recipe("[mailbox, elsewhere]"));
+  put("with-optional", recipe("[mailbox, side?]"));
   put("side", conn("sidec"));
-  put("paused", `kind: recipe\nneeds: [mailbox]\n${routine("paused")}`);
+  put("paused", recipe("[mailbox]", "paused"));
   const facts = catalogue(official);
   const off = new Set(facts.map((f) => f.name));
   const names = (connected: string[], o = off) => suggestions(facts, o, new Set(connected)).map((s) => s.name);
@@ -769,7 +769,7 @@ test("suggestions offer only official modules that are off, run something and wh
   expect(names(["gmail", "docs"])).toContain("with-optional");
   // One already on is never offered again, and at most three are offered.
   expect(names(["gmail", "docs"], new Set(["by-connection"]))).toEqual(["by-connection"]);
-  for (const n of ["a", "b", "c"]) put(n, `kind: recipe\nneeds: [mailbox]\n${routine()}`);
+  for (const n of ["a", "b", "c"]) put(n, recipe("[mailbox]"));
   expect(suggestions(catalogue(official), new Set(catalogue(official).map((f) => f.name)), new Set(["gmail", "docs"]))).toHaveLength(3);
 });
 
@@ -779,7 +779,7 @@ test("GET /api/library/suggestions reads the catalogue, the off official modules
   mkdirSync(join(official, "mailbox"), { recursive: true });
   mkdirSync(join(official, "digest"), { recursive: true });
   writeFileSync(join(official, "mailbox", "manifest.yaml"), manifest("mailbox", "connections:\n  gmail:\n    transport: { kind: http, base: 'https://x.test', auth: none }\n    tools: { read: [t] }\n"));
-  writeFileSync(join(official, "digest", "manifest.yaml"), manifest("digest", "kind: recipe\nneeds: [mailbox]\nuses: { gmail: read }\nroutines:\n  r:\n    title: R\n    agent: a\n    description: d\n"));
+  writeFileSync(join(official, "digest", "manifest.yaml"), manifest("digest", "recipe:\n  needs: [mailbox]\n  uses: { gmail: read }\nroutines:\n  r:\n    title: R\n    agent: a\n    description: d\n"));
   const routes = moduleRoutes({ store: w.core.store, settings: w.core.settings, modules: { registry: () => undefined, catalogue: () => catalogue(official), marketplaces: async () => [] }, fetch: w.fetch, root: w.root });
   const get = async () => {
     const r = routes.find((x) => x.method === "GET" && x.path === "/api/library/suggestions");

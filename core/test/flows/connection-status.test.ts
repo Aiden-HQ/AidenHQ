@@ -821,7 +821,7 @@ test("the list holds only connections a person can act on, each with its own nam
     return parsed.ok ? [{ name, manifest: parsed.manifest }] : [];
   });
   // The setup port as the board wires it: the manifests' own flows; a step's run is answered ok.
-  const flows = (module: string) => modules.find((m) => m.name === module)?.manifest.setup_flows?.map((f) => ({ id: f.id, label: f.label, steps: f.steps.map((x) => ({ id: x.id, kind: x.kind, ...(x.secret ? { secret: x.secret } : {}) })) }));
+  const flows = (module: string) => modules.find((m) => m.name === module)?.manifest.setup_flows?.map((f) => ({ id: f.id, label: f.label, steps: f.steps.map((x) => ({ id: x.id, kind: x.kind, ...(x.kind === "paste" && x.secret ? { secret: x.secret } : {}) })) }));
   const c = await setup(declsOf(modules, undefined), { setup: { flows: (_ws, module) => flows(module), run: async () => ({ ok: true, value: { saved: true } }) } });
   const { tiles } = await listed_(c);
   const names = tiles.map((t) => t.name);

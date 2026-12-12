@@ -30,7 +30,8 @@ connections:
 # source_register_drive_document reads each Meet document whole itself, as the agent that registers it.
 calls:
   as: meetings
-  google_workspace: [drive_read_file]
+  tools:
+    google_workspace: [drive_read_file]
 migrations: true
 worker: { entry: src/worker.ts }
 sources:

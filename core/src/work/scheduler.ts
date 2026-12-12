@@ -55,7 +55,7 @@ async function render(w: W, t: z.infer<typeof Template>, at: Date, tz: string | 
   });
 }
 
-// One run of a schedule: a task for its agent, carrying the routine's tools (a recipe's `uses`), so the run is held to them.
+// One run of a schedule: a task for its agent, carrying the routine's tools (a recipe's `recipe.uses`), so the run is held to them.
 // A routine's task points at its schedule, so the Board shows it as recurring and the stale pass leaves it alone.
 async function fileRun(w: W, s: { id: string; agent_id: AgentId; task_template: z.infer<typeof Template>; tz: string | null }, input: { key: string; body: unknown }, markers?: string[]) {
   const id = await createTask(w, {

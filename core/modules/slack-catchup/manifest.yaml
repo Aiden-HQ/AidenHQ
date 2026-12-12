@@ -6,19 +6,19 @@ title: Slack catch-up
 description: Every weekday at noon, the Slack threads and direct messages you have not answered yet, most important first.
 requires:
   - chief-of-staff
-kind: recipe
-needs:
-  - slack
-uses:
-  slack:
-    - slack_read_user_profile
-    - slack_search_public_and_private
-    - slack_read_thread
-    - slack_read_channel
-  core:
-    - notify
-group: follow-ups
-sample: "**3 Slack threads wait on you.** Priya in DM: asked about the launch date (5 h). #platform: Lee asks you to approve the migration plan (yesterday). Dana mentioned you in #ops about the invoice."
+recipe:
+  needs:
+    - slack
+  uses:
+    slack:
+      - slack_read_user_profile
+      - slack_search_public_and_private
+      - slack_read_thread
+      - slack_read_channel
+    core:
+      - notify
+  group: follow-ups
+  sample: "**3 Slack threads wait on you.** Priya in DM: asked about the launch date (5 h). #platform: Lee asks you to approve the migration plan (yesterday). Dana mentioned you in #ops about the invoice."
 settings:
   slack_catchup_skip_channels:
     title: Channels to skip

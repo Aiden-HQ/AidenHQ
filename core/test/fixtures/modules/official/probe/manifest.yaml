@@ -17,8 +17,9 @@ secrets:
 worker: { entry: src/main.ts }
 calls:
   as: probe-bot
-  probe: [run, peek, note, guarded, forward]
-  other: [look, change]
+  tools:
+    probe: [run, peek, note, guarded, forward]
+    other: [look, change]
 connections:
   probe:
     transport: { kind: worker }

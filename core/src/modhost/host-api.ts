@@ -67,13 +67,13 @@ export function ownSourceRead(registry: Registry, call: LiveCall, c: { connectio
   const owner = registry.connection(c.connection);
   return owner?.module.name === call.module.name && owner.decl.tools.read.includes(c.tool);
 }
-// The one read a source run may make outside its own connection: a read tool its `calls` list, on a connection that
+// The one read a source run may make outside its own connection: a read tool its `calls.tools` list, on a connection that
 // declares `compute` (its tools only compute on their input, here, and keep nothing: a voice note's audio becomes text),
 // on a module with no http hosts, secrets or calls. Neither module is third-party. Undefined when the target connection is not loaded (the caller hears "unavailable").
 export function localComputeRead(registry: Registry, call: LiveCall, c: { connection: string; tool: string }): boolean | undefined {
   if (call.ref || opParts(call.op)?.ns !== "source" || !call.bound || !TIER[call.module.tier].computeReads) return false;
-  const listed = call.module.manifest.calls && c.connection !== "as" && Object.hasOwn(call.module.manifest.calls, c.connection) ? call.module.manifest.calls[c.connection] : undefined;
-  if (!Array.isArray(listed) || !listed.includes(c.tool)) return false;
+  const tools = call.module.manifest.calls?.tools ?? {};
+  if (!Object.hasOwn(tools, c.connection) || !tools[c.connection]?.includes(c.tool)) return false;
   const resolved = registry.connection(c.connection);
   if (!resolved) return undefined;
   const { module: target, decl: conn } = resolved;
@@ -602,8 +602,8 @@ export function hostFns(d: HostDeps): Map<string, HostFn> {
       const refused = z.object({ kind: z.literal("refused"), code: z.enum(["not_connected", "unknown_account"]), why: z.string() }).safeParse(r);
       return refused.success ? { kind: "failed", error: refused.data.why, unauthorized: true } : r;
     }
-    const listed = call.module.manifest.calls && Object.hasOwn(call.module.manifest.calls, a.connection) && a.connection !== "as" ? call.module.manifest.calls[a.connection] : undefined;
-    if (!Array.isArray(listed) || !listed.includes(a.tool)) refuse(`${a.connection} ${a.tool} is not in module ${call.module.name}'s calls`);
+    const tools = call.module.manifest.calls?.tools ?? {};
+    if (!Object.hasOwn(tools, a.connection) || !tools[a.connection]?.includes(a.tool)) refuse(`${a.connection} ${a.tool} is not in module ${call.module.name}'s calls.tools`);
     return d.callTool(call, a);
   });
   return fns;

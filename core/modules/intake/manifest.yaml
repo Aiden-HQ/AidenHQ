@@ -22,7 +22,8 @@ connections:
 # Its subscriber clears `Aiden` from a Gmail thread whose owner task closed, so the label marks open work only.
 calls:
   as: inbox-agent
-  google_workspace: [gmail_label]
+  tools:
+    google_workspace: [gmail_label]
 migrations: true
 # Event receipts: the log keeps 14 days, so a position is never delivered again after that.
 retention:

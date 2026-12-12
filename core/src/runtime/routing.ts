@@ -32,12 +32,12 @@ export function consumerPorts(o: { host?: ModuleHost; writes: () => Writes | und
     return w.moduleWrite(ws, { connection: c.connection, tool: c.tool, args: c.args, module: c.module, agent: c.agent, authority: c.authority, key: c.key, gated: gated(c.module, c.connection, c.tool), pausedBy: pausedBy(c.module) });
   };
   // A destructive tool its owner declares gated by its own check (`tools.gated`), which the calling module lists under its
-  // own `calls`: the one kind of destructive write module code makes with no agent and no review.
+  // own `calls.tools`: the one kind of destructive write module code makes with no agent and no review.
   // The module's own kill switch: its key and declared default (a fresh install has no saved value).
   const pausedBy = (module: string): { key: string; default: boolean } | undefined => {
     const m = host?.registry.modules.get(module)?.manifest;
     const key = m?.calls?.paused_by;
-    return typeof key === "string" ? { key, default: m?.settings?.[key]?.default === true } : undefined;
+    return key !== undefined ? { key, default: m?.settings?.[key]?.default === true } : undefined;
   };
   // Only an official module's: a gated tool's own check may rest on what its caller hands it (Ship's repair plan, as legacy
   // trusted Ship's), so a module from elsewhere makes it through an agent's reviewed attempt.
@@ -46,8 +46,8 @@ export function consumerPorts(o: { host?: ModuleHost; writes: () => Writes | und
     const owner = [...host.registry.modules.values()].find((m) => m.manifest.connections?.[connection]);
     const caller = host.registry.modules.get(module);
     if (caller?.tier !== "official") return false;
-    const listed = caller.manifest.calls?.[connection];
-    return (owner?.manifest.connections?.[connection]?.tools.gated ?? []).includes(tool) && Array.isArray(listed) && listed.includes(tool);
+    const tools = caller.manifest.calls?.tools ?? {};
+    return (owner?.manifest.connections?.[connection]?.tools.gated ?? []).includes(tool) && Object.hasOwn(tools, connection) && tools[connection]?.includes(tool) === true;
   };
   const ownerOf = (connection: string) => (host ? [...host.registry.modules.values()].find((m) => m.manifest.connections?.[connection])?.name : o.sources().find((x) => x.connection === connection)?.module);
   const tap: ConsumerPorts["tap"] = async (tx, ws, connection, t) => {
@@ -79,9 +79,7 @@ export function consumerPorts(o: { host?: ModuleHost; writes: () => Writes | und
     callsOf(module) {
       const calls = host.registry.modules.get(module)?.manifest.calls;
       if (!calls) return undefined;
-      const tools: Record<string, string[]> = {};
-      for (const [k, v] of Object.entries(calls)) if (k !== "as" && Array.isArray(v)) tools[k] = v;
-      return { ...(typeof calls.as === "string" ? { as: calls.as } : {}), tools };
+      return { ...(calls.as !== undefined ? { as: calls.as } : {}), tools: calls.tools ?? {} };
     },
   };
 }

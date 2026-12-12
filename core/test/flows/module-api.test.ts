@@ -110,7 +110,7 @@ describe("the host API", () => {
     writeIn(official, "appread", appConnection("gh", false), appMain("gh"));
     writeIn(official, "apponly", appConnection("ghonly", true), appMain("ghonly"));
     // Sources: one runs the host calls it is given as its own source; the others are what it may read.
-    write("hearer", "connections:\n  hearer:\n    transport: { kind: worker }\n    tools: { read: [look] }\nsources:\n  heard: { connection: hearer }\ncalls:\n  calc: [add]\n  leaky: [peek]\n  gone: [any]\n  plain: [peek]\n", `const isMap = (v) => typeof v === "object" && v !== null;
+    write("hearer", "connections:\n  hearer:\n    transport: { kind: worker }\n    tools: { read: [look] }\nsources:\n  heard: { connection: hearer }\ncalls:\n  tools:\n    calc: [add]\n    leaky: [peek]\n    gone: [any]\n    plain: [peek]\n", `const isMap = (v) => typeof v === "object" && v !== null;
   export default { tools: { hearer: { look: () => "looked" } }, ops: { source: async (rest, input, ctx) => {
     if (rest.endsWith(".decl")) return { decl: { name: "heard", tables: [], cursor: "token", historyDays: 0, everyMs: 0 }, listen: true };
     const out = [];
