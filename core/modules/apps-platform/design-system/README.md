@@ -6,8 +6,8 @@ components wear (in the starter's `src/styles/`), the rules, and the review chec
 
 | File | What it is |
 |---|---|
-| `starter/src/styles/tokens.css` | Every colour, size, space, radius and duration: four palettes (`neutral`, `warm`, `contrast`, `data`) from Radix Colors, each in light and dark, all AA. |
-| `starter/src/styles/presets.json` | Theme presets as data (`crisp`, `polished`, `editorial`, `dense`, `ops`, `indigo`, `soft`, `slate`, `minimal`, `graphite`): palette in light and dark, accent, radius, fonts and density. Vite writes each as `src/styles/presets/<name>.css` (not committed) whenever it starts; an app imports one after `shadcn.css` and sets `<html data-palette="<name>">`. A starting point, not a rule; all AA. |
+| `starter/src/styles/tokens.css` | Every colour, size, space, radius and duration: the `neutral` palette from Radix Colors, each colour written once as `light-dark()`, all AA. Dark mode is `color-scheme` (the system's, or `<html data-theme>`). |
+| `starter/src/styles/presets.json` | Theme presets as data (`warm`, `contrast`, `data`, `crisp`, `polished`, `editorial`, `dense`, `ops`, `indigo`, `soft`, `slate`, `minimal`, `graphite`): palette in light and dark, accent, radius, fonts and density. Vite writes each as `src/styles/presets/<name>.css` (not committed) whenever it starts; an app imports one after `shadcn.css` and sets `<html data-palette="<name>">`. A starting point, not a rule; all AA. |
 | `starter/src/styles/shadcn.css` | Maps the tokens onto shadcn's variables (`--background`, `--primary`, `--muted-foreground`, `--sidebar`…) and Tailwind's colour names, plus status (`ok`, `warn`, `danger`, `info`), `link`, `page` and `chart-1…6`. Points Tailwind's `dark:` at `<html data-theme>`. |
 | `guidelines.md` | The floors every app meets (readable contrast in both themes, visible focus, details at a URL that opens them on load, empty, loading and error states) and the stack. The look is the UI/UX Designer's, per app. |
 | `review-checklist.md` | What blocks a UI pull request (obvious, major breakage only; the rest is a non-blocking note), plus the Engineer's self-review. |
@@ -29,7 +29,7 @@ dependency exactly at a version at least 7 days old, and check the browser conso
 `theme.css` imported after `shadcn.css`, in light and dark, checked for contrast. When the instance repo has
 `design/theme.css`, apps use that file. Don't edit the vendored files.
 
-**Updating:** copy the starter's `tokens.css` and `shadcn.css` again and note the version (the `design-system version:` line) in the PR.
+**Updating:** copy the starter's `tokens.css` and `shadcn.css` again and note the version (the `design-system version:` line) in the PR. From 4.0.0 `warm`, `contrast` and `data` are presets, not part of `tokens.css`: an app that sets one of them also copies `presets.json`, `scripts/presets.mjs` and the `presets` plugin of the starter's `vite.config.ts` (it writes `src/styles/presets/<name>.css` whenever Vite starts), imports that sheet after `shadcn.css`, and takes the starter's `build.cssTarget` (the colours are `light-dark()`).
 Blocks and fixed components are app-owned copies, so an app made before a block existed doesn't have it: copy any
 missing or older file from the current starter's `src/components/blocks/` and `src/components/ui/` (e.g.
 `ui/sidebar.tsx`) when you need it.
