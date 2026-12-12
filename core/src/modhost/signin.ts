@@ -374,7 +374,7 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
         throw err;
       }
       if (!cred) {
-        await d.creds.setStatus(connection, "needs_connect", undefined, { observedAt, ...only });
+        await d.creds.setStatus(connection, "needs_connect", undefined, { observedAt, reason: "unauthorized", ...only });
         return { ok: false, problem: `${connection} is not connected`, fix: "connect it in Settings → Connections" };
       }
     }

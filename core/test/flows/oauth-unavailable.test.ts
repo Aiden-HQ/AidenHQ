@@ -51,6 +51,9 @@ test.each(replies)("$reply", async ({ cfg, vendor, out, tries }) => {
   const app = JSON.stringify(cfg).includes("invalid_client");
   expect(row).toMatchObject({ app_refused: app });
   if (app) expect(row?.problem).toContain("refused the sign-in app (invalid_client)");
+  // The status event says which kind of refusal moved it, as a literal telemetry reads: a refused app, a refused renewal, or an outage.
+  const [ev] = await s.w.q("select body->>'reason' as reason from events.log where kind = 'connection.status' and body->>'connection' = 'sgn-dyn' and body->>'from' is not null order by position desc limit 1");
+  if (refused || failed) expect(ev?.reason).toBe(app ? "module_refused" : refused ? "refresh_refused" : "unavailable");
   if (failed) expect(readFileSync(tokenFile(s.w, "sgn-dyn", "default"), "utf8")).toBe(saved);
 });
 
