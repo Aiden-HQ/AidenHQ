@@ -40,6 +40,10 @@ for (const row of MATCH_ROWS) {
     if (row.matches) {
       expect(m).toMatchObject({ status: "matched", event_id: row.matches });
       if (row.strong) expect(Number(m?.score)).toBeGreaterThanOrEqual(75);
+      if (row.publish) {
+        const [pub] = await run(h, [{ tool: "meeting_publish", args: { source_id: String(registered.at(-1)), extraction: EXTRACTION } }]);
+        expect(pub).toMatchObject({ meeting_id: row.matches, state: "published" });
+      }
     } else if (row.status) {
       expect(m?.status).toBe(row.status);
       expect(m?.event_id).toBeUndefined();

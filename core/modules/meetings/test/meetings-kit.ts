@@ -151,6 +151,8 @@ export type MatchRow = {
   /** The event it matches; with `strong`, at the auto-match score. */
   matches?: string;
   strong?: boolean;
+  /** Publish the row's document once matched, proving its note goes out. */
+  publish?: boolean;
   /** Otherwise: never these events, and a verdict that waits for the owner or finds nothing. */
   never?: string[];
   /** The agent's title guess may legitimately match another event: only the `never` events are ruled out. */
@@ -196,6 +198,14 @@ export const MATCH_ROWS: MatchRow[] = [
   { name: "a first-ever late document is not claimed for one occurrence of a recurring series", file: "doc-series-late", hints: SOLO,
     events: [{ id: "evt-series1", series_id: "series-weekly", title: "Product Weekly", start: "2026-11-30T06:00:00Z", end: "2026-11-30T06:45:00Z", attached: "doc-series-late" }, { id: "evt-series2", series_id: "series-weekly", title: "Design review", start: "2026-12-07T06:00:00Z", end: "2026-12-07T06:45:00Z" }], never: ["evt-series1", "evt-series2"] },
   { name: "a late transcript claims the recurring-series occurrence its title names", file: "doc-lg", hints: SOLO, events: [lg("2025-02-10", "doc-lg")], matches: lg("2025-02-10").id, strong: true },
+  { name: "an unattached late transcript claims the recurring-series occurrence its title names", file: "doc-lg", hints: SOLO,
+    events: [lg("2025-02-10"), lg("2025-03-10")], matches: lg("2025-02-10").id, strong: true, publish: true },
+  { name: "an unattached late transcript does not claim a same-date occurrence on one shared title word", file: "doc-budget-late", hints: SOLO,
+    events: [{ id: "evt-budget", title: "Budget", start: "2025-02-10T17:00:00Z", end: "2025-02-10T18:00:00Z" }], never: ["evt-budget"] },
+  { name: "an unattached late transcript matches an occurrence with the same one-word title", file: "doc-standup-late", hints: SOLO,
+    events: [{ id: "evt-standup", title: "Standup", start: "2025-02-10T17:00:00Z", end: "2025-02-10T18:00:00Z" }], matches: "evt-standup", strong: true },
+  { name: "an unattached late transcript is not claimed by an agent title guess", file: "doc-lg", hints: { title_guesses: ["Budget planning"], people: ["Dana Example"] },
+    events: [{ id: "evt-budget-planning", title: "Budget planning", start: "2025-02-10T17:00:00Z", end: "2025-02-10T18:00:00Z" }], never: ["evt-budget-planning"] },
   { name: "later instances inheriting a transcript's attachment do not veto its occurrence", file: "doc-lg", hints: SOLO,
     events: [lg("2025-02-10", "doc-lg"), lg("2025-02-24", "doc-lg"), lg("2025-03-10", "doc-lg")], matches: lg("2025-02-10").id, strong: true },
   { name: "a transcript edited during a later occurrence still matches the occurrence its title names", file: "doc-lg-during", hints: SOLO,
