@@ -8,7 +8,8 @@ import { join } from "node:path";
 // runner fires no `exit` event). Tests make thousands (a world's run dir and vault, module copies), and left in the system's
 // temporary folder they made every Bun start below it slow: Bun lists each folder above its script and working directory, and a
 // module worker's are there (600k leftovers cost each worker 1-3 s before its first line).
-const scratch = mkdtempSync(join(tmpdir(), "ahq-t"));
+// A short name: a module worker's socket path sits below it, and a Unix socket path has about 104 bytes.
+const scratch = mkdtempSync(join(tmpdir(), "t"));
 process.env["TMPDIR"] = scratch;
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 
