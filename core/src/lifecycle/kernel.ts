@@ -260,7 +260,7 @@ export async function runKernel(env: Env): Promise<void> {
   // where an app reaches the caller route.
   // Page renders run the computer image as one-shot jobs on the same launcher.
   const dataDir = env.AIDENHQ_DATA_DIR ?? join(tmpdir(), "aidenhq-data");
-  const apps = launcherUrl && launcherKey ? { port: launcherApps({ url: launcherUrl, key: readFileSync(launcherKey, "utf8").trim() }), agentsOrgs, dataDir, toolsUrl: "http://gate:3131/apps/v1", jobs: launcherJobs(launcherClient({ url: launcherUrl, key: () => readFileSync(launcherKey, "utf8").trim() })), ...(env.AIDENHQ_COMPUTER_IMAGE ? { renderImage: env.AIDENHQ_COMPUTER_IMAGE } : {}) } : undefined;
+  const apps = launcherUrl && launcherKey ? { port: launcherApps({ url: launcherUrl, key: () => readFileSync(launcherKey, "utf8").trim() }), agentsOrgs, dataDir, toolsUrl: "http://gate:3131/apps/v1", jobs: launcherJobs(launcherClient({ url: launcherUrl, key: () => readFileSync(launcherKey, "utf8").trim() })), ...(env.AIDENHQ_COMPUTER_IMAGE ? { renderImage: env.AIDENHQ_COMPUTER_IMAGE } : {}) } : undefined;
   // The install's one GitHub App client: its installation and token caches serve the code host and the connections' `install` account alike.
   // `owner`: the owner's own GitHub sign-in (the github connection's default account), once the module host is up: the credential where the App is not installed.
   const github = githubCodeHost((name) => vault.get(name), { owner: async () => (await startedCore?.modules?.credentials.get("github"))?.value });

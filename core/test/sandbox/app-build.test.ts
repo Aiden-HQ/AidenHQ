@@ -65,7 +65,7 @@ function changeHead(): string {
 }
 
 const builds = () => launcherBuilds({ url: `http://127.0.0.1:${controlPort}`, key: () => KEY });
-const images = () => appImages({ ws: WS, git: gitCache(mkdtempSync(join(data, "kernel-")), codeHostFor({ local: localCodeHost(join(data, "local")) })), builds: builds(), pulls: joinedPulls((ref) => launcherApps({ url: `http://127.0.0.1:${controlPort}`, key: KEY }).pull(ref)), buildable: (r: string) => r.startsWith("local/") });
+const images = () => appImages({ ws: WS, git: gitCache(mkdtempSync(join(data, "kernel-")), codeHostFor({ local: localCodeHost(join(data, "local")) })), builds: builds(), pulls: joinedPulls((ref) => launcherApps({ url: `http://127.0.0.1:${controlPort}`, key: () => KEY }).pull(ref)), buildable: (r: string) => r.startsWith("local/") });
 const app: AppSource = { name: `${RUN}-demo`, repo: "local/demo", path: "app", branch: "main" };
 const built = async (a: AppSource, sha?: string): Promise<AppImage> => {
   const r = await images().image(a, sha, { waitMs: 10 * 60_000 });
@@ -120,7 +120,7 @@ test("an app builds from its repository at a commit and deploys by its image id"
   await images().keep(app.name, [second.image]);
   expect(sh("docker", ["image", "ls", "--format", "{{.ID}}", "--no-trunc", `aidenhq-app/${app.name}`]).trim().split("\n")).toEqual([second.image]);
 
-  const port = launcherApps({ url: `http://127.0.0.1:${controlPort}`, key: KEY });
+  const port = launcherApps({ url: `http://127.0.0.1:${controlPort}`, key: () => KEY });
   await port.start(app.name, 1, { image: second.image, port: 8080, health: "/", limits: { memoryMb: 256, cpus: 1, pids: 256 }, stateful: false, env: {}, secrets: {} });
   // The launcher probes health from the host, which reaches app networks only on Linux (a Docker VM's are its own).
   const s = await until("the app up", async () => {
@@ -184,7 +184,7 @@ test("a build reaches no Docker socket, launcher state or entitlement, and a fai
 
   // An image naming the launcher's own labels (it finds its boxes by them) never runs as an app; Docker Compose's are blanked
   // on the container, so it never passes for a release service.
-  const port = launcherApps({ url: `http://127.0.0.1:${controlPort}`, key: KEY });
+  const port = launcherApps({ url: `http://127.0.0.1:${controlPort}`, key: () => KEY });
   const spec = (image: string) => ({ image, port: 8080, health: "/", limits: { memoryMb: 256, cpus: 1, pids: 256 }, stateful: false, env: {}, secrets: {} });
   const labelled = (label: string, tag: string) => {
     execFileSync("docker", ["build", "-q", "-t", tag, "-"], { input: `FROM ${BASE}\nLABEL ${label}\n` });
@@ -257,7 +257,7 @@ test("an app's compose file builds its stage with its args and runs its one serv
   expect(config.Env).toContain("BUILT_VERSION=1.2");
 
   // The container runs as written: its command, user, directory, read-only root and tmpfs, with the file's environment.
-  const port = launcherApps({ url: `http://127.0.0.1:${controlPort}`, key: KEY });
+  const port = launcherApps({ url: `http://127.0.0.1:${controlPort}`, key: () => KEY });
   const run = img.run;
   if (!run?.port) throw new Error("no compose settings");
   await port.start(`${RUN}-web`, 1, { image: img.image, port: run.port, health: "/", limits: { memoryMb: 256, cpus: 1, pids: 256 }, stateful: false, secrets: {}, ...runOf(run, {}) }).catch(() => undefined);
@@ -322,7 +322,7 @@ test("a multi-service compose file runs every service: one build per folder, a p
   // web waits for the cache to be healthy by the cache's own healthcheck.
   expect([run.needs, run.services[0]?.health?.interval, run.services[0]?.health?.cmd?.startsWith("'bun' '-e'")]).toEqual([[{ service: "cache", condition: "healthy" }], "1s", true]);
 
-  const port = launcherApps({ url: `http://127.0.0.1:${controlPort}`, key: KEY });
+  const port = launcherApps({ url: `http://127.0.0.1:${controlPort}`, key: () => KEY });
   await port.start(name, 1, { image: img.image, port: 8080, health: "/", limits: { memoryMb: 256, cpus: 1, pids: 256 }, stateful: false, secrets: {}, ...runOf(run, { AIDENHQ_APP: name }) });
   const reached = (service: string, want: string) => until(`${service} to reach ${want}`, async () => ((await port.logs(name, { service })).includes(`reached ${want}`) || undefined), 60_000);
   await reached("worker", "web:8080");
