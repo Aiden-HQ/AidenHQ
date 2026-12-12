@@ -78,7 +78,7 @@ describe("upgrade", () => {
     expect(await next.rec.reconcile()).toMatchObject({ phase: "good", to: { release: R2.release }, from: { release: R1.release }, dumped: true });
     expect(cmds(next)).toEqual(["pod dump", "migrate", "provision --gate", `open --release ${R2.release}`, "provision --gate"]);
     expect(await status(next)).toBe(200);
-    const upd = await call(next, "POST", "/update", { review: { manifest_sha256: "9".repeat(64), verdict: "approved" } });
+    const upd = await call(next, "POST", "/update", { nightly: true, review: { manifest_sha256: "9".repeat(64), verdict: "approved" } });
     expect(upd.status).toBe(409);
     expect(await upd.json()).toMatchObject({ why: expect.stringContaining("updated by its platform") });
   });

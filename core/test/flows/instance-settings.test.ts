@@ -329,7 +329,7 @@ test("a manual release is never run by the loop, and Update now still says it ne
 test("the client reads the updater's refusal of an update it does not start", async () => {
   const p = pair();
   const client: FullClient = p.client;
-  const r = await client.update({ release: "core-2099.1.1", review: { manifest_sha256: SHA, verdict: "approved" } });
+  const r = await client.update({ release: "core-2099.1.1", nightly: false, review: { manifest_sha256: SHA, verdict: "approved" } });
   expect(r).toEqual({ refused: "no such release" });
 });
 
