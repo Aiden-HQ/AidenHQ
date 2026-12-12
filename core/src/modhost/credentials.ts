@@ -342,7 +342,7 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
           // it answered. Its own words are never logged; a local refusal's are AidenHQ's and safe.
           const local = next.refused === "the saved token endpoint isn't https" || next.refused === "the sign-in has no refresh token";
           const app = next.code !== undefined && APP_CODES.has(next.code) ? next.code : undefined;
-          await lapsed(connection, account, tx, local ? `its saved sign-in can't be renewed (${next.refused})` : `${vendorOf(connection)} refused to renew it`, { observedAt, reason: app ? "module_refused" : local ? "no_refresh_token" : "refresh_refused", ...(app ? { app } : {}), ...(force ? { refused: true as const } : {}) });
+          await lapsed(connection, account, tx, local ? `its saved sign-in can't be renewed (${next.refused})` : `${vendorOf(connection)} refused to renew it`, { observedAt, reason: app ? "module_refused" : next.refused === "the sign-in has no refresh token" ? "no_refresh_token" : local ? "unknown" : "refresh_refused", ...(app ? { app } : {}), ...(force ? { refused: true as const } : {}) });
           return "refused";
         }
         // The answer replaces the expiry too: one it omits is no longer the old token's.

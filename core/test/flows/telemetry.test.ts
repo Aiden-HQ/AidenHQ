@@ -290,7 +290,7 @@ test("off and on again before the first pass: nothing logged before the owner's 
 
 // Overhead on a realistic log: the cost of one exporter pass is bounded by the events it pages, never by the log's size. The log
 // holds 50,000 events after the cursor (nearly all of them kinds telemetry never reads) and 1,000 connection transitions; the
-// pass reads only those, in pages. CPU is the test process's own (the database runs in it), wall time is a looser backstop.
+// pass reads only those, in pages. CPU is the test process's own (the database is another process, so wall time is the backstop that includes it); both budgets run under AIDENHQ_BENCH=1.
 test("one exporter pass over a 50,000-event log stays within its CPU budget and a bounded number of requests", async () => {
   const w = await fresh();
   await moduleRow(w, "bench", "official");
@@ -316,6 +316,7 @@ test("one exporter pass over a 50,000-event log stays within its CPU budget and 
   expect(kinds(x.r.events(), "connection.transition")).toHaveLength(1000);
   // 1,000 events at 500 a request.
   expect(x.r.bodies.length - 1).toBeLessThanOrEqual(3);
-  expect(ms.cpu).toBeLessThan(200);
-  expect(ms.wall).toBeLessThan(2000);
+  // Timing budgets are the bench's (`AIDENHQ_BENCH=1`): a loaded runner never fails the regular suite on a clock.
+  if (process.env.AIDENHQ_BENCH === "1") expect(ms.cpu).toBeLessThan(200);
+  if (process.env.AIDENHQ_BENCH === "1") expect(ms.wall).toBeLessThan(2000);
 });
