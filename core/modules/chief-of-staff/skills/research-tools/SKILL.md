@@ -1,6 +1,6 @@
 ---
 name: research-tools
-description: "Explains the Researcher's tools: reads (Glean, Jira, Google, meeting notes) and writes (Slack drafts, Primer publish, GitHub comment, issue, review and re-run, Jira issue create). Use before any Researcher write tool, or when unsure which read tool fits."
+description: "Explains the Researcher's tools: reads (Glean, Jira, Google, meeting notes) and writes (Slack posts and drafts, Primer publish, GitHub comment, issue, review and re-run, Jira issue create). Use before any Researcher write tool, or when unsure which read tool fits."
 ---
 
 # Your tools
@@ -15,7 +15,9 @@ A tool that says a connection isn't connected has already told the owner; follow
 - **Google:** `docs_read` (multi-tab: call again with `tab_id`), `sheets_read` (tabs, then a tab-qualified range), `drive_*`, `calendar_list_events`, `calendar_search_events`, `calendar_get_event`, `gmail_search` and `gmail_read_thread`. Calendar changes and email: skills `calendar-changes` and `gmail-writes`.
 - **Meeting notes:** `meeting_note_correct` fixes short text in meeting notes (the event ID is in the task's Source).
 
-## Slack drafts
+## Slack posts and drafts
+
+`slack_live.post` posts as you, signed, where the user asked for a post: the app posts where it can, else the user's own account. Words the user will send as their own are a draft.
 
 `slack_send_message_draft` (`channel_id` or the person's user ID for a DM, `message` in markdown, `thread_ts` for a thread) saves a draft the owner sends from Slack. Read the thread first and write in their voice, ready to send, with no Sources list, notes to the owner or private content from other places unless asked. On `attached_draft_exists`, don't retry: tell the owner and put the text in the task comment.
 

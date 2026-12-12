@@ -14,11 +14,15 @@ export type WriteRecord = {
 };
 // `account`: the account the kernel binds a call it composes to (a summoned reply goes as the account the summons came in on); a
 // model's call never names one here.
-export type ToolCall = { connection: string; tool: string; args: unknown; account?: string };
+// `via`: the routed tool (`<connection>.<tool>`) this call is a leg of (`sends.route`): its grant and scope authorize the leg. Set
+// only by the attempt's router, never from a model's or a box's call.
+export type ToolCall = { connection: string; tool: string; args: unknown; account?: string; via?: string };
 // `unauthorized`: a read that failed because the connection holds no usable credential for the account (or the vendor answered 401):
 // the owner must connect again, so a source reading it is waiting on authorization, not failing.
 // `retryAt`: the module threw `RetryAt`: the read cannot succeed before then (epoch ms; a spent vendor budget with a known reset).
-export type ToolResult = { kind: "ok"; result: unknown } | { kind: "refused"; code: string; why: string } | { kind: "failed"; error: string; unauthorized?: true; retryAt?: number } | { kind: "unknown" };
+// `unreached`: a failed write the vendor proved could not reach its destination as this connection's identity (or one with no
+// credential at all): nothing was sent, and a routed send may try its next leg.
+export type ToolResult = { kind: "ok"; result: unknown } | { kind: "refused"; code: string; why: string } | { kind: "failed"; error: string; unauthorized?: true; retryAt?: number; unreached?: true } | { kind: "unknown" };
 // `detachDecision` (owner chat, boxes): a send the gate escalates is held by a self-task and the call returns at once, so the
 // calling task never waits on the owner.
 // `resume`: the self-task holding a detached decision sends that write after the owner approved it.
@@ -55,7 +59,7 @@ export type SendGate = (tx: Tx, ws: WorkspaceId, write: WriteRecord) => Promise<
 // `unknown` means the vendor may or may not have acted: it is recorded and never retried.
 export type Executor = {
   execute(w: { ws: WorkspaceId; writeId: WriteId; connection: string; tool: string; account?: string; args: unknown; rendered?: unknown; effectKey: string }): Promise<
-    { outcome: "delivered"; result: unknown } | { outcome: "failed"; error: string } | { outcome: "unknown"; why: string; sent?: number[] }
+    { outcome: "delivered"; result: unknown } | { outcome: "failed"; error: string; unreached?: true } | { outcome: "unknown"; why: string; sent?: number[] }
   >;
   // A proved delivery may carry the vendor's recorded result (a module write's receipt), so a write recovered after a
   // restart answers with it. The workspace goes with it, so an executor serving several workspaces proves only its own.

@@ -707,6 +707,22 @@ async function restoreUnseen(tx: Tx, ws: WorkspaceId, agent: AgentId, connection
   );
 }
 
+/**
+ * A tool a connection stops serving takes its grants with it, an owner's saved ones included: no agent keeps access on terms
+ * nobody chose, and a tool that comes back starts ungranted. The grant subjects are locked in sorted order (as a settings save
+ * takes them) and their revisions bumped, so a save racing this one is refused as changed.
+ */
+export async function retractGrants(tx: Tx, ws: WorkspaceId, connection: string, tools: string[]): Promise<void> {
+  if (!tools.length) return;
+  const holders = await tx.query("select distinct agent_id from core.grants where workspace_id = $1 and connection = $2 and tool = any($3::text[])", [ws, connection, tools]);
+  const keys = holders.rows.map((x) => `grant:${z.string().parse(x.agent_id)}:${connection}`).sort();
+  if (!keys.length) return;
+  await tx.query("insert into core.subject_revs (workspace_id, subject_key) select $1, k from unnest($2::text[]) k on conflict do nothing", [ws, keys]);
+  await tx.query("select 1 from core.subject_revs where workspace_id = $1 and subject_key = any($2::text[]) order by subject_key for update", [ws, keys]);
+  await tx.query("delete from core.grants where workspace_id = $1 and connection = $2 and tool = any($3::text[])", [ws, connection, tools]);
+  await tx.query("update core.subject_revs set rev = rev + 1 where workspace_id = $1 and subject_key = any($2::text[])", [ws, keys]);
+}
+
 export async function seedGrants(l: Load, seed: Seed, publishing?: LoadedModule) {
   const { tx, ws, admitted, all: loaded } = l;
   const rows = (await tx.query("select id, key, name, module, model, effort, enabled, settler, max_parallel, template from core.agents where workspace_id = $1 and module is not null order by key", [ws])).rows.map((r) => AgentRow.parse(r));

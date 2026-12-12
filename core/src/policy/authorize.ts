@@ -8,9 +8,11 @@ import { spent, type Limits } from "./spend.ts";
 
 type Refused = Extract<Verdict, { kind: "refused" }>;
 // `rule` is the destructive tool's declared review ('ai', 'owner' or 'none'), part of the rules a write is claimed under.
-export type Authorized = Exclude<Verdict, { kind: "refused" }> & { access: Access; signs: string | null; rule: string; authority: Authority };
+// `via`: the routed tool whose grant authorized this leg (`ToolCall.via`).
+export type Authorized = Exclude<Verdict, { kind: "refused" }> & { access: Access; signs: string | null; rule: string; authority: Authority; via?: string };
 
-const Tool = z.object({ access: z.enum(["read", "write", "destructive"]), signs: z.string().nullable(), needs_owner: z.boolean(), review: z.string(), sends: z.object({ refuse: z.string().optional() }).nullable(), drift: z.string().nullable() });
+const Route = z.object({ first: z.string(), then: z.string() });
+const Tool = z.object({ access: z.enum(["read", "write", "destructive"]), signs: z.string().nullable(), needs_owner: z.boolean(), review: z.string(), sends: z.object({ refuse: z.string().optional(), route: Route.optional() }).nullable(), drift: z.string().nullable() });
 // The tool as `check` sees it; a tool with no row is unknown, so the strictest.
 const toolInput = (tool: z.infer<typeof Tool> | undefined) => ({
   access: tool?.access ?? "destructive",
@@ -39,7 +41,7 @@ async function toolFacts(tx: Tx, ws: WorkspaceId, agent: AgentId, call: { connec
 // `bound`: a grant the kernel derives from the task itself, for a signed tool only (a summoned task's reply into its own
 // conversation, which every summonable agent makes with no grant of its own). It sees the call's args, so it covers only
 // that conversation and message.
-type BoundCall = { connection: string; tool: string; args?: unknown };
+type BoundCall = { connection: string; tool: string; args?: unknown; via?: string };
 export type Bound = (tx: Tx, ref: AttemptRef, call: BoundCall) => Promise<boolean>;
 export async function authorize(tx: Tx, ref: AttemptRef, call: BoundCall, limits: Limits, bound?: Bound): Promise<Authorized | Refused> {
   const r = await held(tx, ref);
@@ -47,9 +49,13 @@ export async function authorize(tx: Tx, ref: AttemptRef, call: BoundCall, limits
   const facts = await toolFacts(tx, ref.ws, r.agent_id, call);
   if ("kind" in facts) return facts;
   const { tool } = facts;
+  // A leg of a routed send is granted by the routed tool alone (its grant, its scope, its connection's switch): the agent holds
+  // no grant of the leg, and a call that names a tool its route does not name is refused.
+  const routed = call.via === undefined ? undefined : await routeFacts(tx, ref.ws, r.agent_id, call.via, call);
+  if (routed && "kind" in routed) return routed;
   // A recipe's work is held to its scope: a tool it does not name counts as ungranted, whatever the agent holds.
   const scope = await scopeOf(tx, ref.ws, r.work_item);
-  const inScope = scope === null || scope.includes(`${call.connection}.${call.tool}`);
+  const inScope = scope === null || scope.includes(call.via ?? `${call.connection}.${call.tool}`);
   // A reply can only lower an attempt's authority, so the lower of the stored and the carried value is the one that holds.
   const authority = lowest([ref.authority, r.authority]);
   const v = check({
@@ -58,14 +64,25 @@ export async function authorize(tx: Tx, ref: AttemptRef, call: BoundCall, limits
     agent: r.agent_id,
     enabled: r.enabled,
     // A tool with no row is unknown to the install, so nobody holds a grant for it.
-    granted: (facts.grant || (Boolean(tool?.signs) && bound !== undefined && (await bound(tx, ref, call)))) && tool !== undefined && inScope,
+    granted: (routed ? routed.grant : facts.grant || (Boolean(tool?.signs) && bound !== undefined && (await bound(tx, ref, call)))) && tool !== undefined && inScope,
     tool: toolInput(tool),
     authority,
     spend: await spent(tx, limits),
   });
   if (v.kind === "refused") return v;
   if (tool?.drift) return disabledTool(tool.drift);
-  return { ...v, access: tool?.access ?? "destructive", signs: tool?.signs ?? null, rule: tool?.review ?? "owner", authority };
+  return { ...v, access: tool?.access ?? "destructive", signs: tool?.signs ?? null, rule: tool?.review ?? "owner", authority, ...(call.via !== undefined ? { via: call.via } : {}) };
+}
+
+/** The routed tool `via` (`<connection>.<tool>`) as it authorizes one of its legs: its connection's switch, the agent's grant of it, and a route naming this leg. */
+async function routeFacts(tx: Tx, ws: WorkspaceId, agent: AgentId, via: string, leg: { connection: string; tool: string }): Promise<Refused | { grant: boolean }> {
+  const dot = via.indexOf(".");
+  const facts = await toolFacts(tx, ws, agent, { connection: via.slice(0, dot), tool: via.slice(dot + 1) });
+  if ("kind" in facts) return facts;
+  const route = facts.tool?.sends?.route;
+  if (dot <= 0 || !route || (route.first !== `${leg.connection}.${leg.tool}` && route.then !== `${leg.connection}.${leg.tool}`)) return { kind: "refused", code: "not_granted", why: `${leg.connection}.${leg.tool} is not a leg of ${via}` };
+  if (facts.tool?.drift) return disabledTool(facts.tool.drift);
+  return { grant: facts.grant };
 }
 
 // A module's own call outside any attempt (E8): its declared `calls.as` agent's grant, the tool's rules, the authority

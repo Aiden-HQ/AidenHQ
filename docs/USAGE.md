@@ -87,12 +87,16 @@ OAuth sign-in is the supported path. When the sign-in expires, the banner return
 
 ## Let an agent post to Slack
 
-Agents post from the instance's Slack bot (never your account), each message headed "*<Agent>* (AI agent)", with no
-@channel or @here. The channels you list are the ones a post needs no further note for: a post anywhere else, a DM
-included, is raised on its card for the AI reviewer. Two steps, both reviewed like any change:
+Every agent posts with one tool, `slack_live.post`, which it holds by default (a third-party module's agent only once you
+grant it). The instance's Slack bot posts where Slack lets it, under the agent's name; where Slack turns the bot away (a
+private channel or group DM it isn't in, a DM it can't open, or no bot connected), your own account posts the same words.
+Every post is signed as the agent in code and read by the AI reviewer, and none pages @channel or @here. A post refused by
+the reviewer, held for you, or with an unknown delivery is never sent again from your account.
 
-1. Add the channel ids to the Slack module's `slack_post_channels` setting (for example `C0123ABCD`).
-2. Grant the agent the tool: `slack_bot: [slack_post]`.
+- Posting as you needs **Post and reply as you** ticked under **Change access** on the Slack connection; without it the
+  bot's posts still go and a post only your account could make is refused with that hint.
+- The channels in the Slack module's `slack_post_channels` setting need no further note: a post anywhere else is raised on
+  its card for the AI reviewer.
 
 Replies in the thread are read with the Slack read tools, using the post's `ts`. A DM reply is not among those reads.
 

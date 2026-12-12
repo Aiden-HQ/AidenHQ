@@ -17,9 +17,8 @@ prompts:
     when:
       tools_any:
         - core.notify
-        - slack.slack_send_message
+        - slack_live.post
         - slack.slack_send_message_draft
-        - slack.slack_schedule_message
         - telegram_account.telegram_send
         - telegram_account.telegram_reply
         - telegram_account.telegram_save_draft
@@ -33,9 +32,8 @@ prompts:
       tools_any:
         - core.task_comment
         - core.notify
-        - slack.slack_send_message
+        - slack_live.post
         - slack.slack_send_message_draft
-        - slack.slack_schedule_message
         - telegram_account.telegram_send
         - telegram_account.telegram_reply
         - telegram_account.telegram_save_draft

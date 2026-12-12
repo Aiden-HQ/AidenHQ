@@ -91,7 +91,8 @@ function encodeBody(req: PlanRequest, headers: Record<string, string>, fill: (v:
   return Buffer.from(JSON.stringify(f.value));
 }
 
-const failed = (error: string): Outcome => ({ outcome: "failed", error });
+// `unreached`: the refusal proves this connection's identity could not reach the destination (a `reach` no_effect, or no credential).
+const failed = (error: string, unreached?: boolean): Outcome => ({ outcome: "failed", error, ...(unreached ? { unreached: true as const } : {}) });
 
 /** A 4xx answer to a write's first request is a definite refusal: the vendor read the request and declined it. Not 408 (the
  *  request may still be in flight), 409 (a conflict with work that may be landing) or 429 (retry later). */
@@ -129,8 +130,11 @@ function unsound(r: Row): string | undefined {
 }
 
 // A vendor rejection the connection documents as changing nothing.
-const noEffect = (c: Connection, o: { status?: number; error?: string }) =>
-  (c.no_effect ?? []).some((n) => (n.status === undefined || (o.status !== undefined && n.status.includes(o.status))) && (n.error === undefined || (o.error !== undefined && new RegExp(n.error).test(o.error))));
+const matched = (c: Connection, o: { status?: number; error?: string }) =>
+  (c.no_effect ?? []).filter((n) => (n.status === undefined || (o.status !== undefined && n.status.includes(o.status))) && (n.error === undefined || (o.error !== undefined && new RegExp(n.error).test(o.error))));
+const noEffect = (c: Connection, o: { status?: number; error?: string }) => matched(c, o).length > 0;
+// The documented refusal also proves the identity could not reach the destination.
+const reach = (c: Connection, o: { status?: number; error?: string }) => matched(c, o).some((n) => n.reach === true);
 
 /** One rule for an MCP write: only a documented no-effect rejection is `failed`; any other error after sending is
  *  `unknown`, because a vendor may act before it reports an error. */
@@ -373,18 +377,20 @@ export function createExecutor(d: Deps): Executor {
       // An optional scope group this send needs: the grant is checked here, before the first request, because a module
       // cannot tell whether `drive.file` covers a Doc (the write's own 403 is the first reliable signal).
       const need = c.sends?.[r.tool]?.requires_scope;
-      if (need && auth.kind === "oauth") {
-        const group = auth.scopes.optional?.[need.group];
+      // A connection borrowing a sibling's sign-in is held to the scopes that sign-in granted.
+      const signin = auth.kind === "credential" ? { name: auth.credential, auth: d.registry.connection(auth.credential)?.auth } : { name: r.connection, auth };
+      if (need && signin.auth?.kind === "oauth") {
+        const group = signin.auth.scopes.optional?.[need.group];
         const accounts = group ? await d.creds.accounts(r.connection) : [];
         const account = r.account && r.account !== "default" ? r.account : accounts.find((a) => a.isDefault)?.account;
         const saved = account !== undefined && accounts.some((a) => a.account === account);
         // A saved account whose scopes were never recorded cannot prove the group, so it reads as lacking it.
         const scopes = saved ? await d.creds.grantedScopes(r.connection, account) : undefined;
         if (group && saved && !group.every((scope) => (scopes ?? []).includes(scope))) {
-          const label = auth.scopes.labels?.[need.group];
+          const label = signin.auth.scopes.labels?.[need.group];
           const has = label ? `${label}; ${group.join(", ")}` : group.join(", ");
-          const link = d.board ? `${d.board}/#/connections?connect=${encodeURIComponent(r.connection)}` : undefined;
-          return failed(`${r.connection}'s grant for account ${account} does not include the optional ${need.group} scope group (${has}), so nothing was sent: ${need.detail}. ${link ? `Connect ${r.connection}: ${link}` : `Connect ${r.connection} in Settings → Connections`}`);
+          const link = d.board ? `${d.board}/#/connections?connect=${encodeURIComponent(signin.name)}` : undefined;
+          return failed(`${signin.name}'s grant for account ${account} does not include the optional ${need.group} scope group (${has}), so nothing was sent: ${need.detail}. ${link ? `Connect ${signin.name}: ${link}` : `Connect ${signin.name} in Settings → Connections`}`);
         }
       }
       // An outage reads as the vendor's sentence; only a missing sign-in sends the owner to reconnect.
@@ -395,11 +401,12 @@ export function createExecutor(d: Deps): Executor {
         } catch (err) {
           if (err instanceof SignInUnavailable) return failed(err.message);
         }
-        if (!token) return failed(missing);
+        if (!token) return failed(missing, true);
       } else {
         const cred = await credentialFor(d.credentials, { connection: r.connection, account: r.account ?? "default" });
         if ("outage" in cred) return failed(cred.outage);
-        if ("missing" in cred) return failed(missing);
+        // Only a credential the store confirms absent proves the identity can't reach anyone; a store that failed proves nothing.
+        if ("missing" in cred) return failed(missing, cred.error === undefined);
         headers = cred.headers;
       }
     }
@@ -488,13 +495,14 @@ export function createExecutor(d: Deps): Executor {
           d.mints?.[app.identity]?.refused?.(app.target, app.permissions, app.operation);
           return failed(`the vendor refused the write: ${res.status} ${shown} (${lacks(app)})`);
         }
-        if (i === 0 && (definiteRefusal(res.status) || noEffect(c, { status: res.status, error: text }))) return failed(`the vendor refused the write: ${res.status} ${shown}`);
+        if (i === 0 && (definiteRefusal(res.status) || noEffect(c, { status: res.status, error: text }))) return failed(`the vendor refused the write: ${res.status} ${shown}`, reach(c, { status: res.status, error: text }));
         return { outcome: "unknown", why: `the vendor answered ${res.status} to request ${i}: ${shown}`, sent };
       }
       // A refusal some vendors send with a success status: only a `no_effect` that names that status and its body's pattern.
-      if ((c.no_effect ?? []).some((n) => n.status?.includes(res.status) && n.error !== undefined && new RegExp(n.error).test(text))) {
+      const refusals = (c.no_effect ?? []).filter((n) => n.status?.includes(res.status) && n.error !== undefined && new RegExp(n.error).test(text));
+      if (refusals.length) {
         const shown = redact(text).slice(0, 300);
-        return i === 0 ? failed(`the vendor refused the write: ${shown}`) : { outcome: "unknown", why: `the vendor refused request ${i} after earlier ones took effect: ${shown}`, sent };
+        return i === 0 ? failed(`the vendor refused the write: ${shown}`, refusals.some((n) => n.reach === true)) : { outcome: "unknown", why: `the vendor refused request ${i} after earlier ones took effect: ${shown}`, sent };
       }
       // A success status is proof only when the body says so, for a vendor that declares how it does.
       if (c.delivered && !new RegExp(c.delivered).test(text)) return { outcome: "unknown", why: `the vendor's answer to request ${i} does not say it acted: ${redact(text).slice(0, 300)}`, sent };

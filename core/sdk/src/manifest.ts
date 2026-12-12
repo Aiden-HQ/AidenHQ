@@ -248,8 +248,14 @@ const Send = z
     // An optional scope group the account must have granted at Connect for this write to be sent: the executor refuses
     // before the first request when its grant lacks any scope in the group. `detail` says what works without it.
     requires_scope: z.strictObject({ group: text, detail: text }).optional(),
+    // One logical send made through two writes of other connections of this module (`<connection>.<tool>`): `first` is tried,
+    // and `then` sends the same arguments only when the vendor proved `first` could not reach the destination (a `reach`
+    // refusal of its `no_effect`, or no credential at all). The logical tool has no plan of its own: each leg is reviewed,
+    // signed and recorded as its own write.
+    route: z.strictObject({ first: text, then: text }).optional(),
   })
   .superRefine((s, ctx) => {
+    if (s.route && s.signs === undefined) ctx.addIssue({ code: "custom", path: ["route"], message: "a routed send signs its text: declare signs, which both legs sign too" });
     const set = (["signs", "none", "refuse"] as const).filter((k) => s[k] !== undefined);
     if (set.length !== 1) ctx.addIssue({ code: "custom", message: "declare exactly one of { signs: <field> }, { none: <why> } or { refuse: <why> }" });
     // A saved field is a new credential: the outcome keeps named fields only, never one holding a saved value.
@@ -355,7 +361,9 @@ const Connection = z
     no_effect: z
       .array(
         z
-          .strictObject({ status: z.array(z.number().int().min(200).max(599)).optional(), error: Regex.optional(), doc: text })
+          // `reach`: the refusal proves this connection's identity cannot reach the destination at all (not in the channel, no
+          // such conversation for it), so a routed send may try its next leg (`sends.<tool>.route`).
+          .strictObject({ status: z.array(z.number().int().min(200).max(599)).optional(), error: Regex.optional(), doc: text, reach: z.literal(true).optional() })
           .refine((n) => n.status !== undefined || n.error !== undefined, "give a status list, an error pattern or both")
           // A vendor that answers a refusal with a success status (Slack's `{"ok":false}`) is matched by its body alone.
           .refine((n) => !n.status?.some((s) => s < 400) || n.error !== undefined, "a success status needs an error pattern for the refusal's body"),
@@ -367,9 +375,10 @@ const Connection = z
     if (c.app?.only && !(c.transport.kind === "http" && c.transport.auth.kind === "none")) ctx.addIssue({ code: "custom", path: ["app", "only"], message: "an App-only connection has no credential of its own: declare auth: { kind: none }" });
     for (const [t, send] of Object.entries(c.sends)) {
       if (send.recheck && c.transport.kind !== "http") ctx.addIssue({ code: "custom", path: ["sends", t, "recheck"], message: "recheck runs before an http plan is sent: only an http connection's tool can declare it" });
-      if (send.requires_scope) {
+      // A connection borrowing a sibling's sign-in (`auth: credential`) is checked against the lender with the module's connections.
+      if (send.requires_scope && !(c.transport.kind === "http" && c.transport.auth.kind === "credential")) {
         const oauth = c.transport.kind === "http" ? oauthOf(c.transport) : undefined;
-        if (!oauth) ctx.addIssue({ code: "custom", path: ["sends", t, "requires_scope"], message: "requires_scope is checked against an http connection's sign-in: only an http oauth connection can declare it" });
+        if (!oauth) ctx.addIssue({ code: "custom", path: ["sends", t, "requires_scope"], message: "requires_scope is checked against an http connection's sign-in: only an http oauth connection (or one borrowing an oauth sign-in) can declare it" });
         else if (!Object.hasOwn(oauth.scopes.optional ?? {}, send.requires_scope.group)) ctx.addIssue({ code: "custom", path: ["sends", t, "requires_scope", "group"], message: `requires_scope names ${send.requires_scope.group}, which is not one of the connection's optional scope groups` });
       }
     }
@@ -1094,6 +1103,25 @@ export const Manifest = z.strictObject({
     if (install && !m.settings?.[install.when]) fail(["connections", cn, "transport", "auth", "install", "when"], `${install.when} is not one of this module's settings`);
     const saves = [...Object.values(install?.save ?? {}), ...Object.values(c.sends ?? {}).flatMap((x) => Object.values(x.save ?? {}))];
     for (const k of saves) if (!own.has(k)) fail(["connections", cn], `${k} is saved but is not one of this module's secrets`);
+  }
+  for (const [cn, c] of Object.entries(m.connections ?? {})) {
+    const lender = c.transport.kind === "http" && c.transport.auth.kind === "credential" ? m.connections?.[c.transport.auth.credential] : undefined;
+    for (const [t, send] of Object.entries(c.sends)) {
+      if (send.requires_scope && lender) {
+        const oauth = oauthOf(lender.transport);
+        if (!oauth) fail(["connections", cn, "sends", t, "requires_scope"], "requires_scope is checked against the sign-in this connection borrows, and that one is not an oauth sign-in");
+        else if (!Object.hasOwn(oauth.scopes.optional ?? {}, send.requires_scope.group)) fail(["connections", cn, "sends", t, "requires_scope", "group"], `requires_scope names ${send.requires_scope.group}, which is not one of the borrowed sign-in's optional scope groups`);
+      }
+      if (!send.route) continue;
+      if (!c.tools.destructive.includes(t)) fail(["connections", cn, "sends", t, "route"], `a routed send is destructive: list ${t} under tools.destructive`);
+      for (const leg of ["first", "then"] as const) {
+        const ref = toolRef(m, send.route[leg]);
+        const legSend = ref?.connection?.sends[ref.tool];
+        if (!ref || send.route[leg].startsWith(`${cn}.`)) fail(["connections", cn, "sends", t, "route", leg], `${send.route[leg]} must name a tool of another connection of this module: <connection>.<tool>`);
+        else if (!ref.connection?.tools.destructive.includes(ref.tool)) fail(["connections", cn, "sends", t, "route", leg], `${send.route[leg]} is not a destructive tool of a connection of this module`);
+        else if (legSend?.signs !== send.signs) fail(["connections", cn, "sends", t, "route", leg], `${send.route[leg]} must sign ${send.signs ?? "the same field"}, as the routed send does`);
+      }
+    }
   }
   for (const [name, c] of Object.entries(m.connections ?? {}))
     for (const k of ["pair_link", "pair_stalled"] as const) {

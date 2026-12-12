@@ -100,9 +100,8 @@ connections:
         - slack_list_user_channels
       write:
         - slack_send_message_draft
+      # Agents post through `slack_live.post` (the app first, this account only where the app can't reach); drafts stay here.
       destructive:
-        - slack_send_message
-        - slack_schedule_message
         - slack_add_reaction
         - slack_create_conversation
         - slack_create_list
@@ -134,10 +133,6 @@ connections:
     sends:
       slack_send_message_draft:
         none: a draft stays in the owner's own Drafts until the owner sends it; it reaches no one
-      slack_send_message:
-        signs: message
-      slack_schedule_message:
-        signs: message
       slack_add_reaction:
         none: an emoji reaction carries no message text
       slack_create_conversation:
@@ -175,9 +170,19 @@ connections:
         - pair_link
         - pair_stalled
       write: []
-      destructive: []
+      # The agents' one post tool: the instance's bot posts where Slack lets it; where Slack proves the bot can't reach the
+      # conversation (not in it, no such conversation for it, a DM it can't open) or the bot isn't connected, the owner's own
+      # account posts the same signed words. Each leg is its own reviewed write.
+      destructive:
+        - post
       app:
         - slack_owner
+    sends:
+      post:
+        signs: text
+        route:
+          first: slack_bot.slack_post
+          then: slack_user.post
   # The owner's own sign-in reacting on a message (the summons' 👀 on the owner's own chats: `cc <agent>` in a channel or a DM the
   # bot is not in). It borrows the sign-in of `slack`; the optional write scope `reactions:write` is what lets it act.
   slack_user:
@@ -201,6 +206,8 @@ connections:
         # The owner's own summons answered where they wrote, from their account where the bot cannot post (`sources.slack.summon.reply`,
         # after `reply_first`): an agent's words as the owner, so the AI reviewer reads each and the signature is added in code. Needs the optional user scope `chat:write`.
         - summon_reply
+        # An agent's post from the owner's account, only as `slack_live.post`'s second leg (the bot could not reach the conversation).
+        - post
     sends:
       add_reaction:
         none: an emoji reaction carries no message text
@@ -221,6 +228,32 @@ connections:
             /unfurl_links: false
           routes:
             - POST /api/chat\.postMessage
+          only:
+            body: [channel, text, unfurl_links, thread_ts]
+      post:
+        signs: text
+        listed:
+          arg: channel
+          setting: slack_post_channels
+        requires_scope:
+          group: post
+          detail: "the owner's account posts only where the instance's bot can't, once they tick \"Post and reply as you\" under Change access on the Slack connection"
+        verify:
+          format: json
+          recipient:
+            arg: channel
+            at: /channel
+          content:
+            arg: text
+            at: /text
+          fixed:
+            /unfurl_links: false
+          routes:
+            - POST /api/chat\.postMessage
+          via:
+            route: POST /api/conversations\.open
+            at: /users
+            answer: /channel/id
           only:
             body: [channel, text, unfurl_links, thread_ts]
   # The agents' own Slack apps (setting `slack_agent_apps`, tokens in the secret of the same name): each app's bot reacts and posts as
@@ -333,9 +366,15 @@ connections:
     # Slack answers every call with 200: `"ok": true` is the only proof it acted, and only the documented refusals
     # below changed nothing (an `internal_error` may have posted). A reaction that is already there is the reaction done.
     delivered: '"ok"\s*:\s*true|"error"\s*:\s*"already_reacted"'
+    # The first group proves the bot can't reach the conversation at all: a routed post (`slack_live.post`) and a summoned reply then
+    # go from the owner's account.
     no_effect:
       - status: [200]
-        error: '^(?=[\s\S]*"ok"\s*:\s*false)[\s\S]*"error"\s*:\s*"(channel_not_found|not_in_channel|is_archived|msg_too_long|no_text|invalid_blocks|restricted_action|invalid_auth|not_authed|account_inactive|token_revoked|token_expired|missing_scope|user_not_found|cannot_dm_bot)"'
+        error: '^(?=[\s\S]*"ok"\s*:\s*false)[\s\S]*"error"\s*:\s*"(channel_not_found|not_in_channel|cannot_dm_bot|not_allowed_token_type)"'
+        doc: https://docs.slack.dev/reference/methods/chat.postMessage/#errors
+        reach: true
+      - status: [200]
+        error: '^(?=[\s\S]*"ok"\s*:\s*false)[\s\S]*"error"\s*:\s*"(is_archived|msg_too_long|no_text|invalid_blocks|restricted_action|invalid_auth|not_authed|account_inactive|token_revoked|token_expired|missing_scope|user_not_found)"'
         doc: https://docs.slack.dev/reference/methods/chat.postMessage/#errors
     tools:
       read: []
@@ -343,7 +382,7 @@ connections:
         - send_notice
         # The summons' 👀 (`sources.slack.summon.react`): a reversible acknowledgement, sent by the kernel as a receipt.
         - add_reaction
-      # Every agent post is read by the AI reviewer before it goes, as today.
+      # Every agent post is read by the AI reviewer before it goes: `slack_live.post`'s first leg.
       destructive:
         - slack_post
         # The kernel's summoned reply: in a conversation that came in through the bot (`sources.slack.summon.reply_by_entry`) and,
@@ -782,6 +821,10 @@ default_grants:
   - id: own-app-post
     tools: [slack_app.post]
     listed: { setting: slack_agent_apps, field: agent }
+  # Every agent posts through the app, else as the owner where the app can't reach (a third-party module's agent stays under its
+  # ceiling: another module's write).
+  - id: agent-post
+    tools: [slack_live.post]
 contributes:
   # How Open Loops reads a conversation and files a chase draft for it (the owner sends it): `conv` is the conversation key after the prefix.
   open-loops.chase?:

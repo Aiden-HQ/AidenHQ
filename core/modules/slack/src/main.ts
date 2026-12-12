@@ -13,7 +13,8 @@ import { answerReactionSearch } from "./reactions.ts";
 
 // The Slack bot's code on the new core: `slack_post` and `send_notice` are plans the kernel checks and sends over the
 // `slack_bot` connection (the pasted xoxb token), the owner's app is created by an owner write on `slack_config` (the
-// pasted App Configuration Token). The owner
+// pasted App Configuration Token). Agents post with `slack_live.post`, which the kernel routes to `slack_bot.slack_post`, then
+// `slack_user.post` where Slack proves the bot can't reach the conversation. The owner
 // is the kernel's pairing (src/live.ts); the source (src/source.ts) reads Slack and takes its events.
 
 const POST_CHANNEL = /^[CGDU][A-Z0-9]{6,}$/;
@@ -146,7 +147,7 @@ async function appArgs(input: unknown, ctx: HostApi) {
   }
   const row = (await ctx.db.query("select bot_user from agent_apps where agent = $1 and state = 'connected'", [agent])).rows[0];
   const proven = typeof row?.bot_user === "string" ? row.bot_user : undefined;
-  if (!proven) return refuse("you have no Slack app of your own that is connected: post through the instance's bot (slack_post)");
+  if (!proven) return refuse("you have no Slack app of your own that is connected: post with slack_live.post");
   // The write goes as the bot that was proven when it was decided (`as_bot`, recorded with it), and the token the kernel will send
   // is that bot's: a pair replaced with another bot's, even a proven one, sends nothing already approved.
   if (i.recheck === true) {
@@ -247,7 +248,7 @@ const APP_INPUT = {
   },
 };
 
-// One post's input, for the bot's `slack_post` and an agent's own app's `post`.
+// One post's input, for `slack_live.post`'s legs and an agent's own app's `post`.
 const POST_INPUT = {
   type: "object" as const,
   required: ["channel", "text"],
@@ -256,6 +257,15 @@ const POST_INPUT = {
     channel: { type: "string", pattern: "^[CGDU][A-Z0-9]{6,}$", description: "channel id (C…, G…), DM conversation id (D…) or user id (U…)" },
     text: { type: "string", minLength: 1, maxLength: POST_MAX, description: "Slack mrkdwn" },
     thread_ts: { type: "string", description: "reply in this thread" },
+  },
+};
+
+// The agents' post (`slack_live.post`): the kernel passes the post to each leg, and binds `account` to the owner's leg.
+const ROUTED_POST_INPUT = {
+  ...POST_INPUT,
+  properties: {
+    ...POST_INPUT.properties,
+    account: { type: "string", description: "the Slack sign-in (workspace) your owner's account posts from where the app can't; default: their default sign-in" },
   },
 };
 
@@ -283,8 +293,7 @@ const REACTION_INPUT = {
 const TOOLS = {
   slack_bot: {
     slack_post: {
-      description:
-        "Post a message to a Slack channel or a DM from the instance's bot, signed as you: a channel id (C… or G…), a DM conversation id (D…), or a user id (U…), which the bot opens a DM with. The AI reviewer reads every post first, and is told whether the destination is in the owner's slack_post_channels setting. Never as the owner, never @channel/@here. The outcome (with the message's ts) lands on your task; read a reply in a channel with the Slack read tools (thread_ts = that ts), a DM reply is not readable that way. Pass your current task's context in the text.",
+      description: "slack_live.post's first leg: the post from the instance's bot, under the agent's name. Agents call slack_live.post.",
       input_schema: POST_INPUT,
     },
     send_notice: { description: "A notice to the owner's own Slack DM with the bot, or into a thread the owner asked in (the kernel's notice queue sends these).", input_schema: NOTICE },
@@ -306,6 +315,10 @@ const TOOLS = {
       description: "The kernel's own: a summoned agent's answer in the Slack conversation the owner summoned it in, posted from the owner's own sign-in (needs the user scope chat:write) and signed, threaded under the summoning message. Agents never call it; their final message in that chat is the reply.",
       input_schema: SUMMON_REPLY_INPUT,
     },
+    post: {
+      description: "slack_live.post's second leg: the same post from the owner's own sign-in, where Slack turned the bot away. Agents call slack_live.post.",
+      input_schema: POST_INPUT,
+    },
   },
   slack_app: {
     summon_reply: {
@@ -318,7 +331,7 @@ const TOOLS = {
     },
     post: {
       description:
-        "Post a message to a Slack channel or a DM as your own Slack app (the bot people reach you through), signed as you: a channel id (C… or G…), a DM conversation id (D…), or a user id (U…), which your app opens a DM with. The AI reviewer reads every post first. Never @channel/@here. Use slack_post instead when you have no app of your own.",
+        "Post a message to a Slack channel or a DM as your own Slack app (the bot people reach you through), signed as you: a channel id (C… or G…), a DM conversation id (D…), or a user id (U…), which your app opens a DM with. The AI reviewer reads every post first. Never @channel/@here. Use slack_live.post instead when you have no app of your own.",
       input_schema: POST_INPUT,
     },
   },
@@ -337,6 +350,11 @@ const TOOLS = {
     },
   },
   slack_live: {
+    post: {
+      description:
+        "Post to a Slack channel, thread or DM, signed as you: a channel id (C… or G…), a DM conversation id (D…), or a user id (U…). The instance's app posts where it can; where Slack turns it away (a private channel or DM it isn't in), your owner's own account posts the same words. The AI reviewer reads every post. Never @channel/@here. The outcome (with the message's ts) lands on your task. Pass your task's context in the text.",
+      input_schema: ROUTED_POST_INPUT,
+    },
     slack_owner: { description: "The owner's Slack user id (U...): whose Slack words are the owner's. The account paired with the bot, else the one signed in to Slack; null until either is done on the board. `workspaces`: each connected workspace's `team_id`, the owner's `user_id` there, (`prefix` and `resource_prefix` are empty: an event is identified by its channel and ts inside its team, in every workspace).", input_schema: { type: "object", properties: {} } },
     pair_link: { description: "The link that opens the bot's DM in Slack, where the owner sends the pairing code (the Board's pairing step reads it; this module's own).", input_schema: { type: "object", properties: {} } },
     pair_stalled: {
@@ -361,7 +379,7 @@ export default defineModule({
   },
   plans: {
     slack_bot: { slack_post: botPost, send_notice: sendNotice, add_reaction: addReaction, summon_reply: botSummonReply },
-    slack_user: { add_reaction: addReaction, summon_reply: ownerSummonReply },
+    slack_user: { add_reaction: addReaction, summon_reply: ownerSummonReply, post: (i: unknown) => slackPost(i) },
     slack_app: { post: (i: unknown) => slackPost(i), send_notice: sendNotice, add_reaction: addReaction, summon_reply: (i: unknown) => summonReply(i) },
     slack_config: { create_app: createApp, create_agent_app: createAgentApp, update_app: updateApp },
   },

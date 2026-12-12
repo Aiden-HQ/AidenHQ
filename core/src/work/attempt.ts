@@ -110,6 +110,8 @@ type AttemptDeps = WorkDeps & {
   tool(a: ToolAttempt): ToolStep;
   // Where a summoned task answers (the sources' claim and reply tool), read in the caller's transaction.
   replyTo?(tx: Tx, ws: WorkspaceId, task: TaskId, agent: AgentId, attempt?: string): Promise<ReplyTarget | undefined>;
+  // The account a write on the connection goes as now (its default sign-in): a routed send's second leg is pinned to it before either leg.
+  accountOf?(connection: string): Promise<string | undefined>;
 };
 /** The conversation a summoned task answers in, and the source's tool that posts there. */
 // `chat`: the task is the owner's chat with the agent, answered from the owner's own account (an entry-less summons); it names
@@ -132,6 +134,14 @@ const EXPIRED = { expired: true };
 const Expired = z.object({ expired: z.literal(true) }).strict();
 /** A pacer refusal this near is a wait, not a lost send: the account may act again within half a minute. */
 const PACED_WAIT_MS = 30_000;
+/**
+ * The one decision for words a first identity tries and a second sends only where the first could not: the vendor proved the
+ * first could not reach the destination (its documented reach refusal, or no credential at all), or its connection needs
+ * connecting (refused before any write). A review's refusal, a held decision, an in-flight claim or an unknown delivery stands.
+ */
+export const unreached = (r: ToolResult): boolean => (r.kind === "failed" && r.unreached === true) || (r.kind === "refused" && r.code === "not_connected");
+const Route = z.object({ first: z.string(), then: z.string() });
+const legOf = (ref: string) => ({ connection: ref.slice(0, ref.indexOf(".")), tool: ref.slice(ref.indexOf(".") + 1) });
 /** Re-send this much after the pacer's instant, so the adapter's own clock has surely passed it. */
 const PACED_MARGIN_MS = 500;
 const SNAPSHOT = `select n.sender, n.authority, n.body, wi.to_rev from core.work_items wi
@@ -437,7 +447,23 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
         return fn(w);
       }),
     );
-  const tool: ToolStep = (name, call) => deps.tool({ ...ref, item: i.item, runId: ctx.runId, origKey: ctx.origKey, agentName: agentName, inputs: inputs, step: ctx.step, waitFor: ctx.waitFor })(name, call);
+  const raw: ToolStep = (name, call) => deps.tool({ ...ref, item: i.item, runId: ctx.runId, origKey: ctx.origKey, agentName: agentName, inputs: inputs, step: ctx.step, waitFor: ctx.waitFor })(name, call);
+  // A routed send (`sends.route`) is its two legs, each an ordinary write under its own step and effect key, authorized through the
+  // routed tool's grant (`via`). Both get the caller's arguments as given; the second goes only when `unreached` says the first did not.
+  const tool: ToolStep = async (name, call) => {
+    if ("resume" in call || call.via !== undefined) return raw(name, call);
+    const route = Route.nullable().parse((await tx((w) => w.tx.query("select sends->'route' as r from core.tools where workspace_id = $1 and connection = $2 and tool = $3", [w.ws, call.connection, call.tool]))).rows[0]?.r ?? null);
+    if (!route) return raw(name, call);
+    const given: Record<string, unknown> = call.args !== null && typeof call.args === "object" && !Array.isArray(call.args) ? { ...call.args } : {};
+    const { account: named, ...args } = given;
+    const then = legOf(route.then);
+    // The second leg's account is fixed now, before either leg is reviewed: the one the call names, else the connection's default.
+    const account = z.string().nullable().parse(await ctx.step(`${name}:account`, async () => (typeof named === "string" ? named : ((await deps.accountOf?.(then.connection)) ?? null))));
+    const leg = (step: string, at: { connection: string; tool: string }, bind?: string) =>
+      raw(step, { ...at, args, via: `${call.connection}.${call.tool}`, ...(bind ? { account: bind } : {}), ...(call.detachDecision ? { detachDecision: true } : {}), ...(call.epoch ? { epoch: call.epoch } : {}) });
+    const sent = await leg(name, legOf(route.first));
+    return unreached(sent) ? leg(`${name}:owner`, then, account ?? undefined) : sent;
+  };
   const a: AttemptCtx = {
     ws: i.ws,
     agent: i.agent,
@@ -477,12 +503,10 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
       // The kernel names the conversation and the message answered; the agent gives only the words.
       // A chat never suspends on the write's approval or delivery: a self-task holds the wait.
       const send = (step: string, at: { connection: string; tool: string }, on: ReplyTarget = to) => tool(step, { connection: at.connection, tool: at.tool, args: { conversation: on.conversation, message: on.message, text }, account: on.account, ...(on.chat ? { detachDecision: true } : {}) });
-      // The source's app answers where it can post; where the vendor turned it away (a `failed` write) or the app is not connected (refused
-      // in preparation, before any write), nothing was posted and the owner's own account answers. Any other refusal, a held or an unknown
-      // delivery stands: only these prove the words did not go out.
+      // The source's app answers where it can post; where it could not reach the conversation (`unreached`), the owner's own account does.
       let sent = to.first ? await send(name, to.first) : undefined;
       let last = name;
-      if (!sent || sent.kind === "failed" || (sent.kind === "refused" && sent.code === "not_connected")) sent = await send((last = to.first ? `${name}:owner` : name), to);
+      if (!sent || unreached(sent)) sent = await send((last = to.first ? `${name}:owner` : name), to);
       let target = to;
       // The vendor turned the reply away because its target went (deleted while the reply was on its way): the claim now answers
       // through the summoner's line that stands, once.

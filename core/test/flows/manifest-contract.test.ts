@@ -84,7 +84,7 @@ test("every settings proposal a shipped page calls is a read", () => {
 // and its review is `ai` (a `${settings.*}` review resolves to ai or the owner's switch, never to none).
 const SENDS: Record<string, string[]> = {
   google: ["gmail_send"],
-  slack: ["slack_send_message", "slack_schedule_message"],
+  slack: ["post", "slack_post"],
   telegram: ["telegram_send", "telegram_reply"],
   whatsapp: ["whatsapp_send", "whatsapp_reply"],
   microsoft: ["outlook_send"],

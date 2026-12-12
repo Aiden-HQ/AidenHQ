@@ -1,14 +1,15 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
-import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
+import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 import { coreTools } from "../../src/loop/index.ts";
-import { applies, PromptApplies } from "../../src/kinds/index.ts";
+import { AgentId, applies, PromptApplies } from "../../src/kinds/index.ts";
 import { reactTarget } from "../../src/conversation/index.ts";
 import { validateDecl } from "../../src/sources/index.ts";
 import { seedFolders } from "../../src/sandbox/index.ts";
 import { hostWorld, type HostWorld } from "../modhost-world.ts";
+import { linuxTest } from "../gates.ts";
 
 // The product's real core/modules on a fresh database. A module's optional grant on a connection another module
 // provides must not depend on which of them publishes first, so chief-of-staff loads on the very first start.
@@ -149,6 +150,46 @@ const tags = (m: string) => {
   });
 };
 
+// Slack and a local kit; with `third`, the same kit as a third party's module under names of its own.
+async function postWorld(third: boolean): Promise<HostWorld> {
+  const official = mkdtempSync(join(tmpdir(), "ahq-post-"));
+  for (const m of ["slack", "board"]) cpSync(join(real, m), join(official, m), { recursive: true, filter: (p) => !p.includes("node_modules") });
+  const kit = join(real, "library-hub/kits/feature");
+  const local = mkdtempSync(join(tmpdir(), "ahq-post-local-"));
+  cpSync(kit, join(local, "kit"), { recursive: true });
+  const kit3 = join(mkdtempSync(join(tmpdir(), "ahq-post-third-")), "kit3");
+  cpSync(kit, kit3, { recursive: true });
+  const f = join(kit3, "manifest.yaml");
+  renameSync(join(kit3, "agents/kit-bot"), join(kit3, "agents/kit3-bot"));
+  const skill = join(kit3, "skills/kit-howto/SKILL.md");
+  writeFileSync(skill, readFileSync(skill, "utf8").replace("kit.kit_list", "kit3.kit_list"));
+  const code = join(kit3, "src/main.ts");
+  writeFileSync(code, readFileSync(code, "utf8").replaceAll('"kit"', '"kit3"'));
+  writeFileSync(f, readFileSync(f, "utf8").replace(/^name: kit$/m, "name: kit3").replaceAll('"kit"', '"kit3"').replaceAll("kit-bot", "kit3-bot").replaceAll("kit.kit-howto", "kit3.kit-howto").replaceAll("kit.notes", "kit3.notes").replaceAll("kit-note", "kit3-note").replaceAll("kitkey_", "kit3key_"));
+  return hostWorld({ dirs: { official, local, ...(third ? { thirdParty: [kit3] } : {}) } });
+}
+const postHolders = async (h: HostWorld) => (await h.q("select a.key from core.grants g join core.agents a on a.id = g.agent_id where g.connection = 'slack_live' and g.tool = 'post' order by 1")).map((r) => String(r.key));
+
+test("every official and local agent holds slack_live.post by default, and no agent holds a leg of it", async () => {
+  own = await postWorld(false);
+  expect((await own.q("select name, state from core.modules where name in ('slack', 'kit') order by name")).map((r) => `${String(r.name)}:${String(r.state)}`)).toEqual(["kit:loaded", "slack:loaded"]);
+  const agents = (await own.q("select key from core.agents where module is not null order by 1")).map((r) => String(r.key));
+  expect(agents).toContain("kit-bot");
+  expect(await postHolders(own)).toEqual(agents);
+  expect(await own.q("select 1 from core.grants where (connection, tool) in (('slack_bot', 'slack_post'), ('slack_user', 'post'))")).toEqual([]);
+  // The retired direct sends are gone from the install.
+  expect(await own.q("select tool from core.tools where connection = 'slack' and tool in ('slack_send_message', 'slack_schedule_message')")).toEqual([]);
+}, 120_000);
+
+// Third-party module code runs only in the Linux sandbox.
+linuxTest("a third-party module's agent gets no slack_live.post by default, and a save of it is above its ceiling", async () => {
+  own = await postWorld(true);
+  const agent = AgentId.parse((await own.q("select id from core.agents where key = 'kit3-bot'"))[0]?.id);
+  expect(await postHolders(own)).not.toContain("kit3-bot");
+  const subject = { kind: "grant" as const, agent, connection: "slack_live" };
+  expect(await own.core.settings.ownerSave(own.ws, own.ownerId, [{ subject, value: ["post"], base: 0 }], "board")).toMatchObject({ code: "above_ceiling" });
+}, 120_000);
+
 // The tests that only read what the boot left share one world.
 describe("on the real modules' boot", () => {
   let shared_: HostWorld | undefined;
@@ -195,7 +236,7 @@ describe("on the real modules' boot", () => {
     const rule = PromptApplies.parse(row?.applies);
     const view = (tools: string[]) => ({ tools: new Set(tools), modules: ["tasks"], fields: {} });
     expect(applies(rule, view(["core.task_comment"]))).toBe(true);
-    expect(applies(rule, view(["slack.slack_send_message"]))).toBe(true);
+    expect(applies(rule, view(["slack_live.post"]))).toBe(true);
     expect(applies(rule, view(["core.task_get"]))).toBe(false);
   }, 120_000);
 
@@ -320,7 +361,7 @@ describe("on the real modules' boot", () => {
     expect(published.map((r) => String(r.t)).sort()).toEqual(want);
     // The agent signature goes on the declared field of every message a connection sends.
     const signed = Object.fromEntries(published.filter((r) => r.signs).map((r) => [String(r.t).split(":")[0], String(r.signs)]));
-    expect(signed).toEqual({ "google_workspace.gmail_send": "body", "google_workspace.gmail_summon_reply": "text", "google_workspace.calendar_create_event": "description", "google_workspace.calendar_update_event": "description", "google_workspace.docs_reply": "content", "google_workspace.docs_comment_create": "content", "linear.save_comment": "body", "slack.slack_send_message": "message", "slack.slack_schedule_message": "message", "slack_bot.slack_post": "text",
+    expect(signed).toEqual({ "google_workspace.gmail_send": "body", "google_workspace.gmail_summon_reply": "text", "google_workspace.calendar_create_event": "description", "google_workspace.calendar_update_event": "description", "google_workspace.docs_reply": "content", "google_workspace.docs_comment_create": "content", "linear.save_comment": "body", "slack_live.post": "text", "slack_bot.slack_post": "text", "slack_user.post": "text",
       "slack_bot.summon_reply": "text", "slack_user.summon_reply": "text", "slack_app.post": "text",
       "slack_app.summon_reply": "text",
       "jira.addOrEditJiraIssueComment": "commentBody", "jira.createConfluenceComment": "body.value", "jira.updateConfluenceComment": "body.value",

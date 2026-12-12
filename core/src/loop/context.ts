@@ -351,6 +351,16 @@ export async function contextStep(a: AttemptCtx, store: Store, d: ContextDeps): 
 const offlineNow = async (tx: Tx, ws: string): Promise<Set<string>> =>
   new Set((await tx.query("select name from core.connections where workspace_id = $1 and status in ('needs_connect', 'disabled')", [ws])).rows.map((x) => z.string().parse(x.name)));
 
+/** The routed tools (`sends.route`) every leg of which sits on such a connection: whatever their own connection is, their calls can only fail. */
+const routesDown = async (tx: Tx, ws: string, offline: Set<string>): Promise<Set<string>> => {
+  const { rows } = await tx.query("select connection, tool, sends->'route' as r from core.tools where workspace_id = $1 and sends ? 'route'", [ws]);
+  const leg = (ref: string) => ref.slice(0, ref.indexOf("."));
+  return new Set(rows.flatMap((x) => {
+    const r = z.object({ first: z.string(), then: z.string() }).parse(x.r);
+    return offline.has(leg(r.first)) && offline.has(leg(r.then)) ? [`${z.string().parse(x.connection)}.${z.string().parse(x.tool)}`] : [];
+  }));
+};
+
 /**
  * What the item's first attempt persisted, with the tools of a connection that needs connecting or is disabled left out, read
  * per call: their calls can only fail, each is a function in the model request (OpenRouter loses arguments from
@@ -366,5 +376,6 @@ export async function readContext(tx: Tx, ref: Ref): Promise<{ instructions: str
   if (!rows[0]) throw new Error(`no context for ${workItem}`);
   const r = Persisted.parse(rows[0]);
   const offline = await offlineNow(tx, ref.ws);
-  return { instructions: r.instructions, tools: r.tools.filter((t) => !offline.has(t.connection)), at: r.at };
+  const down = await routesDown(tx, ref.ws, offline);
+  return { instructions: r.instructions, tools: r.tools.filter((t) => !offline.has(t.connection) && !down.has(`${t.connection}.${t.tool}`)), at: r.at };
 }

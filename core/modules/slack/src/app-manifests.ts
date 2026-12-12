@@ -35,7 +35,9 @@ const basic = {
         "canvases:read",
         "lists:read",
         "reactions:read",
-        "chat:write"
+        "chat:write",
+        "im:write",
+        "mpim:write"
       ]
     }
   },

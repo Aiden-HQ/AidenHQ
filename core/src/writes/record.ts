@@ -25,7 +25,7 @@ type WriteDeps = {
   // Kernel-composed receipts that may be written with no attempt (a tool on any connection when `connection` is absent).
   // Read at each write: a module turned on live brings its channel's tools.
   systemTools?: () => readonly { connection?: string; tool: string }[];
-  authorize(tx: Tx, ref: AttemptRef, call: { connection: string; tool: string; args?: unknown }): Promise<Authorized | Refused>;
+  authorize(tx: Tx, ref: AttemptRef, call: { connection: string; tool: string; args?: unknown; via?: string }): Promise<Authorized | Refused>;
   // A module's own call outside an attempt, as its `calls.as` agent (E8).
   authorizeAgent?(tx: Tx, ws: WorkspaceId, by: { module: string; agent: string }, call: { connection: string; tool: string }, authority: Authority): Promise<Authorized | Refused>;
   // The signature template, per workspace (settings binds it to `agent_signature`).
@@ -80,7 +80,8 @@ const WriteRow = z.object({
   outcome: z.unknown(),
   updated_at: z.date(),
   wait_task: TaskId.nullable(),
-  rules: z.object({ access: z.string(), review: z.string(), rule: z.string().optional(), signs: z.string().nullable() }).nullable(),
+  rules: z.object({ access: z.string(), review: z.string(), rule: z.string().optional(), signs: z.string().nullable(), via: z.string().optional() }).nullable(),
+  unreached: z.boolean(),
 });
 type WriteRow = z.infer<typeof WriteRow>;
 const DecisionRow = z.object({
@@ -100,14 +101,14 @@ const Resolved = z.object({ outcome: z.enum(["delivered", "failed"]) });
 const ToolResultRow = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("ok"), result: z.unknown() }),
   z.object({ kind: z.literal("refused"), code: z.string(), why: z.string() }),
-  z.object({ kind: z.literal("failed"), error: z.string() }),
+  z.object({ kind: z.literal("failed"), error: z.string(), unreached: z.literal(true).optional() }),
   z.object({ kind: z.literal("unknown") }),
 ]);
 const Refused = z.object({ kind: z.literal("refused"), code: z.string(), why: z.string() });
 const Resumable = z.discriminatedUnion("kind", [
   Refused,
   z.object({ kind: z.literal("done"), result: z.unknown() }),
-  z.object({ kind: z.literal("go"), access: z.string(), review: z.string(), rule: z.string().optional(), signs: z.string().nullable() }),
+  z.object({ kind: z.literal("go"), access: z.string(), review: z.string(), rule: z.string().optional(), signs: z.string().nullable(), via: z.string().optional() }),
 ]);
 const ToolResultOut = ToolResultRow.or(Refused);
 const Verdict = z.object({ decision: z.enum(["approve", "escalate", "reject"]), reason: z.string() });
@@ -117,9 +118,10 @@ type Signed = { field: string; signature: string };
 type Request = { kind: "request"; call: ToolCall; account: string | undefined; args: unknown; rendered: unknown; digest: string; signed: Signed | null };
 // The rules a write was recorded under; the claim refuses if the tool's rules changed since. A write recorded before
 // tools carried a `rule` (migration 0011) has none, and was made under what every tool then had: 'ai', 0011's default.
-type Rules = { access: string; review: string; rule?: string | undefined; signs: string | null };
+// `via`: the routed tool whose grant authorized this leg (`ToolCall.via`): the claim and a resume authorize through it again.
+type Rules = { access: string; review: string; rule?: string | undefined; signs: string | null; via?: string | undefined };
 const ruleOf = (r: Rules) => r.rule ?? "ai";
-const sameRules = (a: Rules, b: Rules) => a.access === b.access && a.review === b.review && ruleOf(a) === ruleOf(b) && a.signs === b.signs;
+const sameRules = (a: Rules, b: Rules) => a.access === b.access && a.review === b.review && ruleOf(a) === ruleOf(b) && a.signs === b.signs && a.via === b.via;
 const changed = (): Refusal => refuse("policy_changed", "the tool's access, review or signing rule changed since this write was recorded");
 export type Route = "run" | "review" | "review_then_owner";
 type First = { kind: "read"; result: ToolResult } | ({ kind: "write"; id: WriteId; review: "none" | "destructive"; route?: Route } & Rules) | Refusal;
@@ -176,7 +178,7 @@ async function approvalOf(tx: Tx, ws: WorkspaceId, w: { id: string; digest: stri
 
 async function loadWrite(tx: Tx, ws: WorkspaceId, id: string): Promise<WriteRow> {
   const { rows } = await tx.query(
-    "select id, task_id, agent_id, origin, attempt_id, claimed_by, connection, tool, account, args, rendered, digest, effect_key, authority, state, outcome, updated_at, wait_task, rules from core.writes where workspace_id = $1 and id = $2",
+    "select id, task_id, agent_id, origin, attempt_id, claimed_by, connection, tool, account, args, rendered, digest, effect_key, authority, state, outcome, updated_at, wait_task, rules, unreached from core.writes where workspace_id = $1 and id = $2",
     [ws, id],
   );
   return WriteRow.parse(rows[0]);
@@ -219,7 +221,7 @@ function result(w: WriteRow): ToolResult {
     case "delivered":
       return { kind: "ok", result: w.outcome };
     case "failed":
-      return { kind: "failed", error: z.string().catch("the vendor refused the write").parse(w.outcome) };
+      return { kind: "failed", error: z.string().catch("the vendor refused the write").parse(w.outcome), ...(w.unreached ? { unreached: true as const } : {}) };
     case "refused":
     case "cancelled":
       return { kind: "refused", code: w.state, why: `the write was ${w.state}` };
@@ -361,7 +363,7 @@ export function createWrites(d: WriteDeps) {
         r.digest,
         key,
         owner.kind === "attempt" || owner.kind === "module" ? owner.authority : owner.kind === "owner" ? "owner" : "external",
-        rules ? JSON.stringify({ access: rules.access, review: rules.review, rule: rules.rule, signs: rules.signs }) : null,
+        rules ? JSON.stringify({ access: rules.access, review: rules.review, rule: rules.rule, signs: rules.signs, ...(rules.via ? { via: rules.via } : {}) }) : null,
         r.signed ? JSON.stringify(r.signed) : null,
       ],
     );
@@ -455,7 +457,10 @@ export function createWrites(d: WriteDeps) {
       return store.tx(async (tx) => {
         const sending = { ...w, state: "sending" as const };
         if (out.outcome === "delivered") await move(tx, ws, sending, { kind: "sent", ok: true }, actor, out.result ?? null);
-        else if (out.outcome === "failed") await move(tx, ws, sending, { kind: "sent", ok: false }, actor, out.error);
+        else if (out.outcome === "failed") {
+          await move(tx, ws, sending, { kind: "sent", ok: false }, actor, out.error);
+          if (out.unreached) await tx.query("update core.writes set unreached = true where workspace_id = $1 and id = $2", [ws, id]);
+        }
         else await move(tx, ws, sending, { kind: "lost", status: "unknown" }, actor, { why: out.why, ...(out.sent ? { sent: out.sent } : {}) });
         return result(await loadWrite(tx, ws, id));
       });
@@ -514,7 +519,7 @@ export function createWrites(d: WriteDeps) {
           const out = await recordOp(tx, ref.ws, { kind: "attempt", ref, authority: now.authority }, key(name), r, v, call.epoch === undefined ? undefined : { item: a.item, epoch: call.epoch, call: createHash("sha256").update(canonicalJson({ connection: call.connection, tool: call.tool, args: call.args })).digest("hex") });
           return out.kind === "write" ? { ...out, route } : out;
         });
-        return rec.kind === "write" ? { ...rec, review: v.review, rule: v.rule, access: v.access, signs: v.signs } : rec;
+        return rec.kind === "write" ? { ...rec, review: v.review, rule: v.rule, access: v.access, signs: v.signs, ...(v.via ? { via: v.via } : {}) } : rec;
       });
 
     // A destructive write is reviewed once; an escalation opens a decision the run then waits on until its deadline.
@@ -606,7 +611,7 @@ export function createWrites(d: WriteDeps) {
       if (w.wait_task && w.wait_task !== ref.task) return refuse("stale_authority", "a self-task holds this write");
       const approval = await approvalOf(tx, a.ws, w);
       const approved = approval?.state === "approved";
-      const v = await d.authorize(tx, ref, { connection: w.connection, tool: w.tool, args: w.args });
+      const v = await d.authorize(tx, ref, { connection: w.connection, tool: w.tool, args: w.args, ...(f.via ? { via: f.via } : {}) });
       if (v.kind === "refused") return v;
       if (!sameRules(v, f)) return changed();
       if (!d.gate) return undefined;
@@ -665,7 +670,7 @@ export function createWrites(d: WriteDeps) {
             const own = w.wait_task === null && w.attempt_id === ref.attempt && w.task_id === ref.task;
             if ((w.wait_task !== ref.task && !own) || !w.rules) return refuse("not_held", "this task does not hold that write");
             // Authorized before anything about the write is returned, and under the rules it was recorded by.
-            const v = await d.authorize(tx, ref, { connection: w.connection, tool: w.tool, args: w.args });
+            const v = await d.authorize(tx, ref, { connection: w.connection, tool: w.tool, args: w.args, ...(w.rules.via ? { via: w.rules.via } : {}) });
             if (v.kind === "refused") return v;
             if (!sameRules(v, w.rules)) return changed();
             const approval = await approvalOf(tx, a.ws, w);
@@ -678,7 +683,10 @@ export function createWrites(d: WriteDeps) {
         ),
       );
       if (f.kind === "refused") return f;
-      if (f.kind === "done") return ToolResultRow.parse(f.result);
+      if (f.kind === "done") {
+        const r = ToolResultRow.parse(f.result);
+        return r.kind === "failed" ? { kind: "failed", error: r.error, ...(r.unreached ? { unreached: true as const } : {}) } : r;
+      }
       const out = await a.step(`${name}:effect`, () => send(a.ws, id, agent, recheck(f, false), a.attempt));
       if (out.kind === "decision") throw new Error(`write ${id} was escalated again after the owner approved it`);
       if (out.kind !== "unknown") return out;
