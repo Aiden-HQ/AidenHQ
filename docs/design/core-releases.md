@@ -95,6 +95,10 @@ announce each one.
 contract, and squashing. A dump is taken before any upgrade that packages a new migration (`schema`). A squash is the
 separate baseline lane's work, and it lands only in a stop release.
 
+Stored state that only an older kernel wrote is put in today's shape when a kernel starts and opens, before any update can start
+(`settleCheckpoint` in `core/src/lifecycle/kernel.ts`, `settleUnsplitCaches` in `core/src/modhost/fetch.ts`). Once a stop contains
+that settle, the next release deletes the code that read the old shape ([R:delivery.checkpoints]).
+
 ## The update's downtime
 
 An update stops the running kernel, migrates, starts the new release held, and opens it. The board is dark from the stop to

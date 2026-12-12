@@ -1,3 +1,4 @@
+import { backoff } from "@aidenhq/core-sdk";
 import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,7 +8,7 @@ import { search } from "../search/index.ts";
 import { WorkspaceId, log as kernelLog } from "../kinds/index.ts";
 import { zoneOr } from "../schedule/index.ts";
 import { createLoop, loadPrompts, PROMPTS_DIR, type Facts } from "../loop/index.ts";
-import { adapterClient, detectSandbox, isolatedRunner, markSignedOut, statusWriter, netPolicy, ownServiceUrl, placeLocal, type AdapterAt, type FetchOpts, type Registry } from "../modhost/index.ts";
+import { adapterClient, detectSandbox, settleUnsplitCaches, isolatedRunner, markSignedOut, statusWriter, netPolicy, ownServiceUrl, placeLocal, type AdapterAt, type FetchOpts, type ModuleHost, type Registry } from "../modhost/index.ts";
 import { providerReadiness } from "../board/index.ts";
 import { activeFromSettings, createChatGPT, EMBEDDING_MODEL, createClaude, createModels, createOpenRouter, keyCheck, launcherClaudeBox, PROVIDER_CONNECTIONS, providerSignin, type ProviderId } from "../models/index.ts";
 import type { SettingsView } from "../settings/index.ts";
@@ -15,6 +16,7 @@ import { catalogsLoaded, configuredModels, hostSources, mountBusy, mountDrain, o
 import { codePart, computersOpts, githubCodeHost, installApps, listedRepos, provisionInstanceRepo, repoSettings, launcherApps, launcherClient, launcherJobs, reviewTargetsFrom, runCanary } from "../code/index.ts";
 import { mountOps, readAgents, startMetrics } from "../ops/index.ts";
 import { MIGRATION_FILE, migrate, openStore, type Store } from "../store/index.ts";
+import type { Writes } from "../writes/index.ts";
 import { drain, markDrain } from "./drain.ts";
 import { createLifecycle, mountLifecycle } from "./open.ts";
 import { checkPinDrift, checkRefusedModules } from "./module-compat.ts";
@@ -124,6 +126,15 @@ async function assertMigrated(databaseUrl: string, dir: URL) {
   } finally {
     await owner.close();
   }
+}
+
+/** The checkpoint's settle (K96): stored state only an older kernel wrote, put in today's shape so the release after the checkpoint can
+ * drop the code that reads the old one. Idempotent; each part is logged when it changed something. */
+async function settleCheckpoint(writes: Pick<Writes, "releaseParked">, creds: Pick<ModuleHost["credentials"], "restampAll"> | undefined): Promise<void> {
+  const parked = await writes.releaseParked();
+  if (parked) kernelLog("error", "kernel", `released ${parked} runs parked on a delivery`);
+  const restamped = (await creds?.restampAll()) ?? 0;
+  if (restamped) kernelLog("error", "kernel", `restamped ${restamped} saved sign-ins in today's shape`);
 }
 
 /** OpenRouter's own answer to a key: only a rejection (401 or 403) refuses it; an unreachable service passes, so an offline install can finish. */
@@ -260,6 +271,9 @@ export async function runKernel(env: Env): Promise<void> {
   // where an app reaches the caller route.
   // Page renders run the computer image as one-shot jobs on the same launcher.
   const dataDir = env.AIDENHQ_DATA_DIR ?? join(tmpdir(), "aidenhq-data");
+  // The checkpoint's settle (K96), before any module fetch can use the cache.
+  const unsplit = settleUnsplitCaches(libraryFetch(dataDir).cacheDir);
+  if (unsplit) kernelLog("error", "kernel", `moved ${unsplit} module caches from before the trust split to the owned cache`);
   const apps = launcherUrl && launcherKey ? { port: launcherApps({ url: launcherUrl, key: () => readFileSync(launcherKey, "utf8").trim() }), agentsOrgs, dataDir, toolsUrl: "http://gate:3131/apps/v1", jobs: launcherJobs(launcherClient({ url: launcherUrl, key: () => readFileSync(launcherKey, "utf8").trim() })), ...(env.AIDENHQ_COMPUTER_IMAGE ? { renderImage: env.AIDENHQ_COMPUTER_IMAGE } : {}) } : undefined;
   // The install's one GitHub App client: its installation and token caches serve the code host and the connections' `install` account alike.
   // `owner`: the owner's own GitHub sign-in (the github connection's default account), once the module host is up: the credential where the App is not installed.
@@ -288,10 +302,13 @@ export async function runKernel(env: Env): Promise<void> {
     results: () => proofCore().store.tx((tx) => proofResults(tx, ws, release)),
   };
   const ownerUpdatesNow = () => ownerUpdates({ store: lcStore, ws, incidents: startedCore!.incidents, models, billing: startedCore!.billing, view: startedCore!.view, client: updater! });
+  // Set once the checkpoint's settle has run (below): until then no update starts.
+  let settled = false;
+  const unsettled = "This release is still converting what older releases stored. Update again in a few minutes.";
   const ownerUpdateEntry = updater
     ? {
-        updateNow: () => ownerUpdatesNow().updateNow(),
-        retryRefused: (manifestSha256?: string) => ownerUpdatesNow().retryRefused(manifestSha256),
+        updateNow: async () => (settled ? ownerUpdatesNow().updateNow() : unsettled),
+        retryRefused: async (manifestSha256?: string) => (settled ? ownerUpdatesNow().retryRefused(manifestSha256) : unsettled),
         refused: () => ownerUpdatesNow().refused(),
         status: () => ownerUpdatesNow().status(),
       }
@@ -407,7 +424,21 @@ export async function runKernel(env: Env): Promise<void> {
       if (host) await resume().catch((err: unknown) => kernelLog("error", "kernel", "re-checking the saved sign-ins failed", err));
       if (stopping) return;
       const added = () => [...(host?.registry.modules.values() ?? [])].flatMap((m) => (m.tier === "official" ? [] : [{ name: m.name, tier: m.tier, core: m.manifest.core }]));
-      if (updater) updates = startUpdates({ store: core.store, ws, incidents: core.incidents, models, billing: core.billing, view: core.view, settings: core.settings, client: updater, added });
+      // The checkpoint's settle (K96), once open (a rollback still reads what the held release wrote) and retried until it succeeds:
+      // no update, automatic or the owner's, leaves this release before it has.
+      void (async () => {
+        for (let i = 0; !stopping; i++) {
+          try {
+            await settleCheckpoint(core.writes, host?.credentials);
+            settled = true;
+            break;
+          } catch (err) {
+            kernelLog("error", "kernel", "settling the stored state from before the checkpoint failed; trying again", err);
+            await new Promise((r) => setTimeout(r, backoff(i, { firstMs: 5_000, maxMs: 300_000 })));
+          }
+        }
+        if (updater && !stopping) updates = startUpdates({ store: core.store, ws, incidents: core.incidents, models, billing: core.billing, view: core.view, settings: core.settings, client: updater, added });
+      })();
       // A carried adapter session (Telegram, WhatsApp) starts `needs_connect` and only the adapter knows it is signed in: asked every minute
       // once the core is open, so the first update after a move reconnects it with no owner step. Never overlaps itself.
       if (!host) return;
