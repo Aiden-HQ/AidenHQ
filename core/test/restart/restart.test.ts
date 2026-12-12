@@ -102,10 +102,9 @@ test("a notice survives a kernel kill mid-delivery", async () => {
   await notice(x, "Prod is down.");
   await x.marker("in:w:after-vendor:send");
   await x.kill(first);
-  // The dead kernel's claim on the notice has run out: the next kernel takes it up.
-  await x.q("update core.notices set next_at = now()");
   await release();
-  const second = await x.start(env);
+  // The next kernel starts after the dead one's claim on the notice (12 minutes) has run out, and takes it up.
+  const second = await x.start({ ...env, NOW_OFFSET_MS: String(13 * 60_000) });
   // With no status from the vendor, the try that may have sent is unknown, and the notice ends there.
   const n = await noticeIn(x, ["unknown", "delivered"]);
   expect([n.state, n.channel, await x.vendorCalls()]).toEqual(["unknown", "t", 1]);
