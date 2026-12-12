@@ -10,6 +10,7 @@ import { ModuleServiceSpec } from "../kinds/index.ts";
 import { RateLimited, Refused } from "./manifest.ts";
 import { Busy, type Alert, type StateStore } from "./state.ts";
 import { errText } from "../kinds/index.ts";
+import type { TelemetryHost } from "../kinds/telemetry.ts";
 
 export type Available = { release: string; kernel: string; manifest_sha256: string; upgrade: "auto" | "manual"; notes: string[]; /** The verified manifest itself, for the update review (an image or a foreign service can change with no kernel diff). */ manifest: Record<string, unknown> };
 /** What the owner's settings ask of the host (`HostConfig` in core/src/settings, as the kernel pushes it). */
@@ -76,6 +77,13 @@ export type ApiDeps = {
   now?(): Date;
   /** Where the last settings push and its result outlive this process (the hosted host keeps it in its ConfigMap); absent: memory only. */
   lastConfig?: { read(): Promise<ConfigResult | null>; write(r: ConfigResult): Promise<void> };
+  /** Product telemetry on this host (a server's updater; absent on the hosted platform): `/status` lists the capability with it. */
+  telemetry?: {
+    /** The install id, the opt-out and the host facts the kernel sends with; null until telemetry.json exists. */
+    host(): z.infer<typeof TelemetryHost> | null;
+    /** The owner's setting from a push, recorded before the push is applied (an apply that fails would never store it). */
+    consent(on: boolean): Promise<void>;
+  };
 };
 
 const json = (body: unknown, status = 200) => Response.json(body, { status, headers: { "cache-control": "no-store" } });
@@ -134,6 +142,9 @@ export function createApi(d: ApiDeps) {
       last_run: { ...lastRun(s), ...(refused ? { error: refused } : s?.phase.startsWith("failed") && s.why ? { error: s.why } : {}) },
       disk: { ...(await d.disk()), used_by: d.usedBy?.() ?? null },
       alerts,
+      // What this updater takes in a settings push beyond the base shape: the kernel sends `telemetry` only to one that lists it.
+      capabilities: d.telemetry ? ["telemetry"] : [],
+      telemetry: d.telemetry?.host() ?? null,
     };
   }
 
@@ -192,6 +203,8 @@ export function createApi(d: ApiDeps) {
   async function config(req: Request): Promise<Response> {
     const body = Config.safeParse(await req.json().catch(() => null));
     if (!body.success) return refuse(400, "bad_request", { why: body.error.issues[0]?.message ?? "unknown shape" });
+    // Consent first, outside the lock: a busy lock or a failed apply never leaves telemetry on after the owner turned it off.
+    if (body.data.telemetry !== undefined) await d.telemetry?.consent(body.data.telemetry);
     // The same lock as an upgrade: a settings push never rewrites compose or Caddy while one is being rendered or started. The
     // kernel keeps the revision pending on a busy answer and pushes again.
     const release = await d.lock();

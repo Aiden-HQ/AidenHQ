@@ -449,3 +449,19 @@ test("a spent GitHub budget answers 429 with the reset time; the kernel's loop c
   // Update now answers with the reason and the time instead of failing.
   expect(await slow.updateNow()).toContain("rate limit");
 });
+
+test("status lists the telemetry capability and the install id; a pushed telemetry setting is recorded and kept when a push omits it", async () => {
+  const m = fake({ opts: { telemetry: { env: {}, readFile: () => null } } });
+  const api = createApi(m.w.api);
+  const status = async () => (await (await api.fetch(new Request("http://updater/status"))).json()) as Record<string, unknown>;
+  expect(await status()).toMatchObject({ capabilities: ["telemetry"], telemetry: null });
+  await m.w.telemetry.ensure();
+  const id: unknown = JSON.parse(readFileSync(join(m.dir, "telemetry.json"), "utf8")).install_id;
+  expect((await status()).telemetry).toMatchObject({ install_id: id, off: false, off_reason: null });
+  const put = (c: Partial<Config>) => api.fetch(new Request("http://updater/config", { method: "PUT", body: JSON.stringify({ revision: "r1", auto_update: true, timezone: "UTC", exposure: "local", foreign_enabled: [], ...c }) }));
+  expect(await (await put({ telemetry: false })).json()).toMatchObject({ state: "applied" });
+  expect(m.w.cfg.read().telemetry).toBe(false);
+  expect(await (await put({ revision: "r2" })).json()).toMatchObject({ state: "applied" });
+  expect(m.w.cfg.read().telemetry).toBe(false);
+  expect((await status()).telemetry).toMatchObject({ install_id: id, off: true, off_reason: "setting" });
+});

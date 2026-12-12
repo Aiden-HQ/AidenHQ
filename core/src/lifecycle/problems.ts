@@ -37,9 +37,11 @@ const NOTICE_MAX = 3_800;
 // A run refused because its authority changed under it (a setting, a freeze) is the kernel working as meant, not a defect.
 const NOT_A_DEFECT = new Set(["superseded", "spend_limit", "task_limit", "paused", "stale_authority"]);
 
-type Problem = { fingerprint: string; module: string; title: string; check: string; lines: string[] };
+/** What product telemetry sends of a problem (lifecycle/telemetry.ts): literals and official names set where the problem is built, never read back from its text. */
+type ProblemTel = { check: "module" | "settings" | "connection" | "schedule" | "runs"; module: string; subject: string | null; run_end: "failed" | "harness_failed" | "refused" | null };
+type Problem = { fingerprint: string; module: string; title: string; check: string; lines: string[]; tel: ProblemTel };
 /** The event's body: everything a filer needs, already public-safe. */
-type ProblemBody = { fingerprint: string; module: string; title: string; text: string; reproduction: string; log: string; release: string; product: string };
+type ProblemBody = { fingerprint: string; module: string; title: string; text: string; reproduction: string; log: string; release: string; product: string; tel: ProblemTel };
 
 const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40);
 const fp = (...parts: string[]) => `product-bug:upgrade-${parts.map(slug).filter(Boolean).join("-")}`;
@@ -51,10 +53,10 @@ const Tiers = z.enum(["official", "local", "third-party"]);
 const loadError = (why: string) => cut(why.replace(/"[^"]*"|`[^`]*`|'[^']*'/g, "…"));
 
 /** A problem per subject, its lines merged: the same fingerprint seen twice (two rows of one module) is one report. */
-function group(items: { key: string; module: string; title: string; check: string; line: string }[]): Problem[] {
+function group(items: { key: string; module: string; title: string; check: string; line: string; tel: ProblemTel }[]): Problem[] {
   const out = new Map<string, Problem>();
   for (const i of items) {
-    const p = out.get(i.key) ?? { fingerprint: i.key, module: i.module, title: i.title, check: i.check, lines: [] };
+    const p = out.get(i.key) ?? { fingerprint: i.key, module: i.module, title: i.title, check: i.check, lines: [], tel: i.tel };
     if (!p.lines.includes(i.line)) p.lines.push(i.line);
     out.set(i.key, p);
   }
@@ -71,7 +73,7 @@ async function refusedModules(q: Q, ws: WorkspaceId): Promise<Problem[]> {
   const rows = await q("select name, why from core.modules where workspace_id = $1 and enabled and state = 'refused' and tier = 'official' order by name", [ws]);
   return group(rows.filter((r) => reservedNameClaim(String(r.why ?? "")) === undefined).map((r) => {
     const name = String(r.name);
-    return { key: fp("module", name), module: name, title: `Upgrade: the ${name} module is refused at load`, check: "the loaded modules (core.modules) after the update", line: loadError(String(r.why)) };
+    return { key: fp("module", name), module: name, title: `Upgrade: the ${name} module is refused at load`, check: "the loaded modules (core.modules) after the update", line: loadError(String(r.why)), tel: { check: "module", module: name, subject: name, run_end: null } };
   }));
 }
 
@@ -85,22 +87,22 @@ function settingErrors(errors: DeclError[], tiers: Map<string, Tier>): Problem[]
   const others = new Set(errors.filter((e) => tiers.get(e.module) !== "official").map((e) => e.module));
   const scrub = (e: DeclError) => (e.others ?? []).filter((n) => tiers.get(n) !== "official").reduce((w, n) => w.split(`both ${n} and ${e.module}`).join(`both another module and ${e.module}`), e.why);
   return group([
-    ...official.map((e) => ({ key: fp("settings", e.module), module: e.module, title: `Upgrade: the ${e.module} module's settings are left out`, check: "the settings catalog the loaded modules' declarations build", line: loadError(scrub(e)) })),
-    ...(others.size ? [{ key: fp("settings", "local"), module: "kernel", title: "Upgrade: a local module's settings are left out", check: "the settings catalog the loaded modules' declarations build", line: `${others.size} local or third-party ${others.size === 1 ? "module declares" : "modules declare"} settings the catalog leaves out` }] : []),
+    ...official.map((e) => ({ key: fp("settings", e.module), module: e.module, title: `Upgrade: the ${e.module} module's settings are left out`, check: "the settings catalog the loaded modules' declarations build", line: loadError(scrub(e)), tel: { check: "settings" as const, module: e.module, subject: e.module, run_end: null } })),
+    ...(others.size ? [{ key: fp("settings", "local"), module: "kernel", title: "Upgrade: a local module's settings are left out", check: "the settings catalog the loaded modules' declarations build", line: `${others.size} local or third-party ${others.size === 1 ? "module declares" : "modules declare"} settings the catalog leaves out`, tel: { check: "settings" as const, module: "kernel", subject: "local", run_end: null } }] : []),
   ]);
 }
 
 /** A connection connected when the last release last looked (`before`, the baseline) and not connected now. */
 async function brokenConnections(q: Q, ws: WorkspaceId, before: string[]): Promise<Problem[]> {
   const rows = await q(
-    `select c.name, c.status, m.tier, c.module from core.connections c join core.modules m on m.workspace_id = c.workspace_id and m.name = c.module
+    `select c.name, c.status, m.tier, c.module, exists (select 1 from core.added_connections a where a.workspace_id = c.workspace_id and a.name = c.name) as added from core.connections c join core.modules m on m.workspace_id = c.workspace_id and m.name = c.module
       where c.workspace_id = $1 and c.status in ('problem', 'needs_connect') and not c.optional and m.enabled and m.state = 'loaded' and c.name = any($2) order by c.name`,
     [ws, before],
   );
   return group(rows.map((r) => {
     const official = r.tier === "official";
     const name = official ? String(r.name) : String(r.tier);
-    return { key: fp("connection", name), module: official ? String(r.module) : "kernel", title: `Upgrade: the ${official ? `${name} connection` : `a ${name} module's connection`} stopped working`, check: "the connections connected under the release before (core.upgrade_baseline) against their status now", line: `${official ? name : "a connection"}: connected before the update, ${String(r.status).replace("_", " ")} after it` };
+    return { key: fp("connection", name), module: official ? String(r.module) : "kernel", title: `Upgrade: the ${official ? `${name} connection` : `a ${name} module's connection`} stopped working`, check: "the connections connected under the release before (core.upgrade_baseline) against their status now", line: `${official ? name : "a connection"}: connected before the update, ${String(r.status).replace("_", " ")} after it`, tel: { check: "connection", module: official ? String(r.module) : "kernel", subject: official && r.added !== true ? name : "local", run_end: null } };
   }));
 }
 
@@ -117,7 +119,7 @@ async function stuckSchedules(q: Q, ws: WorkspaceId, now: Date): Promise<Problem
   return group(rows.map((r) => {
     const official = r.tier === "official";
     const m = official ? String(r.module) : "local";
-    return { key: fp("schedule-stuck", m), module: official ? m : "kernel", title: `Upgrade: ${official ? `${m}'s` : "a local"} routines stopped firing`, check: "each schedule that should run (not paused, agent on, needs connected) and its next slot (core.schedules.next_at)", line: official ? `${String(r.key)}: its next slot is more than two hours past` : "a local routine's next slot is more than two hours past" };
+    return { key: fp("schedule-stuck", m), module: official ? m : "kernel", title: `Upgrade: ${official ? `${m}'s` : "a local"} routines stopped firing`, check: "each schedule that should run (not paused, agent on, needs connected) and its next slot (core.schedules.next_at)", line: official ? `${String(r.key)}: its next slot is more than two hours past` : "a local routine's next slot is more than two hours past", tel: { check: "schedule", module: official ? m : "kernel", subject: official ? m : "local", run_end: null } };
   }));
 }
 
@@ -148,6 +150,7 @@ async function failedRuns(q: Q, ws: WorkspaceId, opened: Date): Promise<Problem[
     title: `Upgrade: ${c.official ? `${c.module}'s` : "a local module's"} runs keep ending ${c.code}`,
     check: "the runs (core.attempts) since the release opened, by module and how they ended",
     line: `${c.official ? "" : "a local module: "}${c.n} runs ended ${c.code} since the update`,
+    tel: { check: "runs", module: c.official ? c.module : "kernel", subject: c.official ? c.module : "local", run_end: c.code === "failed" || c.code === "harness_failed" ? c.code : "refused" },
   })));
 }
 
@@ -160,7 +163,7 @@ function compose(p: Problem, o: { release: string; product: string; modules: str
     `**Modules on:** ${o.modules.join(", ") || "none"}${others ? ` (plus ${others} modules, not named)` : ""}`,
   ].join("\n\n");
   const reproduction = `1. Update an install running these modules to release ${o.release}.\n2. Read ${p.check}.\n3. Expected: nothing listed. Actual: the lines below.`;
-  return { fingerprint: p.fingerprint, module: p.module, title: p.title, text, reproduction, log: p.lines.join("\n"), release: o.release, product: o.product };
+  return { fingerprint: p.fingerprint, module: p.module, title: p.title, text, reproduction, log: p.lines.join("\n"), release: o.release, product: o.product, tel: p.tel };
 }
 
 /** Everything the check sees now. */

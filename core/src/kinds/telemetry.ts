@@ -20,6 +20,7 @@ const Seconds = z.number().int().min(0).max(86_400 * 366);
 const Producer = z.enum(["kernel", "updater"]);
 export const Status = z.enum(["connected", "needs_connect", "problem", "disabled"]);
 /** Why a connection's status moved: a literal the producer picks at the call site, never parsed from text. */
+export type Reason = z.infer<typeof Reason>;
 export const Reason = z.enum(["unauthorized", "unavailable", "timeout", "http_5xx", "http_429", "refresh_refused", "no_refresh_token", "parse_error", "owner", "app_changed", "module_refused", "unknown"]);
 // The updater's in-flight phases (core/src/updater/decide.ts `InFlight`); the updater producer pins them equal in its tests.
 const InFlightPhase = z.enum(["verified", "preflight", "pulled", "draining", "stopped", "dumped", "migrated", "started", "prepared", "reopening", "rollback", "restored", "reverting"]);
@@ -181,6 +182,9 @@ export function envOff(env: Record<string, string | undefined>): boolean {
   return ["1", "true"].includes((env.DO_NOT_TRACK ?? "").trim().toLowerCase()) || ["off", "0", "false"].includes((env.AIDENHQ_TELEMETRY ?? "").trim().toLowerCase());
 }
 
+/** `AIDENHQ_TELEMETRY=on` given explicitly: the one thing that clears an opt-out an install recorded. */
+export const envOn = (env: Record<string, string | undefined>): boolean => ["on", "1", "true"].includes((env.AIDENHQ_TELEMETRY ?? "").trim().toLowerCase());
+
 /** A batch as sent: parsed first, so nothing outside the contract is serialized; throws past either limit. */
 export function serialize(b: Batch): string {
   const body = JSON.stringify(Batch.parse(b));
@@ -210,3 +214,55 @@ export function chunk(events: TelemetryEvent[], head: Omit<Batch, "events" | "se
   if (cur.length) out.push({ ...head, sent_at, events: cur });
   return out;
 }
+
+/** Where every producer sends. */
+const TELEMETRY_URL = "https://telemetry.aidenhq.ai/v1/batch";
+
+/** An event's stable, opaque id: the same parts always give the same id, so a resend dedupes at the receiver. */
+export function eventId(parts: string[]): string {
+  return new Bun.CryptoHasher("sha256").update(parts.join("\0")).digest("hex").slice(0, 32);
+}
+
+/** A shipped official name as the contract carries it (`slack_user` → `slack-user`); a name that still doesn't fit is `custom`. */
+export function wireName(name: string): string {
+  const n = name.replaceAll("_", "-");
+  return OfficialName.safeParse(n).success ? n : "custom";
+}
+
+/** A release as the contract carries it, or null for one outside the release line (a test kernel's). */
+export const wireRelease = (r: string | null | undefined): string | null => (r && Release.safeParse(r).success ? r : null);
+
+/** Keeps only the events the contract accepts on their own: one bad projection loses itself, never its batch. */
+export function validEvents(events: unknown[]): { events: TelemetryEvent[]; invalid: number } {
+  const out: TelemetryEvent[] = [];
+  for (const e of events) {
+    const p = Event.safeParse(e);
+    if (p.success) out.push(p.data);
+  }
+  return { events: out, invalid: events.length - out.length };
+}
+
+/** ok; or not, and whether a later try may land (a rate limit, a server error, no answer). */
+type SendResult = { ok: true } | { ok: false; retry: boolean; status: number | null };
+
+/** One batch POSTed: never throws, never follows a redirect, gives up after `timeoutMs`. Any other 4xx is permanent. */
+export async function send(b: Batch, o: { fetch: typeof fetch; url?: string; timeoutMs?: number }): Promise<SendResult> {
+  let body: string;
+  try {
+    body = serialize(b);
+  } catch {
+    return { ok: false, retry: false, status: null };
+  }
+  try {
+    const r = await o.fetch(o.url ?? TELEMETRY_URL, { method: "POST", headers: { "content-type": "application/json" }, body, redirect: "error", signal: AbortSignal.timeout(o.timeoutMs ?? 15_000) });
+    // The answer is read whole so the connection is released; its text is never used.
+    await r.arrayBuffer().catch(() => undefined);
+    if (r.status >= 200 && r.status < 300) return { ok: true };
+    return { ok: false, retry: r.status === 429 || r.status >= 500, status: r.status };
+  } catch {
+    return { ok: false, retry: true, status: null };
+  }
+}
+
+/** The wait after `failures` failed sends in a row: 5, 10, 20, 40, then 60 minutes. */
+export const backoffMs = (failures: number): number => Math.min(60, 5 * 2 ** Math.max(0, failures - 1)) * 60_000;

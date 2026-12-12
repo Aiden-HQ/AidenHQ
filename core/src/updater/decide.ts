@@ -66,7 +66,7 @@ export function untrustedImage(m: CoreManifest): string | null {
 }
 
 // A recorded phase means its step is in progress: run.ts writes the state before it calls the Host for that step.
-const InFlight = z.enum(["verified", "preflight", "pulled", "draining", "stopped", "dumped", "migrated", "started", "prepared", "reopening", "rollback", "restored", "reverting"]);
+export const InFlight = z.enum(["verified", "preflight", "pulled", "draining", "stopped", "dumped", "migrated", "started", "prepared", "reopening", "rollback", "restored", "reverting"]);
 const Failure = z.enum(["failed", "failed_forward", "failed_hard"]);
 export const Phase = z.union([InFlight, z.literal("good"), Failure]);
 export type Phase = z.infer<typeof Phase>;

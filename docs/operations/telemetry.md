@@ -3,9 +3,23 @@
 Installs report allowlisted health, update and usage events to `https://telemetry.aidenhq.ai/v1/batch`. This page is the
 team's runbook for the receiver. What an install may send is the contract in `core/src/kinds/telemetry.ts`: strict objects of
 enums, numbers, booleans and bounded patterns, so no free text, names, URLs or secrets can be sent. Each kind has one allowed
-producer (the updater or the kernel). The producers (the updater's and the kernel's exporters) and the owner's on/off control
-arrive in later changes. The `telemetry` setting exists now; the kernel pushes it to an updater only when that updater lists
-the `telemetry` capability on `GET /status`. An older updater refuses a config with an unknown key.
+producer (the updater or the kernel).
+
+## The producers
+
+- **The updater** (`core/src/updater/telemetry.ts`) owns the random install id (`/var/lib/aidenhq/updater/telemetry.json`, re-rolled
+  when the machine id changes, so a cloned host is a new install and drops what it copied). It journals `update.outcome` at each
+  run's settlement and at the installer's failures, plus one `host.daily`, and sends them itself outside the update lock. It lists
+  the `telemetry` capability and `telemetry` (id, opt-out, host facts) on `GET /status`.
+- **The kernel** (`core/src/lifecycle/telemetry.ts`) pages the event log (`connection.status` transitions and `upgrade.problem`)
+  with one acknowledged cursor (`core.telemetry`) and adds `usage.daily` for each closed UTC day. It sends only while the
+  updater's `telemetry` says on and the `telemetry` setting is not `off`; an install with no updater sends nothing.
+- **Off**: the setting (Settings › Privacy), or `DO_NOT_TRACK=1` / `AIDENHQ_TELEMETRY=off` on the server. An environment opt-out
+  seen by any updater process is recorded in `telemetry.json` and stays until `AIDENHQ_TELEMETRY=on`. Off drops what is waiting
+  and moves both cursors past it, so nothing from an off period is sent later.
+- Names: an official module's or connection's shipped name only (underscores sent as `-`); a local, third-party or owner-added
+  one is `custom` or `local`. The owner email is sent only when the `owner_email` setting is exactly at polygon.technology.
+- Settings › Privacy shows the kernel's next batch exactly as it would go ("What we send"); the updater's outcomes are not in it.
 
 ## The server
 
