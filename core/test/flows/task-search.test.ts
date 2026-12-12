@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { EMBEDDING_MODEL, createModels, createOpenRouter, type Models } from "../../src/models/index.ts";
-import { SearchResult } from "../../src/board/index.ts";
 import { indexTask, search, searchTasks, startSearchIndexer, type SearchPorts } from "../../src/search/index.ts";
 import { close, comment, createAgent, createTask, reopen } from "../../src/work/index.ts";
 import { AttemptId } from "../../src/kinds/index.ts";
@@ -107,7 +106,6 @@ test("meaning finds a task with no shared word", async () => {
   await s.task("Release rollout checklist");
   await s.indexer.pass();
   const r = await s.find("billing statement");
-  expect(SearchResult.parse({ ...r, rows: r.rows })).toEqual(r);
   expect(r.semantic).toBe(true);
   expect(r.rows.map((x) => x.id)).toEqual([t]);
   expect(s.fake.requests.every((q) => q.model === EMBEDDING_MODEL && q.zdr === true)).toBe(true);

@@ -67,7 +67,7 @@ export type BoxProofPort = {
   results(): Promise<BoxProofRow[]>;
 };
 export type BoxProofRow = { cause: string; task: string; number: number; verdict?: "pass" | "failed" | "inconclusive" | undefined; detail?: string | undefined };
-export type BoardPorts = { boxProof: BoxProofPort; skills: SkillsPort; today: TodayPort; taskLines: TaskLinesPort; flowChurn: FlowChurnPort; status: StatusPort; sources: SourcesPort; pages: PageKeysPort; search: SearchPorts; afterSetup: AfterSetupPort; modules: RegistryPort; models: ModelsPort; updates?: UpdatesPort };
+type BoardPorts = { boxProof: BoxProofPort; skills: SkillsPort; today: TodayPort; taskLines: TaskLinesPort; flowChurn: FlowChurnPort; status: StatusPort; sources: SourcesPort; pages: PageKeysPort; search: SearchPorts; afterSetup: AfterSetupPort; modules: RegistryPort; models: ModelsPort; updates?: UpdatesPort };
 
 /** What `boardRoutes` binds: the store, the settings and write record from `startCore`, the work deps (engine, clock) and the ports. */
 export type BoardDeps = { store: Store; settings: Settings; writes: Writes; work: WorkDeps; ports: BoardPorts; summary?: SummaryDeps };

@@ -14,7 +14,7 @@ import type { Store } from "../store/index.ts";
 import { isRefusal, ownerCaller, rawRoute, refusalBody, type AnyRoute, type OwnerCall, type RawRoute } from "./route.ts";
 
 /** Every owner tool name, this phase's and later phases': a module page whose opener or tool takes one fails its manifest load. */
-export const OWNER_TOOLS = ["status", "ask", "tasks", "get_task", "create_task", "update_task", "approvals", "decide", "fleet", "modules", "change_settings", "update", "connect", "attach_file", "teammates", "set_up_teammate", "notify_test", "finish_onboarding", "apps", "app_session", "app_build_update", "costs", "build_guide", "build_kit", "source_sample", "propose_module"] as const;
+const OWNER_TOOLS = ["status", "ask", "tasks", "get_task", "create_task", "update_task", "approvals", "decide", "fleet", "modules", "change_settings", "update", "connect", "attach_file", "teammates", "set_up_teammate", "notify_test", "finish_onboarding", "apps", "app_session", "app_build_update", "costs", "build_guide", "build_kit", "source_sample", "propose_module"] as const;
 type OwnerToolName = (typeof OWNER_TOOLS)[number];
 const RESERVED: ReadonlySet<string> = new Set(OWNER_TOOLS);
 export const VIEW_MIME = "text/html;profile=mcp-app";
@@ -40,7 +40,7 @@ export type McpPagesPort = {
 };
 /** The apps gate's app sessions (core/src/modhost/gate.ts): one for the owner's own Claude on one running app, as one role. */
 export type AppSessionsPort = { mint(ws: WorkspaceId, user: UserId, app: string, role: string): Promise<{ token: string; origin: string; expiresAt: string } | Refusal> };
-export type McpPorts = { updater?: UpdaterPort; pages: McpPagesPort; appSessions: AppSessionsPort };
+type McpPorts = { updater?: UpdaterPort; pages: McpPagesPort; appSessions: AppSessionsPort };
 
 type OwnerMcpDeps = {
   store: Store;

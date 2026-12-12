@@ -32,7 +32,7 @@ export type Result = { code: number; out: string; err: string; timedOut?: true }
  * variables to the child's environment: a secret a child passes on by name (`docker ... -e NAME`) never appears in any argv. */
 /** computer-net.sh's environment for the CI runners' network: the values the launcher checks
  * (launcher/runner.ts CI_NET, a test keeps them equal); no host port, no app bridges. */
-export const CI_NET_ENV: Record<string, string> = { NET: "aidenhq-ci", BRIDGE: "ahq-ci", SUBNET: "10.231.4.0/24", GATEWAY: "10.231.4.1", GATEWAY_PORT: "", APP_BRIDGES: "", TABLE: "aidenhq_ci" };
+const CI_NET_ENV: Record<string, string> = { NET: "aidenhq-ci", BRIDGE: "ahq-ci", SUBNET: "10.231.4.0/24", GATEWAY: "10.231.4.1", GATEWAY_PORT: "", APP_BRIDGES: "", TABLE: "aidenhq_ci" };
 /** The file that says the CI runners' firewall rule was loaded this boot: the launcher starts a runner only while it exists. */
 const ciFirewallMarker = (paths: Pick<Paths, "run">) => join(paths.run, "firewall", "ci");
 export type Statfs = (path: string) => { blocks: number; bfree: number; bavail: number; bsize: number };

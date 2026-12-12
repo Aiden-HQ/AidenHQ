@@ -6,7 +6,7 @@ export { Restart, archKey, repair, resume, runUpgrade, type Host } from "./run.t
 export { Alert, Busy, STATE_DIR, fileStore, withLock, type Incident, type StateStore } from "./state.ts";
 export { Paths, masterKeyFile, provisionPlan, renderCompose, type Exposure } from "./compose.ts";
 export { renderCaddy } from "./caddy.ts";
-export { CI_NET_ENV, dockerHost, exec, restorableRoles, ROLES_SQL } from "./host.ts";
+export { dockerHost, exec, restorableRoles, ROLES_SQL } from "./host.ts";
 export { Config, createApi, type Available, type ConfigResult } from "./api.ts";
 export { install } from "./install.ts";
 export { SelfUpdated, wire } from "./wire.ts";
