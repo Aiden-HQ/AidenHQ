@@ -40,8 +40,9 @@ function hourly(limit: number, keys: number, now: () => number) {
   };
 }
 
-/** A retried batch maps to the same receipt: its events as sent, whatever this receiver accepts of them. */
-const batchKey = (events: unknown[]) => createHash("sha256").update(JSON.stringify(events)).digest("hex").slice(0, 32);
+/** A retried batch maps to the same receipt: the ids its events were sent with, whatever this receiver accepts of them. */
+const batchKey = (events: unknown[]) =>
+  createHash("sha256").update(events.map((e) => (typeof e === "object" && e !== null && "id" in e && typeof e.id === "string" ? e.id : "-")).join(",")).digest("hex").slice(0, 32);
 
 const ts = (ms: number) => new Date(ms).toISOString();
 
