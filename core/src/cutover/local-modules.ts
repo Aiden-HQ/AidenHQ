@@ -6,7 +6,7 @@ import YAML from "yaml";
 import { z } from "zod";
 import { createAgent, createTask } from "../work/index.ts";
 import { LOCAL_ARCHIVE } from "../kinds/index.ts";
-import { checkLocalModules } from "./check-local.ts";
+import { checkLocalModules } from "../modhost/index.ts";
 import { listed } from "./idmap.ts";
 import { isObj } from "./port-map.ts";
 import { portModule, type Finding } from "./port-module.ts";
