@@ -6,6 +6,7 @@ import { imageFix, imageNote } from "./image-source.ts";
 import { advance, type CallEffect } from "./rounds.ts";
 
 const AGENT = "security-watch";
+const NOT_DEPLOYED = "not deployed: ";
 const URGENT = new Set(["critical", "high"]);
 // The source a package is built from: a distro purl's `upstream=name[@version]`, else the package itself at its version.
 function sourceOf(d: Record<string, unknown>): { name: string; version: string } {
@@ -51,15 +52,20 @@ function taskFor(d: Record<string, unknown>, src: { name: string; version: strin
 }
 
 /** An image this release does not deploy, in a store no core scan has verified yet (every row is carried from before the cutover), owes no
- *  work: the finding says so (a reviewed verdict, so nothing files a task for it). Replaying it changes nothing: only an unreviewed row is written. */
-async function notDeployed(ctx: HostApi, id: string, why: string): Promise<void> {
+ *  work: the finding says so (a reviewed verdict, so nothing files a task for it). True when the finding owes none: the verdict is written
+ *  now, or an earlier delivery of the same event wrote it, so a replay after the first pass decides as the first delivery did. */
+async function notDeployed(ctx: HostApi, id: string, why: string): Promise<boolean> {
+  const held = (await ctx.db.query("select verdict_by, verdict_reason from findings where finding_id = $1", [id])).rows[0];
+  if (held?.verdict_by === "security" && String(held.verdict_reason).startsWith(NOT_DEPLOYED)) return true;
+  if ((await ctx.db.query("select 1 from passes limit 1")).rowCount) return false;
   await ctx.db.tx(async ({ query }) => {
     await query("select pg_advisory_xact_lock(hashtext('security.seq'))");
     await query(
       "update findings set verdict='not-affected', verdict_reason=$2, verdict_by='security', verdict_at=now(), at_severity=severity, at_fixed_version=fixed_version, at_fix_state=fix_state, at_present=present, at_kev=kev, at_kev_added=kev_added, seq=nextval('seq'), changed_at=now() where finding_id=$1 and verdict is null",
-      [id, `not deployed: ${why}`],
+      [id, `${NOT_DEPLOYED}${why}`],
     );
   });
+  return true;
 }
 
 /** The kernel keys each returned effect by its event's position, and the filing key makes one task per source version ever, so this keeps no
@@ -75,10 +81,7 @@ async function onFinding(input: unknown, ctx: HostApi): Promise<Effect[]> {
     if (!id || d.present !== true || !URGENT.has(text(d.severity)) || d.verdict === "not-affected") continue;
     // Once a pass has run, a present row was listed running, so it is triaged like any other.
     const fix = text(d.target).startsWith("image:") ? imageFix(text(d.target)) : null;
-    if (fix?.kind === "retired" && !(await ctx.db.query("select 1 from passes limit 1")).rowCount) {
-      await notDeployed(ctx, id, fix.why);
-      continue;
-    }
+    if (fix?.kind === "retired" && (await notDeployed(ctx, id, fix.why))) continue;
     const src = sourceOf(d);
     const group = groupOf(d, src);
     if (asked.has(group)) continue;

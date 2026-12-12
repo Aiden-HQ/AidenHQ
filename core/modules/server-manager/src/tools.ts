@@ -83,7 +83,7 @@ const status = async (_input: unknown, ctx: HostApi): Promise<Row> => {
   await syncRuns(ctx);
   const f = await fleet(ctx);
   await db.retireStatus(ctx.db.query, f.machines.map((m) => m.name));
-  const held = await db.allMachines(ctx.db.query);
+  const held = await db.allStatus(ctx.db.query);
   const runs = new Map((await db.lastRuns(ctx.db.query)).map((r) => [r.machine, r]));
   return {
     servers: f.machines.map((m) => {

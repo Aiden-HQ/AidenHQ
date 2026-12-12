@@ -150,6 +150,7 @@ const INST_LINES = [
   ["Inst gcc-14-base [14.2.0-4ubuntu2~24.04.1] (14.2.0-4ubuntu2~24.04.2 Ubuntu:24.04/noble-security [arm64]) [libstdc++6:arm64 libgcc-s1:arm64 ]", { name: "gcc-14-base", installed: "14.2.0-4ubuntu2~24.04.1", version: "14.2.0-4ubuntu2~24.04.2", suites: ["noble-security"] }],
   ["Inst libc6 [2.36-9+deb12u14] (2.36-9+deb12u15 Debian-Security:12/oldstable-security [arm64])", { name: "libc6", installed: "2.36-9+deb12u14", version: "2.36-9+deb12u15", suites: ["oldstable-security"] }],
   ["Inst libc6:i386 [2.39-0ubuntu8.2] (2.39-0ubuntu8.5 Ubuntu:24.04/noble-security [i386])", { name: "libc6:i386", installed: "2.39-0ubuntu8.2", version: "2.39-0ubuntu8.5", suites: ["noble-security"] }],
+  ["Inst odd [1] (2 some-security [all])", { name: "odd", installed: "1", version: "2", suites: [] }],
   ["Inst newly (1.0 Ubuntu:24.04/noble [all])", { name: "newly", installed: undefined, version: "1.0", suites: ["noble"] }],
 ] as const;
 for (const [line, want] of INST_LINES) {

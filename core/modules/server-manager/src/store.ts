@@ -13,14 +13,6 @@ export type Row = Record<string, unknown>;
 const SLOT_STALE_HOURS = 12;
 const SLOT_KEEP_DAYS = 30;
 
-/** What one machine row holds: the last readout (null before a first check), the host key that check saw, when the schedule first listed it, and a pending reboot. */
-interface MachineRow {
-  row: Row;
-  fingerprint: string | null;
-  seenAt: Date | undefined;
-  pending: (PendingReboot & { fingerprint: string | null }) | undefined;
-}
-
 const asDate = (v: unknown): Date => (v instanceof Date ? v : new Date(String(v)));
 const asRow = (v: unknown): Row | null => (isMap(v) ? v : null);
 
@@ -32,15 +24,16 @@ export async function putStatus(q: Query, e: { machine: string; row: Row; finger
   );
 }
 
-/** Every machine's row, in one read. */
-export async function allMachines(q: Query): Promise<Map<string, MachineRow>> {
-  const { rows } = await q("select machine, row, fingerprint, seen_at, pending, pending_fingerprint, noted_at, offered_at from machines order by machine");
-  return new Map(rows.map((r) => [String(r.machine), {
-    row: asRow(r.row) ?? {},
-    fingerprint: typeof r.fingerprint === "string" ? r.fingerprint : null,
-    seenAt: r.seen_at === null ? undefined : asDate(r.seen_at),
-    pending: typeof r.pending === "string" ? { pending: r.pending, fingerprint: typeof r.pending_fingerprint === "string" ? r.pending_fingerprint : null, noted_at: asDate(r.noted_at), offered: r.offered_at !== null } : undefined,
-  }]));
+/** Every machine's last readout and the host key that check saw, in one read. */
+export async function allStatus(q: Query): Promise<Map<string, { row: Row; fingerprint: string | null }>> {
+  const { rows } = await q("select machine, row, fingerprint from machines order by machine");
+  return new Map(rows.map((r) => [String(r.machine), { row: asRow(r.row) ?? {}, fingerprint: typeof r.fingerprint === "string" ? r.fingerprint : null }]));
+}
+
+/** The machine's pending reboot, read when it is acted on: a run may have noted a new one since the pass began. */
+export async function pendingReboot(q: Query, machine: string): Promise<(PendingReboot & { fingerprint: string | null }) | undefined> {
+  const r = (await q("select pending, pending_fingerprint, noted_at, offered_at from machines where machine = $1 and pending is not null", [machine])).rows[0];
+  return r ? { pending: String(r.pending), fingerprint: typeof r.pending_fingerprint === "string" ? r.pending_fingerprint : null, noted_at: asDate(r.noted_at), offered: r.offered_at !== null } : undefined;
 }
 
 /** After the owner re-pins a changed host key: the machine's state reads ok again until the next check says otherwise. */

@@ -751,6 +751,9 @@ test("an image fix task names its build source; an image this release does not d
     { finding_id: "p1", verdict: "not-affected", verdict_reason: expect.stringContaining("Paperclip is retired") },
     { finding_id: "w1", verdict: null, verdict_reason: null },
   ]);
+  // The same batch delivered again after the first pass decides as the first delivery did: the retired image's finding stays without a task.
+  await rows(h, "insert into mod_security.passes (finished_at, written, notes) values (now(), 0, '{}')");
+  expect(await op(h, "subscriber:security.on_security", { events: batch })).toEqual(effects);
 });
 
 test("once a scan has listed an image as running, a Paperclip-named image is triaged like any other, never suppressed by its name", async () => {

@@ -58,7 +58,7 @@ export const due = async (_input: unknown, ctx: HostApi): Promise<Row> => {
   const items: Row[] = [];
   const notes: string[] = [];
   const enabled = f.machines.filter((m) => m.enabled);
-  const held = await db.allMachines(q);
+  const held = await db.allStatus(q);
   // The pass starts one machine further along each upkeep interval, so a machine whose refresh is slow or fails does not always take the budget first.
   const first = enabled.length ? Math.floor(now.getTime() / UPKEEP_MS) % enabled.length : 0;
   const listed = [...enabled.slice(first), ...enabled.slice(0, first)];
@@ -88,7 +88,7 @@ export const due = async (_input: unknown, ctx: HostApi): Promise<Row> => {
       else if (end.end === "wait") await db.waitSlot(q, slot);
       else items.push(end.item);
     }
-    const p = held.get(m.name)?.pending;
+    const p = await db.pendingReboot(q, m.name);
     const owed = p && afterPending(m, p, now, f.timeZone, known);
     if (!owed) continue;
     if ("drop" in owed) {
