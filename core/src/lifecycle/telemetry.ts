@@ -8,6 +8,7 @@ import { read, type Logged } from "../events/index.ts";
 import { type WorkspaceId, log as kernelLog } from "../kinds/index.ts";
 import { type Batch, type Reason, type TelemetryEvent, type TelemetryHost, Status, backoffMs, chunk, contactEmail, eventId, send, validEvents, wireName, wireRelease } from "../kinds/telemetry.ts";
 import { singleFlight } from "../proc/index.ts";
+import { hourAfter, hourly, recordMilestones } from "./telemetry-runs.ts";
 import { telemetryConsent, type SettingsView } from "../settings/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 
@@ -45,11 +46,12 @@ type Deps = {
 };
 
 // `usage_through` is read as its calendar text: a SQL date decoded into a JS Date lands at local midnight and moves the day.
-const COLS = "install_id, position, usage_through::text as usage_through, lost, failures, gen, next_at, last_at, last_ok, host_since, cut_at, consent_cut, gap_at, usage_pending";
+const COLS = "install_id, position, usage_through::text as usage_through, hours_through, lost, failures, gen, next_at, last_at, last_ok, host_since, cut_at, consent_cut, gap_at, usage_pending";
 const Row = z.object({
   install_id: z.string().nullable(),
   position: z.coerce.bigint(),
   usage_through: z.iso.date(),
+  hours_through: z.date().nullable(),
   lost: z.number(),
   failures: z.number(),
   gen: z.number(),
@@ -60,7 +62,8 @@ const Row = z.object({
   cut_at: z.date().nullable(),
   consent_cut: z.string().nullable(),
   gap_at: z.date().nullable(),
-  usage_pending: z.object({ through: z.iso.date(), events: z.array(z.unknown()) }).nullable(),
+  // `hours`: where the hourly kinds' cursor goes once these are acknowledged (telemetry-runs.ts).
+  usage_pending: z.object({ through: z.iso.date(), hours: z.iso.datetime().nullable().optional(), events: z.array(z.unknown()) }).nullable(),
 });
 type Row = z.infer<typeof Row>;
 
@@ -84,7 +87,8 @@ const Exposure = z.enum(["public", "tailscale", "local", "gateway"]);
 const rowsOf = async (db: Db, sql: string, params: unknown[]) => (await db.query(sql, params)).rows;
 
 /** What a pass projects: the events, where the cursor goes once they are acknowledged, and what the pending gap reported. */
-type Next = { events: TelemetryEvent[]; through: bigint; usageThrough: string; usage: { through: string; events: unknown[] } | null; gapLost: number; gapAt: Date | null; invalid: number; more: boolean };
+type Pending = NonNullable<Row["usage_pending"]>;
+type Next = { events: TelemetryEvent[]; through: bigint; usageThrough: string; hoursThrough: Date | null; usage: Pending | null; gapLost: number; gapAt: Date | null; invalid: number; more: boolean };
 
 export function startTelemetry(d: Deps) {
   const now = d.now ?? Date.now;
@@ -113,10 +117,10 @@ export function startTelemetry(d: Deps) {
     await d.store.tx(async (tx) => {
       const at = await head(tx);
       await tx.query(
-        `insert into core.telemetry (workspace_id, install_id, position, usage_through, cut_at, consent_cut) values ($1, $2, $3, $4, $5, $6)
-         on conflict (workspace_id) do update set position = excluded.position, usage_through = excluded.usage_through, install_id = coalesce(excluded.install_id, core.telemetry.install_id),
+        `insert into core.telemetry (workspace_id, install_id, position, usage_through, cut_at, consent_cut, hours_through) values ($1, $2, $3, $4, $5, $6, $7)
+         on conflict (workspace_id) do update set position = excluded.position, usage_through = excluded.usage_through, hours_through = excluded.hours_through, install_id = coalesce(excluded.install_id, core.telemetry.install_id),
            lost = 0, failures = 0, next_at = null, gen = core.telemetry.gen + 1, cut_at = excluded.cut_at, consent_cut = excluded.consent_cut, gap_at = null, usage_pending = null`,
-        [d.ws, installId, at.toString(), utcDay(now()), new Date(now()), cut],
+        [d.ws, installId, at.toString(), utcDay(now()), new Date(now()), cut, hourAfter(new Date(now()))],
       );
     });
   }
@@ -136,7 +140,7 @@ export function startTelemetry(d: Deps) {
     if (!row) {
       const first = (await rowsOf(db, "select min(position) - 1 as p from events.log where workspace_id = $1 and at >= $2", [d.ws, new Date(now() - DAY_MS)]))[0]?.p;
       const position = first === null || first === undefined ? await head(db) : z.coerce.bigint().parse(first);
-      r = { install_id: host.install_id, position, usage_through: addDays(utcDay(now()), -2), lost: 0, failures: 0, gen: 0, next_at: null, last_at: null, last_ok: null, host_since: null, cut_at: null, consent_cut: null, gap_at: null, usage_pending: null };
+      r = { install_id: host.install_id, position, usage_through: addDays(utcDay(now()), -2), hours_through: null, lost: 0, failures: 0, gen: 0, next_at: null, last_at: null, last_ok: null, host_since: null, cut_at: null, consent_cut: null, gap_at: null, usage_pending: null };
       // The owner's last saved word on telemetry is a boundary too: nothing logged before it, nor its day, is this cursor's.
       const cut = consentCut ? new Date(consentCut) : null;
       if (cut && !Number.isNaN(cut.getTime())) {
@@ -145,7 +149,7 @@ export function startTelemetry(d: Deps) {
         r = { ...r, position: skip > position ? skip : position, usage_through: laterDay(r.usage_through, utcDay(cut.getTime())), cut_at: cut };
       }
     } else if (row.install_id !== null && row.install_id !== host.install_id) {
-      r = { ...row, install_id: host.install_id, position: await head(db), usage_through: utcDay(now()), lost: 0, failures: 0, next_at: null, cut_at: at, gap_at: null, usage_pending: null };
+      r = { ...row, install_id: host.install_id, position: await head(db), usage_through: utcDay(now()), hours_through: hourAfter(at), lost: 0, failures: 0, next_at: null, cut_at: at, gap_at: null, usage_pending: null };
     } else r = { ...row, install_id: host.install_id };
     const since = host.since ? new Date(host.since) : null;
     if (since && r.host_since?.getTime() !== since.getTime()) {
@@ -153,7 +157,8 @@ export function startTelemetry(d: Deps) {
       // Never backwards: only what was logged before the boundary is skipped, with the day it fell in.
       const before = (await rowsOf(db, "select max(position) as p from events.log where workspace_id = $1 and at < $2", [d.ws, since]))[0]?.p;
       const skip = before === null || before === undefined ? r.position : z.coerce.bigint().parse(before);
-      r = { ...r, host_since: since, position: skip > r.position ? skip : r.position, usage_through: laterDay(r.usage_through, utcDay(since.getTime())), cut_at: r.cut_at && r.cut_at > since ? r.cut_at : since, usage_pending: null };
+      const hours = hourAfter(since);
+      r = { ...r, host_since: since, position: skip > r.position ? skip : r.position, usage_through: laterDay(r.usage_through, utcDay(since.getTime())), hours_through: r.hours_through && r.hours_through > hours ? r.hours_through : hours, cut_at: r.cut_at && r.cut_at > since ? r.cut_at : since, usage_pending: null };
     }
     return { row: r, changed };
   }
@@ -167,12 +172,12 @@ export function startTelemetry(d: Deps) {
       const r = p.row;
       // A first cursor loses to a boundary written meanwhile (`do nothing` on a row that is not ours): that one is newer.
       await tx.query(
-        `insert into core.telemetry (workspace_id, install_id, position, usage_through, lost, failures, next_at, host_since, cut_at, gap_at, usage_pending, consent_cut) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $13)
+        `insert into core.telemetry (workspace_id, install_id, position, usage_through, lost, failures, next_at, host_since, cut_at, gap_at, usage_pending, consent_cut, hours_through) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $13, $14)
          on conflict (workspace_id) do update set install_id = excluded.install_id, position = excluded.position, usage_through = excluded.usage_through, lost = excluded.lost,
            failures = excluded.failures, next_at = excluded.next_at, host_since = excluded.host_since, cut_at = excluded.cut_at, gap_at = excluded.gap_at, usage_pending = excluded.usage_pending,
-           gen = core.telemetry.gen + 1
+           hours_through = excluded.hours_through, gen = core.telemetry.gen + 1
          where $12::boolean`,
-        [d.ws, r.install_id, r.position.toString(), r.usage_through, r.lost, r.failures, r.next_at, r.host_since, r.cut_at, r.gap_at, r.usage_pending && JSON.stringify(r.usage_pending), found !== undefined, cut],
+        [d.ws, r.install_id, r.position.toString(), r.usage_through, r.lost, r.failures, r.next_at, r.host_since, r.cut_at, r.gap_at, r.usage_pending && JSON.stringify(r.usage_pending), found !== undefined, cut, r.hours_through],
       );
       const fresh = await load(tx);
       if (!fresh) throw new Error("the telemetry cursor was not written");
@@ -334,6 +339,18 @@ export function startTelemetry(d: Deps) {
    * The next page as it would be sent; reads only, on one connection, each read with a deadline. `withUsage`: the first page of a
    * pass carries the daily counts, the ones first built for it if a send of them is still pending (a retry resends the same).
    */
+  /** The daily counts and the hourly kinds (runs, model and tool calls, setup milestones: telemetry-runs.ts), built once per send. */
+  async function counts(tx: Db, row: Row, host: Host, batchRelease: string | null): Promise<Pending> {
+    const days = await usage(tx, host.install_id, row.usage_through, batchRelease);
+    const releaseAt = await releases(tx);
+    const stamp = (at: Date) => {
+      const own = releaseAt(at);
+      return own && own !== batchRelease ? { release: own } : {};
+    };
+    const hours = await hourly(tx, { ws: d.ws, installId: host.install_id, through: row.hours_through, cut: row.cut_at, now: now(), names: await names(tx), stamp });
+    return { through: days.through, hours: hours.through?.toISOString() ?? null, events: [...days.events, ...hours.events] };
+  }
+
   async function next(row: Row, host: Host, withUsage: boolean): Promise<Next> {
     const batchRelease = wireRelease(d.release);
     return d.store.tx(async (tx) => {
@@ -343,13 +360,14 @@ export function startTelemetry(d: Deps) {
       const more = page.rows.length === PAGE;
       const through = more ? (page.rows.at(-1)?.position ?? top) : top;
       const projected = await project(tx, page.rows, batchRelease, row.cut_at);
-      const days = !withUsage ? null : (row.usage_pending ?? (await usage(tx, host.install_id, row.usage_through, batchRelease)));
+      const days: Pending | null = !withUsage ? null : (row.usage_pending ?? (await counts(tx, row, host, batchRelease)));
       // What is known lost (a rejected batch, an invalid projection) and a log pruned past the cursor: one gap event, the same on
       // every retry (its id holds while the cursor does; its time is kept from when it was first seen).
       const gapAt = row.lost > 0 || page.gap ? (row.gap_at ?? new Date(now())) : null;
       const gap = gapAt ? [{ id: eventId(["gap", host.install_id, row.position.toString(), page.prunedThrough.toString()]), at: gapAt.toISOString(), kind: "telemetry.gap", lost: row.lost, pruned: page.gap }] : [];
       const { events, invalid } = validEvents([...gap, ...projected, ...(days?.events ?? [])]);
-      return { events, through, usageThrough: days?.through ?? row.usage_through, usage: days && days.events.length ? days : null, gapLost: gap.length ? row.lost : 0, gapAt, invalid, more };
+      const hoursThrough = days && days.hours !== undefined ? (days.hours === null ? null : new Date(days.hours)) : row.hours_through;
+      return { events, through, usageThrough: days?.through ?? row.usage_through, hoursThrough, usage: days && days.events.length ? days : null, gapLost: gap.length ? row.lost : 0, gapAt, invalid, more };
     });
   }
 
@@ -368,11 +386,11 @@ export function startTelemetry(d: Deps) {
   }
 
   /** Commits a page acknowledged (or dropped) only if consent did not move while it was in flight. */
-  async function commit(gen: number, set: { position: bigint; usageThrough: string; lost: number; sent: boolean; ok: boolean; nextAt: Date | null }): Promise<boolean> {
+  async function commit(gen: number, set: { position: bigint; usageThrough: string; hoursThrough: Date | null; lost: number; sent: boolean; ok: boolean; nextAt: Date | null }): Promise<boolean> {
     const r = await d.store.pool.query(
-      `update core.telemetry set position = $3, usage_through = $4, lost = $5, failures = 0, next_at = $6, gap_at = case when $5 > 0 then $8::timestamptz end, usage_pending = null,
+      `update core.telemetry set position = $3, usage_through = $4, lost = $5, failures = 0, next_at = $6, hours_through = $10, gap_at = case when $5 > 0 then $8::timestamptz end, usage_pending = null,
          last_at = case when $7 then $8::timestamptz else last_at end, last_ok = case when $7 then $9 else last_ok end where workspace_id = $1 and gen = $2`,
-      [d.ws, gen, set.position.toString(), set.usageThrough, set.lost, set.nextAt, set.sent, new Date(now()), set.ok],
+      [d.ws, gen, set.position.toString(), set.usageThrough, set.lost, set.nextAt, set.sent, new Date(now()), set.ok, set.hoursThrough],
     );
     return (r.rowCount ?? 0) > 0;
   }
@@ -392,6 +410,8 @@ export function startTelemetry(d: Deps) {
 
   async function pass(): Promise<void> {
     const started = now();
+    // Recorded whatever the consent: it is local, and one reached while off falls before the boundary, so it is never sent.
+    await recordMilestones(d.store.pool, d.ws, new Date(now()));
     const g = await gate();
     const row0 = await load();
     // Off, or the owner's word moved since this cursor followed it: nothing logged so far waits (the log moves on without it).
@@ -403,7 +423,7 @@ export function startTelemetry(d: Deps) {
     if (row.next_at && now() < row.next_at.getTime()) return;
     for (let i = 0; i < PAGES && now() - started < PASS_MS; i++) {
       const n = await next(row, g.host, i === 0);
-      const ok = (nextAt: Date | null, lost: number, sent: boolean, fine: boolean) => commit(row.gen, { position: n.through, usageThrough: n.usageThrough, lost, sent, ok: fine, nextAt });
+      const ok = (nextAt: Date | null, lost: number, sent: boolean, fine: boolean) => commit(row.gen, { position: n.through, usageThrough: n.usageThrough, hoursThrough: n.hoursThrough, lost, sent, ok: fine, nextAt });
       if (!n.events.length) {
         if (!(await ok(null, row.lost + n.invalid, false, true)) || !n.more) return;
         row = (await load()) ?? row;

@@ -9,6 +9,9 @@ alter table core.spend add column provider text;
 create index attempts_ended on core.attempts (workspace_id, ended_at) where ended_at is not null;
 create index sandboxes_launched_by on core.sandboxes (workspace_id, launched_by) where launched_by is not null;
 
+-- The last closed hour the exporter's hourly kinds were acknowledged through (null: none yet).
+alter table core.telemetry add column hours_through timestamptz;
+
 -- Each setup milestone, once: when the install first got there (`at`) and when its ledger first showed it (`recorded_at`, by
 -- which it is sent). `before_telemetry`: the install was past it when this table was made, so it is never reported as a new
 -- install's step.
