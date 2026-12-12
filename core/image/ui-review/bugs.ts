@@ -46,7 +46,7 @@ export async function bugs(dir: string, o: { model?: string; base?: string; key?
       const a = await ask({
         model: o.model ?? DEFAULT_MODEL, system, base: o.base, key: o.key, schema, images: pics.map((p) => join(dir, p.file)),
         text: `Page: ${fence(page)}${shows.has(page) ? `\nIt should show: ${fence(shows.get(page) ?? "")}` : ""}\n${pics.map((p) => `Capture: ${p.cite}${p.compared ? "\n  (the picture shown for it is its before|after comparison)" : ""}`).join("\n")}\nMeasured:\n${fence(facts.join("\n"))}`,
-        validate: (x): { candidates: Omit<Candidate, "page">[] } => { if (!isRecord(x) || !Array.isArray(x.candidates)) throw new Error('"candidates" must be an array'); return { candidates: x.candidates }; },
+        validate: (x): { candidates: Omit<Candidate, "page">[] } => { if (!isRecord(x) || !Array.isArray(x.candidates) || x.candidates.some((c) => !isRecord(c))) throw new Error('"candidates" must be an array of objects'); return { candidates: x.candidates }; },
       });
       const cited = new Set(pics.map((p) => p.cite));
       for (const c of a.candidates) if (known.has(c.capture) && cited.has(c.capture)) all.push({ ...c, page });
