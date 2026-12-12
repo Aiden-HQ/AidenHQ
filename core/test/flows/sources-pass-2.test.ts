@@ -250,10 +250,10 @@ const together = (v: FakeVendor, s: S, first: FetchResult, second: FetchResult, 
 };
 // The account as it was before any limit: both passes may run at once again.
 const reopen = (s: S) => s.w.q("update core.source_accounts set limits = 0, max_passes = null, paused_until = null, limited_until = null where source = 'test'");
-const togetherPass = async (s: S) => {
+const togetherPass = async (s: S, ahead = 0) => {
   await Promise.all([s.idle("c1"), s.idle("c2")]);
   const before = Number((await s.scope("c1")).runs) + Number((await s.scope("c2")).runs);
-  s.w.clock.offsetMs += 2 * MIN;
+  s.w.clock.offsetMs += ahead + 2 * MIN;
   await s.api.due();
   await until("both passes finished", async () => Number((await s.scope("c1")).runs) + Number((await s.scope("c2")).runs) >= before + 2 && (await s.scope("c1")).live_run === null && (await s.scope("c2")).live_run === null);
 };
@@ -273,10 +273,9 @@ test("limits met by passes in flight together are one limit: one decrease, the l
     const long: FetchResult = { rateLimited: { retryAfterMs: 5 * MIN } };
     const short: FetchResult = { rateLimited: { retryAfterMs: 30_000 } };
     for (const [first, second, stored] of [[long, short, longPause], [short, long, (a: Record<string, unknown>) => a.paused_until !== null]] as const) {
-      s.w.clock.offsetMs += HOUR;
       await reopen(s);
       together(v, s, first, second, stored);
-      await togetherPass(s);
+      await togetherPass(s, HOUR);
       const wait = await pausedFor(s);
       expect(wait).toBeGreaterThan(2 * MIN);
       expect(wait).toBeLessThanOrEqual(5 * MIN);
@@ -284,10 +283,9 @@ test("limits met by passes in flight together are one limit: one decrease, the l
     // A good page's long pause beside a real limit, either way round: the limit still counts, and the vendor's longer window stands.
     const polite = (): FetchResult => ({ page: { items: [], done: true, next: { kind: "time", high: s.now().toISOString() }, retryAfterMs: 2 * HOUR } });
     for (const [first, second, stored] of [[polite(), { rateLimited: {} } as FetchResult, (a: Record<string, unknown>) => a.paused_until !== null], [{ rateLimited: {} } as FetchResult, polite(), (a: Record<string, unknown>) => a.limits === 1]] as const) {
-      s.w.clock.offsetMs += 3 * HOUR;
       await reopen(s);
       together(v, s, first, second, stored);
-      await togetherPass(s);
+      await togetherPass(s, 3 * HOUR);
       expect((await account(s)).limits).toBe(1);
       expect(await pausedFor(s)).toBeGreaterThan(HOUR);
     }

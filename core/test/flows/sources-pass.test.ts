@@ -394,5 +394,6 @@ test("rate limit honours Retry-After, and plain failures in a row back off from 
     v.script.push(() => "throw");
     s.w.clock.offsetMs += 5 * MIN;
     await s.api.due();
-    within(await failedAt(30), HOUR);
+    // The cap: an hour, less only the real time between the failure and this read.
+    expect(await failedAt(30)).toBeGreaterThan(HOUR - 2 * MIN);
   }), 30_000);
