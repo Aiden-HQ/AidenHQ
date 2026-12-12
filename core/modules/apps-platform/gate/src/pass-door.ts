@@ -18,7 +18,7 @@
 import { createServer, request as httpRequest, type IncomingMessage, type OutgoingHttpHeaders, type Server, type ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
 import { timingSafeEqual } from "node:crypto";
-import { PassThrough, Transform } from "node:stream";
+import { Transform } from "node:stream";
 import { createBrotliDecompress, createGunzip, createInflate } from "node:zlib";
 import { z } from "zod";
 import { IDENTITY_HEADER, mint, mintAgent, testSubOf, type Signer } from "./identity.ts";
@@ -63,13 +63,17 @@ const Ask = z.strictObject({
 // mount it: every agent caller is refused, people are still served).
 type PassDoorDeps = { kernel: Kernel; signer: () => Signer; appsSigner?: () => Signer; secret: () => string; pool: Pool; log?: (o: Record<string, unknown>) => void; recheckMs?: number; canaryPeer?: (ip: string) => boolean };
 
-/** A body with every copy of `secret` in it replaced, across chunk boundaries (the token is ASCII: latin1 keeps every byte). */
+/**
+ * A body with every copy of `secret` in it replaced, across chunk boundaries: only a tail that could still begin a copy waits for
+ * the next chunk (the token is ASCII: latin1 keeps every byte).
+ */
 function scrubbed(secret: string): Transform {
   let tail = "";
   return new Transform({
     transform(chunk: Buffer, _enc, done) {
       const all = (tail + chunk.toString("latin1")).replaceAll(secret, "***");
-      const keep = Math.min(all.length, secret.length - 1);
+      let keep = Math.min(all.length, secret.length - 1);
+      while (keep > 0 && !secret.startsWith(all.slice(all.length - keep))) keep--;
       tail = all.slice(all.length - keep);
       done(null, Buffer.from(all.slice(0, all.length - keep), "latin1"));
     },
@@ -78,6 +82,18 @@ function scrubbed(secret: string): Transform {
     },
   });
 }
+/** A decoder for a body's content coding (`identity` or none: no decoder), or null for one the gate can't read. */
+function decoderFor(coding: string): Transform | undefined | null {
+  const c = coding.trim().toLowerCase();
+  if (!c || c === "identity") return undefined;
+  if (c === "gzip" || c === "x-gzip") return createGunzip();
+  if (c === "br") return createBrotliDecompress();
+  if (c === "deflate") return createInflate();
+  return null;
+}
+
+/** A body the gate can't read for an agent: the stream ends in an error, so the client's answer is cut off. */
+const refuseBody = () => new Transform({ transform: (_c, _e, done) => done(new Error("an agent's answer in a content coding the gate can't read")), flush: (done) => done(new Error("an agent's answer in a content coding the gate can't read")) });
 
 /** The pass door. */
 export function createPassDoor(d: PassDoorDeps): Server & { recheck(): Promise<void> } {
@@ -177,17 +193,19 @@ export function createPassDoor(d: PassDoorDeps): Server & { recheck(): Promise<v
     // An agent's browser (a render's, a box's) never reads its own token, even from a page that shows its request: the app is
     // asked for an uncompressed answer, and every copy of the token in it is scrubbed on the way back.
     const agent = "read_only" in p.s;
-    let plainBody = true;
+    let decoder: Transform | undefined | null;
     if (agent) delete headers["accept-encoding"];
     proxyHttp(req, res, { host: at.host, port: at.port, method: req.method, path: req.url, headers }, (h) => {
       appResponseHeaders(h);
-      plainBody = !h["content-encoding"] || String(h["content-encoding"]).toLowerCase() === "identity";
       if (agent) {
+        // An answer compressed anyway is decoded to be scrubbed; one in a coding the gate can't read is cut off, never passed on.
+        decoder = req.method === "HEAD" ? undefined : decoderFor(String(h["content-encoding"] ?? ""));
+        delete h["content-encoding"];
         delete h["content-length"];
         for (const [k, v] of Object.entries(h)) if (v !== undefined) h[k] = Array.isArray(v) ? v.map((x) => x.replaceAll(p.token, "***")) : String(v).replaceAll(p.token, "***");
       }
       if (String(h["content-type"] ?? "").toLowerCase().startsWith("text/event-stream")) track({ again: p.again, end: () => res.destroy() }, (fn) => res.on("close", fn));
-    }, agent ? () => (plainBody ? scrubbed(p.token) : new PassThrough()) : undefined);
+    }, agent ? () => (decoder === null ? [refuseBody()] : [...(decoder ? [decoder] : []), scrubbed(p.token)]) : undefined);
   }
 
   /** The kernel's own request to one app (`POST /v1/request`): the launcher's request envelope, sent as one agent. */

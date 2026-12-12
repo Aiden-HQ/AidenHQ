@@ -34,20 +34,20 @@ export function forwardable(h: IncomingHttpHeaders, upgrade: boolean): OutgoingH
 /**
  * Pipes `req` to the upstream and its answer back. `adjust` edits the response headers (hop headers are already gone).
  * An upstream that fails before any byte went out answers 502; one that dies mid-body closes the client's stream. `through`:
- * the body passes through it on its way back.
+ * streams the body passes through on its way back, in order; with them the status line carries the standard reason, never the app's.
  */
-export function proxyHttp(req: IncomingMessage, res: ServerResponse, options: RequestOptions, adjust?: (h: IncomingHttpHeaders) => void, through?: () => Transform) {
+export function proxyHttp(req: IncomingMessage, res: ServerResponse, options: RequestOptions, adjust?: (h: IncomingHttpHeaders) => void, through?: () => Transform[]) {
   const up = httpRequest(options);
   up.on("response", (r) => {
     const h = { ...r.headers };
     for (const k of HOP) delete h[k];
     adjust?.(h);
-    res.writeHead(r.statusCode ?? 502, r.statusMessage, forwardable(h, false));
+    res.writeHead(r.statusCode ?? 502, through ? undefined : r.statusMessage, forwardable(h, false));
     res.flushHeaders(); // SSE: the client sees the response before the first event
     r.on("error", () => res.destroy());
-    const t = through?.();
-    t?.on("error", () => res.destroy());
-    (t ? r.pipe(t) : r).pipe(res);
+    const ts = through?.() ?? [];
+    for (const t of ts) t.on("error", () => res.destroy());
+    ts.reduce<NodeJS.ReadableStream>((from, t) => from.pipe(t), r).pipe(res);
     r.on("close", () => r.complete || res.destroy());
   });
   up.on("error", () => (res.headersSent ? res.destroy() : res.writeHead(502, { "content-type": "text/plain" }).end("bad gateway\n")));

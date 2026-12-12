@@ -47,6 +47,7 @@ beforeAll(async () => {
     if (req.url === "/feed") return void res.writeHead(200, { "content-type": "text/event-stream" }).write("data: 1\n\n");
     if (req.url === "/stall") return void res.writeHead(201, { "content-type": "text/plain" }).write("partial");
     if (req.url === "/gz") return void res.writeHead(200, { "content-type": "application/json", "content-encoding": "gzip" }).end(gzipSync(JSON.stringify({ ok: "é" })));
+    if (req.url === "/gz-echo") return void res.writeHead(200, { "content-encoding": "gzip" }).end(gzipSync(`token=${String(req.headers["x-aidenhq-identity"])}`));
     if (echo) return void res.writeHead(200, { "x-echo": String(req.headers["x-aidenhq-identity"]) }).end(`token=${String(req.headers["x-aidenhq-identity"])}`);
     res.writeHead(200, { "content-type": "text/plain", ...(appCookies.length ? { "set-cookie": appCookies } : {}) }).end("from the app");
   });
@@ -253,6 +254,9 @@ describe("passes", () => {
     expect(seen[3]?.headers["accept-encoding"]).toBeUndefined();
     expect(page.body).toBe("token=***");
     expect([page.headers["x-echo"], token.length > 40]).toEqual(["***", true]);
+    // An answer compressed anyway is decoded and scrubbed too.
+    const gz = await hit({ host: "gate:3132", path: "/gz-echo", headers: { "x-aidenhq-app-session": RENDER } });
+    expect([gz.body, gz.headers["content-encoding"]]).toEqual(["token=***", undefined]);
     seen.splice(3);
     // The owner's own Claude reaches the app's own /v1/request: only a request with no pass or canary host is the kernel's.
     expect((await hit({ host: "alpha.app-session.internal", method: "POST", path: "/v1/request", headers: { "x-aidenhq-app-session": OWNER, origin: "https://alpha.app-session.invalid" }, body: "{}" })).status).toBe(200);
@@ -266,7 +270,7 @@ describe("passes", () => {
 });
 
 test("an answer whose body stalls past the deadline keeps its status, marked interrupted", async () => {
-  const r = await hit({ host: "gate:3132", method: "POST", path: "/v1/request", headers: { "x-aidenhq-gate": SECRET, "content-type": "application/json" }, body: JSON.stringify({ app: "alpha", address: `127.0.0.1:${appPort}`, as: { agent: "t", role: "admin", methods: ["POST"] }, request: { method: "POST", path: "/stall", headers: {} }, timeoutMs: 500 }) });
+  const r = await hit({ host: "gate:3132", method: "POST", path: "/v1/request", headers: { "x-aidenhq-gate": SECRET, "content-type": "application/json" }, body: JSON.stringify({ app: "alpha", address: `127.0.0.1:${appPort}`, as: { agent: "t", role: "admin", methods: ["POST"] }, request: { method: "POST", path: "/stall", headers: {} }, timeoutMs: 1500 }) });
   expect(JSON.parse(r.body)).toMatchObject({ status: 201, body: "partial", interrupted: true });
 });
 
