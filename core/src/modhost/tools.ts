@@ -48,7 +48,7 @@ type ToolHost = {
   ports: ToolPorts;
   // A read module code makes as its caller: prepared and capped like an agent's, within the caller's own call.
   // `parent` absent: a read on its own (a sign-in's probe), bounded by the connection's timeout, or by `own` (a recheck's deadline and end).
-  readFor(ref: AttemptRef | undefined, c: ToolCall, parent?: LiveCall, by?: CallBy, own?: { timeoutMs: number; signal: AbortSignal }): Promise<ToolResult>;
+  readFor(ref: AttemptRef | undefined, c: ToolCall, parent?: LiveCall, by?: CallBy, own?: { timeoutMs?: number; signal?: AbortSignal; observedAt?: number }): Promise<ToolResult>;
   // Every connection's tool list into the catalog, with the drift rule. `live: false` reads the lists stored last time
   // instead of asking vendors, so a start applies a known drift before it serves anything.
   // `module`: only that module's code connections, whose tools its revision's worker declares (it just went live).
@@ -171,7 +171,8 @@ const isSelector = (schema: unknown) => isMap(schema) && isMap(schema.properties
 
 // A deadline and a signal for one call and every stage of it: a module's own call bounds a read it makes, and ending
 // that call ends the read at whatever stage it is in.
-type Bounds = { deadline: number; signal: AbortSignal };
+// `observedAt`: when a check whose probe this read is began, so what the exchange shows is ordered with the check's own report.
+type Bounds = { deadline: number; signal: AbortSignal; observedAt?: number };
 
 /** An MCP server's complete tools/list, page by page (at most 50); undefined when it can't be had whole, so a partial
  *  list never counts as the vendor's. */
@@ -388,7 +389,7 @@ export function createToolHost(d: Deps): ToolHost {
         break;
       }
       case "mcp": {
-        const r = await d.mcp.request(c.connection, bound.account, "tools/call", { name: c.tool, arguments: p.args }, { write: false, timeoutMs: left(b, c.connection), ...signal });
+        const r = await d.mcp.request(c.connection, bound.account, "tools/call", { name: c.tool, arguments: p.args }, { write: false, timeoutMs: left(b, c.connection), ...signal, ...(b?.observedAt === undefined ? {} : { observedAt: b.observedAt }) });
         // The client has already redacted the vendor's answer of the credential it sent.
         if (r.kind === "ok") out = isMap(r.result) && r.result.isError === true ? { kind: "failed", error: mcpText(r.result), answered: true } : { kind: "ok", result: isMap(r.result) && r.result.structuredContent !== undefined ? r.result.structuredContent : mcpText(r.result) };
         else if (r.kind === "too_big") return c.uncapped ? { kind: "failed", error: `oversized: ${c.connection}.${c.tool} answered ${r.bytes} bytes, too many for one read` } : { kind: "ok", result: oversized(c.connection, c.tool, r.bytes) };
@@ -481,8 +482,8 @@ export function createToolHost(d: Deps): ToolHost {
 
   // A read module code makes lives within its caller's call: never started after it, ended the moment it ends.
   // With no caller (a sign-in's probe), the read runs on its own with the connection's timeout.
-  const readFor = async (ref: AttemptRef | undefined, c: ToolCall, parent?: LiveCall, by?: CallBy, own?: { timeoutMs: number; signal: AbortSignal }): Promise<ToolResult> => {
-    if (!parent) return readIn(ref, c, own ? { deadline: Date.now() + own.timeoutMs, signal: own.signal } : undefined, by);
+  const readFor = async (ref: AttemptRef | undefined, c: ToolCall, parent?: LiveCall, by?: CallBy, own?: { timeoutMs?: number; signal?: AbortSignal; observedAt?: number }): Promise<ToolResult> => {
+    if (!parent) return readIn(ref, c, own ? { deadline: Date.now() + (own.timeoutMs ?? timeoutOf(c.connection)), signal: own.signal ?? new AbortController().signal, ...(own.observedAt === undefined ? {} : { observedAt: own.observedAt }) } : undefined, by);
     if (parent.ended || Date.now() >= parent.deadline) return cancelled();
     const stop = new AbortController();
     const hook = () => stop.abort();

@@ -37,16 +37,20 @@ const signedOutAt = new Map<string, number>();
 // `last_ok_at`, so ordering by that would let an earlier check that finishes later hide a newer one that failed. In memory
 // only: a check in flight does not survive a restart.
 const newestObservedAt = new Map<string, number>();
+// The newest observation that found something wrong. A healthy report is held back only by a newer failure: a newer answer
+// agrees with it (a check's own probe, recorded where it was made, is newer than the check that started it).
+const newestFailedAt = new Map<string, number>();
 
 // Whether an observation begun at `observedAt` is the newest for the connection, recording it as such when it is. Called with
 // the row's lock held, so the check and the record are one step for every writer.
-function ordered(ws: WorkspaceId, connection: string, observedAt: number): boolean {
+function ordered(ws: WorkspaceId, connection: string, observedAt: number, healthy: boolean): boolean {
   const key = `${ws}/${connection}`;
   const outAt = signedOutAt.get(key);
   if (outAt !== undefined && observedAt <= outAt) return false;
-  const newest = newestObservedAt.get(key);
-  if (newest !== undefined && newest > observedAt) return false;
-  newestObservedAt.set(key, observedAt);
+  const bar = (healthy ? newestFailedAt : newestObservedAt).get(key);
+  if (bar !== undefined && bar > observedAt) return false;
+  newestObservedAt.set(key, Math.max(newestObservedAt.get(key) ?? observedAt, observedAt));
+  if (!healthy) newestFailedAt.set(key, Math.max(newestFailedAt.get(key) ?? observedAt, observedAt));
   return true;
 }
 
@@ -69,7 +73,7 @@ export async function reportStatus(tx: Tx, ws: WorkspaceId, connection: string, 
   // Order by when the observation began, never by when a success finished: overlapping checks are ordered by their start.
   // A lines-only write observed nothing about the connection's health, so it orders nothing.
   const observedAt = s.observedAt ?? (s.keepSuccess ? undefined : at.getTime());
-  if (observedAt !== undefined && s.status !== "disabled" && !s.forget && !ordered(ws, connection, observedAt)) return { changed: false };
+  if (observedAt !== undefined && s.status !== "disabled" && !s.forget && !ordered(ws, connection, observedAt, s.status === "connected")) return { changed: false };
   if (s.forget) signedOutAt.set(`${ws}/${connection}`, Date.now());
   const next = {
     status: s.status,
@@ -152,7 +156,7 @@ export const OUTAGE_NOTICE_MS = 24 * 3_600_000;
 export async function reportHealth(tx: Tx, ws: WorkspaceId, connection: string, h: { health: Health; observedAt: number; why: string }): Promise<{ changed: boolean }> {
   const got = await tx.query("select status, outage_since from core.connections where workspace_id = $1 and name = $2 for update", [ws, connection]);
   const row = got.rows[0] === undefined ? undefined : StatusRow.pick({ status: true, outage_since: true }).parse(got.rows[0]);
-  if (!row || !ordered(ws, connection, h.observedAt)) return { changed: false };
+  if (!row || !ordered(ws, connection, h.observedAt, h.health === "ok")) return { changed: false };
   const r =
     h.health === "ok"
       ? row.status === "problem" && row.outage_since ? await reportStatus(tx, ws, connection, { status: "connected", observedAt: h.observedAt }) : { changed: false }
@@ -172,11 +176,13 @@ export async function reportOutages(store: Store, ws: WorkspaceId, now: number, 
   for (const r of rows) {
     const name = z.string().parse(r.name);
     const sent = await store.tx(async (tx) => {
-      const cur = await tx.query("select outage_since from core.connections where workspace_id = $1 and name = $2 and status = 'problem' and outage_since <= $3 for update", [ws, name, cutoff]);
+      const cur = await tx.query("select module, outage_since from core.connections where workspace_id = $1 and name = $2 and status = 'problem' and outage_since <= $3 for update", [ws, name, cutoff]);
       const since = cur.rows[0] === undefined ? undefined : z.date().parse(cur.rows[0].outage_since);
       if (!since) return false;
       const when = `${since.toISOString().slice(0, 16).replace("T", " ")} UTC`;
       await recordNotice(tx, ws, { source: "connections", key: `outage:${name}:${day}`, actor: { kind: "system" }, notice: { kind: "info", text: `${title(name)} has not answered since ${when}. AidenHQ keeps retrying it; calls to it fail meanwhile.`, subject: needSubject(name) } });
+      // The tile moves to Needs you now (its view reads the outage's age): an open Connections page reads it again.
+      await append(tx, ws, { source: "connections", sourceId: `${name}:outage:${day}`, kind: "connection.status", actor: { kind: "system" }, body: { connection: name, module: z.string().parse(cur.rows[0]?.module), status: "problem" } });
       return true;
     });
     if (sent) told.push(name);

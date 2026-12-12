@@ -411,7 +411,7 @@ describe("an agent's own Slack app", () => {
     x.vault.put("secrets/slack/slack_agent_apps", JSON.stringify({ ada: { app_token: "xapp-ada", bot_token: "xoxb-ada" }, bo: { app_token: "xapp-bo" } }));
     // Only an entry that has the connection's field is an account; the connection needs no sign-in and is never unbound.
     expect(await store.accounts("slack_app")).toEqual([{ account: "ada", isDefault: false }]);
-    expect(await store.headers({ connection: "slack_app", account: "ada" })).toEqual({ authorization: "Bearer xoxb-ada" });
+    expect((await store.headers({ connection: "slack_app", account: "ada" }))?.headers).toEqual({ authorization: "Bearer xoxb-ada" });
     expect(await store.headers({ connection: "slack_app", account: "bo" })).toBeUndefined();
     expect(await store.headers({ connection: "slack_app", account: "default" })).toBeUndefined();
     expect(await store.get("slack_app")).toBeUndefined();

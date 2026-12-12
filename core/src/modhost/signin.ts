@@ -86,7 +86,7 @@ const RECHECK_POOL = 4;
 const BACKOFF_MIN = [1, 2, 4, 8, 16, 30];
 // What a check says of a vendor that is not answering: AidenHQ retries it, and a reconnect would not help.
 const RETRYING = "it is retried by itself; no need to reconnect";
-type Bounds = { timeoutMs: number; signal: AbortSignal };
+type Bounds = { timeoutMs?: number; signal?: AbortSignal; observedAt?: number };
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
 const words = (err: unknown) => errText(err).slice(0, 300);
 const pathOf = (d: Decl) => d.callback_path ?? `/${d.id}/callback`;
@@ -380,10 +380,13 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
     }
     // The proof the vendor answers: its probe (a tool-level error is an answer), or an unprobed MCP server's tool list. What the
     // exchange showed was recorded where it was made, so a failure here only reads the row back.
+    // The probe's start orders everything below: its own exchange, and this check's report of it.
+    const probeAt = Date.now();
+    const bounds = { ...o.bounds, observedAt: probeAt };
     const probed = c.health
-      ? await d.probe(connection, c.health.tool, c.health.args ?? {}, o.bounds).then((r) => (r.kind === "ok" || (r.kind === "failed" && r.answered) ? true : r))
+      ? await d.probe(connection, c.health.tool, c.health.args ?? {}, bounds).then((r) => (r.kind === "ok" || (r.kind === "failed" && r.answered) ? true : r))
       : c.transport.kind === "mcp" && d.ping
-        ? await d.ping(connection, o.bounds)
+        ? await d.ping(connection, bounds)
         : undefined;
     if (probed !== true) {
       const { rows } = await d.store.pool.query("select status, problem, outage_since from core.connections where workspace_id = $1 and name = $2", [d.ws, connection]);
@@ -396,12 +399,11 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
         const why = probed.kind === "failed" ? probed.error : probed.kind === "refused" ? probed.why : "no answer";
         const problem = `${c.health?.tool ?? "its probe"} failed: ${why.slice(0, 300)}`;
         // Refused here (a drifted tool, its own arguments, no reader wired) says nothing of the vendor: nothing is written.
-        if (probed.kind !== "refused") await setProblem(connection, problem, Date.now());
+        if (probed.kind !== "refused") await setProblem(connection, problem, probeAt);
         return { ok: false, problem, fix: "it is checked again by itself" };
       }
     }
-    // Stamped after the probe answered: the exchange recorded its own observation when it began.
-    await d.creds.setStatus(connection, "connected", undefined, { observedAt: Date.now(), ...only });
+    await d.creds.setStatus(connection, "connected", undefined, { observedAt: probeAt, keepOutages: true, ...only });
     return { ok: true };
   };
 

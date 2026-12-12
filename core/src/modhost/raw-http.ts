@@ -54,10 +54,11 @@ export async function rawGet(c: Connection, args: unknown, o: { net: NetPolicy; 
   const url = underBase(c, { method: "GET", path: a.data.path, ...(a.data.query ? { query: a.data.query } : {}) }, o.net.allowHttp);
   if (typeof url === "string") return { kind: "refused", code: "bad_args", why: url };
   let res;
+  let status: number | undefined;
   try {
-    res = await o.net.request(url, { method: "GET", headers: { accept: "application/json, text/plain;q=0.9, */*;q=0.1", ...(o.headers ?? {}) }, timeoutMs: o.timeoutMs, maxBytes: MAX_READ, ...(o.signal ? { signal: o.signal } : {}) });
+    res = await o.net.request(url, { method: "GET", headers: { accept: "application/json, text/plain;q=0.9, */*;q=0.1", ...(o.headers ?? {}) }, timeoutMs: o.timeoutMs, maxBytes: MAX_READ, ...(o.signal ? { signal: o.signal } : {}), onResponse: (st) => void (status = st) });
   } catch (err) {
-    o.answered?.(undefined);
+    o.answered?.(status);
     return { kind: "failed", error: `the API didn't answer: ${errText(err)}` };
   }
   o.answered?.(res.status);

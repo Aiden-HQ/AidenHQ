@@ -369,12 +369,15 @@ export function hostFns(d: HostDeps): Map<string, HostFn> {
         const clean = redactor(cut).text;
         const bytes = a.answer === "base64";
         const budget = remaining(call);
-        const res = await d.net.request(r.url, { method: r.method, headers: r.headers, ...(r.body ? { body: r.body } : {}), timeoutMs: budget, maxBytes: bytes ? FILE_MAX : MAX_BODY, signal: e.ctrl.signal }).catch(async (err: unknown) => {
+        let status: number | undefined;
+        const res = await d.net.request(r.url, { method: r.method, headers: r.headers, ...(r.body ? { body: r.body } : {}), timeoutMs: budget, maxBytes: bytes ? FILE_MAX : MAX_BODY, signal: e.ctrl.signal, onResponse: (st) => void (status = st) }).catch(async (err: unknown) => {
           const why = clean(errText(err));
-          // No answer: the vendor is unavailable, unless the call ended or its own short remainder ran out.
+          // An answer that could not be read (too large) is still the vendor answering. No answer is the vendor unavailable,
+          // unless the call ended or its own short remainder ran out.
           const timedOut = Date.now() >= call.deadline;
           const own = r.signIn ? (d.registry.connection(r.signIn.connection)?.timeoutMs ?? TOOL_MS) : TOOL_MS;
-          if (!call.ended && !e.ctrl.signal.aborted && (!timedOut || fairTimeout(budget, own))) await seen(r, "unavailable", why);
+          const health = status === undefined ? "unavailable" : healthOf(status);
+          if (health !== "rejected" && !call.ended && !e.ctrl.signal.aborted && (status !== undefined || !timedOut || fairTimeout(budget, own))) await seen(r, health, why);
           throw new Error(why);
         });
         if (token && res.status === 206) refuse("a token request is answered whole");
@@ -397,8 +400,10 @@ export function hostFns(d: HostDeps): Map<string, HostFn> {
       }
       // A credentialed request here only reads, so one refused by the vendor is sent once more with the renewed sign-in; a
       // renewed one refused again is the vendor failing, not the sign-in.
-      if (r.signIn && healthOf(answer.status) === "rejected" && (await renewOn401(d.credentials, r.signIn.connection, r.signIn.sent, startedAt))) {
-        r = await prepared(d, call, a, owner);
+      const renewed = r.signIn && healthOf(answer.status) === "rejected" ? await renewOn401(d.credentials, r.signIn.connection, r.signIn.sent, startedAt) : undefined;
+      if (r.signIn && renewed) {
+        // The replacement for the same account the request went as; a path token sits in the path, so that request is made again.
+        r = r.token !== undefined ? await prepared(d, call, a, owner) : { ...r, headers: { ...r.headers, ...renewed.headers }, redact: [...(r.redact ?? []), ...secretsOf(renewed.headers)], signIn: { connection: r.signIn.connection, sent: renewed } };
         answer = await send(r);
         if (healthOf(answer.status) === "rejected") await seen(r, "unavailable", `the vendor refused a renewed sign-in (${answer.status})`);
       }

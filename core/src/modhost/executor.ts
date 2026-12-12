@@ -472,10 +472,11 @@ export function createExecutor(d: Deps): Executor {
       let left = false;
       let res: Awaited<ReturnType<NetPolicy["request"]>>;
       const sentAt = Date.now();
+      let status: number | undefined;
       try {
-        res = await d.net.request(url, { method, headers: out, ...(body ? { body } : {}), timeoutMs: Math.min(timeoutOf(r.connection), budget), maxBytes: MAX_HTTP_REPLY, onConnect: () => (left = true) });
+        res = await d.net.request(url, { method, headers: out, ...(body ? { body } : {}), timeoutMs: Math.min(timeoutOf(r.connection), budget), maxBytes: MAX_HTTP_REPLY, onConnect: () => (left = true), onResponse: (st) => void (status = st) });
       } catch (err) {
-        await writeAnswered(d.credentials, r.connection, signedIn, undefined, sentAt);
+        await writeAnswered(d.credentials, r.connection, signedIn, status, sentAt);
         const why = errText(err);
         if (!left) return stopped(i, why);
         sent.push(i);

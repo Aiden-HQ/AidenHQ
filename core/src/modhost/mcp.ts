@@ -64,7 +64,8 @@ type McpTarget = { url: string; headers: Record<string, string>; credential: boo
 export type Mcp = {
   // `write`: a lost request is never sent again; a read is retried once on a new session.
   // `timeoutMs` and `signal` bound the whole request (a caller's own deadline); the connection's timeout otherwise.
-  request(connection: string, account: string, method: string, params: unknown, o: { write: boolean; timeoutMs?: number; signal?: AbortSignal }): Promise<McpOutcome>;
+  // `observedAt`: when the observation this request is part of began (a check's probe), for ordering what it shows.
+  request(connection: string, account: string, method: string, params: unknown, o: { write: boolean; timeoutMs?: number; signal?: AbortSignal; observedAt?: number }): Promise<McpOutcome>;
   // Drops every session (or one connection's), so the next request starts a new one.
   reset(connection?: string): void;
 };
@@ -251,7 +252,7 @@ export function createMcp(d: { target(connection: string): McpTarget | undefined
           o.signal?.removeEventListener("abort", stop);
         }
       };
-      const startedAt = Date.now();
+      const startedAt = o.observedAt ?? Date.now();
       let auth: Record<string, string> = {};
       // The credential this call sends (its concrete account and value), which a 401 renews.
       let cred: Sent | undefined;
@@ -378,7 +379,8 @@ export function createMcp(d: { target(connection: string): McpTarget | undefined
       if (refused) {
         // The session may be bound to the refused credential: the next request opens a new one.
         sessions.delete(key);
-        const renewed = await renewOn401(d.credentials, connection, refused, startedAt);
+        // Held to this call's own deadline and end, like everything else it waits on.
+        const renewed = await bounded(renewOn401(d.credentials, connection, refused, startedAt));
         // Otherwise: a refusal is recorded as the sign-in's end, an outage of the token endpoint as one, and a write's kept 401
         // (it may have acted) says nothing more.
         if (renewed && !ended() && (!o.write || r.kind === "not_sent")) {

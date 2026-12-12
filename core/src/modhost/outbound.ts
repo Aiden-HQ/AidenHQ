@@ -47,7 +47,8 @@ export async function renewOn401(credentials: Credentials, connection: string, s
 export async function writeAnswered(credentials: Credentials, connection: string, sent: Sent | undefined, status: number | undefined, startedAt: number): Promise<void> {
   if (!sent) return;
   const h = status === undefined ? "unavailable" : healthOf(status);
-  if (h === "rejected") await renewOn401(credentials, connection, sent, startedAt);
+  // Best effort: a renewal that fails here (the kernel's store) never changes how the write's own answer is read.
+  if (h === "rejected") await renewOn401(credentials, connection, sent, startedAt).catch((err: unknown) => log("error", "modhost", `renewing ${connection}'s sign-in after a write's 401 failed`, err));
   else await credentials.observe?.(connection, h, startedAt, status === undefined ? "the vendor did not answer" : `the vendor answered ${status}`);
 }
 
