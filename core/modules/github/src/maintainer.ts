@@ -123,8 +123,9 @@ export async function labelEvents(gh: GitHub, r: MaintainedRepo, number: number,
   // The owner approved the issue as it read then: a later title or body edit withdraws `agent-build` until it is relabelled.
   const build = events.filter((e) => e.label === BUILD_LABEL).at(-1);
   if (build?.action === "labeled" && build.trusted) {
-    const edited = await lastEdited(gh, r, number);
-    if (edited && Date.parse(edited) > Date.parse(build.created_at)) Object.assign(build, { trusted: false, stale: true });
+    // A pull request's text edits are not read here (its edit time is an issue's), so its approval can't be checked: never trusted.
+    const edited = (await isPr()) ? undefined : await lastEdited(gh, r, number);
+    if (edited === undefined || (edited && Date.parse(edited) > Date.parse(build.created_at))) Object.assign(build, { trusted: false, ...(edited ? { stale: true } : {}) });
   }
   return events;
 }
@@ -213,10 +214,13 @@ export const maintainerReads: Record<string, Read> = {
     z.object({ repo, number: issueNo, label: z.string().min(1).max(100).optional() }),
     async (a, { gh, ctx }) => {
       const r = await target(ctx, a.repo);
+      // `pull_request`: the number is a pull request's, which no Maintainer work on an issue applies to (the caller drops it).
+      const issue = await gh.get<GhIssue>(`/repos/${r.owner}/${r.name}/issues/${a.number}`);
+      const pull_request = Boolean(issue.pull_request);
       try {
-        return { repo: r.repo, number: a.number, events: await labelEvents(gh, r, a.number, { ...(a.label ? { only: a.label } : {}), isPr: async () => Boolean((await gh.get<GhIssue>(`/repos/${r.owner}/${r.name}/issues/${a.number}`)).pull_request) }) };
+        return { repo: r.repo, number: a.number, pull_request, events: await labelEvents(gh, r, a.number, { ...(a.label ? { only: a.label } : {}), isPr: async () => pull_request }) };
       } catch (err) {
-        if (err instanceof Unreadable) return { repo: r.repo, number: a.number, events: [], unreadable: err.message };
+        if (err instanceof Unreadable) return { repo: r.repo, number: a.number, pull_request, events: [], unreadable: err.message };
         throw err;
       }
     },

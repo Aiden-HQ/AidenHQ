@@ -27,6 +27,7 @@ export default {
     github_maintained_repos: () => (appendFileSync(${JSON.stringify(REPOS_CALLS)}, "x"), { set: repos, repos, defaults: {} }),
     github_label_events: (a) => {
       if (a.number === 15) throw new Error("GitHub 502");
+      if (a.number === 17) return { repo: a.repo, number: a.number, pull_request: true, events: [] };
       if (a.number === 13) return { repo: a.repo, number: a.number, events: [], unreadable: "#13's timeline is longer than 1000 events" };
       // needs-decision history is per issue: 25 and 27 carry it now, 44 carried it and lost it, and 9's label test files the row.
       const decision = { 9: "labeled", 25: "labeled", 27: "labeled", 44: "unlabeled" };

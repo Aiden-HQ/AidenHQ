@@ -71,8 +71,10 @@ export function world(o: { desired?: CoreManifest; selfImage?: string; node?: st
   // The kernel answers from what runs: held until its release's reopen row exists.
   const kernel = Bun.serve({
     port: 0,
-    fetch: () => {
+    fetch: (req) => {
       if (replicas("kernel") < 1) return new Response("down", { status: 503 });
+      // Idle: the updater's drain stops at once instead of waiting out DRAIN_MS on an unreadable count.
+      if (new URL(req.url).pathname === "/v1/busy") return Response.json({ busy: 0 });
       const release = env("kernel", "AIDENHQ_RELEASE") ?? "";
       return db.opened === release ? new Response(`aidenhq-ready ${release}`) : new Response(`aidenhq-held prepared ${release}`, { status: 503 });
     },
