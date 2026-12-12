@@ -172,6 +172,8 @@ type Deps = {
   store: Store;
   ws: WorkspaceId;
   view: Pick<SettingsView, "get">;
+  /** Whether telemetry is on as the exporter judges it (the updater's opt-out and the owner's latest word); asked every 10 minutes. */
+  consent(): Promise<boolean>;
   /** The official module's shipped name for a source it declares; null for a local or third-party module's (sent as `custom`). */
   officialSource(source: string): string | null;
   /** The built web's folder (the Board's frames are checked against its files). */
@@ -185,7 +187,16 @@ export function startHealthTelemetry(d: Deps) {
   const now = d.now ?? Date.now;
   const assets = builtAssets(d.webDir);
   const files = shippedFiles(d.root ?? ROOT);
-  const off = () => d.view.get(d.ws, "telemetry") === "off";
+  // Nothing is counted until consent was confirmed; the owner's switch in the view takes effect at the next sample.
+  let allowed = false;
+  const off = () => !allowed || d.view.get(d.ws, "telemetry") === "off";
+  let ticks = 0;
+  const refreshConsent = async () => {
+    allowed = await d.consent().catch((err: unknown) => {
+      log("warn", "telemetry", "reading telemetry consent failed", err);
+      return false;
+    });
+  };
   const boot = now();
   const fresh = (at: number): Counted => ({ hour: hourOf(at), errors: new Map(), steps: { count: 0, overran: 0, max: 0, buckets: emptyBuckets() }, lag: { max: 0, buckets: emptyBuckets() }, wake: null });
   let cur = fresh(now());
@@ -361,6 +372,7 @@ export function startHealthTelemetry(d: Deps) {
 
   /** The minute's work: the hours that ended closed, the due wake sampled, and the rows written (consent re-checked before). */
   async function tick(): Promise<void> {
+    if (ticks++ % 10 === 0 || ended.length || hourOf(now()) !== cur.hour) await refreshConsent();
     if (!hourNow()) return;
     for (const c of ended.splice(0)) await close(c, true, c.hour + HOUR_MS);
     await sampleWakes(now()).catch((err: unknown) => log("warn", "telemetry", "sampling the due wakes failed", err));
@@ -389,6 +401,8 @@ export function startHealthTelemetry(d: Deps) {
       lagTimer.unref?.();
       timer = setInterval(() => void run(), TICK_MS);
       timer.unref?.();
+      // Consent is read at once, so counting starts now rather than at the first minute.
+      void run();
     },
     /** Stops counting; the hour so far is written as a partial row (its errors), so a restart loses none of them. */
     async stop(): Promise<void> {

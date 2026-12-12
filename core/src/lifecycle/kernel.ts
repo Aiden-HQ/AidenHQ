@@ -10,7 +10,7 @@ import { createLoop, loadPrompts, PROMPTS_DIR, type Facts } from "../loop/index.
 import { adapterClient, detectSandbox, settleUnsplitCaches, isolatedRunner, markSignedOut, statusWriter, netPolicy, ownServiceUrl, placeLocal, type AdapterAt, type FetchOpts, type ModuleHost, type Registry } from "../modhost/index.ts";
 import { providerReadiness } from "../board/index.ts";
 import { activeFromSettings, createChatGPT, EMBEDDING_MODEL, createClaude, createModels, createOpenRouter, keyCheck, launcherClaudeBox, PROVIDER_CONNECTIONS, providerSignin, type ProviderId } from "../models/index.ts";
-import type { SettingsView } from "../settings/index.ts";
+import { telemetryConsent, type SettingsView } from "../settings/index.ts";
 import { catalogsLoaded, configuredModels, hostSources, mountBusy, mountDrain, openCanaryTargets, proofResults, proveRelease, providerConnected, settleCanary, startBoxProof, startCanary, startCore } from "../runtime/index.ts";
 import { codePart, computersOpts, githubCodeHost, installApps, listedRepos, provisionInstanceRepo, repoSettings, launcherApps, launcherClient, launcherJobs, reviewTargetsFrom, runCanary } from "../code/index.ts";
 import { mountOps, readAgents, startMetrics } from "../ops/index.ts";
@@ -351,7 +351,12 @@ export async function runKernel(env: Env): Promise<void> {
   if (updater) {
     // A source is named only when an official module declares it; any other is `custom`.
     const officialSource = (source: string) => ([...(core.modules?.registry.modules.values() ?? [])].some((m) => m.tier === "official" && Object.hasOwn(m.manifest.sources ?? {}, source)) ? source : null);
-    health = startHealthTelemetry({ store: core.store, ws, view: core.view, officialSource, webDir: env.AIDENHQ_WEB_DIR ?? new URL("../../web/dist", import.meta.url).pathname });
+    // The exporter's own test of consent: the updater on (its server opt-out) and the owner's latest saved word.
+    const consent = async () => {
+      const h = (await updater.state()).telemetry;
+      return Boolean(h && !h.off) && (await telemetryConsent(core.store.pool, ws)).on;
+    };
+    health = startHealthTelemetry({ store: core.store, ws, view: core.view, consent, officialSource, webDir: env.AIDENHQ_WEB_DIR ?? new URL("../../web/dist", import.meta.url).pathname });
   }
   boot.lap("core and modules");
   started = { registry: core.modules?.registry };

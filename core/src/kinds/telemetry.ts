@@ -121,7 +121,7 @@ const Gap = z.strictObject({
   pruned: z.boolean(),
 });
 
-// Phase 2: error fingerprints, kernel liveness and host health, each counted or sampled over one closed UTC hour.
+// Phase 2: error fingerprints and kernel liveness, each counted over one UTC hour; host health, one reading taken in each hour (at `at`).
 /** The start of a UTC hour. */
 export const Hour = z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:00:00\.000Z$/);
 const Ms = z.number().int().min(0).max(86_400_000);

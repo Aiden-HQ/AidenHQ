@@ -454,9 +454,11 @@ export function productTelemetry(d: TelemetryDeps) {
     async tick() {
       await refreshDocker();
       const day = iso().slice(0, 10);
-      const lastHour = new Date(Math.floor(d.now() / 3_600_000) * 3_600_000 - 3_600_000).toISOString();
-      // Probed only when this hour's is not yet queued: once an hour, never every tick.
-      const pendingHealth = d.hostHealth && readJournal().health !== lastHour ? await d.hostHealth().catch((e: unknown) => (console.error("updater: reading host health failed:", e), null)) : null;
+      const thisHour = new Date(Math.floor(d.now() / 3_600_000) * 3_600_000).toISOString();
+      // Probed once an hour, and only while telemetry is on (judged again when the reading is journaled).
+      const before = readJournal();
+      const known = readIdentity();
+      const pendingHealth = d.hostHealth && known && !gate(known, before).off && before.health !== thisHour ? await d.hostHealth().catch((e: unknown) => (console.error("updater: reading host health failed:", e), null)) : null;
       const s = await d.state();
       const daily = { auto_update: d.settings().auto_update, retry_pending: await d.retryPending(), latest_seen: wireRelease(d.available()) };
       await locked(() => {

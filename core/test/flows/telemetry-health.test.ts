@@ -96,9 +96,11 @@ test("the kernel counts an hour in memory and writes it to the event log once, o
   writeFileSync(join(web, "assets", "index-Bx9_k2.js"), "");
   const settings: Record<string, unknown> = {};
   const clock = { at: Date.parse("2026-12-11T11:10:00Z") };
-  const h = startHealthTelemetry({ store: w.core.store, ws: w.ws, view: { get: (_ws, k) => settings[k] }, officialSource: (s) => (s === "slack" ? "slack" : null), webDir: web, now: () => clock.at });
+  const consent = { on: true };
+  const h = startHealthTelemetry({ store: w.core.store, ws: w.ws, view: { get: (_ws, k) => settings[k] }, consent: async () => consent.on, officialSource: (s) => (s === "slack" ? "slack" : null), webDir: web, now: () => clock.at });
   const rows = async () => (await w.q("select source_id, body from events.log where workspace_id = $1 and kind = $2 order by position", [w.ws, HOUR_KIND])) as { source_id: string; body: unknown }[];
   h.start();
+  await h.tick();
   try {
     log("error", "scheduler", "the pass failed", new RangeError("acme-payroll overflow"));
     log("error", "scheduler", "the pass failed", new RangeError("acme-payroll overflow"));
@@ -132,6 +134,22 @@ test("the kernel counts an hour in memory and writes it to the event log once, o
   expect(hourEvents({ sourceId: all[1]!.source_id, body: all[1]!.body }, id).events.map((e) => Event.parse(e).kind)).toEqual(["error.fingerprint"]);
 });
 
+test("nothing is counted or written while the server has telemetry off", async () => {
+  const w = await fresh();
+  const clock = { at: Date.parse("2026-12-11T11:10:00Z") };
+  const h = startHealthTelemetry({ store: w.core.store, ws: w.ws, view: { get: () => undefined }, consent: async () => false, officialSource: () => null, webDir: "/nonexistent", now: () => clock.at });
+  h.start();
+  try {
+    await h.tick();
+    log("error", "scheduler", "the pass failed", new RangeError("off"));
+    clock.at = Date.parse("2026-12-11T12:01:00Z");
+    await h.tick();
+  } finally {
+    await h.stop();
+  }
+  expect(await w.q("select 1 from events.log where workspace_id = $1 and kind = $2", [w.ws, HOUR_KIND])).toEqual([]);
+});
+
 test("host health carries only AidenHQ's containers by role, the disk forecast and a stalled update", async () => {
   const container = (o: { project?: string; service?: string; app?: boolean; running: boolean; exit?: number; oom?: boolean; restarts?: number }) => ({
     Id: "c".repeat(64),
@@ -149,7 +167,7 @@ test("host health carries only AidenHQ's containers by role, the disk forecast a
   ];
   const argv: string[][] = [];
   const run = async (a: string[]) => (argv.push(a), { code: 0, out: a[1] === "inspect" ? JSON.stringify(inspected) : "a\nb\n", err: "" });
-  const at = Date.parse("2026-12-11T12:00:30Z");
+  const at = Date.parse("2026-12-11T11:40:00Z");
   const state = { phase: "migrated", phases: { migrated: "2026-12-11T09:00:00.000Z" } } as never;
   const e = await hostHealth({ now: () => at, disk: () => ({ free: 180e9, total: 480e9, forecast: -5e9 }), live: async () => false, state: async () => state, run, readFile: (p) => (p === "/proc/vmstat" ? "pgfault 1\noom_kill 3\n" : null) });
   expect(Event.safeParse({ ...e, id: id(["h"]) }).success).toBe(true);

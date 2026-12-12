@@ -1,4 +1,4 @@
-// Product telemetry's host health (docs/operations/telemetry.md): one `host.health` event a closed UTC hour, built by the updater (the
+// Product telemetry's host health (docs/operations/telemetry.md): one `host.health` reading a UTC hour (taken at its `at`, a snapshot, not an hour's summary), built by the updater (the
 // process alive while the kernel is down or mid-update) from its own typed probes: the disk job's last reading and forecast, the
 // kernel's /live, the update in flight (overdue.ts) and the containers (host-metrics.ts `containerHealth`, never their logs). The
 // kernel's own liveness is the kernel's to send: this event never stands in for it.
@@ -43,7 +43,8 @@ async function aidenhqContainers(run: (argv: string[], o?: { timeoutMs?: number 
 const hourStart = (at: number): string => Hour.parse(new Date(Math.floor(at / HOUR_MS) * HOUR_MS).toISOString());
 
 type Facts = {
-  /** The hour this reading describes (its start). */
+  /** When the reading was taken, and the start of the hour it was taken in (one reading an hour). */
+  at: string;
   hour: string;
   disk: { free: number; total: number; forecast: number | null } | null;
   kernelLive: boolean;
@@ -60,7 +61,7 @@ function hostHealthEvent(f: Facts): Omit<HostHealth, "id"> | null {
   const gb = (bytes: number) => Math.max(-1_000_000, Math.min(1_000_000, Math.round(bytes / GB)));
   return {
     kind: "host.health",
-    at: new Date(Date.parse(f.hour) + HOUR_MS).toISOString(),
+    at: f.at,
     hour: f.hour,
     disk_free_pct: Math.max(0, Math.min(100, Math.round((f.disk.free / f.disk.total) * 100))),
     disk_free_gb: Math.max(0, gb(f.disk.free)),
@@ -83,11 +84,11 @@ type Probes = {
   readFile(path: string): string | null;
 };
 
-/** The hour that just closed, as `host.health` (the updater's hourly job; null before the disk job's first reading). */
+/** One reading of the host as `host.health`, taken now and labelled with the hour it falls in (the updater queues one an hour). */
 export async function hostHealth(p: Probes): Promise<Omit<HostHealth, "id"> | null> {
   const at = p.now();
   // ignore: an unanswered probe reads as down / unknown, never a failed hour.
   const [live, state, containers] = await Promise.all([p.live().catch(() => false), p.state().catch(() => null), aidenhqContainers(p.run).catch(() => null)]);
   const u = inFlight(state, at);
-  return hostHealthEvent({ hour: hourStart(at - HOUR_MS), disk: p.disk(), kernelLive: live, update: u, containers: containers ?? [], vmstat: p.readFile("/proc/vmstat") });
+  return hostHealthEvent({ at: new Date(at).toISOString(), hour: hourStart(at), disk: p.disk(), kernelLive: live, update: u, containers: containers ?? [], vmstat: p.readFile("/proc/vmstat") });
 }
