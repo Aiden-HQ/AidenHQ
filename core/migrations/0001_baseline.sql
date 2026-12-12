@@ -43,11 +43,7 @@ CREATE SCHEMA src_meta;
 
 CREATE EXTENSION IF NOT EXISTS pg_stat_statements WITH SCHEMA public;
 
-COMMENT ON EXTENSION pg_stat_statements IS 'track planning and execution statistics of all SQL statements executed';
-
 CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public;
-
-COMMENT ON EXTENSION vector IS 'vector data type and ivfflat and hnsw access methods';
 
 CREATE FUNCTION absurd.await_event(p_queue_name text, p_task_id uuid, p_run_id uuid, p_step_name text, p_event_name text, p_timeout integer DEFAULT NULL::integer) RETURNS TABLE(should_suspend boolean, payload jsonb)
     LANGUAGE plpgsql
@@ -6529,7 +6525,7 @@ ALTER DEFAULT PRIVILEGES IN SCHEMA events GRANT SELECT,USAGE ON SEQUENCES TO aid
 ALTER DEFAULT PRIVILEGES IN SCHEMA events GRANT SELECT,INSERT,DELETE,UPDATE ON TABLES TO aidenhq_app;
 
 -- The rows those migrations wrote (the engine queue's among them).
-INSERT INTO absurd.queues (queue_name, created_at, storage_mode, default_partition, partition_lookahead, partition_lookback, cleanup_ttl, cleanup_limit, detach_mode, detach_min_age) VALUES ('runs', '2026-12-12 14:17:41.863268+00', 'unpartitioned', 'enabled', '28 days', '1 day', '14 days', 10000, 'none', '30 days');
+INSERT INTO absurd.queues (queue_name, created_at, storage_mode, default_partition, partition_lookahead, partition_lookback, cleanup_ttl, cleanup_limit, detach_mode, detach_min_age) VALUES ('runs', '2026-12-12 14:22:31.987782+00', 'unpartitioned', 'enabled', '28 days', '1 day', '14 days', 10000, 'none', '30 days');
 
 SELECT pg_catalog.setval('core.added_connection_revisions', 1, false);
 
