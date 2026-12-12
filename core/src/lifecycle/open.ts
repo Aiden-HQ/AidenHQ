@@ -3,7 +3,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import type { Http } from "../http/index.ts";
-import { readyState } from "../kinds/index.ts";
+import { readyState, log } from "../kinds/index.ts";
 import { within } from "../proc/index.ts";
 import { MIGRATION_FILE, type Store } from "../store/index.ts";
 
@@ -54,13 +54,13 @@ export function createLifecycle(store: Store, release: string, o: { backstopMs?:
           check().then(
             (now) => now && finish(),
             // A failed read is retried by the next tick: the gate never opens on a guess.
-            (err: unknown) => console.error("lifecycle: reading the reopen row failed", err),
+            (err: unknown) => log("error", "lifecycle", "reading the reopen row failed", err),
           );
         };
         const timer = setInterval(poll, o.backstopMs ?? BACKSTOP_MS);
         const listening = store.listen(CHANNEL, { notify: poll, reconnected: poll }).then(
           (l) => (poll(), l),
-          (err: unknown) => (console.error("lifecycle: listening for the reopen failed; polling only", err), undefined),
+          (err: unknown) => (log("error", "lifecycle", "listening for the reopen failed; polling only", err), undefined),
         );
         function finish() {
           if (done) return;

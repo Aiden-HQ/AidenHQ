@@ -9,7 +9,7 @@ import { forgedIdentity, identityProbes, probeIdentity } from "./app-identity.ts
 import type { JobPort } from "../sandbox/index.ts";
 import { ComposeRun } from "./app-compose.ts";
 import { plainPath, publicUrl, type Lookup } from "./app-render.ts";
-import { HELD_APPS_FILE, HELD_APPS_MAX_AGE_MS, HeldApps, type WorkspaceId, errText } from "../kinds/index.ts";
+import { HELD_APPS_FILE, HELD_APPS_MAX_AGE_MS, HeldApps, type WorkspaceId, errText, log } from "../kinds/index.ts";
 import { agentSigner, IDENTITY_HEADER, READ_ONLY_MEMBER, endTestSession, HostRefused, mintTestSession, type LiveCall, type LoadedModule, type ModuleHost } from "../modhost/index.ts";
 import { CANARY_SCRIPT, CANARY_TIMEOUT_MS, canaryOrigin, scrubHandoff } from "./canary.ts";
 import type { Store } from "../store/index.ts";
@@ -325,7 +325,7 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): { deployBranches(
     const s = await d.port.status(a.name);
     if (!a.stats || !s || !d.port.stats) return s;
     const none: Record<string, AppStats> = {};
-    const used = (await d.port.stats().catch((err: unknown) => (console.error(`apps: reading ${a.name}'s CPU and memory failed`, err), none)))[a.name];
+    const used = (await d.port.stats().catch((err: unknown) => (log("error", "apps", `reading ${a.name}'s CPU and memory failed`, err), none)))[a.name];
     return used ? { ...s, stats: used } : s;
   });
   // The periodic health tick's read: every enabled app's launcher status, for no agent (the module's own tick). A launcher that
@@ -334,7 +334,7 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): { deployBranches(
     const rows = await enabledApps();
     // Every app's CPU and memory in one read, beside the status reads; a launcher that can't say them leaves them out (they
     // decide no outage).
-    const stats = withTimeout(d.port.stats?.() ?? Promise.resolve({}), "the launcher's stats").catch((err: unknown) => (console.error("apps: reading the apps' CPU and memory failed", err), {}));
+    const stats = withTimeout(d.port.stats?.() ?? Promise.resolve({}), "the launcher's stats").catch((err: unknown) => (log("error", "apps", "reading the apps' CPU and memory failed", err), {}));
     const held = readHeldApps(d.dataDir);
     const now = Date.now();
     const looks = await Promise.all(
@@ -356,7 +356,7 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): { deployBranches(
     );
     const used: Record<string, AppStats> = await stats;
     // Where each app opens, checked as a visitor reaches it, and the database limits an app's own log says it hit since the last look.
-    const urls = (await d.appUrls?.().catch((e: unknown) => (console.error("apps: reading the apps' addresses failed", e), undefined))) ?? new Map<string, string>();
+    const urls = (await d.appUrls?.().catch((e: unknown) => (log("error", "apps", "reading the apps' addresses failed", e), undefined))) ?? new Map<string, string>();
     const extra = await Promise.all(
       rows.map(async (r) => {
         const name = String(r.name);
@@ -439,9 +439,9 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): { deployBranches(
     void (async () => {
       if ((o.before && !(await o.before())) || d.closed?.()) return;
       const r = await file({ module: call.module.name, agent: as, connection: "apps", tool, args, key, resumed: o.resumed });
-      if (!(typeof r === "object" && r !== null && "kind" in r && r.kind === "ok")) console.error(`apps: ${tool} of ${String(args.name ?? args.app)} (${key}) was not run`, r);
+      if (!(typeof r === "object" && r !== null && "kind" in r && r.kind === "ok")) log("error", "apps", `${tool} of ${String(args.name ?? args.app)} (${key}) was not run`, r);
     })()
-      .catch((e: unknown) => console.error(`apps: ${tool} of ${String(args.name ?? args.app)} (${key}) failed`, e))
+      .catch((e: unknown) => log("error", "apps", `${tool} of ${String(args.name ?? args.app)} (${key}) failed`, e))
       .finally(() => watching.delete(key));
     return { watching: true };
   };
@@ -479,7 +479,7 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): { deployBranches(
       pulls.set(ref, p);
     }
     const got = await Promise.race([p, Bun.sleep(waitMs).then(() => undefined)]);
-    if (got === undefined) p.catch((e: unknown) => console.error(`apps: pulling ${ref} failed`, e));
+    if (got === undefined) p.catch((e: unknown) => log("error", "apps", `pulling ${ref} failed`, e));
     return got;
   };
   // `retry: false`: a build of this commit that already failed is the answer, not built again.
@@ -588,7 +588,7 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): { deployBranches(
         return `generation ${gen}'s credential could not be activated: ${errText(e)}`.slice(0, 400);
       }
       // The generation it replaced was kept for a restore: no longer needed.
-      await d.port.release(name, gen).catch((e: unknown) => console.error(`apps: removing ${name}'s replaced generation failed`, e));
+      await d.port.release(name, gen).catch((e: unknown) => log("error", "apps", `removing ${name}'s replaced generation failed`, e));
       return undefined;
     },
     restore:
@@ -618,7 +618,7 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): { deployBranches(
     try {
       s = await d.port.start(name, gen, spec);
     } catch (err) {
-      const now = await d.port.status(name).catch((e: unknown) => (console.error(`apps: reading ${name} after a failed start failed`, e), null));
+      const now = await d.port.status(name).catch((e: unknown) => (log("error", "apps", `reading ${name} after a failed start failed`, e), null));
       if (now?.gen !== gen) {
         await host.apps.discard(name, gen);
         throw err;
@@ -857,7 +857,7 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): { deployBranches(
       secrets = [m.code, m.state];
       // A call that ends (its caller gone) ends the session at once: the browser, if it still runs, is signed out.
       const id = m.id;
-      call.cleanup.push(() => void endTestSession({ store: d.store, ws: d.ws }, id, "call-ended").catch((e: unknown) => console.error("apps: revoking a test session failed", e)));
+      call.cleanup.push(() => void endTestSession({ store: d.store, ws: d.ws }, id, "call-ended").catch((e: unknown) => log("error", "apps", "revoking a test session failed", e)));
       if (call.ended) throw new HostRefused("the call ended before the browser started");
       const input = JSON.stringify({ listener: canaryOrigin(a.app), path: a.path?.startsWith("/") ? a.path : "/", text: a.text, width: a.width ?? 1280, code: m.code, state: m.state });
       const r = await d.jobs.run({ image: d.renderImage, command: ["node", "-e", CANARY_SCRIPT], input, timeoutMs: CANARY_TIMEOUT_MS, network: { canary: a.app }, resultMax: RENDER_RESULT_MAX });
@@ -876,7 +876,7 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): { deployBranches(
       throw new Error(redact(errText(e)));
     } finally {
       // The session never outlives the run, whatever happened above (a refused mint has none to revoke).
-      if (session) session.revoked = await endTestSession({ store: d.store, ws: d.ws }, session.id, "run-finished").catch((e: unknown) => (console.error("apps: revoking a test session failed", e), false));
+      if (session) session.revoked = await endTestSession({ store: d.store, ws: d.ws }, session.id, "run-finished").catch((e: unknown) => (log("error", "apps", "revoking a test session failed", e), false));
       done();
     }
   });

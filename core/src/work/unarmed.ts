@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { AgentId, Authority, TaskId, WorkspaceId, type Actor } from "../kinds/index.ts";
+import { AgentId, Authority, TaskId, WorkspaceId, type Actor, log } from "../kinds/index.ts";
 import { lowest } from "../policy/index.ts";
 import { workspaces, type Store, type Tx, lockNumbering } from "../store/index.ts";
 import { episodeKey, unarmedSql } from "./unarmed-sql.ts";
@@ -133,7 +133,7 @@ export async function drainUnarmed(store: Store, deps: WorkDeps): Promise<void> 
       await checkUnarmed(store, deps, r.workspace_id, r.task_id);
     } catch (err) {
       // Put back for the next pass; the rest of the batch still runs.
-      console.error(`unarmed: the check of task ${r.task_id} failed, it runs again`, err);
+      log("error", "unarmed", `the check of task ${r.task_id} failed, it runs again`, err);
       await store.pool.query("insert into core.unarmed_checks (workspace_id, task_id) values ($1, $2) on conflict do nothing", [r.workspace_id, r.task_id]);
     }
   }

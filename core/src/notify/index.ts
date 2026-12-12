@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { clip } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import { NOTICE_EVENT, NOTICE_KINDS, OwnerNotice, read } from "../events/index.ts";
-import { isMap, NOTICE_CHANNELS, TaskId, type WorkspaceId, OPEN_TASK } from "../kinds/index.ts";
+import { isMap, NOTICE_CHANNELS, TaskId, type WorkspaceId, OPEN_TASK, log } from "../kinds/index.ts";
 import { ownerClock, zoneOr } from "../schedule/index.ts";
 import { lockNotice, type Store, type Tx } from "../store/index.ts";
 export { NOTIFY_LIMIT, notifyBrake } from "./brake.ts";
@@ -207,7 +207,7 @@ export function createNotices(d: Deps) {
     chores = chores.then(async () => {
       for (const c of list) {
         const r = await d.systemWrite(d.ws, { connection: c.connection, tool: c.tool, args: c.args, run: c.run, name: "send", claim: c.run }).catch((err: unknown) => ({ kind: "failed" as const, error: String(err) }));
-        if (r.kind !== "ok") console.error(`notify: ${c.connection} ${c.tool} (${c.run}) did not go: ${JSON.stringify(r).slice(0, 300)}`);
+        if (r.kind !== "ok") log("error", "notify", `${c.connection} ${c.tool} (${c.run}) did not go: ${JSON.stringify(r).slice(0, 300)}`);
       }
     });
   };
@@ -225,13 +225,13 @@ export function createNotices(d: Deps) {
       // Every channel is kept in the notice's order, connected now or not: one that comes back later still gets it.
       const all = await d.channels();
       found.push(...choresOf(rows, all));
-      if (gap) console.error(`notify: events up to ${prunedThrough} were pruned before the notice intake read them`);
+      if (gap) log("error", "notify", `events up to ${prunedThrough} were pruned before the notice intake read them`);
       for (const e of rows) {
         if (e.actor.kind === "connector" && e.actor.attestedOwner) last = d.moduleOf(e.actor.connection) ?? last;
         // Only `recordNotice` writes this kind (the event log refuses it from anything else), so every one is a notice.
         if (e.kind !== NOTICE_EVENT) continue;
         const b = OwnerNotice.safeParse(e.body);
-        if (!b.success) console.error(`notify: event ${e.position} (${e.source}) is not a notice: ${b.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ")}`);
+        if (!b.success) log("error", "notify", `event ${e.position} (${e.source}) is not a notice: ${b.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ")}`);
         // Keyed by the id the recorder gave it, so the notice is the same one however often it was handed over.
         else {
           // Only the kernel's own notice names a decision to answer: from anything else the field is dropped.

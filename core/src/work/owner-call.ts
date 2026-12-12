@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { pagedSince, recordNotice } from "../events/index.ts";
-import { refuse, type AgentId, type AttemptId, type Refusal, type TaskId, type WorkspaceId } from "../kinds/index.ts";
+import { refuse, type AgentId, type AttemptId, type Refusal, type TaskId, type WorkspaceId, log } from "../kinds/index.ts";
 import { taskSpentUsd, TASK_USD } from "../policy/index.ts";
 import { lockSigninPage, type Tx } from "../store/index.ts";
 
@@ -77,7 +77,7 @@ export const notOwners = (why = "the owner hears from the fleet only what they a
 /** Checks an owner call against live state: undefined when it holds, else why not (logged: the notice is never sent). */
 export async function checkOwnerCall(tx: Tx, ws: WorkspaceId, call: OwnerCall): Promise<Refusal | undefined> {
   const r = await check(tx, ws, call);
-  if (r) console.error(`owner call dropped (${JSON.stringify(call)}): ${r.why}`);
+  if (r) log("error", "work", `owner call dropped (${JSON.stringify(call)}): ${r.why}`);
   return r;
 }
 

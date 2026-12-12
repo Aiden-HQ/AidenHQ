@@ -3,7 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import { effectKey, waitName, type Engine, type StepCtx } from "../engine/index.ts";
 import { append, recordNotice } from "../events/index.ts";
-import { Actor, AgentId, AttemptId, Authority, refuse, TaskId, UserId, WorkspaceId, WriteId, type AttemptRef, type Input, type Refusal, errText, OPEN_TASK } from "../kinds/index.ts";
+import { Actor, AgentId, AttemptId, Authority, refuse, TaskId, UserId, WorkspaceId, WriteId, type AttemptRef, type Input, type Refusal, errText, OPEN_TASK, log } from "../kinds/index.ts";
 import { holds, PolicyRefused, type Authorized, type Verdict } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { signedFieldsIn, signedPaths, withField, fieldAt } from "@aidenhq/core-sdk";
@@ -1098,7 +1098,7 @@ export function createWrites(d: WriteDeps) {
   async function proveUnknown(ws: WorkspaceId, id: WriteId): Promise<"delivered" | "failed" | "unknown" | "unsupported"> {
     const w = await store.tx((tx) => loadWrite(tx, ws, id));
     if (w.state !== "unknown") return w.state === "delivered" || w.state === "failed" ? w.state : "unknown";
-    const s = await statusOf(ws, w).catch((err: unknown) => (console.error(`writes: proving ${id} failed`, err), { status: "unknown" as const }));
+    const s = await statusOf(ws, w).catch((err: unknown) => (log("error", "writes", `proving ${id} failed`, err), { status: "unknown" as const }));
     if (s.status === "unknown" || s.status === "unsupported") {
       // Tried and nothing proven: the backlog pass tries each write once, the retry pass spaces the ones a task still waits on.
       await store.pool.query("update core.writes set proved_at = now() where workspace_id = $1 and id = $2 and state = 'unknown'", [ws, id]);
@@ -1132,7 +1132,7 @@ export function createWrites(d: WriteDeps) {
       try {
         await proveUnknown(WorkspaceId.parse(r.workspace_id), WriteId.parse(r.id));
       } catch (err) {
-        console.error(`writes: proving ${String(r.id)} failed`, err);
+        log("error", "writes", `proving ${String(r.id)} failed`, err);
       }
     }
   }
@@ -1183,7 +1183,7 @@ export function createWrites(d: WriteDeps) {
           if (w.state === "intent" && !live.rowCount) await move(tx, ws, w, { kind: "refuse" }, { kind: "system" }, "abandoned: the run that made this write ended before its review answered");
         });
       } catch (err) {
-        console.error(`writes: refusing the abandoned intent ${String(r.id)} failed`, err);
+        log("error", "writes", `refusing the abandoned intent ${String(r.id)} failed`, err);
       }
     }
   }
@@ -1212,7 +1212,7 @@ export function createWrites(d: WriteDeps) {
         await store.tx((tx) => move(tx, ws, w, { kind: "lost", status: s.status === "unsupported" ? "unknown" : s.status }, { kind: "system" }, s.result));
       } catch (err) {
         // One vendor's failed status lookup never holds up the other writes; the next pass retries this one.
-        console.error(`writes: reconciling ${String(r.id)} failed`, err);
+        log("error", "writes", `reconciling ${String(r.id)} failed`, err);
       }
     }
   }

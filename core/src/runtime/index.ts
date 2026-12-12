@@ -8,7 +8,7 @@ import { startHttp, type Http } from "../http/index.ts";
 import { createIdentity, type Identity, type KeyWrapper } from "../identity/index.ts";
 import type { HostPorts } from "../loop/index.ts";
 import { installLocalTools, installWebTools } from "../tool-rows/index.ts";
-import { CODE, onceEvery, refuse, secretValues, taskIdentifier, WorkspaceId, type Actor, type AgentId, type AttemptRef, type Refusal, type SandboxId, type TaskId } from "../kinds/index.ts";
+import { CODE, onceEvery, refuse, secretValues, taskIdentifier, WorkspaceId, type Actor, type AgentId, type AttemptRef, type Refusal, type SandboxId, type TaskId, log } from "../kinds/index.ts";
 import { channelReceipts, moduleRetention, appSources, asText, createGate, gateSecret, markSignedOut, readModuleSecret, mountAppCalls, mountSignin, startModuleHost, type GateDeps, type ModuleHost, type ModuleHostOpts } from "../modhost/index.ts";
 import { EMBEDDING_MODEL, type Models } from "../models/index.ts";
 import { startSearchIndexer, type SearchPorts } from "../search/index.ts";
@@ -278,7 +278,7 @@ export async function startCore(
     const ws = host.registry.ws;
     bindSettingsHostFns(host, settings, ws);
     // A loaded module's own setting, saved: its connections read it again. The install's timezone: its routines move.
-    const failed = (err: unknown) => console.error("runtime: applying a settings change to the modules failed", err);
+    const failed = (err: unknown) => log("error", "runtime", "applying a settings change to the modules failed", err);
     // `close` waits for these before the store ends, so none outlives the pool.
     const applying = (run: Promise<unknown>) => {
       const p = run.catch(failed).finally(() => settling.delete(p));
@@ -354,7 +354,7 @@ export async function startCore(
   const named = sb && namedFacts ? { clone: { ...namedFacts, listed: sb.scope.clone ?? sb.scope.listed }, listed: { ...namedFacts, listed: sb.scope.listed } } : undefined;
   // A run log is masked against the install's own secrets, as well as the token shapes maskLog knows.
   const runSecrets = sb?.secrets ?? (deps.modules ? () => deps.modules!.vault.list().flatMap((name) => secretValues(deps.modules!.vault.get(name) ?? "")) : undefined);
-  const runs = sb && launcher ? sb.kit.agentRuns({ store, limits, launcher, boxUrl: sb.launcher.boxUrl, now, ...(runSecrets ? { secrets: runSecrets } : {}), ...(named ? { named } : {}), ...(host ? { reviewModels: sb.kit.reviewModelsFrom(host, ...(sb.resolve ? [sb.resolve] : [])) } : {}), log: (msg, f) => console.error(msg, f ?? {}), ...(deps.trueUp ? { trueUp: deps.trueUp } : {}) }) : undefined;
+  const runs = sb && launcher ? sb.kit.agentRuns({ store, limits, launcher, boxUrl: sb.launcher.boxUrl, now, ...(runSecrets ? { secrets: runSecrets } : {}), ...(named ? { named } : {}), ...(host ? { reviewModels: sb.kit.reviewModelsFrom(host, ...(sb.resolve ? [sb.resolve] : [])) } : {}), log: (msg, f) => log("error", "runtime", msg, f ?? {}), ...(deps.trueUp ? { trueUp: deps.trueUp } : {}) }) : undefined;
   const loop = deps.loop?.({ store, billing, ...(runs ? { runs } : {}), ...(host ? { host: { modules: host.loaded, skills: host.skills, guides: host.guides, declared: host.declared, fleet: consumerGate(host), linkedState: linkedStateFrom(host), ...(named && sb ? { filing: sb.kit.filingGate({ store, named: named.clone }) } : {}), ...(boardPart ? { setupGuide: boardPart.setupGuide(host, boardHttps, deps.board?.origin) } : {}) } } : {}) });
   const loopBody = loop?.body ?? deps.body;
   if (!loopBody) throw new Error("runtime: startCore needs a body or a loop");
@@ -432,7 +432,7 @@ export async function startCore(
       return "unknown";
     },
   };
-  const base = { now: deps.now ?? (() => new Date()), attests, ...(host ? { due: routineDue(host, store, host.registry.ws), waits: moduleWaits(host, (msg, f) => console.error(msg, f ?? {})) } : {}), ...(failedReply ? { failedReply } : {}), ...(origin ? { taskLink: (n: number) => `${origin}/#/t/${taskIdentifier(n)}` } : {}) };
+  const base = { now: deps.now ?? (() => new Date()), attests, ...(host ? { due: routineDue(host, store, host.registry.ws), waits: moduleWaits(host, (msg, f) => log("error", "runtime", msg, f ?? {})) } : {}), ...(failedReply ? { failedReply } : {}), ...(origin ? { taskLink: (n: number) => `${origin}/#/t/${taskIdentifier(n)}` } : {}) };
   if (host) bindOwnerWords(host, { store, ws: host.registry.ws, work: base });
   const incidents = incidentPort((fn) => store.tx(fn), () => fleetWork);
   if (host) bindIncidents(host, { store, ws: host.registry.ws, run: incidents });
@@ -477,7 +477,7 @@ export async function startCore(
   // A slow vendor lookup holds up nothing else and never overlaps itself.
   const estimates = singleFlight(async () => {
     const n = await settleEstimates(store, deps.generation);
-    if (n) console.error(`spend: settled ${n} calls that were closed at their estimate`);
+    if (n) log("error", "spend", `settled ${n} calls that were closed at their estimate`);
   });
   if (srcCfg && schemaDeps) {
     for (const l of srcCfg.loaded) {
@@ -497,7 +497,7 @@ export async function startCore(
   let forBox: ((ref: AttemptRef, item: string, sandbox: string) => Promise<AttemptCtx | undefined>) | undefined;
   for (const src of sourceList.values()) {
     if (src.summon && !reactionAllowed(host, src)) {
-      console.error(`runtime: source ${src.decl.name}'s summon reaction ${String(src.summon.react)} is not a write tool of a connection of its module (a bare tool name is one of ${src.connection}); summons are off for it`);
+      log("error", "runtime", `source ${src.decl.name}'s summon reaction ${String(src.summon.react)} is not a write tool of a connection of its module (a bare tool name is one of ${src.connection}); summons are off for it`);
       sourceList.set(src.decl.name, withoutSummon(src));
     }
   }
@@ -600,7 +600,7 @@ export async function startCore(
   // Before the engine claims any run (its open waits on this), so no carried write's self-task resumes one (K97).
   if (cutover) {
     const n = await cutover.retireImports({ store, writes: w, work });
-    if (n) console.error(`cutover: settled ${n} writes carried from before the cutover that were never sent`);
+    if (n) log("error", "cutover", `settled ${n} writes carried from before the cutover that were never sent`);
     retired();
     // Held by nothing else, the claim loop starts now: its failure is the start's, as it is without the cutover part.
     if (!deps.reopen) await started.ready;
@@ -680,7 +680,7 @@ export async function startCore(
     if (deps.sources) return;
     if (!runSources || !schemaDeps) {
       const waiting = changed.filter((n) => Object.keys(host.registry.modules.get(n)?.manifest.sources ?? {}).length);
-      if (waiting.length) console.error(`runtime: ${waiting.join(", ")} declare sources, but this kernel has no source runner (it started without a module host): they ingest from the next start`);
+      if (waiting.length) log("error", "runtime", `${waiting.join(", ")} declare sources, but this kernel has no source runner (it started without a module host): they ingest from the next start`);
       return;
     }
     if (only) for (const k of only) declFailed.delete(k);
@@ -698,7 +698,7 @@ export async function startCore(
       await connectBuiltinSources(host, sd, host.registry.ws, added);
       // A failure here fails the pass: module convergence retries the module.
       await queueAccountSync(added, `enable:${crypto.randomUUID()}`);
-      for (const l of added) if (l.webhook) console.error(`sources: ${l.decl.name}'s webhook route mounts at the next start`);
+      for (const l of added) if (l.webhook) log("error", "sources", `${l.decl.name}'s webhook route mounts at the next start`);
     }
     // A recovered source's schema and views are now there to grant: every app login reads its declared sources again.
     if (only && added.length) await host.apps.reconcile();
@@ -721,24 +721,24 @@ export async function startCore(
     // kernel ran), as retried runs.
     if (sd && host) {
       const ws = host.registry.ws;
-      void queueAccountSync(sd.loaded(), `start:${crypto.randomUUID()}`).catch((err: unknown) => console.error("sources: the start-up account sync could not be queued", err));
+      void queueAccountSync(sd.loaded(), `start:${crypto.randomUUID()}`).catch((err: unknown) => log("error", "sources", "the start-up account sync could not be queued", err));
     }
     const scheduler = startScheduler(store, work, {
       ...(deps.moduleTicks === false ? { ticks: false } : {}),
       reconcile: async () => {
         await reconcileSpend(store, deps.trueUp);
         // A task refused at its cap runs again once the spend the cap counts is back under it.
-        await resumeCapped(store, work, limits).catch((err: unknown) => console.error("spend: resuming tasks held at their cap failed", err));
-        void estimates.run().catch((err: unknown) => console.error("spend: settling estimated calls failed", err));
+        await resumeCapped(store, work, limits).catch((err: unknown) => log("error", "spend", "resuming tasks held at their cap failed", err));
+        void estimates.run().catch((err: unknown) => log("error", "spend", "settling estimated calls failed", err));
         await modulesLive?.kick();
         await w.reconcileSends();
-        void proving.run().catch((err: unknown) => console.error("writes: proving unknown deliveries failed", err));
+        void proving.run().catch((err: unknown) => log("error", "writes", "proving unknown deliveries failed", err));
         // On its own pass, so a slow vendor holds up nothing below and never overlaps itself.
         if (cutover && !doubting && Date.now() - lastDoubts >= DOUBTS_MS) {
           lastDoubts = Date.now();
           doubting = true;
           void cutover.settleDoubts({ store, writes: w, work, facts: sb ? cutover.githubDoubtFacts({ credential: async (repo) => (await sb.codeHost.as(repo, "pulls")).token }) : {} })
-            .catch((err: unknown) => console.error("cutover: settling unknown deliveries failed", err))
+            .catch((err: unknown) => log("error", "cutover", "settling unknown deliveries failed", err))
             .finally(() => void (doubting = false));
         }
         if (declFailed.size && declRetryDue()) {
@@ -746,11 +746,11 @@ export async function startCore(
           await modulesChanged([...new Set([...retry].map((k) => k.split("/")[0] ?? ""))], retry).catch((err: unknown) => {
               // Still pending: the pass that failed (a read, the account sync) is tried again as a whole.
               for (const k of retry) declFailed.add(k);
-              console.error("sources: reading the failed declarations again failed", err);
+              log("error", "sources", "reading the failed declarations again failed", err);
             });
         }
         appsFollow?.kick();
-        if (sd && !sourcesReconcile.busy && sourcesDue()) void sourcesReconcile.run().catch((err: unknown) => console.error("sources: reconcile failed", err));
+        if (sd && !sourcesReconcile.busy && sourcesDue()) void sourcesReconcile.run().catch((err: unknown) => log("error", "sources", "reconcile failed", err));
       },
       ...(sd
         ? {
@@ -793,7 +793,7 @@ export async function startCore(
       if (closing || paused) return;
       writers = startWriters();
       await startModulesLive();
-    }).catch((err: unknown) => console.error("runtime: waiting for the reopen failed", err));
+    }).catch((err: unknown) => log("error", "runtime", "waiting for the reopen failed", err));
   else {
     writers = startWriters();
     await startModulesLive();
@@ -882,7 +882,7 @@ export async function startCore(
       store,
       settings,
       ws: deps.modules.ws,
-      log: (m) => console.error(`kernel: ${m}`),
+      log: (m) => log("error", "kernel", `${m}`),
       instanceProfile: async () => {
         const name = repo?.();
         if (!name) throw new Error("no instance repository is set");
@@ -891,7 +891,7 @@ export async function startCore(
         if (!entry.bytes) throw new Error("owner/profile.md is not a readable file under 1 MiB");
         return entry.bytes.toString("utf8");
       },
-    }).catch((e: unknown) => console.error("kernel: the owner profile repair failed", e));
+    }).catch((e: unknown) => log("error", "kernel", "the owner profile repair failed", e));
   }
   return {
     store,
@@ -937,7 +937,7 @@ export async function startCore(
             const out = new Map<string, { from: string | null; files: string[]; removed: boolean }>();
             // One module's pin that can't be read (a rewritten history) is left out, so the rest are still checked.
             for (const name of names) {
-              const c = await sb.kit.pinChange({ store, git }, { ws: w, repo, name, to: head, max: 0 }).catch((err: unknown) => console.error(`kernel: the pin of the local module ${name} could not be compared with main`, err));
+              const c = await sb.kit.pinChange({ store, git }, { ws: w, repo, name, to: head, max: 0 }).catch((err: unknown) => log("error", "kernel", `the pin of the local module ${name} could not be compared with main`, err));
               if (c) out.set(name, { from: c.from, files: c.files, removed: !(await git.tree(repo, head, `modules/${name}`, 0)) });
             }
             return out;
@@ -958,7 +958,7 @@ export async function startCore(
       paused = true;
       started.pause();
       if (sd) pausePasses(sd);
-      for (const w of [writers?.consumer, writers?.scheduler]) void w?.close().catch((err: unknown) => console.error("runtime: pausing a writer failed", err));
+      for (const w of [writers?.consumer, writers?.scheduler]) void w?.close().catch((err: unknown) => log("error", "runtime", "pausing a writer failed", err));
       void appsFollow?.close();
     },
     async close() {
@@ -967,14 +967,14 @@ export async function startCore(
       // drain may give up on it first.
       const stage = async (name: string, run: () => Promise<unknown> | undefined) => {
         const began = performance.now();
-        const slow = setTimeout(() => console.warn(JSON.stringify({ msg: "close stage still running", stage: name, ms: 1000 })), 1000);
+        const slow = setTimeout(() => log("warn", "runtime", JSON.stringify({ msg: "close stage still running", stage: name, ms: 1000 })), 1000);
         try {
           await run();
         } finally {
           clearTimeout(slow);
         }
         const ms = Math.round(performance.now() - began);
-        if (ms >= 1000) console.warn(JSON.stringify({ msg: "close stage", stage: name, ms }));
+        if (ms >= 1000) log("warn", "runtime", JSON.stringify({ msg: "close stage", stage: name, ms }));
       };
       await stage("http", () => http?.stop());
       await stage("listeners", () => listeners?.stop());

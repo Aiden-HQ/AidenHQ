@@ -1,4 +1,4 @@
-import { errText } from "../kinds/index.ts";
+import { errText, log } from "../kinds/index.ts";
 import type { AppMint, AppMints } from "./app-account.ts";
 import { SignInUnavailable } from "./oauth.ts";
 
@@ -20,7 +20,7 @@ export async function credentialFor(credentials: Credentials, at: { connection: 
     return headers ? { headers } : { missing: true };
   } catch (err) {
     if (err instanceof SignInUnavailable) return { outage: err.message };
-    console.error(`modhost: the credential of ${at.connection} could not be had`, err);
+    log("error", "modhost", `the credential of ${at.connection} could not be had`, err);
     return { missing: true, error: err };
   }
 }

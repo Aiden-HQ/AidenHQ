@@ -10,7 +10,7 @@ import { closeSync, constants, existsSync, fstatSync, ftruncateSync, lstatSync, 
 import { dirname, join } from "node:path";
 import pg from "pg";
 import type { WorkspaceId } from "../kinds/index.ts";
-import { errText } from "../kinds/index.ts";
+import { errText, log as kernelLog } from "../kinds/index.ts";
 import { lockKeyWraps, type Store } from "../store/index.ts";
 import { openServerWrap, secretWrap, serverWrap, Wrap, wrapsFile, type WrapsFile } from "./keywrap.ts";
 import type { Vault } from "./moddb.ts";
@@ -199,7 +199,7 @@ export async function rewrapServer(pool: pg.Pool, ws: string, server: Buffer, da
 
 /** `key` is the server key (`master.key`). */
 export async function openVault(o: { store: Pick<Store, "pool" | "listen">; ws: WorkspaceId; key: Buffer; dir: string; listen?: boolean; log?(line: string): void }): Promise<DbVault> {
-  const log = o.log ?? ((l: string) => console.error(l));
+  const log = o.log ?? ((l: string) => kernelLog("error", "modhost", l));
   const pool = o.store.pool;
   const data = await dataKeyOf(pool, o.ws, o.key);
   const keys: Keys = data ? { server: o.key, data } : { server: o.key };

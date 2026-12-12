@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { WorkspaceId } from "../kinds/index.ts";
+import { WorkspaceId, log } from "../kinds/index.ts";
 import { validZone } from "../schedule/index.ts";
 import type { Limits } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
@@ -52,7 +52,7 @@ export async function startSettingsView(store: Store, catalogOf: (ws: WorkspaceI
   const reloading = new Set<Promise<void>>();
   const reload = (only?: WorkspaceId) => {
     const p = load(only)
-      .catch((err: unknown) => console.error("settings: reload failed", err))
+      .catch((err: unknown) => log("error", "settings", "reload failed", err))
       .finally(() => reloading.delete(p));
     reloading.add(p);
   };

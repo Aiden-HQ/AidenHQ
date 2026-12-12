@@ -44,7 +44,7 @@ export { moduleSecretName, moduleSecrets, pasteableSecrets, readModuleSecret, ty
 import { reportModuleStatus, reportStatus } from "./status.ts";
 import { createToolHost } from "./tools.ts";
 import { HostRefused, opNamespaces, OWNER_CALL, startWorkers, type CallBy, type HostFn, type LiveCall, type Workers } from "./workers.ts";
-import { errText } from "../kinds/index.ts";
+import { errText, log } from "../kinds/index.ts";
 
 export { adapterClient, adapterKeys, mcpCall, type AdapterAt, type AdapterCall, type AdapterClient } from "./adapter-client.ts";
 export { ADDED_MODULE } from "./module.ts";
@@ -267,7 +267,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     try {
       return marketplacesOf(await savedMarketplaces(store, o.ws));
     } catch (e) {
-      console.error("modhost: the saved marketplaces can't be read", e);
+      log("error", "modhost", "the saved marketplaces can't be read", e);
       return [];
     }
   };
@@ -300,7 +300,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     () => undefined,
     (err: unknown) => `a module named ${ADDED_MODULE} holds the name the owner's connections use: ${errText(err)}`,
   );
-  if (addedTaken) console.error(`modhost: ${addedTaken}`);
+  if (addedTaken) log("error", "modhost", `${addedTaken}`);
   const loadRead = await readModules(store, o.ws, await dirsNow(), { bundles, sandbox });
   // Filled by the start's admission below, as by every live pass after it.
   const registry = registryOf(o.ws, new Map(), loadRead.refused, settingOf);
@@ -340,7 +340,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   const putBack = async (m: LoadedModule, before: LoadedModule | undefined, why: string, opts: Parameters<typeof publishModule>[3], start: boolean) => {
     if (before) {
       const back = await publishModule(store, o.ws, before, { ...opts, rivals: registry.modules });
-      if ("refused" in back) console.error(`modhost: module ${m.name}'s running revision could not be restored: ${back.refused}`);
+      if ("refused" in back) log("error", "modhost", `module ${m.name}'s running revision could not be restored: ${back.refused}`);
       return;
     }
     await refuseModule(store, o.ws, m.name, m.tier, why, m.digest);
@@ -404,7 +404,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
       // a settle that fails is run again by each pass until it succeeds.
       await settleDeclarations(store, o.ws, registry.modules, decl.seed).catch((err: unknown) => {
         regrant = true;
-        console.error("modhost: the declarations were not settled after a publish; they are tried again", err);
+        log("error", "modhost", "the declarations were not settled after a publish; they are tried again", err);
       });
       for (const name of admitted) await finish(name).catch((err: unknown) => void out.set(name, { error: err }));
       return out;
@@ -461,7 +461,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
       } catch (err) {
         for (const name of mods.keys()) a.retry.add(name);
         errors.push(err);
-        console.error("modhost: the modules' names could not be claimed; they are tried again", err);
+        log("error", "modhost", "the modules' names could not be claimed; they are tried again", err);
         return again;
       }
       const refuse = async (m: LoadedModule, why: string, final = false) => {
@@ -489,7 +489,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
           errors.push(r.error);
           // Still a claimant in the pass's last try, so a lower one never takes its names meanwhile.
           if (!last) again.push(m);
-          console.error(`modhost: module ${m.name} did not start; it is tried again`, r.error);
+          log("error", "modhost", `module ${m.name} did not start; it is tried again`, r.error);
         }
       }
       // In the last try, a winner refused here frees its names: the candidates it beat get the last try again.
@@ -571,7 +571,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
           }
         } catch (err) {
           retry.add(name);
-          console.error(`modhost: module ${name} did not converge on its row; it is tried again`, err);
+          log("error", "modhost", `module ${name} did not converge on its row; it is tried again`, err);
         }
       }
       for (const name of finishing) {
@@ -582,7 +582,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
           changed.push(name);
         } catch (err) {
           retry.add(name);
-          console.error(`modhost: module ${name}'s revision runs but its apps, bindings or tools are not updated; it is tried again`, err);
+          log("error", "modhost", `module ${name}'s revision runs but its apps, bindings or tools are not updated; it is tried again`, err);
         }
       }
       changed.push(...(await admit(starting, { retry })).changed);
@@ -593,7 +593,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
           await settleDeclarations(store, o.ws, registry.modules, decl.seed);
           regrant = false;
         } catch (err) {
-          console.error("modhost: the grants a list setting drives were not seeded; they are tried again", err);
+          log("error", "modhost", "the grants a list setting drives were not seeded; they are tried again", err);
         }
       }
       return { changed, retry: retry.size > 0 || regrant };
@@ -603,7 +603,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   };
   // A module that can't start: a running one keeps its revision, one not running records why on its row.
   const refused = async (name: string, tier: LoadedModule["tier"], why: string, digest?: string) => {
-    if (registry.modules.has(name)) return console.error(`modhost: module ${name}'s new source is refused, its running revision stays: ${why}`);
+    if (registry.modules.has(name)) return log("error", "modhost", `module ${name}'s new source is refused, its running revision stays: ${why}`);
     registry.refused.set(name, why);
     await refuseModule(store, o.ws, name, tier, why, digest);
   };
@@ -727,7 +727,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
       if (kills < HUNG_KILLS) return;
       void store
         .tx((tx) => reportModuleStatus(tx, o.ws, module, { status: "problem", problem: "keeps hanging" }))
-        .catch((err: unknown) => console.error("modhost: recording a hanging module failed", err));
+        .catch((err: unknown) => log("error", "modhost", "recording a hanging module failed", err));
     },
   });
 
@@ -795,7 +795,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
         unfinished.delete(name);
       } catch (err) {
         retry.add(name);
-        console.error(`modhost: module ${name}'s apps are not provisioned; it is tried again`, err);
+        log("error", "modhost", `module ${name}'s apps are not provisioned; it is tried again`, err);
       }
     }
     await apps.reconcile();
@@ -810,11 +810,11 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   }
   const added = addedConnections({ store, ws: o.ws, vault: o.vault, net, creds, runDir: o.runDir, publish, refreshTools: (connection) => toolHost.refresh({ live: true, connection }), resetSessions: (c) => mcp.reset(c), ...(addedTaken ? { unavailable: addedTaken } : {}) });
   const mine = addedTaken ? undefined : await added.module();
-  if (mine && "kind" in mine) console.error(`modhost: the owner's connections can't be served: ${mine.why}`);
+  if (mine && "kind" in mine) log("error", "modhost", `the owner's connections can't be served: ${mine.why}`);
   else if (mine) {
     // A start never fails on it: the failure is logged, and the module's next change publishes it again.
     const r = await publish(mine).catch((err: unknown) => ({ refused: errText(err) }));
-    if ("refused" in r) console.error(`modhost: the owner's connections can't be served: ${r.refused}`);
+    if ("refused" in r) log("error", "modhost", `the owner's connections can't be served: ${r.refused}`);
   }
 
   // A drift found before applies at once; the vendors are asked again in the background, then every 10 minutes.

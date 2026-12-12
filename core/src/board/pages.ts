@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import type { InvokeResult, LoadedModule } from "../modhost/index.ts";
 import { NATIVE_APPS_PAGE, PAGE_ID } from "@aidenhq/core-sdk";
 import { z } from "zod";
-import { isMap, type Refusal, refuse, type WorkspaceId } from "../kinds/index.ts";
+import { isMap, type Refusal, refuse, type WorkspaceId, log } from "../kinds/index.ts";
 import type { SecretsPort } from "./ports.ts";
 import { CORE_CONNECTION, moduleScope, type Catalog, type ModuleFacts, type Settings, type SettingsPorts } from "../settings/index.ts";
 import type { Store } from "../store/index.ts";
@@ -37,11 +37,11 @@ export function declaredPages(modules: Iterable<Pick<LoadedModule, "name" | "man
     for (const [id, { view, settings, secret_maps, static: fixed, ...rest }] of Object.entries(m.manifest.pages ?? {})) {
       // The Board draws `apps` itself on the apps host's tools: no other module serves that id.
       if (id === NATIVE_APPS_PAGE && !m.manifest.powers?.includes("apps_host")) {
-        console.error(`board: module ${m.name}'s page ${id} is left out: the Apps page is the apps platform's`);
+        log("error", "board", `module ${m.name}'s page ${id} is left out: the Apps page is the apps platform's`);
         continue;
       }
       if (out.some((p) => p.id === id)) {
-        console.error(`board: module ${m.name}'s page ${id} is left out: module ${out.find((p) => p.id === id)?.module ?? "?"} already has a page by that id`);
+        log("error", "board", `module ${m.name}'s page ${id} is left out: module ${out.find((p) => p.id === id)?.module ?? "?"} already has a page by that id`);
         continue;
       }
       out.push({ id, module: m.name, view: view ?? `ui://${m.name}/page`, ...rest, ...(settings ? { settings } : {}), ...(secret_maps ? { secret_maps } : {}), ...(fixed ? { static: true } : {}) });

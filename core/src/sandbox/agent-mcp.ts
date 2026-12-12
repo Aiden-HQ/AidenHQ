@@ -2,6 +2,7 @@ import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import type { SandboxCaller } from "./token.ts";
+import { log } from "../kinds/index.ts";
 
 // An agent run's tools, offered to the Codex process in its box over MCP (ADR 0024). The run's attempt waits on its box;
 // each call is answered as that attempt (the one that holds the box's work item now, from the box token) by the loop's own
@@ -71,7 +72,7 @@ export async function serveAgentMcp(caller: SandboxCaller, req: Request, o: { ca
       return await answer(r.params.name, r.params.arguments ?? {}, String(extra.requestId));
     } catch (e) {
       // The box gets an error no record holds.
-      await o.calls.unrecorded(caller).catch((m: unknown) => console.error("agent mcp: a call's record could not be marked not whole", String(m).slice(0, 200)));
+      await o.calls.unrecorded(caller).catch((m: unknown) => log("error", "agent mcp", "a call's record could not be marked not whole", String(m).slice(0, 200)));
       throw e;
     }
   });

@@ -2,7 +2,7 @@ import { z } from "zod";
 import { read } from "../events/index.ts";
 import type { Identity } from "../identity/index.ts";
 import type { StreamBus as LoopStream } from "../loop/index.ts";
-import { TaskId, WorkspaceId } from "../kinds/index.ts";
+import { TaskId, WorkspaceId, log } from "../kinds/index.ts";
 import { singleFlight } from "../proc/index.ts";
 import type { Store } from "../store/index.ts";
 import { rawRoute, type RawRoute } from "./route.ts";
@@ -161,7 +161,7 @@ export function startHub(store: Store, o: { pingMs?: number } = {}): Hub {
     const room = rooms.get(ws);
     // A failed read ends the room's streams: each reconnects from the last position it was sent, so nothing is skipped.
     if (room) void serial(room, () => advance(ws, room)).catch((err: unknown) => {
-      console.error("board sse: read failed", err);
+      log("error", "board sse", "read failed", err);
       for (const s of [...room.sinks]) s.end();
     });
   };

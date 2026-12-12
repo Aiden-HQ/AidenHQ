@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { z } from "zod";
 import { readJson, type Http } from "../http/index.ts";
-import { AgentId, refuse, TaskId, type Refusal, type WorkspaceId } from "../kinds/index.ts";
+import { AgentId, refuse, TaskId, type Refusal, type WorkspaceId, log } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
 
 // The test user's sessions (app_page_canary; ported from legacy kernel/src/test-session.ts and its routes). One non-owner
@@ -87,7 +87,7 @@ export async function mintTestSession(d: Deps, a: { agent: AgentId; task: TaskId
     [d.ws, sha256(code), sha256(state), new Date(Date.now() + CODE_MS), a.agent, a.task, a.app, host, tu.email, a.mode, expires],
   );
   const id = String(rows[0]?.id);
-  console.log(JSON.stringify({ msg: "test session minted", session: id, agent: a.agent, task: a.task, app: a.app, mode: a.mode, expires: expires.toISOString() }));
+  log("info", "modhost", JSON.stringify({ msg: "test session minted", session: id, agent: a.agent, task: a.task, app: a.app, mode: a.mode, expires: expires.toISOString() }));
   return { id, expires: expires.toISOString(), code, state };
 }
 
@@ -97,7 +97,7 @@ export async function endTestSession(d: Db, id: string, reason: string): Promise
     "update core.test_sessions set revoked_at = now(), revoke_reason = $3, code_hash = null, state = null, code_expires_at = null where workspace_id = $1 and id = $2 and revoked_at is null",
     [d.ws, id, reason],
   );
-  if (r.rowCount) console.log(JSON.stringify({ msg: "test session revoked", session: id, reason }));
+  if (r.rowCount) log("info", "modhost", JSON.stringify({ msg: "test session revoked", session: id, reason }));
   return Boolean(r.rowCount);
 }
 
@@ -183,7 +183,7 @@ export function mountTestSessions(http: Http, d: Deps, isGate: (req: Request) =>
       const r = await checkTestSession(d, q);
       return "status" in r ? json(r.status, { why: r.status === 409 ? "that session is for another app" : "no test session" }) : json(200, r);
     } catch (e) {
-      console.error("test session check failed", e);
+      log("error", "modhost", "test session check failed", e);
       return json(503, { why: "the session could not be checked: try again" });
     }
   });

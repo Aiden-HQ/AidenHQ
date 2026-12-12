@@ -2,7 +2,7 @@ import { z } from "zod";
 import { append } from "../events/index.ts";
 import type { Http } from "../http/index.ts";
 import type { Identity } from "../identity/index.ts";
-import { AgentId, TaskId, UserId, type Refusal, type WorkspaceId } from "../kinds/index.ts";
+import { AgentId, TaskId, UserId, type Refusal, type WorkspaceId, log } from "../kinds/index.ts";
 import type { Settings } from "../settings/index.ts";
 import { within } from "../proc/index.ts";
 import type { Store } from "../store/index.ts";
@@ -52,7 +52,7 @@ export function mountOps(http: Http, d: OpsDeps): void {
     try {
       await d.store.tx((tx) => append(tx, d.ws, { source: "ops", sourceId: `${route}:${Date.now()}:${++seq}`, kind: "ops.audit", actor: { kind: "system" }, body: { route, ...(agent ? { agent } : {}), result } }));
     } catch (err) {
-      console.error("ops: recording the audit failed", { route, result }, err);
+      log("error", "ops", "recording the audit failed", [{ route, result }, err]);
     }
   };
 
@@ -122,7 +122,7 @@ export function mountOps(http: Http, d: OpsDeps): void {
       if (r.revoked === false) return "pending";
       return d.transport(connection) === "adapter" ? "ok" : "operator";
     } catch (err) {
-      console.error("ops: a connection's disconnect failed", { connection, account }, err);
+      log("error", "ops", "a connection's disconnect failed", [{ connection, account }, err]);
       return "pending";
     }
   }
@@ -158,7 +158,7 @@ export function mountOps(http: Http, d: OpsDeps): void {
         return json(200, out);
       } catch (err) {
         const status = err instanceof Fail ? err.status : err instanceof SyntaxError ? 400 : 500;
-        if (status === 500) console.error("ops: a route failed", name, err);
+        if (status === 500) log("error", "ops", "a route failed", [name, err]);
         await audit(name, agent, `error ${status}`);
         return json(status, { error: status === 500 ? "the operation failed" : err instanceof SyntaxError ? "the body is JSON" : (err instanceof Error ? err.message : "the operation failed").slice(0, 300) });
       }

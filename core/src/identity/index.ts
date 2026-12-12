@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { APIError } from "better-auth/api";
 import { z } from "zod";
-import { refuse, UserId, WorkspaceId, type AttemptId, type Refusal, type SandboxId } from "../kinds/index.ts";
+import { refuse, UserId, WorkspaceId, type AttemptId, type Refusal, type SandboxId, log } from "../kinds/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { cookiesOf, makeAuth, makeOauth, type Oauth } from "./auth.ts";
 import { newRecoveryCode, recoveryDigest } from "./recovery-code.ts";
@@ -84,14 +84,14 @@ export function createIdentity(store: Store, secret: (name: string) => string, h
     known.clear();
   };
   // Announce a revocation to every process, this one's listener included. In a transaction the notice fires at commit.
-  const announce = () => store.pool.query("select pg_notify('identity', '')").catch((e: unknown) => console.error("identity: could not announce a revocation", e));
+  const announce = () => store.pool.query("select pg_notify('identity', '')").catch((e: unknown) => log("error", "identity", "could not announce a revocation", e));
   const announceIn = (tx: Tx) => tx.query("select pg_notify('identity', '')");
   // A listener that failed to start is retried with backoff, so a revocation still reaches this process; the TTL bounds the gap meanwhile.
   const listening = async (delay = 1000): Promise<void> => {
     try {
       await store.listen("identity", { notify: forget, reconnected: forget });
     } catch (e) {
-      console.error("identity: could not listen for revocations", e);
+      log("error", "identity", "could not listen for revocations", e);
       if (!store.pool.ended) setTimeout(() => void listening(Math.min(delay * 2, 30_000)), delay).unref();
     }
   };

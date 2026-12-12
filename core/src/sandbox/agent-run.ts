@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { AGENT_REPO, AGENT_REPOS_MAX, AgentSessionSpec, SessionResult, ToolCatalog } from "../../launcher/protocol.ts";
 import { append } from "../events/index.ts";
-import { MASK, maskLog, maskValues, refuse, SandboxId, secretValues, TaskId, type AttemptRef, type Refusal, type WorkspaceId } from "../kinds/index.ts";
+import { MASK, maskLog, maskValues, refuse, SandboxId, secretValues, TaskId, type AttemptRef, type Refusal, type WorkspaceId, log } from "../kinds/index.ts";
 import type { ProviderId } from "../models/index.ts";
 import { closeEnvelope, envelopeUsd, holds, reserveEnvelope, type LimitsOf, type TrueUp } from "../policy/index.ts";
 import { lockVolume, type Store, type Tx } from "../store/index.ts";
@@ -99,7 +99,7 @@ export function filingGate(d: { store: Store; named: NamedDeps }): FilingGate {
       const off = repos.length ? await d.store.tx((tx) => securityPrsOff(tx, from, repos, d.named)) : [];
       return off.length ? { off: off.sort(), words: securityPrsWords(off, repos) } : undefined;
     } catch (e) {
-      console.error("tasks: the push policy for a filing is not read", String(e).slice(0, 200));
+      log("error", "tasks", "the push policy for a filing is not read", String(e).slice(0, 200));
       return undefined;
     }
   };

@@ -5,6 +5,7 @@
 import { type CoreManifest, type UpdaterState, compareCore, runningOf, settled, Refused, repair, resume, runUpgrade, Busy } from "../updater/index.ts";
 import type { KubeHost } from "./host.ts";
 import type { KubeStore } from "./store.ts";
+import { log } from "../kinds/index.ts";
 
 /** One change at a time: `serial` waits its turn, `tryLock` answers null while another holds it. */
 export function mutex() {
@@ -81,7 +82,7 @@ export function hosted(o: { host: KubeHost; store: KubeStore; desired: () => Des
       await host.up(running);
       await host.ready(180_000);
       // What a pause or a node move stopped of the apps runs again.
-      for (const f of await host.resumeApps()) console.error("host: an app did not start again:", f);
+      for (const f of await host.resumeApps()) log("error", "host", "an app did not start again:", f);
       refused = null;
       return s;
     }
@@ -110,7 +111,7 @@ export function hosted(o: { host: KubeHost; store: KubeStore; desired: () => Des
      * once nothing else runs (`stopped`), so the kernel that asked gets its answer before it is stopped. */
     async pause(reason: string): Promise<number> {
       const rev = await store.hold("operator", reason);
-      stopped = lock.serial(() => host.pause()).then(() => undefined, (e: unknown) => console.error("host: stopping for the pause failed", e));
+      stopped = lock.serial(() => host.pause()).then(() => undefined, (e: unknown) => log("error", "host", "stopping for the pause failed", e));
       return rev;
     },
     /** The last pause's stop, done (tests). */

@@ -6,6 +6,7 @@ import { ProofSpec, type AttemptCtx } from "../work/index.ts";
 import { AgentModels, ModelError, type Models, type Role } from "../models/index.ts";
 import type { ContextDeps } from "./context.ts";
 import { pickPorts, type BilledCall, type Ports, type ToolEnv } from "./core-kit.ts";
+import { log } from "../kinds/index.ts";
 
 
 // What a run's tools act with, read for its attempt: the loop's own run and a Codex box's calls (ADR 0024) build it alike.
@@ -45,7 +46,7 @@ export async function runEnv(d: EnvDeps, a: AttemptCtx): Promise<{ row: AgentRow
       row.executor = { ...row.executor, model: r.model, effort: row.executor.effort ?? r.effort };
     } catch (err) {
       if (!(err instanceof ModelError)) throw err;
-      console.error(`loop: the task's model ${String(row.executor.model).slice(0, 60)} is not run (${err.message}): the agent's pick runs`);
+      log("error", "loop", `the task's model ${String(row.executor.model).slice(0, 60)} is not run (${err.message}): the agent's pick runs`);
       row.executor = null;
     }
   }
@@ -94,7 +95,7 @@ function declared(models: Models, row: AgentRow, role: Role): AgentModels {
     return pick(rolePick ? `role:${role}` : id);
   } catch (err) {
     if (!(err instanceof ModelError)) throw err;
-    console.error(`loop: the agent's declared model ${id.slice(0, 120)} is not run (${err.message}): its role's pick runs`);
+    log("error", "loop", `the agent's declared model ${id.slice(0, 120)} is not run (${err.message}): its role's pick runs`);
     // The declared effort still stands on the role's pick.
     if (!row.effort || rolePick) return own;
     try {

@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { append, recordUserAction } from "../events/index.ts";
 import { AUTH_FAILS, HISTORY_ALL_DAYS } from "../sources/index.ts";
-import { refuse, type Refusal, type UserId, type WorkspaceId } from "../kinds/index.ts";
+import { refuse, type Refusal, type UserId, type WorkspaceId, log } from "../kinds/index.ts";
 import { reportStatus, STATUS_COLS, StatusAccount, StatusRow as StatusCols, type Added, type Pairing, type Signin, type Status } from "../modhost/index.ts";
 import { PROVIDER_CONNECTIONS, type ProviderId, type ProviderSignin } from "../models/index.ts";
 import type { Settings } from "../settings/index.ts";
@@ -303,7 +303,7 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
   const list = on("GET /api/connections", async (ctx) => {
     const ds = decls(ctx.ws);
     // Now that GitHub is signed in, its tile says the App is still missing before a box has to fail for it.
-    if (ctx.via !== "mcp") await d.appState(ctx.ws).catch((err: unknown) => console.error("connections: the GitHub App's need was not recorded:", err instanceof Error ? err.message : "failed"));
+    if (ctx.via !== "mcp") await d.appState(ctx.ws).catch((err: unknown) => log("error", "connections", "the GitHub App's need was not recorded:", err instanceof Error ? err.message : "failed"));
     const rows = await store.tx((tx) => joined(tx, ctx.ws, ds));
     const users = await usedBy(ctx.ws);
     const counts = await toolCounts(ctx.ws);

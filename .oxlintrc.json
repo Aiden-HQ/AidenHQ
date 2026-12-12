@@ -19,7 +19,9 @@
     { "files": ["core/src/engine/**"], "rules": { "aidenhq/no-engine-sql": "off" } },
     { "files": ["core/src/**"], "rules": { "aidenhq/no-task-status-sql": "error" } },
     { "files": ["core/src/kinds/sql.ts"], "rules": { "aidenhq/no-task-status-sql": "off" } },
-    { "files": ["core/src/**"], "rules": { "aidenhq/no-advisory-key-sql": "error" } },
+    { "files": ["core/src/**"], "rules": { "aidenhq/no-advisory-key-sql": "error", "no-console": "error" } },
+    // The updater, proc and the standalone bundler print their own process output (a CLI's answer, a worker's lines); log() is the one console call.
+    { "files": ["core/src/updater/**", "core/src/proc/**", "core/src/modhost/bundle.ts", "core/src/kinds/log.ts"], "rules": { "no-console": "off" } },
     { "files": ["core/src/store/locks.ts"], "rules": { "aidenhq/no-advisory-key-sql": "off" } },
     { "files": ["core/src/**"], "rules": { "aidenhq/no-race-timeout": "error" } },
     // proc owns `within`; the updater is compiled on its own, and the apps, sandbox and kube loops adopt it separately.

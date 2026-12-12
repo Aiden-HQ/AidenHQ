@@ -3,6 +3,7 @@ import type { Identity } from "../identity/index.ts";
 import type { Refusal, UserId, WorkspaceId } from "../kinds/index.ts";
 import { setCookies } from "./cookies.ts";
 import { bodyOf, InputError, isRaw, isRefusal, refusalBody, statusOf, WithCookies, type AnyRoute, type Ctx } from "./route.ts";
+import { log } from "../kinds/index.ts";
 
 // The legacy board's headers; `frame-src 'self'` keeps module page frames on this origin.
 export const SECURITY_HEADERS: Record<string, string> = {
@@ -132,7 +133,7 @@ export function boardGate(gate: Gate): (route: AnyRoute) => Handler {
     if (isRefusal(out)) return refused(statusOf(out.code, r.statuses), out);
     const parsed = r.output.safeParse(bodyOf(out));
     if (!parsed.success) {
-      console.error("board: a route's answer didn't match its contract", r.method, r.path, parsed.error.message);
+      log("error", "board", "a route's answer didn't match its contract", [r.method, r.path, parsed.error.message]);
       return json(500, { code: "internal", why: "the kernel's answer didn't match its contract" });
     }
     const res = json(200, parsed.data);

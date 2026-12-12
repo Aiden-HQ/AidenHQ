@@ -18,7 +18,7 @@ import { writeApps } from "./apps.ts";
 import { loadDeclarations, Refused as DeclRefused, refreshRecipes, retractDeclarations, seedGrants, settleContributions, type DeclOpts } from "./declarations.ts";
 import { GIB, type Sandbox } from "./sandbox.ts";
 import { reportModuleStatus, reportStatus } from "./status.ts";
-import { errText } from "../kinds/index.ts";
+import { errText, log } from "../kinds/index.ts";
 import { dropParked, parkSubscriptions } from "../work/index.ts";
 
 export type Registry = {
@@ -529,7 +529,7 @@ export async function readModules(store: Store, ws: WorkspaceId, dirs: ModuleDir
     // Otherwise a later folder claiming a name already taken, readable or not, is skipped: the first (a pin before a local
     // folder before a third-party one) keeps it.
     if (read.has(name) || refused.has(name)) {
-      console.error(`modhost: ${f.dir} is not loaded: another module is already named ${name}`);
+      log("error", "modhost", `${f.dir} is not loaded: another module is already named ${name}`);
       continue;
     }
     if (why) await refuse(name, tier, why, digest);

@@ -11,7 +11,7 @@ import { coreToolOf, runCore } from "./tools/index.ts";
 import { refOf, type Status, type ToolEnv } from "./core-kit.ts";
 import { WEB } from "../tool-rows/index.ts";
 import { runWeb } from "./web.ts";
-import { TOOL_RESULT_MAX } from "../kinds/index.ts";
+import { TOOL_RESULT_MAX, log } from "../kinds/index.ts";
 
 
 // One granted tool call, as a Codex box's MCP call runs it: grants, fencing, the write record's gates and the signature apply
@@ -75,7 +75,7 @@ export async function pageSpendLimitFor(store: Store, a: AttemptCtx): Promise<vo
       if (await holds(tx, refOf(a))) await pageSpendLimit(tx, a.ws, a);
     });
   } catch (e) {
-    console.error("spend-limit page failed; the call is answered without it", String(e).slice(0, 200));
+    log("error", "loop", "spend-limit page failed; the call is answered without it", String(e).slice(0, 200));
   }
 }
 

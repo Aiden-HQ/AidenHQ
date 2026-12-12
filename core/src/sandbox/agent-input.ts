@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { Store } from "../store/index.ts";
 import type { SandboxCaller } from "./token.ts";
+import { log } from "../kinds/index.ts";
 
 // What reaches an agent's run while it runs (ADR 0024, legacy's engine inbox): the comments that arrived on its task after
 // the run's snapshot, which the run's Codex takes into its live turn (`turn/steer`). A box asks for them (`GET /input`, held
@@ -62,7 +63,7 @@ export function inputWakes(store: Pick<Store, "listen" | "pool">): InputWakes {
       } while (slot.again);
     } catch (e) {
       // The waiters look for themselves; the next notice reads the log again from the same place.
-      console.error("sandbox: the inbox could not read the event log", e);
+      log("error", "sandbox", "the inbox could not read the event log", e);
       slot.watches.forEach(mark);
     } finally {
       slot.busy = false;

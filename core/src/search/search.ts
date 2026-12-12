@@ -3,7 +3,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { read } from "../events/index.ts";
-import { taskIdentifier, stripHidden, TaskId, WorkspaceId, type Refusal, errText, OPEN_TASK } from "../kinds/index.ts";
+import { taskIdentifier, stripHidden, TaskId, WorkspaceId, type Refusal, errText, OPEN_TASK, log } from "../kinds/index.ts";
 import type { KeyedBilling } from "../policy/index.ts";
 import { workspaces, type Store, type Tx } from "../store/index.ts";
 import { serialPass } from "../proc/index.ts";
@@ -202,7 +202,7 @@ async function embedOnce(embed: NonNullable<SearchPorts["embed"]>, text: string,
   try {
     return { out: await embed([text], { effectKey: key, ...(signal ? { signal } : {}) }), unsent: false };
   } catch (e) {
-    console.error("search: embedding failed", errText(e).slice(0, 200));
+    log("error", "search", "embedding failed", errText(e).slice(0, 200));
     return { out: undefined, unsent: e instanceof ModelError && e.unsent };
   }
 }
@@ -288,7 +288,7 @@ async function summaryPass(store: Store, s: NonNullable<SearchPorts["summaries"]
         if (got.turn.kind === "incomplete") throw new Error(`cut off (${got.turn.reason})`);
         done = summaryOf(got.turn.kind === "final" ? got.turn.text : "");
       } catch (e) {
-        console.error("search: summary answer unusable", errText(e).slice(0, 200));
+        log("error", "search", "summary answer unusable", errText(e).slice(0, 200));
       }
       if (!done || !s.on()) return void (await later(tx));
       await tx.query("update core.task_search set summary = $4, tags = $5, summary_of = $3, base_hash = $3, summary_tries = 0, summary_after = null where workspace_id = $1 and task_id = $2 and (base_hash = $3 or base_hash is null)", [ws, task, hash, done.summary, done.tags]);
@@ -301,7 +301,7 @@ async function summaryPass(store: Store, s: NonNullable<SearchPorts["summaries"]
       continue;
     }
     if ("failed" in got) {
-      console.error("search: summary failed", errText(got.failed).slice(0, 200));
+      log("error", "search", "summary failed", errText(got.failed).slice(0, 200));
       await store.tx(later);
     }
   }
@@ -435,7 +435,7 @@ export function startSearchIndexer(store: Store, p: SearchPorts, o: { backstopMs
       try {
         if ((await summaryPass(store, s, p, ws, summarised)) === "refused") summaryCool = Date.now() + REFUSED_COOLDOWN_MS;
       } catch (e) {
-        console.error("search: summary pass failed", errText(e).slice(0, 200));
+        log("error", "search", "summary pass failed", errText(e).slice(0, 200));
         summaryCool = Date.now() + REFUSED_COOLDOWN_MS;
       }
     }
