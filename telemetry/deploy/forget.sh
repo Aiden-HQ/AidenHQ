@@ -24,12 +24,15 @@ else
   . "$here/remote.sh"
   run() { remote "cd /opt/aidenhq-telemetry && docker compose --env-file /etc/aidenhq-telemetry/env exec -T clickhouse sh -c '$client'"; }
 fi
-status=0
-echo "$del" | run || status=$?
-echo "$resume" | run
-[ "$status" = 0 ] || { echo "forget: the delete failed for $install" >&2; exit "$status"; }
+# On the server the install is blocked first (the ingest acknowledges and drops its batches from then on, across deploys and
+# restores: deploy.sh blocks every id in the deletions list), so nothing of it lands after the delete.
 if [ -z "$target" ]; then
   mkdir -p "$(dirname "$DELETIONS")"
   grep -qx "$install" "$DELETIONS" 2>/dev/null || echo "$install" >> "$DELETIONS"
+  block_installs
 fi
+status=0
+echo "$del" | run || status=$?
+echo "$resume" | run
+[ "$status" = 0 ] || { echo "forget: the delete failed for $install; run it again" >&2; exit "$status"; }
 echo "forgot $install"

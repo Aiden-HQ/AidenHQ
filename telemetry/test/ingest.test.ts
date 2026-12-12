@@ -111,6 +111,19 @@ describe("POST /v1/batch", () => {
 });
 
 describe("routes", () => {
+  test("healthz probes ClickHouse at most once per 10 s", async () => {
+    let probes = 0;
+    let now = NOW;
+    const app = createIngest({ insert: async () => undefined, healthy: async () => {
+        probes++;
+        return true;
+      }, now: () => now, blocked: new Set() });
+    for (let i = 0; i < 50; i++) expect((await app.fetch(new Request("https://telemetry.example.com/healthz"))).status).toBe(200);
+    now += 10_000;
+    await app.fetch(new Request("https://telemetry.example.com/healthz"));
+    expect(probes).toBe(2);
+  });
+
   test("healthz and unknown paths", async () => {
     const w = world();
     expect((await w.app.fetch(new Request("https://telemetry.example.com/healthz"))).status).toBe(200);

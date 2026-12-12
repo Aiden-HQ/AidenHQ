@@ -50,6 +50,12 @@ export function createIngest(d: IngestDeps): { fetch(req: Request): Promise<Resp
   const l = d.limits ?? { perInstall: 120, perIp: 600, keys: 100_000 };
   const byInstall = hourly(l.perInstall, l.keys, d.now);
   const byIp = hourly(l.perIp, l.keys, d.now);
+  // /healthz is public: its ClickHouse probe runs at most once per 10 s, however often it is asked.
+  let health: { at: number; ok: Promise<boolean> } | undefined;
+  const healthy = () => {
+    if (!health || d.now() - health.at >= 10_000) health = { at: d.now(), ok: d.healthy().catch(() => false) };
+    return health.ok;
+  };
 
   async function batch(req: Request): Promise<Response> {
     if (Number(req.headers.get("content-length") ?? 0) > MAX_BYTES) return json(413, { error: "too_large" });
@@ -100,7 +106,7 @@ export function createIngest(d: IngestDeps): { fetch(req: Request): Promise<Resp
     async fetch(req) {
       const { pathname } = new URL(req.url);
       if (pathname === "/v1/batch") return req.method === "POST" ? batch(req) : json(405, { error: "method" });
-      if (pathname === "/healthz" && req.method === "GET") return (await d.healthy().catch(() => false)) ? json(200, { ok: true }) : json(503, { ok: false });
+      if (pathname === "/healthz" && req.method === "GET") return (await healthy()) ? json(200, { ok: true }) : json(503, { ok: false });
       return json(404, { error: "not_found" });
     },
   };

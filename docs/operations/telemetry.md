@@ -109,8 +109,7 @@ sh telemetry/deploy/forget.sh "$install"                                    # th
 ## Delete one install's data
 
 `sh telemetry/deploy/forget.sh <install_id>` deletes the install's rows from every table, including the per-install rollups,
-synchronously, with the rollup refreshes stopped meanwhile. It also adds the id to the operator's `~/.config/aidenhq-ops/telemetry-deletions.txt`, which every
-`deploy.sh` re-applies. After restoring a backup, run `deploy.sh` once so that deleted installs stay deleted. Server
+synchronously, with the rollup refreshes stopped meanwhile. First it adds the id to the operator's `~/.config/aidenhq-ops/telemetry-deletions.txt` and blocks it at the ingest (`BLOCKED_INSTALLS`), so nothing of that install lands afterwards. Every `deploy.sh` re-applies the list. After restoring a backup, run `deploy.sh` once so that deleted installs stay deleted. Server
 backups age out after 7 days.
 
 ## Restore

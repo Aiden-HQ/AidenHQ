@@ -39,7 +39,10 @@ until echo 'SELECT 1' | remote "cd /opt/aidenhq-telemetry && $admin" >/dev/null 
   i=$((i + 1)); [ $i -lt 60 ] || { echo "deploy: ClickHouse did not come up" >&2; exit 1; }; sleep 2
 done
 remote "cd /opt/aidenhq-telemetry && $admin" < telemetry/clickhouse/schema.sql
-if [ -s "$DELETIONS" ]; then while read -r install; do sh "$here/forget.sh" "$install"; done < "$DELETIONS"; fi
+if [ -s "$DELETIONS" ]; then
+  block_installs
+  while read -r install; do sh "$here/forget.sh" "$install" < /dev/null; done < "$DELETIONS"
+fi
 
 i=0
 until curl -fsS https://telemetry.aidenhq.ai/healthz >/dev/null 2>&1; do
