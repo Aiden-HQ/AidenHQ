@@ -61,9 +61,9 @@ const splitQuery = (h: string): [string, string] => {
 };
 
 /**
- * The addresses this port moved that stored links still carry (a source's reconnect link, a chat link in a message): the path after
- * `#/` → where it lives now, first match wins; the query rides along. Nothing builds these addresses any more: drop each row at the
- * next checkpoint. `#/t/`, `#/approvals/` and `#/r/` never move.
+ * The addresses this port moved that links already sent still carry (a source's reconnect link, a chat link in a message): the path
+ * after `#/` → where it lives now, first match wins; the query rides along. Nothing builds these addresses any more, but a sent link
+ * cannot be rewritten, so the rows stay ([R:delivery.checkpoints]). `#/t/`, `#/approvals/` and `#/r/` never move.
  */
 export const MOVED: { from: RegExp; to: (m: RegExpExecArray) => string }[] = [
   { from: /^fleet\/library$/, to: () => "agents/library" },
