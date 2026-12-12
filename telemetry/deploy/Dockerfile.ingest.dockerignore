@@ -1,5 +1,0 @@
-*
-!package.json
-!bun.lock
-!core/src/kinds/telemetry.ts
-!telemetry/ingest
