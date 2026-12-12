@@ -29,7 +29,7 @@ http:
   read_posts:
     - host: api.github.com
       path: /graphql
-      graphql: [project_read, project_meta, issue_closer, review_threads, boards, board_items, pr_window, pr_reviews, pr_timeline, pr_comments, pr_threads, pr_files, pr_checks, head_checks, base_checks, commits, releases, deployments, merge_state, merge_queue, branch_prs, issue_edited, comment_edits, pr_parent, member_comments, branch_sweep, review_candidates]
+      graphql: [project_read, project_meta, issue_closer, review_threads, boards, board_items, pr_window, pr_reviews, pr_timeline, pr_comments, pr_threads, pr_files, pr_checks, head_checks, base_rules, commits, releases, deployments, merge_state, merge_queue, branch_prs, issue_edited, comment_edits, pr_parent, member_comments, branch_sweep, review_candidates]
 connections:
   github:
     transport:
