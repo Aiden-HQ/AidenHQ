@@ -4,7 +4,8 @@
 # Dependabot and the supply-chain checks read it; this script derives everything from it.
 #   mirror.sh ref <image>   the mirror's reference for a Hub reference pinned by digest (same digest, other host)
 #   mirror.sh copy          copies each of the file's images to its mirror reference (mirror-images.yml; docker is logged in to ghcr)
-#   mirror.sh up            `docker compose up -d --wait` from the mirrored images, Hub for any the mirror lacks (a bump's own PR)
+#   mirror.sh up            `docker compose up -d --wait` from the mirrored images, Hub for any the mirror lacks (a bump's own PR);
+#                           on a self-hosted runner, the Postgres its image bundles
 set -euo pipefail
 file=core/compose.dev.yaml
 
@@ -35,6 +36,8 @@ case "${1:-}" in
     done <<< "$rows"
     ;;
   up)
+    # A self-hosted CI runner has no Docker: its image bundles this Postgres (core/modules/ci/runner: pg-start).
+    if [ -x /opt/aidenhq/pg-start ]; then exec /opt/aidenhq/pg-start; fi
     override=$(mktemp "${RUNNER_TEMP:-/tmp}/mirror-override.XXXXXX")
     rows=$(services)
     while read -r svc img; do echo "$svc $(ref "$img")"; done <<< "$rows" \
