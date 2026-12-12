@@ -2,7 +2,7 @@
 // `code_review_propose`, a read that returns it for the Board's Save bar to apply; an agent's `code_review_configure` saves
 // through the kernel's `settings.save`, which holds it to the setting's writers.
 import type { HostApi } from "@aidenhq/core-sdk";
-import { readConfig } from "./config.ts";
+import { canonicalSetting, readConfig } from "./config.ts";
 import { readSettingRow } from "./settings.ts";
 import { isMap, repoName, REPO_EXAMPLE } from "@aidenhq/core-sdk";
 
@@ -49,7 +49,7 @@ async function plan(input: unknown, ctx: HostApi) {
     if (at >= 0) repos[at] = next;
     else repos.push(next);
   }
-  const next = { ...doc, repos };
+  const next = canonicalSetting({ ...doc, repos }).value;
   const bad = readConfig(next).errors;
   if (bad.length) throw new Error(`that wouldn't work: ${bad.join("; ")}`);
   const names = [...watch.flatMap((w) => (isMap(w) ? [`watch ${String(w.repo)}`] : [])), ...unwatch.map((r) => `unwatch ${String(r)}`)];
