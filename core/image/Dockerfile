@@ -58,16 +58,6 @@ RUN case "$(dpkg --print-architecture)" in \
  && echo "$sum  /tmp/uv.tgz" | sha256sum -c - \
  && tar -xzf /tmp/uv.tgz -C /usr/local/bin --strip-components=1 && rm /tmp/uv.tgz \
  && chmod 755 /usr/local/bin/uv /usr/local/bin/uvx && uv --version | grep -q '^uv 0\.13\.13'
-# Mailpit v1.34.1 (MIT, licence beside it): the local mail server `ui-review login signup` reads a confirmation mail from.
-RUN case "$(dpkg --print-architecture)" in \
-      amd64) sum=018fb5d931f8d3725ea46839622fcb89ab2440a104186c7f410a74ada04895cc ;; \
-      arm64) sum=0561a0dd94fa42836854c10eaadce02d176e8ff0cbfb556243d92ccc5dbf473b ;; \
-    esac \
- && curl -fsSLo /tmp/mailpit.tgz "https://github.com/axllent/mailpit/releases/download/v1.34.1/mailpit-linux-$(dpkg --print-architecture).tar.gz" \
- && echo "$sum  /tmp/mailpit.tgz" | sha256sum -c - \
- && mkdir -p /usr/share/licenses/mailpit && tar -xzf /tmp/mailpit.tgz -C /tmp mailpit LICENSE \
- && mv /tmp/mailpit /usr/local/bin/mailpit && mv /tmp/LICENSE /usr/share/licenses/mailpit/LICENSE && rm /tmp/mailpit.tgz \
- && chmod 755 /usr/local/bin/mailpit && mailpit version | grep -q 'v1\.34\.1'
 # gh 2.106.1 (the checksummed release .deb), for reading: bin/gh (/usr/local/bin/gh) hands it a read token per call (/usr/local/bin/gh comes before /usr/bin/gh on every PATH). No login, config or token is stored.
 RUN case "$(dpkg --print-architecture)" in \
       amd64) sum=a59bff59fb9652db1047e4574d0cdfb8be907fbc46921edea60555b3a43abcf8 ;; \
@@ -175,7 +165,7 @@ COPY core/image/ui-review /opt/aidenhq/ui-review
 # The design system as the review reference, and the app starter's sources to scaffold apps and mockups from and to serve /catalog.
 COPY core/modules/apps-platform/design-system /opt/aidenhq/design-system
 COPY core/modules/apps-platform/starter /opt/aidenhq/app-starter
-COPY --chmod=755 core/image/bin/sleep core/image/bin/aidenhq-browse /opt/aidenhq/bin/
+COPY --chmod=755 core/image/bin/sleep /opt/aidenhq/bin/
 COPY --chmod=755 core/image/bin/gh /usr/local/bin/gh
 # The one repository-address parser (core/sdk/src/repo-name.ts, no imports): `aidenhq` runs it on the repository a person or agent typed.
 COPY core/sdk/src/repo-name.ts /opt/aidenhq/repo-name.ts

@@ -9,8 +9,7 @@
 //   2. `ui-review capture` (pages: the repo's committed `.aidenhq-ui/pages.json`, else its own crawl) and `ui-review routes` over the same
 //      pages, both from a folder outside the checkout. Exit 1 means blocking findings; any other non-zero is a failed check.
 //   With ui.scan-signed-in both run signed in, using only rungs that need no secret: the repo's committed test user
-//   (`.aidenhq-ui/login.json`: { url, user, password }, via `ui-review login form`), else a sign-up at /signup or /register
-//   (`ui-review login signup`, mail through Mailpit). The session stays outside the bundle; a run that can't sign in captures signed out and says so.
+//   (`.aidenhq-ui/login.json`: { url, user, password }, via `ui-review login form`). The session stays outside the bundle; a run that can't sign in captures signed out and says so.
 //   3. The bundle for the review step (recipe/ui-review.ts) at /aidenhq-out/keep: capture and route-check reports, run.json, queue.json and
 //      per page the shots the review reads. Pages that don't fit the kernel's 64 MB input are left out from the end, and the result says so.
 //      The result is coverage only (the tree Review's shape, no findings): every finding comes from the review step.
@@ -157,12 +156,7 @@ async function signInFor(ws: string, url: string, tmp: string, env: Record<strin
       tried.push(`the repo's test user didn't sign in (${r.stderr.trim().split("\n").at(-1)?.slice(0, 120) ?? "no reason"})`);
     } catch { tried.push(".aidenhq-ui/login.json isn't { url, user, password } with a url on the local build"); }
   }
-  for (const path of ["/signup", "/register"]) {
-    const r = await run("ui-review", ["login", "signup", "--url", new URL(path, url).href, "--out", state], { cwd: tmp, env, minutes: 3 });
-    if (r.code === 0) return { args: ["--session", state] };
-    tried.push(`${path}: ${r.stderr.trim().split("\n").at(-1)?.replace(/^ui-review login signup: /, "").slice(0, 120) ?? "no reason"}`);
-  }
-  return { args: [], why: tried.join("; ") };
+  return { args: [], why: tried.join("; ") || "the repo has no .aidenhq-ui/login.json" };
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
