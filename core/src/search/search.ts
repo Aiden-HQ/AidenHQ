@@ -95,7 +95,7 @@ function fields(d: DocInput, extra: Extra): [marker: string, text: string][] {
 const buildDoc = (d: DocInput, extra: Extra = null) => [headLine(d), ...fields(d, extra).map(([m, t]) => (m ? `${m}: ${t}` : t))].join("\n");
 const keywordText = (d: DocInput, extra: Extra = null) => fields(d, extra).map(([, t]) => t).join("\n");
 const embedText = (doc: string) => head(doc, EMBED_CHARS);
-// What an embedding was made from, whatever model made it: a row is embedded when its `embed_hash` equals this and its vector's model is the install's.
+// What an embedding was made from, whatever model made it: a row is embedded when its `embedded_hash` equals this and its vector's model is the install's.
 const contentHash = (doc: string) => createHash("sha256").update(embedText(doc)).digest("hex");
 
 // What a delivered write's result names for search (the SDK's `searchable`), directly or in an MCP result's
@@ -155,21 +155,21 @@ export async function indexTask(tx: Tx, ws: WorkspaceId, task: TaskId, summaries
   const doc = buildDoc(loaded.input, extra);
   const hash = contentHash(doc);
   await tx.query(
-    `insert into core.task_search (workspace_id, task_id, doc, tsv, content_hash, base_hash)
+    `insert into core.task_search (workspace_id, task_id, doc, tsv, doc_hash, base_hash)
      values ($1, $2, $3, setweight(to_tsvector('simple', $4), 'A') || to_tsvector('simple', $5) || to_tsvector('simple', $6), $7, $8)
      on conflict (workspace_id, task_id) do update set
-       doc = excluded.doc, tsv = excluded.tsv, content_hash = excluded.content_hash, base_hash = excluded.base_hash, updated_at = now(),
+       doc = excluded.doc, tsv = excluded.tsv, doc_hash = excluded.doc_hash, base_hash = excluded.base_hash, updated_at = now(),
        summary = case when $9::boolean and core.task_search.summary_of = excluded.base_hash then core.task_search.summary end, tags = case when $9::boolean and core.task_search.summary_of = excluded.base_hash then core.task_search.tags end,
        summary_of = case when $9::boolean and core.task_search.summary_of = excluded.base_hash then core.task_search.summary_of end,
        summary_tries = case when core.task_search.base_hash = excluded.base_hash then core.task_search.summary_tries else 0 end,
        summary_after = case when core.task_search.base_hash = excluded.base_hash then core.task_search.summary_after end,
-       embed_tries = case when core.task_search.content_hash = excluded.content_hash then core.task_search.embed_tries else 0 end,
-       embed_after = case when core.task_search.content_hash = excluded.content_hash then core.task_search.embed_after end,
-       embedding = case when core.task_search.embed_hash = excluded.content_hash then core.task_search.embedding end,
-       model = case when core.task_search.embed_hash = excluded.content_hash then core.task_search.model end,
-       embed_hash = case when core.task_search.embed_hash = excluded.content_hash then core.task_search.embed_hash end
+       embed_tries = case when core.task_search.doc_hash = excluded.doc_hash then core.task_search.embed_tries else 0 end,
+       embed_after = case when core.task_search.doc_hash = excluded.doc_hash then core.task_search.embed_after end,
+       embedding = case when core.task_search.embedded_hash = excluded.doc_hash then core.task_search.embedding end,
+       model = case when core.task_search.embedded_hash = excluded.doc_hash then core.task_search.model end,
+       embedded_hash = case when core.task_search.embedded_hash = excluded.doc_hash then core.task_search.embedded_hash end
      where core.task_search.doc is distinct from excluded.doc or core.task_search.tsv is distinct from excluded.tsv
-       or core.task_search.content_hash is distinct from excluded.content_hash or core.task_search.base_hash is distinct from excluded.base_hash
+       or core.task_search.doc_hash is distinct from excluded.doc_hash or core.task_search.base_hash is distinct from excluded.base_hash
        or (not $9::boolean and (core.task_search.summary is not null or core.task_search.tags is not null or core.task_search.summary_of is not null))`,
     [ws, task, doc, headLine(loaded.input), keywordText(loaded.input, extra), keywordTerms({ ...loaded.input, status: loaded.status }), hash, base, summaries],
   );
@@ -194,7 +194,7 @@ export type SearchPorts = {
 const estimateUsd = (text: string) => (Math.ceil(text.length / 3) * EMBEDDING_USD_PER_M * 2) / 1e6;
 const refused = (r: unknown): r is Refusal => typeof r === "object" && r !== null && "kind" in r && r.kind === "refused";
 
-const Stale = z.object({ task_id: TaskId, content_hash: z.string(), doc: z.string(), embed_tries: z.number(), embed_model: z.string().nullable() });
+const Stale = z.object({ task_id: TaskId, doc_hash: z.string(), doc: z.string(), embed_tries: z.number(), embed_model: z.string().nullable() });
 const BACKOFF_MS = 60_000;
 const BACKOFF_CAP_MS = 3_600_000;
 
@@ -315,33 +315,36 @@ async function summaryPass(store: Store, s: NonNullable<SearchPorts["summaries"]
 async function embedPass(store: Store, p: SearchPorts, ws: WorkspaceId): Promise<"refused" | undefined> {
   const embed = p.embed;
   if (!embed || p.ready?.("embed") === false) return;
-  const { rows } = await store.pool.query(
-    `select task_id, content_hash, doc, embed_tries, embed_model from core.task_search
-     where workspace_id = $1 and (embed_hash is distinct from content_hash or model is distinct from $3)
-       and (embed_after is null or embed_after <= now() or embed_model is distinct from $3) order by updated_at limit $2`,
-    [ws, EMBED_BATCH, p.model],
-  );
+  // Two reads, each on its own index: rows whose text moved (the partial index), then rows whose vector is another model's.
+  const due = (stale: string) =>
+    store.pool.query(
+      `select task_id, doc_hash, doc, embed_tries, embed_model from core.task_search
+       where workspace_id = $1 and ${stale} and (embed_after is null or embed_after <= now() or embed_model < $3 or embed_model > $3) order by updated_at limit $2`,
+      [ws, EMBED_BATCH, p.model],
+    );
+  const moved = (await due("embedded_hash is distinct from doc_hash")).rows;
+  const rows = moved.length < EMBED_BATCH ? [...moved, ...(await due("embedded_hash is not distinct from doc_hash and (model < $3 or model > $3)")).rows].slice(0, EMBED_BATCH) : moved;
   for (const row of rows.map((r) => Stale.parse(r))) {
-      const tries = row.embed_model === p.model ? row.embed_tries : 0;
+    const tries = row.embed_model === null || row.embed_model === p.model ? row.embed_tries : 0;
     // The model is in the key: a switch embeds each row once more, under its own charge.
-    const key = `embed:${row.task_id}:${p.model}:${row.content_hash}${tries ? `:${tries}` : ""}`;
+    const key = `embed:${row.task_id}:${p.model}:${row.doc_hash}${tries ? `:${tries}` : ""}`;
     const text = embedText(row.doc);
     const held = await store.tx((tx) => p.billing.reserveKeyed(tx, ws, { key, component: "search", estimateUsd: estimateUsd(text) }));
     if (refused(held)) return "refused";
     // Never over a row another pass already embedded for this text.
     const mark = (tx: Tx, v: number[]) =>
       tx.query(
-        `update core.task_search set embedding = $4::vector, embed_hash = content_hash, model = $5
-         where workspace_id = $1 and task_id = $2 and content_hash = $3 and (embed_hash is distinct from content_hash or model is distinct from $5)`,
-        [ws, row.task_id, row.content_hash, vec(v), p.model],
+        `update core.task_search set embedding = $4::vector, embedded_hash = doc_hash, model = $5
+         where workspace_id = $1 and task_id = $2 and doc_hash = $3 and (embedded_hash is distinct from doc_hash or model is distinct from $5)`,
+        [ws, row.task_id, row.doc_hash, vec(v), p.model],
       );
     // No vector: the row stays keyword-only and the next attempt waits out a backoff, under a new key.
     const fail = (tx: Tx) =>
       tx.query(
         `update core.task_search set embed_tries = $7::int + 1, embed_model = $8,
            embed_after = now() + least($4::float8 * power(2, least($7::int, 6)), $5::float8) * interval '1 millisecond'
-         where workspace_id = $1 and task_id = $2 and content_hash = $3 and (embed_hash is distinct from content_hash or model is distinct from $8) and embed_tries = $6`,
-        [ws, row.task_id, row.content_hash, BACKOFF_MS, BACKOFF_CAP_MS, row.embed_tries, tries, p.model],
+         where workspace_id = $1 and task_id = $2 and doc_hash = $3 and (embedded_hash is distinct from doc_hash or model is distinct from $8) and embed_tries = $6`,
+        [ws, row.task_id, row.doc_hash, BACKOFF_MS, BACKOFF_CAP_MS, row.embed_tries, tries, p.model],
       );
     if (!held.fresh) {
       // A key still reserved is another pass's call, which stores its own vector; one already spent is a lost attempt.

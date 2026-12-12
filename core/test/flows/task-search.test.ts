@@ -152,14 +152,14 @@ test("a not-yet-embedded task is found by keyword, marked keyword-only", async (
   const r = await s.find("ledger");
   expect(r.rows.map((x) => x.id)).toEqual([t]);
   expect(r.semantic).toBe(false);
-  expect((await w.q("select embedding is null as none, embed_hash is distinct from content_hash as pending, embed_tries as tries from core.task_search"))[0]).toEqual({ none: true, pending: true, tries: 1 });
+  expect((await w.q("select embedding is null as none, embedded_hash is distinct from doc_hash as pending, embed_tries as tries from core.task_search"))[0]).toEqual({ none: true, pending: true, tries: 1 });
   // Inside the backoff nothing is tried; after it, with the model back, the row gets its vector under a new spend key.
   s.fake.state.fail = false;
   await s.indexer.pass();
   expect((await w.q("select embedding is null as none from core.task_search"))[0]).toEqual({ none: true });
   await w.q("update core.task_search set embed_after = now() - interval '1 second'");
   await s.indexer.pass();
-  expect((await w.q("select embedding is not null as has, embed_hash = content_hash as settled from core.task_search"))[0]).toEqual({ has: true, settled: true });
+  expect((await w.q("select embedding is not null as has, embedded_hash = doc_hash as settled from core.task_search"))[0]).toEqual({ has: true, settled: true });
   expect((await w.q("select effect_key from core.spend where effect_key like '%:1'")).length).toBe(1);
 });
 
@@ -169,7 +169,7 @@ test("the embedder bills the ledger, and an unchanged text keeps its vector thro
   await s.indexer.pass();
   const spend = await w.q("select effect_key, component, status, cost_usd::float as cost, attempt_id, model from core.spend");
   expect(spend).toHaveLength(1);
-  const hash = (await w.q("select content_hash from core.task_search"))[0].content_hash;
+  const hash = (await w.q("select doc_hash from core.task_search"))[0].doc_hash;
   expect(spend[0]).toEqual({ effect_key: `embed:${t}:${EMBEDDING_MODEL}:${hash}`, component: "search", status: "settled", cost: 0.00001, attempt_id: null, model: EMBEDDING_MODEL });
   expect((await w.q("select embedding is not null as has, model from core.task_search"))[0]).toEqual({ has: true, model: EMBEDDING_MODEL });
   // "an unchanged text keeps its vector, and a status change asks for no new one" (same setup): a close asks for nothing more.
@@ -185,7 +185,7 @@ test("the embedder stops at the spend limit and the row stays keyword-only", asy
   await s.indexer.pass();
   expect(s.fake.requests).toHaveLength(0);
   expect(await w.q("select 1 from core.spend")).toHaveLength(0);
-  expect((await w.q("select embedding is null as none, embed_hash is null as stale from core.task_search"))[0]).toEqual({ none: true, stale: true });
+  expect((await w.q("select embedding is null as none, embedded_hash is null as stale from core.task_search"))[0]).toEqual({ none: true, stale: true });
   const r = await s.find("invoice");
   expect(r.rows.map((x) => x.id)).toEqual([t]);
   expect(r.semantic).toBe(false);
@@ -197,7 +197,7 @@ test("a retried embed key bills once", async () => {
   await s.indexer.pass();
   expect(s.fake.requests).toHaveLength(1);
   // The vector is lost (a restored backup): the same key is held, so nothing is bought again.
-  await w.q("update core.task_search set embedding = null, embed_hash = null, model = null");
+  await w.q("update core.task_search set embedding = null, embedded_hash = null, model = null");
   await s.indexer.pass();
   expect(s.fake.requests).toHaveLength(1);
   expect(await w.q("select 1 from core.spend")).toHaveLength(1);
@@ -287,7 +287,7 @@ test("a change of embedding model re-embeds each row once, under the new model's
   const t = await s.task("Invoice reconciliation");
   await s.indexer.pass();
   await s.indexer.close();
-  const old = (await w.q("select content_hash from core.task_search where task_id = $1", [t]))[0].content_hash;
+  const old = (await w.q("select doc_hash from core.task_search where task_id = $1", [t]))[0].doc_hash;
   const next = async (model: string, embedded: string[]) => {
     const embed = s.ports.embed;
     if (!embed) throw new Error("the setup embeds");
@@ -306,13 +306,13 @@ test("a change of embedding model re-embeds each row once, under the new model's
   await idx.pass();
   expect(embedded).toHaveLength(1);
   expect(s.fake.requests.length).toBe(before + 1);
-  const row = (await w.q("select content_hash, model, embed_hash = content_hash as settled from core.task_search where task_id = $1", [t]))[0];
-  expect(row).toEqual({ content_hash: old, model: "next/embedder", settled: true });
+  const row = (await w.q("select doc_hash, model, embedded_hash = doc_hash as settled from core.task_search where task_id = $1", [t]))[0];
+  expect(row).toEqual({ doc_hash: old, model: "next/embedder", settled: true });
   expect((await w.q("select effect_key from core.spend where status = 'settled' and component = 'search' order by effect_key")).map((r) => r.effect_key)).toEqual([`embed:${t}:${EMBEDDING_MODEL}:${old}`, `embed:${t}:next/embedder:${old}`].sort());
   await idx.pass();
   expect(s.fake.requests.length).toBe(before + 1);
   // A backoff earned under that model does not hold another one back: the row waits an hour, and the next model embeds it now.
-  await w.q("update core.task_search set embed_hash = null, model = null, embedding = null, embed_tries = 3, embed_after = now() + interval '1 hour', embed_model = 'next/embedder'");
+  await w.q("update core.task_search set embedded_hash = null, model = null, embedding = null, embed_tries = 3, embed_after = now() + interval '1 hour', embed_model = 'next/embedder'");
   const third: string[] = [];
   await (await next("third/embedder", third)).pass();
   expect(third).toHaveLength(1);
@@ -323,14 +323,13 @@ test("a database made before the upgrade is rehashed by its migration: unchanged
   const t = await s.task("Invoice reconciliation");
   await s.indexer.pass();
   await s.indexer.close();
-  const row = (await w.q("select doc, content_hash from core.task_search where task_id = $1", [t]))[0];
-  // The row as the old code left it: the hash carried the model, and the model column held the embedder.
-  const hashed = (text: string) => new Bun.CryptoHasher("sha256").update(text).digest("hex");
-  const legacy = hashed(`${EMBEDDING_MODEL}\n${row.doc}`);
-  await w.q("update core.task_search set content_hash = $2, embed_hash = $2, embed_model = null where task_id = $1", [t, legacy]);
+  const row = (await w.q("select doc, doc_hash from core.task_search where task_id = $1", [t]))[0];
+  // The row as the old code left it: the hash carried the model, the new columns did not exist.
+  const legacy = new Bun.CryptoHasher("sha256").update(`${EMBEDDING_MODEL}\n${row.doc}`).digest("hex");
+  await w.q("update core.task_search set content_hash = $2, embed_hash = $2, doc_hash = null, embedded_hash = null, embed_model = null where task_id = $1", [t, legacy]);
   const migration = await Bun.file(new URL("../../migrations/202612121500_task_search_model_free.sql", import.meta.url)).text();
-  await w.q(migration.replace(/alter table[^;]*;/i, ""));
-  expect((await w.q("select content_hash, embed_hash from core.task_search where task_id = $1", [t]))[0]).toEqual({ content_hash: row.content_hash, embed_hash: row.content_hash });
+  await w.q(/update core\.task_search[^;]*;/.exec(migration)?.[0] ?? "");
+  expect((await w.q("select doc_hash, embedded_hash from core.task_search where task_id = $1", [t]))[0]).toEqual({ doc_hash: row.doc_hash, embedded_hash: row.doc_hash });
   const embed = s.ports.embed;
   if (!embed) throw new Error("the setup embeds");
   const calls: string[] = [];
@@ -343,6 +342,23 @@ test("a database made before the upgrade is rehashed by its migration: unchanged
   expect(calls).toEqual([]);
   await run("next/embedder");
   expect(calls).toEqual(["next/embedder"]);
+});
+
+test("a backoff from before the upgrade holds the current model, and a row embedded under no recorded backoff is untouched", async () => {
+  const s = await setup();
+  const t = await s.task("Invoice reconciliation");
+  s.fake.state.fail = true;
+  await s.indexer.pass();
+  await s.indexer.close();
+  s.fake.state.fail = false;
+  // The backoff as an upgraded database holds it: no model recorded.
+  await w.q("update core.task_search set embed_model = null");
+  const idx = startSearchIndexer(w.core.store, s.ports, { backstopMs: 3_600_000 });
+  closers.push(() => idx.close());
+  const before = s.fake.requests.length;
+  await idx.pass();
+  expect(s.fake.requests.length).toBe(before);
+  expect((await w.q("select embedded_hash is distinct from doc_hash as pending from core.task_search where task_id = $1", [t]))[0]).toEqual({ pending: true });
 });
 
 // A scripted chat model: every task it is asked about gets the same summary, or the call fails.

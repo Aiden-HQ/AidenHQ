@@ -864,6 +864,15 @@ test("a stream's failure event is read as a refusal that ran nothing only withou
     ["text that is not JSON", "gone", false],
   ];
   for (const [name, data, refused] of rows) expect([name, or.classify(200, data).refused]).toEqual([name, refused]);
+  // The ChatGPT plan's failure events follow the same rule for a numeric code.
+  const plan = createChatGPT({ store: { secret: () => undefined, saveSecret: () => undefined }, log: () => undefined, now: Date.now });
+  const chatgptRows: [string, string, boolean][] = [
+    ["a numeric 429", fail({ code: 429 }), true],
+    ["a numeric 429 that reports usage", fail({ code: 429 }, { output_tokens: 3 }), false],
+    ["a plan's named limit", fail({ code: "usage_limit_reached" }), false],
+    ["a 502", fail({ code: 502 }), false],
+  ];
+  for (const [name, data, refused] of chatgptRows) expect([`chatgpt: ${name}`, plan.classify(200, data).refused]).toEqual([`chatgpt: ${name}`, refused]);
 });
 
 // The board contract and the public manifest cannot import the kernel, so each restates the list; these keep it equal to the one.

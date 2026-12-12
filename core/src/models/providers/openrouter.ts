@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { refusalStatus } from "../outcome.ts";
+import { refusalStatus, spent } from "../outcome.ts";
 import { MAX_OUTPUT } from "../prices.ts";
 import type { CatalogModel, Classified, GenerationRecord, Picks, Provider, RequestBody, SecretPort } from "../types.ts";
 
@@ -148,7 +148,7 @@ const Failed = z.looseObject({
   response: z.looseObject({
     error: ErrorCode.nullish().catch(undefined),
     error_type: z.unknown().optional(),
-    usage: z.looseObject({ input_tokens: z.number().optional(), output_tokens: z.number().optional(), cost: z.number().optional() }).nullish(),
+    usage: z.unknown().optional(),
   }).optional().catch(undefined),
 });
 /**
@@ -165,8 +165,7 @@ function refusedInBand(data: string): boolean {
   }
   const f = Failed.safeParse(raw);
   if (!f.success) return false;
-  const u = f.data.response?.usage;
-  if (u && ((u.input_tokens ?? 0) > 0 || (u.output_tokens ?? 0) > 0 || (u.cost ?? 0) > 0)) return false;
+  if (spent(f.data.response?.usage)) return false;
   const status = Number(f.data.error?.code ?? f.data.response?.error?.code ?? f.data.code);
   const typed = typedErrorStatus(f.data.error?.type) ?? typedErrorStatus(f.data.error?.error_type) ?? typedErrorStatus(f.data.response?.error_type);
   return refusalStatus(Number.isFinite(status) ? status : typed ?? NaN);

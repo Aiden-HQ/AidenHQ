@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { refusalStatus, spent } from "../outcome.ts";
 import { PLAN_TERMS, type CatalogModel, type Classified, type Item, type Picks, type Provider, type RequestBody } from "../types.ts";
 import { AccountChanged, RefreshError, accountHeaders, createRefresher, read, same, usable, type TokenPorts, type TokenSet } from "./chatgpt-tokens.ts";
 import { errText } from "../../kinds/index.ts";
@@ -55,9 +56,25 @@ const ErrFields = z.looseObject({
   resets_in_seconds: z.unknown().optional(),
   plan_type: z.unknown().optional(),
 });
-const ErrBody = ErrFields.extend({ error: ErrFields.optional(), response: z.looseObject({ error: ErrFields.optional() }).optional(), detail: z.unknown().optional() });
+const ErrBody = ErrFields.extend({ error: ErrFields.optional(), response: z.looseObject({ error: ErrFields.optional(), usage: z.unknown().optional() }).optional(), detail: z.unknown().optional() });
+
+/** A stream's failure event the vendor refused before it ran anything: a numeric 4xx code (not a timeout) and no usage reported. */
+function refusedInBand(text: string): boolean {
+  try {
+    const p = ErrBody.safeParse(JSON.parse(text));
+    if (!p.success) return false;
+    const e = p.data.error ?? p.data.response?.error ?? p.data;
+    return refusalStatus(Number(e.code)) && !spent(p.data.response?.usage);
+  } catch {
+    return false;
+  }
+}
 
 function classifyChatGPT(status: number, text: string, now: number): Classified {
+  return { ...readChatGPT(status, text, now), refused: refusedInBand(text) };
+}
+
+function readChatGPT(status: number, text: string, now: number): Classified {
   let raw: unknown = {};
   try {
     raw = JSON.parse(text);
