@@ -34,7 +34,7 @@ const host = () => {
 
 test("a client whose official module isn't loaded is left out, a malformed entry hides no other, and only sign-in clients are carried", () => {
   const file = join(officialWith(["slack"], { organisations: [{ id: "BAD ID", name: "x", clients: { slack_client_id: "1.2" } }, { id: "acme", name: "Acme", domains: ["acme.test"], clients: { slack_client_id: "123456.654321", google_client_id: "g", slack_signing_secret: "s" } }, { id: "none", name: "None", clients: { google_client_id: "g" } }] }), "organisations.json");
-  const slack = { name: "slack", tier: "official" as const, manifest: { connections: { slack: { transport: { kind: "mcp", auth: { oauth: { client: { id_secret: "slack_client_id" } } } } } }, secrets: { slack_signing_secret: {} } } };
+  const slack = { name: "slack", tier: "official" as const, manifest: { connections: { slack: { transport: { kind: "mcp", auth: { kind: "oauth", client: { id_secret: "slack_client_id" } } } } }, secrets: { slack_signing_secret: {} } } };
   // A local module declaring the same secret name does not take it.
   const local = { ...slack, name: "squatter", tier: "local" as const };
   // @ts-expect-error a partial manifest is all the catalogue reads

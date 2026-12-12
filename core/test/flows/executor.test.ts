@@ -38,7 +38,7 @@ title: Mail
 description: A vendor MCP connection written by a test.
 connections:
   exmail:
-    transport: { kind: mcp, url: "${url}", auth: { header: authorization, secret: token, prefix: "Bearer " } }
+    transport: { kind: mcp, url: "${url}", auth: { kind: header, header: authorization, secret: token, prefix: "Bearer " } }
     no_effect: [{ error: "^no such chat", doc: "https://vendor.test/docs/errors" }]
     tools:
       read: [search]
@@ -53,7 +53,7 @@ connections:
       purge_owner: { none: "purges a folder; it carries no text" }
       purge_none: { none: "purges a folder; it carries no text" }
   exnotes:
-    transport: { kind: mcp, url: "${url}", auth: none }
+    transport: { kind: mcp, url: "${url}", auth: { kind: none } }
     returns: trusted
     tools: { read: [search] }
 `,

@@ -8,7 +8,7 @@ settings:
   kit-url: { title: Server address, type: url, doc: "The vendor's MCP address (https)." }
 connections:
   "kit":
-    transport: { kind: mcp, url: "${settings.kit-url}", auth: none }
+    transport: { kind: mcp, url: "${settings.kit-url}", auth: { kind: none } }
     returns: untrusted
     tools: { read: [search], write: [create_note] }
     sends:

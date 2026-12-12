@@ -463,7 +463,7 @@ export async function checkPlan(c: Connection, o: { tool: Tool; plan: Plan; args
   if (signs !== undefined && verify.content?.clip) return "a signing tool's content is sent whole: it declares no clip";
   if ("webpush" in plan) {
     // A push endpoint is not one of the connection's hosts, so the connection may hold no credential to send there.
-    if (c.transport.kind !== "http" || c.transport.auth !== "none") return "a webpush goes out on a connection with `auth: none`";
+    if (c.transport.kind !== "http" || c.transport.auth.kind !== "none") return "a webpush goes out on a connection with `auth: { kind: none }`";
     if (verify.format !== "webpush") return `the tool declares verify.format ${verify.format}, and its plan is a webpush`;
     const doc = { subscription: plan.webpush.subscription, payload: plan.webpush.payload };
     for (const [name, pt] of [...recipients(verify).map((p) => ["recipient", p] as const), ["content", verify.content] as const]) {

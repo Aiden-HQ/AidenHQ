@@ -269,8 +269,8 @@ test("a new revision that adds a borrower's declared host asks for a sign-in ins
   const manifest = join(dir, "manifest.yaml");
   const before = readFileSync(manifest, "utf8");
   const after = before.replace(
-    'auth: { credential: sgn-lend } }, accounts: many, tools: { read: [], write: [], destructive: [] }',
-    'auth: { credential: sgn-lend } }, accounts: many, tools: { read: [], write: [], destructive: [] }, hosts: ["api.example"]',
+    'auth: { kind: credential, credential: sgn-lend } }, accounts: many, tools: { read: [], write: [], destructive: [] }',
+    'auth: { kind: credential, credential: sgn-lend } }, accounts: many, tools: { read: [], write: [], destructive: [] }, hosts: ["api.example"]',
   );
   expect(after).not.toBe(before);
   writeFileSync(manifest, after);

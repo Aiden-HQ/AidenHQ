@@ -67,7 +67,7 @@ description: A notice channel written by a test.
 worker: { entry: src/main.ts }
 connections:
   ${conn}:
-    transport: { kind: http, base: "${base}", auth: none }
+    transport: { kind: http, base: "${base}", auth: { kind: none } }
     tools: { write: [send_notice] }
     sends:
       send_notice: { none: "notices to the owner's own test channel", verify: { format: json, content: { arg: text, at: /text } } }

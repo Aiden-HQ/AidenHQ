@@ -102,8 +102,8 @@ export function changeRefusal(c: { cut: boolean; diff: string; declared: Set<str
 
 // The manifest fields that name a vault secret (in the SDK's grammar for one) or an OAuth endpoint, by path; `*` is any map
 // key or list item.
-const NAMES_AT = ["connections.*.transport.auth.secret", "connections.*.transport.auth.secret_map", "connections.*.transport.auth.path_token", "connections.*.transport.auth.oauth.client.id_secret", "connections.*.transport.auth.oauth.client.secret_secret", "sources.*.webhook.verify.secret", "setup_flows.*.steps.*.secret", "connections.*.sends.*.save.*", "connections.*.transport.auth.oauth.install.save.*", "contributes.*.*.secret_map", "pages.*.secret_maps.*.secret"].map((p) => p.split("."));
-const ENDPOINT_AT = "connections.*.transport.auth.oauth.endpoints.token".split(".");
+const NAMES_AT = ["connections.*.transport.auth.secret", "connections.*.transport.auth.secret_map", "connections.*.transport.auth.path_token", "connections.*.transport.auth.client.id_secret", "connections.*.transport.auth.client.secret_secret", "sources.*.webhook.verify.secret", "setup_flows.*.steps.*.secret", "connections.*.sends.*.save.*", "connections.*.transport.auth.install.save.*", "contributes.*.*.secret_map", "pages.*.secret_maps.*.secret"].map((p) => p.split("."));
+const ENDPOINT_AT = "connections.*.transport.auth.endpoints.token".split(".");
 const SECRET_NAME = /^[A-Za-z0-9_][A-Za-z0-9_-]*$/;
 const ENDPOINT = /^https:\/\/[^\s@?#]+$/;
 const at = (path: string[], pattern: string[]) => path.length === pattern.length && pattern.every((seg, i) => seg === "*" || seg === path[i]);

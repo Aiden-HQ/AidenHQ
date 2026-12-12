@@ -37,7 +37,7 @@ description: A destructive write written by a test.
 worker: { entry: src/main.ts }
 connections:
   mail:
-    transport: { kind: http, base: "https://mail.example", auth: none }
+    transport: { kind: http, base: "https://mail.example", auth: { kind: none } }
     tools: { destructive: [send] }
     sends:
       send: { none: "a test vendor", verify: { format: json, content: { arg: text, at: /text } } }

@@ -70,104 +70,138 @@
                     "minLength": 1
                   },
                   "auth": {
-                    "anyOf": [
+                    "oneOf": [
                       {
-                        "type": "string",
-                        "const": "none"
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "type": "string",
+                            "const": "none"
+                          }
+                        },
+                        "required": [
+                          "kind"
+                        ],
+                        "additionalProperties": false
                       },
                       {
                         "type": "object",
                         "properties": {
-                          "oauth": {
+                          "kind": {
+                            "type": "string",
+                            "const": "oauth"
+                          },
+                          "register": {
+                            "type": "string",
+                            "enum": [
+                              "dynamic",
+                              "preregistered"
+                            ]
+                          },
+                          "client": {
                             "type": "object",
                             "properties": {
-                              "register": {
+                              "id_secret": {
                                 "type": "string",
-                                "enum": [
-                                  "dynamic",
-                                  "preregistered"
-                                ]
+                                "pattern": "^[A-Za-z0-9_][A-Za-z0-9_-]*$"
                               },
-                              "client": {
-                                "type": "object",
-                                "properties": {
-                                  "id_secret": {
-                                    "type": "string",
-                                    "pattern": "^[A-Za-z0-9_][A-Za-z0-9_-]*$"
-                                  },
-                                  "id": {
-                                    "type": "string",
-                                    "minLength": 1
-                                  },
-                                  "secret_secret": {
-                                    "type": "string",
-                                    "pattern": "^[A-Za-z0-9_][A-Za-z0-9_-]*$"
-                                  }
-                                },
-                                "additionalProperties": false
-                              },
-                              "scopes": {
-                                "type": "object",
-                                "properties": {
-                                  "always": {
-                                    "type": "array",
-                                    "items": {
-                                      "type": "string"
-                                    }
-                                  },
-                                  "optional": {
-                                    "type": "object",
-                                    "propertyNames": {
-                                      "type": "string"
-                                    },
-                                    "additionalProperties": {
-                                      "type": "array",
-                                      "items": {
-                                        "type": "string"
-                                      }
-                                    }
-                                  },
-                                  "labels": {
-                                    "type": "object",
-                                    "propertyNames": {
-                                      "type": "string"
-                                    },
-                                    "additionalProperties": {
-                                      "type": "string",
-                                      "minLength": 1,
-                                      "maxLength": 120
-                                    }
-                                  },
-                                  "recommended": {
-                                    "type": "array",
-                                    "items": {
-                                      "type": "string"
-                                    }
-                                  }
-                                },
-                                "required": [
-                                  "always"
-                                ],
-                                "additionalProperties": false
-                              },
-                              "resource": {
-                                "type": "boolean"
-                              },
-                              "device": {
-                                "type": "boolean"
-                              },
-                              "client_bound": {
-                                "type": "boolean",
-                                "const": true
-                              },
-                              "scope_separator": {
+                              "id": {
                                 "type": "string",
-                                "enum": [
-                                  " ",
-                                  ","
-                                ]
+                                "minLength": 1
                               },
-                              "authorize_params": {
+                              "secret_secret": {
+                                "type": "string",
+                                "pattern": "^[A-Za-z0-9_][A-Za-z0-9_-]*$"
+                              }
+                            },
+                            "additionalProperties": false
+                          },
+                          "scopes": {
+                            "type": "object",
+                            "properties": {
+                              "always": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string"
+                                }
+                              },
+                              "optional": {
+                                "type": "object",
+                                "propertyNames": {
+                                  "type": "string"
+                                },
+                                "additionalProperties": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "string"
+                                  }
+                                }
+                              },
+                              "labels": {
+                                "type": "object",
+                                "propertyNames": {
+                                  "type": "string"
+                                },
+                                "additionalProperties": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 120
+                                }
+                              },
+                              "recommended": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string"
+                                }
+                              }
+                            },
+                            "required": [
+                              "always"
+                            ],
+                            "additionalProperties": false
+                          },
+                          "resource": {
+                            "type": "boolean"
+                          },
+                          "device": {
+                            "type": "boolean"
+                          },
+                          "client_bound": {
+                            "type": "boolean",
+                            "const": true
+                          },
+                          "scope_separator": {
+                            "type": "string",
+                            "enum": [
+                              " ",
+                              ","
+                            ]
+                          },
+                          "authorize_params": {
+                            "type": "object",
+                            "propertyNames": {
+                              "type": "string"
+                            },
+                            "additionalProperties": {
+                              "type": "string"
+                            }
+                          },
+                          "token_in": {
+                            "type": "string",
+                            "const": "authed_user"
+                          },
+                          "scope_param": {
+                            "type": "string",
+                            "const": "user_scope"
+                          },
+                          "install": {
+                            "type": "object",
+                            "properties": {
+                              "when": {
+                                "type": "string",
+                                "pattern": "^[a-z0-9][a-z0-9_-]*$"
+                              },
+                              "params": {
                                 "type": "object",
                                 "propertyNames": {
                                   "type": "string"
@@ -176,91 +210,66 @@
                                   "type": "string"
                                 }
                               },
-                              "token_in": {
-                                "type": "string",
-                                "const": "authed_user"
-                              },
-                              "scope_param": {
-                                "type": "string",
-                                "const": "user_scope"
-                              },
-                              "install": {
+                              "save": {
                                 "type": "object",
-                                "properties": {
-                                  "when": {
-                                    "type": "string",
-                                    "pattern": "^[a-z0-9][a-z0-9_-]*$"
-                                  },
-                                  "params": {
-                                    "type": "object",
-                                    "propertyNames": {
-                                      "type": "string"
-                                    },
-                                    "additionalProperties": {
-                                      "type": "string"
-                                    }
-                                  },
-                                  "save": {
-                                    "type": "object",
-                                    "propertyNames": {
-                                      "type": "string",
-                                      "pattern": "^(\\/[^/]+)+$"
-                                    },
-                                    "additionalProperties": {
-                                      "type": "string",
-                                      "pattern": "^[A-Za-z0-9_][A-Za-z0-9_-]*$"
-                                    }
-                                  }
+                                "propertyNames": {
+                                  "type": "string",
+                                  "pattern": "^(\\/[^/]+)+$"
                                 },
-                                "required": [
-                                  "when",
-                                  "params",
-                                  "save"
-                                ],
-                                "additionalProperties": false
-                              },
-                              "endpoints": {
-                                "type": "object",
-                                "properties": {
-                                  "authorize": {
-                                    "type": "string",
-                                    "format": "uri"
-                                  },
-                                  "token": {
-                                    "type": "string",
-                                    "format": "uri"
-                                  },
-                                  "device": {
-                                    "type": "string",
-                                    "format": "uri"
-                                  },
-                                  "revoke": {
-                                    "type": "string",
-                                    "format": "uri"
-                                  }
-                                },
-                                "required": [
-                                  "authorize",
-                                  "token"
-                                ],
-                                "additionalProperties": false
+                                "additionalProperties": {
+                                  "type": "string",
+                                  "pattern": "^[A-Za-z0-9_][A-Za-z0-9_-]*$"
+                                }
                               }
                             },
                             "required": [
-                              "register",
-                              "scopes"
+                              "when",
+                              "params",
+                              "save"
+                            ],
+                            "additionalProperties": false
+                          },
+                          "endpoints": {
+                            "type": "object",
+                            "properties": {
+                              "authorize": {
+                                "type": "string",
+                                "format": "uri"
+                              },
+                              "token": {
+                                "type": "string",
+                                "format": "uri"
+                              },
+                              "device": {
+                                "type": "string",
+                                "format": "uri"
+                              },
+                              "revoke": {
+                                "type": "string",
+                                "format": "uri"
+                              }
+                            },
+                            "required": [
+                              "authorize",
+                              "token"
                             ],
                             "additionalProperties": false
                           }
                         },
                         "required": [
-                          "oauth"
+                          "kind",
+                          "register",
+                          "scopes"
                         ],
                         "additionalProperties": false
                       },
                       {
                         "type": "object",
                         "properties": {
+                          "kind": {
+                            "type": "string",
+                            "const": "header"
+                          },
                           "header": {
                             "type": "string",
                             "minLength": 1
@@ -275,6 +284,7 @@
                           }
                         },
                         "required": [
+                          "kind",
                           "header",
                           "secret"
                         ],
@@ -283,6 +293,10 @@
                       {
                         "type": "object",
                         "properties": {
+                          "kind": {
+                            "type": "string",
+                            "const": "secret_map"
+                          },
                           "header": {
                             "type": "string",
                             "minLength": 1
@@ -301,6 +315,7 @@
                           }
                         },
                         "required": [
+                          "kind",
                           "header",
                           "secret_map",
                           "field"
@@ -310,6 +325,10 @@
                       {
                         "type": "object",
                         "properties": {
+                          "kind": {
+                            "type": "string",
+                            "const": "path_token"
+                          },
                           "path_token": {
                             "type": "string",
                             "minLength": 1
@@ -341,6 +360,7 @@
                           }
                         },
                         "required": [
+                          "kind",
                           "path_token"
                         ],
                         "additionalProperties": false
@@ -348,12 +368,17 @@
                       {
                         "type": "object",
                         "properties": {
+                          "kind": {
+                            "type": "string",
+                            "const": "credential"
+                          },
                           "credential": {
                             "type": "string",
                             "pattern": "^[a-z0-9][a-z0-9_-]*$"
                           }
                         },
                         "required": [
+                          "kind",
                           "credential"
                         ],
                         "additionalProperties": false
@@ -389,104 +414,138 @@
                     "minLength": 1
                   },
                   "auth": {
-                    "anyOf": [
+                    "oneOf": [
                       {
-                        "type": "string",
-                        "const": "none"
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "type": "string",
+                            "const": "none"
+                          }
+                        },
+                        "required": [
+                          "kind"
+                        ],
+                        "additionalProperties": false
                       },
                       {
                         "type": "object",
                         "properties": {
-                          "oauth": {
+                          "kind": {
+                            "type": "string",
+                            "const": "oauth"
+                          },
+                          "register": {
+                            "type": "string",
+                            "enum": [
+                              "dynamic",
+                              "preregistered"
+                            ]
+                          },
+                          "client": {
                             "type": "object",
                             "properties": {
-                              "register": {
+                              "id_secret": {
                                 "type": "string",
-                                "enum": [
-                                  "dynamic",
-                                  "preregistered"
-                                ]
+                                "pattern": "^[A-Za-z0-9_][A-Za-z0-9_-]*$"
                               },
-                              "client": {
-                                "type": "object",
-                                "properties": {
-                                  "id_secret": {
-                                    "type": "string",
-                                    "pattern": "^[A-Za-z0-9_][A-Za-z0-9_-]*$"
-                                  },
-                                  "id": {
-                                    "type": "string",
-                                    "minLength": 1
-                                  },
-                                  "secret_secret": {
-                                    "type": "string",
-                                    "pattern": "^[A-Za-z0-9_][A-Za-z0-9_-]*$"
-                                  }
-                                },
-                                "additionalProperties": false
-                              },
-                              "scopes": {
-                                "type": "object",
-                                "properties": {
-                                  "always": {
-                                    "type": "array",
-                                    "items": {
-                                      "type": "string"
-                                    }
-                                  },
-                                  "optional": {
-                                    "type": "object",
-                                    "propertyNames": {
-                                      "type": "string"
-                                    },
-                                    "additionalProperties": {
-                                      "type": "array",
-                                      "items": {
-                                        "type": "string"
-                                      }
-                                    }
-                                  },
-                                  "labels": {
-                                    "type": "object",
-                                    "propertyNames": {
-                                      "type": "string"
-                                    },
-                                    "additionalProperties": {
-                                      "type": "string",
-                                      "minLength": 1,
-                                      "maxLength": 120
-                                    }
-                                  },
-                                  "recommended": {
-                                    "type": "array",
-                                    "items": {
-                                      "type": "string"
-                                    }
-                                  }
-                                },
-                                "required": [
-                                  "always"
-                                ],
-                                "additionalProperties": false
-                              },
-                              "resource": {
-                                "type": "boolean"
-                              },
-                              "device": {
-                                "type": "boolean"
-                              },
-                              "client_bound": {
-                                "type": "boolean",
-                                "const": true
-                              },
-                              "scope_separator": {
+                              "id": {
                                 "type": "string",
-                                "enum": [
-                                  " ",
-                                  ","
-                                ]
+                                "minLength": 1
                               },
-                              "authorize_params": {
+                              "secret_secret": {
+                                "type": "string",
+                                "pattern": "^[A-Za-z0-9_][A-Za-z0-9_-]*$"
+                              }
+                            },
+                            "additionalProperties": false
+                          },
+                          "scopes": {
+                            "type": "object",
+                            "properties": {
+                              "always": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string"
+                                }
+                              },
+                              "optional": {
+                                "type": "object",
+                                "propertyNames": {
+                                  "type": "string"
+                                },
+                                "additionalProperties": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "string"
+                                  }
+                                }
+                              },
+                              "labels": {
+                                "type": "object",
+                                "propertyNames": {
+                                  "type": "string"
+                                },
+                                "additionalProperties": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 120
+                                }
+                              },
+                              "recommended": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string"
+                                }
+                              }
+                            },
+                            "required": [
+                              "always"
+                            ],
+                            "additionalProperties": false
+                          },
+                          "resource": {
+                            "type": "boolean"
+                          },
+                          "device": {
+                            "type": "boolean"
+                          },
+                          "client_bound": {
+                            "type": "boolean",
+                            "const": true
+                          },
+                          "scope_separator": {
+                            "type": "string",
+                            "enum": [
+                              " ",
+                              ","
+                            ]
+                          },
+                          "authorize_params": {
+                            "type": "object",
+                            "propertyNames": {
+                              "type": "string"
+                            },
+                            "additionalProperties": {
+                              "type": "string"
+                            }
+                          },
+                          "token_in": {
+                            "type": "string",
+                            "const": "authed_user"
+                          },
+                          "scope_param": {
+                            "type": "string",
+                            "const": "user_scope"
+                          },
+                          "install": {
+                            "type": "object",
+                            "properties": {
+                              "when": {
+                                "type": "string",
+                                "pattern": "^[a-z0-9][a-z0-9_-]*$"
+                              },
+                              "params": {
                                 "type": "object",
                                 "propertyNames": {
                                   "type": "string"
@@ -495,91 +554,66 @@
                                   "type": "string"
                                 }
                               },
-                              "token_in": {
-                                "type": "string",
-                                "const": "authed_user"
-                              },
-                              "scope_param": {
-                                "type": "string",
-                                "const": "user_scope"
-                              },
-                              "install": {
+                              "save": {
                                 "type": "object",
-                                "properties": {
-                                  "when": {
-                                    "type": "string",
-                                    "pattern": "^[a-z0-9][a-z0-9_-]*$"
-                                  },
-                                  "params": {
-                                    "type": "object",
-                                    "propertyNames": {
-                                      "type": "string"
-                                    },
-                                    "additionalProperties": {
-                                      "type": "string"
-                                    }
-                                  },
-                                  "save": {
-                                    "type": "object",
-                                    "propertyNames": {
-                                      "type": "string",
-                                      "pattern": "^(\\/[^/]+)+$"
-                                    },
-                                    "additionalProperties": {
-                                      "type": "string",
-                                      "pattern": "^[A-Za-z0-9_][A-Za-z0-9_-]*$"
-                                    }
-                                  }
+                                "propertyNames": {
+                                  "type": "string",
+                                  "pattern": "^(\\/[^/]+)+$"
                                 },
-                                "required": [
-                                  "when",
-                                  "params",
-                                  "save"
-                                ],
-                                "additionalProperties": false
-                              },
-                              "endpoints": {
-                                "type": "object",
-                                "properties": {
-                                  "authorize": {
-                                    "type": "string",
-                                    "format": "uri"
-                                  },
-                                  "token": {
-                                    "type": "string",
-                                    "format": "uri"
-                                  },
-                                  "device": {
-                                    "type": "string",
-                                    "format": "uri"
-                                  },
-                                  "revoke": {
-                                    "type": "string",
-                                    "format": "uri"
-                                  }
-                                },
-                                "required": [
-                                  "authorize",
-                                  "token"
-                                ],
-                                "additionalProperties": false
+                                "additionalProperties": {
+                                  "type": "string",
+                                  "pattern": "^[A-Za-z0-9_][A-Za-z0-9_-]*$"
+                                }
                               }
                             },
                             "required": [
-                              "register",
-                              "scopes"
+                              "when",
+                              "params",
+                              "save"
+                            ],
+                            "additionalProperties": false
+                          },
+                          "endpoints": {
+                            "type": "object",
+                            "properties": {
+                              "authorize": {
+                                "type": "string",
+                                "format": "uri"
+                              },
+                              "token": {
+                                "type": "string",
+                                "format": "uri"
+                              },
+                              "device": {
+                                "type": "string",
+                                "format": "uri"
+                              },
+                              "revoke": {
+                                "type": "string",
+                                "format": "uri"
+                              }
+                            },
+                            "required": [
+                              "authorize",
+                              "token"
                             ],
                             "additionalProperties": false
                           }
                         },
                         "required": [
-                          "oauth"
+                          "kind",
+                          "register",
+                          "scopes"
                         ],
                         "additionalProperties": false
                       },
                       {
                         "type": "object",
                         "properties": {
+                          "kind": {
+                            "type": "string",
+                            "const": "header"
+                          },
                           "header": {
                             "type": "string",
                             "minLength": 1
@@ -594,6 +628,7 @@
                           }
                         },
                         "required": [
+                          "kind",
                           "header",
                           "secret"
                         ],
@@ -602,6 +637,10 @@
                       {
                         "type": "object",
                         "properties": {
+                          "kind": {
+                            "type": "string",
+                            "const": "secret_map"
+                          },
                           "header": {
                             "type": "string",
                             "minLength": 1
@@ -620,6 +659,7 @@
                           }
                         },
                         "required": [
+                          "kind",
                           "header",
                           "secret_map",
                           "field"
@@ -629,6 +669,10 @@
                       {
                         "type": "object",
                         "properties": {
+                          "kind": {
+                            "type": "string",
+                            "const": "path_token"
+                          },
                           "path_token": {
                             "type": "string",
                             "minLength": 1
@@ -660,6 +704,7 @@
                           }
                         },
                         "required": [
+                          "kind",
                           "path_token"
                         ],
                         "additionalProperties": false
@@ -667,12 +712,17 @@
                       {
                         "type": "object",
                         "properties": {
+                          "kind": {
+                            "type": "string",
+                            "const": "credential"
+                          },
                           "credential": {
                             "type": "string",
                             "pattern": "^[a-z0-9][a-z0-9_-]*$"
                           }
                         },
                         "required": [
+                          "kind",
                           "credential"
                         ],
                         "additionalProperties": false

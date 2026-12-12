@@ -19,36 +19,36 @@ connections:
       kind: http
       base: https://graph.microsoft.com/v1.0
       auth:
-        oauth:
-          register: preregistered
-          client:
-            id_secret: microsoft_client_id
-          resource: false
-          client_bound: true
-          endpoints:
-            authorize: https://login.microsoftonline.com/common/oauth2/v2.0/authorize
-            token: https://login.microsoftonline.com/common/oauth2/v2.0/token
-          scopes:
-            always:
-              - User.Read
-              - offline_access
-              - Files.Read
-            optional:
-              mail_read:
-                - Mail.Read
-              mail:
-                - Mail.ReadWrite
-                - Mail.Send
-              calendar_read:
-                - Calendars.Read
-              calendar:
-                - Calendars.ReadWrite
-            labels:
-              mail_read: Read your Outlook mail
-              mail: Read, draft and send your Outlook mail
-              calendar_read: Read your Outlook calendar
-              calendar: Read and change your Outlook calendar
-            recommended: [mail, calendar]
+        kind: oauth
+        register: preregistered
+        client:
+          id_secret: microsoft_client_id
+        resource: false
+        client_bound: true
+        endpoints:
+          authorize: https://login.microsoftonline.com/common/oauth2/v2.0/authorize
+          token: https://login.microsoftonline.com/common/oauth2/v2.0/token
+        scopes:
+          always:
+            - User.Read
+            - offline_access
+            - Files.Read
+          optional:
+            mail_read:
+              - Mail.Read
+            mail:
+              - Mail.ReadWrite
+              - Mail.Send
+            calendar_read:
+              - Calendars.Read
+            calendar:
+              - Calendars.ReadWrite
+          labels:
+            mail_read: Read your Outlook mail
+            mail: Read, draft and send your Outlook mail
+            calendar_read: Read your Outlook calendar
+            calendar: Read and change your Outlook calendar
+          recommended: [mail, calendar]
     # Graph's refusal of a change made against an older version (`if-match`): nothing was applied, so the agent rereads.
     no_effect:
       - status: [412]

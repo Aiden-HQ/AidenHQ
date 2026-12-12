@@ -151,12 +151,12 @@ test("a sign-in lost after an update pages the owner once, as its lender, unless
     await w.close();
   };
   const owner: Q = async (sql, p = []) => (await w.db.owner.pool.query(sql, p)).rows;
-  const oauth = { kind: "mcp", url: `${vendor.base}/mcp`, auth: { oauth: {} } };
+  const oauth = { kind: "mcp", url: `${vendor.base}/mcp`, auth: { kind: "oauth" } };
   const connections = {
     chat: { title: "Chat", transport: oauth },
-    chat_user: { title: "Chat (you)", transport: { kind: "mcp", url: `${vendor.base}/mcp-user`, auth: { credential: "chat" } } },
+    chat_user: { title: "Chat (you)", transport: { kind: "mcp", url: `${vendor.base}/mcp-user`, auth: { kind: "credential", credential: "chat" } } },
     mail: { title: "Mail", transport: { ...oauth, url: `${vendor.base}/mail` } },
-    mail_user: { title: "Mail (you)", transport: { kind: "mcp", url: `${vendor.base}/mail-user`, auth: { credential: "mail" } } },
+    mail_user: { title: "Mail (you)", transport: { kind: "mcp", url: `${vendor.base}/mail-user`, auth: { kind: "credential", credential: "mail" } } },
     docs: { title: "Docs", transport: { ...oauth, url: `${vendor.base}/docs` } },
   };
   await owner("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'chat', 'official', 'd', 'loaded')", [w.ws]);

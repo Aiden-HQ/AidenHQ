@@ -107,7 +107,7 @@ test("the credential store names the connection's vendor and surfaces the outage
     `connections/${ws}/lightdash/default.json`,
     JSON.stringify({ ...token, expires_at: Date.now() - 1, endpoint: `${v.base}/mcp`, resource: `${v.base}/mcp`, auth: "oauth" }),
   );
-  const ownerOf = () => ({ name: "lightdash", manifest: { title: "Lightdash", connections: { lightdash: { title: "Lightdash Cloud", transport: { kind: "mcp", url: `${v.base}/mcp`, auth: { oauth: {} } } } } } });
+  const ownerOf = () => ({ name: "lightdash", manifest: { title: "Lightdash", connections: { lightdash: { title: "Lightdash Cloud", transport: { kind: "mcp", url: `${v.base}/mcp`, auth: { kind: "oauth" } } } } } });
   const connection = (n: string) => resolveConnections([{ ...ownerOf(), tier: "official" } as never], () => undefined).get(n);
   const query = async () => ({ rows: [{ account: "default", is_default: true }] });
   const store = { query, tx: async (fn: (tx: unknown) => Promise<unknown>) => fn({ query }), pool: { query } };
@@ -125,7 +125,7 @@ test("a proactive refresh of an unexpired token makes one attempt, then keeps se
   const ws = WorkspaceId.parse(randomUUID());
   const vault = fileVault(mkdtempSync(join(tmpdir(), "ahq-oauth-vault-")));
   const issued = v.seed();
-  const decl = { title: "Lightdash Cloud", transport: { kind: "mcp", url: `${v.base}/mcp`, auth: { oauth: {} } } };
+  const decl = { title: "Lightdash Cloud", transport: { kind: "mcp", url: `${v.base}/mcp`, auth: { kind: "oauth" } } };
   const ownerOf = () => ({ name: "lightdash", manifest: { title: "Lightdash", connections: { lightdash: decl } } });
   const connection = (n: string) => resolveConnections([{ ...ownerOf(), tier: "official" } as never], () => undefined).get(n);
   // 30 s left: inside the refresh-ahead window, not yet run out.
@@ -152,7 +152,7 @@ function stored(v: ReturnType<typeof oauthServer>, endpoint: string) {
 function outageWorld(v: ReturnType<typeof oauthServer>, net: NetPolicy) {
   const ws = WorkspaceId.parse(randomUUID());
   const vault = fileVault(mkdtempSync(join(tmpdir(), "ahq-oauth-vault-")));
-  const decl = { title: "Lightdash Cloud", transport: { kind: "mcp", url: `${v.base}/mcp`, auth: { oauth: {} } }, tools: { read: ["list_projects"], write: [] } };
+  const decl = { title: "Lightdash Cloud", transport: { kind: "mcp", url: `${v.base}/mcp`, auth: { kind: "oauth" } }, tools: { read: ["list_projects"], write: [] } };
   const ownerOf = () => ({ name: "lightdash", manifest: { title: "Lightdash", connections: { lightdash: decl } } });
   vault.put(
     `connections/${ws}/lightdash/default.json`,
@@ -198,7 +198,7 @@ test("a write fails with the outage sentence, not the connect hint", async () =>
 
 // The live check (the owner's Test) reads the outage, never marks the sign-in expired, and names no reconnect.
 test("a connection check shows the outage and never marks the sign-in needs_connect", async () => {
-  const decl = { title: "Lightdash Cloud", transport: { kind: "mcp", url: "https://lightdash.example/mcp", auth: { oauth: {} } } };
+  const decl = { title: "Lightdash Cloud", transport: { kind: "mcp", url: "https://lightdash.example/mcp", auth: { kind: "oauth" } } };
   const ownerOf = () => ({ name: "lightdash", manifest: { title: "Lightdash", signins: [{ id: "lightdash", connection: "lightdash" }], connections: { lightdash: decl } } });
   const marked: string[] = [];
   const creds = { get: async () => { throw new SignInUnavailable("Lightdash Cloud is unavailable: its token endpoint answered 503 after 3 tries"); }, setStatus: async (c: string) => void marked.push(c) };

@@ -35,7 +35,7 @@ title: Chat
 description: A vendor MCP search per workspace, written by a test.
 connections:
   chat:
-    transport: { kind: mcp, url: "${v.url}", auth: { oauth: { register: dynamic, scopes: { always: [] } } } }
+    transport: { kind: mcp, url: "${v.url}", auth: { kind: oauth, register: dynamic, scopes: { always: [] } } }
     accounts: many
     tools: { read: [search], sweep: [search] }
 `,

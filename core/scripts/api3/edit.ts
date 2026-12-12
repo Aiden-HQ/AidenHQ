@@ -157,3 +157,36 @@ export function columnOf(src: string, path: Path): number {
   const s = rangeOf(at.pair.key)[0];
   return s - lineStart(src, s);
 }
+
+/** Adds `line` (`key: value`) as the first entry of the map at `path`, above the first entry's own comments. */
+export function prependKey(src: string, path: Path, line: string): string {
+  const map = nodeAt(src, path);
+  if (!isMap(map)) throw new Error(`no map at ${path.join(".")}`);
+  if (map.flow || !map.items.length) return rewriteFlow(src, map, [line, ...flowItems(src, map)]);
+  const s = rangeOf(map.items[0]?.key as Node)[0];
+  const [from] = blockLines(src, s, s);
+  return splice(src, from, from, `${" ".repeat(s - lineStart(src, s))}${line}\n`);
+}
+
+/** Replaces the key at `path` with `line` (`key: value`) and lifts its map value's entries into the parent map, in its place. */
+export function liftKey(src: string, path: Path, line: string): string {
+  const at = pairOf(src, path);
+  if (!at) throw new Error(`no key at ${path.join(".")}`);
+  const { pair, flow, parent } = at;
+  const value = pair.value;
+  if (!isMap(value)) throw new Error(`${path.join(".")} is not a map`);
+  if (flow) return rewriteFlow(src, parent, flowItems(src, parent).flatMap((part, i) => ((parent as unknown as { items: unknown[] }).items[i] === pair ? [line, ...flowItems(src, value)] : [part])));
+  const [ks, ke] = rangeOf(pair.key);
+  const colon = src.indexOf(":", ke);
+  const keyLineEnd = lineEnd(src, ks);
+  const col = ks - lineStart(src, ks);
+  const head = src.slice(0, ks) + line + src.slice(colon + 1, keyLineEnd);
+  if (value.flow) {
+    const after = src.slice(rangeOf(value)[1], lineEnd(src, rangeOf(value)[1]));
+    const entries = flowItems(src, value).map((e) => `${" ".repeat(col)}${e}\n`).join("");
+    return `${src.slice(0, ks)}${line}${after.trimEnd() ? ` ${after.trim()}` : ""}\n${entries}${src.slice(lineEnd(src, rangeOf(value)[1]))}`;
+  }
+  const first = rangeOf(value.items[0]?.key as Node)[0];
+  const end = lineEnd(src, Math.max(first, rangeOf(value)[1] - 1));
+  return head + indentBlock(src.slice(keyLineEnd, end), col - (first - lineStart(src, first))) + src.slice(end);
+}

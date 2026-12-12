@@ -465,7 +465,7 @@ test("a calls.as agent keeps a read from a manifest whose owner publishes later"
   write("provider", head("provider") + [
     "connections:",
     "  peer:",
-    "    transport: { kind: mcp, url: https://peer.invalid/mcp, auth: none }",
+    "    transport: { kind: mcp, url: https://peer.invalid/mcp, auth: { kind: none } }",
     "    tools: { read: [peer_read], write: [], destructive: [] }",
     "agents:",
     "  provider-bot:",

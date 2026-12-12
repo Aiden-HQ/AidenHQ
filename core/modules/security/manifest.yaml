@@ -48,6 +48,7 @@ connections:
       headers:
         cf-access-client-id: ${settings.app_auditor_cf_client_id}
       auth:
+        kind: header
         header: cf-access-client-secret
         secret: app_auditor_cf_client_secret
     tools:

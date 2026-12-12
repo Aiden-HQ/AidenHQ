@@ -44,7 +44,7 @@ export function declsOf(modules: Iterable<{ name: string; manifest: Manifest }>,
       }
       const auth = authOf(c);
       const adapter = auth.kind === "pairing";
-      const oauth = auth.kind === "oauth" ? auth.oauth : undefined;
+      const oauth = auth.kind === "oauth" ? auth : undefined;
       const redirect = redirectOf(s.route, oauth?.register, board, (key) => setting?.(m.name, key) ?? m.manifest.settings?.[key]?.default);
       const route = resolveRoute({ redirect, ...(s.route.named_host ? { namedHost: true } : {}), ...(board ? { board } : {}), host: board?.host ?? "", signedBefore: false, ...(s.route.also_loopback ? { alsoLoopback: true } : {}) });
       const mode = adapter ? "qr" : oauth?.device ? "device" : oauth ? "redirect" : "none";
@@ -64,7 +64,7 @@ const SETUP_MS = 30_000;
 function scopesOf(manifest: Manifest | undefined): string {
   const asked = Object.values(manifest?.connections ?? {}).flatMap((c) => {
     const auth = authOf(c);
-    return auth.kind === "oauth" ? auth.oauth.scopes.always : [];
+    return auth.kind === "oauth" ? auth.scopes.always : [];
   });
   return [...new Set(asked)].map((x) => `\`${x}\``).join("\n   ");
 }

@@ -48,7 +48,7 @@ describe("the host API", () => {
   };
   const write = (name: string, manifest: string, main: string) => writeIn(local, name, manifest, main);
   const tokenModule = (name: string, reads: string, files: boolean) => {
-    write(name, `connections:\n  ${name}_c:\n    transport: { kind: http, base: "https://vendor.test", auth: { path_token: tok_token, reads: ${reads}${files ? ", files: true" : ""} } }\n    tools: { read: [get] }\n`,
+    write(name, `connections:\n  ${name}_c:\n    transport: { kind: http, base: "https://vendor.test", auth: { kind: path_token, path_token: tok_token, reads: ${reads}${files ? ", files: true" : ""} } }\n    tools: { read: [get] }\n`,
       `export default { tools: { ${name}_c: { get: async (a, ctx) => { try { return { ok: await ctx.http.fetch({ url: a.url, credential: true, answer: a.answer, ...(a.range ? { headers: { range: "bytes=0-1" } } : {}) }) }; } catch (e) { return { error: String(e?.message ?? e) }; } } } } };`);
   };
   beforeAll(async () => {
@@ -95,7 +95,7 @@ describe("the host API", () => {
     }
     symlinkSync(join(local, "moved-away"), join(local, "gone"));
     // Path-token connections: one that reads, one that downloads files, one that declares none.
-    write("tok", `connections:\n  tokened:\n    transport: { kind: http, base: "https://vendor.test", auth: { path_token: tok_token, reads: [getMe, answerCallbackQuery], read_queries: { answerCallbackQuery: [callback_query_id] } } }\n    tools: { read: [get] }\n`,
+    write("tok", `connections:\n  tokened:\n    transport: { kind: http, base: "https://vendor.test", auth: { kind: path_token, path_token: tok_token, reads: [getMe, answerCallbackQuery], read_queries: { answerCallbackQuery: [callback_query_id] } } }\n    tools: { read: [get] }\n`,
       `export default { tools: { tokened: { get: async (a, ctx) => { try { return { ok: await ctx.http.fetch({ url: a.url, credential: true }) }; } catch (e) { return { error: String(e?.message ?? e) }; } } } } };`);
     tokenModule("tokf", "[getFile]", true);
     tokenModule("tokn", "[getFile]", false);
@@ -104,7 +104,7 @@ describe("the host API", () => {
     const official = mkdtempSync(join(tmpdir(), "ahq-official-"));
     cpSync(join(fixtures, "official", "probe"), join(official, "probe"), { recursive: true });
     const appConnection = (connection: string, only: boolean) =>
-      `connections:\n  ${connection}:\n    transport: { kind: http, base: "http://vendor.test:${vendor.port}", auth: none }\n    app:\n      target: /repos/([^/]+/[^/]+)(?:/.*)?\n      routes:\n        - { path: "/repos/[^/]+/[^/]+/issues/[0-9]+", permission: issues }${only ? "\n      only: true" : ""}\n    tools: { read: [get] }\n`;
+      `connections:\n  ${connection}:\n    transport: { kind: http, base: "http://vendor.test:${vendor.port}", auth: { kind: none } }\n    app:\n      target: /repos/([^/]+/[^/]+)(?:/.*)?\n      routes:\n        - { path: "/repos/[^/]+/[^/]+/issues/[0-9]+", permission: issues }${only ? "\n      only: true" : ""}\n    tools: { read: [get] }\n`;
     const appMain = (connection: string) =>
       `export default { tools: { ${connection}: { get: async (a, ctx) => { try { return { ok: await ctx.http.fetch({ url: a.url, credential: true }) }; } catch (e) { return { error: String(e?.message ?? e) }; } } } } };`;
     writeIn(official, "appread", appConnection("gh", false), appMain("gh"));

@@ -10,7 +10,7 @@ const parsed = parseManifest(
     name: "demo",
     title: "Demo",
     description: "A demo module",
-    connections: { demo: { transport: { kind: "http", base: "https://api.example.test", auth: "none" }, tools: { read: [], write: ["put"], destructive: [] }, sends: { put: { none: "changes a label only" } } } },
+    connections: { demo: { transport: { kind: "http", base: "https://api.example.test", auth: { kind: "none" } }, tools: { read: [], write: ["put"], destructive: [] }, sends: { put: { none: "changes a label only" } } } },
   },
   "official",
 );

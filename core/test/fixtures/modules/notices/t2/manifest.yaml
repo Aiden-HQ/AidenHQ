@@ -6,7 +6,7 @@ title: T2
 description: The owner's second notice channel, tried only after the first fails.
 connections:
   t2:
-    transport: { kind: http, base: "https://t2.invalid", auth: none }
+    transport: { kind: http, base: "https://t2.invalid", auth: { kind: none } }
     tools: { write: [send_b] }
     sends: { send_b: { none: "a test notice" } }
     channel: { send: send_b }

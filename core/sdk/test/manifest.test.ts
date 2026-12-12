@@ -89,7 +89,7 @@ describe("manifest", () => {
   });
 
   test("MCP header names differ in more than case", () => {
-    const mcp = (headers: Record<string, string>) => base({ connections: { demo: conn({ transport: { kind: "mcp", url: "https://mcp.example.com/mcp", auth: "none", headers } }) } });
+    const mcp = (headers: Record<string, string>) => base({ connections: { demo: conn({ transport: { kind: "mcp", url: "https://mcp.example.com/mcp", auth: { kind: "none" }, headers } }) } });
     expect(errorsOf(mcp({ "X-Tenant": "a" }))).toEqual([]);
     expect(errorsOf(mcp({ "X-Tenant": "a", "x-tenant": "b" })).join("\n")).toContain("header names must differ in more than case");
   });
@@ -122,7 +122,7 @@ describe("manifest", () => {
     const map = (over: Record<string, unknown> = {}, transport: Record<string, unknown> = {}) =>
       base({
         secrets,
-        connections: { demo: conn({ transport: { kind: "http", base: "https://slack.com/api", auth: { header: "authorization", prefix: "Bearer ", secret_map: "apps", field: "bot_token" }, ...transport }, accounts: "many", ...over }) },
+        connections: { demo: conn({ transport: { kind: "http", base: "https://slack.com/api", auth: { kind: "secret_map", header: "authorization", prefix: "Bearer ", secret_map: "apps", field: "bot_token" }, ...transport }, accounts: "many", ...over }) },
       });
     expect(errorsOf(map())).toEqual([]);
     expect(errorsOf(map({ accounts: "one" })).join("\n")).toContain("set accounts: many");
@@ -132,7 +132,7 @@ describe("manifest", () => {
       errorsOf(
         base({
           secrets: { apps: { ...secrets.apps, hosts } },
-          connections: { demo: conn({ transport: { kind: "http", base: to, auth: { header: "authorization", secret_map: "apps", field: "bot_token" } }, accounts: "many" }) },
+          connections: { demo: conn({ transport: { kind: "http", base: to, auth: { kind: "secret_map", header: "authorization", secret_map: "apps", field: "bot_token" } }, accounts: "many" }) },
         }),
       ).join("\n");
     expect(hostsOf(["slack.com:8443"], "https://slack.com:8443/api")).toBe("");
@@ -140,17 +140,17 @@ describe("manifest", () => {
     expect(hostsOf(["*.slack.com"], "https://wss.slack.com/api")).toBe("");
     expect(hostsOf(["*.slack.com"], "https://a.b.slack.com/api")).toContain("is declared for");
     // The connection's other origins are held to the secret's hosts too, not only its base.
-    const extra = base({ secrets, connections: { demo: conn({ transport: { kind: "http", base: "https://slack.com/api", auth: { header: "authorization", secret_map: "apps", field: "bot_token" } }, hosts: ["other.example"], accounts: "many" }) } });
+    const extra = base({ secrets, connections: { demo: conn({ transport: { kind: "http", base: "https://slack.com/api", auth: { kind: "secret_map", header: "authorization", secret_map: "apps", field: "bot_token" } }, hosts: ["other.example"], accounts: "many" }) } });
     expect(errorsOf(extra).join("\n")).toContain("other.example is not one of the hosts apps is declared for");
     expect(errorsOf(map({}, { kind: "mcp", url: "https://slack.com/mcp" })).join("\n")).toContain("sent by an http connection");
-    const field = base({ secrets, connections: { demo: conn({ transport: { kind: "http", base: "https://slack.com/api", auth: { header: "authorization", secret_map: "apps", field: "nope" } }, accounts: "many" }) } });
+    const field = base({ secrets, connections: { demo: conn({ transport: { kind: "http", base: "https://slack.com/api", auth: { kind: "secret_map", header: "authorization", secret_map: "apps", field: "nope" } }, accounts: "many" }) } });
     expect(errorsOf(field).join("\n")).toContain("not a map secret of this module with a field nope");
     // Another connection may not borrow such an entry as if it were a sign-in.
     const borrow = base({
       secrets,
       connections: {
-        demo: conn({ transport: { kind: "http", base: "https://slack.com/api", auth: { header: "authorization", secret_map: "apps", field: "bot_token" } }, accounts: "many" }),
-        other: conn({ transport: { kind: "http", base: "https://slack.com/api", auth: { credential: "demo" } } }),
+        demo: conn({ transport: { kind: "http", base: "https://slack.com/api", auth: { kind: "secret_map", header: "authorization", secret_map: "apps", field: "bot_token" } }, accounts: "many" }),
+        other: conn({ transport: { kind: "http", base: "https://slack.com/api", auth: { kind: "credential", credential: "demo" } } }),
       },
     });
     expect(errorsOf(borrow).join("\n")).toContain("is not another connection of this module with an OAuth sign-in or header key");
@@ -203,12 +203,12 @@ describe("manifest", () => {
     // One manifest fragment per key of the list: a new key needs its own row here.
     const productOnly: Record<(typeof PRODUCT_ONLY)[number], [string, Record<string, unknown>]> = {
       "connections.<name>.tools.review: none | owner": ["tools.review", { connections: { demo: conn({ tools: { read: [], write: [], destructive: ["wipe"], review: { wipe: "none" } }, sends: { wipe: { none: "no outward words here" } } }) } }],
-      "connections.<name>.tools.gated": ["tools.gated", { connections: { demo: conn({ transport: { kind: "http", base: "https://api.example.com", auth: "none" }, tools: { read: [], write: [], destructive: ["wipe"], gated: ["wipe"] }, sends: { wipe: { recheck: true, none: "no outward words here" } } }) } }],
+      "connections.<name>.tools.gated": ["tools.gated", { connections: { demo: conn({ transport: { kind: "http", base: "https://api.example.com", auth: { kind: "none" } }, tools: { read: [], write: [], destructive: ["wipe"], gated: ["wipe"] }, sends: { wipe: { recheck: true, none: "no outward words here" } } }) } }],
       "connections.<name>.tools.owner_actions": ["tools.owner_actions", { connections: { demo: conn({ tools: { read: [], write: ["post"], destructive: [], owner_actions: { post: ["pinned"] } } }) } }],
       "connections.<name>.returns: trusted": ["returns: trusted", { connections: { demo: conn({ returns: "trusted" }) } }],
       "connections.<name>.channel": ["channel", { connections: { demo: conn({ channel: { send: "post" } }) } }],
       "connections.<name>.attests: true": ["attests: true", { connections: { demo: conn({ attests: true }) } }],
-      "connections.<name>.app": ["connections.demo.app", { connections: { demo: conn({ transport: { kind: "http", base: "https://api.example.com", auth: "none" }, app: { target: "/repos/([^/]+/[^/]+)/.*", routes: [{ path: "/repos/[^/]+/[^/]+/issues", permission: "issues" }] } }) } }],
+      "connections.<name>.app": ["connections.demo.app", { connections: { demo: conn({ transport: { kind: "http", base: "https://api.example.com", auth: { kind: "none" } }, app: { target: "/repos/([^/]+/[^/]+)/.*", routes: [{ path: "/repos/[^/]+/[^/]+/issues", permission: "issues" }] } }) } }],
       provides: ["provides", { provides: ["fleet_ops"] }],
       publish_scope: ["publish_scope", { publish_scope: { holder_tool: "demo.list" } }],
       powers: ["powers: local_repos", { powers: ["local_repos", "owner_words"] }],
@@ -248,7 +248,7 @@ describe("manifest", () => {
     refuse(conn({ tools: { read: ["list"], write: [], destructive: [], review: { list: "none" } }, sends: {} }), "destructive tools only");
     refuse(conn({ tools: { read: ["delete_item"], write: [], destructive: [] }, sends: {} }), "tag it under tools.destructive");
     refuse(conn({ tools: { read: [], write: [], destructive: ["wipe"], gated: ["wipe"] }, sends: { wipe: { none: "no outward words here" } } }), "gated tool wipe must be destructive and declare sends.wipe.recheck");
-    refuse(conn({ transport: { kind: "http", base: "https://api.example.com", auth: "none" }, tools: { read: [], write: [], destructive: ["wipe"], gated: ["wipe"], review: { wipe: "owner" } }, sends: { wipe: { recheck: true, none: "no outward words here" } } }), "a gated tool takes only `none`");
+    refuse(conn({ transport: { kind: "http", base: "https://api.example.com", auth: { kind: "none" } }, tools: { read: [], write: [], destructive: ["wipe"], gated: ["wipe"], review: { wipe: "owner" } }, sends: { wipe: { recheck: true, none: "no outward words here" } } }), "a gated tool takes only `none`");
     refuse(conn({ timeout_s: 301 }), "at most 300");
     expect(errorsOf(base({ calls: { as: "x", paused_by: "nope" } })).join("\n")).toContain("nope must be one of this module's own settings, with a boolean default");
     refuse(conn({ deny: "(" }), "regular expression");
@@ -332,7 +332,7 @@ describe("a routine's event", () => {
 
 describe("oauth scope groups", () => {
   const withScopes = (scopes: Record<string, unknown>) =>
-    base({ connections: { demo: { transport: { kind: "http", base: "https://api.example.test", auth: { oauth: { register: "dynamic", scopes } } }, tools: { read: ["list"], write: [], destructive: [] } } } });
+    base({ connections: { demo: { transport: { kind: "http", base: "https://api.example.test", auth: { kind: "oauth", register: "dynamic", scopes } }, tools: { read: ["list"], write: [], destructive: [] } } } });
   test("labels and the ticked-by-default groups must name an optional group", () => {
     expect(errorsOf(withScopes({ always: ["read"], optional: { write: ["post"] }, labels: { write: "Post as you" }, recommended: ["write"] }))).toEqual([]);
     expect(errorsOf(withScopes({ always: ["read"], optional: { write: ["post"] }, labels: { nope: "x" } })).join("\n")).toContain("nope is not one of the optional scope groups");

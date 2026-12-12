@@ -35,27 +35,27 @@ connections:
       kind: http
       base: https://api.github.com
       auth:
-        oauth:
-          register: preregistered
-          device: true
-          resource: false
-          client:
-            id: ${settings.github_oauth_client_id}
-          endpoints:
-            authorize: https://github.com/login/oauth/authorize
-            token: https://github.com/login/oauth/access_token
-            device: https://github.com/login/device/code
-          scopes:
-            always:
-              - repo
-              - read:org
-              - workflow
-              - project
-            optional:
-              ci:
-                - admin:org
-            labels:
-              ci: Manage organisation settings that CI runners need
+        kind: oauth
+        register: preregistered
+        device: true
+        resource: false
+        client:
+          id: ${settings.github_oauth_client_id}
+        endpoints:
+          authorize: https://github.com/login/oauth/authorize
+          token: https://github.com/login/oauth/access_token
+          device: https://github.com/login/device/code
+        scopes:
+          always:
+            - repo
+            - read:org
+            - workflow
+            - project
+          optional:
+            ci:
+              - admin:org
+          labels:
+            ci: Manage organisation settings that CI runners need
     # The install's GitHub App writes and reads a repository where it is installed with the permission the route needs; the
     # owner's sign-in does the rest (GraphQL, searches, organizations). docs/design/github-identity.md.
     app:
@@ -662,7 +662,7 @@ connections:
     transport:
       kind: http
       base: https://api.github.com
-      auth: none
+      auth: { kind: none }
     app:
       only: true
       target: /repos/([^/]+/[^/]+)(?:/.*)?
@@ -698,7 +698,7 @@ connections:
     transport:
       kind: http
       base: https://api.github.com
-      auth: none
+      auth: { kind: none }
     app:
       identity: checker
       only: true
@@ -768,6 +768,7 @@ connections:
       kind: mcp
       url: ${settings.github_mcp_url}
       auth:
+        kind: credential
         credential: github
     guide: "GitHub's own MCP server, as you: file contents, commits, branches, tags, releases, code, commit, repository and user search, issue and PR details; its issue and PR search covers only what the query names. Use github for CI logs, issue and PR search across the watched organizations, Projects boards and the Maintainer's tools."
     deny: ^(?!(?:get_me|get_file_contents|get_commit|list_commits|list_branches|list_tags|get_tag|list_releases|get_latest_release|get_release_by_tag|get_label|get_teams|get_team_members|list_repository_collaborators|list_issue_types|list_issue_fields|issue_read|list_issues|search_issues|pull_request_read|list_pull_requests|search_pull_requests|search_code|search_commits|search_repositories|search_users)$)
