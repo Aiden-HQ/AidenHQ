@@ -35,7 +35,7 @@ const github: typeof fetch = (async (input: string | URL | Request) => {
   return new Response("", { status: 404 });
 }) as typeof fetch;
 
-type Docker = { classic?: boolean; foreign?: Record<string, unknown>; noSchema?: boolean };
+type Docker = { classic?: boolean; foreign?: Record<string, unknown>; noSchema?: boolean; noInventory?: boolean };
 /** Docker and tar as the build drives them: the tarball unpacks a product tree, a build tags an id, and the containerd store
  *  resolves the official name at that id (the classic store does not). */
 function fakeDocker(o: Docker = {}): { run: Exec; stream: DevDeps["stream"]; built: string[] } {
@@ -51,11 +51,14 @@ function fakeDocker(o: Docker = {}): { run: Exec; stream: DevDeps["stream"]; bui
       }
       const pins = { images: { postgres: PREVIOUS.images.postgres, caddy: PREVIOUS.images.caddy }, foreign: o.foreign ?? { monitoring: { services: { prometheus: { image: "monitoring-prometheus" } } } } };
       writeFileSync(join(src, "core/release-pins.json"), JSON.stringify(pins));
-      writeFileSync(join(src, "core/release-images.json"), JSON.stringify([
-        { key: "aidenhq", file: "core/Dockerfile", ctx: ".", repo: "ghcr.io/aiden-hq/aidenhq" },
-        { key: "monitoring-prometheus", file: "core/modules/monitoring/prometheus/Dockerfile", ctx: "core/modules/monitoring/prometheus", repo: "ghcr.io/aiden-hq/monitoring-prometheus" },
-        { key: "voice-whisper", file: "core/modules/voice/whisper/Dockerfile", ctx: "core/modules/voice/whisper", repo: "ghcr.io/aiden-hq/voice-whisper" },
-      ]));
+      if (!o.noInventory) {
+        mkdirSync(join(src, "core/src/updater"), { recursive: true });
+        writeFileSync(join(src, "core/src/updater/release-images.json"), JSON.stringify([
+          { key: "aidenhq", file: "core/Dockerfile", ctx: ".", repo: "ghcr.io/aiden-hq/aidenhq" },
+          { key: "monitoring-prometheus", file: "core/modules/monitoring/prometheus/Dockerfile", ctx: "core/modules/monitoring/prometheus", repo: "ghcr.io/aiden-hq/monitoring-prometheus" },
+          { key: "voice-whisper", file: "core/modules/voice/whisper/Dockerfile", ctx: "core/modules/voice/whisper", repo: "ghcr.io/aiden-hq/voice-whisper" },
+        ]));
+      }
       return ok("");
     }
     if (argv[1] === "image" && argv[2] === "inspect") {
@@ -284,10 +287,16 @@ test("guards: the installer reruns the dev build, a forced other commit, a skipp
   expect((await r.store.read())?.to.updater[arch]).toBe(r.host.digest);
 });
 
-test("core/release-images.json names real Dockerfiles, each image once", async () => {
+test("core/src/updater/release-images.json names real Dockerfiles, each image once", async () => {
   const root = join(import.meta.dir, "../../..");
-  const list = (await Bun.file(join(root, "core/release-images.json")).json()) as { key: string; file: string; ctx: string; repo: string }[];
+  const list = (await Bun.file(join(root, "core/src/updater/release-images.json")).json()) as { key: string; file: string; ctx: string; repo: string }[];
   expect(new Set(list.map((i) => i.key)).size).toBe(list.length);
   expect(new Set(list.map((i) => i.repo)).size).toBe(list.length);
   for (const i of list) expect(existsSync(join(root, i.file)), `${i.key}: ${i.file}`).toBe(true);
+});
+
+test("a commit from before the inventory file builds from the updater's own copy", async () => {
+  const w = world(ON_PREVIOUS, { noInventory: true });
+  expect((await output(() => w.run(["--build", DEV_A]))).code).toBe(0);
+  expect(w.docker.built.map((t) => t.split(":")[0])).toEqual(["ghcr.io/aiden-hq/aidenhq", "ghcr.io/aiden-hq/monitoring-prometheus"]);
 });

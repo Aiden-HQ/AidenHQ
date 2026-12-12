@@ -8,16 +8,19 @@ import { z } from "zod";
 import { CoreManifest, compareCore, isDev, preflight, untrustedImage } from "./decide.ts";
 import { Refused, fetchPublished, github, rateLimited } from "./manifest.ts";
 import { writeWhole, type Exec } from "./host.ts";
+import bundledImages from "./release-images.json" with { type: "json" };
 
 const PRODUCT = "Aiden-HQ/AidenHQ";
 const CHECK = "ci-required";
 const SHA = /^[0-9a-f]{40}$/;
 
 /**
- * One official image the release builds and a dev build rebuilds: `core/release-images.json` at the commit lists them (manifest
- * key, Dockerfile and context from the product root, the official repository each is tagged in); the distro's release-core.yml reads
- * the same file. A Dockerfile the commit lacks keeps the image `core/release-pins.json` pins, as the release does.
+ * The official images the release builds and a dev build rebuilds: `core/src/updater/release-images.json` at the commit lists them
+ * (manifest key, Dockerfile and context from the product root, the official repository each is tagged in); the distro's release-core.yml
+ * reads the same file. A commit from before the file existed (a restore rebuilds its dev build's exact commit) uses this updater's
+ * copy. A Dockerfile the commit lacks keeps the image `core/release-pins.json` pins, as the release does.
  */
+const INVENTORY = "core/src/updater/release-images.json";
 const ReleaseImages = z.array(z.strictObject({ key: z.string().min(1), file: z.string().min(1), ctx: z.string().min(1), repo: z.string().min(1) }));
 
 export type DevDeps = {
@@ -125,7 +128,8 @@ export async function buildDev(d: DevDeps, sha: string, running: CoreManifest): 
     rmSync(tarball, { force: true });
     if (untar.code !== 0) throw new Error(`unpacking ${PRODUCT}@${sha.slice(0, 12)}: ${untar.err.trim().slice(0, 300)}`);
     const pins = z.object({ images: z.record(z.string(), z.string()).default({}), foreign: z.record(z.string(), z.unknown()).default({}) }).parse(JSON.parse(readFileSync(join(src, "core/release-pins.json"), "utf8")));
-    const inventory = ReleaseImages.parse(JSON.parse(readFileSync(join(src, "core/release-images.json"), "utf8")));
+    const listed = join(src, INVENTORY);
+    const inventory = ReleaseImages.parse(existsSync(listed) ? JSON.parse(readFileSync(listed, "utf8")) : bundledImages);
     const built: Record<string, string> = {};
     for (const img of inventory) {
       if (!existsSync(join(src, img.file))) {
@@ -153,7 +157,7 @@ export async function buildDev(d: DevDeps, sha: string, running: CoreManifest): 
     const schema = Number(probe.out.trim());
     const images = { ...pins.images, ...built };
     const missing = foreignImages(pins.foreign).filter((k) => !images[k]);
-    if (missing.length) throw new Error(`${name} names module images it neither builds nor pins: ${missing.join(", ")} (core/release-images.json lacks them)`);
+    if (missing.length) throw new Error(`${name} names module images it neither builds nor pins: ${missing.join(", ")} (release-images.json lacks them)`);
     const manifest = devOnto({ release: name, format: 1, kernel: sha, images, foreign: pins.foreign, updater: running.updater, schema, min_from: null, upgrade: "auto", notes: [`dev build of ${PRODUCT}@${sha}`] }, running, await d.selfDigest(), d.arch);
     const outside = untrustedImage(manifest);
     if (outside) throw new Refused(`${name}'s ${outside} is outside the official registry`);
