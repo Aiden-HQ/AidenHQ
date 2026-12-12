@@ -14,6 +14,7 @@ import { pageList } from "./pages.ts";
 import { baselineFound, findingsSections, readReport, splitPreexisting } from "./report.ts";
 import { HELPERS, type R, type Snap, type View } from "./route-helpers.ts";
 import type { Bug, Report } from "./types.ts";
+import { errText } from "./text.ts";
 
 const WIDTH = 1512, HEIGHT = 900, WORKERS = 4, BUDGET_MS = 300_000, CHECK_MS = 45_000, LINK_KINDS = 60;
 const MISSING = "ui-review-missing";
@@ -53,8 +54,8 @@ function routeParts(route: string): { path: string; keys: string[][] } {
 export const linkKind = (route: string) => { const p = routeParts(route); return JSON.stringify([p.path, ...p.keys]); };
 /** A link reached its target: the same route (query aside), or a route below it. */
 export const lands = (reached: string, to: string) => { const r = routeParts(reached).path, t = routeParts(to).path.replace(/\/$/, ""); return r === t || r === `${t}/` || r.startsWith(`${t}/`) || (t === "" && r === "/"); };
-const look = async (s: Session) => { await prep(s); return s.page.evaluate(() => (window as unknown as { __uiRoutes: R }).__uiRoutes.view()); };
-const snap = async (s: Session) => { await prep(s); return s.page.evaluate(() => (window as unknown as { __uiRoutes: R }).__uiRoutes.snap()); };
+const look = async (s: Session) => { await prep(s); return s.page.evaluate(() => window.__uiRoutes.view()); };
+const snap = async (s: Session) => { await prep(s); return s.page.evaluate(() => window.__uiRoutes.snap()); };
 const toFoot = (s: Session) => s.page.evaluate(() => { window.scrollTo({ top: document.documentElement.scrollHeight, behavior: "instant" }); return Math.round(scrollY); });
 const same = (a: Snap, b: Snap, polling: boolean) => a.route === b.route && a.scrollY === b.scrollY && a.focus === b.focus && a.html === b.html && a.live === b.live && (polling || a.reqs === b.reqs);
 function guard(s: Session) {
@@ -63,9 +64,9 @@ function guard(s: Session) {
 }
 async function click(s: Session, attr: string) {
   guard(s);
-  try { await s.page.locator(`[${attr}]`).first().click({ timeout: 2000 }); } catch { await s.page.evaluate((a) => (document.querySelector(`[${a}]`) as HTMLElement | null)?.click(), attr); }
+  try { await s.page.locator(`[${attr}]`).first().click({ timeout: 2000 }); } catch { await s.page.evaluate((a) => { const e = document.querySelector(`[${a}]`); if (e instanceof HTMLElement) e.click(); }, attr); }
 }
-const firstLine = (e: unknown) => String((e as Error)?.message ?? e).split("\n")[0].slice(0, 160);
+const firstLine = (e: unknown) => errText(e).split("\n")[0].slice(0, 160);
 
 export async function routesCommand(argv: string[]): Promise<number> {
   const { values: v, positionals } = parseArgs({ args: argv, allowPositionals: true, options: { out: { type: "string", default: "ui-review-routes" }, map: { type: "string" }, "pages-file": { type: "string" }, paths: { type: "string" }, baseline: { type: "string" }, mode: { type: "string" }, session: { type: "string" } } });
@@ -74,12 +75,12 @@ export async function routesCommand(argv: string[]): Promise<number> {
   const mode = modeOf(v.mode, base);
   if (!mode) { console.error("ui-review routes: --mode is read, test-write or any"); return 2; }
   let signedIn: ReturnType<typeof readSession> | null = null;
-  try { signedIn = v.session ? readSession(v.session) : null; } catch (e) { console.error(`ui-review: ${(e as Error).message}`); return 2; }
+  try { signedIn = v.session ? readSession(v.session) : null; } catch (e) { console.error(`ui-review: ${errText(e)}`); return 2; }
   const out = v.out!;
   mkdirSync(out, { recursive: true });
   let paths: string[];
   try { paths = v.paths ? v.paths.split(",") : (await pageList(base, { featureMap: v.map, pagesFile: v["pages-file"], crawl: true, mode, session: signedIn?.state })).map((p) => p.path); }
-  catch (e) { console.error(`ui-review: ${(e as Error).message}`); return 2; }
+  catch (e) { console.error(`ui-review: ${errText(e)}`); return 2; }
   const origin = new URL(base).origin;
   if (paths.some((p) => new URL(p, base).origin !== origin)) { console.error("ui-review routes: every path must be on the app under review"); return 2; }
   const t0 = Date.now(), frozenAt = new Date().toISOString();
@@ -98,7 +99,7 @@ export async function routesCommand(argv: string[]): Promise<number> {
     s.page = page;
   };
   const session = async () => {
-    const s = { errs: [], origin } as unknown as Session;
+    const s = { errs: [], origin } as unknown as Session; // as: renew sets the page and blockedAt before anything reads them
     await renew(s);
     sessions.push(s);
     return s;
@@ -147,13 +148,13 @@ export async function routesCommand(argv: string[]): Promise<number> {
       await openAt(s, base, path);
       await toFoot(s);
       await prep(s);
-      const found = await s.page.evaluate((h) => { const a = (window as unknown as { __uiRoutes: R }).__uiRoutes.brand(h); (window as unknown as { __uiRoutes: R }).__uiRoutes.mark("data-ui-review-brand", a); const head = document.querySelector("header, [role=banner], [data-slot=sidebar-header]"); return a ? "ok" : !head ? "none" : head.closest("[inert], [aria-hidden=true]") || document.querySelector("dialog[open], [aria-modal=true]") ? "covered" : "missing"; }, home.route);
+      const found = await s.page.evaluate((h) => { const a = window.__uiRoutes.brand(h); window.__uiRoutes.mark("data-ui-review-brand", a); const head = document.querySelector("header, [role=banner], [data-slot=sidebar-header]"); return a ? "ok" : !head ? "none" : head.closest("[inert], [aria-hidden=true]") || document.querySelector("dialog[open], [aria-modal=true]") ? "covered" : "missing"; }, home.route);
       if (found === "covered") { c.skipped = "an open dialog covers the header here"; return; }
       if (found === "none") { c.problems.push(`there is no header brand to click on ${path}`); return; }
       if (found !== "ok") { c.problems.push("its header has no brand link to the home page"); return; }
       // Direct DOM click: a pointer click scrolls the brand into view first, and that scroll would pass for an effect.
       guard(s);
-      await s.page.evaluate(() => (document.querySelector("[data-ui-review-brand]") as HTMLElement | null)?.click());
+      await s.page.evaluate(() => { const e = document.querySelector("[data-ui-review-brand]"); if (e instanceof HTMLElement) e.click(); });
       await settle(s);
       const now = await snap(s), v = await look(s);
       if (now.origin !== new URL(base).origin) c.problems.push(`clicking it leaves the app for ${now.origin}${now.route}`);
@@ -161,23 +162,23 @@ export async function routesCommand(argv: string[]): Promise<number> {
       else if (await s.page.evaluate(() => Math.round(scrollY))) c.problems.push(`clicking it leaves the page scrolled down, not at the top`);
     });
     const kinds = new Set<string>(), controlsSeen = new Set<string>();
-    const links: { href: string; to: string; label: string; from: string }[] = [];
+    const links: { href: string | null; to: string; label: string; from: string }[] = [];
     for (const path of paths) {
       try {
         await openAt(main, base, path);
         pageTexts.push({ path, text: (await look(main)).text });
-        const here = await main.page.evaluate(() => (window as unknown as { __uiRoutes: R }).__uiRoutes.sameLinks().map((a) => ({ href: a.getAttribute("href")!, to: a.href, label: (window as unknown as { __uiRoutes: R }).__uiRoutes.label(a), hash: new URL(a.href).hash })));
+        const here = await main.page.evaluate(() => window.__uiRoutes.sameLinks().map((a) => ({ href: a.getAttribute("href")!, to: a.href, label: window.__uiRoutes.label(a), hash: new URL(a.href).hash })));
         here.forEach((l, i) => add({ from: path, what: `link "${l.label || l.href}" (to this page)`, problems: [] }, async (s, c) => {
-          const r = await confirmed(async () => {
+          const r = await confirmed<{ skipped?: string; acted?: boolean }>(async () => {
             await openAt(s, base, path);
             const foot = await toFoot(s);
-            if (!(foot > 1) && !l.hash) return { skipped: "the page is too short to scroll, so a link to it has nothing to do" } as { skipped: string; acted?: boolean };
+            if (!(foot > 1) && !l.hash) return { skipped: "the page is too short to scroll, so a link to it has nothing to do" };
             await prep(s);
-            if (!(await s.page.evaluate((i) => (window as unknown as { __uiRoutes: R }).__uiRoutes.mark("data-ui-review-same", (window as unknown as { __uiRoutes: R }).__uiRoutes.sameLinks()[i]), i))) return { skipped: "the link wasn't on the page when it was opened again" };
+            if (!(await s.page.evaluate((i) => window.__uiRoutes.mark("data-ui-review-same", window.__uiRoutes.sameLinks()[i]), i))) return { skipped: "the link wasn't on the page when it was opened again" };
             const { start, polling } = await readState(s);
             s.errs.length = 0;
             guard(s);
-            await s.page.evaluate(() => (document.querySelector("[data-ui-review-same]") as HTMLElement | null)?.click());
+            await s.page.evaluate(() => { const e = document.querySelector("[data-ui-review-same]"); if (e instanceof HTMLElement) e.click(); });
             await settle(s);
             const after = await snap(s);
             return { acted: after.origin !== start.origin || !same(after, start, polling), left: after.origin !== start.origin ? `${after.origin}${after.route}` : "", bad: await brokenView(s) };
@@ -187,13 +188,13 @@ export async function routesCommand(argv: string[]): Promise<number> {
           else if ("bad" in r && r.bad) c.problems.push(`clicking it: ${r.bad}`);
           else if (!r.acted) c.problems.push(DEAD);
         }));
-        for (const l of (await main.page.evaluate(() => (window as unknown as { __uiRoutes: R }).__uiRoutes.routeLinks())).sort((a, b) => Number(b.nav) - Number(a.nav))) {
+        for (const l of (await main.page.evaluate(() => window.__uiRoutes.routeLinks())).sort((a, b) => Number(b.nav) - Number(a.nav))) {
           const kind = linkKind(l.to);
           if (kinds.has(kind)) continue;
           if (links.length >= LINK_KINDS) { notes.push(`more kinds of link than the ${LINK_KINDS} checked: check the rest with --paths on their pages`); break; }
           kinds.add(kind); links.push({ ...l, from: path });
         }
-        const controls = await main.page.evaluate(() => (window as unknown as { __uiRoutes: R }).__uiRoutes.controls().map((e, i) => ({ i, label: (window as unknown as { __uiRoutes: R }).__uiRoutes.label(e), kind: (window as unknown as { __uiRoutes: R }).__uiRoutes.kindOf(e) })));
+        const controls = await main.page.evaluate(() => window.__uiRoutes.controls().map((e, i) => ({ i, label: window.__uiRoutes.label(e), kind: window.__uiRoutes.kindOf(e) })));
         for (const k of controls) {
           if (controlsSeen.has(`${k.kind} ${k.label}`)) continue;
           controlsSeen.add(`${k.kind} ${k.label}`);
@@ -201,8 +202,9 @@ export async function routesCommand(argv: string[]): Promise<number> {
             const r = await confirmed(async () => {
               await openAt(s, base, path);
               await prep(s);
+              const pick: [number, string, string] = [k.i, k.kind, k.label];
               // ignore: a control that can't take focus is still clicked
-              const ok = await s.page.evaluate(([i, kind, label]) => { const all = (window as unknown as { __uiRoutes: R }).__uiRoutes.controls(); const e = all.find((x) => (window as unknown as { __uiRoutes: R }).__uiRoutes.kindOf(x) === kind && (window as unknown as { __uiRoutes: R }).__uiRoutes.label(x) === label) ?? all[i]; if (e) { e.scrollIntoView({ block: "center" }); try { (e as HTMLElement).focus({ preventScroll: true }); } catch {} } return (window as unknown as { __uiRoutes: R }).__uiRoutes.mark("data-ui-review-click", e); }, [k.i, k.kind, k.label] as [number, string, string]);
+              const ok = await s.page.evaluate(([i, kind, label]) => { const all = window.__uiRoutes.controls(); const e = all.find((x) => window.__uiRoutes.kindOf(x) === kind && window.__uiRoutes.label(x) === label) ?? all[i]; if (e) { e.scrollIntoView({ block: "center" }); try { if (e instanceof HTMLElement) e.focus({ preventScroll: true }); } catch {} } return window.__uiRoutes.mark("data-ui-review-click", e); }, pick);
               if (!ok) return null;
               const { start, polling } = await readState(s);
               s.errs.length = 0;
@@ -220,7 +222,7 @@ export async function routesCommand(argv: string[]): Promise<number> {
     for (const l of links) add({ from: l.from, what: `link "${l.label || l.href}" (${l.to})`, to: l.to, problems: [] }, async (s, c) => {
       await openAt(s, base, l.from);
       const start = await look(s);
-      if (!(await s.page.evaluate((h) => (window as unknown as { __uiRoutes: R }).__uiRoutes.mark("data-ui-review-link", (([...document.querySelectorAll("a[href]")] as HTMLAnchorElement[]).find((a) => a.getAttribute("href") === h && a.getBoundingClientRect().width > 0))), l.href))) { c.skipped = "the link wasn't on the page when it was opened again"; return; }
+      if (!(await s.page.evaluate((h) => window.__uiRoutes.mark("data-ui-review-link", ([...document.querySelectorAll<HTMLAnchorElement>("a[href]")].find((a) => a.getAttribute("href") === h && a.getBoundingClientRect().width > 0))), l.href))) { c.skipped = "the link wasn't on the page when it was opened again"; return; }
       s.errs.length = 0;
       await click(s, "data-ui-review-link");
       await settle(s);

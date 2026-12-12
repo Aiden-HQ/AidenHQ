@@ -6,6 +6,7 @@ import { crossPage } from "./measure.ts";
 import { ask, DEFAULT_MODEL, fence, spend, VisionUnavailable, visionVerdict } from "./model.ts";
 import { readRun, saveReport } from "./report.ts";
 import type { Capture, Improvement, Motion, MotionRow, PageKind, Report } from "./types.ts";
+import { errText, isRecord } from "./text.ts";
 
 type ReviewOptions = {
   model?: string; effort?: "low" | "medium" | "high"; taste?: string; refs?: string; brand?: string; maxUsd?: number;
@@ -37,28 +38,28 @@ const motionSchema = {
 };
 
 function validCandidates(x: unknown): Candidate[] {
-  const list = (x as { improvements?: unknown })?.improvements;
+  const list = isRecord(x) ? x.improvements : undefined;
   if (!Array.isArray(list)) throw new Error('"improvements" must be an array');
   for (const [i, c] of list.entries()) {
-    const w = (c as Candidate)?.where;
+    const w = c?.where;
     if (!str(w?.page) || !str(w?.region) || !Number.isInteger(w?.width) || !["light", "dark"].includes(w?.theme)) throw new Error(`improvement ${i + 1}: "where" needs page, width, theme and region`);
-    for (const k of ["weak", "change", "why", "best"] as const) if (!str((c as Candidate)[k])) throw new Error(`improvement ${i + 1}: "${k}" is empty`);
-    if (!["polish", "ease"].includes((c as Candidate).category)) throw new Error(`improvement ${i + 1}: category must be polish or ease`);
-    if (!Array.isArray((c as Candidate).captures) || !(c as Candidate).captures.every((f) => typeof f === "string")) throw new Error(`improvement ${i + 1}: "captures" must be file names`);
+    for (const k of ["weak", "change", "why", "best"] as const) if (!str(c[k])) throw new Error(`improvement ${i + 1}: "${k}" is empty`);
+    if (!["polish", "ease"].includes(c.category)) throw new Error(`improvement ${i + 1}: category must be polish or ease`);
+    if (!Array.isArray(c.captures) || !c.captures.every((f: unknown) => typeof f === "string")) throw new Error(`improvement ${i + 1}: "captures" must be file names`);
   }
-  return list as Candidate[];
+  return list;
 }
 
 function validMotion(x: unknown): MotionRow[] {
-  const rows = (x as { rows?: unknown })?.rows;
+  const rows = isRecord(x) ? x.rows : undefined;
   if (!Array.isArray(rows)) throw new Error('"rows" must be an array');
-  for (const [i, r] of rows.entries()) for (const k of ["where", "before", "after", "why", "css"] as const) if (!str((r as MotionRow)?.[k])) throw new Error(`row ${i + 1}: "${k}" is empty`);
-  return rows as MotionRow[];
+  for (const [i, r] of rows.entries()) for (const k of ["where", "before", "after", "why", "css"] as const) if (!str(r?.[k])) throw new Error(`row ${i + 1}: "${k}" is empty`);
+  return rows;
 }
 
 async function pool<T>(items: T[], n: number, f: (x: T) => Promise<void>): Promise<void> {
-  const q = [...items];
-  await Promise.all(Array.from({ length: Math.min(n, q.length) }, async () => { while (q.length) await f(q.shift() as T); }));
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(n, items.length) }, async () => { while (next < items.length) await f(items[next++]!); }));
 }
 
 const label = (c: Capture) => `${c.width}px ${c.theme}${c.state === "default" ? "" : ` ${c.state} state`}`;
@@ -90,7 +91,7 @@ function inconsistencies(cross: ReturnType<typeof crossPage>, page: string): str
 
 function readRefs(file: string | undefined): { refs: Ref[]; dir: string } {
   if (!file) return { refs: [], dir: "." };
-  const j = JSON.parse(readFileSync(file, "utf8")) as Ref[] | { refs: Ref[] };
+  const j = JSON.parse(readFileSync(file, "utf8")) as Ref[] | { refs: Ref[] }; // as: the refs file the caller names
   return { refs: Array.isArray(j) ? j : j.refs, dir: dirname(resolve(file)) };
 }
 
@@ -109,7 +110,7 @@ async function reviewPage(x: Ctx, page: string, caps: Capture[]): Promise<Candid
   const cross = inconsistencies(x.cross, page);
   const text = [
     `Page under review: ${fence(page)} (kind: ${kind}).`,
-    x.shows.has(page) ? `What the app says it shows:\n${fence(x.shows.get(page) as string)}` : "",
+    x.shows.has(page) ? `What the app says it shows:\n${fence(x.shows.get(page) ?? "")}` : "",
     refs.length ? `The first ${refs.length} image${refs.length > 1 ? "s are" : " is"} reference pages of the same kind from well-regarded products (1512px, light), with their measured numbers:\n${fence(refs.map((r, i) => `${i + 1}. ${tokenText(r)}`).join("\n"))}` : "No reference pages are available for this kind: judge against the rules and the best products you know in the category.",
     `Captures of the page under review, in order after the references:\n${picked.map((c) => `- Capture: ${c.shots[0]} (${label(c)}, ${c.settled ? "settled" : "not settled: content may still be loading"})`).join("\n")}`,
     `Measured on the live page:\n${fence(measuresTable(picked))}`,
@@ -120,7 +121,7 @@ async function reviewPage(x: Ctx, page: string, caps: Capture[]): Promise<Candid
     model: x.model, system: x.system, text, schema: listSchema(9), validate: validCandidates, base: x.opts.base, key: x.opts.key, over: x.over, effort: x.opts.effort,
     images: [...refs.map((r) => join(x.refsDir, r.shots[0])), ...picked.map((c) => join(x.dir, c.shots[0]))],
   });
-  return cited(x, validCandidates(a), picked.map((c) => c.shots[0]));
+  return cited(x, a, picked.map((c) => c.shots[0]));
 }
 
 function readFriction(dir: string): Candidate[] {
@@ -139,7 +140,7 @@ async function consolidate(x: Ctx, cands: Candidate[], top: number): Promise<Imp
     model: x.model, system: prompt("consolidate"), images: [], schema: listSchema(top), validate: validCandidates, base: x.opts.base, key: x.opts.key, over: x.over, effort: x.opts.effort,
     text: `Keep at most ${top} improvements.\n\nCandidates:\n${fence(JSON.stringify(cands, null, 1))}`,
   });
-  return cited(x, validCandidates(a), cands.flatMap((c) => c.captures)).slice(0, top).map((c, i) => ({ ...c, rank: i + 1 }));
+  return cited(x, a, cands.flatMap((c) => c.captures)).slice(0, top).map((c, i) => ({ ...c, rank: i + 1 }));
 }
 
 const squash = (s: string) => s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/[\s;]+/g, "").toLowerCase();
@@ -153,7 +154,8 @@ function measuredCss(m: Motion): string {
 }
 
 async function motionPass(x: Ctx, page: string, c: Capture, standards: [string, string]): Promise<MotionRow[]> {
-  const m = c.motion as Motion;
+  const m = c.motion;
+  if (!m) throw new Error("the capture has no motion pass");
   const css = measuredCss(m);
   const text = [
     `Page: ${fence(page)} at ${c.width}px ${c.theme}.`,
@@ -164,12 +166,12 @@ async function motionPass(x: Ctx, page: string, c: Capture, standards: [string, 
   ].join("\n\n");
   const a = await ask({ model: x.model, system: prompt("motion"), images: [], text, schema: motionSchema, validate: validMotion, base: x.opts.base, key: x.opts.key, over: x.over, effort: x.opts.effort });
   const corpus = squash(css);
-  return validMotion(a).filter((r) => squash(r.css).length > 0 && corpus.includes(squash(r.css))).map((r) => ({ ...r, where: `${page}: ${r.where}` }));
+  return a.filter((r) => squash(r.css).length > 0 && corpus.includes(squash(r.css))).map((r) => ({ ...r, where: `${page}: ${r.where}` }));
 }
 
 export async function runReview(dir: string, opts: ReviewOptions = {}): Promise<Report> {
   spend.usd = 0; spend.calls = 0;
-  const report = JSON.parse(readFileSync(join(dir, "report.json"), "utf8")) as Report;
+  const report = JSON.parse(readFileSync(join(dir, "report.json"), "utf8")) as Report; // as: this run's own report
   const model = opts.model ?? DEFAULT_MODEL;
   const top = 10;
   const pages = readRun(dir)?.pages ?? [];
@@ -182,7 +184,7 @@ export async function runReview(dir: string, opts: ReviewOptions = {}): Promise<
     cross: crossPage(report.captures.filter((c) => c.width === 1512 && c.theme === "light" && c.state === "default")),
     known: new Set(report.captures.flatMap((c) => c.shots).filter((f) => existsSync(join(dir, f)))),
     kinds: new Map(pages.map((p) => [p.path, p.kind ?? "other"])),
-    shows: new Map(pages.filter((p) => p.shows).map((p) => [p.path, p.shows as string])),
+    shows: new Map(pages.flatMap((p): [string, string][] => (p.shows ? [[p.path, p.shows]] : []))),
     system: [prompt("design"), `## Design rules\n\n${readFileSync(here("./rules/taste-never.md"), "utf8").trim()}`, taste ? `## The owner's taste\n\n${taste}` : ""].filter(Boolean).join("\n\n"),
     brand: opts.brand ? readFileSync(opts.brand, "utf8").trim() : "",
   };
@@ -196,7 +198,7 @@ export async function runReview(dir: string, opts: ReviewOptions = {}): Promise<
   const skipped: string[] = [];
   await pool([...byPage], n, async ([page, caps]) => {
     if (over()) { skipped.push(page); return; }
-    try { perPage.set(page, await reviewPage(x, page, caps)); reviewed++; } catch (e) { if (e instanceof VisionUnavailable) throw e; notes.push(`design review of ${page} failed: ${(e as Error).message}`); }
+    try { perPage.set(page, await reviewPage(x, page, caps)); reviewed++; } catch (e) { if (e instanceof VisionUnavailable) throw e; notes.push(`design review of ${page} failed: ${errText(e)}`); }
   });
   const friction = readFriction(dir);
   for (const f of friction) for (const c of f.captures) x.known.add(c);
@@ -207,7 +209,7 @@ export async function runReview(dir: string, opts: ReviewOptions = {}): Promise<
     notes.push(`${why}: the improvements are the pages' own candidates, in page order, not merged or ranked`);
   };
   if (cands.length > 0 && !over()) {
-    try { improvements = await consolidate(x, cands, top); } catch (e) { unconsolidated(`consolidating the design review failed (${(e as Error).message})`); }
+    try { improvements = await consolidate(x, cands, top); } catch (e) { unconsolidated(`consolidating the design review failed (${errText(e)})`); }
   } else if (cands.length > 0) unconsolidated("consolidation skipped: the --max-usd budget was reached");
 
   const motion: MotionRow[] = [];
@@ -221,7 +223,7 @@ export async function runReview(dir: string, opts: ReviewOptions = {}): Promise<
     const rows: MotionRow[][] = [];
     await pool(withMotion, n, async ([page, c]) => {
       if (over()) { skipped.push(`${page} (motion)`); return; }
-      try { rows.push(await motionPass(x, page, c, standards)); } catch (e) { notes.push(`motion pass of ${page} failed: ${(e as Error).message}`); }
+      try { rows.push(await motionPass(x, page, c, standards)); } catch (e) { notes.push(`motion pass of ${page} failed: ${errText(e)}`); }
     });
     const places = new Map<string, { row: MotionRow; where: Set<string> }>();
     for (const r of rows.flat()) {
@@ -249,5 +251,5 @@ export async function reviewCommand(argv: string[]): Promise<number> {
     const r = await runReview(positionals[0], { model: v.model, effort: v.effort as ReviewOptions["effort"], taste: v.taste, refs: v.refs, brand: v.brand, maxUsd: v["max-usd"] ? Number(v["max-usd"]) : undefined });
     console.log(`${join(positionals[0], "report.md")}: ${r.improvements.length} improvements, ${r.motion.length} motion rows, $${r.cost_usd.toFixed(2)}`);
     return 0;
-  } catch (e) { const v = visionVerdict(e); if (v) console.log(v); console.error(`ui-review review: ${(e as Error).message}`); return 1; }
+  } catch (e) { const v = visionVerdict(e); if (v) console.log(v); console.error(`ui-review review: ${errText(e)}`); return 1; }
 }

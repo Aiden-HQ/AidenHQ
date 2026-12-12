@@ -17,6 +17,8 @@ import { connect } from "node:net";
 import { fileURLToPath } from "node:url";
 import { totp } from "../../../totp.ts";
 
+const portOf = (s: { address(): unknown }): number => { const a = s.address(); return typeof a === "object" && a && "port" in a && typeof a.port === "number" ? a.port : 0; };
+
 export const SIGN_IN = { user: "member", password: "correct horse battery staple", totp: "JBSWY3DPEHPK3PXP" };
 
 const dir = fileURLToPath(new URL(".", import.meta.url));
@@ -123,7 +125,7 @@ export async function startFixture(port = 0, o: { sessionSeconds?: number; sessi
       verify.delete(t);
       return signIn(res, email);
     }
-    if (path === "/split") return html(res, "Split · Acme", `<h1>Split origins</h1><button id="save" onclick="fetch('http://api.localhost:${(server.address() as { port: number }).port}/api/save',{method:'POST',mode:'no-cors'}).catch(()=>{})">Save</button>`);
+    if (path === "/split") return html(res, "Split · Acme", `<h1>Split origins</h1><button id="save" onclick="fetch('http://api.localhost:${portOf(server)}/api/save',{method:'POST',mode:'no-cors'}).catch(()=>{})">Save</button>`);
     if (path === "/admin-only") return who(req) === "admin" ? html(res, "Admin · Acme", `<h1>Admin</h1>`) : html(res, "Forbidden · Acme", `<h1>Admins only</h1>`, 403);
     // Only a signed-in browser gets the sitemap, which lists a page no link reaches.
     if (path === "/sitemap.xml") return who(req) ? void res.writeHead(200, { "content-type": "application/xml" }).end(`<?xml version="1.0"?><urlset><url><loc>http://${req.headers.host}/app/unlinked</loc></url></urlset>`) : void res.writeHead(302, { location: "/login" }).end();
@@ -149,7 +151,7 @@ export async function startFixture(port = 0, o: { sessionSeconds?: number; sessi
     sock.on("end", () => sock.end()); sock.on("error", () => {});
   });
   await new Promise<void>((ok) => server.listen(port, "127.0.0.1", ok));
-  const p = (server.address() as { port: number }).port;
+  const p = portOf(server);
   return {
     url: `http://127.0.0.1:${p}`, port: p, writes: () => writes, apiWrites: () => apiWrites, socketWrites: () => socketWrites, leaks: () => leaks, posts: (path) => posted.get(path) ?? 0, signups: () => signups, set: (k, v) => { state[k] = v; },
     close: () => new Promise((ok) => { server.closeAllConnections(); server.close(() => ok()); }),

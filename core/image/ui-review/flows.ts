@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { readReport, readRun } from "./report.ts";
 import type { Page, PageKind } from "./types.ts";
+import { errText } from "./text.ts";
 
 const MAX_STEPS = 6;
 const BRIEF = readFileSync(new URL("./prompts/flows.md", import.meta.url), "utf8").trim();
@@ -40,7 +41,7 @@ export function flows(dir: string): string {
   const run = readRun(dir), report = readReport(dir);
   const pages: Page[] = run?.pages ?? [...new Set((report?.captures ?? []).map((c) => c.page))].map((p) => ({ path: p, source: "links" as const }));
   const checksFile = join(dir, "routes", "checks.json");
-  const checks: Check[] = existsSync(checksFile) ? (JSON.parse(readFileSync(checksFile, "utf8")) as Check[]) : [];
+  const checks: Check[] = existsSync(checksFile) ? (JSON.parse(readFileSync(checksFile, "utf8")) as Check[]) : []; // as: this run's own checks file
   const out: string[] = [BRIEF, "", `# Flows of ${report?.target ?? run?.base ?? dir}`, ""];
   for (const [i, p] of pages.entries()) {
     const measured = (report?.captures ?? []).filter((c) => c.page === p.path).flatMap((c) => c.measures.ctas.map((x) => x.label));
@@ -58,5 +59,5 @@ export async function flowsCommand(argv: string[]): Promise<number> {
     writeFileSync(v.out, md);
     console.log(`${v.out}: ${(md.match(/^### Flow /gm) ?? []).length} flows`);
     return 0;
-  } catch (e) { console.error(`ui-review flows: ${(e as Error).message}`); return 1; }
+  } catch (e) { console.error(`ui-review flows: ${errText(e)}`); return 1; }
 }

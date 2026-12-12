@@ -6,10 +6,10 @@ import type { Capture, Improvement, Page, Report, ShotDiff, State, Theme } from 
 // A shot counts as changed at this share (%) of differing pixels, or at least CHANGED_PX (on a 2560px shot 0.1% is a whole paragraph).
 export const CHANGED_PCT = 0.1, CHANGED_PX = 1000;
 
-export const readReport = (dir: string): Report | null => existsSync(join(dir, "report.json")) ? (JSON.parse(readFileSync(join(dir, "report.json"), "utf8")) as Report) : null;
+export const readReport = (dir: string): Report | null => existsSync(join(dir, "report.json")) ? (JSON.parse(readFileSync(join(dir, "report.json"), "utf8")) as Report) : null; // as: written by this engine's own capture, read back
 
 type RunInfo = { base: string; commit?: string; frozenAt: string; pages: Page[]; widths: number[]; themes: Theme[]; states: State[]; baseline?: string };
-export const readRun = (dir: string): RunInfo | null => existsSync(join(dir, "run.json")) ? (JSON.parse(readFileSync(join(dir, "run.json"), "utf8")) as RunInfo) : null;
+export const readRun = (dir: string): RunInfo | null => existsSync(join(dir, "run.json")) ? (JSON.parse(readFileSync(join(dir, "run.json"), "utf8")) as RunInfo) : null; // as: written by this engine's own capture, read back
 
 export function splitPreexisting(found: string[], baseFound?: string[]) {
   const left = new Map<string, number>();
@@ -78,7 +78,7 @@ export function findingsSections(r: Report) {
 
 export function saveReport(out: string, r: Report): void {
   writeFileSync(join(out, "report.json"), JSON.stringify(r, null, 2));
-  const o = readRun(out) ?? { widths: [], themes: [], states: [], pages: [] as Page[], baseline: undefined };
+  const o: Pick<RunInfo, "widths" | "themes" | "states" | "pages" | "baseline"> = readRun(out) ?? { widths: [], themes: [], states: [], pages: [], baseline: undefined };
   const cv = r.coverage, f = findingsSections(r);
   const lines = [`# UI review of ${r.target}`, "", `${r.frozenAt} (the pages' clock) · widths ${o.widths.join("/")} · themes ${o.themes.join("/")} · states ${o.states.join("/")}${o.baseline ? ` · baseline ${o.baseline}` : ""}${r.commit ? ` · commit ${r.commit}` : ""}${r.model ? ` · model ${r.model}, $${r.cost_usd.toFixed(2)}` : ""}`, "",
     `Coverage: ${cv.done} of ${cv.total} captures done${cv.failed ? `, ${cv.failed} failed` : ""}${cv.deferred ? `, ${cv.deferred} deferred (run again with --resume to take the next pages)` : ""}.`, ""];
@@ -95,7 +95,7 @@ export function saveReport(out: string, r: Report): void {
   if (r.session) lines.push("## Session", "", `Signed in (${r.session.rung})${r.session.relogins ? `, signed in again ${r.session.relogins} time${r.session.relogins > 1 ? "s" : ""} after the session ended` : ""}.`, "");
   lines.push(...f.blocked, ...f.notes);
   lines.push("## Pages", "");
-  const shows = new Map(o.pages.filter((p) => p.shows).map((p) => [p.path, p.shows as string]));
+  const shows = new Map(o.pages.flatMap((p): [string, string][] => (p.shows ? [[p.path, p.shows]] : [])));
   for (const p of [...new Set(r.captures.map((c) => c.page))]) {
     lines.push(`### ${p}${shows.has(p) ? ` — ${shows.get(p)}` : ""}`, "", "Screenshots (open each one):", ...r.captures.filter((c) => c.page === p).flatMap((c) => c.shots.map((s) => `- ${s}${c.settled || c.state === "loading" ? "" : " (not settled)"}`)), "");
   }

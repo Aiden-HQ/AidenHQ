@@ -19,7 +19,7 @@ export function openQueue(file: string, pages: Page[], o: { widths: number[]; th
   const capsFile = join(dirname(file), "captures.jsonl");
   let items: QueueItem[];
   if (o.resume && existsSync(file)) {
-    items = JSON.parse(readFileSync(file, "utf8")) as QueueItem[];
+    items = JSON.parse(readFileSync(file, "utf8")) as QueueItem[]; // as: the queue file this engine wrote
     if (!existsSync(capsFile)) writeFileSync(capsFile, "");
     if (!items.some((i) => i.status === "todo")) {
       const take = new Set([...new Set(items.filter((i) => i.status === "deferred").map((i) => i.page))].slice(0, o.max));
@@ -40,7 +40,7 @@ export function openQueue(file: string, pages: Page[], o: { widths: number[]; th
     counts: () => ({ done: items.filter((i) => i.status === "done").length, total: items.length, failed: items.filter((i) => i.status === "failed").length, deferred: items.filter((i) => i.status === "deferred").length }),
     captures: () => {
       const by = new Map<string, Capture>();
-      for (const l of readFileSync(capsFile, "utf8").split("\n")) if (l) { const c = JSON.parse(l) as Capture; by.set(keyOf(c), c); }
+      for (const l of readFileSync(capsFile, "utf8").split("\n")) if (l) { const c = JSON.parse(l) as Capture; /* as: a line this engine wrote */ by.set(keyOf(c), c); }
       const done = new Set(items.filter((i) => i.status === "done").map(keyOf));
       return [...by.values()].filter((c) => done.has(keyOf(c)));
     },

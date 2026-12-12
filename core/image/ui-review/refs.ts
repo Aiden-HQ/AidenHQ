@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { chromium, type Page as PwPage } from "playwright-core";
 import type { PageKind } from "./types.ts";
+import { errText } from "./text.ts";
 
 type RefTokens = { typeScale: number[]; rowHeight: number; radius: string; maxWidth: number };
 type RefEntry = { kind: PageKind; url: string; product?: string; tokens?: RefTokens };
@@ -86,7 +87,7 @@ export async function refs(list: RefEntry[], opts: RefsOptions = {}): Promise<{ 
       await page.waitForTimeout(800);
       const title = await page.title().catch(() => "");
       if (WALL.test(title)) return `bot wall ("${title}")`;
-      const tokens = (await page.evaluate(TOKENS)) as RefTokens;
+      const tokens: RefTokens = await page.evaluate(TOKENS);
       const id = `${e.kind}-${++n}`;
       const shots: string[] = [];
       for (const [w, h] of [[1512, 900], [390, 844]] as const) {
@@ -98,7 +99,7 @@ export async function refs(list: RefEntry[], opts: RefsOptions = {}): Promise<{ 
       }
       return { kind: e.kind, url, product: e.product, shots, tokens, source };
     } catch (err) {
-      return String((err as Error).message ?? err).split("\n")[0].slice(0, 160);
+      return errText(err).split("\n")[0].slice(0, 160);
     // ignore: closing what is already closed
     } finally { await page.close().catch(() => {}); }
   };
@@ -115,7 +116,7 @@ export async function refs(list: RefEntry[], opts: RefsOptions = {}): Promise<{ 
       if (!opts.fallbackBase) { notes.push(`${kind}: every reference failed and no fallback is available`); continue; }
       let base: string;
       try { base = typeof opts.fallbackBase === "function" ? await opts.fallbackBase() : opts.fallbackBase; }
-      catch (err) { notes.push(`${kind}: every reference failed and the fallback is unavailable: ${(err as Error).message}`); continue; }
+      catch (err) { notes.push(`${kind}: every reference failed and the fallback is unavailable: ${errText(err)}`); continue; }
       const r = await capture({ kind, url: "" }, "fallback", new URL(FALLBACK[kind] ?? FALLBACK.other, base).href);
       if (typeof r === "string") notes.push(`${kind}: fallback failed: ${r}`);
       else { results.push({ ...r, product: "app starter" }); notes.push(`${kind}: every reference failed; the app starter's page stands in`); }
@@ -129,7 +130,7 @@ async function serveStarter(from = process.env.AIDENHQ_STARTER ?? "/opt/aidenhq/
   if (!existsSync(join(from, "node_modules/vite/bin/vite.js"))) throw new Error(`no app starter in ${from}`);
   const dir = join(mkdtempSync(join(tmpdir(), "ui-review-starter-")), "app");
   cpSync(from, dir, { recursive: true, verbatimSymlinks: true });
-  const port = await new Promise<number>((ok, bad) => { const s = createServer(); s.listen(0, "127.0.0.1", () => { const p = (s.address() as { port: number }).port; s.close(() => ok(p)); }); s.on("error", bad); });
+  const port = await new Promise<number>((ok, bad) => { const s = createServer(); s.listen(0, "127.0.0.1", () => { const a = s.address(); s.close(() => ok(typeof a === "object" && a ? a.port : 0)); }); s.on("error", bad); });
   const child = spawn("node", [join(dir, "node_modules/vite/bin/vite.js"), "--host", "127.0.0.1", "--port", String(port), "--strictPort"], { cwd: dir, stdio: "ignore" });
   const url = `http://127.0.0.1:${port}`;
   const stop = () => { child.kill(); rmSync(dirname(dir), { recursive: true, force: true }); };
@@ -146,7 +147,7 @@ export async function refsCommand(args: string[]): Promise<number> {
   const o = args.indexOf("--out");
   const out = o >= 0 ? args[o + 1] : undefined;
   if (!file || !out) { process.stderr.write("usage: ui-review refs <refs.json> --out <dir> \n"); return 2; }
-  const list = JSON.parse(readFileSync(file, "utf8")) as RefEntry[];
+  const list = JSON.parse(readFileSync(file, "utf8")) as RefEntry[]; // as: the refs file the caller names
   let starter: { url: string; stop(): void } | undefined;
   try {
     const r = await refs(list, { out, fallbackBase: async () => (starter ??= await serveStarter()).url });

@@ -4,6 +4,7 @@ import { basename, join } from "node:path";
 import { parseArgs } from "node:util";
 import { boxOp } from "./box.ts";
 import { NAME, PUT_FILES, PUT_MAX } from "./evidence-limits.ts";
+import { errText } from "./text.ts";
 
 /** The most a request may carry (the box op's own limit, less room). */
 const REQUEST_MAX = 12 * 1024 * 1024 - 64 * 1024;
@@ -41,7 +42,7 @@ export async function putCommand(argv: string[]): Promise<number> {
     for (const files of batches(v.run, positionals)) { await boxOp("evidence-put", { run: v.run, files }, 300_000); n += files.length; }
     console.log(`${n} file${n === 1 ? "" : "s"} put on run ${v.run}`);
     return 0;
-  } catch (e) { console.error(`ui-review put: ${(e as Error).message}`); return 1; }
+  } catch (e) { console.error(`ui-review put: ${errText(e)}`); return 1; }
 }
 
 export async function getCommand(argv: string[]): Promise<number> {
@@ -53,14 +54,14 @@ export async function getCommand(argv: string[]): Promise<number> {
     try {
       const parts: Buffer[] = [];
       for (let offset = 0, size = Infinity; offset < size; offset += PART) {
-        const got = (await boxOp("evidence-get", { run: v.run, name, offset, length: PART }, 120_000)) as { data?: unknown; size?: unknown };
+        const got = await boxOp("evidence-get", { run: v.run, name, offset, length: PART }, 120_000);
         if (typeof got.data !== "string" || typeof got.size !== "number") throw new Error("no data in the answer");
         size = got.size;
         parts.push(Buffer.from(got.data, "base64"));
       }
       writeFileSync(join(v.out, name), Buffer.concat(parts));
       console.log(`${join(v.out, name)}`);
-    } catch (e) { failed++; console.error(`ui-review get ${name}: ${(e as Error).message.split("\n")[0]}`); }
+    } catch (e) { failed++; console.error(`ui-review get ${name}: ${errText(e).split("\n")[0]}`); }
   }
   return failed ? 1 : 0;
 }
@@ -78,5 +79,5 @@ export async function attachCommand(argv: string[]): Promise<number> {
     }
     console.log(`${n} file${n === 1 ? "" : "s"} attached to the task`);
     return 0;
-  } catch (e) { console.error(`ui-review attach: ${(e as Error).message}`); return 1; }
+  } catch (e) { console.error(`ui-review attach: ${errText(e)}`); return 1; }
 }

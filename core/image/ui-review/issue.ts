@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import type { Bug, Improvement, Report } from "./types.ts";
+import { errText } from "./text.ts";
 
 type Issue = { marker: string; title: string; body: string };
 type IssueOptions = { app: string; runUrl?: string; run: string };
@@ -84,7 +85,7 @@ function bugBody(b: Bug, o: IssueOptions): string {
 }
 
 export function issueBodies(dir: string, o: IssueOptions): { design: Issue; bugs: Issue[] } {
-  const r = JSON.parse(readFileSync(join(dir, "report.json"), "utf8")) as Report;
+  const r = JSON.parse(readFileSync(join(dir, "report.json"), "utf8")) as Report; // as: this run's own report
   const seen = new Set<string>(), bugs: Issue[] = [];
   for (const b of r.bugs ?? []) {
     if (!b.verified || (b.kind ?? "bug") !== "bug") continue;
@@ -102,5 +103,5 @@ export async function issueBodyCommand(argv: string[]): Promise<number> {
   try {
     console.log(JSON.stringify(issueBodies(positionals[0], { app: v.app, run: v.run, ...(v["run-url"] ? { runUrl: v["run-url"] } : {}) }), null, 2));
     return 0;
-  } catch (e) { console.error(`ui-review issue-body: ${(e as Error).message}`); return 1; }
+  } catch (e) { console.error(`ui-review issue-body: ${errText(e)}`); return 1; }
 }
