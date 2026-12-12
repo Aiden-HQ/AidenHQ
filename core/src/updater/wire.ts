@@ -11,7 +11,7 @@ import { CoreManifest, isDev, runningOf, settled } from "./decide.ts";
 import { devOnto, forward, skippedStop } from "./dev-build.ts";
 import { applyConfig, configStore } from "./config.ts";
 import { trustedOf } from "./trusted-web.ts";
-import { ancestorSshSession, applyExposure, chooseDefault, exposureStore, frontAnswers, joinWithVaultKey, sshTunnel, switchExposure, syncFirewall, tailscaleUp, type ExposureOps, type HostFacts } from "./exposure.ts";
+import { ancestorSshSession, applyExposure, chooseDefault, exposureStore, frontAnswers, joinWithVaultKey, sshTunnel, switchExposure, syncFirewall, tailscaleUp, withKeptPort, type ExposureOps, type HostFacts } from "./exposure.ts";
 import { publicIPv4Problem } from "./caddy.ts";
 import type { Secrets } from "./grafana-token.ts";
 import { composeServices, createHealth, publicPing } from "./health.ts";
@@ -160,8 +160,11 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     const ip = /src (\d+\.\d+\.\d+\.\d+)/.exec(r.out)?.[1] ?? null;
     return { tailnet, publicIPv4: ip && publicIPv4Problem(ip) === null ? ip : null };
   }
-  /** The Exposure for a mode on this host. */
+  /** The Exposure for a mode on this host, with the board port a cut-over install kept there. */
   async function resolve(mode: string): Promise<Exposure> {
+    return withKeptPort(await resolveFresh(mode), dir);
+  }
+  async function resolveFresh(mode: string): Promise<Exposure> {
     const f = await facts();
     switch (mode) {
       case "local":

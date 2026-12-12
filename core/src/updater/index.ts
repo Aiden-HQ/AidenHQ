@@ -8,7 +8,7 @@ export { HEADER, INTERNAL_NETWORK, Paths, masterKeyFile, originOf, provisionPlan
 export { renderFrontCaddy } from "./caddy.ts";
 export { CI_NET_ENV, CommandFailed, dockerHost, exec, reason, restorableRoles, ROLES_SQL, type DockerHostOpts, type Exec, type Result } from "./host.ts";
 export { buildCacheCeilingGb, mergeDaemon } from "./daemon.ts";
-export { ancestorSshSession, applyExposure, chooseDefault, exposureStore, joinWithVaultKey, recoverExposure, sshTunnel, switchExposure, syncFirewall, type ExposureOps } from "./exposure.ts";
+export { ancestorSshSession, applyExposure, chooseDefault, exposureStore, joinWithVaultKey, recoverExposure, sshTunnel, switchExposure, syncFirewall, withKeptPort, type ExposureOps } from "./exposure.ts";
 export { checked, publicIPv4Problem, renderCaddy } from "./caddy.ts";
 export { verifyRoute, type Probe, type Reply } from "./route.ts";
 export { Config, createApi, RestartUnknown, serveSocket, type Available, type ApiDeps, type ConfigResult } from "./api.ts";

@@ -28,7 +28,9 @@ export type Exposure =
   /** The LAN variant publishes the board on this host's own LAN address as well as loopback (sign-ins there finish by paste-back). */
   | { mode: "local"; lan: true; ip: string }
   | { mode: "public"; ip: string }
-  | { mode: "tailscale"; name: string; ip: string };
+  /** `port`: the board's https port when it is not 443 (an install cut over from legacy whose board was `https://<name>:8443`). It stays
+   * the origin, so the callbacks registered with identity providers and vendors keep working; 443 sends the browser there. */
+  | { mode: "tailscale"; name: string; ip: string; port?: number | undefined };
 
 /** The hosted platform: its gateway serves every name under `domain` (`board.`, `door.`, `<app>.`, a trusted service's label), so
  *  nothing is published here. Only the names a render derives follow it; a host's updater never takes this mode. */
@@ -74,11 +76,14 @@ export function originOf(e: Exposure | Gateway): string {
     case "public":
       return `https://${e.ip}`;
     case "tailscale":
-      return `https://${e.name}`;
+      return e.port && e.port !== 443 ? `https://${e.name}:${e.port}` : `https://${e.name}`;
     case "gateway":
       return `https://board.${e.domain}`;
   }
 }
+
+/** The board's own https port besides 443 (a cut-over install's kept origin), or null. */
+export const boardPort = (e: Exposure | Gateway): number | null => (e.mode === "tailscale" && e.port && e.port !== 443 ? e.port : null);
 
 /** On a LAN or a tailnet each app's door is a name of its own that resolves to the host's address there (the gate tells apps apart by
  * name), served over plain http on the apps' port: no certificate can be had for a private address. */
@@ -268,7 +273,8 @@ function caddy(m: CoreManifest, e: Exposure | Gateway, paths: Paths, door: boole
   if (e.mode === "local" && e.lan) ports.splice(1, 0, `${e.ip}:${BOARD_PORT}:${BOARD_PORT}`, `${e.ip}:${APPS_PORT}:${APPS_OUTSIDE_PORT}`);
   if (e.mode === "tailscale") ports.push(`${e.ip}:${APPS_PORT}:${APPS_OUTSIDE_PORT}`);
   if (e.mode === "public") ports.push("443:443", ...(door ? [`${DOOR_PORT}:${DOOR_PORT}`] : []), ...web.map((t) => `${t.port}:${t.port}`));
-  if (e.mode === "tailscale") ports.push(`${e.ip}:443:443`, ...(door ? [`${e.ip}:${DOOR_PORT}:${DOOR_PORT}`] : []), ...web.map((t) => `${e.ip}:${t.port}:${t.port}`));
+  const board = boardPort(e);
+  if (e.mode === "tailscale") ports.push(`${e.ip}:443:443`, ...(board ? [`${e.ip}:${board}:${board}`] : []), ...(door ? [`${e.ip}:${DOOR_PORT}:${DOOR_PORT}`] : []), ...web.map((t) => `${e.ip}:${t.port}:${t.port}`));
   const volumes = [`${paths.opt}/Caddyfile:/etc/caddy/Caddyfile:ro`, `${paths.data}/caddy:/data`];
   if (e.mode === "tailscale") volumes.push("/var/run/tailscale/tailscaled.sock:/var/run/tailscale/tailscaled.sock");
   // The Caddyfile's digest is a label: Caddy reads its file once, so a changed file must change the service for compose to recreate it.
@@ -277,6 +283,7 @@ function caddy(m: CoreManifest, e: Exposure | Gateway, paths: Paths, door: boole
 
 /** The compose file for one release and one exposure. `web` names the trusted web services Caddy fronts (trusted-web.ts); default: those in `foreignEnabled`. `foreignEnabled` and `foreignEnv` are what the kernel's `PUT /config` lists (for a module's own services, `foreignEnv` holds its settings' values by key). */
 export function planCompose(m: CoreManifest, e: Exposure | Gateway, o: { launcher: boolean; /** A module door exists: 8447 is published only then. */ moduleDoor?: boolean; /** The sha256 of the board Caddy's file, and of the front door's: each a label on its service. */ caddyfile?: string; frontCaddyfile?: string; foreignEnabled?: string[]; foreignEnv?: Record<string, Record<string, string>>; workspace?: string; front?: Front; /** The local and third-party modules' own containers the kernel sent, and whether this host has runsc (their runtime). */ moduleServices?: ModuleServiceSpec[]; /** The trusted web services Caddy fronts. */ web?: TrustedWeb[]; runsc?: boolean; /** The host's RAM and the size of the filesystem holding the install's data: Postgres's settings follow them. */ memoryBytes?: number; dataBytes?: number }, paths: Paths = Paths): ComposeDoc {
+  if (o.front && e.mode === "tailscale" && o.front.address === e.ip && o.front.port === boardPort(e)) throw new Error(`app_front ${o.front.address}:${o.front.port} is the board's own address: choose another port`);
   // Only a release that defines the module's network can be reached over it.
   const web = (o.web ?? trustedOf(o.foreignEnabled)).filter((t) => isModuleServices(m.foreign[t.module]));
   const services: Record<string, Service> = {

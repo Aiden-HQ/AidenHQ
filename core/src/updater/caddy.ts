@@ -1,7 +1,7 @@
 // The Caddyfile for each exposure mode (plan p7 Task 4), and the checks nothing a name or an address carries
 // passes without. A leaf both the host's render and the exposure switch use.
 import { isIPv4 } from "node:net";
-import { DOOR_PORT, appOriginOf, originOf, type Exposure, type Front } from "./compose.ts";
+import { DOOR_PORT, appOriginOf, boardPort, originOf, type Exposure, type Front } from "./compose.ts";
 import type { TrustedWeb } from "./trusted-web.ts";
 
 const dashes = (ip: string) => ip.replaceAll(".", "-");
@@ -52,6 +52,8 @@ export function checked(e: Exposure): Exposure {
   if (e.mode === "tailscale") {
     if (!HOST.test(e.name)) throw bad("tailnet name", e.name);
     if (!isIPv4(e.ip)) throw bad("tailnet address", e.ip);
+    // The board's kept port may not take the board's or the gate's loopback sites, the module door or a trusted web service's port.
+    if (e.port !== undefined && e.port !== 443 && (!Number.isInteger(e.port) || e.port < 1024 || e.port > 65535 || [3121, 3130, DOOR_PORT, 8444].includes(e.port))) throw bad("board port", String(e.port));
   }
   if (e.mode === "local" && e.lan && !isIPv4(e.ip)) throw bad("LAN address", e.ip);
   return e;
@@ -285,7 +287,12 @@ https://${e.name}:${DOOR_PORT} {
 	import gate_outside
 	import response
 }
-` : ""}${web.map((t) => site(t, `https://${e.name}:${t.port}`)).join("")}`;
+` : ""}${web.map((t) => site(t, `https://${e.name}:${t.port}`)).join("")}${boardPort(e) ? `# The board kept its port: its plain name sends the browser there.
+https://${e.name} {
+	redir ${originOf(e)}{uri} 308
+	import response
+}
+` : ""}`;
   }
 }
 

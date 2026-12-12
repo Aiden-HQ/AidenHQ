@@ -56,8 +56,19 @@ const Stored = z.union([
   z.object({ mode: z.literal("local"), lan: z.literal(false) }),
   z.object({ mode: z.literal("local"), lan: z.literal(true), ip: z.string() }),
   z.object({ mode: z.literal("public"), ip: z.string() }),
-  z.object({ mode: z.literal("tailscale"), name: z.string(), ip: z.string() }),
+  z.object({ mode: z.literal("tailscale"), name: z.string(), ip: z.string(), port: z.number().int().optional() }),
 ]);
+
+// The board port an install cut over from legacy kept (`kept.json`, written by the retired cutover): its other kept addresses are retired.
+const KeptPort = z.object({ mode: z.string(), host: z.string(), port: z.number().int().optional() });
+
+/** `e` with the board port this host kept, when `e` is the tailnet name it was kept on. */
+export function withKeptPort(e: Exposure, dir: string): Exposure {
+  const file = join(dir, "kept.json");
+  if (e.mode !== "tailscale" || !existsSync(file)) return e;
+  const k = KeptPort.parse(JSON.parse(readFileSync(file, "utf8")));
+  return k.mode === "tailscale" && k.host === e.name && k.port && k.port !== 443 ? { ...e, port: k.port } : e;
+}
 
 const Switching = z.object({ previous: Stored, next: Stored });
 

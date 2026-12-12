@@ -9,7 +9,7 @@ import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import type { Config, ConfigResult } from "./api.ts";
 import { parseFront, publicIPv4Problem } from "./caddy.ts";
-import type { Exposure, Front } from "./compose.ts";
+import { boardPort, type Exposure, type Front } from "./compose.ts";
 import { switchExposure, type exposureStore, type ExposureOps } from "./exposure.ts";
 import { writeWhole } from "./host.ts";
 import { ModuleServiceSpec, errText } from "../kinds/index.ts";
@@ -119,6 +119,7 @@ export function applyConfig(d: ApplyDeps): (c: Config) => Promise<ConfigResult> 
       } catch (e) {
         return failed(errText(e));
       }
+      if (front && next.mode === "tailscale" && front.address === next.ip && front.port === boardPort(next)) return failed(`app_front ${front.address}:${front.port} is the board's own address (${next.name}:${front.port}): choose another port`);
       const kept = cur.foreign_enabled.filter((n) => hold.has(n) && !c.foreign_enabled.includes(n));
       const enabled = [...c.foreign_enabled, ...kept].sort();
       const env: Record<string, Record<string, string>> = { ...(c.foreign_env ?? cur.foreign_env) };
