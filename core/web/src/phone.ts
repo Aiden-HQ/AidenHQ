@@ -9,7 +9,7 @@ const HERE = "aidenhq.push-device";
 export type Platform = "ios" | "android" | "desktop";
 export const platformOf = (): Platform => (/iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1) ? "ios" : /Android/.test(navigator.userAgent) ? "android" : "desktop");
 /** Opened from the Home Screen (the installed app), not in a browser tab. */
-export const standalone = () => matchMedia("(display-mode: standalone)").matches || (navigator as { standalone?: boolean }).standalone === true;
+export const standalone = () => matchMedia("(display-mode: standalone)").matches || "standalone" in navigator && navigator.standalone === true;
 export const pushSupported = () => "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
 
 /** The device id the board last enrolled in this browser (best effort: storage may be unavailable). */
@@ -108,7 +108,7 @@ export async function preparePush(): Promise<Prepared> {
 export async function subscribeHere(p: Prepared): Promise<string> {
   const permission = await Notification.requestPermission();
   if (permission !== "granted") throw new Error("Notifications are blocked: allow them for this site in the browser's settings.");
-  const sub = await p.registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: p.key as BufferSource });
+  const sub = await p.registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: new Uint8Array(p.key) });
   return enroll(sub, deviceLabel());
 }
 

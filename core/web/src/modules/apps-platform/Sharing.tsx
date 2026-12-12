@@ -5,6 +5,7 @@ import { APP_QUERIES } from "./hooks";
 import { Banner, Button, Card, Facts, Field, Input, Select, Tag, Tags } from "../../ui";
 import type { AppAccess } from "./data";
 import { toast } from "../../toast";
+import { errText } from "../../util.js";
 
 // The roles an app understands are its own (it keys its rules on `user.role`): these are the ones every app can use, and a role the
 // app's people already hold still shows as itself.
@@ -40,7 +41,7 @@ export function Sharing({ app, access }: { app: string; access?: AppAccess }) {
       toast(said);
       return true;
     } catch (e) {
-      setError((e as Error).message);
+      setError(errText(e));
       return false;
     } finally {
       setBusy(false);

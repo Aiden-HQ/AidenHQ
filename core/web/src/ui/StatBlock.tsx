@@ -1,10 +1,11 @@
+import { cssVars } from "../util";
 // A number with its label and a line of context, and optionally a bar chart (one bar a day) in the surrounding hue (hue.ts).
 export interface Bar { label: string; value: number; title: string }
 
 export function BarChart({ bars, label }: { bars: Bar[]; label: string }) {
   const max = Math.max(0, ...bars.map((b) => b.value));
   return (
-    <div className="ui-bars" style={{ ["--n" as string]: bars.length }} role="img" aria-label={`${label}: ${bars.map((b) => b.title).join("; ")}`}>
+    <div className="ui-bars" style={cssVars({ "--n": bars.length })} role="img" aria-label={`${label}: ${bars.map((b) => b.title).join("; ")}`}>
       {bars.map((b, i) => (
         <div key={i} className="ui-bar" title={b.title}>
           <div className="ui-bar-track">

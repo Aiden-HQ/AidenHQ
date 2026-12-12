@@ -4,8 +4,8 @@
 // and a tap opens the row, where every action is. The whole row is the click target (`onOpen`, or `open`: an address to go to); `active` marks the row
 // the keyboard is on; `receipt` replaces the text once the row is answered. Shows the first `limit` (3); `more` links to all.
 // Tasks' rows are the same row in columns (`cols`): `lead` (the id) and `face` (glyphs) before the text, `meta` (several cells) after it.
-import type { CSSProperties } from "react";
 import { Button, safeHref } from "./Button";
+import { cssVars, closestTo } from "../util.js";
 
 export type DigestItem = {
   id: string;
@@ -39,8 +39,8 @@ export function DigestRow({ d }: { d: DigestItem }) {
     <div
       className={`ui-digest-row${d.cols ? " cols" : ""}${open ? " openable" : ""}${d.active ? " on" : ""}`}
       data-row={d.id}
-      style={d.i === undefined ? undefined : ({ "--i": d.i } as CSSProperties)}
-      onClick={open && !d.receipt ? (e) => !(e.target as Element).closest(skip) && open() : undefined}
+      style={d.i === undefined ? undefined : (cssVars({ "--i": d.i }))}
+      onClick={open && !d.receipt ? (e) => !closestTo(e.target, skip) && open() : undefined}
     >
       {d.lead}
       {d.face}

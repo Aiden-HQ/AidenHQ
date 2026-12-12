@@ -7,6 +7,7 @@ import { accountApi } from "./kernel-account";
 import { Screen } from "./SignIn";
 import { Button, Input } from "./ui";
 import "./sign-in.css";
+import { errText } from "./util";
 
 /** Shows a new code and takes it back; `onDone` once it is the one that opens backups. */
 export function RecoveryCodeForm({ onDone, onCancel }: { onDone(): void; onCancel?(): void }) {
@@ -25,7 +26,7 @@ export function RecoveryCodeForm({ onDone, onCancel }: { onDone(): void; onCance
     setError("");
     accountApi
       .recoveryCode()
-      .then((r) => setCode(r.code), (e: unknown) => setError(e instanceof Error ? e.message : String(e)))
+      .then((r) => setCode(r.code), (e: unknown) => setError(errText(e)))
       .finally(() => setAsking(false));
   };
   const asked = useRef(false);
@@ -43,7 +44,7 @@ export function RecoveryCodeForm({ onDone, onCancel }: { onDone(): void; onCance
       await accountApi.confirmRecoveryCode(typed);
       onDone();
     } catch (err) {
-      setError(err instanceof HttpStatusError && err.code === "wrong_code" ? "That doesn't match the code above. Check it and type it again, or show a new code (one opened in another tab replaces this one)." : err instanceof Error ? err.message : String(err));
+      setError(err instanceof HttpStatusError && err.code === "wrong_code" ? "That doesn't match the code above. Check it and type it again, or show a new code (one opened in another tab replaces this one)." : errText(err));
     } finally {
       setBusy(false);
     }

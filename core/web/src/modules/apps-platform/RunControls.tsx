@@ -3,6 +3,7 @@ import { appsApi } from "./apps-api";
 import { uuid } from "../../kernel-chat";
 import { Banner, Button } from "../../ui";
 import { toast } from "../../toast";
+import { errText } from "../../util.js";
 
 type Run = "app_deploy" | "app_restart" | "app_rollback";
 const WORDS: Record<Run, { name: string; doing: string; done: string }> = {
@@ -26,7 +27,7 @@ export function RunControls({ name, onDone }: { name: string; onDone: () => Prom
       if (failure) setError(failure);
       else toast(building ? `Building ${name}: it deploys by itself once built` : `${WORDS[tool].done} ${name}`);
     } catch (e) {
-      setError((e as Error).message);
+      setError(errText(e));
     } finally {
       setBusy(undefined);
       void onDone();

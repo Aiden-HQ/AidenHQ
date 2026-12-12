@@ -7,14 +7,13 @@ import { HttpStatusError, SignInRequired, type C, type Of } from "./kernel";
 import { accountApi, type McpClient, type Person, type SessionRow } from "./kernel-account";
 import { Page, Group } from "./settings-ui";
 import { SkeletonLines } from "./Skeleton";
-import { agoLabel } from "./util";
+import { agoLabel, errText } from "./util";
 import { Banner, Button, Dialog, Input, StatusDot, Tag } from "./ui";
 import { RecoveryCodeForm } from "./RecoveryCode";
 
 type Session = Of<typeof C.SessionView>;
 
 const whose = (s: SessionRow) => (s.agent ? `Agent ${s.agent}` : "Browser");
-const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 export function AccountsView({ session }: { session: Session }) {
   const [sessions, setSessions] = useState<SessionRow[] | null>(null);
@@ -35,7 +34,7 @@ export function AccountsView({ session }: { session: Session }) {
   // A one-time link just made for a member who lost their password.
   const [linked, setLinked] = useState<{ who: Person; link: string; expires: string } | null>(null);
   const makeLink = (p: Person) => void accountApi.resetLink(p.id).then((r) => (setLinked({ who: p, link: r.link, expires: r.expires }), setCopied(false)), fail);
-  const fail = useCallback((e: unknown) => setError(e instanceof Error ? e.message : String(e)), []);
+  const fail = useCallback((e: unknown) => setError(errText(e)), []);
 
   const load = useCallback(async () => {
     try {
@@ -66,7 +65,7 @@ export function AccountsView({ session }: { session: Session }) {
       setPassword("");
     } catch (e) {
       // A wrong password is the form's answer, not a lost session.
-      setError(e instanceof SignInRequired ? "The password is wrong." : e instanceof Error ? e.message : String(e));
+      setError(e instanceof SignInRequired ? "The password is wrong." : errText(e));
     } finally {
       setBusy(false);
     }
@@ -81,7 +80,7 @@ export function AccountsView({ session }: { session: Session }) {
       setNotice("Password changed. Pair your devices and sign your MCP clients in again.");
       void load();
     } catch (e) {
-      setError(e instanceof HttpStatusError && e.code === "wrong_password" ? "Your current password is wrong." : message(e));
+      setError(e instanceof HttpStatusError && e.code === "wrong_password" ? "Your current password is wrong." : errText(e));
     } finally {
       setBusy(false);
     }
@@ -96,7 +95,7 @@ export function AccountsView({ session }: { session: Session }) {
       setAdding(null);
       await load();
     } catch (e) {
-      setError(message(e));
+      setError(errText(e));
     } finally {
       setBusy(false);
     }
@@ -109,7 +108,7 @@ export function AccountsView({ session }: { session: Session }) {
       setInviting({ ...inviting, made: await accountApi.invite(inviting.email.trim()) });
       setCopied(false);
     } catch (e) {
-      setError(message(e));
+      setError(errText(e));
     } finally {
       setBusy(false);
     }

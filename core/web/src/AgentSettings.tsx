@@ -43,7 +43,7 @@ function Model({ page, live }: { page: AgentPage; live: ReturnType<typeof useLiv
   const provider = core ? String(core.rows.find((x) => x.key === "setting:model_provider")?.value ?? "openrouter") : null;
   const row = field(page, "models");
   const [catalog, refreshCatalog] = useModelCatalog(provider);
-  const picks = (row?.value ?? {}) as Models;
+  const picks = (row?.value ?? {}) as Models; // as: the models setting, checked by its schema
   const mine = provider ? picks[provider] : undefined;
   const [model, setModel] = useState(mine?.model ?? "");
   const [effort, setEffort] = useState(mine?.effort ?? "high");

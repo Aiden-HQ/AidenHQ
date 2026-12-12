@@ -91,15 +91,15 @@ class FakeEventSource {
   static last: FakeEventSource | undefined;
   readyState = 0;
   onerror: (() => void) | null = null;
-  private on = new Map<string, ((e: { data: string }) => void)[]>();
+  private on = new Map<string, ((e: MessageEvent) => void)[]>();
   constructor(readonly url: string) {
     FakeEventSource.last = this;
   }
-  addEventListener(name: string, h: (e: { data: string }) => void) {
+  addEventListener(name: string, h: (e: MessageEvent) => void) {
     this.on.set(name, [...(this.on.get(name) ?? []), h]);
   }
   emit(name: string, data: string) {
-    for (const h of this.on.get(name) ?? []) h({ data });
+    for (const h of this.on.get(name) ?? []) h(new MessageEvent(name, { data }));
   }
   close() {}
 }

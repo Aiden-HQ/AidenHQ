@@ -3,7 +3,7 @@
 // the lazy chunks and the page chain of App.tsx all come from it. A row with no `view` is an overlay or a sign-in screen:
 // it has an address and no page of its own.
 import { Suspense, lazy, type ComponentType, type ReactNode } from "react";
-import { prefetch, type Query } from "./cache";
+import { prefetch, type AnyQuery } from "./cache";
 import { HomeView } from "./Home";
 import { SettingsView } from "./Settings";
 import { ConnectionsView } from "./Connections";
@@ -136,7 +136,7 @@ type Row = {
   /** The page's main chunk, fetched when its tab is hovered. */
   chunk?: () => Promise<unknown>;
   /** What the page reads first, warmed with its chunk. */
-  warm?: Query<any>[];
+  warm?: readonly AnyQuery[];
   render?: (c: PageCtx) => ReactNode;
 };
 
@@ -167,7 +167,9 @@ const Design = chunk(() => import("./Design"), (m) => m.DesignView);
 export const RunPage = chunk(() => import("./Run"), (m) => m.RunPage).View;
 
 const KEY = "[a-z0-9-]+";
-const AGENT_TABS = "overview|activity|handbook|settings";
+const AGENT_TAB_LIST: readonly AgentTab[] = ["overview", "activity", "handbook", "settings"];
+const MODULE_TAB_LIST: readonly ModuleTab[] = ["overview", "contents", "settings", "changes"];
+const AGENT_TABS = AGENT_TAB_LIST.join("|");
 const isTasksView = (v: string | null): v is TasksView => v === "mine" || v === "delegated" || v === "planning" || v === "all";
 /** A row's `match` for one address: the route `to` builds from its regex captures. */
 const at = (rx: RegExp, to: (m: RegExpExecArray, q: URLSearchParams) => Route): Row["match"] => (path, q) => {
@@ -175,7 +177,7 @@ const at = (rx: RegExp, to: (m: RegExpExecArray, q: URLSearchParams) => Route): 
   return m ? to(m, q) : null;
 };
 const exactly = (address: string, route: Route): Row["match"] => (path) => (path === address ? route : null);
-const sub = (m: RegExpExecArray, i: number) => m[i] as string;
+const sub = (m: RegExpExecArray, i: number) => m[i] ?? "";
 
 const PAGES = [
   {
@@ -237,7 +239,7 @@ const PAGES = [
     match: (path) => {
       if (path === "agents/all") return { kind: "agents" };
       const m = new RegExp(`^agents/all/(${KEY})(?:/(${AGENT_TABS}))?$`).exec(path);
-      return m ? { kind: "agent", key: sub(m, 1), tab: (m[2] as AgentTab | undefined) ?? "overview" } : null;
+      return m ? { kind: "agent", key: sub(m, 1), tab: AGENT_TAB_LIST.find((t) => t === m[2]) ?? "overview" } : null;
     },
     title: "All agents",
     nav: { name: "All agents", icon: "agents", href: "#/agents/all" },
@@ -249,14 +251,14 @@ const PAGES = [
     view: "hire",
     match: (path, q) => {
       if (path !== "agents/hire") return null;
-      const v = (k: string, rx: RegExp) => (rx.test(q.get(k) ?? "") ? { [k]: q.get(k)! } : {});
-      const found = { ...v("setup", /^[a-z0-9][a-z0-9-]{0,60}(@[a-z0-9][a-z0-9-]{0,60})?:[a-z0-9-]{1,63}$/), ...v("install", /^[a-z0-9][a-z0-9-]{0,60}(@[a-z0-9][a-z0-9-]{0,60})?$/) } as { setup?: string; install?: string };
+      const param = (k: string, rx: RegExp) => { const v = q.get(k); return v !== null && rx.test(v) ? v : undefined; };
+      const found = { setup: param("setup", /^[a-z0-9][a-z0-9-]{0,60}(@[a-z0-9][a-z0-9-]{0,60})?:[a-z0-9-]{1,63}$/), install: param("install", /^[a-z0-9][a-z0-9-]{0,60}(@[a-z0-9][a-z0-9-]{0,60})?$/) };
       // #/agents/hire?install=<module> opens that module's install: the Library's install dialog for it.
       if (found.install && !found.setup) {
         history.replaceState(null, "", `#/agents/library?entry=${encodeURIComponent(found.install)}`);
         return { kind: "library", entry: found.install };
       }
-      return { kind: "hire", ...found };
+      return { kind: "hire", ...(found.setup ? { setup: found.setup } : {}), ...(found.install ? { install: found.install } : {}) };
     },
     title: "Hire",
     nav: { name: "Hire", icon: "hire", href: "#/agents/hire" },
@@ -268,8 +270,8 @@ const PAGES = [
     kinds: ["modules", "module"],
     match: (path) => {
       if (path === "agents/modules") return { kind: "modules" };
-      const m = /^agents\/modules\/([a-z0-9-]+(?:@[a-z0-9-]+)?)(?:\/(overview|contents|settings|changes))?$/.exec(path);
-      return m ? { kind: "module", name: sub(m, 1), tab: (m[2] as ModuleTab | undefined) ?? "overview" } : null;
+      const m = new RegExp(`^agents/modules/([a-z0-9-]+(?:@[a-z0-9-]+)?)(?:/(${MODULE_TAB_LIST.join("|")}))?$`).exec(path);
+      return m ? { kind: "module", name: sub(m, 1), tab: MODULE_TAB_LIST.find((t) => t === m[2]) ?? "overview" } : null;
     },
     title: "Modules",
     nav: { name: "Modules", icon: "modules", href: "#/agents/modules" },
@@ -336,7 +338,11 @@ const PAGES = [
   },
   {
     view: "settings",
-    match: (path) => (path === "settings" || path.startsWith("settings/") ? { kind: "settings", cat: isCategory(path.slice("settings/".length)) ? (path.slice("settings/".length) as Category) : null } : null),
+    match: (path) => {
+      if (path !== "settings" && !path.startsWith("settings/")) return null;
+      const cat = path.slice("settings/".length);
+      return { kind: "settings", cat: isCategory(cat) ? cat : null };
+    },
     title: "Settings",
     nav: { name: "Settings", icon: "settings", href: "#/settings" },
     render: (c) => <SettingsView cat={c.page.kind === "settings" ? c.page.cat : null} />,
@@ -370,7 +376,7 @@ const PAGES = [
 ] as const satisfies readonly Row[];
 
 const ROWS: readonly Row[] = PAGES;
-const PAGE_ROWS = ROWS.filter((r) => r.view);
+const PAGE_ROWS = ROWS.filter((r): r is Row & { view: View } => !!r.view);
 type Page = Extract<(typeof PAGES)[number], { view: string }>;
 /** A page of the board. "page" is a module's page (under Agents). */
 export type View = Page["view"];
@@ -401,12 +407,12 @@ export function parseRoute(): Route {
 }
 
 /** The page under a route; null for an overlay (a task, a run, help, a setup flow), which keeps the page under it. */
-export const viewOf = (r: Route): View | null => (PAGE_ROWS.find((p) => (p.kinds ?? [p.view]).includes(r.kind))?.view as View | undefined) ?? null;
+export const viewOf = (r: Route): View | null => PAGE_ROWS.find((p) => (p.kinds ?? [p.view]).includes(r.kind))?.view ?? null;
 const rowOf = (view: string) => PAGE_ROWS.find((p) => p.view === view);
 /** The phone's top bar title for a page. */
 export const titleOf = (view: View) => rowOf(view)?.title ?? "";
 /** The nav entry of each page that has one, in nav order. */
-export const NAV = PAGE_ROWS.filter((p) => p.nav).map((p) => ({ view: p.view as NavView, ...p.nav! }));
+export const NAV = PAGE_ROWS.filter((p): p is Row & { view: NavView; nav: NonNullable<Row["nav"]> } => !!p.nav).map((p) => ({ view: p.view, ...p.nav }));
 export const navOf = (view: NavView) => NAV.find((n) => n.view === view)!;
 /** What a page draws, for the frame to place. */
 export const renderPage = (view: View, c: PageCtx) => rowOf(view)?.render?.(c);

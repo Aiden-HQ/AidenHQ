@@ -60,6 +60,15 @@ test("the whole tree is judged by the root lint: core and the scripts alike", ()
     fails(lint(zone), /Unexpected `any`/);
     reset();
   }
+  // The board's own config (the root one ignores core/web): its casts, `any`, suppressions and TODOs fail too.
+  for (const f of ["core/web/.oxlintrc.json", "core/web/oxlint-plugin.mjs", "core/web/legacy-classes.json"]) cpSync(join(real, f), join(dir, f));
+  const webLint = (src: string) => { put("core/web/src/t.ts", src); return run("node_modules/.bin/oxlint", ["-c", "core/web/.oxlintrc.json", "core/web/src/t.ts"]); };
+  fails(webLint("export const a = 1 as number\n"), /\[R:code\.as-at-boundaries\]/);
+  fails(webLint("export const a: any = 1\n"), /Unexpected `any`/);
+  fails(webLint("// oxlint-disable-next-line no-debugger\nexport const a = 1\n"), /no-lint-suppress/);
+  fails(webLint("// TODO: later\nexport const a = 1\n"), /no-todo-comments/);
+  fails(webLint("// @ts-ignore\nexport const a: number = 'x'\n"), /ban-ts-comment/);
+  reset();
   put("core/src/b/index.ts", "export const b = 1\n"); put("core/src/b/internal.ts", "export const x = 1\n");
   put("core/src/a/index.ts", "import { x } from '../b/internal.ts'\nexport const a = x\n"); git("add", "-A");
   put("core/src/a/index.ts", "export const a = 1\n"); // the fix is not staged: the staged tree is what is judged

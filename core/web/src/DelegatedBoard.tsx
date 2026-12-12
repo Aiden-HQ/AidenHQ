@@ -8,7 +8,7 @@ import { assignable, filerOf, personOf, progressOf, shortName, sourceOf, waiting
 import { Button, Monogram, Segmented, Tag } from "./ui";
 import { hueClass } from "./ui/hue";
 import { Icon } from "./ui/icons";
-import { ago } from "./util";
+import { ago, closestTo, nodeOf } from "./util";
 
 type LayoutMode = "list" | "board";
 
@@ -130,9 +130,8 @@ export type Column<C> = { id: string; name: string; cards: C[]; hint?: string; /
 
 /** Where a dragged card would land among a column's cards: before the first card whose middle is below the pointer, or last (null); `keep` while the pointer is on the marker itself. */
 const placeIn = (e: React.DragEvent<HTMLElement>, keep: string | null | undefined): string | null | undefined => {
-  const target = e.target as HTMLElement;
-  if (target.closest(".aw-gap")) return keep;
-  const lane = target.closest(".aw-lane");
+  if (closestTo(e.target, ".aw-gap")) return keep;
+  const lane = closestTo(e.target, ".aw-lane");
   const rows = lane ? [...lane.querySelectorAll<HTMLElement>("[data-row]")] : [];
   const below = rows.find((r) => {
     const b = r.getBoundingClientRect();
@@ -185,7 +184,7 @@ export function BoardColumns<C extends Card>({ columns, phone, onPhone, narrowed
               className={`aw-lane l-${id}${id === on ? " on" : ""}${over === id ? " over" : ""}`}
               aria-label={name}
               onDragOver={drops && ((e) => (e.preventDefault(), setOver(id), setGap((g) => (ranks?.(id) ? placeIn(e, g) : undefined))))}
-              onDragLeave={drops && ((e) => !e.currentTarget.contains(e.relatedTarget as Node) && (setOver(null), setGap(undefined)))}
+              onDragLeave={drops && ((e) => !e.currentTarget.contains(nodeOf(e.relatedTarget)) && (setOver(null), setGap(undefined)))}
               onDrop={drops && ((e) => (e.preventDefault(), setOver(null), setGap(undefined), drops(e.dataTransfer.getData("text/plain"), id, e.currentTarget.querySelector<HTMLElement>(".aw-lane-h")!, ranks?.(id) ? placeIn(e, gap) : undefined)))}
             >
               <header className="aw-lane-h">

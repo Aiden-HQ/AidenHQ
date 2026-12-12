@@ -1,6 +1,7 @@
 // What Tasks (Mine, Delegated, All) and Home's "Your day" read from the board: the owner's own tasks by section, the
 // delegated lanes, and the words a row shows. One place counts them, so Home's tiles and the Tasks page never disagree.
 import { BUCKETS, type Assignee, type Board, type Bucket, type Card, type Lane, type WorkCard } from "./kernel-tasks";
+import type { StatusTone } from "./ui";
 import { SOURCE_NAMES, addDays, ago } from "./util";
 
 type Buckets = Board["buckets"];
@@ -8,6 +9,8 @@ type Buckets = Board["buckets"];
 /** One word and one StatusDot tone for a task's status, on the agent page and the teammate page alike. */
 export const TASK_WORD: Record<string, string> = { open: "Open", waiting_owner: "Needs you", done: "Done", cancelled: "Stopped" };
 export const TASK_TONE = { open: "working", waiting_owner: "needs", done: "done", cancelled: "idle" } as const;
+/** The tone of a task status the board names, else undefined. */
+export const taskTone = (status: string): StatusTone | undefined => Object.entries(TASK_TONE).find(([k]) => k === status)?.[1];
 
 /** Every task of Mine: the tab's count and Home's. */
 export const mineCount = (mine: Buckets) => BUCKETS.reduce((n, b) => n + mine[b].length, 0);
@@ -52,7 +55,7 @@ const dayDate = (d: string) => new Date(`${d}T12:00:00`).toLocaleDateString(unde
 
 /** Where a task came from: the labels that name a source (util SOURCE_NAMES), each with an icon kind. */
 const KINDS: Record<string, "chat" | "mail" | "calendar" | "pr" | "doc"> = { "needs-response": "chat", email: "mail", "meeting-action": "calendar", "needs-review": "pr", engineer: "pr" };
-export const SOURCES = Object.fromEntries(Object.entries(SOURCE_NAMES).map(([label, name]) => [label, { name, kind: KINDS[label] ?? "doc" }])) as Record<string, { name: string; kind: "chat" | "mail" | "calendar" | "pr" | "doc" }>;
+export const SOURCES: Record<string, { name: string; kind: "chat" | "mail" | "calendar" | "pr" | "doc" }> = Object.fromEntries(Object.entries(SOURCE_NAMES).map(([label, name]) => [label, { name, kind: KINDS[label] ?? "doc" }]));
 /** `name` is absent for a task made on the board itself: the default source is not worth saying on every row. */
 export function sourceOf(c: Pick<Card, "labels">): { name?: string; kind: "chat" | "mail" | "calendar" | "pr" | "doc" } {
   const l = c.labels.find((x) => SOURCES[x.name]);

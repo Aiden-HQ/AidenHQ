@@ -168,12 +168,12 @@ function Frame({ route, view, page, closeOverlay }: { route: Route; view: View; 
   // task page) are drawers Escape closes here; any other layer over them keeps the keys.
   useGlobalKey((e) => {
     if (overlayOpen(".drawer-backdrop")) return;
-    const el = e.target as HTMLElement;
+    const el = e.target;
     const typing = isTyping(el);
     if (e.key === "Escape") {
       // A pane (Home's detail, Ask Aiden, the task page) already took this press.
       if (e.defaultPrevented) return;
-      if (typing) return el.blur();
+      if (typing) return el instanceof HTMLElement ? el.blur() : undefined;
       if (!viewOf(route)) return closeOverlay();
       return;
     }

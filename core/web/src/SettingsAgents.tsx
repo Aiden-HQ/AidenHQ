@@ -9,6 +9,7 @@ import { Page, type SettingsHook } from "./settings-ui";
 import { Banner, Button, Meter } from "./ui";
 import type { C, Of } from "./kernel";
 import { usdTotal as usd } from "./format";
+import { errText } from "./util.js";
 
 
 export function AutonomyPage({ settings: { data, error, reload } }: { settings: SettingsHook }) {
@@ -106,14 +107,14 @@ export function SpendPage({ settings: { data, error, reload }, spend }: { settin
 /** Settings › Skills: the skills every agent gets beside its own list, such as a brand kit or a writing style. One save, with Undo. */
 export function SkillsPage({ settings: { data, error, reload } }: { settings: SettingsHook }) {
   const row = pick(data?.rows ?? [], ["agent_skills_all"])[0];
-  const held = Array.isArray(row?.value) ? (row.value as unknown[]).filter((x): x is string => typeof x === "string") : [];
+  const held = Array.isArray(row?.value) ? row.value.filter((x): x is string => typeof x === "string") : [];
   const [offered, setOffered] = useState<{ id: string; summary: string }[] | null>(null);
   const [problem, setProblem] = useState("");
   useEffect(() => {
     let live = true;
     settingsApi.skills().then(
       (r) => live && setOffered(r.skills),
-      (e) => live && setProblem((e as Error).message),
+      (e) => live && setProblem(errText(e)),
     );
     return () => void (live = false);
   }, []);

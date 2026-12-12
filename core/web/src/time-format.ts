@@ -4,7 +4,7 @@ import { timeFormatOf } from "./shared/clock.js";
 
 let hour12 = true;
 /** The owner's format as the shared schedule words take it. */
-export const clockFormat = () => (hour12 ? "12h" : "24h") as "12h" | "24h";
+export const clockFormat = (): "12h" | "24h" => (hour12 ? "12h" : "24h");
 export const setTimeFormat = (f: string | undefined) => void (hour12 = timeFormatOf(f) === "12h");
 /** Intl options for a clock time in the owner's format: "8:00 PM" (12h) or "20:00" (24h). Spread them into any date format. */
 export const clockOpts = (): Intl.DateTimeFormatOptions => (hour12 ? { hour: "numeric", minute: "2-digit", hourCycle: "h12" } : { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });

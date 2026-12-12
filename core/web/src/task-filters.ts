@@ -1,11 +1,12 @@
 // The Tasks page's filters as one pure function over the cards every view draws. Chips AND together, the values inside one chip OR.
 // Values are stable ids: an agent's id ("me" for You, "none" for unassigned), a label's name, a project's id, a priority, a state.
-import type { Board, Card, Lane } from "./kernel-tasks";
+import { isWork, type Board, type Card, type Lane } from "./kernel-tasks";
 import { filerOf } from "./own-tasks";
 import { SOURCE_NAMES, todayIn } from "./util";
 
 export type FilterKey = "agent" | "state" | "label" | "priority" | "project" | "updated";
 export type Updated = "today" | "7d" | "30d";
+const UPDATED: readonly Updated[] = ["today", "7d", "30d"];
 /** `updated` holds one value; every other chip holds a list. */
 export type Filters = { agent?: string[]; state?: string[]; label?: string[]; priority?: string[]; project?: string[]; updated?: Updated };
 
@@ -24,7 +25,7 @@ export const chosen = (f: Filters, k: FilterKey): string[] => (k === "updated" ?
 export const chipCount = (f: Filters) => FILTER_KEYS.filter((k) => chosen(f, k).length > 0).length;
 
 /** `lane`: the state of a card the board holds in a lane (an agent's task); other cards have none. */
-const laneOf = (c: Card): Lane | undefined => ("lane" in c ? (c as Card & { lane: Lane }).lane : undefined);
+const laneOf = (c: Card): Lane | undefined => (isWork(c) ? c.lane : undefined);
 
 /** Whether an activity instant is inside the window; "Today" is the board's calendar day, as the Today column reads it. */
 const recent = (u: Updated, at: string, now: number, zone?: string) =>
@@ -48,5 +49,7 @@ export function withChip(f: Filters, k: FilterKey, vals: string[]): Filters {
   const next: Filters = { ...f };
   delete next[k];
   if (!vals.length) return next;
-  return k === "updated" ? { ...next, updated: vals[0] as Updated } : { ...next, [k]: vals };
+  if (k !== "updated") return { ...next, [k]: vals };
+  const updated = UPDATED.find((u) => u === vals[0]);
+  return updated ? { ...next, updated } : next;
 }

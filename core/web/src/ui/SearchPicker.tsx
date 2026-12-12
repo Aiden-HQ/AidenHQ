@@ -3,6 +3,7 @@
 // row and the keys: Down opens; Up/Down move, Enter picks, Escape closes (a dialog around it stays open). A disabled row is shown
 // but can't be picked or reached by the arrows.
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
+import { nodeOf } from "../util";
 
 interface PickItem { id: string; node: ReactNode; title?: string; disabled?: boolean }
 interface PickSection { /** empty: no heading (a first entry) */ title: string; items: PickItem[] }
@@ -72,7 +73,7 @@ export function SearchPicker({ label, triggerLabel, value, display, sections, qu
     setPlace(where(trigger.current));
     panel.current?.showPopover?.();
     const again = () => trigger.current && setPlace(where(trigger.current));
-    const away = (e: PointerEvent) => { const t = e.target as Node; if (!panel.current?.contains(t) && !trigger.current?.contains(t)) setOpen(false); };
+    const away = (e: PointerEvent) => { const t = nodeOf(e.target); if (!panel.current?.contains(t) && !trigger.current?.contains(t)) setOpen(false); };
     window.addEventListener("resize", again);
     window.visualViewport?.addEventListener("resize", again);
     window.addEventListener("scroll", again, true);
@@ -110,7 +111,7 @@ export function SearchPicker({ label, triggerLabel, value, display, sections, qu
         {display}
       </button>
       {open && (
-        <div ref={panel} popover="manual" className="ui-mp-panel" style={style} onKeyDown={keys} onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node) && e.relatedTarget !== trigger.current) setOpen(false); }}>
+        <div ref={panel} popover="manual" className="ui-mp-panel" style={style} onKeyDown={keys} onBlur={(e) => { if (!e.currentTarget.contains(nodeOf(e.relatedTarget)) && e.relatedTarget !== trigger.current) setOpen(false); }}>
           <div className="ui-mp-search">
             <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden><circle cx="7" cy="7" r="4.5" fill="none" stroke="currentColor" strokeWidth="1.5" /><path d="M10.5 10.5L14 14" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" /></svg>
             <input

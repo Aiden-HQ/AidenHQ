@@ -14,7 +14,7 @@ export function usePane(open: boolean, onClose: () => void) {
   const me = useRef<HTMLElement[]>([]);
   useEffect(() => {
     if (!open) return;
-    const opener = document.activeElement as HTMLElement | null;
+    const active = document.activeElement, opener = active instanceof HTMLElement ? active : null;
     const mine: HTMLElement[] = [];
     me.current = mine;
     panes.push(mine);

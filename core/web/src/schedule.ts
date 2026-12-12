@@ -57,7 +57,7 @@ export function describeCron(cron: string, fmt: ClockFormat = "12h"): string {
   const clock = (h: number, m = 0) => clockWords(h, m, fmt);
   const f = cron.trim().split(/\s+/);
   if (f.length !== 5) return cron;
-  const [m, h, dom, mon, dow] = f as [string, string, string, string, string];
+  const [m = "", h = "", dom = "", mon = "", dow = ""] = f;
   const months = monthsText(mon);
   if (months === null) return cron;
   const on = days(dow);
@@ -156,8 +156,10 @@ function measured(crons: string[], words: string): Parsed | Refusal {
 const DAY = "(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|mon|tues?|wed|thu(?:rs?)?|fri|sat|sun)s?";
 const TIME = "(?:noon|midnight|\\d{1,2}(?::\\d{2})?\\s*(?:a\\.?m\\.?|p\\.?m\\.?)?)";
 const NTH_WORD = "(?:first|second|third|fourth|1st|2nd|3rd|4th)";
-const dayIndex = (s: string) => ({ sun: 0, mon: 1, tue: 2, wed: 3, thu: 4, fri: 5, sat: 6 })[s.slice(0, 3) as "sun"] as number;
-const nthIndex = (s: string) => ({ first: 1, "1st": 1, second: 2, "2nd": 2, third: 3, "3rd": 3, fourth: 4, "4th": 4 })[s] as number;
+const DAY_INDEX: Record<string, number | undefined> = { sun: 0, mon: 1, tue: 2, wed: 3, thu: 4, fri: 5, sat: 6 };
+const NTH_INDEX: Record<string, number | undefined> = { first: 1, "1st": 1, second: 2, "2nd": 2, third: 3, "3rd": 3, fourth: 4, "4th": 4 };
+const dayIndex = (s: string) => (DAY_INDEX[s.slice(0, 3)] ?? Number.NaN);
+const nthIndex = (s: string) => (NTH_INDEX[s] ?? Number.NaN);
 
 /** "8am", "17:00", "5:30 pm", "noon" as minutes of the day; null when it isn't a time. */
 function clockOf(s: string): number | null {
@@ -381,16 +383,18 @@ function offsetIn(tz: string): (ms: number) => number {
  */
 export function nextRuns(crons: string[], tz: string, from: Date, count = 3): Date[] {
   const lines = crons.map((c) => c.trim().split(/\s+/)).map((f) => (f.length === 5 ? f.map((x, i) => expand(x, i)) : null));
-  if (lines.some((l) => !l || l.some((x) => !x))) return [];
+  const valid = lines.filter((l): l is number[][] => l !== null);
+  if (valid.length !== lines.length || valid.some((l) => l.some((x) => !x))) return [];
   const local = new Intl.DateTimeFormat("en-US", { timeZone: tz, year: "numeric", month: "numeric", day: "numeric" }).formatToParts(from);
-  const [y, m, d] = ["year", "month", "day"].map((t) => Number(local.find((x) => x.type === t)!.value)) as [number, number, number];
+  const part = (t: string) => Number(local.find((x) => x.type === t)!.value);
+  const [y, m, d] = [part("year"), part("month"), part("day")];
   const out: Date[] = [];
   const offset = offsetIn(tz);
   for (let i = 0; i < 800 && out.length < count; i++) {
     const day = new Date(Date.UTC(y, m - 1, d + i));
     const at = new Set<number>();
-    for (const l of lines as number[][][]) {
-      const [mins, hours, doms, mons, dows] = l as [number[], number[], number[], number[], number[]];
+    for (const l of valid) {
+      const [mins = [], hours = [], doms = [], mons = [], dows = []] = l;
       if (doms.includes(day.getUTCDate()) && mons.includes(day.getUTCMonth() + 1) && dows.some((w) => w % 7 === day.getUTCDay())) for (const h of hours) for (const mm of mins) at.add(h * 60 + mm);
     }
     for (const t of [...at].sort((a, b) => a - b)) {

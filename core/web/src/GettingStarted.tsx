@@ -1,7 +1,7 @@
 // Home's setup: the Get started card with one expanding item per thing left, and the Ask Aiden box under it. What is left comes
 // from the kernel's `Home.getStarted`; each item opens the page that does it (Settings, Connections, Agents), so a thing is set
 // up in one place only. "Finish setup" skips what is left (`POST /api/get-started`). Nothing here waits on a model.
-import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { openAsk } from "./AskAiden";
 import { channelName } from "./channel-names";
 import { HttpStatusError } from "./kernel";
@@ -12,6 +12,7 @@ import { titleOf as moduleTitle } from "./shared/library-title";
 import { Button, Kbd, LinkButton, Tag } from "./ui";
 import { askKey, paletteKey } from "./Shell";
 import "./get-started.css";
+import { errText, cssVars } from "./util.js";
 
 type Step = GetStarted["steps"][number];
 type StepId = Step["id"];
@@ -91,7 +92,7 @@ function ConnectEmail({ modelReady }: { modelReady: boolean }) {
       request.current.landed();
       openAsk({ chat: task });
     } catch (e) {
-      setError((e as Error).message);
+      setError(errText(e));
     }
     setBusy(false);
   };
@@ -135,7 +136,7 @@ function useStart(row: TeammateRow | null, reload: () => Promise<unknown>) {
       setStarted(true);
       await reload();
     } catch (e) {
-      (setError((e as Error).message), setNoModel(e instanceof HttpStatusError && e.code === "model_not_ready"));
+      (setError(errText(e)), setNoModel(e instanceof HttpStatusError && e.code === "model_not_ready"));
     }
     setBusy(false);
   };
@@ -241,7 +242,7 @@ export function GetStartedCard({ gs, reload }: { gs: GetStarted; reload: () => P
       await homeApi.skipStep(step, skipped);
       await reload();
     } catch (e) {
-      setError((e as Error).message);
+      setError(errText(e));
     }
     setBusy(false);
   };
@@ -273,7 +274,7 @@ export function GetStartedCard({ gs, reload }: { gs: GetStarted; reload: () => P
       // Back to the summary: a step taken back earlier no longer holds the card open.
       setReopened(false);
     } catch (e) {
-      setError((e as Error).message);
+      setError(errText(e));
     }
     setBusy(false);
   };
@@ -372,10 +373,10 @@ export function Tips({ gs, reload }: { gs: GetStarted; reload: () => void }) {
   if (gs.tips.hidden || !tips.length) return null;
   const say = (body: { hidden: boolean } | { dismiss: string }) => {
     setError("");
-    homeApi.tips(body).then(reload, (e: unknown) => setError(String((e as Error)?.message ?? e).slice(0, 300)));
+    homeApi.tips(body).then(reload, (e: unknown) => setError(String(errText(e) ?? e).slice(0, 300)));
   };
   return (
-    <section className="gs-tips ui-card enter" aria-label="Tips" style={{ "--i": 7 } as CSSProperties}>
+    <section className="gs-tips ui-card enter" aria-label="Tips" style={cssVars({ "--i": 7 })}>
       <header className="gs-tips-head">
         <h2>Tips</h2>
         <button type="button" className="link-btn" onClick={() => say({ hidden: true })}>Hide tips</button>

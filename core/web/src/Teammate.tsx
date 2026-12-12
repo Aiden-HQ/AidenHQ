@@ -13,7 +13,7 @@ import { TeammateReach } from "./TeammateReach";
 import { AgentMenu, statusLine } from "./Team";
 import { SavedReceipt, useLiveSave } from "./live-save";
 import { modelShort } from "./settings-format";
-import { TASK_TONE, TASK_WORD } from "./own-tasks";
+import { TASK_WORD, taskTone } from "./own-tasks";
 import { Card, Disclosure, EmptyState, Face, Facts, Page, SectionCard, StatusDot, faceProps, faceStateOf } from "./ui";
 import { ago } from "./util";
 import "./team.css";
@@ -129,7 +129,7 @@ function RecentWork({ page, error, name }: { page: AgentPage | null; error: stri
           {rows.map((r) => {
             return (
               <li key={r.task.id}>
-                <StatusDot tone={TASK_TONE[r.status as keyof typeof TASK_TONE] ?? "idle"}>{TASK_WORD[r.status] ?? r.status}</StatusDot>
+                <StatusDot tone={taskTone(r.status) ?? "idle"}>{TASK_WORD[r.status] ?? r.status}</StatusDot>
                 <a href={`#/t/${r.task.id}`} title={r.task.title}>{r.task.title}</a>
                 <time>{ago(r.updatedAt)}</time>
               </li>

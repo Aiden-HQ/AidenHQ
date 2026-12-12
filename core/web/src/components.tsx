@@ -2,7 +2,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { isTyping, useGlobalKey } from "./ui/keys";
-import { addDays } from "./util";
+import { addDays, nodeOf } from "./util";
 
 /** A menu's controls, in order: what its arrows and Tab walk. */
 const controls = (el: HTMLElement) => [...el.querySelectorAll<HTMLElement>('button:not([disabled]), input:not([disabled]), textarea:not([disabled]), [tabindex="0"]')];
@@ -64,7 +64,7 @@ export function Popover({ anchor, onClose, className, align = "end", stop, child
     if (el && !el.contains(document.activeElement)) el.querySelector<HTMLElement>('[role="menuitem"]')?.focus({ preventScroll: true });
   }, []);
   useEffect(() => {
-    const outside = (e: PointerEvent) => !ref.current?.contains(e.target as Node) && !anchor?.contains(e.target as Node) && close.current();
+    const outside = (e: PointerEvent) => !ref.current?.contains(nodeOf(e.target)) && !anchor?.contains(nodeOf(e.target)) && close.current();
     document.addEventListener("pointerdown", outside);
     return () => document.removeEventListener("pointerdown", outside);
   }, [anchor]);
@@ -73,9 +73,9 @@ export function Popover({ anchor, onClose, className, align = "end", stop, child
   useGlobalKey(
     (e) => {
       const el = ref.current;
-      if (!el || !el.contains(e.target as Node)) return;
+      if (!el || !el.contains(nodeOf(e.target))) return;
       const items = controls(el);
-      const at = items.indexOf(e.target as HTMLElement);
+      const at = items.findIndex((x) => x === e.target);
       // In a text field the arrows, Home and End belong to the caret and to the field's own list handling.
       const typing = isTyping(e.target);
       if (e.key === "Escape") {

@@ -10,8 +10,9 @@ import { ToolsEditor, WhoUses, type ToolRow } from "./ListedParts";
 import { canWriteGrants, cleanGrants, GUIDE_MAX } from "./AddConnection";
 import { Banner, Button, Disclosure, Switch } from "./ui";
 import "./listed-connections.css";
+import { errText } from "./util";
 
-const message = (e: unknown) => (e instanceof HttpStatusError ? e.body.why : e instanceof Error ? e.message : String(e));
+const message = (e: unknown) => (e instanceof HttpStatusError ? e.body.why : errText(e));
 /** The tools a save switches off or serves in another class (and `get` when Review every call turns on): the kernel takes their grants. */
 const changedTools = (was: ToolRow[], now: { name: string; class: string; on: boolean }[], dropsGet: boolean) =>
   was.filter((t) => t.on && !now.some((n) => n.name === t.name && n.on && n.class === t.class)).map((t) => t.name).concat(dropsGet ? ["get"] : []);

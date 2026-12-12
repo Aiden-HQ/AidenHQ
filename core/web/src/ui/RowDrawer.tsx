@@ -7,7 +7,7 @@ import { useGlobalKey } from "./keys";
 export function RowDrawer({ rowId, onClose, head, foot, className, children }: { rowId: string; className?: string; onClose: () => void; head: React.ReactNode; foot?: React.ReactNode; children: React.ReactNode }) {
   const ref = useRef<HTMLElement>(null);
   useEffect(() => {
-    const opener = document.activeElement as HTMLElement | null;
+    const active = document.activeElement, opener = active instanceof HTMLElement ? active : null;
     ref.current?.focus({ preventScroll: true });
     return () => {
       const row = document.querySelector<HTMLElement>(`[data-row="${CSS.escape(rowId)}"] .ui-digest-open`);

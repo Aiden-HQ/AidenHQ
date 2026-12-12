@@ -11,6 +11,7 @@ import { ToolsEditor, WhoUses, type ToolRow } from "./ListedParts";
 import { Banner, Button, Disclosure, Field, Input, Segmented, Switch } from "./ui";
 import { Page } from "./settings-ui";
 import "./listed-connections.css";
+import { errText } from "./util";
 
 const NAME = /^[a-z][a-z0-9_]{1,30}$/;
 /** The kernel's own limits (core/src/board/contract.ts): a draft past one is held back here, never cut. */
@@ -21,13 +22,13 @@ const SECRET_MAX = 4096;
 type Kind = "mcp" | "http";
 type Mode = "oauth" | "header" | "none";
 type DraftAuth = In<typeof C.AddedTry>["auth"];
-const message = (e: unknown) => (e instanceof HttpStatusError ? e.body.why : e instanceof Error ? e.message : String(e));
+const message = (e: unknown) => (e instanceof HttpStatusError ? e.body.why : errText(e));
 
 /** The one-line "what it's for" and the pasted docs are one guide: the first line is the purpose. */
 const guideOf = (purpose: string, docs: string) => [purpose.trim(), docs.trim()].filter(Boolean).join("\n\n");
 
 /** The tools an HTTP connection serves, as the kernel classes them: `get` reads, `request` (any other method) is reviewed. */
-const HTTP_TOOLS = [{ name: "get", class: "read" as ToolClass, on: true }, { name: "request", class: "destructive" as ToolClass, on: true }];
+const HTTP_TOOLS: ToolRow[] = [{ name: "get", class: "read", on: true }, { name: "request", class: "destructive", on: true }];
 /** The kernel's guide limit (listed-connections.ts parseDef): longer docs are refused, never dropped. */
 export const GUIDE_MAX = 20_000;
 

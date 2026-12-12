@@ -6,7 +6,7 @@ import { dayDate, snoozeOptions, todayIn } from "./util";
 
 /** The instant it is `hour`:00 on `date` in `zone` (an ISO string the kernel takes as `until`). */
 export function localInstant(date: string, hour: number, zone: string): string {
-  const [y, m, d] = date.split("-").map(Number) as [number, number, number];
+  const [y = 0, m = 1, d = 1] = date.split("-").map(Number);
   const guess = Date.UTC(y, m - 1, d, hour);
   const offset = (at: number) => {
     const p = Object.fromEntries(new Intl.DateTimeFormat("en-US", { timeZone: zone, hourCycle: "h23", year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric", second: "numeric" }).formatToParts(at).map((x) => [x.type, Number(x.value)]));

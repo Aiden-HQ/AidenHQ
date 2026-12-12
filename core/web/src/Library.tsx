@@ -12,6 +12,7 @@ import { titleOf } from "./shared/library-title";
 import { Banner, Button, Dialog, EmptyState, Input, PageHeader, safeHref, Section, Segmented, Tag, Tile, TileGrid } from "./ui";
 import "./modules.css";
 import "./library.css";
+import { errText } from "./util.js";
 
 export { titleOf };
 const isEntry = (l: Listing, key: string) => l.name === key || `${l.name}@${l.marketplace}` === key;
@@ -58,7 +59,7 @@ export function LibraryView({ entry }: { entry?: string }) {
     } catch (e) {
       // 409 `moved`: the marketplace pinned another commit while the owner read; the dialog reads the new one.
       if (e instanceof HttpStatusError && e.code === "moved") (setMoved(true), setUnderstood(""), await q.reload());
-      else setProblem(e instanceof HttpStatusError ? e.body.why : (e as Error).message);
+      else setProblem(e instanceof HttpStatusError ? e.body.why : errText(e));
     } finally {
       setInstalling(false);
     }
@@ -181,7 +182,7 @@ function Sources({ rows, error, live }: { rows: MarketplaceRow[] | undefined; er
       const { sha, rev } = await modulesApi.resolveMarketplace(url, ref.trim() || undefined, name);
       return await then(sha, rev);
     } catch (e) {
-      setProblem(e instanceof HttpStatusError ? e.body.why : (e as Error).message);
+      setProblem(e instanceof HttpStatusError ? e.body.why : errText(e));
       return false;
     } finally {
       setLooking(false);

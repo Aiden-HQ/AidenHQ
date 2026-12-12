@@ -9,6 +9,7 @@ import { subscribe } from "./events";
 import { QrCode } from "./qr";
 import { Banner, Button, Dialog, Field, Input, OptionCard, type ButtonVariant } from "./ui";
 import "./setup-flow.css";
+import { errText } from "./util";
 
 export interface Connectable {
   /** How the connection signs in (the tile's `signin`): `groups` = what the owner may pick at Connect (`readOnly`: the organisation's app asks none), `mode: qr` = an adapter's pairing. */
@@ -26,7 +27,6 @@ export interface Connectable {
 
 const abs = (path: string) => new URL(path, location.href).href;
 const POLL_MS = 4_000;
-const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 /** A browser sign-in under way: the tab opened in the press's own task (a popup blocker allows that), sent to the vendor once the
  *  kernel answers, and closed if the start fails. Started by the click, so it runs exactly once per press. */
@@ -122,7 +122,7 @@ function BrowserConnect({ c, launch: first, onClose }: { c: Connectable; launch:
         setError(r.problem ?? "The sign-in ended before it finished.");
       } else if (r.problem) setError(r.problem);
     } catch (e) {
-      setError(message(e));
+      setError(errText(e));
     }
   };
 
@@ -146,7 +146,7 @@ function BrowserConnect({ c, launch: first, onClose }: { c: Connectable; launch:
       (r) => live && (wasDevice.current = "device" in r, setStarted(r)),
       (e) => {
         if (!live) return;
-        const fail = () => setError(e instanceof HttpStatusError ? e.body.why : message(e));
+        const fail = () => setError(e instanceof HttpStatusError ? e.body.why : errText(e));
         // No sign-in app exists yet (`no_client`): the module's setup makes one, so Connect opens it instead of failing. Inside that
         // setup, or for a module with no setup, the reason stays.
         const setup = c.module ? `#/connections/setup/${c.module}` : undefined;
@@ -173,7 +173,7 @@ function BrowserConnect({ c, launch: first, onClose }: { c: Connectable; launch:
       await connectionsApi.finish(c.id, address.trim());
       await check();
     } catch (e) {
-      setError(e instanceof HttpStatusError ? e.body.why : message(e));
+      setError(e instanceof HttpStatusError ? e.body.why : errText(e));
     } finally {
       setBusy(false);
     }
@@ -191,7 +191,8 @@ function BrowserConnect({ c, launch: first, onClose }: { c: Connectable; launch:
   const paste = started && "url" in started && started.paste === "code";
   // The kernel says `paste: "url"` when the callback is a loopback address this browser may not reach; until it says so, the
   // paste-back field stays folded under "won't open?" on every redirect.
-  const pasteUrl = started && "url" in started && (started.paste as string | undefined) === "url";
+  const pasteUrl = started && "url" in started && started.paste === "url";
+  const device = started && "device" in started ? started.device : null;
   const pasteField = (
     <>
       <Field label="Paste that page's whole address here">
@@ -240,10 +241,10 @@ function BrowserConnect({ c, launch: first, onClose }: { c: Connectable; launch:
             )}
           </>
         )}
-        {started && "device" in started && (
+        {device && (
           <>
-            <p className="devsign-lead">Open <a href={started.device.verifyUrl} target="_blank" rel="noreferrer noopener">{started.device.verifyUrl}</a> and enter this code.</p>
-            <div className="devsign-code"><output>{started.device.code}</output><Button size="sm" variant="quiet" onClick={() => copy((started as { device: { code: string } }).device.code)}>{copied ? "Copied" : "Copy"}</Button></div>
+            <p className="devsign-lead">Open <a href={device.verifyUrl} target="_blank" rel="noreferrer noopener">{device.verifyUrl}</a> and enter this code.</p>
+            <div className="devsign-code"><output>{device.code}</output><Button size="sm" variant="quiet" onClick={() => copy(device.code)}>{copied ? "Copied" : "Copy"}</Button></div>
             <p className="devsign-wait"><span className="devsign-pulse" aria-hidden /> Waiting for you to approve it</p>
           </>
         )}
@@ -275,7 +276,7 @@ export function DeviceSignIn({ c, label, phone, onClose }: { c: Connectable; lab
   const [every, setEvery] = useState(2);
   const [copied, setCopied] = useState(false);
   const lastOk = useRef(Date.now());
-  const say = (e: unknown) => setProblem(message(e));
+  const say = (e: unknown) => setProblem(errText(e));
 
   const start = () => {
     setBusy(true);
@@ -338,7 +339,7 @@ export function DeviceSignIn({ c, label, phone, onClose }: { c: Connectable; lab
     if (!value || busy) return;
     setBusy(true);
     setWrong("");
-    connectionsApi.pairSubmit(c.id, value).then(() => undefined, (e) => setWrong(message(e))).finally(() => (setValue(""), setBusy(false)));
+    connectionsApi.pairSubmit(c.id, value).then(() => undefined, (e) => setWrong(errText(e))).finally(() => (setValue(""), setBusy(false)));
   };
   const clean = number.replace(/[\s-]/g, "");
   const validNumber = /^\+[1-9][0-9]{6,14}$/.test(clean);
@@ -349,7 +350,7 @@ export function DeviceSignIn({ c, label, phone, onClose }: { c: Connectable; lab
     setNumberWrong("");
     connectionsApi.connect<PairStarted>(c.id, { phone: clean }).then(
       (r) => setTyped({ code: r.pair.value ?? "", until: r.pair.expiresAt ?? Date.now() + 160_000 }),
-      (e) => setNumberWrong(message(e)),
+      (e) => setNumberWrong(errText(e)),
     ).finally(() => setBusy(false));
   };
 

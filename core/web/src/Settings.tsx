@@ -18,7 +18,7 @@ import { Page, useSettingsRead, type SettingsHook } from "./settings-ui";
 import "./settings.css";
 import { Banner, Button, Disclosure, FieldRow, Segmented, Select, StatusDot, safeHref } from "./ui";
 import { THEMES, setTheme, useTheme } from "./ui/theme";
-import { clockTime, useMobile } from "./util";
+import { clockTime, useMobile, errText } from "./util";
 import { go } from "./route";
 
 // Settings: categories in a side nav (a selector at phone width), each a page of cards (#/settings/<category>). A card
@@ -218,7 +218,7 @@ function OrderControl({ value, set, candidates, ready, owner }: { value: string[
       const r = await pushApi.test(id);
       say(r.sent ? `Sent to ${transportName(id)}.` : `Not sent: ${r.off ? "not set up yet" : (r.reason ?? "it wasn't delivered")}.`);
     } catch (e) {
-      say(`Not sent: ${(e as Error).message}.`);
+      say(`Not sent: ${errText(e)}.`);
     }
   };
   const move = (i: number, d: number) => { const n = [...value]; [n[i], n[i + d]] = [n[i + d]!, n[i]!]; set(n); };
@@ -252,7 +252,7 @@ function NotificationsPage({ core, owner }: { core: SettingsHook; owner: boolean
   const up = owner && channels ? Object.fromEntries(channels.channels.map((c) => [c.module, c.up])) : undefined;
   const ready = (id: string) => (up ? (up[id] ?? false) : undefined);
   const transports = rows.find((r) => r.key === "setting:channels");
-  const candidates = [...new Set([...([transports?.default] as unknown[]).flat(), ...([transports?.value] as unknown[]).flat()].filter((x): x is string => typeof x === "string"))];
+  const candidates = [...new Set([transports?.default, transports?.value].flat().filter((x): x is string => typeof x === "string"))];
   return (
     <Page title="Notifications" sub="Where Aiden and the agents reach you, and where you can tap approvals.">
       <PhoneApp owner={owner} />
@@ -316,7 +316,7 @@ function VersionRow() {
       setSaid(asked);
       await read();
     } catch (e) {
-      setError((e as Error).message);
+      setError(errText(e));
     } finally {
       setBusy(false);
     }
@@ -364,7 +364,7 @@ function RefusedUpdateRow() {
     let live = true;
     settingsApi.refusedUpdate().then(
       (r) => live && setRefused(r),
-      (e) => live && setError((e as Error).message),
+      (e) => live && setError(errText(e)),
     );
     return () => void (live = false);
   }, []);
@@ -380,7 +380,7 @@ function RefusedUpdateRow() {
       // The updater may not have started it (busy, refused again): read the refusal again, so Retry stays only while it stands.
       setRefused(await settingsApi.refusedUpdate());
     } catch (e) {
-      setError((e as Error).message);
+      setError(errText(e));
     } finally {
       setBusy(false);
     }

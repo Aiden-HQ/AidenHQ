@@ -7,7 +7,7 @@ import type { TasksState } from "./tasks-state";
 import { parkOf } from "./own-tasks";
 import { Button, buttonClass } from "./ui";
 import { Icon } from "./ui/icons";
-import { dayDate, todayIn } from "./util";
+import { dayDate, todayIn, errText } from "./util";
 import { toast } from "./toast";
 
 /** A menu of the five columns; the task's own is ticked. */
@@ -47,7 +47,7 @@ export function BringBack({ issue, board, busy, onDone }: { issue: IssueView; bo
       setDate("");
       onDone();
     } catch (e) {
-      toast(`Couldn't schedule: ${(e as Error).message}`);
+      toast(`Couldn't schedule: ${errText(e)}`);
     } finally {
       setWorking(false);
     }

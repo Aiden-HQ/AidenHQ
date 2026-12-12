@@ -20,7 +20,7 @@ import type { TasksState } from "./tasks-state";
 import { Button } from "./ui";
 import { Icon } from "./ui/icons";
 import { isTyping, overlayOpen, useGlobalKey } from "./ui/keys";
-import { ago, fileSize } from "./util";
+import { ago, fileSize, errText } from "./util";
 import { toast } from "./toast";
 
 const MAX_FILE = 25 * 1024 * 1024;
@@ -46,8 +46,8 @@ export function TaskPage({ refId, t, onClose }: { refId: string; t: TasksState; 
   useGlobalKey(
     (e) => {
       if (e.key !== "Escape" || e.defaultPrevented || overlayOpen(".drawer-backdrop")) return;
-      const el = e.target as HTMLElement;
-      if (isTyping(el)) return el.blur();
+      const el = e.target;
+      if (isTyping(el)) return el instanceof HTMLElement ? el.blur() : undefined;
       e.preventDefault();
       onClose();
     },
@@ -68,7 +68,7 @@ export function TaskPage({ refId, t, onClose }: { refId: string; t: TasksState; 
       void t.reload();
       return true;
     } catch (e) {
-      toast(`Couldn't ${what}: ${(e as Error).message}`);
+      toast(`Couldn't ${what}: ${errText(e)}`);
       return false;
     } finally {
       setBusy(false);
@@ -159,7 +159,7 @@ function Fields({ issue, busy, plan }: { issue: IssueView; busy: boolean; plan: 
   return (
     <div className="tp-fields">
       <label className="tk-sel">
-        <select aria-label="Priority" value={issue.priority} disabled={busy} onChange={(e) => void plan({ priority: e.target.value as IssueView["priority"] })}>
+        <select aria-label="Priority" value={issue.priority} disabled={busy} onChange={(e) => { const priority = PRIORITIES.find(([v]) => v === e.target.value)?.[0]; if (priority) void plan({ priority }); }}>
           {PRIORITIES.map(([v, name]) => <option key={v} value={v}>{name}</option>)}
         </select>
         <Icon name="chevron" size={12} />

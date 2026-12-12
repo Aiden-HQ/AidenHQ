@@ -17,7 +17,7 @@ import { useQuery } from "./cache";
 import { SkeletonLines } from "./Skeleton";
 import { Composer, UnconfirmedSend, carryDraft, dropDraft, jobOf, type Mate } from "./Composer";
 import { Face, Tag } from "./ui";
-import { clockTime as clock, elapsed, fileSize, stamp, useMobile } from "./util";
+import { clockTime as clock, elapsed, fileSize, stamp, useMobile, errText, frameOf } from "./util";
 import { toast } from "./toast";
 import { go } from "./route";
 
@@ -101,7 +101,7 @@ export function Conversation({ agent: asked, task, mates, variant = "page", inte
     const es = new EventSource(streamPath(task));
     es.addEventListener("delta", (e) => {
       try {
-        const d = JSON.parse((e as MessageEvent).data) as { attempt: string; delta: string };
+        const d: { attempt: string; delta: string } = JSON.parse(frameOf(e));
         setStream((s) => {
           if (!s) startedAt.current = repliesNow.current;
           return addDelta(s, d);
@@ -113,7 +113,8 @@ export function Conversation({ agent: asked, task, mates, variant = "page", inte
     es.addEventListener("done", (e) => {
       let attempt: string | undefined;
       try {
-        attempt = (JSON.parse((e as MessageEvent).data) as { attempt?: string }).attempt;
+        const done: { attempt?: string } = JSON.parse(frameOf(e));
+        attempt = done.attempt;
       // ignore: a done with no JSON names no attempt, and ends whatever streams
       } catch {}
       void Promise.resolve(load()).finally(() => setStream((s) => (attempt && s && s.attempt !== attempt ? s : null)));
@@ -152,7 +153,7 @@ export function Conversation({ agent: asked, task, mates, variant = "page", inte
       await chatApi.settle(task, settled);
       await Promise.resolve(load());
     } catch (e) {
-      toast(`Couldn't ${settled ? words.settle.toLowerCase() : "bring back"} this chat: ${(e as Error).message}`);
+      toast(`Couldn't ${settled ? words.settle.toLowerCase() : "bring back"} this chat: ${errText(e)}`);
     } finally {
       setSettling(false);
     }
@@ -166,7 +167,7 @@ export function Conversation({ agent: asked, task, mates, variant = "page", inte
       await Promise.resolve(load());
       return r.stopped ? "" : "Nothing was running.";
     } catch (e) {
-      return e instanceof HttpStatusError ? e.message : `Couldn't stop: ${(e as Error).message}`;
+      return e instanceof HttpStatusError ? e.message : `Couldn't stop: ${errText(e)}`;
     }
   };
   const notRight = useCallback(
@@ -442,7 +443,7 @@ export function FirstMessage({ agent, mates, draftKey, fresh, intercept, seed, o
         if (task) setUnattached(task);
         throw new UnconfirmedSend("Couldn't confirm a file reached Aiden; check the chat before sending again.");
       }
-      setPending((now) => (now?.id === p.id ? { ...now, state: "failed", error: (e as Error).message } : now));
+      setPending((now) => (now?.id === p.id ? { ...now, state: "failed", error: errText(e) } : now));
       // The words went through, so the chat exists: keep its composer for the failed file, but let the owner into it. A
       // send that failed outright may still have made a chat, so stop holding the pane on the composer in that case.
       if (task) setUnattached(task);

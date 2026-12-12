@@ -5,6 +5,7 @@ import { repoName } from "../../sdk/src/repo-name";
 import { HttpStatusError } from "./kernel";
 import { modulesApi, type ModuleRow, type SharePreview } from "./kernel-modules";
 import { Banner, Button, Disclosure, Field, Input, LinkButton } from "./ui";
+import { errText } from "./util.js";
 
 const kb = (n: number) => (n < 1024 ? `${n} bytes` : `${(n / 1024).toFixed(1)} KB`);
 const files = (n: number) => `${n} file${n === 1 ? "" : "s"}`;
@@ -18,7 +19,7 @@ export function ModuleShare({ m }: { m: ModuleRow }) {
   const [done, setDone] = useState<{ repo: string; ref: string; commit: string | null; count: number } | null>(null);
   // A preview is for one destination: editing it drops the preview, and an answer for an older one is ignored.
   const asked = useRef("");
-  const fail = (e: unknown) => (setError(e instanceof HttpStatusError ? e.body.why : (e as Error).message));
+  const fail = (e: unknown) => (setError(e instanceof HttpStatusError ? e.body.why : errText(e)));
   const edit = (set: (v: string) => void) => (e: { target: { value: string } }) => (set(e.target.value), setP(null), setDone(null), (asked.current = ""));
   const preview = () => {
     const name = repoName(repo);

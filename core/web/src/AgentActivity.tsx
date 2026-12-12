@@ -6,13 +6,13 @@ import { Explain } from "./Explain";
 import { duration, usdMin } from "./format";
 import type { AgentPage } from "./kernel-agents";
 import { TONE } from "./Run";
-import { EmptyState, Section } from "./ui";
+import { EmptyState, Section, type StatusTone } from "./ui";
 import { StatusDot } from "./ui/StatusDot";
 import { clockOpts, stampOpts } from "./util";
 
 type RunRow = AgentPage["runs"][number];
 const OUTCOME: Record<string, string> = { running: "Running", done: "Done", failed: "Failed", refused: "Refused", superseded: "Stopped" };
-const TONES = { ...TONE, refused: "failed", superseded: "idle" } as const;
+const TONES: Record<string, StatusTone | undefined> = { ...TONE, refused: "failed", superseded: "idle" };
 
 const dayOf = (iso: string) => {
   const d = new Date(iso), today = new Date();
@@ -46,7 +46,7 @@ export function AgentActivity({ page }: { page: AgentPage }) {
                   <div className="tl-card">
                     <div className="tl-head">
                       <time className="tl-time" title={new Date(r.startedAt).toLocaleString(undefined, stampOpts())}>{new Date(r.startedAt).toLocaleTimeString(undefined, clockOpts())}</time>
-                      <StatusDot tone={TONES[r.state as keyof typeof TONES] ?? "info"}>{OUTCOME[r.state] ?? r.state}</StatusDot>
+                      <StatusDot tone={TONES[r.state] ?? "info"}>{OUTCOME[r.state] ?? r.state}</StatusDot>
                       <a className="tl-task" href={`#/t/${r.task.id}`} title={r.task.title}>{r.task.title}</a>
                     </div>
                     <p className="tl-meta">

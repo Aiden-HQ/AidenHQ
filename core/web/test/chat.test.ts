@@ -31,7 +31,7 @@ class FakeSource {
   constructor(public url: string) { FakeSource.all.push(this); }
   addEventListener(name: string, f: (e: MessageEvent) => void) { this.listeners.set(name, [...(this.listeners.get(name) ?? []), f]); }
   close() { this.closed = true; }
-  emit(name: string, data: unknown) { for (const f of this.listeners.get(name) ?? []) f({ data: JSON.stringify(data) } as MessageEvent); }
+  emit(name: string, data: unknown) { for (const f of this.listeners.get(name) ?? []) f(new MessageEvent(name, { data: JSON.stringify(data) })); }
 }
 const streamOf = (task: string) => FakeSource.all.find((s) => s.url === `/api/tasks/${task}/stream` && !s.closed)!;
 /** A response the test resolves when it wants the request to finish. */
@@ -136,6 +136,17 @@ describe("Ask Aiden", () => {
     await act(async () => openAsk({ text: "What can you do?" }));
     await settle();
     expect(box().value).toBe("What can you do?");
+  });
+
+  it("seeds new words into an open composer: a new seed remounts it, so the mount-only seed never misses one", async () => {
+    const { el } = await open({ thread: thread() });
+    const box = () => el.querySelector<HTMLTextAreaElement>("#ask-aiden textarea")!;
+    await act(async () => openAsk({ text: "first words" }));
+    await settle();
+    expect(box().value).toBe("first words");
+    await act(async () => openAsk({ text: "other words" }));
+    await settle();
+    expect(box().value).toContain("other words");
   });
 
   it("hands '@Max …' to Max's chat and shows it", async () => {

@@ -6,6 +6,7 @@ import { accountApi } from "./kernel-account";
 import { inviteEmail } from "./Invite";
 import "./sign-in.css";
 import { Button, Input } from "./ui";
+import { errText } from "./util.js";
 
 export function PasswordReset({ code }: { code: string }) {
   const known = inviteEmail(code);
@@ -22,7 +23,7 @@ export function PasswordReset({ code }: { code: string }) {
       await accountApi.resetPassword({ code, password });
       setDone(true);
     } catch (err) {
-      setError(err instanceof HttpStatusError ? err.body.why : (err as Error).message);
+      setError(err instanceof HttpStatusError ? err.body.why : errText(err));
     } finally {
       setBusy(false);
     }

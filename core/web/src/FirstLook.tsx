@@ -6,6 +6,7 @@ import { trialQuery } from "./queries";
 import { agentsApi, type TeammateRow } from "./kernel-agents";
 import { Bone } from "./Skeleton";
 import { Button } from "./ui";
+import { errText } from "./util";
 
 export function FirstLook({ row }: { row: TeammateRow }) {
   const q = useQuery(trialQuery(row.ref));
@@ -14,7 +15,7 @@ export function FirstLook({ row }: { row: TeammateRow }) {
   const error = failed || q.error;
   const [without, setWithout] = useState(false);
   const [busy, setBusy] = useState(false);
-  const fail = useCallback((e: unknown) => setError(e instanceof Error ? e.message : String(e)), []);
+  const fail = useCallback((e: unknown) => setError(errText(e)), []);
   const look = q.reload;
   const retry = async () => {
     setBusy(true);

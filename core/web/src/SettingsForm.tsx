@@ -9,7 +9,7 @@ import { repoValue } from "../../sdk/src/repo-name";
 import { useLiveSave } from "./live-save";
 import { settingsApi, type Change, type SettingRow } from "./kernel-settings";
 import { effective, hostWords, rowTitle, valueText } from "./settings-format";
-import { when } from "./util";
+import { when, errText, isRecord } from "./util";
 import { Button, Checks, Disclosure, FieldRow, Input, Segmented, Select, Switch } from "./ui";
 import "./settings-live.css";
 
@@ -79,7 +79,7 @@ const same = (a: unknown, b: unknown) => JSON.stringify(a ?? "") === JSON.string
 
 type Entry = Record<string, unknown>;
 const entriesOf = (r: SettingRow, v: unknown): Entry[] =>
-  (Array.isArray(v) ? v : []).map((x) => (x && typeof x === "object" && !Array.isArray(x) ? { ...(x as Entry) } : { [r.decl!.entry!]: x }));
+  (Array.isArray(v) ? v : []).map((x) => (isRecord(x) ? { ...x } : { [r.decl!.entry!]: x }));
 /** An entry's fields: its entry field, and `agent` unless that is the entry field. */
 const entryFields = (r: SettingRow) => (r.decl!.entry === "agent" ? ["agent"] : [r.decl!.entry!, "agent"]);
 function entryProblem(r: SettingRow, v: unknown): string | null {
@@ -187,7 +187,7 @@ function Control({ r, o, value, set, disabled, invalid, agents }: { r: SettingRo
   // A row's own control (a timezone, the channel order): its editor takes no `disabled`, so the fieldset disables every control inside it.
   if (o.control) return <fieldset className="st-ctl-set" disabled={disabled}>{o.control(value, set)}</fieldset>;
   const values = r.decl?.values ?? [];
-  if (multi(r)) return <Checks options={values.map(String)} value={(value as unknown[]).map(String)} onChange={set} label={name} disabled={disabled} />;
+  if (multi(r)) return <Checks options={values.map(String)} value={(Array.isArray(value) ? value : []).map(String)} onChange={set} label={name} disabled={disabled} />;
   if (isChoice(r)) {
     const options = values.map((x) => [String(x), o.labels?.[String(x)] ?? words(x)] as const);
     const pick = (x: string) => set(values.find((y) => String(y) === x));
@@ -390,7 +390,7 @@ export function History({ rows, revisions, reload }: { rows: SettingRow[]; revis
       setError("");
       await reload();
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(errText(e));
     }
   };
   const newest = mine.find((r) => r.undoes === null);

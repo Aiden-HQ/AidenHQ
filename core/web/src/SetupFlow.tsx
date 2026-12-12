@@ -15,6 +15,7 @@ import { useQuery } from "./cache";
 import { Banner, Button, Field, Input, PageHeader, Segmented } from "./ui";
 import "./settings.css";
 import "./setup-flow.css";
+import { errText } from "./util";
 
 type Flow = SetupFlows["flows"][number];
 type StepDecl = Flow["steps"][number];
@@ -27,7 +28,7 @@ const returned = () => hashQuery(location.hash);
 /** Whether a step's instructions hold the list item a link or an error named (`{#id}`): it stays readable once the step is done. */
 const names = (step: StepDecl, id: string | null) => id !== null && step.text?.includes(`{#${id}}`) === true;
 const words = (id: string) => id.replace(/[_-]+/g, " ").replace(/^./, (c) => c.toUpperCase());
-const message = (e: unknown) => (e instanceof HttpStatusError ? e.body.why : e instanceof Error ? e.message : String(e));
+const message = (e: unknown) => (e instanceof HttpStatusError ? e.body.why : errText(e));
 
 /**
  * `inline`: inside a host page (onboarding, hiring) that shows its own title: no overlay and no page header.

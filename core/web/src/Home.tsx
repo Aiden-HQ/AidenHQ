@@ -1,7 +1,7 @@
 // Home (#/): the board's front page. What needs the owner, answered in place (J/K, E, S); what the team did since he last
 // looked; his world (who he waits on, today's calendar); the teammates. One read (GET /api/home), and a block with no source or
 // no data is left out, never shown empty. #/approvals/<id> opens that card in the detail drawer.
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { HttpStatusError, SignInRequired } from "./kernel";
 import { homeApi, type FaceRef, type Home, type HomePainted, type NeedRow, type SinceItem, type Waiting } from "./kernel-home";
 import { answerTask, StaleAnswer, tasksApi } from "./kernel-tasks";
@@ -14,7 +14,7 @@ import { clearDelivered, hereId, pushSupported } from "./phone";
 import { GetStartedCard, HomeAsk, ModelPauseCard, Tips } from "./GettingStarted";
 import { Bone } from "./Skeleton";
 import { Banner, Button, Input, LinkButton, DigestList, DigestRow, type DigestItem, Face, faceProps, Kbd, Monogram, Page, SectionCard, Tile, type FaceState } from "./ui";
-import { addDays, ago, clockOpts, todayIn, untilLabel, useMobile } from "./util";
+import { addDays, ago, clockOpts, todayIn, untilLabel, useMobile, errText, cssVars } from "./util";
 import "./home.css";
 import { toast } from "./toast";
 
@@ -80,7 +80,7 @@ function useAllNeeds(open: boolean, asOf: string | undefined) {
         if (!page.rows.length) break;
       } while (got.length < Math.min(want, all));
       if (live) (setRows(got), setTotal(all), setError(""));
-    })().catch((e) => live && (setError((e as Error).message)));
+    })().catch((e) => live && (setError(errText(e))));
     return () => void (live = false);
   }, [open, asOf, want]);
   return { rows: open ? rows : NO_ROWS, total, error, more: open && rows.length < total, showMore: () => setWant((w) => w + NEEDS_PAGE) };
@@ -224,7 +224,7 @@ export function HomeView({ card, name, timezone, front, day, onDone }: { card?: 
   const fail = (e: unknown, what: string) => {
     if (e instanceof StaleAnswer) toast(e.message);
     else if (e instanceof HttpStatusError && e.status === 409) toast("Already handled, or it changed");
-    else toast(`Couldn't ${what}: ${(e as Error).message}`);
+    else toast(`Couldn't ${what}: ${errText(e)}`);
     void reload();
   };
   /** Runs a row's request; a failure is said once (a toast) and rethrown so a form keeps what was typed. */
@@ -356,7 +356,7 @@ export function HomeView({ card, name, timezone, front, day, onDone }: { card?: 
       {(shown.length > 0 || waitingOn.card) && (
         <div className="home-pair">
           {shown.length > 0 && (
-            <div className="home-needs home-pair-cell enter" style={{ "--i": 3 } as CSSProperties}>
+            <div className="home-needs home-pair-cell enter" style={cssVars({ "--i": 3 })}>
               <SectionCard
                 title="Needs you"
                 count={n || undefined}
@@ -378,7 +378,7 @@ export function HomeView({ card, name, timezone, front, day, onDone }: { card?: 
                     const k = needKey(r);
                     return (
                       <div key={k} id={needDom(r)} className={leaving.has(k) ? "need-out" : undefined} onAnimationEnd={leaving.has(k) ? () => setGone((g) => new Set(g).add(k)) : undefined} role="option" aria-selected={keys.at === k} onClick={() => keys.setAt(k)}>
-                        <NeedLine row={r} i={i} active={keys.at === k || (pane?.kind === "row" && pane.key === k)} pick={selecting && cards.includes(r as CardRow) ? { on: ticked.has(k), toggle: () => tick(k) } : undefined} receipt={receipts.get(k) ?? null} onOpen={() => (keys.setAt(k), setPane({ kind: "row", key: k }))} timezone={timezone} acts={acts} />
+                        <NeedLine row={r} i={i} active={keys.at === k || (pane?.kind === "row" && pane.key === k)} pick={selecting && cards.some((c) => c === r) ? { on: ticked.has(k), toggle: () => tick(k) } : undefined} receipt={receipts.get(k) ?? null} onOpen={() => (keys.setAt(k), setPane({ kind: "row", key: k }))} timezone={timezone} acts={acts} />
                       </div>
                     );
                   })}
@@ -405,13 +405,13 @@ export function HomeView({ card, name, timezone, front, day, onDone }: { card?: 
               </SectionCard>
             </div>
           )}
-          {waitingOn.card && <div className="home-pair-cell enter" style={{ "--i": 4 } as CSSProperties}>{waitingOn.card}</div>}
+          {waitingOn.card && <div className="home-pair-cell enter" style={cssVars({ "--i": 4 })}>{waitingOn.card}</div>}
         </div>
       )}
       {(todayCard || sinceCard) && (
         <div className="home-pair">
-          {todayCard && <div className="home-pair-cell enter" style={{ "--i": 5 } as CSSProperties}>{todayCard}</div>}
-          {sinceCard && <div className="home-side home-pair-cell enter" style={{ "--i": 6 } as CSSProperties}><div ref={setSinceEl}>{sinceCard}</div></div>}
+          {todayCard && <div className="home-pair-cell enter" style={cssVars({ "--i": 5 })}>{todayCard}</div>}
+          {sinceCard && <div className="home-side home-pair-cell enter" style={cssVars({ "--i": 6 })}><div ref={setSinceEl}>{sinceCard}</div></div>}
         </div>
       )}
       {gs && <Tips gs={gs} reload={reload} />}
@@ -500,7 +500,7 @@ const DAY_ROWS = 6;
 function YourDay({ day, onDone }: { day: Day; onDone: (id: string) => void }) {
   if (!day.today.length && !day.triage && !day.week) return null;
   return (
-    <section className="home-day enter" style={{ "--i": 3 } as CSSProperties} aria-label="Your day">
+    <section className="home-day enter" style={cssVars({ "--i": 3 })} aria-label="Your day">
       <div className="home-day-tasks">
         <header className="home-day-head">
           <h2 className="home-h2">Your day</h2>
@@ -512,12 +512,12 @@ function YourDay({ day, onDone }: { day: Day; onDone: (id: string) => void }) {
         {day.today.length > DAY_ROWS && <a className="home-day-more" href="#/tasks" onClick={day.open}>{day.today.length - DAY_ROWS} more in Tasks →</a>}
       </div>
       <div className="home-day-stats">
-        <a className="home-stat" href="#/tasks" onClick={day.open} style={{ "--v": "var(--warn)" } as CSSProperties}>
+        <a className="home-stat" href="#/tasks" onClick={day.open} style={cssVars({ "--v": "var(--warn)" })}>
           <span className="home-stat-k"><i />New</span>
           <b>{day.triage}</b>
           <span className="home-stat-go">Review →</span>
         </a>
-        <a className="home-stat" href="#/tasks" onClick={day.open} style={{ "--v": "var(--later)" } as CSSProperties}>
+        <a className="home-stat" href="#/tasks" onClick={day.open} style={cssVars({ "--v": "var(--later)" })}>
           <span className="home-stat-k"><i />Upcoming</span>
           <b>{day.week}</b>
           <span className="home-stat-go">Plan ahead →</span>
@@ -613,7 +613,7 @@ function useWaitingOn(waiting: Waiting[] | null, timezone: string, reload: () =>
   // Rows the owner closed here: hidden at once, back with the error if the close is refused.
   const [closed, setClosed] = useState<Set<string>>(new Set());
   const forget = (id: string) => setClosed((s) => (s.delete(id), new Set(s)));
-  const refused = (e: unknown, what: string, id: string) => (forget(id), toast(`Couldn't ${what}: ${(e as Error).message}`));
+  const refused = (e: unknown, what: string, id: string) => (forget(id), toast(`Couldn't ${what}: ${errText(e)}`));
   // The row hides at once; the read after the close is the truth, so the entry is dropped then (a task reopened later shows again).
   const close = (w: Waiting, as: "done" | "cancelled") => {
     setClosed((s) => new Set(s).add(w.id));
@@ -625,7 +625,7 @@ function useWaitingOn(waiting: Waiting[] | null, timezone: string, reload: () =>
     const ref = `task:${w.task.id}`;
     homeApi.snooze(ref, localInstant(date, 8, timezone)).then(
       () => {
-        toast(hiddenUntil(todayIn(timezone), date), { label: "Undo", run: () => void homeApi.snooze(ref, null).then(() => reload(), (e) => toast(`Couldn't undo: ${(e as Error).message}`)) });
+        toast(hiddenUntil(todayIn(timezone), date), { label: "Undo", run: () => void homeApi.snooze(ref, null).then(() => reload(), (e) => toast(`Couldn't undo: ${errText(e)}`)) });
         return reload().then(() => forget(w.id));
       },
       (e) => refused(e, `hide ${w.task.title}`, w.id),
@@ -704,7 +704,7 @@ const STATE_WORDS: Record<Home["team"][number]["state"], string | undefined> = {
 /** The whole team, then Hire a teammate (#/agents/hire). */
 function TeamRow({ team }: { team: Home["team"] }) {
   return (
-    <section className="home-team enter" style={{ "--i": 4 } as CSSProperties} aria-label="Your team">
+    <section className="home-team enter" style={cssVars({ "--i": 4 })} aria-label="Your team">
       <header className="home-team-head">
         <h2 className="home-h2">Your team</h2>
         <a className="home-team-all" href="#/agents">See the whole team →</a>

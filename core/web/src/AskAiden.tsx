@@ -17,7 +17,7 @@ const FRONT = "chief-of-staff";
 const STARTERS = ["Every weekday at 9, list my overdue tasks", "What can you do?", "What needs me today?", "Hire a teammate…"];
 
 /** The panel's state, outside React: any button, key or page opens it. `agent`: whose chat it shows; `chat`: one of its other chats, or "new" (none: its channel chat); `textAt`: counts requests to put words in the composer, so the same words asked for twice seed twice. */
-const store = { open: false, agent: FRONT, chat: null as string | null, text: "", textAt: 0, n: 0, listeners: new Set<() => void>() };
+const store: { open: boolean; agent: string; chat: string | null; text: string; textAt: number; n: number; listeners: Set<() => void> } = { open: false, agent: FRONT, chat: null, text: "", textAt: 0, n: 0, listeners: new Set() };
 const emit = () => (store.n++, store.listeners.forEach((l) => l()));
 const subscribe = (l: () => void) => (store.listeners.add(l), () => void store.listeners.delete(l));
 
@@ -62,7 +62,7 @@ function AskPanel() {
   // A chat opened from elsewhere (a Home step) shows its conversation, not the list the panel was last on.
   useEffect(() => {
     const h = (e: Event) => {
-      const d = (e as CustomEvent<{ chat?: string; text?: string }>).detail;
+      const d: { chat?: string; text?: string } | null = e instanceof CustomEvent ? e.detail : null;
       if (d?.chat || d?.text) setHistory(false);
     };
     window.addEventListener("aidenhq:ask", h);

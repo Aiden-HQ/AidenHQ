@@ -1,5 +1,6 @@
 // An overflow menu (⋯): a button that opens a short list of actions. Escape, a click outside or focus moving to another control closes it (a click inside may blur with no target, as Safari does); arrows move.
 import { useEffect, useRef, useState } from "react";
+import { nodeOf } from "../util";
 
 interface MenuItem { label: string; onSelect: () => void; danger?: boolean }
 
@@ -10,7 +11,7 @@ export function Menu({ label, items }: { label: string; items: MenuItem[] }) {
   useEffect(() => {
     if (!open) return;
     root.current?.querySelector<HTMLButtonElement>("[role=menuitem]")?.focus();
-    const away = (e: PointerEvent) => !root.current?.contains(e.target as Node) && setOpen(false);
+    const away = (e: PointerEvent) => !root.current?.contains(nodeOf(e.target)) && setOpen(false);
     document.addEventListener("pointerdown", away);
     return () => document.removeEventListener("pointerdown", away);
   }, [open]);
@@ -19,7 +20,7 @@ export function Menu({ label, items }: { label: string; items: MenuItem[] }) {
     if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
     e.preventDefault();
     const all = [...(root.current?.querySelectorAll<HTMLButtonElement>("[role=menuitem]") ?? [])];
-    const at = all.indexOf(document.activeElement as HTMLButtonElement);
+    const at = all.findIndex((x) => x === document.activeElement);
     all[(at + (e.key === "ArrowDown" ? 1 : all.length - 1)) % all.length]?.focus();
   };
   return (

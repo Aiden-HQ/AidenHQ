@@ -4,10 +4,11 @@
 // Persisted entries belong to the signed-in account (`setAccount`: the persister's buster carries it); signing out clears them (App, on
 // the kernel's `onSignedOut`). Only display data is persisted: callers pass `persist: false` for anything a decision is made on (approvals) or private chat
 // text, or a function giving the part that may be kept (the chat list without any message text).
-import { QueryClient, hydrate, notifyManager, useQuery as useTanstackQuery, type Query as RQuery } from "@tanstack/react-query";
+import { QueryClient, hydrate, notifyManager, useQuery as useTanstackQuery } from "@tanstack/react-query";
 import { persistQueryClientSubscribe } from "@tanstack/react-query-persist-client";
 import { createSyncStoragePersister } from "@tanstack/query-sync-storage-persister";
 import { useCallback, useRef, useSyncExternalStore } from "react";
+import { isRecord } from "./util";
 import type { EventName } from "./events";
 
 const PREFIX = "aidenhq.cache.";
@@ -24,14 +25,14 @@ const MAX_BYTES = 1_500_000;
 const STALE_RETRY_MS = 2_000;
 
 /** Kept on the device (true), memory only (false), or only what the function returns kept. */
-export type Persist = boolean | ((data: any) => unknown);
+export type Persist<T> = boolean | ((data: T) => unknown);
 
 /** One read a view makes: its cache key and fetch, and how it stays fresh. */
 export interface Query<T> {
   key: string;
   fetch: () => Promise<T>;
   /** Kept in localStorage across reloads (display data only); false keeps it in memory for this page load; a function keeps only what it returns. */
-  persist: Persist;
+  persist: Persist<T>;
   /** How long it stays in memory once no view reads it (the cache keeps entries for the page load by default). */
   gcTime?: number;
   /** The live events that change it: one of them reads it again while a view shows it. */
@@ -41,9 +42,16 @@ export interface Query<T> {
   /** The quiet that settles a burst of events into one read (default 250 ms); a burst still reads at least every 6 s. */
   settleMs?: number;
 }
-type Meta = Pick<Query<unknown>, "persist" | "on" | "settleMs"> & { scoped?: (data: any) => string[] };
+/** A read with its data type erased, for what only holds reads (a page's list to warm): a function it carries takes the data of its own fetch. */
+export type AnyQuery = Pick<Query<unknown>, "key" | "fetch" | "gcTime" | "on" | "settleMs"> & { persist: boolean | ((data: never) => unknown); scoped?: (data: never) => string[] };
+type Meta = { persist: Persist<unknown>; on?: EventName[]; settleMs?: number; scoped?: (data: unknown) => string[] };
 /** What a read keeps beside its data: every fetch of it carries the whole of it, so a prefetch never drops the events it follows. */
-const metaOf = ({ persist, on, scoped, settleMs }: Query<any>): Meta => ({ persist, ...(on ? { on } : {}), ...(scoped ? { scoped } : {}), ...(settleMs === undefined ? {} : { settleMs }) });
+const metaOf = ({ persist, on, scoped, settleMs }: AnyQuery): Meta => ({
+  persist: typeof persist === "function" ? (data) => persist(data as never) : persist, // as: the cache keeps each read's data under its own key, so its functions get that read's data
+  ...(on ? { on } : {}),
+  ...(scoped ? { scoped: (data) => scoped(data as never) } : {}), // as: the same
+  ...(settleMs === undefined ? {} : { settleMs }),
+});
 
 // Views hear a landed load in the same tick (the default waits a timer), as the pages and their tests expect.
 notifyManager.setScheduler(queueMicrotask);
@@ -59,7 +67,7 @@ const storage = (): Storage | null => {
     return null;
   }
 };
-const persistOf = (q: { meta?: Record<string, unknown> }) => ((q.meta as Meta | undefined)?.persist ?? true);
+const persistOf = (q: { meta?: Record<string, unknown> }) => ((q.meta as Meta | undefined)?.persist ?? true); // as: only metaOf writes a read's meta
 
 let account: string | null = null;
 let stopSaving = () => {};
@@ -204,7 +212,7 @@ export function load<T>(query: Query<T>): Promise<T> {
 }
 
 /** Warm the cache (a hovered tab): ignores errors; skips a key fetched in the last 15 seconds. */
-export function prefetch(query: Query<unknown>) {
+export function prefetch(query: AnyQuery) {
   // ignore: a failed prefetch loads when the view opens
   queryClient.fetchQuery({ queryKey: [query.key], queryFn: query.fetch, staleTime: 15_000, meta: metaOf(query) }).catch(noop);
 }
@@ -224,7 +232,7 @@ export function readAgain(key: string): Promise<void> {
 }
 
 /** The reads a mounted view shows now, with the events each listens to. */
-export const activeQueries = () => queryClient.getQueryCache().findAll({ type: "active" }).map((q) => ({ key: String(q.queryKey[0]), meta: q.meta as Meta | undefined, data: q.state.data }));
+export const activeQueries = () => queryClient.getQueryCache().findAll({ type: "active" }).map((q) => ({ key: String(q.queryKey[0]), meta: q.meta as Meta | undefined, data: q.state.data })); // as: only metaOf writes a read's meta
 
 export interface Cached<T> {
   data: T | undefined;
@@ -236,8 +244,8 @@ export interface Cached<T> {
 }
 
 const staleRuns = new Map<string, number>();
-const isServerStale = (data: unknown) => (data as { stale?: unknown } | null)?.stale === true;
-const retryIn = (q: RQuery<any, any, any, any>) => {
+const isServerStale = (data: unknown) => isRecord(data) && data.stale === true;
+const retryIn = (q: { queryKey: readonly unknown[]; state: { data: unknown } }) => {
   const key = String(q.queryKey[0]);
   if (!isServerStale(q.state.data)) return (staleRuns.delete(key), false);
   const n = staleRuns.get(key) ?? 0;

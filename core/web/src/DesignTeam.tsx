@@ -5,6 +5,7 @@ import { useId, useState } from "react";
 import { Button, Card, DigestList, Disclosure, Face, Kbd, OptionCard, Section, SectionCard, SidePanel, Stepper, Tag, TeammateChip, type FaceState } from "./ui";
 import type { FaceKit } from "./ui/face-kit";
 import type { RosterAgent } from "./kernel-agents";
+import { cssVars } from "./util.js";
 
 type Mate = [key: string, name: string, job: string, kit: FaceKit];
 const k = (hair: FaceKit["hair"], accessory: FaceKit["accessory"], body: FaceKit["body"], skin: number, hair_color: number, palette: number): FaceKit => ({ hair, accessory, body, skin, hair_color, palette });
@@ -187,7 +188,7 @@ function MotionSection() {
     <Section title="Motion" hint=".enter arrives rising, staggered by --i; .lift rises on hover; .press gives under the pointer. Reduced motion stills it all." aside={<Button size="sm" onClick={() => setRun(run + 1)}>Replay</Button>}>
       <div key={run} className="dsg-enter">
         {ROSTER.slice(0, 6).map((m, i) => (
-          <div key={m[0]} className="enter dsg-enter-row" style={{ "--i": i } as React.CSSProperties}>
+          <div key={m[0]} className="enter dsg-enter-row" style={cssVars({ "--i": i })}>
             <TeammateChip agent={agent(m)} />
           </div>
         ))}

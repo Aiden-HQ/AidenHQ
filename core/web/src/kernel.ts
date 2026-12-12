@@ -146,7 +146,7 @@ async function once<T>(method: string, path: string, body?: unknown, timeoutMs?:
   if (refusal?.code === "updating") throw new HttpStatusError(res.status, { code: "updating", why: "AidenHQ is updating. Nothing was sent; try again in a moment." });
   if (updating) throw new Error(UNCONFIRMED);
   if (!res.ok) throw new HttpStatusError(res.status, isBody(data) ? data : { code: "http_error", why: `the board answered ${res.status}` });
-  return data as T;
+  return data as T; // as: the caller names the answer type; the routes' contract schemas are the source of it
 }
 
 const query = (params?: Record<string, string | number | undefined>) => {

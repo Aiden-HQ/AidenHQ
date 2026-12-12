@@ -11,7 +11,7 @@ import { BUILDER_KEYS, whoOpens, type AppAccess, type AppRow, type AppsData, typ
 import { RunControls } from "./RunControls";
 import { Sharing } from "./Sharing";
 import { Banner, Button, Card, EmptyState, Facts, LinkButton, Meter, Monogram, Section, StatusDot, Tag, Tags, safeHref, type StatusTone } from "../../ui";
-import { agoLabel, stampOpts } from "../../util";
+import { agoLabel, stampOpts, errText } from "../../util";
 import "./apps.css";
 import { toast } from "../../toast";
 
@@ -240,7 +240,7 @@ function UseDesign({ build, pick, sent, onSent, sending, setSending }: { build: 
       onSent(pick);
       toast(`Sent: the UI designer hands “${pick}” to the engineer`);
     } catch (e) {
-      toast(`Couldn't send your pick: ${(e as Error).message}`);
+      toast(`Couldn't send your pick: ${errText(e)}`);
     } finally {
       setSending(false);
     }

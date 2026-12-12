@@ -5,6 +5,7 @@ import { useEffect, useState } from "react";
 import type { NeedRow } from "./kernel-home";
 import { asks } from "./ApprovalCard";
 import { isTyping, overlayOpen, useGlobalKey } from "./ui/keys";
+import { closestTo } from "./util";
 
 /** A row's key: ids are task ids for most kinds and a decision's id for an approval, so the kind is part of it. */
 export const needKey = (r: NeedRow) => `${r.kind}:${r.id}`;
@@ -66,7 +67,7 @@ export function useNeedsKeys(rows: NeedRow[], opts: Opts, on = true): { at: stri
     const row = rows[i];
     if (!row) return;
     // A focused button or link keeps its own Enter.
-    if (e.key === "Enter" && (e.target as Element | null)?.closest?.(CONTROL)) return;
+    if (e.key === "Enter" && closestTo(e.target, CONTROL)) return;
     if (e.key === "Enter") return e.preventDefault(), opts.open(row);
     if (k === "e") return e.preventDefault(), opts.done(row);
     if (k === "x" && dismissable(row)) return e.preventDefault(), opts.dismiss(row);

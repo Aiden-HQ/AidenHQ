@@ -16,9 +16,11 @@ import { openAsk } from "./AskAiden";
 import { providerApi } from "./kernel-provider";
 import { fits } from "./shared/model-catalog";
 import "./modules.css";
+import { errText, isRecord } from "./util.js";
 
 const PROTOCOL = "2026-01-26";
-type Msg = { jsonrpc?: string; id?: string | number; method?: string; params?: Record<string, any> };
+type Params = { appCapabilities?: { flush?: unknown; navigate?: unknown }; height?: unknown; route?: unknown; url?: unknown; content?: unknown; name?: unknown; arguments?: Record<string, unknown> };
+type Msg = { jsonrpc?: string; id?: string | number; method?: string; params?: Params; result?: unknown; error?: { message?: string } };
 type Proposal = { changes: { key: string; value: unknown }[] };
 /** A tool's proposed settings change as the bar shows it: the settings it names and the values it wants. */
 const proposalOf = (items: unknown[]): Proposal["changes"] =>
@@ -29,8 +31,8 @@ const ENVELOPE_KEYS = new Set(["content", "structuredContent", "isError", "_meta
 const PART_TYPES = new Set(["text", "image", "audio", "resource", "resource_link"]);
 /** An upstream MCP CallToolResult: MCP part types in `content`, a structured answer or an error flag, and no other keys. A tool's own data with a `content` field is not one. */
 const isEnvelope = (v: unknown): boolean =>
-  typeof v === "object" && v !== null && !Array.isArray(v) && "content" in v && Array.isArray(v.content)
-  && v.content.every((c) => typeof c === "object" && c !== null && PART_TYPES.has(String((c as { type?: unknown }).type)))
+  isRecord(v) && Array.isArray(v.content)
+  && v.content.every((c: unknown) => isRecord(c) && PART_TYPES.has(String(c.type)))
   && ("structuredContent" in v || "isError" in v || v.content.length > 0) && Object.keys(v).every((k) => ENVELOPE_KEYS.has(k));
 const callResult = (v: unknown) =>
   isEnvelope(v)
@@ -194,14 +196,14 @@ export function ModuleView({ page, sub }: { page: PageRow | undefined; /** The p
     async function onMessage(e: MessageEvent) {
       // Only the frame this page made, never another window or frame; its origin is "null" (opaque), so the source is the check.
       if (!frame.current || e.source !== frame.current.contentWindow || loads.current > 1) return;
-      const m = e.data as Msg;
+      const m = e.data as Msg; // as: a message from the frame, read field by field below
       if (m?.jsonrpc !== "2.0") return;
       // The view's answer to a question this host asked it (ui/flush): hand it to the one waiting on it.
-      if (m.id !== undefined && !m.method) { questions.current.get(String(m.id))?.(m as { result?: unknown; error?: { message?: string } }); return; }
+      if (m.id !== undefined && !m.method) { questions.current.get(String(m.id))?.(m); return; }
       if (m.method === "ui/initialize") {
         started.current = true;
-        flushable.current = (m.params as { appCapabilities?: { flush?: unknown } } | undefined)?.appCapabilities?.flush === true;
-        navigable.current = (m.params as { appCapabilities?: { navigate?: unknown } } | undefined)?.appCapabilities?.navigate === true;
+        flushable.current = m.params?.appCapabilities?.flush === true;
+        navigable.current = m.params?.appCapabilities?.navigate === true;
         if (module && !basis.current) {
           const read = settingsApi.read(module, id).then((r) => new Map(r.rows.flatMap((x) => (x.subject.kind === "setting" ? [[x.subject.key, x.rev] as const] : []))));
           read.catch(() => {});
@@ -238,7 +240,8 @@ export function ModuleView({ page, sub }: { page: PageRow | undefined; /** The p
       // A message the view asks to send (MCP Apps ui/message): Ask Aiden opens with its text ready, the owner sends it.
       if (m.method === "ui/message") {
         const content = m.params?.content;
-        const text = Array.isArray(content) ? (content as { type?: string; text?: unknown }[]).find((c) => c?.type === "text")?.text : undefined;
+        const part: unknown = Array.isArray(content) ? content.find((c: unknown) => isRecord(c) && c.type === "text") : undefined;
+        const text = isRecord(part) ? part.text : undefined;
         if (typeof text !== "string" || !text.trim()) return answer(m, { error: { code: -32602, message: "a message has text" } });
         // Aiden's composer appends it to the unsent draft it already holds (AskAiden's seed).
         openAsk({ text: text.slice(0, 4000) });
@@ -263,14 +266,14 @@ export function ModuleView({ page, sub }: { page: PageRow | undefined; /** The p
         try {
           res = await modulesApi.tool(id!, name, m.params?.arguments ?? {}, `p${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`);
         } catch (err) {
-          res = { error: { code: -32000, message: err instanceof HttpStatusError ? err.body.why : (err as Error).message } };
+          res = { error: { code: -32000, message: err instanceof HttpStatusError ? err.body.why : errText(err) } };
         }
         // A settings change the tool proposed: shown on the bar below, saved only by the owner's click. A newer call that failed
         // clears a proposal its own tool made, so the bar never holds values the draft on screen has left behind.
         const changes = res.proposal;
         // A refusal comes either as an error or, from the module itself, as a result with isError. Record it here, inside the
         // promise Save awaits, so Save can't check the old sequence before the refusal lands.
-        const failed = !!res.error || !!(res.result as { isError?: unknown } | undefined)?.isError;
+        const failed = !!res.error || (isRecord(res.result) && !!res.result.isError);
         if (failed && (refused.current.get(name) ?? 0) < seq) refused.current.set(name, seq);
         if (Array.isArray(changes)) proposers.current.add(name);
         if (live && Array.isArray(changes) && seq > proposedSeq.current) {
@@ -334,7 +337,7 @@ export function ModuleView({ page, sub }: { page: PageRow | undefined; /** The p
         setAttempt((a) => a + 1);
       }
     } catch (e) {
-      setSaid(`Not saved: ${(e as Error).message}`);
+      setSaid(`Not saved: ${errText(e)}`);
     } finally {
       setSaving(false);
     }

@@ -5,7 +5,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { agentsApi, type Churn, type FlowRead, type FlowTotals, type Journey, type Lifecycle, type WhyHit } from "./kernel-agents";
 import { Banner, Button, Dialog, EmptyState, Input, Page, PageHeader, Section, Segmented, StatBlock, StatusDot, Tabs, Tag, type StatusTone } from "./ui";
-import { agoLabel } from "./util";
+import { agoLabel, errText } from "./util";
 import { useHash } from "./route";
 import "./flow.css";
 
@@ -44,7 +44,7 @@ export function FlowView() {
   const data = got?.days === days ? got.data : null;
   const [error, setError] = useState("");
   const load = useCallback(
-    () => agentsApi.flow(Number(days)).then((d) => void (days === want.current && (setGot({ days, data: d }), setError(""))), (e) => days !== want.current ? undefined : (setError(e instanceof Error ? e.message : String(e)))),
+    () => agentsApi.flow(Number(days)).then((d) => void (days === want.current && (setGot({ days, data: d }), setError(""))), (e) => days !== want.current ? undefined : (setError(errText(e)))),
     [days],
   );
   const want = useRef(days);
@@ -253,7 +253,7 @@ function Why() {
   const [hits, setHits] = useState<WhyHit[] | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState("");
-  const fail = (e: unknown) => (setError(e instanceof Error ? e.message : String(e)));
+  const fail = (e: unknown) => (setError(errText(e)));
   const look = async () => {
     if (!q.trim()) return;
     setBusy("search");

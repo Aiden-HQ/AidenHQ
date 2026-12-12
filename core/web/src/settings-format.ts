@@ -25,13 +25,12 @@ export function hostWords(r: SettingRow): string | null {
 const MAX_LISTED = 3;
 const itemName = (x: unknown): string => {
   if (x && typeof x === "object") {
-    const o = x as Record<string, unknown>;
-    const n = o.name ?? o.repo ?? o.title ?? o.id;
+    const n = Reflect.get(x, "name") ?? Reflect.get(x, "repo") ?? Reflect.get(x, "title") ?? Reflect.get(x, "id");
     return typeof n === "string" || typeof n === "number" ? String(n) : "item";
   }
   return String(x);
 };
-const isEmpty = (v: unknown) => v === null || v === undefined || v === "" || (Array.isArray(v) && !v.length) || (typeof v === "object" && !Array.isArray(v) && !Object.keys(v as object).length);
+const isEmpty = (v: unknown) => v === null || v === undefined || v === "" || (Array.isArray(v) && !v.length) || (typeof v === "object" && !Array.isArray(v) && !Object.keys(v).length);
 
 const noun = (k: string) => k.replace(/_/g, " ").replace(/s$/, "");
 const listText = (v: unknown[], word: string) => {

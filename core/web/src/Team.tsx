@@ -1,7 +1,7 @@
 // Agents › Teammates (#/agents): the agents you can talk to, each a quiet tile: face, "Name", one line on what it is doing, and
 // who works behind it. A tile opens the teammate's page (#/agents/<key>); Rename and Pause are on its menu and save at once,
 // with Undo. Hiring is the page's one primary action.
-import { useEffect, useState, type CSSProperties } from "react";
+import { useEffect, useState } from "react";
 import { teammateNameProblem } from "../../sdk/src/setting-checks";
 import { agentChange, agentRev, agentsApi, enabledRev, isTeammate, teammateOf, type RosterAgent } from "./kernel-agents";
 import { SavedReceipt, useLiveSave } from "./live-save";
@@ -12,7 +12,7 @@ import { BuildCard } from "./modules/apps-platform/BuildCard";
 import { APP_QUERIES } from "./modules/apps-platform/hooks";
 import { needsYou, openBuilds } from "./modules/apps-platform/apps-model";
 import { Button, Dialog, EmptyState, Face, Field, Input, LinkButton, Menu, Page, PageHeader, Tile, faceProps, faceStateOf } from "./ui";
-import { ago } from "./util";
+import { ago, cssVars } from "./util";
 import "./team.css";
 
 /** The agents the owner can talk to, Aiden first. */
@@ -39,7 +39,7 @@ export function RenameDialog({ agent, roster, live, open, onClose, hire }: { age
     setName(agent.name);
     setNameBase(null);
     agentsApi.page(agent.key).then((p) => setNameBase(agentRev(p, "name")), live.fail);
-  }, [open, agent.key]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [open, agent.key]);
   const save = async () => {
     if (nameBase === null || problem || !name.trim()) return;
     if (name === agent.name) return onClose();
@@ -121,7 +121,7 @@ export function TeamView() {
             const n = needs(a.key);
             const staff = staffOf(a);
             return (
-              <div key={a.key} className="enter" style={{ "--i": i } as CSSProperties}>
+              <div key={a.key} className="enter" style={cssVars({ "--i": i })}>
                 <Tile
                   href={`#/agents/t/${a.key}`}
                   name={a.key}
