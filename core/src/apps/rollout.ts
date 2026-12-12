@@ -46,6 +46,8 @@ export type Judging = {
   /** What a failed verdict brings back (the generation it replaced, kept by the launcher); absent, the failed one is retired. */
   restore?: { gen: number; run(): Promise<unknown> } | undefined;
   retire(): Promise<void>;
+  /** Tests: how long a restored generation gets to answer again (default `RESTORED_LOOK_S`). */
+  restoredLookMs?: number;
 };
 
 /** The health wait: the app's grace (or a caller's shorter one), ending early enough to leave the restore its time. */
@@ -130,7 +132,7 @@ export async function failed(o: Judging, detail: string, x: { open?: boolean; un
   }
   // Back at its own address, under its own credential: it must answer as it did.
   const up = (s: AppStatus | null) => s?.gen === back.gen && (o.liveness ? s.state === "running" : s.healthy);
-  const until = Date.now() + RESTORED_LOOK_S * 1000;
+  const until = Date.now() + (o.restoredLookMs ?? RESTORED_LOOK_S * 1000);
   let s = await o.port.status(o.name).catch(() => null);
   while (!up(s) && Date.now() < until) {
     await Bun.sleep(POLL_MS);
