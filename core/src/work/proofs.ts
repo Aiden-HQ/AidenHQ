@@ -10,7 +10,7 @@ import type { W } from "./tasks.ts";
 export const CANARY = "core:canary";
 export const PROOF_FILER = CANARY;
 
-export const ProofRoute = z.object({
+const ProofRoute = z.object({
   harness: z.enum(["codex", "claude"]),
   provider: ProviderIdSchema,
   model: z.string().min(1),

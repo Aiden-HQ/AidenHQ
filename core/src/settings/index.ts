@@ -13,7 +13,7 @@ import { isOwner } from "../identity/index.ts";
 
 export { reviewWrapper } from "./authority.ts";
 export { catalogOf, manifestFacts, type Catalog, type ModuleFacts } from "./catalog.ts";
-export { CORE_SETTINGS } from "./core-settings.ts";
+
 export { classify, gateOf, mergeProfile, numberProblem, SettingDecl, Subject, typeOf, subjectKey, urlProblem, whenActive, type Autonomy, type Rating } from "./decide.ts";
 export { CORE_CONNECTION, installCoreTools } from "./executor.ts";
 export { HostConfig, HostResult, startHostApply, type UpdaterClient } from "./host-apply.ts";

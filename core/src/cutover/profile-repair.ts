@@ -11,7 +11,7 @@ import { errText } from "../kinds/index.ts";
 
 const SUBJECT = { kind: "setting", key: "owner_profile" } as const;
 
-export type ProfileRepair = "not_cutover" | "done" | "added" | "refused" | "unreachable";
+type ProfileRepair = "not_cutover" | "done" | "added" | "refused" | "unreachable";
 
 export async function repairOwnerProfile(d: {
   store: Store;

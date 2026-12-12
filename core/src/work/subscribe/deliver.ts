@@ -85,7 +85,7 @@ const WORK_MS = 30_000;
 const POISON_TRIES = 3;
 /** The producer of the incidents the consumer raises about a module's delivery; one cause per module. */
 export const DELIVERY = "core:consumer";
-export const deliveryCause = (module: string) => `module:${module}`;
+const deliveryCause = (module: string) => `module:${module}`;
 
 /** A handler's failure that cannot succeed before `at` (epoch ms), as the module said it (the SDK's `RetryAt`): the subscription waits for it, and no try is counted. */
 export class HandlerRetry extends Error {

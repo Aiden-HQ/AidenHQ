@@ -8,7 +8,7 @@ import { api, type C, type In, type Of } from "./kernel";
 export type AddedTried = Of<typeof C.AddedTried>;
 export type AddedTool = Of<typeof C.AddedRefreshed>["tools"][number];
 export type AddedTile = Of<typeof C.Connections>["added"][number];
-export type AddedDef = AddedTile["def"];
+type AddedDef = AddedTile["def"];
 export type ToolClass = AddedDef["tools"][number]["class"];
 
 export const addedApi = {

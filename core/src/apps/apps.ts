@@ -221,7 +221,7 @@ type HeldAppsRead = { down: Set<string>; started: Map<string, number> };
 /** The apps the updater recorded as held down, from the marker it writes before stopping them. An absent, unreadable or stale
  *  marker holds nothing: an update that died mid-run must not hide a real outage forever. `started` maps a box the update
  *  brought back to when it did: the health tick holds each only through its own startup grace. */
-export function readHeldApps(dataDir: string | undefined, now = Date.now()): HeldAppsRead {
+function readHeldApps(dataDir: string | undefined, now = Date.now()): HeldAppsRead {
   const none: HeldAppsRead = { down: new Set(), started: new Map() };
   if (!dataDir) return none;
   try {

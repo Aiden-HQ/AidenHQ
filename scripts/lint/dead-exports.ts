@@ -18,6 +18,9 @@ const KIT = /^core\/modules\/(apps-platform\/(starter|design-system)|ci\/templat
 const KIND = "(?:declare\\s+)?(?:async\\s+)?(?:function\\*?|class|abstract class|const|let|var|type|interface|enum|namespace)";
 const DECL = new RegExp(`^export\\s+${KIND}\\s+([A-Za-z_$][\\w$]*)([^\\n]*)`, "gm");
 const LIST = /^export\s+(?:type\s+)?\{([^}]*)\}(?!\s*from)/gm;
+// What a module's entry (core/src/<mod>/index.ts) re-exports is its public surface: judged too, so a re-export nothing imports goes.
+const RELIST = /^export\s+(?:type\s+)?\{([^}]*)\}\s*from/gm;
+const ENTRY = /^core\/src\/[^/]+\/index\.ts$/;
 const word = (name: string) => new RegExp(`(?<![\\w$])${name.replace(/\$/g, "\\$")}(?![\\w$])`, "g");
 
 const dir = fileURLToPath(root);
@@ -31,7 +34,10 @@ for (const [f, src] of text) if (f !== "scripts/lint/dead-exports.ts") for (cons
 const mentionedElsewhere = (name: string, file: string) =>
   [...(filesWith.get(name) ?? [])].some((f) => f !== file && !new RegExp(`^export\\s+${KIND}\\s+${name.replace(/\$/g, "\\$")}\\b`, "m").test(text.get(f)!));
 
-const dead: { file: string; name: string; usedInFile: boolean; sdk: boolean; split?: boolean }[] = [];
+// A name read by a file outside the module (the module's own files reach each other directly and keep nothing public alive).
+const mentionedOutside = (name: string, file: string, moduleDir: string) => [...(filesWith.get(name) ?? [])].some((f) => f !== file && !f.startsWith(moduleDir));
+
+const dead: { file: string; name: string; usedInFile: boolean; sdk: boolean; split?: boolean; reexport?: boolean }[] = [];
 for (const [file, src] of text) {
   if (!CODE.test(file) || copies.has(file) || KIT.test(file)) continue;
   const names = new Map<string, string[]>(); // name -> the others its keyword covers (`export const A = 1, B = 2`)
@@ -40,16 +46,28 @@ for (const [file, src] of text) {
     names.set(m[1]!, /^export\s+(?:declare\s+)?(?:const|let|var)\b/.test(m[0]) && !/=>|function/.test(rest) ? [...rest.matchAll(/[,\n]\s*([A-Za-z_$][\w$]*)\s*(?::[^=,\n]+)?=\s/g)].map((x) => x[1]!) : []);
   }
   for (const m of src.matchAll(LIST)) for (const part of m[1]!.split(",")) { const n = part.trim().split(/\s+as\s+/).pop()!.replace(/^type\s+/, ""); if (n) names.set(n, []); }
+  // An entry's re-exports are public surface: a file inside the module that imports from the implementation file is no consumer of it.
+  const reexported = new Set<string>();
+  if (ENTRY.test(file)) {
+    for (const m of src.matchAll(RELIST)) {
+      for (const part of m[1]!.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, "").split(",")) {
+        const n = part.trim().split(/\s+as\s+/).pop()!.replace(/^type\s+/, "");
+        if (/^[A-Za-z_$][\w$]*$/.test(n)) { names.set(n, []); reexported.add(n); }
+      }
+    }
+  }
+  const moduleDir = file.replace(/index\.ts$/, "");
   for (const [first, same] of names) {
     for (const name of [first, ...same]) {
-      if (mentionedElsewhere(name, file)) continue;
+      if (reexported.has(name) ? mentionedOutside(name, file, moduleDir) : mentionedElsewhere(name, file)) continue;
+      if (reexported.has(name)) { dead.push({ file, name, usedInFile: false, sdk: false, reexport: true }); continue; }
       const split = [first, ...same].length > 1 && [first, ...same].some((n) => mentionedElsewhere(n, file)); // the keyword stays for a sibling
       dead.push({ file, name, usedInFile: src.match(word(name))!.length > 1, sdk: file.startsWith("core/sdk/src/"), split });
     }
   }
 }
 
-const show = (d: typeof dead[number]) => `${d.file}: ${d.name}${d.split ? " (a sibling in the same declaration is imported: split it, then drop the keyword)" : d.usedInFile ? " (drop the export keyword)" : " (delete it)"}`;
+const show = (d: typeof dead[number]) => `${d.file}: ${d.name}${d.reexport ? " (remove it from the entry's export list)" : d.split ? " (a sibling in the same declaration is imported: split it, then drop the keyword)" : d.usedInFile ? " (drop the export keyword)" : " (delete it)"}`;
 const sdk = dead.filter((d) => d.sdk);
 if (sdk.length) console.warn(`dead-exports: ${sdk.length} SDK export(s) with no importer in the repo (a third-party module may use them):\n${sdk.map((d) => `  ${show(d)}`).join("\n")}`);
 

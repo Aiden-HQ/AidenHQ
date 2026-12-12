@@ -496,7 +496,7 @@ export function planCompose(m: CoreManifest, e: Exposure, o: { launcher: boolean
 
 /** The compose document `planCompose` derives: the one topology a release runs, which hosted renders as Kubernetes objects instead. */
 export type ComposeDoc = { name: string; services: Record<string, Service>; networks: Record<string, Record<string, string>>; volumes?: Record<string, Record<string, never>> };
-export type ComposeOpts = Parameters<typeof planCompose>[2];
+type ComposeOpts = Parameters<typeof planCompose>[2];
 
 /** The compose file for one release and one exposure (planCompose, written as JSON). */
 export function renderCompose(m: CoreManifest, e: Exposure, o: ComposeOpts, paths: Paths = Paths): string {

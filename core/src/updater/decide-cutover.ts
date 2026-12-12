@@ -7,8 +7,8 @@ import { CoreManifest } from "./decide.ts";
 // Before the commit point: a failure rolls legacy back. From `reopening` on: only forward.
 const Before = z.enum(["checked", "installed", "precopied", "frozen", "imported", "ingress_stopped", "verified"]);
 type Before = z.infer<typeof Before>;
-export const CutoverPhase = z.enum([...Before.options, "reopening", "good", "rolled_back", "failed", "failed_forward", "failed_hard"]);
-export type CutoverPhase = z.infer<typeof CutoverPhase>;
+const CutoverPhase = z.enum([...Before.options, "reopening", "good", "rolled_back", "failed", "failed_forward", "failed_hard"]);
+type CutoverPhase = z.infer<typeof CutoverPhase>;
 
 /** A legacy systemd unit as `checked` found it: rollback restores exactly this (enabled ones enabled, active ones started). */
 export const LegacyUnit = z.object({ name: z.string(), scope: z.enum(["user", "system"]), enabled: z.boolean(), active: z.boolean() });

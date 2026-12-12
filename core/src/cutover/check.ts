@@ -23,7 +23,7 @@ export function legacyRelease(root: string): { sha: string } {
 
 const Name = z.object({ connection: z.string() });
 /** Every connection a legacy event, summons, summons line or approved scope names: each needs its source and account. */
-export async function eventConnections(root: string): Promise<string[]> {
+async function eventConnections(root: string): Promise<string[]> {
   const found = await withSqlite(root, ["data/kernel/events.db", "data/kernel/kernel.db"], async (dbs) => [
     ...(dbs.get("data/kernel/events.db")?.rows(Name, "select distinct connection from events") ?? []),
     ...(dbs.get("data/kernel/kernel.db")?.rows(Name, "select distinct connection from summons union select distinct connection from summon_lines") ?? []),

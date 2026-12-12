@@ -132,7 +132,7 @@ export const digest = (n: number) => `example.test/dash@sha256:${String(n).repea
 // The fakes' branch head: a push moves it (as the code host's branch moves before it announces the move).
 export const branch = { head: "a".repeat(40) };
 
-export type RunOpts = { launcher?: boolean; images?: AppImages; review?: ReviewHook };
+type RunOpts = { launcher?: boolean; images?: AppImages; review?: ReviewHook };
 // What the tests of a world hand it, read by the fakes it was built with (its first boot is the only one).
 type Use = { images: AppImages; review: ReviewHook | undefined };
 

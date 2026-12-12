@@ -171,7 +171,7 @@ export async function runTrial(w: W, module: string, agents: AgentId[]): Promise
   return fileOwed(w);
 }
 
-export type TrialRun = { key: string; agent: AgentId; task: TaskId; createdAt: Date; state: "running" | "done" | "failed" };
+type TrialRun = { key: string; agent: AgentId; task: TaskId; createdAt: Date; state: "running" | "done" | "failed" };
 const TrialRow = z.object({ key: z.string(), agent: AgentId, task: TaskId, created_at: z.date(), state: z.string() });
 /**
  * The latest run of each trial routine of the module's agents, and when its first run was filed. Only the scheduler's own

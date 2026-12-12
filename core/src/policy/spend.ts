@@ -303,7 +303,7 @@ export async function releaseUnstarted(tx: Tx, r: SpendRow, call?: CallRecord): 
 }
 
 /** What a finished call settles at: its cost (absent, its reservation), and the generation and model when it names them. */
-export type Settlement = { costUsd?: number | undefined; generationId?: string | undefined; model?: string; tokens: object; call?: CallRecord | undefined };
+type Settlement = { costUsd?: number | undefined; generationId?: string | undefined; model?: string; tokens: object; call?: CallRecord | undefined };
 // A receipt that lands after a retry or the reconciler closed the row at its estimate still settles it, at the real cost.
 export async function settle(tx: Tx, r: SpendRow, s: Settlement): Promise<void> {
   await tx.query(

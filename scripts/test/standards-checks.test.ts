@@ -17,7 +17,7 @@ const fails = (r: { ok: boolean; out: string }, message: RegExp) => { assert.equ
 
 before(() => {
   dir = mkdtempSync(join(tmpdir(), "standards-"));
-  for (const f of ["lint", ".oxlintrc.json", ".dependency-cruiser.mjs", ".githooks", "package.json", "bun.lock", "bunfig.toml", "scripts/lint/lib.ts", "scripts/lint/rule-ids.ts", "scripts/lint/new-test-bans.ts", "scripts/lint/image-policy.ts", "scripts/sync-shared.ts", "docs/conventions-code.md", ".github/ci/areas.json"]) cpSync(join(real, f), join(dir, f), { recursive: true });
+  for (const f of ["lint", ".oxlintrc.json", ".dependency-cruiser.mjs", ".githooks", "package.json", "bun.lock", "bunfig.toml", "scripts/lint/lib.ts", "scripts/lint/rule-ids.ts", "scripts/lint/new-test-bans.ts", "scripts/lint/image-policy.ts", "scripts/lint/dead-exports.ts", "scripts/lint/run.ts", "scripts/sync-shared.ts", "docs/conventions-code.md", ".github/ci/areas.json"]) cpSync(join(real, f), join(dir, f), { recursive: true });
   assert.ok(run("bun", ["install", "--frozen-lockfile", "--ignore-scripts", "--silent"]).ok, "the pinned dependencies install");
   put(".gitignore", "node_modules\nmodules.away\n");
   put("app/src/old.ts", "export const old = 1\n");
@@ -68,6 +68,20 @@ test("core code writes a task's open or closed status through kinds/sql.ts", () 
   // Another column that ends in "status", and a status that is no task's, are not a task's open or closed status.
   put("core/src/a/index.ts", "export const q = `select 1 from core.jobs j where j.job_status in ('done', 'archived') or j.status = 'open'`;\n");
   assert.ok(lint().ok);
+  reset();
+});
+
+test("a module entry's re-export that nothing outside the module imports is dead, however a sibling reaches it", () => {
+  const dead = () => run("bun", ["scripts/lint/run.ts"]);
+  put("core/src/m/index.ts", "export { used, /* a comment (with parentheses) */ unused } from \"./a.ts\";\n");
+  put("core/src/m/a.ts", "export const used = 1;\nexport const unused = 2;\n");
+  put("core/src/m/b.ts", "import { unused } from \"./a.ts\";\nexport const b = unused;\n");
+  put("core/src/n/index.ts", "import { used } from \"../m/index.ts\";\nexport const n = used;\n");
+  git("add", "-A");
+  fails(dead(), /core\/src\/m\/index\.ts: unused \(remove it from the entry's export list\)/);
+  put("core/src/m/index.ts", "export { used } from \"./a.ts\";\n");
+  git("add", "-A");
+  assert.doesNotMatch(dead().out, /core\/src\/m\/index\.ts: used/);
   reset();
 });
 

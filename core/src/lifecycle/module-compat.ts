@@ -21,7 +21,7 @@ type Tier = "local" | "third-party";
 /** A loaded module the install added, with the module API range its manifest declares. */
 export type AddedModule = { name: string; tier: Tier; core: string };
 /** What the instance's main holds for each named local module beyond its running pin (`pinChange`); undefined when this install has no instance repository. */
-export type PinDrift = (names: string[]) => Promise<Map<string, { from: string | null; files: string[]; removed: boolean }> | undefined>;
+type PinDrift = (names: string[]) => Promise<Map<string, { from: string | null; files: string[]; removed: boolean }> | undefined>;
 /** The release waiting to install, and the module API it provides (its manifest's `module_api`). */
 export type NextRelease = { release: string; api: string };
 

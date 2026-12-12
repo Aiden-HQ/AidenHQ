@@ -32,7 +32,7 @@ export const IncidentRaise = z.strictObject({
 export type IncidentRaise = z.infer<typeof IncidentRaise>;
 export const IncidentResolve = z.strictObject({ cause: Cause, episode: Episode, evidence: z.string().trim().min(1).max(500) });
 export type IncidentResolve = z.infer<typeof IncidentResolve>;
-export type OpenIncident = { cause: string; episode: string; since: string; facts: Record<string, string> };
+type OpenIncident = { cause: string; episode: string; since: string; facts: Record<string, string> };
 /** Runs `fn` in one transaction with the work deps (bound by the runtime once its engine runs). */
 export type IncidentPort = <T>(ws: WorkspaceId, fn: (w: W) => Promise<T>) => Promise<T>;
 

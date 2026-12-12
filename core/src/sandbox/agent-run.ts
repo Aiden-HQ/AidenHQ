@@ -20,7 +20,7 @@ import { sandboxIdOf } from "./session.ts";
 // thread starts fresh and freezes the handbook it started under.
 
 /** Jobs one Codex thread serves on a task before the next starts fresh (legacy MAX_SESSION_JOBS). */
-export const THREAD_RUNS = 20;
+const THREAD_RUNS = 20;
 // Legacy's run timeout on the owner's server (runner `timeout_minutes`).
 const RUN_MIN = 120;
 const LATE_MS = 15 * 60_000;
@@ -181,7 +181,7 @@ export type AgentRuns = {
   stopWaitMs: number;
 };
 
-export type RunLogFile = "events" | "harness";
+type RunLogFile = "events" | "harness";
 export type RunLogPage = { name: string; size: number; text: string; from: number; more: boolean };
 export type RunLogView = { run: string; task: number; files: Partial<Record<RunLogFile, RunLogPage>>; withheld?: string };
 export type RunLogPort = (a: Pick<AttemptCtx, "ws" | "agent">, run: string, file?: RunLogFile, from?: number, max?: number) => Promise<RunLogView | Refusal>;

@@ -25,7 +25,7 @@ export type ToolResult = { kind: "ok"; result: unknown } | { kind: "refused"; co
 export type ToolStep = (name: string, call: (ToolCall & { detachDecision?: boolean; epoch?: string }) | { resume: WriteId }) => Promise<ToolResult>;
 export type WaitOn = { kind: "decision"; run: string; wait: string; decision: string } | { kind: "delivery"; run: string; wait: string; write: WriteId };
 // A wait a self-task holds for a write made on another task: no run waits on it.
-export type DetachedWait = { kind: "decision"; wait: string; decision: string; write: WriteId };
+type DetachedWait = { kind: "decision"; wait: string; decision: string; write: WriteId };
 // Implemented by `work`, which owns the task lifecycle; writes moves task waits only through it.
 export type TaskWaits = {
   wait(tx: Tx, ws: WorkspaceId, task: TaskId, on: WaitOn): Promise<void>;

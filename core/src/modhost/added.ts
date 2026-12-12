@@ -28,14 +28,14 @@ const WRITE_WHY = "a tool the owner added: no field is known to carry a signatur
 const RAW_WHY = "a raw API request the owner added; every one is reviewed";
 
 const Access = z.enum(["read", "write", "destructive"]);
-export const AddedAuth = z.discriminatedUnion("mode", [
+const AddedAuth = z.discriminatedUnion("mode", [
   z.strictObject({ mode: z.literal("none") }),
   z.strictObject({ mode: z.literal("header"), header: z.string().regex(/^[A-Za-z][A-Za-z0-9-]{0,63}$/) }),
   // `client`: the owner gave a client id (and maybe a secret) the vendor issued; otherwise the client registers itself.
   z.strictObject({ mode: z.literal("oauth"), client: z.boolean().optional() }),
 ]);
 export type AddedAuth = z.infer<typeof AddedAuth>;
-export const AddedDef = z.strictObject({
+const AddedDef = z.strictObject({
   label: z.string().max(60),
   kind: z.enum(["mcp", "http"]),
   url: z.string().max(500),

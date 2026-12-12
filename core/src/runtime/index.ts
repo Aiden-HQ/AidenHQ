@@ -47,7 +47,7 @@ export { hostSources, workerSourceCalls, type DeclHost } from "./sources.ts";
 export { routineDue } from "./routine-due.ts";
 export { consumerGate } from "./routing.ts";
 export { catalogsLoaded, configuredModels, mountBusy, mountDrain, openCanaryTargets, settleCanary, startCanary } from "./canary.ts";
-export { boxInventory, carryForward, fileProof, PROOF_AGENT, proofAgent, proofResults, providerConnected, proveRelease, startBoxProof, type BoxProofDeps, type BoxRoute, type Inventory, type ProofRef } from "./box-proof.ts";
+export { boxInventory, carryForward, fileProof, proofAgent, proofResults, providerConnected, proveRelease, startBoxProof, type BoxRoute, type Inventory } from "./box-proof.ts";
 
 // The parts built on the core's own store and billing (the agent loop): its body, reviewer and failure reply.
 type LoopParts = { body: AttemptBody; review?: ReviewHook; failedReply?(tx: Tx, ref: AttemptRef): Promise<string | undefined>; agentCalls?(attempt: (ref: AttemptRef, item: string, sandbox: string) => Promise<AttemptCtx | undefined>): AgentCalls; agentInbox?: AgentInbox; agentStream?(ref: AttemptRef, delta: string): void };
