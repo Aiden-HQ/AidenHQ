@@ -1,5 +1,4 @@
 import { existsSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { z } from "zod";
 import { recordNotice } from "../events/index.ts";
@@ -31,8 +30,8 @@ const CONTROL_SOCKET = "cutover.sock";
 /** The one folder of the new vault the cutover copies legacy's vault into: the only one a stage ever removes. */
 const LEGACY_VAULT_COPY = "cutover-legacy";
 /** The kernel's run directory (its own default when the release topology names none) and the control socket in it. */
-export const kernelRunDir = (env: Record<string, string | undefined>) => env.AIDENHQ_RUN_DIR ?? join(tmpdir(), "aidenhq-run");
-export const controlSocket = (env: Record<string, string | undefined>) => join(kernelRunDir(env), CONTROL_SOCKET);
+/** The control socket in the kernel's run dir (`lifecycle/kernel.ts` `kernelRunDir`). */
+export const controlSocket = (runDir: string) => join(runDir, CONTROL_SOCKET);
 
 export const ImportRequest = z.object({
   stage: z.enum(["pre", "final", "tail"]),

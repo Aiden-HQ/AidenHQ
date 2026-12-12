@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { bundledManifests, connectionsPlan, modulesDir } from "../../src/cutover/index.ts";
+import { connectionsPlan } from "../../src/cutover/index.ts";
+import { bundledManifests, modulesDir } from "../../src/lifecycle/index.ts";
 
 // The dry run's preview of what the tail carries, over the release's own manifests and names of the files legacy's vault holds.
 
