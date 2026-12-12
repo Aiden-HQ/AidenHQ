@@ -1,5 +1,5 @@
 // `bun scripts/squash-migrations.ts <release>`: squashes the core migrations that core release `<release>` packaged into the next
-// baseline (ADR 0042). Run it from a checkout whose main holds that release's files unedited, with the dev Postgres up (`bun run db`).
+// baseline (ADR 0042). Run it from a checkout whose main holds that release's files unedited, with core/compose.dev.yaml's Postgres up (`bun run db` where Docker is).
 // It writes `migrations/<NNNN>_baseline.sql`, moves the squashed files to `test/fixtures/squashed-migrations/` (the equivalence
 // test's old chain), and names the new file in `BASELINE_MIGRATION`. The release that ships it is cut as a required stop whose
 // `min_from` is `<release>` ([R:core.migrations-forward]).
@@ -17,7 +17,8 @@ const core = fileURLToPath(new URL("..", import.meta.url));
 const dir = join(core, "migrations");
 const fixtures = join(core, "test", "fixtures", "squashed-migrations");
 const compose = ["docker", "compose", "-f", join(core, "compose.dev.yaml")];
-const adminUrl = process.env.DATABASE_URL ?? "postgres://postgres:postgres@127.0.0.1:54318/postgres";
+// The compose service itself (its pg_dump reads the database this script builds), never another DATABASE_URL.
+const adminUrl = "postgres://postgres:postgres@127.0.0.1:54318/postgres";
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
 
 function run(argv: string[]): string {
@@ -62,6 +63,8 @@ function clean(dump: string): string {
     .replace(/^SET \w+ = .*;$/gm, "")
     .replace(/^SELECT pg_catalog\.set_config\('search_path', '', false\);$/gm, "")
     .replace(/^CREATE SCHEMA core_meta;$/m, "CREATE SCHEMA IF NOT EXISTS core_meta;")
+    // Default grants apply to whichever login migrates, never to the role that built the dump.
+    .replace(/^ALTER DEFAULT PRIVILEGES FOR ROLE \S+ /gm, "ALTER DEFAULT PRIVILEGES ")
     .replace(/^--\n/gm, "")
     .replace(/\n{3,}/g, "\n\n")
     .trim();

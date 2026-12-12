@@ -49,6 +49,12 @@ describe("chooseRelease", () => {
 });
 
 describe("dumpDue, preflight, night", () => {
+  test("a dump is due whenever the target's ledger count differs, a squash's fewer rows included", () => {
+    const m = (schema: number) => ({ schema }) as Parameters<typeof dumpDue>[0];
+    expect(dumpDue(m(48), 47)).toBe(true);
+    expect(dumpDue(m(3), 48)).toBe(true);
+    expect(dumpDue(m(48), 48)).toBe(false);
+  });
   test("preflight refuses one byte short, naming the numbers", () => {
     // images 2e9 + dump ceil(1.3 * 1e9) + reserve max(15e9, 10% of 400e9 = 40e9)
     const need = 2e9 + 1.3e9 + 40e9;
