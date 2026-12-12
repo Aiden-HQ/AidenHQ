@@ -49,7 +49,7 @@ function fakeDocker(o: Docker = {}): { run: Exec; stream: DevDeps["stream"]; bui
         mkdirSync(join(src, f, ".."), { recursive: true });
         writeFileSync(join(src, f), "FROM x\n");
       }
-      const pins = { images: { postgres: PREVIOUS.images.postgres, caddy: PREVIOUS.images.caddy, cloudflared: PREVIOUS.images.cloudflared }, foreign: o.foreign ?? { monitoring: { services: { prometheus: { image: "monitoring-prometheus" } } } } };
+      const pins = { images: { postgres: PREVIOUS.images.postgres, caddy: PREVIOUS.images.caddy }, foreign: o.foreign ?? { monitoring: { services: { prometheus: { image: "monitoring-prometheus" } } } } };
       writeFileSync(join(src, "core/release-pins.json"), JSON.stringify(pins));
       return ok("");
     }

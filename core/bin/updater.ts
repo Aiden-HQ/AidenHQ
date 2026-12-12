@@ -1,6 +1,6 @@
 // aidenhq-updater, compiled with `bun build --compile` into one binary per arch (release-core.yml). The host program outside the
 // kernel: it installs, verifies and updates, and its service answers the kernel on a Unix socket.
-//   install [--exposure m] [--domain d] [--release r] [--one-click --setup-token-hash h] [--dry-run] [--uninstall]
+//   install [--exposure m] [--release r] [--one-click --setup-token-hash h] [--dry-run] [--uninstall]
 //   serve                                      the service (systemd runs it): socket, health loop, resume, route recovery
 //   link | reset <email>                       a new setup link, or a lost authenticator reset (inside the kernel container)
 //   status                                     the owner's own root verbs: what runs, the last run's phase timings
@@ -34,9 +34,8 @@ if (cmd === "selftest") {
   const keyFile = process.env.AIDENHQ_SECRETS_FILE;
   const openrouterKey = keyFile ? (await Bun.file(keyFile).text()).trim() : process.env.OPENROUTER_KEY;
   const w = wire();
-  const exposure = z.enum(["auto", "local", "public", "tailscale", "cloudflare"]).parse(flag("--exposure") ?? process.env.AIDENHQ_EXPOSURE ?? "auto");
+  const exposure = z.enum(["auto", "local", "public", "tailscale"]).parse(flag("--exposure") ?? process.env.AIDENHQ_EXPOSURE ?? "auto");
   const release = flag("--release");
-  const domain = flag("--domain");
   const hash = flag("--setup-token-hash");
   const email = process.env.AIDENHQ_OWNER_EMAIL;
   const ownerName = process.env.AIDENHQ_OWNER_NAME?.trim();
@@ -48,7 +47,7 @@ if (cmd === "selftest") {
   const dryRun = args.includes("--dry-run");
   const run = () => install(
     w.installDeps({ ...(release ? { release } : {}), ...(openrouterKey ? { openrouterKey } : {}), tailscale: !args.includes("--no-tailscale"), ...(process.env.AIDENHQ_TS_AUTHKEY_FILE ? { tsKeyFile: process.env.AIDENHQ_TS_AUTHKEY_FILE } : {}) }),
-    { exposure, ...(domain ? { domain } : {}), oneClick, ...(hash ? { setupTokenHash: hash } : {}), dryRun, ...(email ? { ownerEmail: email } : {}), ...(ownerName ? { ownerName } : {}), uninstall: args.includes("--uninstall"), ...(release ? { release } : {}) },
+    { exposure, oneClick, ...(hash ? { setupTokenHash: hash } : {}), dryRun, ...(email ? { ownerEmail: email } : {}), ...(ownerName ? { ownerName } : {}), uninstall: args.includes("--uninstall"), ...(release ? { release } : {}) },
   );
   // The installer holds the updater's one lock for every mutation, so it never overlaps the service's own update or settings push. A
   // dry run changes nothing, so it takes no lock and leaves no state directory behind.

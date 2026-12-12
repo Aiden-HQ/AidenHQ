@@ -1,5 +1,5 @@
 // A module's own web service that signs people in itself (monitoring's Grafana): it gets its own https site on the board's host in
-// public and tailscale, and its own name under the domain through the tunnel (cloudflare). Never an app behind the apps gate. A leaf
+// public and tailscale, and its own name under the domain on the hosted platform. Never an app behind the apps gate. A leaf
 // (no imports) both the Caddyfile and the compose file read, so the two cannot disagree on a port or an upstream. `grafana.<domain>` is
 // the module's, as `board` and `signin` are the core's: an app cannot also be served there.
 
@@ -9,7 +9,7 @@ export type TrustedWeb = {
   upstream: string;
   /** The port on the board's own host in public and tailscale (as the module door's 8447). */
   port: number;
-  /** The tunnel name (`<label>.<domain>`) in cloudflare. */
+  /** The hosted platform's name (`<label>.<domain>`). */
   label: string;
   /** The module setting that carries the service's own public address, so its links name the address it is reached at. */
   rootUrlSetting: string;
@@ -19,9 +19,6 @@ export const TRUSTED_WEB: TrustedWeb[] = [{ module: "monitoring", upstream: "mon
 
 /** The trusted sites of the enabled modules. */
 export const trustedOf = (enabled: string[] = []): TrustedWeb[] => TRUSTED_WEB.filter((t) => enabled.includes(t.module));
-
-/** In cloudflare, whether an app is shared at the module's tunnel name: that name stays the app's, never Grafana's. */
-export const appOwns = (t: TrustedWeb, domain: string, hosts: string[] = []): boolean => hosts.includes(`${t.label}.${domain}`);
 
 /** The loopback address legacy's `tailscale serve` proxied Grafana from (scripts/host-serve.ts): the one serve rule this updater may remove. */
 const LOOPBACK_GRAFANA = "http://127.0.0.1:3131";

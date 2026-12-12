@@ -32,10 +32,11 @@ export type Exposure =
   /** `port`: the board's https port when it is not 443 (a legacy install whose board was `https://<name>:8443`; it stays the origin,
    * so callbacks registered with vendors, push and installed apps keep working); `redirect`: ports that answer with a redirect to it.
    * `apps`: a legacy install's old apps-node URLs, each answering with a redirect to its app's door (apps-node.ts). */
-  | { mode: "tailscale"; name: string; ip: string; port?: number | undefined; redirect?: number[] | undefined; apps?: AppPort[] | undefined }
-  /** `hosts`: the app hostnames the tunnel routes with a rule of their own (outside the domain's wildcard). `apps`: every app
-   * hostname the owner shares, in-zone or not, so a module's own name can never take an app's. */
-  | { mode: "cloudflare"; domain: string; hosts?: string[] | undefined; apps?: string[] | undefined };
+  | { mode: "tailscale"; name: string; ip: string; port?: number | undefined; redirect?: number[] | undefined; apps?: AppPort[] | undefined };
+
+/** The hosted platform: its gateway serves every name under `domain` (`board.`, `door.`, `<app>.`, a trusted service's label), so
+ *  nothing is published here. Only the names a render derives follow it; a host's updater never takes this mode. */
+export type Gateway = { mode: "gateway"; domain: string };
 
 /** Where a front door (a hosting platform that signs people in and passes a signed identity header) reaches the gate. */
 export type Front = { address: string; port: number };
@@ -50,7 +51,7 @@ const BOARD_PORT = 3121;
 const APPS_PORT = 3130;
 /** Caddy's own listener for the apps' doors reached from a LAN or tailnet (published on the host's address there as 3130). */
 const APPS_OUTSIDE_PORT = 3132;
-/** The module door's port on the board's own host name, in public and tailscale (cloudflare's door is its own name; local's is the gate's port). */
+/** The module door's port on the board's own host name, in public and tailscale (local's is the gate's port). */
 export const DOOR_PORT = 8447;
 /** `${settings.door_url}` in a module service's environment: filled here from the exposure (the manifest's own name for it; the updater imports no SDK). */
 const DOOR_SETTING = "door_url";
@@ -63,13 +64,13 @@ const LAUNCHER_CONTROL_PORT = 8201;
 
 /** The release's CI runner image key: the core release builds it from core/modules/ci/runner. */
 const CI_RUNNER_IMAGE = "ci-runner";
-export const RESERVED = new Set(["postgres", "kernel", "caddy", "cloudflared", "launcher", "gate", "front"]);
+export const RESERVED = new Set(["postgres", "kernel", "caddy", "launcher", "gate", "front"]);
 // The apps gate: its visitor door is Caddy's upstream (3130), its app door (3131) is reached over the app networks.
 const GATE_CONTAINER = `${PROJECT}-gate-1`;
 const POSTGRES_CONTAINER = `${PROJECT}-postgres-1`;
 const APP_POOL = "10.232.0.0/16";
 /** The origin the Board is reached at in this mode: what its cookies, its CSRF check and an https-only sign-in must name. */
-export function originOf(e: Exposure): string {
+export function originOf(e: Exposure | Gateway): string {
   switch (e.mode) {
     case "local":
       // The LAN variant is browsed at the LAN address, so that is the origin its CSRF check and cookies name.
@@ -78,7 +79,7 @@ export function originOf(e: Exposure): string {
       return `https://${e.ip}`;
     case "tailscale":
       return e.port && e.port !== 443 ? `https://${e.name}:${e.port}` : `https://${e.name}`;
-    case "cloudflare":
+    case "gateway":
       return `https://board.${e.domain}`;
   }
 }
@@ -138,13 +139,13 @@ export function withoutFront(e: Exposure, front: Front | null | undefined): { ex
 const privateAppOrigin = (ip: string) => `http://{app}.${ip.replaceAll(".", "-")}.sslip.io:${APPS_PORT}`;
 
 /** The origin template the kernel names app doors by (`{app}` is the app's name): one host per app in every mode. */
-export function appOriginOf(e: Exposure): string {
+export function appOriginOf(e: Exposure | Gateway): string {
   switch (e.mode) {
     case "local":
       return e.lan ? privateAppOrigin(e.ip) : `http://{app}.localhost:${APPS_PORT}`;
     case "public":
       return `https://{app}.${e.ip.replaceAll(".", "-")}.sslip.io`;
-    case "cloudflare":
+    case "gateway":
       return `https://{app}.${e.domain}`;
     case "tailscale":
       return privateAppOrigin(e.ip);
@@ -152,13 +153,13 @@ export function appOriginOf(e: Exposure): string {
 }
 
 /** A trusted web service's own address in this exposure, or none where it has no site (local: its own loopback port). */
-function trustedOrigin(t: TrustedWeb, e: Exposure): string | undefined {
+function trustedOrigin(t: TrustedWeb, e: Exposure | Gateway): string | undefined {
   switch (e.mode) {
     case "public":
       return `https://${e.ip}:${t.port}`;
     case "tailscale":
       return `https://${e.name}:${t.port}`;
-    case "cloudflare":
+    case "gateway":
       return `https://${t.label}.${e.domain}`;
     case "local":
       return undefined;
@@ -166,7 +167,7 @@ function trustedOrigin(t: TrustedWeb, e: Exposure): string | undefined {
 }
 
 /** The module door's origin (a module's own web app, for AidenHQ admins: Primer), or none where a mode has no door (a LAN board is not on loopback). */
-function doorOriginOf(e: Exposure): string | undefined {
+function doorOriginOf(e: Exposure | Gateway): string | undefined {
   switch (e.mode) {
     case "local":
       return e.lan ? undefined : `http://localhost:${APPS_PORT}`;
@@ -174,7 +175,7 @@ function doorOriginOf(e: Exposure): string | undefined {
       return `https://${e.ip}:${DOOR_PORT}`;
     case "tailscale":
       return `https://${e.name}:${DOOR_PORT}`;
-    case "cloudflare":
+    case "gateway":
       return `https://door.${e.domain}`;
   }
 }
@@ -313,7 +314,7 @@ function foreignService(m: CoreManifest, name: string, paths: Paths, workspace: 
   };
 }
 
-function caddy(m: CoreManifest, e: Exposure, paths: Paths, door: boolean, caddyfile?: string, web: TrustedWeb[] = []): Service {
+function caddy(m: CoreManifest, e: Exposure | Gateway, paths: Paths, door: boolean, caddyfile?: string, web: TrustedWeb[] = []): Service {
   const loop = (port: number) => `127.0.0.1:${port}:${port}`;
   const ports = [loop(BOARD_PORT), loop(APPS_PORT)];
   // A LAN or tailnet client reaches the apps' doors on the apps' port at the host's address there, a site of its own inside Caddy
@@ -330,8 +331,8 @@ function caddy(m: CoreManifest, e: Exposure, paths: Paths, door: boolean, caddyf
 }
 
 /** The compose file for one release and one exposure. `web` names the trusted web services Caddy fronts (trusted-web.ts); default: those in `foreignEnabled`. `foreignEnabled` and `foreignEnv` are what the kernel's `PUT /config` lists (for a module's own services, `foreignEnv` holds its settings' values by key). */
-export function planCompose(m: CoreManifest, e: Exposure, o: { launcher: boolean; /** A module door exists: 8447 is published only then. */ moduleDoor?: boolean; /** The sha256 of the board Caddy's file, and of the front door's: each a label on its service. */ caddyfile?: string; frontCaddyfile?: string; foreignEnabled?: string[]; foreignEnv?: Record<string, Record<string, string>>; workspace?: string; front?: Front; /** The local and third-party modules' own containers the kernel sent, and whether this host has runsc (their runtime). */ moduleServices?: ModuleServiceSpec[]; /** The trusted web services Caddy fronts. */ web?: TrustedWeb[]; runsc?: boolean; /** The host's RAM and the size of the filesystem holding the install's data: Postgres's settings follow them. */ memoryBytes?: number; dataBytes?: number }, paths: Paths = Paths): ComposeDoc {
-  if (o.front && withoutFront(e, o.front).dropped.length) throw new Error(`app_front ${o.front.address}:${o.front.port} is an address the board or an old app URL's redirect publishes: choose another port`);
+export function planCompose(m: CoreManifest, e: Exposure | Gateway, o: { launcher: boolean; /** A module door exists: 8447 is published only then. */ moduleDoor?: boolean; /** The sha256 of the board Caddy's file, and of the front door's: each a label on its service. */ caddyfile?: string; frontCaddyfile?: string; foreignEnabled?: string[]; foreignEnv?: Record<string, Record<string, string>>; workspace?: string; front?: Front; /** The local and third-party modules' own containers the kernel sent, and whether this host has runsc (their runtime). */ moduleServices?: ModuleServiceSpec[]; /** The trusted web services Caddy fronts. */ web?: TrustedWeb[]; runsc?: boolean; /** The host's RAM and the size of the filesystem holding the install's data: Postgres's settings follow them. */ memoryBytes?: number; dataBytes?: number }, paths: Paths = Paths): ComposeDoc {
+  if (o.front && e.mode !== "gateway" && withoutFront(e, o.front).dropped.length) throw new Error(`app_front ${o.front.address}:${o.front.port} is an address the board or an old app URL's redirect publishes: choose another port`);
   // Only a release that defines the module's network can be reached over it.
   const web = (o.web ?? trustedOf(o.foreignEnabled)).filter((t) => isModuleServices(m.foreign[t.module]));
   const services: Record<string, Service> = {
@@ -397,17 +398,6 @@ export function planCompose(m: CoreManifest, e: Exposure, o: { launcher: boolean
       // The address it binds is in its own file: named here too, so compose recreates it whenever that changes.
       labels: { "aidenhq.front": `${o.front.address}:${o.front.port}`, ...(o.frontCaddyfile ? { "aidenhq.caddyfile": o.frontCaddyfile } : {}) },
       volumes: [`${paths.opt}/Caddyfile.front:/etc/caddy/Caddyfile:ro`],
-      logging: log,
-    };
-  }
-  if (e.mode === "cloudflare") {
-    services.cloudflared = {
-      image: m.images.cloudflared,
-      command: ["tunnel", "--no-autoupdate", "--config", "/etc/cloudflared/config.yml", "run"],
-      restart: "unless-stopped",
-      depends_on: ["caddy"],
-      volumes: [`${paths.opt}/cloudflared:/etc/cloudflared:ro`],
-      networks: ["internal"],
       logging: log,
     };
   }
@@ -487,6 +477,6 @@ export type ComposeDoc = { name: string; services: Record<string, Service>; netw
 type ComposeOpts = Parameters<typeof planCompose>[2];
 
 /** The compose file for one release and one exposure (planCompose, written as JSON). */
-export function renderCompose(m: CoreManifest, e: Exposure, o: ComposeOpts, paths: Paths = Paths): string {
+export function renderCompose(m: CoreManifest, e: Exposure | Gateway, o: ComposeOpts, paths: Paths = Paths): string {
   return `${HEADER}${JSON.stringify(planCompose(m, e, o, paths), null, 2)}\n`;
 }

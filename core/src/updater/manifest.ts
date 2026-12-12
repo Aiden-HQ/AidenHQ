@@ -4,7 +4,7 @@
 // the caller retries it.
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { CORE_NAME, CoreManifest, FORMAT, TUNNEL_HOLD, UpdaterDigests, chooseRelease, compareCore, isDev, shipsTunnel, untrustedImage } from "./decide.ts";
+import { CORE_NAME, CoreManifest, FORMAT, UpdaterDigests, chooseRelease, compareCore, isDev, untrustedImage } from "./decide.ts";
 import { isMap } from "../kinds/index.ts";
 
 // Frozen into every install (docs/design/core-releases.md "The contract"): never moved without a stop that reads the new place.
@@ -13,8 +13,6 @@ const MAIN = `https://raw.githubusercontent.com/${DISTRO}/main/core`;
 const DOWNLOAD = `https://github.com/${DISTRO}/releases/download`;
 
 export class Refused extends Error {}
-/** A release refused for this host's own state (its tunnel), not for the release: a check says so instead of finding nothing. */
-export class Held extends Refused {}
 /** GitHub refused the download for its rate limit: not a verdict on any release, so callers retry after `resetAt` (epoch ms). */
 export class RateLimited extends Error {
   resetAt: number;
@@ -147,12 +145,10 @@ export function github(get: typeof fetch = fetch): ReleaseSource {
 /** The releases this host may take, each verified end to end: a named one (the owner's own authority for the root CLI), the stable
  *  channel's pick for an update (`choose(false)`), or a fresh install's (`choose(true)`). A release in a newer format than this
  *  binary reads goes to `selfUpdate` (its updater digest for this host's `arch`), which never returns. */
-export function releaseChoice(d: { source: ReleaseSource; running(): Promise<CoreManifest | null>; arch: "linux-amd64" | "linux-arm64"; selfUpdate(release: string, sha256: string): Promise<never>; /** The host runs (or is switching to or from) a Cloudflare tunnel. */ tunnel?(): boolean }) {
+export function releaseChoice(d: { source: ReleaseSource; running(): Promise<CoreManifest | null>; arch: "linux-amd64" | "linux-arm64"; selfUpdate(release: string, sha256: string): Promise<never> }) {
   /** A release, checked end to end (the owner's own authority for the root CLI and a named release). */
   async function verified(release: string, selfUpdate = false, check?: (kernel: string) => Promise<void>) {
     const { raw, sha256 } = await fetchPublished(d.source, release);
-    // Before anything changes the host, the updater's own binary included: a release without cloudflared leaves a tunnel host dark.
-    if (d.tunnel?.() && !shipsTunnel(isMap(raw) ? raw.images : undefined)) throw new Held(TUNNEL_HOLD);
     // The caller's own check on this very manifest's kernel, before anything (a self-update) changes the host.
     if (check) {
       const k = Stable.pick({ kernel: true }).safeParse(raw);
@@ -175,42 +171,38 @@ export function releaseChoice(d: { source: ReleaseSource; running(): Promise<Cor
     const c = await readChannel(d.source);
     const names = [...new Set([...(c.newest ? [c.newest] : []), ...c.stops])].filter((n) => all || !run || compareCore(n, run.release) > 0);
     const ok: { manifest: CoreManifest; sha256: string }[] = [];
-    let held: Held | undefined;
     for (const n of names) {
       try {
         ok.push(await verified(n));
       } catch (e) {
         if (!(e instanceof Refused)) throw e;
-        if (e instanceof Held) held = e;
       }
     }
-    return { run, ok, stops: c.stops, held };
+    return { run, ok, stops: c.stops };
   }
-  /** The release an update takes (null: none), or the one a fresh install takes; `held` is a release this host's own state refused. */
-  async function pick(forInstall: boolean): Promise<{ found: { manifest: CoreManifest; sha256: string } | null; held?: Held }> {
+  /** The release an update takes (null: none), or the one a fresh install takes. */
+  async function choose(forInstall: boolean) {
     // A dev build is left only by the owner naming a release: no check offers one, and an installer rerun repairs the build it runs.
     const dev = await d.running();
-    if (dev && isDev(dev.release)) return { found: forInstall ? { manifest: dev, sha256: createHash("sha256").update(JSON.stringify(dev)).digest("hex") } : null };
-    const { run, ok: listed, stops, held } = await promoted(forInstall);
+    if (dev && isDev(dev.release)) return forInstall ? { manifest: dev, sha256: createHash("sha256").update(JSON.stringify(dev)).digest("hex") } : null;
+    const { run, ok: listed, stops } = await promoted(forInstall);
     // A host takes every listed stop on its way, whatever a later release's own `min_from` says.
     const ok = run ? listed.filter((x) => !stops.some((s) => compareCore(s, run.release) > 0 && compareCore(s, x.manifest.release) < 0)) : listed;
     // A fresh host installs the newest verified release: an upgrade prerequisite (`min_from`) is about a running release it does not have.
     const fresh = forInstall && !run ? [...ok].sort((a, b) => compareCore(b.manifest.release, a.manifest.release))[0]?.manifest : undefined;
-    const chosen = fresh ?? chooseRelease(ok.map((x) => x.manifest), run ?? { release: "core-0" });
-    const m = chosen && "manual" in chosen ? chosen.manual : chosen;
+    const pick = fresh ?? chooseRelease(ok.map((x) => x.manifest), run ?? { release: "core-0" });
+    const m = pick && "manual" in pick ? pick.manual : pick;
     const found = ok.find((x) => x.manifest.release === m?.release);
-    if (found || !forInstall || !run) return { found: found ?? null, ...(held ? { held } : {}) };
+    if (found || !forInstall || !run) return found ?? null;
     // The installer rerun with nothing newer stays on (and repairs) its release, listed or named by the owner.
-    return { found: ok.find((x) => x.manifest.release === run.release) ?? (await verified(run.release)) };
+    return ok.find((x) => x.manifest.release === run.release) ?? (await verified(run.release));
   }
-  const choose = async (forInstall: boolean) => (await pick(forInstall)).found;
   async function newest(forInstall = false): Promise<{ manifest: CoreManifest; sha256: string }> {
-    const { found, held } = await pick(forInstall);
+    const found = await choose(forInstall);
     const dev = (await d.running())?.release;
     if (!found && dev && isDev(dev)) throw new Refused(`this host runs the dev build ${dev}: only the root \`aidenhq-updater update <release>\` moves it`);
-    if (!found && held) throw held;
     if (!found) throw new Refused("no promoted core release is newer than this one: name one with --release");
     return found;
   }
-  return { verified, choose, newest, pick };
+  return { verified, choose, newest };
 }

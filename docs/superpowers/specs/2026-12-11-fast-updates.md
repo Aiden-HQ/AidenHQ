@@ -111,7 +111,7 @@ The dump stays where it is: taken with every database writer stopped, so a rollb
 online dump was weighed and rejected (see Not taken). Two changes make it cheaper:
 
 - **Quiesce keeps the known non-writers up.** The kernel stops first, then the launcher, the app boxes, and every service
-  that could write the database. Only the release's own front services keep running: Caddy, cloudflared and the front
+  that could write the database. Only the release's own front services keep running: Caddy and the front
   door. They are reserved services with no database login. Anything not known to be a non-writer is stopped, as today.
   - Caddy keeps answering (with 502), so the Board can show that it is updating (tier 3). Today the browser gets a
     connection-refused page.

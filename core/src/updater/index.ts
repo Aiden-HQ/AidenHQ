@@ -1,15 +1,15 @@
 // aidenhq-updater: the host program outside the kernel that verifies releases and runs each upgrade as a locked, resumable
 // state machine (plan p7 Tasks 2-6). It imports only zod and core/src/kinds (`updater-standalone`).
 export { CoreManifest, isDev, untrustedImage, FORMAT, NIGHT_RETRIES, NIGHT_WINDOW, RETRY_BACKOFF_MS, Retries, UpdaterState, chooseRelease, compareCore, dumpDue, inNightWindow, next, restoreRefusal, restoreSteps, runningOf, phaseSeconds, preflight, resumeAction, retryDue, settled, type StepResult } from "./decide.ts";
-export { Held, RateLimited, Refused, fetchPublished, github, readChannel, releaseChoice, verifyManifest, type ReleaseSource, type VerifyCtx } from "./manifest.ts";
+export { RateLimited, Refused, fetchPublished, github, readChannel, releaseChoice, verifyManifest, type ReleaseSource, type VerifyCtx } from "./manifest.ts";
 export { Restart, Uncertain, archKey, repair, replaceBinary, resume, runUpgrade, withSettled, type Host } from "./run.ts";
 export { Alert, Busy, STATE_DIR, fileStore, withLock, withLockWait, type Fs, type Incident, type StateStore } from "./state.ts";
-export { HEADER, INTERNAL_NETWORK, Paths, masterKeyFile, appsNodeSites, originOf, provisionPlan, renderCompose, withoutFront, type Exposure } from "./compose.ts";
+export { HEADER, INTERNAL_NETWORK, Paths, masterKeyFile, appsNodeSites, originOf, provisionPlan, renderCompose, withoutFront, type Exposure, type Gateway } from "./compose.ts";
 export { renderFrontCaddy } from "./caddy.ts";
 export { CI_NET_ENV, CommandFailed, dockerHost, exec, reason, restorableRoles, ROLES_SQL, type DockerHostOpts, type Exec, type Result } from "./host.ts";
 export { buildCacheCeilingGb, mergeDaemon } from "./daemon.ts";
-export { ancestorSshSession, applyExposure, applyRoutes, chooseDefault, exposureStore, joinWithVaultKey, recoverExposure, retiredMode, sshTunnel, switchExposure, syncFirewall, type ExposureOps } from "./exposure.ts";
-export { checked, publicIPv4Problem, renderCaddy, renderCloudflared, tunnelHosts } from "./caddy.ts";
+export { ancestorSshSession, applyExposure, chooseDefault, exposureStore, joinWithVaultKey, recoverExposure, sshTunnel, switchExposure, syncFirewall, type ExposureOps } from "./exposure.ts";
+export { checked, publicIPv4Problem, renderCaddy } from "./caddy.ts";
 export { verifyRoute, type Probe, type Reply } from "./route.ts";
 export { Kept, carriedAddresses, carryExposure, keptStore, serveOff, servedRules, withKept, type LegacyAddresses, type Served } from "./kept-addresses.ts";
 export { Config, createApi, RestartUnknown, serveSocket, type Available, type ApiDeps, type ConfigResult } from "./api.ts";
@@ -30,7 +30,7 @@ export { serviceRestart } from "./module-restart.ts";
 export { seedFiles } from "./seed.ts";
 export { moduleVolume, volumeOwners } from "./module-services.ts";
 export { aptUpdate, hostSetup } from "./setup.ts";
-export { TRUSTED_WEB, freeTailscalePort, trustedOf } from "./trusted-web.ts";
+export { freeTailscalePort, trustedOf } from "./trusted-web.ts";
 export { checkPhases, routeWatch } from "./overdue.ts";
 export { APPS_NODE_UNIT, legacyAppsNode, loopbackProblem, startAppsNode, type LegacyAppsNode } from "./apps-node.ts";
 export { planCompose, type ComposeDoc, type Service } from "./compose.ts";

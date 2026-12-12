@@ -161,11 +161,8 @@ export const HostConfig = z.strictObject({
   revision: z.string().min(1),
   auto_update: z.enum(["on", "off"]).nullable(),
   timezone: z.string().nullable(),
-  exposure: z.enum(["public", "tailscale", "cloudflare", "local", "gateway"]).nullable(),
-  domain: z.string().optional(),
+  exposure: z.enum(["public", "tailscale", "local", "gateway"]).nullable(),
   app_front: z.string().optional(),
-  // Every hostname an enabled app, or My apps, is shared at: the Cloudflare tunnel routes each, whatever its zone.
-  app_hosts: z.array(z.string()).optional(),
   deadman_url: z.string().optional(),
   // Official modules' foreign runtimes on (the release's `foreign`), by module name.
   foreign_enabled: z.array(z.string()),

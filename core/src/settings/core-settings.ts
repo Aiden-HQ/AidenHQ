@@ -54,8 +54,8 @@ export const CORE_SETTINGS: Record<string, SettingDecl> = {
   },
   exposure: {
     title: "Board access",
-    doc: "How the board is reached, and so what the host firewall opens on the public interface: public = HTTPS on 443 (tcp 22, 443); tailscale = the tailnet (tcp 22, udp 41641); cloudflare = retired (a host already on a Cloudflare tunnel keeps it until it switches to tailscale or public; no host newly takes it), local = loopback through an SSH tunnel (tcp 22 only); gateway = a hosted instance behind its platform's ingress (the gate is its one target). Unset: an install keeps its current route; a first install takes the updater's choice (tailnet if the host is on one, else its public IPv4, else local). The updater applies a change to the firewall.",
-    values: ["public", "tailscale", "cloudflare", "local", "gateway"],
+    doc: "How the board is reached, and so what the host firewall opens on the public interface: public = HTTPS on 443 (tcp 22, 443); tailscale = the tailnet (tcp 22, udp 41641); local = loopback through an SSH tunnel (tcp 22 only); gateway = a hosted instance behind its platform's ingress (the gate is its one target). Unset: an install keeps its current route; a first install takes the updater's choice (tailnet if the host is on one, else its public IPv4, else local). The updater applies a change to the firewall.",
+    values: ["public", "tailscale", "local", "gateway"],
     writers: ["owner"],
     apply: "host",
   },
@@ -108,13 +108,6 @@ export const CORE_SETTINGS: Record<string, SettingDecl> = {
     writers: ["owner"],
     install: true,
   },
-  domain: {
-    title: "Domain",
-    doc: "Exposure cloudflare only (retired; a host still on it): the zone on the owner's Cloudflare account everything is served under, one label deep (the board at board.<domain>, sign-in at signin.<domain>, app_login password and the tunnel in edge). scripts/edge.ts adds the module door at door.<domain> and every app's door at <app>.<domain> through one *.<domain> rule to the gate.",
-    writers: ["owner"],
-    install: true,
-    apply: "host",
-  },
   app_login: {
     title: "App sign-in",
     doc: "How people other than the owner sign in to a shared app (its host on the Board's apps page): password = an AidenHQ account, handed over from the board's sign-in; access = Cloudflare Access (access_team, and each host's audience tag); header-jwt = a front door's signed identity header (app_identity, and each host's audience). The owner opens every app, and an app's door, by the board's sign-in.",
@@ -140,7 +133,6 @@ export const CORE_SETTINGS: Record<string, SettingDecl> = {
     doc: "The shared host that lists the apps a signed-in person can open, as { host, aud? } (host: a lowercase DNS name, such as aidenhq-apps.app.example.com; aud: its audience under Cloudflare Access or the front door, needed with app_login access or header-jwt). Signing in is the same as on an app's host. Unset: no My apps page.",
     type: "object",
     writers: ["owner"],
-    apply: "host",
   },
   app_previews: {
     title: "Pull request previews",
@@ -148,7 +140,6 @@ export const CORE_SETTINGS: Record<string, SettingDecl> = {
     type: "boolean",
     default: false,
     writers: ["owner"],
-    apply: "host",
   },
   test_user: {
     title: "Test user",

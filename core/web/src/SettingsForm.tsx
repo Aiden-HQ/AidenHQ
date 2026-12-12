@@ -21,8 +21,6 @@ export interface RowOpts {
   sub?: ReactNode;
   /** Words for a choice's stored values ("tier0" is "Safe writes only"). */
   labels?: Record<string, string>;
-  /** Choices no longer offered: shown only while the setting still holds one. */
-  retired?: string[];
   prefix?: string;
   placeholder?: string;
   /** The value may not be empty (beyond the setting's own `required`). */
@@ -191,7 +189,7 @@ function Control({ r, o, value, set, disabled, invalid, agents }: { r: SettingRo
   const values = r.decl?.values ?? [];
   if (multi(r)) return <Checks options={values.map(String)} value={(Array.isArray(value) ? value : []).map(String)} onChange={set} label={name} disabled={disabled} />;
   if (isChoice(r)) {
-    const options = values.filter((x) => !o.retired?.includes(String(x)) || String(x) === String(value)).map((x) => [String(x), o.labels?.[String(x)] ?? words(x)] as const);
+    const options = values.map((x) => [String(x), o.labels?.[String(x)] ?? words(x)] as const);
     const pick = (x: string) => set(values.find((y) => String(y) === x));
     // Two to four choices sit side by side; more are a list.
     return values.length <= 4 ? <Segmented value={String(value)} label={name} options={options} onChange={pick} disabled={disabled} /> : <Select value={String(value)} options={options} onChange={pick} disabled={disabled} aria-label={name} />;

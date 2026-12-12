@@ -1,5 +1,5 @@
 # The release image (plan p7 Task 1): the kernel, the bundled module worker's code, the Board web and the sandbox launcher entry, in one
-# image run by compose beside Postgres, Caddy and (cloudflare mode) cloudflared. Built from the repository root by release-core.yml
+# image run by compose beside Postgres and Caddy. Built from the repository root by release-core.yml
 # (`docker buildx build --file core/Dockerfile .`) for linux/amd64 and linux/arm64; ENTRYPOINT is `aidenhq` (core/bin/aidenhq.ts).
 # Pins: the base by its multi-arch index digest (Bun 1.4.5 on Debian 13). Debian packages take the distro's security upgrade at build time,
 # except the bounded no-DSA curl exception in the final stage.

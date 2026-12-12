@@ -105,22 +105,3 @@ test("the gate's rules hold: default never admin, valid roles and hosts, one hos
   expect(await s.x.q("select app, host, default_role from core.app_access order by app", [])).toEqual([{ app: "alpha", host: "shared.example.com", default_role: "blocked" }]);
 });
 
-test("a module's own web name is reserved while the module is on, and stays the app's when one is already there", async () => {
-  const s = await setup();
-  await s.x.q("insert into core.modules (workspace_id, name, tier, digest, state, enabled) values ($1, 'monitoring', 'official', 'sha256:test', 'loaded', true)", [s.x.ws]);
-  refusedWith(await s.call("POST", "/api/apps/:app/access", "alpha", { host: "grafana.example.com" }), "host_taken");
-  // Only that name under the Board's own domain: another zone, another label and an app's own name are fine.
-  await s.call("POST", "/api/apps/:app/access", "alpha", { host: "grafana.team.example.net" });
-  await s.call("POST", "/api/apps/:app/access", "alpha", { host: "grafana2.example.com" });
-  // With monitoring off the name is any app's again; the updater leaves an app already there alone if it comes back on.
-  await s.x.q("update core.modules set enabled = false where workspace_id = $1 and name = 'monitoring'", [s.x.ws]);
-  await s.call("POST", "/api/apps/:app/access", "alpha", { host: "grafana.example.com" });
-  expect(await s.call("GET", "/api/apps/:app/access", "alpha", {})).toMatchObject({ host: "grafana.example.com" });
-  // Back on, the app that holds the name keeps it (the Sharing form re-sends it), and no other app can take it.
-  await s.x.q("update core.modules set enabled = true where workspace_id = $1 and name = 'monitoring'", [s.x.ws]);
-  expect(await s.call("POST", "/api/apps/:app/access", "alpha", { host: "grafana.example.com", aud: "aud-1" })).toMatchObject({ host: "grafana.example.com", aud: "aud-1" });
-  refusedWith(await s.call("POST", "/api/apps/:app/access", "beta", { host: "grafana.example.com" }), "host_taken");
-  // Once the app moves off, the name is the module's again.
-  await s.call("POST", "/api/apps/:app/access", "alpha", { host: "team.example.org" });
-  refusedWith(await s.call("POST", "/api/apps/:app/access", "alpha", { host: "grafana.example.com" }), "host_taken");
-});

@@ -110,7 +110,7 @@ the new release's first `/ready`. To keep that short, the kernel's drain runs be
 - A fresh install has no kernel to drain, so it skips the phase.
 
 An update that takes the pre-upgrade dump first quiesces every database writer. The quiesce stops the kernel, the launcher,
-the app boxes and every module service, and leaves the release's front services running: Caddy, cloudflared and the front
+the app boxes and every module service, and leaves the release's front services running: Caddy and the front
 door. They are reserved services with no database login, so the dump still reads a database nothing writes. A browser that
 reaches Caddy during the window gets Caddy's own 502 (the reconnecting page) instead of a refused connection. A rollback's
 quiesce (before the dump is restored) stops them too, as the manual restore does. The updater's readiness and wait polls

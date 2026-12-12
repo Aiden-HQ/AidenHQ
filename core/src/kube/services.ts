@@ -184,7 +184,7 @@ function podOf(name: string, raw: Service, ctx: RenderCtx): { template: Record<s
   return { template, files: filesObj };
 }
 
-/** The release's objects for `doc`: what a server alone needs (Caddy, the tunnel, the front door, the launcher) is left out. */
+/** The release's objects for `doc`: what a server alone needs (Caddy, the front door, the launcher) is left out. */
 export function renderServices(doc: ComposeDoc, ctx: RenderCtx): Rendered {
   const out: Rendered = { deployments: [], services: [], secrets: [], disabled: [] };
   const names = new Set<string>();

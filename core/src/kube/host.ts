@@ -165,7 +165,7 @@ export function kubeHost(o: KubeHostOpts): KubeHost {
   async function render(release: CoreManifest, gen: number, keep?: (service: string) => boolean): Promise<Rendered> {
     const cfg = (await store.host()).config;
     const workspace = await workspaceId();
-    const doc = planCompose(release, { mode: "cloudflare", domain: o.appDomain }, { launcher: true, foreignEnabled: cfg?.foreign_enabled ?? [], foreignEnv: cfg?.foreign_env ?? {}, moduleServices: cfg?.module_services ?? [], runsc: true, ...(workspace ? { workspace } : {}) }, HOSTED_PATHS);
+    const doc = planCompose(release, { mode: "gateway", domain: o.appDomain }, { launcher: true, foreignEnabled: cfg?.foreign_enabled ?? [], foreignEnv: cfg?.foreign_env ?? {}, moduleServices: cfg?.module_services ?? [], runsc: true, ...(workspace ? { workspace } : {}) }, HOSTED_PATHS);
     return renderServices(doc, {
       placement: o.placement,
       gen,

@@ -43,26 +43,6 @@ describe("runUpgrade", () => {
     expect(await w.alertIds()).toEqual(["good"]);
   });
 
-  test("an update to a release without cloudflared is refused on a tunnel host for every origin before the host is touched, and goes ahead after the switch", async () => {
-    const { cloudflared: _dropped, ...images } = TARGET.images;
-    const bare = manifest({ ...TARGET, images });
-    let tunnel = true;
-    for (const origin of ["kernel", "cli", "install"] as const) {
-      const w = setup();
-      w.host.onTunnel = () => tunnel;
-      await expect(runUpgrade(w.host, w.store, bare, { ...opts, origin })).rejects.toThrow("switch the exposure to tailscale or public first");
-      expect(w.hostCalls()).toEqual([]);
-    }
-    // A target that still pins cloudflared is allowed on a tunnel host.
-    const kept = setup();
-    kept.host.onTunnel = () => tunnel;
-    expect(await runUpgrade(kept.host, kept.store, TARGET, opts)).toMatchObject({ phase: "good" });
-    tunnel = false;
-    const after = setup();
-    after.host.onTunnel = () => tunnel;
-    expect(await runUpgrade(after.host, after.store, bare, opts)).toMatchObject({ phase: "good" });
-  });
-
   test("an upgrade converges the package pins once, before the pull; a converged host still reaches good", async () => {
     const w = setup();
     expect(await runUpgrade(w.host, w.store, TARGET, opts)).toMatchObject({ phase: "good", settled: true });
