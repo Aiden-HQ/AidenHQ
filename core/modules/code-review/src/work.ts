@@ -233,9 +233,11 @@ async function restampDue(ctx: HostApi): Promise<void> {
           "insert into due (repo, number, ready_at) values ($1, $2, now()) on conflict (repo, number) do update set ready_at = least(due.ready_at, now()) where not (due.failures > 0 and due.failed_head is not distinct from $3)",
           [at.repo, at.number, at.head],
         );
-        // While the tier is read again its old success must not stand mergeable; only one pending status per head is owed.
-        const set = (await tx.query("select state from status_set where repo = $1 and number = $2 and head = $3", [at.repo, at.number, at.head])).rows[0]?.state;
-        if (set === "pending") continue;
+        // An ungated repo is never sent a status, so recording one would leave every snapshot seeing drift that never clears.
+        if (!gatesAny(entry)) continue;
+        // While the tier is read again its old success must not stand mergeable. Owed again on every sweep: `status_set` records
+        // the state asked for, not one GitHub took, so a refused pending (whose outcome only marks the PR due) would otherwise
+        // never be sent again.
         await owe(tx, at, { pending: PENDING_STALE });
         await tx.query(
           "insert into status_set (repo, number, head, state) values ($1, $2, $3, 'pending') on conflict (repo, number) do update set head = excluded.head, state = excluded.state where (status_set.head, status_set.state) is distinct from (excluded.head, excluded.state)",
