@@ -3,17 +3,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { LAUNCHER_HEADER, type CodeSessionSpec, type SessionSpec } from "../launcher/protocol.ts";
+import { LAUNCHER_HEADER, type AgentSessionSpec } from "../launcher/protocol.ts";
 import { startHttp, type Http } from "../src/http/index.ts";
 import { createIdentity } from "../src/identity/index.ts";
-import { resultText } from "../src/tool-text/index.ts";
 import { SandboxId, WorkspaceId, type AttemptRef } from "../src/kinds/index.ts";
 import { createChatGPT, createMemory, createOpenRouter, type CatalogModel } from "../src/models/index.ts";
 import { reserveEnvelope } from "../src/policy/index.ts";
 import { boxAppSessions, codePart } from "../src/code/index.ts";
-import { gitTokenGate, codeHostFor, gitCache, localCodeHost, readTools, sandboxRoutes, type AgentCalls, type AppGapKind, type CodeHost } from "../src/sandbox/index.ts";
+import { gitTokenGate, codeHostFor, gitCache, localCodeHost, sandboxRoutes, type AgentCalls, type AppGapKind, type CodeHost } from "../src/sandbox/index.ts";
 import { autonomyIn, catalogOf, type Catalog } from "../src/settings/index.ts";
-import type { ToolCall } from "../src/writes/index.ts";
 import { fakeServer, type Reply } from "./fake-openrouter.ts";
 import { withDb } from "./harness.ts";
 import { bareRepo } from "./box-world.ts";
@@ -38,9 +36,9 @@ export const makeRepo = (bare: string, n: number) => bareRepo(bare, Array.from({
 
 export const sse = (...events: Record<string, unknown>[]): Reply => ({ events });
 
-export type WorldOpts = { agentCalls?: AgentCalls; spec?: Partial<CodeSessionSpec>; agent?: { repos?: string[]; web?: boolean }; codeHost?: CodeHost; listed?: (repo: string) => boolean; clone?: (repo: string) => boolean; catalog?: (ws: WorkspaceId) => Catalog; reads?: (ref: AttemptRef, c: ToolCall) => unknown | Promise<unknown>; upstream?: string; trueUp?: (generation: string) => Promise<number | undefined>; instanceRepo?: string; price?: (m: string) => CatalogModel | "cold" | "unlisted"; gw?: { firstTokenMs?: number; idleMs?: number; holdMs?: number }; provider?: "chatgpt" | "claude"; chatgpt?: (body: Record<string, unknown>) => Response; claude?: (body: Record<string, unknown>) => Response; stream?: (ref: AttemptRef, delta: string) => void; appNeed?: (repo: string, gap: AppGapKind | null) => Promise<void>; scopeNeed?: boolean };
+export type WorldOpts = { agentCalls?: AgentCalls; spec?: Partial<AgentSessionSpec>; agent?: { repos?: string[]; web?: boolean }; codeHost?: CodeHost; listed?: (repo: string) => boolean; clone?: (repo: string) => boolean; catalog?: (ws: WorkspaceId) => Catalog; upstream?: string; trueUp?: (generation: string) => Promise<number | undefined>; instanceRepo?: string; price?: (m: string) => CatalogModel | "cold" | "unlisted"; gw?: { firstTokenMs?: number; idleMs?: number; holdMs?: number }; provider?: "chatgpt" | "claude"; chatgpt?: (body: Record<string, unknown>) => Response; claude?: (body: Record<string, unknown>) => Response; stream?: (ref: AttemptRef, delta: string) => void; appNeed?: (repo: string, gap: AppGapKind | null) => Promise<void>; scopeNeed?: boolean };
 
-// A session sandbox on work item w1, held live by run-1, with a $5 envelope; its repos served by `codeHost`.
+// An agent run's session sandbox on work item w1, held live by run-1, with a $5 envelope; its repos served by `codeHost`.
 export async function world(o: WorldOpts = {}) {
   const db = await withDb();
   cleanup.push(() => db.drop());
@@ -61,30 +59,26 @@ export async function world(o: WorldOpts = {}) {
   });
   const env = await db.store.tx((tx) => reserveEnvelope(tx, { workItem: "w1", attempt: ref }, "code:a", 5, limits));
   if (!("id" in env)) throw new Error(env.why);
-  const code: CodeSessionSpec = {
+  const agent = o.agent ?? {};
+  const spec: AgentSessionSpec = {
     sandbox: sbx,
-    repo: "acme/app",
-    branch: "aidenhq/t1",
-    base: "0".repeat(40),
-    also: [],
+    mode: "agent",
     prompt: "p",
-    preamble: "",
+    handbook: "",
+    fresh: false,
+    web: agent.web ?? true,
+    repos: agent.repos ?? [],
+    notes: [],
     agent: "A",
-    harness: "codex",
     model: MODEL,
     effort: "high",
     models: [MODEL],
     skills: [],
-    computer: {},
-    computerFrom: "0".repeat(40),
-    declared: [],
     deadlineAt: new Date(Date.now() + 3_600_000).toISOString(),
     kernelUrl: "http://10.0.0.1:8200",
+    ...(o.provider === "claude" ? { harness: "claude" as const, model: "sonnet", plan: { budgetUsd: 5 } } : { harness: "codex" as const }),
     ...o.spec,
   };
-  const spec: SessionSpec = o.agent
-    ? { sandbox: sbx, mode: "agent", prompt: "p", handbook: "", fresh: false, web: o.agent.web ?? true, repos: o.agent.repos ?? [], notes: [], agent: "A", model: MODEL, effort: "high", models: [MODEL], skills: [], deadlineAt: code.deadlineAt, kernelUrl: code.kernelUrl, ...(o.provider === "claude" ? { harness: "claude" as const, model: "sonnet", plan: { budgetUsd: 5 } } : { harness: "codex" as const }) }
-    : code;
   await db.owner.tx((tx) =>
     tx.query("insert into core.sandboxes (workspace_id, id, kind, work_item, launched_by, agent_id, task_id, state, spec, envelope, provider, volume) values ($1, $2, 'session', 'w1', 'run-1', $3, $4, 'running', $5, $6, $7, $8)", [
       ws,
@@ -94,7 +88,7 @@ export async function world(o: WorldOpts = {}) {
       JSON.stringify(spec),
       env.id,
       o.provider ?? "openrouter",
-      o.agent ? "ws-0123456789ab" : null,
+      "ws-0123456789ab",
     ]),
   );
   const or = fakeServer();
@@ -106,7 +100,6 @@ export async function world(o: WorldOpts = {}) {
   const local = localCodeHost(join(dir, "local"));
   const codeHost = o.codeHost ?? codeHostFor({ local });
   let woken = 0;
-  const reads: { ref: AttemptRef; c: ToolCall }[] = [];
   const asked: { ref: AttemptRef; module: string; op: string; body: unknown; session: unknown }[] = [];
   const keys = new Map<string, string>();
   // The gate (the only one that reaches an app's network) as the relay sees it: set by a test, else unreachable.
@@ -126,8 +119,6 @@ export async function world(o: WorldOpts = {}) {
     ...(o.appNeed ? { appNeed: o.appNeed } : {}),
     ...(o.scopeNeed ? { scopeNeed: codePart.scopeNeed(db.store, ws) } : {}),
     tokenRefusal: gitTokenGate(db.store, (tx, ws) => autonomyIn(tx, ws, (o.catalog ?? (() => catalogOf([]).catalog))(ws))),
-    render: resultText,
-    tools: readTools(db.store, { read: async (r, c) => (reads.push({ ref: r, c }), { kind: "ok", result: (await o.reads?.(r, c)) ?? { ok: c.tool } }) }, () => limits),
     gateway: {
       limits: () => limits,
       resolve: (m) => (m === "role:checker" ? MODEL : m),
@@ -169,6 +160,6 @@ export async function world(o: WorldOpts = {}) {
     cleanup.push(() => client.close());
     return client;
   };
-  return { db, ws, dir, sbx, id, ref, env: env.id, memory, spec, or, http, token, headers, post, children, records, mcp, reads, asked, sessions, gate, clock, keys, local, woken: () => woken, ...ids };
+  return { db, ws, dir, sbx, id, ref, env: env.id, memory, spec, or, http, token, headers, post, children, records, mcp, asked, sessions, gate, clock, keys, local, woken: () => woken, ...ids };
 }
 export type World = Awaited<ReturnType<typeof world>>;

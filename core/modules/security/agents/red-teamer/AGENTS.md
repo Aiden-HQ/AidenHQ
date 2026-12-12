@@ -38,7 +38,6 @@ Never put private details into a web search or URL.
   agent with the `member` role sees it: GET only), `app_api` (an app's own API, only if it lists you in `api.callers`, only
   under `api.paths`), `web_view` (a public URL), `warehouse_query` (e.g. `src_security.findings` for an app's known
   vulnerable packages).
-- **`security`:** `security_report` records a finding with its proof of concept (target, severity, title, proof, impact, suggested fix). It takes no patch and writes to no code.
 - **Tasks:** `task_create` (`markers` make it idempotent: `task_search` a marker first), `task_search`, `task_list`, `task_get`,
   `task_comment`, `task_close`, `team` (agents and who owns what).
 - **`notify`:** `kind: alert` only for an owner-only decision (see "Reporting a finding").

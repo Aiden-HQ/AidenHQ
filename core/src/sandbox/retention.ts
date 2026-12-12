@@ -10,7 +10,7 @@ import type { GitCache } from "./git.ts";
 const RUN_DAYS = 14;
 const DAY = 86_400_000;
 
-// Retention (E7): a terminal work item's session rows go with its metadata (62 days), check and build rows after 14 days
+// Retention (E7): a terminal work item's session rows go with its metadata (62 days), check rows (and retired builds') after 14 days
 // (their folders went when they finished), and the launcher purges any run folder left first.
 export async function sandboxRetention(store: Store, launcher: LauncherClient, now: Date, batch = 500): Promise<boolean> {
   const { rows } = await store.pool.query(
@@ -26,6 +26,20 @@ export async function sandboxRetention(store: Store, launcher: LauncherClient, n
     await store.pool.query("delete from core.sandboxes where workspace_id = $1 and id = $2", [r.workspace_id, r.id]);
   }
   return rows.length >= batch;
+}
+
+// Repo images went with coding sessions: each one recorded is removed from Docker (they carry the base image's keep label, so no
+// prune takes them) and its record goes. One a container still uses stays for the next pass. The table is dropped by a later release.
+export async function retireRepoImages(store: Store, launcher: LauncherClient, batch = 25): Promise<void> {
+  const { rows } = await store.pool.query("select workspace_id, repo, cache_key, image from core.repo_images limit $1", [batch]);
+  for (const r of rows) {
+    try {
+      if (typeof r.image === "string" && !(await launcher.removeImage(r.image))) continue;
+      await store.pool.query("delete from core.repo_images where workspace_id = $1 and repo = $2 and cache_key = $3", [r.workspace_id, r.repo, r.cache_key]);
+    } catch (e) {
+      log("error", "sandbox", `repo image ${String(r.image)} could not be removed`, e);
+    }
+  }
 }
 
 // Agent volumes (legacy's engine homes, workspaces.ts): a task's volume goes 1 hour after its task closed with no run started

@@ -1,13 +1,14 @@
 // The only place Ship names the code host's tools (the github module's code host):
 //   facts    `github.pr_state({ repo, number, comments? })`: one PR's merge-relevant state at its current head, with the code
-//            host's own merge verdict (`merge`: merge, wait (maybe with `retarget`), fail or done), code review's open
-//            findings and tier, and with `comments` the members' review threads and comments nobody answered.
+//            host's own merge verdict (`merge`: merge, wait (maybe with `retarget`), fail or done), its checks judged whole
+//            (`check_summary`, and the approval check's `approval_check`), code review's open findings and tier, and with
+//            `comments` the members' review threads and comments nobody answered.
 //   writes   Ship's own module calls: the gated, head-bound `pr_merge`, `pr_update_branch`, `pr_rerun`, `pr_close` and
 //            `branch_delete` (each checked again right before sending), and the reversible `pr_retarget`, `pr_update`
 //            (a title), `pr_note` (the status note) and `pr_assign`.
 //   member   `github.repo_permission({ repo, login })`: whether a login holds write access, for a hand-off.
 //   regen    `github.workflow_run({ repo, head, workflow })`: the newest run of the workflow that makes generated paths again.
-import { isPassCut, passRead, readTool, z, type HostApi } from "@aidenhq/core-sdk";
+import { passRead, readTool, z, type HostApi } from "@aidenhq/core-sdk";
 
 export const AGENT = "ship";
 const STATE = { connection: "github", tool: "pr_state" } as const;
@@ -63,10 +64,6 @@ const approvalCarry = <T extends string>(t: T) => ({ connection: "approval_carry
 export const DISMISS = approvalCarry("approval_carry_dismiss");
 const VERIFY = approvalCarry("approval_carry_verify");
 const CARRY_STATUS = approvalCarry("approval_carry_status");
-/** The required check approval-carry posts; its observe twin (`… (observe)`) is neutral and never read as a result. */
-const HOLDS = "aidenhq/approval-holds";
-/** Code review's required status: absent while review classifies, runs or posts, so never a workflow check that cannot run. */
-const REVIEW_MIRROR = "aidenhq/review";
 const SWEEP = githubTool("branch_sweep");
 export const DELETE_BRANCH = githubTool("branch_delete");
 const PERMISSION = githubTool("repo_permission");
@@ -95,12 +92,9 @@ const State = z.object({
   task: z.string().nullable().default(null),
   // Opened by the kernel for the owner's own app code (`code.publish_app`): no task, but the install's own PR as a task's is.
   published: z.boolean().default(false),
-  // `required` false: the base branch does not require it, so it is informational (never a CI failure to fix or wait on).
-  checks: z.array(z.object({ name: z.string(), status: z.string(), required: z.boolean().default(true) })).default([]),
-  // `pr_state` pages its checks (a reply budget): the last check's key, for the next page.
-  next_checks_from: z.string().optional(),
-  // The rollup was still cut when `pr_state` answered: `checks` is a part of the list, never the whole.
-  checks_cut: z.boolean().default(false),
+  // The code host's judgement of every check at the head: CI (the approval check apart) and the approval check's own result.
+  check_summary: z.object({ state: z.enum(["red", "pending", "green"]), failing: z.array(z.string()), complete: z.boolean(), missing: z.array(z.string()), running: z.boolean() }),
+  approval_check: z.enum(["pass", "fail", "pending", "absent"]),
   open_findings: z.number().int().min(0).nullish().transform((v) => v ?? 0),
   tier: z.enum(TIERS).nullish().transform((v) => v ?? null).catch(null),
   member_comments: z.number().int().min(0).default(0),
@@ -162,7 +156,7 @@ export type Facts = {
   /** A review is asked of someone, and a reviewer's latest verdict asks for changes. */
   reviewRequested: boolean;
   changesRequested: boolean;
-  /** `complete: false`: the list is only part of the checks. `missing`: gating names the head has no run for; `running`: any check is pending and not `EXPECTED` (a non-gating job may post a required aggregate). */
+  /** `complete: false`: the list is only part of the checks. `missing`: gating names the head has no run for; `running`: any check is pending (a non-gating job may post a required aggregate). */
   checks: { state: "green" | "red" | "pending"; failing: string[]; complete: boolean; missing: string[]; running: boolean };
   tier: (typeof TIERS)[number] | null;
   open_findings: number;
@@ -175,23 +169,8 @@ export type Facts = {
   holds: "pass" | "fail" | "pending" | "absent";
 };
 
-const FAILED = new Set(["failure", "error", "cancelled", "timed_out", "action_required", "startup_failure"]);
-const DONE = new Set(["success", "neutral", "skipped"]);
-
 function factsOf(s: z.infer<typeof State>): Facts {
-  // The approval check and code review's mirror are not CI work: they are judged apart (`holds`, the code host's verdict), so an
-  // absent or red one is never a re-run or a CI fix.
-  const own = s.checks.filter((c) => c.name !== HOLDS && c.name !== REVIEW_MIRROR && c.required);
-  // A required check may be posted by a workflow whose other jobs are not required: while any of them is going, the required one may still come.
-  const running = s.checks.some((c) => {
-    if (c.name === HOLDS || c.name === REVIEW_MIRROR) return false;
-    const status = c.status.toLowerCase();
-    return !FAILED.has(status) && !DONE.has(status) && status !== "expected";
-  });
-  const holds = s.checks.find((c) => c.name === HOLDS);
-  const failing = own.filter((c) => FAILED.has(c.status.toLowerCase())).map((c) => c.name);
-  const pending = own.some((c) => !FAILED.has(c.status.toLowerCase()) && !DONE.has(c.status.toLowerCase()));
-  const missing = own.filter((c) => c.status.toUpperCase() === "EXPECTED").map((c) => c.name);
+  const holds = s.approval_check;
   return {
     state: s.state === "OPEN" ? "open" : s.state === "MERGED" ? "merged" : "closed",
     head: s.head,
@@ -221,15 +200,15 @@ function factsOf(s: z.infer<typeof State>): Facts {
     behind: s.merge_state.toUpperCase() === "BEHIND",
     reviewRequested: s.review_requested,
     changesRequested: s.changes_requested,
-    checks: { state: failing.length ? "red" : pending ? "pending" : "green", failing, complete: !s.checks_cut, missing, running },
+    checks: s.check_summary,
     tier: s.tier,
     open_findings: s.open_findings,
     member_comments: s.member_comments,
     approved: s.approved,
     // Open threads are Ship's work only where the approval check is on (a person's approval stays in force, so the threads are what
     // is left to a person): elsewhere Ship works as it always has.
-    threads: !holds ? [] : s.open_threads.map((t) => ({ id: t.id, comment: t.comment, path: t.path, author: t.author, canResolve: t.can_resolve })),
-    holds: !holds ? "absent" : FAILED.has(holds.status.toLowerCase()) ? "fail" : DONE.has(holds.status.toLowerCase()) ? "pass" : "pending",
+    threads: holds === "absent" ? [] : s.open_threads.map((t) => ({ id: t.id, comment: t.comment, path: t.path, author: t.author, canResolve: t.can_resolve })),
+    holds,
   };
 }
 
@@ -248,46 +227,7 @@ export type Comments = { since: string; author?: string; ignore: string[] };
 
 export async function readFacts(ctx: HostApi, repo: string, number: number, comments?: Comments): Promise<Facts> {
   const args = { repo, number, ...(comments ? { comments: { since: comments.since, ...(comments.author ? { author: comments.author } : {}), ...(comments.ignore.length ? { ignore: comments.ignore } : {}) } } : {}) };
-  // `pr_state` pages its checks to keep an agent's reply small; the facts judge every check, so each page is read too.
-  // The pages must all be the same head: a push between them starts the walk again, and one that keeps moving leaves the
-  // checks incomplete, which the rounds never act on.
-  let last: z.infer<typeof State> | undefined;
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const first = State.parse(await read(ctx, STATE.connection, STATE.tool, args));
-    last = first;
-    let checks = first.checks;
-    let after = first.next_checks_from;
-    let moved = false;
-    // A page that answered cut, a walk that stopped on a repeated cursor, and a page read at another head all leave the list
-    // incomplete: the rounds act only on a list that is whole.
-    let cut = first.checks_cut;
-    const seen = new Set<string>();
-    while (after !== undefined && !seen.has(after)) {
-      seen.add(after);
-      let answer: unknown;
-      try {
-        answer = await read(ctx, STATE.connection, STATE.tool, { repo, number, checks_from: after });
-      } catch (err) {
-        // A check page the pass could not finish leaves the list incomplete, never the PR deferred: the rounds act on a cut list.
-        if (isPassCut(err)) {
-          cut = true;
-          break;
-        }
-        throw err;
-      }
-      const more = State.parse(answer);
-      if (more.head !== first.head) {
-        moved = true;
-        break;
-      }
-      cut ||= more.checks_cut;
-      checks = [...checks, ...more.checks];
-      after = more.next_checks_from;
-    }
-    if (moved) continue;
-    return factsOf({ ...first, checks, checks_cut: cut || (after !== undefined && seen.has(after)) });
-  }
-  return factsOf({ ...last!, checks_cut: true });
+  return factsOf(State.parse(await read(ctx, STATE.connection, STATE.tool, args)));
 }
 
 /** A branch-sweep page: the branches the code host says may go, each at the tip to delete it from. */

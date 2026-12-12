@@ -65,7 +65,7 @@ test("local repos need no code host account", async () => {
   let tokens = 0;
   const local = localCodeHost(dir);
   const counting: CodeHost = { ...local, as: (r, a, o) => (tokens++, local.as(r, a, o)) };
-  const w = await world({ spec: { repo: "local/demo", base: base[1] ?? "" }, codeHost: codeHostFor({ local: counting }), listed: (r) => r.startsWith("local/") });
+  const w = await world({ agent: { repos: ["local/demo"] }, codeHost: codeHostFor({ local: counting }), listed: (r) => r.startsWith("local/") });
   const r = await fetch(`${w.http.url}/sandbox/git/local/demo/bundle`, { headers: w.headers() });
   expect(r.status).toBe(200);
   const file = join(w.dir, "got.bundle");
@@ -76,64 +76,7 @@ test("local repos need no code host account", async () => {
   expect((await local.token("local/demo", "read")).token).toBe("");
 });
 
-test("bundles serve only the session's repos", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "p6b-gh-"));
-  cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
-  const shas = await makeRepo(join(dir, "acme", "app.git"), 3);
-  await makeRepo(join(dir, "acme", "lib.git"), 1);
-  await makeRepo(join(dir, "acme", "secret.git"), 1);
-  const fake: CodeHost = { reachable: async () => true, as: async () => ({ token: "", as: "app" }), defaultBranch: async () => "main", token: async () => ({ token: "t0k", expiresAt: new Date(Date.now() + 3_600_000) }), remote: (r) => join(dir, `${r}.git`), openPulls: async () => [] };
-  const w = await world({ spec: { base: shas[0] ?? "", also: ["acme/lib"] }, codeHost: codeHostFor({ local: localCodeHost(dir), github: fake }) });
-  const get = (path: string) => fetch(`${w.http.url}/sandbox/git/${path}`, { headers: w.headers() });
-  expect((await get("acme/secret/bundle")).status).toBe(403);
-  expect((await get("acme/lib/bundle")).status).toBe(200);
-  // A repo named in other capitals is the same repo (its fetch may fail here: the fake remote is a path, which is case-sensitive on Linux).
-  expect((await get("Acme/Lib/bundle")).status).not.toBe(403);
-  expect((await get("acme/app/bundle?have=nope")).status).toBe(400);
-  // With `have`, the bundle needs it and carries only the newer commits.
-  const r = await get(`acme/app/bundle?have=${shas[1]}`);
-  expect(r.status).toBe(200);
-  const file = join(w.dir, "inc.bundle");
-  await Bun.write(file, r);
-  // The bundle's header names what it needs (`-<sha>`): the box's commit, and nothing older travels.
-  const header = (await Bun.file(file).text()).split("\n\n")[0] ?? "";
-  expect(header).toContain(`-${shas[1]}`);
-  expect(await sh(w.dir, "git", "bundle", "list-heads", file)).toContain(`${shas[2]} refs/heads/main`);
-  // The box already holds the tip: it still gets a bundle it can fetch, as the runner does.
-  const tip = await get(`acme/app/bundle?have=${shas[2]}`);
-  expect(tip.status).toBe(200);
-  const box = mkdtempSync(join(tmpdir(), "p6b-box-"));
-  cleanup.push(() => rmSync(box, { recursive: true, force: true }));
-  await sh(box, "git", "clone", "-q", join(dir, "acme", "app.git"), "repo");
-  await Bun.write(join(box, "tip.bundle"), tip);
-  await sh(join(box, "repo"), "git", "fetch", "-q", join(box, "tip.bundle"), "+refs/heads/*:refs/remotes/kernel/*");
-
-  // The box holds the session branch's tip while main moved on: the bundle still carries the branch.
-  await sh(join(dir, "acme", "app.git"), "git", "update-ref", "refs/heads/aidenhq/t1", shas[1] ?? "");
-  const kept = await get(`acme/app/bundle?have=${shas[1]}`);
-  await Bun.write(join(box, "kept.bundle"), kept);
-  await sh(join(box, "repo"), "git", "fetch", "-q", join(box, "kept.bundle"), "+refs/heads/*:refs/remotes/kernel/*");
-  expect(await sh(join(box, "repo"), "git", "rev-parse", "refs/remotes/kernel/aidenhq/t1")).toBe(shas[1] ?? "");
-
-  // A base off the default branch travels under its own ref, so the box can check it out.
-  const bare = join(dir, "acme", "app.git");
-  const side = await sh(bare, "git", "commit-tree", `${shas[2]}^{tree}`, "-p", shas[2] ?? "", "-m", "side");
-  await sh(bare, "git", "update-ref", "refs/heads/feat", side);
-  await w.db.owner.tx((tx) => tx.query("update core.sandboxes set spec = jsonb_set(spec, '{base}', to_jsonb($1::text))", [side]));
-  const off = await get("acme/app/bundle");
-  await Bun.write(join(box, "off.bundle"), off);
-  expect(await sh(box, "git", "bundle", "list-heads", join(box, "off.bundle"))).toContain(`${side} refs/aidenhq/base/${side}`);
-  // A base only a PR ref holds is fetched by its sha.
-  const pr = await sh(bare, "git", "commit-tree", `${shas[2]}^{tree}`, "-p", shas[2] ?? "", "-m", "pr");
-  await sh(bare, "git", "update-ref", "refs/pull/1/head", pr);
-  await w.db.owner.tx((tx) => tx.query("update core.sandboxes set spec = jsonb_set(spec, '{base}', to_jsonb($1::text))", [pr]));
-  const viaPr = await get("acme/app/bundle");
-  expect(viaPr.status).toBe(200);
-  await Bun.write(join(box, "pr.bundle"), viaPr);
-  expect(await sh(box, "git", "bundle", "list-heads", join(box, "pr.bundle"))).toContain(`${pr} refs/aidenhq/base/${pr}`);
-});
-
-// ADR 0024: an agent run's named repos come as a session's `also` do (the default branch); nothing else.
+// ADR 0024: an agent run's named repos come at their default branch; nothing else.
 test("an agent box gets the bundles of its task's repos only", async () => {
   const dir = mkdtempSync(join(tmpdir(), "p6b-agent-"));
   cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
@@ -175,7 +118,7 @@ test("an agent's computer reads a repo its clone scope adds (the instance repo) 
 test("scope and provenance hold at use", async () => {
   const dir = mkdtempSync(join(tmpdir(), "p6b-scope-"));
   cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
-  const shas = await makeRepo(join(dir, "acme", "app.git"), 1);
+  await makeRepo(join(dir, "acme", "app.git"), 1);
   await makeRepo(join(dir, "other", "lib.git"), 1);
   const fake: CodeHost = { reachable: async () => true, as: async () => ({ token: "", as: "app" }), defaultBranch: async () => "main", token: async () => ({ token: "", expiresAt: new Date(8.64e15) }), remote: (r) => join(dir, `${r}.git`), openPulls: async () => [] };
   const codeHost = codeHostFor({ local: localCodeHost(dir), github: fake });
@@ -184,22 +127,12 @@ test("scope and provenance hold at use", async () => {
   expect(await repoScope("other/lib", { codeHost, listed })).toBe(false);
   expect(await repoScope("acme/app", { codeHost, listed })).toBe(true);
   expect(await repoScope("../etc", { codeHost, listed: () => true })).toBe(false);
-  const w = await world({ spec: { base: shas[0] ?? "", also: ["other/lib"] }, codeHost, listed });
+  const w = await world({ agent: { repos: ["acme/app", "other/lib"] }, codeHost, listed });
   expect((await fetch(`${w.http.url}/sandbox/git/other/lib/bundle`, { headers: w.headers() })).status).toBe(403);
-
-  await w.db.owner.tx(async (tx) => {
-    await tx.query("insert into core.tools (workspace_id, connection, tool, access) values ($1, 'gh', 'pr_read', 'read')", [w.ws]);
-    await tx.query("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'gh', 'pr_read')", [w.ws, w.agent]);
-  });
-  const client = await w.mcp();
-  expect((await client.listTools()).tools.map((t) => t.name)).toEqual(["gh__pr_read"]);
-  // Marked untrusted mid-session: the next calls see it at once.
+  expect((await fetch(`${w.http.url}/sandbox/git/acme/app/bundle`, { headers: w.headers() })).status).toBe(200);
+  // Marked untrusted mid-run: the next ask sees it at once.
   await w.db.owner.tx((tx) => tx.query("insert into core.code_untrusted (workspace_id, task_id, why) values ($1, $2, 'fork')", [w.ws, w.task]));
-  expect((await client.listTools()).tools).toEqual([]);
-  const r = await client.callTool({ name: "gh__pr_read", arguments: {} });
-  expect(r.isError).toBe(true);
-  expect(JSON.stringify(r.content)).toContain("unknown tool");
-  expect(w.reads).toHaveLength(0);
+  expect((await fetch(`${w.http.url}/sandbox/git/acme/app/bundle`, { headers: w.headers() })).status).toBe(403);
 });
 
 test("a box's git token is a read token on one reachable repo, for a trusted session", async () => {
@@ -212,10 +145,10 @@ test("a box's git token is a read token on one reachable repo, for a trusted ses
     openPulls: async () => [],
   };
   const codeHost = codeHostFor({ local: localCodeHost(mkdtempSync(join(tmpdir(), "p6b-gt-"))), github: fake });
-  const w = await world({ codeHost, listed: (repo) => repo.startsWith("acme/") || repo.startsWith("local/"), spec: { also: ["acme/other", "acme/broken"] } });
+  const w = await world({ codeHost, listed: (repo) => repo.startsWith("acme/") || repo.startsWith("local/"), agent: { repos: ["acme/other", "acme/broken"] } });
   const ask = (repo: unknown, h: Record<string, string> = w.headers()) => w.post("/git-token", { repo }, h);
 
-  // Any repo in the legacy scope, not only the session's own, narrowed to one repository and to reading.
+  // A repo the run was given and the legacy scope reaches, narrowed to one repository and to reading.
   const ok = await ask("acme/other");
   expect(ok.status).toBe(200);
   expect(ok.headers.get("cache-control")).toBe("no-store");
@@ -254,7 +187,7 @@ test("a box's gh without the App it needs says what the owner does, and the owne
     openPulls: async () => [],
   };
   const needs: [string, AppGapKind | null][] = [];
-  const w = await world({ codeHost: codeHostFor({ local: localCodeHost(mkdtempSync(join(tmpdir(), "p6b-gap-"))), github: fake }), listed: (repo) => repo.startsWith("acme/"), appNeed: async (repo, gap) => void needs.push([repo, gap]), spec: { also: ["acme/other", "acme/narrow", "acme/keyless"] } });
+  const w = await world({ codeHost: codeHostFor({ local: localCodeHost(mkdtempSync(join(tmpdir(), "p6b-gap-"))), github: fake }), listed: (repo) => repo.startsWith("acme/"), appNeed: async (repo, gap) => void needs.push([repo, gap]), agent: { repos: ["acme/app", "acme/other", "acme/narrow", "acme/keyless"] } });
   const ask = async (repo: string) => {
     const r = await w.post("/git-token", { repo }, w.headers());
     return { status: r.status, text: await r.text() };
@@ -268,8 +201,8 @@ test("a box's gh without the App it needs says what the owner does, and the owne
   expect((await ask("acme/hidden")).text).toContain("signs in to GitHub on the board");
   // An App GitHub refuses fails even the reach check: it is still the App's own need, not "GitHub is down".
   expect(await ask("acme/keyless")).toEqual({ status: 502, text: expect.stringContaining("the owner removes it and creates it again") });
-  // A repo the App serves, on a session whose own repo it is: a token, and the App's need clears.
-  const fine = await world({ codeHost: codeHostFor({ local: localCodeHost(mkdtempSync(join(tmpdir(), "p6b-gap-"))), github: fake }), listed: (repo) => repo.startsWith("acme/"), appNeed: async (repo, gap) => void needs.push([repo, gap]), spec: { repo: "acme/fine" } });
+  // A repo the App serves, on a run that was given it: a token, and the App's need clears.
+  const fine = await world({ codeHost: codeHostFor({ local: localCodeHost(mkdtempSync(join(tmpdir(), "p6b-gap-"))), github: fake }), listed: (repo) => repo.startsWith("acme/"), appNeed: async (repo, gap) => void needs.push([repo, gap]), agent: { repos: ["acme/fine"] } });
   expect((await fine.post("/git-token", { repo: "acme/fine" }, fine.headers())).status).toBe(200);
   expect(needs).toEqual([["acme/app", "not_set_up"], ["acme/other", "not_installed"], ["acme/narrow", "lacks"], ["acme/keyless", "broken"], ["acme/fine", null]]);
 });
@@ -284,7 +217,7 @@ test("a box's token ask for a repository outside the list is a line on the githu
     remote: (r) => r,
     openPulls: async () => [],
   };
-  const w = await world({ codeHost: codeHostFor({ local: localCodeHost(dir), github: fake }), listed: (repo) => scope.includes(repo), instanceRepo: "acme/instance", scopeNeed: true, spec: { also: ["other/lib"] } });
+  const w = await world({ codeHost: codeHostFor({ local: localCodeHost(dir), github: fake }), listed: (repo) => scope.includes(repo), instanceRepo: "acme/instance", scopeNeed: true, agent: { repos: ["other/lib"] } });
   await w.db.owner.tx(async (tx) => {
     await tx.query("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'github', 'official', 'd', 'loaded')", [w.ws]);
     await tx.query("insert into core.connections (workspace_id, name, module, transport, status) values ($1, 'github', 'github', '{\"kind\":\"http\"}', 'connected')", [w.ws]);
@@ -340,7 +273,7 @@ test("a repo that leaves the scope while its token is minting releases no creden
     remote: (r) => r,
     openPulls: async () => [],
   };
-  const w = await world({ codeHost: codeHostFor({ local: localCodeHost(mkdtempSync(join(tmpdir(), "p6b-gt-"))), github: fake }), listed: (repo) => scope.includes(repo), spec: { also: ["acme/other"] } });
+  const w = await world({ codeHost: codeHostFor({ local: localCodeHost(mkdtempSync(join(tmpdir(), "p6b-gt-"))), github: fake }), listed: (repo) => scope.includes(repo), agent: { repos: ["acme/other"] } });
   const r = await w.post("/git-token", { repo: "acme/other" }, w.headers());
   expect(r.status).toBe(403);
   expect(await r.text()).not.toContain("ghs_");
@@ -349,7 +282,7 @@ test("a repo that leaves the scope while its token is minting releases no creden
 
 test("a run's GitHub token is refused as legacy refused it: autonomy off, a third-party module's agent, a recipe-scoped run", async () => {
   const fake: CodeHost = { reachable: async () => true, as: async () => ({ token: "t0k", as: "app" }), defaultBranch: async () => "main", token: async (repo) => ({ token: `ghs_${repo}`, expiresAt: new Date(Date.now() + 3_600_000) }), remote: (r) => r, openPulls: async () => [] };
-  const w = await world({ codeHost: codeHostFor({ local: localCodeHost(mkdtempSync(join(tmpdir(), "p6b-gt-"))), github: fake }), listed: () => true });
+  const w = await world({ codeHost: codeHostFor({ local: localCodeHost(mkdtempSync(join(tmpdir(), "p6b-gt-"))), github: fake }), listed: () => true, agent: { repos: ["acme/app"] } });
   const ask = async () => (await w.post("/git-token", { repo: "acme/app" }, w.headers())).status;
   expect(await ask()).toBe(200);
   // Autonomy is read from its row, in the gate's own transaction, not a view a save may not have reached yet.
@@ -370,65 +303,6 @@ test("a run's GitHub token is refused as legacy refused it: autonomy off, a thir
   expect(await ask()).toBe(200);
   await w.db.owner.tx((tx) => tx.query("insert into core.inputs (workspace_id, agent_id, task_id, revision, key, sender, authority, body, tools) values ($1, $2, $3, 1, 'scoped', '{\"kind\":\"system\"}', 'owner', '{\"kind\":\"comment\"}', array['gh.pr_read'])", [w.ws, w.agent, w.task]));
   expect(await ask()).toBe(403);
-});
-
-test("a mark that lands during a read withholds its result", async () => {
-  let release = () => {};
-  const held = new Promise<void>((r) => (release = r));
-  let started = () => {};
-  const inRead = new Promise<void>((r) => (started = r));
-  const w = await world({ reads: async () => (started(), await held, "SECRET-DATA") });
-  await w.db.owner.tx(async (tx) => {
-    await tx.query("insert into core.tools (workspace_id, connection, tool, access) values ($1, 'gh', 'pr_read', 'read')", [w.ws]);
-    await tx.query("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'gh', 'pr_read')", [w.ws, w.agent]);
-  });
-  const client = await w.mcp();
-  const call = client.callTool({ name: "gh__pr_read", arguments: {} });
-  await inRead;
-  await w.db.owner.tx((tx) => tx.query("insert into core.code_untrusted (workspace_id, task_id, why) values ($1, $2, 'fork')", [w.ws, w.task]));
-  release();
-  const r = await call;
-  expect(r.isError).toBe(true);
-  expect(JSON.stringify(r.content)).not.toContain("SECRET-DATA");
-});
-
-test("read tools only, and none when untrusted", async () => {
-  const w = await world({ reads: (_r, c) => ({ read: c.tool }) });
-  await w.db.owner.tx(async (tx) => {
-    for (const [conn, tool, access] of [["gh", "pr_read", "read"], ["gh", "pr_comment", "write"], ["core", "code_session", "write"], ["code", "push", "write"], ["core", "task_get", "read"]] as const) {
-      await tx.query("insert into core.tools (workspace_id, connection, tool, access) values ($1, $2, $3, $4)", [w.ws, conn, tool, access]);
-      await tx.query("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, $3, $4)", [w.ws, w.agent, conn, tool]);
-    }
-  });
-  await w.db.owner.tx((tx) => tx.query("update core.tools set fenced = true where tool = 'pr_read'"));
-  const client = await w.mcp();
-  expect((await client.listTools()).tools.map((t) => t.name)).toEqual(["gh__pr_read"]);
-  const ok = await client.callTool({ name: "gh__pr_read", arguments: { n: 1 } });
-  expect(ok.isError).toBeFalsy();
-  // A fenced tool's result reads to the harness as it would to the agent: marked as data.
-  expect(JSON.stringify(ok.content)).toContain("pr_read");
-  expect(JSON.stringify(ok.content)).toContain("<untrusted-data");
-  // The call acts as the attempt that holds the work item now.
-  expect(w.reads[0]?.ref.attempt).toBe(AttemptId.parse("run-1"));
-  for (const name of ["gh__pr_comment", "core__code_session", "code__push"]) {
-    const r = await client.callTool({ name, arguments: {} });
-    expect(r.isError).toBe(true);
-    expect(JSON.stringify(r.content)).toContain("unknown tool");
-  }
-  expect(w.reads).toHaveLength(1);
-  // A successor not yet claimed: the harness retries.
-  await w.db.owner.tx(async (tx) => {
-    await tx.query("update core.pending set live_run = 'run-2'");
-    await tx.query("update core.attempts set state = 'superseded'");
-  });
-  const between = await fetch(`${w.http.url}/sandbox/mcp`, { method: "POST", headers: { ...w.headers(), "content-type": "application/json", accept: "application/json, text/event-stream" }, body: "{}" });
-  expect(between.status).toBe(503);
-  // An untrusted session gets no tools at all.
-  await w.db.owner.tx((tx) => tx.query("update core.sandboxes set untrusted = true"));
-  await w.db.owner.tx(async (tx) => {
-    await tx.query("insert into core.attempts (workspace_id, id, agent_id, task_id, spawn_key, work_item, authority, fence) values ($1, 'run-2', $2, $3, 's2', 'w1', 'owner', 1)", [w.ws, w.agent, w.task]);
-  });
-  expect((await (await w.mcp()).listTools()).tools).toEqual([]);
 });
 
 test("the App's token is narrowed to one repo and cached", async () => {
@@ -474,13 +348,13 @@ test("the App's token is narrowed to one repo and cached", async () => {
   await expect(gh.openPulls("acme/app", "hidden")).rejects.toThrow("could not be checked");
 });
 
-test("a box op asks as the attempt that holds the session, never for an untrusted or ended one", async () => {
-  const w = await world();
+test("a box op asks as the attempt that holds the run, never for an untrusted or ended one", async () => {
+  const w = await world({ agent: { repos: ["acme/app"] } });
   const r = await w.post("/v1/jobtools/module/design/login", { app: "acme", agent: "someone-else", task: "another-task" });
   expect(r.status).toBe(200);
   expect(r.headers.get("cache-control")).toBe("no-store");
   // The caller is the kernel's record of the attempt, whatever the body names.
-  // The session's own record goes with it: its box, its repo, and whether it started at its default branch's head.
+  // The run's own record goes with it: its box, its repos, and whether it started at its default branch's head.
   expect(w.asked).toEqual([{ ref: w.ref, module: "design", op: "login", body: { app: "acme", agent: "someone-else", task: "another-task" }, session: { sandbox: w.sbx, gen: 1, repos: ["acme/app"], defaultBase: true } }]);
   expect((await w.post("/v1/jobtools/module/Design/login", {})).status).toBe(404);
   // Without the launcher's key, with another token, untrusted, or once the work item has no live attempt: nothing is asked.
@@ -499,7 +373,7 @@ test("a box op asks as the attempt that holds the session, never for an untruste
   expect(await marked.text()).toBe("forbidden");
 });
 
-test("an agent run's own computer asks box ops as a coding session does: its named repos, brought at their default branch", async () => {
+test("an agent run's own computer asks box ops with its named repos, brought at their default branch", async () => {
   const w = await world({ agent: { repos: ["acme/app", "acme/docs"] } });
   const r = await w.post("/v1/jobtools/module/design/app-session", { app: "acme" });
   expect(r.status).toBe(200);
@@ -514,15 +388,12 @@ test("an agent run's own computer asks box ops as a coding session does: its nam
   expect(w.asked).toHaveLength(2);
 });
 
-test("an agent run's streamed text reaches the live preview as the attempt that holds it; a coding session's never does", async () => {
+test("an agent run's streamed text reaches the live preview as the attempt that holds it", async () => {
   const got: { ref: AttemptRef; delta: string }[] = [];
   const w = await world({ agent: {}, stream: (ref, delta) => void got.push({ ref, delta }) });
   expect((await w.post("/stream", { text: "Checking the deploy" })).status).toBe(204);
   expect(got).toEqual([{ ref: w.ref, delta: "Checking the deploy" }]);
   expect((await w.post("/stream", { nope: 1 })).status).toBe(400);
-  const code = await world({ stream: (ref, delta) => void got.push({ ref, delta }) });
-  expect((await code.post("/stream", { text: "x" })).status).toBe(403);
-  expect(got).toHaveLength(1);
 });
 
 test("a box's app session browses its app read-only through the gate, as the attempt's agent, while every check holds", async () => {
@@ -702,13 +573,6 @@ test("an agent box whose attempt does not wait on it is told to ask again", asyn
   const w = await world({ agent: {}, agentCalls: { tools: async () => undefined, listed: async () => {}, released: async () => {}, unrecorded: async () => {}, offers: async () => false, call: async () => ({ text: "", isError: true }) } });
   const r = await fetch(`${w.http.url}/sandbox/mcp`, { method: "POST", headers: { ...w.headers(), "content-type": "application/json", accept: "application/json, text/event-stream" }, body: "{}" });
   expect(r.status).toBe(503);
-});
-
-test("a coding session's box is never served as an agent run", async () => {
-  let asked = 0;
-  const w = await world({ agentCalls: { tools: async () => (asked++, []), listed: async () => {}, released: async () => {}, unrecorded: async () => {}, offers: async () => false, call: async () => (asked++, { text: "", isError: false }) } });
-  await (await w.mcp()).listTools();
-  expect(asked).toBe(0);
 });
 
 test("an agent run's `aidenhq publish` uploads its branch through the box listener, then calls its code.publish (reviewed when asked)", async () => {

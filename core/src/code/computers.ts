@@ -1,10 +1,10 @@
 // The agent computers in the release kernel: the launcher's control address and key, the code host the install has (GitHub through the
 // App's vault files, plus the local bare repos), and the model price and key the box gateway uses. Absent a computer image in the
-// release, none of it is wired and `code_session` refuses `not_wired`.
+// release, none of it is wired and the code tools refuse `not_wired`.
 import { z } from "zod";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { codeHostFor, githubCodeHost, localCodeHost, type CodeHost, type GatewayDeps, type PublishFacts, type PushScope, type SessionHarness } from "../sandbox/index.ts";
+import { codeHostFor, githubCodeHost, localCodeHost, type CodeHost, type GatewayDeps, type PublishFacts, type PushScope } from "../sandbox/index.ts";
 import { isRepo, secretValues, type WorkspaceId } from "../kinds/index.ts";
 import { moduleSecretName, type AppMint, type AppMints, type Vault } from "../modhost/index.ts";
 import type { Models } from "../models/index.ts";
@@ -46,14 +46,12 @@ export type SandboxOpts = {
   classify?: GatewayDeps["classify"];
   image(): string;
   skillDir?(ws: WorkspaceId, id: string): string | undefined;
-  harness?(agent: { models: unknown }, plan: boolean): SessionHarness;
   // Phase 5's live `computers_max`; absent, the settings view's value, else the host's memory and usable vCPUs within 4..64.
   computersMax?(ws: WorkspaceId): number;
   upstream?: string;
   backstopMs?: number;
   // How long an agent box may show no progress before it is stopped (default legacy's 35 minutes; a test shortens it).
   stallMs?: number;
-  prebuildEveryMs?: number;
   // GitHub's API address for the CI runners' registration tokens (tests: a stub); unset, api.github.com.
   githubApi?: string;
 };

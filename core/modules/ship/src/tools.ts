@@ -127,11 +127,24 @@ export function plan(input: unknown, raw: unknown, paused: boolean, fleet: strin
   return { changes, summary, loosened, problems };
 }
 
+/** The owner page's proposal: the change, and what saving it would make every repo's and the defaults' settings (`preview`), so
+ *  the page shows them without resolving anything itself. An empty call takes back the last edit: the Board's bar goes away. */
+export function proposal(input: unknown, raw: unknown, paused: boolean, fleet: string[]) {
+  if (isMap(input) && Object.keys(input).length === 0) return { changes: [], _aidenhq: { settings_change: [] } };
+  const p = plan(input, raw, paused, fleet, true);
+  if (p.problems.length) throw new Error(`that setting wouldn't work: ${p.problems.join("; ")}`);
+  const value = "ship" in p.changes ? p.changes.ship : raw;
+  const listed = (v: unknown) => (isMap(v) && isMap(v.repos) ? Object.keys(v.repos) : []);
+  const names = [...new Set([...listed(raw), ...listed(value)])];
+  const preview = { defaults: effective(value, "*/*", ["*/*"]), ...Object.fromEntries(names.map((r) => [r, effective(value, r, fleet)])) };
+  return { changes: p.summary, preview, _aidenhq: { settings_change: Object.entries(p.changes).map(([key, value]) => ({ kind: "setting", key, value })) } };
+}
+
 export const shipTools = {
   ship_config: async (_input: unknown, ctx: HostApi) => {
     const { raw, paused, fleet } = await readConfig(ctx);
     const repos = isMap(raw) && isMap(raw.repos) ? Object.keys(raw.repos) : [];
-    return { setting: raw ?? {}, paused, fleet, problems: validate(raw), presets: PRESETS, repos: Object.fromEntries(repos.map((r) => [r, effective(raw, r, fleet)])) };
+    return { setting: raw ?? {}, paused, fleet, problems: validate(raw), presets: PRESETS, repos: Object.fromEntries(repos.map((r) => [r, effective(raw, r, fleet)])), defaults: effective(raw, "*/*", ["*/*"]) };
   },
 
   ship_status: async (input: unknown, ctx: HostApi) => {
@@ -170,11 +183,7 @@ export const shipTools = {
 
   ship_propose: async (input: unknown, ctx: HostApi) => {
     const { raw, paused, fleet } = await readConfig(ctx);
-    // The owner's page takes back its last edit with an empty call: the proposal clears, the Board's bar goes away.
-    if (isMap(input) && Object.keys(input).length === 0) return { changes: [], _aidenhq: { settings_change: [] } };
-    const p = plan(input, raw, paused, fleet, true);
-    if (p.problems.length) throw new Error(`that setting wouldn't work: ${p.problems.join("; ")}`);
-    return { changes: p.summary, _aidenhq: { settings_change: Object.entries(p.changes).map(([key, value]) => ({ kind: "setting", key, value })) } };
+    return proposal(input, raw, paused, fleet);
   },
 
   ship_configure: async (input: unknown, ctx: HostApi) => {

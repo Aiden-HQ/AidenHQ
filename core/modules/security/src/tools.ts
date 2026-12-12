@@ -178,16 +178,6 @@ export async function writeVerdict(query: HostApi["db"]["query"], ids: string[],
   );
 }
 
-/** The Red Teamer's report: the finding and its proof of concept. It takes no patch and writes to no code. */
-export async function securityReport(input: unknown, ctx: HostApi): Promise<{ report: number }> {
-  const a = only(input, ["target", "severity", "title", "proof", "impact", "suggested_fix"], "security_report");
-  const severity = need(a, "severity", 10);
-  if (!SEVERITIES.includes(severity)) throw new Refused(`severity is ${SEVERITIES.join(", ")}`);
-  const fix = typeof a.suggested_fix === "string" && a.suggested_fix.trim() ? a.suggested_fix.slice(0, 4000) : null;
-  const r = await ctx.db.query("insert into reports (target, severity, title, proof, impact, suggested_fix) values ($1,$2,$3,$4,$5,$6) returning id", [need(a, "target", 200), severity, need(a, "title", 300), need(a, "proof", 20_000), need(a, "impact", 4000), fix]);
-  return { report: Number(r.rows[0]?.id) };
-}
-
 /** One App Auditor step over the apps the caller names (from `app_list`): the agents org's repos only, the fleet org's repos only. */
 export async function securityAppAudit(input: unknown, ctx: HostApi): Promise<Step> {
   const a = only(input, ["apps"], "security_app_audit");
