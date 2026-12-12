@@ -158,7 +158,7 @@ async function handle(q: Query, ctx: HostApi, r: Repo, it: Item, position: strin
     case "sweep_issue":
       return sweepIssue(q, ctx, r, it, position);
     case "quiet":
-      return quiet(ctx, r, it, position);
+      return quiet(q, ctx, r, it, position);
     case "recheck_repo":
       return recheckRepo(q, ctx, r, it);
     case "recheck_issue":
@@ -203,15 +203,29 @@ async function sweepRepo(q: Query, ctx: HostApi, r: Repo, position: string, page
 }
 
 /**
- * A quiet issue proposed to the verdict tool, unless its fix is in flight (the verdict's own check also reads its open PRs) or it
- * ever carried needs-decision: the verdict refuses such an issue by design, and a refusal here would be recorded as a dead event.
+ * A quiet issue proposed to the verdict tool, unless its fix is in flight (the verdict's own check also reads its open PRs), it
+ * ever carried needs-decision, or a no-reply verdict's own last-comment guard will refuse it: a refusal here would be recorded as
+ * a dead event.
  */
-async function quiet(ctx: HostApi, r: Repo, it: Item, position: string): Promise<Effect[]> {
+async function quiet(q: Query, ctx: HostApi, r: Repo, it: Item, position: string): Promise<Effect[]> {
   const verdict = it.data.verdict === "no_reply" ? "no_reply" : "quiet";
   if ((await openTask(ctx, [`maintainer-fix:${r.repo}#${it.number}`])) || (await openTask(ctx, [`issue:${r.repo.toLowerCase()}#${it.number}`], ENGINEER))) return [];
   // Any labeled or unlabeled needs-decision event ever, and an unreadable timeline, mirror the verdict's own check (sweepStep).
   const events = LabelEvents.parse(await github(ctx, "github_label_events", { repo: r.repo, number: it.number, label: DECISION_LABEL }));
   if (events.unreadable || events.events.length > 0) return [];
+  if (verdict === "no_reply") {
+    // The verdict closes only on the Maintainer's own request for details, once it and the issue's update are old enough.
+    const f = IssueFixes.parse(await github(ctx, "github_issue_fixes", { repo: r.repo, number: it.number }));
+    const days = r.no_reply_days;
+    if (days === null) return [];
+    if (!f.last?.ours || f.last.marker !== "ask") {
+      // Settle the revision as a refusal would, so a repo with inactive-issue days on still reaches its quiet verdict.
+      await settleSeen(q, r.repo, it.number, "no_reply", String(it.data.updated ?? ""));
+      return [];
+    }
+    const now = Date.now();
+    if (now - Date.parse(f.last.at) < days * DAY_MS || now - Date.parse(f.updated_at) < days * DAY_MS) return [];
+  }
   return [sweepCall(position, r, it.number, verdict, String(it.data.updated ?? ""))];
 }
 
@@ -273,6 +287,12 @@ async function recheckIssue(ctx: HostApi, r: Repo, it: Item, position: string): 
   return [issueTask(position, "maintainer-recheck", `${ref}@${release}`, `Maintainer: recheck ${ref} on ${release}`, `${ref} is a product-bug report this install's fleet filed, and release ${release} now runs healthy. Follow "A fleet-filed issue after an update".`, [it.position])];
 }
 
+/** The issue revision a sweep verdict is settled at, so it is not proposed again until the issue changes. */
+async function settleSeen(q: Query, repo: string, number: number, verdict: "no_reply" | "quiet", updated: string): Promise<void> {
+  const col = verdict === "no_reply" ? "no_reply_at" : "quiet_at";
+  await q(`insert into seen (repo, number, updated_at, ${col}) values ($1, $2, '', $3) on conflict (repo, number) do update set ${col} = excluded.${col}`, [repo.toLowerCase(), number, updated]);
+}
+
 /** How a sweep verdict went: refused for good at this revision, it is not proposed again until the issue changes. */
 export async function onCallOutcome(q: Query, body: unknown): Promise<Effect[]> {
   const o = z.object({ ref: z.string(), outcome: z.string(), why: z.string().optional() }).safeParse(body);
@@ -280,8 +300,7 @@ export async function onCallOutcome(q: Query, body: unknown): Promise<Effect[]> 
   // Only a refusal for good settles the revision: a delivered verdict changes the issue anyway, and a failed or unknown send, or a
   // refusal that is only "not yet", is proposed again by the next sweep.
   if (!o.success || !m || o.data.outcome !== "refused" || (o.data.why ?? "").includes("not yet:")) return [];
-  const col = m[1] === "no_reply" ? "no_reply_at" : "quiet_at";
-  await q(`insert into seen (repo, number, updated_at, ${col}) values ($1, $2, '', $3) on conflict (repo, number) do update set ${col} = excluded.${col}`, [String(m[2]).toLowerCase(), Number(m[3]), m[4]]);
+  await settleSeen(q, m[2] ?? "", Number(m[3]), m[1] === "no_reply" ? "no_reply" : "quiet", m[4] ?? "");
   return [];
 }
 

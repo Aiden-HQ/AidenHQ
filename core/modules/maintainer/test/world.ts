@@ -8,9 +8,10 @@ import { CHIEF_OF_STAFF, moduleWorld, type Stub } from "../../../test/module-wor
 // The stand-in answers by number so a test needs no state: an odd issue number's label event is trusted (13's timeline is too
 // long to read; 15's read fails), an even comment id's author is; issues 100 and up have an open fixing PR (500); PR 1000 + n
 // merged into the default branch and fixes issue n (closed), PR 2000 + n closed unmerged and names issue n (open), PR 3000 + n
-// merged and says `Refs` issue n (open); issue 31's newest comment is the Maintainer's own; 21, 25 and 40 are product-bug reports
-// this install's fleet filed; 27 is a bundle (a fix and a decision). acme/web triages new issues only: on it the reporter of 33
-// answered the Maintainer's request for details, and 34's newest comment is that request.
+// merged and says `Refs` issue n (open); issue 31's newest comment is the Maintainer's own, 40's and 1000+'s is its request for
+// details and 46's is the reporter's; 21, 25 and 40 are product-bug reports this install's fleet filed; 27 is a bundle (a fix and a decision).
+// acme/web triages new issues only: on it the reporter of 33 answered the Maintainer's request for details, and 34's newest
+// comment is that request.
 const DAY = 86_400_000;
 // The handlers read these from the github module's `maintainer_repos` setting (the world saves it), the config tool from the stand-in.
 const REPOS = [{ repo: "acme/api", fixes: true, triage: "new+backlog", features: true, fix_label: "agent-fix", triage_cap_per_author_day: 2, no_reply_days: 3, inactive_issue_days: null, protected_labels: ["wip"] }, { repo: "acme/web", fixes: false, triage: "new", features: false, fix_label: "agent-fix", triage_cap_per_author_day: 2, no_reply_days: null, inactive_issue_days: null, protected_labels: [] }];
@@ -35,7 +36,7 @@ export default {
     },
     github_decision_comment: (a) => ({ trusted: a.comment % 2 === 0 }),
     // 41 carries needs-decision again after a removal the feed has not delivered: its old removal must not close the new ask.
-    github_issue_fixes: (a) => ({ repo: a.repo, number: a.number, state: "open", author: "ty", member: false, labels: a.repo === "acme/web" || a.number === 44 ? [] : a.number === 41 ? ["agent-fix", "needs-decision"] : ["agent-fix"], updated_at: ago(1), last: a.number === 31 || a.number === 34 ? { ours: true, marker: a.number === 34 ? "ask" : "real", at: ago(1) } : a.number === 33 ? { ours: false, marker: null, at: ago(1) } : null, ours_last: a.number === 33 || a.number === 34 ? { marker: "ask", at: ago(2) } : null, ...(a.prs ? { open_prs: a.number >= 100 ? [500] : [] } : {}) }),
+    github_issue_fixes: (a) => ({ repo: a.repo, number: a.number, state: "open", author: "ty", member: false, labels: a.repo === "acme/web" || a.number === 44 || a.number === 46 ? [] : a.number === 41 ? ["agent-fix", "needs-decision"] : ["agent-fix"], updated_at: a.number >= 1000 || a.number === 40 || a.number === 46 ? "2026-11-01T00:00:00Z" : ago(1), last: a.number >= 1000 ? { ours: true, marker: "ask", at: "2026-10-30T00:00:00Z" } : a.number === 40 ? { ours: true, marker: "ask", at: "2026-10-30T00:00:00Z" } : a.number === 46 ? { ours: false, marker: null, at: "2026-11-01T00:00:00Z" } : a.number === 31 || a.number === 34 ? { ours: true, marker: a.number === 34 ? "ask" : "real", at: ago(1) } : a.number === 33 ? { ours: false, marker: null, at: ago(1) } : null, ours_last: a.number === 33 || a.number === 34 ? { marker: "ask", at: ago(2) } : null, ...(a.prs ? { open_prs: a.number >= 100 ? [500] : [] } : {}) }),
     github_pr_fixes: (a) => {
       const merged = a.number < 2000 || a.number >= 3000;
       return { repo: a.repo, number: a.number, merged, merge_sha: merged ? "c".repeat(40) : null, into_default: true, fixes: a.number > 1000 ? [{ number: a.number % 1000, state: a.number < 2000 ? "closed" : "open", refs: a.number >= 3000 }] : [] };
@@ -52,6 +53,7 @@ export default {
       { number: 40, author: "ed", member: false, labels: ["question"], created_at: ago(30), updated_at: "2026-11-01T00:00:00Z", fleet_filed: true },
       { number: 42, author: "fa", member: false, labels: ["wip"], created_at: ago(30), updated_at: "2026-11-01T00:00:00Z" },
       { number: 44, author: "ed", member: false, labels: [], created_at: ago(30), updated_at: "2026-11-01T00:00:00Z" },
+      { number: 46, author: "gi", member: false, labels: [], created_at: ago(30), updated_at: "2026-11-01T00:00:00Z" },
     ] }),
     github_issue_verdict: () => ({ requests: [] }),
   } },
