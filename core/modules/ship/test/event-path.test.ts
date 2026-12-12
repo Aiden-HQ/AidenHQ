@@ -92,7 +92,8 @@ test("a PR whose reads outlast the pass is cut, not failed: the PRs behind it ar
   await h.db.owner.pool.query("insert into mod_ship.adoptions (repo, number, state, via, head) select $1, n, 'active', 'label', 'h1' from unnest($2::int[]) as n", [REPO, [600, 601, 602]]);
   await dueAt(h, [600], "now() - interval '1 hour'");
   await dueAt(h, [601, 602]);
-  const deadlineMs = 20_000;
+  // The pass keeps a 5 s reserve of its call (PASS_RESERVE_MS), so a 6 s call gives its reads 1 s: the 40 s read is cut then.
+  const deadlineMs = 6_000;
   const started = Date.now();
   const first = await h.host.workers.invoke("ship", "subscriber:ship.on_ship", { events: [{ position: "71000", source: "ship", kind: "ship.due", actor: { kind: "system" }, body: {} }] }, deadlineMs, {});
   if (!("ok" in first)) throw new Error(first.why);
@@ -101,21 +102,22 @@ test("a PR whose reads outlast the pass is cut, not failed: the PRs behind it ar
   expect(emits(first.value)).toBe(1);
   expect(await dueRow(h, 600)).toEqual({ tries: 0, cuts: 1, due: true });
   // The next pass rounds the PRs behind it first, and the cut PR again: cut twice, it backs off.
-  const second = await due(h, 71_001, deadlineMs);
+  // The continuation has its own budget (3 s of room), so a loaded runner still rounds 601 and 602 before the slow read is cut again.
+  const second = await due(h, 71_001, 8_000);
   if (!("ok" in second)) throw new Error(second.why);
   expect((await h.db.owner.pool.query("select number from mod_ship.due where next_at <= now() order by number")).rows).toEqual([]);
   expect(await dueRow(h, 600)).toEqual({ tries: 0, cuts: 2, due: false });
   expect((await h.db.owner.pool.query("select number from mod_ship.adoptions where number in (601, 602) and wait_code is not null order by number")).rows).toEqual([{ number: 601 }, { number: 602 }]);
-}, 90_000);
+});
 
 test("a pass with more quiet work than its call allows returns what it reached, asks for the next and stops inside the deadline", async () => {
   h = await fresh();
   await h.setting("ship", { defaults: "cautious", repos: { [REPO]: { quiet_pr_days: 7 } } });
-  // Each PR's read takes a second: a 12 s call's 7 s of room reaches a few.
-  await h.facts({ checks: { state: "red", failing: 1 }, readDelayMs: 1_000 });
+  // Each PR's read takes 300 ms: a 7 s call's 2 s of room reaches a few.
+  await h.facts({ checks: { state: "red", failing: 1 }, readDelayMs: 300 });
   const numbers = Array.from({ length: 30 }, (_, k) => 800 + k);
   await h.db.owner.pool.query("insert into mod_ship.watched (repo, number, author, draft, activity) select $1, n, 'zed', false, now() - interval '8 days' from unnest($2::int[]) as n", [REPO, numbers]);
-  const tick = (position: number, deadlineMs = 12_000) => h.host.workers.invoke("ship", "subscriber:ship.on_ship", { events: [{ position: String(position), source: "ship", kind: "ship.tick", actor: { kind: "system" }, body: {} }] }, deadlineMs, {});
+  const tick = (position: number, deadlineMs = 7_000) => h.host.workers.invoke("ship", "subscriber:ship.on_ship", { events: [{ position: String(position), source: "ship", kind: "ship.tick", actor: { kind: "system" }, body: {} }] }, deadlineMs, {});
   const first = await tick(74_000);
   if (!("ok" in first)) throw new Error(first.why);
   const reached = nudged(first.value);
@@ -141,10 +143,10 @@ test("a branch sweep a short call cuts short resumes at the repository it did no
   h = await fresh();
   const repos = Array.from({ length: 12 }, (_, k) => `acme/r${String(k).padStart(2, "0")}`);
   await h.setting("ship", { defaults: "cautious", repos: Object.fromEntries(repos.map((r) => [r, "cautious"])) });
-  // Each repository's sweep page takes two seconds: a 17 s call's 12 s of room reaches a few, so the 12 take several passes.
-  await h.facts({ checks: { state: "pending", failing: 0 }, sweepDelayMs: 2_000 });
+  // Each repository's sweep page takes 250 ms: a 6.5 s call's 1.5 s of room reaches a few, so the 12 take several passes.
+  await h.facts({ checks: { state: "pending", failing: 0 }, sweepDelayMs: 250 });
   const tick = (position: number) =>
-    h.host.workers.invoke("ship", "subscriber:ship.on_ship", { events: [{ position: String(position), source: "ship", kind: "ship.tick", actor: { kind: "system" }, body: {} }] }, 17_000, {});
+    h.host.workers.invoke("ship", "subscriber:ship.on_ship", { events: [{ position: String(position), source: "ship", kind: "ship.tick", actor: { kind: "system" }, body: {} }] }, 6_500, {});
   const seen: string[] = [];
   for (let pass = 0; pass < 8; pass++) {
     // A deferred duty waits out its backoff before the next tick may continue it (the journey is the cursor, not the wait).
@@ -168,12 +170,12 @@ test("a branch sweep a short call cuts short resumes at the repository it did no
 test("a pass that stops its quiet scan partway still runs the branch sweep", async () => {
   h = await fresh();
   await h.setting("ship", { defaults: "cautious", repos: { [REPO]: { quiet_pr_days: 7 }, "acme/one": "cautious", "acme/two": "cautious" } });
-  // Each quiet PR's read takes two seconds: ten of them would take the whole call.
-  await h.facts({ checks: { state: "red", failing: 1 }, readDelayMs: 2_000 });
+  // Each quiet PR's read takes 300 ms: ten of them would take the whole call's 3 s of room.
+  await h.facts({ checks: { state: "red", failing: 1 }, readDelayMs: 300 });
   const numbers = Array.from({ length: 10 }, (_, k) => 900 + k);
   await h.db.owner.pool.query("insert into mod_ship.watched (repo, number, author, draft, activity) select $1, n, 'zed', false, now() - interval '8 days' from unnest($2::int[]) as n", [REPO, numbers]);
   // The quiet scan takes its half of the pass first; the branch sweep gets the rest.
-  const first = await h.host.workers.invoke("ship", "subscriber:ship.on_ship", { events: [{ position: "75500", source: "ship", kind: "ship.tick", actor: { kind: "system" }, body: {} }] }, 24_000, {});
+  const first = await h.host.workers.invoke("ship", "subscriber:ship.on_ship", { events: [{ position: "75500", source: "ship", kind: "ship.tick", actor: { kind: "system" }, body: {} }] }, 8_000, {});
   if (!("ok" in first)) throw new Error(first.why);
   expect(nudged(first.value).length).toBeGreaterThan(0);
   expect(nudged(first.value).length).toBeLessThan(numbers.length);
@@ -356,7 +358,7 @@ test("a round whose second read is slow is deferred whole, and the next pass rou
   await h.db.owner.pool.query("insert into mod_ship.adoptions (repo, number, state, via, head, head_repo, fork, can_modify) values ($1, 820, 'active', 'label', 'h1', 'zed/api', true, true)", [REPO]);
   await dueAt(h, [820]);
   await h.db.owner.pool.query("insert into mod_ship.asks (repo, number, head, kind) values ($1, 820, 'h1', 'fork_review')", [REPO]);
-  await h.db.owner.pool.query(`update "mod_code_review".answers set f = $1`, [JSON.stringify({ runs: [{ head: "h1", status: "running" }], delayMs: 5_000 })]);
+  await h.db.owner.pool.query(`update "mod_code_review".answers set f = $1`, [JSON.stringify({ runs: [{ head: "h1", status: "running" }], delayMs: 2_000 })]);
   const first = await due(h, 82_000, 6_000);
   if (!("ok" in first)) throw new Error(first.why);
   expect(emits(first.value)).toBe(1);
@@ -388,7 +390,7 @@ test("a sweep page the pass cannot finish leaves its cursor at that repository a
   h = await fresh();
   const repos = ["acme/one", "acme/two"];
   await h.setting("ship", { defaults: "cautious", repos: Object.fromEntries(repos.map((r) => [r, "cautious"])) });
-  await h.facts({ checks: { state: "pending", failing: 0 }, sweepDelayMs: 5_000 });
+  await h.facts({ checks: { state: "pending", failing: 0 }, sweepDelayMs: 2_000 });
   const tick = (position: number, deadlineMs: number) =>
     h.host.workers.invoke("ship", "subscriber:ship.on_ship", { events: [{ position: String(position), source: "ship", kind: "ship.tick", actor: { kind: "system" }, body: {} }] }, deadlineMs, {});
   const first = await tick(84_000, 6_000);
@@ -455,7 +457,7 @@ test("a repair check launched in a round that then fails keeps its row, so the n
 test("a PR cut twice, adopted or not, backs off: its intent waits, and the pass after asks for no other", async () => {
   h = await fresh();
   await h.setting("ship", { defaults: "cautious", repos: { [REPO]: "cautious" } });
-  await h.facts({ checks: { state: "pending", failing: 0 }, readDelayMs: 5_000 });
+  await h.facts({ checks: { state: "pending", failing: 0 }, readDelayMs: 2_000 });
   // 840 is adopted with an intent waiting; 860's hand-off is an intent before any adoption.
   await h.db.owner.pool.query("insert into mod_ship.adoptions (repo, number, state, via, head) values ($1, 840, 'active', 'label', 'h1')", [REPO]);
   const intent = { position: "84900", kind: "check_run.completed", body: { resource: REPO, data: { prs: [840], head: "h1" } } };
@@ -464,13 +466,13 @@ test("a PR cut twice, adopted or not, backs off: its intent waits, and the pass 
   await dueAt(h, [840, 860], "now() + interval '1 hour'");
   for (const [i, n] of [[0, 840], [1, 860]] as const) {
     await dueAt(h, [n]);
-    // A 6 s call gives the pass 1 s of reads: the first cut leaves the PR due now, so one more pass tries it.
-    const one = await due(h, 85_000 + i * 10, 6_000);
+    // A 5.5 s call gives the pass 0.5 s of reads: the first cut leaves the PR due now, so one more pass tries it.
+    const one = await due(h, 85_000 + i * 10, 5_500);
     if (!("ok" in one)) throw new Error(one.why);
     expect(emits(one.value)).toBe(1);
     expect(await dueRow(h, n)).toEqual({ tries: 0, cuts: 1, due: true });
     // The second cut backs it off.
-    const two = await due(h, 85_001 + i * 10, 6_000);
+    const two = await due(h, 85_001 + i * 10, 5_500);
     if (!("ok" in two)) throw new Error(two.why);
     expect(await dueRow(h, n)).toEqual({ tries: 0, cuts: 2, due: false });
     // The pass that cut asked for one more, which finds nothing and asks for nothing more: the still-waiting intent did not cut the backoff.

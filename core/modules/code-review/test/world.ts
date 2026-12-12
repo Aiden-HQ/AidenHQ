@@ -54,7 +54,9 @@ export default { tools: { github: {
   repo_head: (a) => ({ repo: a.repo, branch: "main", sha: a.ref ?? "f".repeat(40), truncated: false, paths: [["src/a.ts", "package.json"][a.from ?? 0]], ...((a.from ?? 0) === 0 ? { next_from: 1 } : {}) }),
   github_pr_threads: async (a, ctx) => {
     await ctx.db.query("insert into reads (tool) values ('github_pr_threads')");
-    const f = await ans(ctx);
+    // thread_slow_from: the pages before it answer at once.
+    const answered = await ans(ctx);
+    const f = (Number(a.offset) || 0) >= Number(answered.thread_slow_from ?? 0) ? answered : { ...answered, thread_slow: 0 };
     if (f.thread_slow) await new Promise((r) => setTimeout(r, Number(f.thread_slow)));
     if (Array.isArray(f.thread_pages)) return f.thread_pages[Number(a.offset) || 0] ?? { threads: [] };
     return f.threads;
@@ -280,9 +282,9 @@ export async function setThreadPages(h: HostWorld, pages: unknown[]): Promise<vo
   await h.db.owner.pool.query("update mod_github.answers set f = jsonb_set(f, '{thread_pages}', $1::jsonb)", [JSON.stringify(pages)]);
 }
 
-/** Makes every `github_pr_threads` read take `ms`, as a slow code host does. */
-export async function setThreadSlow(h: HostWorld, ms: number): Promise<void> {
-  await h.db.owner.pool.query("update mod_github.answers set f = jsonb_set(f, '{thread_slow}', $1::jsonb)", [JSON.stringify(ms)]);
+/** Makes every `github_pr_threads` read take `ms`, as a slow code host does; with `fromOffset`, only the reads of that page on. */
+export async function setThreadSlow(h: HostWorld, ms: number, fromOffset = 0): Promise<void> {
+  await h.db.owner.pool.query("update mod_github.answers set f = jsonb_set(jsonb_set(f, '{thread_slow}', $1::jsonb), '{thread_slow_from}', $2::jsonb)", [JSON.stringify(ms), JSON.stringify(fromOffset)]);
 }
 
 /** Makes every `setup_pending` read take `ms`, as a slow code host does. */
