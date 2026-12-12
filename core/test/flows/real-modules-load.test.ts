@@ -240,13 +240,21 @@ describe("on the real modules' boot", () => {
   test("Slack, Telegram and WhatsApp each name a signed, reviewed reply for their summons", async () => {
     const h = shared();
     expect(await notLoaded(h, ["slack", "telegram", "whatsapp"])).toEqual([]);
-    // The reply tools each source's summons can take (`reply`, the first try and one per entry point), as the kernel resolves them.
-    const cases = [["slack", "slack", ["slack_user.summon_reply", "slack_bot.summon_reply", "slack_app.summon_reply"]], ["telegram", "telegram", ["telegram_account.telegram_summon_reply"]], ["whatsapp", "whatsapp", ["whatsapp_account.whatsapp_summon_reply"]]] as const;
-    for (const [module, source, want] of cases) {
+    // The reply each source's summons takes by default and per entry point (the kernel resolves an entry against these keys).
+    const cases = [
+      ["slack", "slack", "slack_user.summon_reply", { "slack:bot": "slack_bot.summon_reply", "slack:app:*": "slack_app.summon_reply" }],
+      ["telegram", "telegram", "telegram_account.telegram_summon_reply", {}],
+      ["whatsapp", "whatsapp", "whatsapp_account.whatsapp_summon_reply", {}],
+    ] as const;
+    for (const [module, source, reply, byEntry] of cases) {
       const s = h.host.registry.modules.get(module)?.manifest.sources?.[source];
-      const replies = s?.summon ? [s.summon.reply, ...Object.values(s.summon.reply_by_entry ?? {})].flatMap((r) => (r === undefined ? [] : [reactTarget(s.connection, r)])) : [];
-      expect(replies.map((to) => `${to.connection}.${to.tool}`).sort()).toEqual([...want].sort());
-      for (const to of replies) {
+      const resolved = (r: string) => {
+        const to = reactTarget(s?.connection ?? "", r);
+        return `${to.connection}.${to.tool}`;
+      };
+      expect([resolved(s?.summon?.reply ?? ""), Object.fromEntries(Object.entries(s?.summon?.reply_by_entry ?? {}).map(([k, r]) => [k, resolved(r)]))]).toEqual([reply, byEntry]);
+      for (const r of [reply, ...Object.values(byEntry)]) {
+        const to = reactTarget(s?.connection ?? "", r);
         const row = (await h.q("select access, signs from core.tools where workspace_id = $1 and connection = $2 and tool = $3", [h.ws, to.connection, to.tool]))[0];
         expect(row).toEqual({ access: "destructive", signs: "text" });
       }

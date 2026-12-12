@@ -225,20 +225,28 @@ test("an account's wait: a backoff per limit in a row, the vendor's Retry-After 
     expect(await account(s)).toMatchObject({ limits: 3 });
     await paused(5 * MIN);
     // A pause the vendor asks for on a good page holds the account without counting as a limit.
-    s.w.clock.offsetMs += 6 * MIN;
     v.script.push(() => ({ page: { items: [], done: true, next: { kind: "time", high: s.now().toISOString() }, retryAfterMs: 2 * HOUR } }));
-    await s.nextPass();
+    const runs = Number((await s.scope()).runs);
+    s.w.clock.offsetMs += 6 * MIN;
+    await s.api.due();
+    await until("the good page's pass", async () => Number((await s.scope()).runs) > runs && (await s.scope()).live_run === null);
     await paused(2 * HOUR);
     expect((await account(s)).limits).toBe(3);
   }), 30_000);
 
 // Two passes of one account in flight together each meet the vendor's answer (the 12-09 storm: a burst of answers to one limit).
-// The answers are held until both have been asked, so both are in flight whichever commits first.
-const together = (v: FakeVendor, first: FetchResult, second: FetchResult) => {
+// Both are asked before either is answered, and the second answer is held until the first one is stored: the order is the test's.
+const together = (v: FakeVendor, s: S, first: FetchResult, second: FetchResult, stored: (a: Record<string, unknown>) => boolean) => {
   const both = Promise.withResolvers<void>();
   let asked = 0;
-  const answer = (r: FetchResult) => async () => (++asked === 2 && both.resolve(), await both.promise, r);
-  v.script.push(answer(first), answer(second));
+  const ask = async () => {
+    if (++asked === 2) both.resolve();
+    await both.promise;
+  };
+  v.script.push(
+    async () => (await ask(), first),
+    async () => (await ask(), await until("the first answer is stored", async () => stored(await account(s)) || undefined), second),
+  );
 };
 // The account as it was before any limit: both passes may run at once again.
 const reopen = (s: S) => s.w.q("update core.source_accounts set limits = 0, max_passes = null, paused_until = null, limited_until = null where source = 'test'");
@@ -250,31 +258,39 @@ const togetherPass = async (s: S) => {
   await until("both passes finished", async () => Number((await s.scope("c1")).runs) + Number((await s.scope("c2")).runs) >= before + 2 && (await s.scope("c1")).live_run === null && (await s.scope("c2")).live_run === null);
 };
 const two = ["c1", "c2"].map((scope) => ({ scope, retire: "keep" as const, requiredBy: ["intake"] }));
+const pausedFor = async (s: S) => new Date((await account(s)).paused_until).getTime() - s.now().getTime();
+const longPause = (a: Record<string, unknown>) => a.paused_until !== null && new Date(String(a.paused_until)).getTime() - Date.now() > 2 * MIN;
 
 test("limits met by passes in flight together are one limit: one decrease, the longest wait stands, and a pause from a good page does not hide a real limit", () =>
   run({ scopes: two }, async (s, v) => {
     await s.connect();
     await Promise.all([s.idle("c1"), s.idle("c2")]);
     // Two limits at once: counted once, the bound on passes halved once.
-    together(v, { rateLimited: {} }, { rateLimited: {} });
+    together(v, s, { rateLimited: {} }, { rateLimited: {} }, (a) => a.limits === 1);
     await togetherPass(s);
     expect(await account(s)).toMatchObject({ limits: 1, max_passes: 1 });
     // A shorter Retry-After met in the same burst never shortens the longer one, whichever answer lands first.
-    s.w.clock.offsetMs += HOUR;
-    await reopen(s);
-    together(v, { rateLimited: { retryAfterMs: 5 * MIN } }, { rateLimited: { retryAfterMs: 30_000 } });
-    await togetherPass(s);
-    const wait = new Date((await account(s)).paused_until).getTime() - s.now().getTime();
-    expect(wait).toBeGreaterThan(2 * MIN);
-    expect(wait).toBeLessThanOrEqual(5 * MIN);
-    // A good page's long pause beside a real limit: the limit still counts, and the vendor's longer window stands.
-    s.w.clock.offsetMs += HOUR;
-    await reopen(s);
-    const polite: FetchResult = { page: { items: [], done: true, next: { kind: "time", high: s.now().toISOString() }, retryAfterMs: 2 * HOUR } };
-    together(v, polite, { rateLimited: {} });
-    await togetherPass(s);
-    expect((await account(s)).limits).toBe(1);
-    expect(new Date((await account(s)).paused_until).getTime() - s.now().getTime()).toBeGreaterThan(HOUR);
+    const long: FetchResult = { rateLimited: { retryAfterMs: 5 * MIN } };
+    const short: FetchResult = { rateLimited: { retryAfterMs: 30_000 } };
+    for (const [first, second, stored] of [[long, short, longPause], [short, long, (a: Record<string, unknown>) => a.paused_until !== null]] as const) {
+      s.w.clock.offsetMs += HOUR;
+      await reopen(s);
+      together(v, s, first, second, stored);
+      await togetherPass(s);
+      const wait = await pausedFor(s);
+      expect(wait).toBeGreaterThan(2 * MIN);
+      expect(wait).toBeLessThanOrEqual(5 * MIN);
+    }
+    // A good page's long pause beside a real limit, either way round: the limit still counts, and the vendor's longer window stands.
+    const polite = (): FetchResult => ({ page: { items: [], done: true, next: { kind: "time", high: s.now().toISOString() }, retryAfterMs: 2 * HOUR } });
+    for (const [first, second, stored] of [[polite(), { rateLimited: {} } as FetchResult, (a: Record<string, unknown>) => a.paused_until !== null], [{ rateLimited: {} } as FetchResult, polite(), (a: Record<string, unknown>) => a.limits === 1]] as const) {
+      s.w.clock.offsetMs += 3 * HOUR;
+      await reopen(s);
+      together(v, s, first, second, stored);
+      await togetherPass(s);
+      expect((await account(s)).limits).toBe(1);
+      expect(await pausedFor(s)).toBeGreaterThan(HOUR);
+    }
   }), 60_000);
 
 test("a module holding its own scope back (yieldMs) delays that scope only, never the account's others", () =>

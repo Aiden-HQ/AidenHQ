@@ -373,15 +373,26 @@ test("rate limit honours Retry-After, and plain failures in a row back off from 
     expect(retry.early).toBe(false);
     v.script.push(() => "throw");
     s.w.clock.offsetMs += 2 * HOUR + 2 * MIN;
-    // Plain failures in a row back the scope off from its cadence (a minute here), doubling each time.
-    for (const [fails, wantMs] of [[1, MIN], [2, 2 * MIN], [3, 4 * MIN]] as const) {
-      if (fails > 1) {
-        v.script.push(() => "throw");
-        s.w.clock.offsetMs += (wantMs / 2) + MIN;
-      }
+    await s.api.due();
+    // Plain failures in a row back the scope off from its cadence (a minute here), doubling each time, to an hour.
+    const failedAt = async (fails: number) => {
       await until(`failure ${fails}`, async () => (await s.scope()).fails === fails && (await s.scope()).live_run === null);
-      const wait = new Date((await s.scope()).next_at).getTime() - s.now().getTime();
+      return new Date((await s.scope()).next_at).getTime() - s.now().getTime();
+    };
+    const within = (wait: number, wantMs: number) => {
       expect(wait).toBeGreaterThan(wantMs / 2);
       expect(wait).toBeLessThanOrEqual(wantMs);
+    };
+    within(await failedAt(1), MIN);
+    for (const [fails, wantMs] of [[2, 2 * MIN], [3, 4 * MIN]] as const) {
+      v.script.push(() => "throw");
+      s.w.clock.offsetMs += wantMs;
+      await s.api.due();
+      within(await failedAt(fails), wantMs);
     }
+    await s.w.q("update core.source_scopes set fails = 29 where scope = 'c1'");
+    v.script.push(() => "throw");
+    s.w.clock.offsetMs += 5 * MIN;
+    await s.api.due();
+    within(await failedAt(30), HOUR);
   }), 30_000);
