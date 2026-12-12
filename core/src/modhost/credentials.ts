@@ -234,14 +234,14 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
 
   // A lapsed second account reads "expired" in the status every borrower shows (so the agents' context names it); a sign-in or a
   // refresh that works clears it. The mark is the account's own row: the list is derived from it (`core.connection_account_list`).
-  // A change is logged as a status event for each borrower, the rows locked first in `reportStatus`'s order.
+  // The account row is taken first (as a sign-in that replaces it does); a change is then logged as a status event for each borrower, their rows locked before the event head as `reportStatus` takes them.
   const markAccount = async (connection: string, tx: Tx, account: string, expired: boolean): Promise<boolean> => {
-    const { rows } = await tx.query(`select name, module, status from core.connections where workspace_id = $1 and name = any($2) order by name collate "C" for update`, [d.ws, borrowers(connection)]);
     const moved = await tx.query(
       "update core.connection_accounts set expired_at = case when $4 then now() end where workspace_id = $1 and connection = $2 and account = $3 and (expired_at is not null) is distinct from $4",
       [d.ws, connection, account, expired],
     );
     if (!moved.rowCount) return false;
+    const { rows } = await tx.query(`select name, module, status from core.connections where workspace_id = $1 and name = any($2) order by name collate "C" for update`, [d.ws, borrowers(connection)]);
     for (const r of rows) await append(tx, d.ws, { source: "connections", sourceId: `${z.string().parse(r.name)}:${randomUUID()}`, kind: "connection.status", actor: { kind: "system" }, body: { connection: r.name, module: r.module, status: r.status } });
     return true;
   };
