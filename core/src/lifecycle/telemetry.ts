@@ -255,7 +255,7 @@ export function startTelemetry(d: Deps) {
         if (!b.success) continue;
         if (b.data.scope === "account") {
           // One account of the connection lapsed or came back; the connection's own row may stay connected. Never which account.
-          out.push({ ...base, ...release, kind: "connection.transition", connection: n.connection(b.data.module, b.data.connection), module: n.module(b.data.module), scope: "account", from: b.data.expired ? "connected" : "needs_connect", to: b.data.expired ? "needs_connect" : "connected", reason: b.data.expired ? "unknown" : null, down_s: null });
+          out.push({ ...base, ...release, kind: "connection.transition", connection: n.connection(b.data.module, b.data.connection), module: n.module(b.data.module), scope: "account", from: b.data.expired ? "connected" : "needs_connect", to: b.data.expired ? "needs_connect" : "connected", reason: b.data.expired ? (isReason(b.data.reason) ? b.data.reason : "unknown") : null, down_s: null });
           continue;
         }
         if (b.data.from === undefined || b.data.from === b.data.status) continue;

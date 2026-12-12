@@ -90,7 +90,7 @@ export function updateRefusals(store: Store, ws: WorkspaceId): Refusals {
 }
 
 /** `added`: the loaded modules the install added (local and third-party), each with its declared module API range. */
-type Deps = { store: Store; ws: WorkspaceId; incidents: IncidentPort; models: Models; billing: KeyedBilling; view: SettingsView; client: FullClient; settings?: Pick<Settings, "catalog" | "catalogErrors">; added?(): AddedModule[]; now?(): Date };
+type Deps = { store: Store; ws: WorkspaceId; incidents: IncidentPort; models: Models; billing: KeyedBilling; view: SettingsView; client: FullClient; settings?: Pick<Settings, "catalog" | "catalogErrors">; added?(): AddedModule[]; now?(): Date; /** The one upgrade check the kernel also hands its digest re-check. */ problems?: ReturnType<typeof upgradeProblems> };
 
 /** The loop's deps: the reviewer (a billed checker call), the owner notices and the durable refusals. */
 function loopDeps(d: Deps) {
@@ -118,16 +118,18 @@ function loopDeps(d: Deps) {
     incidents: hostIncidents(d.incidents, d.ws),
     rebooted: (id: string, text: string, at: Date) => fileHostReboot(d.store, d.ws, { id, text, at }),
     deployed: (e: Deployed) => fileDeploySettled(d.store, d.ws, e),
-    problems: upgradeProblems({
-      store: d.store,
-      ws: d.ws,
-      // A report link to file needs no answer now: an info notice, never a page.
-      owner: ownerNotice(d.store, d.ws, "info"),
-      declErrors: () => d.settings?.catalogErrors(d.ws) ?? [],
-      // Upgrade problems go to the product's own repository, the one the release came from (owner, 2026-12-09).
-      repo: () => PRODUCT_REPO,
-      now: d.now ?? (() => new Date()),
-    }),
+    problems:
+      d.problems ??
+      upgradeProblems({
+        store: d.store,
+        ws: d.ws,
+        // A report link to file needs no answer now: an info notice, never a page.
+        owner: ownerNotice(d.store, d.ws, "info"),
+        declErrors: () => d.settings?.catalogErrors(d.ws) ?? [],
+        // Upgrade problems go to the product's own repository, the one the release came from (owner, 2026-12-09).
+        repo: () => PRODUCT_REPO,
+        now: d.now ?? (() => new Date()),
+      }),
     modules: { check: (next?: NextRelease) => checkNextRelease({ ws: d.ws, run: d.incidents, added: d.added?.() ?? [], ...(next ? { next } : {}) }) },
     refusals: updateRefusals(d.store, d.ws),
     platform: () => d.view.get(d.ws, "exposure") === "gateway",
