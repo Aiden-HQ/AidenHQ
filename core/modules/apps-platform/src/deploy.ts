@@ -254,10 +254,14 @@ async function looked(ctx: HostApi, name: string, s: Status | null, healthy: boo
   );
 }
 
-/** `first`: the app's first generation ever to serve healthy (product telemetry's build funnel ends there), kept once per app. */
-async function firstServe(ctx: HostApi, name: string): Promise<{ first?: true }> {
-  const { rows } = await ctx.db.query("insert into first_served (app) values ($1) on conflict do nothing returning app", [name]);
-  return rows.length ? { first: true } : {};
+/**
+ * Says the app served healthy: `app.deployed`, with `first` on its first generation ever to (product telemetry's build funnel ends
+ * there). Kept once per app, recorded only after the event is in the log, so a failed append leaves the next healthy serve first.
+ */
+async function deployed(ctx: HostApi, name: string, body: Record<string, unknown> & { gen: number }): Promise<void> {
+  const { rows } = await ctx.db.query("select 1 from first_served where app = $1", [name]);
+  await ctx.events.append({ kind: "app.deployed", sourceId: `deployed:${name}:${body.gen}`, body: { app: name, ...body, ...(rows.length ? {} : { first: true }) } });
+  await ctx.db.query("insert into first_served (app) values ($1) on conflict do nothing", [name]);
 }
 
 // The app's open incident (one at a time: the health tick's outage joins it), then the event every failed deploy sends; published only once the
@@ -335,7 +339,7 @@ async function exclusive(ctx: HostApi, name: string, op: (endsAt: number, cut: O
     const cut = await settleCutOff(ctx, name, endsAt);
     if (cut?.healthy) {
       await close(ctx, name);
-      await ctx.events.append({ kind: "app.deployed", sourceId: `deployed:${name}:${cut.gen}`, body: { app: name, gen: cut.gen, image: cut.image, ...(await firstServe(ctx, name)) } });
+      await deployed(ctx, name, { gen: cut.gen, image: cut.image });
     } else if (cut?.started) await failedIncident(ctx, name, cut, "deploy_failed");
     return await op(endsAt, cut);
   } finally {
@@ -536,7 +540,7 @@ async function deployAsk(input: unknown, ctx: HostApi, o: { reviewed?: boolean }
     if (auto) await ctx.db.query("update deploys set auto = true, no_auto_rollback = $3 where app = $1 and gen = $2", [name, r.gen, isMap(opt) && opt.no_auto_rollback === true]);
     // A deploy that proves healthy is the fix an open incident waits for.
     await close(ctx, name);
-    await ctx.events.append({ kind: "app.deployed", sourceId: `deployed:${name}:${r.gen}`, body: { app: name, gen: r.gen, image, sha: commit, ...(await firstServe(ctx, name)) } });
+    await deployed(ctx, name, { gen: r.gen, image, sha: commit });
     await advise(ctx, name, r.gen);
     return { ok: true, app: name, gen: r.gen, image };
   });
