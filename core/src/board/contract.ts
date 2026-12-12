@@ -3,6 +3,7 @@
 // port keeps component props. Ids are strings on the wire.
 import { z } from "zod";
 import { MODULE_NAME } from "../../sdk/src/manifest.ts";
+import { Batch } from "../kinds/telemetry.ts";
 
 
 // The refusal as the web and the owner MCP see it: code, why, and a SaveRefusal's subject, value and rev.
@@ -838,6 +839,16 @@ export type RefusedUpdate = z.infer<typeof RefusedUpdate>;
 const UpdateRetry = z.object({ manifestSha256: z.string().regex(/^[0-9a-f]{64}$/) });
 /** What the update loop answered to Retry (started, or why not). */
 const UpdateRetried = z.object({ said: z.string() });
+/** Settings › Privacy: whether this server sends product telemetry, why not, its last send, and the kernel's next batch exactly as it would go. */
+export const PrivacyState = z.object({
+  on: z.boolean(),
+  // `env`: DO_NOT_TRACK or AIDENHQ_TELEMETRY on the server; `setting`: the owner's switch; `no_updater`: an install with no host updater sends nothing.
+  off_reason: z.enum(["env", "setting", "no_updater"]).nullable(),
+  last: z.object({ at: z.string(), ok: z.boolean() }).nullable(),
+  // The kernel's own next batch (the updater sends its update outcomes itself); null when off or nothing is waiting.
+  preview: Batch.nullable(),
+});
+export type PrivacyState = z.infer<typeof PrivacyState>;
 /** Every skill the loaded modules offer. */
 const SkillList = z.object({ skills: z.array(z.object({ id: z.string(), summary: z.string() })) });
 /**
@@ -1482,6 +1493,7 @@ export const ROUTES = {
   "GET /api/settings/updates/refused": { auth: "session", input: NoInput, output: RefusedUpdate },
   "GET /api/skills": { auth: "session", input: NoInput, output: SkillList },
   "GET /api/settings/updates/status": { auth: "session", input: NoInput, output: UpdateStatus },
+  "GET /api/settings/telemetry": { auth: "session", input: NoInput, output: PrivacyState },
   // The update review's two bounded checker calls (120 s each), then the updater starts it.
   "POST /api/settings/updates/now": { auth: "session", input: NoInput, output: UpdateRetried, seconds: 255 },
   // The update review's two bounded checker calls (120 s each), then the updater starts it.

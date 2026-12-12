@@ -14,7 +14,7 @@ import { answerReactionSearch } from "./reactions.ts";
 // The Slack bot's code on the new core: `slack_post` and `send_notice` are plans the kernel checks and sends over the
 // `slack_bot` connection (the pasted xoxb token), the owner's app is created by an owner write on `slack_config` (the
 // pasted App Configuration Token). Agents post with `slack_live.post`, which the kernel routes to `slack_bot.slack_post`, then
-// `slack_user.post` where Slack proves the bot can't reach the conversation. The owner
+// `slack_user.post` where Slack proves the bot can't reach the conversation or its token is dead. The owner
 // is the kernel's pairing (src/live.ts); the source (src/source.ts) reads Slack and takes its events.
 
 const POST_CHANNEL = /^[CGDU][A-Z0-9]{6,}$/;

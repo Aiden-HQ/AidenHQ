@@ -52,6 +52,8 @@ if (cmd === "selftest") {
     if (e instanceof Restart || e instanceof SelfUpdated) return Bun.spawnSync([process.execPath, ...process.argv.slice(2)], { stdio: ["inherit", "inherit", "inherit"] }).exitCode ?? 1;
     throw e;
   });
+  // What the install journaled (its outcome, a failure the service may never start to send) goes now, outside the lock and bounded.
+  if (!dryRun) await w.telemetry.drainWithin(20_000);
   process.exit(code);
 } else if (cmd === "reconcile") {
   const { reconcileOnce } = await import("../src/kube/index.ts");

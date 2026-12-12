@@ -27,7 +27,8 @@ import { diskUsage, reclaim } from "./reclaim.ts";
 import { EXIT_RESTART, Restart, SelfUpdated, archKey, replaceBinary, resume, withSettled } from "./run.ts";
 export { SelfUpdated } from "./run.ts";
 import { hostSetup, type Roots } from "./setup.ts";
-import { Busy, STATE_DIR, cutoverStore, fileStore } from "./state.ts";
+import { Busy, STATE_DIR, cutoverStore, fileStore, type StateStore } from "./state.ts";
+import { productTelemetry } from "./telemetry.ts";
 import { legacyHost } from "./legacy-host.ts";
 import { reclaimLegacy } from "./legacy-reclaim.ts";
 import { hostProbe, verifyRoute } from "./route.ts";
@@ -45,7 +46,17 @@ export { sha256File } from "./dumps.ts";
 const good = (r: { status: number } | { error: string }) => "status" in r && r.status === 200;
 const envValue = (file: string, key: string): string | undefined => (existsSync(file) ? new RegExp(`^${key}=(.*)$`, "m").exec(readFileSync(file, "utf8"))?.[1] : undefined);
 
-export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: string): void; dir?: string; exec?: Exec; now?: () => number; sleep?: (ms: number) => Promise<void>; fetch?: typeof fetch; roots?: Roots; statfs?: Statfs; bin?: string; stream?: (argv: string[], cwd: string) => Promise<number>; lookup?: (host: string) => Promise<string[]>; rebootFlag?: () => number | null; bootId?: () => string; kernels?: NonNullable<Parameters<typeof installedKernel>[0]>["kernels"] } = {}) {
+/** What product telemetry reads from this process and host; tests pass their own (the test preload turns the real one off). */
+type TelemetryOpts = { env?: Record<string, string | undefined>; readFile?: (path: string) => string | null; url?: string; timeoutMs?: number; arch?: string };
+const readHostFile = (path: string): string | null => {
+  try {
+    return readFileSync(path, "utf8");
+  } catch {
+    return null;
+  }
+};
+
+export function wire(o: { telemetry?: TelemetryOpts; paths?: Paths; source?: ReleaseSource; say?(line: string): void; dir?: string; exec?: Exec; now?: () => number; sleep?: (ms: number) => Promise<void>; fetch?: typeof fetch; roots?: Roots; statfs?: Statfs; bin?: string; stream?: (argv: string[], cwd: string) => Promise<number>; lookup?: (host: string) => Promise<string[]>; rebootFlag?: () => number | null; bootId?: () => string; kernels?: NonNullable<Parameters<typeof installedKernel>[0]>["kernels"] } = {}) {
   const exec = o.exec ?? realExec;
   const bin = o.bin ?? BIN;
   const now = o.now ?? (() => Date.now());
@@ -57,9 +68,35 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
   const say = o.say ?? ((l: string) => console.log(l));
   const stream = o.stream ?? ((argv: string[], cwd: string) => Bun.spawn(argv, { cwd, stdout: "inherit", stderr: "inherit" }).exited);
   const source = o.source ?? github(doFetch);
-  const store = fileStore(dir);
+  // Every settled run, whichever process drives it, journals its outcome for product telemetry.
+  const store: StateStore = { ...fileStore(dir), settled: (s) => telemetry.record(s) };
   const expo = exposureStore(dir);
   const cfg = configStore(dir);
+  const telemetry = productTelemetry({
+    dir,
+    env: o.telemetry?.env ?? process.env,
+    now,
+    fetch: doFetch,
+    ...(o.telemetry?.url ? { url: o.telemetry.url } : {}),
+    ...(o.telemetry?.timeoutMs ? { timeoutMs: o.telemetry.timeoutMs } : {}),
+    readFile: o.telemetry?.readFile ?? readHostFile,
+    arch: o.telemetry?.arch ?? process.arch,
+    docker: async () => {
+      const r = await exec(["docker", "version", "--format", "{{.Server.Version}}"], { timeoutMs: 10_000 });
+      return r.code === 0 ? r.out.trim() : null;
+    },
+    exposure: () => {
+      try {
+        return expo.read().mode;
+      } catch {
+        return null;
+      }
+    },
+    settings: () => cfg.read(),
+    state: () => store.read(),
+    retryPending: async () => Object.keys(await store.retries()).length > 0,
+    available: () => available?.release ?? null,
+  });
   const compose = ["docker", "compose", "-p", PROJECT, "-f", join(paths.opt, "compose.yaml")];
   // The host facts a route check reads (`ss`, `tailscale`, `ufw`) are bounded: a hung one fails the check, never holds the health tick.
   const probe = () => {
@@ -306,6 +343,7 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
         if (r.code !== 0) throw new Error(`listing the compose services failed: ${(r.err || r.out).trim().slice(0, 300)}`);
         return r.out.split("\n").map((l) => l.trim()).filter((n) => n && !NOT_RESTARTABLE.has(n));
       })().finally(() => (listing = undefined))),
+    telemetry: { host: () => telemetry.host(), consent: (on, cut) => telemetry.consent(on, cut) },
     // A deadline, so a hung Docker daemon never keeps the lock; a recreate cut off by it may have happened.
     restart: serviceRestart({ exec, compose, joinModuleNetworks: () => host.joinModuleNetworks(), ...(o.now ? { now: o.now } : {}), ...(o.sleep ? { sleep: o.sleep } : {}) }),
   };
@@ -569,6 +607,7 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
   const installDeps = (f: { release?: string; openrouterKey?: string; tailscale?: boolean; tsKeyFile?: string }): InstallDeps => ({
     say,
     store,
+    telemetry,
     host,
     manifest: async (release, x) => {
       let s = await store.read();
@@ -625,7 +664,7 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     if (e instanceof Busy) return null;
     throw e;
   });
-  return { grafanaToken, phases: () => checkPhases(store, now()), exec, now, sleep, fetch: doFetch, statfs, stream, source, paths, dir, store, expo, cfg, resolve, host, ops, hostDeps, holdLauncher: () => void (launcherHeld = true), api: apiDeps, health, reclaim: reclaimRung, networks, route, reboot, hostMetrics, inTurn, settledJob, convergePackages, kernel, installDeps, facts, newest, verified, forwardVerified, running, verifyExposure, compose, secrets };
+  return { telemetry, grafanaToken, phases: () => checkPhases(store, now()), exec, now, sleep, fetch: doFetch, statfs, stream, source, paths, dir, store, expo, cfg, resolve, host, ops, hostDeps, holdLauncher: () => void (launcherHeld = true), api: apiDeps, health, reclaim: reclaimRung, networks, route, reboot, hostMetrics, inTurn, settledJob, convergePackages, kernel, installDeps, facts, newest, verified, forwardVerified, running, verifyExposure, compose, secrets };
 }
 
 export { chooseDefault };
