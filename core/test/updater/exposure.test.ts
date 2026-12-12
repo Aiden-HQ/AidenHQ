@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CoreManifest, untrustedImage, joinWithVaultKey, renderFrontCaddy, applyExposure, checked, chooseDefault, exposureStore, sshTunnel, ancestorSshSession, Paths, publicIPv4Problem, recoverExposure, renderCaddy, switchExposure, syncFirewall, type Exec, type Exposure, type ExposureOps } from "../../src/updater/index.ts";
+import { CoreManifest, untrustedImage, verifyManifest, joinWithVaultKey, renderFrontCaddy, applyExposure, checked, chooseDefault, exposureStore, sshTunnel, ancestorSshSession, Paths, publicIPv4Problem, recoverExposure, renderCaddy, switchExposure, syncFirewall, type Exec, type Exposure, type ExposureOps } from "../../src/updater/index.ts";
 import { manifest } from "./world.ts";
 
 const modes: Record<string, Exposure> = {
@@ -233,11 +233,15 @@ test("every mode's board sites answer a down kernel with Caddy's own page, JSON 
 const raw = (images: Record<string, string>, o: Record<string, unknown> = {}) => ({ ...manifest(), images, ...o });
 const IMAGES = manifest().images;
 
-test("an old release manifest that still names a cloudflared image parses; postgres and caddy stay required; an upstream image of any other key is untrusted", () => {
+test("an old release manifest that still names a cloudflared image parses and verifies; postgres and caddy stay required; an upstream image of any other key is untrusted", () => {
   const OLD = { ...IMAGES, cloudflared: `docker.io/cloudflare/cloudflared@sha256:${"f".repeat(64)}` };
   expect(CoreManifest.safeParse(raw(IMAGES)).success).toBe(true);
   expect(CoreManifest.safeParse(raw(OLD)).success).toBe(true);
   for (const k of ["postgres", "caddy"]) expect(CoreManifest.safeParse(raw(Object.fromEntries(Object.entries(IMAGES).filter(([n]) => n !== k)))).success).toBe(false);
+  // Verified end to end too: an older release (a restore on the release that made the backup) still installs.
+  const full = (m: Record<string, unknown>) => verifyManifest(m, { assetSha256: "a".repeat(64), running: null, origin: "cli", review: null });
+  expect(full(raw(IMAGES))).toMatchObject({ release: manifest().release });
+  expect(full(raw(OLD))).toMatchObject({ release: manifest().release });
   expect(untrustedImage(manifest({ images: { ...IMAGES, extra: `docker.io/evil/extra@sha256:${"f".repeat(64)}` } }))).toBe("images.extra");
   expect(untrustedImage(manifest({ images: IMAGES }))).toBeNull();
 });

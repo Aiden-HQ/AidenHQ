@@ -381,7 +381,7 @@ test("host apply settles after a restart", async () => {
     u.box.last = { revision: b.revision, state: "applied" };
     throw new Error("kernel killed");
   };
-  const r = await save("domain", "agents.example.com");
+  const r = await save("deadman_url", "https://hc.example.com/ping");
   await host.kick();
   await host.close();
   u.box.answer = async (b) => ({ revision: b.revision, state: "applied" });
@@ -390,6 +390,14 @@ test("host apply settles after a restart", async () => {
   await again.kick();
   expect(await states()).toEqual([{ id: r, state: "applied", undoes: null }]);
   expect(u.pushes).toHaveLength(1);
+});
+
+test("a retired exposure value left in the journal is pushed as unset, so it blocks no host push", async () => {
+  const { x, u, host, save } = await hostWorld();
+  const r = await save("exposure", "local");
+  await x.q("update core.revision_changes set after = to_jsonb('cloudflare'::text) where workspace_id = $1 and revision_id = $2 and subject_key = 'setting:exposure'", [x.ws, r]);
+  await host.kick();
+  expect(u.pushes.at(-1)?.exposure).toBeNull();
 });
 
 test("no updater reads as waiting, never applying forever", async () => {

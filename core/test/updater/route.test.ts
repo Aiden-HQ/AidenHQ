@@ -77,5 +77,5 @@ test("a callback that wants a session, or is not served, fails the route naming 
 test("the apps gate must answer behind Caddy in every mode", async () => {
   const down = { "http://127.0.0.1:3130/.aidenhq/live": { status: 502, body: "bad gateway" } };
   expect(await hop(local, probe({ replies: { "http://127.0.0.1:3121/ready": READY, ...down } }))).toBe("local: the apps gate did not answer on 127.0.0.1:3130");
-  expect(await hop(ts, probe({ replies: { "http://127.0.0.1:3121/ready": READY, "https://host.tailnet.ts.net/ready": READY, ...down } }))).toBe("tailscale: the apps gate did not answer on 127.0.0.1:3130");
+  expect(await hop(ts, probe({ tailnet: { name: "host.tailnet.ts.net", ip: "100.64.0.7" }, replies: { "http://127.0.0.1:3121/ready": READY, "https://host.tailnet.ts.net/ready": READY, ...down } }))).toBe("tailscale: the apps gate did not answer on 127.0.0.1:3130");
 });

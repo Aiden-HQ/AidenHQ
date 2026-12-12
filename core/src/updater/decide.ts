@@ -17,7 +17,9 @@ const OFFICIAL_IMAGES = "ghcr.io/aiden-hq/";
 /** Upstream images a release pins by digest, each bound to its one repository; every other image must come from the official
  * registry namespace. */
 // Postgres is pgvector's image (task search needs the extension); a release still pinning the stock image installs until the migration runs.
-const UPSTREAM: Record<string, string[]> = { postgres: ["docker.io/pgvector/pgvector@", "docker.io/library/postgres@"], caddy: ["docker.io/library/caddy@"] };
+const UPSTREAM: Record<string, string[]> = { postgres: ["docker.io/pgvector/pgvector@", "docker.io/library/postgres@"], caddy: ["docker.io/library/caddy@"], cloudflared: ["docker.io/cloudflare/cloudflared@"] };
+// The pins every release carries. cloudflared is only an older release's (a manifest that still names it verifies; none requires it).
+const REQUIRED_PINS = ["postgres", "caddy"];
 /** The manifest format this updater reads. A higher one is read by a newer updater: self-update first. */
 export const FORMAT = 1;
 
@@ -58,7 +60,7 @@ export const CoreManifest = z
     const bad = (message: string) => ctx.addIssue({ code: "custom", message });
     if (!m.images.aidenhq?.startsWith(`${IMAGE_REPO}@`)) bad(`images.aidenhq must be ${IMAGE_REPO}@sha256:<digest>`);
     for (const [k, v] of Object.entries(m.images)) if (k !== "aidenhq" && v.startsWith(`${IMAGE_REPO}@`)) bad(`images.${k} reuses the aidenhq image`);
-    for (const k of Object.keys(UPSTREAM)) if (!m.images[k]) bad(`images.${k} (a pinned upstream digest) is missing`);
+    for (const k of REQUIRED_PINS) if (!m.images[k]) bad(`images.${k} (a pinned upstream digest) is missing`);
     if (isDev(m.release)) {
       if (m.release !== `dev-${m.kernel.slice(0, 12)}`) bad("a dev build is named dev-<the first 12 of its kernel sha>");
       if (!m.base || m.min_from !== null) bad("a dev build names its base release and no min_from");
