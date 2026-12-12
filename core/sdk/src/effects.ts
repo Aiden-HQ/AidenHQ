@@ -101,4 +101,5 @@ export function effectOf<T extends z.ZodType<string>>(task: T) {
   ]);
 }
 export const Effect = effectOf(z.uuid());
-export type Effect = z.infer<typeof Effect>;
+/** What a subscriber returns, before the kernel fills defaults (`close_keyed`'s `as`). */
+export type Effect = z.input<typeof Effect>;
