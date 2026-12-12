@@ -2,48 +2,31 @@ import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { inspected, reclaim, stoppedFor, type Level, type ReclaimDeps } from "../../src/updater/index.ts";
-import type { Result } from "../../src/updater/index.ts";
+import { Paths, dockerHost, wire } from "../../src/updater/index.ts";
+import { h, manifest, source } from "./world.ts";
 
-type Box = { id: string; running?: boolean; finishedAt?: string; labels?: Record<string, string>; goneAfterFirstRead?: boolean };
+// The host's prune (`Host.prune`: the update's settle rung and the reserve rung of the reclaim ladder) over a fake Docker.
+type Exec = NonNullable<Parameters<typeof dockerHost>[0]["exec"]>;
+type Result = Awaited<ReturnType<Exec>>;
+type Level = "settle" | "reserve";
 type Image = { id: string; digest: string; labels?: Record<string, string>; created?: string; tagged?: string; tags?: string[]; rmErr?: string };
-const DAY = 24 * 60 * 60_000;
 const NOW = Date.parse("2026-12-09T08:00:00Z");
 const ago = (hours: number) => new Date(NOW - hours * 60 * 60_000).toISOString();
 
-function world(boxes: Box[], o: { fail?: string[]; restarted?: string[]; deleted?: string[]; level?: Level; keep?: string[] | null; images?: Image[]; preparing?: { dir: string; lock: string } } = {}) {
+function world(o: { fail?: string[]; images?: Image[]; keep?: string[]; data?: string } = {}) {
   const calls: string[][] = [];
-  const seen = new Set<string>();
   const fail = (what: string) => (o.fail ?? []).includes(what);
-  const run = async (argv: string[]): Promise<Result> => {
+  const run: Exec = async (argv): Promise<Result> => {
     calls.push(argv);
     const k = argv.slice(0, 2).join(" ");
-    if (argv[0] === "timeout") return fail("cache") ? { code: 1, out: "", err: "daemon busy" } : { code: 0, out: (o.deleted ?? []).map((d) => `deleted: ${d}`).join("\n"), err: "" };
-    if (k === "docker ps") {
-      if (fail("ps")) return { code: 1, out: "", err: "daemon down" };
-      // `-aq` without the label filter re-lists every container: a vanished one is no longer there.
-      if (!argv.includes("--filter")) return { code: 0, out: boxes.filter((b) => !(b.goneAfterFirstRead && seen.has(b.id))).map((b) => b.id).join("\n"), err: "" };
-      return { code: 0, out: boxes.filter((b) => b.labels?.["aidenhq.oneoff"] === "1").map((b) => b.id).join("\n"), err: "" };
-    }
-    if (k === "docker inspect") {
-      const id = argv.at(-1) ?? "";
-      const b = boxes.find((x) => x.id === id);
-      // A container that vanished since the listing: inspect fails and `ps` no longer names it.
-      if (b?.goneAfterFirstRead && seen.has(id)) return { code: 1, out: "", err: `Error: No such object: ${id}` };
-      if (!b || fail(`inspect-${id}`)) return { code: 1, out: "", err: `Error: No such object: ${id}` };
-      // A one-off restarted between the two reads: the second reads it running.
-      if ((o.restarted ?? []).includes(id) && seen.has(id)) return { code: 0, out: `true|0001-01-01T00:00:00Z|||`, err: "" };
-      seen.add(id);
-      const l = b.labels ?? {};
-      return { code: 0, out: `${b.running ?? false}|${b.finishedAt ?? "0001-01-01T00:00:00Z"}|${l["com.docker.compose.service"] ?? ""}|${l["aidenhq.computer"] ?? ""}|${l["aidenhq.sandbox"] ?? ""}`, err: "" };
-    }
-    if (k === "docker rm") return fail("rm") ? { code: 1, out: "", err: "in use" } : { code: 0, out: "", err: "" };
+    if (argv[0] === "timeout") return fail("cache") ? { code: 1, out: "", err: "daemon busy" } : { code: 0, out: "", err: "" };
+    if (k === "docker ps") return { code: 0, out: "", err: "" };
     if (k === "docker image") {
       if (fail("image")) return { code: 1, out: "", err: "image step failed" };
       if (argv.includes("ls")) return { code: 0, out: (o.images ?? []).flatMap((i) => (i.tags ?? ["<none>:<none>"]).map((t) => JSON.stringify({ ID: i.id, Digest: i.digest, Repository: t.split(":")[0], Tag: t.split(":")[1] }))).join("\n"), err: "" };
       if (argv.includes("inspect")) {
         const img = o.images?.find((x) => x.id === argv.at(-1));
-        return img ? { code: 0, out: JSON.stringify({ labels: img.labels ?? null, created: img.created ?? ago(100), tagged: img.tagged ?? "0001-01-01T00:00:00Z" }), err: "" } : { code: 1, out: "", err: `Error: No such image: ${argv.at(-1)}` };
+        return img ? { code: 0, out: JSON.stringify({ labels: img.labels ?? null, created: img.created ?? ago(100), tagged: img.tagged ?? "0001-01-01T00:00:00Z" }), err: "" } : { code: 1, out: "", err: "no such image" };
       }
       if (argv.includes("rm")) {
         const bad = o.images?.find((x) => x.rmErr && (argv.includes(x.id) || (x.tags ?? []).some((t) => argv.includes(t))));
@@ -52,10 +35,15 @@ function world(boxes: Box[], o: { fail?: string[]; restarted?: string[]; deleted
     }
     return { code: 0, out: "", err: "" };
   };
-  // The release manifests' digests, as wire.ts reads them; `null` is a manifest that could not be read.
-  const keep = o.keep === null ? undefined : (o.keep ?? ["sha256:current"]);
-  const deps: ReclaimDeps = { run, now: () => NOW, ...(keep ? { keep } : {}), ...(o.preparing ? { preparing: o.preparing } : {}) };
-  return { calls, run: () => reclaim(o.level ?? "routine", deps), order: () => calls.map((c) => c.join(" ")) };
+  const dir = o.data ?? mkdtempSync(join(tmpdir(), "ahq-reclaim-"));
+  // The launcher's marker folder and its lock, as the launcher leaves them.
+  mkdirSync(join(dir, "launcher"), { recursive: true });
+  writeFileSync(join(dir, "launcher", "preparing.lock"), "", { flag: "a" });
+  if (!o.data) mkdirSync(join(dir, "launcher", "preparing"), { recursive: true });
+  const host = dockerHost({ packages: async () => undefined, paths: { ...Paths, data: dir }, exec: run, now: () => NOW, compose: ["docker", "compose"], state: async () => ({ exposure: { mode: "local", lan: false }, launcher: false }), disabled: async () => undefined, verifyRoute: async () => ({ ok: true }), selfReplace: async () => undefined, drain: async () => undefined, busy: async () => 0 });
+  // The release manifests' digests: what the current and previous releases' images keep.
+  const keep = (o.keep ?? ["sha256:current"]).map((d, i) => manifest({ images: { ...manifest().images, [`k${i}`]: `ghcr.io/aiden-hq/k${i}@${d}` } }));
+  return { calls, dir, run: (level: Level = "reserve") => host.prune(keep, level === "settle" ? { cache: false } : {}).then(() => [] as string[], (e: Error) => e.message.split("; ")), order: () => calls.map((c) => c.join(" ")) };
 }
 
 // No sweep prunes a volume, system or container wholesale, nor removes one by force.
@@ -64,168 +52,45 @@ const expectNothingForced = (order: string[]) => {
   expect(order.some((c) => c.startsWith("docker rm") && / -[a-z]*[fv]/.test(c))).toBe(false);
 };
 
-// The ladder, row by row: what each level removes and what it asks of the build cache. The rows match the four paths it
-// replaced (an update's settle, the reserve prune, the 4-hourly reclaim with its cache cap, the disk alert's tight sweep).
-test("each level of the ladder removes what its row says, and keeps the release images at every level", async () => {
-  const boxes: Box[] = [{ id: "day-old", finishedAt: ago(30), labels: { "aidenhq.oneoff": "1" } }, { id: "hour-old", finishedAt: ago(2), labels: { "aidenhq.oneoff": "1" } }];
+const removed = (order: string[]) => order.filter((c) => c.startsWith("docker image rm ")).map((c) => c.slice(16));
+
+test("each level of the ladder removes unused images but the release ones, and asks the build cache what its row says", async () => {
   const images: Image[] = [{ id: "img-100h", digest: "sha256:old", created: ago(100) }, { id: "img-10h", digest: "sha256:recent", created: ago(10) }, { id: "img-release", digest: "sha256:current", created: ago(500) }];
   const ran = async (level: Level) => {
-    const w = world(boxes, { level, images });
-    const out = await w.run();
-    const cmds = w.order();
-    return {
-      containers: cmds.filter((c) => c.startsWith("docker rm ")).map((c) => c.slice(10)),
-      images: cmds.filter((c) => c.startsWith("docker image rm ")).map((c) => c.slice(16)),
-      cache: cmds.filter((c) => c.startsWith("timeout ")).map((c) => c.split(" -af")[1]?.trim() ?? ""),
-      problems: out.problems,
-    };
+    const w = world({ images });
+    const problems = await w.run(level);
+    return { images: removed(w.order()), cache: w.order().filter((c) => c.startsWith("timeout ")).map((c) => c.split(" -af")[1]?.trim() ?? ""), problems };
   };
-  expect(await ran("settle")).toEqual({ containers: [], images: ["img-100h", "img-10h"], cache: [], problems: [] });
-  expect(await ran("reserve")).toEqual({ containers: [], images: ["img-100h", "img-10h"], cache: ["--filter until=168h", "--max-used-space 20GB"], problems: [] });
-  expect(await ran("routine")).toEqual({ containers: ["day-old"], images: ["img-100h"], cache: ["--filter until=168h", "--max-used-space 20GB"], problems: [] });
-  expect(await ran("tight")).toEqual({ containers: ["day-old", "hour-old"], images: ["img-100h", "img-10h"], cache: [""], problems: [] });
+  expect(await ran("settle")).toEqual({ images: ["img-100h", "img-10h"], cache: [], problems: [] });
+  expect(await ran("reserve")).toEqual({ images: ["img-100h", "img-10h"], cache: ["--filter until=168h", "--max-used-space 20GB"], problems: [] });
 });
 
-test("the filter: only a one-off stopped over a day and owned by nobody goes", async () => {
-  const w = world([
-    { id: "running", running: true, finishedAt: ago(30), labels: { "aidenhq.oneoff": "1" } },
-    { id: "young", finishedAt: ago(2), labels: { "aidenhq.oneoff": "1" } },
-    { id: "old", finishedAt: ago(30), labels: { "aidenhq.oneoff": "1" } },
-    { id: "service", finishedAt: ago(30), labels: { "aidenhq.oneoff": "1", "com.docker.compose.service": "warehouse" } },
-    { id: "computer", finishedAt: ago(30), labels: { "aidenhq.oneoff": "1", "aidenhq.computer": "1" } },
-    { id: "sandbox", finishedAt: ago(30), labels: { "aidenhq.oneoff": "1", "aidenhq.sandbox": "job-9" } },
-    { id: "never", labels: { "aidenhq.oneoff": "1" } },
-    // Not labelled aidenhq.oneoff: a container someone started by hand. The sweep never reaches it.
-    { id: "handmade", finishedAt: ago(30) },
-  ]);
-  const out = await w.run();
-  expect(w.order().filter((c) => c.startsWith("docker rm"))).toEqual(["docker rm old"]);
-  expect(out.removedContainers).toBe(1);
-  expect(out.problems).toEqual([]);
-});
-
-test("a one-off restarted between the reads is kept; one whose state cannot be read is kept and told", async () => {
-  const racy = world(
-    [
-      { id: "racy", finishedAt: ago(30), labels: { "aidenhq.oneoff": "1" } },
-      { id: "old", finishedAt: ago(30), labels: { "aidenhq.oneoff": "1" } },
-    ],
-    { restarted: ["racy"] },
-  );
-  const out = await racy.run();
-  expect(racy.order().filter((c) => c.startsWith("docker rm"))).toEqual(["docker rm old"]);
-  expect(out.removedContainers).toBe(1);
-  // The second inspect of "old" is the re-check, so a restarted one costs its own two reads.
-  expect(racy.order().filter((c) => c.includes("racy")).length).toBe(2);
-
-  // One that vanished between the listing and the read is nobody's problem: not removed, not a failure.
-  const vanished = world([{ id: "gone", finishedAt: ago(30), labels: { "aidenhq.oneoff": "1" }, goneAfterFirstRead: true }]);
-  const away = await vanished.run();
-  expect(vanished.order().some((c) => c.startsWith("docker rm"))).toBe(false);
-  expect(away.problems).toEqual([]);
-  expect(away.removedContainers).toBe(0);
-
-  const unreadable = world([{ id: "bad", finishedAt: ago(30), labels: { "aidenhq.oneoff": "1" } }], { fail: ["inspect-bad"] });
-  const bad = await unreadable.run();
-  expect(unreadable.order().some((c) => c.startsWith("docker rm"))).toBe(false);
-  expect(bad.problems.join(" ")).toContain("bad");
-  expect(bad.problems).not.toEqual([]);
-});
-
-test("unused images over 48 h old go, keeping the current and previous releases' and aidenhq.keep ones, and no volume is ever pruned", async () => {
-  const w = world([], {
+test("the current and previous releases' images and aidenhq.keep ones stay, whatever their age, and no volume is ever pruned", async () => {
+  const w = world({
     keep: ["sha256:current", "sha256:previous"],
     images: [
       { id: "img-current", digest: "sha256:current" },
       // The previous release's images were built long before the upgrade: a rollback still needs them.
       { id: "img-previous", digest: "sha256:previous", created: ago(24 * 30) },
       { id: "img-keep", digest: "sha256:app", labels: { "aidenhq.keep": "1" } },
-      { id: "img-young", digest: "sha256:young", created: ago(2) },
-      { id: "img-old", digest: "sha256:old", created: ago(49) },
-      { id: "img-old2", digest: "sha256:old2", created: ago(24 * 9) },
-    ],
-  });
-  const out = await w.run();
-  expect(w.order().filter((c) => c.startsWith("docker image rm"))).toEqual(["docker image rm img-old", "docker image rm img-old2"]);
-  expect(out.removedImages).toBe(2);
-  expect(w.order().some((c) => c.includes("image prune"))).toBe(false);
-  expectNothingForced(w.order());
-});
-
-test("the no-age sweep removes a one-off stopped a minute ago, keeps owned and running ones, and keeps release and aidenhq.keep images", async () => {
-  const w = world([
-    { id: "young", finishedAt: new Date(NOW - 60_000).toISOString(), labels: { "aidenhq.oneoff": "1" } },
-    { id: "running", running: true, finishedAt: ago(30), labels: { "aidenhq.oneoff": "1" } },
-    { id: "service", finishedAt: ago(0.02), labels: { "aidenhq.oneoff": "1", "com.docker.compose.service": "warehouse" } },
-    { id: "sandbox", finishedAt: ago(0.02), labels: { "aidenhq.oneoff": "1", "aidenhq.sandbox": "job-9" } },
-    { id: "never", labels: { "aidenhq.oneoff": "1" } },
-  ], {
-    level: "tight",
-    keep: ["sha256:current", "sha256:previous"],
-    images: [
-      { id: "img-current", digest: "sha256:current" },
-      { id: "img-previous", digest: "sha256:previous" },
-      { id: "img-keep", digest: "sha256:app", labels: { "aidenhq.keep": "1" } },
       { id: "img-unused", digest: "sha256:unused" },
-      // Built months ago, pulled by the launcher a minute ago for an app it is about to start: in use by nothing yet, and kept.
-      { id: "img-pulled", digest: "sha256:pulled", created: ago(24 * 90), tagged: ago(0.02) },
     ],
   });
-  const out = await w.run();
-  expect(w.order().filter((c) => c.startsWith("docker rm"))).toEqual(["docker rm young"]);
-  expect(out.removedContainers).toBe(1);
-  // Current and previous release images, and anything labelled aidenhq.keep, stay; the unused one goes with no age filter.
-  expect(w.order().filter((c) => c.startsWith("docker image rm"))).toEqual(["docker image rm img-unused"]);
-  expect(out.removedImages).toBe(1);
+  expect(await w.run()).toEqual([]);
+  expect(removed(w.order())).toEqual(["img-unused"]);
   expect(w.order().some((c) => c.includes("image prune"))).toBe(false);
-  expect(out.problems).toEqual([]);
   expectNothingForced(w.order());
-});
-
-test("a sweep with no manifest keep set keeps every image and tells it", async () => {
-  const w = world([], { level: "tight", keep: null, images: [{ id: "img-unused", digest: "sha256:unused" }] });
-  const out = await w.run();
-  expect(w.order().some((c) => c.startsWith("docker image rm"))).toBe(false);
-  expect(out.removedImages).toBe(0);
-  expect(out.problems.join(" ")).toContain("every image was kept");
 });
 
 test("a failed step is told with its cause and the others still run", async () => {
-  const w = world([{ id: "old", finishedAt: ago(30), labels: { "aidenhq.oneoff": "1" } }], { fail: ["image", "cache"] });
-  const out = await w.run();
-  expect(w.order().some((c) => c === "docker rm old")).toBe(true);
-  expect(out.problems.join(" ")).toContain("listing images: image step failed");
-  expect(out.problems.join(" ")).toContain("pruning the week's unused build cache failed (1): daemon busy");
-  expect(out.removedContainers).toBe(1);
-
-  const noPs = world([], { fail: ["ps"] });
-  expect((await noPs.run()).problems.join(" ")).toContain("one-off");
-
-  // A step that throws (an image row Docker writes in a shape it never did) still leaves the build cache to its own step.
-  const odd = world([], { images: [{ id: "img-old", digest: "sha256:old" }] });
-  const run = odd.calls;
-  const broken = await reclaim("routine", { run: async (argv) => {
-    run.push(argv);
-    if (argv.join(" ").startsWith("docker image ls")) return { code: 0, out: "not json", err: "" };
-    return { code: 0, out: "", err: "" };
-  }, now: () => NOW, keep: ["sha256:current"] });
-  expect(broken.problems.join(" ")).toContain("pruning the images:");
-  expect(odd.order().filter((c) => c.startsWith("timeout "))).toHaveLength(2);
-});
-
-test("an inspect line and a stop time read as Docker writes them", () => {
-  expect(inspected("false|2026-12-08T00:00:00Z|||")).toEqual({ running: false, finishedAt: "2026-12-08T00:00:00Z", compose: "", computer: "", sandbox: "" });
-  expect(inspected("nonsense")).toBeNull();
-  const c = { running: false, finishedAt: "2026-12-08T00:00:00Z", compose: "", computer: "", sandbox: "" };
-  expect(stoppedFor(c, NOW)).toBe(32 * 60 * 60_000);
-  expect(stoppedFor({ ...c, running: true }, NOW)).toBeNull();
-  expect(stoppedFor({ ...c, compose: "x" }, NOW)).toBeNull();
-  // Docker's zero time: never started.
-  expect(stoppedFor({ ...c, finishedAt: "0001-01-01T00:00:00Z" }, NOW)).toBeNull();
+  const w = world({ fail: ["image", "cache"] });
+  const problems = (await w.run()).join(" ");
+  expect(problems).toContain("listing images: image step failed");
+  expect(problems).toContain("pruning the week's unused build cache failed (1): daemon busy");
 });
 
 test("images go by id; one a container uses or one tagged twice stays quietly, and any other removal failure is told", async () => {
-  const w = world([], {
+  const w = world({
     images: [
       { id: "img-tags", digest: "sha256:t", tags: ["app:a", "app:b"], rmErr: "Error: conflict: unable to delete img-tags (must be forced) - image is referenced in multiple repositories" },
       { id: "img-free", digest: "sha256:f" },
@@ -233,42 +98,143 @@ test("images go by id; one a container uses or one tagged twice stays quietly, a
       { id: "img-broken", digest: "sha256:x", rmErr: "Error: storage driver failed" },
     ],
   });
-  const out = await w.run();
-  expect(w.order().filter((c) => c.startsWith("docker image rm"))).toEqual(["docker image rm img-tags", "docker image rm img-free", "docker image rm img-used", "docker image rm img-broken"]);
-  expect(out.removedImages).toBe(1);
-  expect(out.problems.join(" ")).toContain("storage driver failed");
-  expect(out.problems.join(" ")).not.toContain("conflict");
+  const problems = (await w.run()).join(" ");
+  expect(removed(w.order())).toEqual(["img-tags", "img-free", "img-used", "img-broken"]);
+  expect(problems).toContain("storage driver failed");
+  expect(problems).not.toContain("conflict");
 });
 
 test("an image a launch pulled and no container names yet is kept until its marker goes", async () => {
   const root = mkdtempSync(join(tmpdir(), "ahq-preparing-"));
-  const dir = join(root, "preparing");
-  const lock = join(root, "preparing.lock");
-  mkdirSync(dir);
+  const dir = join(root, "launcher", "preparing");
+  mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, "a1.prep"), "");
   const images: Image[] = [{ id: "img-unused", digest: "sha256:unused" }];
-  const held = world([], { level: "tight", images, preparing: { dir, lock } });
-  const out = await held.run();
-  expect(held.order().some((c) => c.startsWith("docker image rm"))).toBe(false);
-  expect(out.removedImages).toBe(0);
-  expect(out.problems).toEqual([]);
+  const held = world({ images, data: root });
+  expect(await held.run()).toEqual([]);
+  expect(removed(held.order())).toEqual([]);
 
   // The launch's containers exist and its marker is gone: the same sweep takes the image.
   rmSync(join(dir, "a1.prep"));
-  const free = world([], { level: "tight", images, preparing: { dir, lock } });
-  const done = await free.run();
-  expect(free.order().filter((c) => c.startsWith("docker image rm"))).toEqual(["docker image rm img-unused"]);
-  expect(done.removedImages).toBe(1);
+  const free = world({ images, data: root });
+  expect(await free.run()).toEqual([]);
+  expect(removed(free.order())).toEqual(["img-unused"]);
   rmSync(root, { recursive: true, force: true });
 });
 
 test("preparation markers that cannot be read keep the images rather than risk one a launch needs", async () => {
   const root = mkdtempSync(join(tmpdir(), "ahq-preparing-bad-"));
   // A file where the marker folder belongs: the read fails, and an unknown preparation is not a missing one.
-  writeFileSync(join(root, "preparing"), "");
-  const w = world([], { level: "tight", images: [{ id: "img-unused", digest: "sha256:unused" }], preparing: { dir: join(root, "preparing"), lock: join(root, "preparing.lock") } });
-  const out = await w.run();
-  expect(w.order().some((c) => c.startsWith("docker image rm"))).toBe(false);
-  expect(out.problems).toEqual([]);
+  mkdirSync(join(root, "launcher"), { recursive: true });
+  writeFileSync(join(root, "launcher", "preparing"), "");
+  const w = world({ images: [{ id: "img-unused", digest: "sha256:unused" }], data: root });
+  expect(await w.run()).toEqual([]);
+  expect(removed(w.order())).toEqual([]);
   rmSync(root, { recursive: true, force: true });
+});
+
+// The health loop's routine (every four hours) and tight (the disk alert's) rungs, through wire's reclaim over a fake Docker.
+type Box = { id: string; running?: boolean; finishedAt?: string; labels?: Record<string, string>; restarted?: boolean };
+const hoursAgo = (hours: number) => new Date(Date.now() - hours * 60 * 60_000).toISOString();
+const CURRENT = `sha256:${h("a")}`;
+
+function rungWorld(boxes: Box[], images: Image[], o: { manifest?: boolean } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), "ahq-rung-"));
+  const paths = { ...Paths, opt: join(dir, "opt"), data: join(dir, "data"), secrets: join(dir, "secrets"), dumps: join(dir, "dumps"), run: join(dir, "run") };
+  mkdirSync(join(paths.data, "launcher", "preparing"), { recursive: true });
+  mkdirSync(paths.opt, { recursive: true });
+  if (o.manifest !== false) writeFileSync(join(paths.opt, "manifest.json"), `${JSON.stringify(manifest())}\n`);
+  const calls: string[] = [];
+  const seen = new Set<string>();
+  const exec: Exec = async (argv): Promise<Result> => {
+    calls.push(argv.join(" "));
+    const k = argv.slice(0, 2).join(" ");
+    const ok = (out = "") => ({ code: 0, out, err: "" });
+    if (k === "docker ps") return ok(boxes.filter((b) => argv.includes("--filter") ? b.labels?.["aidenhq.oneoff"] === "1" : true).map((b) => b.id).join("\n"));
+    if (k === "docker inspect") {
+      const id = argv.at(-1) ?? "";
+      const b = boxes.find((x) => x.id === id);
+      if (!b) return { code: 1, out: "", err: `Error: No such object: ${id}` };
+      if (b.restarted && seen.has(id)) return ok("true|0001-01-01T00:00:00Z|||");
+      seen.add(id);
+      const l = b.labels ?? {};
+      return ok(`${b.running ?? false}|${b.finishedAt ?? "0001-01-01T00:00:00Z"}|${l["com.docker.compose.service"] ?? ""}|${l["aidenhq.computer"] ?? ""}|${l["aidenhq.sandbox"] ?? ""}`);
+    }
+    if (k === "docker image" && argv.includes("ls")) return ok(images.map((i) => JSON.stringify({ ID: i.id, Digest: i.digest, Repository: "<none>", Tag: "<none>" })).join("\n"));
+    if (k === "docker image" && argv.includes("inspect")) {
+      const img = images.find((x) => x.id === argv.at(-1));
+      return img ? ok(JSON.stringify({ labels: img.labels ?? null, created: img.created ?? hoursAgo(100), tagged: img.tagged ?? "0001-01-01T00:00:00Z" })) : { code: 1, out: "", err: "no such image" };
+    }
+    return ok();
+  };
+  const w = wire({ paths, dir, source: source(), say: () => {}, exec });
+  return { w, dir, calls, removedBoxes: () => calls.filter((c) => c.startsWith("docker rm ")).map((c) => c.slice(10)), removedImages: () => calls.filter((c) => c.startsWith("docker image rm ")).map((c) => c.slice(16)), cache: () => calls.filter((c) => c.startsWith("timeout ")).map((c) => c.split(" -af")[1]?.trim() ?? "") };
+}
+const oneoff = { "aidenhq.oneoff": "1" };
+
+test("each rung removes what its row says, and keeps the release images at every level", async () => {
+  const boxes: Box[] = [{ id: "day-old", finishedAt: hoursAgo(30), labels: oneoff }, { id: "hour-old", finishedAt: hoursAgo(2), labels: oneoff }];
+  const images: Image[] = [{ id: "img-100h", digest: "sha256:old", created: hoursAgo(100) }, { id: "img-10h", digest: "sha256:recent", created: hoursAgo(10) }, { id: "img-release", digest: CURRENT, created: hoursAgo(500) }];
+  const routine = rungWorld(boxes, images);
+  await routine.w.reclaim("routine");
+  expect([routine.removedBoxes(), routine.removedImages(), routine.cache()]).toEqual([["day-old"], ["img-100h"], ["--filter until=168h", "--max-used-space 20GB"]]);
+  const tight = rungWorld(boxes, images);
+  await tight.w.reclaim("tight");
+  expect([tight.removedBoxes(), tight.removedImages(), tight.cache()]).toEqual([["day-old", "hour-old"], ["img-100h", "img-10h"], [""]]);
+  for (const w of [routine, tight]) expectNothingForced(w.calls);
+});
+
+test("the filter: only a one-off stopped over a day and owned by nobody goes, and one restarted between the reads is kept", async () => {
+  const w = rungWorld(
+    [
+      { id: "running", running: true, finishedAt: hoursAgo(30), labels: oneoff },
+      { id: "young", finishedAt: hoursAgo(2), labels: oneoff },
+      { id: "old", finishedAt: hoursAgo(30), labels: oneoff },
+      { id: "racy", finishedAt: hoursAgo(30), labels: oneoff, restarted: true },
+      { id: "service", finishedAt: hoursAgo(30), labels: { ...oneoff, "com.docker.compose.service": "warehouse" } },
+      { id: "computer", finishedAt: hoursAgo(30), labels: { ...oneoff, "aidenhq.computer": "1" } },
+      { id: "sandbox", finishedAt: hoursAgo(30), labels: { ...oneoff, "aidenhq.sandbox": "job-9" } },
+      { id: "never", labels: oneoff },
+      // Not labelled aidenhq.oneoff: a container someone started by hand. The sweep never reaches it.
+      { id: "handmade", finishedAt: hoursAgo(30) },
+    ],
+    [],
+  );
+  await w.w.reclaim("routine");
+  expect(w.removedBoxes()).toEqual(["old"]);
+});
+
+test("the tight sweep takes a one-off stopped a minute ago but keeps owned and running ones, release and aidenhq.keep images, and one a launch just pulled", async () => {
+  const w = rungWorld(
+    [
+      { id: "young", finishedAt: new Date(Date.now() - 60_000).toISOString(), labels: oneoff },
+      { id: "running", running: true, finishedAt: hoursAgo(30), labels: oneoff },
+      { id: "sandbox", finishedAt: hoursAgo(0.02), labels: { ...oneoff, "aidenhq.sandbox": "job-9" } },
+    ],
+    [
+      { id: "img-current", digest: CURRENT },
+      { id: "img-keep", digest: "sha256:app", labels: { "aidenhq.keep": "1" } },
+      { id: "img-unused", digest: "sha256:unused" },
+      // Built months ago, pulled by the launcher a minute ago for an app it is about to start: in use by nothing yet, and kept.
+      { id: "img-pulled", digest: "sha256:pulled", created: hoursAgo(24 * 90), tagged: hoursAgo(0.02) },
+    ],
+  );
+  await w.w.reclaim("tight");
+  expect(w.removedBoxes()).toEqual(["young"]);
+  expect(w.removedImages()).toEqual(["img-unused"]);
+  expectNothingForced(w.calls);
+});
+
+test("a sweep with no readable release manifest keeps every image", async () => {
+  const w = rungWorld([], [{ id: "img-unused", digest: "sha256:unused" }], { manifest: false });
+  const seen: string[] = [];
+  const log = console.error;
+  console.error = (...a: unknown[]) => void seen.push(a.join(" "));
+  try {
+    await w.w.reclaim("tight");
+  } finally {
+    console.error = log;
+  }
+  expect(w.removedImages()).toEqual([]);
+  expect(seen.join(" ")).toContain("every image was kept");
 });

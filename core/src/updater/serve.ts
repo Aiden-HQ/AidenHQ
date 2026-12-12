@@ -7,9 +7,8 @@ import { UID } from "./compose.ts";
 import { createApi, serveSocket } from "./api.ts";
 import { recoverHost } from "./config.ts";
 import { syncFirewall } from "./exposure.ts";
-import { GRAFANA_TOKEN_MS, ensureGrafanaToken } from "./grafana-token.ts";
+import { GRAFANA_TOKEN_MS } from "./grafana-token.ts";
 import { HOST_METRICS_MS } from "./host-metrics.ts";
-import { checkPhases } from "./overdue.ts";
 import { EXIT_RESTART, Restart, resume, unfinished } from "./run.ts";
 import { Busy, withLock } from "./state.ts";
 import { wire } from "./wire.ts";
@@ -82,7 +81,6 @@ export async function serve(): Promise<void> {
   const api = createApi(w.api);
   const server = serveSocket(socket, (req) => api.fetch(req), { gid: UID });
   const resumeIfDue = carryOn(w);
-  const grafana = { secrets: w.secrets, run: w.ops.run, alert: (id: string, text: string) => w.store.alert(id, text), refused: {}, held: {} };
   // Every background job and how often it runs. Each is its own: a slow one (a reboot's hold, a long sweep) delays no other.
   const jobs = [
     // Never awaited: a resumed phase that hangs must not stop the phases job reading its deadline.
@@ -91,18 +89,13 @@ export async function serve(): Promise<void> {
     every("updater: reclaiming Docker", 4 * 60 * MIN, () => w.reclaim("routine")),
     every("updater: joining the kernel to the module networks", MIN, w.networks),
     // An update in progress: a phase stuck past its deadline is raised (overdue.ts).
-    every("updater: checking the update's phases", MIN, () => checkPhases(w.store, Date.now())),
+    every("updater: checking the update's phases", MIN, w.phases),
     every("updater: watching /live", MIN, w.health.live),
     every("updater: watching the services", MIN, w.health.services),
     every("updater: the idle reboot check", MIN, () => w.reboot.step()),
     every("updater: converging deferred host packages", MIN, w.convergePackages),
     every("updater: making Grafana's Viewer token", GRAFANA_TOKEN_MS, async () => {
-      // Whole under the updater's lock and only while no update is unfinished: it writes the vault through the kernel image, a
-      // database writer an update's quiesce does not see. A busy lock skips the round.
-      const line = await w.settledJob(() => ensureGrafanaToken(grafana)).catch((e: unknown) => {
-        if (e instanceof Busy) return null;
-        throw e;
-      });
+      const line = await w.grafanaToken();
       if (line) console.error(`updater: ${line}`);
     }),
     every("updater: checking the route", 15 * MIN, () => w.route(Date.now())),

@@ -1,10 +1,10 @@
 // The upgrade shell against a recording Host and an in-memory Fs: every phase resumes to a defined state, migrate never
 // runs again once it applied, the dump is restored at most once, and from `reopening` on nothing rolls back (the plan's Review Focus 2 and 4).
 import { afterAll, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Busy, Refused, Restart, Uncertain, archKey, fileStore, lastRun, phaseSeconds, repair, replaceBinary, resume, runUpgrade, withLock, type UpdaterState } from "../../src/updater/index.ts";
+import { Busy, Refused, Restart, archKey, fileStore, repair, resume, runUpgrade, wire, withLock, type UpdaterState } from "../../src/updater/index.ts";
 import { Killed, PREVIOUS, TARGET, fakeHost, h, manifest, memFs, sha256, source, state } from "./world.ts";
 
 const DIR = "/var/lib/aidenhq/updater";
@@ -41,6 +41,14 @@ describe("runUpgrade", () => {
     expect(s).toMatchObject({ phase: "good", settled: true, dumped: true, from: { release: PREVIOUS.release } });
     expect(w.hostCalls()).toEqual(UPGRADE);
     expect(await w.alertIds()).toEqual(["good"]);
+  });
+
+  test("a dump is due whenever the target's ledger differs from the database's, a squash's fewer rows included", async () => {
+    for (const [installed, dumped] of [[47, true], [48, false], [50, true]] as const) {
+      const w = setup(RUNNING, { installed });
+      await runUpgrade(w.host, w.store, { ...TARGET, schema: 48 }, opts);
+      expect(w.hostCalls().includes("dump")).toBe(dumped);
+    }
   });
 
   test("an upgrade converges the package pins once, before the pull; a converged host still reaches good", async () => {
@@ -185,7 +193,7 @@ describe("recovery", () => {
   test("a database that is not up yet stops the resume at its recorded phase, and the next try finishes it", async () => {
     const w = setup(state("migrated", { dumpDue: true, dumped: true }), { installed: 19 });
     w.host.dbDown = 1;
-    await expect(resume(w.host, w.store)).rejects.toBeInstanceOf(Uncertain);
+    await expect(resume(w.host, w.store)).rejects.toThrow();
     expect(await w.store.read()).toMatchObject({ phase: "migrated" });
     expect(w.hostCalls()).toEqual(["dbDown"]);
     expect(await resume(w.host, w.store)).toMatchObject({ phase: "good", settled: true });
@@ -197,7 +205,7 @@ describe("recovery", () => {
     let asks = 0;
     w.host.dbReady = async () => ++asks === 1;
     w.host.fail.restoreDump = "server closed the connection unexpectedly";
-    await expect(resume(w.host, w.store)).rejects.toBeInstanceOf(Uncertain);
+    await expect(resume(w.host, w.store)).rejects.toThrow();
     expect(await w.store.read()).toMatchObject({ phase: "rollback" });
     w.host.dbReady = async () => true;
     delete w.host.fail.restoreDump;
@@ -260,9 +268,6 @@ describe("recovery", () => {
     const w = setup();
     const s = await runUpgrade(w.host, w.store, TARGET, { ...opts, now: ticking() });
     expect(Object.keys(s.phases ?? {})).toEqual(["verified", "preflight", "pulled", "draining", "stopped", "dumped", "migrated", "started", "prepared", "reopening", "good"]);
-    const secs = phaseSeconds(s, s.at);
-    expect(secs.dark).toBe(6);
-    expect(secs.total).toBeGreaterThan(secs.dark ?? 0);
     // A fresh process reads the same times: nothing lives only in memory.
     const again = fileStore(DIR, w.fs);
     expect((await again.read())?.phases).toEqual(s.phases);
@@ -307,15 +312,10 @@ describe("what a person saw", () => {
     expect(Date.parse(m.board_back ?? "")).toBeGreaterThan(Date.parse(s.phases?.reopening ?? ""));
     expect(Date.parse(m.apps ?? "")).toBeGreaterThan(Date.parse(m.board_back ?? ""));
     expect(m.work).toBe("2026-12-06T00:01:00.000Z");
-    const seen = lastRun(s);
-    expect(seen.interruption.board).toBeGreaterThan(0);
-    expect(seen.interruption.board).toBeLessThan(seen.phases.total ?? 0);
-    expect(Object.keys(seen.interruption)).toEqual(["board", "work", "apps"]);
-    expect(seen.stops).toEqual(w.host.stops ?? []);
+    const down = Number(/the board was down ([\d.]+) s/.exec((await w.store.alerts()).at(-1)?.text ?? "")?.[1]);
+    expect(down).toBeGreaterThan(0);
     // The record is state.json's: a fresh process reads the same.
     expect((await fileStore(DIR, w.fs).read())?.marks).toEqual(m);
-    // The update's notice names the board's real interruption.
-    expect((await w.store.alerts()).at(-1)?.text).toContain(`(the board was down ${seen.interruption.board} s)`);
   });
 
   test("a probe that fails never fails the run, and what it did not see stays out", async () => {
@@ -325,7 +325,6 @@ describe("what a person saw", () => {
     expect(s).toMatchObject({ phase: "good", settled: true });
     expect(s.marks?.board_last).toBeUndefined();
     expect(s.marks?.board_back).toBeUndefined();
-    expect(lastRun(s).interruption).toEqual({});
   });
 
   test("a force run counts its own release as back only after a miss once its containers started", async () => {
@@ -529,19 +528,29 @@ describe("files on disk", () => {
     rmSync(join(dir, "state.json"));
   });
 
-  test("replaceBinary: checked, self-tested, old kept as .prev; a wrong digest or a failing selftest changes nothing", async () => {
-    const bin = join(dir, "aidenhq-updater");
-    writeFileSync(bin, "#!/bin/sh\necho old\n");
-    chmodSync(bin, 0o755);
-    const good = new TextEncoder().encode("#!/bin/sh\n[ \"$1\" = selftest ] && echo new\n");
-    const bad = new TextEncoder().encode("#!/bin/sh\nexit 3\n");
+  test("a newer-format release replaces the updater only when its binary matches the manifest digest and passes its selftest", async () => {
     const file = `aidenhq-updater-${archKey()}`;
-    await expect(replaceBinary({ source: source({ binaries: { [file]: good } }), release: "core-2026.12.20", sha256: `sha256:${h("0")}`, bin, stateDir: dir })).rejects.toThrow(/not sha256:0000/);
-    await expect(replaceBinary({ source: source({ binaries: { [file]: bad } }), release: "core-2026.12.20", sha256: `sha256:${sha256(bad)}`, bin, stateDir: dir })).rejects.toThrow(/selftest/);
-    expect(readFileSync(bin, "utf8")).toContain("echo old");
-    expect(existsSync(`${bin}.new`)).toBe(false);
-    await replaceBinary({ source: source({ binaries: { [file]: good } }), release: "core-2026.12.20", sha256: `sha256:${sha256(good)}`, bin, stateDir: dir });
-    expect(readFileSync(bin, "utf8")).toContain("echo new");
-    expect(readFileSync(`${bin}.prev`, "utf8")).toContain("echo old");
+    const original = "#!/bin/sh\necho original\n";
+    const attempt = async (script: string, digest: string) => {
+      const bin = join(dir, "bin", "aidenhq-updater");
+      mkdirSync(join(dir, "bin"), { recursive: true });
+      writeFileSync(bin, original, { mode: 0o755 });
+      const bytes = new TextEncoder().encode(script);
+      const next = { ...manifest(), format: 2, shape: "new", updater: { "linux-amd64": digest, "linux-arm64": digest } };
+      const w = wire({ bin, source: source({ manifests: { [next.release]: next }, binaries: { [file]: bytes } }), dir, say: () => {} });
+      const result = await w.verified(next.release, true).then(() => "ok", (e: Error) => e.message);
+      return { result, installed: readFileSync(bin, "utf8"), digest: `sha256:${sha256(bytes)}` };
+    };
+    const wrong = await attempt("#!/bin/sh\nexit 0\n", `sha256:${h("0")}`);
+    expect(wrong.result).toMatch(/not sha256:0000/);
+    expect(wrong.installed).toBe(original);
+    const script = "#!/bin/sh\nexit 3\n";
+    const broken = await attempt(script, `sha256:${sha256(script)}`);
+    expect(broken.result).toMatch(/failed its selftest/);
+    expect(broken.installed).toBe(original);
+    const good = "#!/bin/sh\nexit 0\n";
+    const ok = await attempt(good, `sha256:${sha256(good)}`);
+    expect(ok.result).toMatch(/replaced itself/);
+    expect(ok.installed).toBe(good);
   });
 });

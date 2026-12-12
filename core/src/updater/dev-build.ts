@@ -23,7 +23,7 @@ const SHA = /^[0-9a-f]{40}$/;
 const INVENTORY = "core/src/updater/release-images.json";
 const ReleaseImages = z.array(z.strictObject({ key: z.string().min(1), file: z.string().min(1), ctx: z.string().min(1), repo: z.string().min(1) }));
 
-export type DevDeps = {
+type DevDeps = {
   run: Exec;
   /** A long command whose output goes straight to this process's own (the journal of the update's unit). Resolves to its exit code. */
   stream(argv: string[], cwd: string): Promise<number>;
@@ -61,8 +61,8 @@ async function onGreenMain(get: typeof fetch, sha: string): Promise<void> {
 }
 
 /** Whether product commit `sha` contains the published release's commit. */
-export async function holdsRelease(get: typeof fetch, sha: string, release: string): Promise<boolean> {
-  return contains(get, z.object({ kernel: z.string() }).parse((await fetchPublished(github(get), release)).raw).kernel, sha);
+export async function holdsRelease(get: typeof fetch, sha: string, release: string, source = github(get)): Promise<boolean> {
+  return contains(get, z.object({ kernel: z.string() }).parse((await fetchPublished(source, release)).raw).kernel, sha);
 }
 
 /** The published release a clean server installs to rebuild dev commit `sha` on (docs/operations/restore.md): its base while the

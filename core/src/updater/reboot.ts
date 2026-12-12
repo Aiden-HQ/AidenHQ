@@ -22,16 +22,16 @@ import type { StateStore } from "./state.ts";
 
 const REBOOT_FLAG = "/var/run/reboot-required";
 /** The quiet window: local hours, from inclusive to exclusive. */
-export const REBOOT_WINDOW: Hours = { from: 3, to: 5 };
+const REBOOT_WINDOW: Hours = { from: 3, to: 5 };
 /** A reboot waiting this long behind running work stops waiting for it. */
-export const BLOCKED_MS = 24 * 60 * 60_000;
+const BLOCKED_MS = 24 * 60 * 60_000;
 /** How long the drained kernel gets to finish what runs before the host reboots anyway. */
-export const REBOOT_DRAIN_MS = 2 * 60_000;
+const REBOOT_DRAIN_MS = 2 * 60_000;
 
 type RebootAction = "none" | "wait" | "drain" | "reboot" | "abandon";
 
 /** The decision, with every input explicit. `busy` is undefined when the kernel cannot be read: unknown is never idle. `drainedFor` is null until a drain began. */
-export function decideReboot(i: { needed: boolean; updating: boolean; inWindow: boolean; busy: number | undefined; neededFor: number; drainedFor: number | null }): RebootAction {
+function decideReboot(i: { needed: boolean; updating: boolean; inWindow: boolean; busy: number | undefined; neededFor: number; drainedFor: number | null }): RebootAction {
   if (!i.needed) return i.drainedFor === null ? "none" : "abandon";
   if (i.drainedFor !== null && !i.inWindow) return "abandon";
   if (i.updating) return "wait";
@@ -54,7 +54,7 @@ export function flagSince(file = REBOOT_FLAG): number | null {
  * The newest installed kernel that is newer than the running one, or null. Debian and Ubuntu install a kernel without writing
  * the reboot flag, so the running version is the only other signal. `compare` orders two versions as the distro does.
  */
-export function newerKernel(running: string, installed: { version: string; since: number }[], compare: (a: string, b: string) => number): { version: string; since: number } | null {
+function newerKernel(running: string, installed: { version: string; since: number }[], compare: (a: string, b: string) => number): { version: string; since: number } | null {
   let newest: { version: string; since: number } | null = null;
   for (const kernel of installed) {
     if (compare(kernel.version, running) <= 0) continue;
@@ -70,47 +70,54 @@ export function packageLocked(lslocksOut: string): boolean {
 }
 
 /** Whether a reboot was already queued for this running kernel and the newer image the bootloader did not pick. */
-export function kernelRebootTried(running: string, newest: string, record: string): boolean {
+function kernelRebootTried(running: string, newest: string, record: string): boolean {
   return record.trim() === `${running} ${newest}`;
+}
+
+/** What the host says: the running kernel, the installed ones and dpkg's ordering of versions. */
+function hostKernels(): { running: string; installed: { version: string; since: number }[]; compare: (a: string, b: string) => number } | null {
+  let names: string[];
+  try {
+    names = readdirSync("/boot").filter((name) => name.startsWith("vmlinuz-"));
+  } catch {
+    return null;
+  }
+  const installed = names.map((name) => {
+    const version = name.slice("vmlinuz-".length);
+    let since = Date.now();
+    try {
+      since = statSync(`/var/lib/dpkg/info/linux-image-${version}.list`).mtimeMs;
+    } catch {
+      try {
+        since = statSync(join("/boot", name)).mtimeMs;
+      } catch {
+        // Keep "now": the package's build time would make a just-installed kernel look a day old and force a drain.
+      }
+    }
+    return { version, since };
+  });
+  // dpkg's own ordering, so kernel names compare as the distro compares them: the newest installed one wins.
+  const compare = (a: string, b: string): number => {
+    for (const [op, result] of [["gt", 1], ["eq", 0]] as const) {
+      const r = spawnSync("dpkg", ["--compare-versions", a, op, b], { encoding: "utf8", timeout: 5_000 });
+      if (r.status === 0) return result;
+    }
+    return -1;
+  };
+  return { running: release(), installed, compare };
 }
 
 /** A Debian or Ubuntu kernel install leaves no reboot flag: the newest installed kernel newer than the running one is the signal.
  *  `since` is when it was installed (null: none pending, or this pair was already rebooted for and did not take); `pending` the pair
  *  the last `since` found, which a reboot records in `tried`. */
-export function installedKernel(d: { store: StateStore; tried: string }): { since(): number | null; pending(): { running: string; newest: string } | null } {
+export function installedKernel(d: { store: StateStore; tried: string; kernels?: typeof hostKernels }): { since(): number | null; pending(): { running: string; newest: string } | null } {
   let triedKernel: { running: string; newest: string } | null = null;
   const kernelTried = d.tried;
   const store = d.store;
   const since = (): number | null => {
-    let names: string[];
-    try {
-      names = readdirSync("/boot").filter((name) => name.startsWith("vmlinuz-"));
-    } catch {
-      return null;
-    }
-    const installed = names.map((name) => {
-      const version = name.slice("vmlinuz-".length);
-      let since = Date.now();
-      try {
-        since = statSync(`/var/lib/dpkg/info/linux-image-${version}.list`).mtimeMs;
-      } catch {
-        try {
-          since = statSync(join("/boot", name)).mtimeMs;
-        } catch {
-          // Keep "now": the package's build time would make a just-installed kernel look a day old and force a drain.
-        }
-      }
-      return { version, since };
-    });
-    // dpkg's own ordering, so kernel names compare as the distro compares them: the newest installed one wins.
-    const compare = (a: string, b: string): number => {
-      for (const [op, result] of [["gt", 1], ["eq", 0]] as const) {
-        const r = spawnSync("dpkg", ["--compare-versions", a, op, b], { encoding: "utf8", timeout: 5_000 });
-        if (r.status === 0) return result;
-      }
-      return -1;
-    };
-    const running = release();
+    const k = (d.kernels ?? hostKernels)();
+    if (k === null) return null;
+    const { running, installed, compare } = k;
     const newer = newerKernel(running, installed, compare);
     triedKernel = newer === null ? null : { running, newest: newer.version };
     if (triedKernel !== null) {
@@ -134,7 +141,7 @@ export function installedKernel(d: { store: StateStore; tried: string }): { sinc
   return { since, pending: () => triedKernel };
 }
 
-export type RebootDeps = {
+type RebootDeps = {
   store: StateStore;
   now(): number;
   zone(): string;

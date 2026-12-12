@@ -42,7 +42,6 @@ export type Front = { address: string; port: number };
 export const HEADER = "# written by aidenhq-updater; edits are replaced\n";
 export const PROJECT = "aidenhq";
 /** The compose network the migrator and `open` run on (project name, then the network's). */
-export const INTERNAL_NETWORK = `${PROJECT}_internal`;
 /** The user the images run as; the vault view and every volume belong to it. */
 export const UID = 10001;
 const BOARD_PORT = 3121;

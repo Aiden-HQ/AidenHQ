@@ -1,17 +1,19 @@
 import { afterAll, afterEach, beforeEach, expect } from "bun:test";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
 import { migrationsDir } from "../../src/lifecycle/index.ts";
 import { migrate, openStore } from "../../src/store/index.ts";
-import { LOCAL_REPOS_FILE, LOCAL_REPOS_FOR, adopt, backupDirOf, dockerHost, dumpDigest, exec, generationIn, Paths, pairedLocalRepos, readRecord, restorableRoles, sha256File, sweep, type Exec, type Host } from "../../src/updater/index.ts";
+import { dockerHost, exec, Paths, type Host } from "../../src/updater/index.ts";
 import { compose } from "../gates.ts";
 
 // Real Postgres 18 from core/compose.dev.yaml (CI job core-pg): the updater's dump and restore run inside the container.
 // CORE_PG_COMPOSE and CORE_PG_PROJECT point it at a private copy (its own project and port) so a local run never shares the
 // shared `core` project; CI uses the defaults.
+type Exec = NonNullable<Parameters<typeof dockerHost>[0]["exec"]>;
 export const extra = fileURLToPath(new URL("../restart/migrations-extra/", import.meta.url));
 const adminUrl = process.env.DATABASE_URL ?? "postgres://postgres:postgres@127.0.0.1:54318/postgres";
 
@@ -61,14 +63,17 @@ export const hostFor = (run: Exec = exec): Host & { restoreRoles(): Promise<void
 
     selfReplace: async () => undefined, drain: async () => undefined, busy: async () => 0,
   });
-/** The published generation, whole: its record names its dump and roles by digest. */
-export const published = async (dir = dumps) => {
-  const g = generationIn(dir);
-  if (!g?.name) throw new Error(`no generation is published in ${dir}`);
-  const rec = readRecord(g);
-  expect(rec?.sha256).toBe(await dumpDigest(g.dump));
-  expect(rec?.roles).toBe(await sha256File(g.roles));
-  return { ...g, name: g.name, sha256: rec?.sha256 ?? "" };
+export const sha256File = (path: string) => createHash("sha256").update(readFileSync(path)).digest("hex");
+/** The generation a folder's pointer names, or null when it has none. */
+export const current = (dir = dumps) => (existsSync(join(dir, "current")) ? readFileSync(join(dir, "current"), "utf8").trim() : null);
+/** The published generation: its record names the dump's roles by digest. */
+export const published = (dir = dumps) => {
+  const name = current(dir);
+  if (!name) throw new Error(`no generation is published in ${dir}`);
+  const gen = join(dir, name);
+  const rec = JSON.parse(readFileSync(join(gen, "release.json"), "utf8")) as { sha256: string; roles: string };
+  expect(rec.roles).toBe(sha256File(join(gen, "roles.sql")));
+  return { name, dump: join(gen, "db"), roles: join(gen, "roles.sql"), sha256: rec.sha256 };
 };
 export const gens = (dir = dumps) => readdirSync(dir).filter((f) => f.startsWith("gen-")).sort();
 /** The tool container's argv runs this shell script. */

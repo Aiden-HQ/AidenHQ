@@ -2,7 +2,10 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { dockerHost, Paths, type DockerHostOpts, type Exec } from "../../src/updater/index.ts";
+import { dockerHost, Paths } from "../../src/updater/index.ts";
+
+type DockerHostOpts = Parameters<typeof dockerHost>[0];
+type Exec = NonNullable<DockerHostOpts["exec"]>;
 
 const host = (exec: Exec, data = Paths.data) => {
   const o: DockerHostOpts = {

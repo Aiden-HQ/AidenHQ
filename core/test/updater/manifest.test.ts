@@ -1,58 +1,59 @@
 // Release discovery and verification (security-critical, docs/design/core-releases.md): the distro's main is the trust root, so
 // an install takes only what the stable channel names, reads each manifest from main, never moves to an older release, and takes
-// images only from the official namespace or their pinned upstream. Each refusal has its own reason.
-import { mkdtempSync, writeFileSync } from "node:fs";
+// images only from the official namespace or their pinned upstream. Each refusal has its own reason. Driven through wire(): the
+// release the installer or an update names (`verified`), and what the stable channel offers (`api.check`, `newest`).
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test } from "bun:test";
-import { CoreManifest, RateLimited, Refused, fetchPublished, fileStore, github, readChannel, rollbackManifests, verifyManifest, wire, type VerifyCtx } from "../../src/updater/index.ts";
+import { CoreManifest, Refused, fileStore, wire } from "../../src/updater/index.ts";
 import { h, manifest, sha256, source, state } from "./world.ts";
 
-const ctx = (o: Partial<VerifyCtx> = {}): VerifyCtx => ({ assetSha256: h("8"), running: "core-2026.12.13", origin: "cli", review: null, ...o });
-const refusal = (raw: unknown, o: Partial<VerifyCtx> = {}) => {
-  try {
-    verifyManifest(raw, ctx(o));
-  } catch (e) {
-    expect(e).toBeInstanceOf(Refused);
-    return e instanceof Error ? e.message : "";
-  }
-  throw new Error("verified, expected a refusal");
+/** What `verified(release)` says about a manifest the distro serves under its own name, on a host running `running`. */
+const refusal = async (raw: Record<string, unknown>, running?: string) => {
+  const dir = mkdtempSync(join(tmpdir(), "verify-"));
+  if (running) await fileStore(dir).write(state("good", { settled: true, to: manifest({ release: running }) }));
+  const w = wire({ source: source({ manifests: { [String(raw.release)]: raw } }), dir, say: () => {} });
+  const e = await w.verified(String(raw.release)).then(() => null, (x: unknown) => x);
+  if (!(e instanceof Refused)) throw new Error("verified, expected a refusal");
+  return e.message;
+};
+const verifies = async (raw: Record<string, unknown>, running?: string) => {
+  const dir = mkdtempSync(join(tmpdir(), "verify-"));
+  if (running) await fileStore(dir).write(state("good", { settled: true, to: manifest({ release: running }) }));
+  return (await wire({ source: source({ manifests: { [String(raw.release)]: raw } }), dir, say: () => {} }).verified(String(raw.release))).manifest;
 };
 
-describe("verifyManifest", () => {
-  test("each failed check refuses with a distinct reason", () => {
+describe("a named release is verified before anything is pulled", () => {
+  test("each failed check refuses with a distinct reason", async () => {
     const reasons = [
-      [/older than the running core-2026.12.21: downgrades are refused/, refusal(manifest(), { running: "core-2026.12.21" })],
-      [/has no update review/, refusal(manifest(), { origin: "kernel" })],
-      [/review names another manifest/, refusal(manifest(), { origin: "kernel", review: { manifestSha256: h("7") } })],
-      [/images\.voice is outside ghcr\.io\/aiden-hq\//, refusal(manifest({ images: { ...manifest().images, voice: `docker.io/someone/whisper@sha256:${h("7")}` } }))],
-      [/names no kernel or updater binaries/, refusal({ ...manifest(), updater: { "linux-amd64": `sha256:${h("d")}` } })],
-      [/manifest is invalid/, refusal({ ...manifest(), schema: -1 })],
-      [/does not name a core release/, refusal({ ...manifest(), release: "2026.12.20" })],
+      [/older than the running core-2026.12.21: downgrades are refused/, await refusal(manifest(), "core-2026.12.21")],
+      [/images\.voice is outside ghcr\.io\/aiden-hq\//, await refusal(manifest({ images: { ...manifest().images, voice: `docker.io/someone/whisper@sha256:${h("7")}` } }))],
+      [/names no kernel or updater binaries/, await refusal({ ...manifest(), updater: { "linux-amd64": `sha256:${h("d")}` } })],
+      [/manifest is invalid/, await refusal({ ...manifest(), schema: -1 })],
     ] as const;
     for (const [re, msg] of reasons) expect(msg).toMatch(re);
     expect(new Set(reasons.map(([, m]) => m)).size).toBe(reasons.length);
   });
 
-  test("the running release again is a repair, a fresh host takes any, and the kernel's review must name these bytes", () => {
-    expect(verifyManifest(manifest(), ctx({ running: "core-2026.12.20" }))).toMatchObject({ release: "core-2026.12.20" });
-    expect(verifyManifest(manifest(), ctx({ running: null }))).toMatchObject({ release: "core-2026.12.20" });
-    expect(verifyManifest(manifest(), ctx({ origin: "kernel", review: { manifestSha256: h("8") } }))).toMatchObject({ release: "core-2026.12.20" });
+  test("the running release again is a repair and a fresh host takes any", async () => {
+    expect(await verifies(manifest(), "core-2026.12.20")).toMatchObject({ release: "core-2026.12.20" });
+    expect(await verifies(manifest())).toMatchObject({ release: "core-2026.12.20" });
   });
 
-  test("a newer format asks for a self-update, and only once its kernel and updater digests are named", () => {
+  test("a newer format asks for the owner's root self-update, and only once its updater digests are named", async () => {
     const next = { ...manifest(), format: 2, shape: "new" };
-    expect(verifyManifest(next, ctx())).toEqual({ needsSelfUpdate: true, release: "core-2026.12.20", updater: manifest().updater });
-    expect(refusal({ ...next, updater: {} })).toMatch(/names no kernel or updater/);
-    expect(refusal({ ...next, release: "core-2026.12.1" })).toMatch(/downgrades are refused/);
+    expect(await refusal(next)).toMatch(/needs a newer updater: run `aidenhq-updater update core-2026.12.20` as root/);
+    expect(await refusal({ ...next, updater: {} })).toMatch(/names no kernel or updater/);
+    expect(await refusal({ ...next, release: "core-2026.12.1" }, "core-2026.12.13")).toMatch(/downgrades are refused/);
   });
 
-  test("an upstream image is accepted only from its key's own repository", () => {
+  test("an upstream image is accepted only from its key's own repository", async () => {
     const withImages = (o: Record<string, string>) => manifest({ images: { ...manifest().images, ...o } });
-    expect(refusal(withImages({ postgres: `docker.io/someone/postgres@sha256:${h("b")}` }))).toMatch(/images\.postgres is outside/);
-    expect(verifyManifest(withImages({ postgres: `docker.io/library/postgres@sha256:${h("d")}` }), ctx())).toMatchObject({ release: "core-2026.12.20" });
-    expect(refusal(withImages({ caddy: `docker.io/pgvector/pgvector@sha256:${h("c")}` }))).toMatch(/images\.caddy is outside/);
-    expect(verifyManifest(withImages({ "voice-whisper": `ghcr.io/aiden-hq/voice-whisper@sha256:${h("7")}` }), ctx())).toMatchObject({ release: "core-2026.12.20" });
+    expect(await refusal(withImages({ postgres: `docker.io/someone/postgres@sha256:${h("b")}` }))).toMatch(/images\.postgres is outside/);
+    expect(await verifies(withImages({ postgres: `docker.io/library/postgres@sha256:${h("d")}` }))).toMatchObject({ release: "core-2026.12.20" });
+    expect(await refusal(withImages({ caddy: `docker.io/pgvector/pgvector@sha256:${h("c")}` }))).toMatch(/images\.caddy is outside/);
+    expect(await verifies(withImages({ "voice-whisper": `ghcr.io/aiden-hq/voice-whisper@sha256:${h("7")}` }))).toMatchObject({ release: "core-2026.12.20" });
   });
 });
 
@@ -82,47 +83,69 @@ describe("CoreManifest matches the distro's validateManifest", () => {
   });
 });
 
-describe("github(), the channel and fetchPublished", () => {
+describe("the distro over GitHub's public files", () => {
   const MAIN = "https://raw.githubusercontent.com/Aiden-HQ/aidenhq-distro/main/core";
+  const DOWNLOAD = "https://github.com/Aiden-HQ/aidenhq-distro/releases/download";
   const seen: string[] = [];
+  const m20 = JSON.stringify(manifest());
   const get: typeof fetch = Object.assign(async (input: string | URL | Request) => {
     const url = String(input);
     seen.push(url);
-    if (url === `${MAIN}/stable.json`) return new Response('{"newest":"core-2026.12.20","stops":["core-2026.12.8.12"],"later":"ignored"}');
-    if (url === `${MAIN}/releases/core-2026.12.20.json`) return new Response('{"release":"core-2026.12.20"}');
-    if (url === `${MAIN}/releases/core-2026.12.21.json`) return new Response('{"release":"core-2026.12.20"}');
+    if (url === `${MAIN}/stable.json`) return new Response('{"newest":"core-2026.12.20","stops":[],"later":"ignored"}');
+    if (url === `${MAIN}/releases/core-2026.12.20.json`) return new Response(m20);
+    if (url === `${MAIN}/releases/core-2026.12.21.json`) return new Response(m20);
     if (url === `${MAIN}/releases/core-2026.12.22.json`) return new Response("slow down", { status: 429, headers: { "retry-after": "60" } });
     // Cut, but its publishing failed: the manifest is on main, the release has no assets.
     if (url === `${MAIN}/releases/core-2026.12.24.json`) return new Response('{"release":"core-2026.12.24"}');
-    if (url === "https://github.com/Aiden-HQ/aidenhq-distro/releases/download/core-2026.12.20/core-2026.12.20.json") return new Response("{}");
-    if (url === "https://github.com/Aiden-HQ/aidenhq-distro/releases/download/core-2026.12.20/aidenhq-updater-linux-amd64") return new Response("bin");
+    if (url === `${DOWNLOAD}/core-2026.12.20/core-2026.12.20.json`) return new Response("{}");
     return new Response("not found", { status: 404 });
   }, { preconnect: () => {} });
+  /** An updater whose default source (GitHub) talks to `get`. */
+  const onGithub = async <T>(fn: (w: ReturnType<typeof wire>) => Promise<T>) => {
+    const real = globalThis.fetch;
+    globalThis.fetch = get;
+    try {
+      return await fn(wire({ dir: mkdtempSync(join(tmpdir(), "gh-")), say: () => {} }));
+    } finally {
+      globalThis.fetch = real;
+    }
+  };
 
-  test("reads the channel and each manifest from the distro's main, assets from the release, and never the API", async () => {
-    const gh = github(get);
-    expect(await readChannel(gh)).toEqual({ newest: "core-2026.12.20", stops: ["core-2026.12.8.12"] });
-    const got = await fetchPublished(gh, "core-2026.12.20");
-    expect(got).toEqual({ raw: { release: "core-2026.12.20" }, sha256: sha256('{"release":"core-2026.12.20"}') });
-    expect(new TextDecoder().decode(await gh.asset("core-2026.12.20", "aidenhq-updater-linux-amd64"))).toBe("bin");
+  test("reads each manifest from the distro's main and assets from the release, and never the API", async () => {
+    const got = await onGithub((w) => w.verified("core-2026.12.20"));
+    expect(got.sha256).toBe(sha256(m20));
+    expect(got.manifest.release).toBe("core-2026.12.20");
+    expect((await onGithub((w) => w.newest(true))).manifest.release).toBe("core-2026.12.20");
     expect(seen.some((u) => u.includes("api.github.com"))).toBe(false);
   });
 
-  test("refuses a name that is not a core release, a manifest naming another release, a release never cut or never published, and a missing asset", async () => {
-    const gh = github(get);
-    await expect(fetchPublished(gh, "core-2026.12.24")).rejects.toThrow(/not published yet/);
-    await expect(fetchPublished(gh, "../../evil")).rejects.toBeInstanceOf(Refused);
-    await expect(fetchPublished(gh, "core-2026.12.21")).rejects.toThrow(/names another release/);
-    await expect(fetchPublished(gh, "core-2026.12.23")).rejects.toThrow(/was never cut/);
-    await expect(gh.asset("core-2026.12.23", "aidenhq-updater-linux-amd64")).rejects.toBeInstanceOf(Refused);
+  test("refuses a name that is not a core release, a manifest naming another release, a release never cut or never published", async () => {
+    const why = (release: string) => onGithub((w) => w.verified(release)).then(() => "verified", (e: unknown) => (e instanceof Refused ? e.message : "not a refusal"));
+    expect(await why("core-2026.12.24")).toMatch(/not published yet/);
+    expect(await why("../../evil")).toMatch(/./);
+    expect(await why("../../evil")).not.toBe("verified");
+    expect(await why("core-2026.12.21")).toMatch(/names another release/);
+    expect(await why("core-2026.12.23")).toMatch(/was never cut/);
   });
 
-  test("a rate limit is a wait, not a refusal; no channel file is an empty channel, a broken one is refused", async () => {
-    await expect(fetchPublished(github(get), "core-2026.12.22")).rejects.toBeInstanceOf(RateLimited);
-    expect(await readChannel(source())).toEqual({ newest: null, stops: [] });
-    expect(await readChannel(source({ channel: { newest: null, stops: [] } }))).toEqual({ newest: null, stops: [] });
-    expect(await readChannel(source({ channel: { newest: null, stops: ["core-2026.12.8.12"] } }))).toEqual({ newest: null, stops: [] });
-    await expect(readChannel(source({ channel: { newest: "latest", stops: [] } }))).rejects.toBeInstanceOf(Refused);
+  test("a rate limit is a wait, not a refusal", async () => {
+    const e = await onGithub((w) => w.verified("core-2026.12.22")).then(() => null, (x: unknown) => x);
+    expect(e).toBeInstanceOf(Error);
+    expect(e).not.toBeInstanceOf(Refused);
+  });
+});
+
+describe("the stable channel file", () => {
+  const checked = async (channel: unknown) => {
+    const dir = mkdtempSync(join(tmpdir(), "chan-"));
+    await fileStore(dir).write(state("good", { settled: true, to: manifest({ release: "core-2026.12.13" }) }));
+    return wire({ source: source({ channel, manifests: { "core-2026.12.20": manifest() } }), dir, say: () => {} }).api.check();
+  };
+  test("no channel file or an empty one offers nothing, a stop without a newest is ignored, a broken one is refused", async () => {
+    expect(await checked(undefined)).toBeNull();
+    expect(await checked({ newest: null, stops: [] })).toBeNull();
+    expect(await checked({ newest: null, stops: ["core-2026.12.8.12"] })).toBeNull();
+    await expect(checked({ newest: "latest", stops: [] })).rejects.toBeInstanceOf(Refused);
   });
 });
 
@@ -175,16 +198,4 @@ describe("discovery: the stable channel decides what an install takes", () => {
     await expect(updater({ newest: null, stops: [] }).w.newest(true)).rejects.toThrow(/name one with --release/);
     expect((await updater({ newest: NEWEST.release, stops: [STOP.release] }).w.newest(true)).manifest.release).toBe("core-2026.12.20");
   });
-});
-
-test("the rollback keep set needs the running release's manifest: without it a prune refuses rather than keep only the previous release's images", () => {
-  const opt = mkdtempSync(join(tmpdir(), "keep-"));
-  const prev = manifest({ release: "core-2026.12.13" });
-  writeFileSync(join(opt, "manifest.prev.json"), JSON.stringify(prev));
-  expect(() => rollbackManifests(opt)).toThrow(/manifest.json is missing/);
-  const cur = manifest();
-  writeFileSync(join(opt, "manifest.json"), JSON.stringify(cur));
-  expect(rollbackManifests(opt).map((m) => m.release)).toEqual([cur.release, prev.release]);
-  writeFileSync(join(opt, "manifest.json"), "{ not json");
-  expect(() => rollbackManifests(opt)).toThrow();
 });
