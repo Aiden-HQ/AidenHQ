@@ -51,6 +51,8 @@ export type WorldOpts = {
   failedReply?: (tx: Tx, ref: AttemptRef) => Promise<string | undefined>;
   // The agent loop instead of scripted bodies.
   loop?: (x: { store: Store; billing: Billing; runs?: AgentRuns; host?: HostPorts }) => { body: AttemptBody; failedReply?: (tx: Tx, ref: AttemptRef) => Promise<string | undefined>; review?: ReviewHook; agentCalls?: ReturnType<ReturnType<typeof createLoop>["build"]>["agentCalls"] };
+  // The upgrade check's re-check of a held notice before the digest sends it.
+  upgradeReview?: Parameters<typeof startCore>[1]["upgradeReview"];
   leaseSeconds?: number;
   modules?: Omit<ModuleHostOpts, "ws" | "checkSecret">;
   sources?: Omit<NonNullable<Parameters<typeof startCore>[1]["sources"]>, "ws">;
@@ -144,6 +146,7 @@ export async function world(o: WorldOpts = {}) {
     ...(o.settings ? { settings: o.settings } : {}),
     moduleTicks: o.moduleTicks ?? false,
     ...(o.updater ? { updater: o.updater, hostStartup: o.hostStartup ?? false } : {}),
+    ...(o.upgradeReview ? { upgradeReview: o.upgradeReview } : {}),
     ...(o.fleetHost ? { fleetHost: o.fleetHost } : {}),
     ...(o.gate ? { gate: o.gate } : {}),
     ...(o.executor ? { executor: o.executor } : {}),

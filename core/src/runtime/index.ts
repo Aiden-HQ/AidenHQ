@@ -11,7 +11,7 @@ import { CODE, onceEvery, refuse, secretValues, taskIdentifier, WorkspaceId, typ
 import { channelReceipts, moduleRetention, appPasses, appSources, asText, createGate, gateSecret, PASS_DOOR, markSignedOut, readModuleSecret, mountAppCalls, mountSignin, startModuleHost, type GateDeps, type ModuleHost, type ModuleHostOpts } from "../modhost/index.ts";
 import { EMBEDDING_MODEL, type Models } from "../models/index.ts";
 import { startSearchIndexer, type SearchPorts } from "../search/index.ts";
-import { createNotices, type Channel, type Notices } from "../notify/index.ts";
+import { createNotices, type Channel, type HeldReview, type Notices } from "../notify/index.ts";
 import { serialLane, singleFlight } from "../proc/index.ts";
 import { authorize, authorizeAgent, billedCall, modelStep, readTotals, reconcileSpend, reserveKeyed, settle, spendMeter, settleEstimates, type BilledOpts, type GenerationLookup, type KeyedBilling, type LimitsOf, type TrueUp } from "../policy/index.ts";
 import { CORE_CONNECTION, coreToolRows, createSettings, NO_MODULES, phoneDecides, reviewWrapper, seedDefault, signatureOf, startHostApply, summonsOn, startSettingsView, type Settings, type SettingsPorts, type SettingsView, type UpdaterClient } from "../settings/index.ts";
@@ -95,6 +95,8 @@ type CoreDeps = {
   fleetHost?: FleetHost;
   // The update loop the owner's Update now and Retry ask (lifecycle `startUpdates`): absent, those tools refuse `not_wired`.
   updates?: OwnerUpdates;
+  // Builds the re-check of a held notice before the notice loop starts (the upgrade check); absent, each held row goes as recorded.
+  upgradeReview?: (d: { store: Store; ws: WorkspaceId; settings: Settings; now: () => Date }) => HeldReview;
   // Off in a test that counts the pushes: the one-time push of the current host state at start.
   hostStartup?: boolean;
   // Off in a test world, whose cron ticks would race the ticks the test sends by hand: no module tick is posted by the scheduler.
@@ -558,6 +560,7 @@ export async function startCore(
   if (host) {
     const ws = host.registry.ws;
     const wr = writes;
+    const upgradeReview = deps.upgradeReview?.({ store, ws, settings, now: base.now });
     notices = createNotices({
       store,
       ws,
@@ -574,6 +577,7 @@ export async function startCore(
       systemWrite: (w, call) => wr.systemWrite(w, call),
       systemResume: (w, call) => wr.systemResume(w, call),
       now: base.now,
+      ...(upgradeReview ? { review: upgradeReview } : {}),
     });
   }
   const work: WorkDeps = { ...base, engine: started.engine };

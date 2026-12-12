@@ -238,11 +238,11 @@ test("a secondary account's lapse is an account-scope break; an event a module a
   await connection(w, "google_workspace", "google");
   const x = exporter(w);
   await x.pass();
-  await w.core.store.tx((tx) => append(tx, w.ws, { source: "connections", sourceId: `google_workspace:${randomUUID()}`, kind: "connection.status", actor: { kind: "system" }, body: { connection: "google_workspace", module: "google", status: "connected", scope: "account", expired: true } }));
+  await w.core.store.tx((tx) => append(tx, w.ws, { source: "connections", sourceId: `google_workspace:${randomUUID()}`, kind: "connection.status", actor: { kind: "system" }, body: { connection: "google_workspace", module: "google", status: "connected", scope: "account", expired: true, reason: "refresh_refused" } }));
   // A module's own append of the same kind carries its own source and a connector actor.
   await w.core.store.tx((tx) => append(tx, w.ws, { source: "google", sourceId: "forged", kind: "connection.status", actor: { kind: "connector", connection: "google_workspace", externalId: "", attestedOwner: false }, body: { connection: "google_workspace", module: "google", status: "problem", from: "connected", reason: "http_5xx", scope: "connection" } }));
   await x.pass();
-  expect(kinds(x.r.events(), "connection.transition").map((e) => e.kind === "connection.transition" && [e.connection, e.scope, e.from, e.to])).toEqual([["google-workspace", "account", "connected", "needs_connect"]]);
+  expect(kinds(x.r.events(), "connection.transition").map((e) => e.kind === "connection.transition" && [e.connection, e.scope, e.from, e.to, e.reason])).toEqual([["google-workspace", "account", "connected", "needs_connect", "refresh_refused"]]);
 });
 
 test("turned off while a page is out: its next request never goes; an opt-out on the server between passes is skipped too", async () => {
