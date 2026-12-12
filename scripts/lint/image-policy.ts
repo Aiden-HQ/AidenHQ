@@ -54,7 +54,8 @@ test("no Dockerfile pins an OS package or checks a version floor, except the pac
     assert.ok(!/dpkg\s+--compare-versions|dpkg-query\s+-W/.test(t), `${f}: a version floor (the security upgrade replaces it)`);
     let source = false, repo = false, expires: string | undefined, allowed = new Set<string>(); // the comments right above an instruction cover that instruction only
     for (const l of t.split("\n")) {
-      if (/^\s*#\s*apt-source:/.test(l)) { source = true; repo ||= /apt-source:\s*https?:\/\//.test(l); }
+      // Only an install whose every source is a repository URL (never a distro's own pockets) is pinned with no expiry.
+      if (/^\s*#\s*apt-source:/.test(l)) { repo = (!source || repo) && /apt-source:\s*https?:\/\//.test(l); source = true; }
       else if (/^\s*#\s*apt-expires:/.test(l)) expires = /apt-expires:\s*(\d{4}-\d{2}-\d{2})\s*$/.exec(l)?.[1] ?? "";
       else if (/^\s*#\s*apt-pins:/.test(l)) allowed = new Set(l.replace(/^\s*#\s*apt-pins:/, "").trim().split(/\s+/));
       else if (!l.trimStart().startsWith("#") && l.trim()) {
