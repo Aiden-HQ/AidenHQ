@@ -82,8 +82,9 @@ type Box = { ws: string; sandbox: string; gen: number };
 type Said = { text: string; isError: boolean; images?: string[] };
 // What a call is recorded as (`core.tool_calls`): the tool it reached, by its connection when the run holds it. `step`: a call
 // answered without dispatch (a tail tool's own answer), journaled with its count. `failure`: why an error answer failed, named
-// where it was given (an error answer with none is the tool's own refusal); `ms`: how long a dispatched call took.
-type Rec = { connection?: string; tool: string; args: unknown; step?: string; failure?: ToolFailure; ms?: number };
+// where it was given (an error answer with none is the tool's own refusal); `ms`: how long a dispatched call took; `access`: the
+// offered tool's (read, write or destructive) as it was when called.
+type Rec = { connection?: string; tool: string; args: unknown; step?: string; failure?: ToolFailure; ms?: number; access?: string };
 /** A call's failure as recorded: a refused repeat (no answer), the class its answer named, or the tool's own refusal. */
 const failureOf = (out: Said | undefined, rec: Rec): ToolFailure | null => (!out ? "repeated" : out.isError ? (rec.failure ?? "refused") : null);
 
@@ -252,7 +253,7 @@ export function codexCalls(d: CodexCallsDeps): AgentCalls {
       if (kept) return { text: kept.text, isError: kept.isError, ...as };
       const call = hashOf([name, args]);
       // What the call is recorded as: the tool it reached (a tail call's named tool), by its connection when the run holds it.
-      const rec = { ...(real ? { connection: real.connection, tool: real.tool } : { tool: name }), args };
+      const rec = { ...(real ? { connection: real.connection, tool: real.tool, access: real.access } : { tool: name }), args };
       // The same call already answered the same way REPEAT_MAX - 1 times in a row is not run again: its answer will not change.
       if (before.streak?.call === call && before.streak.n >= REPEAT_MAX - 1) {
         await tally(caller, call, undefined, rec);
@@ -268,7 +269,7 @@ export function codexCalls(d: CodexCallsDeps): AgentCalls {
       // is not the one recorded.
       if (out.counted === "applied" || (!out.counted && journaled?.applied)) await unrecorded(caller);
       // An answer given before dispatch (an unknown tool, a schema error, a failure) is journaled too, so a retry is one call.
-      else if (!out.counted) await tally(caller, call, out, { ...rec, ...(id !== undefined ? { step } : {}), ...(out.failure ? { failure: out.failure } : {}) });
+      else if (!out.counted) await tally(caller, call, out, { ...rec, ...(id !== undefined ? { step } : {}), ...(out.failure ? { failure: out.failure } : {}), ...(out.ms === undefined ? {} : { ms: out.ms }) });
       return { text: out.text, isError: out.isError, ...(out.images ? { images: out.images } : {}), ...as };
     },
   };
@@ -300,9 +301,9 @@ export function codexCalls(d: CodexCallsDeps): AgentCalls {
     await tx.query("savepoint tool_call");
     try {
       await tx.query(
-        `insert into core.tool_calls (workspace_id, sandbox, seq, gen, work_item, connection, tool, args, text, digest, is_error, images, failure, ms)
-         select $1, $2, $3, $4, work_item, $5, $6, $7, $8, $9, $10, $11, $12, $13 from core.sandboxes where workspace_id = $1 and id = $2`,
-        [caller.ws, caller.sandbox, s.calls, caller.gen, rec.connection ?? null, rec.tool, JSON.stringify(rec.args ?? {}), said.text, createHash("sha256").update(said.text).digest("hex"), said.isError, out?.images?.length ?? 0, failureOf(out, rec), rec.ms ?? null],
+        `insert into core.tool_calls (workspace_id, sandbox, seq, gen, work_item, connection, tool, args, text, digest, is_error, images, failure, ms, access)
+         select $1, $2, $3, $4, work_item, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14 from core.sandboxes where workspace_id = $1 and id = $2`,
+        [caller.ws, caller.sandbox, s.calls, caller.gen, rec.connection ?? null, rec.tool, JSON.stringify(rec.args ?? {}), said.text, createHash("sha256").update(said.text).digest("hex"), said.isError, out?.images?.length ?? 0, failureOf(out, rec), rec.ms ?? null, rec.access ?? null],
       );
       await tx.query("release savepoint tool_call");
     } catch (e) {
@@ -324,7 +325,7 @@ export function codexCalls(d: CodexCallsDeps): AgentCalls {
     caller: Parameters<AgentCalls["call"]>[0],
     before: RunState,
     c: { name: string; args: Record<string, unknown>; id: Parameters<AgentCalls["call"]>[3]; step: string; call: string; rec: Rec },
-  ): Promise<Said & { counted?: "counted" | "applied"; failure?: ToolFailure }> {
+  ): Promise<Said & { counted?: "counted" | "applied"; failure?: ToolFailure; ms?: number }> {
     const { name, args, id, step } = c;
     const { a, tools } = got;
     const tool = tools.find((t) => t.name === name);
@@ -352,7 +353,7 @@ export function codexCalls(d: CodexCallsDeps): AgentCalls {
       // A spend limit hit inside a tool call (a write's review, a billed call a tool makes) is answered here, so it never
       // ends the attempt: the owner is paged here instead.
       if (e instanceof PolicyRefused && e.code === "spend_limit") await pageSpendLimitFor(store, a);
-      return e instanceof PolicyRefused && e.code === "stale_authority" ? STALE : { text: `error: failed: ${why.slice(0, 500)}`, isError: true, failure: "failed" };
+      return e instanceof PolicyRefused && e.code === "stale_authority" ? STALE : { text: `error: failed: ${why.slice(0, 500)}`, isError: true, failure: "failed", ms: Math.round(performance.now() - started) };
     }
     const ms = Math.round(performance.now() - started);
     const counted = await store.tx(async (tx) => {

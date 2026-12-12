@@ -651,13 +651,14 @@ test("every call a box made is recorded with what it was answered, a lost task m
   await ac.call(caller(), "core__task_comment", { body: "progress" });
   // A retried request answered from its journal is the same call: recorded once.
   await ac.call(caller(), "gh__pr_read", { q: "x" }, "r1");
-  const rows = await l.q("select seq, gen, work_item, connection, tool, args, text, digest, is_error, failure, ms from core.tool_calls where sandbox = $1 order by seq", [SBX]);
-  // How each failed, named where it was answered, and how long the dispatched ones took (none for one answered before dispatch).
-  expect(rows.map((r) => [r.seq, r.connection, r.tool, r.args, r.is_error, r.failure, typeof r.ms])).toEqual([
-    [1, "gh", "pr_read", { q: "x" }, false, null, "number"],
-    [2, "gh", "pr_read", { q: 5 }, true, "schema", "object"],
-    [3, null, "gh__nope", {}, true, "unknown_tool", "object"],
-    [4, "core", "task_comment", { body: "progress" }, false, null, "number"],
+  const rows = await l.q("select seq, gen, work_item, connection, tool, args, text, digest, is_error, failure, ms, access from core.tool_calls where sandbox = $1 order by seq", [SBX]);
+  // How each failed, named where it was answered, how long the dispatched ones took (none for one answered before dispatch),
+  // and the offered tool's access.
+  expect(rows.map((r) => [r.seq, r.connection, r.tool, r.args, r.is_error, r.failure, typeof r.ms, r.access])).toEqual([
+    [1, "gh", "pr_read", { q: "x" }, false, null, "number", "read"],
+    [2, "gh", "pr_read", { q: 5 }, true, "schema", "object", "read"],
+    [3, null, "gh__nope", {}, true, "unknown_tool", "object", null],
+    [4, "core", "task_comment", { body: "progress" }, false, null, "number", "write"],
   ]);
   // What the box was answered, word for word.
   expect(rows.slice(0, 3).map((r) => r.text)).toEqual([read.text, bad.text, none.text]);
