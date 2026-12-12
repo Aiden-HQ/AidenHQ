@@ -402,8 +402,9 @@ export async function runUpgrade(host: Host, store: StateStore, target: CoreMani
   if (!force && from && (onDev || isDev(target.release) ? target.release === from.release : compareCore(target.release, from.release) <= 0)) throw new Refused(`${target.release} is not newer than the running ${from.release}`);
   // An onward hop waits for the secrets' move out of the old encrypted vault folder: until a settle or the updater's start finishes
   // it, the host stays here, so no host reaches a release that no longer makes the move with it unfinished.
-  // The installer may run with no updater service to make it (a reinstall onto kept state): it tries the move itself, under its lock.
-  if (from && !force && o.origin === "install" && host.secretsUnmoved()) {
+  // The installer may run with no updater service to have tried the move (a reinstall onto kept state): it makes it itself, under its
+  // lock, on a database that is the running release's own (a failed reopen keeps the pre-upgrade dump the move's backup would replace).
+  if (from && !force && o.origin === "install" && (cur?.phase === "good" || cur?.phase === "failed")) {
     const line = await host.tidySecrets(() => host.dump(from)).catch((e: unknown) => (console.error(`updater: moving the secrets out of the old vault folder failed: ${errText(e)}`), null));
     if (line) await host.ready(GATE_MS).catch(() => undefined);
   }
