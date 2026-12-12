@@ -263,9 +263,8 @@ function boardTools(): OwnerTool[] {
       access: "read",
       async run(c, a) {
         if (a.needs_from !== undefined) {
-          const pageOut = await c.call("GET /api/home/needs", { input: { offset: String(a.needs_from), limit: "50" } });
-          if (fail(pageOut)) return pageOut;
-          const n = pageOut;
+          const n = await c.call("GET /api/home/needs", { input: { offset: String(a.needs_from), limit: "50" } });
+          if (fail(n)) return n;
           // Long texts are cut to a preview and the rows share the reply's budget; the next offset is past the rows sent.
           const cut: string[] = [];
           const sent = page(n.rows.map((r, i) => cutLong(r, String(i), cut)), undefined, n.rows.length).items;
@@ -329,9 +328,8 @@ function boardTools(): OwnerTool[] {
         const { task, comment } = sent;
         const deadline = Date.now() + a.wait_seconds * 1000;
         for (;;) {
-          const r = await c.call("GET /api/tasks/:id", { params: { id: task } });
-          if (fail(r)) return r;
-          const t = r;
+          const t = await c.call("GET /api/tasks/:id", { params: { id: task } });
+          if (fail(t)) return t;
           const mine = t.comments.findIndex((m) => m.id === comment);
           // An agent's notice (the "I'll follow up here" acknowledgement) is no reply: keep waiting for its comment.
           const isReply = (m: (typeof t.comments)[number]) => m.author.kind === "agent" && m.kind === "comment";
@@ -367,9 +365,8 @@ function boardTools(): OwnerTool[] {
           // Search ranks its best SEARCH_MAX: one more than this page shows says whether another page exists.
           const mode = a.cursor?.match(/^[sk]/)?.[0];
           const at = Number(a.cursor?.replace(/^[sk]/, "") ?? 0);
-          const r = await c.call("GET /api/search", { input: { q: a.text, limit: String(Math.min(SEARCH_MAX, at + a.limit + 1)) } });
-          if (fail(r)) return r;
-          const s = r;
+          const s = await c.call("GET /api/search", { input: { q: a.text, limit: String(Math.min(SEARCH_MAX, at + a.limit + 1)) } });
+          if (fail(s)) return s;
           if (mode && mode !== (s.semantic ? "s" : "k")) return refuse("ranking_changed", "the search's ranking changed since the last page (semantic search came or went): search again without a cursor");
           const p = page(s.rows, String(at), a.limit);
           const next = p.next_cursor === null ? null : `${s.semantic ? "s" : "k"}${p.next_cursor}`;
@@ -377,9 +374,8 @@ function boardTools(): OwnerTool[] {
         }
         const agent = a.agent ? await agentOf(c, a.agent) : undefined;
         if (fail(agent)) return agent;
-        const r = await c.call("GET /api/board");
-        if (fail(r)) return r;
-        const b = r;
+        const b = await c.call("GET /api/board");
+        if (fail(b)) return b;
         const all: Record<string, unknown>[] = agent
           ? b.work.filter((t) => t.assignee === agent.id)
           : Object.entries(b.buckets).flatMap(([bucket, l]) => (!a.bucket || bucket === a.bucket ? l.map((t) => ({ bucket, ...t })) : []));
@@ -446,7 +442,7 @@ function boardTools(): OwnerTool[] {
           const bad = scheduleProblem("cron", a.recurring.cron) ?? scheduleProblem("tz", a.recurring.tz);
           if (bad) return refuse("invalid", bad);
         }
-        const r = await c.call("POST /api/tasks", {
+        const t = await c.call("POST /api/tasks", {
           input: {
             title: a.title,
             assignee: agent ? agent.id : "me",
@@ -457,8 +453,7 @@ function boardTools(): OwnerTool[] {
             ...(a.priority ? { priority: a.priority } : {}),
           },
         });
-        if (fail(r)) return r;
-        const t = r;
+        if (fail(t)) return t;
         if (a.recurring) {
           const rec = await c.call("POST /api/tasks/:id/recurring", { params: { id: t.id }, input: a.recurring });
           if (fail(rec)) return refuse(rec.code, `${t.identifier} was created, but its repeat was refused (${rec.why}): change that task with update_task instead of creating another`);
@@ -684,9 +679,8 @@ function boardTools(): OwnerTool[] {
       input: z.object({}),
       access: "read",
       async run(c) {
-        const r = await c.call("GET /api/teammates");
-        if (fail(r)) return r;
-        const t = r;
+        const t = await c.call("GET /api/teammates");
+        if (fail(t)) return t;
         return { text: `${t.rows.length} teammates.`, data: { teammates: t.rows, first: t.first } };
       },
     }),
@@ -726,9 +720,8 @@ function boardTools(): OwnerTool[] {
       input: z.object({ transport: z.string().min(1).max(100).describe("The channel's module name") }),
       access: "write",
       async run(c, a) {
-        const r = await c.call("POST /api/notify/test", { input: { transport: a.transport } });
-        if (fail(r)) return r;
-        const t = r;
+        const t = await c.call("POST /api/notify/test", { input: { transport: a.transport } });
+        if (fail(t)) return t;
         return { text: t.sent ? `Sent through ${a.transport}.` : `Not sent through ${a.transport}${t.off ? ": not set up yet" : ""}. The channel's answer is in the data.`, data: t };
       },
     }),
