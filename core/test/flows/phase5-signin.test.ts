@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 import { createIdentity } from "../../src/identity/index.ts";
-import { netPolicy, SIGNIN_LOOPBACK } from "../../src/modhost/index.ts";
+import { netPolicy } from "../../src/modhost/index.ts";
 import { oauthServer } from "../fakes/oauth-server.ts";
 import { hostWorld, type HostWorld } from "../modhost-world.ts";
 import { until } from "../until.ts";
@@ -172,7 +172,7 @@ for (const p of providers) {
       // Redirect: the authorize URL the owner is sent to.
       const started = await s.authorize(connection);
       const { start, back } = started;
-      const want = `${SIGNIN_LOOPBACK}${callbackPath ?? `/${id}/callback`}`;
+      const want = `http://localhost:3121${callbackPath ?? `/${id}/callback`}`;
       expect(start.searchParams.get("redirect_uri")).toBe(want);
       expect(start.searchParams.get("response_type")).toBe("code");
       expect(start.searchParams.get("code_challenge_method")).toBe("S256");

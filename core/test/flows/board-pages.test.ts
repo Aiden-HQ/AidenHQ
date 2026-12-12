@@ -2,9 +2,8 @@ import { afterEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { moduleSecretName, moduleSecrets, type LoadedModule } from "../../src/modhost/index.ts";
+import { moduleSecretName } from "../../src/modhost/index.ts";
 import { boardModulesWorld, boardWorld, closeBoards } from "../board-world.ts";
-import { fileVault } from "../file-vault.ts";
 
 // The Board's module pages through the running Board: each page's frame served by its module's worker under the sandbox CSP, the tools a
 // page declares called as the owner's own press, a page's secret maps, and each teammate's "how to reach" card.
@@ -270,21 +269,6 @@ test("the reach card reads each way's setting and stored keys, never a value", a
   const on = await reach("aria");
   expect([on.rows[0].state, JSON.stringify(on).includes(SENTINEL)]).toEqual(["on", false]);
   expect((await b.at("/api/teammates/aria/reach")).status).toBe(401);
-});
-
-test("a JSON-map secret lists its keys and writes one entry at a time", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "maps-"));
-  cleanups.push(async () => rmSync(dir, { recursive: true, force: true }));
-  const vault = fileVault(dir);
-  const registry = { modules: new Map([["kit", { name: "kit", manifest: { secrets: { kit_keys: {} } } } as unknown as LoadedModule]]) };
-  const maps = moduleSecrets({ vault, registry, creds: { put: async () => true, accounts: async () => [], remove: async () => undefined }, check: async () => undefined, rebind: async () => {}, changed: async () => {} });
-  expect(maps.keys("kit", "kit_keys")).toEqual([]);
-  await maps.ownerSaveEntry("kit", "kit_keys", "aria", { private_key: SENTINEL });
-  await maps.ownerSaveEntry("kit", "kit_keys", "bob", { private_key: "b" });
-  expect(maps.keys("kit", "kit_keys")).toEqual(["aria", "bob"]);
-  await maps.ownerSaveEntry("kit", "kit_keys", "aria", null);
-  expect([maps.keys("kit", "kit_keys"), JSON.parse(vault.get("secrets/kit/kit_keys") ?? "{}")]).toEqual([["bob"], { bob: { private_key: "b" } }]);
-  expect(await maps.ownerSaveEntry("kit", "kit_keys", "Bad Key", null)).toMatchObject({ code: "invalid" });
 });
 
 test("the board's page may frame its own host name on any port (the module door), and no other", async () => {

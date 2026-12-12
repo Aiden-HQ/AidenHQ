@@ -35,7 +35,7 @@ export type RouteInput = {
   paste?: boolean;
 };
 
-export const SIGNIN_LOOPBACK = "http://localhost:3121";
+const SIGNIN_LOOPBACK = "http://localhost:3121";
 // Starts with a digit: no app door name can take it.
 const SIGNIN_LABEL = "0-signin";
 

@@ -10,7 +10,7 @@ import { codeHostFor, localCodeHost, type AgentCalls, type AgentRuns } from "../
 import { SandboxId } from "../../src/kinds/index.ts";
 import type { AttemptBody } from "../../src/work/index.ts";
 import { createLifecycle, drain, migrationsDir, mountLifecycle } from "../../src/lifecycle/index.ts";
-import { createReviewer, loadPrompts, PROMPTS_DIR } from "../../src/loop/index.ts";
+import { createLoop, loadPrompts, PROMPTS_DIR } from "../../src/loop/index.ts";
 import { createModels, createOpenRouter } from "../../src/models/index.ts";
 import { openStore } from "../../src/store/index.ts";
 import type { Executor, ReviewHook, ToolPorts } from "../../src/writes/index.ts";
@@ -213,7 +213,7 @@ const models = env.OPENROUTER_URL ? createModels({ providers: [createOpenRouter(
 await models?.refresh();
 const reviewer: ReviewHook = (r) => {
   if (!models) throw new Error("the vet tool needs OPENROUTER_URL");
-  return createReviewer({ store: core.store, models, prompts: loadPrompts(PROMPTS_DIR), billedCall: core.billing.billedCall, dayStart: (now) => new Date(now.toISOString().slice(0, 10)), now: () => new Date() })(r);
+  return createLoop({ models, prompts: loadPrompts(PROMPTS_DIR), skills: () => new Map(), guides: () => new Map(), facts: () => ({ ownerName: "Owner", timezone: "UTC", timeFormat: "12h", agentsOrgs: [] }), modules: () => [], attests: () => false, now: () => new Date(), log: () => undefined }).build({ store: core.store, billing: core.billing }).review(r);
 };
 
 const sandbox = env.SANDBOX_LAUNCHER

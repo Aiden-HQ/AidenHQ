@@ -1,9 +1,9 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { AgentId, AttemptId, TaskId } from "../../src/kinds/index.ts";
-import { fetchLocal, type LoadedModule, type ModuleDirs } from "../../src/modhost/index.ts";
+import type { LoadedModule, ModuleHostOpts } from "../../src/modhost/index.ts";
 import { append } from "../../src/events/index.ts";
 import { installCodeTools } from "../../src/sandbox/index.ts";
 import type { Subject } from "../../src/settings/index.ts";
@@ -26,7 +26,7 @@ function root(mods: Record<string, string>): string {
   for (const [name, from] of Object.entries(mods)) cpSync(from, join(dir, name), { recursive: true });
   return dir;
 }
-const world = (dirs: Partial<ModuleDirs>) => hostWorld({ dirs: { official: root({}), ...dirs } });
+const world = (dirs: Partial<ModuleHostOpts["dirs"]>) => hostWorld({ dirs: { official: root({}), ...dirs } });
 const mod = (x: HostWorld, name: string): LoadedModule => x.host.registry.modules.get(name) ?? fail(`${name} did not load: ${x.host.registry.refused.get(name) ?? "absent"}`);
 // The clock offset that lands `hours` hourly slots after now, at half past, so a pass crosses exactly that many slots.
 // The clock offset that puts the core half an hour past the schedule's stored first slot, plus `later` hours: measured
@@ -636,8 +636,9 @@ test("a local module's agent_skills reach another module's agent and go when it 
   let known = true;
   const pinAt = async (sha: string) => {
     // The digest the owner approved, from a fetch of its own: the host then has to fetch the commit itself.
-    const got = await fetchLocal(fetch, join(scratch, `approve-${sha.slice(0, 8)}`), { url: repoDir }, "library", sha);
+    const got = await (h ?? fail("no world")).host.localDigest("library", sha, repoDir);
     if ("refused" in got) throw new Error(got.refused);
+    rmSync(join(pins, "local"), { recursive: true, force: true });
     const cur = (await h?.core.settings.read(h.ws, [{ kind: "module", module: "library" }]))?.[0];
     await h?.core.settings.ownerSave(h.ws, h.ownerId, [{ subject: { kind: "module", module: "library" }, value: { on: true, source: { repo: "acme/instance", path: "modules/library", sha, digest: got.digest } }, base: cur?.rev ?? 0 }], "board");
     await h?.host.converge();

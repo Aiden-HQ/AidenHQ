@@ -22,7 +22,7 @@ const FAILED_KINDS = new Set<string>(["auth", "request", "model_unavailable"]);
  * run that served its catalog and had the self-read released, then finished with its envelope closed, passes (a refusal the gateway
  * corrected within the turn says nothing against it); otherwise the last typed provider outcome says why it did not pass.
  */
-export function proofVerdict(spec: ProofSpec, end: Pick<AgentRunEnd, "exit" | "why" | "stopReason"> & { runState: unknown }, box: z.infer<typeof Box>, outcomes: ModelErrorKind[]): ProofVerdict {
+function proofVerdict(spec: ProofSpec, end: Pick<AgentRunEnd, "exit" | "why" | "stopReason"> & { runState: unknown }, box: z.infer<typeof Box>, outcomes: ModelErrorKind[]): ProofVerdict {
   if (box.stop_reason === "fault") return { verdict: "failed", detail: "fault", why: z.object({ stalled: z.string().optional() }).catch({}).parse(end.runState).stalled ?? "the box's calls were refused" };
   const released = RunState.parse(end.runState ?? {}).released ?? [];
   // Only the generation that finished: a box relaunched after its read must make it again.

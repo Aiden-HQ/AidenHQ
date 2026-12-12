@@ -8,7 +8,6 @@ import { close, comment, createTask } from "../../src/work/index.ts";
 import { external } from "../fixture.ts";
 import { hostWorld, type HostWorld } from "../modhost-world.ts";
 import { answer, loopWorld, type LoopWorld } from "../loop-world.ts";
-import type { SetupGuidePort } from "../../src/loop/index.ts";
 import { sharedWorld } from "../shared-world.ts";
 import { until } from "../until.ts";
 import { call, run, ownerTask, agentTask, numberOf, grantCore } from "./task-tools-kit.ts";
@@ -279,7 +278,7 @@ test("fleet_catalog reads a module's setup for chat: its ways first, one way's s
     writeFileSync(join(official, m, "manifest.yaml"), Bun.YAML.stringify({ ...keep, ...(signin && m === "google" && conn?.transport.auth?.oauth ? { connections: { [signin]: conn } } : {}) }, null, 1));
   }
   const h = (guideHost = await hostWorld({ dirs: { official }, board: "https://board.example.test" }));
-  const guide: SetupGuidePort = boardPart.setupGuide(h.host, "https://board.example.test", "https://board.example.test");
+  const guide: NonNullable<Parameters<typeof loopWorld>[0]>["setupGuide"] = boardPart.setupGuide(h.host, "https://board.example.test", "https://board.example.test");
   w = await alone({ setupGuide: guide });
   const l = w;
   const aiden = await l.agent("chief-of-staff");

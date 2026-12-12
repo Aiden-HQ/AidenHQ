@@ -5,7 +5,6 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { z } from "zod";
 import { AgentId, DIRECT_TOOLS, SandboxId, WorkspaceId, type TaskId } from "../../src/kinds/index.ts";
-import { REPEAT_MAX, RunState } from "../../src/loop/index.ts";
 import { PolicyRefused } from "../../src/policy/index.ts";
 import { codeHostFor, gitCache, localCodeHost, type CodeHost, type PublishFacts } from "../../src/sandbox/index.ts";
 import { agentReview, itemOwner, startScheduler } from "../../src/work/index.ts";
@@ -20,6 +19,8 @@ import { until } from "../until.ts";
 // code.push's write record, scope, publish rules, review and executor. No computer here: the world's stub launcher keeps every box
 // launching. Real git, local bare remotes.
 
+// How many identical calls in a row the run tolerates before refusing the next.
+const REPEAT_MAX = 5;
 let w: LoopWorld | undefined;
 const cleanup: (() => void | Promise<void>)[] = [];
 afterEach(async () => {
@@ -56,7 +57,7 @@ async function waiting(l: LoopWorld, more?: (agent: AgentId) => Promise<void>) {
   const setWait = (name: string) => l.q("update core.attempts set waiting = jsonb_set(waiting, '{name}', to_jsonb($2::text)) where task_id = $1 and state = 'running'", [task, name]);
   const onBox = () => setWait(wait);
   const offBox = () => setWait("reply");
-  const state = async () => RunState.parse((await l.q("select run_state from core.sandboxes where id = $1", [SBX]))[0]?.run_state ?? {});
+  const state = async () => ((await l.q("select run_state from core.sandboxes where id = $1", [SBX]))[0]?.run_state ?? {}) as Record<string, unknown> & { calls: number; failing: number };
   return { agent, task, item, ac, caller, state, onBox, offBox };
 }
 
