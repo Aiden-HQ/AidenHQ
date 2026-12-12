@@ -31,6 +31,10 @@ test("a fetch waits for slots only so long in all; past that its calls go as the
     expect(got[20]?.waitMs).toBe(FETCH_WAIT_MS - 13_335);
     expect(got.slice(21).map((g) => g.waitMs)).toEqual(Array(9).fill(0));
   });
+  // The calls that went unpaced left no debt: a fetch a little later paces its own burst.
+  const later = perFetch(() => Array.from({ length: 18 }, () => slot("a|user", "conversations.history", 1000 + 25_000).waitMs));
+  expect(later.slice(0, 8).every((w) => w === 0)).toBe(true);
+  expect(Math.max(...later)).toBeLessThan(FETCH_WAIT_MS / 2);
   forgetPace();
   expect(Array.from({ length: 40 }, () => slot("a|user", "conversations.history", 0).waitMs).every((w) => w === 0)).toBe(true);
 });

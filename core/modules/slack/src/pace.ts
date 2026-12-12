@@ -37,9 +37,11 @@ export function slot(lane: string, method: string, now: number = Date.now()): { 
   if (!store || every === 0) return { waitMs: Math.max(0, shut), refused: false };
   // `open` is when the budget is next whole; a call may start BURST slots before that.
   const taken = open.get(key) ?? 0;
-  const waitMs = Math.min(left, Math.max(shut, Math.ceil(taken - BURST * every - now), 0));
+  const due = Math.max(shut, Math.ceil(taken - BURST * every - now), 0);
+  const waitMs = Math.min(left, due);
   store.ms += waitMs;
-  open.set(key, Math.max(taken, now) + every);
+  // A call that went before its slot (the budget ran out) leaves no debt for the fetches after it.
+  open.set(key, waitMs < due ? now + waitMs + BURST * every : Math.max(taken, now) + every);
   return { waitMs, refused: false };
 }
 
