@@ -38,7 +38,7 @@ export const migrateWith = async (env: Record<string, string>) => {
 // The dump files of this suite run side by side on one cluster, and a roles replay (`psql` fed the roles file) alters cluster-wide roles:
 // two at once fail with "tuple concurrently updated". Each replay holds one advisory lock (in the `postgres` database, which every file reaches).
 const ROLES_LOCK = 7_141_001;
-const serialised = (run: Exec): Exec => async (argv, o) => {
+export const serialised = (run: Exec): Exec => async (argv, o) => {
   if (!o?.stdinFile) return run(argv, o);
   const lock = new pg.Client({ connectionString: urlOf("postgres") });
   await lock.connect();

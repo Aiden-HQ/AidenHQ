@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { adopt, dockerHost, exec, generationIn, Paths, sha256File, type Exec } from "../../src/updater/index.ts";
 import { compose, pgTest } from "../gates.ts";
-import { db, dumps, hostFor, psql, published, rows, runs, useDumpDatabase } from "./dump-db.ts";
+import { db, dumps, hostFor, psql, published, rows, runs, serialised, useDumpDatabase } from "./dump-db.ts";
 
 // Real Postgres 18 from core/compose.dev.yaml (CI job core-pg), as dump-db.ts: the updater's dump and restore run inside the container.
 useDumpDatabase();
@@ -54,7 +54,7 @@ pgTest("a backup copied to another folder restores onto a cluster that lost the 
     const fresh = mkdtempSync(join(tmpdir(), "ahq-new-dumps-"));
     const onNew = dockerHost({
       paths: { ...Paths, dumps: fresh },
-      exec,
+      exec: serialised(exec),
       compose,
       pg: { db },
       state: async () => ({ exposure: { mode: "local", lan: false }, launcher: false }),
