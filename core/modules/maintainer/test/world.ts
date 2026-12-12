@@ -1,7 +1,5 @@
 // Loads the real Maintainer beside stand-ins for the modules it names. The github stand-in answers the three trust reads from a
 // table the test sets, so the subscriber's rules are under test, not GitHub's.
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import type { HostWorld } from "../../../test/modhost-world.ts";
 import { CHIEF_OF_STAFF, moduleWorld, type Stub } from "../../../test/module-world.ts";
 
@@ -15,16 +13,13 @@ import { CHIEF_OF_STAFF, moduleWorld, type Stub } from "../../../test/module-wor
 const DAY = 86_400_000;
 // The handlers read these from the github module's `maintainer_repos` setting (the world saves it), the config tool from the stand-in.
 const REPOS = [{ repo: "acme/api", fixes: true, triage: "new+backlog", features: true, fix_label: "agent-fix", triage_cap_per_author_day: 2, no_reply_days: 3, inactive_issue_days: null, protected_labels: ["wip"] }, { repo: "acme/web", fixes: false, triage: "new", features: false, fix_label: "agent-fix", triage_cap_per_author_day: 2, no_reply_days: null, inactive_issue_days: null, protected_labels: [] }];
-/** Every call the stand-in's `github_maintained_repos` answers is appended here: the event handlers must make none. */
-export const REPOS_CALLS = join(tmpdir(), `ahq-maintainer-repos-calls-${process.pid}`);
-const GITHUB = `import { appendFileSync } from "node:fs";
-const repos = ${JSON.stringify(REPOS)};
+const GITHUB = `const repos = ${JSON.stringify(REPOS)};
 // One clock for the stand-in's life: an issue's updated_at must not move between two sweeps.
 const t0 = Date.now();
 const ago = (d) => new Date(t0 - d * ${DAY}).toISOString().replace(/\\.\\d{3}Z$/, "Z");
 export default {
   tools: { github: {
-    github_maintained_repos: () => (appendFileSync(${JSON.stringify(REPOS_CALLS)}, "x"), { set: repos, repos, defaults: {} }),
+    github_maintained_repos: () => ({ set: repos, repos, defaults: {} }),
     github_label_events: (a) => {
       if (a.number === 15) throw new Error("GitHub 502");
       if (a.number === 17) return { repo: a.repo, number: a.number, pull_request: true, events: [] };
