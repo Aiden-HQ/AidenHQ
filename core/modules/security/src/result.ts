@@ -25,6 +25,8 @@ export type Finding = {
   epss: number | null;
   epss_percentile: number | null;
 };
+/** The columns a scan reports for a finding beyond its key and id: the one list the store's writes (record.ts) read and compare. */
+export const REPORTED = ["target_kind", "pkg_type", "purl", "locations", "severity", "cvss", "fixed_version", "fix_state", "aliases", "title", "description", "url", "kev", "kev_added", "epss", "epss_percentile"] as const satisfies readonly (keyof Finding)[];
 type TargetScan = { target: string; error?: string; outOfScope?: string; commit?: string; findings?: Finding[] };
 export type Briefing = { guid: string; title: string; url: string | null; published: string | null; summary: string | null; cves: string[]; exploitation: string | null };
 export type ScanResult = { finishedAt: string | null; imagesComplete: boolean; targets: TargetScan[]; zerowire: Briefing[] };

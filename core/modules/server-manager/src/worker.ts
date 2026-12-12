@@ -1,4 +1,4 @@
-import { defineModule, objectSchema, isMap } from "@aidenhq/core-sdk";
+import { defineModule, objectSchema, isMap, validZone } from "@aidenhq/core-sdk";
 import page from "../page/page.html" with { type: "text" };
 import { listProblems, readMachines, savedUsersOfKey } from "../service/src/config.ts";
 import { savedList, serverManagerTools } from "./tools.ts";
@@ -25,15 +25,6 @@ const DECLARED = {
   },
 };
 
-const zoneOk = (zone: string): boolean => {
-  try {
-    new Intl.DateTimeFormat("en-GB", { timeZone: zone });
-    return true;
-  } catch {
-    return false;
-  }
-};
-
 export default defineModule({
   tools: { server_manager: serverManagerTools },
   ops: {
@@ -43,9 +34,9 @@ export default defineModule({
       if (rest !== "server-manager") throw new Error(`server-manager has no page ${rest}`);
       return { contents: [{ uri: "ui://server-manager/page", mimeType: "text/html;profile=mcp-app", text: page }] };
     },
-    subscriber: (rest, input, ctx) => {
+    subscriber: (rest, input) => {
       if (rest !== "server-manager.on_due") throw new Error(`server-manager has no subscriber ${rest}`);
-      return onDue(input, ctx);
+      return onDue(input);
     },
   },
   hooks: {
@@ -63,7 +54,7 @@ export default defineModule({
       const errors: { field: string; message: string }[] = [];
       if ("servers_machines" in settings) errors.push(...listProblems(settings.servers_machines));
       const zone = settings.servers_timezone;
-      if (zone !== undefined && (typeof zone !== "string" || !zoneOk(zone))) errors.push({ field: "servers_timezone", message: "is an IANA timezone name, like Europe/London or Asia/Dubai" });
+      if (zone !== undefined && (typeof zone !== "string" || !validZone(zone))) errors.push({ field: "servers_timezone", message: "is an IANA timezone name, like Europe/London or Asia/Dubai" });
       return errors.length ? { ok: false, errors } : { ok: true };
     },
   },

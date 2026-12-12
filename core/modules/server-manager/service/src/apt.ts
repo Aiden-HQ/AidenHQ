@@ -50,34 +50,26 @@ interface Upgradable {
   suite: string;
 }
 
-/** `apt-cache policy` as one record per package: its candidate version and the suites of its candidate entries. */
-export function parsePolicy(text: string): Map<string, { installed?: string | undefined; candidate?: string | undefined; suites: string[] }> {
-  const out = new Map<string, { installed?: string | undefined; candidate?: string | undefined; versions: Map<string, string[]> }>();
-  let pkg: { installed?: string | undefined; candidate?: string | undefined; versions: Map<string, string[]> } | undefined;
-  let version: string | undefined;
-  for (const raw of text.split("\n")) {
-    // A package header: `libc6:` or, for a foreign architecture, `libc6:i386:`. Matched before the version line, which `libc6:i386:` would otherwise read as; the qualifier is kept.
-    const head = /^([A-Za-z0-9][A-Za-z0-9+._-]*(?::[a-z0-9][a-z0-9-]*)?):\s*$/.exec(raw);
-    if (head) { pkg = { versions: new Map() }; version = undefined; out.set(head[1]!, pkg); continue; }
-    if (!pkg) continue;
-    const inst = /^\s+Installed:\s*(\S+)/.exec(raw);
-    if (inst) { pkg.installed = inst[1]!; continue; }
-    const cand = /^\s+Candidate:\s*(\S+)/.exec(raw);
-    if (cand) { pkg.candidate = cand[1]!; continue; }
-    const v = /^\s+(?:\*\*\*\s+)?(\S+)\s+\d+\s*$/.exec(raw);
-    if (v) { version = v[1]!; if (!pkg.versions.has(version)) pkg.versions.set(version, []); continue; }
-    const r = /^\s+\d+\s+\S+\s+([a-z][a-z0-9-]*)\/[a-z0-9-]+\s+\S+\s+Packages/.exec(raw);
-    if (r && version) pkg.versions.get(version)!.push(r[1]!);
-  }
-  // The candidate's own suites are the ones that count: an older version's security suite must not mark a normal-archive candidate.
-  return new Map([...out].map(([name, p]) => [name, { installed: p.installed, candidate: p.candidate, suites: [...(p.versions.get(p.candidate ?? "") ?? [])] }]));
+/** One `Inst` line of `apt-get -s upgrade`: the package, the version it has, the candidate and the suites that candidate comes from. */
+interface Inst {
+  name: string;
+  installed?: string | undefined;
+  version: string;
+  suites: string[];
 }
 
-export function parseSimulatedUpgrade(text: string): Upgradable[] {
-  const out: Upgradable[] = [];
+/**
+ * `apt-get -s upgrade`, which decides what would upgrade (a held package is not in it). Each `Inst` line carries what the set needs:
+ * `Inst libc6 [2.39-0ubuntu8.3] (2.39-0ubuntu8.5 Ubuntu:24.04/noble-updates, Ubuntu:24.04/noble-security [amd64])` is the installed version, the candidate and the
+ * suites (apt prints each as `Label:Version/Archive`, `Label:Archive` when the release has no version, or the host's name when it has no release file: the suite is what follows the last `/` or `:`) of every source that candidate comes from. A foreign architecture's package keeps its `:arch` qualifier in the name; what apt prints after the closing parenthesis (the packages that depend on it) is not read.
+ */
+export function parseSimulatedUpgrade(text: string): Inst[] {
+  const out: Inst[] = [];
   for (const line of text.split("\n")) {
-    const m = /^Inst (\S+) (?:\[[^\]]*\] )?\((\S+)/.exec(line.trim());
-    if (m) out.push({ name: m[1]!, version: m[2]!.replace(/,$/, ""), suite: "" });
+    const m = /^Inst (\S+) (?:\[([^\]]*)\] )?\((\S+?),?(?: ([^)]*))?\)/.exec(line.trim());
+    if (!m) continue;
+    const origins = (m[4] ?? "").replace(/\s*\[[^\]]*\]$/, "").split(",").map((o) => o.trim()).filter(Boolean);
+    out.push({ name: m[1]!, installed: m[2], version: m[3]!, suites: origins.map((o) => o.slice(Math.max(o.lastIndexOf("/"), o.lastIndexOf(":")) + 1)) });
   }
   return out;
 }
@@ -174,32 +166,27 @@ export interface Readout {
 
 export const isSecuritySuite = (suite: string) => /(^|-)(security)$/.test(suite.trim().toLowerCase());
 
-/** The upgradable set (installed != candidate) and which are security. `planned` is what `apt-get -s upgrade` said it would upgrade: apt decides what is upgradable and held back, the policy table only where the candidate comes from. Without it the whole table is read (a one-package fixture). */
-export function classify(policy: Map<string, { installed?: string | undefined; candidate?: string | undefined; suites: string[] }>, holds: string[], esm: string[] = [], planned?: Map<string, string>): { upgradable: Upgradable[]; security: string[] } {
+/** The upgradable set and which of it is security: a package is security when a suite its candidate comes from ends `-security`, or the Ubuntu Pro client says it is an ESM package. A held package is not in this run's set. */
+export function classify(planned: Inst[], holds: string[], esm: string[] = []): { upgradable: Upgradable[]; security: string[] } {
   const upgradable: Upgradable[] = [];
   const security: string[] = [];
-  for (const [name, p] of policy) {
-    if (!p.candidate || p.candidate === "(none)" || p.installed === p.candidate) continue;
-    if (holds.includes(name)) continue;
-    // With a planned set, a package apt would not upgrade (held, or pinned back) is not in this run's set at all.
-    if (planned && planned.get(name) !== p.candidate) continue;
+  for (const p of planned) {
+    if (holds.includes(p.name)) continue;
     const suite = p.suites.find(isSecuritySuite) ?? "";
-    upgradable.push({ name, version: p.candidate, suite });
-    if (suite || esm.includes(name)) security.push(name);
+    upgradable.push({ name: p.name, version: p.version, suite });
+    if (suite || esm.includes(p.name)) security.push(p.name);
   }
   upgradable.sort((a, b) => a.name.localeCompare(b.name));
   security.sort();
   return { upgradable, security };
 }
 
-export function readoutFrom(i: { os: OsRelease; policy: string; simulated?: string; rebootRequired: boolean; units: string; holds?: string; securityStatus?: string | undefined; freeRootGb: number | null; freeBootGb: number | null; bootId: string; unattendedUpgrades: boolean | null }): Readout | { unsupported: string } {
+export function readoutFrom(i: { os: OsRelease; simulated: string; rebootRequired: boolean; units: string; holds?: string; securityStatus?: string | undefined; freeRootGb: number | null; freeBootGb: number | null; bootId: string; unattendedUpgrades: boolean | null }): Readout | { unsupported: string } {
   const d = detect(i.os);
   if ("unsupported" in d) return d;
   const holds = parseHolds(i.holds ?? "");
   const status = i.securityStatus ? parseSecurityStatus(i.securityStatus) : undefined;
-  // `apt-get -s upgrade` says what would upgrade; the policy table (queried for those names) says where each candidate comes from. Bare `apt-cache policy` prints no packages.
-  const planned = i.simulated === undefined ? undefined : new Map(parseSimulatedUpgrade(i.simulated).map((p) => [p.name, p.version]));
-  const { upgradable, security } = classify(parsePolicy(i.policy), holds, status?.esm_apps ?? [], planned);
+  const { upgradable, security } = classify(parseSimulatedUpgrade(i.simulated), holds, status?.esm_apps ?? []);
   return {
     family: d.family,
     // Debian's PRETTY_NAME stops at "Debian GNU/Linux", which cannot tell 12 from 13: the version and codename name it exactly.
@@ -355,7 +342,7 @@ export function diskVerdict(disk: { root_free_gb: number | null; boot_free_gb: n
   return { ok: false, needed, reason: `not enough space: ${said}, and this run needs ${Math.round(needed * 100) / 100} GB (the larger of 1 GB and twice the ${Math.round((downloadBytes / 1024 ** 2) * 10) / 10} MB download)` };
 }
 
-/** The release guard: a `libc6` major.minor or `base-files` leading-version change is a codename jump, not a patch, so the run stops and reports. `installed` is from the policy table. */
+/** The release guard: a `libc6` major.minor or `base-files` leading-version change is a codename jump, not a patch, so the run stops and reports. `installed` is each package's `[version]` on the simulated upgrade's `Inst` line. */
 export function releaseJumps(list: Planned[], installed: Map<string, string | undefined>): string[] {
   const out: string[] = [];
   for (const p of list) {

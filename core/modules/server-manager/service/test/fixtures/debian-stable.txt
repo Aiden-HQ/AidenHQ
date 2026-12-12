@@ -19,40 +19,6 @@ Inst libc6 [2.36-9+deb12u7] (2.36-9+deb12u8 Debian-Security:12/bookworm-security
 Conf ca-certificates (20230311+deb12u2 Debian-Security:12/bookworm-security [all])
 Conf libc6 (2.36-9+deb12u8 Debian-Security:12/bookworm-security [amd64])
 
-### apt-cache policy
-libc6:
-  Installed: 2.36-9+deb12u7
-  Candidate: 2.36-9+deb12u8
-  Version table:
-  *** 2.36-9+deb12u7 500
-        500 http://deb.debian.org/debian bookworm/main amd64 Packages
-            100 /var/lib/dpkg/status
-     2.36-9+deb12u8 500
-        500 http://security.debian.org/debian-security bookworm-security/main amd64 Packages
-bash:
-  Installed: 5.2.15-2+b7
-  Candidate: 5.2.15-2+b7
-  Version table:
-  *** 5.2.15-2+b7 500
-        500 http://deb.debian.org/debian bookworm/main amd64 Packages
-            100 /var/lib/dpkg/status
-ca-certificates:
-  Installed: 20230311
-  Candidate: 20230311+deb12u2
-  Version table:
-  *** 20230311 500
-        500 http://deb.debian.org/debian bookworm/main amd64 Packages
-            100 /var/lib/dpkg/status
-     20230311+deb12u2 500
-        500 http://security.debian.org/debian-security bookworm-security/main amd64 Packages
-apt:
-  Installed: 2.6.1
-  Candidate: 2.6.1
-  Version table:
-  *** 2.6.1 500
-        500 http://deb.debian.org/debian bookworm/main amd64 Packages
-            100 /var/lib/dpkg/status
-
 ### apt-mark showhold
 
 

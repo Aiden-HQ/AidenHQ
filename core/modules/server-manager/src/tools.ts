@@ -5,16 +5,14 @@
 import { createHash, randomUUID } from "node:crypto";
 import { isMap, z } from "@aidenhq/core-sdk";
 import type { HostApi } from "@aidenhq/core-sdk";
-import { inWindow } from "../service/src/clock.ts";
 import { DEFAULTS, MACHINE_FIELDS, readMachines, type Machine } from "../service/src/config.ts";
 import { proposeMachines } from "./draft.ts";
-import { dueFor } from "./schedule.ts";
-import { expired, rebootDue } from "./reboots.ts";
+import { due } from "./due.ts";
+import { bounded, checkOne, settle, str, syncRuns } from "./runs.ts";
 import { fleet, ok, svc } from "./service.ts";
 import * as db from "./store.ts";
 import { type Row } from "./store.ts";
 
-const str = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
 const arg = (input: unknown, k: string): unknown => (isMap(input) ? input[k] : undefined);
 
 /** How long `maintenance_run` waits for the service before it answers "still running": the call's own bound less a margin, and never past a minute (well inside an attempt's lease). */
@@ -34,34 +32,8 @@ function ownerOnly(ctx: HostApi): void {
   if (ctx.call.ref) throw new Error("this action is the owner's: it is taken from the Servers page, and no agent may take it");
 }
 
-/** Bounds one slow step: a check that outlasts its share of the call's budget fails on its own, so one server never holds the rest of the fleet. */
-async function bounded<T>(ms: number, what: string, fn: () => Promise<T>): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    return await Promise.race([fn(), new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`${what} took longer than ${Math.round(ms / 1000)} s`)), ms); })]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
 /** One machine's share of what is left of the call's budget, never more than two minutes and never less than ten seconds. */
 const shareOf = (ctx: HostApi, machinesLeft: number): number => Math.max(10_000, Math.min(120_000, (ctx.call.deadline() - Date.now() - 10_000) / Math.max(1, machinesLeft)));
-
-/** What one scheduled refresh is given: its `apt-get update` bound. A due pass takes as many machines as fit what is left of the call and leaves the rest due for the next pass. */
-const REFRESH_MS = 120_000;
-/** How often the upkeep source asks for a due pass (manifest `sources.due`). */
-const UPKEEP_MS = 15 * 60_000;
-const fitsRefresh = (ctx: HostApi): boolean => ctx.call.deadline() - Date.now() - 10_000 >= REFRESH_MS;
-
-/** One machine's live check, recorded as its status row. Failure is a result, never a throw. */
-async function checkOne(ctx: HostApi, m: Machine, refresh: boolean): Promise<Row> {
-  const r = ok(await svc(ctx, "POST", "/check", { name: m.name, refresh }), `checking ${m.name}`);
-  const row = isMap(r.row) ? r.row : { name: m.name, state: "failed" };
-  const plan = isMap(r.plan) ? r.plan : null;
-  const reboot = isMap(r.reboot) ? r.reboot : null;
-  await db.putStatus(ctx.db.query, { machine: m.name, row, plan, reboot, fingerprint: str(r.fingerprint) ?? null });
-  return r;
-}
 
 function shown(m: Machine, r: Row): Row {
   const row = isMap(r.row) ? r.row : {};
@@ -72,33 +44,6 @@ function shown(m: Machine, r: Row): Row {
     ...base, services: readout.services, fingerprint: r.fingerprint ?? null, first_pinned: r.first_pinned === true, security_note: readout.security_note,
     unattended_upgrades: readout.unattended_upgrades, holds: readout.holds, plan: r.plan, reboot: r.reboot,
   };
-}
-
-/** Applies a finished run's outcome, the pending reboot it concerns and its slot in one transaction, guarded by the run's move out of `running`: a second settle changes nothing. */
-async function settle(ctx: HostApi, run: db.RunRow, outcome: Row): Promise<void> {
-  await ctx.db.tx(async ({ query: q }) => {
-    if (!(await db.finishRun(q, run.id, "done", outcome))) return;
-    const machine = run.machine;
-    const pending = str(outcome.pending_id);
-    if (run.action === "reboot" && outcome.ok === true) await db.dropPending(q, machine);
-    // A deferred run keeps its pending id and fingerprint and its expiry, but is offered again when the next window opens.
-    else if (pending && (outcome.ok === true || outcome.refused === "deferred")) await db.notePending(q, machine, pending, { fingerprint: str(outcome.fingerprint) ?? null, reoffer: outcome.refused === "deferred" });
-    if (run.slot) {
-      const [kind, slot] = run.slot.split("|");
-      if (kind && slot) await db.finishSlot(q, { machine, kind, slot }, outcome.ok === true, str(outcome.text)?.split("\n")[0] ?? "run finished");
-    }
-  });
-}
-
-/** Asks the service about every run still marked running and records the ones that finished. */
-async function syncRuns(ctx: HostApi): Promise<void> {
-  for (const run of await db.runningRuns(ctx.db.query)) {
-    // A run still being submitted is the service's to answer after the POST returns: only a submitted run it does not know was cut off, and one never submitted is given ten minutes.
-    if (!run.submitted && run.age_s < 600) continue;
-    const r = await svc(ctx, "GET", `/runs/${run.id}`);
-    if (r.body.state === "done" && isMap(r.body.outcome)) await settle(ctx, run, r.body.outcome);
-    else if (r.body.state === "interrupted" || r.status === 404) await db.finishRun(ctx.db.query, run.id, "interrupted", null);
-  }
 }
 
 /** The saved servers list (the revision the Board's save is based on), never the running service's copy, which lags a save. */
@@ -138,12 +83,11 @@ const status = async (_input: unknown, ctx: HostApi): Promise<Row> => {
   await syncRuns(ctx);
   const f = await fleet(ctx);
   await db.retireStatus(ctx.db.query, f.machines.map((m) => m.name));
-  const rows = new Map((await db.allStatus(ctx.db.query)).map((e) => [e.machine, e]));
+  const held = await db.allStatus(ctx.db.query);
   const runs = new Map((await db.lastRuns(ctx.db.query)).map((r) => [r.machine, r]));
   return {
     servers: f.machines.map((m) => {
-      const e = rows.get(m.name);
-      const r = e?.row ?? {};
+      const r = held.get(m.name)?.row ?? {};
       const run = runs.get(m.name);
       return {
         name: m.name, enabled: m.enabled, distro: r.distro ?? null, state: r.state ?? (m.enabled ? "not checked yet" : "off"), pending: r.pending ?? null, security: r.security ?? null,
@@ -169,75 +113,6 @@ const check = async (input: unknown, ctx: HostApi): Promise<Row> => {
     }
   }
   return { checked };
-};
-
-// What the schedule says to do now, as items the agent acts on. Each due slot is written before it is offered and finished after its run.
-const due = async (_input: unknown, ctx: HostApi): Promise<Row> => {
-  const q = ctx.db.query;
-  await syncRuns(ctx);
-  await db.tidySlots(q);
-  const f = await fleet(ctx);
-  const now = new Date();
-  const items: Row[] = [];
-  const notes: string[] = [];
-  const enabled = f.machines.filter((m) => m.enabled);
-  // The pass starts one machine further along each upkeep interval, so a machine whose refresh is slow or fails does not always take the budget first.
-  const first = enabled.length ? Math.floor(now.getTime() / UPKEEP_MS) % enabled.length : 0;
-  const listed = [...enabled.slice(first), ...enabled.slice(0, first)];
-  for (const m of listed) {
-    await db.markSeen(q, m.name);
-    const slot = dueFor(m, now, f.timeZone, await db.slotsOf(q, m.name));
-    const inWin = inWindow(m.quiet_start, m.quiet_end, now, f.timeZone);
-    // A security slot already checked while the window was shut stays due, and is not checked again until the window opens.
-    const waiting = slot ? await db.slotWaiting(q, slot) : false;
-    const claimed = slot && !(waiting && !inWin) && fitsRefresh(ctx) ? await (waiting ? db.resumeSlot(q, slot) : db.startSlot(q, slot)) : false;
-    if (slot && claimed) {
-      const prior = (await db.allStatus(q)).find((e) => e.machine === m.name)?.row.state;
-      let r: Row;
-      try {
-        r = await bounded(REFRESH_MS, `the scheduled check of ${m.name}`, () => checkOne(ctx, m, true));
-      } catch (e) {
-        // One server's slow or failing refresh does not stop the fleet or strand its slot: the slot is released and tried again next tick.
-        await db.releaseSlot(q, slot);
-        notes.push(`${m.name}: the scheduled check did not finish: ${e instanceof Error ? e.message.slice(0, 200) : "it failed"}.`);
-        continue;
-      }
-      const row = isMap(r.row) ? r.row : {};
-      if (r.ok !== true) {
-        // A weekly pass is tried again next tick; an hourly slot just waits for the next. A new failure is told once.
-        if (slot.kind === "full") await db.releaseSlot(q, slot);
-        else await db.finishSlot(q, slot, false, `check failed: ${String(row.state)}`);
-        if (prior !== row.state) notes.push(`${m.name}: the scheduled check failed (${String(row.state)}): ${String(r.detail ?? "").slice(0, 300)}`);
-      } else {
-        const readout = isMap(r.readout) ? r.readout : {};
-        const planned = isMap(r.plan) ? r.plan[slot.kind] : undefined;
-        const plan: Row = isMap(planned) ? planned : {};
-        const count = typeof plan.count === "number" ? plan.count : 0;
-        const why = !count ? "nothing to install" : readout.unattended_upgrades === true ? "unattended-upgrades patches this host" : "";
-        if (why) await db.finishSlot(q, slot, true, `checked: ${why}`);
-        else if (slot.kind === "security" && !inWin) await db.waitSlot(q, slot);
-        else if (typeof r.fingerprint !== "string") await db.finishSlot(q, slot, false, "checked: the host presented no key to bind a run to");
-        else items.push({ action: "maintenance_run", machine: m.name, run: { machine: m.name, action: "patch", mode: slot.kind, hash: plan.hash, fingerprint: r.fingerprint, slot: `${slot.kind}|${slot.slot}` }, count });
-      }
-    }
-    const p = await db.pendingReboot(q, m.name);
-    if (!p) continue;
-    if (expired(p, now)) {
-      await db.dropPending(q, m.name);
-      notes.push(`${m.name}: a pending reboot noted ${p.noted_at.toISOString()} is older than 12 hours and was dropped, not held.`);
-    } else if (!p.offered && m.reboot_policy === "ask") {
-      await db.markOffered(q, m.name);
-      notes.push(`${m.name}: a reboot is pending and this machine asks before it reboots: tell the owner, who reboots it from the Servers page.`);
-    } else {
-      const id = rebootDue(m, p, now, f.timeZone);
-      const fingerprint = p.fingerprint ?? (await db.allStatus(q)).find((e) => e.machine === m.name)?.fingerprint ?? null;
-      if (id && fingerprint) {
-        await db.markOffered(q, m.name);
-        items.push({ action: "maintenance_run", machine: m.name, run: { machine: m.name, action: "reboot", pending_id: id, fingerprint } });
-      }
-    }
-  }
-  return { due: items, notes, time_zone: f.timeZone };
 };
 
 const maintenanceRun = async (input: unknown, ctx: HostApi): Promise<Row> => {

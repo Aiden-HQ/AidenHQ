@@ -267,22 +267,17 @@ for (const c of FAILED_CHECKS) {
   });
 }
 
-test("a remediation's fix task is decided once however many targets and vulnerabilities carry it, and only a new one counts against the day", async () => {
+test("a remediation's fix task is asked for once per batch however many targets and vulnerabilities carry it, and no day cap files fewer", async () => {
   h = await fresh();
   const mk = (id: string, target: string, vuln = "CVE-2026-0001", pkg = "glibc") => ({ position: String(Math.random()).slice(2), source: "security", kind: "security.finding", actor: { kind: "connector", connection: "security" }, body: { resource: target, kind: "security.finding", data: { finding_id: id, target, package: pkg, version: "2.36", vuln_id: vuln, severity: "high", present: true } } });
-  const run = async (events: unknown[]) => (await h!.host.workers.invoke("security", "subscriber:security.on_security", { events }, 20_000, {})) as { ok: true; value: Record<string, unknown>[] };
-  const first = await run([mk("a", "image:one")]);
-  expect(first.value).toHaveLength(1);
-  // Another batch, another target's copy or another vulnerability of the same package version: no new effect, and no slot spent.
-  expect((await run([mk("b", "image:two"), mk("b2", "image:one", "CVE-2026-0002")])).value).toEqual([]);
-  const s = await store(h);
-  expect((await s.query("select n from task_days")).rows).toEqual([{ n: 1 }]);
-  // The day's cap files no more tasks (the rest wait in the source for the triage).
-  for (let i = 0; i < 30; i++) await run([mk(`c${i}`, "host", "CVE-2026-1000", `pkg${i}`)]);
-  expect((await s.query("select n from task_days")).rows).toEqual([{ n: 25 }]);
-  // The groups the cap stopped are released, so a day with a free slot can still file them.
-  expect((await s.query("select count(*)::int as n from task_groups")).rows).toEqual([{ n: 25 }]);
-  s.release();
+  const run = async (events: unknown[]) => ((await h!.host.workers.invoke("security", "subscriber:security.on_security", { events }, 20_000, {})) as { ok: true; value: Record<string, unknown>[] }).value;
+  const first = await run([mk("a", "image:one"), mk("b", "image:two"), mk("b2", "image:one", "CVE-2026-0002")]);
+  expect(first).toHaveLength(1);
+  // Another batch for the same package version asks for the same filing key: the kernel returns the task that exists.
+  expect((await run([mk("c", "host")])).map((e) => e.key)).toEqual([first[0]?.key]);
+  // Thirty more source versions in one day: each is asked for.
+  const many = await run(Array.from({ length: 30 }, (_, i) => mk(`d${i}`, "host", "CVE-2026-1000", `pkg${i}`)));
+  expect(new Set(many.map((e) => e.key)).size).toBe(30);
 });
 
 test("scan_status says why no pass exists", async () => {

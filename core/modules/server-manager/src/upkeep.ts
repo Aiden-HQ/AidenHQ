@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import { deliverOnce, type HostApi, isMap } from "@aidenhq/core-sdk";
-import { serverManagerTools } from "./tools.ts";
+import { type HostApi, isMap } from "@aidenhq/core-sdk";
+import { due as dueRun, UPKEEP_MS } from "./due.ts";
 
 // Server upkeep runs in code, as legacy's service did: the `due` source asks the schedule every 15 minutes (the checks a
 // due slot needs run here, with no model), and only a pass with a run due or a note for the owner becomes a row. That row
@@ -9,7 +9,6 @@ import { serverManagerTools } from "./tools.ts";
 const AGENT = "server-manager";
 const SOURCE = "due";
 const SCOPE = "schedule";
-const EVERY_MS = 15 * 60_000;
 
 const DUE_DECL = {
   name: SOURCE,
@@ -24,13 +23,13 @@ const DUE_DECL = {
   ],
   cursor: "time",
   historyDays: 0,
-  everyMs: EVERY_MS,
+  everyMs: UPKEEP_MS,
 };
 
 // One pass: the schedule's answer, as one row when it has anything; a `replace` retires the earlier passes' rows.
 async function fetchDue(ctx: HostApi) {
   const now = new Date().toISOString();
-  const r = await serverManagerTools.server_manager_due(undefined, ctx);
+  const r = await dueRun(undefined, ctx);
   const due = Array.isArray(r.due) ? r.due : [];
   const notes = Array.isArray(r.notes) ? r.notes.filter((n): n is string => typeof n === "string") : [];
   const id = createHash("sha256").update(`${now}\n${JSON.stringify({ due, notes })}`).digest("hex").slice(0, 32);
@@ -72,25 +71,16 @@ function taskFor(id: string, due: unknown[], notes: string[]): { title: string; 
   return { title: title.slice(0, 200), body };
 }
 
-/** One task per announced pass, keyed to the event that announced it; a batch delivered again returns what it did. */
-export async function onDue(input: unknown, ctx: HostApi) {
+/** One task per announced pass, bound to the position of the event that announced it. The kernel keys each returned effect by that position, so a batch delivered again files its task once and this keeps no record. */
+export function onDue(input: unknown): Record<string, unknown>[] {
   const events = isMap(input) && Array.isArray(input.events) ? input.events.filter(isDelivered) : [];
-  return ctx.db.tx(async ({ query }) => {
-    const out: Record<string, unknown>[] = [];
-    for (const e of events) {
-      const stored = (effects: unknown): Record<string, unknown>[] => (Array.isArray(effects) ? effects.filter(isMap) : []);
-      const mine = await deliverOnce(query, e.position, stored, async (): Promise<Record<string, unknown>[]> => {
-        const body = isMap(e.body) ? e.body : {};
-        const d = isMap(body.data) ? body.data : {};
-        const id = typeof d.id === "string" ? d.id : "";
-        const due = Array.isArray(d.due) ? d.due : [];
-        const notes = Array.isArray(d.notes) ? d.notes.filter((n): n is string => typeof n === "string") : [];
-        if (!id || (!due.length && !notes.length)) return [];
-        const t = taskFor(id, due, notes);
-        return [{ position: e.position, kind: "create_task", agent: AGENT, title: t.title, body: t.body, markers: [`due:${id}`] }];
-      });
-      out.push(...mine);
-    }
-    return out;
+  return events.flatMap((e) => {
+    const d = isMap(e.body) && isMap(e.body.data) ? e.body.data : {};
+    const id = typeof d.id === "string" ? d.id : "";
+    const due = Array.isArray(d.due) ? d.due : [];
+    const notes = Array.isArray(d.notes) ? d.notes.filter((n): n is string => typeof n === "string") : [];
+    if (!id || (!due.length && !notes.length)) return [];
+    const t = taskFor(id, due, notes);
+    return [{ position: e.position, kind: "create_task", agent: AGENT, title: t.title, body: t.body, markers: [`due:${id}`] }];
   });
 }

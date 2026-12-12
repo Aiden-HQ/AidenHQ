@@ -1,5 +1,5 @@
 // One sanitized status row per server. The row carries no key, address, user name or package list. The read half lives here too: the fixed argument lists run on a host to answer the status questions, and the pure function turning one read pass into a row; nothing a caller sends becomes argv.
-import { detect, parseAptConfig, timerState, parseOsRelease, parseSimulatedUpgrade, readoutFrom, unattendedUpgrades, type OsRelease, type Readout } from "./apt.ts";
+import { detect, parseAptConfig, timerState, parseOsRelease, readoutFrom, unattendedUpgrades, type OsRelease, type Readout } from "./apt.ts";
 import type { Machine } from "./config.ts";
 import type { Connection, ExecResult } from "./ssh.ts";
 
@@ -17,7 +17,7 @@ export interface StatusRow {
   updated_at: string | null;
 }
 
-/** The read pass. `apt-get -s upgrade` decides what would upgrade (a held package is not in it); `apt-cache policy` prints sources only when asked about names, so it is asked about exactly those (`policyArgs`). */
+/** The read pass. `apt-get -s upgrade` decides what would upgrade (a held package is not in it) and, on each `Inst` line, where each candidate comes from. */
 export const READ = {
   osRelease: ["cat", "/etc/os-release"],
   simulatedUpgrade: ["apt-get", "-s", "upgrade"],
@@ -77,7 +77,6 @@ export function stateOfError(e: unknown): { state: string; detail: string } {
 export interface Facts {
   os: OsRelease;
   simulated: string;
-  policy: string;
   holds: string;
   disk: { root_free_gb: number | null; boot_free_gb: number | null };
   bootId: string;
@@ -92,9 +91,6 @@ export async function readFacts(c: Connection, o: { state: boolean }): Promise<F
   const family = detect(os);
   if ("unsupported" in family) return family;
   const simulated = await c.exec([...READ.simulatedUpgrade]);
-  const names = [...new Set(parseSimulatedUpgrade(simulated.stdout).map((p) => p.name))].sort();
-  // `apt-cache policy` prints sources only when asked about names, so it is asked about exactly those.
-  const policy = names.length ? await c.exec(["apt-cache", "policy", ...names]) : { stdout: "" };
   const holds = await c.probe([...READ.holds]);
   // Free space is optional: most cloud images have no separate `/boot` and `df` exits non-zero for it. Each mount is probed alone; one the host didn't answer stays null.
   const dfRoot = await c.probe([...READ.diskRoot]);
@@ -103,7 +99,7 @@ export async function readFacts(c: Connection, o: { state: boolean }): Promise<F
   const rebootFlag = (await c.probe([...READ.rebootFlag])).code === 0;
   const securityStatus = await c.probe([...READ.securityStatus]);
   const facts: Facts = {
-    os, simulated: simulated.stdout, policy: policy.stdout, holds: holds.code === 0 ? holds.stdout : "",
+    os, simulated: simulated.stdout, holds: holds.code === 0 ? holds.stdout : "",
     disk: { root_free_gb: parseDf(dfRoot.stdout).root_free_gb, boot_free_gb: parseDf(dfBoot.stdout).boot_free_gb },
     bootId, rebootFlag, securityStatus: securityStatus.code === 0 ? securityStatus.stdout : undefined,
   };
@@ -120,7 +116,7 @@ export async function readFacts(c: Connection, o: { state: boolean }): Promise<F
 /** The one reading of a pass: what is upgradable (and which of it is security), the services, disk, boot ID and the reboot and unattended-upgrades answers. A pass without `state` reports unattended-upgrades off. */
 export function readoutOf(f: Facts): Readout {
   const r = readoutFrom({
-    os: f.os, policy: f.policy, simulated: f.simulated, holds: f.holds, units: f.state?.units ?? "",
+    os: f.os, simulated: f.simulated, holds: f.holds, units: f.state?.units ?? "",
     rebootRequired: f.rebootFlag || !!f.state?.rebootPkgs.trim(),
     freeRootGb: f.disk.root_free_gb, freeBootGb: f.disk.boot_free_gb, bootId: f.bootId,
     unattendedUpgrades: f.state ? (f.state.unattended === "unknown" ? null : f.state.unattended === "on") : false,

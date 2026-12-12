@@ -2,7 +2,7 @@
 // only for a change an agent should see (a new or changed finding, a resolution, a retirement); a daily re-sighting
 // (`last_seen`) and a moving EPSS score are written beside it, so they never re-deliver a row.
 import type { HostApi } from "@aidenhq/core-sdk";
-import type { Finding, ScanResult } from "./result.ts";
+import { REPORTED, type Finding, type ScanResult } from "./result.ts";
 import { keyOf, settle, type Known, type Plan } from "./settle.ts";
 
 type Query = HostApi["db"]["query"];
@@ -10,8 +10,8 @@ const VERDICT_DAYS = 30;
 // A finding that is no longer present (resolved, or its target out of scope) is kept this long; each pass removes at most PURGE_BATCH of the older ones.
 const RESOLVED_DAYS = 90;
 const PURGE_BATCH = 5_000;
-// Every column whose change makes a finding news. The three exploitation columns are the same kind of change (a KEV listing), but the score is not.
-const MATERIAL = ["severity", "cvss", "fixed_version", "fix_state", "title", "description", "url", "kev", "kev_added", "purl", "pkg_type", "target_kind"] as const;
+// Every reported column whose change makes a finding news. A KEV listing is news; the two scores move daily and are not.
+const MATERIAL = REPORTED.filter((c) => c !== "epss" && c !== "epss_percentile");
 
 // The module's database answers at most 10,000 rows to one statement, so a table is read a page at a time, by key.
 const PAGE = 2_000;
@@ -39,26 +39,23 @@ async function knownRows(q: Query): Promise<Known[]> {
 const norm = (v: unknown): unknown => (v instanceof Date ? v.toISOString().slice(0, 10) : typeof v === "string" && /^\d{4}-\d{2}-\d{2}T/.test(v) ? v.slice(0, 10) : v);
 const same = (a: unknown, b: unknown): boolean => JSON.stringify(norm(a)) === JSON.stringify(norm(b));
 
-const INSERT = `insert into findings (target, package, version, vuln_id, tool, finding_id, target_kind, pkg_type, purl, locations, severity, cvss, fixed_version, fix_state, aliases, title, description, url, kev, kev_added, epss, epss_percentile, last_seen, first_seen_at)
-  values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$23)`;
+const INSERT_COLS = ["target", "package", "version", "vuln_id", "tool", "finding_id", ...REPORTED, "last_seen", "first_seen_at"];
+// `first_seen_at` takes the time `last_seen` does: the last placeholder is used twice.
+const INSERT = `insert into findings (${INSERT_COLS.join(", ")}) values (${INSERT_COLS.map((_, i) => `$${Math.min(i + 1, INSERT_COLS.length - 1)}`).join(",")})`;
+const UPDATE = `update findings set ${MATERIAL.map((c, i) => `${c}=$${i + 5}`).join(", ")},
+         present=true, resolved_at=null, resolved_reason=null, out_of_scope_reason=null, evidence_only=false, seq=nextval('seq'), changed_at=now()
+       where target=$1 and package=$2 and version=$3 and vuln_id=$4`;
 
 /** One finding of `tool`: new, changed, or back from resolved moves its `seq`; a daily re-sighting and a moving EPSS score do not. Returns 1 when it wrote news. */
 export async function upsertFinding(q: Query, f: Finding, o: { tool: string; cur: Record<string, unknown> | undefined; now: Date }): Promise<number> {
   const { tool, cur, now } = o;
   if (!cur) {
-    await q(INSERT, [f.target, f.package, f.version, f.vuln_id, tool, f.finding_id, f.target_kind, f.pkg_type, f.purl, f.locations, f.severity, f.cvss, f.fixed_version, f.fix_state, f.aliases, f.title, f.description, f.url, f.kev, f.kev_added, f.epss, f.epss_percentile, now]);
+    await q(INSERT, [f.target, f.package, f.version, f.vuln_id, tool, f.finding_id, ...REPORTED.map((c) => f[c]), now]);
     return 1;
   }
-  const material = [f.severity, f.cvss, f.fixed_version, f.fix_state, f.title, f.description, f.url, f.kev, f.kev_added, f.purl, f.pkg_type, f.target_kind, f.aliases, f.locations];
-  const before = [...MATERIAL.map((c) => cur[c]), cur.aliases, cur.locations];
   let wrote = 0;
-  if (cur.present !== true || before.some((v, i) => !same(v, material[i]))) {
-    await q(
-      `update findings set target_kind=$5, pkg_type=$6, purl=$7, locations=$8, severity=$9, cvss=$10, fixed_version=$11, fix_state=$12, aliases=$13, title=$14, description=$15, url=$16, kev=$17, kev_added=$18,
-         present=true, resolved_at=null, resolved_reason=null, out_of_scope_reason=null, evidence_only=false, seq=nextval('seq'), changed_at=now()
-       where target=$1 and package=$2 and version=$3 and vuln_id=$4`,
-      [f.target, f.package, f.version, f.vuln_id, f.target_kind, f.pkg_type, f.purl, f.locations, f.severity, f.cvss, f.fixed_version, f.fix_state, f.aliases, f.title, f.description, f.url, f.kev, f.kev_added],
-    );
+  if (cur.present !== true || MATERIAL.some((c) => !same(cur[c], f[c]))) {
+    await q(UPDATE, [f.target, f.package, f.version, f.vuln_id, ...MATERIAL.map((c) => f[c])]);
     wrote = 1;
   }
   // EPSS moves daily: written outside the change check, like last_seen, so a drift is no news. Crossing 0.1 (the handbook's "high") is: it moves the row's place in the mirror, with no announcement of its own.

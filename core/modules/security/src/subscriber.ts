@@ -1,13 +1,13 @@
 // The fix task each new high or critical finding owes; medium and low findings go to the weekly summary.
-// One per source package version, ever: what a claimed group or the day cap leaves is Security Watch's triage to cover.
+// One per source package version, ever: what a later finding of the same version adds is Security Watch's triage to cover.
 import { createHash } from "node:crypto";
-import { deliverOnce, isMap, text, type HostApi } from "@aidenhq/core-sdk";
+import { isMap, text, type HostApi } from "@aidenhq/core-sdk";
 import { imageFix, imageNote } from "./image-source.ts";
 import { advance, type CallEffect } from "./rounds.ts";
 
 const AGENT = "security-watch";
+const NOT_DEPLOYED = "not deployed: ";
 const URGENT = new Set(["critical", "high"]);
-const DAY_CAP = 25;
 // The source a package is built from: a distro purl's `upstream=name[@version]`, else the package itself at its version.
 function sourceOf(d: Record<string, unknown>): { name: string; version: string } {
   const raw = /[?&]upstream=([^&]+)/.exec(text(d.purl))?.[1];
@@ -32,7 +32,6 @@ const isDelivered = (v: unknown): v is Delivered => isMap(v) && typeof v.positio
 
 // Its filing key is the finding group: filed once ever (a closed task included), whatever the group's later findings.
 export type Effect = { position: string; kind: "create_task"; agent: string; title: string; body: string; markers: string[]; key: string; dedupe_closed: true };
-const groupKey = (markers: string[]): string | undefined => markers.find((m) => m.startsWith("finding-group:"));
 
 function taskFor(d: Record<string, unknown>, src: { name: string; version: string }): { title: string; body: string } {
   const where = `${text(d.package)} ${text(d.version)} in ${text(d.target)}`;
@@ -52,65 +51,45 @@ function taskFor(d: Record<string, unknown>, src: { name: string; version: strin
   };
 }
 
-function asEffect(x: Record<string, unknown>): Effect[] {
-  return x.kind === "create_task" && typeof x.position === "string" && typeof x.agent === "string" && typeof x.title === "string" && typeof x.body === "string" && Array.isArray(x.markers)
-    ? (() => {
-        // A stored effect from before filing keys named its group among its markers.
-        const markers = x.markers.filter((m): m is string => typeof m === "string");
-        const key = typeof x.key === "string" ? x.key : groupKey(markers);
-        return key ? [{ position: String(x.position), kind: "create_task" as const, agent: String(x.agent), title: String(x.title), body: String(x.body), markers, key, dedupe_closed: true as const }] : [];
-      })()
-    : [];
+/** An image this release does not deploy, in a store no core scan has verified yet (every row is carried from before the cutover), owes no
+ *  work: the finding says so (a reviewed verdict, so nothing files a task for it). True when the finding owes none: the verdict is written
+ *  now, or an earlier delivery of the same event wrote it, so a replay after the first pass decides as the first delivery did. */
+async function notDeployed(ctx: HostApi, id: string, why: string): Promise<boolean> {
+  const held = (await ctx.db.query("select verdict_by, verdict_reason from findings where finding_id = $1", [id])).rows[0];
+  if (held?.verdict_by === "security" && String(held.verdict_reason).startsWith(NOT_DEPLOYED)) return true;
+  if ((await ctx.db.query("select 1 from passes limit 1")).rowCount) return false;
+  await ctx.db.tx(async ({ query }) => {
+    await query("select pg_advisory_xact_lock(hashtext('security.seq'))");
+    await query(
+      "update findings set verdict='not-affected', verdict_reason=$2, verdict_by='security', verdict_at=now(), at_severity=severity, at_fixed_version=fixed_version, at_fix_state=fix_state, at_present=present, at_kev=kev, at_kev_added=kev_added, seq=nextval('seq'), changed_at=now() where finding_id=$1 and verdict is null",
+      [id, `${NOT_DEPLOYED}${why}`],
+    );
+  });
+  return true;
 }
 
+/** The kernel keys each returned effect by its event's position, and the filing key makes one task per source version ever, so this keeps no
+ *  record of what it filed: the same batch delivered again returns the same effects. A batch asks for each group once. */
 async function onFinding(input: unknown, ctx: HostApi): Promise<Effect[]> {
   const events = isMap(input) && Array.isArray(input.events) ? input.events.filter(isDelivered) : [];
-  return ctx.db.tx(async ({ query }) => {
-    const out: Effect[] = [];
-    for (const e of events) {
-      const stored = (effects: unknown) => (Array.isArray(effects) ? effects.filter(isMap).flatMap((x) => asEffect(x)) : []);
-      const mine = await deliverOnce(query, e.position, stored, async (): Promise<Effect[]> => {
-        const d = isMap(e.body) && isMap(e.body.data) ? e.body.data : {};
-        const id = text(d.finding_id);
-        // A resolved finding needs no task, and a reviewed false positive is not new work.
-        if (!id || d.present !== true || !URGENT.has(text(d.severity)) || d.verdict === "not-affected") return [];
-        // An image this release does not deploy, in a store no core scan has verified yet (every row is carried from before the cutover),
-        // owes no work: the finding says so (a reviewed verdict, so nothing files a task for it) and no task is filed. Once a pass has
-        // run, a present row was listed running, so it is triaged like any other.
-        const fix = text(d.target).startsWith("image:") ? imageFix(text(d.target)) : null;
-        if (fix?.kind === "retired" && !(await query("select 1 from passes limit 1")).rowCount) {
-          await query("select pg_advisory_xact_lock(hashtext('security.seq'))");
-          await query(
-            "update findings set verdict='not-affected', verdict_reason=$2, verdict_by='security', verdict_at=now(), at_severity=severity, at_fixed_version=fixed_version, at_fix_state=fix_state, at_present=present, at_kev=kev, at_kev_added=kev_added, seq=nextval('seq'), changed_at=now() where finding_id=$1 and verdict is null",
-            [id, `not deployed: ${fix.why}`],
-          );
-          return [];
-        }
-        const src = sourceOf(d);
-        // A claim under the old per-vulnerability key cannot say whether the old code filed a task: it recorded one
-        // before the day cap too. The kernel's filing key decides, returning an existing task or filing this one.
-        const legacy = createHash("sha256").update(`${text(d.package)}|${text(d.version)}|${text(d.vuln_id)}`).digest("hex").slice(0, 16);
-        const legacyClaim = !!(await query("select 1 from task_groups where grp = $1", [legacy])).rowCount;
-        const group = groupOf(d, src);
-        // A group is claimed once, ever; only a new group counts against the day.
-        if (!(await query("insert into task_groups (grp) values ($1) on conflict do nothing", [group])).rowCount) return [];
-        // A legacy claim may be a no-op the kernel dedupes, so it cannot safely spend a slot; one source version files
-        // at most one task, so those uncounted tasks stay bounded.
-        if (!legacyClaim) {
-          const day = await query("insert into task_days (day, n) values (current_date, 1) on conflict (day) do update set n = task_days.n + 1 where task_days.n < $1 returning n", [DAY_CAP]);
-          if (!day.rowCount) {
-            // A capped day releases the claim, so a later event for this group files it.
-            await query("delete from task_groups where grp = $1", [group]);
-            return [];
-          }
-        }
-        const t = taskFor(d, src);
-        return [{ position: e.position, kind: "create_task", agent: AGENT, title: t.title, body: t.body, markers: [`finding-group:${group}`, `finding:${id}`, ...(src.version ? [sourceMarker(d, src)] : [])], key: `finding-group:${group}`, dedupe_closed: true }];
-      });
-      out.push(...mine);
-    }
-    return out;
-  });
+  const out: Effect[] = [];
+  const asked = new Set<string>();
+  for (const e of events) {
+    const d = isMap(e.body) && isMap(e.body.data) ? e.body.data : {};
+    const id = text(d.finding_id);
+    // A resolved finding needs no task, and a reviewed false positive is not new work.
+    if (!id || d.present !== true || !URGENT.has(text(d.severity)) || d.verdict === "not-affected") continue;
+    // Once a pass has run, a present row was listed running, so it is triaged like any other.
+    const fix = text(d.target).startsWith("image:") ? imageFix(text(d.target)) : null;
+    if (fix?.kind === "retired" && (await notDeployed(ctx, id, fix.why))) continue;
+    const src = sourceOf(d);
+    const group = groupOf(d, src);
+    if (asked.has(group)) continue;
+    asked.add(group);
+    const t = taskFor(d, src);
+    out.push({ position: e.position, kind: "create_task", agent: AGENT, title: t.title, body: t.body, markers: [`finding-group:${group}`, `finding:${id}`, ...(src.version ? [sourceMarker(d, src)] : [])], key: `finding-group:${group}`, dedupe_closed: true });
+  }
+  return out;
 }
 
 /** A finding batch is an event: database only. The work pass (`advance`, which calls out) runs only on the module's own `security.tick` or `security.due`. */

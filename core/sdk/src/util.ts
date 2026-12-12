@@ -42,6 +42,11 @@ export function issueRefs(text: string): string[] {
   return [...found];
 }
 
+// Exactly once for a subscriber ([R:design.one-way]): the kernel keys every effect a handler returns `sub:<id>:<position>:<n>`, so a handler
+// whose effects are a pure function of its events keeps no table, and the same batch delivered again files nothing twice. A handler that
+// changes its own rows must give a re-delivery the effects the first returned: it uses `deliverOnce`, `deliverEach` or `deliverBatch`
+// below, in the transaction that writes its rows, never a read, replay and insert of its own.
+
 /**
  * One subscriber event handled once, by its position, in the module's own `deliveries` table (`position` text primary key,
  * `effects` jsonb): a re-delivery returns the effects the first stored, as `stored` reads them, and `work` runs only the
