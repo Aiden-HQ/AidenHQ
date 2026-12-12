@@ -20,7 +20,7 @@ test("an install that ran the nudge gets the digest and the nudge's settings the
     await mod(ran, "pr-digest", false);
     await set(ran, "stale_pr_nudge_repos", ["acme/api"]);
     await set(ran, "stale_pr_nudge_days", 4);
-    // Ran both: the digest's own repositories stand.
+    // Ran both: the digest's own repositories stand, and the nudge's default idle days (2) carry.
     await mod(both, "stale-pr-nudge", true);
     await mod(both, "pr-digest", true);
     await set(both, "stale_pr_nudge_repos", ["acme/api"]);
@@ -37,7 +37,7 @@ test("an install that ran the nudge gets the digest and the nudge's settings the
     expect(await on(ran)).toBe(true);
     expect(await settings(ran)).toEqual({ pr_digest_repos: ["acme/api"], pr_digest_stale_days: 4 });
     expect(await on(both)).toBe(true);
-    expect(await settings(both)).toEqual({ pr_digest_repos: ["acme/web"] });
+    expect(await settings(both)).toEqual({ pr_digest_repos: ["acme/web"], pr_digest_stale_days: 2 });
     expect(await on(never)).toBe(false);
     expect(await settings(never)).toEqual({});
   } finally {

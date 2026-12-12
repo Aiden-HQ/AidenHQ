@@ -7,6 +7,12 @@ from core.settings s
 join core.modules m on m.workspace_id = s.workspace_id and m.name = 'stale-pr-nudge' and m.enabled
 where s.key in ('stale_pr_nudge_repos', 'stale_pr_nudge_days')
 on conflict (workspace_id, key) do nothing;
+-- The nudge's idle days when it ran on its default (2): the digest's own default is 3.
+insert into core.settings (workspace_id, key, value)
+select m.workspace_id, 'pr_digest_stale_days', '2'::jsonb
+from core.modules m
+where m.name = 'stale-pr-nudge' and m.enabled
+on conflict (workspace_id, key) do nothing;
 update core.modules d set enabled = true
 from core.modules n
 where n.workspace_id = d.workspace_id and n.name = 'stale-pr-nudge' and n.enabled and d.name = 'pr-digest' and not d.enabled;
