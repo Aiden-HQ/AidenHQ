@@ -26,7 +26,7 @@ async function setup(o: Opts = {}) {
   const now = () => Date.now() + ref.offsetMs;
   // The declared reads run on the source's own schema login, as `sources.read` runs them (bound once the world is up).
   const reads: { jobs?: (repo: string, ids: string[]) => Promise<{ run_id: string; jobs_attempt: number }[]>; activity?: () => Promise<{ repo: string; baselined: boolean; last_at: string | null }[]> } = {};
-  const source = githubSource({ http: gh.http, now, config: { ...config({ orgs: o.orgs ?? [], coverage: o.coverage ?? [], repos: o.repos ?? [], ...(o.fleet ? { fleet: o.fleet } : {}) }), jobsRead: (repo, ids) => (reads.jobs ? reads.jobs(repo, ids) : Promise.resolve([])), ...(o.activity ? { activity: o.activity } : {}) } }, { page: o.page ?? 25, window: o.window ?? 1000, searchPage: o.searchPage ?? 100, searchPages: o.searchPages ?? 10 });
+  const source = githubSource({ http: gh.http, now, config: { ...config({ orgs: o.orgs ?? [], coverage: o.coverage ?? [], repos: o.repos ?? [], ...(o.fleet ? { fleet: o.fleet } : {}) }), jobsRead: (repo, ids) => (reads.jobs ? reads.jobs(repo, ids) : Promise.resolve([])), activity: o.activity ?? (() => (reads.activity ? reads.activity() : Promise.resolve([]))) } }, { page: o.page ?? 25, window: o.window ?? 1000, searchPage: o.searchPage ?? 100, searchPages: o.searchPages ?? 10 });
   const calls: SourceCalls = {
     scopes: (_s, account) => source.scopes(account),
     start: (_s, _a, scope, since) => source.start(scope, since),
@@ -327,6 +327,26 @@ test("a quiet repo is declared at a slow cadence and the active one at the sourc
     expect(Object.values(await every())).toEqual([undefined, undefined, undefined]);
   });
 });
+
+test("a quiet repo is declared slow through the warehouse read and returns to the source's cadence when something new lands", () =>
+  run({ coverage: ["o/r"] }, async (s) => {
+    s.gh.set("/repos/o/r", { full_name: "o/r", default_branch: "main" });
+    servePrs(s, () => tape("velocity.input.json").nodes);
+    // However new the walk's rows are, the repo is as active as the newest thing the warehouse holds of it.
+    const put = (t: number) => s.w.db.owner.pool.query("update src_github.pr_stat set source_updated_at = $2 where workspace_id = $1", [s.w.ws, new Date(t)]);
+    await s.connect();
+    await s.idle("velocity:o/r");
+    await s.w.db.owner.pool.query("delete from src_github.issue");
+    await put(T - 20 * 86_400_000);
+    await s.connect();
+    // Its newest row (some other table's, or the one set above) is days old.
+    expect(Number((await s.scope("velocity:o/r")).every_ms)).toBeGreaterThan(3_600_000);
+    await put(T - 10 * MIN);
+    await s.connect();
+    const after = await s.scope("velocity:o/r");
+    expect(Number(after.every_ms)).toBe(15 * MIN);
+    expect(new Date(String(after.next_at)).getTime()).toBeLessThanOrEqual(T + 15 * MIN + 5_000);
+  }));
 
 test("the declared activity read answers each repo's newest activity from what the warehouse holds, and not-baselined ones as such", () =>
   run({ coverage: ["o/r"] }, async (s) => {

@@ -412,11 +412,13 @@ function gmailFns(g: Google, ctx: HostApi, { now, addresses, labels }: Deps) {
         // A walk of a label no longer tracked ends here: the history read starts over from the committed token.
         const r = await history(email, from.token, ref ? undefined : from.page, known, reach, watched, tracked, synced);
         if (r.changed) patch.tracked = trackedJson(tracked);
-        // Where a poll ends, the time since it last found anything sets how long the scope waits (the host takes the longer of this and its cadence).
+        // Any page that found History records marks the mailbox active; where a poll ends, the time since then sets how long the scope waits
+        // (the host takes the longer of this and its cadence).
         let idleEvery: number | undefined;
-        if (r.next === undefined) {
+        if (r.moved) patch.activeAt = iso(now().getTime());
+        else if (r.next === undefined) {
           const seenAt = typeof state.activeAt === "string" ? Date.parse(state.activeAt) : NaN;
-          if (r.moved || Number.isNaN(seenAt)) patch.activeAt = iso(now().getTime());
+          if (Number.isNaN(seenAt)) patch.activeAt = iso(now().getTime());
           else idleEvery = idleEveryMs(now().getTime() - seenAt);
         }
         return out({ ...(idleEvery === undefined ? {} : { yieldMs: idleEvery }), items: r.items, next: r.next === undefined ? { kind: "token", token: r.historyId ?? from.token } : { kind: "token", token: from.token, page: r.next }, done: r.next === undefined });

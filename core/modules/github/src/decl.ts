@@ -92,9 +92,9 @@ export const DECL: SourceDecl = {
       LEFT JOIN (SELECT lower(repo) AS repo, max(source_updated_at) AS t FROM src_github.issue WHERE workspace_id = $1 GROUP BY 1) i ON i.repo = lower(c.repo)
       LEFT JOIN (SELECT lower(repo) AS repo, max(source_updated_at) AS t FROM src_github.pr_stat WHERE workspace_id = $1 GROUP BY 1) p ON p.repo = lower(c.repo)
       LEFT JOIN (SELECT lower(repo) AS repo, max(committed_at) AS t FROM src_github.repo_commit WHERE workspace_id = $1 GROUP BY 1) k ON k.repo = lower(c.repo)
-      LEFT JOIN (SELECT lower(repo) AS repo, max(created_at_src) AS t FROM src_github.gh_release WHERE workspace_id = $1 GROUP BY 1) r ON r.repo = lower(c.repo)
-      LEFT JOIN (SELECT lower(repo) AS repo, max(created_at_src) AS t FROM src_github.deployment WHERE workspace_id = $1 GROUP BY 1) d ON d.repo = lower(c.repo)
-      LEFT JOIN (SELECT lower(repo) AS repo, max(run_started_at) AS t FROM src_github.wf_run WHERE workspace_id = $1 GROUP BY 1) w ON w.repo = lower(c.repo)
+      LEFT JOIN (SELECT lower(repo) AS repo, max(greatest(created_at_src, published_at)) AS t FROM src_github.gh_release WHERE workspace_id = $1 GROUP BY 1) r ON r.repo = lower(c.repo)
+      LEFT JOIN (SELECT lower(repo) AS repo, max(greatest(created_at_src, state_at)) AS t FROM src_github.deployment WHERE workspace_id = $1 GROUP BY 1) d ON d.repo = lower(c.repo)
+      LEFT JOIN (SELECT lower(repo) AS repo, max(greatest(run_started_at, updated_at_src)) AS t FROM src_github.wf_run WHERE workspace_id = $1 GROUP BY 1) w ON w.repo = lower(c.repo)
       WHERE c.workspace_id = $1`,
     // The `emails` scope's next batch (emails.ts).
     no_email: `SELECT user_id, handle FROM src_github.users WHERE workspace_id = $1 AND email IS NULL AND NOT coalesce(is_bot, false) AND handle IS NOT NULL AND user_id ~ '^[0-9]+$' AND user_id::bigint > $2::bigint ORDER BY user_id::bigint LIMIT ${EMAILS_BATCH}`,
