@@ -1,4 +1,5 @@
-// An export nothing else in the repo mentions is dead: drop the `export` keyword when its file uses the name, delete the symbol
+// An export nothing else in the repo mentions is dead (a module entry's export is judged by files outside the module that import it,
+// not by core/test: tests use the public surface, they don't define it; a `// test seam: <why>` marker on the entry's export keeps one): drop the `export` keyword when its file uses the name, delete the symbol
 // when not. The SDK (core/sdk/src) is the public surface third-party modules import, so an unused SDK export only warns.
 // A mention is the name as a whole word in another tracked code or manifest file (tests and bin/ scripts count) that does not
 // declare it itself, so the byte-identical shared copies (scripts/sync-shared.ts) never vouch for each other.
@@ -19,7 +20,9 @@ const KIND = "(?:declare\\s+)?(?:async\\s+)?(?:function\\*?|class|abstract class
 const DECL = new RegExp(`^export\\s+${KIND}\\s+([A-Za-z_$][\\w$]*)([^\\n]*)`, "gm");
 const LIST = /^export\s+(?:type\s+)?\{([^}]*)\}(?!\s*from)/gm;
 // What a module's entry (core/src/<mod>/index.ts) re-exports is its public surface: judged too, so a re-export nothing imports goes.
-const RELIST = /^export\s+(?:type\s+)?\{([^}]*)\}\s*from/gm;
+// A re-export statement that ends in `// test seam: <why>` declares its names a seam only tests reach (a real-Docker e2e that needs a
+// custom compose project, a clock production does not inject): they stay on the entry, the reason beside the code.
+const RELIST = /^export\s+(?:type\s+)?\{([^}]*)\}\s*from\s*["'][^"']+["'];?[ \t]*(\/\/ test seam: \S[^\n]*)?/gm;
 const ENTRY = /^core\/src\/[^/]+\/index\.ts$/;
 const word = (name: string) => new RegExp(`(?<![\\w$])${name.replace(/\$/g, "\\$")}(?![\\w$])`, "g");
 
@@ -53,7 +56,7 @@ const entryOf = (f: string, spec: string) => {
 };
 const noComments = (src: string) => src.replace(/\/\*[\s\S]*?\*\/|(?<![:"'`])\/\/[^\n]*/g, "");
 for (const [f, raw] of text) {
-  if (!CODE.test(f)) continue;
+  if (!CODE.test(f) || /^core\/test\//.test(f)) continue; // a test importing an entry's name keeps nothing public alive: tests use the public surface, they don't define it
   const src = noComments(raw);
   for (const m of src.matchAll(DYNAMIC)) { const e = entryOf(f, m[1]!); if (e) importsOf.set(e, "all"); }
   for (const m of src.matchAll(IMPORT)) {
@@ -89,7 +92,7 @@ for (const [file, src] of text) {
     for (const m of src.matchAll(RELIST)) {
       for (const part of m[1]!.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, "").split(",")) {
         const n = part.trim().split(/\s+as\s+/).pop()!.replace(/^type\s+/, "");
-        if (/^[A-Za-z_$][\w$]*$/.test(n)) { names.set(n, []); reexported.add(n); }
+        if (/^[A-Za-z_$][\w$]*$/.test(n) && !m[2]) { names.set(n, []); reexported.add(n); }
       }
     }
   }

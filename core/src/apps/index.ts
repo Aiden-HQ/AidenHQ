@@ -13,8 +13,9 @@ import { mountAppRequests } from "./app-requests.ts";
 import { bindAppDataHostFns, gateDoor, type AppDoor, type ExportAuthority, type WorkspaceFiles } from "./apps-data.ts";
 import { bindAppHostFns, retireApps, type AppsHost } from "./apps.ts";
 
-export { runOf, type AppImages } from "./apps.ts";
-export { appImages, BuildFailed, joinedPulls, launcherBuilds, type Pulls, type AppImage, type AppSource } from "./app-images.ts";
+export { type AppImages } from "./apps.ts";
+export { runOf } from "./apps.ts"; // test seam: the Linux-only Docker app-build e2e and the compose tests start the real image source and read a run directly
+export { appImages, BuildFailed, joinedPulls, launcherBuilds, type Pulls, type AppImage, type AppSource } from "./app-images.ts"; // test seam: only startCore builds the real image source; the Docker e2e build, compose-YAML, pull-dedupe and never-build tests construct it directly
 
 export { identityProbes, judgeIdentity } from "./app-identity.ts";
 

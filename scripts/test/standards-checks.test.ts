@@ -127,6 +127,14 @@ test("a module entry's re-export that nothing outside the module imports is dead
   put("core/src/m/index.ts", "export { used } from \"./a.ts\";\n");
   git("add", "-A");
   assert.doesNotMatch(dead().out, /core\/src\/m\/index\.ts: used/);
+  // A test importing an entry's name keeps nothing public alive; a `// test seam: <why>` marker on the export keeps one.
+  put("core/test/m.test.ts", "import { unused } from \"../src/m/index.ts\";\nexport const t = unused;\n");
+  put("core/src/m/index.ts", "export { used, unused } from \"./a.ts\";\n");
+  git("add", "-A");
+  fails(dead(), /core\/src\/m\/index\.ts: unused \(remove it from the entry's export list\)/);
+  put("core/src/m/index.ts", "export { used } from \"./a.ts\";\nexport { unused } from \"./a.ts\"; // test seam: the real thing needs Docker\n");
+  git("add", "-A");
+  assert.doesNotMatch(dead().out, /core\/src\/m\/index\.ts: unused/);
   reset();
 });
 

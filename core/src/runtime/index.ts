@@ -40,7 +40,8 @@ import { bindDeployBranches, bindReviewGate, registerCodeOps } from "./code-ops.
 import { linkedStateFrom, registerLinkedOps } from "./linked-state.ts";
 
 export type { FleetHost } from "./fleet-ops.ts";
-export { hostSources, workerSourceCalls } from "./sources.ts";
+export { hostSources } from "./sources.ts";
+export { workerSourceCalls } from "./sources.ts"; // test seam: the source-ops wire-contract test needs the host's calls without a connected module account
 export { catalogsLoaded, configuredModels, mountBusy, mountDrain, openCanaryTargets, settleCanary, startCanary } from "./canary.ts";
 export { proofResults, providerConnected, proveRelease, startBoxProof } from "./box-proof.ts";
 
