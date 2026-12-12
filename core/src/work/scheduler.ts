@@ -75,13 +75,24 @@ async function fileRun(w: W, s: { id: string; agent_id: AgentId; task_template: 
 }
 
 // A routine's run (from any of its schedule lines: `<module>.<routine>` and `#2`, `#3`...) is active while its task is open and its agent holds a live attempt or has input it has not yet answered
-// (a failed revision is answered). A task waiting on the owner still counts while its attempt is parked.
+// (a failed revision is answered). Its event subscription's standing task (`schedule_id` null, linked by `core.subscriptions`) counts too. A task waiting on the owner still counts while its attempt is parked.
 async function active(w: W, schedule: string): Promise<boolean> {
   const { rowCount } = await w.tx.query(
-    `select 1 from core.schedules s join core.schedules me on me.workspace_id = s.workspace_id and me.module = s.module and split_part(me.key, '#', 1) = split_part(s.key, '#', 1)
-       join core.tasks t on t.workspace_id = s.workspace_id and t.schedule_id = s.id join core.pending p on p.workspace_id = t.workspace_id and p.task_id = t.id
-     where me.workspace_id = $1 and me.id = $2 and ${OPEN_TASK("t")}
-       and ${ARMED("p")} limit 1`,
+    `select 1 from core.schedules me
+     where me.workspace_id = $1 and me.id = $2
+       and (
+         exists (select 1 from core.schedules s
+                   join core.tasks t on t.workspace_id = s.workspace_id and t.schedule_id = s.id
+                   join core.pending p on p.workspace_id = t.workspace_id and p.task_id = t.id
+                 where s.workspace_id = me.workspace_id and s.module = me.module and split_part(s.key, '#', 1) = split_part(me.key, '#', 1)
+                   and ${OPEN_TASK("t")} and ${ARMED("p")})
+         or exists (select 1 from core.subscriptions sb
+                      join core.tasks t on t.workspace_id = sb.workspace_id and t.id = sb.task_id
+                      join core.pending p on p.workspace_id = t.workspace_id and p.task_id = t.id
+                    where sb.workspace_id = me.workspace_id and sb.agent_id = me.agent_id and sb.routine = split_part(me.key, '#', 1)
+                      and t.schedule_id is null and t.assignee_agent_id = me.agent_id and p.agent_id = me.agent_id
+                      and ${OPEN_TASK("t")} and ${ARMED("p")}))
+     limit 1`,
     [w.ws, schedule],
   );
   return (rowCount ?? 0) > 0;
