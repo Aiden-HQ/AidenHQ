@@ -11,7 +11,9 @@ import type { SettingsView } from "../settings/index.ts";
 import type { Store } from "../store/index.ts";
 
 export const BOARD_HEALTH = "board.health";
-export const BoardHealthBody = z.strictObject({ hour: z.iso.datetime(), actions: z.array(BoardActionCounts).max(BOARD_ACTIONS.length), live: BoardLive });
+// `from`: when the earliest of these counts began, in the browser that took it; the exporter drops an entry that began before the
+// last consent boundary, so counts taken while telemetry was off never go out after it is on again.
+export const BoardHealthBody = z.strictObject({ hour: z.iso.datetime(), from: z.iso.datetime(), actions: z.array(BoardActionCounts).max(BOARD_ACTIONS.length), live: BoardLive });
 
 const HOUR_MS = 3_600_000;
 const TICK_MS = 60_000;
@@ -21,6 +23,8 @@ const MOST_SECONDS_PER_POST = 3_600;
 
 /** One post as the browser sends it (board/contract.ts `BoardHealthInput`): names are only strings until checked here. */
 export type BoardHealthPost = {
+  /** Seconds since this tab began these counts (its last post, or its load). */
+  age_s: number;
   actions: { action: string; outcomes: Record<string, number>; ms: number[] }[];
   live: { visible_s: number; polling_s: number; resets: number; drops: number };
 };
@@ -35,8 +39,10 @@ export function startBoardHealth(d: { store: Store; ws: WorkspaceId; view: Pick<
   let hour = hourOf(now());
   let actions = new Map<Action, Counts>();
   let live = { visible_s: 0, polling_s: 0, resets: 0, drops: 0 };
+  let from: number | null = null;
   const empty = () => actions.size === 0 && Object.values(live).every((v) => v === 0);
   const clear = () => {
+    from = null;
     actions = new Map();
     live = { visible_s: 0, polling_s: 0, resets: 0, drops: 0 };
   };
@@ -44,7 +50,7 @@ export function startBoardHealth(d: { store: Store; ws: WorkspaceId; view: Pick<
   /** What was counted for the hour, taken (synchronously, so a post landing meanwhile starts the next count). */
   function take(): z.infer<typeof BoardHealthBody> | null {
     if (empty()) return null;
-    const body = BoardHealthBody.parse({ hour: new Date(hour).toISOString(), actions: [...actions].map(([action, c]) => ({ action, outcomes: c.outcomes, ms: c.ms })), live });
+    const body = BoardHealthBody.parse({ hour: new Date(hour).toISOString(), from: new Date(from ?? now()).toISOString(), actions: [...actions].map(([action, c]) => ({ action, outcomes: c.outcomes, ms: c.ms })), live });
     clear();
     return body;
   }
@@ -75,6 +81,8 @@ export function startBoardHealth(d: { store: Store; ws: WorkspaceId; view: Pick<
     async add(p: BoardHealthPost): Promise<void> {
       if (!on()) return;
       await rolling();
+      const began = now() - int(p.age_s, MOST_SECONDS_PER_POST) * 1000;
+      from = from === null ? began : Math.min(from, began);
       for (const a of p.actions) {
         const parsed = BoardAction.safeParse(a.action);
         const name = parsed.success ? parsed.data : "other";

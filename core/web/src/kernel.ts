@@ -67,6 +67,12 @@ export const reconnecting = {
 const GATEWAY = new Set([502, 503, 504]);
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 const UNCONFIRMED = "Couldn't confirm. Check before sending again.";
+/** A write whose outcome is unknown; `status` is the gateway's answer when one came (product telemetry counts it as failed). */
+class Unconfirmed extends Error {
+  constructor(readonly status: number | null) {
+    super(UNCONFIRMED);
+  }
+}
 
 // When each path's outage began (its first read that failed like a restart). Reads of one path share that window, so a page polling it
 // cannot extend it, and once it is spent a later poll fails at once; a read of the path that lands ends it. Another path's reads do not touch it.
@@ -123,7 +129,7 @@ async function once<T>(method: string, path: string, body?: unknown, timeoutMs?:
     const err = e instanceof Error ? e : new Error(String(e));
     // The connection dropped: a write may or may not have committed, so it is never sent again for the person.
     if (method === "GET") throw new Restarting(err);
-    throw new Error(UNCONFIRMED);
+    throw new Unconfirmed(null);
   }
   let data: unknown;
   try {
@@ -145,7 +151,7 @@ async function once<T>(method: string, path: string, body?: unknown, timeoutMs?:
   if (updating && method === "GET") throw new Restarting(new HttpStatusError(res.status, refusal ?? { code: "http_error", why: `the board answered ${res.status}` }));
   // The held kernel refused before running anything, so unlike a dropped answer this write can simply be sent again.
   if (refusal?.code === "updating") throw new HttpStatusError(res.status, { code: "updating", why: "AidenHQ is updating. Nothing was sent; try again in a moment." });
-  if (updating) throw new Error(UNCONFIRMED);
+  if (updating) throw new Unconfirmed(res.status);
   if (!res.ok) throw new HttpStatusError(res.status, isBody(data) ? data : { code: "http_error", why: `the board answered ${res.status}` });
   return data as T; // as: the caller names the answer type; the routes' contract schemas are the source of it
 }
@@ -191,7 +197,7 @@ async function timed<T>(action: NonNullable<ReturnType<typeof actionOf>>, p: Pro
     recordAction(action, "ok", performance.now() - start);
     return out;
   } catch (e) {
-    const outcome = e instanceof HttpStatusError ? (e.status < 500 ? "refused" : "failed") : e instanceof SignInRequired ? "refused" : e instanceof SyntaxError ? "failed" : "no_answer";
+    const outcome = e instanceof HttpStatusError ? (e.status < 500 ? "refused" : "failed") : e instanceof SignInRequired ? "refused" : e instanceof SyntaxError || (e instanceof Unconfirmed && e.status !== null) ? "failed" : "no_answer";
     recordAction(action, outcome, performance.now() - start);
     throw e;
   }

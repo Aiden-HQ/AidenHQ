@@ -261,7 +261,8 @@ export function startTelemetry(d: Deps) {
       } else if (e.kind === BOARD_HEALTH) {
         // Already counted from the catalogue when logged (telemetry-board.ts); its hour is the event's time.
         const b = BoardHealthBody.safeParse(e.body);
-        if (!b.success) continue;
+        // Counts begun before the last consent boundary (taken while telemetry was off) are never sent.
+        if (!b.success || (cut && Date.parse(b.data.from) < cut.getTime())) continue;
         out.push({ ...base, ...release, at: b.data.hour, kind: "board.health", actions: b.data.actions, live: b.data.live });
       } else if (e.kind === "upgrade.problem") {
         const b = ProblemBody.safeParse(e.body);

@@ -13,6 +13,8 @@ import { officialNames } from "./telemetry.ts";
 /** A prepared report is held this long for its Send. */
 const HOLD_MS = 15 * 60_000;
 const HELD_MOST = 20;
+const MAX_CONNECTIONS = 200;
+const REVERT = new Set(["rollback", "restored", "reverting"]);
 const MAX_SECONDS = 86_400 * 366;
 const Exposure = z.enum(["public", "tailscale", "local", "gateway"]);
 const Updater = z.object({ running: z.string().nullable(), phase: z.string(), failed: z.string().nullable(), last_run: z.object({ phases: z.record(z.string(), z.number()) }) });
@@ -46,19 +48,25 @@ export function reportProblems(d: Deps) {
     const why = new Map(
       (
         await db.query(
-          `select distinct on (body->>'connection') body->>'connection' as name, body->>'reason' as reason from events.log
-           where workspace_id = $1 and kind = 'connection.status' and source = 'connections' and body ? 'from' order by body->>'connection', position desc`,
+          `select distinct on (body->>'connection') body->>'connection' as name, body->>'status' as status, body->>'reason' as reason from events.log
+           where workspace_id = $1 and kind = 'connection.status' and source = 'connections' and body ? 'from' and body->>'from' <> body->>'status'
+             and coalesce(body->>'scope', 'connection') = 'connection'
+           order by body->>'connection', position desc`,
           [d.ws],
         )
-      ).rows.map((r) => [String(r.name), r.reason]),
+      ).rows.map((r) => [String(r.name), { status: r.status, reason: r.reason }]),
     );
-    return rows.flatMap((r) => {
+    const all = rows.flatMap((r) => {
       const status = Status.safeParse(r.status);
       if (!status.success) return [];
-      const reason = Reason.safeParse(why.get(String(r.name)));
-      const known = status.data !== "connected" && reason.success ? reason.data : null;
+      // The reason of the transition into the state it is in now (a later details-only write is not a transition).
+      const last = why.get(String(r.name));
+      const reason = Reason.safeParse(last?.reason);
+      const known = status.data !== "connected" && last?.status === status.data && reason.success ? reason.data : null;
       return [{ connection: n.connection(String(r.module), String(r.name)), module: n.module(String(r.module)), status: status.data, reason: known }];
     });
+    // Within the contract's bound, the ones not connected first.
+    return [...all.filter((c) => c.status !== "connected"), ...all.filter((c) => c.status === "connected")].slice(0, MAX_CONNECTIONS);
   }
 
   async function update(): Promise<Report["update"]> {
@@ -68,9 +76,11 @@ export function reportProblems(d: Deps) {
     if (!s.success) return { running: null, phase: null, failed_step: null, failed_release: null, auto_update };
     const phase = Phase.safeParse(s.data.phase);
     const failed = phase.success && phase.data.startsWith("failed");
-    // The last in-flight phase the failed run reached: the order the updater recorded them in.
+    // The step whose failure ended the run, in the order the updater recorded them: a run that reverted records the revert
+    // last, so the step before the revert (as the updater's own `failed_step` reads it).
     const reached = Object.keys(s.data.last_run.phases).filter((k) => InFlightPhase.safeParse(k).success);
-    const step = failed ? InFlightPhase.safeParse(reached.at(-1)) : null;
+    const back = reached.findIndex((p) => REVERT.has(p));
+    const step = failed ? InFlightPhase.safeParse(back > 0 ? reached[back - 1] : reached.at(-1)) : null;
     return { running: wireRelease(s.data.running), phase: phase.success ? phase.data : null, failed_step: step?.success ? step.data : null, failed_release: wireRelease(s.data.failed), auto_update };
   }
 

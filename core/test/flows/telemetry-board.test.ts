@@ -32,13 +32,15 @@ function parts(w: World, o: { settings?: Record<string, unknown>; host?: "none" 
     const events = (JSON.parse(body) as { events?: unknown[] }).events;
     return Response.json(events ? { accepted: events.length, rejected: 0 } : { ok: true });
   }) as typeof globalThis.fetch;
-  const host = async () => (o.host === "none" ? null : { install_id: INSTALL, off: o.host === "off", off_reason: o.host === "off" ? ("env" as const) : null, since: null, env: ENV });
+  const boundary = { since: null as string | null };
+  const host = async () => (o.host === "none" ? null : { install_id: INSTALL, off: o.host === "off", off_reason: o.host === "off" ? ("env" as const) : null, since: boundary.since, env: ENV });
   const exporter = startTelemetry({ store: w.core.store, ws: w.ws, view, host, release: RELEASE, fetch, now: () => clock.at, random: () => 0 });
   const board = startBoardHealth({ store: w.core.store, ws: w.ws, view, now: () => clock.at });
   const reports = reportProblems({ store: w.core.store, ws: w.ws, view, host, updater: async () => o.updater ?? null, release: RELEASE, fetch, now: () => clock.at, uptime: () => 42 });
   return {
     exporter,
     board,
+    boundary,
     reports,
     clock,
     bodies,
@@ -59,7 +61,7 @@ test("the Board's counts go out per hour under the catalogue's names only; any o
   const p = parts(w);
   await p.pass();
   const hour = new Date(Math.floor(p.clock.at / HOUR) * HOUR).toISOString();
-  await p.board.add({
+  await p.board.add({ age_s: 0,
     actions: [
       { action: "chat.send", outcomes: { ok: 2, refused: 1 }, ms: buckets(2) },
       { action: "task: Fire Bob <bob@acme.com>", outcomes: { ok: 1, "secret-token-123": 5 }, ms: buckets(7) },
@@ -68,10 +70,10 @@ test("the Board's counts go out per hour under the catalogue's names only; any o
     ],
     live: { visible_s: 60, polling_s: 20, resets: 1, drops: 2 },
   });
-  await p.board.add({ actions: [{ action: "chat.send", outcomes: { failed: 1 }, ms: buckets(2) }], live: { visible_s: 60, polling_s: 0, resets: 0, drops: 0 } });
+  await p.board.add({ age_s: 0, actions: [{ action: "chat.send", outcomes: { failed: 1 }, ms: buckets(2) }], live: { visible_s: 60, polling_s: 0, resets: 0, drops: 0 } });
   // The hour closes: the next post (or the minute tick) logs it.
   p.clock.at += HOUR;
-  await p.board.add({ actions: [], live: { visible_s: 10, polling_s: 0, resets: 0, drops: 0 } });
+  await p.board.add({ age_s: 0, actions: [], live: { visible_s: 10, polling_s: 0, resets: 0, drops: 0 } });
   const sent = healths(await p.pass());
   expect(sent).toHaveLength(1);
   const h = sent[0]!;
@@ -92,11 +94,27 @@ test("nothing is counted while telemetry is off, and turning it off drops what w
   const w = await fresh();
   const p = parts(w);
   await p.pass();
-  await p.board.add({ actions: [{ action: "search", outcomes: { ok: 1 }, ms: buckets(0) }], live: { visible_s: 10, polling_s: 0, resets: 0, drops: 0 } });
+  await p.board.add({ age_s: 0, actions: [{ action: "search", outcomes: { ok: 1 }, ms: buckets(0) }], live: { visible_s: 10, polling_s: 0, resets: 0, drops: 0 } });
   p.set("telemetry", "off");
-  await p.board.add({ actions: [{ action: "search", outcomes: { ok: 1 }, ms: buckets(0) }], live: { visible_s: 10, polling_s: 0, resets: 0, drops: 0 } });
+  await p.board.add({ age_s: 0, actions: [{ action: "search", outcomes: { ok: 1 }, ms: buckets(0) }], live: { visible_s: 10, polling_s: 0, resets: 0, drops: 0 } });
   await p.board.flush();
   expect(await w.q("select 1 from events.log where kind = 'board.health'")).toHaveLength(0);
+  await p.board.stop();
+  p.exporter.stop();
+});
+
+test("counts begun before a consent boundary (telemetry off on the server meanwhile) are never sent", async () => {
+  const w = await fresh();
+  const p = parts(w);
+  await p.pass();
+  // Begun ten minutes ago; the server's opt-out came and went five minutes ago.
+  await p.board.add({ age_s: 600, actions: [{ action: "search", outcomes: { ok: 1 }, ms: buckets(0) }], live: { visible_s: 10, polling_s: 0, resets: 0, drops: 0 } });
+  await p.board.flush();
+  p.boundary.since = new Date(p.clock.at - 5 * 60_000).toISOString();
+  await p.board.add({ age_s: 60, actions: [{ action: "task.load", outcomes: { ok: 1 }, ms: buckets(1) }], live: { visible_s: 60, polling_s: 0, resets: 0, drops: 0 } });
+  await p.board.flush();
+  const sent = healths(await p.pass());
+  expect(sent.flatMap((e) => e.actions.map((a) => a.action))).toEqual(["task.load"]);
   await p.board.stop();
   p.exporter.stop();
 });
@@ -106,7 +124,7 @@ test("a report is built from typed state only, held, and sent exactly as reviewe
   await w.q("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'slack', 'official', 'd', 'loaded'), ($1, 'crm-x', 'local', 'd', 'loaded') on conflict do nothing", [w.ws]);
   await w.q("insert into core.connections (workspace_id, name, module, transport, status) values ($1, 'slack_user', 'slack', '{}', 'connected'), ($1, 'acme_secret_crm', 'crm-x', '{}', 'connected')", [w.ws]);
   await w.core.store.tx((tx) => reportStatus(tx, w.ws, "slack_user", { status: "problem", problem: "the vendor said: secret-token-123 is bad", outage: true, at: new Date() }));
-  const updater = { running: RELEASE, phase: "failed", failed: "core-2026.12.14", why: "disk full at /home/alex", last_run: { phases: { verified: 3, pulled: 40, draining: 2 }, error: "disk full at /home/alex" } };
+  const updater = { running: RELEASE, phase: "failed", failed: "core-2026.12.14", why: "disk full at /home/alex", last_run: { phases: { verified: 3, pulled: 40, draining: 2, reopening: 5, rollback: 1, restored: 2 }, error: "disk full at /home/alex" } };
   // Off on the server (DO_NOT_TRACK): an owner's report still goes.
   const p = parts(w, { host: "off", settings: { owner_email: "Alex@Polygon.Technology" }, updater });
   const prepared = await p.reports.prepare("  Slack keeps showing Reconnect.  ");
@@ -117,10 +135,10 @@ test("a report is built from typed state only, held, and sent exactly as reviewe
   expect(r.note).toBe("Slack keeps showing Reconnect.");
   expect(r.contact_email).toBe("alex@polygon.technology");
   expect(r.connections).toEqual([
-    { connection: "custom", module: "custom", status: "connected", reason: null },
     { connection: "slack-user", module: "slack", status: "problem", reason: "unavailable" },
+    { connection: "custom", module: "custom", status: "connected", reason: null },
   ]);
-  expect(r.update).toEqual({ running: RELEASE, phase: "failed", failed_step: "draining", failed_release: "core-2026.12.14", auto_update: true });
+  expect(r.update).toEqual({ running: RELEASE, phase: "failed", failed_step: "reopening", failed_release: "core-2026.12.14", auto_update: true });
   expect(r.liveness.uptime_s).toBe(42);
   for (const s of PRIVATE) expect(JSON.stringify(r)).not.toContain(s);
   expect(p.bodies).toHaveLength(0);

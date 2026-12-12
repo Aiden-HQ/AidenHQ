@@ -856,6 +856,7 @@ export type BoardActionName = z.infer<typeof BoardAction>;
  * live stream's visible and fallback seconds. Names are plain strings here: the kernel maps one outside the catalogue to `other`.
  */
 const BoardHealthInput = z.strictObject({
+  age_s: z.number(),
   actions: z.array(z.strictObject({ action: z.string().max(40), outcomes: z.record(z.string().max(20), z.number()), ms: z.array(z.number()).max(20) })).max(40),
   live: z.strictObject({ visible_s: z.number(), polling_s: z.number(), resets: z.number(), drops: z.number() }),
 });

@@ -27,6 +27,8 @@ const FLUSH_MS = 60_000;
 const SAMPLE_MS = 10_000;
 let actions = new Map<BoardActionName, Counts>();
 let live = { visible_s: 0, polling_s: 0, resets: 0, drops: 0 };
+/** When these counts began: the kernel drops counts begun before telemetry was last turned on. */
+let began = performance.now();
 
 /** The catalogued action a route is, if it is one. */
 export const actionOf = (key: RouteKey): BoardActionName | undefined => ACTIONS[key];
@@ -54,7 +56,8 @@ export function recordStream(what: "reset" | "drop"): void {
 export function takeCounts() {
   const empty = actions.size === 0 && live.visible_s === 0 && live.resets === 0 && live.drops === 0;
   if (empty) return null;
-  const out = { actions: [...actions].map(([action, c]) => ({ action, outcomes: c.outcomes, ms: c.ms })), live };
+  const out = { age_s: Math.round((performance.now() - began) / 1000), actions: [...actions].map(([action, c]) => ({ action, outcomes: c.outcomes, ms: c.ms })), live };
+  began = performance.now();
   actions = new Map();
   live = { visible_s: 0, polling_s: 0, resets: 0, drops: 0 };
   return out;
@@ -87,6 +90,7 @@ export function watchBoardHealth(streaming: () => boolean): () => void {
 
 /** For tests: start over. */
 export function resetBoardHealthForTest(): void {
+  began = performance.now();
   actions = new Map();
   live = { visible_s: 0, polling_s: 0, resets: 0, drops: 0 };
 }
