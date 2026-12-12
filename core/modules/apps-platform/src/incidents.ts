@@ -57,7 +57,9 @@ export async function appIncident(input: unknown, ctx: HostApi): Promise<unknown
   }
   if (a.kind === "recovered") {
     const closed = await close(ctx, a.app, ["unhealthy", "exited", ...(a.healthy ? ["deploy_failed", "rollback_failed"] : [])], a.gen);
-    if (closed) await ctx.events.append({ kind: "app.recovered", sourceId: `recovered:${a.app}:${closed}`, body: { app: a.app, gen: a.gen } });
+    // `down_s`: how long the outage was open, for product telemetry's time to recovery.
+    const down = closed ? Number((await ctx.db.query("select round(extract(epoch from closed_at - opened_at)) as s from incidents where id = $1", [closed])).rows[0]?.s ?? -1) : -1;
+    if (closed) await ctx.events.append({ kind: "app.recovered", sourceId: `recovered:${a.app}:${closed}`, body: { app: a.app, gen: a.gen, ...(down >= 0 ? { down_s: down } : {}) } });
     return { closed: closed !== null };
   }
   // The generation the look saw is checked in the insert itself: stale, nothing opens (a row already waiting to be published still is).

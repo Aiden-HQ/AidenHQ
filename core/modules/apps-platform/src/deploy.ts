@@ -530,7 +530,9 @@ async function deployAsk(input: unknown, ctx: HostApi, o: { reviewed?: boolean }
     if (auto) await ctx.db.query("update deploys set auto = true, no_auto_rollback = $3 where app = $1 and gen = $2", [name, r.gen, isMap(opt) && opt.no_auto_rollback === true]);
     // A deploy that proves healthy is the fix an open incident waits for.
     await close(ctx, name);
-    await ctx.events.append({ kind: "app.deployed", sourceId: `deployed:${name}:${r.gen}`, body: { app: name, gen: r.gen, image, sha: commit } });
+    // `first`: the app's first generation ever to serve healthy (product telemetry's build funnel ends there).
+    const first = (await ctx.db.query("select not exists (select 1 from deploys where app = $1 and gen < $2 and state in ('healthy', 'rolled_back')) as first", [name, r.gen])).rows[0]?.first === true;
+    await ctx.events.append({ kind: "app.deployed", sourceId: `deployed:${name}:${r.gen}`, body: { app: name, gen: r.gen, image, sha: commit, ...(first ? { first } : {}) } });
     await advise(ctx, name, r.gen);
     return { ok: true, app: name, gen: r.gen, image };
   });

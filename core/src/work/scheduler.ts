@@ -2,6 +2,7 @@ import { OnlyIf } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import { append } from "../events/index.ts";
 import { AgentId, AttemptId, Authority, onceEvery, TaskId, WorkspaceId, type Actor, ARMED, ELIGIBLE_SQL, OPEN_TASK, SLOTS, log } from "../kinds/index.ts";
+import type { SkipCode } from "../kinds/telemetry.ts";
 import { lowest } from "../policy/index.ts";
 import { lockDeclarations, lockRoutine, type Store, type Tx } from "../store/index.ts";
 import { dayIn, lastSlot, nextSlot, zoneOr } from "../schedule/index.ts";
@@ -21,6 +22,8 @@ const DAY = 86_400_000;
 const STALE_DAYS = 14;
 /** How long a routine's pre-check may take before its slot runs without an answer. */
 const CHECK_MS = 60_000;
+/** A slot filed later than this after its time is late (the pass runs every minute). */
+const LATE_MS = 5 * 60_000;
 /** How long one scheduler pass step may take before it is abandoned and logged. */
 const STEP_MS = 60_000;
 /** Server-side bounds for a scheduler transaction, so a query behind a killed run's lock aborts instead of holding the lane. */
@@ -365,6 +368,7 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { ticks?: boolea
         const enabled = await w.tx.query("select 1 from core.agents where workspace_id = $1 and id = $2 and enabled", [w.ws, s.agent_id]);
         // Why its slots pass without a task, if they do.
         const held = s.paused ? "the routine is paused" : !enabled.rowCount ? "its agent is disabled" : unmet.rowCount ? `needs ${unmet.rows.map((r) => String(r.n)).join(", ")} connected` : undefined;
+        const heldCode: SkipCode = s.paused ? "paused" : !enabled.rowCount ? "agent_disabled" : "needs_connection";
         const files = held === undefined;
         let slot = s.last_slot ? nextSlot(s.cron, s.tz, s.last_slot) : s.next_at;
         let last = s.last_slot;
@@ -375,12 +379,15 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { ticks?: boolea
         let running = skipping && (await active(w, s.id));
         const dropped: Date[] = [];
         while (slot && slot <= now) {
-          if (running) await emit(w, "schedule.skipped", { body: { schedule: s.id, slot: slot.toISOString(), why: "an earlier run is still active" } });
+          if (running) await emit(w, "schedule.skipped", { body: { schedule: s.id, slot: slot.toISOString(), why: "an earlier run is still active", code: "still_active" satisfies SkipCode } });
           else if (!files) dropped.push(slot);
-          else if (s.task_template.only_if === "open_work" && !(await hasOpenWork(w, s.agent_id))) await emit(w, "schedule.skipped", { body: { schedule: s.id, slot: slot.toISOString(), why: "the agent has no open work" } });
-          else if (checked === false) await emit(w, "schedule.skipped", { body: { schedule: s.id, slot: slot.toISOString(), why: "its check found nothing to do" } });
+          else if (s.task_template.only_if === "open_work" && !(await hasOpenWork(w, s.agent_id))) await emit(w, "schedule.skipped", { body: { schedule: s.id, slot: slot.toISOString(), why: "the agent has no open work", code: "no_open_work" satisfies SkipCode } });
+          else if (checked === false) await emit(w, "schedule.skipped", { body: { schedule: s.id, slot: slot.toISOString(), why: "its check found nothing to do", code: "check_empty" satisfies SkipCode } });
           else {
             await fileRun(w, s, { key: `schedule:${s.id}:${slot.toISOString()}`, body: { kind: "schedule", slot: slot.toISOString() } });
+            // A slot filed well after its time (a kernel down or held across it) says how late, for product telemetry.
+            const late = now.getTime() - slot.getTime();
+            if (late > LATE_MS) await emit(w, "schedule.late", { body: { schedule: s.id, slot: slot.toISOString(), late_s: Math.round(late / 1000) } });
             if (skipping) running = true;
           }
           last = slot;
@@ -388,7 +395,7 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { ticks?: boolea
         }
         // Slots that pass without a task say so once per pass, so a routine that never runs is visible (fleet_status lists it too).
         const [first] = dropped;
-        if (first && held) await emit(w, "schedule.skipped", { body: { schedule: s.id, slot: first.toISOString(), slots: dropped.length, why: held } });
+        if (first && held) await emit(w, "schedule.skipped", { body: { schedule: s.id, slot: first.toISOString(), slots: dropped.length, why: held, code: heldCode } });
         await w.tx.query("update core.schedules set last_slot = $3, next_at = $4 where workspace_id = $1 and id = $2", [w.ws, s.id, last, slot]);
       });
     }

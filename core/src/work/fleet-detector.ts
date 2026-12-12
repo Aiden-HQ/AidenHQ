@@ -343,7 +343,7 @@ function pingPong(rows: z.infer<typeof Started>[]) {
 
 /** Tasks blocked on each other in a ring: each strongly connected group of 2 or more (Tarjan's algorithm, linear in the edges),
  * its tasks in order. */
-function blockedCycles(edges: { task: number; blocker: number }[]) {
+export function blockedCycles(edges: { task: number; blocker: number }[]) {
   const on = new Map<number, number[]>();
   for (const e of edges) on.set(e.task, [...(on.get(e.task) ?? []), e.blocker]);
   const index = new Map<number, number>();

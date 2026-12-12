@@ -1,0 +1,158 @@
+import { expect, test } from "bun:test";
+import { randomUUID } from "node:crypto";
+import { append } from "../../src/events/index.ts";
+import { type Actor, AttemptId, type TaskId } from "../../src/kinds/index.ts";
+import { Batch, type TelemetryEvent } from "../../src/kinds/telemetry.ts";
+import { startTelemetry } from "../../src/lifecycle/index.ts";
+import { waitOn } from "../../src/work/index.ts";
+import { world, type World } from "../fixture.ts";
+import { sharedWorld } from "../shared-world.ts";
+import { until } from "../until.ts";
+
+// Product telemetry's daily rollups of owner interactions, work quality and apps, through the exporter's entry: rows and log
+// entries as their writers record them, then one pass against a capturing receiver. Synthetic data, with private-looking values
+// in every free-text place, none of which may leave.
+
+const fresh = sharedWorld(() => world());
+const INSTALL = "5b0e8f7c-2d1a-4c3b-8e9f-0a1b2c3d4e5f";
+const ENV = { os: "ubuntu", os_major: 24, arch: "amd64", docker_major: 28, host_kind: "server", exposure: "public", install_age_days: 3, tz_offset_min: 240 } as const;
+const DAY = 86_400_000;
+const TODAY = new Date().toISOString().slice(0, 10);
+const T0 = Date.parse(`${TODAY}T06:00:00Z`);
+const YESTERDAY = new Date(T0 - DAY).toISOString().slice(0, 10);
+const at = (hhmm: string) => new Date(`${YESTERDAY}T${hhmm}:00Z`);
+const SECRETS = ["Acme merger", "123-45-6789", "payroll-hunter2", "db password hunter2", "U0PRIVATE", "acme-bot", "ceo@acme.example"];
+
+function exporter(w: World, recipe: (m: string) => boolean = () => false) {
+  const bodies: string[] = [];
+  const t = startTelemetry({
+    store: w.core.store,
+    ws: w.ws,
+    view: { get: () => undefined, onChange: () => () => undefined },
+    host: async () => ({ install_id: INSTALL, off: false, off_reason: null, since: null, env: ENV }),
+    release: "core-2026.12.13.1",
+    fetch: (async (_u: string | URL | Request, init?: RequestInit) => (bodies.push(String(init?.body)), new Response("{}", { status: 200 }))) as typeof fetch,
+    now: () => T0 + 2 * 3_600_000,
+    random: () => 0,
+    recipe,
+  });
+  return { run: () => t.run(), bodies, events: () => bodies.flatMap((b) => Batch.parse(JSON.parse(b)).events) };
+}
+
+const log = (w: World, e: { source?: string; kind: string; at: Date; actor?: Actor; task?: TaskId; body?: unknown; sourceId?: string }) =>
+  w.core.store.tx((tx) => append(tx, w.ws, { source: e.source ?? "core", sourceId: e.sourceId ?? `${e.kind}:${randomUUID()}`, kind: e.kind, actor: e.actor ?? { kind: "system" }, at: e.at, ...(e.task ? { taskId: e.task } : {}), body: e.body ?? {} }));
+const one = <K extends TelemetryEvent["kind"]>(es: TelemetryEvent[], kind: K) => es.find((e): e is Extract<TelemetryEvent, { kind: K }> => e.kind === kind && "day" in e && e.day === YESTERDAY);
+
+test("a closed day's owner asks, approvals, chat replies, work outcomes, routines and apps leave as codes and counts only", async () => {
+  const w = await fresh();
+  for (const [name, tier] of [["slack", "official"], ["apps-platform", "official"], ["acme-bot", "local"], ["standup-draft", "official"]] as const)
+    await w.q("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, $2, $3, 'd', 'loaded') on conflict do nothing", [w.ws, name, tier]);
+  await w.q("insert into core.connections (workspace_id, name, module, transport, status) values ($1, 'slack', 'slack', '{}', 'connected')", [w.ws]);
+  const slackOwner: Actor = { kind: "connector", connection: "slack", externalId: "U0PRIVATE", attestedOwner: true };
+  const agent = await w.agent("helper");
+  const task = await w.task(agent, { title: "Acme merger plan", body: "ceo@acme.example SSN 123-45-6789" });
+
+  // An ask answered on Slack after 20 minutes, a delivery wait (not an ask), and an ask still open.
+  await log(w, { kind: "task.waiting_owner", at: at("10:00"), task, body: { on: "reply" } });
+  await log(w, { kind: "task.replied", at: at("10:20"), task, actor: slackOwner });
+  await log(w, { kind: "task.waiting_owner", at: at("12:00"), task, body: { on: "delivery" } });
+  await log(w, { kind: "task.waiting_owner", at: at("13:00"), task, body: { on: "reply" } });
+
+  // A write the reviewer escalated and the owner approved on the Board after 5 minutes; another the reviewer refused.
+  const write = randomUUID();
+  const decision = randomUUID();
+  await w.q("insert into core.writes (workspace_id, id, connection, tool, args, digest, effect_key, authority, state, origin) values ($1, $2, 'slack', 'send', '{\"text\":\"db password hunter2\"}', 'd', $3, 'owner', 'delivered', '{\"kind\":\"system\"}')", [w.ws, write, `k:${write}`]);
+  await w.q("insert into core.decisions (workspace_id, id, task_id, write_id, origin_key, digest, state, via, reason, expires_at) values ($1, $2, $3, $4, 'o', 'd', 'approved', 'board', 'Acme merger', now() + interval '1 day')", [w.ws, decision, task, write]);
+  await log(w, { kind: "decision.opened", sourceId: `decision.opened:${decision}`, at: at("09:00"), task, body: { write, reason: "Acme merger", by: "reviewer" } });
+  await log(w, { kind: "decision.made", sourceId: `decision.made:${decision}`, at: at("09:05"), task, actor: w.owner, body: { decision: "approve", via: "board" } });
+  await log(w, { kind: "write.delivered", at: at("09:06"), task });
+  await log(w, { kind: "write.refused", at: at("09:30"), task, body: { by: "reviewer" } });
+  await log(w, { kind: "write.refused", at: at("09:31"), task });
+
+  // Reopened by the owner and by an agent.
+  await log(w, { kind: "task.reopened", at: at("14:00"), task, actor: w.owner });
+  await log(w, { kind: "task.reopened", at: at("14:10"), task, actor: { kind: "agent", agent, attempt: AttemptId.parse("a1") } });
+
+  // Routine slots: three passed while paused, one for a reason an older release wrote as text only, one filed 10 minutes late.
+  await log(w, { kind: "schedule.skipped", at: at("08:00"), body: { schedule: randomUUID(), slot: at("08:00").toISOString(), slots: 3, why: "needs acme-bot connected", code: "paused" } });
+  await log(w, { kind: "schedule.skipped", at: at("08:01"), body: { schedule: randomUUID(), slot: at("08:01").toISOString(), why: "the routine is paused" } });
+  await log(w, { kind: "schedule.late", at: at("08:10"), body: { schedule: randomUUID(), slot: at("08:00").toISOString(), late_s: 600 } });
+
+  // A chat on Slack: the owner writes twice, the agent replies 2 minutes after the first.
+  await w.q("update core.tasks set chat_agent = $3 where workspace_id = $1 and id = $2", [w.ws, task, agent]);
+  for (const [author, hhmm, body] of [[slackOwner, "11:00", "Acme merger?"], [slackOwner, "11:01", "123-45-6789"], [{ kind: "agent", agent }, "11:02", "on it"]] as const)
+    await w.q("insert into core.comments (workspace_id, task_id, author, authority, body, at) values ($1, $2, $3, 'owner', $4, $5)", [w.ws, task, JSON.stringify(author), body, at(hhmm)]);
+  await w.q("insert into core.notices (workspace_id, source, task_id, kind, text, dedupe_key, state, created_at) values ($1, 'core', $2, 'reply', 'on it, Acme merger', 'r1', 'delivered', $3)", [w.ws, task, at("11:02")]);
+
+  // The apps platform: an app failed its health and came back after 7 minutes; a new app served healthy for the first time.
+  await log(w, { source: "apps-platform", kind: "app.deploying", at: at("15:00"), body: { app: "payroll-hunter2" } });
+  await log(w, { source: "apps-platform", kind: "app.deployed", at: at("15:01"), body: { app: "payroll-hunter2", gen: 1, image: "x", first: true } });
+  await log(w, { source: "apps-platform", kind: "app.incident", at: at("16:00"), body: { app: "payroll-hunter2", kind: "unhealthy", detail: "db password hunter2" } });
+  await log(w, { source: "apps-platform", kind: "app.recovered", at: at("16:07"), body: { app: "payroll-hunter2", gen: 1, down_s: 420 } });
+
+  const x = exporter(w, (m) => m === "standup-draft");
+  await x.run();
+  const es = x.events();
+  const owner = one(es, "owner.daily");
+  const work = one(es, "work.daily");
+  const apps = one(es, "apps.daily");
+
+  expect(owner?.asks).toMatchObject({ opened: 2, answered: 1, unanswered_15m: 2, via: { slack: 1 } });
+  // 20 minutes: the 30-minute bucket.
+  expect(owner?.asks.wait_s).toEqual([0, 0, 0, 1, 0, 0, 0, 0, 0]);
+  expect(owner?.approvals).toMatchObject({ opened: 1, approved: 1, rejected: 0, unanswered_15m: 0, via: { board: 1 } });
+  expect(owner?.replies.slack).toMatchObject({ messages: 1, replied: 1, unanswered_15m: 0, delivered: 1, delivery_unknown: 0 });
+  expect(owner?.notices.reply).toEqual({ delivered: 1 });
+
+  expect(work?.reopened).toEqual({ owner: 1, agent: 1 });
+  expect(work?.writes).toEqual({ delivered: 1, refused: 2 });
+  expect(work?.review).toEqual({ blocked: 1, escalated: 1, overridden: 1, upheld: 0 });
+  expect(work?.held).toBe(1);
+  expect(work?.routines).toMatchObject({ late: 1, skipped: { paused: 3, other: 1 } });
+  // The newest day carries the snapshot.
+  expect(work?.stranded).toMatchObject({ cycles: 0 });
+  expect(work?.estimates).toMatchObject({ open: 0, zeroed_7d: 0 });
+
+  expect(apps).toMatchObject({ deploys: 1, healthy: 1, first_serves: 1, failures: { unhealthy: 1 }, outages: 1, recoveries: 1 });
+  expect(apps?.recovery_s[2]).toBe(1);
+
+  const text = x.bodies.join("\n");
+  for (const s of SECRETS) expect(text).not.toContain(s);
+  for (const id of [task, agent, write, decision]) expect(text).not.toContain(id);
+});
+
+test("a wait on the owner records which kind it is, so only asks count as asks", async () => {
+  const w = await fresh();
+  const agent = await w.agent("asker");
+  const task = await w.task(agent);
+  await w.tx((x) => waitOn(x, task, { kind: "reply", wait: "w1", requester: { kind: "owner" } }));
+  const [e] = await w.events("task.waiting_owner");
+  expect(e?.body).toEqual({ on: "reply" });
+});
+
+test("an install with no apps platform sends no apps rollup, and a day before consent is never counted", async () => {
+  const w = await fresh();
+  const agent = await w.agent("quiet");
+  const task = await w.task(agent);
+  await log(w, { kind: "task.reopened", at: at("10:00"), task, actor: w.owner });
+  // Consent began at noon yesterday: the reopen before it is not this install's to count.
+  await w.q("insert into core.telemetry (workspace_id, install_id, position, usage_through, cut_at) values ($1, $2, 0, $3::date - 1, $4)", [w.ws, INSTALL, YESTERDAY, at("12:00")]);
+  const x = exporter(w);
+  await x.run();
+  const es = x.events();
+  expect(es.some((e) => e.kind === "apps.daily")).toBe(false);
+  expect(one(es, "work.daily")?.reopened).toEqual({});
+});
+
+test("the scheduler says why a slot passed in a fixed code, and how late a slot it filed late was", async () => {
+  const w = await fresh();
+  const agent = await w.agent("routine-runner");
+  const add = (title: string, ago: string, paused: boolean) =>
+    w.q("insert into core.schedules (workspace_id, agent_id, task_template, cron, tz, next_at, paused) values ($1, $2, $3, '0 0 1 1 *', 'UTC', now() - $4::interval, $5)", [w.ws, agent, JSON.stringify({ title }), ago, paused]);
+  await add("paused sweep", "1 minute", true);
+  await add("late sweep", "10 minutes", false);
+  const skipped = await until("the paused slot", async () => (await w.events("schedule.skipped"))[0]);
+  expect(skipped.body).toMatchObject({ code: "paused", slots: 1 });
+  const late = await until("the late slot", async () => (await w.events("schedule.late"))[0]);
+  expect(late.body.late_s).toBeGreaterThanOrEqual(600);
+});

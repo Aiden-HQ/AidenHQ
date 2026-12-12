@@ -10,6 +10,7 @@ import { type Batch, type Reason, type TelemetryEvent, type TelemetryHost, Statu
 import { singleFlight } from "../proc/index.ts";
 import type { SettingsView } from "../settings/index.ts";
 import type { Store, Tx } from "../store/index.ts";
+import { dayRollups } from "./telemetry-work.ts";
 
 /** How many log rows one page reads, and how many pages one pass sends at most. */
 const PAGE = 500;
@@ -38,6 +39,8 @@ type Deps = {
   now?(): number;
   /** Where the first pass and the jitter fall (tests pass 0). */
   random?(): number;
+  /** Whether a loaded module is a recipe (its manifest declares `recipe:`), for activation counts. */
+  recipe?(module: string): boolean;
 };
 
 // `usage_through` is read as its calendar text: a SQL date decoded into a JS Date lands at local midnight and moves the day.
@@ -244,7 +247,7 @@ export function startTelemetry(d: Deps) {
   }
 
   /** One day of usage per closed UTC day after `through`, the last week at most. The inventory is read once, as it is now. */
-  async function usage(db: Db, installId: string, through: string, batchRelease: string | null): Promise<{ events: unknown[]; through: string }> {
+  async function usage(db: Db, installId: string, through: string, batchRelease: string | null, cut: Date | null): Promise<{ events: unknown[]; through: string }> {
     const yesterday = addDays(utcDay(now()), -1);
     const days: string[] = [];
     for (let day = addDays(through, 1); day <= yesterday; day = addDays(day, 1)) days.push(day);
@@ -282,6 +285,11 @@ export function startTelemetry(d: Deps) {
       );
       // The release that ran at the day's end, so a backlog sent after an update is not counted against the new one.
       const own = releaseAt(new Date(to.getTime() - 1));
+      const rel = own && own !== batchRelease ? { release: own } : {};
+      const roll = await dayRollups(db, { ws: d.ws, now: now(), cut, recipe: d.recipe ?? (() => false) }, day, day === sent.at(-1));
+      const head = (kind: string) => ({ id: eventId([kind, installId, day]), at: to.toISOString(), ...rel, kind, day });
+      events.push({ ...head("owner.daily"), ...roll.owner }, { ...head("work.daily"), ...roll.work });
+      if (roll.apps) events.push({ ...head("apps.daily"), ...roll.apps });
       events.push({
         id: eventId(["usage.daily", installId, day]),
         at: to.toISOString(),
@@ -295,6 +303,7 @@ export function startTelemetry(d: Deps) {
         tasks_by_owner: z.coerce.number().parse(tasks?.owner ?? 0),
         tasks_by_agent: z.coerce.number().parse(tasks?.agent ?? 0),
         spend_band: spendBand(usd),
+        modules_on: roll.modulesOn,
       });
     }
     return { events, through: yesterday };
@@ -309,7 +318,7 @@ export function startTelemetry(d: Deps) {
       const more = page.rows.length === PAGE;
       const through = more ? (page.rows.at(-1)?.position ?? top) : top;
       const projected = await project(tx, page.rows, batchRelease, row.cut_at);
-      const days = withUsage ? await usage(tx, host.install_id, row.usage_through, batchRelease) : { events: [], through: row.usage_through };
+      const days = withUsage ? await usage(tx, host.install_id, row.usage_through, batchRelease, row.cut_at) : { events: [], through: row.usage_through };
       // What is known lost (a rejected batch, an invalid projection) and a log pruned past the cursor: one gap event, whose id
       // holds while the cursor does, so a retried batch carries the same one.
       const gap = row.lost > 0 || page.gap ? [{ id: eventId(["gap", host.install_id, row.position.toString(), page.prunedThrough.toString()]), at: new Date(now()).toISOString(), kind: "telemetry.gap", lost: row.lost, pruned: page.gap }] : [];
