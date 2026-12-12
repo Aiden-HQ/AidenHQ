@@ -21,6 +21,7 @@ import { searchTasks } from "../search/index.ts";
 import { familyOf, providerLabel } from "./model-names.ts";
 import { on, rawRoute, type AnyRoute } from "./route.ts";
 import { settingsRoutes } from "./settings-routes.ts";
+import { isOwner } from "../identity/index.ts";
 
 const noOwner = refuse("not_owner", "sign in as the owner");
 // A session route's caller: the gate proved the user.
@@ -50,8 +51,7 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
 
   // Every mutation is the owner's: the session's user must be the workspace's enabled owner.
   async function ownerOf(tx: Tx, ctx: Owned): Promise<{ user: UserId; by: Actor } | Refusal> {
-    const { rows } = await tx.query("select 1 from core.users where workspace_id = $1 and id = $2 and role = 'owner' and disabled_at is null", [ctx.ws, ctx.user]);
-    return rows[0] ? { user: ctx.user, by: { kind: "user", user: ctx.user } } : noOwner;
+    return (await isOwner(tx, ctx.ws, ctx.user)) ? { user: ctx.user, by: { kind: "user", user: ctx.user } } : noOwner;
   }
   // The owner is checked in the same transaction as the change, which a returned refusal leaves unwritten.
   // A refusal found after a write throws through `Rollback`, so the change is not committed with it.

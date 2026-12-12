@@ -1,5 +1,6 @@
 import { AgentId, UserId, type WorkspaceId } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
+import { ownerId } from "../identity/index.ts";
 
 type Holder = { agent: AgentId } | { user: UserId };
 type Resolved<T> = { found: T } | { code: string; error: string };
@@ -49,6 +50,6 @@ export async function resolveHolder(store: Store, ws: WorkspaceId, ref: string |
 
 /** The install's owner, as the holder of a task for the owner's board. */
 export async function ownerHolder(store: Store, ws: WorkspaceId): Promise<Resolved<Holder>> {
-  const { rows } = await store.tx((tx) => tx.query("select id from core.users where workspace_id = $1 and role = 'owner' and disabled_at is null order by id limit 1", [ws]));
-  return rows[0] ? { found: { user: UserId.parse(rows[0].id) } } : { code: "no_owner", error: "this install has no owner to assign to" };
+  const owner = await store.tx((tx) => ownerId(tx, ws));
+  return owner ? { found: { user: owner } } : { code: "no_owner", error: "this install has no owner to assign to" };
 }

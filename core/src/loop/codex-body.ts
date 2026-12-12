@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { isEngineControl } from "../engine/index.ts";
 import { recordNotice } from "../events/index.ts";
-import { refuse, SandboxId, WriteId, CLOSED_TASK } from "../kinds/index.ts";
+import { refuse, SandboxId, WriteId, ownerSaid, CLOSED_TASK } from "../kinds/index.ts";
 import { AgentModels, PROVIDER_IDS, type ProviderId } from "../models/index.ts";
 import { PolicyRefused, scopeOf } from "../policy/index.ts";
 import { fromComputer, sandboxIdOf, suspends, thirdPartyAgent, type AgentRunAsk, type AgentRuns } from "../sandbox/index.ts";
@@ -167,7 +167,7 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
     // restarts in between. A run woken only by the fleet (a part's result, a reminder, an event) owes the owner nothing, so it
     // promises nothing, whatever authority the wake carries.
     let suspended = false;
-    const fromOwner = a.inputs.some((i) => i.authority === "owner" && OwnerComment.safeParse(i.body).success && (i.sender.kind === "user" || (i.sender.kind === "connector" && i.sender.attestedOwner)));
+    const fromOwner = a.inputs.some((i) => i.authority === "owner" && OwnerComment.safeParse(i.body).success && ownerSaid(i.sender));
     const ack = chat ? setTimeout(() => void ackIfOwed(a, fromOwner).catch((e: unknown) => d.log("codex: acknowledgement not posted", { error: String(e) })), d.ackAfterMs) : undefined;
     try {
       let turn = 1;

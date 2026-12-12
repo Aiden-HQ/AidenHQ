@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { readJson } from "../http/index.ts";
 import { recordUserAction } from "../events/index.ts";
-import { createOidc, type Identity, type OidcSettings } from "../identity/index.ts";
+import { createOidc, isOwner, type Identity, type OidcSettings } from "../identity/index.ts";
 import { refuse, UserId, type WorkspaceId } from "../kinds/index.ts";
 import { tapDecision } from "../notify/index.ts";
 import { catalogOf, phoneDecides, type Catalog, type LoginPolicy } from "../settings/index.ts";
@@ -156,7 +156,7 @@ export function authRoutes(d: AuthDeps): AnyRoute[] {
       if (!id.success) return refuse("not_found", "no such person");
       return d.store.tx(async (tx) => {
         // The gate checked the caller before this transaction: lock and check again.
-        if (!(await tx.query("select 1 from core.users where workspace_id = $1 and id = $2 and role = 'owner' and disabled_at is null for update", [ws, user])).rowCount) return refuse("not_owner", "sign in as the owner");
+        if (!(await isOwner(tx, ws, user, { lock: "update" }))) return refuse("not_owner", "sign in as the owner");
         const { rows } = await tx.query("select role, email from core.users where workspace_id = $1 and id = $2 for update", [ws, id.data]);
         if (!rows[0]) return refuse("not_found", "no such person");
         if (rows[0].role === "owner") return refuse("forbidden", "the owner can't be disabled");

@@ -1,11 +1,12 @@
 import { z } from "zod";
 import { CODE, CODING_TOOLS } from "../../sandbox/index.ts";
-import { AgentId, TaskId, Actor, UserId, type Authority, type Refusal, CLOSED_TASK, OPEN_TASK } from "../../kinds/index.ts";
+import { AgentId, TaskId, Actor, type Authority, type Refusal, ownerSaid, CLOSED_TASK, OPEN_TASK } from "../../kinds/index.ts";
 
 
 import { assign, comment, ownerGate, questionRoute, subjectOf, block, chatTask, claimOnce, createTask, claimEffect, edit, lockNumbering, merge, onePart, plan, recordEffect, recur, runNow, snooze, tellRequester, askNotice, waitOn, type AskRoute, type W, myChat, ownerWords } from "../../work/index.ts";
 import { cap } from "../fence.ts";
 import { error, formMarker, ok, infoByNumber, type Handlers, choicesText, infoById, type Info, task, answer, isRefusal, refused, LIST_MAX } from "../core-kit.ts";
+import { ownerId } from "../../identity/index.ts";
 
 // The task tools that act through the work module's own ops: editing and planning a task, blockers and hand-backs, joining
 // the owner's task, the cards filed on it, recurring work, merges and passing on the owner's own words. Each acts in one
@@ -114,14 +115,14 @@ export const TASK_OPS = {
           if (live.rowCount) return refused("already_waiting", `task #${t.number} already waits on an answer`);
         }
         const parent = t.parent_id ? await infoById(w.tx, ws, t.parent_id) : undefined;
-        const ownerFiled = t.created_by.kind === "user" || (t.created_by.kind === "connector" && t.created_by.attestedOwner);
+        const ownerFiled = ownerSaid(t.created_by);
         // The owner's own task goes back to them.
         if (ownerFiled && !parent?.owner_held && t.id === a.task) {
-          const owner = z.string().optional().parse((await w.tx.query("select id from core.users where workspace_id = $1 and role = 'owner' and disabled_at is null order by id limit 1", [ws])).rows[0]?.id);
+          const owner = await ownerId(w.tx, ws);
           if (!owner) return refused("no_owner", "this install has no owner to hand it to");
           // The task leaves the agent, so no answer form waits on it: the choices are written out where the owner reads.
           await comment(w, t.id, { body: `${raw.comment}${choicesText(raw.questions)}`, by: by.actor });
-          await assign(w, t.id, { to: { user: UserId.parse(owner) }, by: by.actor, authority: by.authority });
+          await assign(w, t.id, { to: { user: owner }, by: by.actor, authority: by.authority });
           return { text: `task #${t.number} is back with the owner` };
         }
         // Your part of the owner's task stays yours and waits for their reply.

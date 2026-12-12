@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { LoggedRow, type Logged } from "../events/index.ts";
-import { WorkspaceId, OPEN_TASK } from "../kinds/index.ts";
+import { WorkspaceId, OWNER_AUTHOR_SQL, OPEN_TASK } from "../kinds/index.ts";
 import { cut, LIMIT, type List, type Tx } from "../store/index.ts";
 import { Selector } from "./selector.ts";
 import { moduleOwnsEvent, moduleReadable, moduleSelects, routesOf, RELEASE, type ModuleGate } from "./subscribe/deliver.ts";
@@ -502,7 +502,7 @@ export async function detectorLists(tx: Tx, ws: string, now: Date, o: { gate?: M
     await tx.query(
       `select t.number as task, a.key as agent, o.at as since from core.tasks t join core.agents a on a.workspace_id = t.workspace_id and a.id = t.chat_agent
        join lateral (select c.at from core.comments c where c.workspace_id = t.workspace_id and c.task_id = t.id
-                       and (c.author->>'kind' = 'user' or (c.author->>'kind' = 'connector' and (c.author->>'attestedOwner')::boolean)) order by c.at desc limit 1) o on true
+                       and ${OWNER_AUTHOR_SQL("c.author")} order by c.at desc limit 1) o on true
        where t.workspace_id = $1 and t.chat_agent is not null and o.at < $2 and o.at > $3
          and not exists (select 1 from core.comments c where c.workspace_id = t.workspace_id and c.task_id = t.id and c.at > o.at and c.author->>'kind' = 'agent')
        order by o.at limit ${LIMIT + 1}`,

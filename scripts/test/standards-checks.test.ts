@@ -45,6 +45,17 @@ test("an added test line that sleeps or skips without a gate fails; a marked pau
   git("reset", "-q", "--hard", "HEAD~1");
 });
 
+test("a swallowed failure in core code needs its reason on record", () => {
+  const lint = () => run("node_modules/.bin/oxlint", ["--disable-nested-config", "-c", ".oxlintrc.json", "--deny-warnings", "core/src"]);
+  put("core/src/a/index.ts", "export const a = () => { try { return 1; } catch {} };\n");
+  fails(lint(), /ignore: <why>/);
+  put("core/src/a/index.ts", "export const a = () => { try { return 1; } catch { /* nothing */ } };\n");
+  fails(lint(), /ignore: <why>/);
+  put("core/src/a/index.ts", "export const a = () => { try { return 1; } catch {\n // ignore: the file may not exist yet\n } };\n");
+  assert.ok(lint().ok);
+  reset();
+});
+
 test("core code writes a task's open or closed status through kinds/sql.ts", () => {
   const lint = () => run("node_modules/.bin/oxlint", ["--disable-nested-config", "-c", ".oxlintrc.json", "core/src"]);
   // The planted lines are split so this file holds none itself.

@@ -10,6 +10,7 @@ import { claimEffect, recordEffect } from "../../engine/index.ts";
 import { unarmedSql } from "../unarmed-sql.ts";
 import { lowest } from "../../policy/index.ts";
 import { agentByKey, ROUTINE_COLS, RoutineRow, routineTask, subscriptionDisposition } from "./routines.ts";
+import { ownerId } from "../../identity/index.ts";
 
 // An event as a subscriber receives it: owner fields from a connection that does not attest are stripped, and a held or
 // pending event (a summoned conversation's) is flagged for module subscribers, which still see it.
@@ -273,7 +274,7 @@ async function applyEach(w: W, s: { id: string; module: string; handler: string 
           if (typeof r === "object") await refused(e, r.why);
           break;
         }
-        const owner = e.owner ? (await w.tx.query("select id from core.users where workspace_id = $1 and role = 'owner' and disabled_at is null order by id limit 1", [w.ws])).rows[0] : undefined;
+        const owner = e.owner ? await ownerId(w.tx, w.ws) : undefined;
         const settler = e.prefer === "fleet_ops" ? (await w.tx.query("select id from core.agents where workspace_id = $1 and settler and enabled", [w.ws])).rows[0] : undefined;
         const agent = e.owner ? undefined : settler ? AgentId.parse(settler.id) : await agentByKey(w, e.agent ?? "");
         if (e.owner ? !owner : !agent) {
@@ -284,7 +285,7 @@ async function applyEach(w: W, s: { id: string; module: string; handler: string 
           route: agent !== undefined,
           title: e.title,
           ...(e.body === undefined ? {} : { body: e.body }),
-          assignee: agent ? { agent } : { user: UserId.parse(owner?.id) },
+          assignee: agent ? { agent } : { user: UserId.parse(owner) },
           ...(e.markers ? { markers: e.markers } : {}),
           ...(file ? { file } : {}),
           filedBy: s.module,

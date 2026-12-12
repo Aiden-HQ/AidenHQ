@@ -11,6 +11,7 @@ import type { LauncherClient } from "./client.ts";
 import { repoParts, scopeRefusal, type CodeHost } from "./codehost.ts";
 import { CODE_STATUSES, codeStatus, type Completion, type Synthesized, whyText } from "./decide.ts";
 import { SHA, type GitCache } from "./git.ts";
+import { isOwner } from "../identity/index.ts";
 
 // The coding tool: one call, three journal steps. Launch authorizes, reserves the spend envelope and records the
 // launch intent in one transaction (the reconciler starts the box); the wait costs nothing while the box works and
@@ -302,7 +303,7 @@ export async function stopSandbox(tx: Tx, ws: WorkspaceId, id: SandboxId, by: Ac
   );
   const r = rows[0];
   if (!r) return refuse("not_found", "no such session");
-  const owner = by.kind === "user" && (await tx.query("select 1 from core.users where workspace_id = $1 and id = $2 and role = 'owner'", [ws, by.user])).rowCount === 1;
+  const owner = by.kind === "user" && (await isOwner(tx, ws, by.user));
   if (!owner && !(by.kind === "agent" && r.assignee_agent_id === by.agent)) return refuse("not_allowed", "only the owner or the agent that holds the task stops its session");
   if (r.state === "exited" || r.state === "collected") return;
   await tx.query("update core.sandboxes set stop_reason = coalesce(stop_reason, 'stopped'), updated_at = now() where workspace_id = $1 and id = $2", [ws, id]);
