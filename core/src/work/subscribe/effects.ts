@@ -9,7 +9,7 @@ import { applyPending, attachFiling, attachFilingToTask, attachOnce, authorityFo
 import { claimEffect, recordEffect } from "../../engine/index.ts";
 import { unarmedSql } from "../unarmed-sql.ts";
 import { lowest } from "../../policy/index.ts";
-import { agentByKey, ROUTINE_COLS, RoutineRow, routineTask, subscriptionDisposition } from "./routines.ts";
+import { agentByKey, ROUTINE_COLS, RoutineRow, routineInput, routineTask, subscriptionDisposition } from "./routines.ts";
 import { ownerId } from "../../identity/index.ts";
 
 // An event as a subscriber receives it: owner fields from a connection that does not attest are stripped, and a held or
@@ -252,7 +252,7 @@ async function applyEach(w: W, s: { id: string; module: string; handler: string 
           break;
         }
         targets.set(`${agent}:${target}`, { agent, task: target });
-        await enqueue(w, { agent, task: target, key: k, hold: true, merge: true, ...(sub?.due_at ? { due: sub.due_at } : {}), input: { sender: ev.actor, authority: await effectAuthority(w, s, ev, e.of, ctx), body: { kind: "subscriber", module: s.module, position: e.position, body: e.body } } });
+        await enqueue(w, { agent, task: target, key: k, hold: true, merge: true, ...(sub?.due_at ? { due: sub.due_at } : {}), input: { sender: ev.actor, authority: await effectAuthority(w, s, ev, e.of, ctx), body: routineInput(sub?.due_at ?? null, { kind: "subscriber", module: s.module, position: e.position, body: e.body }) } });
         break;
       }
       case "create_task": {
