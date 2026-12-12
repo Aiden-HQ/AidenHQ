@@ -113,6 +113,23 @@ const MAX_COMBOS = 4;
 /** The engine's old name, renamed `codex` (2026-12-12). A file we can't edit may still name it: it reads as `codex`, with a notice from readConfig. */
 const RENAMED_ENGINE = "codex-native";
 
+/** The setting with every reviewer combo's old engine name renamed (what a save writes); `renamed` says whether any was. Reads only the by_tier combos `entry` reads. */
+export function canonicalSetting(doc: unknown): { value: unknown; renamed: boolean } {
+  let renamed = false;
+  const fix = (v: unknown): unknown => {
+    if (!isMap(v) || v.engine !== RENAMED_ENGINE) return v;
+    renamed = true;
+    return { ...v, engine: "codex" };
+  };
+  if (!isMap(doc) || !Array.isArray(doc.repos)) return { value: doc, renamed };
+  const repos = doc.repos.map((r) => {
+    if (!isMap(r) || !isMap(r.by_tier)) return r;
+    const by = Object.fromEntries(Object.entries(r.by_tier).map(([t, v]) => [t, !isMap(v) ? v : Object.fromEntries(Object.entries(v).map(([k, c]) => [k, Array.isArray(c) ? c.map(fix) : c]))]));
+    return { ...r, by_tier: by };
+  });
+  return { value: { ...doc, repos }, renamed };
+}
+
 export function combo(given: unknown): Combo | { error: string } {
   if (!isMap(given)) return { error: "a combo is { engine, model, effort }" };
   const raw = given.engine === RENAMED_ENGINE ? { ...given, engine: "codex" } : given;
@@ -214,6 +231,6 @@ export function readConfig(raw: unknown, fleet = ""): Config {
     else if (twice.has(v.repo)) errors.push(`repos[${i}]: ${v.repo} is listed more than once`);
     else repos.push(v);
   }
-  const notices = JSON.stringify(doc).includes(`"engine":"${RENAMED_ENGINE}"`) ? [`The reviewer engine "${RENAMED_ENGINE}" is now called "codex"; the setting is read that way. Save the setting to use the new name.`] : [];
+  const notices = canonicalSetting(doc).renamed ? [`The reviewer engine "${RENAMED_ENGINE}" is now called "codex"; the setting is read that way. Save the setting to use the new name.`] : [];
   return { repos, errors, fleet: fleet.toLowerCase(), named: names.filter(Boolean), notices };
 }

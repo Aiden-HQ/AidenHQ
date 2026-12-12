@@ -1,6 +1,6 @@
 // What the board's page shows: each watched repo, and its open pull requests with the gate's verdict and the findings still open.
 import { isMap, type HostApi } from "@aidenhq/core-sdk";
-import { comboEfforts, DEFAULT_MODEL, PRESETS, entryOf, type Entry } from "./config.ts";
+import { canonicalSetting, comboEfforts, DEFAULT_MODEL, PRESETS, entryOf, type Entry } from "./config.ts";
 import { DEFAULT_RULES } from "../recipe/tiers.ts";
 import { verdict } from "./rubric.ts";
 import { loadConfig, readSetting } from "./settings.ts";
@@ -17,7 +17,7 @@ const MODELS = [...new Set([DEFAULT_MODEL, ...Object.values(PRESETS).flatMap((p)
 export async function overview(_input: unknown, ctx: HostApi) {
   const cfg = await loadConfig(ctx);
   // The setting as saved (a repo's own fields only): the sheet shows which fields differ from the defaults.
-  const saved = await readSetting(ctx, "code_review");
+  const saved = canonicalSetting(await readSetting(ctx, "code_review")).value;
   const own = (isMap(saved) && Array.isArray(saved.repos) ? saved.repos : []).filter(isMap);
   const out = await ctx.db.tx(async (tx) => {
     const repos = [];

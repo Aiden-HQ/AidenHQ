@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { readConfig, PRESETS, type Combo } from "../src/config.ts";
+import { canonicalSetting, readConfig, PRESETS, type Combo } from "../src/config.ts";
 import { need } from "../src/coverage.ts";
 import { answerOf, wordOf } from "../src/findings.ts";
 import { statusOf, verdict, type Facts, type Run } from "../src/rubric.ts";
@@ -211,4 +211,13 @@ test("a file naming the renamed engine codex-native reads as codex, with one not
   expect(c.repos[0]!.tiers.standard.on_push[0]!.engine).toBe("codex");
   expect(c.notices).toHaveLength(1);
   expect(readConfig({ repos: [{ repo: "acme/new" }] }).notices).toEqual([]);
+});
+
+test("canonicalSetting renames the old engine in by_tier combos only, so a save and the editor see codex", () => {
+  const old = { engine: "codex-native", model: "m/x", effort: "low" };
+  const doc = { repos: [{ repo: "acme/a", by_tier: { trivial: { on_open: [old] } } }], metadata: { engine: "codex-native" } };
+  const r = canonicalSetting(doc);
+  expect(r.renamed).toBe(true);
+  expect(r.value).toEqual({ ...doc, repos: [{ repo: "acme/a", by_tier: { trivial: { on_open: [{ ...old, engine: "codex" }] } } }] });
+  expect(readConfig({ repos: [{ repo: "acme/a" }], metadata: { engine: "codex-native" } }).notices).toEqual([]);
 });
