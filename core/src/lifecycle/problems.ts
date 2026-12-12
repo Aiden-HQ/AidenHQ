@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { append, pagedSince } from "../events/index.ts";
 import { onceEvery, type WorkspaceId, log } from "../kinds/index.ts";
+import { CAP_REFUSAL } from "../policy/index.ts";
 import { singleFlight } from "../proc/index.ts";
 import type { Store } from "../store/index.ts";
 import { needSubject, signinPageKey, signinSubjects } from "../work/index.ts";
@@ -131,8 +132,9 @@ async function failedRuns(q: Q, ws: WorkspaceId, opened: Date): Promise<Problem[
   const counts = new Map<string, { module: string; official: boolean; code: string; n: number }>();
   for (const r of rows) {
     const why = String(r.why ?? "");
-    // A refusal's why is the kernel's own code; a failure's text is not told, only that the harness or the run failed.
-    const code = r.state === "refused" ? (/^[a-z][a-z_]{2,40}$/.test(why) ? why : "refused") : /^harness_failed\b/.test(why) ? "harness_failed" : "failed";
+    // A refusal's why is the kernel's own code; a task-cap stop is the setting working, not a defect; the rest of a failure's
+    // text is not told, only that the harness or the run failed.
+    const code = r.state === "refused" ? (/^[a-z][a-z_]{2,40}$/.test(why) ? why : "refused") : why.startsWith(CAP_REFUSAL) ? "task_limit" : /^harness_failed\b/.test(why) ? "harness_failed" : "failed";
     if (NOT_A_DEFECT.has(code) || why === "stopped by the owner") continue;
     const official = r.tier === "official";
     // Counted per real module; a local or third-party one is named only by its tier once it passes the threshold.
