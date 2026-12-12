@@ -24,6 +24,7 @@ const MAX_SECONDS = 86_400 * 366;
 type Off = "env" | "setting" | "no_updater";
 export type PrivacyState = { on: boolean; off_reason: Off | null; last: { at: string; ok: boolean } | null; preview: Batch | null };
 type Host = z.infer<typeof TelemetryHost>;
+type Db = Pick<Tx, "query">;
 type Deps = {
   store: Store;
   ws: WorkspaceId;
@@ -39,16 +40,19 @@ type Deps = {
   random?(): number;
 };
 
+// `usage_through` is read as its calendar text: a SQL date decoded into a JS Date lands at local midnight and moves the day.
+const COLS = "install_id, position, usage_through::text as usage_through, lost, failures, gen, next_at, last_at, last_ok, host_since";
 const Row = z.object({
   install_id: z.string().nullable(),
   position: z.coerce.bigint(),
-  usage_through: z.date(),
+  usage_through: z.iso.date(),
   lost: z.number(),
   failures: z.number(),
   gen: z.number(),
   next_at: z.date().nullable(),
   last_at: z.date().nullable(),
   last_ok: z.boolean().nullable(),
+  host_since: z.date().nullable(),
 });
 type Row = z.infer<typeof Row>;
 
@@ -59,13 +63,17 @@ const ProblemBody = z.object({
 });
 const REASONS = new Set<string>(["unauthorized", "unavailable", "timeout", "http_5xx", "http_429", "refresh_refused", "no_refresh_token", "parse_error", "owner", "app_changed", "module_refused", "unknown"]);
 const isReason = (r: unknown): r is Reason => typeof r === "string" && REASONS.has(r);
+/** The writer each projected kind must come from: a module may append a declared kind of its own, never as these. */
+const WRITERS: Record<string, string> = { "connection.status": "connections", "upgrade.problem": "core" };
+const fromWriter = (e: Logged) => WRITERS[e.kind] === e.source && e.actor.kind === "system";
 
 const utcDay = (ms: number) => new Date(ms).toISOString().slice(0, 10);
-const dayOf = (d: Date) => d.toISOString().slice(0, 10);
 const addDays = (day: string, n: number) => utcDay(Date.parse(`${day}T00:00:00Z`) + n * DAY_MS);
+const laterDay = (a: string, b: string) => (a > b ? a : b);
 const seconds = (ms: number) => Math.min(MAX_SECONDS, Math.max(0, Math.round(ms / 1000)));
 const spendBand = (usd: number) => (usd <= 0 ? "0" : usd < 1 ? "lt1" : usd < 10 ? "1-10" : usd < 50 ? "10-50" : usd < 200 ? "50-200" : "gt200");
 const Exposure = z.enum(["public", "tailscale", "local", "gateway"]);
+const rowsOf = async (db: Db, sql: string, params: unknown[]) => (await db.query(sql, params)).rows;
 
 /** What a pass projects: the events, where the cursor goes once they are acknowledged, and what the pending gap reported. */
 type Next = { events: TelemetryEvent[]; through: bigint; usageThrough: string; gapLost: number; invalid: number; more: boolean };
@@ -73,12 +81,11 @@ type Next = { events: TelemetryEvent[]; through: bigint; usageThrough: string; g
 export function startTelemetry(d: Deps) {
   const now = d.now ?? Date.now;
   const random = d.random ?? Math.random;
-  const q = async (sql: string, params: unknown[]) => (await d.store.pool.query(sql, params)).rows;
-  const load = async (): Promise<Row | undefined> => {
-    const r = (await q("select install_id, position, usage_through, lost, failures, gen, next_at, last_at, last_ok from core.telemetry where workspace_id = $1", [d.ws]))[0];
+  const load = async (db: Db = d.store.pool): Promise<Row | undefined> => {
+    const r = (await rowsOf(db, `select ${COLS} from core.telemetry where workspace_id = $1`, [d.ws]))[0];
     return r ? Row.parse(r) : undefined;
   };
-  const head = async (db: Pick<Tx, "query">) => z.coerce.bigint().parse((await db.query("select position from events.heads where workspace_id = $1", [d.ws])).rows[0]?.position ?? 0);
+  const head = async (db: Db) => z.coerce.bigint().parse((await db.query("select position from events.heads where workspace_id = $1", [d.ws])).rows[0]?.position ?? 0);
 
   /** On, with the updater's host; or why not. An unreachable updater is no answer, never an opt-out. */
   async function gate(): Promise<{ host: Host } | { off: Off }> {
@@ -106,30 +113,50 @@ export function startTelemetry(d: Deps) {
   }
 
   /**
-   * The cursor for this install: made on the first pass at the first log row of the last day (an existing install sends the
-   * current release's day, never the 14 days the log keeps), with yesterday's usage next; started again at the head when the
-   * updater's id changed (a cloned host re-rolled it: nothing the original logged is this install's).
+   * A new install's cursor, read only (the preview uses it before the first pass writes it): at the first log row of the last
+   * day (an existing install sends the current release's day, never the 14 days the log keeps), with yesterday's usage next.
+   */
+  async function initial(db: Db, host: Host): Promise<Row> {
+    const first = (await rowsOf(db, "select min(position) - 1 as p from events.log where workspace_id = $1 and at >= $2", [d.ws, new Date(now() - DAY_MS)]))[0]?.p;
+    const position = first === null || first === undefined ? await head(db) : z.coerce.bigint().parse(first);
+    return { install_id: host.install_id, position, usage_through: addDays(utcDay(now()), -2), lost: 0, failures: 0, gen: 0, next_at: null, last_at: null, last_ok: null, host_since: null };
+  }
+
+  /**
+   * The cursor for this install, written: made on the first pass (`initial`); started again at the head when the updater's id
+   * changed (a cloned host re-rolled it: nothing the original logged, nor its day so far, is this install's); and moved past the
+   * updater's newest consent boundary (an opt-out on the server that came and went between two passes).
    */
   async function cursor(host: Host): Promise<Row> {
     const row = await load();
-    if (row?.install_id === host.install_id) return row;
+    const since = host.since ? new Date(host.since) : null;
+    const moved = since !== null && row?.host_since?.getTime() !== since.getTime();
+    if (row?.install_id === host.install_id && !moved) return row;
     await d.store.tx(async (tx) => {
       const at = await head(tx);
       if (!row) {
-        const first = (await tx.query("select min(position) - 1 as p from events.log where workspace_id = $1 and at >= $2", [d.ws, new Date(now() - DAY_MS)])).rows[0]?.p;
-        const start = first === null || first === undefined ? at : z.coerce.bigint().parse(first);
-        await tx.query("insert into core.telemetry (workspace_id, install_id, position, usage_through) values ($1, $2, $3, $4) on conflict (workspace_id) do nothing", [d.ws, host.install_id, start.toString(), addDays(utcDay(now()), -2)]);
+        const r = await initial(tx, host);
+        await tx.query("insert into core.telemetry (workspace_id, install_id, position, usage_through) values ($1, $2, $3, $4) on conflict (workspace_id) do nothing", [d.ws, host.install_id, r.position.toString(), r.usage_through]);
+      } else if (row.install_id !== null && row.install_id !== host.install_id) {
+        await tx.query("update core.telemetry set install_id = $2, position = $3, usage_through = $4, lost = 0, failures = 0, next_at = null, gen = gen + 1 where workspace_id = $1", [d.ws, host.install_id, at.toString(), utcDay(now())]);
       } else if (row.install_id === null) await tx.query("update core.telemetry set install_id = $2 where workspace_id = $1", [d.ws, host.install_id]);
-      else await tx.query("update core.telemetry set install_id = $2, position = $3, usage_through = $4, lost = 0, failures = 0, next_at = null, gen = gen + 1 where workspace_id = $1", [d.ws, host.install_id, at.toString(), addDays(utcDay(now()), -1)]);
+      if (since) {
+        // Never backwards: only what was logged before the boundary is skipped, with the day it fell in.
+        await tx.query(
+          `update core.telemetry set host_since = $2, usage_through = greatest(usage_through, $3::date),
+             position = greatest(position, coalesce((select max(position) from events.log where workspace_id = $1 and at < $2), position)) where workspace_id = $1`,
+          [d.ws, since, utcDay(since.getTime())],
+        );
+      }
     });
     const fresh = await load();
     if (!fresh) throw new Error("the telemetry cursor was not written");
     return fresh;
   }
 
-  /** The release each event happened under, from the reopen record (a backlog sent after an update keeps its own). */
-  async function releases(): Promise<(at: Date) => string | null> {
-    const rows = (await q("select release, at from core_meta.reopened order by at", [])).map((r) => ({ release: String(r.release), at: z.date().parse(r.at) }));
+  /** The release running at each instant, from the reopen record (a backlog sent after an update keeps its own). */
+  async function releases(db: Db): Promise<(at: Date) => string | null> {
+    const rows = (await rowsOf(db, "select release, at from core_meta.reopened order by at", [])).map((r) => ({ release: String(r.release), at: z.date().parse(r.at) }));
     return (at) => {
       let r: string | null = null;
       for (const x of rows) if (x.at <= at) r = x.release;
@@ -138,9 +165,9 @@ export function startTelemetry(d: Deps) {
   }
 
   /** Module tiers and the connections the owner added (their names are the owner's words, never sent). */
-  async function names() {
-    const tiers = new Map((await q("select name, tier from core.modules where workspace_id = $1", [d.ws])).map((r) => [String(r.name), String(r.tier)]));
-    const added = new Set((await q("select name from core.added_connections where workspace_id = $1", [d.ws])).map((r) => String(r.name)));
+  async function names(db: Db) {
+    const tiers = new Map((await rowsOf(db, "select name, tier from core.modules where workspace_id = $1", [d.ws])).map((r) => [String(r.name), String(r.tier)]));
+    const added = new Set((await rowsOf(db, "select name from core.added_connections where workspace_id = $1", [d.ws])).map((r) => String(r.name)));
     const official = (module: string) => tiers.get(module) === "official";
     return {
       module: (module: string) => (official(module) ? wireName(module) : "custom"),
@@ -149,44 +176,46 @@ export function startTelemetry(d: Deps) {
     };
   }
 
-  async function downSeconds(tx: Tx, e: Logged, connection: string): Promise<number | null> {
-    // Recovery is measured from the transition that took it down, not the last successful probe.
-    const { rows } = await tx.query(
-      "select at from events.log where workspace_id = $1 and kind = 'connection.status' and position < $2 and body->>'connection' = $3 and body->>'from' = 'connected' order by position desc limit 1",
+  /**
+   * Recovery is measured from the transition that took this outage down (the first move out of connected since the last
+   * recovery), never from the last successful probe; unknown when that transition is not in the log.
+   */
+  async function downSeconds(db: Db, e: Logged, connection: string): Promise<number | null> {
+    const rows = await rowsOf(
+      db,
+      `select at from events.log l where workspace_id = $1 and kind = 'connection.status' and source = 'connections' and position < $2 and body->>'connection' = $3
+         and body->>'from' = 'connected' and body->>'status' in ('problem', 'needs_connect')
+         and position > coalesce((select max(position) from events.log where workspace_id = $1 and kind = 'connection.status' and source = 'connections' and position < $2
+                                    and body->>'connection' = $3 and body ? 'from' and body->>'status' = 'connected'), 0)
+       order by position limit 1`,
       [d.ws, e.position.toString(), connection],
     );
     const at = rows[0]?.at;
     return at instanceof Date ? seconds(e.at.getTime() - at.getTime()) : null;
   }
 
-  async function project(tx: Tx, rows: Logged[], batchRelease: string | null): Promise<unknown[]> {
-    const n = await names();
-    const releaseAt = await releases();
+  async function project(db: Db, rows: Logged[], batchRelease: string | null): Promise<unknown[]> {
+    const n = await names(db);
+    const releaseAt = await releases(db);
     const out: unknown[] = [];
     for (const e of rows) {
+      if (!fromWriter(e)) continue;
       const base = { id: eventId(["log", e.source, e.sourceId]), at: e.at.toISOString() };
+      const own = releaseAt(e.at);
+      const release = own && own !== batchRelease ? { release: own } : {};
       if (e.kind === "connection.status") {
         const b = ConnBody.safeParse(e.body);
         // Only the status writer's own transitions (and an account's lapse): never the Board's ingest, dismiss or skip marks,
         // a lines-only write, or a row logged before transitions were recorded.
         if (!b.success) continue;
-        const account = b.data.scope === "account";
-        if (!account && (b.data.from === undefined || b.data.from === b.data.status)) continue;
-        const release = releaseAt(e.at);
-        const down = !account && b.data.status === "connected" && (b.data.from === "problem" || b.data.from === "needs_connect") ? await downSeconds(tx, e, b.data.connection) : null;
-        out.push({
-          ...base,
-          ...(release && release !== batchRelease ? { release } : {}),
-          kind: "connection.transition",
-          connection: n.connection(b.data.module, b.data.connection),
-          module: n.module(b.data.module),
-          scope: account ? "account" : "connection",
-          from: account ? null : (b.data.from ?? null),
-          to: b.data.status,
-          // An account's lapse carries no literal of its own yet: it is counted, never explained.
-          reason: account ? (b.data.expired ? "unknown" : null) : isReason(b.data.reason) ? b.data.reason : null,
-          down_s: down,
-        });
+        if (b.data.scope === "account") {
+          // One account of the connection lapsed or came back; the connection's own row may stay connected. Never which account.
+          out.push({ ...base, ...release, kind: "connection.transition", connection: n.connection(b.data.module, b.data.connection), module: n.module(b.data.module), scope: "account", from: b.data.expired ? "connected" : "needs_connect", to: b.data.expired ? "needs_connect" : "connected", reason: b.data.expired ? "unknown" : null, down_s: null });
+          continue;
+        }
+        if (b.data.from === undefined || b.data.from === b.data.status) continue;
+        const down = b.data.status === "connected" && (b.data.from === "problem" || b.data.from === "needs_connect") ? await downSeconds(db, e, b.data.connection) : null;
+        out.push({ ...base, ...release, kind: "connection.transition", connection: n.connection(b.data.module, b.data.connection), module: n.module(b.data.module), scope: "connection", from: b.data.from, to: b.data.status, reason: isReason(b.data.reason) ? b.data.reason : null, down_s: down });
       } else if (e.kind === "upgrade.problem") {
         const b = ProblemBody.safeParse(e.body);
         // A problem recorded before its literals were (an older release's) is not sent.
@@ -194,24 +223,25 @@ export function startTelemetry(d: Deps) {
         const t = b.data.tel;
         const module = t.module === "kernel" ? "kernel" : wireName(t.module);
         const subject = t.subject === null ? null : t.subject === "local" ? "local" : wireName(t.subject);
-        const release = wireRelease(b.data.release);
-        out.push({ ...base, ...(release && release !== batchRelease ? { release } : {}), kind: "upgrade.problem", check: t.check, module: module === "custom" ? "kernel" : module, subject: subject === "custom" ? "local" : subject, run_end: t.run_end });
+        const problemRelease = wireRelease(b.data.release);
+        out.push({ ...base, ...(problemRelease && problemRelease !== batchRelease ? { release: problemRelease } : {}), kind: "upgrade.problem", check: t.check, module: module === "custom" ? "kernel" : module, subject: subject === "custom" ? "local" : subject, run_end: t.run_end });
       }
     }
     return out;
   }
 
   /** One day of usage per closed UTC day after `through`, the last week at most. The inventory is read once, as it is now. */
-  async function usage(installId: string, through: string): Promise<{ events: unknown[]; through: string }> {
+  async function usage(db: Db, installId: string, through: string, batchRelease: string | null): Promise<{ events: unknown[]; through: string }> {
     const yesterday = addDays(utcDay(now()), -1);
     const days: string[] = [];
     for (let day = addDays(through, 1); day <= yesterday; day = addDays(day, 1)) days.push(day);
     const sent = days.slice(-USAGE_DAYS);
     if (!sent.length) return { events: [], through };
-    const n = await names();
-    const count = async (sql: string, params: unknown[]) => z.coerce.number().parse((await q(sql, params))[0]?.n ?? 0);
-    const mods = await q("select name, tier from core.modules where workspace_id = $1 and enabled", [d.ws]);
-    const conns = await q("select name, module from core.connections where workspace_id = $1 and status = 'connected'", [d.ws]);
+    const n = await names(db);
+    const releaseAt = await releases(db);
+    const count = async (sql: string, params: unknown[]) => z.coerce.number().parse((await rowsOf(db, sql, params))[0]?.n ?? 0);
+    const mods = await rowsOf(db, "select name, tier from core.modules where workspace_id = $1 and enabled", [d.ws]);
+    const conns = await rowsOf(db, "select name, module from core.connections where workspace_id = $1 and status = 'connected'", [d.ws]);
     const named = conns.map((c) => n.connection(String(c.module), String(c.name)));
     const inventory = {
       agents_enabled: await count("select count(*) as n from core.agents where workspace_id = $1 and enabled and not internal", [d.ws]),
@@ -227,18 +257,22 @@ export function startTelemetry(d: Deps) {
       // Days are UTC, spend included: one day reads the same on every install whatever the owner's timezone.
       const from = new Date(`${day}T00:00:00Z`);
       const to = new Date(from.getTime() + DAY_MS);
-      const runs = (await q("select count(*) as n, count(*) filter (where state = 'failed') as failed from core.attempts where workspace_id = $1 and started_at >= $2 and started_at < $3", [d.ws, from, to]))[0];
-      const tasks = (await q("select count(*) as n, count(*) filter (where created_by->>'kind' = 'user') as owner, count(*) filter (where created_by->>'kind' = 'agent') as agent from core.tasks where workspace_id = $1 and created_at >= $2 and created_at < $3", [d.ws, from, to]))[0];
+      const runs = (await rowsOf(db, "select count(*) as n, count(*) filter (where state = 'failed') as failed from core.attempts where workspace_id = $1 and started_at >= $2 and started_at < $3", [d.ws, from, to]))[0];
+      const tasks = (await rowsOf(db, "select count(*) as n, count(*) filter (where created_by->>'kind' = 'user') as owner, count(*) filter (where created_by->>'kind' = 'agent') as agent from core.tasks where workspace_id = $1 and created_at >= $2 and created_at < $3", [d.ws, from, to]))[0];
       const usd = z.coerce.number().parse(
-        (await q(
+        (await rowsOf(
+          db,
           `select coalesce((select sum(case when status = 'estimated' then 0 else coalesce(cost_usd, 0) end) from core.spend where workspace_id = $1 and status <> 'reserved' and at >= $2 and at < $3), 0)
                 + coalesce((select sum(usd) from core.spend_days where workspace_id = $1 and day = $4::date), 0) as n`,
           [d.ws, from, to, day],
         ))[0]?.n ?? 0,
       );
+      // The release that ran at the day's end, so a backlog sent after an update is not counted against the new one.
+      const own = releaseAt(new Date(to.getTime() - 1));
       events.push({
         id: eventId(["usage.daily", installId, day]),
         at: to.toISOString(),
+        ...(own && own !== batchRelease ? { release: own } : {}),
         kind: "usage.daily",
         day,
         ...inventory,
@@ -253,7 +287,7 @@ export function startTelemetry(d: Deps) {
     return { events, through: yesterday };
   }
 
-  /** The next page as it would be sent; reads only. `withUsage`: the first page of a pass carries the daily counts. */
+  /** The next page as it would be sent; reads only, on one connection. `withUsage`: the first page of a pass carries the daily counts. */
   async function next(row: Row, host: Host, withUsage: boolean): Promise<Next> {
     const batchRelease = wireRelease(d.release);
     return d.store.tx(async (tx) => {
@@ -262,7 +296,7 @@ export function startTelemetry(d: Deps) {
       const more = page.rows.length === PAGE;
       const through = more ? (page.rows.at(-1)?.position ?? top) : top;
       const projected = await project(tx, page.rows, batchRelease);
-      const days = withUsage ? await usage(host.install_id, dayOf(row.usage_through)) : { events: [], through: dayOf(row.usage_through) };
+      const days = withUsage ? await usage(tx, host.install_id, row.usage_through, batchRelease) : { events: [], through: row.usage_through };
       // What is known lost (a rejected batch, an invalid projection) and a log pruned past the cursor: one gap event, whose id
       // holds while the cursor does, so a retried batch carries the same one.
       const gap = row.lost > 0 || page.gap ? [{ id: eventId(["gap", host.install_id, row.position.toString(), page.prunedThrough.toString()]), at: new Date(now()).toISOString(), kind: "telemetry.gap", lost: row.lost, pruned: page.gap }] : [];
@@ -295,6 +329,14 @@ export function startTelemetry(d: Deps) {
     return (r.rowCount ?? 0) > 0;
   }
 
+  /** Still the consent this page was read under: the same install, on, and no boundary written since (judged before every request). */
+  async function still(row: Row, installId: string): Promise<boolean> {
+    const g = await gate();
+    if ("off" in g || g.host.install_id !== installId) return false;
+    const cur = await load();
+    return cur?.gen === row.gen && (g.host.since === null || cur.host_since?.getTime() === new Date(g.host.since).getTime());
+  }
+
   async function pass(): Promise<void> {
     const g = await gate();
     if ("off" in g) {
@@ -317,6 +359,8 @@ export function startTelemetry(d: Deps) {
       let gapDone = n.gapLost === 0;
       let rejected = false;
       for (const [k, batch] of chunk(n.events, head, new Date(now())).entries()) {
+        // The owner turned it off (or the server did) while an earlier request was out: nothing more of this page goes.
+        if (!(await still(row, g.host.install_id))) return;
         const r = await send(batch, { fetch: d.fetch, ...(d.url ? { url: d.url } : {}) });
         const hasGap = k === 0 && batch.events[0]?.kind === "telemetry.gap";
         if (r.ok) {
@@ -367,14 +411,14 @@ export function startTelemetry(d: Deps) {
     },
     /** One pass now (the tests' and the timers' entry). */
     run: () => passing.run(),
-    /** Settings › Privacy: on or why not, the last send, and the kernel's next batch exactly as it would go (the cursor stays). */
+    /** Settings › Privacy: on or why not, the last send, and the kernel's next batch exactly as it would go (no cursor moves). */
     async privacy(): Promise<PrivacyState> {
       const g = await gate();
       const row = await load();
       const last = row?.last_at ? { at: row.last_at.toISOString(), ok: row.last_ok === true } : null;
       if ("off" in g) return { on: false, off_reason: g.off, last, preview: null };
-      const cur = row?.install_id === g.host.install_id ? row : undefined;
-      if (!cur) return { on: true, off_reason: null, last, preview: null };
+      // Before the first pass (or after a clone) the page shows what that pass will send, from the cursor it will make.
+      const cur = row?.install_id === g.host.install_id ? row : await initial(d.store.pool, g.host);
       const n = await next(cur, g.host, true);
       const preview = n.events.length ? (chunk(n.events, envelope(g.host), new Date(now()))[0] ?? null) : null;
       return { on: true, off_reason: null, last, preview };

@@ -157,6 +157,9 @@ test("a refused batch is dropped and its count goes out as a gap; a refused gap 
   await settle(t.w, state("failed", { attempt: iso(2), at: iso(2) }));
   await t.w.telemetry.drain();
   expect(t.journal()).toMatchObject({ events: [], lost: 2 });
+  // A restart's resume of the refused (settled) state never queues it again: it was handled, not lost twice.
+  await resume(fakeHost([]), t.w.store);
+  expect(t.journal().events).toEqual([]);
   status = 200;
   await t.w.telemetry.drain();
   expect(t.posts[1]!.events).toEqual([expect.objectContaining({ kind: "telemetry.gap", lost: 2, pruned: false })]);
@@ -276,4 +279,17 @@ test("a hanging endpoint never holds an update: the run settles while the send w
   await settle(dead.w, state("failed", { attempt: iso(1), at: iso(1) }));
   await dead.w.telemetry.drain();
   expect(dead.journal()).toMatchObject({ failures: 1, events: [expect.objectContaining({ kind: "update.outcome" })] });
+});
+
+test("the server's opt-out coming and going moves the boundary the kernel reads as since", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ahq-tel-"));
+  const on = world({ dir });
+  await on.w.telemetry.tick();
+  expect(on.w.api.telemetry?.host()?.since ?? null).toBeNull();
+  const off = world({ dir, env: { DO_NOT_TRACK: "1" }, clock: { t: T0 + 60_000 } });
+  await off.w.telemetry.tick();
+  expect(off.w.api.telemetry?.host()).toMatchObject({ off: true, off_reason: "env" });
+  const back = world({ dir, env: { AIDENHQ_TELEMETRY: "on" }, clock: { t: T0 + 120_000 } });
+  await back.w.telemetry.tick();
+  expect(back.w.api.telemetry?.host()).toMatchObject({ off: false, since: iso(120_000) });
 });

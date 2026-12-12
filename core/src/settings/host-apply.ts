@@ -130,7 +130,18 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
     const loaded = new Set(ports.modules(ws).map((m) => m.name));
     const hold = (await tx.query("select name from core.modules where workspace_id = $1 and enabled and digest <> $2 order by name", [ws, KERNEL_DIGEST])).rows.map((r) => String(r.name)).filter((n) => !loaded.has(n));
     const opt = (k: string) => (out[k] === null || out[k] === undefined ? {} : { [k]: out[k] });
-    return HostConfig.parse({ revision: r.id, auto_update: out.auto_update ?? null, timezone: out.timezone ?? null, exposure: out.exposure === "cloudflare" ? null : (out.exposure ?? null), ...opt("app_front"), ...opt("deadman_url"), ...(caps.has("telemetry") ? { telemetry: out.telemetry !== "off" } : {}), foreign_enabled: foreign, module_door: moduleDoor, foreign_env: foreignEnv, module_services: services, foreign_hold: hold });
+    // Telemetry consent is the owner's latest saved word, not this revision's: an older revision still waiting to be pushed must never
+    // turn telemetry back on after the owner turned it off.
+    const consent = caps.has("telemetry")
+      ? ((
+          await tx.query(
+            `select c.after from core.revision_changes c join core.revisions v on v.workspace_id = c.workspace_id and v.id = c.revision_id
+             where c.workspace_id = $1 and c.subject_key = 'setting:telemetry' and coalesce(v.host_state, '') not in ('failed', 'superseded') order by v.seq desc limit 1`,
+            [ws],
+          )
+        ).rows[0]?.after ?? out.telemetry)
+      : undefined;
+    return HostConfig.parse({ revision: r.id, auto_update: out.auto_update ?? null, timezone: out.timezone ?? null, exposure: out.exposure === "cloudflare" ? null : (out.exposure ?? null), ...opt("app_front"), ...opt("deadman_url"), ...(caps.has("telemetry") ? { telemetry: consent !== "off" } : {}), foreign_enabled: foreign, module_door: moduleDoor, foreign_env: foreignEnv, module_services: services, foreign_hold: hold });
   }
 
   // What the host last ran for a subject: its latest change applied before r, else its value before the first change.

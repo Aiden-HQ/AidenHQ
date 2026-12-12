@@ -12,5 +12,7 @@ create table core.telemetry (
   gen integer not null default 0,
   next_at timestamptz,
   last_at timestamptz,
-  last_ok boolean
+  last_ok boolean,
+  -- The updater's last consent boundary this cursor was moved past (`TelemetryHost.since`).
+  host_since timestamptz
 );

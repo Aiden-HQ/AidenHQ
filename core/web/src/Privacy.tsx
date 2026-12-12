@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import { useQuery } from "./cache";
 import { settingsApi } from "./kernel-settings";
 import { telemetryQuery } from "./queries";
@@ -26,6 +27,11 @@ export function stateLine(s: Privacy): string {
 /** Settings › Privacy: the product telemetry switch, what it is doing now, and the exact batch the kernel would send next. */
 export function PrivacyPage({ settings }: { settings: SettingsHook }) {
   const q = useQuery(telemetryQuery);
+  // A send moves the last-send line and the preview without any settings change: read again while the page is open.
+  useEffect(() => {
+    const t = setInterval(() => void q.reload(), 60_000);
+    return () => clearInterval(t);
+  }, [q.reload]);
   const state = q.data;
   const { data, reload } = settings;
   const rows = data ? pick(data.rows, PAGE_SETTINGS.privacy) : [];

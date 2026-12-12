@@ -168,7 +168,9 @@ export function parseEvent(producer: z.infer<typeof Producer>, raw: unknown): Ev
 }
 
 /** What the updater tells the kernel about telemetry on `GET /status` (added by the updater producer). */
-export const TelemetryHost = z.strictObject({ install_id: z.uuid(), off: z.boolean(), off_reason: z.enum(["env", "setting"]).nullable(), env: HostEnv });
+// `since`: the updater's last consent boundary (seen off, a consent change, a clone): nothing that happened before it is sent, so a
+// kernel that missed an off period between its polls still skips it.
+export const TelemetryHost = z.strictObject({ install_id: z.uuid(), off: z.boolean(), off_reason: z.enum(["env", "setting"]).nullable(), since: z.iso.datetime().nullable(), env: HostEnv });
 
 /** The owner email sent with a batch: only an address at exactly polygon.technology, lowercased. */
 export function contactEmail(ownerEmail: unknown): string | undefined {

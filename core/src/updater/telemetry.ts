@@ -243,6 +243,8 @@ export function productTelemetry(d: TelemetryDeps) {
     }
     if (envOff(d.env)) id = { ...id, env_off: true };
     else if (envOn(d.env)) id = { ...id, env_off: false };
+    // The server's own opt-out turned on or off: what waits goes, and nothing from before this moment is ever sent.
+    if (was && was.env_off !== id.env_off) goOff(j);
     const kind = d.env.AIDENHQ_HOST_KIND?.trim();
     if (kind) id = { ...id, host_kind: kind === "mac-vm" ? "mac-vm" : "server" };
     if (JSON.stringify(id) !== JSON.stringify(was)) save(idPath, id);
@@ -324,7 +326,7 @@ export function productTelemetry(d: TelemetryDeps) {
       // The owner's choice is not known here yet (an install from before telemetry, its kernel's first push still to come): what
       // waits stays until it is, so an owner who turned it off is never sent to. A fresh install has no owner setting yet: it sends.
       if (j.consent === null && d.settings().revision !== "") return null;
-      return { id, events: [...(gap ? [gap] : []), ...j.events] };
+      return { id, boundary: j.boundary, events: [...(gap ? [gap] : []), ...j.events] };
     });
     if (!snap) return;
     // ignore: an unreadable state.json leaves the batch's release null; the events are sent all the same.
@@ -332,7 +334,15 @@ export function productTelemetry(d: TelemetryDeps) {
     const running = s ? runningOf(s) : null;
     const head = { v: 1 as const, install_id: snap.id.install_id, producer: "updater" as const, release: wireRelease(running?.release), env: hostEnv(snap.id) };
     const results: { events: TelemetryEvent[]; r: Awaited<ReturnType<typeof send>> }[] = [];
+    // Consent is judged again before every request: a batch the owner turned off (or off and on again) while an earlier one was out
+    // never goes. Read only, never holding the lock over HTTP.
+    const still = () => {
+      const j = readJournal();
+      const id = readIdentity();
+      return id !== null && !gate(id, j).off && j.boundary === snap.boundary;
+    };
     for (const b of chunk(snap.events, head, new Date(d.now()))) {
+      if (!still()) break;
       const r = await send(b, { fetch: d.fetch, ...(d.url ? { url: d.url } : {}), timeoutMs: d.timeoutMs ?? 15_000 });
       results.push({ events: b.events, r });
       if (!r.ok) break;
@@ -370,7 +380,9 @@ export function productTelemetry(d: TelemetryDeps) {
           j.next_at = d.now() + backoffMs(j.failures);
           break;
         }
-        // Refused for good: the batch's events are counted lost; a refused gap-only batch drops the gap, so it never loops.
+        // Refused for good: the batch's events are counted lost and remembered as handled (a restart's resume never queues a
+        // settled outcome again); a refused gap-only batch drops the gap, so it never loops.
+        j.sent = [...j.sent.filter((x) => !ids.has(x)), ...ids].slice(-SENT_KEPT);
         if (gap?.kind === "telemetry.gap" && !ids.size && j.gap?.at === gap.at) {
           j.lost = Math.max(0, j.lost - gap.lost);
           j.gap = j.lost > 0 ? { at } : null;
@@ -412,8 +424,9 @@ export function productTelemetry(d: TelemetryDeps) {
     host(): z.infer<typeof TelemetryHost> | null {
       const id = readIdentity();
       if (!id) return null;
-      const g = gate(id, readJournal());
-      return { install_id: id.install_id, off: g.off, off_reason: g.reason, env: hostEnv(id) };
+      const j = readJournal();
+      const g = gate(id, j);
+      return { install_id: id.install_id, off: g.off, off_reason: g.reason, since: j.boundary, env: hostEnv(id) };
     },
     drain,
     /** The serve job: the identity, today's `host.daily` once, then the drain. */

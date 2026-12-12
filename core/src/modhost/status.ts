@@ -71,6 +71,8 @@ function reasonOf(s: StatusReport): Reason | null {
   if (s.forget || s.status === "disabled") return "owner";
   if (s.status === "connected") return null;
   if (s.outage) return "unavailable";
+  // Signed out only because the saved accounts no longer fit the destination: the sign-in app changed, nothing refused it.
+  if (s.unbound) return "app_changed";
   if (s.status === "needs_connect") return "unauthorized";
   return "unknown";
 }

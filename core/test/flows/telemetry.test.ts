@@ -17,6 +17,10 @@ const RELEASE = "core-2026.12.13.1";
 const INSTALL = "7d1d1c55-8a0b-4a8e-9a43-3f5e0a2b9c11";
 const ENV = { os: "ubuntu", os_major: 24, arch: "amd64", docker_major: 28, host_kind: "server", exposure: "public", install_age_days: 3, tz_offset_min: 240 } as const;
 const DAY = 86_400_000;
+// A fixed instant early in today's UTC day: a test's passes (two hours apart) never cross midnight.
+const TODAY = new Date().toISOString().slice(0, 10);
+const T0 = Date.parse(`${TODAY}T06:00:00Z`);
+const YESTERDAY = new Date(T0 - DAY).toISOString().slice(0, 10);
 
 type Answer = number | "hang";
 function receiver(answers: Answer[] = []) {
@@ -33,20 +37,20 @@ function receiver(answers: Answer[] = []) {
   return { got, bodies, fetch, events: () => got.flatMap((b) => b.events) };
 }
 
-function exporter(w: World, o: { settings?: Record<string, unknown>; host?: { off?: boolean; off_reason?: "env" | "setting" | null; install_id?: string } | null; answers?: Answer[]; now?: () => number } = {}) {
+function exporter(w: World, o: { settings?: Record<string, unknown>; host?: { off?: boolean; off_reason?: "env" | "setting" | null; install_id?: string } | null; answers?: Answer[]; onSend?: () => void } = {}) {
   const settings: Record<string, unknown> = { ...o.settings };
   const listeners = new Set<(ws: WorkspaceId, keys: string[]) => void>();
   const r = receiver(o.answers);
-  let host = o.host === null ? null : { install_id: o.host?.install_id ?? INSTALL, off: o.host?.off ?? false, off_reason: o.host?.off_reason ?? null, env: ENV };
-  const clock = { at: Date.now() };
+  let host: { install_id: string; off: boolean; off_reason: "env" | "setting" | null; since: string | null; env: typeof ENV } | null = o.host === null ? null : { install_id: o.host?.install_id ?? INSTALL, off: o.host?.off ?? false, off_reason: o.host?.off_reason ?? null, since: null, env: ENV };
+  const clock = { at: T0 };
   const t = startTelemetry({
     store: w.core.store,
     ws: w.ws,
     view: { get: (_ws, k) => settings[k], onChange: (fn) => (listeners.add(fn), () => listeners.delete(fn)) },
     host: async () => host,
     release: RELEASE,
-    fetch: r.fetch,
-    now: o.now ?? (() => clock.at),
+    fetch: ((u: string | URL | Request, i?: RequestInit) => (o.onSend?.(), r.fetch(u, i))) as typeof fetch,
+    now: () => clock.at,
     random: () => 0,
   });
   return {
@@ -172,7 +176,7 @@ test("off stops and forgets: nothing from the off period is sent once it is on a
   expect(kinds(x.r.events(), "connection.transition")).toHaveLength(0);
   expect(x.r.got.length).toBe(sent);
   // The server's own opt-out (DO_NOT_TRACK on the updater) and an install with no updater send nothing either.
-  x.host({ install_id: INSTALL, off: true, off_reason: "env", env: ENV });
+  x.host({ install_id: INSTALL, off: true, off_reason: "env", since: null, env: ENV });
   await report(w, "linear", "connected");
   await x.pass();
   x.host(null);
@@ -190,11 +194,11 @@ test("a cloned host's new id starts at the head; only a polygon.technology owner
   expect(x.r.got[0]?.contact_email).toBe("someone@polygon.technology");
   await report(w, "notion", "problem", { outage: true });
   const clone = randomUUID();
-  x.host({ install_id: clone, off: false, off_reason: null, env: ENV });
+  x.host({ install_id: clone, off: false, off_reason: null, since: null, env: ENV });
   await x.pass();
   expect(kinds(x.r.events(), "connection.transition")).toHaveLength(0);
   const y = exporter(w, { settings: { owner_email: "someone@example.com" }, host: { install_id: clone } });
-  await w.q("update core.telemetry set next_at = null, usage_through = usage_through - 1 where workspace_id = $1", [w.ws]);
+  await w.q("update core.telemetry set next_at = null, usage_through = usage_through - 2 where workspace_id = $1", [w.ws]);
   await y.pass();
   expect(y.r.got.length).toBeGreaterThan(0);
   expect(y.r.got.every((b) => !("contact_email" in b))).toBe(true);
@@ -205,7 +209,7 @@ test("usage counts the day; an upgrade problem carries its literals and its own 
   const agent = await w.agent("counter");
   await w.task(agent);
   await w.task(agent);
-  const yesterday = new Date(Date.now() - DAY).toISOString().slice(0, 10);
+  const yesterday = YESTERDAY;
   await w.q("update core.tasks set created_at = $2::date + interval '1 hour' where workspace_id = $1", [w.ws, yesterday]);
   await w.q("insert into core.spend_days (workspace_id, day, usd) values ($1, $2, 4.2)", [w.ws, yesterday]);
   await w.core.store.tx((tx) => append(tx, w.ws, { source: "core", sourceId: "upgrade.problem:x", kind: "upgrade.problem", actor: { kind: "system" }, body: { fingerprint: "product-bug:upgrade-runs-github-failed", title: "Upgrade: secret title", release: "core-2026.12.12.4", tel: { check: "runs", module: "github", subject: "github", run_end: "failed" } } }));
@@ -224,4 +228,35 @@ test("usage counts the day; an upgrade problem carries its literals and its own 
   expect(kinds(es, "upgrade.problem")).toEqual([expect.objectContaining({ check: "runs", module: "github", subject: "github", run_end: "failed", release: "core-2026.12.12.4" })]);
   expect(x.r.bodies.join("")).not.toContain("secret title");
   expect((await x.t.privacy()).last).toMatchObject({ ok: true });
+});
+
+test("a secondary account's lapse is an account-scope break; an event a module appended under a kernel kind is never sent", async () => {
+  const w = await fresh();
+  await moduleRow(w, "google", "official");
+  await connection(w, "google_workspace", "google");
+  const x = exporter(w);
+  await x.pass();
+  await w.core.store.tx((tx) => append(tx, w.ws, { source: "connections", sourceId: `google_workspace:${randomUUID()}`, kind: "connection.status", actor: { kind: "system" }, body: { connection: "google_workspace", module: "google", status: "connected", scope: "account", expired: true } }));
+  // A module's own append of the same kind carries its own source and a connector actor.
+  await w.core.store.tx((tx) => append(tx, w.ws, { source: "google", sourceId: "forged", kind: "connection.status", actor: { kind: "connector", connection: "google_workspace", externalId: "", attestedOwner: false }, body: { connection: "google_workspace", module: "google", status: "problem", from: "connected", reason: "http_5xx", scope: "connection" } }));
+  await x.pass();
+  expect(kinds(x.r.events(), "connection.transition").map((e) => e.kind === "connection.transition" && [e.connection, e.scope, e.from, e.to])).toEqual([["google-workspace", "account", "connected", "needs_connect"]]);
+});
+
+test("turned off while a page is out: its next request never goes; an opt-out on the server between passes is skipped too", async () => {
+  const w = await fresh();
+  await moduleRow(w, "hubspot", "official");
+  await connection(w, "hubspot", "hubspot");
+  let x: ReturnType<typeof exporter> | undefined;
+  x = exporter(w, { onSend: () => void (x && x.r.bodies.length === 0 && x.host({ install_id: INSTALL, off: true, off_reason: "env", since: null, env: ENV })) });
+  await x.pass();
+  // The first request went with the server still on; nothing after it.
+  expect(x.r.bodies).toHaveLength(1);
+  // The server was off (DO_NOT_TRACK) and on again between two passes: the updater says since when, and what came before is skipped.
+  await report(w, "hubspot", "problem", { outage: true });
+  const since = new Date(Date.now() + 1000).toISOString();
+  x.host({ install_id: INSTALL, off: false, off_reason: null, since, env: ENV });
+  const before = x.r.events().length;
+  await x.pass();
+  expect(kinds(x.r.events().slice(before), "connection.transition")).toHaveLength(0);
 });
