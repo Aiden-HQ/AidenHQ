@@ -91,7 +91,7 @@ routines:
     # itself never files one (no task_create, task_assign or notify), and reads what it judges.
     uses:
       intake: [intake_items, intake_rules, intake_decisions_recent, intake_decide]
-      core: [task_get, task_comment, task_close, task_search, task_list, task_attachment, task_files, task_file_read, team, ask, report, run_log, remind_at, memory_note, memory_forget, memory_read, memory_rewrite, skill_read, advisor_ask, fanout_map, owner_profile]
+      core: [task_get, task_comment, task_close, task_search, task_list, task_files, task_file_read, team, ask, report, run_log, remind_at, memory_note, memory_forget, memory_read, memory_rewrite, skill_read, advisor_ask, fanout_map, owner_profile]
       apps?: [app_view, source_new, source_export, source_ack, warehouse_query]
       slack?: read
       slack_live?: [slack_owner]
