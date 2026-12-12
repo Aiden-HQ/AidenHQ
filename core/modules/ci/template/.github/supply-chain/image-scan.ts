@@ -34,6 +34,8 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
+const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+
 // A reference grype may pull: [registry[:port]/]path[:tag]@sha256:<64 hex>, lowercase path components as Docker has them.
 const COMPONENT = "[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*";
 const REPO = `(?:[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::[0-9]{1,5})?/)?${COMPONENT}(?:/${COMPONENT})*`;
@@ -352,12 +354,12 @@ export function main(argv: string[]): number {
       else if (argv[i] === "--accepted") accepted = readAccepted(readFileSync(argv[++i]!, "utf8"));
       else throw new Error(`${show(argv[i])} is not an option; paths go after --`);
     }
-  } catch (e) { console.log(`::error::${(e as Error).message}`); return 1; }
+  } catch (e) { console.log(`::error::${errText(e)}`); return 1; }
   const root = process.cwd();
   console.log("image-scan scans each image's directory (lock files, manifests), the base images its Dockerfile names and each module service image named outright, without building anything.");
   console.log("::warning::Not covered: packages that RUN steps install (apt, pip, downloads) and ADD downloads. Only base-image and lock-file changes are proven here.");
   let p: ReturnType<typeof plan>;
-  try { p = plan(dockerfiles, { root, local, services, contexts }); } catch (e) { console.log(`::error::${(e as Error).message}`); return 1; }
+  try { p = plan(dockerfiles, { root, local, services, contexts }); } catch (e) { console.log(`::error::${errText(e)}`); return 1; }
   for (const n of p.notes) console.log(n);
   // grype runs from an empty directory, as its HOME too, with its own config and no other environment: nothing in the
   // checkout or the job (a .grype.yaml, GRYPE_* variables) configures it.

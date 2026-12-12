@@ -30,6 +30,9 @@ interface VersionInfo { version: string; published: string; digest?: string; via
 export interface Best extends VersionInfo { name: string; ageDays: number; note?: string }
 export interface Exception { owner?: string; package?: string; ecosystem?: string; version?: string; advisory?: string; [k: string]: string | undefined }
 interface PypiFile { yanked?: boolean; upload_time_iso_8601: string }
+interface GhRelease { draft?: boolean; prerelease?: boolean; published_at?: string; tag_name: string }
+interface HubPage { results?: HubTag[]; next?: string }
+interface HubTag { name: string; digest?: string; tag_last_pushed?: string }
 interface GhcrVersion { name: string; created_at: string; metadata?: { container?: { tags?: string[] } } }
 interface OsvVuln { id: string; affected?: { package?: { name?: string }; ranges?: { events?: { fixed?: string }[] }[] }[] }
 type AptPackage = Record<string, string> & { url: string; Package: string; Version: string; Filename: string };
@@ -39,14 +42,19 @@ const gvisorSource = (version: string) => `${GVISOR_URL} ${String(version).split
 
 interface FetchInit extends RequestInit { timeout?: number }
 export interface FetchError extends Error { status?: number; response?: Response; undated?: boolean; notListed?: boolean; mismatch?: boolean; noIndex?: boolean }
-// Registry JSON is untyped, so the result is any.
-export async function getJson(url: string, headers: Record<string, string> = {}): Promise<any> {
+/** A caught value's message (a thrown string or object prints as itself). */
+export const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+/** A caught value read as a FetchError: every extra field is optional, so any Error fits. */
+export const fetchError = (e: unknown): FetchError => (e instanceof Error ? e : new Error(String(e)));
+
+// Registry JSON is untyped: the caller names the fields it reads.
+export async function getJson<T>(url: string, headers: Record<string, string> = {}): Promise<T> {
   return (await fetchRetry(url, { headers: { accept: "application/json", ...headers } })).json();
 }
 
 // Retries transient failures; a 404 (or another 4xx but 429) fails at once. Never returns a failed response.
 export async function fetchRetry(url: string, init: FetchInit = {}): Promise<Response> {
-  const headers: Record<string, string> = { ...(init.headers as Record<string, string> | undefined) };
+  const headers: Record<string, string> = Object.fromEntries(new Headers(init.headers));
   if (url.startsWith("https://api.github.com/") && process.env.GITHUB_TOKEN && !headers.authorization) headers.authorization = `Bearer ${process.env.GITHUB_TOKEN}`;
   let err: unknown;
   for (let i = 0; i < 4; i++) {
@@ -75,7 +83,7 @@ export function cmpVersion(a: string, b: string): number {
 
 // dpkg's version order (epoch:upstream-revision; "~" sorts before everything, even the end).
 function cmpDeb(a: string, b: string): number {
-  const split = (v: string) => { const m = /^(?:(\d+):)?(.*?)(?:-([^-]*))?$/.exec(v)!; return [Number(m[1] || 0), m[2]!, m[3] || "0"] as [number, string, string]; };
+  const split = (v: string): [number, string, string] => { const m = /^(?:(\d+):)?(.*?)(?:-([^-]*))?$/.exec(v)!; return [Number(m[1] || 0), m[2]!, m[3] || "0"]; };
   const order = (c: string | undefined) => (c === undefined ? 0 : c === "~" ? -1 : /[A-Za-z]/.test(c) ? c.charCodeAt(0) : c.charCodeAt(0) + 256);
   const part = (x: string, y: string): number => {
     let i = 0, j = 0;
@@ -102,20 +110,20 @@ const RELEASE = /^v?\d+(\.\d+)*$/; // a plain release: no prerelease, rc, dev or
 // ---------------------------------------------------------------- registries: [{version, published, digest?, sha?}]
 
 async function npmVersions(name: string): Promise<VersionInfo[]> {
-  const p = await getJson(`https://registry.npmjs.org/${name.replace("/", "%2f")}`);
-  return Object.entries((p.time || {}) as Record<string, string>).filter(([v]) => RELEASE.test(v)).map(([version, published]) => ({ version, published }));
+  const p = await getJson<{ time?: Record<string, string> }>(`https://registry.npmjs.org/${name.replace("/", "%2f")}`);
+  return Object.entries(p.time || {}).filter(([v]) => RELEASE.test(v)).map(([version, published]) => ({ version, published }));
 }
 
 async function pypiVersions(name: string): Promise<VersionInfo[]> {
-  const p = await getJson(`https://pypi.org/pypi/${encodeURIComponent(name)}/json`);
-  return Object.entries((p.releases || {}) as Record<string, PypiFile[]>).filter(([v, files]) => RELEASE.test(v) && files.length && !files.every((f) => f.yanked))
+  const p = await getJson<{ releases?: Record<string, PypiFile[]> }>(`https://pypi.org/pypi/${encodeURIComponent(name)}/json`);
+  return Object.entries(p.releases || {}).filter(([v, files]) => RELEASE.test(v) && files.length && !files.every((f) => f.yanked))
     .map(([version, files]) => ({ version, published: files.map((f) => f.upload_time_iso_8601).sort()[0]! }));
 }
 
 async function githubReleases(repo: string): Promise<VersionInfo[]> {
   const out: VersionInfo[] = [];
   for (let page = 1; page <= 3; page++) {
-    const rs = await getJson(`https://api.github.com/repos/${repo}/releases?per_page=100&page=${page}`);
+    const rs = await getJson<GhRelease[]>(`https://api.github.com/repos/${repo}/releases?per_page=100&page=${page}`);
     for (const r of rs) if (!r.draft && !r.prerelease && r.published_at && RELEASE.test(r.tag_name)) out.push({ version: r.tag_name, published: r.published_at });
     if (rs.length < 100) break;
   }
@@ -123,12 +131,12 @@ async function githubReleases(repo: string): Promise<VersionInfo[]> {
 }
 
 // The commit a tag points at (annotated tags dereferenced by the commits endpoint).
-const tagSha = async (repo: string, tag: string): Promise<string> => (await getJson(`https://api.github.com/repos/${repo}/commits/${encodeURIComponent(tag)}`)).sha;
+const tagSha = async (repo: string, tag: string): Promise<string> => (await getJson<{ sha: string }>(`https://api.github.com/repos/${repo}/commits/${encodeURIComponent(tag)}`)).sha;
 
 // ---------------------------------------------------------------- container images
 
 export function parseImage(ref: string) {
-  let [rest, digest] = String(ref).split("@") as [string, string | undefined];
+  let [rest = "", digest] = String(ref).split("@");
   let tag: string | undefined;
   const slash = rest.lastIndexOf("/"), colon = rest.lastIndexOf(":");
   if (colon > slash) { tag = rest.slice(colon + 1); rest = rest.slice(0, colon); }
@@ -153,7 +161,7 @@ async function hubTags(repo: string, filter = ""): Promise<VersionInfo[]> {
   const out: VersionInfo[] = [];
   let url: string | undefined = `https://hub.docker.com/v2/repositories/${repo}/tags?page_size=100${filter ? `&name=${encodeURIComponent(filter)}` : ""}`;
   for (let i = 0; url && i < 10; i++) {
-    const page = await getJson(url);
+    const page: HubPage = await getJson(url);
     for (const t of page.results || []) if (t.digest && t.tag_last_pushed) out.push({ version: t.name, published: t.tag_last_pushed, digest: t.digest, via: "Docker Hub push time" });
     url = page.next;
   }
@@ -181,7 +189,7 @@ async function ghcrVersions(repo: string, digest?: string): Promise<VersionInfo[
         if (page === GHCR_MAX_PAGES) throw new Error(`more than ${GHCR_MAX_PAGES} pages of versions`);
       }
       break;
-    } catch (e) { vs = undefined; if ((e as FetchError).status !== 404) throw undated(`ghcr.io/${repo}: ${UNDATED} (${(e as Error).message})`); }
+    } catch (e) { vs = undefined; if (fetchError(e).status !== 404) throw undated(`ghcr.io/${repo}: ${UNDATED} (${errText(e)})`); }
   }
   if (!vs) throw undated(`ghcr.io/${repo}: ${UNDATED}`);
   return vs.flatMap((v) => (v.metadata?.container?.tags || []).map((t) => ({ version: t, published: v.created_at, digest: v.name, via: "GitHub Packages publish time" })));
@@ -210,7 +218,7 @@ function aptIndex(source: string): Promise<AptPackage[]> {
   return aptIndexes.get(source)!;
 }
 async function readAptIndex(source: string): Promise<AptPackage[]> {
-  const [named, dist, comp = "main"] = source.trim().split(/\s+/) as [string, string, string?];
+  const [named = "", dist = "", comp = "main"] = source.trim().split(/\s+/);
   // Debian serves its -security suite from the debian-security archive, even when a sources line names deb.debian.org;
   // the caller's scheme is kept (https stays https).
   const url = /^(https?):\/\/deb\.debian\.org\/debian\/?$/.test(named) && /-security$/.test(dist)
@@ -225,16 +233,16 @@ async function readAptIndex(source: string): Promise<AptPackage[]> {
   // Debian publishes its -updates and -security indexes as Packages.xz only. Node has no xz decoder and this script takes
   // no dependency, so the host's `xz` binary decodes it; with no `xz`, or a bad archive, the plain index is next, and only
   // when no form can be read is the index reported as unreadable (the caller then warns, never fails).
-  let xz: Error | undefined;
+  let xz: FetchError | undefined;
   try {
     const raw = Buffer.from(await (await fetchRetry(`${dir}.xz`, { timeout: 120000 })).arrayBuffer());
     return aptPackages(decodeXz(raw), url);
-  } catch (e) { xz = e as Error; }
+  } catch (e) { xz = fetchError(e); }
   try { return aptPackages(await (await fetchRetry(dir, { timeout: 120000 })).text(), url); } catch {
     // No form of the index was served: the release has no such pocket (one it never published, a suite this host does
     // not carry). Only a 4xx says that — a missing `xz`, a corrupt archive or a 5xx is a real failure and keeps its own
     // error, so the caller can skip a missing index without also hiding a lookup that genuinely broke.
-    const status = (xz as FetchError | undefined)?.status;
+    const status = xz?.status;
     if (status && status >= 400 && status < 500 && status !== 429) throw Object.assign(xz!, { noIndex: true });
     throw xz;
   }
@@ -248,7 +256,7 @@ const decodeXz = (raw: Buffer): string => {
 };
 function aptPackages(text: string, url: string): AptPackage[] {
   return text.split(/\n\n+/).filter((s) => /^Package: /m.test(s)).map((s) => Object.fromEntries(s.split("\n").filter((l) => /^\S+: /.test(l)).map((l) => [l.slice(0, l.indexOf(":")), l.slice(l.indexOf(":") + 2)])))
-    .map((p) => ({ ...p, url }) as AptPackage);
+    .map((p): AptPackage => ({ ...p, url, Package: p.Package ?? "", Version: p.Version ?? "", Filename: p.Filename ?? "" }));
 }
 
 const debPublished = async (p: AptPackage): Promise<string> => {
@@ -270,8 +278,8 @@ async function aptVersions(name: string, source: string, { minDays, now }: { min
 }
 
 async function gvisorVersions({ minDays, now }: { minDays: number; now: number }): Promise<VersionInfo[]> {
-  const ls = await getJson("https://storage.googleapis.com/storage/v1/b/gvisor/o?prefix=releases/dists/&delimiter=/");
-  const suites = (ls.prefixes || []).map((p: string) => /dists\/(\d{8})\/$/.exec(p)?.[1]).filter(Boolean).sort().reverse() as string[];
+  const ls = await getJson<{ prefixes?: string[] }>("https://storage.googleapis.com/storage/v1/b/gvisor/o?prefix=releases/dists/&delimiter=/");
+  const suites = (ls.prefixes || []).map((p) => /dists\/(\d{8})\/$/.exec(p)?.[1]).filter((d): d is string => !!d).sort().reverse();
   const out: VersionInfo[] = [];
   for (const d of suites) {
     for (const p of (await aptIndex(gvisorSource(d))).filter((x) => x.Package === "runsc")) {
@@ -307,7 +315,8 @@ async function osvFix(kind: string, name: string, version: string): Promise<{ id
   if (!OSV[kind]) return null;
   const r = await fetchRetry("https://api.osv.dev/v1/query", { method: "POST", headers: { "content-type": "application/json" },
     body: JSON.stringify({ package: { name, ecosystem: OSV[kind] }, version: version.replace(/^v/, "") }) });
-  const vulns = ((await r.json()) as { vulns?: OsvVuln[] }).vulns || [];
+  const body: { vulns?: OsvVuln[] } = await r.json();
+  const vulns = body.vulns || [];
   if (!vulns.length) return null;
   let fixed: string | null = null;
   const ids: string[] = [];
@@ -358,7 +367,7 @@ export async function bestVersion(kind: string, name: string, { minDays = 7, now
         const p = (await aptIndex(pocket)).find((x) => x.Package === name && x.Version === version);
         if (p) return { version, published: await debPublished(p), via: "the .deb's Last-Modified", source: pocket };
       } catch (e) {
-        if (!(e as FetchError).noIndex) throw e; // as: readAptIndex marks only an absent pocket with noIndex
+        if (!fetchError(e).noIndex) throw e;
       }
     }
     return undefined;
@@ -403,17 +412,17 @@ function localExceptions(dir = process.cwd()): Exception[] {
  */
 export async function publishedAt(kind: string, name: string, { version, digest, sha, source }: { version?: string; digest?: string; sha?: string; source?: string } = {}): Promise<{ published: string; via: string }> {
   if (kind === "npm") {
-    const t = (await getJson(`https://registry.npmjs.org/${name.replace("/", "%2f")}`)).time?.[version!];
+    const t = (await getJson<{ time?: Record<string, string> }>(`https://registry.npmjs.org/${name.replace("/", "%2f")}`)).time?.[version!];
     if (!t) throw new Error(`${name}@${version}: not in the npm registry`);
     return { published: t, via: "npm publish time" };
   }
   if (kind === "pypi") {
-    const files = (await getJson(`https://pypi.org/pypi/${encodeURIComponent(name)}/${encodeURIComponent(version!)}/json`)).urls || [];
+    const files = (await getJson<{ urls?: PypiFile[] }>(`https://pypi.org/pypi/${encodeURIComponent(name)}/${encodeURIComponent(version!)}/json`)).urls || [];
     if (!files.length) throw new Error(`${name}==${version}: no files on PyPI`);
-    return { published: files.map((f: PypiFile) => f.upload_time_iso_8601).sort()[0], via: "PyPI upload time" };
+    return { published: files.map((f) => f.upload_time_iso_8601).sort()[0]!, via: "PyPI upload time" };
   }
   if (kind === "github-release") {
-    const r = await getJson(`https://api.github.com/repos/${name}/releases/tags/${encodeURIComponent(version!)}`);
+    const r = await getJson<GhRelease>(`https://api.github.com/repos/${name}/releases/tags/${encodeURIComponent(version!)}`);
     if (!r.published_at) throw new Error(`${name} ${version}: no published release`);
     return { published: r.published_at, via: "GitHub release" };
   }
@@ -421,7 +430,7 @@ export async function publishedAt(kind: string, name: string, { version, digest,
     if (!version) throw new Error(`${name}@${sha}: no version comment (# vX.Y.Z) to date it by`);
     const got = await tagSha(name, version);
     if (got !== sha) throw Object.assign(new Error(`${name}@${sha}: tag ${version} is commit ${got}, not the pinned one`), { mismatch: true });
-    const r = await getJson(`https://api.github.com/repos/${name}/releases/tags/${encodeURIComponent(version)}`);
+    const r = await getJson<GhRelease>(`https://api.github.com/repos/${name}/releases/tags/${encodeURIComponent(version)}`);
     if (!r.published_at) throw new Error(`${name} ${version}: no published release`);
     return { published: r.published_at, via: "GitHub release" };
   }
@@ -430,9 +439,9 @@ export async function publishedAt(kind: string, name: string, { version, digest,
     if (!digest) throw new Error(`${name}: no digest`);
     if (host === "docker.io" && tag) {
       try {
-        const t = await getJson(`https://hub.docker.com/v2/repositories/${repo}/tags/${encodeURIComponent(tag)}`);
+        const t = await getJson<HubTag>(`https://hub.docker.com/v2/repositories/${repo}/tags/${encodeURIComponent(tag)}`);
         if (t.digest === digest && t.tag_last_pushed) return { published: t.tag_last_pushed, via: "Docker Hub push time" };
-      } catch (e) { if ((e as FetchError).status !== 404) throw e; }
+      } catch (e) { if (fetchError(e).status !== 404) throw e; }
     }
     // The tag has moved on: another tag (or for ghcr, the package version) that still holds this digest.
     const hit = (await imageVersions(host, repo, "", digest)).filter((t) => t.digest === digest).sort((a, b) => Date.parse(a.published) - Date.parse(b.published)).at(0);

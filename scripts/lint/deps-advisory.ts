@@ -41,7 +41,7 @@ async function newest(p: Pin, now: number): Promise<string | undefined> {
 async function goNewest(module: string, now: number): Promise<string | undefined> {
   const path = module.replace(/[A-Z]/g, (c) => `!${c.toLowerCase()}`);
   const listed = (await (await fetchRetry(`https://proxy.golang.org/${path}/@v/list`)).text()).split("\n").filter((v) => v && !v.includes("-")).sort(cmpVersion).reverse();
-  for (const v of listed.slice(0, 8)) if (now - Date.parse((await getJson(`https://proxy.golang.org/${path}/@v/${v}.info`)).Time) >= 7 * DAY) return v;
+  for (const v of listed.slice(0, 8)) if (now - Date.parse((await getJson<{ Time: string }>(`https://proxy.golang.org/${path}/@v/${v}.info`)).Time) >= 7 * DAY) return v;
 }
 
 async function main() {
