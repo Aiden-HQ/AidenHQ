@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { appsPart } from "../apps/index.ts";
 import { boardPart, firstRunRoutes } from "../board/index.ts";
 import { search } from "../search/index.ts";
-import { WorkspaceId, log as kernelLog } from "../kinds/index.ts";
+import { WorkspaceId, log as kernelLog, refuse } from "../kinds/index.ts";
 import { zoneOr } from "../schedule/index.ts";
 import { createLoop, loadPrompts, PROMPTS_DIR, type Facts } from "../loop/index.ts";
 import { adapterClient, detectSandbox, settleUnsplitCaches, isolatedRunner, markSignedOut, statusWriter, netPolicy, ownServiceUrl, placeLocal, type AdapterAt, type FetchOpts, type ModuleHost, type Registry } from "../modhost/index.ts";
@@ -20,9 +20,12 @@ import { drain, markDrain } from "./drain.ts";
 import { createLifecycle, mountLifecycle } from "./open.ts";
 import { checkPinDrift, checkRefusedModules } from "./module-compat.ts";
 import { singleFlight } from "../proc/index.ts";
-import { ownerUpdates, startUpdates, updaterFor } from "./updates.ts";
-import { deployPort } from "./updater-client.ts";
+import { ownerNotice, ownerUpdates, startUpdates, updaterFor } from "./updates.ts";
+import { upgradeProblems } from "./problems.ts";
+import { deployPort, PRODUCT_REPO } from "./updater-client.ts";
 import { startTelemetry } from "./telemetry.ts";
+import { startBoardHealth } from "./telemetry-board.ts";
+import { reportProblems } from "./telemetry-report.ts";
 import { envVault } from "./links.ts";
 
 type Env = Record<string, string | undefined>;
@@ -293,6 +296,8 @@ export async function runKernel(env: Env): Promise<void> {
   // The owner's Update now and Retry go through the same loop the hourly check does (a fresh one per call: it bills its own review).
   // The loop reads the billing and settings view from the core once it exists; the Board starts inside startCore.
   let startedCore: Awaited<ReturnType<typeof startCore>> | undefined;
+  // One upgrade check, shared by the update loop and the digest's re-check; built once the core has its settings.
+  let problems: ReturnType<typeof upgradeProblems> | undefined;
   // Graduation's release proof (`/api/box-proof`), on the core once it runs.
   const proofCore = () => startedCore ?? (() => { throw new Error("the core has not started yet: try again"); })();
   // A saved OpenRouter key is its setup (OpenRouter has no sign-in row of its own to say so); a plan is set up once it was signed in.
@@ -308,6 +313,8 @@ export async function runKernel(env: Env): Promise<void> {
   };
   // Product telemetry's kernel half, made once the core runs and started once it opens; only beside an updater (which owns the install id and the opt-out).
   let telemetry: ReturnType<typeof startTelemetry> | undefined;
+  let boardHealth: ReturnType<typeof startBoardHealth> | undefined;
+  let reports: ReturnType<typeof reportProblems> | undefined;
   const ownerUpdatesNow = () => ownerUpdates({ store: lcStore, ws, incidents: startedCore!.incidents, models, billing: startedCore!.billing, view: startedCore!.view, client: updater! });
   const ownerUpdateEntry = updater
     ? {
@@ -316,6 +323,9 @@ export async function runKernel(env: Env): Promise<void> {
         refused: () => ownerUpdatesNow().refused(),
         status: () => ownerUpdatesNow().status(),
         privacy: () => (telemetry ? telemetry.privacy() : Promise.resolve({ on: false, off_reason: "no_updater" as const, last: null, preview: null })),
+        boardHealth: async (p: Parameters<NonNullable<typeof boardHealth>["add"]>[0]) => void (await boardHealth?.add(p)),
+        prepareReport: (note: string) => (reports ? reports.prepare(note) : Promise.resolve(refuse("not_wired", "The kernel is still starting. Try again in a moment."))),
+        sendReport: (id: string) => (reports ? reports.send(id) : Promise.resolve(refuse("not_wired", "The kernel is still starting. Try again in a moment."))),
       }
     : undefined;
   const core = await startCore(databaseUrl, {
@@ -327,6 +337,19 @@ export async function runKernel(env: Env): Promise<void> {
     ...(computers ? { sandbox: computers } : {}),
     ...(updater ? { updater, fleetHost: updater } : {}),
     ...(ownerUpdateEntry ? { updates: ownerUpdateEntry } : {}),
+    upgradeReview: (x) => {
+      problems = upgradeProblems({
+        store: x.store,
+        ws: x.ws,
+        // A report link to file needs no answer now: an info notice, never a page.
+        owner: ownerNotice(x.store, x.ws, "info"),
+        declErrors: () => x.settings.catalogErrors(x.ws),
+        // Upgrade problems go to the product's own repository, the one the release came from (owner, 2026-12-09).
+        repo: () => PRODUCT_REPO,
+        now: x.now,
+      });
+      return problems.revalidateNotice;
+    },
     ...(apps ? { apps } : {}),
     // Every agent's fleet read carries the live deploy, as the updater reports it.
     loop: (x) => loop.build(updater ? { ...x, deploy: deployPort(updater) } : x),
@@ -344,7 +367,13 @@ export async function runKernel(env: Env): Promise<void> {
     modules: { ws, adapter, mints: installApps(github.app, vault), pins: library, ...(env.AIDENHQ_BOARD_ORIGIN?.startsWith("https://") ? { board: env.AIDENHQ_BOARD_ORIGIN } : {}), dirs: { official: env.AIDENHQ_MODULES_DIR ?? new URL("../../modules/", import.meta.url).pathname }, runDir, vault, sandbox: sandbox.sandbox },
   });
   startedCore = core;
-  if (updater) telemetry = startTelemetry({ store: core.store, ws, view: core.view, host: async () => (await updater.state()).telemetry, release, fetch, recipe: (m) => core.modules?.registry.modules.get(m)?.manifest.recipe !== undefined });
+  if (updater) {
+    const host = async () => (await updater.state()).telemetry;
+    telemetry = startTelemetry({ store: core.store, ws, view: core.view, host, release, fetch, recipe: (m) => core.modules?.registry.modules.get(m)?.manifest.recipe !== undefined });
+    const exporter = telemetry;
+    boardHealth = startBoardHealth({ store: core.store, ws, view: core.view, sending: () => exporter.sending() });
+    reports = reportProblems({ store: core.store, ws, view: core.view, host, updater: () => updater.state(), release, fetch });
+  }
   boot.lap("core and modules");
   started = { registry: core.modules?.registry };
   view = core.view;
@@ -435,7 +464,7 @@ export async function runKernel(env: Env): Promise<void> {
       if (stopping) return;
       const added = () => [...(host?.registry.modules.values() ?? [])].flatMap((m) => (m.tier === "official" ? [] : [{ name: m.name, tier: m.tier, core: m.manifest.core }]));
       telemetry?.start();
-      if (updater) updates = startUpdates({ store: core.store, ws, incidents: core.incidents, models, billing: core.billing, view: core.view, settings: core.settings, client: updater, added });
+      if (updater) updates = startUpdates({ store: core.store, ws, incidents: core.incidents, models, billing: core.billing, view: core.view, settings: core.settings, client: updater, added, ...(problems ? { problems } : {}) });
       // A carried adapter session (Telegram, WhatsApp) starts `needs_connect` and only the adapter knows it is signed in: asked every minute
       // once the core is open, so the first update after a move reconnects it with no owner step. Never overlaps itself.
       if (!host) return;
@@ -471,10 +500,12 @@ export async function runKernel(env: Env): Promise<void> {
     clearInterval(attesting);
     updates?.stop();
     telemetry?.stop();
+    // The hour's Board counts so far are logged before the store drains.
+    const counted = boardHealth?.stop() ?? Promise.resolve();
     canary?.stop();
     proofs?.stop();
     void metrics?.stop();
     models.close();
-    void drain(core).then(() => vault.close()).then(() => lifecycle.close()).then(() => process.exit(0));
+    void counted.then(() => drain(core)).then(() => vault.close()).then(() => lifecycle.close()).then(() => process.exit(0));
   });
 }

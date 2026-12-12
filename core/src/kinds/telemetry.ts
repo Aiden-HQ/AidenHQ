@@ -1,7 +1,7 @@
 // Product telemetry's contract: exactly what an install may send (docs/operations/telemetry.md). Shared by the producers (the
-// updater, the kernel) and the receiver (telemetry/ingest), which imports this file on its own: zod only, no I/O. Every field is
-// an enum, a number, a boolean or a bounded pattern: nothing here can carry free text, and every object is strict, so a field
-// that is not listed can't be sent.
+// updater, the kernel) and the receiver (the private Aiden-HQ/aidenhq-telemetry vendors this file at a pinned commit): zod only,
+// no I/O. Every field is an enum, a number, a boolean or a bounded pattern: nothing here can carry free text, and every object is
+// strict, so a field that is not listed can't be sent.
 import { z } from "zod";
 
 export const MAX_EVENTS = 500;
@@ -23,7 +23,7 @@ export const Status = z.enum(["connected", "needs_connect", "problem", "disabled
 export type Reason = z.infer<typeof Reason>;
 export const Reason = z.enum(["unauthorized", "unavailable", "timeout", "http_5xx", "http_429", "refresh_refused", "no_refresh_token", "parse_error", "owner", "app_changed", "module_refused", "unknown"]);
 // The updater's in-flight phases (core/src/updater/decide.ts `InFlight`); the updater producer pins them equal in its tests.
-const InFlightPhase = z.enum(["verified", "preflight", "pulled", "draining", "stopped", "dumped", "migrated", "started", "prepared", "reopening", "rollback", "restored", "reverting"]);
+export const InFlightPhase = z.enum(["verified", "preflight", "pulled", "draining", "stopped", "dumped", "migrated", "started", "prepared", "reopening", "rollback", "restored", "reverting"]);
 export const Phase = z.union([InFlightPhase, z.enum(["good", "failed", "failed_forward", "failed_hard", "none"])]);
 const ErrorClass = z.enum(["timeout", "disk", "network", "docker", "migrate", "health", "other"]);
 /** Which of the kernel's after-update checks found an upgrade problem (core/src/lifecycle/problems.ts). */
@@ -124,6 +124,33 @@ const Gap = z.strictObject({
   pruned: z.boolean(),
 });
 
+// The Board's own health over one UTC hour (`at` is the hour's start): a fixed catalogue of meaningful actions, each as outcome
+// counts and latency buckets that add up across installs, and how the live-update stream fared while the Board was visible.
+/** The Board actions timed: the browser names one from this list (web/src/board-health.ts), the kernel maps any other to `other`. */
+export const BOARD_ACTIONS = ["home.load", "task.load", "search", "task.create", "task.comment", "task.close", "chat.send", "approval.decide", "connection.connect", "setting.save", "other"] as const;
+export const BoardAction = z.enum(BOARD_ACTIONS);
+export type BoardAction = z.infer<typeof BoardAction>;
+/** How an action ended: answered, refused (any 4xx), failed (a 5xx or an unreadable answer), or no answer (dropped or timed out). */
+export const BoardOutcome = z.enum(["ok", "refused", "failed", "no_answer"]);
+/** Latency bucket upper bounds in ms; the last bucket is everything slower. */
+export const LATENCY_MS = [100, 250, 500, 1000, 2500, 5000, 10_000] as const;
+const Buckets = z.array(Count).length(LATENCY_MS.length + 1);
+export const BoardLive = z.strictObject({
+  // Seconds the Board was visible, and of those, how many it ran on the 60 s polling fallback (no live stream heard).
+  visible_s: Seconds,
+  polling_s: Seconds,
+  // Stream resets (the log moved past what it could replay) and drops (the browser saw the stream fail).
+  resets: Count,
+  drops: Count,
+});
+export const BoardActionCounts = z.strictObject({ action: BoardAction, outcomes: z.partialRecord(BoardOutcome, Count), ms: Buckets });
+const BoardHealth = z.strictObject({
+  ...base,
+  kind: z.literal("board.health"),
+  actions: z.array(BoardActionCounts).max(BOARD_ACTIONS.length),
+  live: BoardLive,
+});
+
 // Owner interactions, work quality and apps: one event per kind per closed UTC day, computed on the install from its own rows and
 // log, carrying fixed codes, counts and bucketed times only. An episode counts in the day it settled (answered, recovered), so a
 // closed day's numbers never change; `stranded` and `estimates` are a snapshot taken when the newest day is sent.
@@ -131,7 +158,7 @@ const Gap = z.strictObject({
  * Fixed bucket bounds (upper, inclusive; one more bucket holds everything above the last): an event carries counts per bucket,
  * never a percentile, so the receiver merges any set of days and installs into one distribution.
  */
-const Buckets = (bounds: readonly number[]) => z.array(Count).length(bounds.length + 1);
+const CountBuckets = (bounds: readonly number[]) => z.array(Count).length(bounds.length + 1);
 /** Seconds the owner took to answer, or an agent to reply: 1 min, 5 min, 15 min, 30 min, 1 h, 4 h, 12 h, 1 day. */
 export const WAIT_BUCKETS = [60, 300, 900, 1_800, 3_600, 14_400, 43_200, 86_400] as const;
 /** How old something left open is, in seconds: 1 h, 6 h, 1 day, 3 days, 7 days, 30 days. */
@@ -153,7 +180,7 @@ const Asks = z.strictObject({
   unanswered_15m: Count,
   answered: Count,
   // Per WAIT_BUCKETS: how long the answered ones waited.
-  wait_s: Buckets(WAIT_BUCKETS),
+  wait_s: CountBuckets(WAIT_BUCKETS),
   via: z.partialRecord(OwnerChannel, Count),
 });
 const Approvals = z.strictObject({
@@ -165,7 +192,7 @@ const Approvals = z.strictObject({
   stale: Count,
   expired: Count,
   cancelled: Count,
-  wait_s: Buckets(WAIT_BUCKETS),
+  wait_s: CountBuckets(WAIT_BUCKETS),
   via: z.partialRecord(z.enum(["board", "mcp", "device", "channel"]), Count),
 });
 const Replies = z.strictObject({
@@ -173,7 +200,7 @@ const Replies = z.strictObject({
   messages: Count,
   replied: Count,
   unanswered_15m: Count,
-  reply_s: Buckets(WAIT_BUCKETS),
+  reply_s: CountBuckets(WAIT_BUCKETS),
   // Of the replies on Slack or Telegram: the channel confirmed delivery, or could not say.
   delivered: Count,
   delivery_unknown: Count,
@@ -199,11 +226,11 @@ const WorkDaily = z.strictObject({
   routed_unreached: Count,
   // The AI reviewer refused a write, or escalated it to the owner, who then approved (`overridden`) or rejected (`upheld`) it.
   review: z.strictObject({ blocked: Count, escalated: Count, overridden: Count, upheld: Count }),
-  routines: z.strictObject({ filed: Count, late: Count, late_s: Buckets(WAIT_BUCKETS), skipped: z.partialRecord(RoutineSkip, Count) }),
+  routines: z.strictObject({ filed: Count, late: Count, late_s: CountBuckets(WAIT_BUCKETS), skipped: z.partialRecord(RoutineSkip, Count) }),
   // Open tasks an enabled agent holds with nothing armed (no run, wake or reachable dependency), by age; blocker rings.
-  stranded: z.strictObject({ open: Count, age: Buckets(AGE_BUCKETS), cycles: Count }).nullable(),
+  stranded: z.strictObject({ open: Count, age: CountBuckets(AGE_BUCKETS), cycles: Count }).nullable(),
   // Model calls the spend ledger hasn't priced yet, by age, and the ones it zeroed in the last 7 days when no price could be had.
-  estimates: z.strictObject({ open: Count, age: Buckets(AGE_BUCKETS), zeroed_7d: Count }).nullable(),
+  estimates: z.strictObject({ open: Count, age: CountBuckets(AGE_BUCKETS), zeroed_7d: Count }).nullable(),
 });
 const AppsDaily = z.strictObject({
   ...base,
@@ -217,10 +244,10 @@ const AppsDaily = z.strictObject({
   // Serving apps that went down, the outages that ended, and per WAIT_BUCKETS how long those were down.
   outages: Count,
   recoveries: Count,
-  recovery_s: Buckets(WAIT_BUCKETS),
+  recovery_s: CountBuckets(WAIT_BUCKETS),
 });
 
-export const Event = z.discriminatedUnion("kind", [UpdateOutcome, HostDaily, ConnectionTransition, UpgradeProblem, UsageDaily, Gap, OwnerDaily, WorkDaily, AppsDaily]);
+export const Event = z.discriminatedUnion("kind", [UpdateOutcome, HostDaily, ConnectionTransition, UpgradeProblem, UsageDaily, Gap, BoardHealth, OwnerDaily, WorkDaily, AppsDaily]);
 export type TelemetryEvent = z.infer<typeof Event>;
 type EventKind = TelemetryEvent["kind"];
 
@@ -232,6 +259,7 @@ const PRODUCERS: Record<EventKind, readonly z.infer<typeof Producer>[]> = {
   "upgrade.problem": ["kernel"],
   "usage.daily": ["kernel"],
   "telemetry.gap": ["kernel", "updater"],
+  "board.health": ["kernel"],
   "owner.daily": ["kernel"],
   "work.daily": ["kernel"],
   "apps.daily": ["kernel"],
@@ -382,3 +410,64 @@ export async function send(b: Batch, o: { fetch: typeof fetch; url?: string; tim
 
 /** The wait after `failures` failed sends in a row: 5, 10, 20, 40, then 60 minutes. */
 export const backoffMs = (failures: number): number => Math.min(60, 5 * 2 ** Math.max(0, failures - 1)) * 60_000;
+
+// --- Report a problem: one diagnostic bundle the owner sends by hand from Settings › Privacy, after reading it whole. Its own
+// shape and endpoint (POST /v1/report), never a batch: it is kept apart and for a shorter time. Everything but `note` is an
+// enum, a number or a shipped name; `note` is the owner's own words, typed for this report and shown in the preview.
+export const NOTE_MAX = 2000;
+const ReportConnection = z.strictObject({
+  connection: z.union([OfficialName, z.literal("custom")]),
+  module: z.union([OfficialName, z.literal("custom")]),
+  status: Status,
+  // Why it last moved, while it is not connected; null when connected or unknown.
+  reason: Reason.nullable(),
+});
+export const Report = z.strictObject({
+  v: z.literal(1),
+  // One report's own id: a resend of the same report dedupes on it.
+  id: EventId,
+  install_id: z.uuid(),
+  release: Release.nullable(),
+  sent_at: At,
+  env: HostEnv,
+  contact_email: envelope.contact_email,
+  // Whether product telemetry is on here: a report goes either way, sent by hand.
+  telemetry: z.enum(["on", "off"]),
+  connections: z.array(ReportConnection).max(200),
+  update: z.strictObject({
+    running: Release.nullable(),
+    // The updater's phase now; `failed_step` the last in-flight phase the last run reached when it failed, else null.
+    phase: Phase.nullable(),
+    failed_step: InFlightPhase.nullable(),
+    failed_release: Release.nullable(),
+    auto_update: z.boolean(),
+  }),
+  liveness: z.strictObject({
+    uptime_s: Seconds,
+    runs_running: Count,
+    // How long the oldest due timed wake has waited (null: none due).
+    wake_wait_s: Seconds.nullable(),
+  }),
+  note: z.string().max(NOTE_MAX),
+});
+export type Report = z.infer<typeof Report>;
+
+const REPORT_URL = "https://telemetry.aidenhq.ai/v1/report";
+
+/** One report POSTed, parsed first so nothing outside the contract leaves; never throws. */
+export async function sendReport(r: Report, o: { fetch: typeof fetch; url?: string; timeoutMs?: number }): Promise<{ ok: true } | { ok: false; retry: boolean; status: number | null }> {
+  let body: string;
+  try {
+    body = JSON.stringify(Report.parse(r));
+  } catch {
+    return { ok: false, retry: false, status: null };
+  }
+  try {
+    const res = await o.fetch(o.url ?? REPORT_URL, { method: "POST", headers: { "content-type": "application/json" }, body, redirect: "error", signal: AbortSignal.timeout(o.timeoutMs ?? 15_000) });
+    await res.arrayBuffer().catch(() => undefined);
+    if (res.status >= 200 && res.status < 300) return { ok: true };
+    return { ok: false, retry: res.status === 429 || res.status >= 500, status: res.status };
+  } catch {
+    return { ok: false, retry: true, status: null };
+  }
+}

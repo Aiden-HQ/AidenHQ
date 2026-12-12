@@ -9,6 +9,7 @@ import { type WorkspaceId, log as kernelLog } from "../kinds/index.ts";
 import { type Batch, type Reason, type TelemetryEvent, type TelemetryHost, Status, backoffMs, chunk, contactEmail, eventId, send, validEvents, wireName, wireRelease } from "../kinds/telemetry.ts";
 import { singleFlight } from "../proc/index.ts";
 import { telemetryConsent, type SettingsView } from "../settings/index.ts";
+import { BOARD_HEALTH, BoardHealthBody } from "./telemetry-board.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { dayRollups } from "./telemetry-work.ts";
 
@@ -75,7 +76,7 @@ const ProblemBody = z.object({
 const REASONS = new Set<string>(["unauthorized", "unavailable", "timeout", "http_5xx", "http_429", "refresh_refused", "no_refresh_token", "parse_error", "owner", "app_changed", "module_refused", "unknown"]);
 const isReason = (r: unknown): r is Reason => typeof r === "string" && REASONS.has(r);
 /** The writer each projected kind must come from: a module may append a declared kind of its own, never as these. */
-const WRITERS: Record<string, string> = { "connection.status": "connections", "upgrade.problem": "core" };
+const WRITERS: Record<string, string> = { "connection.status": "connections", "upgrade.problem": "core", [BOARD_HEALTH]: "core" };
 const fromWriter = (e: Logged) => WRITERS[e.kind] === e.source && e.actor.kind === "system";
 
 const utcDay = (ms: number) => new Date(ms).toISOString().slice(0, 10);
@@ -85,6 +86,18 @@ const seconds = (ms: number) => Math.min(MAX_SECONDS, Math.max(0, Math.round(ms 
 const spendBand = (usd: number) => (usd <= 0 ? "0" : usd < 1 ? "lt1" : usd < 10 ? "1-10" : usd < 50 ? "10-50" : usd < 200 ? "50-200" : "gt200");
 const Exposure = z.enum(["public", "tailscale", "local", "gateway"]);
 const rowsOf = async (db: Db, sql: string, params: unknown[]) => (await db.query(sql, params)).rows;
+
+/** Module tiers and the connections the owner added (their names are the owner's words, never sent). */
+export async function officialNames(db: Db, ws: WorkspaceId) {
+  const tiers = new Map((await rowsOf(db, "select name, tier from core.modules where workspace_id = $1", [ws])).map((r) => [String(r.name), String(r.tier)]));
+  const added = new Set((await rowsOf(db, "select name from core.added_connections where workspace_id = $1", [ws])).map((r) => String(r.name)));
+  const official = (module: string) => tiers.get(module) === "official";
+  return {
+    module: (module: string) => (official(module) ? wireName(module) : "custom"),
+    // Named only when its module is official and the owner did not add it; never judged by the name itself.
+    connection: (module: string, name: string) => (official(module) && !added.has(name) ? wireName(name) : "custom"),
+  };
+}
 
 /** What a pass projects: the events, where the cursor goes once they are acknowledged, and what the pending gap reported. */
 type Next = { events: TelemetryEvent[]; through: bigint; usageThrough: string; usage: { through: string; events: unknown[] } | null; gapLost: number; gapAt: Date | null; invalid: number; more: boolean };
@@ -193,18 +206,6 @@ export function startTelemetry(d: Deps) {
     };
   }
 
-  /** Module tiers and the connections the owner added (their names are the owner's words, never sent). */
-  async function names(db: Db) {
-    const tiers = new Map((await rowsOf(db, "select name, tier from core.modules where workspace_id = $1", [d.ws])).map((r) => [String(r.name), String(r.tier)]));
-    const added = new Set((await rowsOf(db, "select name from core.added_connections where workspace_id = $1", [d.ws])).map((r) => String(r.name)));
-    const official = (module: string) => tiers.get(module) === "official";
-    return {
-      module: (module: string) => (official(module) ? wireName(module) : "custom"),
-      // Named only when its module is official and the owner did not add it; never judged by the name itself.
-      connection: (module: string, name: string) => (official(module) && !added.has(name) ? wireName(name) : "custom"),
-    };
-  }
-
   /**
    * Each recovery's downtime, from the transition that took that outage down (its first move out of connected since the last
    * recovery), never from the last successful probe; unknown when that transition is not in the log or came before the last
@@ -235,7 +236,7 @@ export function startTelemetry(d: Deps) {
   }
 
   async function project(db: Db, rows: Logged[], batchRelease: string | null, cut: Date | null): Promise<unknown[]> {
-    const n = await names(db);
+    const n = await officialNames(db, d.ws);
     const releaseAt = await releases(db);
     const own = rows.filter(fromWriter);
     const recovered = own.filter((e) => {
@@ -255,11 +256,17 @@ export function startTelemetry(d: Deps) {
         if (!b.success) continue;
         if (b.data.scope === "account") {
           // One account of the connection lapsed or came back; the connection's own row may stay connected. Never which account.
-          out.push({ ...base, ...release, kind: "connection.transition", connection: n.connection(b.data.module, b.data.connection), module: n.module(b.data.module), scope: "account", from: b.data.expired ? "connected" : "needs_connect", to: b.data.expired ? "needs_connect" : "connected", reason: b.data.expired ? "unknown" : null, down_s: null });
+          out.push({ ...base, ...release, kind: "connection.transition", connection: n.connection(b.data.module, b.data.connection), module: n.module(b.data.module), scope: "account", from: b.data.expired ? "connected" : "needs_connect", to: b.data.expired ? "needs_connect" : "connected", reason: b.data.expired ? (isReason(b.data.reason) ? b.data.reason : "unknown") : null, down_s: null });
           continue;
         }
         if (b.data.from === undefined || b.data.from === b.data.status) continue;
         out.push({ ...base, ...release, kind: "connection.transition", connection: n.connection(b.data.module, b.data.connection), module: n.module(b.data.module), scope: "connection", from: b.data.from, to: b.data.status, reason: isReason(b.data.reason) ? b.data.reason : null, down_s: down.get(e.position) ?? null });
+      } else if (e.kind === BOARD_HEALTH) {
+        // Already counted from the catalogue when logged (telemetry-board.ts); its hour is the event's time.
+        const b = BoardHealthBody.safeParse(e.body);
+        // Counts begun before the last consent boundary (taken while telemetry was off) are never sent.
+        if (!b.success || (cut && Date.parse(b.data.from) < cut.getTime())) continue;
+        out.push({ ...base, ...release, at: b.data.hour, kind: "board.health", actions: b.data.actions, live: b.data.live });
       } else if (e.kind === "upgrade.problem") {
         const b = ProblemBody.safeParse(e.body);
         // A problem recorded before its literals were (an older release's) is not sent.
@@ -283,7 +290,7 @@ export function startTelemetry(d: Deps) {
     const sent = days.slice(-USAGE_DAYS);
     if (!sent.length) return { events: [], through };
     const first = sent[0] ?? yesterday;
-    const n = await names(db);
+    const n = await officialNames(db, d.ws);
     const releaseAt = await releases(db);
     const count = async (sql: string, params: unknown[]) => z.coerce.number().parse((await rowsOf(db, sql, params))[0]?.n ?? 0);
     const mods = await rowsOf(db, "select name, tier from core.modules where workspace_id = $1 and enabled", [d.ws]);
@@ -358,7 +365,7 @@ export function startTelemetry(d: Deps) {
     return d.store.tx(async (tx) => {
       await tx.query(`set local statement_timeout = ${QUERY_MS}`);
       const top = await head(tx);
-      const page = await read(tx, d.ws, row.position, { kinds: ["connection.status", "upgrade.problem"], limit: PAGE, through: top });
+      const page = await read(tx, d.ws, row.position, { kinds: ["connection.status", "upgrade.problem", BOARD_HEALTH], limit: PAGE, through: top });
       const more = page.rows.length === PAGE;
       const through = more ? (page.rows.at(-1)?.position ?? top) : top;
       const projected = await project(tx, page.rows, batchRelease, row.cut_at);
@@ -409,9 +416,13 @@ export function startTelemetry(d: Deps) {
     return now !== null && !now.off && now.install_id === host.install_id && now.since === host.since;
   }
 
+  /** The last pass's verdict: off (the server's opt-out included) until a pass finds it on. */
+  let sending = false;
+
   async function pass(): Promise<void> {
     const started = now();
     const g = await gate();
+    sending = !("off" in g);
     const row0 = await load();
     // Off, or the owner's word moved since this cursor followed it: nothing logged so far waits (the log moves on without it).
     if ("off" in g || (row0 !== undefined && row0.consent_cut !== g.cut)) {
@@ -484,6 +495,8 @@ export function startTelemetry(d: Deps) {
     },
     /** One pass now (the tests' and the timers' entry). */
     run: () => passing.run(),
+    /** Whether the last pass found telemetry on, the server's opt-out included (the Board's health counts only then). */
+    sending: () => sending,
     /** Settings › Privacy: on or why not, the last send, and the kernel's next batch exactly as it would go (no cursor moves). */
     async privacy(): Promise<PrivacyState> {
       const g = await gate();
