@@ -4,7 +4,8 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
-import { mint, mintAgent, signer, subOf } from "../../modules/apps-platform/gate/src/identity.ts";
+import { mint, mintAgent, signer } from "../../modules/apps-platform/gate/src/identity.ts";
+import { subOf } from "../../sdk/src/person-id.ts";
 import { identityKeys } from "../../src/modhost/index.ts";
 
 // The verifier every app copies (the starter's aidenhq-identity.mjs) against the platform's one signer, the gate: mint() with its

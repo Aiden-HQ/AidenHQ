@@ -257,3 +257,27 @@ export function checksOf(pr: Pr, required?: readonly string[]): NamedCheck[] {
   const named: NamedCheck[] = latestChecks(judgedRuns(all)).map((c) => ({ key: `${c.kind}:${c.name}`, name: c.name, status: c.status ?? null, ...(gates.has(c) ? {} : { required: false as const }) }));
   return [...named, ...missingOf(rollupOf(pr), required).map((name) => ({ key: `missing:${name}`, name, status: "EXPECTED" }))];
 }
+
+/** What a reader that judges CI (Ship) needs of a head's checks, over the whole list (never a page): the checks that gate, the
+ *  approval check apart, `red` when one failed (`failing`, by name), `pending` while one runs or a required one has not reported,
+ *  else `green`; `complete` is false when the rollup was cut. The approval check approval-carry posts is judged on its own: its
+ *  newest run passed, failed or is pending, or it is `absent` (approval-carry is off here). */
+type CheckSummary = { state: "red" | "pending" | "green"; failing: string[]; complete: boolean; missing: string[]; running: boolean };
+export function checkSummary(pr: Pr, required?: readonly string[]): { check_summary: CheckSummary; approval_check: "pass" | "fail" | "pending" | "absent" } {
+  const rollup = rollupOf(pr);
+  const all = contextChecks(rollup).filter((c) => !(c.name === REVIEW_STATUS && c.kind === "status") && c.name !== APPROVAL_OBSERVE);
+  const red = (c: Check) => !c.ok && !c.pending;
+  const ci = latestChecks(judgedRuns(gating(all, required))).filter((c) => c.name !== APPROVAL_CHECK);
+  // At most 20 names: a reply's budget, and a reader acts on which kinds fail, never on a long list.
+  const failing = [...new Set(ci.filter(red).map((c) => c.name))].slice(0, 20);
+  const missing = missingOf(rollup, required);
+  const pending = missing.some((n) => n !== APPROVAL_CHECK) || ci.some((c) => c.pending);
+  const approval = latestChecks(judgedRuns(all.filter((c) => c.name === APPROVAL_CHECK)));
+  // `missing`: required names with no run on the head. `running`: any check still going, gating or not (a non-gating job may post a required aggregate).
+  const running = latestChecks(judgedRuns(all.filter((c) => c.name !== APPROVAL_CHECK))).some((c) => c.pending);
+  return {
+    check_summary: { state: failing.length ? "red" : pending ? "pending" : "green", failing, complete: rollup?.contexts.pageInfo?.hasNextPage !== true, missing: missing.filter((n) => n !== APPROVAL_CHECK), running },
+    // A required approval check not posted yet is approval-carry's still to judge, never CI's.
+    approval_check: missing.includes(APPROVAL_CHECK) ? "pending" : !approval.length ? "absent" : approval.some(red) ? "fail" : approval.some((c) => c.pending) ? "pending" : "pass",
+  };
+}

@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { AgentNotice, NOTICE_KINDS, OwnerNotice } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import { Actor, TaskId, UserId, type WorkspaceId } from "../kinds/index.ts";
 import type { Store, Tx } from "../store/index.ts";
@@ -23,39 +24,12 @@ declare const held: unique symbol;
 /** The workspace's head, locked by this transaction: an append that is handed it reads the position without locking again. */
 export type HeldHead = z.infer<typeof Head> & { readonly [held]: true };
 
-/**
- * What an agent, a module or the kernel tells the owner. `decision` needs their call, `alert` something wrong now and
- * `report` one they scheduled; these go at once. `done` (a finished result) and `info` (news) wait for their digest. `reply`
- * is an agent's answer on its chat, back to the channel the owner asked on: only the kernel records one (`AgentNotice`).
- * `dedupe_key`: one notice per key on the same task within 10 minutes (default: the same words about the same task). `questions`: options
- * the owner may pick from, which a channel may render.
- */
 /** The one event kind an owner notice is; only `recordNotice` writes it, so module code can never forge one. */
 export const NOTICE_EVENT = "notice.owner";
 /** How long the event log and the audit that reads it keep an entry. */
 export const LOG_DAYS = 14;
-export const NOTICE_KINDS = ["decision", "done", "info", "alert", "report", "reply"] as const;
-export const OwnerNotice = z.strictObject({
-  kind: z.enum(NOTICE_KINDS),
-  text: z.string().trim().min(1).max(4_000),
-  dedupe_key: z.string().min(1).max(200).optional(),
-  questions: z.array(z.string().trim().min(1).max(200)).min(1).max(5).optional(),
-  // A `reply`'s connection: the one the owner asked on, whose channel it goes to first.
-  via: z.string().min(1).max(200).optional(),
-  // A `reply`'s conversation: the source chat it answers (a Slack thread), so it goes there and not to the main timeline.
-  channel: z.string().min(1).max(200).optional(),
-  thread: z.string().min(1).max(200).optional(),
-  // The entry point the conversation came in by (`slack:app:<id>`): a thread answered as that app's bot, the one in the chat.
-  entry: z.string().min(1).max(200).optional(),
-  // The pending owner decision the kernel announces (`decision.opened`); only the core's own notices carry one.
-  decision: z.uuid().optional(),
-  // What the notice is about, set by the core (`connection:<name>`): the digest leaves out a held line whose subject the
-  // owner was already alerted about.
-  subject: z.string().min(1).max(200).optional(),
-});
-export type OwnerNotice = z.infer<typeof OwnerNotice>;
-/** What an agent's `notify` or a module's may say: every kind but the kernel's `reply`, and never a decision to answer. */
-export const AgentNotice = OwnerNotice.omit({ via: true, channel: true, thread: true, entry: true, decision: true, subject: true }).extend({ kind: z.enum(["decision", "done", "info", "alert", "report"]) });
+// What a notice to the owner may say is the module contract (the SDK's).
+export { AgentNotice, NOTICE_KINDS, OwnerNotice };
 
 /**
  * Records an owner notice under its producer's stable key: a retry records nothing new. Returns the notice's id, the

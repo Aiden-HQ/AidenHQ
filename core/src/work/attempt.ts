@@ -47,7 +47,8 @@ export type AttemptCtx = {
   notice(name: string, body: string, on?: TaskId): Promise<void>;
   // Closes another task (its own closes through the body's `close`, at finish), with an optional note posted as context in the
   // same step (it wakes nobody).
-  close(name: string, task: TaskId, status: "done" | "cancelled", note?: string): Promise<void>;
+  /** `untouchedSince`: close only a task still open and last touched before it, checked under the task lock; false when nothing closed. */
+  close(name: string, task: TaskId, status: "done" | "cancelled", note?: string, untouchedSince?: Date): Promise<boolean>;
   // `priority`: set in the same transaction through the Board's own `plan`, so the task never shows without it.
   // `parent`: the task it is filed under (default this task).
   createTask(name: string, b: Omit<NewTask, "parent"> & { priority?: Priority; labels?: string[]; parent?: TaskId }): Promise<TaskId>;
@@ -574,20 +575,22 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
         await notice(w, on ?? i.task, { body: text, by: actor, effectKey: effectKey(i.item, `notice:${name}`), item: i.item });
       });
     },
-    close: async (name, task, status, note) =>
-      void (await ctx.step(`close:${name}`, () =>
+    close: async (name, task, status, note, untouchedSince) =>
+      await ctx.step(`close:${name}`, () =>
         tx(async (w) => {
           if (task === i.task) throw new Error("an attempt closes its own task through its result's close, at finish");
           // Both tasks are locked in id order, so two attempts closing each other's tasks never deadlock.
           for (const t of [task, i.task].sort()) await lockTask(w.tx, { ws: w.ws, task: t });
           await auth(w.tx, ref);
+          if (untouchedSince && !(await w.tx.query(`select 1 from core.tasks t where t.workspace_id = $1 and t.id = $2 and ${OPEN_TASK("t")} and t.updated_at < $3`, [w.ws, task, untouchedSince])).rowCount) return false;
           // The note is context on the task, in the close's own step: it wakes nobody, so the close starts no run.
           // The closer's note is the answer the task's requester hears with the close, after what was said on it before.
           const said = note ? { reply: note, earlier: await saidOn(w, task) } : undefined;
           if (note) await notice(w, task, { body: note, by: actor, effectKey: key(`close:${name}:note`).key, item: i.item });
           await close(w, task, status, actor, key(`close:${name}`), said);
+          return true;
         }),
-      )),
+      ),
     ask: (name, question, route) => ask(name, question, route),
     origKey: ctx.origKey,
     async waitOn(name, o) {

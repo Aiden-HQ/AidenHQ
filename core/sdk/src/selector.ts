@@ -1,8 +1,6 @@
-import { Selector } from "@aidenhq/core-sdk";
+import type { Selector } from "./manifest.ts";
 
-// The one event selector of the log's readers (its schema is the manifest's, `Selector` in the SDK).
-export { Selector };
-
+/** An event as a `Selector` reads it: the one matcher of the kernel's log readers and of modules that route events themselves. */
 export type SelectedEvent = {
   connection: string;
   resource: string;

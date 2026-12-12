@@ -5,7 +5,7 @@ import { lockHead } from "../../events/index.ts";
 import { Actor, AgentId, Authority, refuse, TaskId, WorkspaceId, type Refusal, OPEN_TASK } from "../../kinds/index.ts";
 import { lockNumbering, type Store, type Tx } from "../../store/index.ts";
 import { routineModel } from "../routine-model.ts";
-import { Selector } from "../selector.ts";
+import { Selector } from "@aidenhq/core-sdk";
 import { applyPending, lockQuestions, authorityFor, close, createTask, emit, enqueue, type W, type WorkDeps } from "../tasks.ts";
 import { taskTitle } from "../../text/index.ts";
 

@@ -2,7 +2,7 @@ import { z } from "zod";
 import { LoggedRow, type Logged } from "../events/index.ts";
 import { WorkspaceId, OWNER_AUTHOR_SQL, OPEN_TASK } from "../kinds/index.ts";
 import { cut, LIMIT, type List, type Tx } from "../store/index.ts";
-import { Selector } from "./selector.ts";
+import { Selector } from "@aidenhq/core-sdk";
 import { moduleOwnsEvent, moduleReadable, moduleSelects, routesOf, RELEASE, type ModuleGate } from "./subscribe/deliver.ts";
 
 // The legacy Fleet Steward detector's rules that no core mechanism owns (modules/fleet-steward/service/src/detector.ts), read from

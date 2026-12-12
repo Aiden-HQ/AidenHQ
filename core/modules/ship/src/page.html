@@ -61,6 +61,10 @@
 <script>
 /*kit:js*/
   let cfg = null, holds = [], openRepo = null, from = { kind: "defaults", copy: null };
+  // What saving the draft would make each repo's (and the defaults') settings: ship_propose resolves it, the page never does.
+  let preview = null;
+  // Whether the last edit came from typing (a debounced live edit): its preview redraws nothing, so the field being typed in stays.
+  let typing = false;
   // The draft, one for the whole page: each repo's change (a map of the fields changed, or null to take its entry off Ship, "defaults"
   // for the defaults entry) and the kill switch. It is sent whole as `edits` on every change; the board's bar saves it.
   let pending = { repos: {}, paused: null };
@@ -72,59 +76,40 @@
   const MERGE = [["off", "Off"], ["ready", "When ready"]];
   const MERGES = [["skip", "Skip", "No review. Only a rule you add picks it; the default rules never do."], ...TIERS, ["unwatched", "Unwatched", "A repo code review doesn't watch has no risk tier."]];
   const CAPS = [["wakes_per_head", "Wake-ups per commit", "How many times Ship wakes an engineer for one head commit of a PR. Past it the PR goes on hold."], ["ci_rounds", "CI repairs per commit", "How many rounds of fixing failing checks one PR gets."], ["rounds", "Rounds per pull request", "The most repair rounds of any kind one PR gets."]];
-  // A tier map laid over another, tier by tier and field by field, as the backend resolves it.
-  const overTiers = (a, b) => Object.fromEntries(Object.keys({ ...a, ...b }).map((t) => [t, { ...a?.[t], ...b?.[t] }]));
-  const eqs = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
   const code = (t) => h("code", { textContent: t });
   const same = (a, b) => a.toLowerCase() === b.toLowerCase();
   const get = (o, path) => path.split(".").reduce((x, k) => x?.[k], o);
   // A leaf removed from a map, and the maps it leaves empty.
   function drop(o, path) { const [k, ...rest] = path.split("."); if (rest.length) { if (!o[k]) return; drop(o[k], rest.join(".")); if (!Object.keys(o[k]).length) delete o[k]; } else delete o[k]; }
 
-  // What the setting says about a repo and about the defaults, and the effective values a draft is laid over.
-  const entryOf = (repo) => { const e = repo === "defaults" ? cfg.setting.defaults : cfg.setting.repos?.[Object.keys(cfg.setting.repos ?? {}).find((x) => same(x, repo))]; return typeof e === "string" ? { preset: e } : (e ?? {}); };
+  // What the setting says about a repo and about the defaults (its own entry, unresolved).
+  const at = (map, repo) => map?.[Object.keys(map ?? {}).find((k) => same(k, repo))];
+  const entryOf = (repo) => { const e = repo === "defaults" ? cfg.setting.defaults : at(cfg.setting.repos, repo); return typeof e === "string" ? { preset: e } : (e ?? {}); };
   const defaultPreset = () => entryOf("defaults").preset ?? "cautious";
-  // A repo with no entry of its own (and no preset of its own yet) gets the defaults' preset with the defaults' own fields over it, as the backend resolves it.
-  const inherited = (preset) => {
-    const own = entryOf("defaults"), base = structuredClone(cfg.presets[preset]);
-    const { preset: _p, caps, by_tier, unwatched, generated, ...plain } = own;
-    return { ...base, ...Object.fromEntries(Object.entries(plain).filter(([, v]) => v !== undefined)), caps: { ...base.caps, ...caps }, ...(by_tier ? { by_tier: overTiers(base.by_tier, by_tier) } : {}), ...(unwatched ? { unwatched } : {}), ...(generated !== undefined ? { generated } : {}) };
-  };
   const draftOf = (repo) => pending.repos[repo] ?? {};
-  const effOf = (repo) => repo === "defaults" ? inherited(draftOf(repo).preset ?? defaultPreset()) : Object.entries(cfg.repos).find(([k]) => same(k, repo))?.[1] ?? (draftOf(repo).preset ? cfg.presets[draftOf(repo).preset] : inherited(defaultPreset()));
-  const presetOf = (repo) => entryOf(repo).preset ?? defaultPreset();
+  // A repo's settings as saved, and as saving the draft would make them (until the proposal answers, a new repo shows the
+  // defaults or the preset it starts from).
+  const saved = (repo) => (repo === "defaults" ? cfg.defaults : at(cfg.repos, repo));
+  const shown = (repo) => (repo === "defaults" ? preview?.defaults : at(preview, repo)) ?? saved(repo) ?? (draftOf(repo).preset ? cfg.presets[draftOf(repo).preset] : cfg.defaults);
+  // A repo with no preset of its own takes the defaults' (the draft's, when the defaults' preset is being changed).
+  const presetOf = (repo) => entryOf(repo).preset ?? (repo === "defaults" ? undefined : draftOf("defaults").preset) ?? defaultPreset();
   const repos = () => [...Object.keys(cfg.repos), ...Object.keys(pending.repos).filter((r) => r !== "defaults" && !Object.keys(cfg.repos).some((x) => same(x, r)))];
   const inFleet = (repo) => cfg.fleet.some((f) => { const [a, b] = f.toLowerCase().split("/"), [r, n] = repo.toLowerCase().split("/"); return (a === "*" || a === r) && (b === "*" || b === n); });
   const resetsOf = (repo) => draftOf(repo).reset ?? [];
   // Generated is one setting (an entry's value replaces the inherited one whole), so a reset of any part of it takes the whole of it.
   const rootOf = (path) => (path.startsWith("generated.") ? "generated" : path);
   const isReset = (repo, path) => resetsOf(repo).includes(rootOf(path));
-  // What a reset returns a field to: the defaults' settings for an entry with no preset of its own, else its preset's.
-  const baseOf = (repo) => (repo !== "defaults" && entryOf(repo).preset === undefined && draftOf(repo).preset === undefined ? inherited(defaultPreset()) : cfg.presets[val(repo, "preset")]);
+  // A field as the page shows it: the draft's own edit at once, else the resolved value (a reset's included, once proposed).
   const val = (repo, path) => {
     const own = get(draftOf(repo), path);
     if (own !== undefined) return own;
     if (path === "preset") return presetOf(repo);
-    return isReset(repo, path) ? get(baseOf(repo), path) : get(effOf(repo), path);
+    return get(shown(repo), path);
   };
   // Whether the entry itself sets the field now: a pending edit, else a saved own field not being reset.
   const has = (o, path) => { const x = get(o, path); return path.startsWith("generated.") ? (Array.isArray(x) ? x.length > 0 : Boolean(x)) : x !== undefined; };
   const owns = (repo, path) => has(draftOf(repo), path) || (!isReset(repo, path) && has(entryOf(repo), path));
-  // A tier's approval as saving would resolve it: the draft's own choice, else the saved one, else the defaults' own (for a repo that
-  // follows them), else the preset the repo will have then (the draft's, when it changes the preset). A reset goes straight to that base.
-  const approveOf = (repo, tier) => {
-    if (isReset(repo, `by_tier.${tier}.approve`)) return get(baseOf(repo), `by_tier.${tier}.approve`);
-    const e = entryOf(repo), d = cfg.setting.defaults, follows = repo !== "defaults" && e.preset === undefined && draftOf(repo).preset === undefined;
-    return draftOf(repo).by_tier?.[tier]?.approve ?? e.by_tier?.[tier]?.approve ?? (follows && d && typeof d === "object" ? d.by_tier?.[tier]?.approve : undefined) ?? cfg.presets[val(repo, "preset")].by_tier[tier].approve;
-  };
-  // A tier's merge (or the unwatched repos' merge) the same way: the draft, the saved entry, the defaults' own, then the preset.
   const mergePath = (tier) => (tier === "unwatched" ? "unwatched.merge" : `by_tier.${tier}.merge`);
-  const mergeOf = (repo, tier) => {
-    if (isReset(repo, mergePath(tier))) return get(baseOf(repo), mergePath(tier));
-    const e = entryOf(repo), d = cfg.setting.defaults, follows = repo !== "defaults" && e.preset === undefined && draftOf(repo).preset === undefined;
-    const at = (o) => get(o, mergePath(tier));
-    return at(draftOf(repo)) ?? at(e) ?? (follows && d && typeof d === "object" ? at(d) : undefined) ?? at(cfg.presets[val(repo, "preset")]);
-  };
   const setMerge = (repo, tier, x) => change(repo, tier === "unwatched" ? { unwatched: { merge: x } } : { by_tier: { ...draftOf(repo).by_tier, [tier]: { ...draftOf(repo).by_tier?.[tier], merge: x } } });
   // One tier's approval: the draft keeps every tier it already changed, and the change names only this tier's field.
   const setApprove = (repo, tier, x) => change(repo, { by_tier: { ...draftOf(repo).by_tier, [tier]: { ...draftOf(repo).by_tier?.[tier], approve: x } } });
@@ -132,17 +117,25 @@
   // The leaf paths a patch sets (caps, tiers and unwatched field by field; generated and the rest whole): a reset of one of them is over.
   const flat = (at, o) => Object.entries(o ?? {}).flatMap(([k, v]) => (v && typeof v === "object" && !Array.isArray(v) ? flat(`${at}.${k}`, v) : [`${at}.${k}`]));
   const leaves = (patch) => Object.entries(patch).flatMap(([k, v]) => (["caps", "by_tier", "unwatched"].includes(k) ? flat(k, v) : [k]));
+  // A preview that came back while a field was being typed in draws once the cursor leaves it.
+  let owed = false;
+  addEventListener("focusout", () => setTimeout(() => { if (owed && !editing()) { owed = false; soon(redraw); } }, 0));
+  // A text field has the cursor: a redraw would replace what is being typed before its debounce commits it, so a preview that returns then draws nothing.
+  const editing = () => document.activeElement?.matches?.("input:not([type=radio]):not([type=checkbox]), textarea");
   // An empty call takes the last edit back: the board's bar clears.
   function propose() {
+    const quiet = typing;
+    typing = false;
     const has = Object.keys(pending.repos).length > 0 || pending.paused !== null;
     const args = has ? { edits: { repos: pending.repos, ...(pending.paused === null ? {} : { paused: pending.paused }) } } : {};
     inOrder(async () => {
-      try { const r = await tool("ship_propose", args); if ((r.changes ?? []).length) proposed(r); else say(""); }
+      try { const r = await tool("ship_propose", args); preview = r.preview ?? null; if (!quiet) { if (editing()) owed = true; else soon(redraw); } if ((r.changes ?? []).length) proposed(r); else say(""); }
       catch (e) { say(e.message, true); }
     });
   }
   // Every change is one more field of that repo's entry in the draft; a draft left empty for a saved repo is no change at all.
   const change = (repo, patch, live) => {
+    typing = Boolean(live);
     const next = { ...draftOf(repo), ...patch };
     const set = leaves(patch);
     if (next.reset) { next.reset = next.reset.filter((p) => !set.includes(p)); if (!next.reset.length) delete next.reset; }
@@ -177,16 +170,15 @@
     if (path === "ignore_authors") return (b ?? []).some((x) => !(a ?? []).some((y) => y.toLowerCase() === x.toLowerCase()));
     return false;
   };
-  const fmt = (v) => (Array.isArray(v) ? (v.join(", ") || "none") : v === null || v === undefined || v === "" ? "none" : typeof v === "object" ? JSON.stringify(v) : String(v));
 
   // One row: its title (with the field's Reset beside it once the entry sets it), what it means, the control, and the loosening warning.
   const srow = (title, desc, ctl, ...extra) => h("div", { className: "srow" }, h("div", { className: "st" }, ...(Array.isArray(title) ? title : [title]).filter((t) => t !== null)), h("div", { className: "sd" }, h("span", {}, ...desc), ...extra.filter((x) => x)), h("div", { className: "ctl" }, ctl));
   // A field of a repo's entry: `path` names it for Reset and for the loosening cue; `now` is the value the control shows.
   const field = (repo, path, title, desc, ctl, now = val(repo, path), more = null) => {
-    const own = owns(repo, path), saved = repo === "defaults" || Object.keys(cfg.repos).some((r) => same(r, repo));
-    const loose = saved && Object.keys(draftOf(repo)).length > 0 && looser(path, get(effOf(repo), path), now);
+    const own = owns(repo, path), listed = repo === "defaults" || Object.keys(cfg.repos).some((r) => same(r, repo));
+    const loose = listed && Object.keys(draftOf(repo)).length > 0 && looser(path, get(saved(repo), path), now);
     const target = repo === "defaults" || entryOf(repo).preset !== undefined || draftOf(repo).preset !== undefined ? "the preset" : "the defaults";
-    const rs = own ? h("button", { type: "button", className: "rs", textContent: "Reset", ariaLabel: `Reset ${title} (${repo})`, title: `Back to ${target}: ${fmt(get(baseOf(repo), path))}` }) : null;
+    const rs = own ? h("button", { type: "button", className: "rs", textContent: "Reset", ariaLabel: `Reset ${title} (${repo})`, title: `Back to ${target}` }) : null;
     rs?.addEventListener("click", () => resetField(repo, path));
     const row = srow([title, rs], desc, ctl, more, loose ? h("span", { className: "warn", textContent: "Loosens this guard: it needs the owner's Save." }) : null);
     if (own) row.classList.add("chg");
@@ -241,10 +233,10 @@
         srow("Preset", ["Cautious holds a PR at a limit (wake-ups, CI repairs, rounds) and keeps lockfiles and workflows out of the model's hands. Full has no limits."], seg(repo, "preset", [["cautious", "Cautious"], ["full", "Full"]], v("preset"), (x) => change(repo, { preset: x })))),
       sec("Approval by risk tier",
         h("p", { className: "sintro" }, "Code review gives each PR a risk tier. Off leaves approval to a person; Report only says in Ship's report what it would approve; On has Ship's App approve once code review has passed the PR."),
-        ...TIERS.map(([tier, title, desc]) => field(repo, `by_tier.${tier}.approve`, `${title} PRs`, [desc], seg(repo, `approve:${tier}`, APPROVE, approveOf(repo, tier), (x) => setApprove(repo, tier, x), `Approval of ${title.toLowerCase()} PRs (${repo})`), approveOf(repo, tier)))),
+        ...TIERS.map(([tier, title, desc]) => field(repo, `by_tier.${tier}.approve`, `${title} PRs`, [desc], seg(repo, `approve:${tier}`, APPROVE, val(repo, `by_tier.${tier}.approve`), (x) => setApprove(repo, tier, x), `Approval of ${title.toLowerCase()} PRs (${repo})`), val(repo, `by_tier.${tier}.approve`)))),
       sec("Merging by risk tier",
         h("p", { className: "sintro" }, "When ready, Ship merges a PR of this kind once every gate has passed: checks, code review and approval. Off leaves the merge to a person."),
-        ...MERGES.map(([tier, title, desc]) => field(repo, mergePath(tier), `${title} PRs`, [desc], seg(repo, `merge:${tier}`, MERGE, mergeOf(repo, tier), (x) => setMerge(repo, tier, x), `Merge of ${title.toLowerCase()} PRs (${repo})`), mergeOf(repo, tier)))),
+        ...MERGES.map(([tier, title, desc]) => field(repo, mergePath(tier), `${title} PRs`, [desc], seg(repo, `merge:${tier}`, MERGE, val(repo, mergePath(tier)), (x) => setMerge(repo, tier, x), `Merge of ${title.toLowerCase()} PRs (${repo})`), val(repo, mergePath(tier))))),
       sec("Repair",
         field(repo, "rebase", "Rebase", ["When Ship brings a PR's branch up to its base."], seg(repo, "rebase", [["conflict", "On conflict"], ["behind", "When behind"]], v("rebase"), (x) => change(repo, { rebase: x }))),
         field(repo, "fix", "Ship may fix", ["Merge conflicts, failing checks, and review comments."], editor({ kind: "checks", label: `Ship may fix (${repo})`, f: `${repo}|fix`, value: v("fix"), values: ["conflicts", "ci", "review"], titles: { conflicts: "Merge conflicts", ci: "Failing checks", review: "Review comments" }, set: (x) => change(repo, { fix: x }) }))),
@@ -356,7 +348,7 @@
     try {
       const [c, st] = [await tool("ship_config", {}), await tool("ship_status", {})];
       cfg = c; holds = st.holds ?? [];
-      if (keep !== true) pending = { repos: {}, paused: null };
+      if (keep !== true) { pending = { repos: {}, paused: null }; preview = null; }
       if (!openRepo || (openRepo !== "defaults" && !repos().some((r) => same(r, openRepo)))) openRepo = Object.keys(cfg.repos)[0] ?? null;
       $("addbtn").disabled = false;
       draw();

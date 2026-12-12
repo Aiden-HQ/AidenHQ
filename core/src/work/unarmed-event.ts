@@ -2,7 +2,7 @@ import { z } from "zod";
 import type { Actor, AgentId, TaskId } from "../kinds/index.ts";
 import type { Logged } from "../events/index.ts";
 import { episodeKey } from "./unarmed-sql.ts";
-import { Selector } from "./selector.ts";
+import { Selector } from "@aidenhq/core-sdk";
 import { moduleSelects } from "./subscribe/deliver.ts";
 import { emit, type W } from "./tasks.ts";
 import { recordEffect } from "../engine/index.ts";

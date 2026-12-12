@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { numberedRef, repoArg, repoName, repoNumberArgs } from "../src/index.ts";
+import { inOrgs, numberedRef, orgOf, repoArg, repoName, repoNumberArgs } from "../src/index.ts";
 import { repoValue } from "../src/repo-name.ts";
 
 // The kit's copy, taken from page-kit.js between its markers.
@@ -87,4 +87,11 @@ test("the argument helpers refuse with an accepted example", () => {
   expect(() => repoNumberArgs({ repo: "https://github.com/acme/api/pull/12", number: 13 })).toThrow(/#12/);
   expect(() => repoNumberArgs({ repo: "acme/api" })).toThrow(/number/);
   expect(() => repoNumberArgs({ repo: "nope", number: 1 })).toThrow(/for example/);
+});
+
+test("a repository's org is its owner, case ignored", () => {
+  expect(orgOf("Acme/API")).toBe("acme");
+  expect(inOrgs("Acme/api", ["ACME", "other"])).toBe(true);
+  expect(inOrgs("acme-x/api", ["acme"])).toBe(false);
+  expect(inOrgs("acme/api", [])).toBe(false);
 });

@@ -21,9 +21,8 @@ connections:
       write:
         # The scan recipe's one way in: held only by the module's own `security-status` identity, never by an agent's task.
         - security_record_scan
-        # Security Watch's verdict on a finding; the Red Teamer's report of what it broke (a finding and its proof, never a patch).
+        # Security Watch's verdict on a finding.
         - finding_verdict
-        - security_report
         # One App Auditor step over the apps the caller lists (off while app_auditor_url is empty).
         - security_app_audit
         # The job id an agent's start_vibe_audit returned, so the next step collects its findings.
@@ -34,8 +33,6 @@ connections:
         none: records a scan pass in Security's own store; nothing leaves the workspace
       finding_verdict:
         none: records a verdict in Security's own store; nothing leaves the workspace
-      security_report:
-        none: records a report in Security's own store; nothing leaves the workspace
       security_app_audit:
         none: collects finished audits of the fleet's own app repos and records their findings; no message leaves the workspace
       security_audit_started:
@@ -229,8 +226,6 @@ agents:
         - app_api
         - web_view
         - warehouse_query
-      security:
-        - security_report
     effort: high
 routines:
   security-scan:

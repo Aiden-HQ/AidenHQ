@@ -542,7 +542,7 @@ test("fleet_status {agent} carries the agent's run traces, week of spend and own
 
 test("recheck: a link too long for a module is never sent, an old journaled slice still reads, and a full reply keeps every task and hint", () => {
   // A journaled slice from before links and accounts existed still parses.
-  expect(RecheckSlice.parse({ tasks: [{ task: 1, title: "t", status: "open", idle_days: 3, filed_by: "user", asked_at: null }], due: 1 })).toMatchObject({ tasks: [{ finishes: "review", links: [] }], owner_accounts: [] });
+  expect(RecheckSlice.parse({ tasks: [{ task: 1, title: "t", status: "open", idle_days: 3, filed_by: "user", asked_at: null }], due: 1 })).toMatchObject({ tasks: [{ finishes: "other", links: [] }], owner_accounts: [] });
   // Many tasks with several items and reviews each: the evidence around a hint gives way, the tasks and the hints stay.
   const many = Array.from({ length: 20 }, (_, i) => ({ task: i + 1, title: "Merge it", status: "open", idle_days: 3, filed_by: "agent", asked_at: "2026-11-20T10:00:00Z", finishes: "merge" as const, asks: `https://h.test/pr/${i}`, links: [`https://h.test/pr/${i}`, `https://h.test/o/${i}a`, `https://h.test/o/${i}b`] }));
   const reviews = Array.from({ length: 2 }, (_, k) => ({ state: `state_${k}`, at: "2026-11-21T10:00:00Z" }));
