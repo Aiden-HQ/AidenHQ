@@ -4,7 +4,8 @@
 # too many files at once on a busy machine starve them past the workers' 25 s start deadline.
 cores=$( (nproc || sysctl -n hw.ncpu) 2>/dev/null || echo 4)
 n=${AIDENHQ_TEST_WORKERS:-$((cores / 2))}
-case $n in "" | *[!0-9]*) echo "AIDENHQ_TEST_WORKERS must be a number, not $n" >&2; exit 1 ;; esac
+# Anything but a number goes to `bun test --parallel=`, which refuses it by name.
+case $n in "" | *[!0-9]*) echo "$n"; exit 0 ;; esac
 [ "$n" -le 8 ] || n=8
 [ "$n" -ge 2 ] || n=2
 echo "$n"
