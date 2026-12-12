@@ -32,6 +32,7 @@ const sourceTree = (updater: string, inventory = h("4", 40)): TreeEntry[] => [
   { path: "core/src/kinds/index.ts", type: "blob", sha: h("2", 40) },
   { path: "core/src/updater/dev-build.ts", type: "blob", sha: updater },
   { path: "core/src/updater/release-images.json", type: "blob", sha: inventory },
+  { path: "core/launcher/computer-net.sh", type: "blob", sha: h("8", 40) },
 ];
 /** Each commit's tree: only DEV_C changes updater source; DEV_B changes the inventory, which the build reads itself. */
 const TREES: Record<string, TreeEntry[]> = {
@@ -41,7 +42,7 @@ const TREES: Record<string, TreeEntry[]> = {
   [DEV_C]: sourceTree(h("6", 40)),
   [LATER]: sourceTree(h("3", 40)),
 };
-type Github = { truncated?: string[]; trees?: Record<string, TreeEntry[]> };
+type Github = { truncated?: string[]; trees?: Record<string, TreeEntry[]>; stable?: { newest: string | null; stops?: string[] }; manifests?: Record<string, unknown> };
 /** GitHub as the worker reads it: compare by the order above, ci-required green, each commit's tree, the distro manifest, the tarball. */
 function fakeGithub(o: Github = {}): typeof fetch {
   return (async (input: string | URL | Request) => {
@@ -58,8 +59,13 @@ function fakeGithub(o: Github = {}): typeof fetch {
       const sha = treeAt[1] ?? "";
       return Response.json({ truncated: o.truncated?.includes(sha) ?? false, tree: o.trees?.[sha] ?? TREES[sha] ?? [] });
     }
+    if (url.endsWith("aidenhq-distro/main/core/stable.json")) return Response.json({ newest: o.stable?.newest ?? null, stops: o.stable?.stops ?? [] });
     const distro = url.match(/aidenhq-distro\/main\/core\/releases\/([^/]+)\.json$/);
-    if (distro) return distro[1] === PREVIOUS.release ? Response.json({ release: PREVIOUS.release, kernel: C1 }) : new Response("", { status: 404 });
+    if (distro) {
+      const name = distro[1] ?? "";
+      if (o.manifests?.[name] !== undefined) return Response.json(o.manifests[name]);
+      return name === PREVIOUS.release ? Response.json(PREVIOUS) : new Response("", { status: 404 });
+    }
     if (url.endsWith(".tar.gz")) return new Response("tarball");
     return new Response("", { status: 404 });
   }) as typeof fetch;
@@ -113,7 +119,7 @@ function fakeDocker(o: Docker = {}) {
   return { run, stream, built, calls };
 }
 
-function world(at: UpdaterState | null, o: Docker & Github & { stops?: string[]; releases?: CoreManifest[]; sleep?: () => Promise<void> } = {}) {
+function world(at: UpdaterState | null, o: Docker & Github & { digest?: string; stops?: string[]; releases?: CoreManifest[]; sleep?: () => Promise<void> } = {}) {
   const root = mkdtempSync(join(tmpdir(), "dev-deploy-"));
   roots.push(root);
   const paths: Paths = { opt: join(root, "opt"), data: join(root, "data"), secrets: join(root, "data/secrets"), dumps: join(root, "data/dumps"), run: join(root, "run") };
@@ -123,7 +129,7 @@ function world(at: UpdaterState | null, o: Docker & Github & { stops?: string[];
   const store = fileStore(dir);
   if (at) writeFileSync(join(dir, "state.json"), JSON.stringify(at));
   const log: string[] = [];
-  const host = fakeHost(log);
+  const host = fakeHost(log, o.digest ? { digest: o.digest } : {});
   const docker = fakeDocker(o);
   const manifests = Object.fromEntries([RELEASE, OLD, STOP, ...(o.releases ?? [])].map((m) => [m.release, m]));
   const stops: string[] = o.stops ?? [];
@@ -210,6 +216,15 @@ test("a dev build resolves its installed binary from its base release, not its o
   expect(out.err).toContain(C1.slice(0, 12));
   expect(out.err).toContain(DEV_C.slice(0, 12));
   expect(w.docker.calls.filter((c) => c[0] === "tar" || c[1] === "build")).toEqual([]);
+});
+
+test("a newer updater installed without a release change can build an older commit (the restore path)", async () => {
+  const arch = process.arch === "arm64" ? "linux-arm64" : "linux-amd64";
+  const newer = manifest({ release: "core-2026.12.30", kernel: LATER, schema: 19, updater: { ...PREVIOUS.updater, [arch]: `sha256:${h("7")}` } });
+  const w = world(ON_PREVIOUS, { digest: `sha256:${h("7")}`, stable: { newest: newer.release }, manifests: { [newer.release]: newer } });
+  const out = await w.run("--build", DEV_C);
+  expect(out.code).toBe(0);
+  expect(await w.store.read()).toMatchObject({ to: { release: devName(DEV_C), updater_kernel: LATER } });
 });
 
 test("a truncated tree refuses a dev build", async () => {

@@ -5,7 +5,7 @@
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { CORE_NAME, type CoreManifest, type UpdaterState, interruption, isDev, phaseSeconds, runningOf, settled } from "./decide.ts";
-import { buildDev, devOnto, forward, holdsRelease, skippedStop } from "./dev-build.ts";
+import { buildDev, devOnto, forward, holdsRelease, skippedStop, updaterCheck } from "./dev-build.ts";
 import { Refused, readChannel } from "./manifest.ts";
 import { Restart, archKey, runUpgrade, type Host, type ServerSteps } from "./run.ts";
 import { Busy, withLock, type StateStore } from "./state.ts";
@@ -65,6 +65,8 @@ type WorkerDeps = {
   /** A published release, verified end to end (it may replace the updater for a newer format first). */
   verified(release: string): Promise<{ manifest: CoreManifest; sha256: string }>;
   build(sha: string, running: CoreManifest): Promise<{ manifest: CoreManifest; sha256: string }>;
+  /** What the installed updater was built from, refusing if it lacks the target's updater source (dev-build.ts `updaterCheck`). */
+  updater(running: CoreManifest, target: string): Promise<string>;
   /** The forward-only check against the product's history (dev-build.ts `forward`). */
   forward(running: CoreManifest | null, target: CoreManifest): Promise<void>;
   /** The release line's required stops (the distro's stable channel). */
@@ -104,6 +106,7 @@ export function workerDeps(w: ReturnType<typeof wire>, host: WorkerDeps["host"] 
       await w.host.capBuildCache().catch((e: unknown) => console.log(`capping the build cache failed: ${errText(e)}`));
       return built;
     },
+    updater: async (running, target) => updaterCheck(w.fetch, running, target, await host.selfDigest(), archKey()),
     forward: (running, target) => forward(w.fetch, running, target),
     stops: async () => (await readChannel(w.source)).stops,
     holds: (sha, release) => holdsRelease(w.fetch, sha, release, w.source),
@@ -192,7 +195,8 @@ export async function updateWorker(d: WorkerDeps, req: UpdateRequest): Promise<n
       const picked = what ? what.rerun : req.build ? built?.manifest : published?.manifest;
       if (!picked || !running) throw new Refused("what runs here changed while this update was built: run the command again");
       // A dev manifest takes what runs now (another update may have run while this one waited or built): its base and updater.
-      const manifest = isDev(picked.release) ? devOnto(picked, running, await d.host.selfDigest(), archKey()) : picked;
+      let manifest = isDev(picked.release) ? devOnto(picked, running, await d.host.selfDigest(), archKey()) : picked;
+      if (isDev(manifest.release)) manifest = { ...manifest, updater_kernel: await d.updater(running, manifest.kernel) };
       target = manifest.release;
       // A published release was checked as it was verified (wire.ts `forwardVerified`); a dev build is checked here.
       if (!what && isDev(target)) {

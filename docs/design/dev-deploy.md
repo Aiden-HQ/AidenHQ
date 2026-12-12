@@ -23,12 +23,12 @@ release takes. Operator steps: [updates](../operations/updates.md).
    the distro's `.github/core/cut.ts`), over GitHub's public API. It must contain the running kernel (below), and the host
    must have reached every required stop of the release line that the commit contains (a dev build never jumps one; a stop
    cut after the commit is not jumped by it). The target's updater sources (`core/bin/updater.ts`, `core/src/updater/**` except
-   `release-images.json`, `core/src/kinds/**`) must match the commit the installed updater binary was built from. When they
-   differ and the target contains that commit, the build is refused up front, naming both 12-character shas: a dev build runs
-   the installed updater and never rebuilds it. The recovery is to install an updater built at or after the target
-   ([restore](../operations/restore.md) step 3 replaces the binary without changing the running release), then
-   `sudo aidenhq-updater update --build <sha> --force`. A target older than the installed binary (the restore path) is
-   rendered by the newer updater and proceeds.
+   `release-images.json`, `core/src/kinds/**`, and `core/launcher/computer-net.sh` which the binary embeds) must match the commit
+   the installed updater binary was built from. When they differ and the target contains that commit, the build is refused up
+   front, naming both 12-character shas: a dev build runs the installed updater and never rebuilds it. The recovery is to install
+   an updater built at or after the target ([restore](../operations/restore.md) step 3 replaces the binary without changing the
+   running release), then `sudo aidenhq-updater update --build <sha>` (`--force` when that build is already running). A target
+   older than the installed binary (the restore path) is rendered by the newer updater and proceeds.
 2. **Source.** The commit's tarball from GitHub, unpacked under `/var/lib/aidenhq/dev-builds/` and removed after.
 3. **Images.** Every image release-core builds (Caddy's front-door image included), from the same Dockerfiles and contexts, for this host's architecture only
    (`core/src/updater/release-images.json` at the commit, the file release-core.yml builds from). Each is tagged in its official repository (`<repo>:dev-<sha12>`) and named
