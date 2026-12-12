@@ -265,6 +265,7 @@ const Tools = z.strictObject({
   read: z.array(ToolName).default([]),
   write: z.array(ToolName).default([]),
   destructive: z.array(ToolName).default([]),
+  // Read tools a grant reaches only by name (a bare `read` grant leaves them out): listed here alone, they join `read`.
   named: z.array(ToolName).optional(),
   app: z.array(ToolName).optional(),
   // Read tools that, called with no `account`, run across every connected account (the kernel binds each one).
@@ -283,7 +284,7 @@ const Tools = z.strictObject({
   // Tools an agent holding the key tool also holds (the tool is useless without them, such as the read of a result the key tool may
   // leave running): the grant seed adds them beside it, so an existing grant of the key tool needs no edit.
   companions: z.record(ToolName, z.array(ToolName).min(1)).optional(),
-});
+}).transform((t) => ({ ...t, read: [...t.read, ...(t.named ?? []).filter((n) => !t.read.includes(n))] }));
 
 const Connection = z
   .strictObject({
@@ -373,7 +374,7 @@ const Connection = z
         else if (!Object.hasOwn(oauth.scopes.optional ?? {}, send.requires_scope.group)) ctx.addIssue({ code: "custom", path: ["sends", t, "requires_scope", "group"], message: `requires_scope names ${send.requires_scope.group}, which is not one of the connection's optional scope groups` });
       }
     }
-    const { read, write, destructive, named = [], review = {}, gated = [] } = c.tools;
+    const { read, write, destructive, review = {}, gated = [] } = c.tools;
     const fail = (path: (string | number)[], message: string) => ctx.addIssue({ code: "custom", path, message });
     for (const t of gated) if (!destructive.includes(t) || c.sends?.[t]?.recheck !== true) fail(["tools", "gated"], `gated tool ${t} must be destructive and declare sends.${t}.recheck: true`);
     // An agent's call to a gated tool is still reviewed by its `tools.review` rule; only `none` may sit beside the gate.
@@ -382,7 +383,6 @@ const Connection = z
     const where = new Map<string, string[]>();
     for (const [access, tools] of Object.entries(lists)) for (const t of tools) where.set(t, [...(where.get(t) ?? []), access]);
     for (const [t, accesses] of where) if (accesses.length > 1) fail(["tools"], `tool ${t} is listed under ${accesses.join(" and ")}: keep it in one list`);
-    for (const t of named) if (!read.includes(t)) fail(["tools", "named"], `named tool ${t} must be a read tool`);
     for (const t of c.tools.sweep ?? []) if (!read.includes(t)) fail(["tools", "sweep"], `sweep tool ${t} must be a read tool: a write acts as exactly one account`);
     for (const t of c.tools.answer ?? []) if (!read.includes(t)) fail(["tools", "answer"], `answer tool ${t} must be a read tool: a write is sent as signed`);
     if (c.tools.sweep?.length && c.accounts !== "many") fail(["tools", "sweep"], "sweep runs across several accounts: set accounts: many");

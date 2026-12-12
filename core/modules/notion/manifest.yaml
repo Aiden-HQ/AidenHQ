@@ -19,7 +19,6 @@ connections:
     tools:
       read:
         - notion-search
-        - notion-fetch
         - notion-get-self
         - notion-get-users
         - notion-get-teams
@@ -39,24 +38,6 @@ connections:
         - notion-query-meeting-notes
         - notion-get-async-task
         - notion-download-attachment
-        - notion-ai-search
-        - notion-connector-search
-        - notion-memory-search
-        - notion-get-file-download-urls
-        - notion-get-enabled-skills
-        - notion-download-skill
-        - notion-calendar-list-calendars
-        - notion-calendar-list-events
-        - notion-calendar-list-coworkers-events
-        - notion-calendar-list-contacts
-        - notion-calendar-list-calendar-resources
-        - notion-search-agents
-        - notion-search-sessions
-        - notion-query-sessions
-        - notion-get-session-status
-        - notion-list-session-events
-        - notion-read-session-event
-        - notion-wait-session
       write: []
       destructive:
         - notion-create-pages

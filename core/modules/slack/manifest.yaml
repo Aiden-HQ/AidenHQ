@@ -95,12 +95,6 @@ connections:
         - slack_read_thread
         - slack_read_user_profile
         - slack_list_user_channels
-        - slack_read_canvas
-        - slack_list_channel_members
-        - slack_read_file
-        - slack_read_list
-        - slack_search_emojis
-        - slack_get_reactions
       write:
         - slack_send_message_draft
       destructive:
