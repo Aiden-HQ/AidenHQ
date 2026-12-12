@@ -11,7 +11,7 @@ A JWT (compact JWS), EdDSA (Ed25519) via `node:crypto`, sent to the app in `X-Ai
 |---|---|
 | `iss` | `aidenhq-gate` (people) or `aidenhq-apps` (agents) |
 | `aud` | the app's name (registry `name`) |
-| `sub` | a stable opaque id: people `u_` + 22 chars of base64url(sha256(`aidenhq-user:` + lowercased verified email), `subOf` in `core/modules/apps-platform/gate/src/identity.ts`); agents `agent:<key>` |
+| `sub` | a stable opaque id: people `u_` + 22 chars of base64url(sha256(`aidenhq-user:` + lowercased verified email), `subOf` in `core/sdk/src/person-id.ts`, copied into the gate and the Primer image); agents `agent:<key>` |
 | `kind` | `person` or `agent` |
 | `email`, `name` | display and contact (agents: no email; `name` is the agent key) |
 | `role` | the gate's resolved role on this app (people); `admin` (`app_api`, default) or `member` (`app_view`, or `app_api` with `role: "member"`) for agents |

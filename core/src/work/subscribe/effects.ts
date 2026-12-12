@@ -1,7 +1,7 @@
 // What a module subscriber returns (the `Effect` union) and how the kernel applies it, in the transaction that moves the
 // subscription's checkpoint.
 import { z } from "zod";
-import { effectOf } from "@aidenhq/core-sdk";
+import { effectOf } from "../../../sdk/src/effects.ts";
 import { append, lockHead, recordNotice } from "../../events/index.ts";
 import { Actor, AgentId, Authority, CHECK_INPUT_PREFIX, TaskId, UserId, WorkspaceId, type Refusal, OPEN_TASK } from "../../kinds/index.ts";
 import { lockNumbering, type Tx } from "../../store/index.ts";

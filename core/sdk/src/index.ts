@@ -2,7 +2,7 @@ export * from "./json.ts";
 export * from "./shape.ts";
 export * from "./manifest.ts";
 export * from "./module.ts";
-export * from "./effects.ts";
+export { AgentNotice, Effect, NOTICE_KINDS, OwnerNotice } from "./effects.ts";
 export * from "./selector.ts";
 export * from "./protocol.ts";
 export { clipText, endsSigned, expandField, fieldAt, signedFieldsIn, signedPaths, withField } from "./signature.ts";
