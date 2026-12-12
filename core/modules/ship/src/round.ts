@@ -105,6 +105,7 @@ export const WAITS = {
   checks_unread: { owner: "github", bound: HOUR, recheck: SOON },
   checks_running: { owner: "github", bound: 2 * HOUR, recheck: SOON },
   red_uncovered: { owner: "person", bound: null, hold: true },
+  required_missing: { owner: "person", bound: null, hold: true },
   approval: { owner: "person", bound: null },
   approving: { owner: "ship", bound: HOUR },
   app_cannot_approve: { owner: "person", bound: null, hold: true, quiet: true },
@@ -284,6 +285,17 @@ export function decide(s: Settings, b: Book & { stopped: boolean }, f: Facts, pa
     return again(b, "resolve", { kind: "resolve", threads: can.map((t) => t.comment) }, "resolving", "the review threads are being resolved");
   }
   if (!f.checks.complete) return wait("checks_unread", "its checks could not all be read");
+  // A required check the head's workflow does not produce (EXPECTED) never finishes there: bring in the base's workflow with a branch update, never re-run a run that does not exist.
+  if (f.checks.missing.length > 0 && !f.checks.running && b.headAgeMs >= WEDGE_MS) {
+    const n = f.checks.missing.length;
+    if (b.fork) return wait("fork_behind", `${n} required check(s) are not produced by this head's workflow, and Ship doesn't push to a fork`);
+    if (b.refusedAsk.update) return wait("update_refused", b.refusedAsk.update);
+    const why = `${n} required check(s) are not produced by this head's workflow: the base is being brought in`;
+    if (b.asked.update === undefined) return { kind: "ask", ask: "update", then: { code: "updating", why } };
+    const ago = b.asked.update;
+    if (ago < LAND_MS) return wait("updating", why, LAND_MS - ago);
+    return wait("required_missing", `${n} required check(s) have not reported on its head and no run can produce them: a new commit whose workflow defines them, or a base whose workflow does, resumes it`);
+  }
   if (f.checks.state === "pending") {
     // Checks still running long after the head arrived may be wedged: their stuck jobs are re-run, again while they stay stuck.
     if (b.headAgeMs < WEDGE_MS) return wait("checks_running", "checks are still running", WEDGE_MS - b.headAgeMs);
