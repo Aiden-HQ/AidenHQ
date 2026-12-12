@@ -277,18 +277,22 @@ const nextMorning = (w: HostWorld) => {
 const upgradeNotices = (w: HostWorld) => w.q("select state, text from core.notices where workspace_id = $1 and source like 'core:notice:upgrade-problems:%' order by created_at", [w.ws]);
 
 test("a held upgrade-problem notice is dropped at the digest when its problems were filed or cleared", async () => {
-  let check: ReturnType<typeof upgradeProblems> | undefined;
-  const g = await githubWorld({ upgradeReview: () => check?.revalidateNotice });
+  let upgrade: ReturnType<typeof upgradeProblems> | undefined;
+  const g = await githubWorld({
+    upgradeReview: (x) => {
+      upgrade = upgradeProblems({ store: x.store, ws: x.ws, owner: ownerNotice(x.store, x.ws, "info"), repo: () => "Aiden-HQ/AidenHQ", now: x.now });
+      return upgrade.revalidateNotice;
+    },
+  });
   close = g.close;
   const w = g.h;
+  const check = upgrade!;
   const owner: Q = async (sql, p = []) => (await g.db.owner.pool.query(sql, p)).rows;
   await opened(owner);
   const refused = (name: string) =>
     owner("insert into core.modules (workspace_id, name, tier, digest, state, why) values ($1, $2, 'official', 'd', 'refused', 'agent kit lists skill other.thing, which no loaded module has')", [w.ws, name]);
   await refused("kit-filed");
   await refused("kit-clear");
-  const now = () => new Date(Date.now() + w.clock.offsetMs);
-  check = upgradeProblems({ store: w.core.store, ws: w.ws, owner: ownerNotice(w.core.store, w.ws, "info"), repo: () => "Aiden-HQ/AidenHQ", now });
   await check.run(RELEASE, PRODUCT);
   // Past the filing wait, the link is recorded and held for the digest.
   w.clock.offsetMs += 11 * MIN;
@@ -308,10 +312,16 @@ test("a held upgrade-problem notice is dropped at the digest when its problems w
 }, 90_000);
 
 test("a held upgrade-problem notice keeps only what still stands when the digest sends", async () => {
-  let check: ReturnType<typeof upgradeProblems> | undefined;
-  const g = await githubWorld({ upgradeReview: () => check?.revalidateNotice });
+  let upgrade: ReturnType<typeof upgradeProblems> | undefined;
+  const g = await githubWorld({
+    upgradeReview: (x) => {
+      upgrade = upgradeProblems({ store: x.store, ws: x.ws, owner: ownerNotice(x.store, x.ws, "info"), repo: () => "Aiden-HQ/AidenHQ", now: x.now });
+      return upgrade.revalidateNotice;
+    },
+  });
   close = g.close;
   const w = g.h;
+  const check = upgrade!;
   const owner: Q = async (sql, p = []) => (await g.db.owner.pool.query(sql, p)).rows;
   await opened(owner);
   const refused = (name: string) =>
@@ -319,8 +329,6 @@ test("a held upgrade-problem notice keeps only what still stands when the digest
   await refused("kit-live");
   await refused("kit-filed");
   await refused("kit-gone");
-  const now = () => new Date(Date.now() + w.clock.offsetMs);
-  check = upgradeProblems({ store: w.core.store, ws: w.ws, owner: ownerNotice(w.core.store, w.ws, "info"), repo: () => "Aiden-HQ/AidenHQ", now });
   await check.run(RELEASE, PRODUCT);
   w.clock.offsetMs += 11 * MIN;
   await check.run(RELEASE, PRODUCT);

@@ -326,7 +326,19 @@ export async function runKernel(env: Env): Promise<void> {
     ...(computers ? { sandbox: computers } : {}),
     ...(updater ? { updater, fleetHost: updater } : {}),
     ...(ownerUpdateEntry ? { updates: ownerUpdateEntry } : {}),
-    upgradeReview: () => problems?.revalidateNotice,
+    upgradeReview: (x) => {
+      problems = upgradeProblems({
+        store: x.store,
+        ws: x.ws,
+        // A report link to file needs no answer now: an info notice, never a page.
+        owner: ownerNotice(x.store, x.ws, "info"),
+        declErrors: () => x.settings.catalogErrors(x.ws),
+        // Upgrade problems go to the product's own repository, the one the release came from (owner, 2026-12-09).
+        repo: () => PRODUCT_REPO,
+        now: x.now,
+      });
+      return problems.revalidateNotice;
+    },
     ...(apps ? { apps } : {}),
     // Every agent's fleet read carries the live deploy, as the updater reports it.
     loop: (x) => loop.build(updater ? { ...x, deploy: deployPort(updater) } : x),
@@ -344,18 +356,6 @@ export async function runKernel(env: Env): Promise<void> {
     modules: { ws, adapter, mints: installApps(github.app, vault), pins: library, ...(env.AIDENHQ_BOARD_ORIGIN?.startsWith("https://") ? { board: env.AIDENHQ_BOARD_ORIGIN } : {}), dirs: { official: env.AIDENHQ_MODULES_DIR ?? new URL("../../modules/", import.meta.url).pathname }, runDir, vault, sandbox: sandbox.sandbox },
   });
   startedCore = core;
-  if (updater) {
-    problems = upgradeProblems({
-      store: core.store,
-      ws,
-      // A report link to file needs no answer now: an info notice, never a page.
-      owner: ownerNotice(core.store, ws, "info"),
-      declErrors: () => core.settings.catalogErrors(ws),
-      // Upgrade problems go to the product's own repository, the one the release came from (owner, 2026-12-09).
-      repo: () => PRODUCT_REPO,
-      now: () => new Date(),
-    });
-  }
   boot.lap("core and modules");
   started = { registry: core.modules?.registry };
   view = core.view;

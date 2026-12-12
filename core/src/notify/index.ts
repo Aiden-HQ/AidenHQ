@@ -50,7 +50,7 @@ type Deps = {
   now?: () => Date;
   backstopMs?: number;
   // Re-checks a held notice before the digest sends it (`upgradeProblems`); absent, each held row goes as recorded.
-  review?: () => HeldReview | undefined;
+  review?: HeldReview;
 };
 
 // An ask's notice is the question the task waits on: its source names that wait.
@@ -292,7 +292,7 @@ export function createNotices(d: Deps) {
       let kept = rows.filter((r) => !told.has(r.id) && newest.get(r.dedupe_key) === r.id);
       // A held notice whose content can go stale before the flush is re-checked here, not only when it was recorded: what no
       // longer stands is dropped, and what remains is rewritten before it becomes a line.
-      const review = d.review?.();
+      const review = d.review;
       const rebuilt = new Map<string, string>();
       if (review) {
         const gone: string[] = [];

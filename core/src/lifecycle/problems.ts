@@ -282,8 +282,11 @@ export function upgradeProblems(d: ProblemDeps) {
     const opened = (await q("select at from core_meta.reopened where release = $1", [release]))[0]?.at;
     if (!(opened instanceof Date)) return undefined;
     const prior = await priorBaseline();
-    // A later release's baseline means this notice's update is over: nothing in it is still this release's problem.
-    return prior?.release === release ? { opened, before: prior.before } : undefined;
+    if (prior?.release === release) return { opened, before: prior.before };
+    // A later release overwrote this release's baseline. Compare every connection now: a fingerprint the notice does not
+    // cover is still filtered out, and one it does cover that is still broken must not be lost with the old baseline.
+    const names = (await q("select name from core.connections where workspace_id = $1", [d.ws])).map((r) => String(r.name));
+    return { opened, before: names };
   }
   /** What the filer and the owner's link carry: the release, its product and the modules it ran. */
   async function context(release: string, product: string) {

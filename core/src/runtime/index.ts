@@ -95,8 +95,8 @@ type CoreDeps = {
   fleetHost?: FleetHost;
   // The update loop the owner's Update now and Retry ask (lifecycle `startUpdates`): absent, those tools refuse `not_wired`.
   updates?: OwnerUpdates;
-  // Re-checks a held notice before the digest sends it (the upgrade check); absent, each held row goes as recorded.
-  upgradeReview?: () => HeldReview | undefined;
+  // Builds the re-check of a held notice before the notice loop starts (the upgrade check); absent, each held row goes as recorded.
+  upgradeReview?: (d: { store: Store; ws: WorkspaceId; settings: Settings; now: () => Date }) => HeldReview;
   // Off in a test that counts the pushes: the one-time push of the current host state at start.
   hostStartup?: boolean;
   // Off in a test world, whose cron ticks would race the ticks the test sends by hand: no module tick is posted by the scheduler.
@@ -560,6 +560,7 @@ export async function startCore(
   if (host) {
     const ws = host.registry.ws;
     const wr = writes;
+    const upgradeReview = deps.upgradeReview?.({ store, ws, settings, now: base.now });
     notices = createNotices({
       store,
       ws,
@@ -576,7 +577,7 @@ export async function startCore(
       systemWrite: (w, call) => wr.systemWrite(w, call),
       systemResume: (w, call) => wr.systemResume(w, call),
       now: base.now,
-      ...(deps.upgradeReview ? { review: deps.upgradeReview } : {}),
+      ...(upgradeReview ? { review: upgradeReview } : {}),
     });
   }
   const work: WorkDeps = { ...base, engine: started.engine };
