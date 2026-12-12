@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Paths, dockerHost, type DockerHostOpts, type Exec } from "../../src/updater/index.ts";
@@ -59,4 +59,23 @@ test("a stop records each container's seconds to its exit and its exit code", as
     { name: "aidenhq-kernel-1", s: 0.4, code: 0 },
     { name: "aidenhq-launcher-1", s: 10.1, code: 137 },
   ]);
+});
+
+// The apps a resume started answer where the launcher's health look reads them: a health service's own container, its health port.
+test("the apps read is the resumed boxes at their health addresses; a sidecar only has to run", async () => {
+  const urls: string[] = [];
+  const get = async (url: string) => (urls.push(url), new Response("", { status: 401 }));
+  const run: Exec = async (argv) => {
+    if (argv[1] === "inspect" && argv.at(-1) === "sbx-app-b-g2_api") return { code: 0, out: "10.0.0.9 \n", err: "" };
+    if (argv[1] === "inspect" && argv.includes("a1"))
+      return { code: 0, out: "/sbx-app-a-g1|true|8080|/api/health|||10.0.0.2 \n/sbx-app-b-g2|true|3000|/healthz|9000|api|10.0.0.3 \n/sbx-app-b-g2_db|true|||||10.0.0.4 \n", err: "" };
+    return { code: 0, out: "", err: "" };
+  };
+  const o = opts({ fetch: get, exec: run });
+  const host = dockerHost(o);
+  expect(await host.probes.apps()).toBeNull();
+  writeFileSync(join(o.paths?.data ?? "", "restore-apps.pending"), "a1\nb1\nb2\n");
+  await host.resumeApps().catch(() => undefined);
+  expect(await host.probes.apps()).toBe(true);
+  expect(urls.sort()).toEqual(["http://10.0.0.2:8080/api/health", "http://10.0.0.9:9000/healthz"]);
 });

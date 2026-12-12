@@ -1712,27 +1712,29 @@ export function dockerHost(o: DockerHostOpts): DockerHost {
         const s = (await board()).state;
         return s.state === "ready" ? s.release : null;
       },
-      // The boxes the last resume started, each at its own address, as the launcher's health look reads it (its `aidenhq.port`,
-      // `aidenhq.health` and `aidenhq.health-port` labels; a box whose health is another service's answers on its serving port). Any
-      // HTTP answer counts, since an app's health path may want a sign-in; a box that is not running does not answer.
+      // The boxes the last resume started, each where the launcher's health look reads it (`appAddress` in launcher/apps-docker.ts):
+      // its `aidenhq.health` path at its `aidenhq.health-port` (else its `aidenhq.port`), on its own address or, with an
+      // `aidenhq.health-service`, on that service's container (`<box>_<service>`, the launcher's `serviceContainer`). Any HTTP
+      // answer counts, since an app's health path may want a sign-in; a box that is not running does not answer.
       apps: async () => {
         if (!resumed.length) return null;
         const label = (k: string) => `{{index .Config.Labels "${k}"}}`;
-        const fmt = `{{.State.Running}}|${label("aidenhq.port")}|${label("aidenhq.health")}|${label("aidenhq.health-port")}|${label("aidenhq.health-service")}|{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}`;
-        const r = await run(["docker", "inspect", "--format", fmt, ...resumed], { timeoutMs: PROBE_MS });
+        const ipOf = "{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}";
+        const fmt = `{{.Name}}|{{.State.Running}}|${label("aidenhq.port")}|${label("aidenhq.health")}|${label("aidenhq.health-port")}|${label("aidenhq.health-service")}|${ipOf}`;
         // A box removed since its record (a redeploy) is not inspected: it is no longer this update's to wait for.
-        const lines = r.out.split("\n").filter((l) => l.trim());
+        const lines = (await run(["docker", "inspect", "--format", fmt, ...resumed], { timeoutMs: PROBE_MS })).out.split("\n").filter((l) => l.trim());
         if (!lines.length) return null;
+        const first = (ips: string) => ips.trim().split(" ")[0] ?? "";
         const answers = await Promise.all(
           lines.map(async (l) => {
-            const [running = "", port = "", health = "", healthPort = "", healthService = "", ips = ""] = l.trim().split("|");
-            const ip = ips.trim().split(" ")[0] ?? "";
+            const [name = "", running = "", port = "", health = "", healthPort = "", healthService = "", ips = ""] = l.trim().split("|");
             if (running !== "true") return false;
             // A service box with no serving port (a sidecar): running is all it does.
-            if (!port || !ip) return true;
-            const url = healthService ? `http://${ip}:${port}/` : `http://${ip}:${healthPort || port}${health.startsWith("/") ? health : "/"}`;
+            if (!port) return true;
+            const at = healthService ? first((await run(["docker", "inspect", "--format", ipOf, `${name.replace(/^\//, "")}_${healthService}`], { timeoutMs: PROBE_MS })).out) : first(ips);
+            if (!at) return false;
             try {
-              await (await get(url, { redirect: "manual", signal: AbortSignal.timeout(2_000) })).body?.cancel();
+              await (await get(`http://${at}:${healthPort || port}${health.startsWith("/") ? health : "/"}`, { redirect: "manual", signal: AbortSignal.timeout(2_000) })).body?.cancel();
               return true;
             } catch {
               // No answer yet: the next read asks again.

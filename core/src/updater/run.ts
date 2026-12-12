@@ -213,6 +213,12 @@ async function settle(host: Host, store: StateStore, s: UpdaterState, run: Run):
     if (episode === undefined || episode === s.attempt) continue;
     await store.alert(`update:${what}:${episode}:resolved`, `${r} is installed and answering.`, "resolved", { cause: `update:${what}`, episode });
   }
+  // The board's first answer, if the watch's last read came just before it: the notice and the record name the real interruption.
+  if (probes && s.from && !rec.marks.board_back) {
+    const at = run.now().toISOString();
+    // ignore: an unread board leaves the phase-based dark time in the notice.
+    if ((await probes.board().catch(() => null)) === s.to.release && !rec.marks.board_back) rec.marks.board_back = at;
+  }
   // A fresh install (no release was running before) is not an update: it announces nothing here.
   const dark = interruption({ ...s, marks: rec.marks }).board ?? phaseSeconds(s, s.phases?.good ?? s.at).dark;
   if (s.from) await store.alert(said(s, "good"), `AidenHQ is updated to ${s.to.release}${dark !== undefined ? ` (the board was down ${dark} s)` : ""}.`, "info");
