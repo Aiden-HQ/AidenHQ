@@ -12,11 +12,11 @@ connections:
       kind: mcp
       url: ${settings.clickhouse_mcp_url}
       auth:
-        oauth:
-          register: dynamic
-          scopes:
-            always:
-              - mcp:access
+        kind: oauth
+        register: dynamic
+        scopes:
+          always:
+            - mcp:access
     guide: "ClickHouse Cloud: `get_services_list` and `get_service_details` find a service, `list_databases` and `list_tables` its schema, `run_select_query` runs one read-only SELECT (no external table functions, no SETTINGS; up to two minutes). Aggregate or LIMIT: long answers are cut."
     timeout_s: 180
     read_hint: ignore

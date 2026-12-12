@@ -107,7 +107,7 @@ async function modulesWorld() {
 const kitFiles = (handbook: string) => ({
   "modules/kit/manifest.yaml": manifest(
     "kit",
-    "agents:\n  kit-bot: { name: Kit Bot }\npages:\n  kit: { title: Kit, icon: chat, order: 1, connection: kit, view: 'ui://kit/page' }\nconnections:\n  kit:\n    transport: { kind: http, base: 'https://kit.test/api', auth: none }\n    tools: { read: [items] }\n",
+    "agents:\n  kit-bot: { name: Kit Bot }\npages:\n  kit: { title: Kit, icon: chat, order: 1, connection: kit, view: 'ui://kit/page' }\nconnections:\n  kit:\n    transport: { kind: http, base: 'https://kit.test/api', auth: { kind: none } }\n    tools: { read: [items] }\n",
   ),
   "modules/kit/agents/kit-bot/AGENTS.md": handbook,
   "agents/kit-bot.md": "Instance rules for Kit Bot.",
@@ -746,7 +746,7 @@ test("suggestions offer only official modules that are off, run something and wh
     mkdirSync(join(official, name), { recursive: true });
     writeFileSync(join(official, name, "manifest.yaml"), manifest(name, extra));
   };
-  const conn = (...names: string[]) => `connections:\n${names.map((n) => `  ${n}:\n    transport: { kind: http, base: 'https://x.test', auth: none }\n    tools: { read: [t] }\n`).join("")}`;
+  const conn = (...names: string[]) => `connections:\n${names.map((n) => `  ${n}:\n    transport: { kind: http, base: 'https://x.test', auth: { kind: none } }\n    tools: { read: [t] }\n`).join("")}`;
   const routine = (status = "active") => `uses: { gmail: read }\nroutines:\n  r:\n    title: R\n    agent: a\n    description: d\n    status: ${status}\n`;
   put("mailbox", conn("gmail", "docs"));
   put("digest", `kind: recipe\nneeds: [mailbox]\n${routine()}`);
@@ -778,7 +778,7 @@ test("GET /api/library/suggestions reads the catalogue, the off official modules
   const official = temp("ahq-cat-");
   mkdirSync(join(official, "mailbox"), { recursive: true });
   mkdirSync(join(official, "digest"), { recursive: true });
-  writeFileSync(join(official, "mailbox", "manifest.yaml"), manifest("mailbox", "connections:\n  gmail:\n    transport: { kind: http, base: 'https://x.test', auth: none }\n    tools: { read: [t] }\n"));
+  writeFileSync(join(official, "mailbox", "manifest.yaml"), manifest("mailbox", "connections:\n  gmail:\n    transport: { kind: http, base: 'https://x.test', auth: { kind: none } }\n    tools: { read: [t] }\n"));
   writeFileSync(join(official, "digest", "manifest.yaml"), manifest("digest", "kind: recipe\nneeds: [mailbox]\nuses: { gmail: read }\nroutines:\n  r:\n    title: R\n    agent: a\n    description: d\n"));
   const routes = moduleRoutes({ store: w.core.store, settings: w.core.settings, modules: { registry: () => undefined, catalogue: () => catalogue(official), marketplaces: async () => [] }, fetch: w.fetch, root: w.root });
   const get = async () => {

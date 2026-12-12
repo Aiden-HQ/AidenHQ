@@ -63,7 +63,7 @@ function realModule(name: string, base: string): { root: string; connections: st
   let revocable = true;
   for (const [c, def] of Object.entries(obj(real.connections))) {
     const auth = obj(obj(obj(def).transport).auth);
-    const oauth = obj(auth.oauth);
+    const oauth = auth.kind === "oauth" ? auth : {};
     if (!Object.keys(oauth).length && !auth.credential) continue;
     if (Object.keys(oauth).length) {
       const client = obj(oauth.client);
@@ -103,7 +103,7 @@ async function setup(p: (typeof providers)[number], o: { expiresIn?: number; see
   // The fake's address is needed to build the module, and the module's declaration decides whether the fake advertises revocation.
   const declared = obj(Bun.YAML.parse(readFileSync(join(modules, p.module, "manifest.yaml"), "utf8")));
   const fixedWithoutRevoke = Object.values(obj(declared.connections)).some((d) => {
-    const e = obj(obj(obj(obj(obj(d).transport).auth).oauth).endpoints);
+    const e = obj(obj(obj(obj(d).transport).auth).endpoints);
     return Object.keys(e).length > 0 && !("revoke" in e);
   });
   vendor = oauthServer({ ...(o.expiresIn ? { expiresIn: o.expiresIn } : {}), ...(p.nested ? { nested: true } : {}), ...(fixedWithoutRevoke ? { noRevoke: true } : {}) });
@@ -151,13 +151,13 @@ const sign = (m: Obj) => {
   return { id: String(first.id), connection: String(first.connection), callbackPath: typeof first.callback_path === "string" ? first.callback_path : undefined };
 };
 const scopesOf = (m: Obj, connection: string): string[] => {
-  const scopes = obj(obj(obj(obj(obj(obj(m.connections)[connection]).transport).auth).oauth).scopes);
+  const scopes = obj(obj(obj(obj(obj(m.connections)[connection]).transport).auth).scopes);
   return Array.isArray(scopes.always) ? (scopes.always as string[]) : [];
 };
 
 for (const p of providers) {
   const real = obj(Bun.YAML.parse(readFileSync(join(modules, p.module, "manifest.yaml"), "utf8")));
-  const mode = p.device ? "device" : Object.values(obj(real.connections)).some((d) => obj(obj(obj(obj(obj(d).transport).auth).oauth)).register === "preregistered") ? "preregistered" : "dynamic";
+  const mode = p.device ? "device" : Object.values(obj(real.connections)).some((d) => obj(obj(obj(d).transport).auth).register === "preregistered") ? "preregistered" : "dynamic";
 
   test(`${p.module} (${mode}): redirect, exchange, refresh, and a dead grant asks to reconnect`, async () => {
     const s = await setup(p, { expiresIn: 30 });
@@ -180,7 +180,7 @@ for (const p of providers) {
       expect(start.searchParams.get("state")).toBeTruthy();
       expect(start.searchParams.get("client_id")).toBe(mode === "preregistered" ? `${(s.mod.secrets[0] ?? "")}-value` : "client-1");
       // Every scope the real manifest always asks for is on the URL (in the vendor's own separator).
-      const param = obj(obj(obj(obj(obj(s.mod.manifest.connections)[connection]).transport).auth).oauth).scope_param;
+      const param = obj(obj(obj(obj(s.mod.manifest.connections)[connection]).transport).auth).scope_param;
       const asked = (start.searchParams.get(typeof param === "string" ? param : "scope") ?? "").split(/[ ,]/);
       for (const sc of scopesOf(s.mod.manifest, connection)) expect(asked).toContain(sc);
       // Exchange: the callback redeems the code with the PKCE verifier and saves the token.
@@ -268,7 +268,7 @@ test("a paste step that declares a shape rejects a malformed value and stores a 
   const root = mkdtempSync(join(tmpdir(), "ahq-p5paste-"));
   mkdirSync(join(root, "pasty"));
   const secrets = { tok: { header: "authorization", prefix: "Bearer ", hosts: ["example.test"], shape: { pattern: "^tok-[a-z]{8}$" } } };
-  const connections = { pasty: { transport: { kind: "http", base: "https://example.test", auth: { header: "authorization", secret: "tok", prefix: "Bearer " } }, tools: { read: [] } } };
+  const connections = { pasty: { transport: { kind: "http", base: "https://example.test", auth: { kind: "header", header: "authorization", secret: "tok", prefix: "Bearer " } }, tools: { read: [] } } };
   const setup_flows = [{ id: "pasty", label: "Pasty", steps: [{ id: "tok", kind: "paste", secret: "tok" }] }];
   writeFileSync(join(root, "pasty", "manifest.yaml"), Bun.YAML.stringify({ protocol: 2, version: "1.0.0", core: "^3.0.0", name: "pasty", title: "Pasty", description: "A paste-only fixture.", connections, secrets, setup_flows }));
   h = await hostWorld({ parts: { board: boardPart }, withBoard: true, dirs: { official: root } });

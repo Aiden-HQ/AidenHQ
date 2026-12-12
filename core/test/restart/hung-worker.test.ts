@@ -25,7 +25,7 @@ function vendorModule(url: string): string {
   mkdirSync(join(local, "hvendor"));
   writeFileSync(
     join(local, "hvendor", "manifest.yaml"),
-    `protocol: 2\nversion: 1.0.0\ncore: ^3.0.0\nname: hvendor\ntitle: Vendor\ndescription: A vendor MCP connection.\nconnections:\n  hvendor:\n    transport: { kind: mcp, url: "${url}", auth: none }\n    tools: { write: [post] }\n    sends: { post: { signs: text } }\n`,
+    `protocol: 2\nversion: 1.0.0\ncore: ^3.0.0\nname: hvendor\ntitle: Vendor\ndescription: A vendor MCP connection.\nconnections:\n  hvendor:\n    transport: { kind: mcp, url: "${url}", auth: { kind: none } }\n    tools: { write: [post] }\n    sends: { post: { signs: text } }\n`,
   );
   return local;
 }

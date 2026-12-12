@@ -41,7 +41,7 @@ test("Connect Slack asks for one token, one Allow and one app-level token; the r
 // The one Allow installs the bot of the app AidenHQ made: the bot scopes asked are the advanced app's, and its token is saved.
 test("the sign-in installs the app's own bot scopes and saves the bot token", () => {
   const auth = manifest().connections?.slack?.transport;
-  const oauth = auth?.kind === "mcp" && typeof auth.auth === "object" && "oauth" in auth.auth ? auth.auth.oauth : undefined;
+  const oauth = auth?.kind === "mcp" && auth.auth.kind === "oauth" ? auth.auth : undefined;
   expect(oauth?.endpoints?.token).toBe("https://slack.com/api/oauth.v2.access");
   expect(oauth?.scope_param).toBe("user_scope");
   expect(oauth?.install?.when).toBe("slack_app_id");

@@ -31,7 +31,7 @@ connections:
     transport:
       kind: http
       base: https://push.invalid
-      auth: none
+      auth: { kind: none }
     tools:
       read: []
       write:

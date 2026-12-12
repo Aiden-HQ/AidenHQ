@@ -16,6 +16,7 @@ connections:
       kind: http
       base: https://api.telegram.org
       auth:
+        kind: path_token
         path_token: telegram_notify_bot_token
         # What the module's own code reads with the bot token (the updates, where a file the owner sent is, and the bare acknowledgement of a button press, which sends nothing); every
         # other Bot API call is a planned write. `files`: it also downloads those files.

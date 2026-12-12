@@ -29,7 +29,7 @@ import { readModuleSecret } from "./module-secrets.ts";
 const STATE_MS = 10 * 60_000;
 const MAX_DEVICE_MS = 30 * 60_000;
 type Decl = NonNullable<LoadedModule["manifest"]["signins"]>[number];
-type OAuthDecl = Extract<Extract<Connection["transport"], { kind: "mcp" }>["auth"], { oauth: unknown }>["oauth"];
+type OAuthDecl = Extract<Extract<Connection["transport"], { kind: "mcp" }>["auth"], { kind: "oauth" }>;
 type Shared = { read_only: boolean; desktop: boolean } | undefined;
 type Target = { m: LoadedModule; decl: Decl; oauth: OAuthDecl; mcpUrl?: string; headers?: Record<string, string> };
 
@@ -101,9 +101,9 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
     const mcpUrl = r.transport === "mcp" ? r.endpoint : undefined;
     if (mcpUrl !== undefined && (!URL.canParse(mcpUrl) || hasSettingRef(mcpUrl) || Object.values(r.headers).some(hasSettingRef))) return refuse("not_ready", `${connection} has a setting still to fill in: set it in Settings first`);
     // A host-bound module secret (`secrets:`) goes only to its hosts: it is never a sign-in client's id or secret.
-    const spec = auth.oauth.client;
+    const spec = auth.client;
     for (const name of spec ? [spec.id_secret, spec.secret_secret] : []) if (name && m.manifest.secrets && Object.hasOwn(m.manifest.secrets, name)) return refuse("bad_client", `${name} is a host-bound secret, not a sign-in client`);
-    return { m, decl, oauth: auth.oauth, ...(mcpUrl !== undefined ? { mcpUrl, ...(r.decl.transport.kind === "mcp" && r.decl.transport.headers ? { headers: r.headers } : {}) } : {}) };
+    return { m, decl, oauth: auth, ...(mcpUrl !== undefined ? { mcpUrl, ...(r.decl.transport.kind === "mcp" && r.decl.transport.headers ? { headers: r.headers } : {}) } : {}) };
   };
   const preregistered = (t: Target): Client | undefined => {
     const spec = t.oauth.client;

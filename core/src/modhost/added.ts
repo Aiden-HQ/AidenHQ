@@ -86,10 +86,10 @@ function connectionOf(name: string, d: AddedDef): unknown {
   const by = (k: string) => on.filter(([, c]) => c === k).map(([n]) => n);
   const auth =
     d.auth.mode === "none"
-      ? "none"
+      ? { kind: "none" }
       : d.auth.mode === "header"
-        ? { header: d.auth.header, secret: `${name}_key` }
-        : { oauth: { register: d.auth.client ? "preregistered" : "dynamic", ...(d.auth.client ? { client: { id_secret: clientId(name), secret_secret: clientSecret(name) } } : {}), scopes: { always: [] } } };
+        ? { kind: "header", header: d.auth.header, secret: `${name}_key` }
+        : { kind: "oauth", register: d.auth.client ? "preregistered" : "dynamic", ...(d.auth.client ? { client: { id_secret: clientId(name), secret_secret: clientSecret(name) } } : {}), scopes: { always: [] } };
   return {
     transport: http ? { kind: "http", base: d.url, auth } : { kind: "mcp", url: d.url, auth },
     ...(d.guide ? { guide: d.guide } : {}),
@@ -301,7 +301,7 @@ export function addedConnections(d: Deps): Added {
       if (short) return { ok: false, error: short };
       const timeoutMs = 20_000;
       if (draft.kind === "http") {
-        const c: Connection = { transport: { kind: "http", base: draft.url, auth: "none" }, accounts: "one", returns: "untrusted", read_hint: "trust", tools: { read: ["get"], write: [], destructive: [] }, sends: {} };
+        const c: Connection = { transport: { kind: "http", base: draft.url, auth: { kind: "none" } }, accounts: "one", returns: "untrusted", read_hint: "trust", tools: { read: ["get"], write: [], destructive: [] }, sends: {} };
         const r = await rawGet(c, { path: draft.testPath ?? "/" }, { net: d.net, headers: draftHeaders(draft.auth, draft.value), timeoutMs });
         if (r.kind === "ok") return { ok: true, tools: RAW_TOOLS.map((t) => ({ name: t.name, description: t.description, proposed: httpClass(t.name) })), sample: JSON.stringify(r.result).slice(0, 2000) };
         return { ok: false, error: r.kind === "failed" ? r.error : r.kind === "refused" ? r.why : "no answer" };

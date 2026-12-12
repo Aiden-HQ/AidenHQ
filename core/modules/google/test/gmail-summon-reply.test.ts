@@ -79,7 +79,7 @@ test("a conversation at the agent's address: the hook freezes a reply-all from t
   const parsed = parseManifest(Bun.YAML.parse(readFileSync(join(import.meta.dir, "..", "manifest.yaml"), "utf8")), "official");
   if (!parsed.ok) throw new Error(parsed.errors.join("; "));
   const sends = parsed.manifest.connections?.google_workspace?.sends?.gmail_summon_reply;
-  const c = { transport: { kind: "http" as const, base: api.gmail, auth: "none" as const }, tools: { read: [], write: [], destructive: ["gmail_summon_reply"] }, sends: {} } as never;
+  const c = { transport: { kind: "http" as const, base: api.gmail, auth: { kind: "none" as const } }, tools: { read: [], write: [], destructive: ["gmail_summon_reply"] }, sends: {} } as never;
   const spec = { signs: sends!.signs!, verify: sends!.verify! };
   expect(await checkPlan(c, { tool: spec, plan: plan as never, args: filled, allowHttp: true })).toBeUndefined();
   expect(await checkPlan(c, { tool: spec, plan: plan as never, args: { ...filled, to: ["other@ext.com"] }, allowHttp: true })).toContain("To");

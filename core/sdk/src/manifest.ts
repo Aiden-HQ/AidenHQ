@@ -100,66 +100,65 @@ export type SecretShape = z.infer<typeof Shape>;
 // send that service as a request body (`services.call` `body_secret`) without the worker ever reading it.
 const Secret = z.strictObject({ header: text, prefix: z.string().optional(), hosts: z.array(Host).min(1), shape: Shape.optional(), box: z.literal(true).optional(), service: name.optional() });
 
-const Auth = z.union([
-  z.literal("none"),
+const HeaderPrefix = z.string().regex(/ $/, "a prefix ends with a space, like \"Bearer \"");
+const Auth = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("none") }),
   z.strictObject({
-    oauth: z.strictObject({
-      register: z.enum(["dynamic", "preregistered"]),
-      // Names of the module's own vault secrets, one plain name each (no path). A public client (GitHub's device flow)
-      // may ship its id as `id`, a literal or `${settings.x}`; a pasted `id_secret` overrides it.
-      client: z
-        .strictObject({ id_secret: secretName.optional(), id: text.optional(), secret_secret: secretName.optional() })
-        .refine((c) => c.id_secret !== undefined || c.id !== undefined, "give the client's id_secret, its public id, or both")
-        .optional(),
-      // `optional` groups are what the owner picks at Connect (never asked unless picked): `labels` says each in plain words (the id when none), `recommended`
-      // names the ones the picker starts ticked.
-      scopes: z
-        .strictObject({
-          always: z.array(z.string()),
-          optional: z.record(z.string(), z.array(z.string())).optional(),
-          labels: z.record(z.string(), z.string().min(1).max(120)).optional(),
-          recommended: z.array(z.string()).optional(),
-        })
-        .superRefine((s, ctx) => {
-          const groups = Object.keys(s.optional ?? {});
-          for (const k of [...Object.keys(s.labels ?? {}), ...(s.recommended ?? [])]) if (!groups.includes(k)) ctx.addIssue({ code: "custom", message: `${k} is not one of the optional scope groups` });
-        }),
-      resource: z.boolean().optional(),
-      device: z.boolean().optional(),
-      // The grant belongs to the app it was made with: when the owner pastes another client id, the saved accounts read as
-      // signed out and Connect again signs in with the new app (Microsoft: an Entra app of the owner's own).
-      client_bound: z.literal(true).optional(),
-      // A vendor's own sign-in dialect: how its scopes are joined (default a space), extra authorization parameters
-      // (Google's `access_type: offline` asks for a refresh token) and where its token answer nests the user's token
-      // (Slack's `authed_user`).
-      scope_separator: z.enum([" ", ","]).optional(),
-      authorize_params: z.record(z.string(), z.string()).optional(),
-      token_in: z.literal("authed_user").optional(),
-      // The authorization parameter the scopes go in (Slack's `user_scope`; default `scope`).
-      scope_param: z.literal("user_scope").optional(),
-      // An install the same consent adds while the module's setting `when` is set (Slack's bot, in the app AidenHQ made): its
-      // `params` go on the authorization address, only for an https redirect and the module's own client, and the token answer's
-      // `save` fields become the module's secrets on the default account.
-      install: z.strictObject({ when: name, params: z.record(z.string(), z.string()), save: Saves }).optional(),
-      // Fixed endpoints for a vendor that publishes no discovery metadata (GitHub's device flow, Google over http);
-      // without them they are discovered from the MCP address (RFC 9728, then RFC 8414). `revoke` is where disconnect
-      // revokes the grant for a vendor with no RFC 7009 metadata (Slack's auth.revoke); discovery reads the standard one.
-      endpoints: z.strictObject({ authorize: z.url({ protocol: /^https$/ }), token: z.url({ protocol: /^https$/ }), device: z.url({ protocol: /^https$/ }).optional(), revoke: z.url({ protocol: /^https$/ }).optional() }).optional(),
-    }),
+    kind: z.literal("oauth"),
+    register: z.enum(["dynamic", "preregistered"]),
+    // Names of the module's own vault secrets, one plain name each (no path). A public client (GitHub's device flow)
+    // may ship its id as `id`, a literal or `${settings.x}`; a pasted `id_secret` overrides it.
+    client: z
+      .strictObject({ id_secret: secretName.optional(), id: text.optional(), secret_secret: secretName.optional() })
+      .refine((c) => c.id_secret !== undefined || c.id !== undefined, "give the client's id_secret, its public id, or both")
+      .optional(),
+    // `optional` groups are what the owner picks at Connect (never asked unless picked): `labels` says each in plain words (the id when none), `recommended`
+    // names the ones the picker starts ticked.
+    scopes: z
+      .strictObject({
+        always: z.array(z.string()),
+        optional: z.record(z.string(), z.array(z.string())).optional(),
+        labels: z.record(z.string(), z.string().min(1).max(120)).optional(),
+        recommended: z.array(z.string()).optional(),
+      })
+      .superRefine((s, ctx) => {
+        const groups = Object.keys(s.optional ?? {});
+        for (const k of [...Object.keys(s.labels ?? {}), ...(s.recommended ?? [])]) if (!groups.includes(k)) ctx.addIssue({ code: "custom", message: `${k} is not one of the optional scope groups` });
+      }),
+    resource: z.boolean().optional(),
+    device: z.boolean().optional(),
+    // The grant belongs to the app it was made with: when the owner pastes another client id, the saved accounts read as
+    // signed out and Connect again signs in with the new app (Microsoft: an Entra app of the owner's own).
+    client_bound: z.literal(true).optional(),
+    // A vendor's own sign-in dialect: how its scopes are joined (default a space), extra authorization parameters
+    // (Google's `access_type: offline` asks for a refresh token) and where its token answer nests the user's token
+    // (Slack's `authed_user`).
+    scope_separator: z.enum([" ", ","]).optional(),
+    authorize_params: z.record(z.string(), z.string()).optional(),
+    token_in: z.literal("authed_user").optional(),
+    // The authorization parameter the scopes go in (Slack's `user_scope`; default `scope`).
+    scope_param: z.literal("user_scope").optional(),
+    // An install the same consent adds while the module's setting `when` is set (Slack's bot, in the app AidenHQ made): its
+    // `params` go on the authorization address, only for an https redirect and the module's own client, and the token answer's
+    // `save` fields become the module's secrets on the default account.
+    install: z.strictObject({ when: name, params: z.record(z.string(), z.string()), save: Saves }).optional(),
+    // Fixed endpoints for a vendor that publishes no discovery metadata (GitHub's device flow, Google over http);
+    // without them they are discovered from the MCP address (RFC 9728, then RFC 8414). `revoke` is where disconnect
+    // revokes the grant for a vendor with no RFC 7009 metadata (Slack's auth.revoke); discovery reads the standard one.
+    endpoints: z.strictObject({ authorize: z.url({ protocol: /^https$/ }), token: z.url({ protocol: /^https$/ }), device: z.url({ protocol: /^https$/ }).optional(), revoke: z.url({ protocol: /^https$/ }).optional() }).optional(),
   }),
   // The prefix ends with a space, so the key is the header's last word and is redacted on its own when a vendor echoes it.
-  z.strictObject({ header: text, secret: text, prefix: z.string().regex(/ $/, "a prefix ends with a space, like \"Bearer \"").optional() }),
+  z.strictObject({ kind: z.literal("header"), header: text, secret: text, prefix: HeaderPrefix.optional() }),
   // One entry of a module's JSON-map secret (`secrets.<name>.shape.fields`), sent as a header: the account names the entry (an
   // agent's own app, by its key), `field` the value. Nothing is signed in to; a write is a plan the kernel sends with it.
-  z.strictObject({ header: text, secret_map: secretName, field: text, prefix: z.string().regex(/ $/, "a prefix ends with a space, like \"Bearer \"").optional() }),
+  z.strictObject({ kind: z.literal("secret_map"), header: text, secret_map: secretName, field: text, prefix: HeaderPrefix.optional() }),
   // `reads`: the methods module code may read with the token (`<base>/bot<token>/<method>`, e.g. getUpdates); every other
   // call is a planned write, since a token API may act on a plain GET. `files`: module code may also download a file the
   // vendor names (`<base>/file/bot<token>/<file path>`, a GET answered in bytes).
-  z.strictObject({ path_token: text, reads: z.array(z.string().regex(/^[A-Za-z][A-Za-z0-9_]{0,63}$/)).optional(), files: z.literal(true).optional(), read_queries: z.record(z.string().regex(/^[A-Za-z][A-Za-z0-9_]{0,63}$/), z.array(z.string().regex(/^[a-z][a-z0-9_]{0,63}$/))).optional() }),
+  z.strictObject({ kind: z.literal("path_token"), path_token: text, reads: z.array(z.string().regex(/^[A-Za-z][A-Za-z0-9_]{0,63}$/)).optional(), files: z.literal(true).optional(), read_queries: z.record(z.string().regex(/^[A-Za-z][A-Za-z0-9_]{0,63}$/), z.array(z.string().regex(/^[a-z][a-z0-9_]{0,63}$/))).optional() }),
   // Signs in through another connection of the same module and sends its token (GitHub's REST and MCP connections).
-  z.strictObject({ credential: name }),
+  z.strictObject({ kind: z.literal("credential"), credential: name }),
 ]);
-
 const Transport = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("mcp"), url: text, auth: Auth, headers: z
       .record(z.string(), z.string())
@@ -174,7 +173,7 @@ type Transport = z.infer<typeof Transport>;
 const authOf = (t: Transport) => (t.kind === "mcp" || t.kind === "http" ? t.auth : undefined);
 const oauthOf = (t: Transport) => {
   const a = authOf(t);
-  return typeof a === "object" && "oauth" in a ? a.oauth : undefined;
+  return a?.kind === "oauth" ? a : undefined;
 };
 
 // `each`: the value at `at` is a list of objects, read as the list of each one's value at `each` (Graph's
@@ -362,7 +361,7 @@ const Connection = z
   })
   .superRefine((c, ctx) => {
     if (c.app && c.transport.kind !== "http") ctx.addIssue({ code: "custom", path: ["app"], message: "app signs planned http requests: only an http connection can declare it" });
-    if (c.app?.only && !(c.transport.kind === "http" && c.transport.auth === "none")) ctx.addIssue({ code: "custom", path: ["app", "only"], message: "an App-only connection has no credential of its own: declare auth: none" });
+    if (c.app?.only && !(c.transport.kind === "http" && c.transport.auth.kind === "none")) ctx.addIssue({ code: "custom", path: ["app", "only"], message: "an App-only connection has no credential of its own: declare auth: { kind: none }" });
     for (const [t, send] of Object.entries(c.sends)) {
       if (send.recheck && c.transport.kind !== "http") ctx.addIssue({ code: "custom", path: ["sends", t, "recheck"], message: "recheck runs before an http plan is sent: only an http connection's tool can declare it" });
       if (send.requires_scope) {
@@ -1067,7 +1066,7 @@ export const Manifest = z.strictObject({
   const own = new Set([...Object.keys(m.secrets ?? {}), ...Object.values(m.connections ?? {}).flatMap((c) => [oauthOf(c.transport)?.client?.id_secret, oauthOf(c.transport)?.client?.secret_secret])]);
   for (const [cn, c] of Object.entries(m.connections ?? {})) {
     const install = oauthOf(c.transport)?.install;
-    if (install && !m.settings?.[install.when]) fail(["connections", cn, "transport", "auth", "oauth", "install", "when"], `${install.when} is not one of this module's settings`);
+    if (install && !m.settings?.[install.when]) fail(["connections", cn, "transport", "auth", "install", "when"], `${install.when} is not one of this module's settings`);
     const saves = [...Object.values(install?.save ?? {}), ...Object.values(c.sends ?? {}).flatMap((x) => Object.values(x.save ?? {}))];
     for (const k of saves) if (!own.has(k)) fail(["connections", cn], `${k} is saved but is not one of this module's secrets`);
   }
@@ -1113,7 +1112,7 @@ export const Manifest = z.strictObject({
   for (const [c, def] of Object.entries(m.connections ?? {})) {
     const t = def.transport;
     const auth = authOf(t);
-    if (typeof auth === "object" && "secret_map" in auth) {
+    if (auth?.kind === "secret_map") {
       const field = auth.field;
       if (t.kind !== "http") fail(["connections", c, "transport", "auth", "secret_map"], "a secret map's entries are sent by an http connection, whose writes are plans the kernel sends");
       // The secret goes only where it was declared to: this connection's destination is one of the secret's own hosts.
@@ -1127,11 +1126,11 @@ export const Manifest = z.strictObject({
       if (!m.secrets?.[auth.secret_map]?.shape?.fields?.some((f) => f.name === field)) fail(["connections", c, "transport", "auth", "secret_map"], `${auth.secret_map} is not a map secret of this module with a field ${field}`);
       if (def.accounts !== "many") fail(["connections", c, "accounts"], "a connection that sends a secret map's entries has one account per entry: set accounts: many");
     }
-    if (typeof auth !== "object" || !("credential" in auth)) continue;
+    if (auth?.kind !== "credential") continue;
     const from = m.connections?.[auth.credential]?.transport;
     // A bearer or header credential, the kinds a request header carries to the borrower's own destination.
     const lent = from && authOf(from);
-    const lends = typeof lent === "object" && ("oauth" in lent || ("header" in lent && !("secret_map" in lent)));
+    const lends = lent?.kind === "oauth" || lent?.kind === "header";
     if (!lends) fail(["connections", c, "transport", "auth", "credential"], `${auth.credential} is not another connection of this module with an OAuth sign-in or header key of its own`);
   }
   once("apps", (m.apps ?? []).map((a) => a.name));

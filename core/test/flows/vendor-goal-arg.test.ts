@@ -45,7 +45,7 @@ title: KB
 description: A vendor MCP search that wants a goal, written by a test.
 connections:
   kb:
-    transport: { kind: mcp, url: "${v.url}", auth: { oauth: { register: dynamic, scopes: { always: [] } } } }
+    transport: { kind: mcp, url: "${v.url}", auth: { kind: oauth, register: dynamic, scopes: { always: [] } } }
     tools: { read: [search] }
 `,
   );

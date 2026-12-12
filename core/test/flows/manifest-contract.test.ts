@@ -183,7 +183,7 @@ secrets:
   app_keys: { header: authorization, prefix: "Bearer ", hosts: [vendor.test], shape: { fields: [{ name: bot_token }] } }
 connections:
   mapped_app:
-    transport: { kind: http, base: "https://vendor.test/api", auth: { header: authorization, prefix: "Bearer ", secret_map: app_keys, field: bot_token } }
+    transport: { kind: http, base: "https://vendor.test/api", auth: { kind: secret_map, header: authorization, prefix: "Bearer ", secret_map: app_keys, field: bot_token } }
     accounts: many
     tools: { read: [items] }
 `;

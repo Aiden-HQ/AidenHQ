@@ -115,7 +115,7 @@ describe("an upgrade", () => {
       "manifest.yaml": header("zeta", [
         "connections:",
         "  vendor:",
-        "    transport: { kind: http, base: \"https://example.com/api\", auth: none }",
+        "    transport: { kind: http, base: \"https://example.com/api\", auth: { kind: none } }",
         "    tools:",
         "      read: [echo]",
         "agents:",
