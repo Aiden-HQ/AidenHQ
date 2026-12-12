@@ -239,12 +239,14 @@ function gmailFns(g: Google, ctx: HostApi, { now, addresses, labels }: Deps) {
     }
   }
 
-  // One page of History from `token`; only this call's 404 means the history id is dead.
+  // One page of History from `token`; only this call's 404 means the history id is dead. A page token Gmail refuses (400) while
+  // the history id lives restarts the walk from that id: the events it repeats keep their ids.
   async function historyPage(token: string, page: string | undefined): Promise<z.infer<typeof History>> {
     try {
-      return await gmailPage(page, () => g.get(History, `${GMAIL}/history`, { startHistoryId: token, maxResults: 500, pageToken: page }));
+      return await g.get(History, `${GMAIL}/history`, { startHistoryId: token, maxResults: 500, pageToken: page });
     } catch (err) {
       if (gone(err, 404)) throw new CursorInvalid("Google no longer knows the history id");
+      if (page !== undefined && gone(err, 400)) return historyPage(token, undefined);
       throw err;
     }
   }

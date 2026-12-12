@@ -79,6 +79,7 @@ export class FakeGmail {
     if (p === "/labels") return this.json(200, { labels: this.labels });
     if (p === "/settings/sendAs") return this.json(200, { sendAs: [{ sendAsEmail: this.email, isPrimary: true }, { sendAsEmail: "aria@example.com", verificationStatus: "accepted" }] });
     if (p === "/history") {
+      if (this.badPage !== undefined && u.searchParams.get("pageToken") === this.badPage) return this.json(400, { error: { code: 400, message: "Invalid Value", errors: [{ reason: "invalid" }] } });
       const start = Number(u.searchParams.get("startHistoryId"));
       if (start < this.oldest) return this.json(404, { error: { code: 404, message: "Requested entity was not found." } });
       const recs = this.records.filter((r) => r.id > start).map((r) => r.body);

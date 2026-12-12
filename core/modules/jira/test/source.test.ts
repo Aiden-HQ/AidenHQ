@@ -125,6 +125,8 @@ test("an issue whose changelog failed is read again by the next pass", () => {
 
 test("a rejected nextPageToken restarts the walk with no gap or duplicate", () => {
   let rejected = false;
+  // The search right after the refusal: a restart from the walk's checkpoint sends no page token.
+  let after: Record<string, unknown> | undefined;
   return withWorld(
     suite,
     async (w, v) => {
@@ -132,13 +134,18 @@ test("a rejected nextPageToken restarts the walk with no gap or duplicate", () =
       await w.connect();
       await w.settle();
       expect(rejected).toBe(true);
+      expect(after).toBeDefined();
+      expect(after?.nextPageToken).toBeUndefined();
       expect((await w.rows("issue")).length).toBe(120);
     },
     {
       wrap: (vendor) => (tool, args) => {
-        if (tool === "searchJiraIssuesUsingJql" && args.nextPageToken !== undefined && !rejected) {
-          rejected = true;
-          throw new Error("The nextPageToken is invalid or has expired");
+        if (tool === "searchJiraIssuesUsingJql") {
+          if (rejected && after === undefined) after = args;
+          else if (args.nextPageToken !== undefined && !rejected) {
+            rejected = true;
+            throw new Error("The nextPageToken is invalid or has expired");
+          }
         }
         return vendor(tool, args);
       },

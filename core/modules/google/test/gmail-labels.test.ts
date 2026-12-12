@@ -232,6 +232,17 @@ test("mail restored from the trash is a new arrival with its own id", async () =
   });
 }, 60_000);
 
+test("a History page token Gmail rejects, while its history id lives, restarts the walk from that id: the cursor is kept", async () => {
+  const gm = new FakeGmail();
+  await mailbox(gm, async (s) => {
+    gm.badPage = "stale";
+    const start = String(gm.head);
+    gm.arrive("n1", "t1");
+    const r = await s.impl.fetch({ account: "acct", scope: "mail" }, { token: start, page: "stale" }, "live", { email: MAIL }, s.ctx);
+    expect(r.items.flatMap((i) => i.events ?? []).map((e) => e.id)).toContain(`${MAIL}:n1`);
+  });
+}, 60_000);
+
 test("a page token Gmail rejects (400 Invalid Value) is a dead cursor, not a failed read", async () => {
   const gm = new FakeGmail();
   gm.badPage = "stale";
