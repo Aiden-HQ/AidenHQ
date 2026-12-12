@@ -82,3 +82,12 @@ test("a cutover that is not settled good removes nothing", async () => {
     expect(await told()).not.toContain("final");
   }
 });
+
+test("past the window, a local module that was never archived keeps legacy's databases", async () => {
+  const { w, home, root, told } = await scene({ at: ago(30), settled: true });
+  await w.store.alert("cutover:2026-11-01T00:00:00.000Z:archive:notes", "The notes module's archive failed.");
+  await w.reclaim("routine");
+  expect(existsSync(join(home, "aidenhq-work", "tasks"))).toBe(false);
+  expect(existsSync(join(root, "data", "kernel", "kernel.db"))).toBe(true);
+  expect(await told()).not.toContain("window");
+});

@@ -96,7 +96,7 @@ export function workerDeps(w: ReturnType<typeof wire>, host: WorkerDeps["host"] 
         // The containerd image store keeps images and snapshots in its own root: the one with less room above its reserve decides.
         disk: async () => {
           const root = (await w.exec(["docker", "info", "--format", "{{.DockerRootDir}}"])).out.trim() || "/var/lib/docker";
-          const all = [root, "/var/lib/containerd"].flatMap((p) => { try { return [w.statfs(p)]; } catch { return []; } }).map((f) => ({ free: f.bavail * f.bsize, total: f.blocks * f.bsize }));
+          const all = [root, "/var/lib/containerd"].flatMap((p) => { try { return [w.statfs(p)]; } catch (e) { if ((e as NodeJS.ErrnoException).code === "ENOENT") return []; throw e; } }).map((f) => ({ free: f.bavail * f.bsize, total: f.blocks * f.bsize }));
           return all.sort((a, b) => a.free - reserveBytes(a.total) - (b.free - reserveBytes(b.total)))[0] ?? { free: 0, total: 0 };
         },
         say: (l) => console.log(l),

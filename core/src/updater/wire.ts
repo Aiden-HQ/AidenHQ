@@ -62,12 +62,15 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
   const cfg = configStore(dir);
   const compose = ["docker", "compose", "-p", PROJECT, "-f", join(paths.opt, "compose.yaml")];
   // The host facts a route check reads (`ss`, `tailscale`, `ufw`) are bounded: a hung one fails the check, never holds the health tick.
-  const probe = () => hostProbe(async (argv) => {
-    const r = await exec(argv, { timeoutMs: 30_000 });
-    // Unknown, never a fact: a `ufw status` cut off must not read as no firewall.
-    if (r.timedOut) throw new Error(`${argv.join(" ")} did not answer within 30 s`);
-    return r;
-  }, { fetch: doFetch, now, sleep, ...(envValue(join(paths.opt, "kernel.env"), "AIDENHQ_PROBE_KEY") ? { probeKey: envValue(join(paths.opt, "kernel.env"), "AIDENHQ_PROBE_KEY") as string } : {}) });
+  const probe = () => {
+    const probeKey = envValue(join(paths.opt, "kernel.env"), "AIDENHQ_PROBE_KEY");
+    return hostProbe(async (argv) => {
+      const r = await exec(argv, { timeoutMs: 30_000 });
+      // Unknown, never a fact: a `ufw status` cut off must not read as no firewall.
+      if (r.timedOut) throw new Error(`${argv.join(" ")} did not answer within 30 s`);
+      return r;
+    }, { fetch: doFetch, now, sleep, ...(probeKey ? { probeKey } : {}) });
+  };
   const shipsGate = () => {
     try {
       return Boolean(CoreManifest.parse(JSON.parse(readFileSync(join(paths.opt, "manifest.json"), "utf8"))).images.gate);
@@ -116,6 +119,7 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     now,
     sleep,
     statfs,
+    fetch: doFetch,
     disabled: (module, service, reason) => store.alert(`module-service:${module}/${service}`, `The ${module} module's ${service} service is not running: ${reason}.`),
     told: (id, text) => store.alert(id, text),
     state: async () => {

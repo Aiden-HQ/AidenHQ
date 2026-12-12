@@ -36,6 +36,10 @@ export function machine(o: { exec?: (argv: string[], o?: Parameters<Exec>[1]) =>
     if (!r) throw new Error("connect ECONNREFUSED");
     return new Response(r.body ?? "", { status: r.status, ...(r.location ? { headers: { location: r.location } } : {}) });
   }) as unknown as typeof fetch;
-  const w = wire({ paths, dir, source: source(), say: (l) => void said.push(l), exec, now: () => clock.t, sleep: async (ms) => void (clock.t += ms), fetch: fetchFake, ...o.opts });
+  const w = wire({ paths, dir, source: source(), say: (l) => void said.push(l), exec, now: () => clock.t, // A sleep yields a macrotask, so a deadline raced against fake Docker work (microtasks) loses to work that completes.
+    sleep: async (ms) => {
+      clock.t += ms;
+      await new Promise((r) => setImmediate(r));
+    }, fetch: fetchFake, ...o.opts });
   return { w, dir, paths, clock, ran, asked, said, store: fileStore(dir), minutes: (n: number) => void (clock.t += n * 60_000), ids: async () => (await w.store.alerts()).map((a) => a.id) };
 }

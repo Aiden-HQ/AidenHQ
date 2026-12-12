@@ -43,6 +43,14 @@ describe("runUpgrade", () => {
     expect(await w.alertIds()).toEqual(["good"]);
   });
 
+  test("a dump is due whenever the target's ledger differs from the database's, a squash's fewer rows included", async () => {
+    for (const [installed, dumped] of [[47, true], [48, false], [50, true]] as const) {
+      const w = setup(RUNNING, { installed });
+      await runUpgrade(w.host, w.store, { ...TARGET, schema: 48 }, opts);
+      expect(w.hostCalls().includes("dump")).toBe(dumped);
+    }
+  });
+
   test("an upgrade converges the package pins once, before the pull; a converged host still reaches good", async () => {
     const w = setup();
     expect(await runUpgrade(w.host, w.store, TARGET, opts)).toMatchObject({ phase: "good", settled: true });
