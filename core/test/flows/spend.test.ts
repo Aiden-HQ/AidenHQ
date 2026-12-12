@@ -391,6 +391,20 @@ test("a plain task's spend adds what was pruned, a standing task's counts only t
   expect(await rank()).toEqual([{ task: t2, spent: 3 }]);
 });
 
+test("the cutover's imported spend carries forward: a task's into its pruned total, the install's days into spend_days", async () => {
+  const x = await fresh();
+  const migrate = async (name: string) => x.db.owner.pool.query(await Bun.file(new URL(`../../migrations/${name}.sql`, import.meta.url)).text());
+  await x.db.owner.pool.query("insert into core.spend_imported (workspace_id, day, agent_id, task_id, usd) values ($1, '2026-12-01', $2, $3, 1.75), ($1, '2026-12-02', $2, $3, 0.5), ($1, '2026-12-04', $2, null, 7)", [x.ws, x.agent, x.task]);
+  await migrate("202612121730_fold_imported_task_spend");
+  // The day table exists already (every migration ran at setup): set it aside so the migration runs as it does on a live install.
+  await x.db.owner.pool.query("alter table core.spend_days rename to spend_days_setup");
+  await migrate("202612131000_retire_cutover");
+  await x.db.owner.pool.query("drop table core.spend_days_setup");
+  expect(await x.q("select usd::float8 as usd from core.task_spend_pruned where task_id = $1", [x.task])).toEqual([{ usd: 2.25 }]);
+  expect(await x.q("select day::text, usd::float8 as usd from core.spend_days")).toEqual([{ day: "2026-12-04", usd: 7 }]);
+  expect(await x.q("select sum(usd)::float8 as usd from core.ledger where step = 'imported'")).toEqual([{ usd: 7 }]);
+});
+
 // ---- the sweeps
 
 const found = (costs: Record<string, number | "absent">): GenerationLookup => async (g) => {
