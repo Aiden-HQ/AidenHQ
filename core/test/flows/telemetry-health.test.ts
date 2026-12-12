@@ -19,6 +19,8 @@ const fresh = sharedWorld(() => world());
 const id = (parts: string[]) => createHash("sha256").update(parts.join("\0")).digest("hex").slice(0, 32);
 const ROOT = "/opt/aidenhq/core/";
 const HOUR = "2026-12-11T11:00:00.000Z";
+// The files the fake release shipped.
+const FILES = new Set(["core/src/sources/pass.ts", "core/src/sources/index.ts", "core/src/work/scheduler.ts", "core/src/kinds/log.ts"]);
 
 test("every literal component the kernel logs errors under is in the contract's list", () => {
   const src = join(import.meta.dir, "../../src");
@@ -38,26 +40,27 @@ test("every literal component the kernel logs errors under is in the contract's 
 
 test("a server error is its class, a fixed code and shipped frames; nothing it says or names leaves", () => {
   const e = Object.assign(new TypeError("cannot read secret of acme-payroll.example.com"), {
-    stack: ["TypeError: cannot read secret", `    at pass (${ROOT}src/sources/pass.ts:412:9)`, "    at x (/home/owner/local-modules/acme/index.ts:3:1)", `    at y (${ROOT}node_modules/zod/index.js:9:1)`, `    at z (${ROOT}src/sources/index.ts:88:2)`].join("\n"),
+    // A message line shaped like a frame, and a frame of a file this release never shipped, are not frames.
+    stack: ["TypeError: cannot read secret", `${ROOT}src/acme-payroll/jane-doe.ts:1:1`, `    at q (${ROOT}src/acme-payroll.ts:3:1)`, `    at pass (${ROOT}src/sources/pass.ts:412:9)`, "    at x (/home/owner/local-modules/acme/index.ts:3:1)", `    at y (${ROOT}node_modules/zod/index.js:9:1)`, `    at z (${ROOT}src/sources/index.ts:88:2)`].join("\n"),
     cause: Object.assign(new Error("connect"), { code: "ECONNREFUSED" }),
   });
   const site = Object.assign(new Error("log site"), { stack: ["Error: log site", `    at log (${ROOT}src/kinds/log.ts:47:5)`, `    at run (${ROOT}src/work/scheduler.ts:300:7)`].join("\n") });
-  const r = errorRow({ origin: "server", component: "sources", fields: { err: e }, site }, { root: ROOT, assets: new Set() });
+  const r = errorRow({ origin: "server", component: "sources", fields: { err: e }, site }, { root: ROOT, files: FILES, assets: new Set() });
   expect(r).toMatchObject({ origin: "server", component: "sources", name: "TypeError", code: "ECONNREFUSED", frames: ["core/src/sources/pass.ts:412", "core/src/sources/index.ts:88", "core/src/work/scheduler.ts:300"] });
   expect(JSON.stringify(r)).not.toMatch(/acme|owner|secret|node_modules/);
   // A vendor's own code, a component outside the list and a non-error value carry nothing of theirs.
-  const vendor = errorRow({ origin: "server", component: "acme-crm", fields: Object.assign(new Error("x"), { code: "ACME_TOKEN_EXPIRED" }), site }, { root: ROOT, assets: new Set() });
+  const vendor = errorRow({ origin: "server", component: "acme-crm", fields: Object.assign(new Error("x"), { code: "ACME_TOKEN_EXPIRED" }), site }, { root: ROOT, files: FILES, assets: new Set() });
   expect(vendor).toMatchObject({ component: "other", name: "Error", code: null });
-  expect(errorRow({ origin: "server", component: "kernel", fields: "plain text", site }, { root: ROOT, assets: new Set() })).toMatchObject({ name: "none", frames: ["core/src/work/scheduler.ts:300"] });
+  expect(errorRow({ origin: "server", component: "kernel", fields: "plain text", site }, { root: ROOT, files: FILES, assets: new Set() })).toMatchObject({ name: "none", frames: ["core/src/work/scheduler.ts:300"] });
   const pg = Object.assign(new Error("duplicate key"), { name: "error", severity: "ERROR", code: "23505" });
-  expect(errorRow({ origin: "server", component: "store", fields: pg, site }, { root: ROOT, assets: new Set() })).toMatchObject({ name: "DatabaseError", code: "23505" });
+  expect(errorRow({ origin: "server", component: "store", fields: pg, site }, { root: ROOT, files: FILES, assets: new Set() })).toMatchObject({ name: "DatabaseError", code: "23505" });
 });
 
 test("a Board frame counts only when this release built its file", () => {
   const assets = new Set(["assets/index-Bx9_k2.js"]);
-  const r = errorRow({ origin: "board", name: "TypeError", frames: ["assets/index-Bx9_k2.js:1:48211", "assets/acme-payroll.js:1:2", "https://acme.example.com/assets/index-Bx9_k2.js:1:3", "assets/../index-Bx9_k2.js:1:4"] }, { assets });
+  const r = errorRow({ origin: "board", name: "TypeError", frames: ["assets/index-Bx9_k2.js:1:48211", "assets/acme-payroll.js:1:2", "https://acme.example.com/assets/index-Bx9_k2.js:1:3", "assets/../index-Bx9_k2.js:1:4"] }, { files: FILES, assets });
   expect(r).toMatchObject({ origin: "board", component: "board", name: "TypeError", code: null, frames: ["assets/index-Bx9_k2.js:1:48211"] });
-  expect(errorRow({ origin: "board", name: "AcmeQuotaError", frames: [] }, { assets }).name).toBe("other");
+  expect(errorRow({ origin: "board", name: "AcmeQuotaError", frames: [] }, { files: FILES, assets }).name).toBe("other");
 });
 
 test("a table is named only from the literal list", () => {
@@ -81,6 +84,9 @@ test("an hour row becomes contract events; a bad row is one lost", () => {
   expect(out.events.map((e) => parseEvent("kernel", e).ok)).toEqual([true, true]);
   expect(parseEvent("updater", out.events[0]).ok).toBe(false);
   expect(hourEvents({ sourceId: "x", body: { hour: "soon" } }, id)).toEqual({ events: [], lost: 1 });
+  // An hour that began before a consent boundary is never sent, and is no loss.
+  expect(hourEvents({ sourceId: "x", body }, id, new Date("2026-12-11T11:30:00Z"))).toEqual({ events: [], lost: 0 });
+  expect(hourEvents({ sourceId: "x", body }, id, new Date("2026-12-11T11:00:00Z")).events).toHaveLength(2);
 });
 
 test("the kernel counts an hour in memory and writes it to the event log once, only while telemetry is on", async () => {

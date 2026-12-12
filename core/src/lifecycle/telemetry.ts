@@ -271,7 +271,7 @@ export function startTelemetry(d: Deps) {
         out.push({ ...base, ...(problemRelease && problemRelease !== batchRelease ? { release: problemRelease } : {}), kind: "upgrade.problem", check: t.check, module: module === "custom" ? "kernel" : module, subject: subject === "custom" ? "local" : subject, run_end: t.run_end });
       } else if (e.kind === HOUR_KIND) {
         // One hour of error fingerprints and the kernel's liveness (telemetry-health.ts), under the release that ran as it ended.
-        const h = hourEvents({ sourceId: e.sourceId, body: e.body }, eventId);
+        const h = hourEvents({ sourceId: e.sourceId, body: e.body }, eventId, cut);
         for (const x of h.events) out.push({ ...x, ...release });
         lost += h.lost;
       }

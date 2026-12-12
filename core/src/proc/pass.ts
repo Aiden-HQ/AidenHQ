@@ -157,7 +157,11 @@ export function observeSteps(fn: StepObserver | undefined): void {
 export function steps(loop: string) {
   const inflight = new Map<string, Promise<unknown>>();
   const log = (step: string, ms: number, outcome: "ok" | "overran" | "failed" | "skipped", more: Record<string, unknown> = {}) => {
-    if (outcome !== "skipped") stepObserver?.(loop, ms, outcome);
+    try {
+      if (outcome !== "skipped") stepObserver?.(loop, ms, outcome);
+    } catch {
+      // ignore: a sample that fails to count never changes the step's outcome.
+    }
     return JSON.stringify({ msg: `${loop} step`, step, ms, outcome, ...more });
   };
   return async <T>(name: string, budgetMs: number, run: (signal: AbortSignal) => Promise<T>): Promise<T | undefined> => {

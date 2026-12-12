@@ -19,7 +19,7 @@ import type { Writes } from "../writes/index.ts";
 import { drain, markDrain } from "./drain.ts";
 import { createLifecycle, mountLifecycle } from "./open.ts";
 import { checkPinDrift, checkRefusedModules } from "./module-compat.ts";
-import { singleFlight } from "../proc/index.ts";
+import { singleFlight, within } from "../proc/index.ts";
 import { ownerUpdates, startUpdates, updaterFor } from "./updates.ts";
 import { deployPort } from "./updater-client.ts";
 import { startTelemetry } from "./telemetry.ts";
@@ -484,8 +484,9 @@ export async function runKernel(env: Env): Promise<void> {
     proofs?.stop();
     void metrics?.stop();
     models.close();
-    // The hour so far is written before the store closes.
+    // The drain starts at once; the hour so far gets 2 s to reach the log beside it.
     // ignore: stop logs its own write failure; shutdown goes on either way.
-    void (health?.stop() ?? Promise.resolve()).catch(() => undefined).then(() => drain(core)).then(() => vault.close()).then(() => lifecycle.close()).then(() => process.exit(0));
+    const flushed = within((health?.stop() ?? Promise.resolve()).catch(() => undefined), 2_000, () => undefined);
+    void Promise.all([drain(core), flushed]).then(() => vault.close()).then(() => lifecycle.close()).then(() => process.exit(0));
   });
 }

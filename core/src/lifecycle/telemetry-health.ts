@@ -62,7 +62,34 @@ function shippedFrame(line: string, root = ROOT): string | null {
   return Frame.safeParse(frame).success ? frame : null;
 }
 
-const framesOf = (stack: string | undefined, root: string) => (stack ?? "").split("\n").slice(1).map((l) => shippedFrame(l, root)).filter((f): f is string => f !== null);
+/** The stack's frame lines (`at …`; never the message's own lines) whose file this release shipped (`files`, relative to `core/`). */
+const framesOf = (stack: string | undefined, root: string, files: Set<string>) =>
+  (stack ?? "")
+    .split("\n")
+    .filter((l) => /^\s*at /.test(l))
+    .map((l) => shippedFrame(l, root))
+    .filter((f): f is string => f !== null && files.has(f.slice(0, f.lastIndexOf(":"))));
+
+/** Every file this release shipped under `core/`'s code folders, as `core/<path>`: read once, at start. */
+function shippedFiles(root: string): Set<string> {
+  const out = new Set<string>();
+  const walk = (rel: string) => {
+    let entries: import("node:fs").Dirent[];
+    try {
+      entries = readdirSync(`${root}${rel}`, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const e of entries) {
+      if (e.name === "node_modules" || e.name.startsWith(".")) continue;
+      const p = `${rel}/${e.name}`;
+      if (e.isDirectory()) walk(p);
+      else if (/\.(ts|tsx|js|mjs)$/.test(e.name)) out.add(`core/${p}`);
+    }
+  };
+  for (const dir of ["src", "bin", "modules", "launcher", "sdk"]) walk(dir);
+  return out;
+}
 
 /** The first Error a log line carries: its fields, or a field of them. */
 function errorIn(fields: unknown): Error | undefined {
@@ -100,7 +127,7 @@ function builtAssets(webDir: string): Set<string> {
 }
 
 /** A report as the contract carries it: the thrown value's top shipped frames, then the log call's own. */
-export function errorRow(r: ErrorReport, o: { root?: string; assets: Set<string> }): Omit<ErrorRow, "count"> {
+export function errorRow(r: ErrorReport, o: { root?: string; files: Set<string>; assets: Set<string> }): Omit<ErrorRow, "count"> {
   if (r.origin === "board") {
     const name = ErrorName.safeParse(r.name);
     // Each frame's file must be one this release built; its line and column are only numbers.
@@ -111,8 +138,8 @@ export function errorRow(r: ErrorReport, o: { root?: string; assets: Set<string>
   const root = o.root ?? ROOT;
   const e = errorIn(r.fields);
   // The log site: the first shipped frame outside log.ts itself.
-  const site = framesOf(r.site.stack, root).find((f) => !f.startsWith("core/src/kinds/log.ts:"));
-  const frames = [...new Set([...framesOf(e?.stack, root).slice(0, MAX_FRAMES - 1), ...(site ? [site] : [])])].slice(0, MAX_FRAMES);
+  const site = framesOf(r.site.stack, root, o.files).find((f) => !f.startsWith("core/src/kinds/log.ts:"));
+  const frames = [...new Set([...framesOf(e?.stack, root, o.files).slice(0, MAX_FRAMES - 1), ...(site ? [site] : [])])].slice(0, MAX_FRAMES);
   const c = Component.safeParse(r.component);
   const b = { origin: "server" as const, component: c.success ? c.data : ("other" as const), name: nameOf(e), code: codeOf(e), frames };
   return { ...b, fingerprint: fingerprintOf(b) };
@@ -130,9 +157,11 @@ const HourBody = z.object({ hour: Hour, errors: z.array(z.record(z.string(), z.u
  * One `telemetry.hour` log row as contract events, for the exporter: each with `id` from `idOf` (the row's own source id plus the
  * part), and `lost`, the hours that never got a row. The exporter validates each one and counts a bad one as lost.
  */
-export function hourEvents(row: { sourceId: string; body: unknown }, idOf: (parts: string[]) => string): { events: Record<string, unknown>[]; lost: number } {
+export function hourEvents(row: { sourceId: string; body: unknown }, idOf: (parts: string[]) => string, cut: Date | null = null): { events: Record<string, unknown>[]; lost: number } {
   const b = HourBody.safeParse(row.body);
   if (!b.success) return { events: [], lost: 1 };
+  // An hour that began before the last consent boundary may hold counts from before it: none of it is sent (and it is no loss).
+  if (cut && Date.parse(b.data.hour) < cut.getTime()) return { events: [], lost: 0 };
   const at = new Date(Date.parse(b.data.hour) + HOUR_MS).toISOString();
   const events: Record<string, unknown>[] = b.data.errors.map((e) => ({ id: idOf(["log", "core", row.sourceId, String(e.fingerprint)]), at, kind: "error.fingerprint", hour: b.data.hour, ...e }));
   if (b.data.liveness) events.push({ id: idOf(["log", "core", row.sourceId, "liveness"]), at, kind: "kernel.liveness", hour: b.data.hour, ...b.data.liveness });
@@ -155,6 +184,7 @@ type Deps = {
 export function startHealthTelemetry(d: Deps) {
   const now = d.now ?? Date.now;
   const assets = builtAssets(d.webDir);
+  const files = shippedFiles(d.root ?? ROOT);
   const off = () => d.view.get(d.ws, "telemetry") === "off";
   const boot = now();
   const fresh = (at: number): Counted => ({ hour: hourOf(at), errors: new Map(), steps: { count: 0, overran: 0, max: 0, buckets: emptyBuckets() }, lag: { max: 0, buckets: emptyBuckets() }, wake: null });
@@ -189,7 +219,7 @@ export function startHealthTelemetry(d: Deps) {
   function count(r: ErrorReport) {
     const c0 = hourNow();
     if (!c0) return;
-    let b = errorRow(r, { ...(d.root ? { root: d.root } : {}), assets });
+    let b = errorRow(r, { ...(d.root ? { root: d.root } : {}), files, assets });
     if (r.origin === "board" && !b.frames.length) return;
     if (!c0.errors.has(b.fingerprint) && c0.errors.size >= MAX_FINGERPRINTS) {
       const o = { origin: b.origin, component: "other" as const, name: "other" as const, code: null, frames: [] };
@@ -239,7 +269,7 @@ export function startHealthTelemetry(d: Deps) {
   async function feeds(db: Db, from: number, to: number) {
     const scopes = (await db.query(
       `select source, count(*) filter (where state <> 'retired')::int as scopes,
-              extract(epoch from ($2::timestamptz - min(polled_at) filter (where state = 'live')))::float8 as age
+              extract(epoch from ($2::timestamptz - min(covered_to) filter (where state = 'live')))::float8 as age
        from core.source_scopes where workspace_id = $1 group by source`,
       [d.ws, new Date(to)],
     )).rows;
@@ -324,8 +354,8 @@ export function startHealthTelemetry(d: Deps) {
     if (!body.errors.length && !body.liveness && !body.lost) return;
     unwritten.push({ sourceId: `${HOUR_KIND}:${body.hour}:${boot}:${seq++}`, body: HourBody.parse(body) });
     while (unwritten.length > MAX_UNWRITTEN) {
-      unwritten.shift();
-      lost += 1;
+      // The hour itself, and any hours its row was already carrying as lost.
+      lost += 1 + (unwritten.shift()?.body.lost ?? 0);
     }
   }
 
