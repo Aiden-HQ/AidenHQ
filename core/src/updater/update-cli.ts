@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { existsSync, statfsSync } from "node:fs";
 import { join } from "node:path";
 import { CORE_NAME, type CoreManifest, type UpdaterState, isDev, phaseSeconds, runningOf, settled } from "./decide.ts";
-import { DEV_IMAGES, buildDev, devOnto, forward, holdsRelease, skippedStop } from "./dev-build.ts";
+import { buildDev, devOnto, forward, holdsRelease, skippedStop } from "./dev-build.ts";
 import { Refused, github, readChannel } from "./manifest.ts";
 import { Restart, archKey, runUpgrade, type Host } from "./run.ts";
 import { Busy, withLock, type StateStore } from "./state.ts";
@@ -98,7 +98,6 @@ export function workerDeps(w: ReturnType<typeof wire>): WorkerDeps {
           return all.sort((a, b) => a.free - reserveBytes(a.total) - (b.free - reserveBytes(b.total)))[0] ?? { free: 0, total: 0 };
         },
         say: (l) => console.log(l),
-        images: DEV_IMAGES,
       }, sha, running);
       await w.host.capBuildCache().catch((e: unknown) => console.log(`capping the build cache failed: ${errText(e)}`));
       return built;

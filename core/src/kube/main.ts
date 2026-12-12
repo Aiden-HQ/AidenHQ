@@ -58,6 +58,8 @@ export function hostApi(o: { k: KubeClient; store: KubeStore; host: KubeHost; re
     },
     check: async () => null,
     available: () => null,
+    // The platform promotes this install's release: no night files one here.
+    settings: async () => ({ auto_update: false, timezone: "UTC" }),
     // A settings push: its module services applied; a failed apply puts the last good settings' objects back.
     async config(c: Config): Promise<ConfigResult> {
       const before = (await store.host()).config;

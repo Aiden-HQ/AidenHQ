@@ -18,7 +18,7 @@ import { composeServices, createHealth, publicPing } from "./health.ts";
 import { createReboot, flagSince, installedKernel, packageLocked } from "./reboot.ts";
 import { routeWatch } from "./overdue.ts";
 import { textfileDir, writeTextfile, writeHostMetrics, type ContainerExits } from "./host-metrics.ts";
-import { CommandFailed, dockerHost, exec, readSecretsCutover, secretsCutoverFile, writeWhole } from "./host.ts";
+import { CommandFailed, dockerHost, exec, writeWhole } from "./host.ts";
 import { launcherPreparing, releaseDigests } from "./images.ts";
 import type { InstallDeps } from "./install.ts";
 import { Refused, github, readChannel, releaseChoice, type ReleaseSource } from "./manifest.ts";
@@ -261,6 +261,7 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
       return available;
     },
     available: () => available,
+    settings: async () => cfg.read(),
     config: applyOnce(applyConfig({
       config: cfg,
       exposure: expo,
@@ -608,7 +609,7 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
 
   // The host metrics monitoring's rules join on (host-metrics.ts): one round, run every 30 s by `serve`.
   const containerExits: ContainerExits = new Map();
-  const hostMetrics = () => writeHostMetrics({ run: exec, dir: textfileDir(exec), write: writeTextfile, containerExits, cutover: () => readSecretsCutover(secretsCutoverFile(paths)) });
+  const hostMetrics = () => writeHostMetrics({ run: exec, dir: textfileDir(exec), write: writeTextfile, containerExits });
 
   return { paths, dir, store, expo, cfg, kept, resolve, host, ops, api: apiDeps, health, reclaim: reclaimRung, networks, route, reboot, hostMetrics, inTurn, settledJob, convergePackages, kernel, installDeps, facts, newest, verified, forwardVerified, running, verifyExposure, compose, secrets };
 }

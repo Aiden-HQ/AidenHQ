@@ -1,7 +1,9 @@
 // The updater's pure decisions: the release manifest and state-file shapes, the upgrade reducer, resume, the release choice,
 // the dump rule, preflight and the night window. The shell (run.ts) records the state, calls the Host and feeds results back.
 import { z } from "zod";
-import { isMap, reserveBytes } from "../kinds/index.ts";
+import { compareCore, reserveBytes } from "../kinds/index.ts";
+
+export { compareCore };
 
 // The new-core release line's names and manifest rules, as aidenhq-distro's .github/core/names.ts and manifest.ts define them.
 export const CORE_NAME = /^core-\d{4}\.\d{1,2}\.\d{1,2}(\.\d+)?$/;
@@ -23,16 +25,6 @@ const REQUIRED_PINS = ["postgres", "caddy"];
 /** The manifest format this updater reads. A higher one is read by a newer updater: self-update first. */
 export const FORMAT = 1;
 
-/** Order of two core names, part by part as numbers (core-2026.12.20 < core-2026.12.20.1 < core-2026.12.21). */
-export function compareCore(a: string, b: string): number {
-  const [x, y] = [a, b].map((s) => s.replace(/^core-/, "").split(".").map(Number));
-  for (let i = 0; i < 4; i++) {
-    const d = (x?.[i] ?? 0) - (y?.[i] ?? 0);
-    if (d) return Math.sign(d);
-  }
-  return 0;
-}
-
 /** The updater binary per architecture; every format keeps this field's shape, so an old updater can always self-update. */
 export const UpdaterDigests = z.strictObject({ "linux-amd64": z.string().regex(DIGEST), "linux-arm64": z.string().regex(DIGEST) });
 
@@ -47,8 +39,6 @@ export const CoreManifest = z
     /** How many migrations the release packages (applied out of number order, so a count rather than the highest id). */
     schema: z.number().int().nonnegative(),
     min_from: z.string().regex(CORE_NAME).nullable(),
-    /** The legacy product sha this release's importer reads (release-core's `legacy_sha`): only such a release carries a legacy install's cutover. */
-    legacy: z.string().regex(SHA40, "legacy is not a full 40-hex product sha").optional(),
     upgrade: z.enum(["auto", "manual"]),
     notes: z.array(z.string()),
     /** The module API the release's kernel provides (its `MODULE_API`): the kernel checks the install's own modules against it before the update. */
@@ -150,7 +140,7 @@ export function restoreRefusal(running: string | null, from: CoreManifest, folde
 /** How many nights a release refused only at the image pull is tried again before it waits for Update now. */
 export const NIGHT_RETRIES = 3;
 /** A retry waits this long after the failure it follows: past the same night's 05:00 close, so it lands in a later night. */
-export const RETRY_BACKOFF_MS = 18 * 3_600_000;
+const RETRY_BACKOFF_MS = 18 * 3_600_000;
 
 /** Whether this state is the night's own filing: an older state without the field is the night's only if the kernel started it. */
 export const nightFiling = (s: Pick<UpdaterState, "origin" | "nightly">): boolean => s.nightly ?? s.origin === "kernel";
@@ -166,6 +156,18 @@ export type Retry = Retries[string];
 
 /** Whether `r`'s backoff has passed: the night may try it again from `after` on. */
 export const retryDue = (r: Pick<Retry, "after">, now: Date): boolean => now.getTime() >= Date.parse(r.after);
+
+/** The retry records after a pull-only failure of `release` at `at` (both stores write this): its backoff moves on; `counted` (the
+ * night's own retry, or the first failure) adds one attempt up to the cap, else the attempt is not counted and a release with no
+ * record gets none. Null when nothing changes: the same settled failure told again (a restart's resume) is not another attempt. */
+export function retryAfter(all: Retries, release: string, at: Date, counted: boolean): Retries | null {
+  const seen = all[release];
+  if (seen?.at === at.toISOString()) return null;
+  if (!counted && !seen) return null;
+  // No record yet is the initial failed pull: 0 retries used, not one.
+  const attempts = counted ? Math.min((seen?.attempts ?? -1) + 1, NIGHT_RETRIES) : (seen?.attempts ?? 0);
+  return { ...all, [release]: { attempts, at: at.toISOString(), after: new Date(at.getTime() + RETRY_BACKOFF_MS).toISOString() } };
+}
 
 const FORWARD = { verified: "preflight", preflight: "pulled", pulled: "stopped", dumped: "migrated", migrated: "started", started: "prepared", prepared: "reopening", reopening: "good", rollback: "restored", restored: "failed", reverting: "failed" } as const;
 const ON_FAIL = { verified: "failed", preflight: "failed", pulled: "failed", stopped: "reverting", dumped: "reverting", migrated: "reverting", started: "rollback", prepared: "rollback", reopening: "failed_forward", rollback: "failed_hard", restored: "failed_hard", reverting: "failed_hard" } as const;
@@ -263,16 +265,36 @@ export function preflight(z: Sizes): { ok: true } | { ok: false; why: string } {
   return { ok: false, why: `not enough disk: ${z.free} bytes free, ${need} needed (images ${z.missingImages} + dump ${dump} + reserve ${reserve})` };
 }
 
-/** The update night, in hours of the owner's day: from 02:00 up to 05:00. */
-export const NIGHT_WINDOW = { from: 2, to: 5 } as const;
+/** Hours of the owner's day, from inclusive to exclusive. */
+export type Hours = { from: number; to: number };
+/** The update night: from 02:00 up to 05:00. */
+const NIGHT: Hours = { from: 2, to: 5 };
 
-/** Whether `now` is in the update night, 02:00-05:00 in `tz` (an unknown zone reads as UTC). */
-export function inNightWindow(now: Date, tz: string): boolean {
+/** Whether `now` falls in `h` on a clock set to `tz` (an unknown zone reads as UTC). One reader for the update night and the reboot window. */
+export function inHours(now: Date | number, tz: string, h: Hours): boolean {
   let hour: number;
   try {
     hour = Number(new Intl.DateTimeFormat("en-GB", { hour: "numeric", hourCycle: "h23", timeZone: tz || "UTC" }).format(now));
   } catch {
-    hour = now.getUTCHours();
+    hour = new Date(now).getUTCHours();
   }
-  return hour >= NIGHT_WINDOW.from && hour < NIGHT_WINDOW.to;
+  return hour >= h.from && hour < h.to;
+}
+
+/** Whether the night files an update now (`/status.night`), and why not: the owner's auto-update and timezone as last pushed, the
+ * window, and the waiting release's own failure here. The kernel's review and refusals come after; Update now never asks this. */
+type Night = { due: boolean; why: string; window: Hours; timezone: string };
+export function night(o: { auto: boolean; timezone: string; now: Date; available: string | null; failed: string | null; retry: { release: string; attempts: number; after: string } | null }): Night {
+  const out = (due: boolean, why: string): Night => ({ due, why, window: NIGHT, timezone: o.timezone });
+  if (!o.auto) return out(false, "automatic updates are off");
+  if (!inHours(o.now, o.timezone, NIGHT)) return out(false, "waiting for the night window");
+  // Only a release that failed at the image pull with nothing switched is re-filed, once its backoff has passed and under the cap;
+  // any other failure, and one past the cap, waits for Update now.
+  const a = o.available;
+  if (a && o.failed === a) {
+    if (o.retry?.release !== a) return out(false, `${a} waits for Update now: its last attempt here failed`);
+    if (o.retry.attempts >= NIGHT_RETRIES) return out(false, `${a} failed at the image pull ${o.retry.attempts} times: waiting for Update now`);
+    if (!retryDue(o.retry, o.now)) return out(false, "waiting for the retry backoff");
+  }
+  return out(true, "the night window is open");
 }

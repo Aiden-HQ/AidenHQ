@@ -153,6 +153,36 @@ describe("runUpgrade", () => {
     expect(await w.alertIds()).toEqual(["route", "good"]);
   });
 
+  test("an unfinished move out of the old vault folder holds the onward hop until a retry finishes it; a stop's min_from holds the older hop", async () => {
+    const w = setup();
+    w.host.unmoved = "the old vault could not mount at /var/lib/aidenhq/secrets";
+    const refused = await runUpgrade(w.host, w.store, TARGET, opts).catch((e: unknown) => e);
+    expect(refused).toBeInstanceOf(Refused);
+    expect((refused as Error).message).toBe(`the secrets are not yet moved out of the old encrypted vault folder (${w.host.unmoved}): ${TARGET.release} installs once that move succeeds, which the updater tries again at every start (and the installer before its update)`);
+    // Nothing was recorded or touched: the running release is as it was.
+    expect(w.hostCalls()).toEqual([]);
+    expect(await w.store.read()).toEqual(RUNNING);
+    // A repair of the running release is not an onward hop.
+    expect(await runUpgrade(w.host, w.store, PREVIOUS, { ...opts, force: true })).toMatchObject({ phase: "good", settled: true });
+    // The installer tries the move itself first: one that fails again is refused the same way, one that succeeds goes on.
+    w.host.tidySecrets = async () => (w.log.push("tidySecrets"), null);
+    await expect(runUpgrade(w.host, w.store, TARGET, { ...opts, origin: "install" })).rejects.toBeInstanceOf(Refused);
+    w.host.tidySecrets = async () => (w.log.push("tidySecrets"), (w.host.unmoved = null), "the secrets now live in the database");
+    expect(await runUpgrade(w.host, w.store, TARGET, { ...opts, origin: "install" })).toMatchObject({ phase: "good", settled: true });
+    // The repair's settle, the two installer tries, the update's settle.
+    expect(w.hostCalls().filter((c) => c === "tidySecrets")).toHaveLength(4);
+    w.host.unmoved = "it stopped part-way";
+    await w.store.write(RUNNING);
+    // Once a retry finished the move, the update goes on.
+    w.host.unmoved = null;
+    expect(await runUpgrade(w.host, w.store, TARGET, opts)).toMatchObject({ phase: "good", settled: true });
+    // A host still on the stop before the one that holds the move is never offered the release after it.
+    const old = setup(state("good", { to: manifest({ release: "core-2026.12.10.22" }), from: null, settled: true }));
+    const next = manifest({ release: "core-2026.12.21", min_from: "core-2026.12.20" });
+    await expect(runUpgrade(old.host, old.store, next, opts)).rejects.toThrow("core-2026.12.21 needs core-2026.12.20 installed first");
+    expect(old.hostCalls()).toEqual([]);
+  });
+
   test("self-update: replace, exit for restart, then the new binary carries the same run on", async () => {
     const w = setup();
     w.host.digest = `sha256:${h("0")}`;

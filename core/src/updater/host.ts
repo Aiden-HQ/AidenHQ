@@ -372,20 +372,11 @@ const PACKAGES_BUSY_MS = 5_000;
 /** A package run that failed is retried by the idle pass after this long, so an apt outage is not hammered every minute. */
 const PACKAGES_RETRY_MS = 60 * 60_000;
 
-/** The old vault's last cutover outcome, which `secrets.prom` publishes: the updater's host-metrics loop reads it, so a live
- *  check needs no host shell. */
+/** The old vault's last cutover outcome, for an operator reading the host. */
 const SecretsCutoverState = z.object({ state: z.enum(["running", "complete", "failed", "none"]), detail: z.string(), at: z.number() });
-export type SecretsCutoverState = z.infer<typeof SecretsCutoverState>;
+type SecretsCutoverState = z.infer<typeof SecretsCutoverState>;
 /** Where `tidySecrets` records its outcome. */
-export const secretsCutoverFile = (paths: Pick<Paths, "opt">) => join(paths.opt, "secrets-cutover.json");
-export function readSecretsCutover(path: string): SecretsCutoverState | null {
-  try {
-    return SecretsCutoverState.parse(JSON.parse(readFileSync(path, "utf8")));
-  } catch {
-    return null;
-  }
-}
-
+const secretsCutoverFile = (paths: Pick<Paths, "opt">) => join(paths.opt, "secrets-cutover.json");
 const Services = z.object({ services: z.object({ kernel: z.object({ image: z.string(), environment: z.object({ AIDENHQ_RELEASE: z.string() }) }) }) });
 
 /** The Host, plus `installProfiles` (what `up` does first), which the worker-boundary test calls on its own. */
@@ -1109,15 +1100,31 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
       return a === null || b === null || a !== b;
     },
 
+    secretsUnmoved() {
+      // Only a record that says so is a finished move: none (never tried: the updater's start or the installer tries it) and one
+      // that cannot be read hold the update too.
+      let r: ReturnType<typeof SecretsCutoverState.safeParse>;
+      try {
+        r = SecretsCutoverState.safeParse(JSON.parse(readFileSync(secretsCutoverFile(paths), "utf8")));
+      } catch (e) {
+        return e instanceof Error && "code" in e && e.code === "ENOENT" ? "it has not been tried yet" : "its record cannot be read";
+      }
+      if (!r.success) return "its record cannot be read";
+      return r.data.state === "complete" || r.data.state === "none" ? null : r.data.state === "running" ? "it stopped part-way" : r.data.detail;
+    },
+
     async tidySecrets(backup) {
+      const write = (state: SecretsCutoverState["state"], detail: string) =>
+        writeWhole(secretsCutoverFile(paths), `${JSON.stringify({ state, detail: detail.replace(/\s+/g, " ").trim().slice(0, 500), at: Math.floor(now() / 1000) })}\n`);
       const record = (state: SecretsCutoverState["state"], detail: string) => {
         try {
-          writeWhole(secretsCutoverFile(paths), `${JSON.stringify({ state, detail: detail.replace(/\s+/g, " ").trim().slice(0, 500), at: Math.floor(now() / 1000) })}\n`);
+          write(state, detail);
         } catch (e) {
           console.error("updater: recording the secrets cutover failed:", errText(e));
         }
       };
-      record("running", "checking for the old encrypted vault");
+      // The first write must land: a later one that cannot be written then leaves "running", which holds every onward update.
+      write("running", "checking for the old encrypted vault");
       const tidySecretsNow = async (): Promise<string | null> => {
       const etc = o.etc ?? "/etc";
       const home = o.home ?? "/root";

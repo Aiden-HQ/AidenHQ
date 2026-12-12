@@ -3,7 +3,7 @@
 // flag, so a running kernel older than the newest installed one is the other signal (`newerKernel`); the health loop's tick asks `step` once a minute:
 //   - nothing to do unless a reboot is pending (the flag, or a kernel newer than the running one);
 //   - never while an update, an apply or a package run (apt, the kernel-updates timer) is going;
-//   - only in the quiet window (03:00-05:00 in the owner's timezone, `WINDOW`), and only when nothing runs: the kernel's
+//   - only in the quiet window (03:00-05:00 in the owner's timezone, `REBOOT_WINDOW`), and only when nothing runs: the kernel's
 //     `GET /v1/busy` (agent attempts that are not parked, live sandboxes) and no CI runner holding a job;
 //   - a reboot blocked for 24 h (`BLOCKED_MS`) reboots at the next window anyway, after the kernel stops starting new work
 //     (`POST /v1/drain`, the kernel's own `pause`, the one a SIGTERM drain makes) and gets `REBOOT_DRAIN_MS` to finish what runs. Steps
@@ -17,11 +17,12 @@ import { spawnSync } from "node:child_process";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { release } from "node:os";
 import { join } from "node:path";
+import { type Hours, inHours } from "./decide.ts";
 import type { StateStore } from "./state.ts";
 
 const REBOOT_FLAG = "/var/run/reboot-required";
 /** The quiet window: local hours, from inclusive to exclusive. */
-const WINDOW = { from: 3, to: 5 };
+export const REBOOT_WINDOW: Hours = { from: 3, to: 5 };
 /** A reboot waiting this long behind running work stops waiting for it. */
 export const BLOCKED_MS = 24 * 60 * 60_000;
 /** How long the drained kernel gets to finish what runs before the host reboots anyway. */
@@ -38,17 +39,6 @@ export function decideReboot(i: { needed: boolean; updating: boolean; inWindow: 
   if (!i.inWindow) return "wait";
   if (i.busy === 0) return "reboot";
   return i.neededFor >= BLOCKED_MS ? "drain" : "wait";
-}
-
-/** Whether `at` falls in the window on a clock set to `zone` (an unknown zone reads as UTC). */
-export function inWindow(at: number, zone: string): boolean {
-  let hour: number;
-  try {
-    hour = Number(new Intl.DateTimeFormat("en-GB", { timeZone: zone, hour: "2-digit", hourCycle: "h23" }).format(at));
-  } catch {
-    hour = new Date(at).getUTCHours();
-  }
-  return hour >= WINDOW.from && hour < WINDOW.to;
 }
 
 /** When the reboot flag was last written (ms since the epoch), or null when none is pending. */
@@ -193,12 +183,12 @@ export function createReboot(d: RebootDeps) {
       const outcome = await d.locked(async () => {
         // Probe only in the quiet window: outside it the decision is "wait" (or "abandon" for a drain), so the once-a-minute
         // tick never runs a package check and a kernel busy read all day.
-        const inQuiet = since !== null && inWindow(d.now(), d.zone());
+        const inQuiet = since !== null && inHours(d.now(), d.zone(), REBOOT_WINDOW);
         const updating = inQuiet ? await d.packages().catch(() => true) : false;
         const busy = inQuiet ? await d.busy().catch(() => undefined) : undefined;
         // The clock is read after the probes, which can take a while: a tick that began before 05:00 never reboots after it.
         const at = d.now();
-        action = decideReboot({ needed: since !== null && d.needed() !== null, updating, inWindow: inWindow(at, d.zone()), busy, neededFor: since === null ? 0 : at - since, drainedFor: drainStarted === null ? null : at - drainStarted });
+        action = decideReboot({ needed: since !== null && d.needed() !== null, updating, inWindow: inHours(at, d.zone(), REBOOT_WINDOW), busy, neededFor: since === null ? 0 : at - since, drainedFor: drainStarted === null ? null : at - drainStarted });
         if (action === "abandon") {
           d.log("the reboot is no longer going ahead (the window closed or the flag is gone): the kernel works again");
           // The marker stays until the kernel is back, so a restart that fails is tried again on the next tick.
@@ -220,7 +210,7 @@ export function createReboot(d: RebootDeps) {
           }
           // The window is checked once more right before the reboot, after those probes.
           const checkAt = d.now();
-          if (!inWindow(checkAt, d.zone())) {
+          if (!inHours(checkAt, d.zone(), REBOOT_WINDOW)) {
             d.log("the quiet window closed while the host was being checked: the reboot waits");
             await d.startPackageTimers().catch((e: unknown) => d.log(`starting the package timers failed: ${String(e)}`));
             if (drainStarted !== null) await d.resume().then(() => d.mark.write(null), (e: unknown) => d.log(`restarting the kernel failed: ${String(e)}`));

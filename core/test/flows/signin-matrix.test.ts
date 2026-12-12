@@ -111,6 +111,21 @@ test("a sign-in started before the upgrade completes while its folded binding st
   expect(await s.status("sgn-use")).toEqual({ status: "connected", problem: null });
 });
 
+test("a token saved under the folded borrower hash is restamped to the current shape when it is read", async () => {
+  const s = await setup();
+  await s.connect("sgn-lend");
+  // The binding an older sign-in saved: the borrowing connection's fingerprint folded into the lender's tenant, with no
+  // borrower hash of its own, and the grant still reads for the borrower once it is restamped.
+  const file = tokenFile(s.w, "sgn-lend", "default");
+  const token = JSON.parse(readFileSync(file, "utf8"));
+  const folded = createHash("sha256").update(JSON.stringify([token.tenant ?? "", [["sgn-use", `${s.v.base}/api`, ""]]])).digest("hex");
+  writeFileSync(file, JSON.stringify({ ...token, tenant: folded, borrowers: undefined }));
+  expect(await s.w.host.credentials.get("sgn-use")).toMatchObject({ account: "default" });
+  const restamped = JSON.parse(readFileSync(file, "utf8"));
+  expect(restamped.tenant).toBeUndefined();
+  expect(restamped.borrowers).toBe(s.w.host.credentials.binding("sgn-lend").borrowers);
+});
+
 test("resuming a lapsed lending sign-in leaves a borrower signed out for its own reason", async () => {
   const s = await setup();
   await s.connect("sgn-lend");

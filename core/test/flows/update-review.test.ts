@@ -189,9 +189,12 @@ const state = (o: Record<string, unknown>) => ({ running: "core-2026.12.01", run
 const status = (s: Record<string, unknown>, settings: Record<string, unknown> = {}) =>
   ownerUpdates({ client: { state: async () => s }, view: { get: (_ws: unknown, k: string) => settings[k] }, ws: "w" } as never).status();
 
-test("a waiting release comes with every change since the running one, and the install night in the owner's zone", async () => {
-  const s = await status(state({ available: { release: "core-2026.12.05", kernel: "bbb", notes: ["Faster boards"] } }), { timezone: "Asia/Dubai" });
+test("a waiting release comes with every change since the running one, and the install night the updater judges", async () => {
+  const night = { due: false, why: "waiting for the night window", window: { from: 2, to: 5 }, timezone: "Asia/Dubai" };
+  const s = await status(state({ available: { release: "core-2026.12.05", kernel: "bbb", notes: ["Faster boards"] }, night }), { timezone: "UTC" });
   expect(s).toMatchObject({ running: "core-2026.12.01", auto: true, timezone: "Asia/Dubai", window: { from: 2, to: 5 }, available: { release: "core-2026.12.05", compare: "https://github.com/Aiden-HQ/AidenHQ/compare/aaa...bbb" } });
+  // An updater older than the kernel names no night: the owner's own zone, and no hours.
+  expect(await status(state({}), { timezone: "Asia/Dubai" })).toMatchObject({ timezone: "Asia/Dubai", window: null });
   expect((await status(state({}), { auto_update: "off" })).auto).toBe(false);
 });
 

@@ -26,13 +26,13 @@ export type Leftovers = { home: string; root: string; scratch: string[]; rollbac
 /** A legacy bare repository of org `local` and the folder it is in. */
 export type LocalRepo = { name: string; dir: string };
 const REPO_NAME = /^[A-Za-z0-9][\w.-]*$/;
-export type LegacyMounts = { root: string; uid: number; gid: number; instance: string | null; logs: string | null; data: string | null; notes: string | null };
+type LegacyMounts = { root: string; uid: number; gid: number; instance: string | null; logs: string | null; data: string | null; notes: string | null };
 /** How the held kernel reaches legacy's warehouse: the Docker network it joins and the URL (it carries the password: env only). */
 type WarehouseAccess = { network: string; url: string };
 /** Legacy's warehouse Postgres container. A legacy install whose warehouse app was declared but never deployed has none. */
-export const isWarehouse = (c: LegacyContainer) => c.project === "app-warehouse" && c.service === "postgres";
+const isWarehouse = (c: LegacyContainer) => c.project === "app-warehouse" && c.service === "postgres";
 /** Whether `checked` found a warehouse: the record's warehouse steps go by it, and a live host that disagrees stops the cutover. */
-export const hasWarehouse = (rec: LegacyRecord) => rec.containers.some(isWarehouse);
+const hasWarehouse = (rec: LegacyRecord) => rec.containers.some(isWarehouse);
 
 export interface LegacyHost {
   /** The checkout, its vault and its warehouse container, which the importer reads read-only. */

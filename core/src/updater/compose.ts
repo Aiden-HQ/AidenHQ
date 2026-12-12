@@ -233,32 +233,20 @@ const Foreign = z.strictObject({
   image: z.string(),
   // A foreign-runtime adapter (Telegram, WhatsApp): `adapter` is the kernel's transport service name (its bearer file is named after
   // it) and `secrets` the vault files it reads. The updater, never the fragment, sets its environment and mounts only those files.
-  // `legacy`: where the legacy install kept this adapter's session (`dir` under its data directory, the `copy` entries inside it), which a
-  // cutover carries into the adapter's `/data` so the owner pairs nothing again (cutover-core `carryAdapters`).
+  // `legacy`: accepted and ignored (an older release's manifest, rendered on a revert, still names it; a failing entry is skipped).
   adapter: z.strictObject({
     service: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/),
     secrets: z.array(z.string().regex(/^[A-Za-z0-9_][A-Za-z0-9_.-]*$/)).default([]),
     generated: z.array(z.string().regex(/^[A-Za-z0-9_][A-Za-z0-9_.-]*$/)).default([]),
     // The variables the module's `adapter_env` may set in the container (its settings' values, pushed by the kernel): nothing else is taken from the push.
     env: z.array(z.string().regex(/^[A-Z][A-Z0-9_]*$/)).default([]),
-    legacy: z.strictObject({ dir: z.string().regex(/^[a-z0-9][a-z0-9_-]*(\/[a-z0-9][a-z0-9_-]*)*$/), copy: z.array(z.string().regex(/^[a-z0-9][a-z0-9_-]*$/)).min(1) }).optional(),
+    legacy: z.unknown().optional(),
   }).optional(),
   service: z.strictObject({
     command: z.array(z.string()).optional(),
     volumes: z.array(z.string()).optional(),
   }),
 });
-/** The adapters a release ships, by module: what the cutover carries from legacy and the compose service it lands in. */
-export function adaptersOf(m: CoreManifest): { module: string; image: string; service: string; secrets: string[]; generated: string[]; env: string[]; legacy?: { dir: string; copy: string[] } | undefined }[] {
-  const out: ReturnType<typeof adaptersOf> = [];
-  for (const [module, raw] of Object.entries(m.foreign).sort(([a], [b]) => a.localeCompare(b))) {
-    const f = Foreign.safeParse(raw);
-    if (f.success && f.data.adapter) out.push({ module, image: f.data.image, ...f.data.adapter });
-  }
-  return out;
-}
-/** The named volume compose creates for an adapter module's `/data`. */
-export const adapterVolume = (module: string) => `${PROJECT}_${module}-data`;
 const VOLUME = /^([a-z][a-z0-9-]{0,40}):(\/[A-Za-z0-9._/-]*)(:ro)?$/;
 
 /** Where the kernel's vault holds a secret the owner pastes for a module: the adapter's mount of it. A copy of

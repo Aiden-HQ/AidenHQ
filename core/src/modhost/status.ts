@@ -119,8 +119,8 @@ export async function reportNeed(tx: Tx, ws: WorkspaceId, connection: string, ke
   return { keys };
 }
 
-/** The import report's words for a sign-in legacy itself had signed out (its row: kind `connection`, ref `<connection>/<account>`). */
-export const LEGACY_SIGNED_OUT = "legacy itself had it signed out";
+/** The import report's words for a sign-in legacy itself had signed out (its row: kind `connection`, ref `<connection>/<account>`). Read until the `cutover` schema is dropped. */
+const LEGACY_SIGNED_OUT = "legacy itself had it signed out";
 
 /**
  * The `<connection>/<account>` refs the import named as signed out in legacy, still holding the sign-in it carried: probing them only

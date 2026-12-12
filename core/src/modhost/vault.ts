@@ -24,7 +24,7 @@ const SERVER_VERSION = 1;
 type Keys = { server: Buffer; data?: Buffer };
 export const MASTER_KEY_FILE = "/var/lib/aidenhq/master.key";
 const CHANNEL = "aidenhq_secrets";
-/** Legacy's vault in transit during a cutover, read as files by the tail stage: never taken in. */
+/** A cut-over host can still hold legacy's staged vault here until reclaim clears it: never taken in. */
 const STAGED = "cutover-legacy";
 const NAME = /^[A-Za-z0-9_][A-Za-z0-9_./-]*$/;
 

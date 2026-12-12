@@ -2183,7 +2183,7 @@ test("a run that ended while its task waits (a github_wait is armed, so no task.
 
 // Owner, 11-22 and 12-10: no caps, convergence rules or attempt limits on findings; the caps bound CI and conflict work only.
 // Live 12-10: ~20 adoptions stayed held long after their PRs merged. A PR's close ends its adoption whatever its state and whatever
-// the repo's settings now; the rows a migration made active are read from GitHub on the first pass (legacy-import.test.ts).
+// the repo's settings now; the rows a migration made active are read from GitHub on the first pass.
 test("a PR's close ends its adoption whatever its state: a stopped one, and one on a repo Ship is now off for", async () => {
   h = await fresh();
   await h.setting("ship", ship);
