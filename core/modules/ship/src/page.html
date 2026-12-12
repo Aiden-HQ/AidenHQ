@@ -119,10 +119,12 @@
   const leaves = (patch) => Object.entries(patch).flatMap(([k, v]) => (["caps", "by_tier", "unwatched"].includes(k) ? flat(k, v) : [k]));
   // An empty call takes the last edit back: the board's bar clears.
   function propose() {
+    const quiet = typing;
+    typing = false;
     const has = Object.keys(pending.repos).length > 0 || pending.paused !== null;
     const args = has ? { edits: { repos: pending.repos, ...(pending.paused === null ? {} : { paused: pending.paused }) } } : {};
     inOrder(async () => {
-      try { const r = await tool("ship_propose", args); preview = r.preview ?? null; if (!typing) soon(redraw); if ((r.changes ?? []).length) proposed(r); else say(""); }
+      try { const r = await tool("ship_propose", args); preview = r.preview ?? null; if (!quiet) soon(redraw); if ((r.changes ?? []).length) proposed(r); else say(""); }
       catch (e) { say(e.message, true); }
     });
   }

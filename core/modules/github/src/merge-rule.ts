@@ -275,6 +275,6 @@ export function checkSummary(pr: Pr, required?: readonly string[]): { check_summ
   return {
     check_summary: { state: failing.length ? "red" : pending ? "pending" : "green", failing, complete: rollup?.contexts.pageInfo?.hasNextPage !== true },
     // A required approval check not posted yet is approval-carry's still to judge, never CI's.
-    approval_check: !approval.length ? (missing.includes(APPROVAL_CHECK) ? "pending" : "absent") : approval.some(red) ? "fail" : approval.some((c) => c.pending) ? "pending" : "pass",
+    approval_check: missing.includes(APPROVAL_CHECK) ? "pending" : !approval.length ? "absent" : approval.some(red) ? "fail" : approval.some((c) => c.pending) ? "pending" : "pass",
   };
 }
