@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 
-// A conflict repair's merge, made in the kernel's git cache (legacy github `repairPr`): git's own merge of a PR's head with
+// A conflict repair's merge, made in the kernel's git cache: git's own merge of a PR's head with
 // its base, with the files a repair check kept laid over it. The check box ran the repo's generators, which are the PR's own
 // code, and a model resolved its text conflicts, so what it kept is untrusted: its files are taken only on generated paths
 // (`globs`) and on paths git couldn't merge, as regular files or symlinks, never under `.github/` unless they are the base's

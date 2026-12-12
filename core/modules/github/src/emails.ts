@@ -4,7 +4,7 @@ import { dig, list, str } from "./json.ts";
 import { EMAILS_BATCH } from "./decl.ts";
 import { realEmail } from "./rows.ts";
 
-// A real email for each GitHub person still without one (ported from legacy sources.ts syncEmails): the public profile email,
+// A real email for each GitHub person still without one: the public profile email,
 // else the author address of their latest commits in the org (GitHub gives a non-owner no other address). People are matched
 // across sources by the email the source gives (the apps platform's people pass), so this is what lets a GitHub account be linked.
 // Scope `emails:<org>`, a token cursor: `after:<user_id>` mid-round, `done:<time>` once a round ended; the next round starts a

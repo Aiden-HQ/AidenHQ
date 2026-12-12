@@ -634,7 +634,7 @@ export async function startCore(
           { backstopMs: sb.backstopMs ?? 5000 },
         )
       : undefined;
-  // The self-hosted CI runners, behind the same reopen gate: a held core never registers runners beside legacy's.
+  // The self-hosted CI runners, behind the same reopen gate: a held core never registers runners.
   const runners = host && launcher && sb ? sb.kit.startCiRunners({ store, host, ws: host.registry.ws, incidents, view, launcher, whenOpen: () => opened, productRepo: () => sb.publish?.productRepo?.() ?? undefined, ...(sb.githubApi ? { api: sb.githubApi } : {}) }) : undefined;
   if (host) await syncSubscribers(store, host.registry.ws, host);
   // Each source connection's accounts against its sign-ins (a sign-in saved or removed while no source ran), as retried runs.

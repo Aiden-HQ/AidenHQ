@@ -9,7 +9,7 @@ import { linkedSaid, readLinked, unstampRecheck, agentReview, blockedCycles, coa
 import type { LinkedFact } from "@aidenhq/core-sdk";
 import { world, type World } from "../fixture.ts";
 
-// The legacy Fleet Steward's reads ported onto the core (the tool audit's Steward rows): the cards that reached the owner, the
+// The Fleet Steward's reads on the core (the tool audit's Steward rows): the cards that reached the owner, the
 // review due list and record, the owner-task recheck, the detector's rules, and the handbook read a page at a time.
 
 let w: World | undefined;
@@ -390,7 +390,7 @@ test("the detector's pure rules as legacy had them: spend spike, repeats, ping-p
   expect(normalizeError("HTTP 503 from api (req 4f3a2b1c9d) on ENG-42")).toBe("http 503 from api (req #) on #");
 });
 
-// A legacy Steward fix, pinned: owner-assigned and unowned tasks are not unarmed agent work.
+// A Steward fix, pinned: owner-assigned and unowned tasks are not unarmed agent work.
 test("pinned: an owner's task untouched for hours is never listed as unarmed agent work", async () => {
   w = await world();
   const t = await w.tx((x) => createTask(x, { title: "the owner's own", body: "", assignee: { user: w!.ownerId }, by: w!.owner, authority: "owner" }));
@@ -399,7 +399,7 @@ test("pinned: an owner's task untouched for hours is never listed as unarmed age
   expect(s.unarmed.items.map((i) => i.number)).not.toContain(await num(w, t));
 }, 30_000);
 
-// A legacy Steward fix, pinned: a routine failing 3 times in a row is raised for the Steward to pause; a paused one is not raised.
+// A Steward fix, pinned: a routine failing 3 times in a row is raised for the Steward to pause; a paused one is not raised.
 test("pinned: a routine whose last 3 runs failed is listed in failing_routines; paused, it is only in paused_routines", async () => {
   w = await world();
   const b = await w.agent("b");
@@ -440,7 +440,7 @@ test("the Steward's restored tools are the settler's alone: no other agent is of
 });
 
 // The recheck's close and cancel hints come from what the modules say of the linked items (linked:state) and the task's own times,
-// as legacy computed them from the code host's read: the kernel names no vendor.
+// computed from the code host's read: the kernel names no vendor.
 const URL12 = "https://github.com/acme/app/pull/12";
 const slice = (o: Partial<RecheckSlice["tasks"][number]> = {}): RecheckSlice => ({
   tasks: [{ task: 7, title: "Merge the retry fix", status: "open", idle_days: 3, filed_by: "agent", asked_at: "2026-11-20T10:00:00Z", finishes: "merge", asks: URL12, links: [URL12, "https://example.com/other"], ...o }],

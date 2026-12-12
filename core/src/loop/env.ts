@@ -74,7 +74,7 @@ export async function runEnv(d: EnvDeps, a: AttemptCtx): Promise<{ row: AgentRow
 }
 
 // The agent's declared model and effort (its manifest's `model` and `effort`) stand where it has no pick of its own on the
-// provider in use, as legacy's admission ran them: a role is that provider's pick for it, a model id is OpenRouter's. A
+// provider in use: a role is that provider's pick for it, a model id is OpenRouter's. A
 // declared id another provider runs, or one the provider doesn't list (said in the log), leaves the role's model at the
 // declared effort.
 function declared(models: Models, row: AgentRow, role: Role): AgentModels {

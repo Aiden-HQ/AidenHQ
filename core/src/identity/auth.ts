@@ -41,7 +41,7 @@ function options(pool: pg.Pool, secret: string, https: boolean) {
       enabled: true,
       disableSignUp: true,
       autoSignIn: false,
-      // An owner imported from the legacy kernel keeps its argon2id hash until the next password change; new hashes stay
+      // An owner with an imported argon2id hash keeps it until the next password change; new hashes stay
       // Better Auth's own.
       password: { verify: ({ hash, password }: { hash: string; password: string }) => (hash.startsWith("$argon2id$") ? Bun.password.verify(password, hash, "argon2id") : verifyPassword({ hash, password })) },
     },

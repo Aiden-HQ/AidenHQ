@@ -6,8 +6,7 @@ import type { Access, CodeHost } from "./codehost.ts";
 import { repoParts } from "./codehost.ts";
 import { AIDENHQ_COMMITTER, type GitCache } from "./git.ts";
 
-// `code.publish_app`: an app's code from the owner's own Claude (propose_module's `app/` folder), ported from legacy's
-// `github.publish_app`. One commit on a new `build/<12 hex>` branch of the app's own repository in the agents org, and a pull
+// `code.publish_app`: an app's code from the owner's own Claude (propose_module's `app/` folder). One commit on a new `build/<12 hex>` branch of the app's own repository in the agents org, and a pull
 // request into its default branch; earlier `build/` pull requests there are closed as superseded. With `base`, a change set on
 // the head the proposer read; with `seed`, a new app: the repository (made by `github.repo_create` beforehand) holds only
 // GitHub's README, and the app starter at that digest is committed first.
@@ -84,7 +83,7 @@ export function repoRefusal(repo: string, d: Scope, o: { existing?: boolean } = 
   return undefined;
 }
 
-/** Legacy's refusals and bounds on an app's code, in its words; undefined when it may be filed. */
+/** Refusals and bounds on an app's code, in its words; undefined when it may be filed. */
 export function publishRefusal(a: PublishArgs, d: Scope): Refusal | undefined {
   // The name a new repository must have is asked of a new app only; an existing one is judged by its scope.
   const bad = repoRefusal(a.repo, d, { existing: a.base !== undefined });
@@ -142,7 +141,7 @@ export type OwnerTickets = ReturnType<typeof ownerTickets>;
 
 export function publishApp(d: PublishDeps & { tickets: OwnerTickets }) {
   const edits = (a: PublishArgs): Record<string, string | null> => ({ ...Object.fromEntries((a.delete ?? []).filter((p) => !a.files.some((f) => f.path === p)).map((p) => [p, null])), ...Object.fromEntries(a.files.map((f) => [f.path, f.text])) });
-  /** A push that changes a workflow file needs the App's workflows permission; any other does not. The App's credential where it is installed, else the owner's own sign-in (legacy's actor for a publication). */
+  /** A push that changes a workflow file needs the App's workflows permission; any other does not. The App's credential where it is installed, else the owner's own sign-in. */
   const tokenFor = async (repo: string, paths: string[]) => (await d.codeHost.as(repo, paths.some((p) => WORKFLOWS.test(p)) ? "workflows" : "write")).token;
   type Landed = { ok: true } | { unknown: string } | { failed: string; signatures?: true };
   /** Pushes `sha` onto `branch` where it stands at `expected`: landed, refused, or unknown when only a lost answer says otherwise (the remote is read back). */
@@ -162,7 +161,7 @@ export function publishApp(d: PublishDeps & { tickets: OwnerTickets }) {
     return parent !== undefined && grandparent === undefined && entries.length === files.size + (files.has("README.md") ? 0 : 1) && (await Promise.all([...files].map(async ([p, t]) => (await d.git.readFile(repo, head, p))?.toString("utf8") === t))).every(Boolean);
   }
 
-  /** The seed as GitHub's own signed commit on the README (legacy's signed seed): its tree must be the one git built, and its commit is what the change set builds on. */
+  /** The seed as GitHub's own signed commit on the README: its tree must be the one git built, and its commit is what the change set builds on. */
   async function signedSeed(a: PublishArgs, head: string, def: string, seed: string, files: Map<string, string>): Promise<string | Refusal | { unknown: string }> {
     const made = await d.pulls.commitOnBranch(a.repo, { branch: def, expected: head, message: SEED_MESSAGE, files: Object.fromEntries(files), workflows: [...files.keys()].some((p) => WORKFLOWS.test(p)) });
     if ("refused" in made) return refuse("seed_failed", `the starter could not be written to ${a.repo}'s ${def}, whose rules require signed commits: ${made.refused}`);
@@ -200,7 +199,7 @@ export function publishApp(d: PublishDeps & { tickets: OwnerTickets }) {
   }
 
   return {
-    /** Checked before anything is written: the owner's own (a ticket the board issued), within legacy's bounds. */
+    /** Checked before anything is written: the owner's own (a ticket the board issued), within its bounds. */
     async prepare(ref: unknown, raw: unknown): Promise<{ args: PublishArgs } | Refusal> {
       if (ref || !d.tickets.take(raw)) return refuse("not_allowed", "an app's code is proposed by the owner's own Claude, through propose_module");
       const a = PublishArgs.safeParse(raw);

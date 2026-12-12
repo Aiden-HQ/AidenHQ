@@ -52,7 +52,7 @@ export type AttemptCtx = {
   // `priority`: set in the same transaction through the Board's own `plan`, so the task never shows without it.
   // `parent`: the task it is filed under (default this task).
   createTask(name: string, b: Omit<NewTask, "parent"> & { priority?: Priority; labels?: string[]; parent?: TaskId }): Promise<TaskId>;
-  // Legacy task_create's `marker`: under the numbering lock, a task already carrying it (`prior`) comes back unchanged instead.
+  // `marker`: under the numbering lock, a task already carrying it (`prior`) comes back unchanged instead.
   fileOnce(name: string, b: Omit<NewTask, "parent"> & { priority?: Priority; labels?: string[]; parent?: TaskId; dedupe: { marker: string; related: string[]; closed: boolean } }): Promise<Filed>;
   // A filing whose owner gate runs in the same journaled step: the gate's refusal is that step's stored result, so a replay
   // returns it (never a fresh check against state the first attempt changed). `after` records what needs the new task's id,
@@ -85,7 +85,7 @@ export type AttemptCtx = {
 };
 // `reply` is posted once by finish; it reaches an agent requester with the close (`child.done`, from `close`), or with the failure
 // (`child.failed`). `close` closes the attempt's own task at finish, the only point where that cannot refuse its own outcome.
-// `note` (legacy's silent reply) is posted on the task by finish too, relayed to no channel, and reaches the requester as `reply` does.
+// `note` (a silent reply) is posted on the task by finish too, relayed to no channel, and reaches the requester as `reply` does.
 // `unfinished`: the run did not finish, why, and whose it is to resume (`Unfinished`). Its work item is kept either way.
 // `settle`: what a finished run's outcome records beside its task (a release proof's verdict), in the finish transaction once its
 // fence holds and before its close, so a refused finish records nothing.
@@ -369,7 +369,7 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
             if (out.reply) {
               await comment(w, i.task, { body: out.reply, by: actor, effect: own("finish:reply") });
               // The item's inputs as they stand now: a comment its Codex turn read mid-run (ADR 0024) is one of them, so the answer goes where
-              // the last of the owner's words came from, as legacy routed a reply by the words its turn read.
+              // the last of the owner's words came from.
               const seen = await inputsOf(w.tx, w.ws, i.item);
               // A chat the owner summoned in their own account was answered there as the owner (the run's reply write): no notice too.
               const asked = await askedBy(w, { task: i.task, origKey: ctx.origKey }, seen);

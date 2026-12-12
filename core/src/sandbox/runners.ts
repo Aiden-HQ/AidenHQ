@@ -7,8 +7,7 @@ import type { LauncherClient } from "./client.ts";
 import { errText, isRepo, log } from "../kinds/index.ts";
 import { backoff } from "@aidenhq/core-sdk";
 
-// The self-hosted GitHub Actions runners (ported from legacy's aidenhq-ci-runner@ units, ops/ci-runner.sh and the code host's
-// runner_token op). The plan comes from the module that provides `ci_runners` (how many runners each org asks for, the runner
+// The self-hosted GitHub Actions runners. The plan comes from the module that provides `ci_runners` (how many runners each org asks for, the runner
 // group, the repos served); this decides which orgs may have runners at all (the fleet org, the synced orgs and the product
 // repo's org: what the owner's sign-in registers runners in), mints one registration token per container it starts, as the
 // owner, and has the launcher start one fresh container per job. Nothing here is a row: the plan is the settings and the live
@@ -30,7 +29,7 @@ export type RunnerDeps = {
   mint(org: string): Promise<Mint>;
   /** Raises (or clears, with null) the GitHub card's line for one org's runners, told to the owner once. `since` is the outage's start, shown on the line. */
   need(org: string, need: RunnerNeed, since?: number): Promise<void>;
-  /** Raises the fleet's incident that an org's runners are down or cannot register (legacy's CiRunnerBackoff and CiRunnersDown), one per
+  /** Raises the fleet's incident that an org's runners are down or cannot register, one per
    * outage (`since`), so a repeat is a no-op; `recovered` resolves it once the org's runners stayed up. */
   alert(org: string, since: number, text: string): Promise<void>;
   /** False while the incident cannot close yet (a delivery the owner settles first): the outage is kept and offered again.
@@ -44,10 +43,10 @@ export type RunnerDeps = {
   now(): number;
 };
 
-// A refused mint waits 1 s, doubling to a minute (legacy's cap), and a wait older than 15 minutes is forgotten (a drain, an outage).
+// A refused mint waits 1 s, doubling to a minute, and a wait older than 15 minutes is forgotten (a drain, an outage).
 const BACKOFF_MAX_MS = 60_000;
 const BACKOFF_STALE_MS = 15 * 60_000;
-// Ten minutes refused at the cap is what legacy's CiRunnerBackoff alerted on: the owner is told then.
+// Ten minutes refused at the cap is when the owner is told then.
 const TELL_AFTER_MS = 10 * 60_000;
 // A runner gone this soon after it started took no job: its registration failed (a runner group that doesn't exist, say).
 const QUICK_MS = 10_000;
@@ -88,7 +87,7 @@ export function startRunners(d: RunnerDeps, o: { backstopMs: number } = { backst
   const opened = d.whenOpen().then(() => {
     open = true;
   });
-  // Per slot (legacy: per unit): the next wait, when the next start may go, and when the failures began.
+  // Per slot: the next wait, when the next start may go, and when the failures began.
   const failing = new Map<string, { delay: number; tries: number; next: number; since: number; told: boolean; last: number }>();
   // The line this kernel raised for each org's runners, so a line is written once and cleared once, not on every pass.
   const raised = new Map<string, string>();

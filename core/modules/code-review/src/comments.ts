@@ -59,7 +59,7 @@ export async function onComment(ctx: HostApi, tx: Tx, entry: Entry | undefined, 
   return statusCall(tx, entry, pr, at);
 }
 
-/** Whether a login has write access to the repo, as GitHub's collaborator record says (legacy's WRITERS read). */
+/** Whether a login has write access to the repo, as GitHub's collaborator record says. */
 async function writer(ctx: HostApi, repo: string, login: string): Promise<boolean> {
   if (login.endsWith("[bot]")) return false;
   // A read that fails throws: the comment stays in the inbox and is tried again, never taken as no access.
@@ -82,7 +82,7 @@ const RUN_MARK = /<!-- aidenhq-review-run: ([\w-]{1,80}) -->/;
 /**
  * A reply in one of code review's own finding threads that answers it (`fixed: …`, `disputed: …`, `by design: …`, `won't fix: …`
  * with a reason), from the PR's author (not a fork's) or someone with write access: the finding closes at once and the head's status follows
- * (legacy `claims`). The thread counts only when its first comment names a review this module posted on this PR. Undefined when
+ * The thread counts only when its first comment names a review this module posted on this PR. Undefined when
  * the comment is no such answer, so the other comment handling goes on.
  */
 async function onReply(ctx: HostApi, tx: Tx, entry: Entry, r: { repo: string; number: number; root: number; author: string; body: string }, position: string): Promise<CallEffect[] | undefined> {

@@ -38,7 +38,7 @@ export function startCiRunners(d: { store: Store; host: ModuleHost; ws: Workspac
       return RunnerPlan.parse(r.value);
     },
     async orgs() {
-      // The product repo (legacy's `@product`, settings.product_repo, carried by the cutover as the owner-only github_product_repo), through `repoSettings`.
+      // The product repo (the owner-only github_product_repo), through `repoSettings`.
       const product = (d.productRepo() ?? "").split("/")[0] ?? "";
       return { fleet: text(d.view.get(d.ws, "github_fleet_org")), trusted: [...list(d.view.get(d.ws, "github_orgs")), ...(product ? [product] : [])] };
     },

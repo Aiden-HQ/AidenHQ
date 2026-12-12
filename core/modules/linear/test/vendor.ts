@@ -1,4 +1,4 @@
-// A synthetic Linear workspace, hand-built from the documented tool shapes and the legacy module's own test fixtures.
+// A synthetic Linear workspace, hand-built from the documented tool shapes.
 // `answer` is what the connection's read tools return (a JSON object); the scenario's steps change the workspace between passes.
 export const T0 = new Date("2026-12-06T12:00:00Z");
 const at = (ms: number) => new Date(T0.getTime() + ms).toISOString();

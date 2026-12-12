@@ -4,7 +4,7 @@ import { dig, isRec, list, str, type Row } from "./json.ts";
 import { isContentRefusal, issuePeople, issueRow, itemRow } from "./rows.ts";
 
 // `org:<org>`: the org's issues and pull requests changed since the cursor (org-scoped search, so cost doesn't grow with
-// repos), then every Projects (v2) board of the org, read in full (items gone are marked removed). Legacy sources.ts syncOrg.
+// repos), then every Projects (v2) board of the org, read in full (items gone are marked removed).
 //
 // A fetch reads one page. Its position is the page string:
 //   s|<window start>|<n>   search page n of the window starting there

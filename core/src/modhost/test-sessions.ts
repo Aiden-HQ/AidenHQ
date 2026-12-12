@@ -4,7 +4,7 @@ import { readJson, type Http } from "../http/index.ts";
 import { AgentId, refuse, TaskId, type Refusal, type WorkspaceId, log } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
 
-// The test user's sessions (app_page_canary; ported from legacy kernel/src/test-session.ts and its routes). One non-owner
+// The test user's sessions (app_page_canary). One non-owner
 // identity the owner names (setting test_user: { email, apps }), signed in only by the kernel, only for the open task of the
 // agent whose `app_page_canary` call is in flight, at one of the named apps, for 15 minutes, in a live-app mode the gate's test
 // door enforces on every request. It is no account: there is no `core.users` row, Board session or gate session for it, so
@@ -13,10 +13,10 @@ import type { Store } from "../store/index.ts";
 // stored or logged: the rows (hashes only) are the audit.
 
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
-/** How long a canary's session lives (legacy: app_page_canary's is always 15 minutes). */
+/** How long a canary's session lives (app_page_canary's is always 15 minutes). */
 const SESSION_MS = 15 * 60_000;
 /**
- * How long a handoff code lives: single use, bound to its app and state, and as long as the session (legacy gave it a minute):
+ * How long a handoff code lives: single use, bound to its app and state, and as long as the session:
  * the launcher may still be pulling the browser's image when it is minted, and the run's revoke ends both.
  */
 const CODE_MS = SESSION_MS;

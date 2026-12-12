@@ -357,7 +357,7 @@ test("a comment that arrives mid-turn is steered into it and acknowledged once i
   expect(acked).toEqual([["c1"]]);
   // The message's text streams on as it comes, for the kernel's live preview.
   expect(r.deltas.join("")).toBe("all done");
-  // The steps are work that finished, in legacy's words: what the progress judge reads. A failed MCP call and a command that only
+  // The steps are work that finished: what the progress judge reads. A failed MCP call and a command that only
   // started (`sleep 3600`) are none.
   expect(r.steps).toEqual(expect.arrayContaining(["Running bun test src/a.test.ts", expect.stringMatching(/^aidenhq · gh_read: pr 7$/), "Editing src/a.ts", "Reading a new comment"]));
   expect(r.steps.join("\n")).not.toContain("pr 8");

@@ -39,7 +39,7 @@ const subscribers: Record<string, (input: unknown, ctx: HostApi) => Promise<unkn
     // The health look goes next, on its own: a slow preview or people pass never delays an outage look.
     const health = last ? await healthTick(ctx, last.position) : [];
     const owed = await onPreviews(input, ctx);
-    // A pass that fails (a source's users unreadable) is retried on the next tick, as legacy's was, without holding up the others.
+    // A pass that fails (a source's users unreadable) is retried on the next tick without holding up the others.
     if (ticks("people").length) await proposeIdentities(ctx).catch((err: unknown) => console.error(`apps-platform: people proposal pass failed: ${String(err).slice(0, 300)}`));
     return [...health, ...owed];
   },

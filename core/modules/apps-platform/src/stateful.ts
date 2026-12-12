@@ -2,7 +2,7 @@ import type { HostApi } from "@aidenhq/core-sdk";
 import { z } from "@aidenhq/core-sdk";
 import { AppName } from "./util.ts";
 
-// A stateful app's deploy (legacy apps-mcp executor.ts `plan`): `app_deploy_stateful` is a destructive write, so the AI reviewer decides
+// A stateful app's deploy: `app_deploy_stateful` is a destructive write, so the AI reviewer decides
 // it, and this module's `hook:args` pins what it reads: the exact commit and the change since the one running now. A change that touches
 // a migration or schema file says so. The rest is the same deploy (`deploy.ts`), told it is the reviewed one.
 

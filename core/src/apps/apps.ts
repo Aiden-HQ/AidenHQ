@@ -113,7 +113,7 @@ export function confinement(decl: Decl, tier: string | undefined): { caps?: stri
   }
   return { ...(decl.caps?.length ? { caps: decl.caps } : {}), ...(decl.isolation === "untrusted" ? { untrusted: true as const } : {}) };
 }
-// What legacy gave an app that declared no limits (1g, 1 CPU, 512 pids): an app that moved over keeps the room it had.
+// The limits of an app that declared none (1g, 1 CPU, 512 pids): an app that moved over keeps the room it had.
 const DEFAULT_LIMITS = { memoryMb: 1024, cpus: 1, pids: 512 };
 export const DEFAULT_GRACE_S = 60;
 // How long the health tick waits for one app's launcher status before it reads that app as unknown.
@@ -159,8 +159,8 @@ export function runOf(r: ComposeRun | null | undefined, platform: Record<string,
 
 /**
  * Where the app serves and where its health answers. `port:` is the host side; the container serves on its compose file's
- * published target (legacy), else health.url's port. health.url is an address on the app's own network: another service's
- * name probes that service (legacy's health alias), another port is a health listener of the main service's own.
+ * published target, else health.url's port. health.url is an address on the app's own network: another service's
+ * name probes that service, another port is a health listener of the main service's own.
  */
 export function healthOf(d: Decl, run?: ComposeRun | null): { port: number; health: string; healthPort?: number; healthService?: string } {
   if (d.health?.url) {
@@ -173,7 +173,7 @@ export function healthOf(d: Decl, run?: ComposeRun | null): { port: number; heal
     const port = run?.port ?? (other ? d.port : probe);
     if (port === undefined) throw new HostRefused(`health.url names service ${u.hostname}: publish the main service's port in the compose file, so the app says where it serves`);
     if (other) return { port, health, healthPort: probe, healthService: other.name };
-    // The host port in health.url while the service listens on another inside its container is legacy's mix-up. Never the
+    // The host port in health.url while the service listens on another inside its container is a mix-up. Never the
     // url's path in the text: a health url can carry a token.
     if (d.port !== undefined && probe === d.port && port !== d.port) throw new HostRefused(`health.url's port ${probe}, but the service listens on ${port} inside its container (\`port: ${d.port}\` is the host side): use http://${u.hostname}:${port}/ and its path in health.url`);
     return { port, health, ...(probe !== port ? { healthPort: probe } : {}) };
@@ -372,7 +372,7 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): { deployBranches(
     );
     return looks.map((l, i) => ({ ...l, ...(used[l.name] ? { stats: used[l.name] } : {}), ...extra[i] }));
   });
-  // The newest lines of the app's services (legacy app_logs: `tail` 1-1000, one `service` or every one).
+  // The newest lines of the app's services (`tail` 1-1000, one `service` or every one).
   add("apps.logs", HostFns["apps.logs"].args, async (call, a) => (await live(call, a.name), { log: await d.port.logs(a.name, { ...(a.service ? { service: a.service } : {}), ...(a.tail ? { tail: a.tail } : {}) }) }));
   // The app's image built from its repository at `sha` (default: its branch's head). A build still running after `wait_s`
   // answers `building` with the commit; it carries on, and asking again joins it.
@@ -393,7 +393,7 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): { deployBranches(
     return { sha: await images().commit(await sourceOf(a.name, decl), a.sha) };
   });
   // What a stateful deploy of `sha` (default: the branch's head) changes against `from`, the commit running now: the card the AI reviewer
-  // reads (legacy's deploy plan). `stateful`: the app's declaration.
+  // reads. `stateful`: the app's declaration.
   add("apps.change", HostFns["apps.change"].args, async (call, a) => {
     const decl = await live(call, a.name);
     const src = await sourceOf(a.name, decl);
@@ -407,7 +407,7 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): { deployBranches(
     const check = images().noAutoRollback;
     return { no_auto_rollback: check ? await check(await sourceOf(a.name, decl), a.sha) : false };
   });
-  // The apps the platform's own reconcile pass deploys (for no agent), as legacy's reconcileTick: every enabled app with a
+  // The apps the platform's own reconcile pass deploys (for no agent): every enabled app with a
   // repository to build from (never a third-party module's: it deploys images only), with its repository (lowercase, as
   // the change feed names it) and branch. `auto`: it deploys when its branch moves (`auto_deploy`, default unless stateful); `first`: it gets its first
   // deploy once declared (every stateless app).
@@ -527,7 +527,7 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): { deployBranches(
     if (calls && stage) secrets.AIDENHQ_APP_TOKEN = await stage();
     if (d.identityKeys) secrets.AIDENHQ_IDENTITY_KEYS = await d.identityKeys();
     const url = await d.appUrl?.(name);
-    // The platform's own values win over the compose file's; every service gets them (legacy gave each the platform's values).
+    // The platform's own values win over the compose file's; every service gets them.
     const platform: Record<string, string> = { AIDENHQ_APP: name, ...(calls && d.toolsUrl ? { AIDENHQ_TOOLS_URL: d.toolsUrl } : {}), ...(url ? { AIDENHQ_APP_URL: url } : {}) };
     const tier = (await d.store.pool.query("select m.tier from core.apps a join core.modules m on m.workspace_id = a.workspace_id and m.name = a.module where a.workspace_id = $1 and a.name = $2", [d.ws, name])).rows[0]?.tier;
     return AppSpec.parse({ image, ...healthOf(decl, run), limits: limitsOf(decl), stateful: decl.stateful === true, secrets, startBy, ...confinement(decl, tier === undefined ? undefined : String(tier)), ...runOf(run, platform) });
@@ -826,9 +826,9 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): { deployBranches(
       done();
     }
   });
-  // app_page_canary (legacy apps-mcp canary.ts): one signed-in, page-level feedback submission as the owner's test user. Only
-  // the agent's own app_page_canary call, on its own open task, mints (the grant to that tool is the test-user role legacy
-  // called kernel.app-tester). The kernel runs its own renderer on the canary's own network with the one-time handoff code
+  // app_page_canary: one signed-in, page-level feedback submission as the owner's test user. Only
+  // the agent's own app_page_canary call, on its own open task, mints (the grant to that tool is the test-user role
+  // `kernel.app-tester`). The kernel runs its own renderer on the canary's own network with the one-time handoff code
   // written only into the job's input, scrubs the code from the answer, and revokes the session whatever happened.
   add("apps.canary", HostFns["apps.canary"].args, async (call, a) => {
     if (!d.jobs || !d.renderImage) throw new HostRefused("this install renders no pages: it has no computer image");

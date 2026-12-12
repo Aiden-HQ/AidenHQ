@@ -14,7 +14,7 @@ const AT = new Date("2030-06-01T00:00:00Z");
 const MAIL = "owner@example.com";
 const tape = (name: string) => join(import.meta.dir, "tapes", `${name}.ndjson`);
 const only = (s: SourceImpl, scopes: string[]): SourceImpl => ({ ...s, scopes: async (a, ctx) => (await s.scopes(a, ctx)).filter((x) => scopes.includes(x.scope)) });
-// The recorded tapes pin the legacy traffic, which read no Day 0 window; the Day 0 declaration is checked on its own below.
+// The recorded tapes read no Day 0 window; the Day 0 declaration is checked on its own below.
 const noDay0 = (s: SourceImpl): SourceImpl => ({ ...s, scopes: async (a, ctx) => (await s.scopes(a, ctx)).map((x) => ({ ...x, historyDays: 0 })) });
 const hash = (...p: string[]) => new Bun.CryptoHasher("sha256").update(p.join("\0")).digest("hex").slice(0, 40);
 // A Graph delta feed position, as the feed writes it: the drive's link plus its `token` page.

@@ -32,7 +32,7 @@ function carryOn(w: ReturnType<typeof wire>): () => Promise<void> {
     if (undone) await w.store.alert(`exposure-recovered:${Date.now()}`, undone.restored ? `A settings change (exposure ${undone.undone}) was cut short and has been undone: the board is back on its previous settings.` : `A settings change (exposure ${undone.undone}) was cut short and could not be undone: run the installer again to repair access.`);
     await withLock(w.dir, () => resume(w.host, w.store));
     if (!done) {
-      // A boot rendered legacy's public firewall afresh (a host moved from legacy keeps it): the published ports go back into it.
+      // A boot rendered the public firewall afresh (a host moved from the old install keeps it): the published ports go back into it.
       await withLock(w.dir, () => syncFirewall(w.ops, w.expo.read())).catch((e: unknown) => {
         if (e instanceof Busy) throw e;
         console.error("updater: syncing the firewall at the start failed", e);

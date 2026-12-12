@@ -9,7 +9,6 @@ import { read, within, type Read } from "./tool.ts";
 // grant (`flow-churn`: a subscriber carries no credential). It reads the merge commit's files (the diff as it landed on the default
 // branch), keeps them for the churn window, and recounts the whole window in merge order, so a merge delivered out of order, or a
 // count a failure cut short, is put right by the next one. The counts go to the module's own `churn_counts` (they outlive the event log), and the `flow_churn_stats` read, which the Board's Flow declares as a `board.reads` section, answers from them.
-// Not carried: legacy read the cache clone's first-parent log on a 15-minute poller, and so also counted merges the feed never reported.
 
 const PAGES = 30;
 // A merge whose files make more than this are not kept (no churn for it, said once): no machinery for a megabyte-scale diff.

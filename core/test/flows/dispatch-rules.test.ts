@@ -5,7 +5,7 @@ import { applyTask, assign, close, comment, createTask, taskStep, waitOn, type T
 import { world, type World } from "../fixture.ts";
 import { sharedWorld } from "../shared-world.ts";
 
-// The legacy dispatcher's two rules the core had lost: a task handed to its agent with no request is greeted instead of run, and
+// Two dispatch rules: a task handed to its agent with no request is greeted instead of run, and
 // only the owner's, the asker's or a fleet overseer's comments start work.
 const A = AgentId.parse(randomUUID());
 const B = AgentId.parse(randomUUID());

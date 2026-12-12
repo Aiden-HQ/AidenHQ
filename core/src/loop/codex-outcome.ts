@@ -17,7 +17,7 @@ export const stalledWhy = (state: RunState) => `stopped for making no progress${
 export const SILENT = /\n\s*NO_REPLY\s*$/;
 
 /**
- * An Engineer's run that ended on words alone (legacy dispatch `madeNoChange`): no work in its computer, no call that did work,
+ * An Engineer's run that ended on words alone: no work in its computer, no call that did work,
  * no close and no deliberate silence. Its words are a plan, not an answer.
  */
 export function madeNoChange(end: Pick<AgentRunEnd, "exit" | "final" | "steps">, state: RunState): boolean {
@@ -42,7 +42,7 @@ export function madeNoCall(end: Pick<AgentRunEnd, "exit" | "final" | "steps">, s
   return madeNoChange(end, state) && state.calls === 0 && !state.reported;
 }
 
-/** What a finished Codex run posts, as legacy's `outcome()` decides it; a notice says how a run that did not finish stopped. */
+/** What a finished Codex run posts; a notice says how a run that did not finish stopped. */
 // `failed`: why the run did not finish (the attempt's recorded reason); the notice says so, and in a chat it is the reply (the
 // lane's failure reply), never a silent note.
 // `scheduled`: a schedule started the run, so its record, when it closed its task and changed nothing else, lists the reads behind it.
@@ -62,7 +62,7 @@ export function codexOutcome(end: Pick<AgentRunEnd, "exit" | "final" | "why" | "
   const withNote = words ? ` The agent said: ${state.reported ? words : head(words, 1500)}` : "";
   if (broken) return { notice: `**Failed:** ${broken}.${withNote} ${AGAIN}`, failed: broken };
   if (end.exit === "done" && (final || state.close || state.reported)) {
-    // Legacy's silent reply: words ending in a NO_REPLY line are a note on the task, never a reply anyone is told of.
+    // A silent reply: words ending in a NO_REPLY line are a note on the task, never a reply anyone is told of.
     const silent = SILENT.exec(final);
     const note = silent ? final.slice(0, silent.index).trim() : undefined;
     const words = final === NO_REPLY || silent ? undefined : final || undefined;
@@ -75,7 +75,7 @@ export function codexOutcome(end: Pick<AgentRunEnd, "exit" | "final" | "why" | "
     const notice = note && !said ? quiet(note) : note;
     return { ...(reply ? { reply } : {}), ...(notice ? { notice } : {}), ...close };
   }
-  // Legacy's progress judge: the run was stopped for making none, and the notice says what it last did.
+  // The progress judge: the run was stopped for making none, and the notice says what it last did.
   // A close the run already asked for goes with how it stopped: finish honours it while nothing unread arrived.
   // The notice is said only when the body parks it (a repeated stop); before that it resumes unsaid.
   if (end.stopReason === "progress" && end.exit !== "done") return { notice: `**Stopped:** ${state.stalled ?? "the run made no progress"}.${withNote} Rethink the approach, or ${AGAIN.charAt(0).toLowerCase()}${AGAIN.slice(1)}`, failed: stalledWhy(state), cause: "interrupted", ...close };

@@ -7,8 +7,7 @@ import { dig, list, parse, str } from "./json.ts";
 // and non-repository reads go as the owner, so their budget is known before sending; a repository's REST read may go as the
 // App, so it is checked only after GitHub answered (its headers name the budget it spent).
 //   bulk  the warehouse walks (org and velocity scopes) yield at half of a limit, so a backfill never
-//         eats the headroom Ship's merge decisions and the agents' tools read from (in legacy a backfill that spent 97%
-//         of the owner's budget held every merge decision to the hourly reset).
+//         eats the headroom Ship's merge decisions and the agents' tools read from.
 //   call  tools and the change feed read down to the last request; a read the budget can't serve is refused at once.
 
 export type Tier = "bulk" | "call";

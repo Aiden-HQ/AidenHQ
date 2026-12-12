@@ -1,4 +1,4 @@
-// A synthetic Notion workspace, hand-built from the documented tool shapes and the legacy module's own test fixtures.
+// A synthetic Notion workspace, hand-built from the documented tool shapes.
 export const T0 = new Date("2026-12-06T12:00:00Z");
 type Obj = Record<string, unknown>;
 

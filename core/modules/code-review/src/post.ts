@@ -25,7 +25,7 @@ type PostArgs = { repo: string; number: number; commit_id: string; event: "comme
 
 const code = (s: string) => `\`${s.replace(/[`\r\n]/g, "")}\``;
 
-/** What a reader sees under a finding: its failure scenario alone when the model gave one (a plain account of what goes wrong, the way legacy posted it), else its reasoning. */
+/** What a reader sees under a finding: its failure scenario alone when the model gave one (a plain account of what goes wrong), else its reasoning. */
 export function whyOf(why: string): string {
   const s = /^\W*failure scenario\W*:\**[ \t]*(.+)$/im.exec(why)?.[1]?.trim();
   return s && /\p{L}{2,}/u.test(s) ? `Failure scenario: ${s}` : why;

@@ -10,7 +10,7 @@ import { attach } from "../work/index.ts";
 import type { BoxAppSessions } from "../code/index.ts";
 import { isMap } from "../kinds/index.ts";
 
-// A module's box ops (legacy's job tools): a session's box asks its module for something bound to the work it runs, such as
+// A module's box ops: a session's box asks its module for something bound to the work it runs, such as
 // a signed-in session for a UI review pass. The module's `box:<op>` decides from the kernel's record of the attempt
 // (`ctx.call.ref`; the markers of the asking task when this module's own subscriber filed it; the box's repos and whether
 // they started at their default branch's head), never from what the box names, and answers one of:
@@ -62,7 +62,7 @@ type Reply = { status: number; body: Record<string, unknown> };
 type BoxSession = { sandbox: SandboxId; gen: number; repos: string[]; defaultBase: boolean };
 const no = (status: number, error: string): Reply => ({ status, body: { error } });
 
-// A box op acts under the coding grant (`code.code_session`, the UI Reviewer's: legacy's ui-login role), authorized by the
+// A box op acts under the coding grant (`code.code_session`, the UI Reviewer's), authorized by the
 // attempt that holds the task, in one transaction held while the module answers, so a revocation waits on the op (its grant row is read
 // `for share`) and never lands between the check and a write the op makes. A sign-in's job runs outside it, and the grant is
 // checked again before its state leaves.

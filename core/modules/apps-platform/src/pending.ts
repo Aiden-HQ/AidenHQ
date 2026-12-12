@@ -3,7 +3,7 @@ import { z } from "@aidenhq/core-sdk";
 import { endDeployWait } from "./deploy.ts";
 
 // Deploys waiting on a build (deploy.ts): an ask whose build outlasted its call is handed to the kernel, which files it again
-// once built (legacy deployed when its build ended). The kernel's watch lives in memory, so each minute's tick re-arms every
+// once built. The kernel's watch lives in memory, so each minute's tick re-arms every
 // handed ask (each hand-off is filed once whatever the re-arms). A pinned ask whose call can no longer be running (the tool
 // cap is five minutes; a restart cut it off before its hand-off) is handed now; one never pinned goes after fifteen minutes;
 // any ask still there after two hours is given up.

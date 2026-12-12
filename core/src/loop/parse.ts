@@ -7,7 +7,7 @@ export const NO_REPLY = "NO_REPLY";
 // The DSML prefix may carry spaces (`<｜DSML｜ invoke`), and its own wrapper is `calls`.
 const CALL_MARKUP = /<\/?\s*(?:[｜|]*\s*DSML\s*[｜|]*\s*(?:calls|tool_call|tool_calls|function_calls|invoke)|(?:tool_call|tool_calls|function_calls|invoke))\b[^<>]*>/i;
 
-/** Spans of fenced code (``` or ~~~): a fenced example is the reply's own words about a call. Ported from the lane. */
+/** Spans of fenced code (``` or ~~~): a fenced example is the reply's own words about a call. */
 function fenceSpans(text: string): [number, number][] {
   const spans: [number, number][] = [];
   let open: { at: number; mark: string; len: number } | undefined;

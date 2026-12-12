@@ -1,5 +1,5 @@
 // A finding's outcome: an answer (fixed, disputed, by design, won't fix, with a reason) closes it at once, with no
-// recheck of the claim; the owner's dismissal does too. Ported from the legacy engine's answer(), resolve() and dismiss().
+// recheck of the claim; the owner's dismissal does too.
 import { Refused, type HostApi } from "@aidenhq/core-sdk";
 
 export const WORDS = ["fixed", "disputed", "by design", "won't fix"] as const;

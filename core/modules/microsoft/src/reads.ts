@@ -1,7 +1,7 @@
 import { defineRead, z, text, isMap, type ReadTool } from "@aidenhq/core-sdk";
 import { Refused, type Graph } from "./graph.ts";
 
-// The microsoft_365 reads, ported from the legacy service (modules/microsoft/connections/microsoft-365-mcp/src/tools.ts):
+// The microsoft_365 reads:
 // small pages within a reply budget, each page's rest an opaque cursor that only its own tool follows, to its own Graph path.
 
 const REPLY_MAX = 7500;

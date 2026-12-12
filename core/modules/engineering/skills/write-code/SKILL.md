@@ -20,7 +20,7 @@ description: "Sets how code is changed in any repository: starting the branch, P
 
 ## Build
 
-- Meet `engineering-standards` before writing code: it holds the code and design rules.
+- Meet `engineering-standards` before writing code: it holds the code and design rules. Pin a refactor first (`[R:code.refactor-pin]`) and keep what you add readable in one pass (`[R:code.reader-load]`).
 - Before building anything beyond a small fix, ask the advisor (`advisor_ask`: the decision as `question`, your plan and the facts as `context`) for the simplest design that
   meets the need: give it your plan, the facts you gathered and what the live system already records. Check its answer against
   the request and the evidence, then build the simplest design that meets the need (`[R:design.simplest]`), and ask again before

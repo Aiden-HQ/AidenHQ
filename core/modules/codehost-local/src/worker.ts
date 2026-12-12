@@ -1,4 +1,4 @@
-// The local code host's tools over the kernel's bare repos of org `local` (ported from legacy `modules/codehost-local`). The
+// The local code host's tools over the kernel's bare repos of org `local`. The
 // kernel runs every git command (`codehost.local_*`); this module keeps which check each change's head was asked for, and a
 // merge hands the kernel that check, which it verifies on the exact head before it lands anything. Every refusal is decided in
 // `hook:args`, before review, by the same host calls run dry: a write that gets past it acts.

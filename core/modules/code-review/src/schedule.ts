@@ -103,7 +103,7 @@ async function queueRuns(tx: Tx, p: { repo: string; number: number; head: string
   }
 }
 
-/** An open PR's row and its risk tier: a backlog PR (open at the repo's first look, recorded unclassified) waits for an ask (legacy), its head is classified now. */
+/** An open PR's row and its risk tier: a backlog PR (open at the repo's first look, recorded unclassified) waits for an ask, its head is classified now. */
 export async function openPrTier(ctx: HostApi, tx: Tx, entry: Entry, repo: string, number: number): Promise<{ pr: { head: string; tier: string; base_ref: string }; found: NonNullable<ReturnType<typeof tierOf>> } | undefined> {
   let pr = (await tx.query("select head, open, tier, base_ref, draft, fork, author, association, own from prs where repo = $1 and number = $2", [repo, number])).rows[0];
   if (pr?.open === true && typeof pr.head === "string") {

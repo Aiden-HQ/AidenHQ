@@ -15,7 +15,7 @@ export async function thirdPartyAgent(store: Pick<Store, "pool">, c: Pick<Sandbo
 }
 
 /**
- * Legacy's caller checks for a run's GitHub read token (kernel jobtools.ts `gitToken`), beyond a check job's and an untrusted
+ * The caller checks for a run's GitHub read token, beyond a check job's and an untrusted
  * task's: autonomy is not on (anything but tier0 or full reads as off, as the settings reader does), the work item's agent belongs to
  * a third-party module (the sandboxed tier reads outside text, so a token is a write reach outside its grants), or the run is scoped
  * to a recipe's tools (its task's, or an input's: it has only those). The reason it refuses, or undefined.

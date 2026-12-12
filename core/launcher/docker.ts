@@ -212,7 +212,7 @@ export function dockerRuntime(o: { runtimeClass: string; state: string; startMs:
       }
       return out;
     },
-    // A reference pulled only when missing here (compose's own pull policy, legacy's), answered by its repository's digest.
+    // A reference pulled only when missing here (compose's own pull policy), answered by its repository's digest.
     async resolveDigest(ref) {
       let r = await docker(["image", "inspect", "-f", "{{json .RepoDigests}}", ref]);
       if (r.exitCode !== 0) {

@@ -60,10 +60,10 @@ type Track = { enter(n: number): void; at(label: string): void; name(): string }
 const BEFORE = "fetching the release";
 const progress = (say: InstallDeps["say"], n: number) => say(`AIDENHQ_PROGRESS=${n + 1}/${STEPS.length} ${Math.round(((n + 1) / STEPS.length) * 100)}% ${STEPS[n]}`);
 
-/** Where a failed install keeps the failing step's untruncated output (the design's path; the legacy installer logs there too). */
+/** Where a failed install keeps the failing step's untruncated output (the design's path). */
 export const INSTALL_LOG = "/var/log/aidenhq-install.log";
 
-/** Append to the install log, creating it `0600` like the legacy installer. Returns the write's error text, or null when it landed. */
+/** Append to the install log, creating it `0600`. Returns the write's error text, or null when it landed. */
 export function appendInstallLog(text: string, path = INSTALL_LOG): string | null {
   try {
     const fd = openSync(path, "a", 0o600);
@@ -278,7 +278,7 @@ async function installSteps(d: InstallDeps, f: InstallFlags, track: Track): Prom
   const args = ["setup-link", ...(f.oneClick && f.setupTokenHash ? ["--hash", f.setupTokenHash] : []), ...(f.ownerEmail ? ["--email", f.ownerEmail] : []), ...(f.ownerName ? ["--name", f.ownerName] : [])];
   const out = (await d.kernel(args)).trim().split("\n").pop() ?? "";
   // A loopback-only board's link is a localhost address: it opens on a laptop only through the tunnel, so the person is told so in words
-  // before the machine lines (legacy setup's ending), or the link they open answers nothing.
+  // before the machine lines, or the link they open answers nothing.
   const tunnel = live.mode === "local" && !live.lan ? await d.sshTunnel() : undefined;
   if (tunnel) {
     d.say("The board listens on this server only. On your laptop, open this tunnel first and leave it running (use the address you reach this server at, if it is another):");

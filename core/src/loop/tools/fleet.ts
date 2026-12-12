@@ -6,9 +6,8 @@ import type { Tx } from "../../store/index.ts";
 import { agentReview, fleetStatus, type AttemptCtx, claimOnce, fleetCatalog, connectionGrants, fleetCosts, runNow, FRESH_MS, myChat, ownerWords, coachDue, linkedAsks, linkedSaid, readLinked, unstampRecheck, ownerCards, ownerRecheck, recheckRows, RecheckSlice, recordReview, reviewHistory } from "../../work/index.ts";
 import { error, ok, refOf, stale, type Handlers, infoById, infoByNumber, type SetupGuide, task, answer, isRefusal, refused } from "../core-kit.ts";
 
-// The fleet's tools: its status, cost, catalog and control, and the settler's own tools, ported from the legacy Fleet
-// Steward with its descriptions and limits (the cards that reached the owner, the review due list and record, and the owner-task
-// recheck), offered only to the settler.
+// The fleet's tools: its status, cost, catalog and control, and the settler's own tools
+// (the cards that reached the owner, the review due list and record, and the owner-task recheck), offered only to the settler.
 
 /** The call still holds its task and its agent is still the enabled settler, checked in the transaction that reads or acts
  * (a module update may take the settler role away after the call was let in). */
@@ -32,7 +31,7 @@ function setupText(module: string, g: SetupGuide, way: string | undefined): stri
   ].join("\n");
 }
 
-// Legacy's owner-words gate for running a routine: a run verb in the quote, and no negation in the 3 words before it within
+// The owner-words gate for running a routine: a run verb in the quote, and no negation in the 3 words before it within
 // its clause of the owner's message ("don't run the brief" never asks; "don't forget to run it" does).
 const RUN_ASK = /\b(run|start|trigger)\b/gi;
 const NEGATION = /\b(don['’]?t|do not|never|no|not|stop|cancel|hold off on|avoid)\b/i;

@@ -1,7 +1,7 @@
 // One round for an adopted PR, as a pure decision over its settings, its bookkeeping and what the code host reports: what Ship does
 // now, or what it waits on, who acts on that and when a round is next worth running. Nothing here is a stored hold: every wait is
 // derived again each round from the facts and the per-head rows, so a new head or hand-off clears it by construction.
-// Ported from the legacy rounds.ts: a stacked PR moves once its parent merged; a red check is re-run once per head, a title the
+// A stacked PR moves once its parent merged; a red check is re-run once per head, a title the
 // title check rejects is fixed in place and a branch GitHub says is behind is updated, before the Engineer is woken; conflicts, red
 // checks and members' comments or code review's findings go to the Engineer as one task; a green PR is merged. Whatever did not
 // land, or a fix that pushed nothing, is asked again after a wait that doubles (never capped: a stuck one is reported).

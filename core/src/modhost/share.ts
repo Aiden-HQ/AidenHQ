@@ -9,7 +9,7 @@ import { treeDigest, type LoadedModule } from "./registry.ts";
 import { HostRefused, type HostFn, type LiveCall } from "./workers.ts";
 import { errText } from "../kinds/index.ts";
 
-// Sharing a local module (ported from kernel/src/module-share.ts): its protocol 2 package at the commit the install
+// Sharing a local module: its protocol 2 package at the commit the install
 // pins, read and scanned here in the kernel, so no file reaches a worker before the scan has passed it. Memory, the owner
 // profile, secrets and setting values are not module files; the scan is the backstop for text that copied one in.
 

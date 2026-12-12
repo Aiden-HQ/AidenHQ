@@ -73,13 +73,13 @@ Tests are end-to-end flows with almost no unit tests ([R:code.seam-tests]); they
 
 ## What a good change looks like
 
-Read [CLAUDE.md](CLAUDE.md) and the conventions ([code](docs/conventions-code.md), [design](docs/conventions-design.md), [safety and delivery](docs/conventions-safety-delivery.md)) first; they are also the guide coding agents follow. In short:
+Read [CLAUDE.md](CLAUDE.md) and the conventions (`docs/conventions-*.md`; [code](docs/conventions-code.md) first) before you start; they are also the guide coding agents follow. Each rule is MUST or SHOULD and cited by id. In short:
 
 - **Generic core** (`[R:design.generic-core]`).
 - **Gates in code.** Writes, approvals and access checks are enforced below the model. Don't move a gate into a
   prompt. Changes to gate files (`core/src/`, `core/modules/github/`, `core/modules/apps-platform/`, `ops/`, `.github/`, as
   `.github/CODEOWNERS` lists them) get extra review.
-- **Minimal tests** (`[R:code.seam-tests]`) and **simple** code (`[R:design.simplest]`, `[R:design.one-way]`).
+- **Minimal tests** (`[R:code.seam-tests]`), **simple** code (`[R:design.simplest]`, `[R:design.one-way]`), **deep modules** (`[R:design.deep-modules]`) and a **pin** before a refactor (`[R:code.refactor-pin]`).
 - **Commits** (`[R:delivery.commits]`): one focused change per PR, titled as a Conventional Commit.
 
 ## No secrets, no personal data

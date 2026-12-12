@@ -152,7 +152,7 @@ export function createIdentity(store: Store, secret: (name: string) => string, h
        on conflict (workspace_id, kind, state) do update set user_id = excluded.user_id, wrap = excluded.wrap, bound_to = excluded.bound_to, made_at = now()`,
       [ws, user, JSON.stringify(wrap), sha256(hash)],
     );
-  // A password just accepted: a legacy argon2id hash (an owner imported from the legacy kernel) becomes Better Auth's own, so one
+  // A password just accepted: an imported argon2id hash becomes Better Auth's own, so one
   // format remains and a failed sign-in's cost no longer differs by account; and the owner's password wrap is made when it is
   // missing or bound to another hash. Both are written against the hash checked here, only while it is still the stored one: a
   // password another process changed meanwhile stands. Answers whether the owner now holds a wrap bound to the stored hash.
@@ -284,7 +284,7 @@ export function createIdentity(store: Store, secret: (name: string) => string, h
   // What a credential reset ends besides sessions: the account's paired devices and every MCP grant
   // (tokens, consents and unredeemed authorization codes), so each device pairs and each MCP client consents again. The
   // account's row is taken first, as a device's issue takes it (holdSession), so a device issued by a session this ends is
-  // either revoked here or refused there. An owner's push subscriptions carried from the legacy kernel have no device and go too.
+  // either revoked here or refused there. An owner's push subscriptions carried over by an import have no device and go too.
   // It runs in the caller's transaction, beside the credential write it belongs to; `revoking` wraps it with the cache and notice.
   const revokeIn = async (tx: Tx, ws: WorkspaceId, user: UserId) => {
     const { rows } = await tx.query("select role from core.users where workspace_id = $1 and id = $2 for no key update", [ws, user]);

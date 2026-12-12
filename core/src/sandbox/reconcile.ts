@@ -39,7 +39,7 @@ type ReconcileDeps = {
   image(): string;
   // The kernel's git cache: a check's workspace is a snapshot from it.
   git: GitCache;
-  // The vault's `receipt_secret`, which signs a check's receipt (legacy's key, so receipts verify across both).
+  // The vault's `receipt_secret`, which signs a check's receipt.
   receiptSecret(): string;
   // The live setting `computers_max` for a workspace.
   computersMax(ws: WorkspaceId): number;
@@ -50,7 +50,7 @@ type ReconcileDeps = {
   // A plan run's CLI said the owner's Claude login is no good (revoked or expired): the connection needs a reconnect,
   // unless the owner signed in again after `startedAt` (epoch ms).
   planSignedOut?(ws: WorkspaceId, startedAt: number): Promise<void>;
-  // How long an agent box may show no progress before it is stopped (legacy's 35 minutes; a test shortens it).
+  // How long an agent box may show no progress before it is stopped (a test shortens it).
   stallMs?: number;
 };
 
@@ -360,7 +360,7 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
           return rows[0] ? z.instanceof(Buffer).parse(rows[0].bytes) : undefined;
         });
       } catch (e) {
-        // No snapshot, no run: lost with no receipt, as legacy; asking again runs it again.
+        // No snapshot, no run: lost with no receipt; asking again runs it again.
         log("error", "sandbox", `check ${r.id} has no snapshot`, e);
         await exited({ ...r, gen }, { exit: "lost", why: "no_snapshot" }, r.stop_reason);
         return "refused";
@@ -614,7 +614,7 @@ function completion(kind: Row["kind"], raw: unknown): Completion | null {
 
 // The snapshot's tar file with the pinned `judge/` folder (the kernel's own tar of the module's files) appended, and `out/`:
 // the spec at `out/spec.json` (with the repo and head, each `merge_base` field resolved to the merge base of it, or of its
-// branch's tip read now, and the head) and each commit the spec names laid once, as `out/<field>/` of the first field naming it (legacy `checkjobs.ts` inBox),
+// branch's tip read now, and the head) and each commit the spec names laid once, as `out/<field>/` of the first field naming it,
 // which start in the box's out folder; each `input` field's uploaded file is laid whole as `out/<field>`. A commit the repo can't give is no snapshot: the check ends with no receipt.
 async function checkContext(git: GitCache, spec: CheckSpec, judge: Buffer | null, input: (sha256: string) => Promise<Buffer | undefined>): Promise<{ file: string; done(): void }> {
   const tree = await git.archive(spec.repo, spec.sha, "ws/");
@@ -647,7 +647,7 @@ async function checkContext(git: GitCache, spec: CheckSpec, judge: Buffer | null
       const sha = kind === "merge_base" ? await git.commonBase(spec.repo, from, spec.sha) : from;
       if (!sha) throw new Error(`${spec.repo} has no merge base of ${from.slice(0, 12)} and the head`);
       values[field] = sha;
-      // Each commit once, under the first field naming it (legacy): a recipe compares the spec's shas to find the others.
+      // Each commit once, under the first field naming it: a recipe compares the spec's shas to find the others.
       if (laid.has(sha)) continue;
       laid.add(sha);
       const t = await git.archive(spec.repo, sha, `out/${field}/`);

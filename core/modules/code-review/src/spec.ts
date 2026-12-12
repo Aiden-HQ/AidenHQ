@@ -26,7 +26,7 @@ export async function specOf(tx: Tx, ctx: HostApi, r: RunRow): Promise<Record<st
 }
 
 /**
- * Where a review may start from instead of the merge base, only from proof (legacy `baseline`): for a mandatory review the
+ * Where a review may start from instead of the merge base, only from proof: for a mandatory review the
  * newest head the PR has covered under its current base branch (`covered`), for an advisory one the newest head a review was
  * posted at. The recipe still reviews whole unless that head is an ancestor of this one and the merge base is the same. A
  * retry after a failed attempt at this head reviews whole (a head GitHub dropped can't be laid).

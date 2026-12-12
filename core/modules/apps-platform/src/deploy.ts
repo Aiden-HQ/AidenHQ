@@ -6,7 +6,7 @@ import { neverDeployed, pendingFirstDeploy } from "./first-deploy.ts";
 import { summary } from "./checks.ts";
 import { checkApp, NoRenderer } from "./render.ts";
 
-// Deploy, restart and rollback (ported from apps-mcp deploy.ts): each is a new generation, rolled out by the kernel (`apps.rollout`:
+// Deploy, restart and rollback: each is a new generation, rolled out by the kernel (`apps.rollout`:
 // started, proven by its grace, its door checked, routed, else the generation it replaced restored). One operation per app runs at a
 // time; this module keeps the claim, the `deploys` record, incidents and events. The kernel assembles every spec from the app's
 // declaration, so this code names only an app, a generation and an image.
@@ -165,7 +165,7 @@ export async function list(ctx: HostApi): Promise<unknown> {
 export async function show(input: unknown, ctx: HostApi): Promise<unknown> {
   const name = nameOf(input);
   // Its open PRs' previews: reviewers may open them; nothing depends on them.
-  // With its CPU and memory now (legacy app_status's stats).
+  // With its CPU and memory now.
   const raw = await ctx.host("apps.status", { name, stats: true });
   const now = statusOf(raw);
   if (now && isMap(raw) && isMap(raw.stats)) Object.assign(now, { stats: { cpu_pct: num(raw.stats.cpu_pct), mem_bytes: num(raw.stats.mem_bytes), mem_limit_bytes: num(raw.stats.mem_limit_bytes) } });
@@ -177,7 +177,7 @@ export async function show(input: unknown, ctx: HostApi): Promise<unknown> {
   return { name, status: now, deploys, ...(deploys.length === 0 ? { pending_first_deploy: true } : {}), ...(previews.length ? { previews } : {}) };
 }
 
-// One service's newest lines, or every service's (legacy app_logs: `service`, `tail` 1-1000).
+// One service's newest lines, or every service's (`service`, `tail` 1-1000).
 export async function logs(input: unknown, ctx: HostApi): Promise<unknown> {
   const o = isMap(input) ? input : {};
   return ctx.host("apps.logs", { name: nameOf(input), ...(typeof o.service === "string" ? { service: o.service } : {}), ...(typeof o.tail === "number" ? { tail: o.tail } : {}) });
@@ -263,7 +263,7 @@ async function incident(ctx: HostApi, name: string, gen: number, kind: string, d
 }
 // A failed operation's incident: what failed and whether the old generation serves again.
 // A failed start is the app's incident (its agent is woken). Only an agent's own call, whose answer says it all, with the generation it
-// replaced serving healthy again, raises none (as the legacy rollback); an auto-deploy, a resumed one or the owner's press always does.
+// replaced serving healthy again, raises none; an auto-deploy, a resumed one or the owner's press always does.
 const failedIncident = (ctx: HostApi, name: string, r: Outcome, kind: "deploy_failed" | "rollback_failed", answered = false) =>
   r.started && !(answered && r.restored && !r.forward) ? incident(ctx, name, r.gen, kind, r.detail ?? "") : Promise.resolve();
 const failedAnswer = (name: string, r: Outcome) => ({ ok: false, app: name, gen: r.gen, detail: r.detail, ...(r.started ? { restored: r.restored === true } : {}) });
@@ -410,8 +410,8 @@ async function deployAsk(input: unknown, ctx: HostApi, o: { reviewed?: boolean }
     if (waited) await ctx.db.query("update pending_deploys set tries = tries + 1 where app = $1 and req = $2", [name, req]);
     return { ...refused, ...(waited ? { busy: true } : {}) };
   }
-  // A stateful app's deploy by an agent is the reviewed one (`app_deploy_stateful`: the AI reviewer reads the change first, as legacy's
-  // executor raised it). A waited ask is that deploy carried on after its build, the Board's owner is its own approval.
+  // A stateful app's deploy by an agent is the reviewed one (`app_deploy_stateful`: the AI reviewer reads the change first).
+  // A waited ask is that deploy carried on after its build, the Board's owner is its own approval.
   if (!o.reviewed && !waited && ctx.call.ref) {
     const stateful = await statefulApp(ctx, name).catch((err: unknown) => unknownStateful(name, err));
     if (typeof stateful !== "boolean") return stateful;
@@ -463,7 +463,7 @@ async function deployAsk(input: unknown, ctx: HostApi, o: { reviewed?: boolean }
     await ctx.host("apps.deploy_when_built", { name, sha: at, req, attempt: num(rows[0].tries), ...(shorter ? { grace_sec: shorter } : {}) });
     return { ok: true, app: name, building: true, sha: at, detail: `the image of ${at.slice(0, 12)} is still building: it deploys by itself once built (app_status shows the deploy; a build that fails raises an incident)` };
   };
-  // The image first, built from the app's repository (legacy `compose up --build`), outside the deploy's own budget.
+  // The image first, built from the app's repository, outside the deploy's own budget.
   if (image === undefined) {
     let answer: unknown;
     try {
@@ -560,7 +560,7 @@ export async function restart(input: unknown, ctx: HostApi): Promise<unknown> {
 
 export async function rollback(input: unknown, ctx: HostApi): Promise<unknown> {
   const name = nameOf(input);
-  // A stateful app's data may not fit the earlier image: an agent never rolls it back (legacy), the owner does, from the Board.
+  // A stateful app's data may not fit the earlier image: an agent never rolls it back, the owner does, from the Board.
   if (ctx.call.ref) {
     const stateful = await statefulApp(ctx, name).catch((err: unknown) => unknownStateful(name, err));
     if (typeof stateful !== "boolean") return stateful;

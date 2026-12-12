@@ -5,7 +5,7 @@ import { Refused, parse, who } from "./util.ts";
 
 // The build record: one row per app (or new teammate) being built or changed, the Studio's single source of stages. The App
 // builder and the UI designer write it as they work, an app's owner for its changes, the Agent Architect a teammate's; app_list
-// and the board read it. Ported from apps-mcp builds.ts.
+// and the board read it.
 
 export const STAGES = ["plan", "design", "build", "live"] as const;
 /** A finished build is history this long after its last update. */

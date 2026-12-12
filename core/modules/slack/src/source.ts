@@ -37,7 +37,7 @@ const USERS = {
   cols: { team_id: "text", user_id: "text", handle: "text", display_name: "text", email: "text", is_bot: "boolean", tz: "text", tz_offset: "integer", title: "text", deleted: "boolean" },
 };
 
-// The legacy views, unchanged: one view per shape, readable by every warehouse reader.
+// One view per shape, readable by every warehouse reader.
 const VIEWS = [
   {
     name: "messages",

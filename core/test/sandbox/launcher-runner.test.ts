@@ -9,9 +9,9 @@ import { CI_NET_ENV } from "../../src/updater/index.ts";
 import { until } from "../until.ts";
 
 // A runner container as the launcher starts one, with real Docker: the real entrypoint (core/modules/ci/runner/start.sh) in an
-// image whose config.sh and run.sh are stubs that record what they were given. It registers with legacy's arguments, the
+// image whose config.sh and run.sh are stubs that record what they were given. It registers with the runner's arguments, the
 // registration token reaches config.sh and nothing else (no env, no label, no mount, no file left behind), and the container
-// is legacy's: runc, the CI network, no capability, no mount, no Docker socket.
+// is plain: runc, the CI network, no capability, no mount, no Docker socket.
 
 const RUN = `r${Math.random().toString(36).slice(2, 8)}`;
 const IMAGE = `aidenhq-runner-fake:${RUN}`;
@@ -76,7 +76,7 @@ test("a runner registers with the right labels and group, and its token reaches 
   const inspect = sh(["inspect", name()]);
   expect(inspect).not.toContain(TOKEN);
   expect(readdirSync(join(state, "env"))).toEqual([]);
-  // Legacy's container: runc, the CI network, no capability, no new privileges, no mount, legacy's limits, removed on exit.
+  // The container: runc, the CI network, no capability, no new privileges, no mount, its limits, removed on exit.
   const [c] = JSON.parse(inspect) as [{ HostConfig: Record<string, unknown>; Mounts: unknown[]; Config: { Labels: Record<string, string> } }];
   expect(c.HostConfig).toMatchObject({ Runtime: "runc", NetworkMode: CI_NET.name, CapDrop: ["ALL"], SecurityOpt: ["no-new-privileges"], Privileged: false, Memory: 8 * 1024 ** 3, NanoCpus: 4e9, PidsLimit: 2048, Init: true, AutoRemove: true, Dns: ["1.1.1.1", "8.8.8.8"] });
   expect(c.HostConfig.Binds ?? null).toBeNull();

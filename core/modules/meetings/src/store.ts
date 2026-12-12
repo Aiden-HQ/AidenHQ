@@ -25,7 +25,7 @@ export type Source = {
   detail?: string;
   fails: number;
   user_note?: string;
-  // The extraction a legacy import kept for this revision before it was matched.
+  // The extraction an import kept for this revision before it was matched.
   draft?: Extraction;
   seq: number;
 };

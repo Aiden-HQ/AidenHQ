@@ -150,15 +150,15 @@ test("the feed's events match the legacy feed's on three reads of one repo", asy
     s.clock.now = at(i);
     step(s.gh);
     const got = events(await s.scope.pass()).map((e) => ({ ...e }));
-    // Beyond legacy, the first read's resync names the PRs open at the baseline (none of them announced as opened).
+    // Not in the golden events: the first read's resync names the PRs open at the baseline (none of them announced as opened).
     const resync = got.find((e) => e.kind === "github.resync");
     if (resync) {
       expect(resync.data).toEqual({ open: expect.arrayContaining([expect.objectContaining({ number: expect.any(Number), author: expect.any(String), draft: expect.any(Boolean) })]) });
       delete resync.data;
     }
-    // Beyond legacy, an edit says what changed (title or base).
+    // Not in the golden events: an edit says what changed (title or base).
     for (const e of got) if (e.kind === "pull_request.edited" && e.data) delete e.data.changed, delete e.data.base_ref_before;
-    // Beyond legacy, a push lists the commits the branch's move brought (a commit wait ends on any of them).
+    // Not in the golden events: a push lists the commits the branch's move brought (a commit wait ends on any of them).
     const push = got.find((e) => e.kind === "push");
     if (push?.data) {
       expect(push.data.commits).toEqual(["c".repeat(40), "e".repeat(40)]);
@@ -836,13 +836,13 @@ test("whether the feed watches one repo fails loudly when its org can't be liste
   await expect(watchedRepos(c, cfg, undefined, "fleet/x")).rejects.toThrow();
 });
 
-// Behaviours the legacy feed and client had to fix, held in the new source.
+// Behaviours the feed and client must hold.
 const HEAD = "b".repeat(40);
 const stamp = (ms: number) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
 // The default branch's tip has its own check lists.
 const tip = (s: ReturnType<typeof setup>) => s.gh.head(s.repo, "a".repeat(40), 0);
 
-// The legacy feed once jumped to the newest item, and issues GitHub listed late were never triaged.
+// A feed that jumps to the newest item never triages issues GitHub lists late.
 test("an issue GitHub lists late is announced once", async () => {
   const s = setup();
   s.gh.quietRepo(s.repo);

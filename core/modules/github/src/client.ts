@@ -113,7 +113,7 @@ const GraphqlAnswer = z.object({ data: z.unknown().optional(), errors: z.array(z
 
 // Every read is bound to the call's deadline (`ctx.call.deadline()`, a module's own nested call inherits its caller's): none
 // is sent at or past it, and a budget GitHub said is used up refuses the read at once as `rate_limited` with its reset,
-// rather than spending a request GitHub would refuse (rate.ts; in legacy Ship's merge decision waited out the reset).
+// rather than spending a request GitHub would refuse (rate.ts).
 export function client(ctx: HostApi, api: Api, rates: Rates): GitHub {
   const watch = watched(ctx);
   const t = transport(

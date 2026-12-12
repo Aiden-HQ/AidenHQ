@@ -239,7 +239,7 @@ export function controlServer(cfg: Config, rt: Runtime) {
       });
   };
   const oneLine = (s: string, or: string) => (s.trim() || or).replace(/\s+/g, " ").slice(-300);
-  // The room a scan target needs: the launcher's disk must stay above the floor (legacy's 30 GB) with the target's own size taken.
+  // The room a scan target needs: the launcher's disk must stay above the floor with the target's own size taken.
   const floorBytes = cfg.sbomMinFreeGb * 1024 ** 3;
   const freeBytes = () => {
     const s = statfsSync(cfg.state);
@@ -248,7 +248,7 @@ export function controlServer(cfg: Config, rt: Runtime) {
   const gb = (bytes: number) => Math.max(0, Math.floor(bytes / 1024 ** 3));
   const tsv = (file: string, ref: string, err = "", reason = "") => [file || "-", ref, err || "-", reason || "-"].join("\t");
   // A container runs the product's own code when it is a computer (every launcher kind but an app) or a release image run by the
-  // release's own stack. An image is the product's only while every container running it is (legacy's rule).
+  // release's own stack. An image is the product's only while every container running it is.
   const isProduct = (ref: string, kind: string, project: string) => (kind !== "" && kind !== "app") || (project === cfg.composeProject && cfg.productImages.has(ref));
   async function stageImages(id: string, own: string, scanProduct: boolean, job: { cancelled: boolean }) {
     const dir = imagesDir(cfg.state, id), next = `${dir}.next`, work = join(next, "work");
@@ -330,7 +330,7 @@ export function controlServer(cfg: Config, rt: Runtime) {
     }
   }
 
-  // The host's own OS packages (legacy's `host` target): syft over the root filesystem, read-only, as the launcher's user (so its work folder stays private), with no network,
+  // The host's own OS packages: syft over the root filesystem, read-only, as the launcher's user (so its work folder stays private), with no network,
   // in Docker's default runtime (the sandbox runtime is for untrusted images). The scan leaves out the install's own folders,
   // Docker's storage and what no apt upgrade clears (homes, caches, node_modules). `host.json` is its SBOM, or `host.err` says
   // why there is none; aidenhq-sbom turns either into the `host` line of the batch.
@@ -622,7 +622,7 @@ export function controlServer(cfg: Config, rt: Runtime) {
     try {
       await pipeline(req, createWriteStream(tar));
       if (size > CONTEXT_MAX) throw new Problem(413, "too_large");
-      // A folder, so the build reads its `.dockerignore` as legacy's checkout did; its links stay links (BuildKit sends them as
+      // A folder, so the build reads its `.dockerignore` as a checkout does; its links stay links (BuildKit sends them as
       // links). The files buildx itself opens here must be the commit's own files, never a link out of the folder.
       await unpack(tar, ctx, "-dl");
       // The Dockerfile (walked: no link on any component) must be there; its own ignore file and the folder's may be.
@@ -785,7 +785,7 @@ export function controlServer(cfg: Config, rt: Runtime) {
       }
       throw new Problem(404, "not_found");
     }
-    // An image a compose service pulls by name (legacy pulled any registry reference): pulled now and answered by its
+    // An image a compose service pulls by name: pulled now and answered by its
     // repository's digest, which the generation then names, so a restart or rollback runs exactly it again.
     if (m === "POST" && p === "/app-pulls") {
       const ref = PullRef.parse(z.strictObject({ ref: z.string() }).parse(JSON.parse((await body(req, JSON_MAX)).toString("utf8"))).ref);
@@ -945,7 +945,7 @@ export function controlServer(cfg: Config, rt: Runtime) {
     if (left.length) throw new Problem(500, "remove_failed", `${left.map((b) => b.name).join(", ")} could not be removed`);
     // The folder, and an app's network and data, go only when no container of the run remains.
     if (mode === "purge" && (await rt.list(id)).length === 0) {
-      // A purged app (a preview torn down) takes the images built for it (legacy `compose down --rmi local`).
+      // A purged app (a preview torn down) takes the images built for it.
       if (id.startsWith("app-")) await builds.prune(id.slice("app-".length), []);
       if (id.startsWith("app-")) await apps.purge(id);
       if (rt.networks !== false) await removeCanaryNetwork(id);

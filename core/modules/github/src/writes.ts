@@ -8,7 +8,7 @@ import { cleaned, outside, publicText } from "./scrub.ts";
 import { endsLinkingUs } from "./signed.ts";
 import { write, type Write } from "./tool.ts";
 
-// The github connection's writes as plans, ported from the legacy github.ts: each decides at intent time the requests the
+// The github connection's writes as plans: each decides at intent time the requests the
 // kernel checks against the signed arguments (the manifest's `verify`) and sends itself. The kernel signs the text; a
 // review is never an approval, so an agent's review never counts as a person's.
 
@@ -123,7 +123,7 @@ const updateInput = z.object({
 
 // A GitHub thread is outside the instance: the comment text of every post that lands in one has the instance's hosts, home
 // paths, addresses and any credential taken out before it is signed (`args`, `cleaned`), and a plan refuses any that is
-// left (`outside`, the backstop the legacy kernel's instance-details check was). The repo and a line comment's path anchor
+// left (`outside`, the backstop for instance details). The repo and a line comment's path anchor
 // the post and are not read.
 
 export const writes: Record<string, Write> = {
@@ -247,7 +247,7 @@ export const writes: Record<string, Write> = {
     async (a, { gh }) => {
       const r = parseRef(a);
       const pr = await gh.get<{ state: string; merged?: boolean; head: { sha: string } }>(`/repos/${r.owner}/${r.repo}/pulls/${r.number}`);
-      // A review of a merged PR is allowed (a backtest of a reviewer on past work, as the legacy post was); one closed unmerged is not.
+      // A review of a merged PR is allowed (a backtest of a reviewer on past work); one closed unmerged is not.
       if (pr.state !== "open" && pr.merged !== true) throw new Refused(`${r.owner}/${r.repo}#${r.number} isn't open or merged`);
       if (a.commit_id && a.commit_id !== pr.head.sha) throw new Refused(`${r.owner}/${r.repo}#${r.number} moved to ${pr.head.sha.slice(0, 7)} since ${a.commit_id.slice(0, 7)}: read its new changes and review again`);
       return { ...a, commit_id: pr.head.sha, body: cleaned(a.body), ...(a.comments ? { comments: a.comments.map((c) => ({ ...c, body: cleaned(c.body) })) } : {}) };

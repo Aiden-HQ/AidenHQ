@@ -6,7 +6,7 @@ import { judgeAgent, judgePage, parseChecks, probeResult, summary, type Finding,
 import { isMap } from "@aidenhq/core-sdk";
 import { neverDeployed, pendingFirstDeploy } from "./first-deploy.ts";
 
-// app_view, web_view and app_check (ported from apps-mcp view.ts and checks.ts): look at a page the way a person would, in
+// app_view, web_view and app_check: look at a page the way a person would, in
 // the kernel's renderer (`apps.render`: a one-shot hardened job of the computer image, GET only). app_view sees one of
 // the apps as a member that may only read, from the app's own network; web_view sees a public web page from the boxes
 // network; app_check looks at a running app's identity gate, quality checks and front page. The kernel decides where a
@@ -184,7 +184,7 @@ function identityOf(v: unknown): ProbeResult {
   return probeResult("identity", str(v.path, 400) || "*", findings);
 }
 
-// app_page_canary (legacy apps-mcp canary.ts): one signed-in, page-level "Send feedback" submission as the owner's test user
+// app_page_canary: one signed-in, page-level "Send feedback" submission as the owner's test user
 // (setting test_user), through the page's own JavaScript. The kernel mints the session for the caller's own task, runs its
 // own renderer on the canary's network and revokes the session after; this side never holds a code, token or cookie.
 type Canary = { ok: boolean; status: number; finalUrl: string; pageTitle: string; notify: "fired" | "not-fired" | "unknown"; notifyStatus: number | null; reference: string | null; submittedAt: string; session: unknown; error?: string };

@@ -234,7 +234,7 @@ export async function onPr(q: Query, rd: Reads, e: Ev, n: number, cfg: Cfg, at?:
     }
     case "pull_request.unlabeled":
       if (isStopLabel(e.data.label ?? "", s) && row?.state === "stopped") await q("update adoptions set state = 'active' where repo = $1 and number = $2", [repo, n]);
-      // A member taking `ship` off hands the PR back (legacy): the adoption ends and its fix tasks are told, until a fresh hand-off
+      // A member taking `ship` off hands the PR back: the adoption ends and its fix tasks are told, until a fresh hand-off
       // adopts it again as a new generation. A task's own PR stays its task's.
       else if (e.data.label === "ship" && row && row.state !== "closed" && row.via !== "task" && row.task === null && !e.bot && (await rd.member(e.data.actor ?? ""))) {
         await q("update adoptions set state = 'closed', handed_back = true, refused = null, refused_at = null where repo = $1 and number = $2", [repo, n]);
@@ -243,7 +243,7 @@ export async function onPr(q: Query, rd: Reads, e: Ev, n: number, cfg: Cfg, at?:
       break;
     case "issue_comment.created":
       // A member is a collaborator with write access, as for the label (the feed's `owner` also counts members without it).
-      // `/ship` alone on the comment's first line (legacy): a sentence that starts with it hands nothing over.
+      // `/ship` alone on the comment's first line: a sentence that starts with it hands nothing over.
       if (SHIP_COMMAND.test(e.text.split("\n")[0] ?? "") && adopting && s.handoff !== "none" && !e.bot && !(await isStopped(q, repo, n)) && (await rd.member(e.author))) out.push(...(await handOff(q, e, n, "comment", await rd.facts(), at)));
       break;
     case "pull_request.converted_to_draft":

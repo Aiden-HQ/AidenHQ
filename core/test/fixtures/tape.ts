@@ -23,7 +23,7 @@ export type Tape = {
   // link) keys the request that sends it back exactly as a replayed mapper, which only ever saw the mask, sends it. A
   // replay masks nothing here: its answers already carry the masks. Masked values share their key: order tells them apart.
   subst(text: string): string;
-  // Keys recorded but never asked for (replaying): a mapper that skips a request legacy made shows here.
+  // Keys recorded but never asked for (replaying): a mapper that skips a request shows here.
   unused(): string[];
   // Writes a recording; a replay has nothing to write.
   close(): void;
@@ -284,7 +284,7 @@ const ORDER_WAIT_MS = 20_000;
 const tool = (key: string) => key.replace(/ args:[0-9a-f]+$/, "");
 
 // The kernel's HTTP request, as the module host's network policy makes it: the seam below credential injection and
-// GraphQL expansion, so a tape holds the wire request a vendor saw and serves a ported module and the legacy one alike.
+// GraphQL expansion, so a tape holds the wire request a vendor saw and serves any module alike.
 type RequestOpts = { method: string; headers: Record<string, string>; body?: Buffer; onData?(chunk: string): void };
 type Answered = { status: number; headers: Record<string, string>; body: Buffer };
 
@@ -301,7 +301,7 @@ const text = (b: Buffer, what: string): string => {
 };
 const Answer = z.object({ status: z.number(), headers: z.record(z.string(), z.string()), body: z.string() });
 
-// One request's key, the same for the kernel's request and a legacy `fetch`: method, masked URL, the headers that change
+// One request's key, the same for the kernel's request and a module's `fetch`: method, masked URL, the headers that change
 // the answer and (when it has one) a digest of its body.
 export function requestKey(method: string, url: string, headers: Record<string, string>, body?: Buffer, subst: (s: string) => string = same): string {
   const h = kept(headers);

@@ -189,7 +189,7 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       }
       // The reassignment stops the previous run (A7) first, so the note is input only for the new assignee.
       await assign(x, t.id, { to: agent ? { agent } : { user: o.user }, by: o.by, authority: await authorityFor(x, o.by), needsRequest: true, ...(ctx.input.note ? { withNote: true } : {}) });
-      // A reassigned chat is that agent's chat from now on (assigned to the owner it keeps its agent, as legacy did).
+      // A reassigned chat is that agent's chat from now on (assigned to the owner it keeps its agent).
       if (agent) await tx.query("update core.tasks set chat_agent = $3 where workspace_id = $1 and id = $2 and chat_agent is not null", [ctx.ws, t.id, agent]);
       // An agent whose channel chat this was no longer has it: its next message makes a new one.
       await tx.query("update core.agents set chat_task = null where workspace_id = $1 and chat_task = $2 and id is distinct from $3::uuid", [ctx.ws, t.id, agent ?? null]);

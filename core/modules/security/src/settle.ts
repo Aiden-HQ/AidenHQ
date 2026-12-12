@@ -1,4 +1,4 @@
-// How one scan pass settles findings: the decisions of the legacy scanner's `scanBatch`, as a pure function. It names
+// How one scan pass settles findings: the decisions, as a pure function. It names
 // what to write and why; `record.ts` writes it in one transaction. Nothing here reads a clock or a database.
 import type { Finding, ScanResult } from "./result.ts";
 

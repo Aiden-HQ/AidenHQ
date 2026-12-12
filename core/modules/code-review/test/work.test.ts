@@ -33,7 +33,7 @@ const gate = async (x: HostWorld, head: string) => {
   return r.value as { verdict: string; reasons: { code: string }[] };
 };
 
-// --- A new head supersedes the reviews of older heads (legacy), and one head gets one review.
+// --- A new head supersedes the reviews of older heads, and one head gets one review.
 test("a push supersedes the review of the head it replaced: it posts nothing, and the newest head gets the push round", async () => {
   h = await fresh(watched({ push_rounds: 1 }), FILES);
   const [open] = await deliver(h, event("pull_request.opened", A));

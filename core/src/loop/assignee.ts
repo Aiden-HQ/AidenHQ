@@ -25,7 +25,7 @@ const listing = (rows: { key: string; name: string }[]) => {
  * install's owner), `me` or `self` (the calling agent), else an agent's key, its id or its display name. An exact key wins over a
  * name, so a name never takes the work from the agent whose key it is, and a disabled agent's key is refused as such; a name that
  * fits several agents is refused with those agents listed, as is one that fits none. `{ agent }` names an agent only (an agent
- * keyed `owner` stays reachable). [legacy `pickAgent`, tasks-mcp]
+ * keyed `owner` stays reachable).
  */
 export async function resolveHolder(store: Store, ws: WorkspaceId, ref: string | { agent: string }, self: AgentId, { owner = true }: { owner?: boolean } = {}): Promise<Resolved<Holder>> {
   const agentOnly = typeof ref !== "string";
