@@ -1,35 +1,28 @@
-import { expect, test } from "bun:test";
-import { connectionParts } from "../board-world.ts";
+import { afterEach, expect, test } from "bun:test";
+import { boardPart } from "../../src/board/index.ts";
+import { boardCaller } from "../board-world.ts";
 import { ACCOUNT_TOOL, PAIR_CANCEL_TOOL, PAIR_START_TOOL, PAIR_STATUS_TOOL, PAIR_SUBMIT_TOOL, UNPAIR_TOOL } from "@aidenhq/core-sdk/adapter";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { connectionRoutes, isRefusal, refusalBody, statusOf, type ConnectionDecl, type Route } from "../../src/board/index.ts";
-import type { UserId } from "../../src/kinds/index.ts";
 import { adapterClient, type AdapterCall, type AdapterClient } from "../../src/modhost/index.ts";
 import { AgentId, AttemptId, TaskId } from "../../src/kinds/index.ts";
 import { grant } from "../grant.ts";
 import { accountsSynced, hostWorld } from "../modhost-world.ts";
-import { sharedWorld } from "../shared-world.ts";
 import { until } from "../until.ts";
 
-// One world for the file: its module worker takes seconds to start, so each test starts from a reset of the two connections and the scripted adapter.
-const world = sharedWorld(
-  async () => {
-    const e = await setup();
-    await accountsSynced(e.w);
-    return e;
-  },
-  async ({ w, fake }) => {
-    fake.reset();
-    await w.q("update core.connections set status = 'needs_connect', account = null, problem = null where workspace_id = $1 and name in ('pair_tg', 'pair_wa')", [w.ws]);
-  },
-  {
-    // The adapter forgets its links first, or the source's next pass would link them again once the rows are back.
-    settle: async ({ w, fake }) => void (fake.reset(), await until("the account syncs the last test started have run", async () => (await w.q("select 1 from absurd.t_runs where state not in ('completed', 'failed', 'cancelled')")).length === 0 && true)),
-  },
-);
+// Each test boots its own world (its module worker takes seconds to start) and closes it with the test.
+let open: Awaited<ReturnType<typeof setup>> | undefined;
+afterEach(async () => {
+  await open?.close();
+  open = undefined;
+});
+const world = async () => {
+  const e = (open = await setup());
+  await accountsSynced(e.w);
+  return e;
+};
 
 // A module whose two connections are linked by an adapter: one by QR (and a two-step password), one by QR or a phone code.
 function pairModule(): string {
@@ -148,6 +141,8 @@ async function setup() {
     return client;
   };
   const w = await hostWorld({
+    parts: { board: boardPart },
+    withBoard: { listen: { port: 0, hostname: "127.0.0.1" } },
     dirs: { official: pairModule() },
     adapter: {
       execute: (w) => lazy().execute(w),
@@ -163,29 +158,8 @@ async function setup() {
     locate: (c) => (c === "pair_tg" && !fake.s.tg.missing ? { service: "tg-live", url: "http://adapter.test/tg" } : c === "pair_wa" && !fake.s.wa.missing ? { service: "wa-live", url: "http://adapter.test/wa" } : undefined),
     call: fake.call,
   });
-  const decl = (name: string, id: string, phone: boolean): ConnectionDecl => ({
-    name,
-    module: "pairvendor",
-    title: name,
-    kind: "connection",
-    signin: { id, label: id, callbackPath: `/${id}/callback`, mode: "qr", ...(phone ? { phone: true } : {}), route: { via: "none", why: "" } },
-  });
-  const routes = connectionRoutes({
-    ...connectionParts(),
-    store: w.core.store,
-    settings: { read: (ws, x) => w.core.settings.read(ws, x), ownerSave: (...a) => w.core.settings.ownerSave(...a) },
-    signin: w.host.signin,
-    connections: { decls: () => [decl("pair_tg", "pair-tg", false), decl("pair_wa", "pair-wa", true)] },
-    providers: [],
-  });
-  const call = async (method: "GET" | "POST", path: string, c: { input?: unknown; id: string; user?: UserId | null }) => {
-    const r: Route | undefined = routes.find((x) => x.method === method && x.path === path);
-    if (!r) throw new Error(`no route ${method} ${path}`);
-    const user = c.user === null ? undefined : (c.user ?? w.ownerId);
-    const out = await r.handle({ ws: w.ws, ...(user ? { user } : {}), via: "board", input: c.input ?? {}, params: { id: c.id }, req: new Request("http://board.test/") });
-    if (isRefusal(out)) return { status: statusOf(out.code), body: refusalBody(out) };
-    return { status: 200, body: r.output.parse(JSON.parse(JSON.stringify(out))) };
-  };
+  const owner = boardCaller(w);
+  const call = (method: "GET" | "POST", path: string, c: { input?: Record<string, unknown>; id: string }) => owner.call(method, path, { input: c.input ?? {}, params: { id: c.id } });
   const row = async (name: string) => (await w.core.store.pool.query("select status, account from core.connections where workspace_id = $1 and name = $2", [w.ws, name])).rows[0] as { status: string; account: string | null };
   return { w, fake, call, row, db: w.db, core: w.core, close: () => w.close() };
 }

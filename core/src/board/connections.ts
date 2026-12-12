@@ -115,7 +115,7 @@ const Row = StatusCols.extend({ accounts: z.array(StatusAccount).nullable() });
 type Joined = { name: string; module: string; row: z.infer<typeof Row>; decl: ConnectionDecl | undefined };
 
 /** The banner's rows: connections that worked and stopped and have a way back, one per short name. */
-export function bannerRows(rows: Joined[]): { connection: string; name: string }[] {
+function bannerRows(rows: Joined[]): { connection: string; name: string }[] {
   const owed = rows.flatMap((j) => {
     const v = connectionView({ status: j.row.status, problem: j.row.problem, lastOkAt: j.row.last_ok_at }, j.decl ?? {});
     // Device and QR sign-ins and optional extra access are reconnected from their tile, never the banner.

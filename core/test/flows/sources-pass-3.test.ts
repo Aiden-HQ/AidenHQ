@@ -3,10 +3,8 @@ import { refuse } from "../../src/kinds/index.ts";
 import { sourcesRetention } from "../../src/sources/index.ts";
 import { scopesEmpty } from "../../src/store/index.ts";
 import { world } from "../fixture.ts";
-import { testDecl } from "../fixtures/source-world.ts";
 import { until } from "../until.ts";
-import { boardRoutes, connectionRoutes, isRaw, type Route } from "../../src/board/index.ts";
-import { boardPorts, connectionParts } from "../board-world.ts";
+import { signIn } from "../board-world.ts";
 
 import { MIN, HOUR, DAY, type S, run, account, duePassOf } from "../fixtures/sources-pass.ts";
 test("a reconnect clears a plain failure backoff and polls at once, but never an account pause", () =>
@@ -225,20 +223,15 @@ test("a resync on an empty live scope restores the writes its rebuild needs", ()
     expect(await s.w.q("select user_id from src_test.users")).toEqual([{ user_id: "u-old" }]);
   }), 30_000);
 
-// The Board's own routes over this world: the sources listing (with the scope probe the runtime hands it) and the Resync route.
-function boardApi(s: S) {
-  const { store, settings, writes, engine } = s.w.core;
-  const work = { engine, now: s.now, attests: () => false };
-  const ports = boardPorts(s.w.core, work);
-  const routes = [...boardRoutes({ store, settings, writes, work, ports: { ...ports, sources: { ...ports.sources, resync: (ws, source, account, scope) => s.api.resync(ws, source, account, scope) } } }), ...connectionRoutes({ ...connectionParts(), store, settings, connections: { decls: () => [], organisations: () => [] }, providers: [], scopesEmpty: async (tx, ws, source, scopes) => (await scopesEmpty(tx, ws, source, scopes, testDecl({}).tables)).empty })];
-  const call = async (method: string, path: string, params: Record<string, string> = {}) => {
-    const r = routes.find((x): x is Route => !isRaw(x) && x.method === method && x.path === path);
-    if (!r) throw new Error(`no ${method} ${path}`);
-    return JSON.parse(JSON.stringify(await r.handle({ ws: s.w.ws, user: s.w.ownerId, via: "board", input: {}, params, req: new Request("http://board.test/") })));
-  };
+// The Board's own routes over this world (it runs the real Board on its listener): the sources listing (with the scope probe the
+// runtime hands it) and the Resync route, as the signed-in owner's page calls them.
+const BOARD = "http://board.test";
+async function boardApi(s: S) {
+  const url = s.w.core.http?.url ?? "";
+  const cookie = await signIn(s.w, url);
   return {
-    listing: async () => (await call("GET", "/api/connections/sources")).sources as { scope: string; resync: boolean }[],
-    resync: (scope: string) => call("POST", "/api/sources/:source/:account/:scope/resync", { source: "test", account: "acct", scope }),
+    listing: async () => ((await (await fetch(`${url}/api/connections/sources`, { headers: { cookie } })).json()) as { sources: { scope: string; resync: boolean }[] }).sources,
+    resync: async (scope: string) => (await fetch(`${url}/api/sources/test/acct/${scope}/resync`, { method: "POST", headers: { cookie, origin: BOARD, "content-type": "application/json" }, body: "{}" })).json(),
   };
 }
 
@@ -246,6 +239,7 @@ test("Board Resync rebuilds an emptied scope beside a full sibling (the scope's 
   run(
     {
       historyDays: 7,
+      origin: BOARD,
       scopes: [
         { scope: "c1", retire: "keep", requiredBy: ["intake"] },
         { scope: "c2", retire: "keep", requiredBy: ["intake"] },
@@ -268,7 +262,7 @@ test("Board Resync rebuilds an emptied scope beside a full sibling (the scope's 
       expect((await s.w.q("select count(*) as n from src_test.message where channel_id = 'c1'"))[0].n).toBe("1");
       // c2 lost its rows too: the rows c1 put back in the same table must not answer emptiness for c2.
       // The Board offers Resync on c2 (its own rows are gone) and not on c1, and its route rebuilds it.
-      const b = boardApi(s);
+      const b = await boardApi(s);
       expect(await b.listing()).toEqual([expect.objectContaining({ scope: "c1", resync: false }), expect.objectContaining({ scope: "c2", resync: true })]);
       expect(await b.resync("c2")).toEqual({ ok: true });
       expect((await s.scope("c2")).state).toBe("history");

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileDeploySettled } from "../../src/events/index.ts";
 import { createUpdateLoop, httpCall, PLATFORM_MANAGED, PRODUCT_REPO, updaterClient, type Deployed, type FullClient, type UpdateTarget } from "../../src/lifecycle/index.ts";
-import { Refused, createApi, fileStore, type Available, type Config } from "../../src/updater/index.ts";
+import { Refused, createApi, fileStore, type Config } from "../../src/updater/index.ts";
 import { settingsWorld, type SettingsWorld } from "../settings-fixture.ts";
 import { PREVIOUS, TARGET, h, memFs, state } from "../updater/world.ts";
 import { until } from "../until.ts";
@@ -15,6 +15,7 @@ afterEach(async () => {
   w = undefined;
 });
 
+type Available = NonNullable<ReturnType<Parameters<typeof createApi>[0]["available"]>>;
 const SHA = h("9");
 const DIR = "/var/lib/aidenhq/updater";
 

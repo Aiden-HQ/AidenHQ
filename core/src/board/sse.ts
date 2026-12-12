@@ -15,7 +15,7 @@ const APP_STATUS = new Set(["app.deploying", "app.deployed", "app.incident", "ap
 export type StreamBus = Pick<LoopStream, "subscribe">;
 
 /** The Board names one log event reaches. `chatTasks` are the task ids that are one of an agent's chats. */
-export function boardEventOf(kind: string, task?: string | null, chatTasks?: ReadonlySet<string>): BoardEvent[] {
+function boardEventOf(kind: string, task?: string | null, chatTasks?: ReadonlySet<string>): BoardEvent[] {
   const is = (...p: string[]) => p.some((x) => kind.startsWith(`${x}.`));
   const names: BoardEvent[] = [];
   if (is("decision", "write")) names.push("approvals", "home");
