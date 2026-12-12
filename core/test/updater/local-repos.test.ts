@@ -99,3 +99,18 @@ test("a damaged archive restores nothing and leaves the repositories already the
   expect(refs(src)).not.toBe("");
   rmSync(root, { recursive: true });
 }, 30_000);
+
+test("a backup reads repositories another user owns (the kernel's, as root runs it)", () => {
+  const root = mkdtempSync(join(tmpdir(), "repos-"));
+  const [repos, out, fresh] = ["repos", "out", "fresh"].map((n) => join(root, n)) as [string, string, string];
+  for (const d of [repos, out, fresh]) mkdirSync(d);
+  const src = seed(repos, ".instance", 2);
+  // Git's own switch for "these files belong to someone else", reaching every git process the script starts.
+  const foreign = { ...env, GIT_TEST_ASSUME_DIFFERENT_OWNER: "1" };
+  const made = Bun.spawnSync(["sh", "-c", SNAPSHOT_SH, "sh", repos, out], { stderr: "pipe", stdout: "pipe", env: foreign });
+  expect(made.stderr.toString()).toBe("");
+  expect(made.exitCode).toBe(0);
+  expect(restoreSh(join(out, LOCAL_REPOS_FILE), fresh).exitCode).toBe(0);
+  expect(refs(join(fresh, ".instance.git"))).toBe(refs(src));
+  rmSync(root, { recursive: true });
+}, 30_000);

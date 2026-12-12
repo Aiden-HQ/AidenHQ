@@ -19,8 +19,10 @@ rm -rf "$stage"; mkdir "$stage"
 for r in "$1"/*.git "$1"/.*.git; do
   [ -d "$r" ] || continue
   n=\${r##*/}
-  git -c safe.directory='*' clone -q --mirror --no-local "$r" "$stage/$n" 2>/dev/null
-  git -C "$stage/$n" symbolic-ref HEAD "$(git -c safe.directory='*' -C "$r" symbolic-ref HEAD)"
+  # The repos are the kernel's user's and this runs as root: the clone's upload-pack is its own process, which drops \`-c\`, so it
+  # gets the exception itself. Its errors are the failure's message.
+  git -c safe.directory='*' clone -q --mirror --no-local --upload-pack="git -c safe.directory='*' upload-pack" "$r" "$stage/$n"
+  git -c safe.directory='*' -C "$stage/$n" symbolic-ref HEAD "$(git -c safe.directory='*' -C "$r" symbolic-ref HEAD)"
 done
 tar -C "$stage" -cf "$2/${LOCAL_REPOS_FILE}.partial" .
 mv "$2/${LOCAL_REPOS_FILE}.partial" "$2/${LOCAL_REPOS_FILE}"
