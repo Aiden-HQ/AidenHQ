@@ -131,8 +131,7 @@ export async function feedGap(ctx: HostApi): Promise<void> {
   const team = await bot(ctx);
   if (!team) return;
   const since = new Date(Date.now() - FEED_ACTIVE_MS).toISOString();
-  await ctx.db.query("delete from mod_slack.feed_seen where at < $1", [since]);
-  const seen = (await ctx.db.query("select scope from mod_slack.feed_seen")).rows.map((r) => String(r.scope));
+  const seen = (await ctx.db.query("select scope from mod_slack.feed_seen where at >= $1", [since])).rows.map((r) => String(r.scope));
   const scopes = feedGapScopes(team, await readOf(ctx, "stored", [team]), seen, Date.now());
   for (let i = 0; i < scopes.length; i += 1000) await sourceGap(ctx, { scopes: scopes.slice(i, i + 1000) });
 }

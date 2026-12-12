@@ -3,3 +3,4 @@ create table feed_seen (
   scope text primary key,
   at timestamptz not null default now()
 );
+create index feed_seen_at on feed_seen (at);
