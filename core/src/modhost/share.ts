@@ -1,4 +1,4 @@
-import { parseManifest, withLegacyLocalHeader } from "@aidenhq/core-sdk";
+import { HostFns, parseManifest, withLegacyLocalHeader } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import { isMap, type TreeEntry, type WorkspaceId } from "../kinds/index.ts";
 import { SECRET_SHAPES } from "../memory/index.ts";
@@ -183,7 +183,6 @@ function exportTree(module: string, entries: TreeEntry[], s: Sensitive): Exporte
 }
 
 const SHA = z.string().regex(/^[0-9a-f]{40}$/);
-const NAME = z.string().regex(/^[a-z0-9][a-z0-9_-]{0,62}$/);
 const LocalSource = z.looseObject({ repo: z.string(), path: z.string(), sha: SHA, digest: z.string() });
 const MarketSource = z.looseObject({ marketplace: z.string(), sha: SHA });
 const refuse = (why: string): never => {
@@ -245,7 +244,7 @@ export function shareFns(d: ShareDeps): Map<string, HostFn> {
     fns.set(name, { args, declared: (m: LoadedModule) => m.manifest.powers?.includes("hub") === true, run: (call, a) => run(call, args.parse(a)) });
 
   // A local module's package at the commit the install pins (never a commit the worker names), or the scan's findings.
-  add("share.export", z.strictObject({ module: NAME, sha: SHA.optional() }), async (_call, a) => {
+  add("share.export", HostFns["share.export"].args, async (_call, a) => {
     const { rows } = await d.store.pool.query("select tier, source from core.modules where workspace_id = $1 and name = $2", [d.ws, a.module]);
     if (rows[0]?.tier !== "local") refuse(`${a.module} is not a local module: only the instance's own modules are shared`);
     const pin = LocalSource.safeParse(rows[0]?.source);
@@ -262,7 +261,7 @@ export function shareFns(d: ShareDeps): Map<string, HostFn> {
 
   // Each marketplace the owner saved, with the modules installed from it at their pins and its head's advisories file:
   // `absent` when it has none, `unread` when the head can't be read, so a failed read never shows as clear.
-  add("advisories.read", z.strictObject({}), async () => {
+  add("advisories.read", HostFns["advisories.read"].args, async () => {
     const markets = (await d.store.pool.query("select name, url from core.marketplaces where workspace_id = $1 order by name", [d.ws])).rows;
     const mods = (await d.store.pool.query("select name, source from core.modules where workspace_id = $1 and tier = 'third-party' and enabled", [d.ws])).rows;
     const out = [];
@@ -286,7 +285,7 @@ export function shareFns(d: ShareDeps): Map<string, HostFn> {
     return out;
   });
 
-  add("marketplace.ancestor", z.strictObject({ marketplace: NAME, commit: SHA, of: SHA }), async (_call, a) => {
+  add("marketplace.ancestor", HostFns["marketplace.ancestor"].args, async (_call, a) => {
     const { rows } = await d.store.pool.query("select url from core.marketplaces where workspace_id = $1 and name = $2", [d.ws, a.marketplace]);
     const url = rows[0]?.url ?? refuse(`no marketplace ${a.marketplace}`);
     const heads = d.marketplaces ?? refuse("marketplace heads are not readable on this install yet");

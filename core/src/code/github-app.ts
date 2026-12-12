@@ -1,3 +1,4 @@
+import { HostFns } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import type { WorkspaceId } from "../kinds/index.ts";
 import { HostRefused, moduleSecretName, reportNeed, type ModuleHost, type Vault } from "../modhost/index.ts";
@@ -134,7 +135,7 @@ export function bindAppSetup(host: ModuleHost, store: Store, vault: Vault, o: { 
   };
   host.registerHostFn(
     "codehost.app_create",
-    z.strictObject({ code: z.string().regex(/^[\w-]{1,200}$/) }),
+    HostFns["codehost.app_create"].args,
     async (call, args) => {
       setupOnly(call.op);
       const { code } = z.object({ code: z.string() }).parse(args);
@@ -154,7 +155,7 @@ export function bindAppSetup(host: ModuleHost, store: Store, vault: Vault, o: { 
   // github module's own secrets (the kernel's alone, as any paste), are checked against GitHub and only then become the install's App.
   host.registerHostFn(
     "codehost.app_adopt",
-    z.strictObject({}),
+    HostFns["codehost.app_adopt"].args,
     async (call) => {
       setupOnly(call.op);
       const pasted = { id: moduleSecretName(call.module.name, "github_app_id"), key: moduleSecretName(call.module.name, "github_app_key") };
@@ -183,7 +184,7 @@ export function bindAppSetup(host: ModuleHost, store: Store, vault: Vault, o: { 
   // Whether the install already has an App (one carried over from legacy has no remembered name): Create never replaces it.
   host.registerHostFn(
     "codehost.app_exists",
-    z.strictObject({}),
+    HostFns["codehost.app_exists"].args,
     async (call) => {
       setupOnly(call.op);
       return { exists: Boolean(vault.get(ID)?.trim() || vault.get(KEY)?.trim()) };
@@ -192,7 +193,7 @@ export function bindAppSetup(host: ModuleHost, store: Store, vault: Vault, o: { 
   );
   host.registerHostFn(
     "codehost.app_remove",
-    z.strictObject({}),
+    HostFns["codehost.app_remove"].args,
     async (call) => {
       setupOnly(call.op);
       await serial(async () => {
@@ -210,7 +211,7 @@ export function bindAppSetup(host: ModuleHost, store: Store, vault: Vault, o: { 
   );
   host.registerHostFn(
     "codehost.app_test",
-    z.strictObject({}),
+    HostFns["codehost.app_test"].args,
     async (call) => {
       setupOnly(call.op);
       const gh = githubCodeHost((name) => vault.get(name), { api, fetchImpl });

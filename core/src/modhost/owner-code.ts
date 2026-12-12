@@ -1,3 +1,4 @@
+import { HostFns } from "@aidenhq/core-sdk";
 import { createHash, randomBytes } from "node:crypto";
 import { z } from "zod";
 import { refuse, type Refusal, type WorkspaceId } from "../kinds/index.ts";
@@ -82,8 +83,8 @@ export function ownerCode(d: {
   };
 }
 
-const Redeem = z.strictObject({ connection: z.string().min(1), code: z.string().min(1).max(100), identity: z.string().min(1).max(200) });
-const Owner = z.strictObject({ connection: z.string().min(1) });
+const Redeem = HostFns["pairing.redeem"].args;
+const Owner = HostFns["pairing.owner"].args;
 
 // `pairing.redeem` and `pairing.owner`, for a module's own attesting connections only.
 export function pairingFns(d: { store: Store; ws: WorkspaceId; registry: Registry }): Record<string, HostFn> {

@@ -1,5 +1,4 @@
-import type { Json } from "../../sdk/src/module.ts";
-import { HISTORY_ALL_DAYS, type AuthNeed, type Cursor, type FetchFrom, type Item, type Row, type SourceEvent, type Table } from "../../sdk/src/source.ts";
+import { HISTORY_ALL_DAYS, type AuthNeed, type Cursor, type FetchFrom, type Item, type Json, type Row, type SourceEvent, type Table } from "../../sdk/src/source.ts";
 import { backoff as doubling } from "../../sdk/src/backoff.ts";
 
 // The source runner's pure rules: news or history, derived events, which cursor a pass reads and from where, backoff,

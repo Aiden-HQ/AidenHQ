@@ -1,3 +1,4 @@
+import { HostFns } from "@aidenhq/core-sdk";
 import { createHash } from "node:crypto";
 import { lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { join, relative, sep } from "node:path";
@@ -29,20 +30,13 @@ export type Checks = {
 // kept none past its own cap.
 const REPLY_MAX = 15 * 1024 * 1024;
 
-const Sha = z.string().regex(/^[0-9a-f]{40}$/, "a full commit sha");
-const RunArgs = z.strictObject({ check: z.string().min(1).max(100), repo: Repo, sha: Sha, spec: z.record(z.string(), z.string()).optional(), key: z.string().min(1).max(200).optional() });
+const RunArgs = HostFns["checks.run"].args;
 // A repo's head is read within this, so a module call (whose own deadline is 30 s) always gets an answer for every repo.
 const HEAD_MS = 20_000;
-const HeadsArgs = z.strictObject({ repos: z.array(z.strictObject({ repo: Repo, branch: z.string().min(1).max(200).optional() })).max(200) });
-const InputArgs = z.strictObject({ content: z.string().min(1) });
-const ResultArgs = z.strictObject({ id: SandboxId });
+const HeadsArgs = HostFns["checks.heads"].args;
+const InputArgs = HostFns["checks.input"].args;
 const utf8 = new TextDecoder("utf-8", { fatal: true });
-const VerifyArgs = z.strictObject({
-  receipt: z.unknown(),
-  binding: z.strictObject({ repo: Repo, head: Sha, run: z.string().min(1).max(100), hash: z.string().min(1), result: z.string().regex(/^[0-9a-f]{64}$/).exactOptional(), none: z.boolean().exactOptional() }),
-  // The check the caller started: a receipt of any other check is refused.
-  id: SandboxId.optional(),
-});
+const VerifyArgs = HostFns["checks.verify"].args;
 
 /** The caller's recipe `name`, its folder (inside the module) and its hash. */
 function recipeOf(m: LoadedModule, name: string): { decl: CheckRecipe; dir: string; hash: string } {
@@ -138,7 +132,7 @@ export function bindCheckFns(host: ModuleHost, d: { store: Store; ws: WorkspaceI
   // The repositories the install's apps build from (an app with none, or one the module's checks may not read, is left out), for a module that checks every one of them.
   host.registerHostFn(
     "checks.app_repos",
-    z.strictObject({}),
+    HostFns["checks.app_repos"].args,
     async (call) => {
       // As `checks.heads`: a module that is not official sees only the repos this install's checks may read, never the whole app catalog.
       const listed = call.module.tier === "official" ? () => true : d.listed;
@@ -172,9 +166,9 @@ export function bindCheckFns(host: ModuleHost, d: { store: Store; ws: WorkspaceI
   );
   host.registerHostFn(
     "checks.result",
-    ResultArgs,
+    HostFns["checks.result"].args,
     async (call, args) => {
-      const { id } = ResultArgs.parse(args);
+      const id = SandboxId.parse(HostFns["checks.result"].args.parse(args).id);
       return d.store.tx(async (tx) => {
         const { rows } = await tx.query("select spec->>'module' as module from core.sandboxes where workspace_id = $1 and id = $2 and kind = 'check'", [d.ws, id]);
         // Another module's check reads as no check at all.
@@ -191,9 +185,9 @@ export function bindCheckFns(host: ModuleHost, d: { store: Store; ws: WorkspaceI
   // sandbox with a stop reason is (the reconciler's desired run). A finished check, and a repeat, change nothing.
   host.registerHostFn(
     "checks.stop",
-    ResultArgs,
+    HostFns["checks.stop"].args,
     async (call, args) => {
-      const { id } = ResultArgs.parse(args);
+      const id = SandboxId.parse(HostFns["checks.stop"].args.parse(args).id);
       return d.store.tx(async (tx) => {
         const { rows } = await tx.query("select state, spec->>'module' as module from core.sandboxes where workspace_id = $1 and id = $2 and kind = 'check' for update", [d.ws, id]);
         if (rows[0]?.module !== call.module.name) throw new HostRefused(`no check ${id} of module ${call.module.name}`);
@@ -207,9 +201,9 @@ export function bindCheckFns(host: ModuleHost, d: { store: Store; ws: WorkspaceI
   );
   host.registerHostFn(
     "checks.kept",
-    ResultArgs,
+    HostFns["checks.kept"].args,
     async (call, args) => {
-      const { id } = ResultArgs.parse(args);
+      const id = SandboxId.parse(HostFns["checks.kept"].args.parse(args).id);
       const row = await d.store.tx(async (tx) => {
         const { rows } = await tx.query("select spec->>'module' as module, spec->>'run' as run from core.sandboxes where workspace_id = $1 and id = $2 and kind = 'check'", [d.ws, id]);
         // Another module's check reads as no check at all.
@@ -259,13 +253,11 @@ export function bindCheckFns(host: ModuleHost, d: { store: Store; ws: WorkspaceI
 }
 
 type LocalScope = Pick<PushScope, "securityPrs" | "agentsOrgs" | "holderTools" | "instanceRepo" | "platform">;
-const LocalRepo = z.string().regex(/^local\/[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$/, "local/<name>");
-const Dry = z.boolean().optional();
-const CreateArgs = z.strictObject({ repo: LocalRepo, dry: Dry });
-const OpenArgs = z.strictObject({ repo: LocalRepo, branch: z.string().min(1).max(200), title: z.string().max(300).optional(), body: z.string().max(20_000).optional(), dry: Dry });
-const ReadArgs = z.strictObject({ repo: LocalRepo, number: z.number().int().positive() });
-const CloseArgs = z.strictObject({ repo: LocalRepo, number: z.number().int().positive(), dry: Dry });
-const MergeArgs = z.strictObject({ repo: LocalRepo, number: z.number().int().positive(), head: Sha, check: z.string().min(1).max(100), id: SandboxId, dry: Dry });
+const CreateArgs = HostFns["codehost.local_create"].args;
+const OpenArgs = HostFns["codehost.local_open"].args;
+const ReadArgs = HostFns["codehost.local_read"].args;
+const CloseArgs = HostFns["codehost.local_close"].args;
+const MergeArgs = HostFns["codehost.local_merge"].args;
 
 /**
  * The local code host's powers over the bare repos of org `local`, for a module holding the `local_repos` power: create a repo,
@@ -363,7 +355,7 @@ export function bindLocalRepoFns(host: ModuleHost, d: { store: Store; ws: Worksp
       const verified = async (head: string) => {
         const view = await d.store.tx(async (tx) => {
           const { rows } = await tx.query("select spec->>'module' as module from core.sandboxes where workspace_id = $1 and id = $2 and kind = 'check'", [d.ws, a.id]);
-          return rows[0]?.module === call.module.name ? d.checks.result(tx, d.ws, a.id) : undefined;
+          return rows[0]?.module === call.module.name ? d.checks.result(tx, d.ws, SandboxId.parse(a.id)) : undefined;
         });
         if (!view) return `no check ${a.id} of this module`;
         if (!view.receipt) return view.state === "exited" ? "its check ended with no receipt" : "its check has not finished";
