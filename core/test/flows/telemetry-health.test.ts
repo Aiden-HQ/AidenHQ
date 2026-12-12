@@ -60,6 +60,7 @@ test("a Board frame counts only when this release built its file", () => {
 
 test("a table is named only from the literal list", () => {
   expect(tableName("events", "log")).toBe("events.log");
+  expect(tableName("src_meta", "ingest_run")).toBe("src_meta.ingest_run");
   expect(tableName("src_acme_payroll", "salaries")).toBe("src");
   expect(tableName("app_acme", "customers")).toBe("other");
   expect(tableName("core", "secrets")).toBe("other");
@@ -105,7 +106,8 @@ test("the kernel counts an hour in memory and writes it to the event log once, o
     const counts = out.events.flatMap((e) => (Event.parse(e).kind === "error.fingerprint" ? [(e as { origin: string; count: number }).origin + ":" + (e as { count: number }).count] : []));
     expect(counts.sort()).toEqual(["board:1", "server:2"]);
     expect(JSON.stringify(row!.body)).not.toMatch(/acme/);
-    // Off: nothing is counted or written, and what waited is dropped.
+    // Counted, then off and on again before a tick: what was counted before the off period is dropped.
+    log("error", "scheduler", "before the off period", new RangeError("dropped"));
     settings.telemetry = "off";
     log("error", "scheduler", "the pass failed", new RangeError("again"));
     clock.at = Date.parse("2026-12-11T13:01:00Z");

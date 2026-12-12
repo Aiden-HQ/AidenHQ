@@ -120,9 +120,8 @@ export function errorRow(r: ErrorReport, o: { root?: string; assets: Set<string>
 
 /** A largest table as the contract names it: a listed kernel table, a source's, or `other`. */
 export const tableName = (schema: string, name: string): z.infer<typeof TableName> => {
-  if (schema.startsWith("src_")) return "src";
   const t = TableName.safeParse(`${schema}.${name}`);
-  return t.success ? t.data : "other";
+  return t.success ? t.data : schema.startsWith("src_") ? "src" : "other";
 };
 
 const HourBody = z.object({ hour: Hour, errors: z.array(z.record(z.string(), z.unknown())), liveness: z.record(z.string(), z.unknown()).nullable(), lost: z.number().int().min(0) });
@@ -160,27 +159,51 @@ export function startHealthTelemetry(d: Deps) {
   const boot = now();
   const fresh = (at: number): Counted => ({ hour: hourOf(at), errors: new Map(), steps: { count: 0, overran: 0, max: 0, buckets: emptyBuckets() }, lag: { max: 0, buckets: emptyBuckets() }, wake: null });
   let cur = fresh(now());
+  /** Hours that ended since the last tick, waiting to be closed into rows. */
+  let ended: Counted[] = [];
+  /** Telemetry is off: everything counted and waiting goes (checked at every sample, twice a second at least). */
+  const drop = () => {
+    cur = fresh(now());
+    ended = [];
+    unwritten = [];
+    lost = 0;
+  };
+  /** The hour a sample belongs to, by when it was taken: an hour that ended moves to `ended`; nothing while telemetry is off. */
+  const hourNow = (): Counted | null => {
+    if (off()) {
+      drop();
+      return null;
+    }
+    const at = now();
+    if (hourOf(at) !== cur.hour) {
+      ended.push(cur);
+      cur = fresh(at);
+    }
+    return cur;
+  };
   /** Rows not yet written (a failed append), oldest first; `lost` hours dropped past the bound. */
   let unwritten: { sourceId: string; body: z.infer<typeof HourBody> }[] = [];
   let lost = 0;
   let seq = 0;
 
   function count(r: ErrorReport) {
-    if (off()) return;
+    const c0 = hourNow();
+    if (!c0) return;
     let b = errorRow(r, { ...(d.root ? { root: d.root } : {}), assets });
     if (r.origin === "board" && !b.frames.length) return;
-    if (!cur.errors.has(b.fingerprint) && cur.errors.size >= MAX_FINGERPRINTS) {
+    if (!c0.errors.has(b.fingerprint) && c0.errors.size >= MAX_FINGERPRINTS) {
       const o = { origin: b.origin, component: "other" as const, name: "other" as const, code: null, frames: [] };
       b = { ...o, fingerprint: fingerprintOf(o) };
     }
-    const c = cur.errors.get(b.fingerprint);
+    const c = c0.errors.get(b.fingerprint);
     if (c) c.count += 1;
-    else cur.errors.set(b.fingerprint, { ...b, count: 1 });
+    else c0.errors.set(b.fingerprint, { ...b, count: 1 });
   }
 
   function step(loop: string, ms: number, outcome: "ok" | "overran" | "failed") {
     if (loop !== "scheduler" && !loop.startsWith("scheduler.")) return;
-    const s = cur.steps;
+    const s = hourNow()?.steps;
+    if (!s) return;
     s.count += 1;
     if (outcome === "overran") s.overran += 1;
     s.max = Math.max(s.max, ms);
@@ -193,8 +216,10 @@ export function startHealthTelemetry(d: Deps) {
     const t = performance.now();
     const late = Math.max(0, t - lagAt - LAG_MS);
     lagAt = t;
-    cur.lag.max = Math.max(cur.lag.max, late);
-    cur.lag.buckets[bucketOf(late)]! += 1;
+    const c = hourNow();
+    if (!c) return;
+    c.lag.max = Math.max(c.lag.max, late);
+    c.lag.buckets[bucketOf(late)]! += 1;
   };
 
   /** Each query of the hour's read under one statement deadline, in one read-only transaction. */
@@ -207,7 +232,8 @@ export function startHealthTelemetry(d: Deps) {
   /** The longest a due timed wake has been waiting now (null: none due). */
   async function sampleWakes(at: number) {
     const r = (await read((db) => db.query("select extract(epoch from ($2::timestamptz - min(due_at)))::float8 as s from core.wakes where workspace_id = $1 and due_at <= $2", [d.ws, new Date(at)]))).rows[0];
-    if (r?.s !== null && r?.s !== undefined) cur.wake = Math.max(cur.wake ?? 0, clamp(Number(r.s), MAX_SECONDS));
+    const c = hourNow();
+    if (c && r?.s !== null && r?.s !== undefined) c.wake = Math.max(c.wake ?? 0, clamp(Number(r.s), MAX_SECONDS));
   }
 
   async function feeds(db: Db, from: number, to: number) {
@@ -303,21 +329,12 @@ export function startHealthTelemetry(d: Deps) {
     }
   }
 
-  /** The minute's work: the due wake sampled, and at an hour's end that hour closed and written. Nothing is kept while telemetry is off. */
+  /** The minute's work: the hours that ended closed, the due wake sampled, and the rows written (consent re-checked before). */
   async function tick(): Promise<void> {
-    const at = now();
-    if (off()) {
-      cur = fresh(at);
-      unwritten = [];
-      lost = 0;
-      return;
-    }
-    if (hourOf(at) !== cur.hour) {
-      const done = cur;
-      cur = fresh(at);
-      await close(done, true, done.hour + HOUR_MS);
-    }
-    await sampleWakes(at).catch((err: unknown) => log("warn", "telemetry", "sampling the due wakes failed", err));
+    if (!hourNow()) return;
+    for (const c of ended.splice(0)) await close(c, true, c.hour + HOUR_MS);
+    await sampleWakes(now()).catch((err: unknown) => log("warn", "telemetry", "sampling the due wakes failed", err));
+    if (!hourNow()) return;
     await writeOut();
   }
 
@@ -350,7 +367,8 @@ export function startHealthTelemetry(d: Deps) {
       onErrorReport(undefined);
       observeSteps(undefined);
       await ticking;
-      if (off()) return;
+      if (!hourNow()) return;
+      for (const c of ended.splice(0)) await close(c, true, c.hour + HOUR_MS);
       await close(cur, false, now());
       cur = fresh(now());
       await writeOut().catch((err: unknown) => log("warn", "telemetry", "writing the last hour's health failed", err));

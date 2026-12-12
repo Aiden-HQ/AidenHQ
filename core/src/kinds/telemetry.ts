@@ -170,8 +170,10 @@ const ErrorFingerprint = z.strictObject({
   fingerprint: z.string().regex(/^[0-9a-f]{16}$/),
   count: Count,
 });
+/** A source an official module declares, by its shipped name (the SDK's source grammar). */
+const SourceName = z.string().regex(/^[a-z][a-z0-9_]{0,39}$/);
 const Feed = z.strictObject({
-  source: z.union([OfficialName, z.literal("custom")]),
+  source: z.union([SourceName, z.literal("custom")]),
   scopes: Count,
   // The longest any live scope has gone without a poll, at the hour's end.
   poll_age_s: Seconds.nullable(),
@@ -205,7 +207,7 @@ const HostHealth = z.strictObject({
   // The updater's own probe of the kernel's /live: a kernel that answers it still sends its own liveness.
   kernel_live: z.boolean(),
   // An update in flight: its phase, how long it has been there, and whether that is past the phase's deadline (a stalled update).
-  update: z.strictObject({ phase: InFlightPhase, phase_s: Seconds, overdue: z.boolean() }).nullable(),
+  update: z.strictObject({ phase: z.union([InFlightPhase, z.literal("good")]), phase_s: Seconds, overdue: z.boolean() }).nullable(),
   containers: z.array(z.strictObject({ role: ContainerRole, running: z.boolean(), restarts: Count, exit_code: z.number().int().min(0).max(255).nullable(), oom_killed: z.boolean() })).max(100),
   // The host kernel's out-of-memory kills since boot (/proc/vmstat), null where unreadable.
   oom_kills: Count.nullable(),

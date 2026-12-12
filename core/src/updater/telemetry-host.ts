@@ -55,7 +55,8 @@ type Facts = {
 /** One hour's `host.health` (no id or release: the journal adds both); null before the disk job's first reading. */
 function hostHealthEvent(f: Facts): Omit<HostHealth, "id"> | null {
   if (!f.disk || f.disk.total <= 0) return null;
-  const phase = f.update ? InFlight.safeParse(f.update.phase) : null;
+  // An unsettled `good` (the release is up, its settling checks still run) has a deadline too.
+  const phase = f.update ? z.union([InFlight, z.literal("good")]).safeParse(f.update.phase) : null;
   const gb = (bytes: number) => Math.max(-1_000_000, Math.min(1_000_000, Math.round(bytes / GB)));
   return {
     kind: "host.health",
