@@ -1,0 +1,20 @@
+# TEMPORARY measurement workflow (lane 9.18c). Never merged.
+name: diag
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  diag:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      DATABASE_URL: postgres://postgres:postgres@127.0.0.1:54318/postgres
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          { if bash .github/ci/mirror.sh up; then s=0; else s=1; fi; echo $s > "$RUNNER_TEMP/pg.st"; mv "$RUNNER_TEMP/pg.st" "$RUNNER_TEMP/pg.done"; } > "$RUNNER_TEMP/pg.log" 2>&1 &
+      - uses: ./.github/actions/bun
+        with:
+          cache: core-pg
+      - run: cd core && bun install --frozen-lockfile --ignore-scripts --silent
+      - run: bash .github/ci/diag/run.sh
