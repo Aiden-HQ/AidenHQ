@@ -6,7 +6,7 @@ import { until } from "../../../test/until.ts";
 import { entryOf, readConfig } from "../src/config.ts";
 import { POST_CONFIRM_MS } from "../src/coverage.ts";
 import { callOutcome, deliverPr, drain, finishCheck, newRuns, postOutcome, postOutcomeLogged, setLive, setMarkers, settle, tick, workPass, bootReviewWorld, resetReviewWorld, type ReviewWorld } from "./world.ts";
-import { A, B, C, REPO, STANDARD, TRIVIAL, WATCHED, tool, op, T, rows, nextPos, event, deliver, failTwice, callsOf, gate, wholeReport, finish, imp, SMALL, startedTrivial, comment, started } from "./review-helpers.ts";
+import { A, B, C, REPO, STANDARD, TRIVIAL, WATCHED, tool, op, T, rows, nextPos, event, deliver, failTwice, callsOf, gate, finish, imp, SMALL, startedTrivial, comment, started } from "./review-helpers.ts";
 
 // Code review's journeys, part 1 of 3 (one file runs its journeys one at a time, so the parts run side by side). One world for the file, emptied before each journey; journeys use their own PRs and filter what they read.
 const fresh = sharedWorld(bootReviewWorld, resetReviewWorld);
@@ -71,126 +71,6 @@ test("a disposition closes a finding", async () => {
   expect(await tool(h, "code_review_dismiss", { repo: REPO, number: 7, id: "n1", reason: "noise" }, "owner")).toEqual({ ok: { dismissed: "n1" } });
 });
 
-test("a repo audit runs its lenses on request", async () => {
-  h = await fresh({ code_review: WATCHED });
-  const out = (await tool(h, "code_review_audit", { repo: REPO, commit: A, lenses: ["security", "performance"] })) as { ok: { runs: { run: string; target: string }[] } };
-  expect(out.ok.runs.map((r) => r.target)).toEqual(["security", "performance"]);
-  // Asking again queues nothing new, and an audit never gates a PR.
-  await tool(h, "code_review_audit", { repo: REPO, commit: A, lenses: ["security", "performance"] });
-  expect(await rows(h, `select kind, number, mandatory from ${T}.runs`)).toEqual([{ kind: "oneoff", number: 0, mandatory: false }, { kind: "oneoff", number: 0, mandatory: false }]);
-  expect(await tool(h, "code_review_audit", { repo: REPO, commit: "main" })).toMatchObject({ error: expect.stringContaining("40-character") });
-});
-
-test("a repo audit takes the owner's one model and effort for the checks that call one, and an agent can't", async () => {
-  h = await fresh({ code_review: WATCHED });
-  const combo = { model: "openai/gpt-5", effort: "high" };
-  expect(await tool(h, "code_review_audit", { repo: REPO, commit: A, lenses: ["security"], combo })).toMatchObject({ error: expect.stringContaining("owner's to choose") });
-  expect(await tool(h, "code_review_audit", { repo: REPO, commit: A, lenses: ["security"], combo: { model: "openai/gpt-5", effort: "max" } }, "owner")).toMatchObject({ error: expect.stringContaining("efforts are") });
-  await tool(h, "code_review_audit", { repo: REPO, commit: A, lenses: ["security"], combo }, "owner");
-  expect(await rows(h, `select engine, model, effort from ${T}.runs`)).toEqual([{ engine: "codex", model: "openai/gpt-5", effort: "high" }]);
-});
-
-test("a run's detail carries its review, findings with outcomes and the open PR's gate; a repo review's report reads the audit's findings", async () => {
-  h = await fresh({ code_review: WATCHED });
-  const [queued] = (await deliver(h, event("pull_request.opened", A))).filter((e) => "run" in e) as unknown as { run: string }[];
-  const run = queued?.run ?? (await rows(h, `select id from ${T}.runs`))[0]?.id;
-  await finish(h, run, [imp("f1"), { ...imp("f2"), severity: "nit" }]);
-  await tool(h, "code_review_resolve", { repo: REPO, number: 7, id: "f1", word: "disputed", reason: "src/a.ts:3 reads it as a number" });
-  const d = (await tool(h, "code_review_run_detail", { id: run })) as { ok: { run: { id: string; status: string; posted: string }; findings: { id: string; severity: string; outcome: string | null }[]; gate: { verdict: string; head: string; open: unknown[] } | null } };
-  expect(d.ok.run).toMatchObject({ id: run, status: "done", posted: "posted" });
-  expect(d.ok.findings.map((f) => [f.id, f.severity, f.outcome])).toEqual([["f1", "important", "dismissed"], ["f2", "nit", null]]);
-  expect(d.ok.gate).toMatchObject({ head: A, open: [] });
-  expect(await tool(h, "code_review_run_detail", { id: "cr-000000000000" })).toMatchObject({ error: expect.stringContaining("no review") });
-  expect(await tool(h, "code_review_run_detail", { id: "nope" })).toMatchObject({ error: expect.stringContaining("run id") });
-  // A repo review: the report waits for its runs, then says the verdict and each lens's findings.
-  const out = (await tool(h, "code_review_audit", { repo: REPO, commit: C, lenses: ["security", "performance"] })) as { ok: { runs: { run: string; target: string }[] } };
-  expect(await tool(h, "code_review_report", { repo: REPO, commit: C })).toMatchObject({ error: expect.stringContaining("hasn't finished") });
-  const [sec, perf] = out.ok.runs;
-  await h.db.owner.pool.query(`update ${T}.runs set status = 'done' where id = any($1)`, [[sec?.run, perf?.run]]);
-  await h.db.owner.pool.query(`insert into ${T}.run_findings (run, id, severity, path, line, title, why, evidence) values ($1, 's1', 'important', 'src/db.ts', 9, 'sql built from input', 'user text reaches a query', 'select ${"`"}x${"`"}')`, [sec?.run]);
-  const r = (await wholeReport(h, REPO, C)) as { ok: { verdict: string; markdown: string } };
-  expect(r.ok.verdict).toBe("blocked");
-  expect(r.ok.markdown).toContain("### Security");
-  expect(r.ok.markdown).toContain("#### sql built from input");
-  expect(r.ok.markdown).toContain("important · `src/db.ts:9`");
-  expect(r.ok.markdown).toContain("- performance: ran");
-  expect(await tool(h, "code_review_report", { repo: REPO, commit: "d".repeat(40) })).toMatchObject({ error: expect.stringContaining("no repo review") });
-});
-
-test("a repo review's report keeps a failed run's lens and counts a retried target by its newest run; run detail takes a carried-over rerun id", async () => {
-  h = await fresh({ code_review: WATCHED });
-  const out = (await tool(h, "code_review_audit", { repo: REPO, commit: C, lenses: ["security"] })) as { ok: { runs: { run: string }[] } };
-  const first = out.ok.runs[0]?.run;
-  const sql = (q: string, p: unknown[]) => h?.db.owner.pool.query(q, p);
-  // The run withheld an important finding: it failed, and its reason replaced `why`, but the audit's target stays.
-  await sql(`update ${T}.runs set status = 'failed', why = 'the review withheld 1 important finding' where id = $1`, [first]);
-  await sql(`insert into ${T}.run_findings (run, id, severity, path, line, title) values ($1, 's1', 'important', 'src/db.ts', 9, 'sql built from input')`, [first]);
-  const report = async () => (await tool(h as ReviewWorld, "code_review_report", { repo: REPO, commit: C })) as { ok: { verdict: string; markdown: string } };
-  expect((await report()).ok.verdict).toBe("blocked");
-  // The audit asked again for the same target: the older failed attempt no longer counts, and its findings leave the report.
-  await sql(`insert into ${T}.runs (id, repo, number, head, moment, kind, engine, model, effort, mandatory, status, why, audit, created_at) values ('cr-aaaaaaaaaaaaaaaa', $1, 0, $2, 'open', 'oneoff', 'codex', 'm', 'medium', false, 'done', 'audit:security', 'security', now() + interval '1 minute')`, [REPO, C]);
-  const clean = await report();
-  expect(clean.ok.verdict).toBe("clean");
-  expect(clean.ok.markdown).not.toContain("sql built from input");
-  // A rerun id the carried-over engine made ends in -again. (A settled one: a queued run of a PR with no row would be started.)
-  await sql(`insert into ${T}.runs (id, repo, number, head, moment, kind, engine, model, effort, mandatory, status) values ('cr-bbbbbbbbbbbbbbbb-again', $1, 7, $2, 'open', 'auto', 'codex', 'm', 'medium', true, 'skipped')`, [REPO, A]);
-  expect(await tool(h, "code_review_run_detail", { id: "cr-bbbbbbbbbbbbbbbb-again" })).toMatchObject({ ok: { run: { id: "cr-bbbbbbbbbbbbbbbb-again", status: "skipped" }, findings: [] } });
-});
-
-test("a run stores its review whole: run detail returns it, and the report reads its cost, coverage, merged findings and fix briefs", async () => {
-  h = await fresh({ code_review: WATCHED });
-  const [queued] = (await deliver(h, event("pull_request.opened", A))).filter((e) => "run" in e) as unknown as { run: string }[];
-  const run = queued?.run ?? (await rows(h, `select id from ${T}.runs`))[0]?.id;
-  await finishCheck(h, run, { findings: [imp("f1")], coverage: { reviewed: ["src/a.ts"], excluded: ["bun.lock (lockfile)"], incomplete: null }, cost_usd: 0.42, withheld: { important: 0, nit: 0, pre_existing: 0 }, stale_guidance: [] });
-  await postOutcome(h, run);
-  // The default reply carries a summary (cost, coverage gaps, withheld), the findings and the gate; the stored review itself reads a page at a time.
-  const d = (await tool(h, "code_review_run_detail", { id: run })) as { ok: { run: { review?: unknown }; review: { cost_usd: number; coverage: { incomplete: string | null; excluded: string[] }; stored_chars: number }; findings: unknown[] } };
-  expect(d.ok.review).toMatchObject({ cost_usd: 0.42, coverage: { incomplete: null, excluded: ["bun.lock (lockfile)"] } });
-  expect(d.ok.run.review).toBeUndefined();
-  expect(d.ok.findings).toHaveLength(1);
-  const paged = (await tool(h, "code_review_run_detail", { id: run, review_from: 0 })) as { ok: { review: { text: string; total: number; next_from: number | null } } };
-  expect(JSON.parse(paged.ok.review.text)).toMatchObject({ cost_usd: 0.42, coverage: { reviewed: ["src/a.ts"] } });
-  expect(paged.ok.review.next_from).toBeNull();
-  // A repo review: two targets report one finding (overlapping lines, one title) with a fix brief, one run covered part, costs add up.
-  const out = (await tool(h, "code_review_audit", { repo: REPO, commit: C, lenses: ["security", "correctness"] })) as { ok: { runs: { run: string }[] } };
-  const [a, b] = out.ok.runs.map((r) => r.run);
-  const f = (option: string, line: number, end: number) => ({ id: `${option}1`, severity: "important", path: "src/db.ts", line, end_line: end, title: "sql built from input", why: "user text reaches a query", evidence: "q(x)", fix_brief: option === "correctness" ? "bind the value" : "", option, lens: "security" });
-  const review = (findings: unknown[], cost: number, incomplete: string | null) => JSON.stringify({ findings, cost_usd: cost, coverage: { reviewed: [], excluded: [], incomplete }, withheld: { important: 0, nit: 0, pre_existing: 0 } });
-  await h.db.owner.pool.query(`update ${T}.runs set status = 'done', review = $2 where id = $1`, [a, review([f("security", 9, 12)], 0.25, null)]);
-  await h.db.owner.pool.query(`update ${T}.runs set status = 'done', review = $2 where id = $1`, [b, review([f("correctness", 11, 14)], 0.5, "half the files were unreadable")]);
-  const r = (await wholeReport(h, REPO, C)) as { ok: { verdict: string; markdown: string } };
-  expect(r.ok.verdict).toBe("blocked");
-  // The two findings are one entry, found by both options, lines 9-14, with the fix brief and a fix prompt line.
-  expect(r.ok.markdown.match(/#### sql built from input/g)).toHaveLength(1);
-  expect(r.ok.markdown).toContain("`src/db.ts:9-14` · found by security, correctness");
-  expect(r.ok.markdown).toContain("Fix: bind the value");
-  expect(r.ok.markdown).toContain("- correctness: partial: half the files were unreadable");
-  expect(r.ok.markdown).toContain("- Total: $0.75");
-  expect(r.ok.markdown).toContain("## Fix prompt");
-  expect(r.ok.markdown).toContain("- src/db.ts:9: sql built from input. bind the value");
-  // A run with no stored review (recorded before it was kept) has an unknown cost, never a free one.
-  await h.db.owner.pool.query(`update ${T}.runs set review = null where id = $1`, [a]);
-  const old = (await wholeReport(h, REPO, C)) as { ok: { markdown: string } };
-  expect(old.ok.markdown).toContain("- security: unknown");
-  expect(old.ok.markdown).toContain("- Total of the known costs: $0.50");
-});
-
-test("a long repo report comes in pages that read back whole, and the first page says how many characters there are", async () => {
-  h = await fresh({ code_review: WATCHED });
-  const out = (await tool(h, "code_review_audit", { repo: REPO, commit: C, lenses: ["correctness"] })) as { ok: { runs: { run: string }[] } };
-  const run = out.ok.runs[0]?.run;
-  const findings = Array.from({ length: 14 }, (_, i) => ({ id: `c${i}`, severity: "important", path: `src/m${i}.ts`, line: i + 1, end_line: i + 1, title: `bug number ${i}`, why: "w".repeat(900), evidence: "", fix_brief: `fix ${i}`, option: "correctness", lens: "correctness" }));
-  await h.db.owner.pool.query(`update ${T}.runs set status = 'done', review = $2 where id = $1`, [run, JSON.stringify({ findings, cost_usd: 1, coverage: { reviewed: [], excluded: [], incomplete: null }, withheld: { important: 0, nit: 0, pre_existing: 0 } })]);
-  const first = (await tool(h, "code_review_report", { repo: REPO, commit: C })) as { ok: { markdown: string; total_chars: number; next_from: number | null } };
-  expect(first.ok.markdown.length).toBeLessThanOrEqual(6000);
-  expect(first.ok.total_chars).toBeGreaterThan(12_000);
-  expect(first.ok.next_from).toBe(6000);
-  const whole = (await wholeReport(h, REPO, C)) as { ok: { markdown: string } };
-  expect(whole.ok.markdown.length).toBe(first.ok.total_chars);
-  expect(whole.ok.markdown).toContain("#### bug number 13");
-  expect(whole.ok.markdown).toContain("## Fix prompt");
-});
-
 test("bulk off, review still fed", async () => {
   // Code review reads PRs live (the event and the GitHub module's reader), so it needs no bulk-ingested table: it declares no
   // source, and a review is queued with nothing but the delivered event.
@@ -214,7 +94,7 @@ test("the head's tier comes from the PR's changed files, and a refused read fail
   await deliver(h, event("pull_request.opened", A));
   // The default rules make a change to .github/ sensitive: the sensitive tier's opening combo (Codex review, Terra) is queued.
   expect(await rows(h, `select tier from ${T}.prs`)).toEqual([{ tier: "sensitive" }]);
-  expect(await rows(h, `select engine from ${T}.runs`)).toEqual([{ engine: "codex-native" }]);
+  expect(await rows(h, `select engine from ${T}.runs`)).toEqual([{ engine: "codex" }]);
 });
 
 test("a same-head author-kind change re-reads the tier and retires the old tier's review", async () => {
@@ -230,7 +110,7 @@ test("a same-head author-kind change re-reads the tier and retires the old tier'
   expect(edited).toHaveLength(1);
   expect(await rows(h, `select tier, tier_head, tier_config from ${T}.prs`)).toEqual([{ tier: "trivial", tier_head: A, tier_config: `${entry.hash}:member` }]);
   expect(await rows(h, `select head, engine, status, why from ${T}.runs order by created_at`)).toEqual([
-    { head: A, engine: "codex-native", status: "skipped", why: "superseded: the tier changed" },
+    { head: A, engine: "codex", status: "skipped", why: "superseded: the tier changed" },
     { head: A, engine: "codex", status: "running", why: null },
   ]);
   // The gate waits on the trivial opening review, never on the retired sensitive one.
@@ -257,9 +137,9 @@ test("a failed run of a tier the head no longer has does not hold the gate", asy
   await deliver(h, event("pull_request.edited", A, { author_kind: "agent" }));
   expect((await gate(h, A)).ok).toMatchObject({ verdict: "wait", reasons: [{ code: "running" }] });
   // The record of the failed runs stays, and the pass started the trivial opening review; once it posts clean the head passes.
-  expect(await rows(h, `select id, engine, status, why from ${T}.runs where engine = 'codex-native' order by created_at`)).toEqual([
-    { id: sensitive, engine: "codex-native", status: "failed", why: "the review check failed: the vendor refused the write: 404" },
-    { id: retry, engine: "codex-native", status: "failed", why: "the review check failed: the vendor refused the write: 404" },
+  expect(await rows(h, `select id, engine, status, why from ${T}.runs where id in ('${sensitive}', '${retry}') order by created_at`)).toEqual([
+    { id: sensitive, engine: "codex", status: "failed", why: "the review check failed: the vendor refused the write: 404" },
+    { id: retry, engine: "codex", status: "failed", why: "the review check failed: the vendor refused the write: 404" },
   ]);
   const trivial = await startedTrivial(h);
   await finish(h, trivial, []);
@@ -344,22 +224,6 @@ test("a closed finding stays closed when a later review names it again; the owne
   expect(await rows(h, `select args->>'state' as state, state as sent from core.writes where tool = 'github_commit_status' and args->>'sha' = '${B}' and args->>'context' = 'aidenhq/review' order by created_at desc limit 1`)).toEqual([{ state: "success", sent: "delivered" }]);
 });
 
-test("an advisory review's fixed list never closes a blocker; the mandatory recheck does", async () => {
-  const both = { repos: [{ repo: REPO, rules: [{ tier: "standard" }], by_tier: { standard: { push_rounds: 1, on_open: [{ engine: "codex", model: "m/gate", effort: "low", mandatory: true }, { engine: "codex", model: "m/advice", effort: "low" }], on_push: [{ engine: "codex", model: "m/gate", effort: "low", mandatory: true }] } } }] };
-  h = await fresh({ code_review: both }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
-  expect(await deliver(h, event("pull_request.opened", A))).toHaveLength(2);
-  const runs = await rows(h, `select id, mandatory from ${T}.runs`);
-  const gating = String(runs.find((r) => r.mandatory)?.id), advice = String(runs.find((r) => !r.mandatory)?.id);
-  await finish(h, gating, [imp("f1")]);
-  await finishCheck(h, advice, { findings: [], fixed: ["f1"] });
-  await postOutcome(h, advice);
-  expect((await gate(h, A)).ok).toMatchObject({ verdict: "wait", reasons: [{ code: "findings" }] });
-  const [push] = await deliver(h, event("pull_request.synchronize", B));
-  await finishCheck(h, push!.markers[0]!.replace("review:", ""), { findings: [], fixed: ["f1"] });
-  await postOutcome(h, push!.markers[0]!.replace("review:", ""));
-  expect((await gate(h, B)).ok.verdict).toBe("pass");
-});
-
 test("a fork PR carrying the AidenHQ footer is still an outsider's, and a refused post the kernel logs fails the head's status", async () => {
   h = await fresh({ code_review: { repos: [{ repo: REPO, forks: "auto" }] } }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
   // Own means the instance's own login; the footer is text anyone can paste.
@@ -433,3 +297,45 @@ test("a line comment GitHub can't place falls into a follow-up comment; the revi
   expect(await outcome(`${run}:late:f1`, "github_issue_comment", "failed", "403")).toEqual([]);
 });
 
+test("a run's detail carries its review, findings with outcomes and the open PR's gate", async () => {
+  h = await fresh({ code_review: WATCHED });
+  const [queued] = (await deliver(h, event("pull_request.opened", A))).filter((e) => "run" in e) as unknown as { run: string }[];
+  const run = queued?.run ?? (await rows(h, `select id from ${T}.runs`))[0]?.id;
+  await finish(h, run, [imp("f1"), { ...imp("f2"), severity: "nit" }]);
+  await tool(h, "code_review_resolve", { repo: REPO, number: 7, id: "f1", word: "disputed", reason: "src/a.ts:3 reads it as a number" });
+  const d = (await tool(h, "code_review_run_detail", { id: run })) as { ok: { run: { id: string; status: string; posted: string }; findings: { id: string; severity: string; outcome: string | null }[]; gate: { verdict: string; head: string; open: unknown[] } | null } };
+  expect(d.ok.run).toMatchObject({ id: run, status: "done", posted: "posted" });
+  expect(d.ok.findings.map((f) => [f.id, f.severity, f.outcome])).toEqual([["f1", "important", "dismissed"], ["f2", "nit", null]]);
+  expect(d.ok.gate).toMatchObject({ head: A, open: [] });
+  expect(await tool(h, "code_review_run_detail", { id: "cr-000000000000" })).toMatchObject({ error: expect.stringContaining("no review") });
+  expect(await tool(h, "code_review_run_detail", { id: "nope" })).toMatchObject({ error: expect.stringContaining("run id") });
+});
+
+test("a run stores its review whole: run detail returns it with its cost and coverage", async () => {
+  h = await fresh({ code_review: WATCHED });
+  const [queued] = (await deliver(h, event("pull_request.opened", A))).filter((e) => "run" in e) as unknown as { run: string }[];
+  const run = queued?.run ?? (await rows(h, `select id from ${T}.runs`))[0]?.id;
+  await finishCheck(h, run, { findings: [imp("f1")], coverage: { reviewed: ["src/a.ts"], excluded: ["bun.lock (lockfile)"], incomplete: null }, cost_usd: 0.42, withheld: { important: 0, nit: 0, pre_existing: 0 }, stale_guidance: [] });
+  await postOutcome(h, run);
+  // The default reply carries a summary (cost, coverage gaps, withheld), the findings and the gate; the stored review itself reads a page at a time.
+  const d = (await tool(h, "code_review_run_detail", { id: run })) as { ok: { run: { review?: unknown }; review: { cost_usd: number; coverage: { incomplete: string | null; excluded: string[] }; stored_chars: number }; findings: unknown[] } };
+  // Its cost is the kernel ledger's (none here), never the figure the box wrote.
+  expect(d.ok.review).toMatchObject({ cost_usd: 0, coverage: { incomplete: null, excluded: ["bun.lock (lockfile)"] } });
+  expect(d.ok.run.review).toBeUndefined();
+  expect(d.ok.findings).toHaveLength(1);
+  const paged = (await tool(h, "code_review_run_detail", { id: run, review_from: 0 })) as { ok: { review: { text: string; total: number; next_from: number | null } } };
+  expect(JSON.parse(paged.ok.review.text)).toMatchObject({ cost_usd: 0, coverage: { reviewed: ["src/a.ts"] } });
+  expect(paged.ok.review.next_from).toBeNull();
+});
+
+test("a review's cost is what its check's model calls cost in the kernel's ledger", async () => {
+  h = await fresh({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
+  const [first] = await deliver(h, event("pull_request.opened", A));
+  const run = first!.markers[0]!.replace("review:", "");
+  const check = (await rows(h, `select check_id from ${T}.runs where id = '${run}'`))[0]?.check_id;
+  const box = (await h.core.store.pool.query("select workspace_id, envelope from core.sandboxes where id = $1", [check])).rows[0];
+  await h.core.store.pool.query("insert into core.spend (workspace_id, effect_key, step, status, cost_usd, parent_id) values ($1, 'call-1', 'model', 'settled', 0.42, $2)", [box.workspace_id, box.envelope]);
+  await finish(h, run, []);
+  const d = (await tool(h, "code_review_run_detail", { id: run })) as { ok: { run: { cost_usd?: number } } };
+  expect(d.ok.run.cost_usd).toBe(0.42);
+});

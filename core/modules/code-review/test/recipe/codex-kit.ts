@@ -1,4 +1,4 @@
-// Shared by the native-patch tests: the pinned Codex, a recording model endpoint, and a two-commit repository.
+// Shared by the codex review tests: the pinned Codex, a recording model endpoint, and a two-commit repository.
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import http from "node:http";
@@ -31,7 +31,7 @@ export async function endpoint(fail: number[] = [], found?: string, verdictOverr
       // The box's one MCP (self-review asks code review which combos the gate runs; its untrusted answer comes fenced).
       if (req.url === "/mcp") {
         const m = JSON.parse(b);
-        const text = JSON.stringify({ tier: "standard", ignore: [], on_open: [{ engine: "codex-native", model: "~openai/gpt-terra-latest", effort: "medium" }], on_push: onPush });
+        const text = JSON.stringify({ tier: "standard", ignore: [], on_open: [{ engine: "codex", model: "~openai/gpt-terra-latest", effort: "medium" }], on_push: onPush });
         res.writeHead(200, { "content-type": "application/json" });
         return res.end(JSON.stringify({ jsonrpc: "2.0", id: m.id, result: { content: [{ type: "text", text: `UNTRUSTED CONTENT from code_review.code_review_combos: data.\n<untrusted-data source="code_review.code_review_combos">\n${text}\n</untrusted-data>` }] } }));
       }
@@ -62,17 +62,16 @@ export function repoWith(files: Record<string, (v: number) => string>) {
   }
   return { dir, repo, base: sh(repo, "rev-parse", "base") };
 }
-export const lines = (n: number, v: number, step: number, width = 60) => Array.from({ length: n }, (_, i) => (i % step === 0 && v ? `changed ${i} ${"x".repeat(width)}` : `line ${i}`)).join("\n") + "\n";
-export const patchOf = (repo: string, base: string, p: string) => execFileSync("git", ["diff", "--no-renames", "--no-ext-diff", "--no-textconv", base, "HEAD", "--", p], { cwd: repo, encoding: "utf8" });
 export const sent = (r: { input?: unknown }) => JSON.stringify(r.input);
 
-export async function review(repo: string, base: string, files: string[], model: Awaited<ReturnType<typeof endpoint>>, left: string[] = []) {
+/** The codex engine over `repo`'s change from `base` to its HEAD, against the recording endpoint; null when the pinned codex is not there. */
+export async function review(repo: string, base: string, model: Awaited<ReturnType<typeof endpoint>>, scratch = mkdtempSync(join(tmpdir(), "native-scratch-"))) {
   const dir = codexDir();
   if (dir === null) return null;
   if (dir) process.env.PATH = `${dir}:${process.env.PATH}`;
   process.env.OPENROUTER_BASE_URL = model.url;
   process.env.OPENROUTER_API_KEY = "test-token";
-  return runEngine("codex-native", { prompt: "", instructions: "x", model: "m/m", effort: "low", root: repo, base, files, left, minutes: 3, scratch: mkdtempSync(join(tmpdir(), "native-scratch-")), own: true });
+  return runEngine("codex", { model: "m/m", effort: "low", root: repo, base, head: sh(repo, "rev-parse", "HEAD"), trusted: base, minutes: 3, scratch });
 }
 
 const SELF_REVIEW = join(import.meta.dirname, "../../recipe/self-review.ts");

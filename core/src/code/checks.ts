@@ -175,7 +175,9 @@ export function bindCheckFns(host: ModuleHost, d: { store: Store; ws: WorkspaceI
         if (rows[0]?.module !== call.module.name) throw new HostRefused(`no check ${id} of module ${call.module.name}`);
         const v = await d.checks.result(tx, d.ws, id);
         if (!v) throw new HostRefused(`no check ${id}`);
-        return v;
+        // What the check's model calls cost: its own envelope's spend (a call still unsettled counts at its reservation).
+        const spent = await tx.query("select coalesce(sum(coalesce(c.cost_usd, c.reserved_usd)), 0)::float8 as usd from core.sandboxes s join core.spend c on c.workspace_id = s.workspace_id and c.parent_id = s.envelope where s.workspace_id = $1 and s.id = $2", [d.ws, id]);
+        return { ...v, spent_usd: Number(spent.rows[0]?.usd ?? 0) };
       });
     },
     declaresChecks,

@@ -8,7 +8,6 @@ import { liveFacts } from "./classify.ts";
 import { fence, plain } from "./comment-text.ts";
 import { backoffSecs, POST_CONFIRM, POST_CONFIRM_MS } from "./coverage.ts";
 import { storeTail } from "./delivery.ts";
-import { setupCall } from "./setup.ts";
 import { cover, markDue, type Tx } from "./state.ts";
 import type { CallEffect } from "./status.ts";
 
@@ -176,24 +175,6 @@ export async function postOwed(ctx: HostApi, position: string, room: () => boole
       await tx.query("update runs set status = 'skipped', posted = null, why = 'the PR was closed before the review was posted', post_position = null, post_claimed_at = null where id = $1 and status = 'done' and posted = 'pending' and exists (select 1 from prs p where p.repo = runs.repo and p.number = runs.number and not p.open and not p.merged)", [run.id]);
       await markDue(tx, run);
     };
-    // deepsec's setup PR is an audit's only post.
-    if (run.number === 0) {
-      if (!passRoom(ctx)) break;
-      try {
-        const calls = await ctx.db.tx(async (tx) => {
-          const claim = (await tx.query("update runs set posted = 'posted', post_position = $2 where id = $1 and posted = 'pending' returning review->'setup' as setup", [run.id, position])).rows[0];
-          const calls = r.engine === "deepsec" && claim ? await setupCall(ctx, run.repo, claim.setup, position) : [];
-          await storeTail(tx, position, calls);
-          return calls;
-        });
-        out.push(...calls);
-      } catch (e) {
-        // The setup PR's read ran out of room: the claim rolled back, so the continuation asks again.
-        if (isPassCut(e)) break;
-        throw e;
-      }
-      continue;
-    }
     const moved = r.kind !== "oneoff" && text(r.current) !== run.head;
     let have: { reviews: Set<string>; comments: Set<string> } | undefined;
     // A post sent before (its outcome lost, or refused while some of its line comments landed) is checked on the PR first.

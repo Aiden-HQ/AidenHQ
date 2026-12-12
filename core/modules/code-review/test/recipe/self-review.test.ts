@@ -1,17 +1,12 @@
-// codex-native sends the patch itself (patchGroups), one request for an ordinary change; the review is clean only when every group
-// came back. Run against the pinned Codex (0.174.0, the computer image's) and a recording model endpoint: the outbound request holds the
-// exact patch, its last hunk included, and a failed group blocks clean. Codex is the PATH's when it is that version, else installed once.
+// An Engineer's self-review (recipe/self-review.ts) runs the gate's combos on their own engines, here Codex's reviewer: the pinned Codex
+// (0.174.0, the computer image's) against a recording model endpoint. Codex is the PATH's when it is that version, else installed once.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import http from "node:http";
 import { createHash } from "node:crypto";
-import { execFileSync } from "node:child_process";
-import { readdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import { runEngine } from "../../recipe/engines.ts";
+import { readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { place } from "../../recipe/scope.ts";
-import { PIN, codexDir, endpoint, repoWith, review, selfReview, sent, sh } from "./native-patch-kit.ts";
+import { PIN, endpoint, repoWith, selfReview, sh } from "./codex-kit.ts";
 
 test("self-review counts what the PR check would: an important finding in a file its scope leaves out is not one", { timeout: 240_000 }, async (t) => {
   const { repo, base } = repoWith({ "a.txt": (v) => `a${v}\n`, "package-lock.json": (v) => `{"v":${v}}\n` });
@@ -32,7 +27,7 @@ test("a ship fix round reviews the push (on_push) over the commits on top of the
   const prHead = sh(repo, "rev-parse", "HEAD");
   sh(repo, "checkout", "-qb", "ship-pr-7"); sh(repo, "update-ref", "refs/ship/base/pr-7", prHead);
   writeFileSync(join(repo, "a.txt"), "fixed\n"); sh(repo, "commit", "-qam", "fix");
-  const model = await endpoint([], undefined, undefined, undefined, [{ engine: "codex-native", model: "~openai/gpt-terra-latest", effort: "low" }]);
+  const model = await endpoint([], undefined, undefined, undefined, [{ engine: "codex", model: "~openai/gpt-terra-latest", effort: "low" }]);
   try {
     const out = await selfReview(repo, ["main", "ship-pr-7"], model);
     if (!out) return t.skip(`codex ${PIN} is not installed and could not be fetched`);
@@ -50,7 +45,7 @@ test("a ship fix round published from the PR's head branch is still reviewed ove
   // The ship skill: the fix goes on the PR's own head branch, the one `aidenhq publish` pushes.
   sh(repo, "checkout", "-qB", "agent/1/fix", "ship-pr-8"); sh(repo, "config", "ship.pr-8.branch", "agent/1/fix");
   writeFileSync(join(repo, "a.txt"), "fixed\n"); sh(repo, "commit", "-qam", "fix");
-  const model = await endpoint([], undefined, undefined, undefined, [{ engine: "codex-native", model: "~openai/gpt-sol-latest", effort: "low" }]);
+  const model = await endpoint([], undefined, undefined, undefined, [{ engine: "codex", model: "~openai/gpt-sol-latest", effort: "low" }]);
   try {
     const out = await selfReview(repo, ["main", "agent/1/fix"], model);
     if (!out) return t.skip(`codex ${PIN} is not installed and could not be fetched`);
@@ -79,29 +74,9 @@ test("findings are validated against the reviewed commit's tree, not the work tr
   const { repo, base } = repoWith({ "a.txt": (v) => (v ? "1\n2\n3\n" : "x\n") });
   const head = sh(repo, "rev-parse", "HEAD");
   writeFileSync(join(repo, "a.txt"), "1\n"); // the work tree moved on: one line
-  const f = { severity: "nit" as const, path: "a.txt", line: 3, title: "t", why: "w", evidence: "", fix_brief: "" };
-  assert.equal(place([f], repo, new Set(["a.txt"])).length, 0, "against the work tree line 3 is gone");
-  assert.equal(place([f], repo, new Set(["a.txt"]), undefined, undefined, head).length, 1, "against the commit it is there");
-});
-
-test("with a commit to review at, codex works in a copy of its files, not the live checkout", { timeout: 240_000 }, async (t) => {
-  const { repo, base } = repoWith({ "a.txt": (v) => `a${v}\n` });
-  const head = sh(repo, "rev-parse", "HEAD");
-  writeFileSync(join(repo, "a.txt"), "edited later\n"); // the Engineer keeps editing
-  const model = await endpoint();
-  try {
-    const dir = codexDir();
-    if (dir === null) return t.skip(`codex ${PIN} is not installed and could not be fetched`);
-    if (dir) process.env.PATH = `${dir}:${process.env.PATH}`;
-    process.env.OPENROUTER_BASE_URL = model.url; process.env.OPENROUTER_API_KEY = "test-token";
-    const scratch = mkdtempSync(join(tmpdir(), "native-scratch-"));
-    const r = await runEngine("codex-native", { prompt: "", instructions: "x", model: "m/m", effort: "low", root: repo, base, files: ["a.txt"], head, minutes: 3, scratch, own: true });
-    assert.equal(r.incomplete, undefined);
-    const text = JSON.stringify(model.requests[0]);
-    assert.ok(text.includes(join(realpathSync(scratch), "tree")) || text.includes(join(scratch, "tree")), "codex's cwd is the copy");
-    assert.ok(!text.includes(`<cwd>${repo}`), "not the live checkout");
-    assert.equal(execFileSync("cat", [join(scratch, "tree", "a.txt")], { encoding: "utf8" }), "a1\n", "the copy holds the reviewed commit's file");
-  } finally { model.close(); }
+  const f = { severity: "nit" as const, path: "a.txt", line: 3, title: "t", why: "w" };
+  assert.equal(place([f], repo, new Set(["a.txt"])).placed.length, 0, "against the work tree line 3 is gone");
+  assert.equal(place([f], repo, new Set(["a.txt"]), undefined, undefined, head).placed.length, 1, "against the commit it is there");
 });
 
 const lineZero = (path: string, body: string) => ({ findings: [{ title: "[P1] at line zero", body, confidence_score: 0.9, priority: 1, code_location: { absolute_file_path: path, line_range: { start: 0, end: 0 } } }], overall_correctness: "patch is incorrect", overall_explanation: "x", overall_confidence_score: 0.9 });
@@ -129,8 +104,7 @@ test("self-review reviews the eligible files even when a generated file leaves a
     const out = await selfReview(repo, ["main", branch], model);
     if (!out) return t.skip(`codex ${PIN} is not installed and could not be fetched`);
     assert.equal(out.status, 2, out.stdout);
-    assert.equal(model.requests.length, 1, "the eligible file was sent");
-    assert.match(JSON.stringify(model.requests[0]), /a\.txt/);
+    assert.equal(model.requests.length, 1, "the eligible file was reviewed");
     assert.match(out.stdout, /generated files this change adds are not reviewed: dist\/out\.js/);
   } finally { model.close(); }
 });
@@ -195,31 +169,20 @@ test("what the caller typed never reaches an evidence line: a newline and a fake
   }
 });
 
-test("codex exiting 0 without a verdict keeps the engine's own error in the cause", { timeout: 240_000 }, async (t) => {
-  const { repo, base } = repoWith({ "a.txt": (v) => `a${v}\n` });
-  // The first request is refused (codex retries it), the second answers without a review verdict: codex exits 0 with its error event and no verdict.
-  const model = await endpoint([1], undefined, undefined, undefined, [], () => false, { failStatus: 403, answer: "I cannot review this." });
-  try {
-    const r = await review(repo, base, ["a.txt"], model);
-    if (!r) return t.skip(`codex ${PIN} is not installed and could not be fetched`);
-    assert.match(String(r.cause ?? r.incomplete), /codex review gave no review: .*unexpected status 403 Forbidden: rejected/);
-  } finally { model.close(); }
-});
-
 test("a finding on a file the change deletes, or makes a link, is kept file-level; a path outside the change is dropped", () => {
   const { repo, base } = repoWith({ "gone.txt": (v) => (v ? "x\n" : "one\ntwo\nthree\n"), "l": (v) => (v ? "y\n" : "target\n") });
   sh(repo, "rm", "-q", "gone.txt"); rmSync(join(repo, "l")); symlinkSync("gone.txt", join(repo, "l")); sh(repo, "add", "."); sh(repo, "commit", "-qm", "delete and link");
   const head = sh(repo, "rev-parse", "HEAD");
-  const f = { severity: "important" as const, path: "gone.txt", line: 7, title: "t", why: "Failure scenario: x", evidence: "", fix_brief: "", end_line: 9 };
+  const f = { severity: "important" as const, path: "gone.txt", line: 7, title: "t", why: "Failure scenario: x", end_line: 9 };
   const reviewed = new Set(["gone.txt", "l"]);
   for (const [p, head_] of [["gone.txt", head], ["l", head], ["gone.txt", undefined]] as const) {
-    const kept = place([{ ...f, path: p }], repo, reviewed, undefined, undefined, head_);
+    const kept = place([{ ...f, path: p }], repo, reviewed, undefined, undefined, head_).placed;
     assert.equal(kept.length, 1, `${p} at ${head_ ? "the commit" : "the work tree"}`);
     assert.equal(kept[0]!.line, 1);
     assert.equal(kept[0]!.end_line, undefined);
     assert.match(kept[0]!.why, /^\[on a file this change deletes or makes a link\] /);
     assert.equal(kept[0]!.severity, "important");
   }
-  assert.equal(place([{ ...f, path: "other.txt" }], repo, reviewed, undefined, undefined, head).length, 0, "a path outside the change is dropped");
-  assert.equal(place([{ ...f, path: "other.txt" }], repo, new Set(["gone.txt"]), undefined, undefined, undefined).length, 0, "also at the work tree");
+  assert.equal(place([{ ...f, path: "other.txt" }], repo, reviewed, undefined, undefined, head).placed.length, 0, "a path outside the change is dropped");
+  assert.equal(place([{ ...f, path: "other.txt" }], repo, new Set(["gone.txt"]), undefined, undefined, undefined).placed.length, 0, "also at the work tree");
 });

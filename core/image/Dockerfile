@@ -90,26 +90,6 @@ RUN cd /opt/gitleaks \
  && gitleaks version | grep -qx 8.30.1 \
  && mkdir -p /tmp/gl/leak /tmp/gl/clean && printf 'aws_access_key_id = AKIA3%s\n' EXAMPLE7K2Q4WNZ > /tmp/gl/leak/credentials && printf 'a note, no secrets\n' > /tmp/gl/clean/notes.txt \
  && ! gitleaks dir /tmp/gl/leak --no-banner --redact --exit-code 1 >/dev/null 2>&1 && gitleaks dir /tmp/gl/clean --no-banner --redact --exit-code 1 && rm -rf /tmp/gl
-# Review skills and Claude Code plugins at pinned commits (published on or before 2026-11-14). Nothing loads by default: a review
-# run links only what it selects into its own throwaway home.
-RUN set -eu; mkdir -p /opt/review/skills /opt/review/plugins; \
-    pin() { d=$1; repo=$2; sha=$3; git init -q "$d" && git -C "$d" fetch -q --depth 1 "https://github.com/$repo" "$sha" && git -C "$d" checkout -q FETCH_HEAD && rm -rf "$d/.git"; }; \
-    skills() { pin "/opt/review/skills/$(echo "$1" | sed 's#/#__#')" "$1" "$2"; }; \
-    skills cloudflare/security-audit-skill c1c8a8c1471069fb0e188eeaff69b8e8db6564a8; \
-    skills trailofbits/skills 149d7b21f4067765b82e67029730b42d228ef4b4; \
-    skills mattpocock/skills 5863806dd4e15c63174bee4e7515a4256792ecfa; \
-    skills supabase/agent-skills c9be0e931b7930f7d02126d04774d904c381e7d7; \
-    skills vercel-labs/agent-skills 53b6e3ddf96b3fa83af97b1783ed805b582ad3a7; \
-    skills getsentry/skills a582c51ee29d0f35e6ac321340796f77d43da733; \
-    skills callstackincubator/agent-skills 59e9d17446a248b21d86f078fcd0bd2d36db1ca4; \
-    skills dotnet/skills 2877c712edc20643b72f64e2983b168e6661d607; \
-    skills pashov/skills eacfc09b365d2697b83355909d0300607e596ffc; \
-    pin /tmp/cpo anthropics/claude-plugins-official b5b01ac4f889fec0c4c6bb89f27ca7c8574473f6; \
-    for p in pr-review-toolkit code-modernization security-guidance; do cp -r "/tmp/cpo/plugins/$p" "/opt/review/plugins/$p"; done; rm -rf /tmp/cpo; \
-    for p in audit-context-building insecure-defaults sharp-edges fp-check differential-review variant-analysis; do cp -r "/opt/review/skills/trailofbits__skills/plugins/$p" "/opt/review/plugins/$p"; done; \
-    pin /opt/review/plugins/compound-engineering EveryInc/compound-engineering-plugin ee46dde75a40e297bd8eac4055a410a771d3ac1d; \
-    chmod -R a+rX /opt/review; \
-    test -f /opt/review/plugins/pr-review-toolkit/.claude-plugin/plugin.json && test -f /opt/review/plugins/compound-engineering/.claude-plugin/plugin.json
 # ---- Global npm installs (in /usr/local, readable by all) ----
 RUN npm i -g --allow-scripts=agent-browser agent-browser@0.45.0 && npm cache clean --force
 # pnpm 12.27.0 (its vendored tar is 8.1.0) and typescript 7.1.0-beta (its tsc embeds go1.27.2): the assertions fail the build on anything else.
@@ -131,6 +111,8 @@ RUN codex debug models -c 'model_catalog_json="/opt/aidenhq/codex-model-catalog.
 ENV DISABLE_AUTOUPDATER=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
 RUN npm i -g --before=2026-12-05 @anthropic-ai/claude-code@2.1.337 && npm cache clean --force \
  && (cd "$(npm root -g)/@anthropic-ai/claude-code" && node install.cjs) && claude --version | grep -q '^2\.1\.337 '
+# Codegenie 0.10.0 (published 2026-11-30, dependencies as of 2026-12-05): code review's codegenie engine, its own `codegenie review`.
+RUN npm i -g --before=2026-12-05 @0xsequence/codegenie@0.10.0 && npm cache clean --force && codegenie --version | grep -q '^codegenie v0\.10\.0 '
 # The flags that keep an @path's file out of a model call still work on this version (claude-check.ts).
 COPY core/image/claude-check.ts /tmp/claude-check.ts
 RUN bun /tmp/claude-check.ts && rm /tmp/claude-check.ts
@@ -154,12 +136,6 @@ RUN cd /opt/aidenhq/app-starter && bun install --frozen-lockfile --ignore-script
 # The runner's one dependency, zod: /opt/aidenhq mirrors core/ (image/runner, launcher/protocol.ts), so the runner's imports resolve unchanged.
 COPY core/image/runtime/package.json core/image/runtime/bun.lock core/image/runtime/bunfig.toml /opt/aidenhq/
 RUN cd /opt/aidenhq && bun install --frozen-lockfile --ignore-scripts && bun pm cache rm
-# deepsec (the code review module's deepsec engine, core/modules/code-review/recipe/deepsec.ts), installed from .deepsec's lockfile: its overrides
-# hold the fixed cross-spawn, minimatch, tar and the two nested zod copies, so the installed tree is the one CI scans. The version is
-# .deepsec/package.json's; install scripts stay off.
-COPY .deepsec/package.json .deepsec/bun.lock .deepsec/bunfig.toml /opt/aidenhq/deepsec/
-RUN cd /opt/aidenhq/deepsec && bun install --frozen-lockfile --ignore-scripts --production && bun pm cache rm \
- && ln -s /opt/aidenhq/deepsec/node_modules/.bin/deepsec /usr/local/bin/deepsec && deepsec --version
 # ---- The files that change often ----
 COPY core/image/ui-review /opt/aidenhq/ui-review
 # The design system as the review reference, and the app starter's sources to scaffold apps and mockups from and to serve /catalog.
@@ -171,7 +147,7 @@ COPY --chmod=755 core/image/bin/gh /usr/local/bin/gh
 COPY core/sdk/src/repo-name.ts /opt/aidenhq/repo-name.ts
 # An agent run publishes a branch with it (bin/aidenhq: the bundle to the kernel, then its code.publish).
 COPY --chmod=755 core/image/bin/aidenhq /usr/local/bin/aidenhq
-# An Engineer's review of its own change before it publishes: the code-review check's engine and brief, run as
+# An Engineer's review of its own change before it publishes: the code-review check's engines, run as
 # `node /opt/aidenhq/code-review/self-review.ts <base-branch> <branch>` (skill publish); `aidenhq publish` takes only a head it reviewed.
 COPY core/modules/code-review/recipe /opt/aidenhq/code-review
 # On the image's own PATH: a check's entrypoint resolves there, not through a login shell.
@@ -194,7 +170,7 @@ COPY core/image/home/pnpm-config.yaml /etc/aidenhq/home/.config/pnpm/config.yaml
 COPY core/image/home/pnpm-rc /etc/aidenhq/home/.config/pnpm/rc
 RUN chmod -R a+rX /etc/aidenhq /etc/uv /etc/pip.conf /opt/aidenhq
 # The checks, writing nothing: the tools exist and Chrome launches.
-RUN export PATH="/opt/aidenhq/bin:$PATH" && for c in git jq yq rg fdfind psql sqlite3 curl ffmpeg convert shellcheck xxd node bun pnpm python3 uv go cargo make tmux gitleaks syft grype aidenhq-sbom codex claude deepsec gh agent-browser chromium ui-review initdb aidenhq-session; do \
+RUN export PATH="/opt/aidenhq/bin:$PATH" && for c in git jq yq rg fdfind psql sqlite3 curl ffmpeg convert shellcheck xxd node bun pnpm python3 uv go cargo make tmux gitleaks syft grype aidenhq-sbom codex claude codegenie gh agent-browser chromium ui-review initdb aidenhq-session; do \
       command -v "$c" >/dev/null || { echo "$c isn't installed" >&2; exit 1; }; \
     done \
  && node -e 'require("/opt/aidenhq/ui-review/node_modules/playwright-core").chromium.launch({ executablePath: process.env.AGENT_BROWSER_EXECUTABLE_PATH }).then((b) => b.close())' \

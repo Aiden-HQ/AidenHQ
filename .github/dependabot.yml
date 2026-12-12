@@ -7,7 +7,6 @@ updates:
   - package-ecosystem: bun
     directories:
       - /
-      - /.deepsec
       - /core
       - /core/web
       - /core/image/runtime

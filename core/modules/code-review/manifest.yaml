@@ -2,14 +2,13 @@
 # watched PR's row, risk tier and queued runs in mod_code_review, a review is the `code-review` check (recipe/, copied as it
 # was) the module starts itself through the kernel's `checks.run` and records from the check's verified receipt (src/checks.ts),
 # and the merge rubric (src/rubric.ts, answered by the op `review:gate` and the read tool `code_review_gate`) judges a head from
-# those rows. The module posts each recorded review itself, as one call (src/post.ts), and learns its outcome from the kernel's `call.outcome`. The other catalog recipes (skills, tools, deepsec, UI scan) are carried
-# in recipe/.
+# those rows. The module posts each recorded review itself, as one call (src/post.ts), and learns its outcome from the kernel's `call.outcome`.
 protocol: 2
 version: 1.0.0
 core: ^2.6.0
 name: code-review
 title: Code review
-description: Reviews pull requests on your repositories, or a whole repository on request, and posts the findings on GitHub. Nothing runs by itself beyond the pull requests of the repositories you list.
+description: Reviews pull requests on your repositories with Codex, Claude Code or Codegenie's own reviewer, and posts the findings on GitHub. Nothing runs by itself beyond the pull requests of the repositories you list.
 license: MIT
 requires:
   - github
@@ -25,19 +24,13 @@ connections:
         - code_review_overview
         # The reviews the gate runs on a change, for an Engineer's self-review.
         - code_review_combos
-        # The ready-made reviewers a repo review may tick, and which of them fit a repo's paths.
-        - code_review_catalog
-        - code_review_available
-        # The Check a repo form's read: a repo's head commit and every option with whether it fits and an audit can run it.
-        - code_review_repo_options
         - code_review_findings
         # Whether a PR head may merge: the verdict the merge rule and the aidenhq/review status read.
         - code_review_gate
         # A repo's review runs and what each came to (a one-off's included).
         - code_review_runs
-        # One run with its review, findings and the PR's merge gate; a finished repo review's markdown report.
+        # One run with its review, findings and the PR's merge gate.
         - code_review_run_detail
-        - code_review_report
         # The owner's page proposes a change to who is watched (the Board's Save applies it); no agent is granted it.
         - code_review_propose
       write:
@@ -47,8 +40,6 @@ connections:
         - code_review_configure
         # The owner's dismissal of an open finding; no agent is granted it.
         - code_review_dismiss
-        # A repository audit: one run per lens over the whole tree at one commit.
-        - code_review_audit
         # A one-off review of a pull request link, posted to the PR like any review and never gating.
         - code_review_run
         # The owner's page asks the required reviews of a fork PR that waits for someone to ask; no agent is granted it.
@@ -61,8 +52,6 @@ connections:
         none: changes code review's own setting in the kernel's settings store; nothing leaves the workspace
       code_review_dismiss:
         none: records the owner's dismissal in code review's own store; nothing leaves the workspace
-      code_review_audit:
-        none: queues audit runs in code review's own store; nothing leaves the workspace
       code_review_review_fork:
         none: queues the head's required review runs in code review's own store; each review's post is the module's own github_pr_review call, gated as any review post
       code_review_run:
@@ -72,7 +61,7 @@ settings:
   # (omitted: the default rules), by_tier: { <skip|trivial|standard|sensitive>: { on_open: [combo], on_push: [combo], push_rounds } },
   # drafts: false, forks: manual|auto, ignore: [globs], max_nits: 5 }]. Each PR head gets a risk tier from the rules (the first
   # whose conditions all hold); its tier's combos review it (the preset's, with by_tier over them). A combo is { engine: codex |
-  # claude-code | codegenie | codex-native, model, effort, mandatory }. A mandatory combo's review gates the repo's merges: a PR
+  # claude-code | codegenie, model, effort, mandatory }: each engine is its vendor's own reviewer. A mandatory combo's review gates the repo's merges: a PR
   # merges only once its mandatory combos reviewed the head and none of their important findings is open (fixed, answered, or
   # dismissed). push_rounds (null: every push) is how many pushes of a PR in a tier get an on_push review; later heads are gated
   # by the opening review and the findings still open. Read by src/config.ts.
@@ -98,7 +87,7 @@ pages:
     connection: code_review
     static: true
     view: ui://code-review/page
-    tools: [code_review_overview, code_review_findings, code_review_propose, code_review_dismiss, code_review_catalog, code_review_available, code_review_repo_options, code_review_run_detail, code_review_report, code_review_runs, code_review_run, code_review_review_fork, code_review_audit]
+    tools: [code_review_overview, code_review_findings, code_review_propose, code_review_dismiss, code_review_run_detail, code_review_runs, code_review_run, code_review_review_fork]
     settings: [code_review]
 migrations: true
 # Event receipts: the log keeps 14 days, so a position is never delivered again after that.
@@ -111,11 +100,11 @@ worker:
 # review reads its PR's head and base with pr_facts, a by-number REST read the App can serve; a merged PR's merge parent comes with it.
 calls:
   as: review-status
-  github: [github_pr_files, github_pr_threads, repo_permission, repo_head, github_issue_read, pr_facts, github_commit_status, github_pr_review, github_pr_line_comment, github_issue_comment, setup_pending, pr_setup, pr_review_runs, github_pr_thread_resolve]
+  github: [github_pr_files, github_pr_threads, repo_permission, github_issue_read, pr_facts, github_commit_status, github_pr_review, github_pr_line_comment, github_issue_comment, pr_review_runs, github_pr_thread_resolve]
 # The commit status is written only by this module's own subscriber (the `calls` grant above), never by an agent that reads
 # untrusted pull request text.
 # The module's own events: a head's verdict may have changed, so its aidenhq/review commit status is set again (src/status.ts);
-# and a tool asked for the work pass (queued one-offs and audits start there, src/delivery.ts askPass).
+# and a tool asked for the work pass (queued one-offs start there, src/delivery.ts askPass).
 events:
   kinds:
     - code_review.head_changed
@@ -183,45 +172,9 @@ checks:
     argv: [ node, /aidenhq-judge/review.ts ]
     timeout_min: 180
     title: the code review
-    # target: pr, or tree (the whole repo at head); the spec carries the merge base, the repo's ignore globs and max_nits, and the
-    # PR's earlier findings (the `previous` input: JSON { findings }, answered ones marked) for a recheck, and for a deepsec run its earlier records (`deepsec_data`, an uploaded input of base64
-    # text of the gzip; the records the run changed come back as its kept file). `result` is the Review JSON.
-    spec: { base: merge_base, run: text, incremental_from: merge_base, since: text, since_base: text, pr: text, target: text, option: text, lens: text, setup_files: json, combo: json, focus: text, previous: input, intent: text, threads: text, deepsec_data: input, area: json, area_map: json, unseen: json }
-    model: true
-    result: true
-    keep: true
-  code-review-plan:
-    recipe: recipe
-    argv: [ node, /aidenhq-judge/plan.ts ]
-    timeout_min: 20
-    title: the repo review's area plan
-    spec: { base: merge_base, run: text, model: text, stacks: json }
-    model: true
-    result: true
-    keep: true
-  code-review-tools:
-    recipe: recipe
-    argv: [ node, /aidenhq-judge/tools.ts ]
-    timeout_min: 180
-    title: the code review tools
-    spec: { base: merge_base, options: json, run: text }
-    result: true
-  # Runs the repo's code, so it has no `model` line and no model token.
-  code-review-ui:
-    recipe: recipe
-    argv: [ node, /aidenhq-judge/ui.ts ]
-    timeout_min: 60
-    title: the UI design scan
-    spec: { base: merge_base, run: text, option: text, model: text }
-    result: true
-    keep: true
-  # Reads the capture bundle and runs no repo code.
-  code-review-ui-review:
-    recipe: recipe
-    argv: [ node, /aidenhq-judge/ui-review.ts ]
-    timeout_min: 20
-    title: the UI design review
-    spec: { base: merge_base, run: text, option: text, model: text, effort: text, ui: input }
+    # The spec carries the merge base, the repo's ignore globs and max_nits, and the PR's earlier findings (the `previous` input:
+    # JSON { findings }, answered ones marked) for the review's code to match a repeat against. `result` is the Review JSON.
+    spec: { base: merge_base, run: text, incremental_from: merge_base, since: text, since_base: text, pr: text, combo: json, previous: input }
     model: true
     result: true
 agents:
@@ -238,8 +191,6 @@ agents:
         - github_pr_threads
         # Whether a reply's author has write access, when they are not the PR's author.
         - repo_permission
-        # The Check a repo form's read of a repo's head commit and file paths (src/tools.ts codeReviewRepoOptions).
-        - repo_head
         - github_issue_read
         # A one-off review reads its PR by number: an app repository's App refuses github_issue_read, while pr_facts reads it over REST.
         - pr_facts
@@ -247,9 +198,6 @@ agents:
         - github_pr_review
         - github_pr_line_comment
         - github_issue_comment
-        # deepsec's setup PR and the open one it waits on (src/setup.ts).
-        - setup_pending
-        - pr_setup
         # The review markers on a PR: whether a post whose outcome was lost landed (src/post.ts postOwed), and the thread an answered finding started.
         - pr_review_runs
         # An answered or dismissed finding's thread, resolved (src/threads.ts resolveThreads).
@@ -257,7 +205,7 @@ agents:
   reviewer-manager:
     name: Max
     title: Sets up code review when the owner asks, starts one-off reviews and answers questions on its reviews.
-    description: "Code review's agent: watches repos and sets which combos (engine, model, effort) review them when the owner asks the chief of staff (one reviewed settings change), runs a one-off review of a PR link or a whole repository and answers `aiden` questions on its reviews (the module posts each review itself). It never reviews code itself: the review runs in the code-review check's box."
+    description: "Code review's agent: watches repos and sets which combos (engine, model, effort) review them when the owner asks the chief of staff (one reviewed settings change), runs a one-off review of a PR link and answers `aiden` questions on its reviews (the module posts each review itself). It never reviews code itself: the review runs in the code-review check's box."
     reports_to: chief-of-staff
     web_search: disabled
     teammate:
@@ -278,21 +226,15 @@ agents:
       code_review:
         - code_review_config
         - code_review_configure
-        - code_review_catalog
-        - code_review_available
         - code_review_findings
         - code_review_gate
         - code_review_resolve
-        - code_review_audit
         - code_review_run
         - code_review_runs
         - code_review_run_detail
-        - code_review_report
       github:
         - github_pr_files
         - github_issue_read
         - github_pr_threads
         - github_issue_comment
-        # The open deepsec setup PR, which a repository audit it starts hands to deepsec (src/setup.ts).
-        - setup_pending
     effort: high

@@ -11,12 +11,12 @@ const C = "c".repeat(40);
 // These tests are about the rubric, not the default preset: they pin the standard tier to explicit reviewers (the `run` and `terra` fixtures below).
 const STANDARD = {
   on_open: [{ engine: "codex", model: "~deepseek/deepseek-flash-latest", effort: "medium", mandatory: true }],
-  on_push: [{ engine: "codex-native", model: "~openai/gpt-terra-latest", effort: "low", mandatory: true }],
+  on_push: [{ engine: "claude-code", model: "~openai/gpt-terra-latest", effort: "low", mandatory: true }],
   push_rounds: 1,
 };
 const entry = readConfig({ repos: [{ repo: "acme/app", by_tier: { standard: STANDARD } }] }).repos[0]!;
 const run = (over: Partial<Run> = {}): Run => ({ id: "cr-test", kind: "auto", engine: "codex", model: "~deepseek/deepseek-flash-latest", effort: "medium", moment: "open", head: HEAD, status: "done", posted: "posted", why: null, created: 1, ended: 1, ...over });
-const terra = (over: Partial<Run> = {}): Run => run({ engine: "codex-native", model: "~openai/gpt-terra-latest", effort: "low", moment: "push", ...over });
+const terra = (over: Partial<Run> = {}): Run => run({ engine: "claude-code", model: "~openai/gpt-terra-latest", effort: "low", moment: "push", ...over });
 const facts = (over: Partial<Facts> = {}): Facts => ({ watched: true, seen: HEAD, head: HEAD, tier: { name: "standard", cfg: entry.tiers.standard }, runs: [run()], open: [], ...over });
 const codes = (f: Facts) => verdict(f).reasons.map((r) => r.code);
 const at = (h: string, over: Partial<Facts> = {}) => facts({ head: h, seen: h, ...over });
@@ -69,7 +69,7 @@ test("a pushed head owes its push review until its rounds are used up, and then 
 });
 
 test("a push round is spent by a batch that ended posted, under whatever setting it ran", () => {
-  const sol = (over: Partial<Run> = {}) => terra({ engine: "codex-native", model: "~openai/gpt-sol-latest", ...over });
+  const sol = (over: Partial<Run> = {}) => terra({ engine: "claude-code", model: "~openai/gpt-sol-latest", ...over });
   // A batch a newer head cut short spends no round, even with one of its reviewers posted.
   const two = { ...entry.tiers.standard, on_push: [...entry.tiers.standard.on_push, { ...entry.tiers.standard.on_push[0]!, model: "~openai/gpt-sol-latest" }] };
   const cut = [run(), terra({ head: B, created: 2 }), sol({ head: B, status: "skipped", posted: null, why: "superseded: a newer head is being reviewed", created: 2 })];
@@ -125,8 +125,8 @@ test("a reviewer the tier no longer names holds nothing; the one it names is owe
 
 test("a repo with no preset reviews with Luna or Terra on open and Haiku on pushes, all mandatory", () => {
   const tiers = readConfig({ repos: [{ repo: "acme/plain" }] }).repos[0]!.tiers;
-  const luna: Combo = { engine: "codex-native", model: "~openai/gpt-luna-latest", effort: "medium", mandatory: true };
-  const terraOpen: Combo = { engine: "codex-native", model: "~openai/gpt-terra-latest", effort: "medium", mandatory: true };
+  const luna: Combo = { engine: "codex", model: "~openai/gpt-luna-latest", effort: "medium", mandatory: true };
+  const terraOpen: Combo = { engine: "codex", model: "~openai/gpt-terra-latest", effort: "medium", mandatory: true };
   const haiku: Combo = { engine: "claude-code", model: "anthropic/claude-haiku-5.5", effort: "low", mandatory: true };
   expect(tiers.trivial).toEqual({ on_open: [luna], on_push: [], push_rounds: 0 });
   expect(tiers.standard).toEqual({ on_open: [terraOpen], on_push: [haiku], push_rounds: 1 });
