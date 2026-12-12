@@ -1,26 +1,19 @@
-import { Suspense, lazy, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { Suspense, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { flushSync } from "react-dom";
 import { ErrorBoundary } from "./ErrorBoundary";
-import { SettingsView } from "./Settings";
 import { Invite } from "./Invite";
 import { PasswordReset } from "./PasswordReset";
 import { Consent, SignIn } from "./SignIn";
 import { RecoveryStep } from "./RecoveryCode";
-import { isCategory, type Category } from "./settings-layout";
 import { clearCache, clearSession, setAccount, useQuery } from "./cache";
 import { listen } from "./events";
 import { FreshnessStrip } from "./FreshnessStrip";
 import { isSignedOut, onSignedOut, reconnecting, type C, type Of } from "./kernel";
-import type { AgentTab } from "./AgentPage";
-import type { ModuleTab } from "./ModulePage";
-import { NATIVE_PAGES } from "./modules/apps-platform/data";
-import { QUERIES, VIEW_CHUNKS, hashPath, useHome } from "./queries";
-import { HomeView } from "./Home";
+import { QUERIES, useHome } from "./queries";
 import { BriefDrawer } from "./Brief";
 import { bootedBuild, recheckBuild } from "./build-check";
-import { AskAiden, closeAsk, openAsk, toggleAsk } from "./AskAiden";
+import { AskAiden, closeAsk, toggleAsk } from "./AskAiden";
 import { PoweredBy } from "./components";
-import { ConnectionsView } from "./Connections";
 import { ReconnectBanner } from "./ReconnectBanner";
 import { TaskPage } from "./Drawer";
 import { SetupFlow } from "./SetupFlow";
@@ -29,264 +22,14 @@ import { go } from "./route";
 import { dismissToast, useToasts } from "./toast";
 import { isTyping, overlayOpen, useGlobalKey } from "./ui/keys";
 import { setAppHosts } from "./markdown";
-import { BottomBar, Palette, PhoneSub, SubNav, TopNav, hrefOf, reconnectLine, type NavView } from "./Shell";
-import { TasksPage, TasksTabs, keepTab } from "./Tasks";
+import { BottomBar, Palette, PhoneSub, SubNav, TopNav, reconnectLine } from "./Shell";
+import { PageLoading, RunPage, navOf, openPendingAsk, parseRoute, renderPage, titleOf, viewOf, type NavView, type Route, type View } from "./pages";
 import { useTasks } from "./tasks-state";
-import { dayOf } from "./own-tasks";
 import { Icon } from "./ui/icons";
 import { Banner, Button, EmptyState } from "./ui";
 import { accountApi } from "./kernel-account";
 import { keepDeviceKey } from "./phone";
 import "./shell.css";
-
-// Pages off the first screen load as their own chunks (warmed on hover and when the browser is idle: queries.ts).
-const CostsView = lazy(() => VIEW_CHUNKS.costs().then((m) => ({ default: m.CostsView })));
-const FlowView = lazy(() => VIEW_CHUNKS.flow().then((m) => ({ default: m.FlowView })));
-const CrewView = lazy(() => VIEW_CHUNKS.agents().then((m) => ({ default: m.CrewView })));
-const LibraryView = lazy(() => VIEW_CHUNKS.library().then((m) => ({ default: m.LibraryView })));
-const ScheduledView = lazy(() => VIEW_CHUNKS.scheduled().then((m) => ({ default: m.ScheduledView })));
-const ModulesView = lazy(() => VIEW_CHUNKS.modules().then((m) => ({ default: m.ModulesView })));
-const AgentPage = lazy(() => VIEW_CHUNKS.agentPage().then((m) => ({ default: m.AgentPage })));
-const ModulePage = lazy(() => VIEW_CHUNKS.modulePage().then((m) => ({ default: m.ModulePage })));
-const RunPage = lazy(() => VIEW_CHUNKS.run().then((m) => ({ default: m.RunPage })));
-const ModuleView = lazy(() => VIEW_CHUNKS.moduleView().then((m) => ({ default: m.ModuleView })));
-const AppsPage = lazy(() => VIEW_CHUNKS.appsPage().then((m) => ({ default: m.AppsPage })));
-const TeamView = lazy(() => VIEW_CHUNKS.teammates().then((m) => ({ default: m.TeamView })));
-const TeammateView = lazy(() => VIEW_CHUNKS.teammate().then((m) => ({ default: m.TeammateView })));
-const HireView = lazy(() => VIEW_CHUNKS.hire().then((m) => ({ default: m.Hire })));
-const DesignView = lazy(() => VIEW_CHUNKS.design().then((m) => ({ default: m.DesignView })));
-const DecisionsView = lazy(() => VIEW_CHUNKS.decisions().then((m) => ({ default: m.DecisionsView })));
-/** A page's place while its code arrives (rarely seen: it is warmed early). No spinner: the page paints in a moment. */
-const PageLoading = () => <main className="page wide" aria-busy="true" />;
-
-export type Route =
-  | { kind: "home"; /** One approval card (#/approvals/<id>), opened in Home's pane. */ card?: string }
-  | { kind: "tasks"; /** The view a link names (#/tasks?view=mine|delegated|planning|all). */ view?: TasksView; /** You're waiting on's "View all": #/tasks?show=waiting (the waiting-on label). */ show?: "waiting" }
-  | { kind: "scheduled" }
-  | { kind: "teammates" }
-  | { kind: "teammate"; key: string; chat?: string; /** Pre-fills the composer (#/agents/t/<key>?text=…). */ text?: string }
-  | { kind: "agents" }
-  | { kind: "agent"; key: string; tab: AgentTab }
-  /** Hiring (#/agents/hire): `setup` opens that teammate's setup (a ref), `install` a module id's. */
-  | { kind: "hire"; setup?: string; install?: string }
-  | { kind: "modules" }
-  | { kind: "module"; name: string; tab: ModuleTab }
-  /** The Library (#/agents/library); `entry` opens that entry's install dialog. */
-  | { kind: "library"; entry?: string }
-  | { kind: "costs" }
-  | { kind: "flow" }
-  | { kind: "decisions" }
-  | { kind: "page"; id: string; sub?: string }
-  | { kind: "connections"; add?: true }
-  | { kind: "settings"; cat: Category | null }
-  | { kind: "sign-in" }
-  | { kind: "consent" }
-  | { kind: "invite"; code: string }
-  | { kind: "reset"; code: string }
-  | { kind: "task"; ref: string; focus?: string }
-  | { kind: "run"; id: string }
-  | { kind: "brief" }
-  | { kind: "help" }
-  /** #/design: the design kit's catalogue (fixture text only). */
-  | { kind: "design" }
-  /** `back`: where Done returns (#/connections/setup/<module>?return=library:<entry> from the Library's "Connect first"). */
-  | { kind: "setup"; module: string; back?: string };
-type TasksView = "mine" | "delegated" | "planning" | "all";
-
-/** An address's path and its query (after the first `?`, still encoded). */
-const splitQuery = (h: string): [string, string] => {
-  const i = h.indexOf("?");
-  return i < 0 ? [h, ""] : [h.slice(0, i), h.slice(i + 1)];
-};
-
-/** The Agents door's own pages (a teammate lives under t/<key>, so its key can be any word). */
-const AGENT_PAGES = "all|hire|modules|library|costs|flow|decisions|m|t";
-/**
- * The addresses this port moved (the path after `#/` → where it lives now), first match wins; the query rides along unless
- * the row drops it. `#/t/`, `#/approvals/` and `#/r/` never move: agents' messages link them.
- */
-export const MOVED: { from: RegExp; to: (m: RegExpExecArray, q: URLSearchParams) => string; dropQuery?: true }[] = [
-  // The Apps page is a module page now (modules/apps-platform), with the Studio of an app and of a teammate being hired under it.
-  { from: /^team\/hire\/([a-z0-9-]{1,64})$/, to: (m) => `agents/m/apps/hire/${m[1]}`, dropQuery: true },
-  { from: /^apps$/, to: () => "agents/m/apps", dropQuery: true },
-  { from: /^apps\/([a-z0-9-]{1,40})$/, to: (m) => `agents/m/apps/${m[1]}`, dropQuery: true },
-  { from: /^team\/agents\/([a-z0-9-]+)(\/[a-z]+)?$/, to: (m) => `agents/all/${m[1]}${m[2] ?? ""}` },
-  { from: /^team\/agents$/, to: () => "agents/all" },
-  { from: new RegExp(`^team/(?!(?:agents|${AGENT_PAGES})(?:/|$))([a-z0-9-]+)(/c/[A-Za-z0-9-]{1,40})?$`), to: (m) => `agents/t/${m[1]}${m[2] ?? ""}` },
-  { from: /^team(\/.*)?$/, to: (m) => `agents${m[1] ?? ""}` },
-  // A teammate's page lived at #/agents/<key>; it is #/agents/t/<key> now, so no key can collide with a page name.
-  { from: new RegExp(`^agents/(?!(?:${AGENT_PAGES})(?:/|$))([a-z0-9-]+)(/c/[A-Za-z0-9-]{1,40})?$`), to: (m) => `agents/t/${m[1]}${m[2] ?? ""}` },
-  { from: /^(?:insight|tasks)\/(costs|flow|decisions)(\/[a-z]+)?$/, to: (m) => `agents/${m[1]}${m[2] ?? ""}` },
-  { from: /^fleet\/library$/, to: () => "agents/library" },
-  { from: /^settings\/connections(\/add)?$/, to: (m) => `connections${m[1] ?? ""}` },
-  // The legacy Board's Code review page was #/reviews[/…]; saved bookmarks open its module page.
-  { from: /^reviews(\/.*)?$/, to: (m) => `agents/m/code-review${m[1] ?? ""}` },
-  { from: /^settings\/modules$/, to: () => "agents/modules" },
-  { from: /^setup\/([a-z0-9-]{1,63})$/, to: (m) => `connections/setup/${m[1]}` },
-  { from: /^tasks\/sessions(?:\/[A-Za-z0-9-]{1,40})?$/, to: () => "agents", dropQuery: true },
-  { from: /^apps(?:\/.*)?$/, to: () => "agents", dropQuery: true },
-  // Old links the legacy Board's pages answered: Settings > Agents, the one-word Board, Costs and Flow, Sessions, and a connection's Connect.
-  { from: /^settings\/agents$/, to: () => "agents/all" },
-  { from: /^board$/, to: () => "tasks" },
-  { from: /^(costs|flow)(\/[a-z]+)?$/, to: (m) => `agents/${m[1]}${m[2] ?? ""}` },
-  { from: /^sessions(?:\/.*)?$/, to: () => "agents", dropQuery: true },
-  { from: /^connect\/([a-z0-9-]{1,63})$/, to: (m) => `connections?connect=${m[1]}` },
-  // The old Ask link (#/c/?text=…) opens Ask Aiden with that text (parseRoute does it) and lands on Home; ?to=… was the team.
-  { from: /^c\/?$/, to: (_m, q) => (q.has("to") ? "agents" : ""), dropQuery: true },
-  { from: /^c\/lane:[A-Za-z0-9-]{1,64}$/, to: () => "agents", dropQuery: true },
-  // A chat link an agent already sent (#/c/<task>) opens that task.
-  { from: /^c\/([A-Za-z0-9-]{1,40})$/, to: (m) => `t/${m[1]}` },
-];
-
-/** Where a moved address (the hash after `#/`) lives now, or null when it hasn't moved. */
-export function movedTo(h: string): string | null {
-  const [path, query] = splitQuery(h);
-  for (const row of MOVED) {
-    const m = row.from.exec(path);
-    if (m) {
-      const to = row.to(m, new URLSearchParams(query));
-      return `${to}${query && !row.dropQuery ? `${to.includes("?") ? "&" : "?"}${query}` : ""}`;
-    }
-  }
-  return null;
-}
-
-const AGENT_TABS = "overview|activity|handbook|settings";
-const KEY = "[a-z0-9-]+";
-const isTasksView = (v: string | null): v is TasksView => v === "mine" || v === "delegated" || v === "planning" || v === "all";
-
-/** Ask Aiden's text from an old `#/c/?text=…` link: opened once the navigation (which closes the phone's sheet) is done. */
-let pendingAsk: { text?: string } | null = null;
-/** Opens Ask Aiden for the old Ask link parseRoute found, if any. */
-export function openPendingAsk(): void {
-  if (!pendingAsk) return;
-  const ask = pendingAsk;
-  pendingAsk = null;
-  openAsk(ask);
-}
-
-export function parseRoute(): Route {
-  let h = hashPath();
-  const moved = movedTo(h);
-  if (moved !== null) {
-    // The old Ask link opens Ask Aiden with its text.
-    const ask = /^c\/?(?:\?([\s\S]*))?$/.exec(h);
-    if (ask) {
-      const p = new URLSearchParams(ask[1] ?? "");
-      if (!p.has("to")) pendingAsk = { text: p.get("text") ?? undefined };
-    }
-    history.replaceState(null, "", `#/${moved}`);
-    h = hashPath();
-  }
-  const [path, query] = splitQuery(h);
-  const params = new URLSearchParams(query);
-  // #/t/PEN-12 opens a task; #/t/PEN-12/PEN-15 opens it on the agent working in PEN-15.
-  if (path.startsWith("t/")) {
-    const [ref = "", focus] = path.slice(2).split("/");
-    return { kind: "task", ref, ...(focus ? { focus } : {}) };
-  }
-  // #/r/<run id> opens a run's trace.
-  if (/^r\/(j-[0-9a-f]{16}|[0-9a-f-]{36})$/.test(path)) return { kind: "run", id: path.slice(2) };
-  // #/approvals/<id>: Home, with that card's pane open.
-  const card = /^approvals\/(k-[0-9a-f]{16}|[0-9a-f-]{36})$/.exec(path);
-  if (card) return { kind: "home", card: card[1]! };
-  if (path === "tasks") {
-    const view = params.get("view");
-    return { kind: "tasks", ...(isTasksView(view) ? { view } : {}), ...(params.get("show") === "waiting" ? { show: "waiting" as const } : {}) };
-  }
-  if (path === "tasks/scheduled") return { kind: "scheduled" };
-  if (path === "agents") return { kind: "teammates" };
-  if (path === "agents/all") return { kind: "agents" };
-  const agent = new RegExp(`^agents/all/(${KEY})(?:/(${AGENT_TABS}))?$`).exec(path);
-  if (agent) return { kind: "agent", key: agent[1]!, tab: (agent[2] as AgentTab | undefined) ?? "overview" };
-  if (path === "agents/hire") {
-    const v = (k: string, re: RegExp) => (re.test(params.get(k) ?? "") ? { [k]: params.get(k)! } : {});
-    const found = { ...v("setup", /^[a-z0-9][a-z0-9-]{0,60}(@[a-z0-9][a-z0-9-]{0,60})?:[a-z0-9-]{1,63}$/), ...v("install", /^[a-z0-9][a-z0-9-]{0,60}(@[a-z0-9][a-z0-9-]{0,60})?$/) } as { setup?: string; install?: string };
-    // #/agents/hire?install=<module> opens that module's install: the Library's install dialog for it.
-    if (found.install && !found.setup) {
-      history.replaceState(null, "", `#/agents/library?entry=${encodeURIComponent(found.install)}`);
-      return { kind: "library", entry: found.install };
-    }
-    return { kind: "hire", ...found };
-  }
-  if (path === "agents/modules") return { kind: "modules" };
-  const mod = /^agents\/modules\/([a-z0-9-]+(?:@[a-z0-9-]+)?)(?:\/(overview|contents|settings|changes))?$/.exec(path);
-  if (mod) return { kind: "module", name: mod[1]!, tab: (mod[2] as ModuleTab | undefined) ?? "overview" };
-  if (path === "agents/library") {
-    const entry = params.get("entry") ?? "";
-    return { kind: "library", ...(/^[a-z0-9][a-z0-9-]{0,62}(@[a-z0-9][a-z0-9-]{0,62})?$/.test(entry) ? { entry } : {}) };
-  }
-  // Costs and Flow keep their own state after the path (a Flow tab, Costs' query).
-  const report = /^agents\/(costs|flow|decisions)(?:\/[a-z]+)?$/.exec(path);
-  if (report) return { kind: report[1] as "costs" | "flow" | "decisions" };
-  // #/agents/m/<id>[/<sub>] opens a module's page (board.pages, ModuleView.tsx).
-  const page = /^agents\/m\/([a-z][a-z0-9-]{0,30})(?:\/([\w./-]{1,220}))?$/.exec(path);
-  if (page) return { kind: "page", id: page[1]!, ...(page[2] ? { sub: page[2] } : {}) };
-  // #/agents/t/<key>[/c/<chat>][?text=…]: a teammate's page.
-  const mate = new RegExp(`^agents/t/(${KEY})(?:/c/([A-Za-z0-9-]{1,40}))?$`).exec(path);
-  if (mate) {
-    const text = params.get("text") ?? undefined;
-    return { kind: "teammate", key: mate[1]!, ...(mate[2] ? { chat: mate[2] } : {}), ...(text ? { text } : {}) };
-  }
-  // #/connections/add[?name=&kind=&url=&header=&guide=]: the Add connection form, prefilled (Aiden's link); never a secret.
-  if (path === "connections") return { kind: "connections" };
-  if (path === "connections/add") return { kind: "connections", add: true };
-  const setup = /^connections\/setup\/([a-z0-9-]{1,63})$/.exec(path);
-  if (setup) {
-    const ret = params.get("return") ?? "";
-    const back = ret === "scheduled" ? "#/tasks/scheduled" : /^library:[a-z0-9][a-z0-9@-]{0,126}$/.test(ret) ? `#/agents/library?entry=${encodeURIComponent(ret.slice(8))}` : undefined;
-    return { kind: "setup", module: setup[1]!, ...(back ? { back } : {}) };
-  }
-  if (path === "settings" || path.startsWith("settings/")) {
-    const cat = path.slice("settings/".length);
-    return { kind: "settings", cat: isCategory(cat) ? cat : null };
-  }
-  if (path === "sign-in") return { kind: "sign-in" };
-  if (path === "consent") return { kind: "consent" };
-  const invite = /^invite\/(ahqi_[\w-]+\.[\w-]+)$/.exec(path);
-  if (invite) return { kind: "invite", code: invite[1]! };
-  const reset = /^reset\/(ahqi_[\w-]+\.[\w-]+)$/.exec(path);
-  if (reset) return { kind: "reset", code: reset[1]! };
-  if (path === "brief") return { kind: "brief" };
-  if (path === "help") return { kind: "help" };
-  if (path === "design") return { kind: "design" };
-  return { kind: "home" };
-}
-
-/** The page a route shows; "page" is a module's page (under Agents). */
-/** "design" (#/design, the kit's catalogue) has no section of its own. */
-export type View = NavView | "page" | "design";
-/** The phone's top bar title for each page. */
-const TITLES: Record<View, string> = { home: "Home", tasks: "Tasks", scheduled: "Scheduled", teammates: "Agents", agents: "All agents", hire: "Hire", modules: "Modules", library: "Library", costs: "Costs", flow: "Flow", decisions: "Decisions", page: "Agents", connections: "Connections", settings: "Settings", design: "Design" };
-/** The page under a route; null for an overlay (a task, a run, help, a setup flow), which keeps the page under it. */
-function viewOf(r: Route): View | null {
-  switch (r.kind) {
-    case "home":
-    case "tasks":
-    case "scheduled":
-    case "teammates":
-    case "agents":
-    case "hire":
-    case "modules":
-    case "library":
-    case "costs":
-    case "flow":
-    case "decisions":
-    case "page":
-    case "connections":
-    case "settings":
-    case "design":
-      return r.kind;
-    case "teammate":
-      return "teammates";
-    case "agent":
-      return "agents";
-    case "module":
-      return "modules";
-    default:
-      return null;
-  }
-}
 
 type SessionView = Of<typeof C.SessionView>;
 
@@ -469,7 +212,7 @@ function Frame({ route, view, page, closeOverlay }: { route: Route; view: View; 
   // An owner who signs in through the company's identity provider saves a recovery code before the board: a backup opens with it.
   if (session.recoveryNeeded) return <RecoveryStep onDone={() => void reloadSession()} />;
   // Every section has its own address, so the hash and the page never disagree (a click on the page already shown is a no-op).
-  const nav = (v: NavView) => go(hrefOf(v));
+  const nav = (v: NavView) => go(navOf(v).href);
   // A settings category open on a phone takes the whole screen (back arrow to the list).
   const fullPhone = mobile && view === "settings" && route.kind === "settings" && route.cat !== null;
   return (
@@ -492,7 +235,7 @@ function Frame({ route, view, page, closeOverlay }: { route: Route; view: View; 
           <a className="brand" href="#/">
             <img src="/icon.png" alt="" />
           </a>
-          <span className="topbar-title">{TITLES[view]}</span>
+          <span className="topbar-title">{titleOf(view)}</span>
           <div className="topbar-tools">
             <button type="button" className="icon-btn" onClick={() => setPalette(true)} aria-label="Search and jump">
               <Icon name="search" size={20} />
@@ -508,35 +251,7 @@ function Frame({ route, view, page, closeOverlay }: { route: Route; view: View; 
 
 
       <ErrorBoundary resetKey={`${view}:${JSON.stringify(route)}`}>
-      {view === "home" && <HomeView card={page.kind === "home" ? page.card : undefined} name={session?.name} timezone={board?.timezone ?? browserZone} front={route.kind === "home"} day={tasks.board ? { ...dayOf(tasks.board), open: () => keepTab("mine") } : undefined} onDone={(id) => { const c = tasks.board?.buckets.today.find((x) => x.id === id); if (c) void tasks.actions.done(c); }} />}
-      {view === "teammates" && page.kind === "teammate" && <Suspense fallback={<PageLoading />}><TeammateView key={page.key} agentKey={page.key} chat={page.chat} text={page.text} /></Suspense>}
-      {view === "hire" && <Suspense fallback={<PageLoading />}><HireView key={page.kind === "hire" ? `${page.setup ?? ""}|${page.install ?? ""}` : ""} setup={page.kind === "hire" ? page.setup : undefined} install={page.kind === "hire" ? page.install : undefined} /></Suspense>}
-      {view === "teammates" && page.kind !== "teammate" && <Suspense fallback={<PageLoading />}><TeamView /></Suspense>}
-      {view === "library" && <Suspense fallback={<PageLoading />}><LibraryView entry={page.kind === "library" ? page.entry : undefined} /></Suspense>}
-      {view === "scheduled" && (
-        <>
-          <header className={`page-tools tt-tools${mobile ? " phone" : ""}`}><div className="tt-row">{!mobile && <h1>Tasks</h1>}<TasksTabs tab="scheduled" /></div></header>
-          <Suspense fallback={<PageLoading />}><ScheduledView /></Suspense>
-        </>
-      )}
-      {view === "design" && <Suspense fallback={<PageLoading />}><DesignView /></Suspense>}
-      {view === "decisions" && <Suspense fallback={<PageLoading />}><DecisionsView /></Suspense>}
-      {view === "settings" && <SettingsView cat={page.kind === "settings" ? page.cat : null} />}
-      {view === "connections" && <ConnectionsView add={page.kind === "connections" ? page.add : undefined} />}
-      {view === "modules" && page.kind !== "module" && <Suspense fallback={<PageLoading />}><ModulesView /></Suspense>}
-      {view === "modules" && page.kind === "module" && <Suspense fallback={<PageLoading />}><ModulePage key={page.name} name={page.name} tab={page.tab} /></Suspense>}
-      {/* A page the Board draws itself (modules/): its module serves no frame. A module turned off takes its page away either way. */}
-      {view === "page" && page.kind === "page" && (NATIVE_PAGES.has(page.id) && pages.some((p) => p.id === page.id) ? (
-        <Suspense fallback={<PageLoading />}><AppsPage key={page.id} sub={page.sub} /></Suspense>
-      ) : (
-        <Suspense fallback={<PageLoading />}><ModuleView key={page.id} sub={page.sub} page={pages.find((p) => p.id === page.id)} /></Suspense>
-      ))}
-      {view === "flow" && <Suspense fallback={<PageLoading />}><FlowView /></Suspense>}
-      {view === "costs" && <Suspense fallback={<PageLoading />}><CostsView /></Suspense>}
-      {view === "agents" && page.kind === "agent" && <Suspense fallback={<PageLoading />}><AgentPage key={page.key} agentKey={page.key} tab={page.tab} /></Suspense>}
-      {view === "agents" && page.kind !== "agent" && <Suspense fallback={<PageLoading />}><CrewView /></Suspense>}
-      {view === "tasks" && !tasks.board && (tasks.error ? <EmptyState action={<Button onClick={() => void reloadBoard()}>Try again</Button>}><strong>Couldn't load your tasks.</strong> {tasks.error}</EmptyState> : <PageLoading />)}
-      {view === "tasks" && tasks.board && <TasksPage t={tasks} view={page.kind === "tasks" ? page.view : undefined} show={page.kind === "tasks" ? page.show : undefined} create={creating} onCreate={() => setCreating(false)} />}
+      <Suspense fallback={<PageLoading />}>{renderPage(view, { page, front: route.kind === "home", mobile, name: session.name, timezone: board?.timezone ?? browserZone, tasks, creating, created: () => setCreating(false), pages })}</Suspense>
       </ErrorBoundary>
 
       <ErrorBoundary noun="panel" resetKey={`overlay:${JSON.stringify(route)}`}>

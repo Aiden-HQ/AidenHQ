@@ -2,6 +2,7 @@
 // shows the reconnect state itself (there is no banner on this door) and holds the screen's one primary action. A tile
 // opens its detail: health, accounts, Test, Disconnect and the "Ingest everything" switch.
 import { useEffect, useState } from "react";
+import { hashQuery, replaceHash, useHash } from "./route";
 import { AddConnection } from "./AddConnection";
 import { ConnectButton } from "./Connect";
 import { HttpStatusError } from "./kernel";
@@ -71,28 +72,25 @@ export function ConnectionsView({ add }: { add?: boolean }) {
   const q = useQuery(QUERIES.connections);
   // A connect/authorize link (a source's `needs_authorization` state, Aiden's connect tool) opens that connection's dialog,
   // including when the owner follows a second one while this page is already open (the route's `connect` changes).
-  const wanted = new URLSearchParams(location.hash.split("?")[1] ?? "").get("connect");
+  const hash = useHash("#/connections");
+  const params = hashQuery(hash);
+  const wanted = params.get("connect");
   const [open, setOpen] = useState<string | null>(wanted);
   useEffect(() => {
     if (wanted) setOpen(wanted);
   }, [wanted]);
   // A setup page opened from here (Connect with no app of its own yet) sits over this door: its detail dialog must not stay in front of it.
-  useEffect(() => {
-    const go = () => location.hash.startsWith("#/connections/setup/") && setOpen(null);
-    addEventListener("hashchange", go);
-    return () => removeEventListener("hashchange", go);
-  }, []);
+  useEffect(() => void (hash.startsWith("#/connections/setup/") && setOpen(null)), [hash]);
   const [org, setOrg] = useState(false);
   // A sign-in that failed at the vendor's tab comes back as `?error=<why>` (with `connect=<id>` when the kernel knew which): said once, until dismissed.
   const [failed, setFailed] = useState(() => {
-    const q = new URLSearchParams(location.hash.split("?")[1] ?? "");
-    const why = q.get("error");
-    return why ? { why, connection: q.get("connect") } : null;
+    const why = params.get("error");
+    return why ? { why, connection: params.get("connect") } : null;
   });
-  const dismissFailed = () => (setFailed(null), history.replaceState(null, "", location.hash.split("?")[0] ?? "#/connections"));
+  const dismissFailed = () => (setFailed(null), replaceHash(hash.split("?")[0] ?? "#/connections"));
   // The tab the board opened for a sign-in comes back as `?connected=<id>`: it closes itself (the one that pressed Connect has turned
   // Connected by now) and, where the browser keeps it open, says so. A connection the owner just added says its tools arrive next job.
-  const done = new URLSearchParams(location.hash.split("?")[1] ?? "").get("connected");
+  const done = params.get("connected");
   useEffect(() => {
     if (done) window.close();
   }, [done]);
@@ -152,7 +150,7 @@ export function ConnectionsView({ add }: { add?: boolean }) {
       <PageHeader title="Connections" sub="The outside systems your team reads and writes: sign in once, and the agents you allow can use it." actions={add ? undefined : <><Button variant="quiet" onClick={() => void q.reload()}>Check again</Button><a className={`btn${d && !modelOff && !fixFirst ? " primary" : ""}`} href="#/connections/add">Add connection</a></>} />
       {failed && failed.connection !== sel?.name && <SignInFailed why={failed.why} onDismiss={dismissFailed} />}
       {add ? (
-        <AddConnection prefill={new URLSearchParams(location.hash.split("?")[1] ?? "")} onDone={(name, signIn) => void q.reload().then(() => (location.hash = "#/connections", setOpen(name), setSaved(signIn ? null : name)))} onCancel={() => (location.hash = "#/connections")} />
+        <AddConnection prefill={params} onDone={(name, signIn) => void q.reload().then(() => (location.hash = "#/connections", setOpen(name), setSaved(signIn ? null : name)))} onCancel={() => (location.hash = "#/connections")} />
       ) : !d ? (
         q.error ? (
           <EmptyState action={<Button onClick={() => void q.reload()}>Try again</Button>}><strong>Couldn't load your connections.</strong> {q.error}</EmptyState>

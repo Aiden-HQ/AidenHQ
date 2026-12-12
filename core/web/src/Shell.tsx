@@ -5,7 +5,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { peek } from "./cache";
 import { chatApi } from "./kernel-chat";
-import { prefetchView, QUERIES } from "./queries";
+import { QUERIES } from "./queries";
+import { NAV, navOf, prefetchView, type NavView } from "./pages";
 import { CATEGORIES } from "./settings-layout";
 import { openAsk, useAskOpen } from "./AskAiden";
 import type { C, Of } from "./kernel";
@@ -23,25 +24,7 @@ import { go } from "./route";
 type PageRow = Of<typeof C.PageRow>;
 type SpendNow = Of<typeof C.SpendNow>;
 
-export type NavView = "home" | "tasks" | "scheduled" | "teammates" | "agents" | "hire" | "modules" | "library" | "costs" | "flow" | "decisions" | "connections" | "settings";
-type Item = { name: string; icon: IconName; href: string };
-
-const ITEMS: Record<NavView, Item> = {
-  home: { name: "Home", icon: "brief", href: "#/" },
-  tasks: { name: "Tasks", icon: "tasks", href: "#/tasks" },
-  scheduled: { name: "Scheduled", icon: "calendar", href: "#/tasks/scheduled" },
-  teammates: { name: "Teammates", icon: "agents", href: "#/agents" },
-  agents: { name: "All agents", icon: "agents", href: "#/agents/all" },
-  hire: { name: "Hire", icon: "hire", href: "#/agents/hire" },
-  modules: { name: "Modules", icon: "modules", href: "#/agents/modules" },
-  library: { name: "Library", icon: "library", href: "#/agents/library" },
-  costs: { name: "Costs", icon: "costs", href: "#/agents/costs" },
-  flow: { name: "Flow", icon: "flow", href: "#/agents/flow" },
-  decisions: { name: "Decisions", icon: "approvals", href: "#/agents/decisions" },
-  connections: { name: "Connections", icon: "plug", href: "#/connections" },
-  settings: { name: "Settings", icon: "settings", href: "#/settings" },
-};
-export const hrefOf = (v: NavView) => ITEMS[v].href;
+const hrefOf = (v: NavView) => navOf(v).href;
 
 const AGENTS = "Agents";
 /** The five doors; a door's groups are its own pages, listed on its left when it has more than one. Settings keeps its own category nav. */
@@ -76,7 +59,7 @@ type SideLink = { key: string; name: string; href: string; icon: IconName; on: b
 export function sidebarOf(view: string, pages: PageRow[], page?: string): { label?: string; links: SideLink[] }[] | null {
   const sec = sectionOf(view);
   if (!sec || viewsOf(sec).length < 2) return null;
-  const groups = sec.groups.map((g) => ({ label: g.label, links: g.views.map((v): SideLink => ({ key: v, view: v, name: ITEMS[v].name, href: ITEMS[v].href, icon: ITEMS[v].icon, on: view === v })) }));
+  const groups = sec.groups.map((g) => ({ label: g.label, links: g.views.map((v): SideLink => ({ key: v, view: v, name: navOf(v).name, href: navOf(v).href, icon: navOf(v).icon, on: view === v })) }));
   if (sec.name !== AGENTS || !pages.length) return groups;
   // TODO(apps-platform E2): Apps returns as the first Features page when the apps platform module serves its page (R11, 3b).
   return [...groups, { label: "Features", links: byOrder(pages).map((p) => ({ key: `m-${p.id}`, name: p.title, href: pageHref(p), icon: iconOf(p), on: view === "page" && page === p.id })) }];
@@ -193,7 +176,7 @@ export function PhoneSub({ view, onNav }: { view: string; onNav: (v: NavView) =>
     <nav className="phone-sub" aria-label={sec!.name}>
       {views.map((v) => (
         <a key={v} className={view === v ? "on" : ""} href={hrefOf(v)} aria-current={view === v ? "page" : undefined} onClick={(e) => (e.preventDefault(), onNav(v))}>
-          {ITEMS[v].name}
+          {navOf(v).name}
         </a>
       ))}
     </nav>
@@ -291,36 +274,32 @@ function score(s: string, q: string): number {
   return gaps > q.length * 3 ? -1 : 500 - gaps;
 }
 
-export function Palette({ open, onClose, roster, onNewTask, tasks = [] }: { open: boolean; onClose: () => void; roster: RosterAgent[]; onNewTask: () => void; /** Tasks' own entries (My tasks, Delegated). */ tasks?: PaletteEntry[] }) {
+type PaletteProps = { onClose: () => void; roster: RosterAgent[]; onNewTask: () => void; /** Tasks' own entries (My tasks, Delegated). */ tasks?: PaletteEntry[] };
+/** Mounted only while open, so each opening starts with an empty search. */
+export const Palette = ({ open, ...props }: PaletteProps & { open: boolean }) => (open ? <PaletteBody {...props} /> : null);
+
+function PaletteBody({ onClose, roster, onNewTask, tasks = [] }: PaletteProps) {
   const [q, setQ] = useState("");
   const [at, setAt] = useState(0);
   const input = useRef<HTMLInputElement>(null);
   const list = useRef<HTMLUListElement>(null);
-  useEffect(() => {
-    if (!open) return;
-    setQ("");
-    setAt(0);
-    requestAnimationFrame(() => input.current?.focus());
-  }, [open]);
+  useEffect(() => void requestAnimationFrame(() => input.current?.focus()), []);
   const theme = useTheme();
   // Earlier conversations, read fresh each time the palette opens (their text is never cached on the device).
   const [earlier, setEarlier] = useState<{ agent: RosterAgent; id: string; title: string }[]>([]);
   useEffect(() => {
-    if (!open) return;
     let live = true;
     void Promise.all(roster.filter(takesChat).map((a) => chatApi.chats(a.key).then((c) => c.earlier.map((e) => ({ agent: a, id: e.task.id, title: e.task.title })), () => []))).then((rows) => live && setEarlier(rows.flat()));
     return () => void (live = false);
-  }, [open, roster]);
+  }, [roster]);
   // The apps the apps platform runs, read each time the palette opens (none when that module is off).
   const [apps, setApps] = useState<{ name: string; title?: string }[]>([]);
   useEffect(() => {
-    if (!open) return;
     let live = true;
     appsApi.list().then((d) => live && setApps(d.apps), () => live && setApps([]));
     return () => void (live = false);
-  }, [open]);
+  }, []);
   const entries = useMemo<Entry[]>(() => {
-    if (!open) return [];
     const nav = (hash: string) => () => (onClose(), go(hash));
     const modules = peek<{ modules: ModuleRow[] }>(QUERIES.modules.key)?.data.modules ?? [];
     const pages = peek<{ pages: PageRow[] }>(QUERIES.pages.key)?.data.pages ?? [];
@@ -329,7 +308,7 @@ export function Palette({ open, onClose, roster, onNewTask, tasks = [] }: { open
       { id: "new-task", kind: "Action", label: "New task", icon: "plus", run: () => (onClose(), onNewTask()) },
       ...THEMES.filter(([t]) => t !== theme).map(([t, name]) => ({ id: `theme-${t}`, kind: "Action", label: t === "system" ? "Use system theme" : `Switch to ${name.toLowerCase()} theme`, icon: "palette" as const, run: () => (onClose(), setTheme(t)) })),
       ...tasks.map((t) => ({ ...t, run: () => (onClose(), t.run()) })),
-      ...(Object.entries(ITEMS) as [NavView, Item][]).map(([v, i]) => ({ id: `v-${v}`, kind: "Go to", label: i.name, icon: i.icon, run: nav(i.href) })),
+      ...NAV.map((n) => ({ id: `v-${n.view}`, kind: "Go to", label: n.name, icon: n.icon, run: nav(n.href) })),
       ...byOrder(pages).map((p) => ({ id: `pg-${p.id}`, kind: "Go to", label: p.title, icon: iconOf(p), run: nav(pageHref(p)) })),
       ...CATEGORIES.map((c) => ({ id: `s-${c.key}`, kind: "Settings", label: c.name, icon: "settings" as const, run: nav(`#/settings/${c.key}`) })),
       ...roster.filter(isTeammate).map((a) => ({ id: `a-${a.key}`, kind: "Teammate", label: `${a.name} · ${a.teammate!.job}`, icon: "agents" as const, run: nav(`#/agents/t/${a.key}`) })),
@@ -339,7 +318,7 @@ export function Palette({ open, onClose, roster, onNewTask, tasks = [] }: { open
       ...modules.map((m) => ({ id: `m-${m.name}`, kind: "Module", label: m.title || m.name, hint: m.description, icon: "modules" as const, run: nav(`#/agents/modules/${m.name}`) })),
       { id: "help", kind: "Go to", label: "Keyboard shortcuts", icon: "help", run: nav("#/help") },
     ];
-  }, [open, roster, earlier, apps, go, onClose, onNewTask, tasks, theme]);
+  }, [roster, earlier, apps, onClose, onNewTask, tasks, theme]);
 
   const shown = useMemo(() => {
     const t = q.trim().toLowerCase();
@@ -351,12 +330,10 @@ export function Palette({ open, onClose, roster, onNewTask, tasks = [] }: { open
       .slice(0, 30)
       .map((x) => x.e);
   }, [entries, q]);
-  useEffect(() => setAt(0), [q]);
   useEffect(() => list.current?.querySelector<HTMLElement>(`[data-i="${at}"]`)?.scrollIntoView({ block: "nearest" }), [at]);
   // Escape closes the palette wherever focus is in it, before the layers under it hear the press.
-  useGlobalKey((e) => e.key === "Escape" && (e.preventDefault(), onClose()), open, { on: "document", capture: true });
+  useGlobalKey((e) => e.key === "Escape" && (e.preventDefault(), onClose()), true, { on: "document", capture: true });
 
-  if (!open) return null;
   const onKey = (e: React.KeyboardEvent) => {
     if (e.key === "ArrowDown") return e.preventDefault(), setAt((i) => Math.min(shown.length - 1, i + 1));
     if (e.key === "ArrowUp") return e.preventDefault(), setAt((i) => Math.max(0, i - 1));
@@ -370,7 +347,7 @@ export function Palette({ open, onClose, roster, onNewTask, tasks = [] }: { open
           <input
             ref={input}
             value={q}
-            onChange={(e) => setQ(e.target.value)}
+            onChange={(e) => (setQ(e.target.value), setAt(0))}
             onKeyDown={onKey}
             placeholder="Jump to a page, teammate, chat or module…"
             role="combobox"

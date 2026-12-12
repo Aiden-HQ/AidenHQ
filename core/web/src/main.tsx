@@ -1,9 +1,11 @@
-import { StrictMode, useEffect, useState } from "react";
+import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App";
 import { FirstRun } from "./FirstRun";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { preloadBoot } from "./queries";
+import { warmPages } from "./pages";
+import { useHash } from "./route";
 // Tokens, then the components, then the older page styles (which may refine a component in place).
 import "./ui/tokens.css";
 import "./ui/ui.css";
@@ -27,12 +29,7 @@ window.addEventListener("vite:preloadError", (e) => {
  * listener, so the reset key has to come from outside it, or a caught error would stay until a reload.
  */
 function Root() {
-  const [route, setRoute] = useState(location.hash);
-  useEffect(() => {
-    const changed = () => setRoute(location.hash);
-    window.addEventListener("hashchange", changed);
-    return () => window.removeEventListener("hashchange", changed);
-  }, []);
+  const route = useHash();
   return (
     <ErrorBoundary resetKey={route}>
       <App />
@@ -42,7 +39,7 @@ function Root() {
 
 // First run opens at /setup?token=: it needs no session, so it renders before the app and its boot queries.
 const setup = location.pathname === "/setup" ? new URLSearchParams(location.search).get("token") : null;
-if (!setup) preloadBoot();
+if (!setup) (preloadBoot(), warmPages());
 createRoot(document.getElementById("root")!).render(
   <StrictMode>{setup ? <FirstRun token={setup} /> : <Root />}</StrictMode>,
 );

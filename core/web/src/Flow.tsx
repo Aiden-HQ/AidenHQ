@@ -6,6 +6,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { agentsApi, type Churn, type FlowRead, type FlowTotals, type Journey, type Lifecycle, type WhyHit } from "./kernel-agents";
 import { Banner, Button, Dialog, EmptyState, Input, Page, PageHeader, Section, Segmented, StatBlock, StatusDot, Tabs, Tag, type StatusTone } from "./ui";
 import { agoLabel } from "./util";
+import { useHash } from "./route";
 import "./flow.css";
 
 const PERIODS = [["1", "1d"], ["3", "3d"], ["7", "7d"], ["14", "14d"]] as const;
@@ -33,20 +34,15 @@ const waitingOn = (r: Row) => (r.endedAt ? undefined : r.waits.findLast((w) => !
 const stepNow = (r: Row) => (r.endedAt ? undefined : r.steps.findLast((s) => !s.endedAt));
 const span = (j: Journey) => Date.parse(j.lastAt) - Date.parse(j.startedAt);
 const words = (kind: string) => kind.replace(/[._-]+/g, " ").replace(/^./, (c) => c.toUpperCase());
-const tabOf = (): Tab => (TABS.find(([k]) => k === /^#\/?agents\/flow\/([a-z]+)/.exec(location.hash)?.[1])?.[0] ?? "overview");
+const tabOf = (hash: string): Tab => (TABS.find(([k]) => k === /^#\/?agents\/flow\/([a-z]+)/.exec(hash)?.[1])?.[0] ?? "overview");
 
 export function FlowView() {
-  const [tab, setTab] = useState<Tab>(tabOf);
+  const tab = tabOf(useHash("#/agents/flow"));
   const [days, setDays] = useState<Period>("7");
   // The read with the period it was made for: a late answer for an earlier period never shows under this one.
   const [got, setGot] = useState<{ days: Period; data: FlowRead } | null>(null);
   const data = got?.days === days ? got.data : null;
   const [error, setError] = useState("");
-  useEffect(() => {
-    const on = () => location.hash.startsWith("#/agents/flow") && setTab(tabOf());
-    window.addEventListener("hashchange", on);
-    return () => window.removeEventListener("hashchange", on);
-  }, []);
   const load = useCallback(
     () => agentsApi.flow(Number(days)).then((d) => void (days === want.current && (setGot({ days, data: d }), setError(""))), (e) => days !== want.current ? undefined : (setError(e instanceof Error ? e.message : String(e)))),
     [days],

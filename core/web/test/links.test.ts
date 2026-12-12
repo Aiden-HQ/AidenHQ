@@ -4,7 +4,7 @@ import { describe, expect, it } from "bun:test";
 import { Glob } from "bun";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { parseRoute } from "../src/App";
+import { parseRoute } from "../src/pages";
 
 // A `#/` literal opening a string; a ${…} template expression inside counts as one piece.
 const LINK = /["'`]#\/((?:\$\{[^}]*\}|[^"'`\s<>)\\])*)/g;
