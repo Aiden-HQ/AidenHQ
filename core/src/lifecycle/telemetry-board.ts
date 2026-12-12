@@ -80,8 +80,14 @@ export function startBoardHealth(d: { store: Store; ws: WorkspaceId; view: Pick<
     /** One post from a Board tab: counted only while telemetry is on, each name checked against the catalogue. */
     async add(p: BoardHealthPost): Promise<void> {
       if (!on()) return;
+      // A tab that held its counts longer than this (asleep) can't say when they began closely enough: dropped, never dated later.
+      if (!(typeof p.age_s === "number" && p.age_s >= 0 && p.age_s <= MOST_SECONDS_PER_POST)) return;
+      const began = now() - Math.round(p.age_s) * 1000;
+      // Counts begun before the exporter's last consent boundary were taken while telemetry was off: dropped alone, so they
+      // never mark the hour's other counts as stale.
+      const cut = (await d.store.pool.query("select cut_at from core.telemetry where workspace_id = $1", [d.ws])).rows[0]?.cut_at;
+      if (cut instanceof Date && began < cut.getTime()) return;
       await rolling();
-      const began = now() - int(p.age_s, MOST_SECONDS_PER_POST) * 1000;
       from = from === null ? began : Math.min(from, began);
       for (const a of p.actions) {
         const parsed = BoardAction.safeParse(a.action);

@@ -30,7 +30,9 @@ producer (the updater or the kernel).
   and drops. A tab posts its counts to its kernel at most once a minute; the kernel (`core/src/lifecycle/telemetry-board.ts`)
   maps any name outside the catalogue to `other`, adds them up per UTC hour in memory while telemetry is on, and logs each closed
   hour (and the part hour on stop) as one `board.health` event-log entry, which the kernel exporter sends with `at` = the hour's
-  start. Entries for one hour add up. No page, URL, id or text is counted.
+  start. Entries for one hour add up. Each post says how long ago its counts began: one begun before the exporter's last consent
+  boundary (`core.telemetry.cut_at`), or held over an hour, is dropped, and the exporter drops an entry begun before the
+  boundary, so nothing counted while telemetry was off goes out. No page, URL, id or text is counted.
 - **Report a problem** (Settings › Privacy, `#/settings/privacy?report`, also in Help and the command palette): the owner's
   optional note, then the exact bundle the kernel built (`core/src/lifecycle/telemetry-report.ts`, the contract's `Report`:
   release, host facts, each connection's status and last reason by official name, the update phase and failed step, a liveness

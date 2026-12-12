@@ -113,8 +113,18 @@ test("counts begun before a consent boundary (telemetry off on the server meanwh
   p.boundary.since = new Date(p.clock.at - 5 * 60_000).toISOString();
   await p.board.add({ age_s: 60, actions: [{ action: "task.load", outcomes: { ok: 1 }, ms: buckets(1) }], live: { visible_s: 60, polling_s: 0, resets: 0, drops: 0 } });
   await p.board.flush();
-  const sent = healths(await p.pass());
+  // The exporter's next pass finds the boundary: the hour begun before it is not sent.
+  let sent = healths(await p.pass());
   expect(sent.flatMap((e) => e.actions.map((a) => a.action))).toEqual(["task.load"]);
+  // Once the boundary is known, a stale tab's post is dropped alone and the hour's fresh counts still go; so is one too old to date.
+  p.boundary.since = new Date(p.clock.at - 60_000).toISOString();
+  await p.exporter.run();
+  await p.board.add({ age_s: 120, actions: [{ action: "search", outcomes: { ok: 1 }, ms: buckets(0) }], live: { visible_s: 10, polling_s: 0, resets: 0, drops: 0 } });
+  await p.board.add({ age_s: 4000, actions: [{ action: "search", outcomes: { ok: 1 }, ms: buckets(0) }], live: { visible_s: 10, polling_s: 0, resets: 0, drops: 0 } });
+  await p.board.add({ age_s: 30, actions: [{ action: "chat.send", outcomes: { ok: 1 }, ms: buckets(1) }], live: { visible_s: 30, polling_s: 0, resets: 0, drops: 0 } });
+  await p.board.flush();
+  sent = healths(await p.pass());
+  expect(sent.flatMap((e) => e.actions.map((a) => a.action))).toEqual(["chat.send"]);
   await p.board.stop();
   p.exporter.stop();
 });
