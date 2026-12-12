@@ -36,7 +36,7 @@ type Target = { m: LoadedModule; decl: Decl; oauth: OAuthDecl; mcpUrl?: string; 
 type DeviceState = { state: "pending" | "ok" | "ended"; code?: string; verifyUrl?: string; why?: string; endedAt?: number };
 type StartResult = { url: string; route: Route } | { device: { code: string; verifyUrl: string } } | { pair: PairStarted };
 /** A live sign-in check: `waiting` means a carried session is reconnecting or the service is still starting, so retry it. */
-export type SigninCheck = { ok: true } | { ok: false; problem: string; fix: string; outage?: true; waiting?: true };
+type SigninCheck = { ok: true } | { ok: false; problem: string; fix: string; outage?: true; waiting?: true };
 export type Signin = {
   // `phone`, for an adapter that links by a code typed in the vendor's app: the number to link.
   start(connection: string, o: { host: string; account?: string; returnTo?: string; paste?: boolean; groups?: string[]; phone?: string }): Promise<StartResult | Refusal>;

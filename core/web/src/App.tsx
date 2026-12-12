@@ -23,7 +23,7 @@ import { dismissToast, useToasts } from "./toast";
 import { isTyping, overlayOpen, useGlobalKey } from "./ui/keys";
 import { setAppHosts } from "./markdown";
 import { BottomBar, Palette, PhoneSub, SubNav, TopNav, reconnectLine } from "./Shell";
-import { PageLoading, RunPage, navOf, openPendingAsk, parseRoute, renderPage, titleOf, viewOf, type NavView, type Route, type View } from "./pages";
+import { PageLoading, RunPage, navOf, parseRoute, renderPage, titleOf, viewOf, type NavView, type Route, type View } from "./pages";
 import { useTasks } from "./tasks-state";
 import { Icon } from "./ui/icons";
 import { Banner, Button, EmptyState } from "./ui";
@@ -92,7 +92,6 @@ export function App() {
       } else setRoute(r);
       // Below 1000px Ask Aiden is a full-screen sheet (shell.css): a link followed from it (a task, a run) shows at once.
       if (matchMedia("(max-width: 1000px)").matches) closeAsk();
-      openPendingAsk();
     };
     hash();
     window.addEventListener("hashchange", hash);

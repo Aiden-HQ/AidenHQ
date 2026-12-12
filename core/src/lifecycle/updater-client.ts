@@ -3,13 +3,12 @@
 // the kernel; the kernel never runs a host command.
 import { readFileSync } from "node:fs";
 import { z } from "zod";
-import { NIGHT_RETRIES, compareCore, inNightWindow, retryDue } from "../updater/index.ts";
 import { HostResult, type HostConfig, type UpdaterClient } from "../settings/index.ts";
 import type { DeployPort } from "../loop/index.ts";
 import type { FleetHost } from "../runtime/index.ts";
 import type { NextRelease } from "./module-compat.ts";
 import { reviewUpdate, type OwnerNotice, type RefusedUpdate, type Refusals, type UpdateReviewer } from "./review.ts";
-import { log } from "../kinds/index.ts";
+import { compareCore, log } from "../kinds/index.ts";
 
 const Available = z.object({ release: z.string(), kernel: z.string(), manifest_sha256: z.string(), upgrade: z.enum(["auto", "manual"]), notes: z.array(z.string()), manifest: z.record(z.string(), z.unknown()) });
 // With `cause` and `episode` an entry is the fleet's incident (raised, or `resolved` on the recovery the updater saw); without, the owner's notice.
@@ -29,6 +28,9 @@ const UpdaterStatus = z.object({
   // The release whose last run failed here, and the pull-only retry the night re-files it by: absent from an older updater's answer.
   failed: z.string().nullable().default(null),
   retry: z.object({ release: z.string(), attempts: z.number(), after: z.string() }).nullable().default(null),
+  // Whether the night files the waiting release now, and why not (the updater judges the window, auto-update and the retry record).
+  // Absent from an updater older than the kernel (a dev build keeps the installed one): the night files nothing.
+  night: z.object({ due: z.boolean(), why: z.string(), window: z.object({ from: z.number(), to: z.number() }), timezone: z.string() }).nullable().default(null),
   last_run: z.object({ phases: z.record(z.string(), z.number()), error: z.string().optional() }),
   disk: z.object({ free: z.number(), reserve: z.number(), used_by: z.string().nullable().default(null) }),
   alerts: z.array(Alert),
@@ -195,18 +197,16 @@ type UpdateLoopDeps = {
   /** The modules the install added that the waiting release (its module API) would refuse, raised for the fleet (module-compat.ts). */
   modules?: { check(next?: NextRelease): Promise<void> };
   refusals: Refusals;
-  autoUpdate(): boolean;
   /** A platform picks this install's release (`exposure: gateway`): the loop finds and files nothing, and keeps the status, alerts and incidents. */
   platform?(): boolean;
-  timezone(): string;
   now(): Date;
 };
 
 export const PLATFORM_MANAGED = "this install is updated by its platform";
 
 /**
- * Every poll delivers the updater's new alerts to the owner once and acknowledges them. Every hour it looks for an update; in the
- * night window with auto-update on (or on Update now) it has the reviewer read the update and asks for it only when approved. A
+ * Every poll delivers the updater's new alerts to the owner once and acknowledges them. Every hour it looks for an update; when the
+ * updater says the night is due (or on Update now) it has the reviewer read the update and asks for it only when approved. A
  * refused release is told once and not reviewed again.
  */
 export function createUpdateLoop(d: UpdateLoopDeps) {
@@ -267,22 +267,18 @@ export function createUpdateLoop(d: UpdateLoopDeps) {
     // A refusal is kept by digest in the database: a rejected release is never installed by forgetting. The owner's Retry
     // (or Update now) re-runs that refusal through the review with the owner's own attribution (never a bypass), and only that one.
     if (!asked && (refused.has(digest) || (await d.refusals.has(digest)))) return `${a.release} was refused by the review`;
-    if (!now && !asked && !(d.autoUpdate() && inNightWindow(d.now(), d.timezone()))) return "waiting for the night window";
-    // The night re-files on its own only a release that failed at the image pull with nothing switched, once its backoff has
-    // passed and while it is under the cap: any other failure, and one past the cap, waits for Update now. Update now is the
-    // owner's own request and never consults this.
-    if (!now && !asked && s.failed === a.release) {
-      if (s.retry?.release !== a.release) return `${a.release} waits for Update now: its last attempt here failed`;
-      if (s.retry.attempts >= NIGHT_RETRIES) return `${a.release} failed at the image pull ${s.retry.attempts} times: waiting for Update now`;
-      if (!retryDue(s.retry, d.now())) return "waiting for the retry backoff";
-    }
+    // The night's own filing waits for the updater's word: the window, auto-update and a failed release's retry record are its.
+    if (!now && !asked && !s.night?.due) return s.night?.why ?? "waiting for the updater to judge the night";
     const verdict = await reviewUpdate(d.review, d.owner, { release: a.release, manifestSha256: digest, compareUrl: link(s.running_kernel, kernel), running: { release: s.running ?? "none", kernel: s.running_kernel ?? "none" }, kernel, ...(a.manifest ? { manifest: a.manifest } : {}), ...(asked ? { ownerRequested: true } : {}) }, d.refusals);
     if (verdict !== "approved") {
       refused.add(digest);
       return `${a.release} was refused: ${verdict.refused}`;
     }
     // The owner may have turned automatic updates off, or the night ended, while the review ran: only "Update now" bypasses them.
-    if (!now && !asked && !(d.autoUpdate() && inNightWindow(d.now(), d.timezone()))) return "waiting for the night window";
+    if (!now && !asked) {
+      const again = (await d.client.state()).night;
+      if (!again?.due) return again?.why ?? "waiting for the updater to judge the night";
+    }
     // `nightly` is the updater's own gate for an older kernel: the night's filing can be refused before its backoff or at the
     // cap; Update now (`false`) always starts it.
     const r = await d.client.update({ release: a.release, nightly: !now && !asked, review: { manifest_sha256: digest, verdict: "approved" } });

@@ -2,51 +2,21 @@
 // an overlay goes back to the page under it, and the Agents door's sidebar lists the module pages after its own.
 import { describe, expect, it } from "bun:test";
 import { act } from "react";
-import { MOVED, movedTo, openPendingAsk, parseRoute, type Route } from "../src/pages";
-import { resetAskForTest } from "../src/AskAiden";
+import { MOVED, movedTo, parseRoute, type Route } from "../src/pages";
 import { sidebarOf } from "../src/Shell";
 import { answer, home, key, mountApp, settle } from "./app-fixture";
 
 // [old address, where it lands, the page it opens]
 const CASES: [string, string, Route["kind"]][] = [
-  ["team/agents/fleet-steward/handbook", "agents/all/fleet-steward/handbook", "agent"],
-  ["team/agents", "agents/all", "agents"],
-  ["team", "agents", "teammates"],
-  ["team/open-loops/c/WOR-12?text=hi", "agents/t/open-loops/c/WOR-12?text=hi", "teammate"],
-  ["agents/flow-bot/c/WOR-12", "agents/t/flow-bot/c/WOR-12", "teammate"],
-  ["team/modules/maintainer/settings", "agents/modules/maintainer/settings", "module"],
-  ["team/m/code-review/runs", "agents/m/code-review/runs", "page"],
-  ["reviews", "agents/m/code-review", "page"],
-  ["reviews/runs?repo=acme", "agents/m/code-review/runs?repo=acme", "page"],
-  ["insight/costs?range=7d", "agents/costs?range=7d", "costs"],
-  ["insight/flow/timeline", "agents/flow/timeline", "flow"],
-  ["insight/decisions", "agents/decisions", "decisions"],
-  ["tasks/decisions", "agents/decisions", "decisions"],
   ["fleet/library?entry=pr-digest", "agents/library?entry=pr-digest", "library"],
   ["settings/connections", "connections", "connections"],
   ["settings/connections/add?name=Linear", "connections/add?name=Linear", "connections"],
-  ["settings/modules", "agents/modules", "modules"],
   ["setup/google?return=scheduled", "connections/setup/google?return=scheduled", "setup"],
-  ["tasks/sessions/WOR-3?new=1", "agents", "teammates"],
-  ["tasks/sessions", "agents", "teammates"],
-  ["apps/roadmap-keeper", "agents/m/apps/roadmap-keeper", "page"],
-  ["apps", "agents/m/apps", "page"],
-  ["apps/roadmap-keeper/extra", "agents", "teammates"],
-  ["team/hire/security-reviewer", "agents/m/apps/hire/security-reviewer", "page"],
   ["c/WOR-7", "t/WOR-7", "task"],
-  ["settings/agents", "agents/all", "agents"],
-  ["board?view=all", "tasks?view=all", "tasks"],
-  ["costs?range=7d", "agents/costs?range=7d", "costs"],
-  ["flow/timeline", "agents/flow/timeline", "flow"],
-  ["sessions/WOR-3", "agents", "teammates"],
-  ["connect/google?error=denied", "connections?connect=google&error=denied", "connections"],
-  ["c/?text=hello", "", "home"],
-  ["c/?to=open-loops", "agents", "teammates"],
-  ["c/lane:open-loops", "agents", "teammates"],
 ];
 
 describe("routes", () => {
-  it("every old address lands on its new door", () => {
+  it("every moved address still linked lands on its new door; a retired one is not rewritten", () => {
     // Every row of the table is exercised.
     for (const row of MOVED) expect(CASES.some(([from]) => row.from.test(from.split("?")[0]!))).toBe(true);
     for (const [from, to, kind] of CASES) {
@@ -55,6 +25,7 @@ describe("routes", () => {
       expect(parseRoute().kind).toBe(kind);
       expect(location.hash).toBe(`#/${to}`);
     }
+    for (const old of ["team/agents", "reviews", "board", "c/?text=hello", "apps/roadmap-keeper"]) expect(movedTo(old)).toBeNull();
   });
 
   it("opens Planning and All by their own addresses", () => {
@@ -183,32 +154,11 @@ describe("pages that read their own address", () => {
 
 describe("hire?install", () => {
   it("opens that module's install in the Library", () => {
-    expect(movedTo("team/hire?install=pr-digest")).toBe("agents/hire?install=pr-digest");
     location.hash = "#/agents/hire?install=pr-digest";
     expect(parseRoute()).toEqual({ kind: "library", entry: "pr-digest" });
     expect(location.hash).toBe("#/agents/library?entry=pr-digest");
     location.hash = "#/agents/hire?setup=a:b";
     expect(parseRoute().kind).toBe("hire");
-  });
-});
-
-describe("the old Ask link", () => {
-  it("#/c/?text=… opens Ask Aiden with that text; ?to=… does not", () => {
-    const asked: unknown[] = [];
-    const on = (e: Event) => asked.push((e as CustomEvent).detail);
-    window.addEventListener("aidenhq:ask", on);
-    try {
-      location.hash = "#/c/?text=what%20is%20due";
-      parseRoute();
-      openPendingAsk();
-      location.hash = "#/c/?to=open-loops";
-      parseRoute();
-      openPendingAsk();
-    } finally {
-      window.removeEventListener("aidenhq:ask", on);
-      resetAskForTest();
-    }
-    expect(asked).toEqual([{ text: "what is due" }]);
   });
 });
 

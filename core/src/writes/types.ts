@@ -44,7 +44,7 @@ export type TaskWaits = {
   end(tx: Tx, ws: WorkspaceId, o: { source: string; key: string; outcome: string }): Promise<number>;
   // Closes a self-task that only held a write's delivery for the owner to confirm; the kernel proves or leaves the write unknown itself.
   retire(tx: Tx, ws: WorkspaceId, task: TaskId): Promise<void>;
-  // Reports a delivery outcome on a task whose write had no live run to resume (an imported write the owner resolved).
+  // Reports a delivery outcome on the task whose write it is.
   report(tx: Tx, ws: WorkspaceId, task: TaskId, o: { body: string; by: Actor; key: string }): Promise<void>;
 };
 // `ref` is the current, fenced attempt running the review step, not the write row's original attempt.

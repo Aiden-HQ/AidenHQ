@@ -57,16 +57,11 @@ const ModuleServices = z.strictObject({
   generated: z.array(z.string().regex(VAULT_FILE)).default([]),
   empty: z.array(z.string().regex(VAULT_FILE)).default([]),
   // The user that owns a named volume's root, for an image whose user does not own the mount point (Primer's server writes /data/blobs
-  // as 1000): set when the updater first makes the volume, and on what a cutover copies in.
+  // as 1000): set when the updater first makes the volume.
   owners: z.record(z.string().regex(NAME), z.string().regex(/^\d{1,6}:\d{1,6}$/)).default({}),
-  // What a cutover carries from the legacy install: each named volume's legacy folder (under legacy's data directory), and the vault
-  // files that must be there before `provision` makes new ones (a database's password, a seeded token).
-  legacy: z
-    .strictObject({
-      volumes: z.record(z.string().regex(NAME), z.string().regex(/^[a-z0-9][a-z0-9_-]*(\/[a-z0-9][a-z0-9_-]*)*$/)),
-      secrets: z.array(z.string().regex(VAULT_FILE)).default([]),
-    })
-    .optional(),
+  // Accepted and ignored: a revert renders an older release's manifest, which still carries the retired cutover's `legacy`
+  // stanza, through this strict schema, and an entry that fails to parse is skipped silently (the module would be lost).
+  legacy: z.unknown().optional(),
 });
 type ModuleServices = z.infer<typeof ModuleServices>;
 
@@ -74,7 +69,7 @@ type ModuleServices = z.infer<typeof ModuleServices>;
 export const isModuleServices = (raw: unknown): boolean => typeof raw === "object" && raw !== null && "services" in raw;
 
 /** The module's services entry, checked; throws with the release and module named. */
-export function moduleServicesOf(m: CoreManifest, module: string): ModuleServices {
+function moduleServicesOf(m: CoreManifest, module: string): ModuleServices {
   const f = ModuleServices.safeParse(m.foreign[module]);
   if (!f.success) throw new Error(`foreign module ${module} has no valid services in ${m.release}: ${f.error.issues[0]?.path.join(".") ?? ""} ${f.error.issues[0]?.message ?? "unknown shape"}`);
   return f.data;
@@ -99,7 +94,7 @@ export function vaultFiles(m: CoreManifest, module: string): { generated: string
   const spec = moduleServicesOf(m, module);
   const names = Object.keys(spec.services);
   const shared = Object.values(spec.services).flatMap((s) => (s.secrets ?? []).map((e) => e.split("=")[0] ?? ""));
-  for (const f of [...spec.generated, ...spec.empty, ...(spec.legacy?.secrets ?? []), ...shared]) if (!VAULT_FILE.test(f) || !ownFile(module, names, f)) throw new Error(`module ${module} asks for vault file ${f}: a module reads only files named for it or its services`);
+  for (const f of [...spec.generated, ...spec.empty, ...shared]) if (!VAULT_FILE.test(f) || !ownFile(module, names, f)) throw new Error(`module ${module} asks for vault file ${f}: a module reads only files named for it or its services`);
   return { generated: spec.generated, empty: spec.empty, shared };
 }
 
@@ -116,7 +111,7 @@ export const runs = (s: { when?: Record<string, string> | undefined }, settings:
 export function renderModuleServices(m: CoreManifest, module: string, settings: Record<string, string>, paths: Paths, log: unknown): { services: Record<string, Service>; volumes: string[]; network: string } {
   const spec = moduleServicesOf(m, module);
   const names = Object.keys(spec.services).sort();
-  for (const f of [...spec.generated, ...spec.empty, ...(spec.legacy?.secrets ?? [])]) if (!ownFile(module, names, f)) throw new Error(`module ${module} asks for vault file ${f}: a module reads only files named for it or its services`);
+  for (const f of [...spec.generated, ...spec.empty]) if (!ownFile(module, names, f)) throw new Error(`module ${module} asks for vault file ${f}: a module reads only files named for it or its services`);
   const network = moduleNetwork(module);
   const services: Record<string, Service> = {};
   const volumes = new Set<string>();
@@ -174,7 +169,7 @@ export function renderModuleServices(m: CoreManifest, module: string, settings: 
       logging: log,
     };
   }
-  for (const v of [...Object.keys(spec.owners), ...Object.keys(spec.legacy?.volumes ?? {})]) if (!declared(spec).has(v)) throw new Error(`module ${module} names volume ${v}, which none of its services mounts`);
+  for (const v of [...Object.keys(spec.owners)]) if (!declared(spec).has(v)) throw new Error(`module ${module} names volume ${v}, which none of its services mounts`);
   return { services, volumes: [...volumes].sort(), network };
 }
 

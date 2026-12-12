@@ -14,7 +14,7 @@ export { connectionOf, moduleOwnsEvent, moduleSelects, DELIVERY, HandlerBreach, 
 export { Effect, type Delivered } from "./subscribe/effects.ts";
 export { closeRetiredRoutineTasks, enqueueRoutineWork, resync, subscriptionDisposition, dropParked, parkSubscriptions, resumeRoutineSubscriptions, retractRoutineSubscriptions, syncModuleSubscriptions, syncRoutineSubscription } from "./subscribe/routines.ts";
 export { settleChat, sideChat, startChat, type Said } from "./chats.ts";
-export { UNARMED, applyPending, applyTask, assign, attach, attachOnce, authorityFor, chatTask, close, comment, conversationChat, conversationKey, correct, createAgent, createTask, emit, enqueue, eventConversation, fireWake, grant, importHistory, notice, onMainTimeline, filingKey, filed, attachFiling, priorFiling, recur, remind, reopen, resumeWait, retry, startsWork, stop, stopRecurring, unblock, tellRequester, waitOn, wake, type Conversation, type HistoricalAttachment, type HistoricalComment, type HistoricalTask, type NewTask, type Filing, type W, type WorkDeps } from "./tasks.ts";
+export { UNARMED, applyPending, applyTask, assign, attach, attachOnce, authorityFor, chatTask, close, comment, conversationChat, conversationKey, correct, createAgent, createTask, emit, enqueue, eventConversation, fireWake, grant, notice, onMainTimeline, filingKey, filed, attachFiling, priorFiling, recur, remind, reopen, resumeWait, retry, startsWork, stop, stopRecurring, unblock, tellRequester, waitOn, wake, type Conversation, type NewTask, type Filing, type W, type WorkDeps } from "./tasks.ts";
 export { claimEffect, claimOnce, recordEffect } from "../engine/index.ts";
 export { rebalance } from "./rebalance.ts";
 export { resumeCapped } from "./capped.ts";

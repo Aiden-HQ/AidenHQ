@@ -1,6 +1,6 @@
 // Route verification (plan p7 Task 4): no URL is printed that was not verified on its real route. Probes run from the host over the real
 // route, and every failure names the hop that failed. The only external dependency is the route itself: no hosted check.
-import { originOf, redirectPorts, type Exposure } from "./compose.ts";
+import { originOf, type Exposure } from "./compose.ts";
 import { signinHost } from "./caddy.ts";
 import { errText, readyState } from "../kinds/index.ts";
 
@@ -50,20 +50,6 @@ async function gateHop(probe: Probe, mode: string): Promise<string | null> {
 async function boardHop(probe: Probe, origin: string, label: string): Promise<string | null> {
   const r = await probe.get(`${origin}/api/sign-in`);
   return answered(r) && r.status === 200 && r.body.includes('"login"') ? null : `${label}: the board did not answer at ${origin}`;
-}
-
-// Each kept legacy address answers with a redirect to the board's origin (path kept), so an old bookmark or link still lands. Asked
-// once, after the board answered: Caddy serves every site of its file or none, and a miss is a note, never a failed route.
-async function redirectNotes(probe: Probe, e: Exposure, host: string): Promise<string[]> {
-  const origin = originOf(e);
-  const notes: string[] = [];
-  for (const p of redirectPorts(e)) {
-    const at = p === 443 ? `https://${host}` : `https://${host}:${p}`;
-    const r = await probe.get(`${at}/ready`);
-    if (!answered(r)) notes.push(`the old address ${at} did not answer (${r.error})`);
-    else if (r.status !== 308 || r.location !== `${origin}/ready`) notes.push(`the old address ${at} answered ${r.status}${r.location ? ` to ${r.location}` : ""}, not a redirect to ${origin}`);
-  }
-  return notes;
 }
 
 // Polls until /ready answers (a new certificate takes a while) or the wait ends; the last reply says why.
@@ -123,7 +109,7 @@ export async function verifyRoute(e: Exposure, probe: Probe, o: { waitMs?: numbe
       if (!ours(sr)) return fail(ready(sr) ? elsewhere("public", signinHost(e.ip)) : `public: no certificate for ${signinHost(e.ip)} after ${Math.round(wait / 1000)} s`);
       const cb = await callbackHop(probe, `https://${signinHost(e.ip)}`);
       if (cb) return fail(cb);
-      return { ok: true, url: `https://${e.ip}`, notes: await redirectNotes(probe, e, e.ip) };
+      return { ok: true, url: `https://${e.ip}`, notes: [] };
     }
     case "tailscale": {
       const t = await probe.tailnet();
@@ -137,7 +123,7 @@ export async function verifyRoute(e: Exposure, probe: Probe, o: { waitMs?: numbe
       if (gh) return fail(gh);
       const cb = await callbackHop(probe, board);
       if (cb) return fail(cb);
-      return { ok: true, url: board, notes: await redirectNotes(probe, e, e.name) };
+      return { ok: true, url: board, notes: [] };
     }
   }
 }

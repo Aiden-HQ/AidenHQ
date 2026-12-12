@@ -13,7 +13,6 @@ import type { TasksState } from "./tasks-state";
 import { NATIVE_PAGES } from "./modules/apps-platform/data";
 import { QUERIES } from "./queries";
 import { hashPath } from "./route";
-import { openAsk } from "./AskAiden";
 import { isCategory, type Category } from "./settings-layout";
 import type { AgentTab } from "./AgentPage";
 import type { ModuleTab } from "./ModulePage";
@@ -61,42 +60,15 @@ const splitQuery = (h: string): [string, string] => {
   return i < 0 ? [h, ""] : [h.slice(0, i), h.slice(i + 1)];
 };
 
-/** The Agents door's own pages (a teammate lives under t/<key>, so its key can be any word). */
-const AGENT_PAGES = "all|hire|modules|library|costs|flow|decisions|m|t";
 /**
- * The addresses this port moved (the path after `#/` → where it lives now), first match wins; the query rides along unless
- * the row drops it. `#/t/`, `#/approvals/` and `#/r/` never move: agents' messages link them.
+ * The addresses this port moved that agents and modules still link (the path after `#/` → where it lives now), first match wins;
+ * the query rides along. `#/t/`, `#/approvals/` and `#/r/` never move.
  */
-export const MOVED: { from: RegExp; to: (m: RegExpExecArray, q: URLSearchParams) => string; dropQuery?: true }[] = [
-  // The Apps page is a module page now (modules/apps-platform), with the Studio of an app and of a teammate being hired under it.
-  { from: /^team\/hire\/([a-z0-9-]{1,64})$/, to: (m) => `agents/m/apps/hire/${m[1]}`, dropQuery: true },
-  { from: /^apps$/, to: () => "agents/m/apps", dropQuery: true },
-  { from: /^apps\/([a-z0-9-]{1,40})$/, to: (m) => `agents/m/apps/${m[1]}`, dropQuery: true },
-  { from: /^team\/agents\/([a-z0-9-]+)(\/[a-z]+)?$/, to: (m) => `agents/all/${m[1]}${m[2] ?? ""}` },
-  { from: /^team\/agents$/, to: () => "agents/all" },
-  { from: new RegExp(`^team/(?!(?:agents|${AGENT_PAGES})(?:/|$))([a-z0-9-]+)(/c/[A-Za-z0-9-]{1,40})?$`), to: (m) => `agents/t/${m[1]}${m[2] ?? ""}` },
-  { from: /^team(\/.*)?$/, to: (m) => `agents${m[1] ?? ""}` },
-  // A teammate's page lived at #/agents/<key>; it is #/agents/t/<key> now, so no key can collide with a page name.
-  { from: new RegExp(`^agents/(?!(?:${AGENT_PAGES})(?:/|$))([a-z0-9-]+)(/c/[A-Za-z0-9-]{1,40})?$`), to: (m) => `agents/t/${m[1]}${m[2] ?? ""}` },
-  { from: /^(?:insight|tasks)\/(costs|flow|decisions)(\/[a-z]+)?$/, to: (m) => `agents/${m[1]}${m[2] ?? ""}` },
+export const MOVED: { from: RegExp; to: (m: RegExpExecArray) => string }[] = [
   { from: /^fleet\/library$/, to: () => "agents/library" },
   { from: /^settings\/connections(\/add)?$/, to: (m) => `connections${m[1] ?? ""}` },
-  // The legacy Board's Code review page was #/reviews[/…]; saved bookmarks open its module page.
-  { from: /^reviews(\/.*)?$/, to: (m) => `agents/m/code-review${m[1] ?? ""}` },
-  { from: /^settings\/modules$/, to: () => "agents/modules" },
   { from: /^setup\/([a-z0-9-]{1,63})$/, to: (m) => `connections/setup/${m[1]}` },
-  { from: /^tasks\/sessions(?:\/[A-Za-z0-9-]{1,40})?$/, to: () => "agents", dropQuery: true },
-  { from: /^apps(?:\/.*)?$/, to: () => "agents", dropQuery: true },
-  // Old links the legacy Board's pages answered: Settings > Agents, the one-word Board, Costs and Flow, Sessions, and a connection's Connect.
-  { from: /^settings\/agents$/, to: () => "agents/all" },
-  { from: /^board$/, to: () => "tasks" },
-  { from: /^(costs|flow)(\/[a-z]+)?$/, to: (m) => `agents/${m[1]}${m[2] ?? ""}` },
-  { from: /^sessions(?:\/.*)?$/, to: () => "agents", dropQuery: true },
-  { from: /^connect\/([a-z0-9-]{1,63})$/, to: (m) => `connections?connect=${m[1]}` },
-  // The old Ask link (#/c/?text=…) opens Ask Aiden with that text (parseRoute does it) and lands on Home; ?to=… was the team.
-  { from: /^c\/?$/, to: (_m, q) => (q.has("to") ? "agents" : ""), dropQuery: true },
-  { from: /^c\/lane:[A-Za-z0-9-]{1,64}$/, to: () => "agents", dropQuery: true },
-  // A chat link an agent already sent (#/c/<task>) opens that task.
+  // A chat link an agent sends (#/c/<task>) opens that task.
   { from: /^c\/([A-Za-z0-9-]{1,40})$/, to: (m) => `t/${m[1]}` },
 ];
 
@@ -106,21 +78,11 @@ export function movedTo(h: string): string | null {
   for (const row of MOVED) {
     const m = row.from.exec(path);
     if (m) {
-      const to = row.to(m, new URLSearchParams(query));
-      return `${to}${query && !row.dropQuery ? `${to.includes("?") ? "&" : "?"}${query}` : ""}`;
+      const to = row.to(m);
+      return `${to}${query ? `${to.includes("?") ? "&" : "?"}${query}` : ""}`;
     }
   }
   return null;
-}
-
-/** Ask Aiden's text from an old `#/c/?text=…` link: opened once the navigation (which closes the phone's sheet) is done. */
-let pendingAsk: { text?: string } | null = null;
-/** Opens Ask Aiden for the old Ask link parseRoute found, if any. */
-export function openPendingAsk(): void {
-  if (!pendingAsk) return;
-  const ask = pendingAsk;
-  pendingAsk = null;
-  openAsk(ask);
 }
 
 type PageRow = Of<typeof C.PageRow>;
@@ -388,12 +350,6 @@ export function parseRoute(): Route {
   let h = hashPath();
   const moved = movedTo(h);
   if (moved !== null) {
-    // The old Ask link opens Ask Aiden with its text.
-    const ask = /^c\/?(?:\?([\s\S]*))?$/.exec(h);
-    if (ask) {
-      const p = new URLSearchParams(ask[1] ?? "");
-      if (!p.has("to")) pendingAsk = { text: p.get("text") ?? undefined };
-    }
     history.replaceState(null, "", `#/${moved}`);
     h = hashPath();
   }

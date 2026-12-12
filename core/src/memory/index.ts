@@ -316,29 +316,3 @@ async function rewriteOnce(tx: Tx, ws: WorkspaceId, agent: AgentId, r: { facts: 
   return { ok: true, size: sizeOf(next), lines: next.length, before: lines.length };
 }
 
-/**
- * The cutover's entry (phase 8): one agent's legacy facts and tombstones, as they were. Each fact is redacted like a note
- * and cut at a word to `FACT_MAX`; one already live (same normal form) is skipped, so a re-run adds nothing. It is not
- * an attempt's write: no effect key. Returns the facts it had to cut.
- */
-export async function importMemory(tx: Tx, ws: WorkspaceId, agent: AgentId, facts: { fact: string; src: string; day: string }[], marks: string[]): Promise<{ cut: string[] }> {
-  const cut: string[] = [];
-  const { rows } = await tx.query("select fact from core.memory where workspace_id = $1 and agent_id = $2 and forgotten_at is null", [ws, agent]);
-  const live = new Set(rows.map((r) => norm(z.string().parse(r.fact))));
-  for (const f of facts) {
-    let fact = redactLine(f.fact);
-    if (fact.length > FACT_MAX) {
-      cut.push(fact.slice(0, 60));
-      const head = fact.slice(0, FACT_MAX);
-      const space = head.lastIndexOf(" ");
-      fact = (space > 0 ? head.slice(0, space) : head).trimEnd();
-    }
-    if (!fact || live.has(norm(fact)) || CREDENTIAL.some((re) => re.test(fact) || re.test(f.src))) continue;
-    live.add(norm(fact));
-    // As the migration does for a fact already stored: it ends with the task its words name, never its source (a closed one is already over).
-    const task = await namedTask(tx, ws, [fact]);
-    await remember(tx, ws, agent, { fact, src: redactLine(f.src).slice(0, SOURCE_MAX), day: f.day, ends_task: task?.id ?? null });
-  }
-  for (const m of marks) await tombstone(tx, ws, agent, m);
-  return { cut };
-}

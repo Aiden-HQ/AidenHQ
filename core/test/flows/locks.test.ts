@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import {
-  lockAgentsRead, lockAppRole, lockAppSchema, lockFiling, lockAppsReconcile, lockAppThread, lockAutonomy, lockBlockers, lockChat, lockDeclarations, lockHostRevisions, lockIdmap, lockIncident, lockKeyWraps, lockMemory, lockNotice, lockNotifyBrake,
+  lockAgentsRead, lockAppRole, lockAppSchema, lockFiling, lockAppsReconcile, lockAppThread, lockAutonomy, lockBlockers, lockChat, lockDeclarations, lockHostRevisions, lockIncident, lockKeyWraps, lockMemory, lockNotice, lockNotifyBrake,
   lockCredentials, lockNumbering, lockPart, lockProof, lockRevisions, lockRoutine, lockSetupLink, lockSigninPage, lockSpendKey, lockSummon, lockTeam, lockVolume, tryLockVolume,
 } from "../../src/store/index.ts";
 import { AgentId, TaskId, WorkspaceId } from "../../src/kinds/index.ts";
@@ -38,7 +38,6 @@ const cases: [string, (tx: Q) => Promise<unknown>, string, unknown[]][] = [
   ["lockSpendKey", (tx) => lockSpendKey(tx, W, "task:1"), "hashtextextended('core.spend.key:' || $1 || ':' || $2, 0)", [W, "task:1"]],
   ["lockMemory", (tx) => lockMemory(tx, W, A), "hashtextextended('memory:' || $1 || ':' || $2, 0)", [W, A]],
   ["lockAgentsRead", (tx) => lockAgentsRead(tx), "hashtext('core.agents-read')", []],
-  ["lockIdmap", (tx) => lockIdmap(tx, W, "task", "L1"), "hashtext('cutover.idmap:' || $1 || ':' || $2 || ':' || $3)", [W, "task", "L1"]],
   ["lockAppRole", (tx) => lockAppRole(tx, W, "dash", "a@b.c"), "hashtextextended($1, 0)", [`app-role:${W}:dash:a@b.c`]],
   ["lockAppThread", (tx) => lockAppThread(tx, W, "dash"), "hashtext($1)", [`app-thread:${W}:dash`]],
   ["lockSummon", (tx) => lockSummon(tx, W, "slack", "C1:1"), "hashtext($1)", [`summon:${W}:slack:C1:1`]],

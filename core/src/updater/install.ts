@@ -34,8 +34,7 @@ export type InstallDeps = {
   exposure: {
     read(): Exposure;
     facts(): Promise<HostFacts>;
-    /** `domain`: the cutover's kept-addresses still passes legacy's (ignored; it goes with the cutover). */
-    resolve(mode: string, domain?: string): Promise<Exposure>;
+    resolve(mode: string): Promise<Exposure>;
     switch(previous: Exposure, next: Exposure): Promise<Switch>;
     /** Verifies the route of the exposure that is live; the URL is the only one safe to print. */
     verify(e: Exposure): Promise<{ ok: true; url: string; notes: string[] } | { ok: false; hop: string }>;
@@ -84,6 +83,8 @@ function captured<H extends object>(host: H, detail: string[]): H {
   return new Proxy(host, {
     get(target, key, receiver) {
       const v = Reflect.get(target, key, receiver);
+      // A server's own steps are captured the same way.
+      if (key === "server" && typeof v === "object" && v !== null) return captured(v, detail);
       if (typeof v !== "function") return v;
       return (...args: unknown[]) => {
         const r = v.apply(target, args);

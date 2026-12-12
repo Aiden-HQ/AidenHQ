@@ -3,7 +3,7 @@
 // the line. The worker queues, does nothing for the running target, and prints its phase timings. State goes through the real
 // file store, so a dev manifest round-trips through state.json.
 import { afterAll, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DumpRecord, buildDev, rebuildBase, createApi, isDev, releaseChoice, restoreRefusal, restoreSteps, runningOf, skippedStop, fileStore, forward, Refused, resume, runUpgrade, updateRequest, updateWorker, type CoreManifest, type DevDeps, type Exec, type UpdaterState, type WorkerDeps } from "../../src/updater/index.ts";
@@ -35,7 +35,7 @@ const github: typeof fetch = (async (input: string | URL | Request) => {
   return new Response("", { status: 404 });
 }) as typeof fetch;
 
-type Docker = { classic?: boolean; foreign?: Record<string, unknown>; noSchema?: boolean };
+type Docker = { classic?: boolean; foreign?: Record<string, unknown>; noSchema?: boolean; noInventory?: boolean };
 /** Docker and tar as the build drives them: the tarball unpacks a product tree, a build tags an id, and the containerd store
  *  resolves the official name at that id (the classic store does not). */
 function fakeDocker(o: Docker = {}): { run: Exec; stream: DevDeps["stream"]; built: string[] } {
@@ -51,6 +51,14 @@ function fakeDocker(o: Docker = {}): { run: Exec; stream: DevDeps["stream"]; bui
       }
       const pins = { images: { postgres: PREVIOUS.images.postgres, caddy: PREVIOUS.images.caddy }, foreign: o.foreign ?? { monitoring: { services: { prometheus: { image: "monitoring-prometheus" } } } } };
       writeFileSync(join(src, "core/release-pins.json"), JSON.stringify(pins));
+      if (!o.noInventory) {
+        mkdirSync(join(src, "core/src/updater"), { recursive: true });
+        writeFileSync(join(src, "core/src/updater/release-images.json"), JSON.stringify([
+          { key: "aidenhq", file: "core/Dockerfile", ctx: ".", repo: "ghcr.io/aiden-hq/aidenhq" },
+          { key: "monitoring-prometheus", file: "core/modules/monitoring/prometheus/Dockerfile", ctx: "core/modules/monitoring/prometheus", repo: "ghcr.io/aiden-hq/monitoring-prometheus" },
+          { key: "voice-whisper", file: "core/modules/voice/whisper/Dockerfile", ctx: "core/modules/voice/whisper", repo: "ghcr.io/aiden-hq/voice-whisper" },
+        ]));
+      }
       return ok("");
     }
     if (argv[1] === "image" && argv[2] === "inspect") {
@@ -84,10 +92,6 @@ function world(at: UpdaterState | null, o: Docker = {}) {
   const dev: DevDeps = {
     run: docker.run, stream: docker.stream, get: github, dir: join(dir, "dev-builds"), selfDigest: () => host.selfDigest(),
     arch: process.arch === "arm64" ? "linux-arm64" : "linux-amd64", disk: () => host.disk(), say: () => undefined,
-    images: [
-      { key: "aidenhq", file: "core/Dockerfile", ctx: ".", repo: "ghcr.io/aiden-hq/aidenhq" },
-      { key: "monitoring-prometheus", file: "core/modules/monitoring/prometheus/Dockerfile", ctx: "core/modules/monitoring/prometheus", repo: "ghcr.io/aiden-hq/monitoring-prometheus" },
-    ],
   };
   const stops: string[] = [];
   const releases: Record<string, CoreManifest> = { [RELEASE.release]: RELEASE, [OLD.release]: OLD };
@@ -146,7 +150,7 @@ test("a dev build runs the release's phases, holds the host from automatic updat
 
   // Nothing automatic moves it: the kernel's night (and Update now) is refused, the socket offers nothing.
   await expect(runUpgrade(w.host, w.store, RELEASE, { origin: "kernel", manifestSha256: h("9") })).rejects.toThrow(`this host runs the dev build ${s.to.release}`);
-  const api = createApi({ store: w.store, verify: async () => ({ manifest: RELEASE, sha256: h("9") }), lock: async () => () => undefined, upgrade: async () => s, check: async () => null, available: () => ({ release: RELEASE.release, kernel: LATER, manifest_sha256: h("9"), upgrade: "auto", notes: [], manifest: {} }), config: async () => ({ revision: "1", state: "applied" }), disk: async () => ({ free: 1, reserve: 1 }), moduleServices: async () => [], restart: async () => undefined });
+  const api = createApi({ store: w.store, verify: async () => ({ manifest: RELEASE, sha256: h("9") }), lock: async () => () => undefined, upgrade: async () => s, check: async () => null, settings: async () => ({ auto_update: true, timezone: "UTC" }), available: () => ({ release: RELEASE.release, kernel: LATER, manifest_sha256: h("9"), upgrade: "auto", notes: [], manifest: {} }), config: async () => ({ revision: "1", state: "applied" }), disk: async () => ({ free: 1, reserve: 1 }), moduleServices: async () => [], restart: async () => undefined });
   const status = (await (await api.fetch(new Request("http://x/status"))).json()) as { running: string; available: unknown; retry: unknown };
   expect(status).toMatchObject({ running: s.to.release, available: null, retry: null });
 
@@ -281,4 +285,18 @@ test("guards: the installer reruns the dev build, a forced other commit, a skipp
   expect((await output(() => r.run(["--build", DEV_A, "--force"]))).code).toBe(0);
   expect(r.log).not.toContain("selfReplace");
   expect((await r.store.read())?.to.updater[arch]).toBe(r.host.digest);
+});
+
+test("core/src/updater/release-images.json names real Dockerfiles, each image once", async () => {
+  const root = join(import.meta.dir, "../../..");
+  const list = (await Bun.file(join(root, "core/src/updater/release-images.json")).json()) as { key: string; file: string; ctx: string; repo: string }[];
+  expect(new Set(list.map((i) => i.key)).size).toBe(list.length);
+  expect(new Set(list.map((i) => i.repo)).size).toBe(list.length);
+  for (const i of list) expect(existsSync(join(root, i.file)), `${i.key}: ${i.file}`).toBe(true);
+});
+
+test("a commit from before the inventory file builds from the updater's own copy", async () => {
+  const w = world(ON_PREVIOUS, { noInventory: true });
+  expect((await output(() => w.run(["--build", DEV_A]))).code).toBe(0);
+  expect(w.docker.built.map((t) => t.split(":")[0])).toEqual(["ghcr.io/aiden-hq/aidenhq", "ghcr.io/aiden-hq/monitoring-prometheus"]);
 });

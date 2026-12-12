@@ -5,7 +5,7 @@ import { closeSync, fsyncSync, openSync, readFileSync, renameSync, writeFileSync
 import { dirname, join } from "node:path";
 import { z } from "zod";
 import { CutoverState } from "./decide-cutover.ts";
-import { NIGHT_RETRIES, RETRY_BACKOFF_MS, Retries, UpdaterState } from "./decide.ts";
+import { Retries, UpdaterState, retryAfter } from "./decide.ts";
 
 export const STATE_DIR = "/var/lib/aidenhq/updater";
 
@@ -83,7 +83,7 @@ export function openEpisodes(list: Alert[]): Map<string, string> {
 const Alerts = z.array(Alert);
 
 /** The cutover's own record, `cutover.json` beside state.json, written the same way. */
-export interface CutoverStore {
+interface CutoverStore {
   read(): Promise<CutoverState | null>;
   write(s: CutoverState): Promise<void>;
 }
@@ -177,22 +177,12 @@ export function fileStore(dir: string, fs: Fs = nodeFs, now: () => Date = () => 
     }),
     retries,
     retryFailed: (release, at) => exclusive(async () => {
-      const all = await retries();
-      // The same settled failure told again (a restart's resume) is not another attempt.
-      if (all[release]?.at === at.toISOString()) return;
-      // No record yet is the initial failed pull: 0 retries used, not one.
-      const seen = all[release]?.attempts ?? -1;
-      const attempts = Math.min(seen + 1, NIGHT_RETRIES);
-      all[release] = { attempts, at: at.toISOString(), after: new Date(at.getTime() + RETRY_BACKOFF_MS).toISOString() };
-      writeAtomic(fs, retriesPath, `${JSON.stringify(all, null, 2)}\n`);
+      const next = retryAfter(await retries(), release, at, true);
+      if (next) writeAtomic(fs, retriesPath, `${JSON.stringify(next, null, 2)}\n`);
     }),
     retryDefer: (release, at) => exclusive(async () => {
-      const all = await retries();
-      const seen = all[release];
-      // Nothing recorded is a first manual try: there is no nightly schedule to move on, so it records nothing.
-      if (!seen || seen.at === at.toISOString()) return;
-      all[release] = { ...seen, at: at.toISOString(), after: new Date(at.getTime() + RETRY_BACKOFF_MS).toISOString() };
-      writeAtomic(fs, retriesPath, `${JSON.stringify(all, null, 2)}\n`);
+      const next = retryAfter(await retries(), release, at, false);
+      if (next) writeAtomic(fs, retriesPath, `${JSON.stringify(next, null, 2)}\n`);
     }),
     retryClear: (release) => exclusive(async () => {
       const all = await retries();

@@ -757,6 +757,13 @@ export const UNARMED = `not exists (select 1 from core.wakes k where k.workspace
   and not ${STANDING("t")}
   and not exists (select 1 from core.fact_waits f where f.workspace_id = t.workspace_id and f.task_id = t.id and f.ended_at is null)`;
 
+export const ONE_RUN = "one-run";
+
+/** SQL over task `t`: the one-run close may end it: open, labelled one run, no requester or dependent, nothing armed. */
+export const ONE_RUN_IDLE = `t.status = 'open' and t.parent_id is null
+  and not exists (select 1 from core.task_blockers b where b.workspace_id = t.workspace_id and b.blocker_id = t.id)
+  and ${UNARMED}`;
+
 export async function authorityFor(w: W, actor: Actor): Promise<Authority> {
   let role: "owner" | "member" | undefined;
   let attempt: Authority = "external";
@@ -771,8 +778,11 @@ export async function authorityFor(w: W, actor: Actor): Promise<Authority> {
 }
 
 // A comment's authority comes from its verified author, never from its caller.
-/** `operator`: the owner's operator (their own Claude, through the owner MCP) posted it for them; only code that knows how it came in sets it. */
-export async function comment(w: W, task: TaskId, b: { body: string; by: Actor; operator?: boolean; effect?: { key: string; item: string }; due?: Date; hold?: boolean; attach?: boolean }): Promise<string> {
+/**
+ * `operator`: the owner's operator (their own Claude, through the owner MCP) posted it for them; only code that knows how it came in sets it.
+ * `wake`: a module's own wait ended on this task, so a one-run task its run auto-closed reopens rather than losing the news.
+ */
+export async function comment(w: W, task: TaskId, b: { body: string; by: Actor; operator?: boolean; effect?: { key: string; item: string }; due?: Date; hold?: boolean; attach?: boolean; wake?: boolean }): Promise<string> {
   if (b.effect) {
     const c = await claimEffect(w, b.effect.key, b.effect.item, "comment");
     if (!c.fresh) return c.ref;
@@ -821,7 +831,11 @@ export async function comment(w: W, task: TaskId, b: { body: string; by: Actor; 
   const scheduled = fromTask && fromTask !== task ? (await w.tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and created_by->>'kind' = 'schedule'", [w.ws, fromTask])).rowCount === 1 : false;
   // The work it wakes keeps the authority it was asked with: a check-in lends it none.
   const resumed = scheduled ? z.object({ created_authority: Authority }).parse((await w.tx.query("select created_authority from core.tasks where workspace_id = $1 and id = $2", [w.ws, task])).rows[0]).created_authority : undefined;
-  await applyTask(w, task, { kind: "comment", id, from: b.by, ...(fromTask ? { fromTask } : {}), ...(scheduled ? { fromRoutine: true } : {}), authority: resumed === "external" ? "external" : authority, ownerPrincipal, body, ...(operator ? { operator } : {}), ...(starts ? {} : { starts: false }), ...(b.attach ? { attach: true } : {}) }, b.by, b.due, b.hold);
+  const oneRunMarker = (await w.tx.query("select 1 from core.effects where workspace_id = $1 and effect_key = $2", [w.ws, `one-run-close:${task}`])).rowCount === 1;
+  const oneRunWake = oneRunMarker && b.wake === true;
+  const after = await applyTask(w, task, { kind: "comment", id, from: b.by, ...(fromTask ? { fromTask } : {}), ...(scheduled ? { fromRoutine: true } : {}), authority: resumed === "external" ? "external" : authority, ownerPrincipal, body, ...(operator ? { operator: true } : {}), ...(starts ? {} : { starts: false }), ...(b.attach ? { attach: true } : {}), ...(oneRunWake ? { oneRunClosed: true } : {}) }, b.by, b.due, b.hold);
+  // Any reopen ends the one-run close, so a later wake cannot reopen a task the owner has since taken over or cancelled.
+  if (oneRunMarker && after.status === "open") await w.tx.query("delete from core.effects where workspace_id = $1 and effect_key = $2", [w.ws, `one-run-close:${task}`]);
   if (b.effect) await recordEffect(w, b.effect.key, id);
   return id;
 }
@@ -907,7 +921,12 @@ async function userRole(w: W, user: UserId) {
   return z.enum(["owner", "member"]).optional().parse(rows[0]?.role);
 }
 
-export const reopen = (w: W, task: TaskId, b: { by: Actor; authority: Authority }) => applyTask(w, task, { kind: "reopen", ...b }, b.by);
+export async function reopen(w: W, task: TaskId, b: { by: Actor; authority: Authority }) {
+  const after = await applyTask(w, task, { kind: "reopen", ...b }, b.by);
+  // The marker belongs to that one-run close only: an explicit reopen ends it, so the next finish closes afresh.
+  await w.tx.query("delete from core.effects where workspace_id = $1 and effect_key = $2", [w.ws, `one-run-close:${task}`]);
+  return after;
+}
 /**
  * `withNote`: a note follows in the same transaction (the Board's reassignment), so the assignment's input is held for it: the note is
  * the request. `needsRequest`: an entry point handed it over, so an empty task is greeted (its asker told) and the input held until
@@ -1015,6 +1034,12 @@ export async function close(w: W, task: TaskId, as: "done" | "cancelled", by: Ac
     await enqueue(w, { agent: f.agent, task: f.task, key: `unblocked:${f.task}:${task}:${f.since.toISOString()}`, input: { sender: by, authority: f.authority, body: { kind: "unblocked", last: number } } });
   }
   if (effect) await recordEffect(w, effect.key, task);
+}
+
+/** The one-run close, with the marker a module's wait wake consumes to reopen it. */
+export async function closeOneRun(w: W, task: TaskId, by: Actor, said?: { reply?: string; earlier: { body: string; authority: Authority; by: Actor }[] }): Promise<void> {
+  await claimOnce(w, `one-run-close:${task}`, task, "one_run_close");
+  await close(w, task, "done", by, undefined, said);
 }
 
 const parentOf = async (w: Pick<W, "tx" | "ws">, task: TaskId): Promise<TaskId[]> =>
@@ -1159,86 +1184,6 @@ export async function createAgent(w: Pick<W, "tx" | "ws">, b: { key: string; nam
 
 export async function grant(w: W, agent: AgentId, connection: string, tool: string) {
   await w.tx.query("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, $3, $4) on conflict do nothing", [w.ws, agent, connection, tool]);
-}
-
-export type HistoricalAttachment = { ref: string; name: string; mime: string; bytes: Uint8Array; sha256: string };
-export type HistoricalComment = { ref: string; body: string; by: Actor; authority: Authority; at: Date; attachments?: HistoricalAttachment[] };
-/** One finished or standing legacy task as history (E8-5). A legacy owner wait arrives as `waiting_owner` with its question. */
-export type HistoricalTask = {
-  number: number;
-  title: string;
-  body: string;
-  parent?: TaskId;
-  project?: string;
-  assignee: Assignee;
-  createdBy: Actor;
-  createdAuthority: Authority;
-  createdAt: Date;
-  updatedAt: Date;
-  comments: HistoricalComment[];
-  attachments?: HistoricalAttachment[];
-  // An owner chat with this agent, and when the owner settled it.
-  chat?: AgentId;
-  settledAt?: Date;
-} & ({ status: "open" | "done" | "cancelled" } | { status: "waiting_owner"; waitingOn: { kind: "reply"; requester: Actor; question: string; at: Date } });
-
-/**
- * Inserts a legacy task with its number, status, author, times, thread and attachments, as history: no event, input,
- * pending row or spawn, and no task transition, so nothing here wakes an agent, reopens a task or supersedes a run. A
- * legacy owner wait becomes a run-less reply wait on the owner (E8-6) and its question the asker's comment, as a live ask
- * posts it. Returns the new ids of the task and of every comment and attachment by the caller's `ref`.
- */
-export async function importHistory(tx: Tx, ws: WorkspaceId, h: HistoricalTask): Promise<{ task: TaskId; refs: Record<string, string> }> {
-  const waiting: WaitOn | null = h.status === "waiting_owner" ? { kind: "reply", wait: `import:reply:${h.number}`, requester: { kind: "owner" } } : null;
-  await lockNumbering(tx, ws);
-  const { rows } = await tx.query(
-    `insert into core.tasks (workspace_id, number, title, body, project_id, parent_id, assignee_agent_id, assignee_user_id, created_by, created_authority, status, waiting_on, created_at, updated_at, chat_agent, settled_at, closed_at)
-     values ($1, $2, $3, $4, (select id from core.projects where workspace_id = $1 and name = $5), $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, case when $11 in ('done', 'cancelled') then $14::timestamptz end)
-     returning id`,
-    [
-      ws,
-      h.number,
-      h.title,
-      h.body,
-      h.project ?? null,
-      h.parent ?? null,
-      "agent" in h.assignee ? h.assignee.agent : null,
-      "user" in h.assignee ? h.assignee.user : null,
-      JSON.stringify(h.createdBy),
-      h.createdAuthority,
-      h.status,
-      waiting ? JSON.stringify(waiting) : null,
-      h.createdAt,
-      h.updatedAt,
-      h.chat ?? null,
-      h.chat ? (h.settledAt ?? null) : null,
-    ],
-  );
-  const task = TaskId.parse(rows[0]?.id);
-  const refs: Record<string, string> = {};
-  const put = async (a: HistoricalAttachment, comment: string | null) => {
-    const { rows } = await tx.query(
-      "insert into core.attachments (workspace_id, task_id, comment_id, name, mime, bytes, sha256) values ($1, $2, $3, $4, $5, $6, $7) returning id",
-      [ws, task, comment, a.name, a.mime, Buffer.from(a.bytes), a.sha256],
-    );
-    refs[a.ref] = z.string().parse(rows[0]?.id);
-  };
-  for (const a of h.attachments ?? []) await put(a, null);
-  const question: HistoricalComment[] = h.status === "waiting_owner" ? [{ ref: `question:${h.number}`, body: h.waitingOn.question, by: h.waitingOn.requester, authority: "external", at: h.waitingOn.at }] : [];
-  // One insert for the whole thread, ids made here so each comment's attachments can name it.
-  const thread = [...h.comments, ...question].map((c) => ({ ...c, id: randomUUID() }));
-  await tx.query(
-    `insert into core.comments (workspace_id, task_id, id, author, authority, body, at)
-     select $1, $2, * from unnest($3::uuid[], $4::jsonb[], $5::text[], $6::text[], $7::timestamptz[])`,
-    [ws, task, thread.map((c) => c.id), thread.map((c) => JSON.stringify(c.by)), thread.map((c) => c.authority), thread.map((c) => c.body), thread.map((c) => c.at)],
-  );
-  for (const c of thread) {
-    refs[c.ref] = c.id;
-    for (const a of c.attachments ?? []) await put(a, c.id);
-  }
-  // The search indexer follows events, and an import emits none: name the workspace so its next pass scans it again.
-  await tx.query("select pg_notify('task-search', $1)", [ws]);
-  return { task, refs };
 }
 
 // A file on a task, kept in Postgres (at most 25 MB, the column's check).

@@ -1176,6 +1176,25 @@ test("every wait Ship makes is bounded: an update that never lands, wedged check
   expect(await waitRow(h, 25)).toMatchObject({ state: "active", wait_code: "retarget" });
 });
 
+test("a missing required check is updated afresh when the base moves, without a new head", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  const missing = [[{ name: "ci-required", status: "EXPECTED" }]];
+  await h.facts({ task: "t1", baseSha: "b1", checksPages: missing });
+  await feed(h, event("pull_request.opened", { number: 90, head: "h1" }, { author: "aidenhq" }));
+  await rows(h, "update mod_ship.adoptions set head_at = now() - interval '25 minutes' where number = 90");
+  expect(calls(await feed(h, event("status", { head: "h1", prs: [90] })), "pr_update_branch")).toEqual([{ repo: REPO, number: 90, head: "h1" }]);
+  // GitHub had no new commits to bring in, so the update did not land and asked nothing else of the head.
+  await said(h, `update:${REPO}#90@h1`, "pr_update_branch", "failed", 'the vendor refused the write: 422 {"message":"There are no new commits on the base branch."}');
+  await rows(h, "update mod_ship.asks set at = now() - interval '11 minutes' where number = 90 and kind = 'update'");
+  expect(calls(await feed(h, event("status", { head: "h1", prs: [90] })), "pr_update_branch")).toEqual([]);
+  expect(await waitRow(h, 90)).toMatchObject({ state: "active", wait_code: "required_missing" });
+  // The base moved: the same head's update is asked again against the new tip.
+  await h.facts({ task: "t1", baseSha: "b2", checksPages: missing });
+  expect(calls(await feed(h, event("status", { head: "h1", prs: [90] })), "pr_update_branch")).toEqual([{ repo: REPO, number: 90, head: "h1" }]);
+  expect((await rows(h, "select base_sha, tries from mod_ship.asks where number = 90 and kind = 'update'"))[0]).toEqual({ base_sha: "b2", tries: 2 });
+});
+
 test("the tick nudges a quiet person's PR in fixed words, closes it bound to its head and quiet spell, and sweeps branches daily", async () => {
   h = await fresh();
   await h.setting("ship", { defaults: "cautious", repos: { [REPO]: { quiet_pr_days: 7 } } });
@@ -2183,7 +2202,7 @@ test("a run that ended while its task waits (a github_wait is armed, so no task.
 
 // Owner, 11-22 and 12-10: no caps, convergence rules or attempt limits on findings; the caps bound CI and conflict work only.
 // Live 12-10: ~20 adoptions stayed held long after their PRs merged. A PR's close ends its adoption whatever its state and whatever
-// the repo's settings now; the rows a migration made active are read from GitHub on the first pass (legacy-import.test.ts).
+// the repo's settings now; the rows a migration made active are read from GitHub on the first pass.
 test("a PR's close ends its adoption whatever its state: a stopped one, and one on a repo Ship is now off for", async () => {
   h = await fresh();
   await h.setting("ship", ship);

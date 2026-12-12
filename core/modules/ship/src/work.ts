@@ -233,7 +233,8 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
   const prefix = markerPrefix(e.repo, n, at);
   const covering = wantedFixes.length ? (await q("select (extract(epoch from now() - coalesce(ended_at, at)) * 1000)::float8 as ago from fixes where repo = $1 and number = $2 and head = $3 and generation = $4 and run = 'ended' and marker like 'ship:fix:%' and kinds && $5::text[]", [repo, n, f.head, r.generation, wantedFixes])).rows : [];
   const fixEnded = covering.length ? { n: covering.length, agoMs: Math.min(...covering.map((x) => Number(x.ago))) } : null;
-  const asks = (await q("select kind, tries, landed, refused, (extract(epoch from now() - at) * 1000)::float8 as age from asks where repo = $1 and number = $2 and head = $3", [repo, n, f.head])).rows;
+  const asks = (await q("select kind, tries, landed, refused, base_sha, (extract(epoch from now() - at) * 1000)::float8 as age from asks where repo = $1 and number = $2 and head = $3", [repo, n, f.head])).rows;
+  const updateAsk = asks.find((a) => a.kind === "update");
   // A fork's review lands once code review began a run at this head (a delivered call whose runs none could start is no review).
   // Read here, in the round, not in the outcome's handler: handlers make no GitHub or module reads.
   const fork = asks.find((a) => a.kind === "fork_review" && a.landed !== true);
@@ -252,6 +253,7 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
     refused: r.refused !== null && r.refused_ago !== null ? { why: r.refused, agoMs: r.refused_ago } : null,
     ciRounds: z.number().catch(0).parse(ci?.n),
     asked: Object.fromEntries(asks.map((a) => [String(a.kind), Number(a.age)])),
+    updateBase: typeof updateAsk?.base_sha === "string" ? updateAsk.base_sha : null,
     tries: Object.fromEntries(asks.map((a) => [String(a.kind), Number(a.tries)])),
     landed: Object.fromEntries(asks.map((a) => [String(a.kind), a.landed === true])),
     refusedAsk: Object.fromEntries(asks.filter((a) => typeof a.refused === "string").map((a) => [String(a.kind), String(a.refused)])),
@@ -307,7 +309,7 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
     out.push(call(e.position, MERGE, { repo: e.repo, number: n, head: f.head, ask: `ship:${e.position}`, stop_label: s.stop_label, ...(stack ? { stack: "merge_queue" } : {}) }, mergeRef(e.repo, n, f.head, stack)));
   }
   if (d.kind === "ask") {
-    const tries = await upsertAsk(q, repo, n, f.head, d.ask);
+    const tries = await upsertAsk(q, repo, n, f.head, d.ask, d.ask === "update" && f.baseSha !== "" ? f.baseSha : undefined);
     const sent = askEffect(e, n, f, d, tries, s.stop_label);
     if (sent) out.push(sent);
     if (d.ask === "retarget") await q("update adoptions set retargeted = true where repo = $1 and number = $2", [repo, n]);
@@ -330,8 +332,8 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
 }
 
 /** A code-made write asked at this head: recorded once, or asked again (one more try, a fresh wait); → its try number. */
-async function upsertAsk(q: Query, repo: string, n: number, head: string, kind: Asked): Promise<number> {
-  const { rows } = await q("insert into asks (repo, number, head, kind) values ($1, $2, $3, $4) on conflict (repo, number, head, kind) do update set at = now(), tries = asks.tries + 1, landed = false, refused = null returning tries", [repo, n, head, kind]);
+async function upsertAsk(q: Query, repo: string, n: number, head: string, kind: Asked, baseSha?: string): Promise<number> {
+  const { rows } = await q("insert into asks (repo, number, head, kind, base_sha) values ($1, $2, $3, $4, $5) on conflict (repo, number, head, kind) do update set at = now(), tries = asks.tries + 1, landed = false, refused = null, base_sha = excluded.base_sha returning tries", [repo, n, head, kind, baseSha ?? null]);
   return Number(rows[0]?.tries ?? 1);
 }
 

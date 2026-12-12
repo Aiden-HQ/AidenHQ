@@ -1,11 +1,11 @@
 // Release discovery and verification (security-critical, docs/design/core-releases.md): the distro's main is the trust root, so
 // an install takes only what the stable channel names, reads each manifest from main, never moves to an older release, and takes
 // images only from the official namespace or their pinned upstream. Each refusal has its own reason.
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test } from "bun:test";
-import { CoreManifest, RateLimited, Refused, fetchPublished, fileStore, github, readChannel, verifyManifest, wire, type VerifyCtx } from "../../src/updater/index.ts";
+import { CoreManifest, RateLimited, Refused, fetchPublished, fileStore, github, readChannel, rollbackManifests, verifyManifest, wire, type VerifyCtx } from "../../src/updater/index.ts";
 import { h, manifest, sha256, source, state } from "./world.ts";
 
 const ctx = (o: Partial<VerifyCtx> = {}): VerifyCtx => ({ assetSha256: h("8"), running: "core-2026.12.13", origin: "cli", review: null, ...o });
@@ -73,8 +73,9 @@ describe("CoreManifest matches the distro's validateManifest", () => {
     expect(bad({ updater: { ...manifest().updater, "linux-riscv64": `sha256:${h("f")}` } })).toBe(false);
     expect(bad({ min_from: "core-2026.12.20" })).toBe(false);
     expect(bad({ min_from: "core-2026.12.13" })).toBe(true);
+    // An older release's `legacy` (the retired cutover's) is ignored, whatever it holds.
     expect(bad({ legacy: "a".repeat(40) })).toBe(true);
-    expect(bad({ legacy: "main" })).toBe(false);
+    expect(bad({ legacy: "main" })).toBe(true);
     expect(bad({ upgrade: "sometimes" })).toBe(false);
     expect(bad({ schema: -1 })).toBe(false);
     expect(bad({ notes: [1] })).toBe(false);
@@ -174,4 +175,16 @@ describe("discovery: the stable channel decides what an install takes", () => {
     await expect(updater({ newest: null, stops: [] }).w.newest(true)).rejects.toThrow(/name one with --release/);
     expect((await updater({ newest: NEWEST.release, stops: [STOP.release] }).w.newest(true)).manifest.release).toBe("core-2026.12.20");
   });
+});
+
+test("the rollback keep set needs the running release's manifest: without it a prune refuses rather than keep only the previous release's images", () => {
+  const opt = mkdtempSync(join(tmpdir(), "keep-"));
+  const prev = manifest({ release: "core-2026.12.13" });
+  writeFileSync(join(opt, "manifest.prev.json"), JSON.stringify(prev));
+  expect(() => rollbackManifests(opt)).toThrow(/manifest.json is missing/);
+  const cur = manifest();
+  writeFileSync(join(opt, "manifest.json"), JSON.stringify(cur));
+  expect(rollbackManifests(opt).map((m) => m.release)).toEqual([cur.release, prev.release]);
+  writeFileSync(join(opt, "manifest.json"), "{ not json");
+  expect(() => rollbackManifests(opt)).toThrow();
 });
