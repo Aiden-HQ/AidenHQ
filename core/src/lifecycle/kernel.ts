@@ -438,13 +438,16 @@ export async function runKernel(env: Env): Promise<void> {
       const drift = core.pinDrift;
       const drifting = singleFlight(async () => drift && (await checkPinDrift({ store: core.store, ws, run: core.incidents, drift: (names) => drift(ws, names) })));
       // A connection that worked once and now reads a problem gets the normal check again, so a transient probe failure never sticks.
-      // Its probes run beside the pass: one slow vendor never holds the sign-in and refused-module work of the next minute.
+      // Its probes run beside the pass, a few at a time with a deadline each: one slow vendor never holds the sign-in and
+      // refused-module work of the next minute, nor another vendor's recovery.
       const rechecking = singleFlight((skip: Set<string>) => host.signin.recheckProblems({ skip }));
       const checks = singleFlight(async () => {
         const checked = new Set<string>();
         if (outages.length || retryAll) await resume(checked).catch((err: unknown) => kernelLog("error", "kernel", "re-checking a saved sign-in failed", err));
         await host.signin.attestAdapters({ checked }).catch((err: unknown) => kernelLog("error", "kernel", "asking the adapters whether they are signed in failed", err));
         void rechecking.run(checked).catch((err: unknown) => kernelLog("error", "kernel", "re-checking a connection's problem failed", err));
+        // A vendor that has not answered for a day reaches the owner, once a day.
+        await host.signin.reportOutages({ now: Date.now() }).catch((err: unknown) => kernelLog("error", "kernel", "telling the owner of a vendor outage failed", err));
         // A module the install added that is refused at load is the fleet's incident, whether or not the updater answers.
         await checkRefusedModules({ store: core.store, ws, run: core.incidents }).catch((err: unknown) => kernelLog("error", "kernel", "checking the refused modules failed", err));
       });

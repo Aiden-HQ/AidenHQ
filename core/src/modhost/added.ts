@@ -166,7 +166,8 @@ export function addedConnections(d: Deps): Added {
     const m = addedModule(await rows(), dir);
     if ("kind" in m) return m;
     // A republish resets a failing row to its starting status; the connections this save didn't touch keep theirs.
-    const { rows: failing } = await d.store.pool.query("select name, problem from core.connections where workspace_id = $1 and module = $2 and status = 'problem' and name <> $3", [d.ws, ADDED_MODULE, name ?? ""]);
+    // A vendor outage the publish keeps as it is, with when it began.
+    const { rows: failing } = await d.store.pool.query("select name, problem from core.connections where workspace_id = $1 and module = $2 and status = 'problem' and outage_since is null and name <> $3", [d.ws, ADDED_MODULE, name ?? ""]);
     const r = await d.publish(m);
     if ("ok" in r) for (const f of failing) await d.store.tx((tx) => reportStatus(tx, d.ws, String(f.name), { status: "problem", problem: String(f.problem) }));
     if (name) d.resetSessions(name);
