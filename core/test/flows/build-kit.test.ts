@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { AgentId } from "../../src/kinds/index.ts";
-import { KIT_KINDS, kitFiles, type KitKind, netPolicy } from "../../src/modhost/index.ts";
+import { KIT_KINDS, kitFiles, netPolicy } from "../../src/modhost/index.ts";
 import { proposalRefusal } from "../../src/sandbox/index.ts";
 import type { ToolResult } from "../../src/writes/index.ts";
 import { fakeMcp } from "../fakes/mcp-server.ts";
@@ -22,6 +22,7 @@ const fail = (why: string): never => {
 };
 
 // The kit as the builder gets it, written into a fresh local root under its new name.
+type KitKind = Parameters<typeof kitFiles>[1];
 function local(kind: KitKind, name: string): string {
   const k = kitFiles(hub, kind, name, { org: "acme-agents" });
   if ("refused" in k) return fail(k.refused);

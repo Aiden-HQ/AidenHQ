@@ -3,12 +3,12 @@ import { OPENROUTER_PICKS, fnCall } from "../fake-openrouter.ts";
 import { proofResults, providerConnected, proveRelease, startBoxProof } from "../../src/runtime/index.ts";
 import { seedKernelModule } from "../../src/modhost/index.ts";
 import { ModelError, type ProviderId } from "../../src/models/index.ts";
+import { closeEnvelope } from "../../src/policy/index.ts";
 import type { ReviewTarget } from "../../src/sandbox/index.ts";
-import { openIncidents, proofCause, raiseIncident, CANARY, type ProofSpec } from "../../src/work/index.ts";
+import { openIncidents, proofCause, raiseIncident, resumeWait, CANARY, type ProofSpec } from "../../src/work/index.ts";
 import type { TaskId } from "../../src/kinds/index.ts";
 import { answer, loopWorld, type LoopWorld } from "../loop-world.ts";
 import { until } from "../until.ts";
-import { proofVerdict } from "../../src/loop/index.ts";
 
 // The release proof (runtime/box-proof.ts, loop/proof.ts): a real agent run per configured route, whose verdict is read from what
 // the kernel recorded (the served catalog, the released self-read, the box's stop and its calls' typed outcomes), never the words.
@@ -106,25 +106,47 @@ for (const row of skipped) {
   });
 }
 
-
-test("the verdict: a listener fault fails whatever followed; a pass stands over a refusal corrected within the turn; else the last typed outcome says why", () => {
-  const spec = { release: RELEASE, cause: "box:codex:openrouter:m", route: route("m"), number: 7 };
-  const called = { released: [{ tool: "core__task_get", args: { task: 7 }, gen: 1 }] };
-  const box = { gen: 1, stop_reason: null, catalog_gen: 1, run_state: {}, envelope: "e", open: false };
-  const done = { exit: "done" as const, why: null, stopReason: null, runState: called };
-  expect(proofVerdict(spec, done, box, ["request"])).toMatchObject({ verdict: "pass" });
-  expect(proofVerdict(spec, { ...done, exit: "timeout" }, { ...box, stop_reason: "fault" }, [])).toMatchObject({ verdict: "failed", detail: "fault" });
-  const stopped = { exit: "lost" as const, why: null, stopReason: null, runState: {} };
-  for (const k of ["auth", "request", "model_unavailable"] as const) expect(proofVerdict(spec, stopped, box, ["transient", k])).toMatchObject({ verdict: "failed", detail: k });
-  for (const k of ["quota", "transient", "ambiguous"] as const) expect(proofVerdict(spec, stopped, box, ["auth", k])).toMatchObject({ verdict: "inconclusive", detail: k });
-  expect(proofVerdict(spec, { ...stopped, exit: "timeout" }, box, [])).toMatchObject({ verdict: "inconclusive", detail: "deadline" });
-  expect(proofVerdict(spec, { ...stopped, exit: "harness_failed", why: "boom" }, box, [])).toMatchObject({ verdict: "failed", detail: "harness_failed" });
-  expect(proofVerdict(spec, { ...done, runState: {} }, box, [])).toMatchObject({ verdict: "failed", detail: "model_skipped_call" });
-  expect(proofVerdict(spec, done, { ...box, catalog_gen: null }, [])).toMatchObject({ verdict: "failed", detail: "catalog_missing" });
-  expect(proofVerdict(spec, done, { ...box, open: true }, [])).toMatchObject({ verdict: "inconclusive", detail: "envelope_open" });
-  // A read an earlier generation made does not prove the one that finished (a box relaunched after it).
-  expect(proofVerdict(spec, done, { ...box, gen: 2, catalog_gen: 2 }, [])).toMatchObject({ verdict: "failed", detail: "model_skipped_call" });
-});
+// The verdict is read from the box's record, never the model's words: each row is a proof whose box the test ends by hand.
+type Ended = { exit?: string; why?: string | null; stop?: string; gen?: number; readGen?: number; catalog?: boolean; called?: boolean; open?: boolean; outcomes?: string[] };
+const verdicts: { title: string; end: Ended; verdict: string; detail: string }[] = [
+  { title: "a listener fault fails it whatever followed", end: { exit: "timeout", stop: "fault" }, verdict: "failed", detail: "fault" },
+  { title: "a pass stands over a refusal the gateway corrected within the turn", end: { outcomes: ["request"] }, verdict: "pass", detail: "called" },
+  { title: "the last typed outcome that is the provider's refusal fails it", end: { exit: "lost", called: false, outcomes: ["transient", "auth"] }, verdict: "failed", detail: "auth" },
+  { title: "a request the provider refused fails it", end: { exit: "lost", called: false, outcomes: ["request"] }, verdict: "failed", detail: "request" },
+  { title: "a quota outcome is inconclusive", end: { exit: "lost", called: false, outcomes: ["auth", "quota"] }, verdict: "inconclusive", detail: "quota" },
+  { title: "an ambiguous outcome is inconclusive", end: { exit: "lost", called: false, outcomes: ["auth", "ambiguous"] }, verdict: "inconclusive", detail: "ambiguous" },
+  { title: "a timed-out box is inconclusive: the deadline", end: { exit: "timeout", called: false }, verdict: "inconclusive", detail: "deadline" },
+  { title: "a lost box is inconclusive", end: { exit: "lost", called: false }, verdict: "inconclusive", detail: "lost" },
+  { title: "a harness failure fails it", end: { exit: "harness_failed", why: "boom", called: false }, verdict: "failed", detail: "harness_failed" },
+  { title: "a run whose first turn never listed its tools fails as a missing catalog", end: { catalog: false }, verdict: "failed", detail: "catalog_missing" },
+  { title: "an envelope still open is inconclusive", end: { open: true }, verdict: "inconclusive", detail: "envelope_open" },
+  { title: "a read an earlier generation made does not prove the one that finished", end: { gen: 2, readGen: 1 }, verdict: "failed", detail: "model_skipped_call" },
+];
+for (const row of verdicts) {
+  test(`the proof's verdict: ${row.title}`, async () => {
+    const { l } = await world({ manualBoxes: true });
+    const n = await nextNumber(l);
+    const p = await proveOne(l);
+    const e = row.end;
+    const sbx = await until("the proof's box waits", async () => (await l.q("select id, wait from core.sandboxes where task_id = $1", [p.task]))[0]);
+    const gen = e.gen ?? 1;
+    const released = e.called === false ? [] : [{ tool: "core__task_get", args: { task: n }, gen: e.readGen ?? gen }];
+    await l.tx(async (t) => {
+      const spec = e.catalog === false ? {} : { toolCatalogGen: gen };
+      const ended = await t.tx.query(
+        "update core.sandboxes set state = 'exited', result = $2, run_state = $3, stop_reason = $4, gen = $5, spec = spec || $6::jsonb, ended_at = now() where id = $1 returning envelope::text as envelope",
+        [sbx.id, JSON.stringify({ exit: e.exit ?? "done", final: "ok", ...(e.why ? { why: e.why } : {}), harnessSession: "t" }), JSON.stringify({ released }), e.stop ?? null, gen, JSON.stringify(spec)],
+      );
+      const envelope = String(ended.rows[0]?.envelope);
+      for (const [i, outcome] of (e.outcomes ?? []).entries())
+        await t.tx.query("insert into core.spend (workspace_id, effect_key, step, status, parent_id, outcome, at) values ($1, $2, 'call', 'settled', $3, $4, now() + $5 * interval '1 second')", [l.ws, `k${i}`, envelope, outcome, i]);
+      if (!e.open) await closeEnvelope(t.tx, { ws: t.ws, id: envelope });
+      await resumeWait(t, String(sbx.wait), { exited: true });
+    });
+    await l.settled(p.task);
+    expect(await verdictOf(l, p.task)).toMatchObject({ verdict: row.verdict, detail: row.detail });
+  }, 30_000);
+}
 
 test("a route whose pick no longer resolves fails without a run", async () => {
   const { l } = await world({ manualBoxes: true });

@@ -1,8 +1,9 @@
+import { randomBytes } from "node:crypto";
 import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { WorkspaceId } from "../src/kinds/index.ts";
-import { newMasterKey, openVault, readMasterKey, type DbVault, type Vault } from "../src/modhost/index.ts";
+import { openVault, readMasterKey, type DbVault, type Vault } from "../src/modhost/index.ts";
 import { withDb } from "./harness.ts";
 
 // A vault of one file per secret, for tests that read or plant a secret as a file (a sandbox test checks the folder stays out
@@ -57,7 +58,7 @@ export async function vaultWorld(): Promise<{ db: Awaited<ReturnType<typeof with
   const ws = WorkspaceId.parse((await db.owner.pool.query("insert into core.workspaces (id) values (gen_random_uuid()) returning id")).rows[0].id);
   const dir = mkdtempSync(join(tmpdir(), "ahq-files-"));
   const keyFile = join(mkdtempSync(join(tmpdir(), "ahq-key-")), "master.key");
-  writeFileSync(keyFile, `${newMasterKey()}\n`, { mode: 0o600 });
+  writeFileSync(keyFile, `${randomBytes(32).toString("base64")}\n`, { mode: 0o600 });
   const env = { DATABASE_URL: db.url, AIDENHQ_SECRETS: dir, AIDENHQ_MASTER_KEY_FILE: keyFile };
   return { db, ws, dir, env, vault: () => openVault({ store: db.owner, ws, key: readMasterKey(keyFile), dir }) };
 }

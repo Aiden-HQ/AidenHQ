@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { reportStatus, SIGNIN_LOOPBACK } from "../../src/modhost/index.ts";
+import { reportStatus } from "../../src/modhost/index.ts";
 import { until } from "../until.ts";
 import { closeSignin, setup, tokenFile } from "../signin-world.ts";
 
@@ -42,7 +42,7 @@ test("fresh connect and reconnect", async () => {
   expect(await s.status("sgn-dyn")).toEqual({ status: "needs_connect", problem: null });
   const first = await s.authorize("sgn-dyn");
   // Opened on the loopback address: the vendor returns to the board's loopback callback, which the tunnel lands on.
-  expect(first.start.searchParams.get("redirect_uri")).toBe(`${SIGNIN_LOOPBACK}/sgn-dyn/callback`);
+  expect(first.start.searchParams.get("redirect_uri")).toBe("http://localhost:3121/sgn-dyn/callback");
   expect(first.start.searchParams.get("code_challenge_method")).toBe("S256");
   expect((await s.land(first.back)).status).toBe(200);
   expect(await s.status("sgn-dyn")).toEqual({ status: "connected", problem: null });
