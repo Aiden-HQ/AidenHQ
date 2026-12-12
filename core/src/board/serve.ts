@@ -5,7 +5,7 @@ import { authRoutes, type AuthDeps } from "./auth-routes.ts";
 import { boardGate, SECURITY_HEADERS, type Gate } from "./http.ts";
 import type { AnyRoute } from "./route.ts";
 
-export type BoardMountDeps = Omit<AuthDeps, "origin"> & {
+type BoardMountDeps = Omit<AuthDeps, "origin"> & {
   // The board's public origin (the https name, or http://localhost:3121 in local exposure); absent, the listener's own.
   origin?: string;
   // Every other task's routes, beside sign-in's.
@@ -37,7 +37,7 @@ export function boardListen(o: HttpOptions): HttpOptions {
 }
 
 /** Board routes on a listener, each behind the gate with its own bounds. */
-export function mountRoutes(http: Http, g: Gate, routes: AnyRoute[]): void {
+function mountRoutes(http: Http, g: Gate, routes: AnyRoute[]): void {
   const gate = boardGate(g);
   for (const r of routes) http.route(r.method, r.path, gate(r), { json: true, maxBody: r.maxBody ?? BODY_MAX, ...(r.seconds === undefined ? {} : { seconds: r.seconds }) });
 }

@@ -188,7 +188,9 @@ test("an open thread a fix answered is resolved through the code host's reversib
       if (q.startsWith("mutation")) return { status: 200, body: { data: { resolveReviewThread: { thread: { id: "T1", isResolved: true } } } } };
       if (q.includes("reviewThreads") && !q.includes("defaultBranchRef")) return { status: 200, body: q.includes("viewerCanResolve") ? THREADS : noComments };
       // The merge state: the approval check is green on the head, and the thread is open.
-      const base = answer(r, n) as { status: number; body: { data: { repository: { pullRequest: Record<string, unknown> } } } };
+      const base = answer(r, n) as { status: number; body: { data?: { repository?: { pullRequest?: Record<string, unknown> } } } };
+      // Another query (a pass of this world still running into the next test) is answered as it was.
+      if (!base.body.data?.repository?.pullRequest) return base;
       const pr = base.body.data.repository.pullRequest as { commits: { nodes: { commit: { statusCheckRollup: { contexts: { nodes: unknown[] } } } }[] } };
       pr.commits.nodes[0]?.commit.statusCheckRollup.contexts.nodes.push({ __typename: "CheckRun", databaseId: 11, name: "aidenhq/approval-holds", status: "COMPLETED", conclusion: "SUCCESS", startedAt: "2026-12-07T10:00:00Z", completedAt: "2026-12-07T10:05:00Z" });
       Object.assign(base.body.data.repository.pullRequest, { reviewThreads: THREADS.data.repository.pullRequest.reviewThreads });

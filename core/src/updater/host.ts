@@ -32,9 +32,10 @@ export type Result = { code: number; out: string; err: string; timedOut?: true }
  * variables to the child's environment: a secret a child passes on by name (`docker ... -e NAME`) never appears in any argv. */
 /** computer-net.sh's environment for the CI runners' network: the values the launcher checks
  * (launcher/runner.ts CI_NET, a test keeps them equal); no host port, no app bridges. */
-export const CI_NET_ENV: Record<string, string> = { NET: "aidenhq-ci", BRIDGE: "ahq-ci", SUBNET: "10.231.4.0/24", GATEWAY: "10.231.4.1", GATEWAY_PORT: "", APP_BRIDGES: "", TABLE: "aidenhq_ci" };
+const CI_NET_ENV: Record<string, string> = { NET: "aidenhq-ci", BRIDGE: "ahq-ci", SUBNET: "10.231.4.0/24", GATEWAY: "10.231.4.1", GATEWAY_PORT: "", APP_BRIDGES: "", TABLE: "aidenhq_ci" };
 /** The file that says the CI runners' firewall rule was loaded this boot: the launcher starts a runner only while it exists. */
 const ciFirewallMarker = (paths: Pick<Paths, "run">) => join(paths.run, "firewall", "ci");
+export type Statfs = (path: string) => { blocks: number; bfree: number; bavail: number; bsize: number };
 export type Exec = (argv: string[], o?: { stdinFile?: string; stdin?: string; stdoutFile?: string; timeoutMs?: number; env?: Record<string, string> }) => Promise<Result>;
 
 /** Stack frames after an error (`    at foo (/x:1:2)`) carry locations, not the cause: the last non-frame line is the message. */
@@ -173,6 +174,7 @@ export type DockerHostOpts = {
   pullBackoff?: (attempt: number) => Promise<void>;
   /** The wait between poll attempts (default `Bun.sleep`); tests replace it so no test waits on wall time. */
   sleep?: (ms: number) => Promise<void>;
+  statfs?: Statfs;
   /** The HTTP reads of the board and the apps (default `fetch`). */
   fetch?: (url: string, init: RequestInit) => Promise<Response>;
   now?(): number;
@@ -226,6 +228,7 @@ export function dockerHost(o: DockerHostOpts): DockerHost {
   let published: TrustedWeb[] | undefined;
   const now = o.now ?? (() => Date.now());
   const sleep = o.sleep ?? ((ms: number) => Bun.sleep(ms));
+  const statfs = o.statfs ?? statfsSync;
   const get = o.fetch ?? fetch;
   // The app boxes this process's last `resumeApps` started again: the ones `probes.apps` reads.
   let resumed: string[] = [];
@@ -267,7 +270,7 @@ export function dockerHost(o: DockerHostOpts): DockerHost {
   // The size of the filesystem Postgres's data lives on (Postgres's WAL limits follow it); unknown reads as the defaults.
   const dataFsBytes = (): number | undefined => {
     try {
-      const s = statfsSync(paths.data);
+      const s = statfs(paths.data);
       return s.blocks * s.bsize;
     } catch {
       return undefined;
@@ -1142,7 +1145,7 @@ export function dockerHost(o: DockerHostOpts): DockerHost {
 
     async disk() {
       mkdirSync(paths.data, { recursive: true });
-      const s = statfsSync(paths.data);
+      const s = statfs(paths.data);
       return { free: s.bavail * s.bsize, total: s.blocks * s.bsize };
     },
 

@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { until } from "../../src/kinds/index.ts";
 import { PDFTOTEXT_ARGS } from "../../src/loop/index.ts";
-import { dockerHost, exec, renderCompose, type Exposure } from "../../src/updater/index.ts";
+import { dockerHost, exec, renderCompose } from "../../src/updater/index.ts";
 import { tinyPdf } from "../tiny-pdf.ts";
 import { manifest } from "../updater/world.ts";
 import { linuxTest } from "../gates.ts";
@@ -19,7 +19,7 @@ const linux = process.platform === "linux";
 const root = fileURLToPath(new URL("../../..", import.meta.url));
 const pins = z.object({ images: z.record(z.string(), z.string()) }).parse(await Bun.file(new URL("../../release-pins.json", import.meta.url)).json());
 const IMAGE = process.env.AIDENHQ_TEST_IMAGE ?? "aidenhq-boundary:test";
-const exposure: Exposure = { mode: "local", lan: false };
+const exposure: Parameters<typeof renderCompose>[1] = { mode: "local", lan: false };
 
 const base = mkdtempSync(join(tmpdir(), "ahq-boundary-"));
 const paths = { opt: join(base, "opt"), data: join(base, "data"), secrets: join(base, "secrets"), dumps: join(base, "dumps"), run: join(base, "run") };

@@ -1,17 +1,14 @@
 import { afterEach, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { base32 } from "@better-auth/utils/base32";
 import { createOTP } from "@better-auth/utils/otp";
-import { connectionStatusPort, firstRunRoutes, hashToken, issueSetupLink, mountRoutes, type FirstRunDeps } from "../../src/board/index.ts";
+import { boardPart, firstRunRoutes, issueSetupLink } from "../../src/board/index.ts";
 import { PROVIDER_CONNECTIONS, providerSignin } from "../../src/models/index.ts";
-import { createIdentity } from "../../src/identity/index.ts";
-import { WorkspaceId } from "../../src/kinds/index.ts";
 import { newMasterKey, seedKernelModule, statusWriter } from "../../src/modhost/index.ts";
-import { createSettings, NO_MODULES } from "../../src/settings/index.ts";
-import { startHttp } from "../../src/http/index.ts";
-import { withDb } from "../harness.ts";
+import { world } from "../fixture.ts";
 
 const EMAIL = "owner@example.com";
 const PASSWORD = "correct horse battery";
@@ -21,36 +18,50 @@ const code = async (uri: string) => createOTP(base32.decode(new URL(uri).searchP
 type World = Awaited<ReturnType<typeof setup>>;
 let w: World | undefined;
 afterEach(async () => {
-  await w?.http.stop();
-  await w?.db.drop();
+  await w?.close();
   w = undefined;
 });
+const hashToken = (raw: string) => createHash("sha256").update(raw).digest("hex");
+type Deps = Parameters<typeof firstRunRoutes>[0];
 
-async function setup(o: { after?: FirstRunDeps["after"]; now?: () => Date; verifyKey?: FirstRunDeps["verifyKey"]; setKey?: FirstRunDeps["setKey"]; keyCheck?: (key: string) => Promise<true | { kind: "auth" | "transient"; message: string }> } = {}) {
-  const db = await withDb();
-  const ws = WorkspaceId.parse(crypto.randomUUID());
-  await db.store.tx((tx) => tx.query("insert into core.workspaces (id) values ($1)", [ws]));
-  const identity = createIdentity(db.store, (n) => `${n}-test-secret-0123456789abcdef0123456789`);
+async function setup(o: { after?: Deps["after"]; now?: () => Date; verifyKey?: Deps["verifyKey"]; setKey?: Deps["setKey"]; keyCheck?: (key: string) => Promise<true | { kind: "auth" | "transient"; message: string }> } = {}) {
   const vault = new Map<string, string>();
   const puts: string[] = [];
-  // The provider's own key path, on the same vault and store, as the kernel hands it to first run.
-  const check = o.keyCheck;
-  const setKey = o.setKey ?? (check ? async (key: string) => {
-    const signin = providerSignin({ store: db.store, report: statusWriter(db.store), credentials: { secret: (n) => vault.get(n), saveSecret: (n, v) => void vault.set(n, v) }, now: () => (o.now ?? (() => new Date()))().getTime(), log: () => undefined, keys: { openrouter: { secret: "openrouter_key", check } } });
-    const r = await signin.setKey(ws, "openrouter", key);
-    return "kind" in r ? r : { connected: true as const };
-  } : async (key: string) => (vault.set("openrouter_key", key), puts.push("openrouter_key"), { connected: true as const }));
-  const routes = firstRunRoutes({ store: db.store, identity, ws, vault: { get: (n) => vault.get(n) }, ...(o.verifyKey ? { verifyKey: o.verifyKey } : {}), setKey, ...(o.after ? { after: o.after } : {}), ...(o.now ? { now: o.now } : {}) });
-  // On a listener behind the Board's gate, as the first-run page calls it (no session, no Origin).
-  const http = startHttp({ port: 0, hostname: "127.0.0.1" });
-  mountRoutes(http, { identity, ws, origin: () => http.url, login: async () => "password" }, routes);
+  // The kernel's own start with the Board, first run mounted as the kernel mounts it (core/src/lifecycle/kernel.ts).
+  const x = await world({
+    parts: { board: boardPart },
+    board: {
+      listen: { port: 0, hostname: "127.0.0.1" },
+      routes: (p) => {
+        // The provider's own key path, on the same vault and store, as the kernel hands it to first run.
+        const check = o.keyCheck;
+        const setKey: Deps["setKey"] =
+          o.setKey ??
+          (check
+            ? async (key) => {
+                const signin = providerSignin({ store: p.store, report: statusWriter(p.store), credentials: { secret: (n) => vault.get(n), saveSecret: (n, v) => void vault.set(n, v) }, now: () => (o.now ?? (() => new Date()))().getTime(), log: () => undefined, keys: { openrouter: { secret: "openrouter_key", check } } });
+                const r = await signin.setKey(p.ws, "openrouter", key);
+                return "kind" in r ? r : { connected: true as const };
+              }
+            : async (key) => (vault.set("openrouter_key", key), puts.push("openrouter_key"), { connected: true as const }));
+        return firstRunRoutes({ store: p.store, identity: p.identity, ws: p.ws, vault: { get: (n) => vault.get(n) }, ...(o.verifyKey ? { verifyKey: o.verifyKey } : {}), setKey, ...(o.after ? { after: o.after } : {}), ...(o.now ? { now: o.now } : {}) });
+      },
+    },
+  });
+  // A fresh install has no owner yet: the fixture's is removed, first run makes the real one.
+  await x.db.owner.tx((tx) => tx.query("delete from core.users where id = $1", [x.ownerId]));
+  const http = x.core.http;
+  if (!http) throw new Error("the board option starts the listener");
+  const { ws, db, core } = x;
+  const identity = core.identity;
   const call = async (method: string, path: string, body?: unknown) => {
+    // As the first-run page calls it: no session, no Origin.
     const url = `${http.url}${path}${method === "GET" && body ? `?token=${(body as { token: string }).token}` : ""}`;
     const res = await fetch(url, { method, ...(method === "GET" ? {} : { body: JSON.stringify(body), headers: { "content-type": "application/json" } }) });
     return { status: res.status, body: (await res.json()) as Record<string, unknown>, cookie: res.headers.get("set-cookie") };
   };
   const link = async (extra: { email?: string; name?: string; now?: Date } = {}) => {
-    const l = await issueSetupLink(db.store, ws, extra);
+    const l = await issueSetupLink(core.store, ws, extra);
     return new URL(`http://x${l.path}`).searchParams.get("token") ?? "";
   };
   const owners = async () => (await db.owner.pool.query("select id, email, two_factor_enabled from core.users where workspace_id = $1", [ws])).rows;
@@ -63,7 +74,7 @@ async function setup(o: { after?: FirstRunDeps["after"]; now?: () => Date; verif
     const t = await totp(token);
     return finish(token, await code(String(t.body.uri)));
   };
-  return { db, http, ws, identity, vault, puts, call, link, owners, account, totp, finish, run };
+  return { db, http, ws, identity, core, vault, puts, call, link, owners, account, totp, finish, run, close: () => x.close() };
 }
 
 test("a valid token, through the three steps, makes exactly one owner and a session", async () => {
@@ -83,8 +94,8 @@ test("a valid token, through the three steps, makes exactly one owner and a sess
   // The key is in the vault and never echoed back.
   expect(w.vault.get("openrouter_key")).toBe(KEY);
   expect(JSON.stringify(done.body)).not.toContain(KEY);
-  // No connection exists at any point.
-  expect((await w.db.owner.pool.query("select 1 from core.connections where workspace_id = $1", [w.ws])).rowCount).toBe(0);
+  // First run connects nothing: the key is stored, no connection reads connected.
+  expect((await w.db.owner.pool.query("select 1 from core.connections where workspace_id = $1 and status <> 'needs_connect'", [w.ws])).rowCount).toBe(0);
 }, 60_000);
 
 // The key step at a fresh install's finish: the provider's own check decides what is stored and reported, and whether first run ends.
@@ -97,9 +108,7 @@ test.each<[string, KeyCheck, { seeded: boolean }, { status: number; code?: strin
 ])("%s", async (_name, check, o, want) => {
   w = await setup({ keyCheck: async () => check });
   if (o.seeded) w.vault.set("openrouter_key", KEY);
-  await seedKernelModule(w.db.store, w.ws, "models", PROVIDER_CONNECTIONS);
-  const status = connectionStatusPort(w.db.store, createSettings(w.db.store, NO_MODULES));
-  expect((await status.facts(w.ws)).model.ready).toBe(false);
+  await seedKernelModule(w.core.store, w.ws, "models", PROVIDER_CONNECTIONS);
   const token = await w.link();
   await w.account(token);
   const t = await w.totp(token);
@@ -107,7 +116,11 @@ test.each<[string, KeyCheck, { seeded: boolean }, { status: number; code?: strin
   expect([done.status, done.body.code]).toEqual([want.status, want.code]);
   expect(w.vault.get("openrouter_key")).toBe(want.vault);
   if (want.row) expect((await w.db.owner.pool.query("select status, problem from core.connections where workspace_id = $1 and name = 'openrouter'", [w.ws])).rows[0]).toEqual(want.row);
-  if (want.ready) expect((await status.facts(w.ws)).model.ready).toBe(true);
+  // Home's model fact, read with the session first run ended with.
+  if (done.status === 200) {
+    const home = await fetch(`${w.http.url}/api/home`, { headers: { cookie: String(done.cookie).split(";")[0] ?? "" } });
+    expect(((await home.json()) as { getStarted: { model: { ready: boolean } } }).getStarted.model.ready).toBe(Boolean(want.ready));
+  }
   expect((await w.db.owner.pool.query("select consumed_at from core.setup_tokens where hash = $1", [hashToken(token)])).rows[0]?.consumed_at !== null).toBe(want.spent);
   // A refused key leaves no session either.
   if (!want.spent) expect([done.cookie, (await w.db.owner.pool.query("select 1 from auth.session")).rowCount]).toEqual([null, 0]);
@@ -116,11 +129,11 @@ test.each<[string, KeyCheck, { seeded: boolean }, { status: number; code?: strin
 test("a recovery finishes with no key typed and keeps the connection; a replacement key that fails is refused, not reported as saved", async () => {
   let check: KeyCheck = true;
   w = await setup({ keyCheck: async () => check });
-  await seedKernelModule(w.db.store, w.ws, "models", PROVIDER_CONNECTIONS);
+  await seedKernelModule(w.core.store, w.ws, "models", PROVIDER_CONNECTIONS);
   expect((await w.run(await w.link())).status).toBe(200);
   const recover = async (key: string | undefined) => {
     expect(await w!.identity.resetAuthenticator(EMAIL)).toBe(true);
-    const l = await issueSetupLink(w!.db.store, w!.ws, { email: EMAIL, pendingUser: (await w!.owners())[0]?.id });
+    const l = await issueSetupLink(w!.core.store, w!.ws, { email: EMAIL, pendingUser: (await w!.owners())[0]?.id });
     const token = new URL(`http://x${l.path}`).searchParams.get("token") ?? "";
     const t = await w!.totp(token);
     return w!.finish(token, await code(String(t.body.uri)), { openrouter_key: key });
@@ -294,7 +307,7 @@ test("a reset ends sessions and clears the authenticator; a bound link re-enrols
   expect(await w.identity.resetAuthenticator(EMAIL)).toBe(true);
   expect(await w.identity.session(String(done.cookie).split(";")[0] ?? "")).toBeUndefined();
   expect((await w.owners())[0]?.two_factor_enabled).toBe(false);
-  const again = await issueSetupLink(w.db.store, w.ws, { email: EMAIL, pendingUser: user });
+  const again = await issueSetupLink(w.core.store, w.ws, { email: EMAIL, pendingUser: user });
   const t2 = new URL(`http://x${again.path}`).searchParams.get("token") ?? "";
   expect((await w.account(t2)).status).toBe(200);
   const t = await w.totp(t2);
@@ -305,10 +318,10 @@ test("a reset ends sessions and clears the authenticator; a bound link re-enrols
 test("a one-click link stores only the hash the caller supplied", async () => {
   w = await setup();
   const raw = "one-click-raw-token-0123456789";
-  const l = await issueSetupLink(w.db.store, w.ws, { hash: hashToken(raw) });
+  const l = await issueSetupLink(w.core.store, w.ws, { hash: hashToken(raw) });
   expect(l.path).toBeUndefined();
   expect((await w.account(raw)).status).toBe(200);
-  await expect(issueSetupLink(w.db.store, w.ws, { hash: "nothex" })).rejects.toThrow("64 hex");
+  await expect(issueSetupLink(w.core.store, w.ws, { hash: "nothex" })).rejects.toThrow("64 hex");
 });
 
 // The CLI entries run as their own processes, as `docker compose exec kernel aidenhq …` does.
@@ -384,7 +397,7 @@ test("a key OpenRouter rejects keeps setup open and spends no code; a recovery k
   // A recovery link: the owner re-enrols and finishes with no key typed; the stored one stays.
   expect(await w.identity.resetAuthenticator(EMAIL)).toBe(true);
   const user = (await w.owners())[0]?.id;
-  const l = await issueSetupLink(w.db.store, w.ws, { email: EMAIL, pendingUser: user });
+  const l = await issueSetupLink(w.core.store, w.ws, { email: EMAIL, pendingUser: user });
   const again = new URL(`http://x${l.path}`).searchParams.get("token") ?? "";
   const t2 = await w.totp(again);
   const done = await w.finish(again, await code(String(t2.body.uri)), { openrouter_key: undefined });
@@ -392,7 +405,7 @@ test("a key OpenRouter rejects keeps setup open and spends no code; a recovery k
   expect(w.vault.get("openrouter_key")).toBe(KEY);
   // A plain link issued while the recovery one is open stays a recovery link for the same account: the owner is never deleted.
   await w.identity.resetAuthenticator(EMAIL);
-  await issueSetupLink(w.db.store, w.ws, { email: EMAIL, pendingUser: user });
+  await issueSetupLink(w.core.store, w.ws, { email: EMAIL, pendingUser: user });
   await w.link();
   await w.link();
   expect(await w.owners()).toHaveLength(1);

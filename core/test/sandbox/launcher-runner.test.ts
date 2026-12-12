@@ -5,7 +5,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { RunnerSpec } from "../../launcher/protocol.ts";
 import { CI_NET, runnerBusy, runnerCreateArgs, startRunner } from "../../launcher/runner.ts";
-import { CI_NET_ENV } from "../../src/updater/index.ts";
 import { until } from "../until.ts";
 
 // A runner container as the launcher starts one, with real Docker: the real entrypoint (core/modules/ci/runner/start.sh) in an
@@ -53,10 +52,9 @@ afterAll(() => {
   rmSync(state, { recursive: true, force: true });
 });
 
-test("the updater makes the network the launcher checks", () => {
-  expect({ name: CI_NET_ENV.NET, bridge: CI_NET_ENV.BRIDGE, subnet: CI_NET_ENV.SUBNET, gateway: CI_NET_ENV.GATEWAY }).toEqual({ ...CI_NET });
-  // Nothing on the host is opened to the CI network.
-  expect(CI_NET_ENV.GATEWAY_PORT).toBe("");
+// The updater lays this network from the same values (test/updater/daemon.test.ts pins them on its side), with no host port open to it.
+test("the network the launcher checks is the one the updater makes", () => {
+  expect({ ...CI_NET }).toEqual({ name: "aidenhq-ci", bridge: "ahq-ci", subnet: "10.231.4.0/24", gateway: "10.231.4.1" });
 });
 
 test("a runner registers with the right labels and group, and its token reaches nothing but config.sh", async () => {

@@ -34,7 +34,7 @@ export function inspected(out: string): Inspected | null {
 }
 
 /** How long a container has been stopped, or null when it is not a candidate: running, owned by someone else, or never started. */
-export function stoppedFor(c: Inspected, now: number): number | null {
+function stoppedFor(c: Inspected, now: number): number | null {
   if (c.running || c.compose !== "" || c.computer !== "" || c.sandbox !== "") return null;
   const at = Date.parse(c.finishedAt);
   // A container never started has Docker's zero time (`0001-01-01T00:00:00Z`): there is no stop to measure a day against.
@@ -117,7 +117,7 @@ const LADDER: Record<Level, Rung> = {
   tight: { oneoffAgeMs: 0, imageAgeMs: 0, cache: "all" },
 };
 
-export type ReclaimDeps = {
+type ReclaimDeps = {
   run: Run;
   /** Milliseconds since the epoch. */
   now(): number;

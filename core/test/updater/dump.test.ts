@@ -1,10 +1,10 @@
 import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { exec, generationIn, type Exec } from "../../src/updater/index.ts";
+import { exec } from "../../src/updater/index.ts";
 import { compose, pgTest } from "../gates.ts";
 import { until } from "../until.ts";
-import { db, dumps, gens, hostFor, psql, published, rows, useDumpDatabase } from "./dump-db.ts";
+import { current, db, dumps, gens, hostFor, psql, published, rows, useDumpDatabase } from "./dump-db.ts";
 
 // Real Postgres 18 from core/compose.dev.yaml (CI job core-pg), as dump-db.ts: the updater's dump and restore run inside the container.
 useDumpDatabase();
@@ -21,7 +21,7 @@ pgTest("a dump is a generation the pointer names only once it is whole; a dump c
 
   // The tool container killed once pg_dump has written its files (it is held there, then removed): the exit says so, its
   // generation is gone and the pointer still names the good one.
-  const killed: Exec = async (argv, o) => {
+  const killed: Parameters<typeof hostFor>[0] = async (argv, o) => {
     const at = argv.findIndex((a) => a.startsWith("pg_dump -Fd"));
     if (argv[0] !== "docker" || at < 0) return exec(argv, o);
     const name = argv[argv.indexOf("--name") + 1] ?? "";
@@ -38,7 +38,7 @@ pgTest("a dump is a generation the pointer names only once it is whole; a dump c
   // An updater killed outright mid-dump leaves its generation behind, unnamed: readers never see it, and the next dump removes it.
   mkdirSync(join(dumps, "gen-20261212T000000Z-deadbeef", "db"), { recursive: true });
   writeFileSync(join(dumps, "gen-20261212T000000Z-deadbeef", "db", "toc.dat"), "half a dump");
-  expect(generationIn(dumps)?.name).toBe(first.name);
+  expect(current()).toBe(first.name);
   await good.restoreDump();
   expect(await rows()).toBe("1,2");
   await psql("insert into public.probe values (3)");
@@ -67,7 +67,6 @@ pgTest("a pointer to a missing generation fails loudly, never falling back", asy
   await hostFor().dump();
   const g = await published();
   rmSync(join(dumps, g.name), { recursive: true });
-  expect(() => generationIn(dumps)).toThrow("has no dump");
   await expect(hostFor().restoreDump()).rejects.toThrow("has no dump");
   expect(await rows()).toBe("1,2");
 }, 60_000);

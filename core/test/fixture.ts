@@ -59,6 +59,8 @@ export type WorldOpts = {
   // The Board, with stand-ins for what the kernel always gives it (the model catalog, the release proof, plan sign-in) unless the test sets them.
   board?: Omit<BoardOpts, "ws" | "models" | "boxProof" | "provider" | "library"> & Partial<Pick<BoardOpts, "models" | "boxProof" | "provider" | "library">>;
   apps?: Parameters<typeof startCore>[1]["apps"];
+  // Task search's models (the approval cards' summaries and the task summaries run on them); absent, none are written.
+  search?: Omit<NonNullable<Parameters<typeof startCore>[1]["search"]>, "ws">;
   // A held core: nothing claims, schedules or delivers until `whenOpen` resolves (the cutover's pre-reopen state).
   reopen?: { whenOpen(): Promise<void>; isOpen(): boolean };
   sandbox?: Parameters<typeof startCore>[1]["sandbox"];
@@ -153,6 +155,7 @@ export async function world(o: WorldOpts = {}) {
     ...(o.probeKey ? { probeKey: o.probeKey } : {}),
     ...(o.consumer ? { consumer: o.consumer } : {}),
     ...(o.board ? { board: { ...BOARD_PARTS, library: boardLibrary(), ...o.board, ws } } : {}),
+    ...(o.search ? { search: { ...o.search, ws } } : {}),
     ...(o.apps ? { apps: o.apps } : {}),
     ...(o.reopen ? { reopen: o.reopen } : {}),
     ...(o.sandbox ? { sandbox: o.sandbox } : {}),

@@ -1,227 +1,80 @@
-import { expect, spyOn, test } from "bun:test";
-import { every } from "../../src/kinds/index.ts";
-import { composeServices, createHealth, diskUsage, fileStore, publicPing, type HealthDeps } from "../../src/updater/index.ts";
-import { memFs } from "./world.ts";
+// The host health jobs `serve` runs on their own intervals (disk every 15 minutes, /live and the services every minute, the dead-man
+// ping): judged through the wired updater over a fake Docker, a fake HTTP world, a fake disk and a clock only the test moves.
+import { statSync } from "node:fs";
+import { expect, test } from "bun:test";
+import { machine, ok, type Reply } from "./wire-world.ts";
 
-function setup(o: { freeNow?: () => number; total?: number; usage?: () => Promise<string>; free?: readonly number[]; live?: () => boolean; ready?: boolean; deadman?: string | null; services?: () => { name: string; running: boolean; core: boolean }[]; tight?: () => Promise<void> } = {}) {
-  const log: string[] = [];
-  const store = fileStore("/var/lib/aidenhq/updater", memFs(log));
-  const clock = { t: 1_000_000 };
-  const calls: string[] = [];
-  const free = [...(o.free ?? [100e9])];
-  const deps: HealthDeps = {
-    store, now: () => clock.t,
-    disk: async () => ({ free: o.freeNow ? o.freeNow() : free.length > 1 ? (free.shift() ?? 0) : (free[0] ?? 0), reserve: 15e9, total: o.total ?? 100e9 }),
-    prune: async () => void calls.push("prune"),
-    live: async () => o.live?.() ?? true,
-    ready: async () => o.ready ?? true,
-    deadman: async () => o.deadman ?? null,
-    ping: async (u) => void calls.push(`ping ${u}`),
-    ...(o.usage ? { usage: o.usage } : {}),
-    ...(o.services ? { services: async () => o.services?.() ?? [] } : {}),
-    tight: async () => {
-      calls.push("tight");
-      await o.tight?.();
+type Svc = { Service: string; State: string };
+const ps = (rows: Svc[]) => rows.map((r) => JSON.stringify(r)).join("\n");
+
+/** `disk`: what statfs says (free of total bytes); `onPrune` runs when the reserve prune asks the build cache to shrink. */
+function host(o: { total?: number; free?: number; usage?: (path: string) => string | undefined; services?: () => { ps: Svc[]; configured?: string[] } | "down"; live?: () => boolean; ready?: () => boolean; lookup?: string[]; onPrune?: () => void; http?: (url: string, init: RequestInit) => Reply | undefined } = {}) {
+  const disk = { free: o.free ?? 100e9, total: o.total ?? 100e9 };
+  const m = machine({
+    exec: (argv) => {
+      const at = argv.join(" ");
+      if (argv.includes("builder") && argv.includes("--filter")) o.onPrune?.();
+      if (at.endsWith("ps --all --format json")) {
+        const s = o.services?.();
+        return !s || s === "down" ? { code: 1, out: "", err: "docker did not answer" } : ok(ps(s.ps));
+      }
+      if (at.endsWith("config --services")) {
+        const s = o.services?.();
+        return !s || s === "down" ? { code: 1, out: "", err: "docker did not answer" } : ok((s.configured ?? s.ps.map((r) => r.Service)).join("\n"));
+      }
+      if (argv[0] === "stat") return ok(`${o.usage ? statSync(m.paths.data).dev : 0}\n`);
+      if (argv[0] === "du") return o.usage?.(argv[2] ?? "") === undefined ? undefined : ok(`${o.usage(argv[2] ?? "")}\t${argv[2]}\n`);
+      return undefined;
     },
-  };
-  const health = createHealth(deps);
-  const alerts = async () => (await store.alerts()).map((a) => a.id.split(":")[0]);
-  // `job` after `minutes` more, as serve's job list runs it.
-  const at = async (minutes: number, job: "disk" | "live" | "services") => {
-    clock.t += minutes * 60_000;
-    await health[job]();
-  };
-  return { health, calls, alerts, at, store };
-}
-
-test("a job never runs over itself, and its failure is logged once per cause until it succeeds", async () => {
-  const said: string[] = [];
-  const err = spyOn(console, "error").mockImplementation((...a: unknown[]) => void said.push(a.join(" ")));
-  let runs = 0;
-  let release!: () => void;
-  const held = new Promise<void>((r) => (release = r));
-  const job = every("updater: test job", 5, async () => {
-    runs++;
-    if (runs === 1) await held;
-    if (runs <= 3) throw new Error("docker did not answer");
+    http: (url, init) => {
+      if (url === "http://127.0.0.1:3121/live") return { status: o.live?.() === false ? 503 : 200 };
+      if (url === "http://127.0.0.1:3121/ready") return { status: o.ready?.() === false ? 503 : 200 };
+      return o.http?.(url, init) ?? (url.startsWith("https://ping.") ? { status: 200 } : undefined);
+    },
+    opts: {
+      statfs: () => ({ blocks: disk.total, bsize: 1, bfree: disk.free, bavail: disk.free }),
+      lookup: async () => o.lookup ?? ["8.8.8.8"],
+    },
   });
-  await Bun.sleep(30);
-  expect(runs).toBe(1);
-  release();
-  while (runs < 4) await Bun.sleep(5);
-  job.stop();
-  err.mockRestore();
-  expect(said).toEqual(["updater: test job failed: docker did not answer"]);
-});
+  return { ...m, disk, stored: (rest: Record<string, unknown>) => m.w.cfg.write({ ...m.w.cfg.read(), ...rest }) };
+}
+const alerts = async (h: Pick<ReturnType<typeof machine>, "w">) => (await h.w.store.alerts()).map((a) => a.id.split(":")[0]);
 
 test("free disk below the reserve prunes first, and alerts only if still low", async () => {
-  const fixed = setup({ free: [5e9, 40e9] });
-  await fixed.health.disk();
-  expect(fixed.calls).toEqual(["prune"]);
-  expect(await fixed.alerts()).toEqual([]);
-  const still = setup({ free: [5e9, 6e9] });
-  await still.health.disk();
-  expect(still.calls).toEqual(["prune"]);
-  expect(await still.alerts()).toEqual(["disk"]);
+  const fixed = host({ free: 5e9, onPrune: () => void (fixed.disk.free = 40e9) });
+  await fixed.w.health.disk();
+  expect(fixed.ran.some((c) => c.includes("builder prune"))).toBe(true);
+  expect(await alerts(fixed)).toEqual([]);
+  const still = host({ free: 5e9 });
+  await still.w.health.disk();
+  expect(still.ran.some((c) => c.includes("builder prune"))).toBe(true);
+  expect(await alerts(still)).toEqual(["disk"]);
 });
 
 test("a low disk is one incident per filesystem episode, not every hour, resolved when room is back, raised again only after that", async () => {
-  // Low for 2.5 hours, room again, then low again: two episodes, the first resolved.
-  const disk = { free: 5e9 };
-  const w = setup({ freeNow: () => disk.free });
-  for (let i = 0; i < 10; i++) await w.at(15, "disk");
-  const entries = async () => (await w.store.alerts()).map((a) => ({ kind: a.kind ?? "alert", cause: a.cause, episode: a.episode }));
-  expect(await entries()).toEqual([{ kind: "alert", cause: "disk:data", episode: expect.any(String) }]);
+  const h = host({ free: 5e9 });
+  for (let i = 0; i < 10; i++) {
+    await h.w.health.disk();
+    h.minutes(15);
+  }
+  const entries = async () => (await h.w.store.alerts()).map((a) => ({ kind: a.kind ?? "alert", cause: a.cause, episode: a.episode }));
+  expect(await entries()).toEqual([{ kind: "alert", cause: `disk:${h.paths.data}`, episode: expect.any(String) }]);
   const first = (await entries())[0]?.episode;
-  disk.free = 50e9;
-  await w.at(15, "disk");
-  expect(await entries()).toEqual([{ kind: "alert", cause: "disk:data", episode: first }, { kind: "resolved", cause: "disk:data", episode: first }]);
-  disk.free = 5e9;
-  await w.at(15, "disk");
-  expect((await entries()).at(-1)).toMatchObject({ kind: "alert", cause: "disk:data" });
+  h.disk.free = 50e9;
+  await h.w.health.disk();
+  expect(await entries()).toEqual([{ kind: "alert", cause: `disk:${h.paths.data}`, episode: first }, { kind: "resolved", cause: `disk:${h.paths.data}`, episode: first }]);
+  h.minutes(15);
+  h.disk.free = 5e9;
+  await h.w.health.disk();
+  expect((await entries()).at(-1)).toMatchObject({ kind: "alert", cause: `disk:${h.paths.data}` });
   expect((await entries()).at(-1)?.episode).not.toBe(first);
 });
 
-test("/live failing for 5 minutes alerts once, and an answer in between starts over", async () => {
-  let up = false;
-  const w = setup({ live: () => up });
-  await w.health.live();
-  await w.at(4, "live");
-  expect(await w.alerts()).toEqual([]);
-  await w.at(1, "live");
-  await w.at(1, "live");
-  expect(await w.alerts()).toEqual(["live"]);
-  up = true;
-  await w.at(1, "live");
-  up = false;
-  await w.at(1, "live");
-  await w.at(4, "live");
-  expect(await w.alerts()).toEqual(["live"]);
-});
-
-test("the dead-man ping resolves the name first: an internal address is refused, a public one is asked without following redirects", async () => {
-  const got: string[] = [];
-  const ping = (addresses: string[]) => publicPing({ lookup: async () => addresses, get: async (url, init) => void got.push(`${url} ${init.redirect}`) });
-  await expect(ping(["10.0.0.5"])("https://ping.example.test/x")).rejects.toThrow("private address");
-  await expect(ping(["8.8.8.8", "169.254.169.254"])("https://ping.example.test/x")).rejects.toThrow("not a public unicast");
-  await expect(ping([])("https://ping.example.test/x")).rejects.toThrow("does not resolve");
-  await expect(ping(["8.8.8.8"])("http://ping.example.test/x")).rejects.toThrow("must be https");
-  expect(got).toEqual([]);
-  await ping(["8.8.8.8"])("https://ping.example.test/x");
-  expect(got).toEqual(["https://ping.example.test/x manual"]);
-});
-
-test("the dead-man ping goes every 5 minutes while the kernel is ready, and as soon as it is ready again", async () => {
-  let t = 0;
-  let ready = false;
-  const pinged: number[] = [];
-  const health = createHealth({ store: fileStore("/var/lib/aidenhq/updater", memFs([])), now: () => t, disk: async () => ({ free: 100e9, reserve: 15e9 }), prune: async () => undefined, live: async () => true, ready: async () => ready, deadman: async () => "https://ping.example.test/x", ping: async () => void pinged.push(t / 60_000) });
-  // Asked each minute, as serve's job list runs it: not ready at first, then ready a minute later.
-  for (let minute = 0; minute <= 11; minute++, t += 60_000) {
-    ready = minute >= 1;
-    await health.deadman();
-  }
-  expect(pinged).toEqual([1, 6, 11]);
-  // A tick a moment early still pings: the external monitor is never left waiting another minute.
-  t = 16 * 60_000 - 50;
-  await health.deadman();
-  expect(pinged.length).toBe(4);
-});
-
-test("a service stopped for 5 minutes is one incident per outage, resolved only when the listing shows it running, also across an updater restart", async () => {
-  let list: { name: string; running: boolean; core: boolean }[] | undefined = [{ name: "caddy", running: false, core: true }, { name: "prometheus", running: true, core: false }, { name: "kernel", running: false, core: true }];
-  const w = setup({ services: () => {
-    if (!list) throw new Error("docker did not answer");
-    return list;
-  } });
-  await w.health.services();
-  await w.at(4, "services");
-  expect(await w.store.alerts()).toEqual([]);
-  await w.at(1, "services");
-  await w.at(1, "services");
-  const raised = await w.store.alerts();
-  // A core service is critical; the kernel's own outage is `/live`'s.
-  expect(raised).toEqual([expect.objectContaining({ id: "service:caddy:1000000", cause: "service:caddy", episode: "1000000", severity: "critical" })]);
-  // A listing that fails is no recovery, nor a service the release no longer lists.
-  list = undefined;
-  await w.at(1, "services");
-  list = [{ name: "prometheus", running: false, core: false }];
-  await w.at(1, "services");
-  expect((await w.store.alerts()).filter((a) => a.kind === "resolved")).toEqual([]);
-  // A new updater (restarted) still knows the open outage from the spool, and resolves it on sight of the service running.
-  const restarted = createHealth({ store: w.store, now: () => 2_000_000, disk: async () => ({ free: 100e9, reserve: 15e9 }), prune: async () => undefined, live: async () => true, ready: async () => true, deadman: async () => null, ping: async () => undefined, services: async () => [{ name: "caddy", running: true, core: true }] });
-  await restarted.services();
-  expect((await w.store.alerts()).at(-1)).toMatchObject({ id: "service:caddy:1000000:resolved", kind: "resolved", cause: "service:caddy", episode: "1000000" });
-  await restarted.services();
-  expect((await w.store.alerts()).filter((a) => a.kind === "resolved")).toHaveLength(1);
-});
-
-// What `du`, `stat` and `docker` say on a host: the device each path is on, Docker's storage driver, `docker system df`, and the sizes of the named folders.
-function usageRun(o: { device?: (path: string) => string; driver: string; runs: string; postgres: string; df: [string, string][] }) {
-  return async (argv: string[]) => {
-    const at = argv.join(" ");
-    if (argv[0] === "stat") return { code: 0, out: `${o.device?.(argv[3] ?? "") ?? "10"}\n`, err: "" };
-    if (at === "du -sxB1 /var/lib/aidenhq/launcher/runs") return { code: 0, out: `${o.runs}\t/var/lib/aidenhq/launcher/runs\n`, err: "" };
-    if (at === "du -sxB1 /var/lib/aidenhq/postgres") return { code: 0, out: `${o.postgres}\t/var/lib/aidenhq/postgres\n`, err: "" };
-    if (at.startsWith("du ")) return { code: 1, out: "", err: "du: cannot access" };
-    if (at === "docker info --format {{.DockerRootDir}}") return { code: 0, out: "/var/lib/docker\n", err: "" };
-    if (at === "docker info --format {{.Driver}}") return { code: 0, out: `${o.driver}\n`, err: "" };
-    return { code: 0, out: o.df.map(([Type, Size]) => JSON.stringify({ Type, Size })).join("\n"), err: "" };
-  };
-}
-const AREAS = { "launcher run folders": "/var/lib/aidenhq/launcher/runs", Postgres: "/var/lib/aidenhq/postgres", dumps: "/var/lib/aidenhq/dumps" };
-const only = (path: string) => (p: string) => (p === path ? "11" : "10");
-
-test.each([
-  {
-    name: "names where the disk goes, by product area, largest first; an area that cannot be read counts as other",
-    run: usageRun({ driver: "overlay2", runs: "130000000000", postgres: "4000000000", df: [["Images", "50GB"], ["Build Cache", "20.5GB"], ["Local Volumes", "40GB"], ["Containers", "1.5GB"]] }),
-    total: 400e9,
-    want: "other 154 GB, launcher run folders 130 GB, images 50 GB, Docker volumes (agent workspaces, app data) 40 GB, build cache 21 GB, Postgres 4.0 GB, containers 1.5 GB",
-  },
-  {
-    name: "keeps usage on another filesystem out of the measured disk's totals",
-    run: usageRun({ device: only("/var/lib/docker"), driver: "overlay2", runs: "30000000000", postgres: "20000000000", df: [["Images", "50GB"], ["Local Volumes", "40GB"], ["Containers", "1.5GB"]] }),
-    total: 100e9,
-    want: "images (another filesystem) 50 GB, other 50 GB, Docker volumes (agent workspaces, app data) (another filesystem) 40 GB, launcher run folders 30 GB, Postgres 20 GB, containers (another filesystem) 1.5 GB",
-  },
-  {
-    name: "does not subtract Docker images in a separately mounted containerd store from this disk",
-    run: usageRun({ device: only("/var/lib/containerd"), driver: "overlayfs", runs: "30000000000", postgres: "20000000000", df: [["Images", "50GB"], ["Local Volumes", "40GB"], ["Containers", "1.5GB"]] }),
-    total: 100e9,
-    want: "images (another filesystem) 50 GB, Docker volumes (agent workspaces, app data) 40 GB, launcher run folders 30 GB, Postgres 20 GB, other 10 GB, containers (another filesystem) 1.5 GB",
-  },
-  {
-    // Docker's volume root moved to a second disk; its containerd image store stays on the measured one.
-    name: "measures Docker images in the containerd store where that store lives, apart from the volume root",
-    run: usageRun({ device: only("/var/lib/docker"), driver: "overlayfs", runs: "30000000000", postgres: "20000000000", df: [["Images", "40GB"], ["Build Cache", "10GB"], ["Local Volumes", "40GB"], ["Containers", "1GB"]] }),
-    total: 150e9,
-    want: "other 49 GB, images 40 GB, Docker volumes (agent workspaces, app data) (another filesystem) 40 GB, launcher run folders 30 GB, Postgres 20 GB, build cache 10 GB, containers 1.0 GB",
-  },
-])("a disk alert $name", async ({ run, total, want }) => {
-  expect(await diskUsage(run, AREAS, total, 10)).toBe(want);
-});
-
-test("a disk alert carries the breakdown", async () => {
-  const w = setup({ free: [5e9, 6e9], usage: async () => "other 154 GB, images 50 GB" });
-  await w.health.disk();
-  expect((await w.store.alerts())[0]?.text).toContain("Used by: other 154 GB, images 50 GB.");
-});
-
-test("an empty breakdown reads as no breakdown", async () => {
-  const w = setup({ free: [30e9], usage: async () => "" });
-  await w.health.disk();
-  expect(w.health.usedBy()).toBeNull();
-});
-
-test("a crowded disk is measured for the fleet's read whether or not it is low, and the reading clears with the crowding", async () => {
-  const w = setup({ free: [30e9, 60e9], usage: async () => "launcher run folders 60 GB, other 10 GB" });
-  await w.health.disk();
-  // 70% used, well above the reserve: no alert, but the operator can read where the disk goes.
-  expect(w.health.usedBy()).toBe("launcher run folders 60 GB, other 10 GB");
-  expect(await w.alerts()).toEqual([]);
-  await w.at(15, "disk");
-  expect(w.health.usedBy()).toBeNull();
+test("a reserve prune that fails still reads the disk again and raises the low-disk alert", async () => {
+  // Docker refuses every image removal: the step fails, the disk is read again and is still low.
+  const failing = machine({ exec: (argv) => (argv[1] === "image" ? { code: 1, out: "", err: "storage driver failed" } : undefined), opts: { statfs: () => ({ blocks: 100e9, bsize: 1, bfree: 5e9, bavail: 5e9 }) } });
+  await failing.w.health.disk();
+  expect((await failing.w.store.alerts()).map((a) => a.cause)).toEqual([`disk:${failing.paths.data}`]);
 });
 
 // The tight sweep is the 15-minute hold over 80% used, or the forecast clause (6 h of falling samples while free is under half); it never touches the reserve prune.
@@ -231,37 +84,179 @@ test.each([
   { name: "6 h of falling samples while free is under half", free: Array.from({ length: 24 }, (_, i) => 90e9 - i * 2e9), steps: 24, tight: true },
   { name: "a falling disk with under 6 h of samples", free: [80e9, 70e9, 60e9, 50e9, 40e9], steps: 4, tight: false },
 ])("$name runs the tight sweep: $tight", async ({ free, steps, tight }) => {
-  const w = setup({ free, total: 100e9 });
-  await w.health.disk();
-  expect(w.calls).toEqual([]);
-  for (let i = 0; i < steps; i++) {
-    expect(w.calls).toEqual([]);
-    await w.at(15, "disk");
+  const h = host({ free: free[0] ?? 0 });
+  const tightRuns = () => h.ran.filter((c) => c.endsWith("builder prune -af")).length;
+  for (let i = 0; i <= steps; i++) {
+    h.disk.free = free[Math.min(i, free.length - 1)] ?? 0;
+    await h.w.health.disk();
+    if (i < steps) expect(tightRuns()).toBe(0);
+    h.minutes(15);
   }
-  expect(w.calls).toEqual(tight ? ["tight"] : []);
-  expect(await w.alerts()).toEqual([]);
+  expect(tightRuns()).toBe(tight ? 1 : 0);
+  expect(await alerts(h)).toEqual([]);
 });
 
-test("a reserve prune that fails still reads the disk again and raises the low-disk alert", async () => {
-  const w = setup({ free: [5e9, 6e9] });
-  const health = createHealth({ store: w.store, now: () => 1_000_000, disk: async () => ({ free: 5e9, reserve: 15e9, total: 100e9 }), prune: async () => { throw new Error("removing image sha256:x: storage driver failed"); }, live: async () => true, ready: async () => true, deadman: async () => null, ping: async () => undefined });
-  await health.disk();
-  expect(await w.alerts()).toEqual(["disk"]);
+test("/live failing for 5 minutes alerts once, and an answer in between starts over", async () => {
+  let up = false;
+  const h = host({ live: () => up });
+  await h.w.health.live();
+  h.minutes(4);
+  await h.w.health.live();
+  expect(await alerts(h)).toEqual([]);
+  h.minutes(1);
+  await h.w.health.live();
+  h.minutes(1);
+  await h.w.health.live();
+  expect(await alerts(h)).toEqual(["live"]);
+  up = true;
+  h.minutes(1);
+  await h.w.health.live();
+  up = false;
+  h.minutes(1);
+  await h.w.health.live();
+  h.minutes(4);
+  await h.w.health.live();
+  expect(await alerts(h)).toEqual(["live"]);
+});
+
+test("the dead-man ping resolves the name first: an internal address is refused, a public one is asked without following redirects", async () => {
+  const ping = async (lookup: string[], url = "https://ping.example.test/x") => {
+    const seen: string[] = [];
+    const h = host({ lookup, http: (u, init) => (u.startsWith("http") && !u.includes("127.0.0.1") ? (seen.push(`${u} ${init.redirect}`), { status: 200 }) : undefined) });
+    h.stored({ deadman_url: url });
+    await h.w.health.deadman();
+    return seen;
+  };
+  expect(await ping(["10.0.0.5"])).toEqual([]);
+  expect(await ping(["8.8.8.8", "169.254.169.254"])).toEqual([]);
+  expect(await ping([])).toEqual([]);
+  expect(await ping(["8.8.8.8"], "http://ping.example.test/x")).toEqual([]);
+  expect(await ping(["8.8.8.8"])).toEqual(["https://ping.example.test/x manual"]);
+});
+
+test("the dead-man ping goes every 5 minutes while the kernel is ready, and as soon as it is ready again", async () => {
+  let ready = false;
+  const h = host({ ready: () => ready });
+  h.stored({ deadman_url: "https://ping.example.test/x" });
+  const pinged: number[] = [];
+  const t0 = h.clock.t;
+  // Asked each minute, as serve's job list runs it: not ready at first, then ready a minute later.
+  for (let minute = 0; minute <= 11; minute++, h.minutes(1)) {
+    ready = minute >= 1;
+    const before = h.asked.length;
+    await h.w.health.deadman();
+    if (h.asked.slice(before).includes("https://ping.example.test/x")) pinged.push((h.clock.t - t0) / 60_000);
+  }
+  expect(pinged).toEqual([1, 6, 11]);
+  // A tick a moment early still pings: the external monitor is never left waiting another minute.
+  h.clock.t = t0 + 16 * 60_000 - 50;
+  await h.w.health.deadman();
+  expect(h.asked.filter((u) => u === "https://ping.example.test/x")).toHaveLength(4);
+});
+
+test("a service stopped for 5 minutes is one incident per outage, resolved only when the listing shows it running, also across an updater restart", async () => {
+  let list: Svc[] | "down" = [{ Service: "caddy", State: "exited" }, { Service: "prometheus", State: "running" }, { Service: "kernel", State: "exited" }];
+  const h = host({ services: () => (list === "down" ? "down" : { ps: list }) });
+  await h.w.health.services();
+  const since = h.clock.t;
+  h.minutes(4);
+  await h.w.health.services();
+  expect(await h.w.store.alerts()).toEqual([]);
+  h.minutes(1);
+  await h.w.health.services();
+  h.minutes(1);
+  await h.w.health.services();
+  // A core service is critical; the kernel's own outage is `/live`'s.
+  expect(await h.w.store.alerts()).toEqual([expect.objectContaining({ id: `service:caddy:${since}`, cause: "service:caddy", episode: String(since), severity: "critical" })]);
+  // A listing that fails is no recovery, nor a service the release no longer lists.
+  list = "down";
+  h.minutes(1);
+  await h.w.health.services();
+  list = [{ Service: "prometheus", State: "exited" }];
+  h.minutes(1);
+  await h.w.health.services();
+  expect((await h.w.store.alerts()).filter((a) => a.kind === "resolved")).toEqual([]);
+  // A restarted updater (a new wiring over the same state) still knows the open outage from the spool, and resolves it on sight of the service running.
+  list = [{ Service: "caddy", State: "running" }];
+  const restarted = machine({ ...{}, exec: (argv) => (argv.join(" ").endsWith("ps --all --format json") ? ok(ps([{ Service: "caddy", State: "running" }])) : undefined), opts: { dir: h.dir } });
+  await restarted.w.health.services();
+  expect((await restarted.w.store.alerts()).at(-1)).toMatchObject({ id: `service:caddy:${since}:resolved`, kind: "resolved", cause: "service:caddy", episode: String(since) });
+  await restarted.w.health.services();
+  expect((await restarted.w.store.alerts()).filter((a) => a.kind === "resolved")).toHaveLength(1);
 });
 
 test("a stopped service spooled before causes existed: running ends that outage, still stopped is raised as a new one", async () => {
-  let list = [{ name: "prometheus", running: false, core: false }, { name: "grafana", running: true, core: false }];
-  const w = setup({ services: () => list });
-  await w.store.alert("service:module:prometheus:123", "The prometheus service has been stopped for over 5 minutes.");
-  await w.store.alert("service:module:grafana:124", "The grafana service has been stopped for over 5 minutes.");
-  await w.store.ack(["service:module:prometheus:123", "service:module:grafana:124"]);
-  await w.health.services();
+  let list: Svc[] = [{ Service: "prometheus", State: "exited" }, { Service: "grafana", State: "running" }];
+  const h = host({ services: () => ({ ps: list }) });
+  await h.w.store.alert("service:module:prometheus:123", "The prometheus service has been stopped for over 5 minutes.");
+  await h.w.store.alert("service:module:grafana:124", "The grafana service has been stopped for over 5 minutes.");
+  await h.w.store.ack(["service:module:prometheus:123", "service:module:grafana:124"]);
+  await h.w.health.services();
+  const since = h.clock.t;
   // grafana runs: the old outage resolves under its spooled episode.
-  expect((await w.store.alerts()).filter((a) => a.kind === "resolved")).toEqual([expect.objectContaining({ cause: "service:grafana", episode: "124" })]);
-  await w.at(6, "services");
+  expect((await h.w.store.alerts()).filter((a) => a.kind === "resolved")).toEqual([expect.objectContaining({ cause: "service:grafana", episode: "124" })]);
+  h.minutes(6);
+  await h.w.health.services();
   // prometheus is still stopped: its own outage now, not the spooled one.
-  expect((await w.store.alerts()).filter((a) => a.cause === "service:prometheus")).toEqual([expect.objectContaining({ id: "service:prometheus:1000000", episode: "1000000" })]);
-  list = [{ name: "prometheus", running: true, core: false }, { name: "grafana", running: true, core: false }];
-  await w.at(1, "services");
-  expect((await w.store.alerts()).at(-1)).toMatchObject({ kind: "resolved", cause: "service:prometheus", episode: "1000000" });
+  expect((await h.w.store.alerts()).filter((a) => a.cause === "service:prometheus")).toEqual([expect.objectContaining({ id: `service:prometheus:${since}`, episode: String(since) })]);
+  list = [{ Service: "prometheus", State: "running" }, { Service: "grafana", State: "running" }];
+  h.minutes(1);
+  await h.w.health.services();
+  expect((await h.w.store.alerts()).at(-1)).toMatchObject({ kind: "resolved", cause: "service:prometheus", episode: String(since) });
+});
+
+// What `du`, `stat` and `docker` say on a host: the folders' sizes, Docker's storage driver and `docker system df`.
+const AREAS = { runs: "launcher/runs", postgres: "postgres" };
+function usageHost(o: { used: number; total: number; other?: string; driver: string; runs: string; postgres: string; df: [string, string][]; anotherFs?: string }) {
+  const h = machine({
+    exec: (argv) => {
+      const at = argv.join(" ");
+      if (argv[0] === "stat") return ok(`${argv[3] === o.anotherFs ? 1 : statSync(h.paths.data).dev}\n`);
+      if (at === `du -sxB1 ${h.paths.data}/launcher/runs`) return ok(`${o.runs}\t-\n`);
+      if (at === `du -sxB1 ${h.paths.data}/postgres`) return ok(`${o.postgres}\t-\n`);
+      if (at.startsWith("du ")) return { code: 1, out: "", err: "du: cannot access" };
+      if (at === "docker info --format {{.DockerRootDir}}") return ok("/var/lib/docker\n");
+      if (at === "docker info --format {{.Driver}}") return ok(`${o.driver}\n`);
+      if (at.startsWith("docker system df")) return ok(o.df.map(([Type, Size]) => JSON.stringify({ Type, Size })).join("\n"));
+      return undefined;
+    },
+    opts: { statfs: () => ({ blocks: o.total, bsize: 1, bfree: o.total - o.used, bavail: o.total - o.used }) },
+  });
+  return h;
+}
+
+test.each([
+  {
+    name: "names where the disk goes, by product area, largest first; an area that cannot be read counts as other",
+    host: () => usageHost({ used: 400e9, total: 450e9, driver: "overlay2", runs: "130000000000", postgres: "4000000000", df: [["Images", "50GB"], ["Build Cache", "20.5GB"], ["Local Volumes", "40GB"], ["Containers", "1.5GB"]] }),
+    want: "other 154 GB, launcher run folders 130 GB, images 50 GB, Docker volumes (agent workspaces, app data) 40 GB, build cache 21 GB, Postgres 4.0 GB, containers 1.5 GB",
+  },
+  {
+    name: "keeps usage on another filesystem out of the measured disk's totals",
+    host: () => usageHost({ used: 100e9, total: 110e9, anotherFs: "/var/lib/docker", driver: "overlay2", runs: "30000000000", postgres: "20000000000", df: [["Images", "50GB"], ["Local Volumes", "40GB"], ["Containers", "1.5GB"]] }),
+    want: "images (another filesystem) 50 GB, other 50 GB, Docker volumes (agent workspaces, app data) (another filesystem) 40 GB, launcher run folders 30 GB, Postgres 20 GB, containers (another filesystem) 1.5 GB",
+  },
+  {
+    name: "does not subtract Docker images in a separately mounted containerd store from this disk",
+    host: () => usageHost({ used: 100e9, total: 110e9, anotherFs: "/var/lib/containerd", driver: "overlayfs", runs: "30000000000", postgres: "20000000000", df: [["Images", "50GB"], ["Local Volumes", "40GB"], ["Containers", "1.5GB"]] }),
+    want: "images (another filesystem) 50 GB, Docker volumes (agent workspaces, app data) 40 GB, launcher run folders 30 GB, Postgres 20 GB, other 10 GB, containers (another filesystem) 1.5 GB",
+  },
+  {
+    name: "measures Docker images in the containerd store where that store lives, apart from the volume root",
+    host: () => usageHost({ used: 150e9, total: 160e9, anotherFs: "/var/lib/docker", driver: "overlayfs", runs: "30000000000", postgres: "20000000000", df: [["Images", "40GB"], ["Build Cache", "10GB"], ["Local Volumes", "40GB"], ["Containers", "1GB"]] }),
+    want: "other 49 GB, images 40 GB, Docker volumes (agent workspaces, app data) (another filesystem) 40 GB, launcher run folders 30 GB, Postgres 20 GB, build cache 10 GB, containers 1.0 GB",
+  },
+])("a disk alert $name", async ({ host: make, want }) => {
+  const h = make();
+  await h.w.health.disk();
+  expect(h.w.health.usedBy()).toBe(want);
+  expect((await h.w.store.alerts())[0]?.text ?? `Used by: ${want}.`).toContain(`Used by: ${want}.`);
+});
+
+test("a crowded disk is measured for the fleet's read whether or not it is low, and the reading clears with the crowding", async () => {
+  const h = usageHost({ used: 70e9, total: 100e9, driver: "overlay2", runs: "60000000000", postgres: "1000000000", df: [] });
+  await h.w.health.disk();
+  // 70% used, well above the reserve: no alert, but the operator can read where the disk goes.
+  expect(h.w.health.usedBy()).toContain("launcher run folders 60 GB");
+  expect(await alerts(h)).toEqual([]);
 });

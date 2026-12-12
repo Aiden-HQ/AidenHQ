@@ -1,6 +1,11 @@
 // Fakes for the updater tests: release manifests, a distro that serves them, a recording Host and an in-memory Fs.
 import { createHash } from "node:crypto";
-import { Refused, type CoreManifest, type Fs, type Host, type ReleaseSource, type ServerSteps, type Stopped, type UpdaterState } from "../../src/updater/index.ts";
+import { Refused, fileStore, wire, type CoreManifest, type Host, type UpdaterState } from "../../src/updater/index.ts";
+
+export type Fs = NonNullable<Parameters<typeof fileStore>[1]>;
+export type ReleaseSource = NonNullable<NonNullable<Parameters<typeof wire>[0]>["source"]>;
+type ServerSteps = NonNullable<Host["server"]>;
+type Stopped = Exclude<Awaited<ReturnType<Host["stop"]>>, void>[number];
 
 export const h = (c: string, n = 64) => c.repeat(n);
 const RUNNING_KERNEL = h("1", 40);
