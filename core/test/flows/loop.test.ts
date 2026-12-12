@@ -6,7 +6,6 @@ import { sandboxCaller } from "../../src/sandbox/index.ts";
 import { assign, comment, createTask, resumeWait } from "../../src/work/index.ts";
 import { channelChat } from "../chat-fixture.ts";
 import { answer, calls, fnCall, loopWorld, type LoopWorld } from "../loop-world.ts";
-import { raiseNoComputers } from "../../src/loop/index.ts";
 import { sharedWorld } from "../shared-world.ts";
 import { until } from "../until.ts";
 import type { Executor, ToolResult } from "../../src/writes/index.ts";
@@ -342,7 +341,7 @@ test("superseded attempt publishes nothing", async () => {
 
 test("the first agent run of a kernel with computers closes the owner's task about them", async () => {
   const w = await firstRun();
-  await w.tx((x) => raiseNoComputers(x));
+  await w.tx((x) => createTask(x, { title: "Agent runs need agent computers", assignee: { user: w.ownerId }, markers: ["core:no-computers"], by: { kind: "system" }, authority: "external" }));
   const agent = await w.agent("worker");
   w.replyAs(agent, { events: answer("Done.") });
   const task = await w.task(agent, { title: "do it" });

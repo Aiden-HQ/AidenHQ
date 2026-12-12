@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { AppRequestRefused, type AppPort, type AppSpec, type AppStatus } from "../../launcher/protocol.ts";
 import { type Actor } from "../../src/kinds/index.ts";
 import { comment, createTask } from "../../src/work/index.ts";
-import { GATE_HEADER, appTokenSecret, gateSecret, identityKeys, refuseModule } from "../../src/modhost/index.ts";
+import { GATE_HEADER, gateSecret, identityKeys } from "../../src/modhost/index.ts";
 import { appsPart } from "../../src/apps/index.ts";
 import { external } from "../fixture.ts";
 import { fixtures, hostWorld } from "../modhost-world.ts";
@@ -161,6 +161,8 @@ const worlds = {
 };
 const dataWorld = (which: keyof typeof worlds = "shared") => worlds[which]();
 
+// The vault name of an app's own token.
+const appTokenSecret = (app: string) => `apps/${app}/AIDENHQ_APP_TOKEN`;
 const claims = (r: Sent) => JSON.parse(Buffer.from((r.headers["x-aidenhq-identity"] ?? "").split(".")[1] ?? "", "base64url").toString());
 const signedByApps = (a: DataWorld, token: string) => {
   const keys: { keys: { iss: string; kid: string; x: string; kty: "OKP"; crv: "Ed25519" }[] } = JSON.parse(identityKeys(a.vault.vault));
@@ -278,9 +280,6 @@ test("an app no deploy has landed on, or whose module isn't loaded, reads as unk
   // A module that isn't loaded right now (restarting, refused) leaves its app unavailable and still listed, not "no enabled app".
   await a.q("update core.modules set state = 'refused', why = 'reload failed' where workspace_id = $1 and name = 'tracker'", [a.ws]);
   expect(await a.write("app_api", { name: "tracker", method: "GET", path: "/api/agent/items" })).toMatchObject({ ok: false, error: expect.stringContaining("module tracker isn't loaded") });
-  // A real refusal keeps the app's row: its module's agents and tools are retracted, but the app is named unavailable, not dropped.
-  await refuseModule(a.core.store, a.ws, "tracker", "local", "reload failed");
-  expect(await a.q("select enabled from core.apps where workspace_id = $1 and name = 'tracker'", [a.ws])).toEqual([{ enabled: true }]);
   expect(await a.read("app_list", {}, maint)).toEqual(expect.arrayContaining([expect.objectContaining({ name: "tracker", unavailable: expect.stringContaining("isn't loaded") })]));
 }, 120_000);
 

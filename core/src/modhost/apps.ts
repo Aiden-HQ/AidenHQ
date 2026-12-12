@@ -22,7 +22,7 @@ const AppRow = z.object({ name: z.string(), module: z.string(), owner: z.string(
 /** A pull request preview's name (`<app>-pr-<n>`, apps/app-previews.ts): reserved, so no declared app shares its login. */
 export const PREVIEW = /^[a-z][a-z0-9-]*-pr-[1-9][0-9]*$/;
 /** The schema an app's own data lives in (the name phase 8 imports into): `app_` and its name with `_` for `-`. */
-export const appSchema = (app: string) => `app_${app.replaceAll("-", "_")}`;
+const appSchema = (app: string) => `app_${app.replaceAll("-", "_")}`;
 /** An app's own database login: `app_`, a tag of the database's name (so two installs on one server never share a role), and its name with `_` for `-`. */
 /** The limits every app login runs under (no per-app override): one app's query never holds the shared database. An app that hits one
  * fails that query in its own log, and the apps platform's health look raises it for the app's agent. */

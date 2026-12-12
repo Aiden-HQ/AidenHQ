@@ -19,7 +19,7 @@ export type AdapterAt = { service: string; url: string };
  * One MCP `tools/call` to an adapter. `sent: false` means the request provably never left (the session could not be
  * opened); any failure after that is `sent: true` with an `error`, because the adapter may have acted.
  */
-export type AdapterCall = (c: { url: string; bearer: string; tool: string; args: unknown; meta?: Record<string, unknown>; timeoutMs: number }) => Promise<
+type AdapterCall = (c: { url: string; bearer: string; tool: string; args: unknown; meta?: Record<string, unknown>; timeoutMs: number }) => Promise<
   { sent: false; error: string } | { sent: true; error: string } | { sent: true; result: unknown }
 >;
 type AdapterClientOpts = {
@@ -44,7 +44,7 @@ export type AdapterPairing = {
   /** Signs the account out at the vendor and forgets the session. */
   unpair(connection: string): Promise<{ ok: true } | Refusal>;
 };
-export type AdapterClient = Executor & {
+type AdapterClient = Executor & {
   pair: AdapterPairing;
   /** The account the adapter is signed in as now, or undefined when it is signed out or cannot be reached. */
   account(connection: string): Promise<string | undefined>;
@@ -82,7 +82,7 @@ const WriteRow = z.object({
 
 
 /** The MCP client call: a fresh stateless session per call, so a failed session is never re-used and nothing is replayed. */
-export const mcpCall: AdapterCall = async (c) => {
+const mcpCall: AdapterCall = async (c) => {
   const args = z.record(z.string(), z.unknown()).safeParse(c.args);
   if (!args.success) return { sent: false, error: "a tool call's arguments must be an object" };
   const client = new Client({ name: "aidenhq-kernel", version: "1" });

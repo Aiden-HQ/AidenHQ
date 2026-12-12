@@ -1,7 +1,8 @@
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { startModuleHost, type MarketplaceHeads, type ModuleDirs, type ModuleHost, type ModuleHostOpts, type NetPolicy, type Registry, type RepoTrees, type Sandbox, type SettingsView } from "../src/modhost/index.ts";
+import { startHttp } from "../src/http/index.ts";
+import { createGate, GATE_HEADER, gateSecret, startModuleHost, type GateDeps, type ModuleHost, type ModuleHostOpts, type NetPolicy, type Registry, type SettingsView } from "../src/modhost/index.ts";
 import { openStore } from "../src/store/index.ts";
 import { seedDefault } from "../src/settings/index.ts";
 
@@ -29,7 +30,7 @@ function testVault() {
 }
 
 export async function hostWorld(
-  o: { moduleTicks?: boolean; restart?: WorldOpts["restart"]; dirs?: Partial<ModuleDirs>; livenessMs?: number; sandbox?: Sandbox | { unavailable: string }; net?: NetPolicy; credentials?: Record<string, Record<string, string>>; pathTokens?: Record<string, string>; attempts?: number; executor?: Executor; review?: ReviewHook; instance?: { agentRules: Record<string, string> }; http?: boolean; probeKey?: string; board?: string; pins?: ModuleHostOpts["pins"]; serviceUrl?: (module: string, service: string, port: number) => string; settings?: SettingsView; withBoard?: boolean | NonNullable<WorldOpts["board"]>; sources?: WorldOpts["sources"]; consumer?: WorldOpts["consumer"]; sourceNeeds?: WorldOpts["sourceNeeds"]; apps?: WorldOpts["apps"]; repos?: RepoTrees; marketplaces?: MarketplaceHeads; adapter?: ModuleHostOpts["adapter"]; mints?: ModuleHostOpts["mints"]; code?: WorldOpts["sandbox"]; loop?: WorldOpts["loop"]; parts?: WorldOpts["parts"]; leaseSeconds?: number } = {},
+  o: { moduleTicks?: boolean; restart?: WorldOpts["restart"]; dirs?: Partial<ModuleHostOpts["dirs"]>; livenessMs?: number; sandbox?: ModuleHostOpts["sandbox"]; net?: NetPolicy; credentials?: Record<string, Record<string, string>>; pathTokens?: Record<string, string>; attempts?: number; executor?: Executor; review?: ReviewHook; instance?: { agentRules: Record<string, string> }; http?: boolean; probeKey?: string; board?: string; pins?: ModuleHostOpts["pins"]; serviceUrl?: (module: string, service: string, port: number) => string; settings?: SettingsView; withBoard?: boolean | NonNullable<WorldOpts["board"]>; sources?: WorldOpts["sources"]; consumer?: WorldOpts["consumer"]; sourceNeeds?: WorldOpts["sourceNeeds"]; apps?: WorldOpts["apps"]; repos?: NonNullable<ModuleHostOpts["repos"]>; marketplaces?: NonNullable<ModuleHostOpts["marketplaces"]>; adapter?: ModuleHostOpts["adapter"]; mints?: ModuleHostOpts["mints"]; code?: WorldOpts["sandbox"]; loop?: WorldOpts["loop"]; parts?: WorldOpts["parts"]; leaseSeconds?: number; kernelCredentials?: boolean } = {},
 ) {
   const v = testVault();
   const runDir = mkdtempSync(join(tmpdir(), "ahq-run-"));
@@ -66,7 +67,8 @@ export async function hostWorld(
       ...(o.marketplaces ? { marketplaces: o.marketplaces } : {}),
       ...(o.adapter ? { adapter: o.adapter } : {}),
       ...(o.mints ? { mints: o.mints } : {}),
-      credentials: { headers: async (c) => o.credentials?.[`${c.connection}/${c.account}`], pathToken: async (c) => o.pathTokens?.[`${c.connection}/${c.account}`] },
+      // The kernel's own credential store (the saved sign-ins), unless a test names the headers it wants.
+      ...(o.kernelCredentials ? {} : { credentials: { headers: async (c) => o.credentials?.[`${c.connection}/${c.account}`], pathToken: async (c) => o.pathTokens?.[`${c.connection}/${c.account}`] } }),
     },
   });
   const host: ModuleHost | undefined = w.core.modules;
@@ -85,9 +87,10 @@ export type HostWorld = Awaited<ReturnType<typeof hostWorld>>;
 
 /**
  * One start's module load on a world's database and nothing after it: a module host started on `dirs` (no worker runs
- * their code), stopped once it has admitted them. Answers its registry as the start left it.
+ * their code), stopped once it has admitted them. `pins` as production gives them: the host resolves every enabled
+ * module's saved pin itself. Answers the stopped host: its registry as the start left it.
  */
-export async function loadOnce(w: { db: { url: string }; core: { store: Awaited<ReturnType<typeof startCore>>["store"]; identity: Awaited<ReturnType<typeof startCore>>["identity"] }; ws: Parameters<typeof startModuleHost>[1]["ws"] }, dirs: ModuleDirs): Promise<Registry> {
+export async function loadedHost(w: { db: { url: string }; core: { store: Awaited<ReturnType<typeof startCore>>["store"]; identity: Awaited<ReturnType<typeof startCore>>["identity"] }; ws: Parameters<typeof startModuleHost>[1]["ws"] }, dirs: ModuleHostOpts["dirs"], pins?: ModuleHostOpts["pins"]): Promise<ModuleHost> {
   const runDir = mkdtempSync(join(tmpdir(), "ahq-run-"));
   const host = await startModuleHost(w.core.store, {
     ws: w.ws,
@@ -104,9 +107,22 @@ export async function loadOnce(w: { db: { url: string }; core: { store: Awaited<
     seed: seedDefault,
     timezone: async () => "UTC",
     checkSecret: async () => undefined,
+    ...(pins ? { pins } : {}),
   });
   await host.stop();
-  return host.registry;
+  return host;
+}
+export async function loadOnce(w: Parameters<typeof loadedHost>[0], dirs: ModuleHostOpts["dirs"], pins?: ModuleHostOpts["pins"]): Promise<Registry> {
+  return (await loadedHost(w, dirs, pins)).registry;
+}
+/** The digest of a local module at a commit of an instance repository, as the host fetches it (a start with nothing to load). */
+export async function localDigestOf(w: Parameters<typeof loadedHost>[0], pins: NonNullable<ModuleHostOpts["pins"]>, name: string, sha: string, url: string) {
+  const empty = mkdtempSync(join(tmpdir(), "ahq-none-"));
+  try {
+    return await (await loadedHost(w, { official: empty }, pins)).localDigest(name, sha, url);
+  } finally {
+    rmSync(empty, { recursive: true, force: true });
+  }
 }
 
 // For a world whose modules declare a loaded source: the kernel queues each source connection's account sync at start, and a
@@ -153,3 +169,19 @@ export async function drainModule(h: HostWorld, module: string): Promise<void> {
 // A `tag` keeps the run's results in the worker once it finishes, for a later `{ recall: tag }` step.
 export const probe = (h: HostWorld, steps: unknown[], o: { deadlineMs?: number; ref?: Parameters<ModuleHost["workers"]["invoke"]>[4]; tag?: string } = {}) =>
   h.host.workers.invoke("probe", "tool:probe.run", { steps, ...(o.tag ? { tag: o.tag } : {}) }, o.deadlineMs ?? 10_000, { bound: { connection: "probe", account: "default" }, ...o.ref });
+
+// The gate's own routes on a listener of their own, for deps a test shapes (the kernel mounts them on its listener).
+async function viaGate<T>(deps: GateDeps, path: string, body?: unknown): Promise<T> {
+  const http = startHttp({ port: 0 });
+  try {
+    createGate(deps).mount(http);
+    const r = await fetch(`${http.url}${path}`, { method: body === undefined ? "GET" : "POST", headers: { "content-type": "application/json", [GATE_HEADER]: gateSecret(deps.vault) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+    return (await r.json()) as T;
+  } finally {
+    await http.stop();
+  }
+}
+/** The route table the gate serves from (/v1/gate/routes). */
+export const gateRoutes = (deps: GateDeps) => viaGate<{ hosts: Record<string, Record<string, unknown>>; apps: Record<string, Record<string, unknown>>; my_apps?: unknown }>(deps, "/v1/gate/routes");
+/** The apps the gate lists a visitor on its My apps host (/v1/gate/mine). */
+export const gateMine = (deps: GateDeps, host: string, email: string) => viaGate<{ apps?: { host: string }[]; why?: string }>(deps, "/v1/gate/mine", { host, email });

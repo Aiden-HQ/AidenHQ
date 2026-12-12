@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { buildKit } from "../../src/board/index.ts";
 import type { AgentId } from "../../src/kinds/index.ts";
-import { KIT_KINDS, kitFiles, type KitKind, netPolicy } from "../../src/modhost/index.ts";
+import { KIT_KINDS, kitFiles, netPolicy } from "../../src/modhost/index.ts";
 import { instanceModule } from "../../src/runtime/index.ts";
 import { gitCache, localCodeHost, proposalRefusal } from "../../src/sandbox/index.ts";
 import type { ToolResult } from "../../src/writes/index.ts";
@@ -25,6 +25,7 @@ const fail = (why: string): never => {
 };
 
 // The kit as the builder gets it, written into a fresh local root under its new name.
+type KitKind = Parameters<typeof kitFiles>[1];
 function local(kind: KitKind, name: string): string {
   const k = kitFiles(hub, kind, name, { org: "acme-agents" });
   if ("refused" in k) return fail(k.refused);

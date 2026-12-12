@@ -10,7 +10,7 @@ import { z } from "zod";
 import { authRoutes, buildIdOf, DEVICE_HEADER, firstRunRoutes, isRaw, issueSetupLink, type Route } from "../../src/board/index.ts";
 import { UserId, WorkspaceId } from "../../src/kinds/index.ts";
 import { runReset } from "../../src/lifecycle/index.ts";
-import { newMasterKey, openVault, readMasterKey } from "../../src/modhost/index.ts";
+import { openVault, readMasterKey } from "../../src/modhost/index.ts";
 import { fakeIssuer } from "../fakes/oidc-issuer.ts";
 import { until } from "../until.ts";
 
@@ -917,7 +917,7 @@ test("`aidenhq reset` ends the owner's devices and MCP grants, and leaves a memb
   // The install's vault, as the CLI opens it from its environment.
   const dir = mkdtempSync(join(tmpdir(), "ahq-files-"));
   const keyFile = join(mkdtempSync(join(tmpdir(), "ahq-key-")), "master.key");
-  writeFileSync(keyFile, `${newMasterKey()}\n`, { mode: 0o600 });
+  writeFileSync(keyFile, `${randomBytes(32).toString("base64")}\n`, { mode: 0o600 });
   const v = await openVault({ store: b.w.db.owner, ws: b.w.ws, key: readMasterKey(keyFile), dir });
   for (const n of ["auth_secret", "agent_token_key"]) v.put(n, vault(n));
   await v.close();

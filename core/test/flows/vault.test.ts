@@ -1,9 +1,10 @@
+import { randomBytes } from "node:crypto";
 import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { WorkspaceId } from "../../src/kinds/index.ts";
-import { newMasterKey, openVault, readMasterKey } from "../../src/modhost/index.ts";
+import { openVault, readMasterKey } from "../../src/modhost/index.ts";
 import { withDb } from "../harness.ts";
 import { until } from "../until.ts";
 
@@ -20,7 +21,7 @@ beforeEach(async () => {
   await db.owner.pool.query("delete from core.key_wraps");
 });
 
-const keyOf = () => Buffer.from(newMasterKey(), "base64");
+const keyOf = () => Buffer.from(randomBytes(32).toString("base64"), "base64");
 const dir = () => mkdtempSync(join(tmpdir(), "ahq-vault-files-"));
 
 test("secrets are sealed rows: read back under the key, never under another, and nothing in the table is plaintext", async () => {
@@ -160,7 +161,7 @@ test.skipIf(process.getuid?.() === 0)("a value saved whose file cannot be writte
 
 test("the master key file must hold exactly 32 bytes of base64", () => {
   const d = dir();
-  writeFileSync(join(d, "good"), `${newMasterKey()}\n`);
+  writeFileSync(join(d, "good"), `${randomBytes(32).toString("base64")}\n`);
   writeFileSync(join(d, "short"), Buffer.alloc(16).toString("base64"));
   writeFileSync(join(d, "junk"), "not base64 at all!");
   expect(readMasterKey(join(d, "good"))).toHaveLength(32);
