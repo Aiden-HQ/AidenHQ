@@ -8,7 +8,6 @@ import { Paths, UID } from "./compose.ts";
 import { failure, reason, type Exec, type Result } from "./host.ts";
 import pins from "./host-pins.json" with { type: "json" };
 import kernelUpdatesScript from "./kernel-updates.sh" with { type: "text" };
-import { APPS_NODE_UNIT } from "./apps-node.ts";
 
 const PIN_KEYS = ["docker", "tailscale", "gvisor"] as const;
 /** Where the setup writes: `etc` for /etc (tests point it at a temp dir). */
@@ -246,11 +245,8 @@ export function hostSetup(o: { run: Exec; paths?: Paths; log(line: string): void
     },
 
     async removeUnit(): Promise<void> {
-      // A migrated tailnet install's apps node (apps-node.ts) goes with it: it only redirects to this install's app doors.
-      for (const unit of ["aidenhq-updater.service", APPS_NODE_UNIT]) {
-        await o.run(["systemctl", "disable", "--now", unit]);
-        rmSync(join(unitDir, unit), { force: true });
-      }
+      await o.run(["systemctl", "disable", "--now", "aidenhq-updater.service"]);
+      rmSync(join(unitDir, "aidenhq-updater.service"), { force: true });
       await o.run(["systemctl", "daemon-reload"]);
     },
   };

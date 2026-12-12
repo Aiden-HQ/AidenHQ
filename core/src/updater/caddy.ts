@@ -1,7 +1,7 @@
 // The Caddyfile for each exposure mode (plan p7 Task 4), and the checks nothing a name or an address carries
 // passes without. A leaf both the host's render and the exposure switch use.
 import { isIPv4 } from "node:net";
-import { APPS_NODE_MAX, DOOR_PORT, appOriginOf, appSitePort, originOf, redirectPorts, type AppPort, type Exposure, type Front } from "./compose.ts";
+import { DOOR_PORT, appOriginOf, originOf, type Exposure, type Front } from "./compose.ts";
 import type { TrustedWeb } from "./trusted-web.ts";
 
 const dashes = (ip: string) => ip.replaceAll(".", "-");
@@ -43,55 +43,8 @@ export function parseFront(v: string): Front | { problem: string } {
   return { address: m[1] ?? "", port };
 }
 
-// The ports a kept legacy address can't take: the board's and the gate's loopback sites, the module door and monitoring's Grafana
-// site. The old apps-node URLs' redirect sites are allocated around the kept addresses (compose.ts appsNodeSites), so the range
-// they use is not reserved here: a legacy board on one of them keeps its origin.
-const TAKEN = new Set([3121, 3130, DOOR_PORT, 8444]);
-/** The reason a port can't be one of a migrated install's kept addresses, or null. */
-export const portProblem = (p: number) =>
-  Number.isInteger(p) && (p === 443 || (p >= 1024 && p <= 65535)) && !TAKEN.has(p)
-    ? null
-    : `port ${p} can't be one of the board's addresses (443 or 1024-65535, not 3121, 3130, ${DOOR_PORT} or 8444)`;
-
-const APP_NAME = /^[a-z][a-z0-9-]{0,39}$/;
-/** The reason an old apps-node URL can't be kept, or null: the port is the apps node's own (any), the name an app's. */
-export const appPortProblem = (a: AppPort): string | null => (Number.isInteger(a.port) && a.port >= 1 && a.port <= 65535 && APP_NAME.test(a.app) ? null : `${a.app}:${a.port} is not an old app URL`);
-
-/** The reason a kept board port or redirect list is not usable, or null. */
-function keptProblem(e: Exposure): string | null {
-  if (e.mode !== "tailscale" && e.mode !== "public") return null;
-  const board = e.mode === "tailscale" ? (e.port ?? 443) : 443;
-  const redirect = e.redirect ?? [];
-  for (const p of [board, ...redirect]) {
-    const why = portProblem(p);
-    if (why) return why;
-  }
-  if (e.mode === "tailscale") {
-    const apps = e.apps ?? [];
-    if (apps.length > APPS_NODE_MAX) return `more than ${APPS_NODE_MAX} old app URLs`;
-    for (const a of apps) {
-      const why = appPortProblem(a);
-      if (why) return why;
-    }
-    if (new Set(apps.map((a) => a.port)).size !== apps.length) return "an old app URL's port is listed twice";
-    // Its redirect site is published on the tailnet address beside the board's ports: it may take none of them.
-    const sites = apps.map((a, i) => appSitePort(a, i));
-    if (new Set(sites).size !== sites.length) return "two old app URLs' redirect sites share a port";
-    for (const s of sites) {
-      const why = portProblem(s);
-      if (why) return why;
-      if (s === board || redirect.includes(s)) return `port ${s} is both an old app URL's redirect site and the board's`;
-    }
-  }
-  if (redirect.includes(board)) return `port ${board} is the board's own and can't also redirect to it`;
-  if (new Set(redirect).size !== redirect.length) return "a redirect port is listed twice";
-  return null;
-}
-
 // Nothing a name or an address carries reaches a config file unchecked.
 export function checked(e: Exposure): Exposure {
-  const kept = keptProblem(e);
-  if (kept) throw new Error(kept);
   if (e.mode === "public") {
     const p = publicIPv4Problem(e.ip);
     if (p) throw new Error(p);
@@ -266,31 +219,6 @@ const APPS_OUTSIDE = `http://:3132 {
 const HEAD = "# written by aidenhq-updater; edits are replaced\n";
 const off = (global: string) => global.replace("auto_https disable_redirects", "auto_https off");
 
-/** An old apps-node URL (legacy's own tailnet node for apps): the node serves its port to this site on the host's tailnet address, and
- * it sends the browser to the app's door, where the owner signs in. */
-const appsNodeRedirect = (a: AppPort, i: number, appOrigin: string) => `# The old apps-node URL of ${a.app} (port ${a.port}): the app's door.
-http://:${appSitePort(a, i)} {
-	redir ${appOrigin.replace("{app}", a.app)}{uri} 302
-}
-`;
-
-/** A legacy address the install kept (a port the board or its admin listener once answered on): it sends the browser to the board,
- * and a Paperclip task link (`/<prefix>/issues/<identifier>`, old chat messages carry them) to that task on the board. */
-function redirectSite(host: string, origin: string, tls = ""): string {
-  return `# A legacy address of this install: it sends the browser to the board.
-https://${host} {
-${tls}	@task path_regexp task ^/[A-Za-z0-9_-]+/issues/([A-Za-z0-9]+-[0-9]+)/?$
-	handle @task {
-		redir ${origin}/#/t/{re.task.1} 302
-	}
-	handle {
-		redir ${origin}{uri} 308
-	}
-	import response
-}
-`;
-}
-
 /** The Caddyfile for one mode. Every site forwards to the one kernel listener with the Host header kept. */
 export function renderCaddy(e: Exposure, door = false, web: TrustedWeb[] = []): string {
   checked(e);
@@ -333,7 +261,7 @@ https://${e.ip}:${DOOR_PORT} {
 ${tls()}	import gate_outside
 	import response
 }
-` : ""}${redirectPorts(e).map((p) => redirectSite(`${e.ip}:${p}`, originOf(e), tls())).join("")}${web.map((t) => site(t, `https://${e.ip}:${t.port}`, tls())).join("")}https://*.${dashes(e.ip)}.sslip.io {
+` : ""}${web.map((t) => site(t, `https://${e.ip}:${t.port}`, tls())).join("")}https://*.${dashes(e.ip)}.sslip.io {
 	tls {
 		on_demand
 		issuer acme {
@@ -357,7 +285,7 @@ https://${e.name}:${DOOR_PORT} {
 	import gate_outside
 	import response
 }
-` : ""}${redirectPorts(e).map((p) => redirectSite(p === 443 ? e.name : `${e.name}:${p}`, originOf(e))).join("")}${web.map((t) => site(t, `https://${e.name}:${t.port}`)).join("")}${(e.apps ?? []).map((a, i) => appsNodeRedirect(a, i, appOriginOf(e))).join("")}`;
+` : ""}${web.map((t) => site(t, `https://${e.name}:${t.port}`)).join("")}`;
   }
 }
 

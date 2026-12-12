@@ -100,7 +100,7 @@ function hostContext(frame?: HTMLIFrameElement | null) {
   return { theme: resolvedTheme(), styles: { variables }, displayMode: "inline", platform: matchMedia("(max-width: 720px)").matches ? "mobile" : "web", locale: navigator.language, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, ...(visible ? { frameViewport: visible } : {}) };
 }
 
-export function ModuleView({ page, sub }: { page: PageRow | undefined; /** The part of the address after the page's own (#/team/m/<id>/<sub>): handed to the view in its host context. */ sub?: string }) {
+export function ModuleView({ page, sub }: { page: PageRow | undefined; /** The part of the address after the page's own (#/agents/m/<id>/<sub>): handed to the view in its host context. */ sub?: string }) {
   const frame = useRef<HTMLIFrameElement>(null);
   const [height, setHeight] = useState(480);
   const [proposal, setProposal] = useState<Proposal | null>(null);

@@ -19,7 +19,7 @@ import { createReboot, flagSince, installedKernel, packageLocked } from "./reboo
 import { routeWatch } from "./overdue.ts";
 import { textfileDir, writeTextfile, writeHostMetrics, type ContainerExits } from "./host-metrics.ts";
 import { CommandFailed, dockerHost, exec, writeWhole } from "./host.ts";
-import { launcherPreparing, releaseDigests } from "./images.ts";
+import { launcherPreparing, releaseDigests, rollbackManifests } from "./images.ts";
 import type { InstallDeps } from "./install.ts";
 import { Refused, github, readChannel, releaseChoice, type ReleaseSource } from "./manifest.ts";
 import { diskUsage, reclaim } from "./reclaim.ts";
@@ -30,7 +30,6 @@ import { Busy, STATE_DIR, cutoverStore, fileStore } from "./state.ts";
 import { legacyHost } from "./legacy-host.ts";
 import { reclaimLegacy } from "./legacy-reclaim.ts";
 import { hostProbe, verifyRoute } from "./route.ts";
-import { keptStore, withKept } from "./kept-addresses.ts";
 import type { ApiDeps, Available, Config, ConfigResult } from "./api.ts";
 import { RESTART_MS, serviceRestart } from "./module-restart.ts";
 
@@ -53,7 +52,6 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
   const store = fileStore(dir);
   const expo = exposureStore(dir);
   const cfg = configStore(dir);
-  const kept = keptStore(dir);
   const compose = ["docker", "compose", "-p", PROJECT, "-f", join(paths.opt, "compose.yaml")];
   // The host facts a route check reads (`ss`, `tailscale`, `ufw`) are bounded: a hung one fails the check, never holds the health tick.
   const probe = () => hostProbe(async (argv) => {
@@ -69,13 +67,7 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
       return false;
     }
   };
-  // The current and previous releases the updater keeps the rollback images for; the previous manifest is absent on a
-  // first install, and a manifest that exists but does not parse is an error its callers report.
-  const releases = (): CoreManifest[] =>
-    ["manifest.json", "manifest.prev.json"].flatMap((f) => {
-      const p = join(paths.opt, f);
-      return existsSync(p) ? [CoreManifest.parse(JSON.parse(readFileSync(p, "utf8")))] : [];
-    });
+  const releases = () => rollbackManifests(paths.opt);
   const verifyExposure = (e: Exposure) => verifyRoute(e, probe(), { gate: shipsGate() });
 
   // The foreign set and the front door a settings push is applying: an exposure switch in the same push renders them too, never the old ones.
@@ -168,12 +160,8 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     const ip = /src (\d+\.\d+\.\d+\.\d+)/.exec(r.out)?.[1] ?? null;
     return { tailnet, publicIPv4: ip && publicIPv4Problem(ip) === null ? ip : null };
   }
-  /** The Exposure for a mode on this host, with the addresses a migrated install kept there (kept-addresses.ts). A front door's
-   * ports are not silently freed here: a settings push refuses one that would move the board's kept origin (config.ts). */
+  /** The Exposure for a mode on this host. */
   async function resolve(mode: string): Promise<Exposure> {
-    return withKept(await resolveFresh(mode), kept.read());
-  }
-  async function resolveFresh(mode: string): Promise<Exposure> {
     const f = await facts();
     switch (mode) {
       case "local":
@@ -471,7 +459,7 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
       // than the rollback targets going (reclaim reports it).
       let keep: string[] | undefined;
       try {
-        keep = existsSync(join(paths.opt, "manifest.json")) ? releaseDigests(releases()) : undefined;
+        keep = releaseDigests(releases());
       } catch (e) {
         console.error("updater: reading the release images failed, so the reclaim keeps every image:", errText(e));
       }
@@ -611,7 +599,7 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
   const containerExits: ContainerExits = new Map();
   const hostMetrics = () => writeHostMetrics({ run: exec, dir: textfileDir(exec), write: writeTextfile, containerExits });
 
-  return { paths, dir, store, expo, cfg, kept, resolve, host, ops, api: apiDeps, health, reclaim: reclaimRung, networks, route, reboot, hostMetrics, inTurn, settledJob, convergePackages, kernel, installDeps, facts, newest, verified, forwardVerified, running, verifyExposure, compose, secrets };
+  return { paths, dir, store, expo, cfg, resolve, host, ops, api: apiDeps, health, reclaim: reclaimRung, networks, route, reboot, hostMetrics, inTurn, settledJob, convergePackages, kernel, installDeps, facts, newest, verified, forwardVerified, running, verifyExposure, compose, secrets };
 }
 
 export { applyExposure, chooseDefault };

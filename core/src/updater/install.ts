@@ -34,8 +34,7 @@ export type InstallDeps = {
   exposure: {
     read(): Exposure;
     facts(): Promise<HostFacts>;
-    /** `domain`: the cutover's kept-addresses still passes legacy's (ignored; it goes with the cutover). */
-    resolve(mode: string, domain?: string): Promise<Exposure>;
+    resolve(mode: string): Promise<Exposure>;
     switch(previous: Exposure, next: Exposure): Promise<Switch>;
     /** Verifies the route of the exposure that is live; the URL is the only one safe to print. */
     verify(e: Exposure): Promise<{ ok: true; url: string; notes: string[] } | { ok: false; hop: string }>;

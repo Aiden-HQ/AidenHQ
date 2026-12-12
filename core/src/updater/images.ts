@@ -4,9 +4,10 @@
 // removed by another and a freshly pulled image is never pruned mid-upgrade. The launcher's own pulls are not under that lock:
 // it publishes a marker while an image has no container yet, and each removal runs under the lock those markers are written
 // with (core/launcher/preparing.ts), so a launch's image is never taken between its pull and its container.
-import { readdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
+import { CoreManifest } from "./decide.ts";
 import { Busy, holdLock } from "./state.ts";
 
 type Result = { code: number; out: string; err: string };
@@ -33,6 +34,16 @@ export const FRESH_MS = 60 * 60_000;
 export type Preparing = { dir: string; lock: string };
 /** Where the launcher keeps them, in the state it shares with this host program. */
 export const launcherPreparing = (data: string): Preparing => ({ dir: join(data, "launcher", "preparing"), lock: join(data, "launcher", "preparing.lock") });
+
+/** The current and previous release manifests in `opt` (the previous is absent on a first install). Without the current one the
+ * images a rollback needs are unknown: a throw, so nothing is pruned; a manifest that does not parse throws too. */
+export function rollbackManifests(opt: string): CoreManifest[] {
+  if (!existsSync(join(opt, "manifest.json"))) throw new Error(`${join(opt, "manifest.json")} is missing: the release images to keep are unknown`);
+  return ["manifest.json", "manifest.prev.json"].flatMap((f) => {
+    const p = join(opt, f);
+    return existsSync(p) ? [CoreManifest.parse(JSON.parse(readFileSync(p, "utf8")))] : [];
+  });
+}
 
 /** The digests the release manifests name: every image a rollback may need. */
 export function releaseDigests(manifests: { images: Record<string, string> }[]): string[] {

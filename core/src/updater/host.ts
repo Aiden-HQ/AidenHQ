@@ -567,7 +567,17 @@ export function dockerHost(o: DockerHostOpts): DockerHost {
     const dataBytes = dataFsBytes();
     const compose_ = renderCompose(release, exposure, { launcher, moduleDoor: door, caddyfile: digest(caddy), ...(frontCaddy ? { frontCaddyfile: digest(frontCaddy) } : {}), foreignEnabled: enabled, foreignEnv: env, web, moduleServices: modules, runsc, memoryBytes: totalmem(), ...(dataBytes ? { dataBytes } : {}), ...(workspace ? { workspace } : {}), ...(front ? { front } : {}) }, paths);
     const current = join(paths.opt, "manifest.json");
-    if (existsSync(current) && JSON.parse(readFileSync(current, "utf8")).release !== release.release) writeWhole(join(paths.opt, "manifest.prev.json"), readFileSync(current, "utf8"));
+    // Only a release becomes the rollback's manifest: an unreadable file is replaced, never carried.
+    const was = existsSync(current) ? readFileSync(current, "utf8") : null;
+    const prior = (() => {
+      try {
+        const r: unknown = was === null ? null : JSON.parse(was).release;
+        return typeof r === "string" ? r : null;
+      } catch {
+        return null;
+      }
+    })();
+    if (was !== null && prior !== null && prior !== release.release) writeWhole(join(paths.opt, "manifest.prev.json"), was);
     writeWhole(join(paths.opt, "Caddyfile"), caddy);
     if (frontCaddy) writeWhole(join(paths.opt, "Caddyfile.front"), frontCaddy);
     writeWhole(composeFile, compose_);
