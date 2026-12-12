@@ -1105,8 +1105,8 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
       try {
         text = readFileSync(secretsCutoverFile(paths), "utf8");
       } catch {
-        // No record: no move was ever tried here (every attempt records itself first), so the updater's start tries one before any update.
-        return "it has not been tried yet";
+        // No record: no move was ever tried here (every attempt records itself first, and every settle makes one).
+        return null;
       }
       let r: ReturnType<typeof SecretsCutoverState.safeParse>;
       try {

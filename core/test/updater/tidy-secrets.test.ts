@@ -285,8 +285,8 @@ test("every run leaves a terminal cutover state, never none", async () => {
 test("a vault that cannot be opened, or a release without the table, leaves everything as it was", async () => {
   const none = async () => undefined;
   const bad = world({ provisionFails: true });
-  // Never tried: the updater's start tries it before any update.
-  expect(bad.host.secretsUnmoved()).toBe("it has not been tried yet");
+  // Never tried: nothing holds an update.
+  expect(bad.host.secretsUnmoved()).toBeNull();
   await expect(bad.host.tidySecrets(none)).rejects.toThrow("does not decrypt");
   // The failure holds every onward update, with its reason.
   expect(bad.host.secretsUnmoved()).toContain("does not decrypt");

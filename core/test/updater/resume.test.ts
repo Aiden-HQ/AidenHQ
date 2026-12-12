@@ -158,12 +158,21 @@ describe("runUpgrade", () => {
     w.host.unmoved = "the old vault could not mount at /var/lib/aidenhq/secrets";
     const refused = await runUpgrade(w.host, w.store, TARGET, opts).catch((e: unknown) => e);
     expect(refused).toBeInstanceOf(Refused);
-    expect((refused as Error).message).toBe(`the secrets are not yet moved out of the old encrypted vault folder (${w.host.unmoved}): ${TARGET.release} installs once that move succeeds, which the updater tries again at every start`);
+    expect((refused as Error).message).toBe(`the secrets are not yet moved out of the old encrypted vault folder (${w.host.unmoved}): ${TARGET.release} installs once that move succeeds, which the updater tries again at every start (and the installer before its update)`);
     // Nothing was recorded or touched: the running release is as it was.
     expect(w.hostCalls()).toEqual([]);
     expect(await w.store.read()).toEqual(RUNNING);
     // A repair of the running release is not an onward hop.
     expect(await runUpgrade(w.host, w.store, PREVIOUS, { ...opts, force: true })).toMatchObject({ phase: "good", settled: true });
+    // The installer tries the move itself first: one that fails again is refused the same way, one that succeeds goes on.
+    w.host.tidySecrets = async () => (w.log.push("tidySecrets"), null);
+    await expect(runUpgrade(w.host, w.store, TARGET, { ...opts, origin: "install" })).rejects.toBeInstanceOf(Refused);
+    w.host.tidySecrets = async () => (w.log.push("tidySecrets"), (w.host.unmoved = null), "the secrets now live in the database");
+    expect(await runUpgrade(w.host, w.store, TARGET, { ...opts, origin: "install" })).toMatchObject({ phase: "good", settled: true });
+    // The repair's settle, the two installer tries, the update's settle.
+    expect(w.hostCalls().filter((c) => c === "tidySecrets")).toHaveLength(4);
+    w.host.unmoved = "it stopped part-way";
+    await w.store.write(RUNNING);
     // Once a retry finished the move, the update goes on.
     w.host.unmoved = null;
     expect(await runUpgrade(w.host, w.store, TARGET, opts)).toMatchObject({ phase: "good", settled: true });

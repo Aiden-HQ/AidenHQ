@@ -402,8 +402,13 @@ export async function runUpgrade(host: Host, store: StateStore, target: CoreMani
   if (!force && from && (onDev || isDev(target.release) ? target.release === from.release : compareCore(target.release, from.release) <= 0)) throw new Refused(`${target.release} is not newer than the running ${from.release}`);
   // An onward hop waits for the secrets' move out of the old encrypted vault folder: until a settle or the updater's start finishes
   // it, the host stays here, so no host reaches a release that no longer makes the move with it unfinished.
+  // The installer may run with no updater service to make it (a reinstall onto kept state): it tries the move itself, under its lock.
+  if (from && !force && o.origin === "install" && host.secretsUnmoved()) {
+    const line = await host.tidySecrets(() => host.dump(from)).catch((e: unknown) => (console.error(`updater: moving the secrets out of the old vault folder failed: ${errText(e)}`), null));
+    if (line) await host.ready(GATE_MS).catch(() => undefined);
+  }
   const unmoved = from && !force ? host.secretsUnmoved() : null;
-  if (unmoved) throw new Refused(`the secrets are not yet moved out of the old encrypted vault folder (${unmoved}): ${target.release} installs once that move succeeds, which the updater tries again at every start`);
+  if (unmoved) throw new Refused(`the secrets are not yet moved out of the old encrypted vault folder (${unmoved}): ${target.release} installs once that move succeeds, which the updater tries again at every start (and the installer before its update)`);
   const now = o.now ?? (() => new Date());
   // Only the kernel's night filing is `nightly`; the root CLI and the installer are the owner's own runs, so their failures
   // never use up a nightly retry. An older kernel's request reads as the night's (the default), which is what holds it to the

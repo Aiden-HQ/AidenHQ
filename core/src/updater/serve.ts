@@ -42,11 +42,16 @@ function carryOn(w: ReturnType<typeof wire>): () => Promise<void> {
       await withSettled(w.dir, w.store, async () => {
         const s = await w.store.read();
         const running = s ? runningOf(s) : null;
-        // A hard failure waits for the installer's repair: its services may not be the running release's.
-        if (!running || s?.phase === "failed_hard") return;
+        // Only on a database that is the running release's own: a hard failure waits for the installer's repair, and a failed
+        // reopen keeps the pre-upgrade dump of the release before it (the move's backup would replace it).
+        if (!running || (s?.phase !== "good" && s?.phase !== "failed")) return;
         const line = await w.host.tidySecrets(() => w.host.dump(running));
         if (line) console.error(`updater: ${line}`);
-      }).catch((e: unknown) => console.error("updater: moving the secrets out of the old vault folder failed", e));
+      }).catch((e: unknown) => {
+        // Busy: another command holds the lock; the next pass tries the start's work again.
+        if (e instanceof Busy) throw e;
+        console.error("updater: moving the secrets out of the old vault folder failed", e);
+      });
     }
     done = true;
   };
