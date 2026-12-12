@@ -54,7 +54,7 @@ export const CORE_SETTINGS: Record<string, SettingDecl> = {
   },
   exposure: {
     title: "Board access",
-    doc: "How the board is reached, and so what the host firewall opens on the public interface: public = HTTPS on 443 (tcp 22, 443); tailscale = the tailnet (tcp 22, udp 41641); cloudflare = a Cloudflare tunnel on the owner's domain (tcp 22), local = loopback through an SSH tunnel (tcp 22 only); gateway = a hosted instance behind its platform's ingress (the gate is its one target). Unset: an install keeps its current route; a first install takes the updater's choice (tailnet if the host is on one, else its public IPv4, else local). The updater applies a change to the firewall.",
+    doc: "How the board is reached, and so what the host firewall opens on the public interface: public = HTTPS on 443 (tcp 22, 443); tailscale = the tailnet (tcp 22, udp 41641); cloudflare = retired (a host already on a Cloudflare tunnel keeps it until it switches to tailscale or public; no host newly takes it), local = loopback through an SSH tunnel (tcp 22 only); gateway = a hosted instance behind its platform's ingress (the gate is its one target). Unset: an install keeps its current route; a first install takes the updater's choice (tailnet if the host is on one, else its public IPv4, else local). The updater applies a change to the firewall.",
     values: ["public", "tailscale", "cloudflare", "local", "gateway"],
     writers: ["owner"],
     apply: "host",
@@ -110,7 +110,7 @@ export const CORE_SETTINGS: Record<string, SettingDecl> = {
   },
   domain: {
     title: "Domain",
-    doc: "Exposure cloudflare only: the zone on the owner's Cloudflare account everything is served under, one label deep (the board at board.<domain>, sign-in at signin.<domain>, app_login password and the tunnel in edge). scripts/edge.ts adds the module door at door.<domain> and every app's door at <app>.<domain> through one *.<domain> rule to the gate.",
+    doc: "Exposure cloudflare only (retired; a host still on it): the zone on the owner's Cloudflare account everything is served under, one label deep (the board at board.<domain>, sign-in at signin.<domain>, app_login password and the tunnel in edge). scripts/edge.ts adds the module door at door.<domain> and every app's door at <app>.<domain> through one *.<domain> rule to the gate.",
     writers: ["owner"],
     install: true,
     apply: "host",

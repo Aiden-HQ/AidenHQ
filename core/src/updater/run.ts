@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { DRAIN_MS, errText } from "../kinds/index.ts";
 import { closeSync, fsyncSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import { NIGHT_RETRIES, type CoreManifest, type Phase, type Retry, type StepResult, type UpdaterState, compareCore, coreDue, dumpDue, isDev, nightFiling, next, phaseSeconds, preflight, pullOnlyFailure, resumeAction, runningOf, settled } from "./decide.ts";
+import { NIGHT_RETRIES, TUNNEL_HOLD, type CoreManifest, type Phase, type Retry, type StepResult, type UpdaterState, compareCore, coreDue, dumpDue, isDev, nightFiling, next, phaseSeconds, preflight, pullOnlyFailure, resumeAction, runningOf, settled, shipsTunnel } from "./decide.ts";
 import { Refused, type ReleaseSource } from "./manifest.ts";
 import { ROUTE_CAUSE, routeOpen } from "./overdue.ts";
 import { Busy, type StateStore, nodeFs, openEpisodes, withLock } from "./state.ts";
@@ -81,6 +81,8 @@ export interface Host {
   packagesPending(): boolean;
   /** Replace the updater binary with the release's (replaceBinary). */
   selfReplace(release: string, sha256: string): Promise<void>;
+  /** The host runs, or is switching to or from, a Cloudflare tunnel (absent: it never does, as on a hosted platform). */
+  onTunnel?(): boolean;
 }
 
 /** The updater replaced its binary: the process exits with EXIT_RESTART and systemd starts the new one, which resumes. */
@@ -379,6 +381,8 @@ export type RunOpts = { origin: UpdaterState["origin"]; manifestSha256: string; 
 
 /** Starts an upgrade to a verified release and runs it to a settled state. */
 export async function runUpgrade(host: Host, store: StateStore, target: CoreManifest, o: RunOpts): Promise<UpdaterState> {
+  // Before anything: a release without cloudflared would leave a tunnel host without its route, whoever asks (kernel, cli, install).
+  if (host.onTunnel?.() && !shipsTunnel(target.images)) throw new Refused(TUNNEL_HOLD);
   const cur = await store.read();
   if (cur && !settled(cur)) throw new Busy(`the update to ${cur.to.release} is unfinished (${cur.phase}): it resumes first`);
   // The database may be half restored: repair first, so the one good dump is never overwritten by a new run's dump.

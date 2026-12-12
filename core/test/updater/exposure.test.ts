@@ -2,7 +2,8 @@ import { expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { joinWithVaultKey, renderFrontCaddy, applyExposure, applyRoutes, checked, tunnelHosts, chooseDefault, exposureStore, sshTunnel, ancestorSshSession, Paths, publicIPv4Problem, recoverExposure, renderCaddy, renderCloudflared, switchExposure, syncFirewall, type Exec, type Exposure, type ExposureOps } from "../../src/updater/index.ts";
+import { Held, Refused, releaseChoice, retiredMode, CoreManifest, untrustedImage, joinWithVaultKey, renderFrontCaddy, applyExposure, applyRoutes, checked, tunnelHosts, chooseDefault, exposureStore, sshTunnel, ancestorSshSession, Paths, publicIPv4Problem, recoverExposure, renderCaddy, renderCloudflared, switchExposure, syncFirewall, type Exec, type Exposure, type ExposureOps } from "../../src/updater/index.ts";
+import { manifest, source } from "./world.ts";
 
 const modes: Record<string, Exposure> = {
   local: { mode: "local", lan: false },
@@ -265,4 +266,137 @@ test("every mode's board sites answer a down kernel with Caddy's own page, JSON 
   expect(cf).toContain("@boardhost host board.example.test signin.example.test");
   expect(cf).toContain("import down_reply");
   expect(cf).not.toContain("import down\n");
+});
+
+// The cloudflare exposure is retired (N18): no host newly takes it, a host still on it keeps working and has a way out.
+const TUNNEL_VAULT = { "cloudflared_credentials.json": JSON.stringify({ TunnelID: "123e4567-e89b-12d3-a456-426614174000", TunnelSecret: "s" }) };
+const ok = async (e: Exposure) => ({ ok: true as const, url: `https://${e.mode}`, notes: [] });
+
+test("cloudflare is refused for a host not on it, naming tailscale and public; a host on it, and the other modes, are untouched", () => {
+  for (const from of [modes.local!, modes.public!, modes.tailscale!]) {
+    const why = retiredMode(from, "cloudflare");
+    expect(why).toContain("retired");
+    expect(why).toContain("tailscale");
+    expect(why).toContain("public");
+  }
+  expect(retiredMode(modes.cloudflare!, "cloudflare")).toBeNull();
+  for (const mode of ["local", "public", "tailscale", "auto", undefined]) expect(retiredMode(modes.local!, mode)).toBeNull();
+});
+
+test("a stored cloudflare exposure and both sides of a stored switch still read, and the host says it is on a tunnel", () => {
+  const dir = mkdtempSync(join(tmpdir(), "ahq-exp-state-"));
+  const store = exposureStore(dir);
+  expect(store.tunnel()).toBe(false);
+  store.write({ mode: "cloudflare", domain: "example.test", hosts: ["a.other.test"], apps: ["a.other.test"] });
+  expect(store.read()).toMatchObject({ mode: "cloudflare", domain: "example.test", hosts: ["a.other.test"] });
+  expect(store.tunnel()).toBe(true);
+  // An open switch off the tunnel, and one toward it: either side counts.
+  store.write(modes.tailscale!);
+  expect(store.tunnel()).toBe(false);
+  store.begin(modes.cloudflare!, modes.tailscale!);
+  expect(store.interrupted()).toEqual({ previous: modes.cloudflare!, next: modes.tailscale! });
+  expect(store.tunnel()).toBe(true);
+  store.begin(modes.tailscale!, modes.cloudflare!);
+  expect(store.tunnel()).toBe(true);
+  store.end();
+  expect(store.tunnel()).toBe(false);
+});
+
+test("an interrupted switch recovers in both directions on a tunnel host, and neither it nor the firewall sync throws", async () => {
+  // Toward the tunnel: the previous mode comes back and the tunnel's staging goes.
+  const w = world({ vault: TUNNEL_VAULT });
+  const store = exposureStore(mkdtempSync(join(tmpdir(), "ahq-exp-state-")));
+  store.write(modes.tailscale!);
+  store.begin(modes.tailscale!, modes.cloudflare!);
+  expect(await recoverExposure(w.ops, ok, store)).toEqual({ undone: "cloudflare", restored: true });
+  expect(store.read()).toEqual(modes.tailscale!);
+  expect(store.interrupted()).toBeNull();
+  expect(existsSync(join(w.opt, "cloudflared"))).toBe(false);
+  // From the tunnel: the tunnel comes back, credentials from the vault.
+  const back = world({ vault: TUNNEL_VAULT });
+  const s2 = exposureStore(mkdtempSync(join(tmpdir(), "ahq-exp-state-")));
+  s2.write(modes.tailscale!);
+  s2.begin(modes.cloudflare!, modes.tailscale!);
+  expect(await recoverExposure(back.ops, ok, s2)).toEqual({ undone: "tailscale", restored: true });
+  expect(s2.read()).toEqual(modes.cloudflare!);
+  expect(existsSync(join(back.opt, "cloudflared", "config.yml"))).toBe(true);
+  // A tunnel whose credentials are gone does not throw at start: the marker stays and it is said as not restored.
+  const gone = world();
+  const s3 = exposureStore(mkdtempSync(join(tmpdir(), "ahq-exp-state-")));
+  s3.begin(modes.cloudflare!, modes.tailscale!);
+  expect(await recoverExposure(gone.ops, ok, s3)).toEqual({ undone: "tailscale", restored: false });
+  expect(s3.interrupted()).not.toBeNull();
+  await expect(syncFirewall(gone.ops, modes.cloudflare!)).resolves.toBeUndefined();
+});
+
+test("switching from a stored cloudflare to tailscale or public completes and removes the tunnel", async () => {
+  for (const to of [modes.tailscale!, modes.public!]) {
+    const w = world({ vault: TUNNEL_VAULT });
+    const store = exposureStore(mkdtempSync(join(tmpdir(), "ahq-exp-state-")));
+    await applyExposure(w.ops, modes.cloudflare!);
+    store.write(modes.cloudflare!);
+    expect(existsSync(join(w.opt, "cloudflared", "credentials.json"))).toBe(true);
+    w.calls.length = 0;
+    expect((await switchExposure(w.ops, ok, store, modes.cloudflare!, to)).ok).toBe(true);
+    expect(store.read()).toEqual(to);
+    expect(store.tunnel()).toBe(false);
+    expect(existsSync(join(w.opt, "cloudflared"))).toBe(false);
+    expect(w.calls.filter((c) => c.includes("cloudflared"))).toEqual([]);
+  }
+});
+
+const raw = (images: Record<string, string>, o: Record<string, unknown> = {}) => ({ ...manifest(), images, ...o });
+const IMAGES = manifest().images;
+const { cloudflared: _dropped, ...WITHOUT_TUNNEL } = IMAGES;
+
+test("a release manifest parses with or without a cloudflared pin; postgres and caddy stay required; the pin's repository is still checked", () => {
+  expect(CoreManifest.safeParse(raw(IMAGES)).success).toBe(true);
+  expect(CoreManifest.safeParse(raw(WITHOUT_TUNNEL)).success).toBe(true);
+  for (const k of ["postgres", "caddy"]) expect(CoreManifest.safeParse(raw(Object.fromEntries(Object.entries(IMAGES).filter(([n]) => n !== k)))).success).toBe(false);
+  expect(untrustedImage(manifest({ images: { ...IMAGES, cloudflared: `docker.io/evil/cloudflared@sha256:${"f".repeat(64)}` } }))).toBe("images.cloudflared");
+  expect(untrustedImage(manifest({ images: IMAGES }))).toBeNull();
+});
+
+function distro(o: { tunnel: boolean; format?: number }) {
+  const m = raw(o.tunnel ? IMAGES : WITHOUT_TUNNEL, o.format ? { format: o.format } : {});
+  return source({ channel: { newest: m.release, stops: [] }, manifests: { [m.release]: m }, binaries: {} });
+}
+function choice(onTunnel: () => boolean, d: ReturnType<typeof distro>) {
+  const replaced: string[] = [];
+  const c = releaseChoice({ source: d, running: async () => manifest({ release: "core-2026.12.13" }), arch: "linux-amd64", tunnel: onTunnel, selfUpdate: async (release) => (replaced.push(release), Promise.reject(new Error("replaced"))) });
+  return { ...c, replaced };
+}
+
+test("an update to a release without cloudflared is refused on a tunnel host (stored, or a switch open either way) before the updater replaces itself; allowed after the switch", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ahq-exp-state-"));
+  const store = exposureStore(dir);
+  for (const state of ["stored", "switch-from", "switch-to"] as const) {
+    store.end();
+    store.write(modes.tailscale!);
+    if (state === "stored") store.write(modes.cloudflare!);
+    if (state === "switch-from") store.begin(modes.cloudflare!, modes.tailscale!);
+    if (state === "switch-to") store.begin(modes.tailscale!, modes.cloudflare!);
+    // A release in a newer format would replace the updater first: the refusal comes before that.
+    for (const format of [undefined, 2]) {
+      const c = choice(() => store.tunnel(), distro({ tunnel: false, ...(format ? { format } : {}) }));
+      const e = await c.verified("core-2026.12.20", true).catch((x: unknown) => x);
+      expect([state, format, e instanceof Held]).toEqual([state, format, true]);
+      expect((e as Error).message).toContain("tailscale or public");
+      expect(c.replaced).toEqual([]);
+    }
+    // The stable channel's pick is refused the same way, and says why instead of finding nothing.
+    const c = choice(() => store.tunnel(), distro({ tunnel: false }));
+    expect(await c.choose(false)).toBeNull();
+    // The night check reads the refusal from `pick` and tells the owner (wire.ts `check`); it is not a silent "nothing newer".
+    expect(await c.pick(false)).toMatchObject({ found: null, held: expect.any(Held) });
+    await expect(c.newest()).rejects.toBeInstanceOf(Held);
+  }
+  // A target that still pins cloudflared is allowed on a tunnel host.
+  store.end();
+  store.write(modes.cloudflare!);
+  expect((await choice(() => store.tunnel(), distro({ tunnel: true })).verified("core-2026.12.20")).manifest.release).toBe("core-2026.12.20");
+  // After the switch the tunnel-less release is allowed.
+  store.write(modes.tailscale!);
+  expect((await choice(() => store.tunnel(), distro({ tunnel: false })).newest()).manifest.release).toBe("core-2026.12.20");
+  await expect(choice(() => true, distro({ tunnel: false })).verified("core-2026.12.20")).rejects.toBeInstanceOf(Refused);
 });

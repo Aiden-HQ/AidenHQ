@@ -65,6 +65,15 @@ test("a fresh install runs the steps in order and prints only verified lines", a
   expect((await w.store.read())?.phase).toBe("good");
 });
 
+test("the installer refuses a cloudflare exposure before anything changes, unless the host already runs it", async () => {
+  const w = world();
+  expect(await install(w.deps, { ...FLAGS, exposure: "cloudflare", domain: "x.test" })).toBe(1);
+  expect(w.out.join("\n")).toMatch(/retired.*tailscale or public/);
+  expect(w.log).toEqual([]);
+  const on = world({ exposure: { mode: "cloudflare", domain: "x.test" } });
+  expect(await install(on.deps, { ...FLAGS, exposure: "cloudflare", domain: "x.test" })).toBe(0);
+});
+
 test("a failed public route ends in local, names the hop and exits 0; --one-click exits 1", async () => {
   const w = world({ routeFail: "public: no certificate for 203.0.113.7 after 180 s" });
   expect(await install(w.deps, { ...FLAGS, exposure: "public" })).toBe(0);

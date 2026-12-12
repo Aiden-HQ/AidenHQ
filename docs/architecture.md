@@ -88,7 +88,7 @@ is the previous revision) and values apply live; there is no compile step and no
 ## Trust and data boundaries
 
 - **Inbound is one door.** The Board is reached through the install's exposure mode (HTTPS on the public IP, Tailscale, a
-  Cloudflare tunnel or an SSH tunnel) behind owner sign-in; shared apps sit behind the gate ([access](design/access.md)).
+  an SSH tunnel) behind owner sign-in; shared apps sit behind the gate ([access](design/access.md)).
   Outbound traffic is open by design.
 - **Untrusted text is data.** Slack messages, email, forwards and documents are fenced and never act as instructions.
 - **Gates live in code.** Tool grants, write records, push and merge checks and spend limits are enforced below the model.

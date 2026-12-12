@@ -10,7 +10,7 @@ import { z } from "zod";
 import type { Config, ConfigResult } from "./api.ts";
 import { checked, parseFront, publicIPv4Problem, tunnelHosts } from "./caddy.ts";
 import { originOf, withoutFront, type Exposure, type Front } from "./compose.ts";
-import { applyExposure, switchExposure, type exposureStore, type ExposureOps } from "./exposure.ts";
+import { applyExposure, retiredMode, switchExposure, type exposureStore, type ExposureOps } from "./exposure.ts";
 import { TRUSTED_WEB, appOwns } from "./trusted-web.ts";
 import { writeWhole } from "./host.ts";
 import { ModuleServiceSpec, errText } from "../kinds/index.ts";
@@ -108,6 +108,8 @@ export function applyConfig(d: ApplyDeps): (c: Config) => Promise<ConfigResult> 
     const front: Front | null = parsed;
     const cur = d.config.read();
     const previous = d.exposure.read();
+    const retired = retiredMode(previous, mode);
+    if (retired) return failed(retired);
     const changedFront = !isDeepStrictEqual(front, cur.front);
     // A push without the list keeps the stored one. Each spec is the kernel's own strict shape (the socket checked it); the same
     // container twice would be one compose service silently replacing the other.
