@@ -198,8 +198,7 @@ const titleOf = (text: string) => (/^(.+?[.!?])(\s|$)/.exec(text)?.[1] ?? text).
 /** The /code-review skill's own answer as our findings, or undefined when it isn't one of its output shapes. */
 export function skillFindings(message: string, rel: (p: string) => string): RawFinding[] | undefined {
   const text = message.trim();
-  // `(none)` alone or as the first line with prose after it (the reviewer explains what it read); a finding-shaped line after it makes the answer unreadable.
-  if (/^\(none\)\s*(\n|$)/i.test(text) && !text.split("\n").slice(1).some((l) => LOCATED.test(l))) return [];
+  if (/^\(none\)$/i.test(text)) return [];
   const fenced = /```(?:json)?\s*\n([\s\S]*?)\n```/.exec(text)?.[1] ?? (text.startsWith("[") ? text : undefined);
   if (fenced !== undefined) {
     let list: unknown;
@@ -215,7 +214,8 @@ export function skillFindings(message: string, rel: (p: string) => string): RawF
   const lines = text.split("\n");
   if (lines.some((l) => LOCATED.test(l) && !LINE.test(l))) return undefined;
   const found = lines.flatMap((l) => { const m = LINE.exec(l); return m ? [{ severity: m[3]!.toLowerCase(), path: rel(m[1]!), line: Number(m[2]), title: titleOf(m[4]!), why: m[4]! }] : []; });
-  return found.length ? found : undefined;
+  // `(none)` as the first line then prose (the reviewer says what it read): no findings, only once no finding shape was found above.
+  return found.length ? found : /^\(none\)\s*\n/i.test(text) ? [] : undefined;
 }
 
 /** The skill's forked reviewer's last message: its transcript, the task named `/code-review` in the stream. */
