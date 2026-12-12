@@ -6,7 +6,7 @@ import { append, recordUserAction } from "../events/index.ts";
 import { AUTH_FAILS, HISTORY_ALL_DAYS } from "../sources/index.ts";
 import { refuse, type Refusal, type UserId, type WorkspaceId } from "../kinds/index.ts";
 import { reportStatus, STATUS_COLS, StatusRow as Row, type Added, type Pairing, type Signin, type Status } from "../modhost/index.ts";
-import { PROVIDER_CONNECTIONS, type ProviderId } from "../models/index.ts";
+import { PROVIDER_CONNECTIONS, type ProviderId, type ProviderSignin } from "../models/index.ts";
 import type { Settings } from "../settings/index.ts";
 import { sourceEmpty, type Store, type Tx } from "../store/index.ts";
 import type { ConnectionStateView, ConnectionTile } from "./contract.ts";
@@ -59,14 +59,6 @@ export type SetupPort = {
   go(ws: WorkspaceId, module: string, state: string, user: UserId): { url: string; form?: Record<string, string> | undefined } | Refusal;
   /** The vendor's answer to a redirect step, for the owner who pressed it: spent, then read by the step's `finish`. */
   back(ws: WorkspaceId, module: string, state: string, user: UserId, query: Record<string, string>): Promise<{ flow: string; step: string } | Refusal>;
-};
-export type ProviderSignin = {
-  connect(ws: WorkspaceId, id: "chatgpt" | "claude"): Promise<z.infer<typeof ConnectStarted> | Refusal>;
-  /** Where the sign-in stands: a ChatGPT device login is polled once; Claude's pasted `code` finishes its login; otherwise the saved login is checked. */
-  test(ws: WorkspaceId, id: ProviderId, code?: string): Promise<z.infer<typeof ConnectionTested> | Refusal>;
-  disconnect(ws: WorkspaceId, id: "chatgpt" | "claude"): Promise<{ ok: true } | Refusal>;
-  /** Saves a pasted key into the provider's vault secret and checks it; the key never comes back. */
-  setKey(ws: WorkspaceId, id: ProviderId, key: string): Promise<z.infer<typeof ConnectionTested> | Refusal>;
 };
 /** `key`: the provider takes a pasted key (its `Provider.key`). */
 export type ProviderInfo = { id: ProviderId; label: string; terms: string; key?: boolean };

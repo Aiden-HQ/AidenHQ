@@ -2,7 +2,7 @@ import { allowedKeysOf, declaredPages, mcpPagesPort, pageRoutes, type PageDecl, 
 import { appAccessRoutes } from "./app-access.ts";
 import { auditRoutes } from "./audit.ts";
 import { appsOwnerTools } from "./apps-tools.ts";
-import { connectionRoutes, connectionStatusPort, setupTripRoutes, type ConnectionDeps, type ProviderInfo, type ProviderSignin } from "./connections.ts";
+import { connectionRoutes, connectionStatusPort, setupTripRoutes, type ConnectionDeps, type ProviderInfo } from "./connections.ts";
 import { contributed, taskLinesPort } from "./contributions.ts";
 import type { AnyRoute } from "./route.ts";
 import { boardRoutes } from "./routes.ts";
@@ -26,7 +26,7 @@ import type { Identity } from "../identity/index.ts";
 import { refuse, type Refusal, type WorkspaceId } from "../kinds/index.ts";
 import { createStream } from "../loop/index.ts";
 import { KIT_KINDS, kitFiles, savedMarketplaces, type FetchOpts, type ModuleHost } from "../modhost/index.ts";
-import { EMBEDDING_MODEL, type Models } from "../models/index.ts";
+import { EMBEDDING_MODEL, type Models, type ProviderSignin } from "../models/index.ts";
 import { APP_BOUNDS, MODULE_BOUNDS, ownRepo, type AppCode, type OwnerTickets } from "../sandbox/index.ts";
 import type { Settings, SettingsPorts, SettingsView } from "../settings/index.ts";
 import type { Store } from "../store/index.ts";

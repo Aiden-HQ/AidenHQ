@@ -5,9 +5,9 @@ import { appsPart } from "../apps/index.ts";
 import { boardPart, firstRunRoutes, search } from "../board/index.ts";
 import { validZone, WorkspaceId } from "../kinds/index.ts";
 import { createLoop, loadPrompts, PROMPTS_DIR, type Facts } from "../loop/index.ts";
-import { adapterClient, detectSandbox, isolatedRunner, markSignedOut, netPolicy, ownServiceUrl, placeLocal, type AdapterAt, type FetchOpts, type Registry } from "../modhost/index.ts";
-import { keyCheck, providerReadiness, providerSignin } from "../board/index.ts";
-import { activeFromSettings, createChatGPT, EMBEDDING_MODEL, createClaude, createModels, createOpenRouter, launcherClaudeBox, PROVIDER_CONNECTIONS, type ProviderId } from "../models/index.ts";
+import { adapterClient, detectSandbox, isolatedRunner, markSignedOut, statusWriter, netPolicy, ownServiceUrl, placeLocal, type AdapterAt, type FetchOpts, type Registry } from "../modhost/index.ts";
+import { providerReadiness } from "../board/index.ts";
+import { activeFromSettings, createChatGPT, EMBEDDING_MODEL, createClaude, createModels, createOpenRouter, keyCheck, launcherClaudeBox, PROVIDER_CONNECTIONS, providerSignin, type ProviderId } from "../models/index.ts";
 import type { SettingsView } from "../settings/index.ts";
 import { catalogsLoaded, configuredModels, hostSources, mountBusy, mountDrain, openCanaryTargets, proofResults, proveRelease, providerConnected, settleCanary, startBoxProof, startCanary, startCore } from "../runtime/index.ts";
 import { codePart, computersOpts, githubCodeHost, installApps, listedRepos, provisionInstanceRepo, repoSettings, launcherApps, launcherClient, launcherJobs, reviewTargetsFrom, runCanary } from "../code/index.ts";
@@ -212,6 +212,7 @@ export async function runKernel(env: Env): Promise<void> {
   const provider = (store: Store) =>
     (signins ??= providerSignin({
       store,
+      report: statusWriter(store),
       credentials: { secret: (n) => vault.get(n), saveSecret: (n, v) => (v ? vault.put(n, v) : vault.remove(n)) },
       now: () => Date.now(),
       log: (m, f) => console.error(m, f ?? ""),

@@ -13,12 +13,10 @@ import {
   connectionStatusPort,
   connectionView,
   isRefusal,
-  providerSignin,
   refusalBody,
   startHub,
   statusOf,
   type ConnectionDecl,
-  type ProviderSignin,
   type Route,
   type SetupPort,
   type StatusPort,
@@ -26,8 +24,8 @@ import {
 import { append } from "../../src/events/index.ts";
 import { declsOf } from "../../src/board/index.ts";
 import { refuse, type UserId } from "../../src/kinds/index.ts";
-import { reportNeed, reportStatus, type Signin } from "../../src/modhost/index.ts";
-import { createChatGPT, createClaude, createModels, createOpenRouter, type Provider } from "../../src/models/index.ts";
+import { reportNeed, reportStatus, statusWriter, type Signin } from "../../src/modhost/index.ts";
+import { createChatGPT, createClaude, createModels, createOpenRouter, providerSignin, type Provider, type ProviderSignin } from "../../src/models/index.ts";
 import { NO_MODULES, Subject } from "../../src/settings/index.ts";
 import { world } from "../fixture.ts";
 import type { ClaudeRun } from "../../launcher/protocol.ts";
@@ -632,7 +630,7 @@ async function providers(o: { box?: ReturnType<typeof claudeBox> } = {}) {
   const creds = vault();
   const box = o.box ?? claudeBox();
   const signin = (w: Awaited<ReturnType<typeof world>>, extra: Partial<Parameters<typeof providerSignin>[0]> = {}) =>
-    providerSignin({ store: w.core.store, credentials: creds, now: () => clock.t, log: () => undefined, fetch: issuer, issuer: ISSUER, apiBase: codex.url, claude: { spawn: box.spawn, urlWaitMs: 3_000, exitWaitMs: 5_000 }, ...extra });
+    providerSignin({ store: w.core.store, report: statusWriter(w.core.store, () => clock.t), credentials: creds, now: () => clock.t, log: () => undefined, fetch: issuer, issuer: ISSUER, apiBase: codex.url, claude: { spawn: box.spawn, urlWaitMs: 3_000, exitWaitMs: 5_000 }, ...extra });
   stop.push(() => codex.stop());
   return { codex, clock, creds, box, signin, revoke: () => void (refresh = "revoked"), issuer };
 }
