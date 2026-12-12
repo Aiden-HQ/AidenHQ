@@ -92,8 +92,9 @@ announce each one.
 ## Migrations
 
 [R:core.migration-order] covers names and order, and [R:core.migrations-forward] covers forward-only changes, expand then
-contract, and squashing. A dump is taken before any upgrade that packages a new migration (`schema`). A squash is the
-separate baseline lane's work, and it lands only in a stop release.
+contract, and squashing. A dump is taken before any upgrade that packages a new migration (`schema`). A squash replaces the
+files a stop packaged with the next `NNNN_baseline.sql` (`core/scripts/squash-migrations.ts <stop>`, ADR 0042) and lands only in
+a stop release whose `min_from` is that stop.
 
 ## The update's downtime
 

@@ -48,3 +48,4 @@ architecture guidance; rules live in `docs/conventions-*.md` (`[R:design.rules-o
 - [0039](0039-native-code-review-engines.md) Code review runs each vendor's own reviewer
 - [0040](0040-merge-holds-and-authorship.md) Merge holds follow the base branch's checks; authorship needs proof
 - [0041](0041-hosts-ci-and-image-scan.md) Supported hosts, CI target and the release scan
+- [0042](0042-squash-as-data.md) A migration squash is data: its baseline names the ledger it replaces

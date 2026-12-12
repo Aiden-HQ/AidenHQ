@@ -1028,7 +1028,7 @@ export function dockerHost(o: DockerHostOpts): DockerHost {
       // Two statements: a relation that does not exist fails at parse time, so its absence is checked first.
       const psql = `psql -U ${USER} -d ${DB} -tAc`;
       // A failed first query is an error, never "absent": only an explicit `f` reads as schema 0. A ledger from before the
-      // baseline (ADR 0031) also reads 0.
+      // baseline (a squash renames it, ADR 0042) also reads 0.
       const count = `select count(*) from core_meta.migrations where exists (select 1 from core_meta.migrations where name = '${BASELINE_MIGRATION}')`;
       const r = await inPg(
         `has=$(${psql} "select to_regclass('core_meta.migrations') is not null") || exit 1; if [ "$has" = t ]; then ${psql} "${count}"; elif [ "$has" = f ]; then echo 0; else exit 1; fi`,
