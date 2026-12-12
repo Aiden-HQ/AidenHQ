@@ -135,6 +135,8 @@ export async function startEngine(store: Store, handlersFor: (engine: Engine) =>
   if (!o.open) await started;
   return {
     engine,
+    /** Settles once claims began (or the start was abandoned); rejects when the claim loop could not start. */
+    ready: started,
     // No more claims; steps already running go on.
     pause() {
       abandoned = true;

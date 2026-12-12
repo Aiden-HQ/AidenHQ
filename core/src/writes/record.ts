@@ -1146,6 +1146,20 @@ export function createWrites(d: WriteDeps) {
     return "kind" in r ? r : { waitTask: r.waitTask };
   }
 
+  // K97: an imported write still waiting to be sent (never claimed, so never sent) is settled at the upgrade that retires the
+  // cutover's resume path: its pending decision is cancelled and it is cancelled (asked about) or refused (an intent). The caller
+  // holds its tasks' locks. Null: it is no longer pending. Goes with the cutover.
+  async function retireImported(tx: Tx, ws: WorkspaceId, id: string): Promise<{ task: TaskId | null; holder: TaskId | null; call: string } | null> {
+    const w = await loadWrite(tx, ws, id);
+    if (w.origin?.kind !== "import" || (w.state !== "intent" && w.state !== "awaiting_decision")) return null;
+    const system: Actor = { kind: "system" };
+    const pending = await tx.query("update core.decisions set state = 'cancelled' where workspace_id = $1 and write_id = $2 and state = 'pending' returning id, task_id", [ws, id]);
+    if (w.state === "awaiting_decision") await move(tx, ws, w, { kind: "decided", decision: "cancelled" }, system);
+    else await move(tx, ws, w, { kind: "refuse" }, system, "not sent: a write carried from before the cutover that never went out");
+    for (const r of pending.rows) await event(tx, ws, "decision.cancelled", String(r.id), system, TaskId.parse(r.task_id), { write: id });
+    return { task: w.task_id, holder: w.wait_task, call: `${w.connection}.${w.tool}` };
+  }
+
   // An attempt's write left in `intent` (its review never ran or never answered: the run ended, the kernel restarted) is refused
   // after an hour with nobody holding it: no decision asks the owner, no run of its item is live, and no self-task holds it. Under the
   // task's lock, the write read again, so a review that finished meanwhile is left as it is.
@@ -1205,6 +1219,6 @@ export function createWrites(d: WriteDeps) {
     }
   }
 
-  return { toolStep, systemWrite, systemResume, ownerWrite, ownerWriteOnce, moduleWrite, decide, resolveUnknown, settleUnknown, reconcileSends, proveUnknown, proveUnknowns, prepareImported, importWrite };
+  return { toolStep, systemWrite, systemResume, ownerWrite, ownerWriteOnce, moduleWrite, decide, resolveUnknown, settleUnknown, reconcileSends, proveUnknown, proveUnknowns, prepareImported, importWrite, retireImported };
 }
 export type Writes = ReturnType<typeof createWrites>;
