@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import { lockNumbering, type Tx } from "../store/index.ts";
-import { errText, inputValidator, modelToolName, type AttemptRef } from "../kinds/index.ts";
+import { errText, inputValidator, modelToolName, type AttemptRef, log } from "../kinds/index.ts";
 import { ModelErrorKind } from "../models/index.ts";
 import { catalogDigest, patchedSpec, suspends, type AgentCalls, type AgentTool } from "../sandbox/index.ts";
 import { PolicyRefused } from "../policy/index.ts";
@@ -303,7 +303,7 @@ export function codexCalls(d: CodexCallsDeps): AgentCalls {
       await tx.query("release savepoint tool_call");
     } catch (e) {
       await tx.query("rollback to savepoint tool_call");
-      console.error("box call: its record was refused; the run's record is marked not whole", errText(e).slice(0, 200));
+      log("error", "box call", "its record was refused; the run's record is marked not whole", errText(e).slice(0, 200));
       s.unrecorded = true;
     }
     s.failing = !out || out.isError ? s.failing + 1 : 0;

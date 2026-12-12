@@ -4,7 +4,7 @@
 import { randomBytes } from "node:crypto";
 import { z } from "zod";
 import type { SetupPort, ConnectionDecl } from "./connections.ts";
-import { isMap, refuse, type Refusal, type UserId, type WorkspaceId } from "../kinds/index.ts";
+import { isMap, refuse, type Refusal, type UserId, type WorkspaceId, log } from "../kinds/index.ts";
 import { ADDED_MODULE, authOf, ownerAction, redirectOf, resolveRoute, signingSecret, signinOrigin, type ModuleHost } from "../modhost/index.ts";
 import type { Settings } from "../settings/index.ts";
 import type { Writes } from "../writes/index.ts";
@@ -102,13 +102,13 @@ export function setupPort(m: ModuleHost, settings: Settings, writes: Pick<Writes
       changes.push({ subject: { kind: "setting" as const, key }, value, base: (await settings.read(ws, [{ kind: "setting", key }]))[0]?.rev ?? 0 });
     }
     const saved = changes.length ? await settings.ownerSave(ws, user, changes, "board") : undefined;
-    if (saved && "kind" in saved) console.error(`setup: ${module} could not remember ${Object.values(fields).join(", ")}: ${saved.why}`);
+    if (saved && "kind" in saved) log("error", "setup", `${module} could not remember ${Object.values(fields).join(", ")}: ${saved.why}`);
   };
   // An action's `forget`: secrets a new identity makes stale (Slack's bot token after Create makes a new app) are cleared, so their paste step asks again.
   const forgetSecrets = async (ws: WorkspaceId, module: string, secrets: string[]) => {
     for (const name of secrets) {
       const cleared = await m.secrets.ownerSave(module, name, "");
-      if ("kind" in cleared) console.error(`setup: ${module} could not forget ${name}: ${cleared.why}`);
+      if ("kind" in cleared) log("error", "setup", `${module} could not forget ${name}: ${cleared.why}`);
     }
   };
   // A redirect's round trips in flight: single use, the owner who pressed only, for REDIRECT_MS. In memory: a restart asks for a new press.

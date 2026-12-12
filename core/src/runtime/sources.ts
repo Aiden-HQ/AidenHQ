@@ -3,7 +3,7 @@ import { z } from "zod";
 import type { WorkspaceId } from "../kinds/index.ts";
 import { HostRefused, type LiveCall, type LoadedModule, type ModuleHost } from "../modhost/index.ts";
 import { applySchema, recordConnection, connectAccount, owe, push, sourceReader, type LoadedSource, type PushDeps, type SchemaDeps, type SourceCalls, type SourcesDeps, type SourceWebhook, type Summon } from "../sources/index.ts";
-import { errText } from "../kinds/index.ts";
+import { errText, log } from "../kinds/index.ts";
 
 // The source runner's binding to module workers: the `source` and `subscriber` op namespaces, `SourceCalls` on
 // `Workers.invoke`, each module's declarations read through its `decl` op, and the `sources.*` host functions.
@@ -85,7 +85,7 @@ export async function hostSources(host: DeclHost, schema: SchemaDeps, ws: Worksp
         await recordConnection(schema.store, ws, decl.name, loaded.connection);
         out.push(loaded);
       } catch (err) {
-        console.error(`sources: module ${m.name} source ${name} not loaded`, errText(err));
+        log("error", "sources", `module ${m.name} source ${name} not loaded`, errText(err));
         failed?.add(`${m.name}/${name}`);
       }
     }
@@ -106,7 +106,7 @@ export async function connectBuiltinSources(host: ModuleHost, d: SourcesDeps, ws
     if (held.rowCount) continue;
     // One source failing (a worker that times out listing its scopes) never stops the kernel starting; the periodic scope reconcile retries it.
     const r = await connectAccount(d, ws, src.decl.name, BUILTIN_ACCOUNT).catch((err: unknown) => ({ why: errText(err) }));
-    if (r) console.error(`sources: built-in source ${src.decl.name} not connected`, r.why);
+    if (r) log("error", "sources", `built-in source ${src.decl.name} not connected`, r.why);
   }
 }
 

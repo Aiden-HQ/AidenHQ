@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { append, pagedSince } from "../events/index.ts";
-import { onceEvery, type WorkspaceId } from "../kinds/index.ts";
+import { onceEvery, type WorkspaceId, log } from "../kinds/index.ts";
 import { singleFlight } from "../proc/index.ts";
 import type { Store } from "../store/index.ts";
 import { needSubject, signinPageKey, signinSubjects } from "../work/index.ts";
@@ -368,7 +368,7 @@ export function upgradeProblems(d: ProblemDeps) {
     /** One pass for the running, healthy release; a pass already running is not doubled. */
     async run(release: string, product: string): Promise<void> {
       if (passing.busy || !due()) return;
-      await passing.run(release, product).catch((e: unknown) => console.error("upgrade check: pass failed", e));
+      await passing.run(release, product).catch((e: unknown) => log("error", "upgrade check", "pass failed", e));
     },
   };
 }

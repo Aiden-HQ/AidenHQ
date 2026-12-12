@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { reserveBytes, CLOSED_TASK } from "../kinds/index.ts";
+import { reserveBytes, CLOSED_TASK, log } from "../kinds/index.ts";
 import { lockVolume, tryLockVolume, type Store, type Tx } from "../store/index.ts";
 import { RECORD_DAYS } from "../kinds/index.ts";
 import type { LauncherClient } from "./client.ts";
@@ -74,7 +74,7 @@ export async function reclaimVolumes(store: Store, launcher: LauncherClient, now
         return true;
       });
     } catch (e) {
-      console.error(`sandbox: volume ${volume} could not be reclaimed`, e);
+      log("error", "sandbox", `volume ${volume} could not be reclaimed`, e);
       return false;
     }
   };
@@ -105,7 +105,7 @@ export async function reclaimVolumes(store: Store, launcher: LauncherClient, now
     }
   } catch (e) {
     // The days above ran; a launcher that cannot say how much room is left is the next pass's to ask again.
-    console.error("sandbox: the launcher's disk could not be read", e);
+    log("error", "sandbox", "the launcher's disk could not be read", e);
   }
   return more;
 }
@@ -138,7 +138,7 @@ export async function trimClosedVolumes(store: Store, launcher: LauncherClient, 
         await tx.query("update core.sandboxes set volume_trimmed_at = $2 where volume = $1 and volume_trimmed_at is null", [volume, now]);
       });
     } catch (e) {
-      console.error(`sandbox: volume ${String(r.volume)} could not be trimmed`, e);
+      log("error", "sandbox", `volume ${String(r.volume)} could not be trimmed`, e);
     }
   }
 }

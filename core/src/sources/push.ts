@@ -2,7 +2,7 @@ import { Envelope, WebhookResult, type Json } from "@aidenhq/core-sdk";
 import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 import type { Http } from "../http/index.ts";
-import { errText, type Refusal, refuse, type SourceKey, WorkspaceId } from "../kinds/index.ts";
+import { errText, type Refusal, refuse, type SourceKey, WorkspaceId, log } from "../kinds/index.ts";
 import { CHUNK, commitPage, disposition, type Guard } from "./commit.ts";
 import { writesOf, type LoadedSource, type SourcesDeps, type SourceWebhook } from "./pass.ts";
 import type { Vault } from "./schema.ts";
@@ -158,7 +158,7 @@ export function mountWebhooks(http: Http, deps: WebhookDeps): void {
     // Two sources declaring one path: the first keeps it and the other's webhook stays off, loudly.
     const first = taken.get(path);
     if (first !== undefined) {
-      console.error(`sources: ${name}'s webhook path ${path} is already ${first}'s; its webhook is off`);
+      log("error", "sources", `${name}'s webhook path ${path} is already ${first}'s; its webhook is off`);
       continue;
     }
     taken.set(path, name);
@@ -181,13 +181,13 @@ export function mountWebhooks(http: Http, deps: WebhookDeps): void {
           const r = await push(deps, deps.ws, { source: name, ...(params.account === undefined ? {} : { account: params.account }) }, parsed.envelope, { via: "webhook" });
           if (!("kind" in r)) return new Response("ok", { status: 200 });
           if (r.code === "installation" || r.code === "account") return new Response("forbidden", { status: 403 });
-          console.error(`sources: webhook for ${name} not committed: ${r.why}`);
+          log("error", "sources", `webhook for ${name} not committed: ${r.why}`);
           return new Response("not committed", { status: 500 });
         },
         { maxBody: WEBHOOK_MAX },
       );
     } catch (err) {
-      console.error(`sources: ${name}'s webhook path ${path} is not available: ${errText(err)}; its webhook is off`);
+      log("error", "sources", `${name}'s webhook path ${path} is not available: ${errText(err)}; its webhook is off`);
     }
   }
 }
@@ -216,7 +216,7 @@ export function startListeners(deps: PushDeps & { loaded(): LoadedSource[] }, o:
     held.delete(k);
     // A listener that ends cannot report its own health again (host calls need a live call), so the module's degraded row is
     // cleared here, before the call is cancelled. A listener still running says it again on its next pass.
-    await deps.store.pool.query("delete from core.module_health where workspace_id = $1 and module = $2", [h.ws, h.src.module]).catch((err: unknown) => console.error(`sources: could not clear the health of ${h.src.module}`, errText(err).slice(0, 500)));
+    await deps.store.pool.query("delete from core.module_health where workspace_id = $1 and module = $2", [h.ws, h.src.module]).catch((err: unknown) => log("error", "sources", `could not clear the health of ${h.src.module}`, errText(err).slice(0, 500)));
     h.ctrl.abort();
     await release(h);
   };
@@ -229,11 +229,11 @@ export function startListeners(deps: PushDeps & { loaded(): LoadedSource[] }, o:
       .then(
         () => undefined,
         (err: unknown) => {
-          if (!h.ctrl.signal.aborted) console.error(`sources: listen of ${h.src.decl.name}/${h.account} ended`, errText(err).slice(0, 500));
+          if (!h.ctrl.signal.aborted) log("error", "sources", `listen of ${h.src.decl.name}/${h.account} ended`, errText(err).slice(0, 500));
         },
       )
       .then(() => lose(k, entry))
-      .catch((err: unknown) => console.error(`sources: releasing the lease of ${h.src.decl.name}/${h.account} failed`, errText(err).slice(0, 500)));
+      .catch((err: unknown) => log("error", "sources", `releasing the lease of ${h.src.decl.name}/${h.account} failed`, errText(err).slice(0, 500)));
   };
 
   const tick = async () => {
@@ -282,7 +282,7 @@ export function startListeners(deps: PushDeps & { loaded(): LoadedSource[] }, o:
     chain = p.catch(() => undefined);
     return p;
   };
-  const keep = () => void pass().catch((err: unknown) => console.error("sources: the lease keeper failed", errText(err).slice(0, 500)));
+  const keep = () => void pass().catch((err: unknown) => log("error", "sources", "the lease keeper failed", errText(err).slice(0, 500)));
   const timer = setInterval(keep, RENEW_MS);
   // The first pass at once: a listen (a doorbell) is up as the kernel starts, not a renewal period later.
   keep();

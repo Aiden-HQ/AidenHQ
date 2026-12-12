@@ -3,7 +3,7 @@ import { FetchResult, HISTORY_ALL_DAYS, ScopeDecl, StartResult, type AuthNeed, t
 import { z } from "zod";
 import { handler, type Engine } from "../engine/index.ts";
 import { append, lockHead } from "../events/index.ts";
-import { AgentId, AttemptId, errText, type Refusal, refuse, type SourceKey, WorkspaceId } from "../kinds/index.ts";
+import { AgentId, AttemptId, errText, type Refusal, refuse, type SourceKey, WorkspaceId, log } from "../kinds/index.ts";
 import { keyedSerial, within } from "../proc/index.ts";
 import { scopesEmpty, sourceEmpty, type RowsQuery, type Store, type Tx } from "../store/index.ts";
 import { applyEffects, CHUNK, commitPage, disposition, loadScope, STATE_MAX, subjectOf, transition } from "./commit.ts";
@@ -254,7 +254,7 @@ async function runPass(deps: SourcesDeps, input: PassInput, ctx: PassCtx): Promi
   try {
     await bounded(writeStartRow(deps.store, { ws: input.ws, source: input.source, scope: `${input.account}/${input.scope}`, at: began }), START_ROW_MS, `the ingest start row for ${label}`);
   } catch (err) {
-    console.warn(`sources: ingest start row not written for ${label}: ${errText(err).slice(0, 300)}`);
+    log("warn", "sources", `ingest start row not written for ${label}: ${errText(err).slice(0, 300)}`);
   }
   let rows = 0;
   const overrun = () => deps.now().getTime() - began.getTime() >= PASS_MS;
@@ -275,7 +275,7 @@ async function runPass(deps: SourcesDeps, input: PassInput, ctx: PassCtx): Promi
       // The abandoned pass holds the scope row: it may still finish it, and once the run has an outcome the sweep
       // releases the scope. The next pass records its own finish row, so the overrun is never silently retried as live.
       if (!lockContended(err)) throw err;
-      console.warn(`sources: could not record the overrun of ${label} (its scope row is locked); the sweep will release it`);
+      log("warn", "sources", `could not record the overrun of ${label} (its scope row is locked); the sweep will release it`);
       return false;
     }
   };
@@ -342,7 +342,7 @@ async function runPass(deps: SourcesDeps, input: PassInput, ctx: PassCtx): Promi
       woken = seen !== undefined && (s?.wakes ?? 0) > seen;
     });
     // Ended due at once (the doorbell rang after the last live read): its next pass starts now, not at the scheduler's next tick.
-    if (woken) void dueNow(deps).catch((err: unknown) => console.error(`sources: the due pass after ${label} failed: ${errText(err).slice(0, 300)}`));
+    if (woken) void dueNow(deps).catch((err: unknown) => log("error", "sources", `the due pass after ${label} failed: ${errText(err).slice(0, 300)}`));
   };
   // The claim (120 s) must outlive every wait a pass makes, a database lock included.
   const beat = setInterval(() => void ctx.heartbeat().catch(() => undefined), HEARTBEAT_MS);
@@ -601,7 +601,7 @@ function launch(deps: SourcesDeps, input: PassInput, id: string) {
   const p: Promise<void> = runPass(deps, input, claimCtx(deps, input, id))
     .then(
       () => undefined,
-      (err: unknown) => console.error(`sources: pass ${input.source}/${input.account}/${input.scope} failed: ${errText(err).slice(0, 300)}`),
+      (err: unknown) => log("error", "sources", `pass ${input.source}/${input.account}/${input.scope} failed: ${errText(err).slice(0, 300)}`),
     )
     .finally(() => running.delete(p));
   running.add(p);
@@ -731,9 +731,9 @@ async function dueSources(deps: SourcesDeps): Promise<void> {
         await transition(tx, o.workspace_id, key, await loadScope(tx, o.workspace_id, key, { lock: true }), { kind: "lost", run: o.live_run }, { decl: src.decl, now });
         return true;
       });
-      if (!free) console.warn(`sources: ${o.source}/${o.account}/${o.scope} is busy; releasing it next pass`);
+      if (!free) log("warn", "sources", `${o.source}/${o.account}/${o.scope} is busy; releasing it next pass`);
     } catch (err) {
-      console.warn(`sources: could not release ${o.source}/${o.account}/${o.scope}: ${errText(err).slice(0, 300)}`);
+      log("warn", "sources", `could not release ${o.source}/${o.account}/${o.scope}: ${errText(err).slice(0, 300)}`);
     }
   }
 }
@@ -858,7 +858,7 @@ export async function reconcileAll(deps: SourcesDeps): Promise<void> {
   const { rows } = await deps.store.pool.query("select workspace_id, source, account from core.source_accounts where live and disconnected_at is null");
   for (const r of rows.map((x) => z.object({ workspace_id: WorkspaceId, source: z.string(), account: z.string() }).parse(x))) {
     if (!deps.source(r.source)) continue;
-    await reconcileScopes(deps, r.workspace_id, r.source, r.account).catch((err: unknown) => console.error(`sources: reconcile of ${r.source}/${r.account} failed`, errText(err).slice(0, 500)));
+    await reconcileScopes(deps, r.workspace_id, r.source, r.account).catch((err: unknown) => log("error", "sources", `reconcile of ${r.source}/${r.account} failed`, errText(err).slice(0, 500)));
   }
 }
 

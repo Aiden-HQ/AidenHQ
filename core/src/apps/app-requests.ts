@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { z } from "zod";
-import { AgentId, TaskId, type WorkspaceId, OPEN_TASK } from "../kinds/index.ts";
+import { AgentId, TaskId, type WorkspaceId, OPEN_TASK, log } from "../kinds/index.ts";
 import type { Http } from "../http/index.ts";
 import { canaryApp, checkTestSession, whoIs, type GateDeps, type ModuleHost } from "../modhost/index.ts";
 import { comment, createTask, type WorkDeps } from "../work/index.ts";
@@ -105,7 +105,7 @@ export function mountAppRequests(http: Http, d: AppRequests): void {
     if ((kind === "ask" || kind === "access") && !text) return json(400, { error: `${kind} needs text` });
     if (kind === "ask" && b.data.context !== undefined) return json(400, { error: "context belongs to an access request" });
     if (kind === "action" && b.data.action === undefined) return json(400, { error: "an action needs its name" });
-    const v = await visitor(b.data).catch((e: unknown) => (console.error("app request: the visitor check failed", e), { status: 503 as const, why: "unavailable: try again" }));
+    const v = await visitor(b.data).catch((e: unknown) => (log("error", "app request", "the visitor check failed", e), { status: 503 as const, why: "unavailable: try again" }));
     if ("status" in v) return json(v.status, { error: v.why });
     const { app, email, name, role } = v.ok;
     // The test user's page only signals feedback: its asks or actions would wake the app's agent.
@@ -139,13 +139,13 @@ export function mountAppRequests(http: Http, d: AppRequests): void {
           await post(task, viewer, id, `Request ${id} (${kind}) from ${name || email}, role ${role}:\n${said}`);
         } catch (e) {
           // Nobody was told: the request goes too, so a retry does not leave a second one nobody will answer.
-          await worker("request_drop", { id }).catch((err: unknown) => console.error("app request drop failed", err));
+          await worker("request_drop", { id }).catch((err: unknown) => log("error", "apps", "app request drop failed", err));
           throw e;
         }
       }
       return json(200, made);
     } catch (e) {
-      console.error("app request failed", e);
+      log("error", "apps", "app request failed", e);
       return json(503, { error: "unavailable: try again" });
     }
   });
@@ -163,7 +163,7 @@ export function mountAppRequests(http: Http, d: AppRequests): void {
         const out = await worker(op, { app: v.ok.app, email: v.ok.email, ...("id" in b.data ? { id: b.data.id } : {}) });
         return out === null ? json(404, { error: "no such request" }) : json(200, out);
       } catch (e) {
-        console.error("app request read failed", e);
+        log("error", "apps", "app request read failed", e);
         return json(503, { error: "unavailable: try again" });
       }
     };

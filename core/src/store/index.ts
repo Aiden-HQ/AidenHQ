@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import pg from "pg";
 import { z } from "zod";
-import { BASELINE_MIGRATION, WorkspaceId } from "../kinds/index.ts";
+import { BASELINE_MIGRATION, WorkspaceId, log } from "../kinds/index.ts";
 import { backoff } from "@aidenhq/core-sdk";
 
 export { cut, LIMIT, list, type List } from "./list.ts";
@@ -39,7 +39,7 @@ export function afterCommit(tx: Tx, fn: () => void): void {
 export function openStore(databaseUrl: string, o: { role: "app" | "owner" } = { role: "app" }): Store {
   const conn = connection(z.url({ protocol: /^postgres(ql)?$/ }).parse(databaseUrl), o.role);
   const pool = new pg.Pool(conn);
-  pool.on("error", (err) => console.error("store: idle connection failed", err.message));
+  pool.on("error", (err) => log("error", "store", "idle connection failed", err.message));
   const listeners = new Set<Promise<{ close(): Promise<void> }>>();
   return {
     pool,
@@ -148,7 +148,7 @@ export async function loginPool(databaseUrl: string, user: string, password: str
   url.password = password;
   for (const k of ["user", "password", "options"]) url.searchParams.delete(k);
   const pool = new pg.Pool({ connectionString: url.toString(), max });
-  pool.on("error", (err) => console.error(`store: ${user} database connection failed`, err.message));
+  pool.on("error", (err) => log("error", "store", `${user} database connection failed`, err.message));
   const who = await pool.query("select current_user as u");
   if (who.rows[0]?.u !== user) {
     await pool.end();

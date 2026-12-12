@@ -1,5 +1,7 @@
 import { z } from "zod";
+import { log } from "./log.ts";
 
+export { log, type LogLevel } from "./log.ts";
 export { ARMED, CLOSED_TASK, ELIGIBLE_SQL, FAILED, OPEN_TASK, OWED, PARKED, SLOTS } from "./sql.ts";
 export { MASK, TRACKED, literalCredential, maskAssignments, maskLog, maskOwnerText, maskValues, maskVendorTokens, secretIn, secretValues } from "./secrets.ts";
 
@@ -387,7 +389,11 @@ export function every(name: string, ms: number, fn: () => Promise<unknown>): { s
       last = "";
     } catch (e) {
       const text = errText(e);
-      if (text !== last) console.error(`${name} failed:`, text);
+      if (text !== last) {
+        // `name` is usually `component: what` (the updater's jobs, the kernel's loops).
+        const at = name.indexOf(": ");
+        log("error", at < 0 ? "kernel" : name.slice(0, at), `${at < 0 ? name : name.slice(at + 2)} failed:`, text);
+      }
       last = text;
     } finally {
       busy = false;

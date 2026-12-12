@@ -7,7 +7,7 @@ import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/
 import { z } from "zod";
 import { CONNECTION_LABELS } from "./connections.ts";
 import { AgentState, Bucket, DecisionState, Lane, Priority, SettingsSave, UPLOAD_MAX, WriteState } from "./contract.ts";
-import { type Actor, errText, RECORD_DAYS, type Refusal, refuse, type UserId, type WorkspaceId } from "../kinds/index.ts";
+import { type Actor, errText, RECORD_DAYS, type Refusal, refuse, type UserId, type WorkspaceId, log } from "../kinds/index.ts";
 import { FENCE_CLOSE, FENCE_OPEN } from "@aidenhq/core-sdk/fence";
 import { scheduleProblem, Subject, type Settings } from "../settings/index.ts";
 import type { Store } from "../store/index.ts";
@@ -575,7 +575,7 @@ function boardTools(): OwnerTool[] {
         for (const d of a.decisions) {
           // One decision that throws fails alone: the others still go through and every outcome comes back.
           const r = await c.call("POST /api/decisions/:id/decide", { params: { id: d.id }, input: { digest: d.digest, decision: d.decision, ...(d.reason ? { reason: d.reason } : {}), ...(d.stale ? { stale: true } : {}) } }).catch((err: unknown) => {
-            console.error("owner MCP: a decision failed", d.id, err);
+            log("error", "owner MCP", "a decision failed", [d.id, err]);
             return refuse("internal", errText(err));
           });
           outcomes.push(fail(r) ? { id: d.id, ok: false, code: r.code, error: `${r.why}; call approvals again to read it as it is now` } : { id: d.id, ok: true, state: r.state });
@@ -769,7 +769,7 @@ export function ownerMcp(d: OwnerMcpDeps): { routes: RawRoute[]; registerOwnerTo
       try {
         return await run();
       } catch (err) {
-        console.error("owner MCP: a tool failed", name, err);
+        log("error", "owner MCP", "a tool failed", [name, err]);
         return refusal(refuse("internal", errText(err)));
       }
     };
@@ -797,7 +797,7 @@ export function ownerMcp(d: OwnerMcpDeps): { routes: RawRoute[]; registerOwnerTo
       // and only checked names (never a page's own words) reach the tool list.
       const clash = names.some((n) => RESERVED.has(n) || taken.has(n)) || taken.has(`page:${p.id}`) || taken.has(`view:${p.view}`) || new Set(names).size !== names.length;
       if (clash || ![p.id, p.module, ...p.tools].every((n) => SLUG.test(n)) || !/^ui:\/\/[\w./-]{1,200}$/.test(p.view)) {
-        console.error("owner MCP: a module page's names are taken or malformed; left out", p.id);
+        log("error", "owner MCP", "a module page's names are taken or malformed; left out", p.id);
         continue;
       }
       for (const n of [...names, `page:${p.id}`, `view:${p.view}`]) taken.add(n);
@@ -805,7 +805,7 @@ export function ownerMcp(d: OwnerMcpDeps): { routes: RawRoute[]; registerOwnerTo
         try {
           return { contents: [{ uri: p.view, mimeType: VIEW_MIME, text: await pages.html(ws, user, p.id) }] };
         } catch (err) {
-          console.error("owner MCP: a page view failed", p.id, err);
+          log("error", "owner MCP", "a page view failed", [p.id, err]);
           throw new Error("the module page's view could not be read");
         }
       });

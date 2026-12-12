@@ -1,6 +1,6 @@
 // SIGTERM (plan p7, Task 1): stop claiming at once, give in-flight steps up to `graceMs` to finish, then exit 0. A step still
 // running resumes from the journal when its lease expires.
-import { DRAIN_MS } from "../kinds/index.ts";
+import { DRAIN_MS, log } from "../kinds/index.ts";
 import { within } from "../proc/index.ts";
 
 // When the pause began (`POST /v1/drain` or this drain, whichever came first): a kernel the updater already drained spends only
@@ -13,5 +13,5 @@ export async function drain(core: { pause(): void; close(): Promise<void> }, gra
   markDrain();
   core.pause();
   const left = Math.max(0, graceMs - (performance.now() - (began ?? performance.now())));
-  await within(core.close().catch((err: unknown) => console.error("lifecycle: closing failed", err)), left);
+  await within(core.close().catch((err: unknown) => log("error", "lifecycle", "closing failed", err)), left);
 }

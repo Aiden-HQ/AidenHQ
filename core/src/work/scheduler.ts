@@ -1,7 +1,7 @@
 import { OnlyIf } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import { append } from "../events/index.ts";
-import { AgentId, AttemptId, Authority, onceEvery, TaskId, WorkspaceId, type Actor, ARMED, ELIGIBLE_SQL, OPEN_TASK, SLOTS } from "../kinds/index.ts";
+import { AgentId, AttemptId, Authority, onceEvery, TaskId, WorkspaceId, type Actor, ARMED, ELIGIBLE_SQL, OPEN_TASK, SLOTS, log } from "../kinds/index.ts";
 import { lowest } from "../policy/index.ts";
 import { lockDeclarations, lockRoutine, type Store, type Tx } from "../store/index.ts";
 import { dayIn, lastSlot, nextSlot, zoneOr } from "../schedule/index.ts";
@@ -325,7 +325,7 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { ticks?: boolea
         throw new Error(`no answer in ${bound} ms`);
       });
     } catch (err) {
-      console.error(`scheduler: the check of schedule ${id} failed, its slot runs`, err);
+      log("error", "scheduler", `the check of schedule ${id} failed, its slot runs`, err);
       return undefined;
     }
   };
@@ -457,13 +457,13 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { ticks?: boolea
     async () => {
       await step("wakes", STEP_MS, () => wakes());
       await step("due", STEP_MS, () => due());
-      if (!unarming.busy) void unarming.run(hourly.net()).catch((err: unknown) => console.error("scheduler: the unarmed checks failed", err));
+      if (!unarming.busy) void unarming.run(hourly.net()).catch((err: unknown) => log("error", "scheduler", "the unarmed checks failed", err));
       if (o.ticks !== false) await step("ticks", STEP_MS, () => ticks());
       await step("beat", STEP_MS, () => beat());
       if (hourly.stale()) await step("stale", STEP_MS, () => stale());
       if (minutely.retired()) await step("retired routines", STEP_MS, () => closeRetiredRoutineTasks(store, deps));
       if (o.due) await step("module due", STEP_MS, o.due);
-      if (o.reconcile && !reconciling.busy && minutely.reconcile()) void reconciling.run().catch((err: unknown) => console.error("scheduler: reconcile failed", err));
+      if (o.reconcile && !reconciling.busy && minutely.reconcile()) void reconciling.run().catch((err: unknown) => log("error", "scheduler", "reconcile failed", err));
       if (hourly.retention()) await step("retention", STEP_MS * 2, () => retention());
     },
     o.backstopMs ?? 1000,

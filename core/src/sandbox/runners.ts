@@ -4,7 +4,7 @@ import { RUNNER_PREFIX, RunnerOrg, runnerRunId, type RunnerSpec, type RunView } 
 import type { Store } from "../store/index.ts";
 import { serialPass } from "../proc/index.ts";
 import type { LauncherClient } from "./client.ts";
-import { errText, isRepo } from "../kinds/index.ts";
+import { errText, isRepo, log } from "../kinds/index.ts";
 import { backoff } from "@aidenhq/core-sdk";
 
 // The self-hosted GitHub Actions runners (ported from legacy's aidenhq-ci-runner@ units, ops/ci-runner.sh and the code host's
@@ -106,7 +106,7 @@ export function startRunners(d: RunnerDeps, o: { backstopMs: number } = { backst
       if (need) raised.set(key, need.value);
       else raised.delete(key);
     } catch (e) {
-      console.error("runners: recording the GitHub need failed", errText(e));
+      log("error", "runners", "recording the GitHub need failed", errText(e));
     }
   };
 
@@ -122,7 +122,7 @@ export function startRunners(d: RunnerDeps, o: { backstopMs: number } = { backst
       filed.set(key, a.since);
       owed.delete(key);
     } catch (e) {
-      console.error("runners: filing the alert failed", errText(e));
+      log("error", "runners", "filing the alert failed", errText(e));
     }
   };
 
@@ -138,7 +138,7 @@ export function startRunners(d: RunnerDeps, o: { backstopMs: number } = { backst
     const delay = backoff(tries, { firstMs: 1000, maxMs: BACKOFF_MAX_MS });
     const b = { delay, tries, next: now + delay, since: fresh ? now : was.since, told: fresh ? false : was.told, last: now };
     failing.set(key, b);
-    console.error(`runners: ${slot}: ${why}; the next attempt waits ${delay / 1000}s`);
+    log("error", "runners", `${slot}: ${why}; the next attempt waits ${delay / 1000}s`);
     // An outage already filed (by an earlier kernel too) continues as the same episode rather than opening a new one.
     const episode = filed.get(org.toLowerCase()) ?? b.since;
     if (kind === "scope" || filed.has(org.toLowerCase()) || now - b.since >= TELL_AFTER_MS) await alertOrg(org, episode, kind === "scope" ? `the owner's GitHub sign-in cannot manage ${org}'s runners (admin:org)` : why.slice(0, 150));
@@ -165,7 +165,7 @@ export function startRunners(d: RunnerDeps, o: { backstopMs: number } = { backst
       filed = new Map(open.map((o) => [o.org.toLowerCase(), o.since]));
     } catch (e) {
       // A plan or an incident list that can't be read changes nothing: the running runners stay.
-      console.error("runners: the plan could not be read", errText(e));
+      log("error", "runners", "the plan could not be read", errText(e));
       return;
     }
     const { want, refused } = desiredRunners(plan, orgs);
@@ -183,7 +183,7 @@ export function startRunners(d: RunnerDeps, o: { backstopMs: number } = { backst
         // Up past the quick window by its own start time, whichever kernel started it.
         if (v.startedAt && d.now() - Date.parse(v.startedAt) >= QUICK_MS) current.add(v.id);
       }
-      else if (!(await d.launcher.removeIdle(v.id, v.gen).catch((e: unknown) => (console.error(`runners: removing ${v.id} failed`, errText(e)), true)))) running.set(v.id, v);
+      else if (!(await d.launcher.removeIdle(v.id, v.gen).catch((e: unknown) => (log("error", "runners", `removing ${v.id} failed`, errText(e)), true)))) running.set(v.id, v);
     }
     const now = d.now();
     for (const w of want) {
@@ -230,7 +230,7 @@ export function startRunners(d: RunnerDeps, o: { backstopMs: number } = { backst
         if (!(await d.recovered(org, since))) continue;
         filed.delete(key);
       } catch (e) {
-        console.error("runners: resolving the alert failed", errText(e));
+        log("error", "runners", "resolving the alert failed", errText(e));
       }
     }
     const asked = new Set(want.map((w) => w.org.toLowerCase()));
@@ -241,7 +241,7 @@ export function startRunners(d: RunnerDeps, o: { backstopMs: number } = { backst
       try {
         if (!(await d.recovered(key, since, `the plan no longer asks for ${key}'s runners, so its outage no longer applies.`))) continue;
       } catch (e) {
-        console.error("runners: resolving a dropped org's outage failed", errText(e));
+        log("error", "runners", "resolving a dropped org's outage failed", errText(e));
         continue;
       }
       filed.delete(key);

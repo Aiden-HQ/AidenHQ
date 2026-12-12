@@ -13,7 +13,7 @@ import { tooShort } from "./redact.ts";
 import { hasSettingRef, signsIn, type ConnectionAuth } from "./connection.ts";
 import type { Registry } from "./registry.ts";
 import { reportStatus, StatusRow } from "./status.ts";
-import { errText } from "../kinds/index.ts";
+import { errText, log } from "../kinds/index.ts";
 
 // The one credential store (spec 4.13). Tokens are vault files `connections/<connection>/<account>.json` (0600, written
 // in place); which accounts exist, and the one default, are `core.connection_accounts` rows. Only the kernel reads them.
@@ -228,7 +228,7 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
     // The status event fires only on a change, so log the transition too (a lapse is otherwise indistinguishable from a token
     // that no longer fits). Not every retry: successive checks keep reading the retained token. Never the vendor's own words:
     // an error text could echo what was sent.
-    if (changed) console.error(`credentials: ${connection}/${account} is signed out (${why}): it needs connecting again`);
+    if (changed) log("error", "credentials", `${connection}/${account} is signed out (${why}): it needs connecting again`);
   };
 
   // A lapsed second account reads "expired" in the status every borrower shows (so the agents' context names it); a sign-in or a
@@ -290,7 +290,7 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
           // Only a refusal ends a sign-in. Any other failure (an outage, a rate limit, an answer that can't be read) leaves
           // it alone: a token not yet expired is used meanwhile, and an expired one is reported as the vendor being
           // unavailable, never as signed out, so no check marks the connection for a reconnect that would not help.
-          if (!(err instanceof SignInUnavailable)) console.error(`credentials: refreshing ${connection}/${account} failed: ${errText(err)}`);
+          if (!(err instanceof SignInUnavailable)) log("error", "credentials", `refreshing ${connection}/${account} failed: ${errText(err)}`);
           if (t.expires_at > Date.now()) return t;
           throw err instanceof SignInUnavailable ? err : new SignInUnavailable(`${vendorOf(connection)} could not renew its sign-in: ${errText(err)}`);
         }

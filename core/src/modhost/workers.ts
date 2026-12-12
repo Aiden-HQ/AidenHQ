@@ -9,7 +9,7 @@ import { SILENT, supervise, within, type Supervised } from "../proc/index.ts";
 import { TIER } from "./module.ts";
 import type { LoadedModule } from "./registry.ts";
 import { GIB, type Sandbox } from "./sandbox.ts";
-import { errText } from "../kinds/index.ts";
+import { errText, log } from "../kinds/index.ts";
 
 // `no_handler`: the module defines nothing for the op, which an optional hook may leave out.
 type InvokeError = "timeout" | "worker_restarted" | "refused" | "cancelled" | "failed" | "no_handler" | "db_only";
@@ -155,7 +155,7 @@ export function startWorkers(d: WorkersDeps): Workers {
       try {
         f();
       } catch (err) {
-        console.error(`modhost: cleanup of ${id} failed`, err);
+        log("error", "modhost", `cleanup of ${id} failed`, err);
       }
     }
     c.resolve(c.violation ? { error: "db_only", why: c.violation } : r);

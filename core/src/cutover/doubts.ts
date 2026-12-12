@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { TaskId, UserId, WorkspaceId, type Actor, CLOSED_TASK, OPEN_TASK } from "../kinds/index.ts";
+import { TaskId, UserId, WorkspaceId, type Actor, CLOSED_TASK, OPEN_TASK, log } from "../kinds/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { close, createTask, type WorkDeps } from "../work/index.ts";
 import type { Writes } from "../writes/index.ts";
@@ -250,7 +250,7 @@ async function syncUncertainItems(d: { store: Store; work: WorkDeps }): Promise<
       });
     } catch (err) {
       // One workspace's failure never stops another's item from being refreshed or closed; the next pass retries this one.
-      console.error(`cutover: syncing uncertain writes for ${ws} failed`, err);
+      log("error", "cutover", `syncing uncertain writes for ${ws} failed`, err);
     }
   }
 }
@@ -287,7 +287,7 @@ export async function settleDoubts(d: { store: Store; writes: Writes; work: Work
       });
     } catch (err) {
       // One vendor's failed lookup never holds up the other doubts; the next pass reads this one again.
-      console.error(`cutover: settling the delivery of ${r.id} failed`, err);
+      log("error", "cutover", `settling the delivery of ${r.id} failed`, err);
       kept++;
     }
   }

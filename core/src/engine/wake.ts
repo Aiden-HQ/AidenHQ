@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { Absurd, ClaimedTask } from "absurd-sdk";
 import type { Store } from "../store/index.ts";
+import { log } from "../kinds/index.ts";
 
 export const WAKE = "core_wake";
 
@@ -44,7 +45,7 @@ export async function wakeLoop(
         for (const t of tasks) {
           const p: Promise<void> = claimScope
             .run(t, () => absurd.executeTask(t, o.lease, { fatalOnLeaseTimeout: true }))
-            .catch((err: unknown) => console.error("engine: run failed outside its handler", err))
+            .catch((err: unknown) => log("error", "engine", "run failed outside its handler", err))
             .finally(() => {
               inflight.delete(p);
               kick();
@@ -52,7 +53,7 @@ export async function wakeLoop(
           inflight.add(p);
         }
       } catch (err) {
-        console.error("engine: claim failed", err);
+        log("error", "engine", "claim failed", err);
       }
       if (running && claimed === 0 && !hinted) await idle();
     }

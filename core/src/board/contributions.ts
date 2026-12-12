@@ -3,6 +3,7 @@ import type { WorkspaceId } from "../kinds/index.ts";
 import type { ModuleHost } from "../modhost/index.ts";
 import type { Store } from "../store/index.ts";
 import type { TaskLinesPort } from "./ports.ts";
+import { log } from "../kinds/index.ts";
 
 /** What modules contribute to one of the Board's points (`board.reach`, `board.reads`, `board.task_lines`), by contributor then id; `id` narrows to one entry. */
 export async function contributed(store: Pick<Store, "pool">, ws: WorkspaceId, point: string, id?: string): Promise<{ contributor: string; id: string; entry: unknown }[]> {
@@ -26,7 +27,7 @@ export function taskLinesPort(store: Store, m: ModuleHost): TaskLinesPort {
         if (!e.success || !m.registry.modules.get(r.contributor)?.manifest.connections?.[e.data.connection]?.tools?.read?.includes(e.data.tool)) continue;
         const got = await m.readOwner({ connection: e.data.connection, tool: e.data.tool, args: { task } }).catch((err: unknown) => ({ kind: "failed" as const, error: String(err) }));
         if (got.kind !== "ok") {
-          console.error(`board: ${r.contributor}'s task line ${e.data.id} failed`, got.kind === "failed" ? got.error : got.kind);
+          log("error", "board", `${r.contributor}'s task line ${e.data.id} failed`, got.kind === "failed" ? got.error : got.kind);
           continue;
         }
         const line = TaskLineAnswer.safeParse(got.result);

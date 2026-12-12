@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import { ComputerYaml, REPO_IMAGE, setupDecl } from "../../launcher/protocol.ts";
-import { SandboxId, WorkspaceId } from "../kinds/index.ts";
+import { SandboxId, WorkspaceId, log } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
 import { serialPass } from "../proc/index.ts";
 import type { LauncherClient } from "./client.ts";
@@ -80,8 +80,8 @@ export function startPrebuilder(store: Store, d: PrebuildDeps, o: { everyMs: num
         for (const r of rows) {
           const ws = WorkspaceId.parse(r.workspace_id), repo = z.string().parse(r.repo);
           if (!d.listed(repo)) continue;
-          await one(ws, repo).catch((e: unknown) => console.error(`prebuild: ${repo} could not be prebuilt`, e));
-          await retain(ws, repo).catch((e: unknown) => console.error(`prebuild: ${repo}'s old images could not be removed`, e));
+          await one(ws, repo).catch((e: unknown) => log("error", "prebuild", `${repo} could not be prebuilt`, e));
+          await retain(ws, repo).catch((e: unknown) => log("error", "prebuild", `${repo}'s old images could not be removed`, e));
         }
       } finally {
         await lock.query(UNLOCK).catch(() => undefined);

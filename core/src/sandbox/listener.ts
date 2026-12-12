@@ -17,6 +17,7 @@ import { verifySandboxToken, type CallerRefusal, type SandboxCaller } from "./to
 import { serveMcp, type ReadTools, type RenderResult } from "./tools.ts";
 import { serveAgentMcp, type AgentCalls } from "./agent-mcp.ts";
 import { inputWakes, serveAck, serveInput, type AgentInbox } from "./agent-input.ts";
+import { log } from "../kinds/index.ts";
 
 // The kernel's side of the box route, mounted under `/sandbox/` on the one kernel listener. Every request must come
 // through the launcher (its key in `x-aidenhq-launcher`, else 403); every box route then verifies the box's sandbox
@@ -129,7 +130,7 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
          where workspace_id = $1 and id = $2 and gen = $3 and state in ('launching', 'running') and stop_reason is null`,
         [c.ws, c.sandbox, c.gen, why],
       );
-      console.error(`sandbox: ${c.sandbox} generation ${c.gen} stopped: ${why}`);
+      log("error", "sandbox", `${c.sandbox} generation ${c.gen} stopped: ${why}`);
       return { refused: "record" };
     });
     if ("refused" in out && out.refused === "record") d.wake();
@@ -212,7 +213,7 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
       }
       made = await d.git.bundle(repo, refs, { ...(have ? { have } : {}), extra });
     } catch (e) {
-      console.error(`sandbox: the bundle of ${repo} failed`, e);
+      log("error", "sandbox", `the bundle of ${repo} failed`, e);
       return status(502, "the repository could not be fetched");
     }
     const reader = Bun.file(made.file).stream().getReader();
@@ -242,7 +243,7 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
   // code from outside the repository (`untrusted`, read again after the mint), for a repo outside the scope, and for org `local`.
   // The answer is never logged.
   const appGap = async (repo: string, gap: AppGapKind) => {
-    await d.appNeed?.(repo, gap).catch((err: unknown) => console.error("sandbox: the GitHub App's need was not recorded:", err instanceof Error ? err.message : "failed"));
+    await d.appNeed?.(repo, gap).catch((err: unknown) => log("error", "sandbox", "the GitHub App's need was not recorded:", err instanceof Error ? err.message : "failed"));
     return status(gap === "broken" ? 502 : 403, `gh in agent computers needs the GitHub App: ${APP_GAP[gap](repo)}. Tell the owner; this is not a product bug.`);
   };
   const gitToken = box(async (who, req) => {
@@ -263,7 +264,7 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
       // recipe-scoped run, it can name any repository and each name would otherwise leave a line and an owner notice. The
       // refusal it gets is unchanged.
       if (out.code === "out_of_scope" && !(instance && instance.toLowerCase() === repo.toLowerCase()) && !(await d.tokenRefusal(who.c)))
-        await d.scopeNeed?.(repo, true).catch((err: unknown) => console.error("sandbox: the repository-list need was not recorded:", err instanceof Error ? err.message : "failed"));
+        await d.scopeNeed?.(repo, true).catch((err: unknown) => log("error", "sandbox", "the repository-list need was not recorded:", err instanceof Error ? err.message : "failed"));
       return status(out.code === "unavailable" ? 503 : 403, out.why);
     }
     const refused = await d.tokenRefusal(who.c);
@@ -276,7 +277,7 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
     } catch (e) {
       // Only the App gives a box a token: what it lacks is the owner's to fix, said in one line the agent passes on.
       if (e instanceof AppGap) return appGap(repo, e.gap);
-      console.error(`sandbox: no GitHub token for ${repo}:`, e instanceof Error ? e.message : "failed");
+      log("error", "sandbox", `no GitHub token for ${repo}:`, e instanceof Error ? e.message : "failed");
       return status(502, `GitHub could not give a token for ${repo} just now: try again shortly`);
     }
     await d.appNeed?.(repo, null).catch(() => undefined);
@@ -323,7 +324,7 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
       await d.git.fetch(repo);
       head = await d.git.stage(repo, file, ref);
     } catch (e) {
-      console.error(`sandbox: the upload of ${repo} failed`, e);
+      log("error", "sandbox", `the upload of ${repo} failed`, e);
       return status(502, "the repository could not be fetched");
     } finally {
       rmSync(dir, { recursive: true, force: true });

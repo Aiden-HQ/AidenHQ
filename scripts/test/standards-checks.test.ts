@@ -56,6 +56,16 @@ test("a swallowed failure in core code needs its reason on record", () => {
   reset();
 });
 
+test("core code logs through log() and never writes to the console", () => {
+  const lint = () => run("node_modules/.bin/oxlint", ["--disable-nested-config", "-c", ".oxlintrc.json", "core/src"]);
+  put("core/src/a/index.ts", "export const a = () => console.error('a: failed');\n");
+  fails(lint(), /no-console/);
+  put("core/src/kinds/log.ts", "export const a = () => console.error('a: failed');\n");
+  put("core/src/a/index.ts", "export const a = 1;\n");
+  assert.ok(lint().ok);
+  reset();
+});
+
 test("core code takes an advisory lock through store/locks.ts", () => {
   const lint = () => run("node_modules/.bin/oxlint", ["--disable-nested-config", "-c", ".oxlintrc.json", "core/src"]);
   // The planted lines are split so this file holds none itself.

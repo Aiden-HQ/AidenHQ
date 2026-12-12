@@ -4,7 +4,7 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 import { readJson, type Handler, type Http } from "../http/index.ts";
 import type { Session } from "../identity/index.ts";
-import { errText, type Refusal, refuse, type WorkspaceId } from "../kinds/index.ts";
+import { errText, type Refusal, refuse, type WorkspaceId, log } from "../kinds/index.ts";
 import { within } from "../proc/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { ToolResult } from "../writes/index.ts";
@@ -521,9 +521,9 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
         if (typeof value !== "string" || !value) continue;
         try {
           const r = await d.saveSecret?.(t.m.name, secret, value);
-          if (r && "kind" in r) console.error(`signin: ${row.connection} could not save ${secret}: ${r.why}`);
+          if (r && "kind" in r) log("error", "signin", `${row.connection} could not save ${secret}: ${r.why}`);
         } catch (err) {
-          console.error(`signin: ${row.connection} could not save ${secret}: ${errText(err)}`);
+          log("error", "signin", `${row.connection} could not save ${secret}: ${errText(err)}`);
         }
       }
       return { ok: true, connection: row.connection, account: row.account, ...(row.return_to ? { returnTo: row.return_to } : {}) };
@@ -660,7 +660,7 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
         o.checked?.add(name);
         const observedAt = Date.now();
         const cred = await d.creds.get(name).catch((err: unknown) => {
-          if (!(err instanceof SignInUnavailable)) console.error(`modhost: re-checking ${name}'s saved sign-in failed`, err);
+          if (!(err instanceof SignInUnavailable)) log("error", "modhost", `re-checking ${name}'s saved sign-in failed`, err);
           retry.push(name);
           return undefined;
         });
@@ -715,7 +715,7 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
         // problem the module raised (and, for a borrow, rows this check never observed).
         if (!c.health && (auth.kind === "none" || auth.kind === "credential")) continue;
         checked.push(name);
-        await checkConnection(name, { selfOnly: true }).catch((err: unknown) => console.error(`modhost: re-checking ${name}'s problem failed`, err));
+        await checkConnection(name, { selfOnly: true }).catch((err: unknown) => log("error", "modhost", `re-checking ${name}'s problem failed`, err));
       }
       return checked;
     },

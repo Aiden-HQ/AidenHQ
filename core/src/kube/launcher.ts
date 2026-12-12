@@ -9,6 +9,7 @@ import { boxServer } from "../../launcher/forward.ts";
 import { Hint, LAUNCHER_HEADER } from "../../launcher/protocol.ts";
 import type { Runtime } from "../../launcher/runtime.ts";
 import { BOX_PORT, DATA_ROOT, KERNEL_PORT, LAUNCHER_PORT } from "./names.ts";
+import { log } from "../kinds/index.ts";
 
 export function startLauncher(o: { rt: (stopGraceS: number) => Runtime; keyFile: string; claudeImage?: string; ciRunnerImage?: string; dataRoot?: string }): { stop(): void } {
   const state = join(o.dataRoot ?? DATA_ROOT, "launcher");
@@ -41,7 +42,7 @@ export function startLauncher(o: { rt: (stopGraceS: number) => Runtime; keyFile:
           fetch(`${cfg.kernelUrl}/sandbox/hint`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${cfg.key}`, [LAUNCHER_HEADER]: cfg.key }, body: JSON.stringify(hint), signal: AbortSignal.timeout(5000) }).catch(() => undefined);
         }
       } catch (e) {
-        console.error("launcher: exits (watching again in 10 s):", e);
+        log("error", "launcher", "exits (watching again in 10 s):", e);
         await Bun.sleep(10_000);
       }
     }
@@ -52,7 +53,7 @@ export function startLauncher(o: { rt: (stopGraceS: number) => Runtime; keyFile:
       const list = await rt.list();
       for (const b of list) if (b.state === "running" && b.deadline !== null && b.deadline < Date.now()) await rt.stop(b.name, 0);
       await sweepJobs(rt, cfg.state, list, Date.now());
-    })().catch((e: unknown) => console.error("launcher: sweep:", e));
+    })().catch((e: unknown) => log("error", "launcher", "sweep:", e));
   }, cfg.sweepMs);
   control.listen(cfg.control.port, cfg.control.host);
   box.listen(cfg.box.port, cfg.box.host);

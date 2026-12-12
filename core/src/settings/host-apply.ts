@@ -1,7 +1,7 @@
 import { Service } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import { recordNotice } from "../events/index.ts";
-import { Actor, Authority, HostConfig, HostResult, WorkspaceId, errText } from "../kinds/index.ts";
+import { Actor, Authority, HostConfig, HostResult, WorkspaceId, errText, log } from "../kinds/index.ts";
 import { asEnv, connectedValue, doorService, KERNEL_DIGEST, moduleServices, SERVICE_CORE_SETTINGS } from "../modhost/index.ts";
 import { serialLane } from "../proc/index.ts";
 import type { Store, Tx } from "../store/index.ts";
@@ -214,7 +214,7 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
     if (res.success && res.data.state === "applied") {
       started = true;
       lastSent = signature(b);
-    } else console.error(`settings: the updater did not take the ${startup ? "startup" : "host"} state${startup || !res.success ? "" : ` (${res.data.detail ?? "failed"})`}; it is pushed again at the next pass`);
+    } else log("error", "settings", `the updater did not take the ${startup ? "startup" : "host"} state${startup || !res.success ? "" : ` (${res.data.detail ?? "failed"})`}; it is pushed again at the next pass`);
   }
 
   async function drain(): Promise<void> {
@@ -250,7 +250,7 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
       // Only an answer for this revision settles it; anything else leaves it pending for the next pass's status check.
       const res = HostResult.safeParse(await updater.config(b));
       if (!res.success || res.data.revision !== r.id) {
-        console.error(`settings: the updater answered ${res.success ? `for revision ${res.data.revision}` : "malformed"} while applying ${r.id}; it stays pending`);
+        log("error", "settings", `the updater answered ${res.success ? `for revision ${res.data.revision}` : "malformed"} while applying ${r.id}; it stays pending`);
         return;
       }
       await settle(r, res.data);
@@ -262,7 +262,7 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
   const lane = serialLane("settings: host apply", () =>
     pass().then(
       () => false,
-      (err: unknown) => (console.error("settings: host apply waits for the updater:", errText(err)), false),
+      (err: unknown) => (log("error", "settings", "host apply waits for the updater:", errText(err)), false),
     ),
   );
   const kick = lane.kick;

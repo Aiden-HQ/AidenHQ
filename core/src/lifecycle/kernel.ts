@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { appsPart } from "../apps/index.ts";
 import { boardPart, firstRunRoutes } from "../board/index.ts";
 import { search } from "../search/index.ts";
-import { WorkspaceId } from "../kinds/index.ts";
+import { WorkspaceId, log as kernelLog } from "../kinds/index.ts";
 import { zoneOr } from "../schedule/index.ts";
 import { createLoop, loadPrompts, PROMPTS_DIR, type Facts } from "../loop/index.ts";
 import { adapterClient, detectSandbox, isolatedRunner, markSignedOut, statusWriter, netPolicy, ownServiceUrl, placeLocal, type AdapterAt, type FetchOpts, type Registry } from "../modhost/index.ts";
@@ -170,7 +170,7 @@ export async function runKernel(env: Env): Promise<void> {
   const owner = openStore(databaseUrl, { role: "owner" });
   const ws = WorkspaceId.parse((await owner.pool.query("select id from core.workspaces order by created_at limit 1")).rows[0]?.id);
   const vector = await upgradeVector(owner.pool);
-  if (vector) console.error(`kernel: the vector extension was updated to ${vector}`);
+  if (vector) kernelLog("error", "kernel", `the vector extension was updated to ${vector}`);
   await owner.close();
   boot.lap("workspace and vector");
   // Every secret decrypted now: a wrong or missing master key stops the start here, before anything could mint a replacement.
@@ -184,12 +184,12 @@ export async function runKernel(env: Env): Promise<void> {
   const lifecycle = createLifecycle(lcStore, release);
 
   const openrouter = createOpenRouter({ secret: { secret: (n) => vault.get(n) } });
-  const chatgpt = createChatGPT({ store: { secret: (n) => vault.get(n), saveSecret: (n, v) => (v ? vault.put(n, v) : vault.remove(n)) }, log: (m, f) => console.error(m, f ?? ""), now: Date.now });
+  const chatgpt = createChatGPT({ store: { secret: (n) => vault.get(n), saveSecret: (n, v) => (v ? vault.put(n, v) : vault.remove(n)) }, log: (m, f) => kernelLog("error", "lifecycle", m, f ?? ""), now: Date.now });
   // Claude on the owner's plan runs in the launcher's claude box, so it is offered only where the launcher runs computers.
   const launcherUrl = env.AIDENHQ_LAUNCHER_URL;
   const launcherKey = env.AIDENHQ_LAUNCHER_KEY_FILE;
   const claudeBox = launcherUrl && launcherKey && env.AIDENHQ_COMPUTER_IMAGE ? launcherClaudeBox({ url: launcherUrl, key: () => readFileSync(launcherKey, "utf8").trim() }) : undefined;
-  const claude = claudeBox ? createClaude({ spawn: claudeBox.spawn, log: (m, f) => console.error(m, f ?? ""), now: Date.now, warm: true }) : undefined;
+  const claude = claudeBox ? createClaude({ spawn: claudeBox.spawn, log: (m, f) => kernelLog("error", "lifecycle", m, f ?? ""), now: Date.now, warm: true }) : undefined;
   // The owner's provider and picks are live settings, read through the settings view once the core has started it.
   let view: SettingsView | undefined;
   const chosen = activeFromSettings((k) => view?.get(ws, k));
@@ -201,7 +201,7 @@ export async function runKernel(env: Env): Promise<void> {
     // A revoked or expired login or key reads as needing a reconnect, as a failed Test does (Get started asks for the model again until it is).
     // A failure from a call that began before the owner's latest sign-in says nothing about the new login.
     authFailed: (id, startedAt) => lcStore.tx((tx) => markSignedOut(tx, ws, id, startedAt)),
-    log: (m, f) => console.error(m, f ?? ""),
+    log: (m, f) => kernelLog("error", "lifecycle", m, f ?? ""),
     // Each provider's last good price list survives a restart, so a start whose provider is slow still has prices.
     catalogs: {
       load: async (provider, account) => (await lcStore.tx((tx) => tx.query("select models from core.model_catalogs where workspace_id = $1 and provider = $2 and account = $3", [ws, provider, account]))).rows[0]?.models,
@@ -219,7 +219,7 @@ export async function runKernel(env: Env): Promise<void> {
       report: statusWriter(store),
       credentials: { secret: (n) => vault.get(n), saveSecret: (n, v) => (v ? vault.put(n, v) : vault.remove(n)) },
       now: () => Date.now(),
-      log: (m, f) => console.error(m, f ?? ""),
+      log: (m, f) => kernelLog("error", "lifecycle", m, f ?? ""),
       // A new or removed login: the warm process started on the old one goes.
       ...(claudeBox ? { claude: { spawn: claudeBox.spawn, changed: () => claude?.close?.() } } : {}),
       ...(keyed ? { keys: { openrouter: { secret: keyed.secret, check: keyCheck((key) => createOpenRouter({ secret: { secret: (n) => (n === keyed.secret ? key : vault.get(n)) } })) } } } : {}),
@@ -240,7 +240,7 @@ export async function runKernel(env: Env): Promise<void> {
     modules: () => [],
     attests: () => false,
     now: () => new Date(),
-    log: (m, f) => console.error(m, f ?? ""),
+    log: (m, f) => kernelLog("error", "lifecycle", m, f ?? ""),
     ...(isolated ? { isolated } : {}),
     searchTasks: async (tx, ws, q, o) => (await search(tx, WorkspaceId.parse(ws), q, { ...o, vector: null, model: EMBEDDING_MODEL })).rows,
     fetchPage: (url, o) => net.request(url, { method: "GET", headers: { accept: "text/html, text/plain, application/pdf;q=0.9, */*;q=0.5" }, ...o }),
@@ -283,7 +283,7 @@ export async function runKernel(env: Env): Promise<void> {
     release,
     ask: async () => {
       const c = proofCore();
-      const r = await proveRelease({ store: c.store, ws, models, release, configured: configured(c.store), run: c.incidents, log: (m: string, f?: Record<string, unknown>) => console.error(`kernel: ${m}`, f ?? "") }, { kind: "ask" });
+      const r = await proveRelease({ store: c.store, ws, models, release, configured: configured(c.store), run: c.incidents, log: (m: string, f?: Record<string, unknown>) => kernelLog("error", "kernel", `${m}`, f ?? "") }, { kind: "ask" });
       return { notConfigured: r.inventory.notConfigured, proofs: r.proofs };
     },
     results: () => proofCore().store.tx((tx) => proofResults(tx, ws, release)),
@@ -326,11 +326,11 @@ export async function runKernel(env: Env): Promise<void> {
   boot.lap("core and modules");
   started = { registry: core.modules?.registry };
   view = core.view;
-  await provisionInstanceRepo(join(dataDir, "codehost-local"), repos.instanceRepo()).catch((err: unknown) => console.error("kernel: the local instance repository could not be created", err));
+  await provisionInstanceRepo(join(dataDir, "codehost-local"), repos.instanceRepo()).catch((err: unknown) => kernelLog("error", "kernel", "the local instance repository could not be created", err));
   boot.lap("instance repository");
   await models.hydrate();
   // A start with a saved list does not wait on the vendor; one with none does, and fails its calls loudly if it cannot load.
-  const refreshed = models.refresh().catch((err: unknown) => console.error("kernel: the model catalog is not reachable yet", err));
+  const refreshed = models.refresh().catch((err: unknown) => kernelLog("error", "kernel", "the model catalog is not reachable yet", err));
   const noList = () => {
     try {
       return models.catalog() === "cold";
@@ -344,7 +344,7 @@ export async function runKernel(env: Env): Promise<void> {
   // A new provider's price list loads now, not at the next hourly refresh.
   view.onChange((w, keys) => {
     if (w !== ws) return;
-    if (keys.some((k) => k === "model_provider" || k === "model_picks")) void models.refresh().catch((err: unknown) => console.error("kernel: the model catalog is not reachable", err));
+    if (keys.some((k) => k === "model_provider" || k === "model_picks")) void models.refresh().catch((err: unknown) => kernelLog("error", "kernel", "the model catalog is not reachable", err));
     // Off Claude, its warm process goes (an open run in the claude box).
     if (keys.includes("model_provider") && view?.get(ws, "model_provider") !== "claude") claude?.close?.();
   });
@@ -361,7 +361,7 @@ export async function runKernel(env: Env): Promise<void> {
   mountOps(core.http, { store: core.store, ws, key: () => vault.get("ops_key"), settings: core.settings, work: () => core.work, identity: core.identity, ...(core.modules ? { signin: core.modules.signin } : {}), transport: (c) => core.modules?.registry.connection(c)?.transport, ...(updater ? { updater } : {}) });
   const gateway = core.gateway;
   if (gateway) {
-    const log = (m: string, f?: Record<string, unknown>) => console.error(`kernel: ${m}`, f ?? "");
+    const log = (m: string, f?: Record<string, unknown>) => kernelLog("error", "kernel", `${m}`, f ?? "");
     const review = core.modules ? reviewTargetsFrom(core.modules, gateway.resolve) : undefined;
     void gate.whenOpen().then(async () => {
       // A real agent run per route the agents take (box-proof.ts); its carry-forward of old model incidents runs before the probe.
@@ -420,8 +420,8 @@ export async function runKernel(env: Env): Promise<void> {
     : undefined;
   boot.lap("parts and control");
   lifecycle.markPrepared();
-  console.error(`kernel ${release}: prepared${lifecycle.isOpen() ? ", open" : ", held until reopened"}`);
-  console.error(`kernel: boot stages, ${boot.summary()}`);
+  kernelLog("error", "lifecycle", `kernel ${release}: prepared${lifecycle.isOpen() ? ", open" : ", held until reopened"}`);
+  kernelLog("error", "kernel", `boot stages, ${boot.summary()}`);
   let updates: { stop(): void } | undefined;
   let attesting: ReturnType<typeof setInterval> | undefined;
   let stopping = false;
@@ -442,7 +442,7 @@ export async function runKernel(env: Env): Promise<void> {
           throw err;
         }
       };
-      if (host) await resume().catch((err: unknown) => console.error("kernel: re-checking the saved sign-ins failed", err));
+      if (host) await resume().catch((err: unknown) => kernelLog("error", "kernel", "re-checking the saved sign-ins failed", err));
       if (stopping) return;
       const added = () => [...(host?.registry.modules.values() ?? [])].flatMap((m) => (m.tier === "official" ? [] : [{ name: m.name, tier: m.tier, core: m.manifest.core }]));
       if (updater) updates = startUpdates({ store: core.store, ws, incidents: core.incidents, models, billing: core.billing, view: core.view, settings: core.settings, client: updater, added });
@@ -458,21 +458,21 @@ export async function runKernel(env: Env): Promise<void> {
       const rechecking = singleFlight((skip: Set<string>) => host.signin.recheckProblems({ skip }));
       const checks = singleFlight(async () => {
         const checked = new Set<string>();
-        if (outages.length || retryAll) await resume(checked).catch((err: unknown) => console.error("kernel: re-checking a saved sign-in failed", err));
-        await host.signin.attestAdapters({ checked }).catch((err: unknown) => console.error("kernel: asking the adapters whether they are signed in failed", err));
-        void rechecking.run(checked).catch((err: unknown) => console.error("kernel: re-checking a connection's problem failed", err));
+        if (outages.length || retryAll) await resume(checked).catch((err: unknown) => kernelLog("error", "kernel", "re-checking a saved sign-in failed", err));
+        await host.signin.attestAdapters({ checked }).catch((err: unknown) => kernelLog("error", "kernel", "asking the adapters whether they are signed in failed", err));
+        void rechecking.run(checked).catch((err: unknown) => kernelLog("error", "kernel", "re-checking a connection's problem failed", err));
         // A module the install added that is refused at load is the fleet's incident, whether or not the updater answers.
-        await checkRefusedModules({ store: core.store, ws, run: core.incidents }).catch((err: unknown) => console.error("kernel: checking the refused modules failed", err));
+        await checkRefusedModules({ store: core.store, ws, run: core.incidents }).catch((err: unknown) => kernelLog("error", "kernel", "checking the refused modules failed", err));
       });
       const attest = () => {
-        void drifting.run().catch((err: unknown) => console.error("kernel: checking the local modules' pins failed", err));
+        void drifting.run().catch((err: unknown) => kernelLog("error", "kernel", "checking the local modules' pins failed", err));
         void checks.run();
       };
       if (stopping) return;
       attest();
       attesting = setInterval(attest, 60_000);
     })
-    .catch((err: unknown) => console.error("kernel: starting the open work failed", err));
+    .catch((err: unknown) => kernelLog("error", "kernel", "starting the open work failed", err));
   process.on("SIGTERM", () => {
     stopping = true;
     clearInterval(attesting);

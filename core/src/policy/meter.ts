@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { dayIn } from "../schedule/index.ts";
 import type { Store, Tx } from "../store/index.ts";
+import { log as kernelLog } from "../kinds/index.ts";
 
 // The spend limits' running total, kept in the kernel's memory (ADR 0032, owner 2026-12-10: no lock and no scan per call; a
 // small overshoot is fine). `base` is the database's install-wide total as of the last reconcile; `local` is what this
@@ -38,7 +39,7 @@ const zoneOf = (l: MeterLimits) => l.timezone ?? "UTC";
 
 export function spendMeter(store: Store, read: ReadTotals, o: { now?: () => number; log?: (msg: string, err: unknown) => void } = {}): SpendMeter {
   const now = o.now ?? Date.now;
-  const log = o.log ?? ((msg, err) => console.error(msg, err));
+  const log = o.log ?? ((msg, err) => kernelLog("error", "policy", msg, err));
   let state: State | undefined;
   let loading: Promise<State> | undefined;
   // Amounts in the order they were added: a read covers every one added before it began (`seq` below its `from`).
