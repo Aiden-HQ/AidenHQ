@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { append } from "../events/index.ts";
 import { Actor, Authority, refuse, type Refusal, type WorkspaceId } from "../kinds/index.ts";
@@ -227,7 +228,9 @@ export async function seedDefault(tx: Tx, ws: WorkspaceId, s: Subject, value: un
   if (kindOf(s).stored !== "home") throw new Error(`seedDefault: ${s.kind} defaults come from declarations`);
   const key = subjectKey(s);
   const [locked] = [...(await lockAll(tx, ws, [key])).values()];
-  await tx.query("update core.subject_revs set seeded = $3::jsonb where workspace_id = $1 and subject_key = $2 and seeded is distinct from $3::jsonb", [ws, key, JSON.stringify(value ?? null)]);
+  // A load seeds every value again: only a changed one is written.
+  const seeded = JSON.stringify(value ?? null);
+  if (!isDeepStrictEqual(locked?.seeded, JSON.parse(seeded))) await tx.query("update core.subject_revs set seeded = $3::jsonb where workspace_id = $1 and subject_key = $2", [ws, key, seeded]);
   if (locked?.overridden) return "kept";
   await kindOf(s).write(tx, ws, s, s.kind === "module" ? ModuleValue.parse(value) : value);
   return "written";
