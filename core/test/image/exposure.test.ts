@@ -1,5 +1,5 @@
 import { afterAll, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
@@ -25,7 +25,7 @@ const id = crypto.randomUUID().slice(0, 8);
 const network = `ahqexp${id}`;
 const started: string[] = [];
 const run = async (argv: string[]) => {
-  const p = Bun.spawn(argv, { stdout: "pipe", stderr: "pipe" });
+  const p = Bun.spawn(argv, { stdout: "pipe", stderr: "pipe", timeout: 300_000 });
   const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
   return { code, out, err };
 };
@@ -37,8 +37,12 @@ const ok = async (argv: string[]) => {
 // The Caddyfile the wired updater writes for an exposure.
 const caddyfile = async (e: Exposure) => {
   const m = machine();
-  await m.w.host.rerender(e);
-  return readFileSync(join(m.paths.opt, "Caddyfile"), "utf8");
+  try {
+    await m.w.host.rerender(e);
+    return readFileSync(join(m.paths.opt, "Caddyfile"), "utf8");
+  } finally {
+    rmSync(m.dir, { recursive: true, force: true });
+  }
 };
 afterAll(async () => {
   for (const c of started) await run(["docker", "rm", "-f", c]);
