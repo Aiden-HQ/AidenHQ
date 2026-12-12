@@ -5,7 +5,8 @@ import { mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { UID } from "./compose.ts";
 import { createApi, serveSocket } from "./api.ts";
-import { recoverExposure, syncFirewall } from "./exposure.ts";
+import { recoverHost } from "./config.ts";
+import { syncFirewall } from "./exposure.ts";
 import { GRAFANA_TOKEN_MS, ensureGrafanaToken } from "./grafana-token.ts";
 import { HOST_METRICS_MS } from "./host-metrics.ts";
 import { checkPhases } from "./overdue.ts";
@@ -27,9 +28,9 @@ function carryOn(w: ReturnType<typeof wire>): () => Promise<void> {
   let done = false;
   let running: Promise<void> | undefined;
   const pass = async () => {
-    // Under the updater lock: a switch the root installer is making now is not an interrupted one.
-    const undone = await withLock(w.dir, () => recoverExposure(w.ops, w.verifyExposure, w.expo));
-    if (undone) await w.store.alert(`exposure-recovered:${Date.now()}`, undone.restored ? `An exposure switch to ${undone.undone} was cut short and has been undone: the board is back on its previous address.` : `An exposure switch to ${undone.undone} was cut short and could not be undone: run the installer again to repair access.`);
+    // Under the updater lock: an apply the root installer is making now is not an interrupted one.
+    const undone = await withLock(w.dir, () => recoverHost(w.hostDeps));
+    if (undone) await w.store.alert(`exposure-recovered:${Date.now()}`, undone.restored ? `A settings change (exposure ${undone.undone}) was cut short and has been undone: the board is back on its previous settings.` : `A settings change (exposure ${undone.undone}) was cut short and could not be undone: run the installer again to repair access.`);
     await withLock(w.dir, () => resume(w.host, w.store));
     if (!done) {
       // A boot rendered legacy's public firewall afresh (a host moved from legacy keeps it): the published ports go back into it.

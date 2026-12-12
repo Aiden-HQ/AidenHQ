@@ -2,7 +2,8 @@ import { expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CoreManifest, untrustedImage, verifyManifest, joinWithVaultKey, originOf, withKeptPort, renderFrontCaddy, applyExposure, checked, chooseDefault, exposureStore, sshTunnel, ancestorSshSession, Paths, publicIPv4Problem, recoverExposure, renderCaddy, switchExposure, syncFirewall, type Exec, type Exposure, type ExposureOps } from "../../src/updater/index.ts";
+import type { ModuleServiceSpec } from "../../src/kinds/index.ts";
+import { CoreManifest, untrustedImage, verifyManifest, joinWithVaultKey, originOf, withKeptPort, renderFrontCaddy, applyHost, checked, chooseDefault, configStore, exposureStore, hostStore, recoverHost, sshTunnel, ancestorSshSession, Paths, publicIPv4Problem, renderCaddy, syncFirewall, type Exec, type Exposure, type ExposureOps, type HostDeps, type HostState } from "../../src/updater/index.ts";
 import { manifest } from "./world.ts";
 
 const modes: Record<string, Exposure> = {
@@ -62,46 +63,43 @@ test("a value that is not an address or a name never reaches a config file", () 
   expect(publicIPv4Problem("8.8.8.8")).toBeNull();
 });
 
-function world(o: { ufw?: string; nft?: () => string; failUp?: (e: Exposure) => boolean; door?: boolean } = {}) {
+function world(o: { ufw?: string; nft?: () => string; door?: boolean } = {}) {
   const opt = mkdtempSync(join(tmpdir(), "ahq-exp-"));
   const calls: string[] = [];
-  let current: Exposure = modes.local!;
   const run: Exec = async (argv) => {
     calls.push(argv.join(" "));
     if (argv[0] === "ufw") return { code: 0, out: o.ufw ?? "Status: inactive", err: "" };
     if (argv[0] === "nft" && argv[1] === "-a") return o.nft ? { code: 0, out: o.nft(), err: "" } : { code: 1, out: "", err: "Error: No such file or directory" };
-    if (argv.includes("up") && o.failUp?.(current)) return { code: 1, out: "", err: "port is already allocated" };
     return { code: 0, out: "", err: "" };
   };
-  const ops: ExposureOps = { paths: { ...Paths, opt }, run, compose: ["docker", "compose"], rerender: async (e) => void ((current = e), calls.push(`rerender ${e.mode}`)), door: () => o.door ?? true };
+  const ops: ExposureOps = { paths: { ...Paths, opt }, run, door: () => o.door ?? true };
   return { opt, calls, ops };
 }
 
-test("applying public writes the Caddyfile, opens 443 in an active ufw only if it is closed, and rerenders and recreates Caddy", async () => {
+test("public opens 443 and the door in an active ufw only if they are closed", async () => {
   const w = world({ ufw: "Status: active\n22/tcp ALLOW Anywhere" });
-  await applyExposure(w.ops, modes.public!);
-  expect(readFileSync(join(w.opt, "Caddyfile"), "utf8")).toContain("https://203.0.113.7");
-  expect(w.calls).toEqual(["ufw status", "ufw allow 443/tcp", "ufw allow 8447/tcp", "nft -a list chain inet aidenhq_public forward", "rerender public", "docker compose up -d --remove-orphans", "docker compose up -d --force-recreate caddy"]);
+  await syncFirewall(w.ops, modes.public!);
+  expect(w.calls).toEqual(["ufw status", "ufw allow 443/tcp", "ufw allow 8447/tcp", "nft -a list chain inet aidenhq_public forward"]);
   expect(existsSync(join(w.opt, "ufw-443-added"))).toBe(true);
   expect(existsSync(join(w.opt, "ufw-8447-added"))).toBe(true);
   // The operator's own 443 rule is left alone, and an inactive ufw needs nothing.
   const theirs = world({ ufw: "Status: active\n443/tcp ALLOW Anywhere" });
-  await applyExposure(theirs.ops, modes.public!);
+  await syncFirewall(theirs.ops, modes.public!);
   expect(theirs.calls).not.toContain("ufw allow 443/tcp");
   const idle = world();
-  await applyExposure(idle.ops, modes.public!);
+  await syncFirewall(idle.ops, modes.public!);
   expect(idle.calls).not.toContain("ufw allow 443/tcp");
 });
 
 test("leaving public removes the rule the updater added, and only that one", async () => {
   const w = world({ ufw: "Status: active\n22/tcp ALLOW Anywhere" });
-  await applyExposure(w.ops, modes.public!);
-  await applyExposure(w.ops, modes.local!);
+  await syncFirewall(w.ops, modes.public!);
+  await syncFirewall(w.ops, modes.local!);
   expect(w.calls).toContain("ufw delete allow 443/tcp");
   expect(existsSync(join(w.opt, "ufw-443-added"))).toBe(false);
   const theirs = world({ ufw: "Status: active\n443/tcp ALLOW Anywhere" });
-  await applyExposure(theirs.ops, modes.public!);
-  await applyExposure(theirs.ops, modes.local!);
+  await syncFirewall(theirs.ops, modes.public!);
+  await syncFirewall(theirs.ops, modes.local!);
   expect(theirs.calls).not.toContain("ufw delete allow 443/tcp");
 });
 
@@ -112,7 +110,7 @@ test("a host that kept legacy's public firewall lets the published ports through
   let listing = chain();
   const w = world({ nft: () => listing });
   const writes = () => w.calls.filter((c) => c.startsWith("nft ") && !c.startsWith("nft -a"));
-  await applyExposure(w.ops, modes.public!);
+  await syncFirewall(w.ops, modes.public!);
   expect(writes()).toEqual([`nft insert rule inet aidenhq_public forward ${rule("443,8447")}`]);
   // In place: a start's sync changes nothing; a port set that changed is replaced in the same transaction.
   listing = chain(`\t\t${rule("443,8447")} # handle 17\n`);
@@ -121,17 +119,15 @@ test("a host that kept legacy's public firewall lets the published ports through
   listing = chain(`\t\t${rule("443,8446,8447")} # handle 18\n`);
   await syncFirewall(w.ops, modes.public!);
   expect(writes()[1]).toBe(`nft delete rule inet aidenhq_public forward handle 18; insert rule inet aidenhq_public forward ${rule("443,8447")}`);
-  await applyExposure(w.ops, modes.local!);
+  await syncFirewall(w.ops, modes.local!);
   expect(writes()[2]).toBe("nft delete rule inet aidenhq_public forward handle 18");
 });
 
 test("a stored exposure from a migrated install keeps its board port and drops its retired redirects and old app URLs", () => {
   const dir = mkdtempSync(join(tmpdir(), "ahq-exp-state-"));
   writeFileSync(join(dir, "exposure.json"), JSON.stringify({ mode: "tailscale", name: "h.ts.net", ip: "100.64.0.7", port: 8443, redirect: [8446], apps: [{ port: 443, app: "dash", site: 3300 }] }));
-  writeFileSync(join(dir, "switch.json"), JSON.stringify({ previous: { mode: "public", ip: "203.0.113.7", redirect: [8446] }, next: { mode: "local", lan: false } }));
   const store = exposureStore(dir);
   expect(store.read()).toEqual({ mode: "tailscale", name: "h.ts.net", ip: "100.64.0.7", port: 8443 });
-  expect(store.interrupted()).toEqual({ previous: { mode: "public", ip: "203.0.113.7" }, next: { mode: "local", lan: false } });
   expect(originOf(store.read())).toBe("https://h.ts.net:8443");
   // The board keeps that origin and publishes it; its plain name redirects there; the retired addresses are gone.
   const caddy = renderCaddy(store.read());
@@ -144,39 +140,81 @@ test("a stored exposure from a migrated install keeps its board port and drops i
   expect(withKeptPort({ mode: "tailscale", name: "other.ts.net", ip: "100.64.0.8" }, dir)).toEqual({ mode: "tailscale", name: "other.ts.net", ip: "100.64.0.8" });
 });
 
-test("a failed switch puts the previous mode back, verifies it, and stores nothing new", async () => {
-  const w = world();
-  const store = exposureStore(mkdtempSync(join(tmpdir(), "ahq-exp-state-")));
-  expect(store.read()).toEqual({ mode: "local", lan: false });
+// A host as applyHost sees it: the stores on disk, and what an `up` brought up (the stored state at that moment).
+function hostWorld(o: { upFails?: (s: HostState) => boolean; verifyOk?: (e: Exposure) => boolean; frontUp?: boolean } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), "ahq-host-"));
+  const store = hostStore(dir, exposureStore(dir), configStore(dir));
+  const ups: HostState[] = [];
   const verified: string[] = [];
-  const verify = async (e: Exposure) => (verified.push(e.mode), e.mode === "public" ? { ok: false as const, hop: "public: no certificate for 203.0.113.7 after 180 s (is 443 blocked upstream?)" } : { ok: true as const, url: "http://localhost:3121", notes: [] });
-  const r = await switchExposure(w.ops, verify, store, modes.local!, modes.public!);
-  expect(r).toEqual({ ok: false, hop: "public: no certificate for 203.0.113.7 after 180 s (is 443 blocked upstream?)", restored: true });
-  expect(verified).toEqual(["public", "local"]);
-  expect(readFileSync(join(w.opt, "Caddyfile"), "utf8")).toBe(renderCaddy(modes.local!));
-  expect(store.read()).toEqual({ mode: "local", lan: false });
-  const good = await switchExposure(w.ops, verify, store, modes.local!, modes.tailscale!);
-  expect(good.ok).toBe(true);
-  expect(store.read()).toEqual(modes.tailscale!);
+  const deps: HostDeps = {
+    store,
+    up: async () => {
+      const s = store.read();
+      ups.push(s);
+      if (o.upFails?.(s)) throw new Error("port is already allocated");
+    },
+    verify: async (e) => (verified.push(e.mode), o.verifyOk?.(e) ?? true ? { ok: true } : { ok: false, hop: `${e.mode}: did not answer` }),
+    frontAnswers: async (f) => {
+      if (o.frontUp === false) throw new Error(`nothing answers at ${f.address}:${f.port}`);
+    },
+  };
+  return { dir, store, deps, ups, verified };
+}
+const svc: ModuleServiceSpec = { module: "svc", service: "echo", tier: "local", image: `docker.io/library/echo@sha256:${"a".repeat(64)}`, port: 80, env: {}, volume: false, limits: { memoryMb: 128, cpus: 0.5, pids: 256 } };
+const LOCAL: HostState = { exposure: modes.local!, enabled: [], env: {}, services: [], door: false, front: null };
+
+test("a failed apply brings the previous state up again, verifies its route, and stores nothing new", async () => {
+  const w = hostWorld({ verifyOk: (e) => e.mode !== "public" });
+  const next: HostState = { ...LOCAL, exposure: modes.public!, services: [svc], front: { address: "10.0.0.5", port: 8445 } };
+  expect(await applyHost(w.deps, LOCAL, next)).toEqual({ ok: false, hop: "public: did not answer", restored: true });
+  expect(w.ups).toEqual([next, LOCAL]);
+  expect(w.verified).toEqual(["public", "local"]);
+  expect(w.store.read()).toEqual(LOCAL);
+  expect(w.store.interrupted()).toBeNull();
+  // A good one is stored whole, and only what changed is checked.
+  const good = { ...LOCAL, exposure: modes.tailscale!, services: [svc] };
+  expect(await applyHost(w.deps, LOCAL, good)).toEqual({ ok: true });
+  expect(w.store.read()).toEqual(good);
+  expect(await applyHost(w.deps, good, { ...good, door: true })).toEqual({ ok: true });
+  expect(w.verified).toEqual(["public", "local", "tailscale"]);
 });
 
-test("a switch cut short is undone at the next start, and the marker stays until the old mode is back", async () => {
-  const w = world();
-  const dir = mkdtempSync(join(tmpdir(), "ahq-exp-state-"));
-  const store = exposureStore(dir);
-  store.write(modes.local!);
-  // The updater died after it began the switch: only the marker remains.
-  store.begin(modes.local!, modes.public!);
-  store.write(modes.public!);
-  expect(store.interrupted()).toEqual({ previous: modes.local!, next: modes.public! });
-  expect(await recoverExposure(w.ops, async () => ({ ok: false, hop: "local: down" }), store)).toEqual({ undone: "public", restored: false });
-  expect(store.interrupted()).not.toBeNull();
-  expect(await recoverExposure(w.ops, async () => ({ ok: true, url: "x", notes: [] }), store)).toEqual({ undone: "public", restored: true });
-  expect(store.interrupted()).toBeNull();
-  // The stored exposure is the live one again, even if the cut came after the new one was written.
-  expect(store.read()).toEqual(modes.local!);
-  expect(readFileSync(join(w.opt, "Caddyfile"), "utf8")).toBe(renderCaddy(modes.local!));
-  expect(await recoverExposure(w.ops, async () => ({ ok: true, url: "x", notes: [] }), store)).toBeNull();
+test("a front door that does not answer is taken down again; a failed rollback keeps the marker for the next start", async () => {
+  const w = hostWorld({ frontUp: false });
+  const r = await applyHost(w.deps, LOCAL, { ...LOCAL, front: { address: "10.0.0.5", port: 8445 } });
+  expect(r).toEqual({ ok: false, hop: "the front door at 10.0.0.5:8445 did not come up: nothing answers at 10.0.0.5:8445", restored: true });
+  expect(w.store.read().front).toBeNull();
+  // Neither the new state nor the old one comes up: the marker stays, and the stored state is the previous one.
+  const stuck = hostWorld({ upFails: () => true });
+  const s = await applyHost(stuck.deps, LOCAL, { ...LOCAL, services: [svc] });
+  expect(s).toEqual({ ok: false, hop: "port is already allocated; putting the previous settings back failed too (port is already allocated)", restored: false });
+  expect(stuck.store.interrupted()).toEqual({ previous: LOCAL, next: { ...LOCAL, services: [svc] } });
+  expect(stuck.store.read()).toEqual(LOCAL);
+});
+
+test("an apply cut short is undone at the next start (services and front door too), and the marker stays until the old state is back", async () => {
+  const w = hostWorld({ verifyOk: () => false });
+  const next: HostState = { ...LOCAL, exposure: modes.public!, services: [svc], door: true, front: { address: "10.0.0.5", port: 8445 } };
+  w.store.write(LOCAL);
+  // The updater died after it stored the new state: only the marker says so.
+  w.store.begin(LOCAL, next);
+  w.store.write(next);
+  expect(await recoverHost(w.deps)).toEqual({ undone: "public", restored: false });
+  expect(w.store.interrupted()).not.toBeNull();
+  const ok = hostWorld();
+  ok.store.begin(LOCAL, next);
+  ok.store.write(next);
+  expect(await recoverHost(ok.deps)).toEqual({ undone: "public", restored: true });
+  expect(ok.store.interrupted()).toBeNull();
+  expect(ok.store.read()).toEqual(LOCAL);
+  expect(ok.ups).toEqual([LOCAL]);
+  expect(await recoverHost(ok.deps)).toBeNull();
+});
+
+test("an exposure switch an older updater left unfinished stops the start loudly", async () => {
+  const w = hostWorld();
+  writeFileSync(join(w.dir, "switch.json"), JSON.stringify({ previous: modes.local, next: modes.public }));
+  await expect(recoverHost(w.deps)).rejects.toThrow(/older updater left unfinished/);
 });
 
 test("public sends the apps to the gate and everything else to the kernel", () => {

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ModuleServiceSpec } from "../../src/kinds/index.ts";
 import { CheckDeferred, createUpdateLoop, updaterClient, type FullClient } from "../../src/lifecycle/index.ts";
-import { RateLimited, Refused, RestartUnknown, applyConfig, serviceRestart, configStore, createApi, exposureStore, fileStore, serveSocket, type ApiDeps, type Available, type Config, type Exposure, type ExposureOps } from "../../src/updater/index.ts";
+import { RateLimited, Refused, RestartUnknown, applyConfig, applyHost, serviceRestart, configStore, createApi, exposureStore, fileStore, hostStore, serveSocket, type ApiDeps, type Available, type Config, type Exposure, type HostDeps } from "../../src/updater/index.ts";
 import { PREVIOUS, TARGET, h, memFs, state } from "./world.ts";
 
 const DIR = "/var/lib/aidenhq/updater";
@@ -210,35 +210,31 @@ function applier(o: Fails = {}) {
   const dir = mkdtempSync(join(tmpdir(), "ahq-cfg-"));
   const config = configStore(dir);
   const exposure = exposureStore(dir);
+  const store = hostStore(dir, exposure, config);
   const live: Live = { mode: "local", enabled: [], env: {}, services: [], door: false, front: null };
   let applies = 0;
-  const ops: ExposureOps = {
-    paths: { opt: join(dir, "opt"), data: dir, secrets: dir, dumps: dir, run: dir }, run: async () => ({ code: 0, out: "", err: "" }), compose: ["docker", "compose"],
-    rerender: async (e) => {
+  const host: HostDeps = {
+    store,
+    up: async () => {
       applies++;
-      live.mode = e.mode;
+      const s = store.read();
+      Object.assign(live, { mode: s.exposure.mode, enabled: s.enabled, env: s.env, services: s.services.map((x) => `${x.module}/${x.service}`), door: s.door, front: s.front ? `${s.front.address}:${s.front.port}` : null });
+      if (o.foreignFails?.(s.services)) throw new Error("docker compose up failed");
     },
-    door: () => false,
+    verify: async (e) => (o.verifyOk?.(e) ?? true ? { ok: true } : { ok: false, hop: `${e.mode}: did not answer` }),
+    frontAnswers: async (f) => {
+      if (o.frontUp && !o.frontUp(f.address)) throw new Error(`cannot assign ${f.address}`);
+    },
   };
   const alerts: string[] = [];
   const apply = applyConfig({
-    config, exposure, ops,
-    verify: async (e) => (o.verifyOk?.(e) ?? true ? { ok: true, url: "http://localhost:3121", notes: [] } : { ok: false, hop: `${e.mode}: did not answer` }),
+    config, store,
+    apply: (previous, next) => applyHost(host, previous, next),
     resolve: async (mode) => {
       if (mode === "public") return { mode: "public", ip: "203.0.113.7" };
       if (mode === "tailscale") return { mode: "tailscale", name: "h.ts.net", ip: "100.64.0.7" };
       if (mode === "local") return { mode: "local", lan: false };
       throw new Error(`${mode} is not an exposure this host can serve`);
-    },
-    foreign: async (names, env, services, door) => {
-      applies++;
-      Object.assign(live, { enabled: names, env, services: services.map((x) => `${x.module}/${x.service}`), door });
-      if (o.foreignFails?.(services)) throw new Error("docker compose up failed");
-    },
-    front: async (f) => {
-      applies++;
-      live.front = f ? `${f.address}:${f.port}` : null;
-      if (f && o.frontUp && !o.frontUp(f.address)) throw new Error(`cannot assign ${f.address}`);
     },
     alert: async (id, text) => void alerts.push(`${id}: ${text}`),
   });
@@ -261,7 +257,7 @@ const PUSHES: { name: string; fails?: Fails; pushes: Partial<Config>[]; result: 
   { name: "a repeated service is refused", pushes: [{ module_services: [echo, spec("svc", "echo", { port: 81 })] }], result: { state: "failed", detail: "module service svc/echo is listed twice" }, live: BASE, stored: { revision: "" } },
   { name: "a push that fails at the exposure puts the old services back", fails: { verifyOk: (e) => e.mode !== "public" }, pushes: [{ revision: "r0", module_services: [echo] }, { exposure: "public", module_services: [] }], result: { state: "failed" }, live: { mode: "local", services: ["svc/echo"] }, stored: { revision: "r0", module_services: [echo] }, alerts: "stays on local" },
   { name: "a front door is brought up and stored", pushes: [{ exposure: "tailscale", app_front: "100.64.0.7:8445" }], result: { state: "applied" }, live: { mode: "tailscale", front: "100.64.0.7:8445" }, stored: { front: { address: "100.64.0.7", port: 8445 } } },
-  { name: "a front door that does not come up is taken down again", fails: { frontUp: () => false }, pushes: [{ exposure: "tailscale", app_front: "100.64.0.7:8445" }], result: { state: "failed", detail: "the front door at 100.64.0.7:8445 did not come up: cannot assign 100.64.0.7" }, live: { front: null }, stored: { front: null, revision: "" } },
+  { name: "a front door that does not come up is taken down again", fails: { frontUp: () => false }, pushes: [{ exposure: "tailscale", app_front: "100.64.0.7:8445" }], result: { state: "failed", detail: "the front door at 100.64.0.7:8445 did not come up: cannot assign 100.64.0.7" }, live: { front: null }, stored: { front: null, revision: "" }, alerts: "stays on local" },
   { name: "a front door whose exposure fails goes with it", fails: { verifyOk: (e) => e.mode !== "tailscale" }, pushes: [{ exposure: "tailscale", app_front: "100.64.0.7:8445" }], result: { state: "failed" }, live: { mode: "local", front: null }, stored: { front: null, revision: "" }, alerts: "stays on local" },
   { name: "a module the kernel holds keeps its services, environment and door", pushes: [{ foreign_enabled: ["voice", "mon"], foreign_env: { mon: { A: "1" } }, module_services: [echo], module_door: true }, { revision: "r2", foreign_enabled: [], foreign_env: {}, module_services: [], module_door: false, foreign_hold: ["voice", "mon", "svc"] }], result: { state: "applied" }, live: { enabled: ["mon", "voice"], env: { mon: { A: "1" } }, services: ["svc/echo"], door: true }, stored: { foreign_enabled: ["mon", "voice"], foreign_env: { mon: { A: "1" } }, module_services: [echo], module_door: true } },
   { name: "a held module no longer held or listed is stopped; the rest stays", pushes: [{ foreign_enabled: ["voice", "mon"], foreign_env: { mon: { A: "1" } }, module_services: [echo], module_door: true }, { revision: "r3", foreign_enabled: [], foreign_env: {}, module_services: [], module_door: false, foreign_hold: ["voice", "svc"] }], result: { state: "applied" }, live: { enabled: ["voice"], env: {}, services: ["svc/echo"], door: true }, stored: { foreign_enabled: ["voice"], foreign_env: {}, module_services: [echo], module_door: true } },

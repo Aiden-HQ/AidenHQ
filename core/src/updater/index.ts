@@ -8,11 +8,11 @@ export { HEADER, INTERNAL_NETWORK, Paths, masterKeyFile, originOf, provisionPlan
 export { renderFrontCaddy } from "./caddy.ts";
 export { CI_NET_ENV, CommandFailed, dockerHost, exec, reason, restorableRoles, ROLES_SQL, type DockerHostOpts, type Exec, type Result } from "./host.ts";
 export { buildCacheCeilingGb, mergeDaemon } from "./daemon.ts";
-export { ancestorSshSession, applyExposure, chooseDefault, exposureStore, joinWithVaultKey, recoverExposure, sshTunnel, switchExposure, syncFirewall, withKeptPort, type ExposureOps } from "./exposure.ts";
+export { ancestorSshSession, chooseDefault, exposureStore, joinWithVaultKey, sshTunnel, syncFirewall, withKeptPort, type ExposureOps } from "./exposure.ts";
 export { checked, publicIPv4Problem, renderCaddy } from "./caddy.ts";
 export { verifyRoute, type Probe, type Reply } from "./route.ts";
 export { Config, createApi, RestartUnknown, serveSocket, type Available, type ApiDeps, type ConfigResult } from "./api.ts";
-export { applyConfig, configStore } from "./config.ts";
+export { applyConfig, applyHost, configStore, hostStore, recoverHost, type HostDeps, type HostState } from "./config.ts";
 export { BLOCKED_MS, REBOOT_DRAIN_MS, REBOOT_WINDOW, createReboot, decideReboot, kernelRebootTried, newerKernel, packageLocked, type RebootDeps } from "./reboot.ts";
 export { composeServices, createHealth, publicPing, type HealthDeps } from "./health.ts";
 export { diskUsage, inspected, reclaim, stoppedFor, type Level, type ReclaimDeps } from "./reclaim.ts";
