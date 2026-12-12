@@ -7,14 +7,14 @@ import { runAfterSetup } from "../../src/work/index.ts";
 import { hostWorld, type HostWorld } from "../modhost-world.ts";
 import { officialOnly } from "../official-load.ts";
 
-// The declaration-only modules and the 15 recipes, loaded from core/modules/ as they ship, on a load of just those and the Google
+// The declaration-only modules and the 14 recipes, loaded from core/modules/ as they ship, on a load of just those and the Google
 // module whose tools their agents hold (`official-modules-load` loads the whole set), so each test proves the real manifest, handbook, skills and prompts load and run.
 
 const MODULES = join(import.meta.dir, "../../modules");
 const DECLARED = ["chief-of-staff", "open-loops", "engineering", "agent-builder", "memory", "model-tools", "board", "platform"];
 const RECIPES = [
   "calendar-guard", "end-of-day-wrap", "inbox-zero", "jira-sprint-pulse", "meeting-prep", "one-on-one-prep", "overdue-tasks-nudge",
-  "pr-digest", "release-notes-draft", "slack-catchup", "stale-pr-nudge", "standup-draft", "topic-watch", "weekly-review", "doc-summaries",
+  "pr-digest", "release-notes-draft", "slack-catchup", "standup-draft", "topic-watch", "weekly-review", "doc-summaries",
 ];
 const PORTED = [...DECLARED, ...RECIPES];
 type Obj = Record<string, unknown>;

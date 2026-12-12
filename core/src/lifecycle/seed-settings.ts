@@ -2,10 +2,29 @@
 // install's authority. Each is saved on its own against revision 0, so a setting anyone has saved since (the owner's later edit)
 // is kept, never overwritten. The official modules' declarations come from the image's own manifests (a module's setting such as
 // `primer_platform_domain` is seeded before the kernel ever loads it); a key nobody declares fails loudly.
-import { bundledManifests, modulesDir } from "../cutover/index.ts";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { parseManifest, type Manifest } from "@aidenhq/core-sdk";
 import { WorkspaceId } from "../kinds/index.ts";
 import { createSettings, manifestFacts, NO_MODULES, type ModuleFacts } from "../settings/index.ts";
 import { openStore } from "../store/index.ts";
+
+/** The release's bundled module directory (the kernel's own default when the topology names none). */
+export const modulesDir = (env: Record<string, string | undefined>): string => env.AIDENHQ_MODULES_DIR ?? new URL("../../modules/", import.meta.url).pathname;
+
+/** Every bundled module's manifest, by name; one that does not parse is named in `refused`. */
+export function bundledManifests(dir: string): { manifests: Map<string, Manifest>; refused: string[] } {
+  const manifests = new Map<string, Manifest>();
+  const refused: string[] = [];
+  for (const name of existsSync(dir) ? readdirSync(dir).sort() : []) {
+    const file = join(dir, name, "manifest.yaml");
+    if (!existsSync(file)) continue;
+    const p = parseManifest(Bun.YAML.parse(readFileSync(file, "utf8")), "official");
+    if (p.ok) manifests.set(p.manifest.name, p.manifest);
+    else refused.push(`${name}: ${p.errors.join("; ")}`);
+  }
+  return { manifests, refused };
+}
 
 type Env = Record<string, string | undefined>;
 

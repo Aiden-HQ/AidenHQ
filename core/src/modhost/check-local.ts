@@ -1,15 +1,14 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseManifest, withLegacyLocalHeader, type Manifest } from "@aidenhq/core-sdk";
-import { readSkillTools } from "../modhost/index.ts";
+import { readSkillTools } from "./declarations.ts";
 
 // Checks an instance's local modules (`<instance>/modules/<name>/manifest.yaml`) against the product's official ones
 // (`core/modules/`), as product CI checks the synthetic look-alikes in core/test/fixtures/modules/local: each manifest
 // loads as a local module; every agent's skills exist; every app's owner and api callers are agents some module
 // declares; every source an app reads is one some module declares; every tool a skill calls is granted to the agents that
 // list it; no two local modules name each other's agents. No instance content enters the product: the
-// instance's files are read in place. The cutover runs it on its ported copy (local-modules.ts); the CLI is
-// core/scripts/check-local-modules.ts <instance dir>.
+// instance's files are read in place. The CLI is core/scripts/check-local-modules.ts <instance dir>.
 
 type Loaded = { name: string; dir: string; manifest: Manifest };
 

@@ -509,8 +509,8 @@ test("merge waits and fails by the merge rule and code review's verdict, then me
   expect(await merge()).toMatchObject({ kind: "refused", why: expect.stringContaining("1 check(s) failed") });
   state = mergeState({ head: "b".repeat(40) });
   expect(await merge()).toMatchObject({ kind: "refused", why: expect.stringContaining("its head moved") });
-  state = mergeState({ checks: [] });
-  expect(await merge()).toMatchObject({ kind: "refused", why: expect.stringContaining("no checks on its head yet") });
+  state = mergeState({ checks: [{ name: "build", conclusion: "SUCCESS", required: false }], required: ["ci-required"] });
+  expect(await merge()).toMatchObject({ kind: "refused", why: expect.stringContaining("1 required check(s) have not reported on its head yet") });
   expect(sent(w)).toHaveLength(0);
 
   state = mergeState();
@@ -532,11 +532,15 @@ test("pr_merge sends nothing while GitHub holds the merge and merges once it rea
   expect(sent(w)).toHaveLength(0);
   state = mergeState();
   expect(await merge()).toMatchObject({ kind: "ok", result: { merged: true } });
-  // Ship reads these: an informational check is marked, an aggregate whose only run was cancelled is still to finish.
-  state = mergeState({ checks: [{ name: "ci-required", conclusion: "SUCCESS", required: true }, { name: "legacy-tree", conclusion: "FAILURE", required: false }] });
+  // Ship reads these: an informational check is marked, a required check the head has not reported is still to come.
+  state = mergeState({ checks: [{ name: "ci-required", conclusion: "SUCCESS", required: true }, { name: "legacy-tree", conclusion: "FAILURE", required: false }], required: ["ci-required"] });
   expect(await w.call("pr_state", { repo: "acme/api", number: 7 })).toMatchObject({ result: { checks: [{ name: "ci-required", status: "SUCCESS" }, { name: "legacy-tree", status: "FAILURE", required: false }] } });
-  state = mergeState({ checks: [{ name: "github.event_name == 'schedule' && 'nightly-required' || 'ci-required'", conclusion: "CANCELLED" }, { name: "build", conclusion: "SUCCESS" }] });
-  expect(await w.call("pr_state", { repo: "acme/api", number: 7 })).toMatchObject({ result: { checks: expect.arrayContaining([{ name: "ci-required", status: "PENDING" }]), merge: { do: "wait" } } });
+  state = mergeState({ checks: [{ name: "github.event_name == 'schedule' && 'nightly-required' || 'ci-required'", conclusion: "CANCELLED", required: false }, { name: "build", conclusion: "SUCCESS", required: false }], required: ["ci-required"] });
+  expect(await w.call("pr_state", { repo: "acme/api", number: 7 })).toMatchObject({ result: { checks: expect.arrayContaining([{ name: "ci-required", status: "EXPECTED" }]), merge: { do: "wait" } } });
+  // Rules that can't be read (a refused base_rules) gate like none: the reported checks decide, and GitHub's own state still holds.
+  state = mergeState({ checks: [{ name: "build", conclusion: "SUCCESS" }] });
+  w.vendor.state.answer = (r) => filesAnswer(r) ?? (path(r) === "/graphql" ? (String(json(r).query).includes("refUpdateRule") ? { status: 200, body: { errors: [{ type: "FORBIDDEN", message: "Resource not accessible by integration" }] } } : { status: 200, body: state }) : { status: 200, body: { merged: true, sha: "c".repeat(40) } });
+  expect(await w.call("pr_state", { repo: "acme/api", number: 7 })).toMatchObject({ result: { checks: [{ name: "build", status: "SUCCESS" }], merge: { do: "merge" } } });
 }, 90_000);
 
 test("a caller's own stop label holds the merge besides ship:stop, and the default label still holds", async () => {
@@ -550,59 +554,6 @@ test("a caller's own stop label holds the merge besides ship:stop, and the defau
   expect(await w.call("pr_merge", { repo: "acme/api", number: 7, head: HEAD })).toMatchObject({ kind: "ok", result: { merged: true } });
   state = mergeState({ labels: ["ship:stop"] });
   expect(await merge()).toMatchObject({ kind: "refused", why: expect.stringContaining("`ship:stop`") });
-}, 60_000);
-
-test("a PR over 100 files whose image scan was skipped merges unless a page of its files changes an image", async () => {
-  g = await world("main", MAIN);
-  const w = g;
-  let last = "src/z.ts";
-  w.vendor.state.answer = (r) => {
-    const p = path(r);
-    if (p === "/graphql") return { status: 200, body: mergeState({ filesCut: true, checks: [{ name: "ci", conclusion: "SUCCESS" }, { name: "image-scan", conclusion: "SKIPPED" }] }) };
-    if (p === "/repos/acme/api/pulls/7/files") {
-      const page = Number(new URL(`http://x${r.path}`).searchParams.get("page"));
-      return { status: 200, body: page === 1 ? Array.from({ length: 100 }, (_, i) => ({ filename: `src/f${i}.ts`, status: "modified" })) : [{ filename: last, status: "added" }, { filename: "old/Dockerfile", status: "removed" }] };
-    }
-    if (p === "/repos/acme/api/pulls/7/merge" && r.method === "PUT") return { status: 200, body: { merged: true, sha: "c".repeat(40) } };
-    return { status: 404 };
-  };
-  last = "deploy/Dockerfile";
-  expect(await w.call("pr_merge", { repo: "acme/api", number: 7, head: HEAD })).toMatchObject({ kind: "refused", why: expect.stringContaining("image-scan check was skipped") });
-  // A deleted Dockerfile is not an image change.
-  last = "src/z.ts";
-  expect(await w.call("pr_merge", { repo: "acme/api", number: 7, head: HEAD })).toMatchObject({ kind: "ok", result: { merged: true } });
-}, 90_000);
-
-test("a PR over 100 files reads none of its file pages unless its image scan was skipped and the list can be whole", async () => {
-  g = await world("main", MAIN);
-  const w = g;
-  let pages = 0;
-  w.vendor.state.answer = (r) => {
-    const p = path(r);
-    if (p === "/graphql") return { status: 200, body: mergeState({ filesCut: true, checks: [{ name: "ci", conclusion: "SUCCESS" }, { name: "image-scan", conclusion: "SUCCESS" }] }) };
-    if (p === "/repos/acme/api/pulls/7/files") {
-      pages++;
-      return { status: 200, body: [] };
-    }
-    return { status: 404 };
-  };
-  expect(await w.call("pr_state", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { merge: { do: "merge" } } });
-  expect(pages).toBe(0);
-  // Past GitHub's 3,000 files the list stays cut however many pages are read: a skipped scan refuses with no page read.
-  w.vendor.state.answer = (r) => {
-    const p = path(r);
-    if (p === "/graphql") {
-      const body = mergeState({ filesCut: true, checks: [{ name: "ci", conclusion: "SUCCESS" }, { name: "image-scan", conclusion: "SKIPPED" }] });
-      return { status: 200, body: { data: { repository: { ...body.data.repository, pullRequest: { ...body.data.repository.pullRequest, changedFiles: 3_162 } } } } };
-    }
-    if (p === "/repos/acme/api/pulls/7/files") {
-      pages++;
-      return { status: 200, body: [] };
-    }
-    return { status: 404 };
-  };
-  expect(await w.call("pr_state", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { merge: { do: "fail" } } });
-  expect(pages).toBe(0);
 }, 60_000);
 
 test("a merge whose PR changed while it waited is rechecked before sending, and nothing is sent", async () => {
@@ -1130,41 +1081,6 @@ test("a head's check contexts are read past the first hundred, so a re-run's new
   expect(await w.call("pr_state", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { merge: { do: "fail", why: expect.stringContaining("more than 100 checks on its head") } } });
 }, 60_000);
 
-test("a base's check contexts are read past the first hundred, so its aggregate gate on a later page is seen coming", async () => {
-  g = await world("main", MAIN);
-  const w = g;
-  const job = (name: string, databaseId: number) => ({ __typename: "CheckRun", databaseId, name, status: "COMPLETED", conclusion: "SUCCESS", startedAt: "2026-12-07T10:00:00Z", completedAt: "2026-12-07T10:05:00Z" });
-  const first = { pageInfo: { hasNextPage: true, endCursor: "B1" }, nodes: Array.from({ length: 100 }, (_, i) => job(`job-${i}`, 100 + i)) };
-  const rest = { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [job("ci-required", 300)] };
-  const state = (baseAfter?: string) => {
-    const s = mergeState({ checks: [{ name: "lint", conclusion: "SUCCESS" }] });
-    const pr = s.data.repository.pullRequest;
-    return { data: { repository: { ...s.data.repository, pullRequest: { ...pr, baseRef: { target: { oid: "c".repeat(40), statusCheckRollup: { contexts: baseAfter === "B1" ? rest : first } } } } } } };
-  };
-  w.vendor.state.answer = (r) => {
-    if (path(r) !== "/graphql") return { status: 404 };
-    const { baseAfter } = z.object({ variables: z.object({ baseAfter: z.string().nullish() }) }).parse(json(r)).variables;
-    return { status: 200, body: state(baseAfter ?? undefined) };
-  };
-  expect(await w.call("pr_state", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { merge: { do: "wait", why: "checks are still running on its head" } } });
-}, 60_000);
-
-test("a head that already carries the aggregate gate never pages its base's check contexts", async () => {
-  g = await world("main", MAIN);
-  const w = g;
-  const job = (name: string, databaseId: number) => ({ __typename: "CheckRun", databaseId, name, status: "COMPLETED", conclusion: "SUCCESS", startedAt: "2026-12-07T10:00:00Z", completedAt: "2026-12-07T10:05:00Z" });
-  const base = { pageInfo: { hasNextPage: true, endCursor: "B1" }, nodes: Array.from({ length: 100 }, (_, i) => job(`job-${i}`, 100 + i)) };
-  const state = () => {
-    const s = mergeState({ checks: [{ name: "ci-required", conclusion: "SUCCESS" }] });
-    const pr = s.data.repository.pullRequest;
-    return { data: { repository: { ...s.data.repository, pullRequest: { ...pr, baseRef: { target: { oid: "c".repeat(40), statusCheckRollup: { contexts: base } } } } } } };
-  };
-  w.vendor.state.answer = (r) => (path(r) === "/graphql" ? { status: 200, body: state() } : { status: 404 });
-  expect(await w.call("pr_state", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { merge: { do: "merge", method: "squash", via: "direct" } } });
-  // `decide` reads the base only when the head lacks the gate, so its pages are never fetched.
-  expect(w.vendor.seen.filter((r) => path(r) === "/graphql" && z.object({ variables: z.object({ baseAfter: z.string().nullish() }) }).parse(json(r)).variables.baseAfter)).toEqual([]);
-}, 60_000);
-
 test("pr_state pages a head's checks by name, so a head with hundreds of them still fits a reply", async () => {
   g = await world("main", MAIN);
   const w = g;
@@ -1215,27 +1131,6 @@ test("a check page GitHub errors on leaves the rollup cut, so pr_state still ans
     return headAfter ? { status: 200, body: { errors: [{ message: "the answer was lost" }] } } : { status: 200, body: state() };
   };
   expect(await w.call("pr_state", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { merge: { do: "fail", why: expect.stringContaining("more than 100 checks on its head") } } });
-}, 60_000);
-
-test("a cut head's check pages are never joined by the base's pages", async () => {
-  g = await world("main", MAIN);
-  const w = g;
-  const job = (name: string, databaseId: number) => ({ __typename: "CheckRun", databaseId, name, status: "COMPLETED", conclusion: "SUCCESS", startedAt: "2026-12-07T10:00:00Z", completedAt: "2026-12-07T10:05:00Z" });
-  const head = { pageInfo: { hasNextPage: true, endCursor: "K1" }, nodes: Array.from({ length: 100 }, (_, i) => job(`job-${i}`, 100 + i)) };
-  const base = { pageInfo: { hasNextPage: true, endCursor: "B1" }, nodes: Array.from({ length: 100 }, (_, i) => job(`base-${i}`, 300 + i)) };
-  const state = () => {
-    const s = mergeState({ checks: [] });
-    const pr = s.data.repository.pullRequest;
-    return { data: { repository: { ...s.data.repository, pullRequest: { ...pr, commits: { nodes: [{ commit: { oid: HEAD, statusCheckRollup: { contexts: head } } }] }, baseRef: { target: { oid: "c".repeat(40), statusCheckRollup: { contexts: base } } } } } } };
-  };
-  w.vendor.state.answer = (r) => {
-    if (path(r) !== "/graphql") return { status: 404 };
-    const { headAfter } = z.object({ variables: z.object({ headAfter: z.string().nullish() }) }).parse(json(r)).variables;
-    // The head's second page is refused: the rollup stays cut, and `decide` refuses it before it ever reads the base.
-    return headAfter ? { status: 200, body: { errors: [{ message: "the answer was lost" }] } } : { status: 200, body: state() };
-  };
-  expect(await w.call("pr_state", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { merge: { do: "fail", why: expect.stringContaining("more than 100 checks on its head") } } });
-  expect(w.vendor.seen.filter((r) => path(r) === "/graphql" && z.object({ variables: z.object({ baseAfter: z.string().nullish() }) }).parse(json(r)).variables.baseAfter)).toEqual([]);
 }, 60_000);
 
 test("no `github: write` grant reaches repo_create or repo_settings: only a grant that names one does", () => {

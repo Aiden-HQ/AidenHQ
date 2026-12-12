@@ -23,38 +23,43 @@ const ROWS: Row[] = [
   { name: "a check still running waits", state: asked({ checks: ci(null) }), is: { do: "wait" }, why: "checks are still running" },
   { name: "a failed check fails", state: asked({ checks: ci("FAILURE") }), is: { do: "fail" }, why: "1 check(s) failed" },
   { name: "a head that moved fails", state: asked({ head: "b".repeat(40) }), is: { do: "fail" }, why: "its head moved" },
-  { name: "no checks yet waits", state: asked({ checks: [] }), is: { do: "wait" }, why: "no checks on its head yet" },
   { name: "code review's open findings wait", state: asked({}), review: { verdict: "wait", reasons: ["2 open findings"] }, is: { do: "wait" }, why: "code review: 2 open findings" },
   { name: "no code review asked: a green head waits on its verdict, never on a check", state: asked({}), review: "unchecked", is: { do: "wait" }, why: "code review's verdict was not asked" },
   { name: "a stop label the caller names holds", state: asked({ labels: ["halt"] }), stop: "halt", is: { do: "wait" }, why: "it carries the `halt` label" },
   { name: "without the argument that label is just a label", state: asked({ labels: ["halt"] }), is: { do: "merge" } },
   { name: "the default hold label holds besides the caller's", state: asked({ labels: ["ship:stop"] }), stop: "halt", is: { do: "wait" }, why: "`ship:stop`" },
-  // A cancelled check of a superseded run is no verdict; a name whose only run was cancelled is red.
+  // A cancellation is no verdict once a later run judged the name; a name whose only run was cancelled is red. GitHub counts a skip as a pass.
+  { name: "a cancelled run under a later green one of its name doesn't hold the head", state: asked({ checks: [{ name: "build", conclusion: "CANCELLED" }, { name: "build", conclusion: "SUCCESS" }] }), is: { do: "merge" } },
+  { name: "a skip over an older cancellation stands, and a skip passes", state: asked({ checks: [{ name: "lint", conclusion: "CANCELLED" }, { name: "lint", conclusion: "SKIPPED" }, ...ci("SUCCESS")] }), is: { do: "merge" } },
+  { name: "a skip never replaces a real red result of its name", state: asked({ checks: [{ name: "lint", conclusion: "FAILURE" }, { name: "lint", conclusion: "SKIPPED" }] }), is: { do: "fail" }, why: "1 check(s) failed" },
+  { name: "a name whose only run was cancelled is red, not a wait", state: asked({ checks: [{ name: "build", conclusion: "CANCELLED" }, ...ci("SUCCESS")] }), is: { do: "fail" }, why: "1 check(s) failed" },
+  { name: "a conclusion the rule doesn't know is red, never a pass", state: asked({ checks: [{ name: "build", conclusion: "STALE" }] }), is: { do: "fail" } },
+  // Only the checks the base branch requires gate; a branch that requires none, or whose rules can't be read, gates on every one that reported.
+  { name: "a red non-required check is informational", state: asked({ checks: [{ name: "ci-required", conclusion: "SUCCESS", required: true }, { name: "legacy-tree", conclusion: "FAILURE", required: false }] }), path: { queue: false, required: ["ci-required"] }, is: { do: "merge" } },
+  { name: "a required check red holds", state: asked({ checks: [{ name: "ci-required", conclusion: "FAILURE", required: true }, { name: "legacy-tree", conclusion: "SUCCESS", required: false }] }), path: { queue: false, required: ["ci-required"] }, is: { do: "fail" } },
+  { name: "a non-required check still running holds nothing", state: asked({ checks: [{ name: "ci-required", conclusion: "SUCCESS", required: true }, { name: "docs", conclusion: null, required: false }] }), path: { queue: false, required: ["ci-required"] }, is: { do: "merge" } },
+  { name: "a required check still running waits", state: asked({ checks: [{ name: "ci-required", conclusion: null, required: true }] }), path: { queue: false, required: ["ci-required"] }, is: { do: "wait" }, why: "still running" },
+  { name: "a required check that never reported is still to come: a wait, never a pass", state: asked({ checks: [{ name: "build", conclusion: "SUCCESS", required: false }] }), path: { queue: false, required: ["ci-required"] }, is: { do: "wait" }, why: "1 required check(s) have not reported" },
+  { name: "a required check with no check on the head at all waits", state: asked({ checks: [] }), path: { queue: false, required: ["ci-required"] }, is: { do: "wait" }, why: "have not reported" },
   {
-    name: "a superseded run's cancelled aggregate and a skip over an older cancel don't hold a green head",
-    state: asked({
-      checks: [
-        { name: "github.event_name == 'schedule' && 'nightly-required' || 'ci-required'", conclusion: "CANCELLED" },
-        { name: "nightly-alert", conclusion: "CANCELLED" },
-        { name: "nightly-alert", conclusion: "SKIPPED" },
-        { name: "ci-required", conclusion: "SUCCESS" },
-      ],
-    }),
-    is: { do: "merge" },
-  },
-  { name: "a required name whose only run was cancelled is red, not a wait", state: asked({ checks: [{ name: "build", conclusion: "CANCELLED" }, { name: "ci-required", conclusion: "SUCCESS" }] }), is: { do: "fail" }, why: "1 check(s) failed" },
-  {
-    name: "an aggregate whose only run was cancelled is unsettled: a wait",
-    state: asked({ checks: [{ name: "github.event_name == 'schedule' && 'nightly-required' || 'ci-required'", conclusion: "CANCELLED" }, { name: "build", conclusion: "SUCCESS" }] }),
+    name: "the raw name a cancelled run leaves is not the required check: it stays to come",
+    state: asked({ checks: [{ name: "github.event_name == 'schedule' && 'nightly-required' || 'ci-required'", conclusion: "CANCELLED", required: false }, { name: "build", conclusion: "SUCCESS", required: false }] }),
+    path: { queue: false, required: ["ci-required"] },
     is: { do: "wait" },
-    why: "superseded",
+    why: "have not reported",
   },
-  // Only the checks the base branch requires gate; a branch that requires none gates on all.
-  { name: "a red non-required check is informational", state: asked({ checks: [{ name: "ci-required", conclusion: "SUCCESS", required: true }, { name: "legacy-tree", conclusion: "FAILURE", required: false }] }), is: { do: "merge" } },
-  { name: "a required check red holds", state: asked({ checks: [{ name: "ci-required", conclusion: "FAILURE", required: true }, { name: "legacy-tree", conclusion: "SUCCESS", required: false }] }), is: { do: "fail" } },
-  { name: "a non-required check still running holds nothing", state: asked({ checks: [{ name: "ci-required", conclusion: "SUCCESS", required: true }, { name: "docs", conclusion: null, required: false }] }), is: { do: "merge" } },
-  { name: "a required check still running waits", state: asked({ checks: [{ name: "ci-required", conclusion: null, required: true }] }), is: { do: "wait" }, why: "still running" },
-  { name: "with no check required every one gates", state: asked({ checks: [{ name: "ci", conclusion: "SUCCESS", required: false }, { name: "lint", conclusion: "FAILURE", required: false }] }), is: { do: "fail" } },
+  { name: "a run of a required name GitHub says is not the required one (another App's) reports nothing", state: asked({ checks: [{ name: "ci-required", conclusion: "SUCCESS", required: false }] }), path: { queue: false, required: ["ci-required"] }, is: { do: "wait" }, why: "have not reported" },
+  { name: "a required code review mirror that reported is not missing: the kernel's verdict decides", state: asked({ checks: [{ name: "ci-required", conclusion: "SUCCESS", required: true }], statuses: [{ context: "aidenhq/review", state: "SUCCESS", required: true }] }), path: { queue: false, required: ["ci-required", "aidenhq/review"] }, is: { do: "merge" } },
+  { name: "a required check that was skipped passes, as GitHub counts it", state: asked({ checks: [{ name: "ci-required", conclusion: "SKIPPED", required: true }] }), path: { queue: false, required: ["ci-required"] }, is: { do: "merge" } },
+  { name: "a required check whose only run was cancelled is red", state: asked({ checks: [{ name: "ci-required", conclusion: "CANCELLED", required: true }] }), path: { queue: false, required: ["ci-required"] }, is: { do: "fail" } },
+  { name: "with no check required every one gates", state: asked({ checks: [{ name: "ci", conclusion: "SUCCESS", required: false }, { name: "lint", conclusion: "FAILURE", required: false }] }), path: { queue: false, required: [] }, is: { do: "fail" } },
+  { name: "no required checks: one green and one still running waits", state: asked({ checks: [...ci("SUCCESS"), { name: "lint", conclusion: null }] }), path: { queue: false, required: [] }, is: { do: "wait" }, why: "still running" },
+  { name: "no required checks: every reported check green and code review passing merges", state: asked({ checks: [...ci("SUCCESS"), { name: "lint", conclusion: "SUCCESS" }] }), path: { queue: false, required: [] }, is: { do: "merge" } },
+  { name: "no required checks: every reported check green waits on code review's verdict, never merges unchecked", state: asked({}), path: { queue: false, required: [] }, review: "unchecked", is: { do: "wait" }, why: "code review's verdict was not asked" },
+  { name: "no required checks and none reported (a repo with no CI): code review's verdict alone gates", state: asked({ checks: [] }), path: { queue: false, required: [] }, is: { do: "merge" } },
+  { name: "no required checks and none reported: without code review's verdict it waits", state: asked({ checks: [] }), path: { queue: false, required: [] }, review: { verdict: "wait", reasons: [] }, is: { do: "wait" }, why: "code review" },
+  { name: "rules that could not be read gate like none: a red reported check fails", state: asked({ checks: [...ci("SUCCESS"), { name: "lint", conclusion: "FAILURE" }] }), is: { do: "fail" } },
+  { name: "rules that could not be read gate like none: GitHub's own BLOCKED still never merges", state: asked({ merge: "BLOCKED" }), is: { do: "wait", settling: true } },
   // The approval check approval-carry posts: failed it is red; still judged, or its observe twin, it holds nothing.
   { name: "a failed approval check holds like any red check", state: asked({ checks: [...ci("SUCCESS"), { name: "aidenhq/approval-holds", conclusion: "FAILURE" }] }), is: { do: "fail" } },
   { name: "an approval check still being judged holds nothing", state: asked({ checks: [...ci("SUCCESS"), { name: "aidenhq/approval-holds", conclusion: null }] }), is: { do: "merge" } },
@@ -68,6 +73,8 @@ const ROWS: Row[] = [
   { name: "a code-owner request with no review count says it needs an approval, never that GitHub is settling", state: asked({ merge: "BLOCKED" }, codeOwner), is: { do: "wait", approval: true }, why: "code owner's approving review", not: ["settling"] },
   { name: "a code-owner request on a state GitHub has not worked out waits for a person and never authorizes the App's approval", state: asked({ merge: "UNKNOWN" }, codeOwner), is: { do: "wait", approval: true, appApprove: false }, why: "code owner's approving review", not: ["settling"] },
   { name: "a merge-queue branch with a code-owner request still enters the queue, since its BLOCKED is the queue's", state: asked({ merge: "BLOCKED", queue: true }, codeOwner), path: { queue: true }, is: { do: "merge", via: "queue" } },
+  { name: "BLOCKED with every required check green and a review missing is a review hold, not a missing check", state: asked({ merge: "BLOCKED", checks: [{ name: "ci-required", conclusion: "SUCCESS", required: true }] }, { reviewDecision: "REVIEW_REQUIRED" }), path: { queue: false, required: ["ci-required"] }, is: { do: "wait", approval: true }, why: "approving review", not: ["settling"] },
+  { name: "BLOCKED on a merge-queue branch with every required check green is the queue's hold: it enters the queue", state: asked({ merge: "BLOCKED", queue: true, checks: [{ name: "ci-required", conclusion: "SUCCESS", required: true }] }), path: { queue: true, required: ["ci-required"] }, is: { do: "merge", via: "queue" } },
 ];
 
 test.each(ROWS)("the merge rule: $name", ({ state, review, path, stop, is, why, not }) => {
@@ -77,10 +84,10 @@ test.each(ROWS)("the merge rule: $name", ({ state, review, path, stop, is, why, 
   for (const k of not ?? []) expect(d).not.toHaveProperty(k);
 });
 
-test("the checks a PR shows are each name's judged run; an informational one is marked, an unsettled aggregate is pending", () => {
-  const shown = (o: Opts) => checksOf(MergeState.parse(mergeState(o).data).repository?.pullRequest as never).map(({ name, status, required }) => ({ name, status, ...(required === false ? { required } : {}) }));
-  expect(shown({ checks: [{ name: "ci-required", conclusion: "SUCCESS", required: true }, { name: "legacy-tree", conclusion: "FAILURE", required: false }] })).toEqual([{ name: "ci-required", status: "SUCCESS" }, { name: "legacy-tree", status: "FAILURE", required: false }]);
-  const cancelled = shown({ checks: [{ name: "github.event_name == 'schedule' && 'nightly-required' || 'ci-required'", conclusion: "CANCELLED" }, { name: "build", conclusion: "SUCCESS" }] });
-  expect(cancelled).toContainEqual({ name: "ci-required", status: "PENDING" });
-  expect(cancelled.some((c) => c.name === "ci-required" && c.status === "CANCELLED")).toBe(false);
+test("the checks a PR shows are each name's judged run; an informational one is marked, a required one not yet reported is expected", () => {
+  const shown = (o: Opts, required?: string[]) => checksOf(MergeState.parse(mergeState(o).data).repository?.pullRequest as never, required).map(({ name, status, required }) => ({ name, status, ...(required === false ? { required } : {}) }));
+  expect(shown({ checks: [{ name: "ci-required", conclusion: "SUCCESS", required: true }, { name: "legacy-tree", conclusion: "FAILURE", required: false }] }, ["ci-required"])).toEqual([{ name: "ci-required", status: "SUCCESS" }, { name: "legacy-tree", status: "FAILURE", required: false }]);
+  const cancelled = shown({ checks: [{ name: "github.event_name == 'schedule' && 'nightly-required' || 'ci-required'", conclusion: "CANCELLED", required: false }, { name: "build", conclusion: "SUCCESS", required: false }] }, ["ci-required"]);
+  expect(cancelled).toContainEqual({ name: "ci-required", status: "EXPECTED" });
+  expect(shown({ checks: [] })).toEqual([]);
 });
