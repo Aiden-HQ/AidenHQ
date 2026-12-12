@@ -10,6 +10,9 @@ them), `conventions-safety-delivery.md` follows.
   - Variation lives in a module behind one interface, never in a branch in core.
   - Before adding a path, grep the concern and extend the existing one. If there are two, collapse them first.
   - The one exception is the public module API: [R:design.module-api].
+  - Example, a module's subscriber: the kernel keys every effect it returns `sub:<id>:<position>:<n>`, so a handler whose effects
+    are a pure function of the event keeps no record table. A handler that also changes its own rows uses the SDK's `deliverOnce`,
+    `deliverEach` or `deliverBatch`, never a hand-rolled read, replay and insert.
 - **[R:design.module-api]** The public module API (the manifest schema, the SDK's `HostApi` and helpers, and the zod
   major the SDK re-exports) is SemVer, `MODULE_API` in `core/sdk/src/manifest.ts` and `core/sdk/package.json`.
   - Within a major, changes are additive: a new optional key, export or host function. A minor or patch bump never
