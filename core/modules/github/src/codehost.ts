@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { AUTHORITIES, closedIssues, DECISION_LABEL, RepoInput, z, type HostApi, REPO_NAME } from "@aidenhq/core-sdk";
 import { branchArg, errorDetail, HttpError, Refused, request, SHA, splitRepo, UNTRUSTED, writtenBy, type GitHub } from "./client.ts";
 import { parse } from "./json.ts";
-import { checksOf, decide, hasPrGate, HOLD_LABEL, isHold, MergeState, readsFiles, UNCHECKED, type Path, type Review, type Rollup } from "./merge-rule.ts";
+import { checksOf, decide, HOLD_LABEL, isHold, MergeState, UNCHECKED, type Path, type Review, type Rollup } from "./merge-rule.ts";
 import { openMemberComments } from "./member-comments.ts";
 import { reviewCommentId, threads } from "./reads.ts";
 import { MUTATIONS } from "./writes.ts";
@@ -97,37 +97,35 @@ function openMark(task: string, repo: string, a: { head: string; base: string; t
 const OPEN_MARK = /<!-- (AidenHQ-Open: [0-9a-f]{32}) -->/g;
 
 const PrFile = z.array(z.looseObject({ filename: z.string(), status: z.string(), previous_filename: z.string().optional() }));
-// GitHub lists at most 3,000 of a PR's files over REST; a longer list stays cut, which the merge rule reads as unscanned.
+// GitHub lists at most 3,000 of a PR's files over REST; a longer list stays cut.
 const FILE_PAGES = 30;
 const REVIEW_PAGES = 50;
 const CHECK_PAGES = 20;
 
-/** A rollup's check contexts read to their end (or `CHECK_PAGES` more pages): a re-run adds a context per attempt, so the
- *  newest run of a name may sit past the first hundred. A rollup left with `hasNextPage` is what the merge rule refuses on,
- *  so a later page GitHub will not answer leaves the rollup cut instead of failing the whole read. */
-async function allContexts(gh: GitHub, at: { owner: string; name: string; number: number; oid?: string | null | undefined }, rollup: NonNullable<Rollup>, cursor: "headAfter" | "baseAfter"): Promise<NonNullable<Rollup>> {
+/** A head's check contexts read to their end (or `CHECK_PAGES` more pages): a re-run adds a context per attempt, so the newest
+ *  run of a name may sit past the first hundred. A rollup left with `hasNextPage` is what the merge rule refuses on, so a later
+ *  page GitHub will not answer leaves the rollup cut instead of failing the whole read. */
+async function allContexts(gh: GitHub, at: { owner: string; name: string; number: number; oid?: string | null | undefined }, rollup: NonNullable<Rollup>): Promise<NonNullable<Rollup>> {
   let contexts = rollup.contexts;
-  const document = cursor === "headAfter" ? "head_checks" : "base_checks";
   for (let page = 0; page < CHECK_PAGES && contexts.pageInfo?.hasNextPage; page++) {
     const after = contexts.pageInfo?.endCursor;
     if (!after) break;
     let commit: { oid?: string | null | undefined; statusCheckRollup?: Rollup } | null | undefined;
     try {
-      const pr = MergeState.parse(await gh.graphql(document, { owner: at.owner, name: at.name, number: at.number, [cursor]: after })).repository?.pullRequest;
-      commit = cursor === "headAfter" ? pr?.commits?.nodes[0]?.commit : pr?.baseRef?.target;
+      commit = MergeState.parse(await gh.graphql("head_checks", { owner: at.owner, name: at.name, number: at.number, headAfter: after })).repository?.pullRequest?.commits?.nodes[0]?.commit;
     } catch {
       // A page refused, rate-limited or malformed: the rollup stays cut and `decide` refuses it, rather than the read failing.
       break;
     }
-    // The branch moved between pages: mixing its checks in would judge one commit by another's. A cut rollup makes the rule refuse.
+    // The head moved between pages: mixing its checks in would judge one commit by another's. A cut rollup makes the rule refuse.
     if (!commit?.statusCheckRollup || (at.oid && commit.oid !== at.oid)) break;
     contexts = { pageInfo: commit.statusCheckRollup.contexts.pageInfo ?? { hasNextPage: false }, nodes: [...contexts.nodes, ...commit.statusCheckRollup.contexts.nodes] };
   }
   return { ...rollup, contexts };
 }
 
-/** The merge state, its file list paged in full when GraphQL's first 100 were cut and the rule reads it (a skipped image scan).
- *  `contexts: false` skips paging the check rollups for a reader that judges none of them (a hold reads state alone). */
+/** The merge state, a writer's opinions and the head's checks paged in full. `contexts: false` skips paging the check rollup for
+ *  a reader that judges none of it (a hold reads state alone). */
 async function mergeStateOf(gh: GitHub, at: { owner: string; name: string; number: number; contexts?: boolean }): Promise<MergeState> {
   const { owner, name, number, contexts = true } = at;
   const state = MergeState.parse(await gh.graphql("merge_state", { owner, name, number }));
@@ -138,28 +136,34 @@ async function mergeStateOf(gh: GitHub, at: { owner: string; name: string; numbe
     if (!more) break;
     pr.latestOpinionatedReviews = { pageInfo: more.pageInfo ?? { hasNextPage: false }, nodes: [...pr.latestOpinionatedReviews.nodes, ...more.nodes] };
   }
-  if (contexts) {
-    const head = pr?.commits?.nodes[0]?.commit;
-    if (head?.statusCheckRollup) head.statusCheckRollup = await allContexts(gh, { owner, name, number, oid: head.oid }, head.statusCheckRollup, "headAfter");
-    const base = pr?.baseRef?.target;
-    // The base rollup only tells whether an aggregate gate is still to come on a head that lacks it, so a head that has one
-    // needs none of the base's pages: spending the GraphQL budget on them can turn an already-decided verdict into a failure.
-    // A head whose own rollup stayed cut is refused before the base is read, so its pages are never fetched either.
-    const headCut = head?.statusCheckRollup?.contexts.pageInfo?.hasNextPage === true;
-    if (base?.statusCheckRollup && !headCut && !hasPrGate(head?.statusCheckRollup)) base.statusCheckRollup = await allContexts(gh, { owner, name, number, oid: base.oid }, base.statusCheckRollup, "baseAfter");
-  }
-  // A huge PR's files are 30 serial reads, enough to run a caller's call out: only the rule's one reader of them pays for them,
-  // and never for a PR past GitHub's 3,000, whose list stays cut however many pages are read.
-  if (!pr?.files?.pageInfo.hasNextPage || !readsFiles(pr) || (pr.changedFiles ?? 0) > FILE_PAGES * 100) return state;
-  const nodes: { path: string; changeType: string }[] = [];
-  let page = 1;
-  for (; page <= FILE_PAGES; page++) {
-    const got = PrFile.parse(await gh.get(`/repos/${owner}/${name}/pulls/${number}/files`, { per_page: 100, page }));
-    nodes.push(...got.map((f) => ({ path: f.filename, changeType: f.status === "removed" ? "DELETED" : f.status.toUpperCase() })));
-    if (got.length < 100) break;
-  }
-  pr.files = { pageInfo: { hasNextPage: page > FILE_PAGES }, nodes };
+  const head = pr?.commits?.nodes[0]?.commit;
+  if (contexts && head?.statusCheckRollup) head.statusCheckRollup = await allContexts(gh, { owner, name, number, oid: head.oid }, head.statusCheckRollup);
   return state;
+}
+
+const BaseRules = z.looseObject({
+  repository: z.looseObject({
+    ref: z
+      .looseObject({
+        refUpdateRule: z.looseObject({ requiredStatusCheckContexts: z.array(z.string().nullable()).nullish() }).nullish(),
+        rules: z.looseObject({ pageInfo: z.looseObject({ hasNextPage: z.boolean() }), nodes: z.array(z.looseObject({ type: z.string(), parameters: z.looseObject({ requiredStatusChecks: z.array(z.looseObject({ context: z.string() })).optional() }).nullish() })) }).nullish(),
+      })
+      .nullish(),
+  }).nullish(),
+});
+/** The check names a branch's rules require: its branch protection (as readers see it) and every active repository and
+ *  organization ruleset. Undefined when they can't all be read (an error, or more rules than a page), which gates like none. */
+async function requiredChecks(gh: GitHub, owner: string, name: string, branch: string): Promise<string[] | undefined> {
+  let ref: NonNullable<NonNullable<z.infer<typeof BaseRules>["repository"]>["ref"]>;
+  try {
+    const got = BaseRules.parse(await gh.graphql("base_rules", { owner, name, ref: `refs/heads/${branch}` })).repository?.ref;
+    if (!got || got.rules?.pageInfo.hasNextPage) return undefined;
+    ref = got;
+  } catch {
+    return undefined;
+  }
+  const fromRules = (ref.rules?.nodes ?? []).flatMap((r) => (r.type === "REQUIRED_STATUS_CHECKS" ? (r.parameters?.requiredStatusChecks ?? []).map((c) => c.context) : []));
+  return [...new Set([...(ref.refUpdateRule?.requiredStatusCheckContexts ?? []).filter((c): c is string => !!c), ...fromRules])];
 }
 
 // The push path's rule (core/src/sandbox/push.ts): a path under .github/workflows/ may need `workflows`.
@@ -250,7 +254,7 @@ async function pathOf(gh: GitHub, owner: string, name: string, s: MergeState): P
     const merged = here.find((p) => p.state === "MERGED" && p.baseRefName === def && p.headRefOid === r?.ref?.target.oid);
     return { queue: false, parent: open ? { kind: "open", number: open.number } : merged ? { kind: "merged", number: merged.number } : { kind: "none" } };
   }
-  return { queue: !!s.repository?.mergeQueue };
+  return { queue: !!s.repository?.mergeQueue, ...(await requiredChecks(gh, owner, name, pr.baseRefName).then((required) => (required ? { required } : {}))) };
 }
 
 /** Whether an open PR uses `branch` as its base in this repo: deleting it would close the PRs stacked on it. (One from it,
@@ -621,7 +625,7 @@ export const codehostReads: Record<string, Read> = {
       // Checks page by name (the merge rule's own list order): one per name, so a head with hundreds of them still fits a reply.
       // The cursor is the last name read, never an index: when a check earlier in the list drops out between calls a positional
       // cursor would skip the name that moved into its place, while a name cursor carries on after the one it names.
-      const named = checksOf(pr);
+      const named = checksOf(pr, path.required);
       // The cursor key (kind and name) stays out of the reply: it is there to resume after the one entry it names, not to be read.
       const shown = named.map(({ name, status, required }) => ({ name, status, ...(required === false ? { required: false as const } : {}) }));
       const found = a.checks_from === undefined ? -1 : named.findIndex((c) => c.key === a.checks_from);
