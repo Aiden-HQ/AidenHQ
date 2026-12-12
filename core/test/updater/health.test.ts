@@ -3,7 +3,7 @@ import { every } from "../../src/kinds/index.ts";
 import { composeServices, createHealth, diskUsage, fileStore, publicPing, type HealthDeps } from "../../src/updater/index.ts";
 import { memFs } from "./world.ts";
 
-function setup(o: { freeNow?: () => number; total?: number; usage?: () => Promise<string>; free?: number[]; live?: () => boolean; ready?: boolean; deadman?: string | null; services?: () => { name: string; running: boolean; core: boolean }[]; tight?: () => Promise<void> } = {}) {
+function setup(o: { freeNow?: () => number; total?: number; usage?: () => Promise<string>; free?: readonly number[]; live?: () => boolean; ready?: boolean; deadman?: string | null; services?: () => { name: string; running: boolean; core: boolean }[]; tight?: () => Promise<void> } = {}) {
   const log: string[] = [];
   const store = fileStore("/var/lib/aidenhq/updater", memFs(log));
   const clock = { t: 1_000_000 };
