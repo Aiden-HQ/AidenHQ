@@ -21,7 +21,8 @@ import { fileVault } from "./file-vault.ts";
 // Module bundles are keyed by content, so every world of this test process shares one private cache: a module is bundled once
 // per file, not once per world. Under `bun test` it lives in the run's temporary folder (test/preload.ts), removed with it: the
 // test runner fires no `exit`. The exit hook is for other callers (`bun run dev:board`).
-const BUNDLES = mkdtempSync(join(tmpdir(), "ahq-bundles-"));
+// A short name: boardHost's worker sockets sit below it, within macOS's 103-byte socket path.
+const BUNDLES = mkdtempSync(join(tmpdir(), "b-"));
 process.on("exit", () => rmSync(BUNDLES, { recursive: true, force: true }));
 
 // An event as a module subscriber receives it.
