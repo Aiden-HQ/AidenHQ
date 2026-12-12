@@ -14,16 +14,6 @@
     "tailscale": "1.106.4"
   },
   "releases": {
-    "jammy": {
-      "distro": "ubuntu",
-      "apt": {
-        "docker-ce": "5:29.10.2-1~ubuntu.22.04~jammy",
-        "docker-ce-cli": "5:29.10.2-1~ubuntu.22.04~jammy",
-        "containerd.io": "2.4.3-1~ubuntu.22.04~jammy",
-        "docker-buildx-plugin": "0.39.1-1~ubuntu.22.04~jammy",
-        "docker-compose-plugin": "5.8.1-1~ubuntu.22.04~jammy"
-      }
-    },
     "noble": {
       "distro": "ubuntu",
       "apt": {
@@ -54,16 +44,18 @@
         "containerd.io": "2.4.3-1~ubuntu.26.04~resolute",
         "docker-buildx-plugin": "0.39.1-1~ubuntu.26.04~resolute",
         "docker-compose-plugin": "5.8.1-1~ubuntu.26.04~resolute"
-      }
-    },
-    "bookworm": {
-      "distro": "debian",
-      "apt": {
-        "docker-ce": "5:29.10.2-1~debian.12~bookworm",
-        "docker-ce-cli": "5:29.10.2-1~debian.12~bookworm",
-        "containerd.io": "2.4.3-1~debian.12~bookworm",
-        "docker-buildx-plugin": "0.39.1-1~debian.12~bookworm",
-        "docker-compose-plugin": "5.8.1-1~debian.12~bookworm"
+      },
+      "base": {
+        "ca-certificates": "20261130ubuntu0.26.04.1",
+        "curl": "8.18.0-1ubuntu2.8",
+        "gnupg": "2.4.8-4ubuntu3.2",
+        "jq": "1.8.1-4ubuntu2.2",
+        "ufw": "0.36.2-9build1",
+        "apparmor": "5.0.2-0ubuntu1~26.04.1",
+        "apparmor-utils": "5.0.2-0ubuntu1~26.04.1",
+        "nftables": "1.1.6-1",
+        "iproute2": "6.19.0-1ubuntu1.1",
+        "unattended-upgrades": "2.12ubuntu9"
       }
     },
     "trixie": {
@@ -74,6 +66,18 @@
         "containerd.io": "2.4.3-1~debian.13~trixie",
         "docker-buildx-plugin": "0.39.1-1~debian.13~trixie",
         "docker-compose-plugin": "5.8.1-1~debian.13~trixie"
+      },
+      "base": {
+        "ca-certificates": "20250419+deb13u1",
+        "curl": "8.14.1-2+deb13u7",
+        "gnupg": "2.4.7-21+deb13u1",
+        "jq": "1.7.1-6+deb13u4",
+        "ufw": "0.36.2-9",
+        "apparmor": "4.1.0-1",
+        "apparmor-utils": "4.1.0-1",
+        "nftables": "1.1.3-1",
+        "iproute2": "6.15.0-1",
+        "unattended-upgrades": "2.12"
       }
     }
   }
