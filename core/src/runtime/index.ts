@@ -76,7 +76,7 @@ type CoreDeps = {
   // The migrations directory (default: the package's own); the lifecycle's `migrate` entry may add a test-only one.
   migrations?: URL;
   // Task search, indexed by the kernel whether or not a Board runs: its embeddings (`models.embed`; absent, search is
-  // keyword-only) and, with `models`, its summaries (setting `search_summaries`). Absent, no index is kept.
+  // keyword-only) and, with `models`, its summaries (setting `search_summaries`). Absent, a keyword-only index is kept only when a Board runs.
   search?: { ws: WorkspaceId; model?: string; embed?: SearchPorts["embed"]; models?: Models; ready?: SearchPorts["ready"] };
   // The Board on that same listener (it brings its own listen options, so not beside `http`); absent, no Board runs.
   board?: BoardOpts;
@@ -820,7 +820,8 @@ export async function startCore(
     ...(searchOpts?.models ? { summaries: { on: () => view.get(searchOpts.ws, "search_summaries") === "on", models: searchOpts.models } } : {}),
     billing,
   };
-  const indexer = searchOpts ? startSearchIndexer(store, searchPorts) : undefined;
+  // A Board without search options still keeps a keyword-only index.
+  const indexer = searchOpts || deps.board ? startSearchIndexer(store, searchPorts) : undefined;
   // The Board runs beside the module host, the sources and the notices it serves: production always has them.
   // The module host brings the sources, the notices and the apps gate with it (checked at the start).
   if (deps.board && !(http && boardPart && mods && host && sd && notices && gate)) throw new Error("runtime: the Board needs the listener, its part, the module host, the sources and the notices");
