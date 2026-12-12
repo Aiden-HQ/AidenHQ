@@ -1,7 +1,8 @@
 // What a module subscriber returns (the `Effect` union) and how the kernel applies it, in the transaction that moves the
 // subscription's checkpoint.
 import { z } from "zod";
-import { AgentNotice, append, lockHead, recordNotice } from "../../events/index.ts";
+import { effectOf } from "@aidenhq/core-sdk";
+import { append, lockHead, recordNotice } from "../../events/index.ts";
 import { Actor, AgentId, Authority, CHECK_INPUT_PREFIX, TaskId, UserId, WorkspaceId, type Refusal, OPEN_TASK } from "../../kinds/index.ts";
 import { lockNumbering, type Tx } from "../../store/index.ts";
 import type { ToolResult } from "../../writes/index.ts";
@@ -23,71 +24,8 @@ type ChannelTap = { answer: "approve" | "reject"; decision?: string | undefined;
 // Decides a channel button press as the owner, like a phone's tap; the words come back for the owner.
 export type Tap = (tx: Tx, ws: WorkspaceId, connection: string, t: ChannelTap) => Promise<string>;
 
-// What a module subscriber may return: a closed union, every member bound to the position of the event that caused it,
-// whose sender and authority the kernel takes from the log, never from the module.
-const position = z.string().regex(/^\d+$/);
-const OfPositions = z.array(position).min(1).max(100);
-const FilingKey = z.string().min(3).max(500);
-export const Effect = z.discriminatedUnion("kind", [
-  // Without `task`, the standing task of the agent's event routine `routine` (`<module>.<routine>`), or of its one event
-  // subscription when it names none.
-  // `of`: the source events this work is for (earlier deliveries to this module): it carries the lowest of their verified
-  // authorities, read from the log, instead of the triggering event's (a dispatcher's tick or `.due` is the system's).
-  z.strictObject({ kind: z.literal("enqueue"), position, agent: z.string().min(1), task: TaskId.optional(), routine: z.string().min(1).optional(), body: z.unknown(), of: OfPositions.optional() }),
-  // `prefer: "fleet_ops"`: the agent of the module providing fleet_ops (the settler) while one is on, else `agent`.
-  // `owner: true` in place of `agent`: the workspace owner's task. `key`: the module's filing (C4): a task already carrying it
-  // as a filing comes back (open, or in any status with `dedupe_closed`) and nothing new is made; `evidence` rides on it.
-  // `attach` (with `key`): the filing goes onto the open task carrying the filing `attach` instead, as evidence (`role`
-  // 'owner' only for a module that closes that task's label). `labels`, `priority`: set with the task.
-  z.strictObject({ kind: z.literal("create_task"), position, agent: z.string().min(1).optional(), owner: z.literal(true).optional(), prefer: z.literal("fleet_ops").optional(), title: z.string().min(1).max(500), body: z.string().max(100_000).optional(), markers: z.array(z.string().min(1).max(500)).max(20).optional(), key: FilingKey.optional(), dedupe_closed: z.literal(true).optional(), evidence: z.record(z.string(), z.unknown()).optional(), attach: z.union([FilingKey, z.strictObject({ task: TaskId })]).optional(), role: z.enum(["owner", "evidence"]).optional(), labels: z.array(z.string().trim().min(1).max(60)).max(20).optional(), priority: z.enum(["none", "low", "medium", "high", "urgent"]).optional(), of: OfPositions.optional() })
-    .refine((e) => (e.agent === undefined) !== (e.owner === undefined), "a task names one assignee: `agent` or `owner: true`")
-    .refine((e) => (e.attach === undefined && e.role === undefined) || e.key !== undefined, "`attach` and `role` go with a `key`"),
-  // `open_only`: the note lands only while the task is open (checked under its lock); a closed task refuses it and the module
-  // hears so as its own `comment.outcome` event (`{ position, task, outcome: "refused", why }`).
-  // `wake`: the module's own wait ended on this task, so a one-run task its run auto-closed reopens for the news it waited on. It is
-  // a hint, not proof: the kernel still requires its own unconsumed `one-run-close` marker, which the first reopening comment consumes.
-  z.strictObject({ kind: z.literal("comment"), position, task: TaskId, body: z.string().min(1).max(100_000), open_only: z.literal(true).optional(), wake: z.literal(true).optional() }),
-  // The same words, once, on each open task (open or waiting on the owner) carrying any of `markers`, the module's own key for the work: none is no error.
-  z.strictObject({ kind: z.literal("comment_marked"), position, markers: z.array(z.string().min(1).max(500)).min(1).max(20), body: z.string().min(1).max(100_000) }),
-  // Ends each open task carrying any of `markers` that this module's own subscriber filed (create_task): cancelled, its run
-  // superseded and its computer stopped, with `body` as a notice that wakes no one. Any other task with the marker is left be,
-  // and so is one waiting on a delivery whose outcome is unknown. `unarmed_item` (the `item` of the `task.unarmed` event being
-  // answered): each task closes only while that item is still its newest work item and still unarmed (finished idle, or parked), checked under the task's
-  // lock; otherwise it stays open (no event, no error: input arrived since, and its run's start reaches the module).
-  z.strictObject({ kind: z.literal("close_marked"), position, markers: z.array(z.string().min(1).max(500)).min(1).max(20), body: z.string().min(1).max(100_000), unarmed_item: z.string().min(1).max(500).optional() }),
-  // Ends the open task carrying the filing `key`, when this module filed it (role 'owner') or its manifest's `closes_labelled`
-  // names one of the task's labels; `body` is a notice that wakes no one. A delivery wait still unknown keeps it, as above.
-  z.strictObject({ kind: z.literal("close_keyed"), position, key: FilingKey, as: z.enum(["done", "cancelled"]).default("cancelled"), body: z.string().min(1).max(100_000) }),
-  // The owner's own reply from a source (a Slack tap), authored as the event's attested owner: refused unless that event
-  // carries owner authority. With `wait`, it answers only that wait while the task still waits on it; without, it never
-  // answers a question the task is waiting on the owner for. `exact` (a button's press): it answers that wait only while the task waits on it, and a question since answered refuses it. Its outcome comes back to the module alone, as its own `reply.outcome`
-  // event (`{ position, task, outcome: "applied" | "refused", why? }`). With `agent` (a key) in place of `task`, it is the
-  // owner's chat message to that agent, on its chat task, as the Board's chat posts it. `passed` is someone else's text
-  // the owner passed on (a forward): it lands first, as its own comment from the connection, not the owner, so it is fenced.
-  // `files`: keys of files this module's source staged for this message (`files.stage`), attached to the task with it.
-  // `conversation`: where the message came from (the router's key, channel, thread root and link), which the chat it lands on
-  // and the answer's notice both take; absent, the effect adds no conversation of its own.
-  z.strictObject({ kind: z.literal("reply"), position, task: TaskId.optional(), agent: z.string().min(1).optional(), wait: z.string().min(1).optional(), exact: z.literal(true).optional(), body: z.string().min(1).max(100_000), passed: z.string().min(1).max(100_000).optional(), files: z.array(z.string().min(1).max(200)).min(1).max(10).optional(), conversation: z.object({ key: z.string().min(1).max(500), channel: z.string().min(1).max(200).optional(), thread: z.string().min(1).max(200).optional(), url: z.string().min(1).max(1_000).optional() }).optional() }),
-  // A line to the owner where they wrote (the event's own connection, as a reply notice): a voice note's transcript, or
-  // why a file didn't come through. Only for an attested owner's event, once per event and ordinal.
-  z.strictObject({ kind: z.literal("say"), position, text: z.string().min(1).max(4_000) }),
-  // The owner's own button on a decision the channel showed (Telegram's Approve and Reject): decided as the owner through the
-  // same tap path a phone's is, bound to the decision's digest (its first 16 or more characters) and to the notification
-  // text the button sat under (`shown`). `all`: every decision this channel delivered no later than `before` that still waits and showed its whole request, each on its own
-  // digest. `quoted`: the owner quoted the notification itself (WhatsApp's group), which stands for the text the button would name. Refused unless the event carries owner authority; how it went is told to the owner on that channel.
-  z.strictObject({ kind: z.literal("decide"), position, answer: z.enum(["approve", "reject"]), decision: z.uuid().optional(), digest: z.string().min(16).max(64).optional(), shown: z.string().max(8_000).optional(), all: z.literal(true).optional(), before: z.number().int().positive().optional(), quoted: z.strictObject({ at: z.string().regex(/^(\/[A-Za-z0-9_]{1,64}){1,6}$/), id: z.string().min(1).max(200) }).optional() }),
-  // The owner's own `/stop` from a source: stops the live run on that agent's chat task (never another task), under the same
-  // owner attestation as `reply`. Its outcome comes back to the module alone, as its own `stop.outcome` event
-  // (`{ position, task, outcome: "stopped" | "idle" | "refused", why? }`).
-  z.strictObject({ kind: z.literal("stop"), position, agent: z.string().min(1) }),
-  z.strictObject({ kind: z.literal("emit"), position, event: z.string().min(1).max(200), body: z.unknown() }),
-  // A line to the owner from the module itself (monitoring's critical alert), once per event and ordinal: legacy modules'
-  // notify_owner. A module with no agent of its own has no `calls.as` to send `core.notify` as.
-  z.strictObject({ kind: z.literal("notify"), position, notice: AgentNotice }),
-  // With `ref`, how the call ended comes back to the module alone, as its own `call.outcome` event (`{ position, ref, connection,
-  // tool, outcome: "delivered" | "failed" | "refused" | "unknown", why? }`), so the module records the outcome of that call.
-  z.strictObject({ kind: z.literal("call"), position, connection: z.string().min(1), tool: z.string().min(1), args: z.unknown(), ref: z.string().min(1).max(200).optional(), of: OfPositions.optional() }),
-]);
+// What a module subscriber may return (the SDK's union), its task ids branded as the kernel parses them.
+export const Effect = effectOf(TaskId);
 export type Effect = z.infer<typeof Effect>;
 
 

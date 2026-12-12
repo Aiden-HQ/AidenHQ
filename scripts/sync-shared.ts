@@ -24,6 +24,8 @@ export const SHARED: Record<string, string[]> = {
   "core/modules/design/src/evidence-limits.ts": ["core/image/ui-review/evidence-limits.ts"],
   // The live-app write rule: the apps gate's test door and the ui-review guard (its own build context) read one copy.
   "core/src/text/live-mode.ts": ["core/image/ui-review/live-mode.ts", "core/modules/apps-platform/gate/src/live-mode.ts"],
+  // A person's id: the apps gate signs it into every app's identity, and the self-hosted Primer seeds the owner's row with it.
+  "core/sdk/src/person-id.ts": ["core/modules/apps-platform/gate/src/person-id.ts", "core/modules/primer/server/person-id.ts"],
   // The app CI template installs Bun the way the product does: the same checksummed download (no copy of the pin or the sums elsewhere).
   "ops/lib/bun.sh": ["core/modules/ci/template/.github/supply-chain/bun.sh"],
 };

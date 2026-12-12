@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { orgOf } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import { AppSpec } from "../../launcher/protocol.ts";
 import { appsKeyId, HostRefused, type LoadedModule, type ModuleHost } from "../modhost/index.ts";
@@ -67,7 +68,7 @@ export function bindPreviewHostFns(host: ModuleHost, d: AppsHost): void {
     return rows.flatMap((r) => {
       const decl = Decl.safeParse(r.decl);
       const repo = decl.success ? (decl.data.own_repo ?? decl.data.repo) : undefined;
-      if (!decl.success || !repo || !orgs.has(repo.split("/")[0]?.toLowerCase() ?? "") || !watched.has(repo.toLowerCase())) return [];
+      if (!decl.success || !repo || !orgs.has(orgOf(repo)) || !watched.has(repo.toLowerCase())) return [];
       return [{ app: String(r.name), repo, branch: decl.data.branch ?? "main", host: String(r.host), decl: decl.data }];
     });
   };
