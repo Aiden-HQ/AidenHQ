@@ -15,7 +15,8 @@ export const DESTRUCTIVE_NAME = /delete|trash|remove|purge/i;
 
 const name = z.string().regex(/^[a-z0-9][a-z0-9_-]*$/, "use lowercase letters, digits, - and _");
 // A module's own name: no `_`, so its `mod_<name>` schema and roles (each `-` written `_`) name one module only.
-const moduleName = z.string().regex(/^[a-z0-9][a-z0-9-]*$/, "a module name is lowercase letters, digits and -");
+export const MODULE_NAME = /^[a-z0-9][a-z0-9-]*$/;
+const moduleName = z.string().regex(MODULE_NAME, "a module name is lowercase letters, digits and -");
 
 /**
  * The module API this SDK provides (SemVer, `core/sdk/package.json`'s version): the manifest schema, `HostApi`, the
@@ -454,6 +455,9 @@ export const SettingDecl = z.strictObject({
   when: z.record(z.string(), SettingScalar).optional(),
 });
 export type SettingDecl = z.infer<typeof SettingDecl>;
+/** A setting's key, and a key that names a secret (which belongs under `secrets`, never settings). */
+export const SETTING_KEY = /^[a-z][a-z0-9_]{0,60}$/;
+export const SECRET_LOOKING = /token|secret|password/i;
 
 // First path segments the kernel's own listener serves (the Board's API, its sign-in and OAuth, the owner MCP, the
 // first run, 3a's `/c/`): a sign-in's callback outside them can never shadow one of their routes.
@@ -1099,6 +1103,15 @@ export const Manifest = z.strictObject({
     }
     for (const key of Object.keys(def.when ?? {})) if (!CONNECTED_KEY.test(key) && (!m.settings || !Object.hasOwn(m.settings, key))) fail(["services", svc, "when", key], `${key} names no setting of this module`);
   }
+  // A module's settings join the install's one catalog: each key is a plain setting key, written only by the owner or the module's own write tools.
+  const writeTools = new Set(Object.entries(m.connections ?? {}).flatMap(([c, d]) => [...d.tools.write, ...d.tools.destructive].map((t) => `${c}.${t}`)));
+  for (const [key, decl] of Object.entries(m.settings ?? {})) {
+    if (!SETTING_KEY.test(key)) fail(["settings", key], `${key} isn't a setting key (lowercase letters, digits and _)`);
+    else if (SECRET_LOOKING.test(key)) fail(["settings", key], `${key} looks like a secret: declare it under secrets, never settings`);
+    if (decl.apply === "host") fail(["settings", key, "apply"], `${key} declares apply: host, which only the core's own host settings use`);
+    const missing = (decl.writers ?? []).filter((w) => w !== "owner" && !writeTools.has(w));
+    if (missing.length) fail(["settings", key, "writers"], `${key} names writer tool ${missing.join(", ")}, which ${m.name} does not declare as a write tool`);
+  }
   for (const [secret, def] of Object.entries(m.secrets ?? {})) {
     if (def.service !== undefined && !Object.hasOwn(m.services ?? {}, def.service)) fail(["secrets", secret, "service"], `${def.service} is not one of this module's services`);
   }
@@ -1225,11 +1238,20 @@ function tierErrors(m: Manifest, tier: Tier): string[] {
   if (tier !== "official") {
     for (const use of Object.values(productOnlyUses).flatMap((uses) => uses(m))) errors.push(`${use} is on the product-only list (PRODUCT_ONLY): only an official module may declare it, so remove it`);
   }
-  // The connection's state is the release's own to read: only an official module's services are placed from it.
+  // The connection's state is the release's own to read, and the module door and the owner's name and email are the core's to
+  // give: only an official module's services get them.
   if (tier !== "official") {
-    for (const [svc, def] of Object.entries(m.services ?? {})) for (const key of Object.keys(def.when ?? {})) if (CONNECTED_KEY.test(key) && !Object.hasOwn(m.settings ?? {}, key)) errors.push(`services.${svc}.when.${key}: a condition on a connection is open to official modules only: use one of this module's own settings`);
+    for (const [svc, def] of Object.entries(m.services ?? {})) {
+      for (const key of Object.keys(def.when ?? {})) if (CONNECTED_KEY.test(key) && !Object.hasOwn(m.settings ?? {}, key)) errors.push(`services.${svc}.when.${key}: a condition on a connection is open to official modules only: use one of this module's own settings`);
+      if (def.share) errors.push(`services.${svc}.share: the module door serves an official module's own web app only, so remove it`);
+      for (const [k, v] of Object.entries(def.env ?? {})) {
+        for (const [, key = ""] of v.matchAll(/\$\{settings\.([A-Za-z0-9_.-]+)\}/g)) if (SERVICE_OWNER_SETTINGS.includes(key) || key === SERVICE_DOOR_SETTING) errors.push(`services.${svc}.env.${k}: \${settings.${key}} is the core's, given to official modules' services only: declare a setting of this module, or write the value`);
+      }
+    }
   }
   if (tier === "third-party") {
+    // Closing another module's tasks by key is the owner's own code's to do: official and local modules.
+    if (m.closes_labelled !== undefined) errors.push("closes_labelled is not open to third-party modules: only official and local modules end tasks they did not file");
     if (m.agent_skills !== undefined) errors.push("agent_skills is not open to third-party modules: a skill steers an agent, so only the owner's own and official modules add them to other agents");
     for (const a of m.apps ?? []) {
       for (const k of ["caps", "isolation"] as const) if (a[k] !== undefined) errors.push(`apps.${a.name}.${k} is not open to third-party modules: their code runs in the sandboxed tier, so remove it`);

@@ -1,7 +1,7 @@
 import type { Manifest } from "@aidenhq/core-sdk";
 import type { SecretShape } from "../../sdk/src/manifest.ts";
 import { CORE_SETTINGS } from "./core-settings.ts";
-import { SECRET_LOOKING, SETTING_KEY, SettingDecl, type Tier } from "./decide.ts";
+import { SettingDecl, type Tier } from "./decide.ts";
 
 /**
  * What settings needs to know about one loaded module. The `Registry` fills it from each validated manifest. `writeTools` are the module's write and destructive tools as `<connection>.<tool>`;
@@ -49,9 +49,9 @@ type Built = { catalog: Catalog; errors: CatalogError[] };
 const built = new WeakMap<readonly ModuleFacts[], Built>();
 
 /**
- * Every declared setting: the core's, then each module's. A secret-looking key, a writer tool its module does not
- * declare, or a key another module already declares is a load error naming the module (and the other owner); that
- * module's settings stay out, and the others load.
+ * Every declared setting: the core's, then each module's (its manifest parse refused a bad declaration). A key another
+ * module already declares is a load error naming the module and the other owner; that module's settings stay out, and the
+ * others load.
  */
 export function catalogOf(modules: readonly ModuleFacts[]): Built {
   const known = built.get(modules);
@@ -69,19 +69,11 @@ function buildCatalog(modules: readonly ModuleFacts[]): Built {
     const problems: string[] = [];
     const others: string[] = [];
     for (const [key, decl] of Object.entries(m.settings)) {
-      if (!SETTING_KEY.test(key)) problems.push(`${key} isn't a setting key (lowercase letters, digits and _)`);
-      else if (SECRET_LOOKING.test(key)) problems.push(`${key} looks like a secret: declare it under secrets, never settings`);
-      else {
-        const missing = (decl.writers ?? []).filter((w) => w !== "owner" && !m.writeTools.includes(w));
-        const taken = keys.get(key);
-        if (decl.apply === "host") problems.push(`${key} declares apply: host, which only the core's own host settings use`);
-        else if (missing.length) problems.push(`${key} names writer tool ${missing.join(", ")}, which ${m.name} does not declare as a write tool`);
-        else if (taken) {
-          problems.push(`${key} is declared by both ${taken.module} and ${m.name}`);
-          others.push(taken.module);
-        }
-        else mine.set(key, { module: m.name, decl });
-      }
+      const taken = keys.get(key);
+      if (taken) {
+        problems.push(`${key} is declared by both ${taken.module} and ${m.name}`);
+        others.push(taken.module);
+      } else mine.set(key, { module: m.name, decl });
     }
     if (problems.length) errors.push({ module: m.name, why: problems.join("; "), ...(others.length ? { others } : {}) });
     else for (const [k, d] of mine) keys.set(k, d);

@@ -80,7 +80,7 @@ export const KernelNotice = z.discriminatedUnion("method", [
 ]);
 
 // Worker -> kernel: a host call, made with the worker's capability token on behalf of one live call.
-export const HostCall = z.object({ cap: z.string().min(1).max(512), call: CallId, fn: z.string().regex(/^[a-z][a-z_]*\.[a-z][a-z_]*$|^notify$/), args: z.unknown() });
+export const HostCall = z.object({ cap: z.string().min(1).max(512), call: CallId, fn: z.string().regex(/^[a-z][a-z_]*\.[a-z][a-z_]*$/), args: z.unknown() });
 export type HostCall = z.infer<typeof HostCall>;
 export const WorkerRequest = z.object({ jsonrpc: v, id, method: z.literal("host"), params: HostCall });
 

@@ -209,6 +209,8 @@ export const USERS: Table = { name: "users", key: ["user_id"], cols: { user_id: 
 
 const TEXT_CAP = 4096;
 // Long text is cut to about 4 KB by default; a row keeps a `<field>_truncated` flag and its url for the rest.
+export function capText(s: string, cap?: number): { text: string; truncated: boolean };
+export function capText(s: string | null | undefined, cap?: number): { text: string | null; truncated: boolean };
 export function capText(s: string | null | undefined, cap = TEXT_CAP): { text: string | null; truncated: boolean } {
   if (s == null) return { text: null, truncated: false };
   const clean = s.replace(/\u0000/g, "");

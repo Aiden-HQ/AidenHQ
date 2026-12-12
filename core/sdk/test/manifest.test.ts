@@ -257,6 +257,29 @@ describe("manifest", () => {
     expect(errorsOf(base({ http: { hosts: ["*.example.com", "api.example.com"] } }))).toEqual([]);
   });
 
+  test("a bad settings declaration refuses its module", () => {
+    const refusal = (settings: Record<string, unknown>) => errorsOf(base({ connections: { demo: conn() }, settings })).join("\n");
+    expect(refusal({ Mode: { title: "Mode" } })).toContain("isn't a setting key");
+    expect(refusal({ api_token: { title: "Token" } })).toContain("looks like a secret");
+    expect(refusal({ mode: { title: "Mode", apply: "host" } })).toContain("apply: host");
+    expect(refusal({ mode: { title: "Mode", writers: ["demo.configure"] } })).toContain("names writer tool demo.configure");
+    expect(refusal({ mode: { title: "Mode", writers: ["owner", "demo.post"] } })).toBe("");
+  });
+
+  test("official-only rules refuse a module that sets them, instead of being ignored at runtime", () => {
+    const svc = (over: Record<string, unknown>) => ({ image: `ghcr.io/x/y@sha256:${"a".repeat(64)}`, port: 8080, limits: { memory: "256m", cpus: 1 }, ...over });
+    const shared = base({ services: { web: svc({ share: true }) } });
+    const owner = base({ services: { web: svc({ env: { WHO: "${settings.owner_email}" } }) } });
+    const closes = base({ closes_labelled: ["waiting-on"] });
+    for (const m of [shared, owner, closes]) expect(errorsOf(m, "official")).toEqual([]);
+    for (const tier of ["local", "third-party"] as const) {
+      expect(errorsOf(shared, tier).join()).toContain("services.web.share");
+      expect(errorsOf(owner, tier).join()).toContain("${settings.owner_email} is the core's");
+    }
+    expect(errorsOf(closes, "local")).toEqual([]);
+    expect(errorsOf(closes, "third-party").join()).toContain("closes_labelled is not open to third-party modules");
+  });
+
   test("a named tool is a read tool listed once: under named alone or in both lists, it reads the same", () => {
     const rows = (tools: Record<string, unknown>) => {
       const r = parseManifest(base({ connections: { demo: conn({ tools: { write: [], destructive: [], ...tools }, sends: {} }) } }), "official");

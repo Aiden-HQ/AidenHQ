@@ -31,6 +31,7 @@ export type HostApi = {
 };
 type HostFnCall = {
   <K extends keyof HostFns>(fn: K, args: z.input<HostFns[K]["args"]>): Promise<z.output<HostFns[K]["result"]>>;
+  /** @deprecated since module API 3: call a function `HostFns` lists, typed. The untyped form goes at module API 4. */
   (fn: string, args: unknown): Promise<unknown>;
 };
 

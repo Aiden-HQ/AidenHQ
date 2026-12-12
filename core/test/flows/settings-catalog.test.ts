@@ -65,17 +65,6 @@ test("number and when rules match today", () => {
   expect(whenActive(SettingDecl.parse({ title: "T" }), () => undefined)).toBe(true);
 });
 
-test("a writer tool must exist", () => {
-  const settings = { mode: { title: "Mode", writers: ["kit.configure"] } };
-  const bad = catalogOf([facts("kit", settings, [])]);
-  expect(bad.errors).toHaveLength(1);
-  expect(bad.errors[0]?.why).toContain("kit.configure");
-  expect(bad.catalog.decl("mode")).toBeUndefined();
-  const ok = catalogOf([facts("kit", settings, ["kit.configure"])]);
-  expect(ok.errors).toEqual([]);
-  expect(ok.catalog.decl("mode")?.module).toBe("kit");
-});
-
 test("a key declared twice fails the load naming both modules", () => {
   const { errors, catalog } = catalogOf([facts("one", { mode: { title: "Mode" } }), facts("two", { mode: { title: "Mode" } })]);
   expect(errors).toHaveLength(1);

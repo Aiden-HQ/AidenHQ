@@ -1,6 +1,12 @@
 // The adapter's normalized updates (adapter/src/updates.ts) as the source reads them, and the rows and events each one becomes. Which chats are
 // stored, and which messages wake triage, is decided here from the `telegram_muted` setting; the adapter decided only what needs TDLib.
-import { capText, z, clipTruncated, type Addressing, type Item, type Row } from "@aidenhq/core-sdk";
+import { capText, z, type Addressing, type Item, type Row } from "@aidenhq/core-sdk";
+
+// An event's text, cut to 2 KB: `truncated` only when it was cut.
+const eventText = (s: string) => {
+  const t = capText(s, 2000);
+  return { text: t.text, ...(t.truncated ? { truncated: true } : {}) };
+};
 
 const Chat = z.object({ id: z.string(), type: z.enum(["dm", "group", "channel"]), title: z.string(), muted: z.boolean(), folders: z.array(z.string()), archived: z.boolean() });
 const Media = z.object({ kind: z.string(), size: z.number().optional(), file_name: z.string().optional() }).nullable();
@@ -75,7 +81,7 @@ export function items(u: Update, o: { muted: Muted; at: string }): Item[] {
       return [chat, {
         at: u.at, table: "message", row,
         ...(event ? { events: [{
-          resource: c.id, id: `${c.id}:${u.message_id}`, kind: "message", parties: parties(u), author: u.sender_id, ...clipTruncated(shown, 2000), bot: u.bot, from_owner: u.from_owner, labels, addressing: addressingOf(u),
+          resource: c.id, id: `${c.id}:${u.message_id}`, kind: "message", parties: parties(u), author: u.sender_id, ...eventText(shown), bot: u.bot, from_owner: u.from_owner, labels, addressing: addressingOf(u),
           data: { chat_type: c.type, ...(u.attribution ? { attribution: u.attribution } : {}), ...(c.title ? { resource_name: c.title.slice(0, 120) } : {}), mentions_me: u.mentions_me, replies_to_me: u.replies_to_me, outgoing: u.outgoing, ...(thread ? { thread } : {}) },
         }] } : {}),
       }];
@@ -83,7 +89,7 @@ export function items(u: Update, o: { muted: Muted; at: string }): Item[] {
     case "edit": {
       // The object is the message; the edit's own time and a hash of its text are the transition (the adapter's queue number does not survive a replaced file): A -> B -> A is three events, a redelivery is the same one.
       const text = u.text ?? "";
-      const event = { resource: u.chat.id, id: `${u.chat.id}:${u.message_id}`, kind: "message", revision: u.revision, ...(u.chat.type === "dm" ? { parties: [u.chat.id] } : {}), ...clipTruncated(text, 2000) };
+      const event = { resource: u.chat.id, id: `${u.chat.id}:${u.message_id}`, kind: "message", revision: u.revision, ...(u.chat.type === "dm" ? { parties: [u.chat.id] } : {}), ...eventText(text) };
       return [{ at: o.at, table: "message", row: { ...key(u.message_id), ...content(u.text, u.media) }, events: [event] }];
     }
     case "edited":
