@@ -316,6 +316,7 @@ function PaletteBody({ onClose, roster, onNewTask, tasks = [] }: PaletteProps) {
       ...apps.map((a) => ({ id: `app-${a.name}`, kind: "App", label: a.title || a.name, icon: "apps" as const, run: nav(`#/agents/m/apps/${a.name}`) })),
       ...modules.map((m) => ({ id: `m-${m.name}`, kind: "Module", label: m.title || m.name, hint: m.description, icon: "modules" as const, run: nav(`#/agents/modules/${m.name}`) })),
       { id: "help", kind: "Go to", label: "Keyboard shortcuts", icon: "help", run: nav("#/help") },
+      { id: "report", kind: "Action", label: "Report a problem", icon: "help", run: nav("#/settings/privacy?report") },
     ];
   }, [roster, earlier, apps, onClose, onNewTask, tasks, theme]);
 

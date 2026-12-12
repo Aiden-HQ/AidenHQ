@@ -19,7 +19,7 @@ import { sourcesPort } from "./sources-port.ts";
 import { sseRoutes, startHub, type StreamBus } from "./sse.ts";
 import type { SearchPorts } from "../search/index.ts";
 import { todayPort } from "./today.ts";
-import type { BoxProofPort, ModelsPort, SecretsPort, SourcesPort } from "./ports.ts";
+import type { BoxProofPort, ModelsPort, SecretsPort, SourcesPort, TelemetryPorts } from "./ports.ts";
 import type { PrivacyState, UpdateStatus } from "./contract.ts";
 import { appState } from "../code/index.ts";
 import type { Http, HttpOptions } from "../http/index.ts";
@@ -36,7 +36,7 @@ import type { Writes } from "../writes/index.ts";
 import { isOwner } from "../identity/index.ts";
 
 /** The update loop as the Board asks it (lifecycle `ownerUpdates`). */
-export type OwnerUpdates = { /** Settings › Privacy (lifecycle/telemetry.ts); absent before the kernel opened. */ privacy?(): Promise<PrivacyState>; updateNow(): Promise<string>; retryRefused(manifestSha256?: string): Promise<string>; refused(): Promise<{ release: string; manifestSha256: string; reason: string; at: Date } | undefined>; status(): Promise<NonNullable<UpdateStatus>> };
+export type OwnerUpdates = TelemetryPorts & { /** Settings › Privacy (lifecycle/telemetry.ts); absent before the kernel opened. */ privacy?(): Promise<PrivacyState>; updateNow(): Promise<string>; retryRefused(manifestSha256?: string): Promise<string>; refused(): Promise<{ release: string; manifestSha256: string; reason: string; at: Date } | undefined>; status(): Promise<NonNullable<UpdateStatus>> };
 
 export type BoardOpts = {
   // The one workspace this Board serves (the module host's, when one runs).
@@ -170,6 +170,9 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
                 status: () => updates.status(),
                 updateNow: () => updates.updateNow(),
                 ...(updates.privacy ? { privacy: updates.privacy } : {}),
+                ...(updates.boardHealth ? { boardHealth: updates.boardHealth } : {}),
+                ...(updates.prepareReport ? { prepareReport: updates.prepareReport } : {}),
+                ...(updates.sendReport ? { sendReport: updates.sendReport } : {}),
               },
             }
           : {}),

@@ -337,6 +337,9 @@ function Help({ onClose }: { onClose: () => void }) {
           ))}
         </dl>
         <p className="muted small">In All and Mine's board, drag a card to another column to move it, or between cards to rank it; Tomorrow moves into Today at the start of the next workday, below what's left over. Open a task to bring it back on a date or make it repeat.</p>
+        <p className="small">
+          Something not working? <a href="#/settings/privacy?report">Report a problem</a>
+        </p>
         <PoweredBy />
       </div>
     </div>

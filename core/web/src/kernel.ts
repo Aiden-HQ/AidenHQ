@@ -1,6 +1,7 @@
 // The kernel's Board API (core/src/board): one fetch wrapper, typed by the contract. The web imports the contract as types
 // only (dependency-cruiser `web-contract-only`), so a shape lives once, in core/src/board/contract.ts.
 import type * as C from "../../src/board/contract";
+import { actionOf, recordAction } from "./board-health";
 
 /** The value a contract schema parses to (its `z.infer`), without importing zod into the web. */
 export type Of<S extends { parse(v: unknown): unknown }> = ReturnType<S["parse"]>;
@@ -177,7 +178,23 @@ export function api<K extends RouteKey>(key: K, ...[o]: [Params<K>] extends [nev
   const params: Record<string, string> = o?.params ?? {};
   const path = pattern.replace(/:(\w+)/g, (_, name: string) => encodeURIComponent(params[name] ?? ""));
   const bodyless = method === "GET" || method === "DELETE";
-  return call<Output<K>>(method, bodyless ? path + query(o?.input) : path, bodyless ? undefined : (o?.input ?? {}), o?.timeoutMs);
+  const out = call<Output<K>>(method, bodyless ? path + query(o?.input) : path, bodyless ? undefined : (o?.input ?? {}), o?.timeoutMs);
+  const action = actionOf(key);
+  return action ? timed(action, out) : out;
+}
+
+/** A catalogued action's outcome and time, for product telemetry (board-health.ts); the answer passes through untouched. */
+async function timed<T>(action: NonNullable<ReturnType<typeof actionOf>>, p: Promise<T>): Promise<T> {
+  const start = performance.now();
+  try {
+    const out = await p;
+    recordAction(action, "ok", performance.now() - start);
+    return out;
+  } catch (e) {
+    const outcome = e instanceof HttpStatusError ? (e.status < 500 ? "refused" : "failed") : e instanceof SignInRequired ? "refused" : e instanceof SyntaxError ? "failed" : "no_answer";
+    recordAction(action, outcome, performance.now() - start);
+    throw e;
+  }
 }
 
 /** Path segments are encoded here, so a caller never builds a path from raw ids: the addresses of routes outside the table (a stream, a file). */

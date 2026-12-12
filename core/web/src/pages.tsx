@@ -303,7 +303,8 @@ const PAGES = [
     view: "settings",
     match: (path) => {
       if (path !== "settings" && !path.startsWith("settings/")) return null;
-      const cat = path.slice("settings/".length);
+      // A category's own query (`privacy?report`) is the page's to read.
+      const cat = path.slice("settings/".length).split("?")[0] ?? "";
       return { kind: "settings", cat: isCategory(cat) ? cat : null };
     },
     title: "Settings",

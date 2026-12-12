@@ -23,6 +23,21 @@ producer (the updater or the kernel).
 - Names: an official module's or connection's shipped name only (underscores sent as `-`); a local, third-party or owner-added
   one is `custom` or `local`. The owner email is sent only when the `owner_email` setting is exactly at polygon.technology.
 - Settings › Privacy shows the kernel's next batch exactly as it would go ("What we send"); the updater's outcomes are not in it.
+- **The Board** (`core/web/src/board-health.ts`) times a fixed catalogue of actions (`BOARD_ACTIONS` in the contract: Home and a
+  task loading, search, creating, commenting on and closing a task, sending a chat message, deciding an approval, connecting a
+  connection, saving a setting), each as outcome counts (`ok`, `refused`, `failed`, `no_answer`) and latency buckets
+  (`LATENCY_MS`), plus the seconds it was visible, the seconds of those it ran on the polling fallback, and live-stream resets
+  and drops. A tab posts its counts to its kernel at most once a minute; the kernel (`core/src/lifecycle/telemetry-board.ts`)
+  maps any name outside the catalogue to `other`, adds them up per UTC hour in memory while telemetry is on, and logs each closed
+  hour (and the part hour on stop) as one `board.health` event-log entry, which the kernel exporter sends with `at` = the hour's
+  start. Entries for one hour add up. No page, URL, id or text is counted.
+- **Report a problem** (Settings › Privacy, `#/settings/privacy?report`, also in Help and the command palette): the owner's
+  optional note, then the exact bundle the kernel built (`core/src/lifecycle/telemetry-report.ts`, the contract's `Report`:
+  release, host facts, each connection's status and last reason by official name, the update phase and failed step, a liveness
+  snapshot, the install id and the Polygon owner email), then Send. The kernel holds the built bundle for 15 minutes and Send
+  sends that one (never one rebuilt or returned by the browser) to `POST /v1/report`. A report is sent by hand, so it goes
+  whether or not telemetry is on; an install with no updater can't send one. The note is the only free text and is never
+  logged by the kernel.
 
 ## The server
 

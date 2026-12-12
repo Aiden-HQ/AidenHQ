@@ -23,7 +23,7 @@ export const Status = z.enum(["connected", "needs_connect", "problem", "disabled
 export type Reason = z.infer<typeof Reason>;
 export const Reason = z.enum(["unauthorized", "unavailable", "timeout", "http_5xx", "http_429", "refresh_refused", "no_refresh_token", "parse_error", "owner", "app_changed", "module_refused", "unknown"]);
 // The updater's in-flight phases (core/src/updater/decide.ts `InFlight`); the updater producer pins them equal in its tests.
-const InFlightPhase = z.enum(["verified", "preflight", "pulled", "draining", "stopped", "dumped", "migrated", "started", "prepared", "reopening", "rollback", "restored", "reverting"]);
+export const InFlightPhase = z.enum(["verified", "preflight", "pulled", "draining", "stopped", "dumped", "migrated", "started", "prepared", "reopening", "rollback", "restored", "reverting"]);
 export const Phase = z.union([InFlightPhase, z.enum(["good", "failed", "failed_forward", "failed_hard", "none"])]);
 const ErrorClass = z.enum(["timeout", "disk", "network", "docker", "migrate", "health", "other"]);
 /** Which of the kernel's after-update checks found an upgrade problem (core/src/lifecycle/problems.ts). */
@@ -121,7 +121,34 @@ const Gap = z.strictObject({
   pruned: z.boolean(),
 });
 
-export const Event = z.discriminatedUnion("kind", [UpdateOutcome, HostDaily, ConnectionTransition, UpgradeProblem, UsageDaily, Gap]);
+// The Board's own health over one UTC hour (`at` is the hour's start): a fixed catalogue of meaningful actions, each as outcome
+// counts and latency buckets that add up across installs, and how the live-update stream fared while the Board was visible.
+/** The Board actions timed: the browser names one from this list (web/src/board-health.ts), the kernel maps any other to `other`. */
+export const BOARD_ACTIONS = ["home.load", "task.load", "search", "task.create", "task.comment", "task.close", "chat.send", "approval.decide", "connection.connect", "setting.save", "other"] as const;
+export const BoardAction = z.enum(BOARD_ACTIONS);
+export type BoardAction = z.infer<typeof BoardAction>;
+/** How an action ended: answered, refused (any 4xx), failed (a 5xx or an unreadable answer), or no answer (dropped or timed out). */
+export const BoardOutcome = z.enum(["ok", "refused", "failed", "no_answer"]);
+/** Latency bucket upper bounds in ms; the last bucket is everything slower. */
+export const LATENCY_MS = [100, 250, 500, 1000, 2500, 5000, 10_000] as const;
+const Buckets = z.array(Count).length(LATENCY_MS.length + 1);
+export const BoardLive = z.strictObject({
+  // Seconds the Board was visible, and of those, how many it ran on the 60 s polling fallback (no live stream heard).
+  visible_s: Seconds,
+  polling_s: Seconds,
+  // Stream resets (the log moved past what it could replay) and drops (the browser saw the stream fail).
+  resets: Count,
+  drops: Count,
+});
+export const BoardActionCounts = z.strictObject({ action: BoardAction, outcomes: z.partialRecord(BoardOutcome, Count), ms: Buckets });
+const BoardHealth = z.strictObject({
+  ...base,
+  kind: z.literal("board.health"),
+  actions: z.array(BoardActionCounts).max(BOARD_ACTIONS.length),
+  live: BoardLive,
+});
+
+export const Event = z.discriminatedUnion("kind", [UpdateOutcome, HostDaily, ConnectionTransition, UpgradeProblem, UsageDaily, Gap, BoardHealth]);
 export type TelemetryEvent = z.infer<typeof Event>;
 type EventKind = TelemetryEvent["kind"];
 
@@ -133,6 +160,7 @@ const PRODUCERS: Record<EventKind, readonly z.infer<typeof Producer>[]> = {
   "upgrade.problem": ["kernel"],
   "usage.daily": ["kernel"],
   "telemetry.gap": ["kernel", "updater"],
+  "board.health": ["kernel"],
 };
 
 const isKind = (k: string): k is EventKind => Object.hasOwn(PRODUCERS, k);
@@ -280,3 +308,64 @@ export async function send(b: Batch, o: { fetch: typeof fetch; url?: string; tim
 
 /** The wait after `failures` failed sends in a row: 5, 10, 20, 40, then 60 minutes. */
 export const backoffMs = (failures: number): number => Math.min(60, 5 * 2 ** Math.max(0, failures - 1)) * 60_000;
+
+// --- Report a problem: one diagnostic bundle the owner sends by hand from Settings › Privacy, after reading it whole. Its own
+// shape and endpoint (POST /v1/report), never a batch: it is kept apart and for a shorter time. Everything but `note` is an
+// enum, a number or a shipped name; `note` is the owner's own words, typed for this report and shown in the preview.
+export const NOTE_MAX = 2000;
+const ReportConnection = z.strictObject({
+  connection: z.union([OfficialName, z.literal("custom")]),
+  module: z.union([OfficialName, z.literal("custom")]),
+  status: Status,
+  // Why it last moved, while it is not connected; null when connected or unknown.
+  reason: Reason.nullable(),
+});
+export const Report = z.strictObject({
+  v: z.literal(1),
+  // One report's own id: a resend of the same report dedupes on it.
+  id: EventId,
+  install_id: z.uuid(),
+  release: Release.nullable(),
+  sent_at: At,
+  env: HostEnv,
+  contact_email: envelope.contact_email,
+  // Whether product telemetry is on here: a report goes either way, sent by hand.
+  telemetry: z.enum(["on", "off"]),
+  connections: z.array(ReportConnection).max(200),
+  update: z.strictObject({
+    running: Release.nullable(),
+    // The updater's phase now; `failed_step` the last in-flight phase the last run reached when it failed, else null.
+    phase: Phase.nullable(),
+    failed_step: InFlightPhase.nullable(),
+    failed_release: Release.nullable(),
+    auto_update: z.boolean(),
+  }),
+  liveness: z.strictObject({
+    uptime_s: Seconds,
+    runs_running: Count,
+    // How long the oldest due timed wake has waited (null: none due).
+    wake_wait_s: Seconds.nullable(),
+  }),
+  note: z.string().max(NOTE_MAX),
+});
+export type Report = z.infer<typeof Report>;
+
+const REPORT_URL = "https://telemetry.aidenhq.ai/v1/report";
+
+/** One report POSTed, parsed first so nothing outside the contract leaves; never throws. */
+export async function sendReport(r: Report, o: { fetch: typeof fetch; url?: string; timeoutMs?: number }): Promise<{ ok: true } | { ok: false; retry: boolean; status: number | null }> {
+  let body: string;
+  try {
+    body = JSON.stringify(Report.parse(r));
+  } catch {
+    return { ok: false, retry: false, status: null };
+  }
+  try {
+    const res = await o.fetch(o.url ?? REPORT_URL, { method: "POST", headers: { "content-type": "application/json" }, body, redirect: "error", signal: AbortSignal.timeout(o.timeoutMs ?? 15_000) });
+    await res.arrayBuffer().catch(() => undefined);
+    if (res.status >= 200 && res.status < 300) return { ok: true };
+    return { ok: false, retry: res.status === 429 || res.status >= 500, status: res.status };
+  } catch {
+    return { ok: false, retry: true, status: null };
+  }
+}
