@@ -91,10 +91,11 @@ async function setup(o: Opts = {}) {
     }
     return out;
   };
-  return { w, gh, source, api, scope, idle, nextPass, dump, ref, needs, reads, close: () => reader.close(), // The scope's first pass is due the moment the account connects: ring for it, not wait for the scheduler's next look.
+  return { w, gh, source, api, scope, idle, nextPass, dump, ref, needs, reads, close: () => reader.close(), // The scope's first pass is due the moment the account connects: ring for it, not wait for the scheduler's next look, and let it end before a test moves the clock.
     connect: async () => {
       const r = await api.connect(w.ws, "github", "acct");
       await api.due();
+      await until("the first pass of every scope ends", async () => (await w.q("select 1 from core.source_scopes where workspace_id = $1 and live_run is not null", [w.ws])).length === 0 && true);
       return r;
     } };
 }
