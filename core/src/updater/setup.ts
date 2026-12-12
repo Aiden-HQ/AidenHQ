@@ -11,8 +11,8 @@ import kernelUpdatesScript from "./kernel-updates.sh" with { type: "text" };
 
 const PIN_KEYS = ["docker", "tailscale", "gvisor"] as const;
 /** Where the setup writes: `etc` for /etc (tests point it at a temp dir). */
-type Roots = { etc: string };
-const ROOTS: Roots = { etc: "/etc" };
+export type Roots = { etc: string; usr: string };
+const ROOTS: Roots = { etc: "/etc", usr: "/usr" };
 
 const UPDATER_UNIT = (bin: string) => `# The host program that installs, verifies and updates AidenHQ.
 [Unit]
@@ -69,7 +69,7 @@ const APT = (...args: string[]) => ["env", "DEBIAN_FRONTEND=noninteractive", "ap
 const APT_TIMEOUT_MS = 15 * 60_000;
 
 /** A failed refresh is a warning, not fatal: a stale third-party source the host already had (an unrelated vendor repo) makes apt-get update exit 100, and the install fails only when a package AidenHQ needs cannot be installed. */
-export async function aptUpdate(run: Exec, log: (line: string) => void): Promise<Result> {
+async function aptUpdate(run: Exec, log: (line: string) => void): Promise<Result> {
   const r = await run(APT("update"), { timeoutMs: APT_TIMEOUT_MS });
   if (r.code !== 0) log(`apt-get update failed (exit ${r.code}, timedOut=${r.timedOut === true}): ${reason(r)}`);
   return r;
@@ -78,6 +78,8 @@ export async function aptUpdate(run: Exec, log: (line: string) => void): Promise
 export function hostSetup(o: { run: Exec; paths?: Paths; log(line: string): void; tailscale?: boolean; roots?: Roots }) {
   const paths = o.paths ?? Paths;
   const roots = o.roots ?? ROOTS;
+  // The vendor repositories and keys live at fixed host paths; a test points the roots at a temp folder.
+  const rooted = (p: string) => (p.startsWith("/etc/") ? join(roots.etc, p.slice(5)) : p.startsWith("/usr/") ? join(roots.usr, p.slice(5)) : p);
   const unitDir = join(roots.etc, "systemd", "system");
   const ok = async (argv: string[], what: string, x: { stdinFile?: string } = {}) => {
     const r = await o.run(argv, { timeoutMs: APT_TIMEOUT_MS, ...x });
@@ -105,7 +107,9 @@ export function hostSetup(o: { run: Exec; paths?: Paths; log(line: string): void
   // A vendor key is trusted only when the file holds exactly one primary key, the pinned fingerprint.
   async function vendorKey(name: (typeof PIN_KEYS)[number], url: string, dest: string, dearmor: boolean) {
     const tmp = join(paths.opt, `.key-${name}`);
-    mkdirSync(dirname(dest), { recursive: true });
+    const file = rooted(dest);
+    mkdirSync(dirname(file), { recursive: true });
+    mkdirSync(paths.opt, { recursive: true });
     await ok(["curl", "-fsSL", url, "-o", tmp], `downloading the ${name} key`);
     const shown = await ok(["gpg", "--batch", "--show-keys", "--with-colons", tmp], `reading the ${name} key`);
     const fprs: string[] = [];
@@ -122,15 +126,20 @@ export function hostSetup(o: { run: Exec; paths?: Paths; log(line: string): void
       rmSync(tmp, { force: true });
       throw new Error(`the ${name} signing key at ${url} is not exactly the pinned key ${pins.keys[name]} (found ${fprs.join(" ") || "none"}); refusing to trust it`);
     }
-    if (dearmor) await ok(["gpg", "--batch", "--yes", "--dearmor", "-o", dest, tmp], `preparing the ${name} key`);
-    else writeFileSync(dest, readFileSync(tmp));
-    chmodSync(dest, 0o644);
+    if (dearmor) await ok(["gpg", "--batch", "--yes", "--dearmor", "-o", file, tmp], `preparing the ${name} key`);
+    else writeFileSync(file, readFileSync(tmp));
+    chmodSync(file, 0o644);
     rmSync(tmp, { force: true });
   }
 
+  const sourceList = (path: string, text: string) => {
+    mkdirSync(dirname(rooted(path)), { recursive: true });
+    writeFileSync(rooted(path), text);
+  };
+
   async function tailscaleRepo(distro: string, cn: string) {
     await vendorKey("tailscale", `https://pkgs.tailscale.com/stable/${distro}/${cn}.noarmor.gpg`, "/usr/share/keyrings/tailscale-archive-keyring.gpg", false);
-    writeFileSync("/etc/apt/sources.list.d/tailscale.list", `deb [signed-by=/usr/share/keyrings/tailscale-archive-keyring.gpg] ${pins.repos.tailscale.replace("{distro}", distro).replace("{codename}", cn)}\n`);
+    sourceList("/etc/apt/sources.list.d/tailscale.list", `deb [signed-by=/usr/share/keyrings/tailscale-archive-keyring.gpg] ${pins.repos.tailscale.replace("{distro}", distro).replace("{codename}", cn)}\n`);
   }
 
   return {
@@ -161,9 +170,9 @@ export function hostSetup(o: { run: Exec; paths?: Paths; log(line: string): void
         await apt("install", "--allow-downgrades", ...Object.entries(rel.base).map(([k, v]) => `${k}=${v}`));
       }
       await vendorKey("docker", `https://download.docker.com/linux/${rel.distro}/gpg`, "/etc/apt/keyrings/docker.asc", false);
-      writeFileSync("/etc/apt/sources.list.d/docker.list", `deb [arch=${arch} signed-by=/etc/apt/keyrings/docker.asc] ${repo("docker")}\n`);
+      sourceList("/etc/apt/sources.list.d/docker.list", `deb [arch=${arch} signed-by=/etc/apt/keyrings/docker.asc] ${repo("docker")}\n`);
       await vendorKey("gvisor", "https://gvisor.dev/archive.key", "/usr/share/keyrings/gvisor-archive-keyring.gpg", true);
-      writeFileSync("/etc/apt/sources.list.d/gvisor.list", `deb [arch=${arch} signed-by=/usr/share/keyrings/gvisor-archive-keyring.gpg] ${repo("gvisor")}\n`);
+      sourceList("/etc/apt/sources.list.d/gvisor.list", `deb [arch=${arch} signed-by=/usr/share/keyrings/gvisor-archive-keyring.gpg] ${repo("gvisor")}\n`);
       if (o.tailscale !== false) await tailscaleRepo(rel.distro, cn);
       await aptUpdate(o.run, (line) => o.log(line));
       // live-restore before the install that may restart dockerd, so a converged host keeps its containers.

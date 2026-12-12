@@ -13,7 +13,7 @@
 //   reconcile                                  hosted (Kubernetes): ask the running host for one pass to the release the platform names (exit 0 once it is settled)
 //   selftest [--dir <state dir>]               parse state.json and print the manifest format this binary reads
 import { z } from "zod";
-import { FORMAT, STATE_DIR, fileStore } from "../src/updater/index.ts";
+import { FORMAT, Restart, STATE_DIR, SelfUpdated, fileStore, install, ownerVerb, wire, withLock } from "../src/updater/index.ts";
 
 const [cmd, ...args] = process.argv.slice(2);
 const flag = (name: string) => {
@@ -29,8 +29,6 @@ if (cmd === "selftest") {
   await fileStore(flag("--dir") ?? STATE_DIR).read();
   console.log(`aidenhq-updater format ${FORMAT}`);
 } else if (cmd === "install") {
-  const { install } = await import("../src/updater/install.ts");
-  const { wire } = await import("../src/updater/wire.ts");
   const keyFile = process.env.AIDENHQ_SECRETS_FILE;
   const openrouterKey = keyFile ? (await Bun.file(keyFile).text()).trim() : process.env.OPENROUTER_KEY;
   const w = wire();
@@ -40,9 +38,6 @@ if (cmd === "selftest") {
   const email = process.env.AIDENHQ_OWNER_EMAIL;
   const ownerName = process.env.AIDENHQ_OWNER_NAME?.trim();
   const oneClick = args.includes("--one-click");
-  const { Restart } = await import("../src/updater/run.ts");
-  const { SelfUpdated } = await import("../src/updater/wire.ts");
-  const { withLock } = await import("../src/updater/state.ts");
   const { mkdirSync } = await import("node:fs");
   const dryRun = args.includes("--dry-run");
   const run = () => install(
@@ -65,7 +60,6 @@ if (cmd === "selftest") {
   const { serve } = await import("../src/updater/serve.ts");
   await serve();
 } else if (cmd === "link" || cmd === "reset" || cmd === "status" || cmd === "update" || cmd === "restore-dump" || cmd === "backup" || cmd === "restore") {
-  const { ownerVerb } = await import("../src/updater/verbs.ts");
   process.exit(await ownerVerb(cmd, args));
 } else {
   console.error(usage);

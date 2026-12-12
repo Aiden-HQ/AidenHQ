@@ -12,7 +12,7 @@ import { moduleVolume } from "./module-services.ts";
 import { maskLogText } from "./log-mask.ts";
 
 /** The docker volume node-exporter's `textfile` volume is (the release's `foreign.monitoring.services.node-exporter.volumes`; a test keeps them equal). */
-export const TEXTFILE_VOLUME = `${PROJECT}_${moduleVolume("monitoring", "textfile")}`;
+const TEXTFILE_VOLUME = `${PROJECT}_${moduleVolume("monitoring", "textfile")}`;
 export const HOST_METRICS_MS = 30_000;
 /** Textfiles a past release wrote and this one no longer does: removed by name, or node-exporter keeps serving the last copy and
  *  `HostMetricsStale` fires forever. Never "every name this round did not write": a failed source keeps its file on purpose, and the
@@ -134,7 +134,7 @@ const exitObserved = (r: { State: { Running: boolean; Restarting: boolean; ExitC
  * when it is a compose service or an app (a down service reads as down, not as missing); the finished one-offs the updater and the launcher
  * run (`docker run --rm`) have no identity worth a series, and the security scan's syft runs for a whole batch and is no part of the fleet.
  */
-export async function renderContainers(inspected: unknown, run: Run, exits: ContainerExits): Promise<string> {
+async function renderContainers(inspected: unknown, run: Run, exits: ContainerExits): Promise<string> {
   const rows = Inspect.parse(inspected);
   const lines = [
     "# HELP aidenhq_container_running 1 when the compose container is running.",

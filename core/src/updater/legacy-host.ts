@@ -12,7 +12,7 @@ import { holdLock } from "./state.ts";
 /** `ops/aidenhq-freeze status`: what the drain waits on. */
 const FreezeStatus = z.object({ frozen: z.boolean(), running_jobs: z.number(), running_checks: z.number(), claimed_records: z.number(), event_head: z.number() });
 type FreezeStatus = z.infer<typeof FreezeStatus>;
-export type LegacyRecord = { units: LegacyUnit[]; containers: LegacyContainer[] };
+type LegacyRecord = { units: LegacyUnit[]; containers: LegacyContainer[] };
 /** What a one-shot on the release image mounts read-only, and the user it runs as: the checkout's owner, who can read every legacy
  * store and file (the new core's uid cannot). `instance` is `AIDENHQ_INSTANCE_DIR` from legacy's `.env`; `logs` the runner's job logs;
  * `data` the target of a symlinked `<checkout>/data` (mounted at its own path, so the link resolves inside the container), else null;
@@ -162,7 +162,7 @@ const WRITABLE_SESSION = "-c default_transaction_read_only=off";
  * and its restart policy loops it, and a database reached through the running app may be gone mid-reset. Its embedded Postgres
  * runs single-user as the files' owner; the session's SET clears the read-only default before the ALTER that resets it.
  */
-export const PC_RESET_SH = [
+const PC_RESET_SH = [
   'db="$PAPERCLIP_HOME/instances/$PAPERCLIP_INSTANCE_ID/db"',
   'bin=$(find / -xdev -path "*/bin/postgres" -type f 2>/dev/null | head -n 1)',
   'test -n "$bin" || { echo "no postgres binary in the Paperclip image" >&2; exit 1; }',
