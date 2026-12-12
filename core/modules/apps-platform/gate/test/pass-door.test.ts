@@ -275,7 +275,11 @@ describe("the kernel's own requests", () => {
     expect((await ask({ ...req, request: { ...req.request, body: '{"name":"Zoë 名前"}' } })).status).toBe(200);
     expect(seen.at(-1)?.method).toBe("POST");
     seen.splice(2);
-    // Not sent: an address outside the pool, a bad request.
+    // Not sent: an address that takes no connection (a stopped generation's), an address outside the pool, a bad request.
+    const closed = createServer();
+    const gonePort = await listen(closed, "127.0.0.1");
+    closed.close();
+    expect((await ask({ ...req, address: `127.0.0.1:${gonePort}` })).status).toBe(409);
     expect((await ask({ ...req, address: "192.168.1.5:80" })).status).toBe(409);
     expect((await ask({ ...req, request: { ...req.request, path: "//evil" } })).status).toBe(400);
     expect(seen).toHaveLength(2);

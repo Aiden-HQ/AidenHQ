@@ -190,7 +190,7 @@ export function createPassDoor(d: PassDoorDeps): Server & { recheck(): Promise<v
     const headers: OutgoingHttpHeaders = { ...Object.fromEntries(Object.entries(q.request.headers).filter(([k]) => k !== IDENTITY_HEADER)), [IDENTITY_HEADER]: token, host: `${at.host}:${at.port}` };
     if (q.request.body !== undefined) headers["content-length"] = Buffer.byteLength(q.request.body);
     // Redirects are not followed; the body is capped, and the status stands when it breaks off (what arrived is returned, marked).
-    const answer = await new Promise<{ status: number; headers: Record<string, string | string[]>; body: string; cut?: true; interrupted?: true } | { failed: string }>((resolve) => {
+    const answer = await new Promise<{ status: number; headers: Record<string, string | string[]>; body: string; cut?: true; interrupted?: true } | { failed: string } | { refused: string }>((resolve) => {
       let settled = false;
       const finish = (v: Parameters<typeof resolve>[0]) => {
         if (settled) return;
@@ -208,7 +208,8 @@ export function createPassDoor(d: PassDoorDeps): Server & { recheck(): Promise<v
         const done = (o: { cut?: true; interrupted?: true } = {}) => finish({ status: r.statusCode ?? 502, headers: out, body: hide(body), ...o });
         // A compressed answer is read decoded, as the launcher's fetch read it.
         const coding = String(r.headers["content-encoding"] ?? "").trim().toLowerCase();
-        const decoder = coding === "gzip" || coding === "x-gzip" ? createGunzip() : coding === "br" ? createBrotliDecompress() : coding === "deflate" ? createInflate() : undefined;
+        const bodyless = q.request.method === "HEAD" || r.statusCode === 204 || r.statusCode === 304;
+        const decoder = bodyless ? undefined : coding === "gzip" || coding === "x-gzip" ? createGunzip() : coding === "br" ? createBrotliDecompress() : coding === "deflate" ? createInflate() : undefined;
         const stream = decoder ? r.pipe(decoder) : r;
         stream.setEncoding("utf8");
         stream.on("data", (c: string) => {
@@ -219,13 +220,20 @@ export function createPassDoor(d: PassDoorDeps): Server & { recheck(): Promise<v
           r.destroy();
         });
         stream.on("end", () => done());
-        stream.on("error", () => done({ interrupted: true }));
+        stream.on("error", () => {
+          done({ interrupted: true });
+          r.destroy();
+        });
         r.on("error", () => done({ interrupted: true }));
         r.on("close", () => (r.complete ? undefined : done({ interrupted: true })));
       });
-      up.on("error", (e) => finish({ failed: hide(`the app didn't answer: ${e.message}`) }));
+      // No connection made: nothing was sent (a stopped generation's address), so it is refused, not of unknown outcome.
+      let connected = false;
+      up.on("socket", (sock) => (sock.connecting ? sock.once("connect", () => (connected = true)) : (connected = true)));
+      up.on("error", (e) => finish(connected ? { failed: hide(`the app didn't answer: ${e.message}`) } : { refused: `the app's address took no connection: ${e.message}` }));
       up.end(q.request.body);
     });
+    if ("refused" in answer) return json(409, { error: "not_sent", message: answer.refused });
     // No answer at all: the request may have reached the app, so its outcome is unknown.
     if ("failed" in answer) return json(502, { error: "app_unreachable", message: answer.failed });
     json(200, answer);
