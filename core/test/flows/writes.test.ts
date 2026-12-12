@@ -615,7 +615,7 @@ test("the settling migration opens a delivery wait with a notice and arms the pr
   await w.q("insert into core.work_items (workspace_id, id, agent_id, task_id, from_rev, to_rev, origin_key, state) values ($1, $2, $3, $4, 0, 1, $2, 'open')", [w.ws, live, row.agent_id, task]);
   await w.q("insert into core.write_ops (workspace_id, item, epoch, digest, ordinal, step_key, prepared, write_id, legacy) values ($1, $2, 'pre-upgrade', 'd', 1, 'k2', 'd', $3, true)", [w.ws, live, row.id]);
 
-  const sql = readFileSync(new URL("../../migrations/202612111500_settle_delivery_waits.sql", import.meta.url), "utf8");
+  const sql = readFileSync(new URL("../fixtures/squashed-migrations/202612111500_settle_delivery_waits.sql", import.meta.url), "utf8");
   await w.db.owner.pool.query(sql);
 
   expect((await w.q("select status, waiting_on from core.tasks where id = $1", [detached]))[0]).toMatchObject({ status: "open", waiting_on: null });

@@ -155,7 +155,7 @@ test("a scope an engine run held before every pass was claimed is given back by 
     // Such a claim never expires: only the migration gives it back.
     await s.api.due();
     expect((await s.scope()).live_run).toBe(task);
-    await s.w.db.owner.pool.query(readFileSync(new URL("../../migrations/202612112300_source_passes_claimed.sql", import.meta.url), "utf8"));
+    await s.w.db.owner.pool.query(readFileSync(new URL("../fixtures/squashed-migrations/202612112300_source_passes_claimed.sql", import.meta.url), "utf8"));
     expect((await s.w.q("select state from absurd.t_runs where task_id = $1", [task]))[0]?.state).toBe("cancelled");
     expect((await s.scope()).live_run).toBeNull();
     await s.nextPass();

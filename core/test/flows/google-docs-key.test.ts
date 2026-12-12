@@ -5,7 +5,7 @@ import { sourcesDb } from "../fixtures/source-world.ts";
 
 // `src_docs.doc` is keyed by account. A key cannot be widened beside the old one, so the migration rewrites it before the new
 // declaration loads (the loader refuses a changed key); rows follow the workspace's Drive accounts, history follows the first.
-const MIGRATION = readFileSync(new URL("../../migrations/202612101930_google_docs_account.sql", import.meta.url), "utf8");
+const MIGRATION = readFileSync(new URL("../fixtures/squashed-migrations/202612101930_google_docs_account.sql", import.meta.url), "utf8");
 
 const oldDecl = () => {
   const t = docsDecl.tables[0]!;

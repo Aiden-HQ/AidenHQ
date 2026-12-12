@@ -187,7 +187,7 @@ test("an upgrade moves existing github issue keys to lowercase, keeping one row 
          ($1, 'acme/api', 3, 'closed', now(), nextval('src_meta.seq'))`,
       [w.ws],
     );
-    const migration = readFileSync(new URL("../../migrations/202612100637_normalize_github_issue_repo.sql", import.meta.url), "utf8");
+    const migration = readFileSync(new URL("../fixtures/squashed-migrations/202612100637_normalize_github_issue_repo.sql", import.meta.url), "utf8");
     await q(migration);
     expect((await q("select repo, number, state from src_github.issue where workspace_id = $1 order by number", [w.ws])).rows).toEqual([
       { repo: "acme/api", number: 1, state: "open" },

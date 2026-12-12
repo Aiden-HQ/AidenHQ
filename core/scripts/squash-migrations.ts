@@ -61,6 +61,8 @@ function clean(dump: string): string {
     .replace(/^-- (PostgreSQL database dump( complete)?|Dumped (from|by) .*)$/gm, "")
     .replace(/^\\(un)?restrict .*$/gm, "")
     .replace(/^SET \w+ = .*;$/gm, "")
+    // An extension supplies its own comment; commenting needs its ownership, which a preinstalled one denies the migrating login.
+    .replace(/^COMMENT ON EXTENSION .*;$/gm, "")
     .replace(/^SELECT pg_catalog\.set_config\('search_path', '', false\);$/gm, "")
     .replace(/^CREATE SCHEMA core_meta;$/m, "CREATE SCHEMA IF NOT EXISTS core_meta;")
     // Default grants apply to whichever login migrates, never to the role that built the dump.

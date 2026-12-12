@@ -318,7 +318,7 @@ test("a database made before the upgrade is rehashed by its migration: unchanged
   // The row as the old code left it: the hash carried the model, the new columns did not exist.
   const legacy = new Bun.CryptoHasher("sha256").update(`${EMBEDDING_MODEL}\n${row.doc}`).digest("hex");
   await w.q("update core.task_search set content_hash = $2, embed_hash = $2, doc_hash = null, embedded_hash = null, embed_model = null where task_id = $1", [t, legacy]);
-  const migration = await Bun.file(new URL("../../migrations/202612121500_task_search_model_free.sql", import.meta.url)).text();
+  const migration = await Bun.file(new URL("../fixtures/squashed-migrations/202612121500_task_search_model_free.sql", import.meta.url)).text();
   await w.q(/update core\.task_search[^;]*;/.exec(migration)?.[0] ?? "");
   expect((await w.q("select doc_hash, embedded_hash from core.task_search where task_id = $1", [t]))[0]).toEqual({ doc_hash: row.doc_hash, embedded_hash: row.doc_hash });
   const embed = s.ports.embed;

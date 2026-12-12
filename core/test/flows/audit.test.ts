@@ -249,7 +249,7 @@ test("backfilled app role changes keep their own time and page behind a newer ro
   // An older Access-page log row that names a board account, as it exists before the migration runs.
   const ago = new Date(Date.now() - 3 * 86_400_000);
   await w.q("insert into core.app_access_log (workspace_id, app, subject, before, after, by, at) values ($1, 'alpha', 'ana@example.com', 'blocked', 'admin', 'O@X.test', $2)", [w.ws, ago]);
-  const sql = readFileSync(new URL("../../migrations/202612110345_audit_backfill.sql", import.meta.url), "utf8");
+  const sql = readFileSync(new URL("../fixtures/squashed-migrations/202612110345_audit_backfill.sql", import.meta.url), "utf8");
   await w.q(sql);
   // Running it again writes nothing new.
   await w.q(sql);
