@@ -5,7 +5,7 @@ import { AgentId, AttemptId, Authority, onceEvery, TaskId, WorkspaceId, type Act
 import { lowest } from "../policy/index.ts";
 import { lockDeclarations, lockRoutine, type Store, type Tx } from "../store/index.ts";
 import { dayIn, lastSlot, nextSlot, zoneOr } from "../schedule/index.ts";
-import { end, parkUnclaimed } from "./attempt.ts";
+import { end, ONE_RUN, parkUnclaimed } from "./attempt.ts";
 import { serialPass, singleFlight, steps, within } from "../proc/index.ts";
 import { retain, type InWs } from "./retention.ts";
 import { TICK } from "./subscribe/deliver.ts";
@@ -65,6 +65,7 @@ async function fileRun(w: W, s: { id: string; agent_id: AgentId; task_template: 
     assignee: { agent: s.agent_id },
     by: { kind: "schedule", schedule: s.id },
     authority: s.task_template.authority ?? "owner",
+    labels: [ONE_RUN],
     ...(s.task_template.tools ? { tools: s.task_template.tools } : {}),
     input,
     ...(markers ? { markers } : {}),
@@ -127,6 +128,7 @@ export async function runNow(w: W, schedule: string, b: { request: string; by: A
     authority: lowest([t.authority ?? "owner", await authorityFor(w, b.by)]),
     effect: { key, item: key },
     input: { key, body: { kind: "run_now" } },
+    labels: [ONE_RUN],
   });
   await routineModel(w, id, schedule);
   return id;

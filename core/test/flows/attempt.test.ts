@@ -549,8 +549,10 @@ test("missed schedule slots fire once", async () => {
     `select s.id, s.last_slot,
        (select coalesce(array_agg(i.key order by i.key), '{}') from core.inputs i where i.key like 'schedule:%') as keys,
        (select count(*)::int from core.tasks t where t.title = 'daily') as tasks,
-       (select count(*)::int from core.tasks t where t.title = 'daily' and t.schedule_id = s.id) as linked
+       (select count(*)::int from core.tasks t where t.title = 'daily' and t.schedule_id = s.id) as linked,
+       (select count(*)::int from core.tasks t where t.title = 'daily' and $1 = any(t.labels)) as labelled
      from core.schedules s`,
+    [ONE_RUN],
   );
   const last = new Date(snap.last_slot).getTime();
   // The cursor stops at the current real minute: a slot filed early would move it past.
@@ -560,6 +562,56 @@ test("missed schedule slots fire once", async () => {
   expect(snap.keys).toEqual(slots.map((slot) => `schedule:${snap.id}:${slot}`).sort());
   expect(snap.tasks).toBe(slots.length);
   expect(snap.linked).toBe(slots.length);
+  expect(snap.labelled).toBe(slots.length);
+});
+
+test("a scheduled fire that ends done without closing closes its task, while one that files a child stays open", async () => {
+  w = await world();
+  const a = await w.agent("a");
+  const b = await w.agent("b");
+  // A fire whose body files an open child has something armed on its task; a plain fire ends with nothing armed and closes.
+  w.bodies.set(a, async (ctx) => {
+    if ((await w.q("select title from core.tasks where id = $1", [ctx.task]))[0]?.title === "holds") {
+      await w.tx((x) => createTask(x, { title: "child", body: "Help.", assignee: { agent: b }, parent: ctx.task, by: w.owner, authority: "owner" }));
+    }
+    return {};
+  });
+  w.bodies.set(b, async () => ({}));
+  // An hour ahead, so the world's own scheduler (on the real clock) never sees these slots as due.
+  const at = new Date(Math.floor(Date.now() / 60_000) * 60_000 + 3_600_000);
+  const add = (title: string) =>
+    w.q("insert into core.schedules (workspace_id, agent_id, task_template, cron, tz, next_at) values ($1, $2, $3, '* * * * *', 'UTC', $4)", [w!.ws, a, JSON.stringify({ title }), at]);
+  await add("closes");
+  await add("holds");
+  const s = startScheduler(w.core.store, { engine: w.core.engine, now: () => at, attests: () => false });
+  try {
+    // The schedule lane files in parallel with the due lane, and the agent runs one at a time: pass until both have run.
+    await until(
+      "both scheduled fires to finish",
+      async () => {
+        await s.pass();
+        const [r] = await w.q("select count(*)::int as n from core.attempts a join core.tasks t on t.id = a.task_id where t.title in ('closes', 'holds') and a.state <> 'running'");
+        return r.n === 2;
+      },
+      20_000,
+    );
+  } finally {
+    await s.close();
+  }
+  const idOf = async (title: string) => {
+    const row = (await w.q("select id, labels from core.tasks where title = $1", [title]))[0];
+    return row as { id: TaskId; labels: string[] } | undefined;
+  };
+  const attemptOf = async (title: string) => (await w.q("select a.state from core.attempts a join core.tasks t on t.id = a.task_id where t.title = $1 order by a.started_at desc limit 1", [title]))[0]?.state;
+  const closes = (await until("the closing fire's task", () => idOf("closes")))!.id;
+  const holds = (await until("the holding fire's task", () => idOf("holds")))!.id;
+  expect(await attemptOf("closes")).toBe("done");
+  expect(await attemptOf("holds")).toBe("done");
+  expect(await status(closes)).toBe("done");
+  expect(await status(holds)).toBe("open");
+  expect((await idOf("closes"))!.labels).toContain(ONE_RUN);
+  expect((await idOf("holds"))!.labels).toContain(ONE_RUN);
+  expect(await w.q("select 1 from core.tasks where title = 'child'")).toHaveLength(1);
 });
 
 test("a wedged earlier step never holds a due routine: its lane files and starts it, and steps record their duration", async () => {
