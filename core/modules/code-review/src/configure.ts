@@ -49,7 +49,7 @@ async function plan(input: unknown, ctx: HostApi) {
     if (at >= 0) repos[at] = next;
     else repos.push(next);
   }
-  const next = canonicalSetting({ ...doc, repos }).value as typeof doc;
+  const next = canonicalSetting({ ...doc, repos }).value;
   const bad = readConfig(next).errors;
   if (bad.length) throw new Error(`that wouldn't work: ${bad.join("; ")}`);
   const names = [...watch.flatMap((w) => (isMap(w) ? [`watch ${String(w.repo)}`] : [])), ...unwatch.map((r) => `unwatch ${String(r)}`)];
