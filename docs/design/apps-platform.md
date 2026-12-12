@@ -1,0 +1,76 @@
+# Apps platform: gate, health, pages, data, previews
+
+How the apps platform module (`core/modules/apps-platform/`) serves, watches and previews apps. Paths are relative to `core/` unless they start with `core/`, `docs/` or `scripts/`. The index is `core/AGENTS.md`.
+
+## The apps gate
+
+- `core/modules/apps-platform/gate/` is the apps gate: its own package and image (like an adapter: `bun run test` and
+  `bun run typecheck` in its folder; `docker buildx build --file core/modules/apps-platform/gate/Dockerfile core`), the compose
+  service `gate`. Its visitor door (:3130) is Caddy's target for app hosts (and for a front door: setting `app_front`
+  publishes `<tailnet IP>:<port>` in every exposure mode through its own host-network Caddy, the compose service `front`); its app door (:3131) is the only way an app reaches
+  the kernel (`/apps/v1/*`, with the gate secret). It holds no state: the route table, who a visitor is, handoffs and app
+  sessions are the kernel's (`src/modhost/gate.ts`, every route behind the vault's `gate/secret`). Its test door (:3132,
+  `gate/src/test-door.ts`) serves only `app_page_canary`'s browser: the owner's test user (setting `test_user { email, apps }`),
+  minted by the kernel's `apps.canary` (`src/apps/apps.ts`, its own renderer in `src/apps/canary/`) for the calling
+  agent's own open task, checked on every request and revoked after the run (`src/modhost/test-sessions.ts`,
+  `core.test_sessions` is also the audit). The browser runs on a per-run Docker internal network from the app pool's top /20
+  whose one other member is the gate (`launcher/appnet.ts` `ensureCanaryNetwork`); the visitor and app doors refuse that range.
+
+## Health tick, reconcile pass, rollback and alerts
+
+- The apps platform's health tick (`core/modules/apps-platform/src/health.ts`, tick `health`, once a minute): the kernel's `apps.health` reads
+  every app's launcher status for no agent; an app past its grace and not mid-deploy that is down or not answering opens one incident (one open
+  per app, migration `0005_incidents.sql`; the outage joins an open one) through the module's own `app_incident` write, which wakes the app-incident routine; a
+  healthy look or a healthy deploy closes it. A launcher that cannot answer at all (Docker down) is the platform's fault: the app reads unknown, no incident
+  opens and an open one is left as it is.
+  The same tick carries three more passes:
+  - The reconcile pass (`src/reconcile.ts`). A code host's `push` event leaves an ask for each app built from that repo and branch
+    (`apps.auto_deploying`: `auto_deploy`, default on unless stateful). The events come from the local code host when a change merges, and from the
+    github module, which reads every auto-deploying app's branch on a scope of its own (`codehost.deploy_branches`, no setting needed) besides the
+    change feed's default branches. A stateless app never deployed asks for its first deploy (whatever its `auto_deploy`, as legacy). The tick files each ask as the module's own `app_deploy`
+    through `apps.file` (the kernel files it in the background, once per key, so no subscriber pass waits on a build); the deploy takes the branch's
+    head as it is then. A started deploy of the ask settles it; each that failed before getting running counts against the ask and is filed again at the next tick, and after 3 (legacy's cap per commit) the ask is raised once as `build_failed` and not tried again; a new commit is a new ask. A branch reset to a commit that ever got running deploys nothing and ends the ask a
+    newer head made (legacy: that commit's deploys settle it). An auto ask a newer push replaced, or whose app stopped auto-deploying, never goes live.
+  - A stateful app's deploy by an agent is `app_deploy_stateful` (destructive: the AI reviewer reads the change since the running commit, a migration
+    labelled; `hook:args` in `stateful.ts` pins the commit and the diff through `apps.change`); `app_deploy` and `app_rollback` refuse a stateful app for an
+    agent's attempt (the Board's owner and the module's own filings are not attempts).
+  - The post-deploy watch (`health.ts` `watch`). A healthy auto-deploy that fails 3 looks over 5 minutes, within 30 minutes of deploying, gets the
+    module's own `app_rollback` (through `apps.file`, filed again while that generation still serves, 3 times at most), which marks it `rolled_back`
+    (never a target again) and opens a `rolled_back` incident. It is skipped for a stateful
+    app and for a commit with a `No-Auto-Rollback:` trailer (`apps.no_auto_rollback`, read at deploy).
+  - The chief of staff's tasks (`health.ts` `alerts`): "App incident" for an incident open 30 minutes or an app's third in 24 hours, and "App resources"
+    for memory over 90% of the limit, from the launcher's one `docker stats` read per look (`GET /apps/stats`; `app_status` shows it too).
+  The launcher adds an app's declared `caps` after `--cap-drop ALL` and runs an `isolation: untrusted` app (every third-party module's) only under runsc.
+
+## Board pages
+
+- The apps platform's Board pages are React, in `core/web/src/modules/apps-platform/` (`pages: apps`, drawn by the Board itself in
+  place of a frame: `NATIVE_PAGES`). They read and run apps through the module's page tools (`app_list`, `app_status`, `app_logs`,
+  `app_deploy`, `app_restart`, `app_rollback`; a Board-owner call acts as `OWNER_CALL`, never as an agent) and write who may open an
+  app through the Board's own `/api/apps/:app/access` and `/roles` routes (`src/board/app-access.ts`: the gate's rows, owner session
+  only). `apps` and `build_guide` are owner tools (`src/board/apps-tools.ts`); the guide is assembled from the product's files. The
+  app starter and design system are kits copied from `modules/apps-platform/` (`starter/` has its own package, tests and CI area,
+  outside core's `bun test`).
+
+## Data tools, in-app requests and people
+
+- The apps platform's data tools (`core/modules/apps-platform/src/data.ts`): `app_query` and `app_api` (the kernel checks the caller and
+  paths against the app's `api`, `src/apps/app-api.ts`, signs the identity token and sends it through the deploy port's `request`: the launcher, which reaches every app network from the host, sends it to the routed generation at the address it inspects itself, `POST /runs/<id>/request`), app_check's agent probe (`apps.agent_probe`: the declaration's `checks.agent` or `<first api path>/schema`, GET as the platform's `deploy-check`, only the status and whether it was JSON come back),
+  `warehouse_query`, `source_new`, `source_export` and `source_ack` (the kernel's `warehouse.read` runs one statement as the `agents_open` reader login,
+  `warehouseReader` in `src/sources/schema.ts`; cursors are the module's own table), in-app requests (the gate's `/.aidenhq/ask` and `/.aidenhq/requests` forward each, with the visitor it verified, to
+  `/v1/gate/app-request/{new,one,mine}`, `src/apps/app-requests.ts`: one child task per viewer under the app's durable task; the owner's own request is the chief of staff's `app_request_from_owner` tool),
+  people roles (`core.app_roles`), `app_run_request` (`AppPort.run`, the launcher's `/runs/<id>/exec`), build records and the people
+  tables (`src/people.ts`: the hourly `people` tick proposes a link where every source's open `users` table gives the same email,
+  legacy's rules; `person_identity_decide` settles one). The apps connection opens no tool to apps (`tools.app: []`): an app reads sources through its own login only.
+
+## Pull request previews
+
+- Pull request previews (setting `app_previews`): the apps platform's subscriber (`core/modules/apps-platform/src/previews.ts`) keeps the
+  open PRs from the change feed's events and, on each event and its minute tick, asks the kernel to run the newest 3 same-repository PRs
+  into each eligible app's deploy branch (a shared app whose `own_repo`/`repo` is in an agents org and in `github_repos`) and to remove the rest. The kernel
+  (`src/apps/app-previews.ts`, table `core.app_previews`) builds and runs each in the background as `<app>-pr-<n>`, never a
+  `core.apps` row (so `retireApps` and the deploy path never see one): the parent's spec with its own empty login and schema reading the
+  parent's sources (`apps.previewDb`), placeholder secrets, no calls or API, never stateful. The gate routes `pr-<n>.<host>` with the
+  parent's audience and role, answering for the preview (`whoIs`); it 404s the preview's intake and My apps never lists one; each shared host's
+  `*.<host>` must reach the gate too. Each PR gets one note (`github.pr_note_put`, the module's own call as the app builder),
+  rewritten in place. Previews need app images built from source (`AppsHost.images`); an install without them reports each as failed.

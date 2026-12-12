@@ -1,0 +1,62 @@
+# Updater, release image, module services and upgrade problems
+
+The release image, the updater, how module services are placed, and what the kernel watches after an upgrade. Paths are relative to `core/` unless they start with `core/`, `docs/` or `scripts/`. The index is `core/AGENTS.md`.
+
+## Release image and kernel lifecycle
+
+- The release image and the kernel's lifecycle (phase 7): `Dockerfile` (build context: the repository root; `bun run build:image`) holds the
+  kernel, the module host, the Board web and the launcher entry behind `ENTRYPOINT aidenhq` (`bin/aidenhq.ts`: `kernel`, `migrate`,
+  `schema --packaged`, `prepared`, `open --release <r>`, `ready`, `sandbox-args`, `launcher`). `src/lifecycle/` is the reopen gate (a kernel
+  starts held and opens only when `core_meta.reopened` has a row for its release), the SIGTERM drain and the update review.
+  The updater takes the releases the distro's stable channel lists (or one the owner names) and trusts the distro's main (`src/updater/manifest.ts`, `docs/design/core-releases.md`).
+  `release-pins.json` pins the upstream and official-module images a release names (`release-core.yml` adds the aidenhq image and the
+  ones it builds: the adapters, the gate, the computer, monitoring's Prometheus and Grafana, the server manager's SSH service, Primer's server and the CI runner). `src/updater/` also renders the
+  compose file (`compose.ts`) and runs the host (`host.ts`: dump, restore, pull, up, prune; the kernel's AppArmor and seccomp profiles are
+  in `src/updater/profiles/`). `bun run test:image` builds the image and proves the worker boundary (Linux, AppArmor; CI job `core-image`).
+  The updater also writes monitoring's host metrics (`src/updater/host-metrics.ts`, legacy's `aidenhq-host-metrics` timer): `units.prom` and
+  `containers.prom` into the monitoring textfile volume every 30 s, the series `modules/monitoring/prometheus/rules.yml` and the Containers dashboard join on
+  (`test/updater/host-metrics.test.ts` reads the rules and the dashboard for what must be written).
+
+## Upgrade and deploy reporting, diagnosis, AppArmor
+
+- A release the updater reports running, settled and healthy reaches the kernel's update loop poll as the `deploy.settled` event (`{ release, product, previous, at, repo }`; source id `deploy.settled:<release>`, so a repeat is a no-op; `PRODUCT_REPO` names the repository). The github module subscribes to it: `github_wait` with `until: "deployed"` (`modules/github/src/waits.ts`) answers at arming whether the live product already carries a commit or a merged PR, and otherwise a settled deploy wakes the wait once so the agent asks again. A subscriber has no credentialed read, which is why the carry check runs at arming.
+- Diagnosis on a host: every compose service logs to journald, so a recreated kernel's log stays (`journalctl CONTAINER_NAME=aidenhq-kernel-1`; `docker logs` reads the current container). The updater sets Postgres's memory from the host's RAM (`postgresArgs` in `src/updater/compose.ts`, pgtune's mixed profile), its WAL and checkpoint limits from the size of the data disk (never free space), turns JIT off, compresses WAL with lz4, times I/O and preloads `pg_stat_statements`. The pre-upgrade dump is zstd level 1 and verified by one full `pg_restore` decode. Model outputs go 30 days after their work item ends (the rest of its record at 62); the engine's cleanup logs when finished runs outlive their TTL by hours (rank slow queries with `select query, calls, mean_exec_time from pg_stat_statements order by total_exec_time desc`). `core.wake_overhead` gives each attempt's wake (`input_at`: the newest input it answers, `core.attempts.woke_at`), start and first model call; filter it by `input_at`. A fired wake's `wake.fired` event carries its `due` time. Only `src/engine` names the engine's `absurd.*` schema (lint `aidenhq/no-engine-sql`, ADR 0025).
+- A stop (an update's quiesce, `stop`, the secrets tidy) reloads the kernel's AppArmor profile into the running kernel first, then stops the kernel alone so it drains its in-flight steps (`DRAIN_MS`) while the launcher and gate still run, then everything else. The profile must let runc signal the container (`signal (receive) peer=runc`): without it Docker's SIGTERM is denied and the kernel is SIGKILLed 22 s later (seen 2026-12-10, core-2026.12.10.22). Caddy's `grace_period` is 2 s: its default waits forever for the board's event streams, and Docker killed it after 10 s (the Caddy of the release before this setting still takes the 10 s once). The kernel closes its HTTP listener when the drain starts, so the board is down for the whole drain.
+
+## Upgrade problems
+
+- Upgrade problems (`src/lifecycle/problems.ts`): for a day after a release opens, the update loop runs the kernel's own check every
+  10 minutes, beside the loop and never failing it. Each problem its tables show (an enabled official module refused at load, a connection
+  connected under the release before and not after, half an hour in (`core.upgrade_baseline`, kept by every pass; on the first
+  release with the check, the last status events), a schedule that should run two hours past its slot, five or more failed or refused
+  runs of one kind in one module (a refusal for changed authority is not one)) is one
+  `upgrade.problem` event, kept once per fingerprint (`product-bug:upgrade-<kind>-<subject>`) per release in
+  `core.upgrade_problems`. Its words are built from a closed vocabulary: official modules, connections, settings and routines
+  by name, and an official module's load error with quoted text taken out. An enabled
+  official module refused at load is filed; a local or third-party one (or one using an official name) is the install's own
+  code, so the owner is told (one info notice naming it and its Modules page, where its loader text stays), never filed. A
+  local or third-party agent or routine is counted, never named. The github module files it on the repository the release came from
+  (`github_product_issue` with `upstream`, whatever `github_product_repo` names) as its `calls.as` identity (`src/upgrade.ts`: dedupe by fingerprint, so a known issue gets a
+  comment). One nobody delivered within 5 minutes (GitHub not connected, no release settled yet) reaches the owner once, as
+  an info notice holding a prefilled new-issue link on the repository the release came from. A connection connected before and
+  `needs_connect` after is also the owner's alone to fix: they are paged once per sign-in (a borrower is told as its lender), an
+  alert on the `connection:<name>` subject an agent's `access` page uses, unless a page on it is already queued or delivered.
+
+## Module services
+
+- A module's `services:` are placed by the updater: the host-apply body carries official modules in `foreign_enabled` (with the
+  values of the settings their services read, `foreign_settings`: their own, `when` keys, and the owner's name and email) and
+  local and third-party ones as `module_services` (`ModuleServiceSpec` and `placement` in `src/kinds`, derived by
+  `moduleServices` in `src/modhost/services.ts`); a worker reaches only its own module's service through `services.call` (a request may carry `body_secret`: the kernel builds the body from the module's own secret declared `service: <name>` for that very service, as `{ <key>: <field> }`, so the worker never reads it: the Servers page's SSH keys), and an
+  MCP connection may name one of its own module's services at the kernel's address for it (`ownServiceUrl`: the one plain-http,
+  private address allowed). The updater places the `module_services` specs (`placeModuleServices` in `src/updater/module-services.ts`, called by
+  `renderCompose`): `PUT /config` takes the kernel's closed `ModuleServiceSpec`s whole (checked again, repeats refused) and keeps them in
+  `config.json`, so every render carries them; the container is `serviceName` on its own network `aidenhq-mod-<module>`, runtime `runsc` when
+  docker has it (required for a third-party service, otherwise told to the owner as an updater alert with the fix, the rest of the push
+  applying), else `runc` for a local one; read-only root, no capability, socket, vault or secret, the owner's limits, its one folder
+  `<data>/modules/<module>/<service>` at `/data` when `volume`, outbound open (the plan's placement: its own network "with outbound internet allowed"; no egress rule, so private ranges are reachable too, a trade-off the
+  owner has not ruled on). A runsc service resolves public names only (docker's resolver fails under gVisor), so it reaches no sibling service by name; a runc one
+  does, at the derived `serviceName`. The kernel is
+  never attached to a placed network in compose (that would recreate it mid-push): `joinModuleNetworks` (`src/updater/host.ts`) runs
+  `docker network connect --gw-priority -1` (a plain join moves the kernel's default route onto the module's bridge) after every `up` and on each health tick. An official module's services are the release's `foreign.<module>.services` in `release-pins.json`
+  (`src/updater/module-services.ts`: images, vault files, read-only host mounts, loopback ports and volume owners); `test/updater/module-services.test.ts` keeps them in step with the manifests.
