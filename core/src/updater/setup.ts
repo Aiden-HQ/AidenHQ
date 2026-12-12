@@ -94,10 +94,9 @@ export function hostSetup(o: { run: Exec; paths?: Paths; log(line: string): void
   };
 
   async function codename(): Promise<{ codename: string; arch: string }> {
-    const osr = readFileSync("/etc/os-release", "utf8");
+    const osr = readFileSync(join(roots.etc, "os-release"), "utf8");
     const get = (k: string) => new RegExp(`^${k}="?([^"\\n]*)`, "m").exec(osr)?.[1] ?? "";
     const name = get("UBUNTU_CODENAME") || get("VERSION_CODENAME");
-    if (name !== "noble") throw new Error(`'${name || "unknown"}' is not supported by this installer: it supports Ubuntu 24.04 (noble)`);
     if (!(name in pins.releases)) throw new Error(`'${name || "unknown"}' is not supported: AidenHQ's host setup supports ${Object.keys(pins.releases).join(", ")}`);
     const dpkg = await ok(["dpkg", "--print-architecture"], "reading the architecture");
     const arch = dpkg.out.trim();
@@ -160,13 +159,13 @@ export function hostSetup(o: { run: Exec; paths?: Paths; log(line: string): void
       const { codename: cn, arch } = await codename();
       const rel = releases[cn];
       if (!rel) throw new Error(`no pins for ${cn}`);
+      if (x.base !== false && !rel.base) throw new Error(`no base package pins for ${cn}`);
       const repo = (k: keyof typeof pins.repos) => pins.repos[k].replace("{distro}", rel.distro).replace("{codename}", cn);
       mkdirSync(paths.opt, { recursive: true });
       noRestarts();
       await aptUpdate(o.run, (line) => o.log(line));
       // The base tools at the exact versions the archive offered when they were pinned (host-pins.json), like Docker and runsc below.
-      if (x.base !== false) {
-        if (!rel.base) throw new Error(`no base package pins for ${cn}`);
+      if (x.base !== false && rel.base) {
         await apt("install", "--allow-downgrades", ...Object.entries(rel.base).map(([k, v]) => `${k}=${v}`));
       }
       await vendorKey("docker", `https://download.docker.com/linux/${rel.distro}/gpg`, "/etc/apt/keyrings/docker.asc", false);

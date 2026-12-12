@@ -95,3 +95,21 @@ test("a cut-over host's apps node unit is disabled and removed at the next updat
   expect(w.calls).toContain("systemctl disable --now aidenhq-apps-node.service");
   expect(existsSync(join(units, "aidenhq-apps-node.service"))).toBe(false);
 });
+
+function hostOn(codename: string) {
+  const w = world();
+  mkdirSync(w.roots.etc, { recursive: true });
+  writeFileSync(join(w.roots.etc, "os-release"), `ID=ubuntu\nVERSION_CODENAME=${codename}\nUBUNTU_CODENAME=${codename}\n`);
+  const run: Exec = async (argv) => {
+    w.calls.push(argv.join(" "));
+    return { code: 0, out: argv[0] === "dpkg" ? "amd64\n" : "", err: "" };
+  };
+  return { ...w, setup: hostSetup({ run, paths: w.paths, roots: w.roots, log: () => undefined }) };
+}
+
+test("host setup accepts a resolute host (past the codename check, before any host write); a codename with no pins fails with the pins message", async () => {
+  const w = hostOn("resolute");
+  await expect(w.setup.packages()).rejects.toThrow(/no base package pins for resolute/);
+  expect(w.calls).toEqual(["dpkg --print-architecture"]);
+  await expect(hostOn("plucky").setup.packages({ base: false })).rejects.toThrow(/'plucky' is not supported: AidenHQ's host setup supports/);
+});
