@@ -2,7 +2,8 @@ import { afterEach, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { Journeys } from "@aidenhq/core-sdk";
 import { z } from "zod";
-import { AgentPage, connectionRoutes, indexTask, isRaw, isRefusal, type BoardDeps, type Route, type SourcesPort, type WhyHit } from "../../src/board/index.ts";
+import { indexTask } from "../../src/search/index.ts";
+import { AgentPage, connectionRoutes, isRaw, isRefusal, type BoardDeps, type Route, type SourcesPort, type WhyHit } from "../../src/board/index.ts";
 import { append, prune, recordNotice } from "../../src/events/index.ts";
 import type { Registry } from "../../src/modhost/index.ts";
 import { AgentId, AttemptId, TaskId, UserId, WriteId } from "../../src/kinds/index.ts";
@@ -986,14 +987,14 @@ test("plan, merge, read, snooze, seen and search from the Board", async () => {
   expect(await x.q("select position::int as p from core.user_seen")).toEqual([{ p: 42 }]);
 
   // Without an embedder, search answers by keyword and says so.
-  await x.core.store.tx((tx) => indexTask(tx, x.ws, TaskId.parse(b), "m"));
+  await x.core.store.tx((tx) => indexTask(tx, x.ws, TaskId.parse(b)));
   expect((await x.call("GET", "/api/search", { input: { q: "venue shortlist" } })).body).toEqual({ rows: [expect.objectContaining({ id: b, title: "Offsite plan" })], semantic: false, more: false });
   // The chips ride along as one JSON value; a label no task has finds nothing, and a malformed value is refused.
   expect((await x.call("GET", "/api/search", { input: { q: "venue shortlist", filter: JSON.stringify({ label: ["no-such-label"] }) } })).body).toMatchObject({ rows: [] });
   expect((await x.call("GET", "/api/search", { input: { q: "venue shortlist", filter: "{" } })).status).toBe(400);
   // Paging: a second match rank past a one-row page, read with the offset; the last page says there is no more.
   const c = await made("Venue shortlist for the offsite");
-  await x.core.store.tx((tx) => indexTask(tx, x.ws, TaskId.parse(c), "m"));
+  await x.core.store.tx((tx) => indexTask(tx, x.ws, TaskId.parse(c)));
   const page = async (offset: number) => z.object({ rows: z.array(z.object({ id: z.string() })), more: z.boolean() }).parse((await x.call("GET", "/api/search", { input: { q: "venue shortlist", limit: 1, offset } })).body);
   const [first, second] = [await page(0), await page(1)];
   expect([first.more, second.more]).toEqual([true, false]);

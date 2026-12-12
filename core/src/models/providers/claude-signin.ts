@@ -115,7 +115,7 @@ export function claudeSignin(d: ProviderSigninDeps) {
     const who = (s.email ?? "").slice(0, 200) || "claude";
     await d.credentials.saveSecret(CLAUDE_ACCOUNT, who);
     b.changed?.();
-    await reportCheck(d, ws, "claude", true, who);
+    await reportCheck(d, ws, "claude", { account: who });
     return { state: "connected", account: who };
   }
 

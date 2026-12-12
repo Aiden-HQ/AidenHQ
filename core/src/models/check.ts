@@ -66,5 +66,5 @@ export const keyCheck = (make: (key: string) => Provider) => (key: string) => {
 };
 
 /** A check's outcome as the connection's status: connected, signed out when the provider refuses the login, otherwise failing with its words. */
-export const reportCheck = (d: Pick<ProviderSigninDeps, "report">, ws: WorkspaceId, id: string, r: Checked, account?: string) =>
-  d.report(ws, id, r === true ? { status: "connected", ...(account === undefined ? {} : { account }) } : r.kind === "auth" ? { status: "needs_connect" } : { status: "problem", problem: r.message });
+export const reportCheck = (d: Pick<ProviderSigninDeps, "report">, ws: WorkspaceId, id: string, r: Checked | { account: string }) =>
+  d.report(ws, id, r === true ? { status: "connected" } : "account" in r ? { status: "connected", account: r.account } : r.kind === "auth" ? { status: "needs_connect" } : { status: "problem", problem: r.message });

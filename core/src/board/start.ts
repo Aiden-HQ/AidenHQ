@@ -16,7 +16,7 @@ import { declsOf, setupPort } from "./setup.ts";
 import { sharePort } from "./share-port.ts";
 import { sourcesPort } from "./sources-port.ts";
 import { sseRoutes, startHub, type StreamBus } from "./sse.ts";
-import { startSearchIndexer, type SearchPorts } from "./search.ts";
+import type { SearchPorts } from "../search/index.ts";
 import { todayPort } from "./today.ts";
 import type { BoxProofPort, ModelsPort, SecretsPort, SourcesPort } from "./ports.ts";
 import type { UpdateStatus } from "./contract.ts";
@@ -26,7 +26,7 @@ import type { Identity } from "../identity/index.ts";
 import { refuse, type Refusal, type WorkspaceId } from "../kinds/index.ts";
 import { createStream } from "../loop/index.ts";
 import { KIT_KINDS, kitFiles, savedMarketplaces, type FetchOpts, type ModuleHost } from "../modhost/index.ts";
-import { EMBEDDING_MODEL, type Models, type ProviderSignin } from "../models/index.ts";
+import type { ProviderSignin } from "../models/index.ts";
 import { APP_BOUNDS, MODULE_BOUNDS, ownRepo, type AppCode, type OwnerTickets } from "../sandbox/index.ts";
 import type { Settings, SettingsPorts, SettingsView } from "../settings/index.ts";
 import type { Store } from "../store/index.ts";
@@ -51,8 +51,6 @@ export type BoardOpts = {
   provider: (store: Store) => ProviderSignin;
   // Agents › Modules and the Library: where fetched modules land and how git fetches them.
   library: { root: string; fetch: FetchOpts };
-  // Task search's embeddings (`models.embed`; absent, search is keyword-only) and, with `models`, its summaries (setting `search_summaries`).
-  search?: { model?: string; embed?: SearchPorts["embed"]; models?: Models; ready?: SearchPorts["ready"] };
   // The models' catalog (`models.catalog`) for the role picker.
   models: ModelsPort;
   pingMs?: number;
@@ -71,6 +69,8 @@ type Parts = {
   view: SettingsView;
   writes: Writes;
   billing: SearchPorts["billing"];
+  /** Task search, which the runtime keeps indexed. */
+  search: SearchPorts;
   work: WorkDeps;
   ports: SettingsPorts;
   secret(name: string): string;
@@ -101,14 +101,7 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
   const origin = o.origin ?? http.url;
   const https = origin.startsWith("https:") ? new URL(origin) : undefined;
   const hub = startHub(store, o.pingMs === undefined ? {} : { pingMs: o.pingMs });
-  const search: SearchPorts = {
-    model: o.search?.model ?? EMBEDDING_MODEL,
-    ...(o.search?.embed ? { embed: o.search.embed } : {}),
-    ...(o.search?.ready ? { ready: o.search.ready } : {}),
-    ...(o.search?.models ? { summaries: { on: () => p.view.get(o.ws, "search_summaries") === "on", models: o.search.models } } : {}),
-    billing: p.billing,
-  };
-  const indexer = startSearchIndexer(store, search);
+  const { search } = p;
   const m = p.modules;
   const updates = o.updates;
   // Home's Today card: its slot is kept by the board's own pass, never by a request.
@@ -138,7 +131,7 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
       settings,
       writes: p.writes,
       work: p.work,
-      ...(o.search?.models ? { summary: { models: o.search.models, billing: p.billing } } : {}),
+      ...(search.summaries ? { summary: { models: search.summaries.models, billing: p.billing } } : {}),
       ports: {
         search,
         // Home's Today card: the owner's calendar from the module that declares `board.reads` `calendar_today`.
@@ -251,7 +244,6 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
     async close() {
       today.stop();
       await hub.close();
-      await indexer.close();
     },
   };
 }

@@ -21,7 +21,7 @@ import { homeRead } from "./reads/home.ts";
 import { needs } from "./reads/needs.ts";
 import { boardRead, issueRead, type BoardIn } from "./reads/tasks.ts";
 import { trace } from "./reads/trace.ts";
-import { searchTasks } from "./search.ts";
+import { searchTasks } from "../search/index.ts";
 import { familyOf, providerLabel } from "./model-names.ts";
 import { NoInput, rawRoute, route, UPLOAD_MAX, type AnyRoute } from "./route.ts";
 import { settingsRoutes } from "./settings-routes.ts";

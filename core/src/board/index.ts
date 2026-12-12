@@ -6,7 +6,6 @@ export { boardEventOf, sseRoutes, startHub, type StreamBus } from "./sse.ts";
 export { authRoutes } from "./auth-routes.ts";
 export { boardGate, DEVICE_HEADER, type Gate } from "./http.ts";
 export { boardListen, buildIdOf, mountBoard, mountRoutes, type BoardMountDeps } from "./serve.ts";
-export { indexTask, queryVector, search, searchTasks, startSearchIndexer, type Embedded, type SearchPorts } from "./search.ts";
 export { AgentPage, Agents, Board, ModuleContents, Scorecard, SearchResult, Teammates, type WhyHit } from "./contract.ts";
 export { appsOwnerTools } from "./apps-tools.ts";
 export { buildKit } from "./build-kit.ts";

@@ -5,7 +5,7 @@ import type { WorkspaceId } from "../../kinds/index.ts";
 import { keyedTurn, unfenced, type Models, type TurnRequest } from "../../models/index.ts";
 import type { Store } from "../../store/index.ts";
 import { ApprovalSummary, type Explanation } from "../contract.ts";
-import { SUMMARY_TIMEOUT_MS, SUMMARY_TOKENS, type SearchPorts } from "../search.ts";
+import { SUMMARY_TIMEOUT_MS, SUMMARY_TOKENS, type SearchPorts } from "../../search/index.ts";
 
 /** What a card's summary needs: the one model provider and the keyed spend reservation the search summaries already use. */
 export type SummaryDeps = { models: Models; billing: SearchPorts["billing"] };

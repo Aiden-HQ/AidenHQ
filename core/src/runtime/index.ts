@@ -10,6 +10,8 @@ import type { HostPorts } from "../loop/index.ts";
 import { installLocalTools, installWebTools } from "../tool-rows/index.ts";
 import { CODE, onceEvery, refuse, secretValues, taskIdentifier, WorkspaceId, type Actor, type AgentId, type AttemptRef, type Refusal, type SandboxId, type TaskId } from "../kinds/index.ts";
 import { channelReceipts, moduleRetention, appSources, asText, createGate, gateSecret, markSignedOut, readModuleSecret, mountAppCalls, mountSignin, startModuleHost, type GateDeps, type ModuleHost, type ModuleHostOpts } from "../modhost/index.ts";
+import { EMBEDDING_MODEL, type Models } from "../models/index.ts";
+import { startSearchIndexer, type SearchPorts } from "../search/index.ts";
 import { createNotices, type Channel, type Notices } from "../notify/index.ts";
 import { serialLane, singleFlight } from "../proc/index.ts";
 import { authorize, authorizeAgent, billedCall, modelStep, readTotals, reconcileSpend, reserveKeyed, settle, spendMeter, settleEstimates, type BilledOpts, type GenerationLookup, type KeyedBilling, type LimitsOf, type TrueUp } from "../policy/index.ts";
@@ -73,6 +75,9 @@ type CoreDeps = {
   probeKey?: string;
   // The migrations directory (default: the package's own); the lifecycle's `migrate` entry may add a test-only one.
   migrations?: URL;
+  // Task search, indexed by the kernel whether or not a Board runs: its embeddings (`models.embed`; absent, search is
+  // keyword-only) and, with `models`, its summaries (setting `search_summaries`). Absent, no index is kept.
+  search?: { ws: WorkspaceId; model?: string; embed?: SearchPorts["embed"]; models?: Models; ready?: SearchPorts["ready"] };
   // The Board on that same listener (it brings its own listen options, so not beside `http`); absent, no Board runs.
   board?: BoardOpts;
   // Tool ports in place of the module host's (a build without it, or the recorded-task eval's replay, which serves some
@@ -807,10 +812,19 @@ export async function startCore(
   // Q6: one poisoned or skipped event delivered again (an agent's input, or a module handler's run). Held until the
   // reopen row exists, so nothing is delivered while the kernel is gated.
   const replaySubscription = (ws: WorkspaceId, sub: string, position: bigint, ...rest: [by: Actor, still?: (tx?: Tx) => Promise<void | Refusal>]) => (writers ? writers.consumer.replay(ws, sub, position, ...rest) : Promise.resolve(refuse("held", "the kernel is held until it reopens")));
+  const searchOpts = deps.search;
+  const searchPorts: SearchPorts = {
+    model: searchOpts?.model ?? EMBEDDING_MODEL,
+    ...(searchOpts?.embed ? { embed: searchOpts.embed } : {}),
+    ...(searchOpts?.ready ? { ready: searchOpts.ready } : {}),
+    ...(searchOpts?.models ? { summaries: { on: () => view.get(searchOpts.ws, "search_summaries") === "on", models: searchOpts.models } } : {}),
+    billing,
+  };
+  const indexer = searchOpts ? startSearchIndexer(store, searchPorts) : undefined;
   // The Board runs beside the module host, the sources and the notices it serves: production always has them.
   // The module host brings the sources, the notices and the apps gate with it (checked at the start).
   if (deps.board && !(http && boardPart && mods && host && sd && notices && gate)) throw new Error("runtime: the Board needs the listener, its part, the module host, the sources and the notices");
-  const board = http && deps.board && boardPart && mods && host && sd && notices && gate ? await boardPart.startBoard(http, { store, identity, settings: { ...settings, limits }, view, writes, billing, work, ports, secret: deps.secret, modules: host, vault: mods.vault, notices, ...(sb && git ? { instanceBase: async () => { const repo = sb.publish?.instanceRepo(); return repo ? (await git.fetch(repo)).head : null; } } : {}), ...(appCodeApi && appTickets ? { appCode: appCodeApi, appTickets } : {}), ...(sb ? { agentsOrgs: sb.scope.agentsOrgs } : {}), ...(sb?.publish && git ? { instanceModule: async (name: string) => instanceModule(git, sb.publish?.instanceRepo(), name) } : {}), ...(sb?.publish ? { pin: pinLocal(store, host, settings, mods.ws, sb.publish.instanceRepo, (repo) => sb.codeHost.remote(repo)) } : {}), appSessions: { mint: (ws, user, app, role) => gate.appSession(ws, user, app, role) }, sources: { resync: (ws: WorkspaceId, source: string, account: string, scope: string) => resync(sd, ws, source, account, scope), scopesEmpty: (q: Tx, ws: WorkspaceId, source: string, scopes: readonly string[]) => scopesRowsGone(sd, q, ws, source, scopes), replay: replaySubscription } }, deps.updates ? { ...deps.board, updates: deps.updates } : deps.board) : undefined;
+  const board = http && deps.board && boardPart && mods && host && sd && notices && gate ? await boardPart.startBoard(http, { store, identity, settings: { ...settings, limits }, view, writes, billing, search: searchPorts, work, ports, secret: deps.secret, modules: host, vault: mods.vault, notices, ...(sb && git ? { instanceBase: async () => { const repo = sb.publish?.instanceRepo(); return repo ? (await git.fetch(repo)).head : null; } } : {}), ...(appCodeApi && appTickets ? { appCode: appCodeApi, appTickets } : {}), ...(sb ? { agentsOrgs: sb.scope.agentsOrgs } : {}), ...(sb?.publish && git ? { instanceModule: async (name: string) => instanceModule(git, sb.publish?.instanceRepo(), name) } : {}), ...(sb?.publish ? { pin: pinLocal(store, host, settings, mods.ws, sb.publish.instanceRepo, (repo) => sb.codeHost.remote(repo)) } : {}), appSessions: { mint: (ws, user, app, role) => gate.appSession(ws, user, app, role) }, sources: { resync: (ws: WorkspaceId, source: string, account: string, scope: string) => resync(sd, ws, source, account, scope), scopesEmpty: (q: Tx, ws: WorkspaceId, source: string, scopes: readonly string[]) => scopesRowsGone(sd, q, ws, source, scopes), replay: replaySubscription } }, deps.updates ? { ...deps.board, updates: deps.updates } : deps.board) : undefined;
   // An agent box's MCP calls (ADR 0024), acting as the attempt that holds its work item.
   const agentCalls = loop?.agentCalls?.((ref, item, sandbox) => {
     if (!forBox) throw new Error("the engine has not started");
@@ -953,6 +967,7 @@ export async function startCore(
       await stage("http", () => http?.stop());
       await stage("listeners", () => listeners?.stop());
       await stage("board", () => board?.close());
+      await stage("search", () => indexer?.close());
       await stage("prebuilder", () => prebuilder?.close());
       await stage("reconciler", () => reconciler?.close());
       await stage("runners", () => runners?.close());

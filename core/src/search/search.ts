@@ -3,7 +3,6 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { read } from "../events/index.ts";
-import type { SearchFilter } from "./contract.ts";
 import { taskIdentifier, TaskId, WorkspaceId, type Refusal } from "../kinds/index.ts";
 import type { KeyedBilling } from "../policy/index.ts";
 import { workspaces, type Store, type Tx } from "../store/index.ts";
@@ -12,6 +11,9 @@ import { serialPass } from "../proc/index.ts";
 import { EMBEDDING_USD_PER_M, keyedTurn, ModelError, unfenced, zeroReceipt, type ModelPick, type Models, type Receipt, type Turn, type TurnRequest } from "../models/index.ts";
 import { SearchableResult, type Searchable } from "@aidenhq/core-sdk";
 import { fence } from "@aidenhq/core-sdk/fence";
+
+/** The chips a search narrows by: projects, labels and agents (`none` and `me` stand for the unassigned and the owner's own). */
+export type SearchFilter = { project?: string[] | undefined; label?: string[] | undefined; agent?: string[] | undefined };
 
 type DocInput = {
   identifier: string;
@@ -93,8 +95,8 @@ function fields(d: DocInput, extra: Extra): [marker: string, text: string][] {
 const buildDoc = (d: DocInput, extra: Extra = null) => [headLine(d), ...fields(d, extra).map(([m, t]) => (m ? `${m}: ${t}` : t))].join("\n");
 const keywordText = (d: DocInput, extra: Extra = null) => fields(d, extra).map(([, t]) => t).join("\n");
 const embedText = (doc: string) => head(doc, EMBED_CHARS);
-// What an embedding was made from: a row is embedded when its `embed_hash` equals this.
-const contentHash = (doc: string, model: string) => createHash("sha256").update(`${model}\n${embedText(doc)}`).digest("hex");
+// What an embedding was made from, whatever model made it: a row is embedded when its `embed_hash` equals this and its vector's model is the install's.
+const contentHash = (doc: string) => createHash("sha256").update(embedText(doc)).digest("hex");
 
 // What a delivered write's result names for search (the SDK's `searchable`), directly or in an MCP result's
 // `structuredContent`; a malformed part is left out.
@@ -143,7 +145,7 @@ async function loadDocInput(tx: Tx, ws: WorkspaceId, task: TaskId): Promise<{ in
 const vec = (v: number[] | null) => (v ? `[${v.join(",")}]` : null);
 
 // The only writer of a row: rebuilds it from the task's current state, writes only a real change, keeps an unchanged embedding, and keeps a summary only while it was written for the current text.
-export async function indexTask(tx: Tx, ws: WorkspaceId, task: TaskId, model: string, summaries = false): Promise<void> {
+export async function indexTask(tx: Tx, ws: WorkspaceId, task: TaskId, summaries = false): Promise<void> {
   const loaded = await loadDocInput(tx, ws, task);
   if (!loaded) return;
   const prev = await tx.query("select summary, tags, summary_of from core.task_search where workspace_id = $1 and task_id = $2 for update", [ws, task]);
@@ -151,7 +153,7 @@ export async function indexTask(tx: Tx, ws: WorkspaceId, task: TaskId, model: st
   const base = baseHash(loaded.input);
   const extra: Extra = summaries && old.success && old.data.summary && old.data.summary_of === base ? { summary: old.data.summary, tags: old.data.tags ?? [] } : null;
   const doc = buildDoc(loaded.input, extra);
-  const hash = contentHash(doc, model);
+  const hash = contentHash(doc);
   await tx.query(
     `insert into core.task_search (workspace_id, task_id, doc, tsv, content_hash, base_hash)
      values ($1, $2, $3, setweight(to_tsvector('simple', $4), 'A') || to_tsvector('simple', $5) || to_tsvector('simple', $6), $7, $8)
@@ -192,7 +194,7 @@ export type SearchPorts = {
 const estimateUsd = (text: string) => (Math.ceil(text.length / 3) * EMBEDDING_USD_PER_M * 2) / 1e6;
 const refused = (r: unknown): r is Refusal => typeof r === "object" && r !== null && "kind" in r && r.kind === "refused";
 
-const Stale = z.object({ task_id: TaskId, content_hash: z.string(), doc: z.string(), embed_tries: z.number() });
+const Stale = z.object({ task_id: TaskId, content_hash: z.string(), doc: z.string(), embed_tries: z.number(), embed_model: z.string().nullable() });
 const BACKOFF_MS = 60_000;
 const BACKOFF_CAP_MS = 3_600_000;
 
@@ -249,7 +251,7 @@ async function summaryPass(store: Store, s: NonNullable<SearchPorts["summaries"]
     if (cleaned.has(ws)) return;
     // Turned off: every row still holding a summary is rebuilt without it; once none is left the pass asks nothing until it is on again.
     const { rows } = await store.pool.query("select task_id from core.task_search where workspace_id = $1 and summary is not null limit $2", [ws, BATCH]);
-    for (const r of rows) await store.tx((tx) => indexTask(tx, ws, TaskId.parse(r.task_id), p.model, false));
+    for (const r of rows) await store.tx((tx) => indexTask(tx, ws, TaskId.parse(r.task_id), false));
     if (rows.length < BATCH) cleaned.add(ws);
     return;
   }
@@ -270,7 +272,7 @@ async function summaryPass(store: Store, s: NonNullable<SearchPorts["summaries"]
     if (!loaded) continue;
     const hash = baseHash(loaded.input);
     // The task's words moved on past the row: it is rebuilt now, so the summary below is written for the row as it stands.
-    if (typeof r.base_hash === "string" && r.base_hash !== hash) await store.tx((tx) => indexTask(tx, ws, task, p.model, true));
+    if (typeof r.base_hash === "string" && r.base_hash !== hash) await store.tx((tx) => indexTask(tx, ws, task, true));
     const text = buildDoc(loaded.input, null);
     const key = `summary:${task}:${hash}${tries ? `:${tries}` : ""}`;
     // `base_hash is null`: a row from before summaries existed takes its hash with its summary.
@@ -291,7 +293,7 @@ async function summaryPass(store: Store, s: NonNullable<SearchPorts["summaries"]
       }
       if (!done || !s.on()) return void (await later(tx));
       await tx.query("update core.task_search set summary = $4, tags = $5, summary_of = $3, base_hash = $3, summary_tries = 0, summary_after = null where workspace_id = $1 and task_id = $2 and (base_hash = $3 or base_hash is null)", [ws, task, hash, done.summary, done.tags]);
-      await indexTask(tx, ws, task, p.model, true);
+      await indexTask(tx, ws, task, true);
     };
     const got = await keyedTurn({ store, models: s.models, billing: p.billing }, ws, { key, component: "search", request: summaryRequest(s.models, text), roomUsd: 0.05, timeoutMs: SUMMARY_TIMEOUT_MS, land });
     if (refused(got)) return "refused";
@@ -306,48 +308,23 @@ async function summaryPass(store: Store, s: NonNullable<SearchPorts["summaries"]
   }
 }
 
-// Embeds rows whose text changed. The reservation commits before the provider is called and the vector lands with the
-// settlement. A failed call leaves the row keyword-only and retries after a backoff (a minute, doubling, to an hour), each
-// retry under its own spend key; a spend refusal leaves it stale, and the pass tries again after a cooldown.
-// Once per process (the model is fixed for it), each workspace's rows are hashed for this model, a batch per pass in task
-// order: an embedded row of another model is marked unembedded, and a row backing off under another model's hash takes
-// this model's and loses that backoff, so the stale pass embeds both now. Queued rows that are due take it there.
-async function rehashPass(store: Store, p: SearchPorts, ws: WorkspaceId, swept: Map<WorkspaceId, string | null>): Promise<void> {
-  const after = swept.get(ws);
-  if (after === null) return;
-  const old = await store.pool.query(
-    `select task_id, content_hash, doc from core.task_search where workspace_id = $1 and task_id > $3
-       and ((embed_hash = content_hash and model is distinct from $2) or (embed_hash is distinct from content_hash and embed_after > now()))
-     order by task_id limit $4`,
-    [ws, p.model, after ?? "00000000-0000-0000-0000-000000000000", EMBED_BATCH],
-  );
-  const rows = old.rows.map((x) => Stale.pick({ task_id: true, content_hash: true, doc: true }).parse(x));
-  for (const r of rows) {
-    await store.pool.query(
-      `update core.task_search set content_hash = $4, embed_hash = case when embed_hash = content_hash then null else embed_hash end, embed_tries = 0, embed_after = null
-       where workspace_id = $1 and task_id = $2 and content_hash = $3 and (content_hash <> $4 or embed_hash = content_hash)`,
-      [ws, r.task_id, r.content_hash, contentHash(r.doc, p.model)],
-    );
-  }
-  swept.set(ws, rows.length < EMBED_BATCH ? null : (rows.at(-1)?.task_id ?? null));
-}
-
-async function embedPass(store: Store, p: SearchPorts, ws: WorkspaceId, swept: Map<WorkspaceId, string | null>): Promise<"refused" | undefined> {
+// Embeds rows whose text changed or whose vector is another model's. The reservation commits before the provider is called
+// and the vector lands with the settlement. A failed call leaves the row keyword-only and retries after a backoff (a minute,
+// doubling, to an hour), each retry under its own spend key; a backoff earned under another model does not hold this one
+// back. A spend refusal leaves the row stale, and the pass tries again after a cooldown.
+async function embedPass(store: Store, p: SearchPorts, ws: WorkspaceId): Promise<"refused" | undefined> {
   const embed = p.embed;
   if (!embed || p.ready?.("embed") === false) return;
-  await rehashPass(store, p, ws, swept);
   const { rows } = await store.pool.query(
-    "select task_id, content_hash, doc, embed_tries from core.task_search where workspace_id = $1 and embed_hash is distinct from content_hash and (embed_after is null or embed_after <= now()) order by updated_at limit $2",
-    [ws, EMBED_BATCH],
+    `select task_id, content_hash, doc, embed_tries, embed_model from core.task_search
+     where workspace_id = $1 and (embed_hash is distinct from content_hash or model is distinct from $3)
+       and (embed_after is null or embed_after <= now() or embed_model is distinct from $3) order by updated_at limit $2`,
+    [ws, EMBED_BATCH, p.model],
   );
-  for (const queued of rows.map((r) => Stale.parse(r))) {
-    // A row queued under another model's hash takes this model's first, so its spend key and vector are this model's.
-    const hash = contentHash(queued.doc, p.model);
-    if (hash !== queued.content_hash) {
-      await store.pool.query("update core.task_search set content_hash = $4, embed_tries = 0, embed_after = null where workspace_id = $1 and task_id = $2 and content_hash = $3", [ws, queued.task_id, queued.content_hash, hash]);
-    }
-    const row = hash === queued.content_hash ? queued : { ...queued, content_hash: hash, embed_tries: 0 };
-    const key = `embed:${row.task_id}:${row.content_hash}${row.embed_tries ? `:${row.embed_tries}` : ""}`;
+  for (const row of rows.map((r) => Stale.parse(r))) {
+      const tries = row.embed_model === p.model ? row.embed_tries : 0;
+    // The model is in the key: a switch embeds each row once more, under its own charge.
+    const key = `embed:${row.task_id}:${p.model}:${row.content_hash}${tries ? `:${tries}` : ""}`;
     const text = embedText(row.doc);
     const held = await store.tx((tx) => p.billing.reserveKeyed(tx, ws, { key, component: "search", estimateUsd: estimateUsd(text) }));
     if (refused(held)) return "refused";
@@ -355,15 +332,16 @@ async function embedPass(store: Store, p: SearchPorts, ws: WorkspaceId, swept: M
     const mark = (tx: Tx, v: number[]) =>
       tx.query(
         `update core.task_search set embedding = $4::vector, embed_hash = content_hash, model = $5
-         where workspace_id = $1 and task_id = $2 and content_hash = $3 and embed_hash is distinct from content_hash`,
+         where workspace_id = $1 and task_id = $2 and content_hash = $3 and (embed_hash is distinct from content_hash or model is distinct from $5)`,
         [ws, row.task_id, row.content_hash, vec(v), p.model],
       );
     // No vector: the row stays keyword-only and the next attempt waits out a backoff, under a new key.
     const fail = (tx: Tx) =>
       tx.query(
-        `update core.task_search set embed_tries = embed_tries + 1, embed_after = now() + least($4::float8 * power(2, least(embed_tries, 6)), $5::float8) * interval '1 millisecond'
-         where workspace_id = $1 and task_id = $2 and content_hash = $3 and embed_hash is distinct from content_hash and embed_tries = $6`,
-        [ws, row.task_id, row.content_hash, BACKOFF_MS, BACKOFF_CAP_MS, row.embed_tries],
+        `update core.task_search set embed_tries = $7::int + 1, embed_model = $8,
+           embed_after = now() + least($4::float8 * power(2, least($7::int, 6)), $5::float8) * interval '1 millisecond'
+         where workspace_id = $1 and task_id = $2 and content_hash = $3 and (embed_hash is distinct from content_hash or model is distinct from $8) and embed_tries = $6`,
+        [ws, row.task_id, row.content_hash, BACKOFF_MS, BACKOFF_CAP_MS, row.embed_tries, tries, p.model],
       );
     if (!held.fresh) {
       // A key still reserved is another pass's call, which stores its own vector; one already spent is a lost attempt.
@@ -392,7 +370,6 @@ const DOC_EVENT = /^(task\.|comment\.added$|write\.delivered$|attempt\.(done|fai
 // each workspace is first read; after a gap in the log every task is rebuilt.
 export function startSearchIndexer(store: Store, p: SearchPorts, o: { backstopMs?: number } = {}) {
   let coolUntil = 0;
-  const swept = new Map<WorkspaceId, string | null>();
   const booted = new Set<WorkspaceId>();
   // Bumped by every import notice; a pass only marks a workspace booted when no notice arrived while it scanned, so a
   // notice that races the pass is not erased by the pass's own late "booted" mark.
@@ -420,7 +397,7 @@ export function startSearchIndexer(store: Store, p: SearchPorts, o: { backstopMs
         // A task no event ever named (the cutover's imported history emits none) has no row yet: it is indexed here, a batch at a time.
         const unindexed = first ? await tx.query("select t.id from core.tasks t where t.workspace_id = $1 and not exists (select 1 from core.task_search s where s.workspace_id = t.workspace_id and s.task_id = t.id) limit $2", [ws, BATCH]) : undefined;
         for (const r of unindexed?.rows ?? []) tasks.add(TaskId.parse(r.id));
-        for (const t of tasks) await indexTask(tx, ws, t, p.model, p.summaries?.on() === true);
+        for (const t of tasks) await indexTask(tx, ws, t, p.summaries?.on() === true);
         const last = rows.at(-1)?.position;
         const to = last !== undefined && last > prunedThrough ? last : gap ? prunedThrough : last;
         if (to !== undefined) await tx.query("update core.task_search_cursor set position = $2 where workspace_id = $1", [ws, to.toString()]);
@@ -443,7 +420,7 @@ export function startSearchIndexer(store: Store, p: SearchPorts, o: { backstopMs
   // Embedding waits on a vendor, so it runs beside the event reader: a slow provider never holds up keyword indexing.
   const embed = async () => {
     const wss = await workspaces(store);
-    for (const ws of wss) if (Date.now() >= coolUntil && (await embedPass(store, p, ws, swept)) === "refused") coolUntil = Date.now() + REFUSED_COOLDOWN_MS;
+    for (const ws of wss) if (Date.now() >= coolUntil && (await embedPass(store, p, ws)) === "refused") coolUntil = Date.now() + REFUSED_COOLDOWN_MS;
   };
   // Summaries are their own worker: a chat model that is slow or down never delays an embedding. A summarised row is
   // embedded again with its summary.

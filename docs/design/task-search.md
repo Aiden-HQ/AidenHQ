@@ -9,12 +9,12 @@ something finished weeks ago, and a substring filter over open tasks and the las
 
 ## Shape
 
-One `core.task_search` row per task, kept by an indexer in the kernel (`core/src/board/search.ts`, `startSearchIndexer`) that
+One `core.task_search` row per task, kept by an indexer in the kernel (`core/src/search/search.ts`, `startSearchIndexer`) that
 follows the event log, and one query that fuses Postgres full text with cosine similarity over embeddings by reciprocal rank.
 
 - **Row** (`core.task_search`; the indexer is the one writer). Key: the task id. The composed document `doc`, a `tsv` written with
   the row from its parts (`simple` config: the head line at weight A, the fields without their markers, and the keyword-only terms),
-  the optional `summary` and `tags`, `content_hash` (what the embedding is made from), `embed_hash`, `model` and `embedding`
+  the optional `summary` and `tags`, `content_hash` (what the embedding is made from, whatever model makes it; a row is stale when `embed_hash` differs or its `model` is not the install's), `embed_hash`, `model` and `embedding`
   (pgvector, exact scan, no ANN index).
 - **Document.** `buildDoc()`: identifier and title; labels, project, agent; the summary and tags when present; the description
   (4 KB), the outcome (the last attempt's final answer, 2 KB), the comments (4 KB, newest kept); then the links and changed paths
