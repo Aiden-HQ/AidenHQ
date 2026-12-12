@@ -11,23 +11,22 @@ import { needSubject } from "../work/index.ts";
 export type Status = "connected" | "needs_connect" | "problem" | "disabled";
 // `key`: a need's own name (`reportNeed`), so raising and clearing it touches only its line.
 const StatusLine = z.object({ label: z.string(), value: z.string(), time: z.string().optional(), state: z.enum(["ok", "warn", "error"]), hint: z.string().optional(), key: z.string().optional() });
-const StatusAccount = z.object({ id: z.string(), label: z.string(), detail: z.string().optional(), state: z.enum(["ok", "expired", "unknown"]), primary: z.boolean().optional() });
+/** One saved account as a connection's status lists it: `core.connection_account_list` derives it from the account rows. */
+export const StatusAccount = z.object({ id: z.string(), label: z.string(), state: z.enum(["ok", "expired"]), primary: z.boolean().optional() });
 type Line = z.infer<typeof StatusLine>;
-type Account = z.infer<typeof StatusAccount>;
 
-/** `lines`/`accounts`/`account` left out keep what the row holds; null clears. "Expired" is `needs_connect` once it had worked. */
-export type StatusReport = { status: Status; /** Given, it is stored whatever the status (a tool-list drift beside a working connection); left out, only `problem` carries one. */ problem?: string | null; account?: string | null; lines?: Line[] | null; accounts?: Account[] | null; at?: Date; /** When the observation behind this report began: older than the row's newest observation, it changes nothing. */ observedAt?: number; /** A write that only changes lines (a tool-list drift): the success timestamps stay as they are, and it orders nothing. */ keepSuccess?: true; /** An explicit disconnect: the connection reads as never connected. */ forget?: true; /** Signed out only because the saved accounts no longer fit the destination; any other report clears it. */ unbound?: true };
+/** `lines`/`account` left out keep what the row holds; null clears. "Expired" is `needs_connect` once it had worked. */
+export type StatusReport = { status: Status; /** Given, it is stored whatever the status (a tool-list drift beside a working connection); left out, only `problem` carries one. */ problem?: string | null; account?: string | null; lines?: Line[] | null; at?: Date; /** When the observation behind this report began: older than the row's newest observation, it changes nothing. */ observedAt?: number; /** A write that only changes lines (a tool-list drift): the success timestamps stay as they are, and it orders nothing. */ keepSuccess?: true; /** An explicit disconnect: the connection reads as never connected. */ forget?: true; /** Signed out only because the saved accounts no longer fit the destination; any other report clears it. */ unbound?: true };
 
 export const StatusRow = z.object({
   status: z.enum(["connected", "needs_connect", "problem", "disabled"]),
   problem: z.string().nullable(),
   account: z.string().nullable(),
   lines: z.array(StatusLine).nullable(),
-  accounts: z.array(StatusAccount).nullable(),
   connected_at: z.date().nullable(),
   last_ok_at: z.date().nullable(),
 });
-export const STATUS_COLS = "status, problem, account, lines, accounts, connected_at, last_ok_at";
+export const STATUS_COLS = "status, problem, account, lines, connected_at, last_ok_at";
 const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
 // The instant each connection was explicitly signed out: `forget` clears the row's own timestamps, so this is what an
 // observation begun before the sign-out is compared with. A disconnected row is never restored by a check still in flight.
@@ -71,16 +70,15 @@ export async function reportStatus(tx: Tx, ws: WorkspaceId, connection: string, 
     problem: s.problem === undefined ? (s.status === "problem" ? "it failed its last check" : null) : s.problem ? s.problem.slice(0, 500) : null,
     account: s.account === undefined ? was.account : s.account,
     lines: s.lines === undefined ? was.lines : s.lines,
-    accounts: s.accounts === undefined ? was.accounts : s.accounts,
   };
-  const changed = Boolean(s.forget && (was.last_ok_at || was.connected_at)) || next.status !== was.status || next.problem !== was.problem || next.account !== was.account || !same(next.lines, was.lines) || !same(next.accounts, was.accounts);
+  const changed = Boolean(s.forget && (was.last_ok_at || was.connected_at)) || next.status !== was.status || next.problem !== was.problem || next.account !== was.account || !same(next.lines, was.lines);
   const connectedAt = s.forget ? null : s.status === "connected" ? (s.keepSuccess ? was.connected_at : was.status === "connected" && was.connected_at ? was.connected_at : at) : was.connected_at;
   // A connected report never moves the newest success backwards, and a line-only one does not move it at all.
   const lastOk = s.forget ? null : s.status === "connected" ? (s.keepSuccess ? was.last_ok_at : was.last_ok_at && at < was.last_ok_at ? was.last_ok_at : at) : was.last_ok_at;
   if (!changed && same(lastOk, was.last_ok_at)) return { changed: false };
   await tx.query(
-    "update core.connections set status = $3, problem = $4, account = $5, lines = $6, accounts = $7, connected_at = $8, last_ok_at = $9, unbound = $10 where workspace_id = $1 and name = $2",
-    [ws, connection, next.status, next.problem, next.account, next.lines && JSON.stringify(next.lines), next.accounts && JSON.stringify(next.accounts), connectedAt, lastOk, s.unbound === true],
+    "update core.connections set status = $3, problem = $4, account = $5, lines = $6, connected_at = $7, last_ok_at = $8, unbound = $9 where workspace_id = $1 and name = $2",
+    [ws, connection, next.status, next.problem, next.account, next.lines && JSON.stringify(next.lines), connectedAt, lastOk, s.unbound === true],
   );
   // A connection coming or going wakes the host apply: a service that serves it (Whisper for the Telegram bot) is placed or removed at once.
   // The same eligibility `connectedValue` (services.ts) reads: connected, or a problem of a connection that worked.

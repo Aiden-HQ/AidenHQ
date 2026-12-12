@@ -5,7 +5,7 @@ import { z } from "zod";
 import { append, recordUserAction } from "../events/index.ts";
 import { AUTH_FAILS, HISTORY_ALL_DAYS } from "../sources/index.ts";
 import { refuse, type Refusal, type UserId, type WorkspaceId } from "../kinds/index.ts";
-import { reportStatus, STATUS_COLS, StatusRow as Row, type Added, type Pairing, type Signin, type Status } from "../modhost/index.ts";
+import { reportStatus, STATUS_COLS, StatusAccount, StatusRow as StatusCols, type Added, type Pairing, type Signin, type Status } from "../modhost/index.ts";
 import { PROVIDER_CONNECTIONS, type ProviderId, type ProviderSignin } from "../models/index.ts";
 import type { Settings } from "../settings/index.ts";
 import { sourceEmpty, type Store, type Tx } from "../store/index.ts";
@@ -111,6 +111,7 @@ const dedupe = <T>(rows: T[], by: (r: T) => string) => rows.filter((r, i) => row
 /** An internal connection shows only while it has a problem the owner should hear of; every other row is listed. */
 export const listed = (decl: Pick<ConnectionDecl, "internal"> | undefined, status: string) => !decl?.internal || status === "problem";
 
+const Row = StatusCols.extend({ accounts: z.array(StatusAccount).nullable() });
 type Joined = { name: string; module: string; row: z.infer<typeof Row>; decl: ConnectionDecl | undefined };
 
 /** The banner's rows: connections that worked and stopped and have a way back, one per short name. */
@@ -126,7 +127,11 @@ export function bannerRows(rows: Joined[]): { connection: string; name: string }
 }
 
 async function joined(tx: Tx, ws: WorkspaceId, decls: ConnectionDecl[]): Promise<(Joined & { bulk: boolean; dismissed: string[]; skipped: boolean })[]> {
-  const { rows } = await tx.query(`select name, module, bulk_ingest, dismissed, setup_skipped, ${STATUS_COLS} from core.connections where workspace_id = $1 order by name`, [ws]);
+  const { rows } = await tx.query(
+    `select c.name, c.module, c.bulk_ingest, c.dismissed, c.setup_skipped, ${STATUS_COLS}, l.accounts
+       from core.connections c join core.connection_account_list l on l.workspace_id = c.workspace_id and l.name = c.name where c.workspace_id = $1 order by c.name`,
+    [ws],
+  );
   return rows.map((r) => ({ name: z.string().parse(r.name), module: z.string().parse(r.module), row: Row.parse(r), bulk: z.boolean().parse(r.bulk_ingest), dismissed: z.array(z.string()).parse(r.dismissed), skipped: z.boolean().parse(r.setup_skipped), decl: decls.find((d) => d.name === r.name) }));
 }
 
@@ -282,10 +287,8 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
       account: j.row.account,
       // A suggestion the owner dismissed stays gone (only a line with a `key` can be dismissed).
       lines: j.row.lines && j.row.lines.filter((l) => !l.key || !j.dismissed.includes(l.key)),
-      // The saved accounts are the kernel's: the one it holds as default is the main one (calls naming none use it), and a connection no module reported accounts for lists them as signed in.
-      accounts: j.row.accounts?.length
-        ? held?.defaultAccount ? j.row.accounts.map((a) => ({ ...a, primary: a.id === held.defaultAccount })) : j.row.accounts
-        : held?.accounts?.length ? held.accounts.map((id) => ({ id, label: id, state: "ok" as const, ...(id === held.defaultAccount ? { primary: true } : {}) })) : j.row.accounts,
+      // The saved accounts are the kernel's: the one it holds as default is the main one (calls naming none use it). Listed where the owner manages several, or one has expired.
+      accounts: held?.accounts?.length || j.row.accounts?.some((a) => a.state === "expired") ? (j.row.accounts?.map((a) => (a.id === held?.defaultAccount ? { ...a, primary: true } : a)) ?? null) : null,
       connectedAt: j.row.connected_at?.toISOString() ?? null,
       lastOkAt: j.row.last_ok_at?.toISOString() ?? null,
       signin: decl?.signin ? { id: decl.signin.id, mode: decl.signin.mode, offer: decl.signin.offer ?? false, phone: decl.signin.phone ?? false, groups, granted: held?.granted ?? {}, readOnly: held?.readOnly === true, many: decl.many === true } : null,

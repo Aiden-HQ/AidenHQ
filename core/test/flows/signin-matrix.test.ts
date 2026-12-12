@@ -320,7 +320,7 @@ test("a refused refresh of a second account marks it expired for the agents' con
   await s.connect("sgn-dyn", { account: "work" });
   s.v.cfg.revoked = true;
   expect(await s.w.host.credentials.get("sgn-dyn", "work")).toBeUndefined();
-  const row = async () => (await s.w.db.owner.pool.query("select status, accounts from core.connections where workspace_id = $1 and name = 'sgn-dyn'", [s.w.ws])).rows[0];
+  const row = async () => (await s.w.db.owner.pool.query("select c.status, l.accounts from core.connections c join core.connection_account_list l on l.workspace_id = c.workspace_id and l.name = c.name where c.workspace_id = $1 and c.name = 'sgn-dyn'", [s.w.ws])).rows[0];
   expect((await row())?.status).toBe("connected");
   expect((await row())?.accounts).toEqual([
     { id: "default", label: "default", state: "ok" },
@@ -513,4 +513,22 @@ test("callback state is single use", async () => {
   expect((await s.post("/c/sgn-dyn/auth/finish", { url: pasted.back.toString() })).status).toBe(409);
   // The owner routes need the owner's session; the callback never does.
   expect((await s.post("/c/sgn-dyn/auth/start", {}, "")).status).toBe(401);
+});
+
+// A database made before the upgrade held the lapsed mark in `core.connections.accounts` (written to every borrower's row); the
+// migration moves it onto the account's own row, and the list a connection shows is derived from those rows, a borrower's included.
+test("an expired account from before the upgrade keeps its mark on its own row, and a borrowing connection lists its lender's accounts", async () => {
+  const s = await setup({ expiresIn: 30 });
+  await s.connect("sgn-dyn");
+  await s.connect("sgn-dyn", { account: "work" });
+  const q = (sql: string, args: unknown[] = []) => s.w.db.owner.pool.query(sql, [s.w.ws, ...args]).then((r) => r.rows);
+  await q("update core.connections set accounts = $2::jsonb where workspace_id = $1 and name = 'sgn-dyn'", [JSON.stringify([{ id: "default", label: "default", state: "ok" }, { id: "work", label: "work", state: "expired" }])]);
+  const migration = await Bun.file(new URL("../../migrations/202612121600_connection_account_state.sql", import.meta.url)).text();
+  await s.w.db.owner.pool.query(/update core\.connection_accounts[^;]*;/.exec(migration)?.[0] ?? "");
+  const list = async (name: string) => ((await q("select accounts from core.connection_account_list where workspace_id = $1 and name = $2", [name]))[0]?.accounts ?? []).map((a: { id: string; state: string }) => [a.id, a.state]);
+  expect(await list("sgn-dyn")).toEqual([["default", "ok"], ["work", "expired"]]);
+  await q(
+    "insert into core.connections (workspace_id, name, module, transport, status) select workspace_id, 'sgn-borrower', module, '{\"kind\":\"http\",\"base\":\"https://x.example\",\"auth\":{\"credential\":\"sgn-dyn\"}}', 'connected' from core.connections where workspace_id = $1 and name = 'sgn-dyn'",
+  );
+  expect(await list("sgn-borrower")).toEqual([["default", "ok"], ["work", "expired"]]);
 });
