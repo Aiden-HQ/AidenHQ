@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { FETCH_WAIT_MS, forgetPace, hold, OTHER_WAIT_MS, perFetch, slot } from "../src/pace.ts";
+import { FETCH_WAIT_MS, forgetPace, hold, perFetch, slot } from "../src/pace.ts";
 import { envFor, type Host } from "../src/live.ts";
 import { fetchScope, RateLimited } from "../src/source.ts";
 
@@ -22,22 +22,17 @@ test("each method, credential and account has its own budget; an unlisted method
   for (let i = 0; i < 5; i++) expect(slot("a|user", "chat.postMessage", 0).waitMs).toBe(0);
 });
 
-test("a fetch may wait only so long in all; past it the call is refused without taking a slot, and a call outside a fetch waits less still", () => {
+test("a fetch waits for slots only so long in all; past that its calls go as they did before pacing, and a call outside a fetch never waits", () => {
   perFetch(() => {
-    const got = Array.from({ length: 24 }, () => slot("a|user", "conversations.history", 1000));
-    // After the burst, waits of 1.3, 2.7, 4 and 5.3 s add to 13.3 s; the 6.7 s after that would pass the 20 s the fetch may spend.
-    const refused = got.findIndex((g) => g.refused);
-    expect(refused).toBe(16 + 4);
-    expect(got.slice(refused).every((g) => g.refused)).toBe(true);
-    expect(got[refused]?.waitMs).toBe(6667);
-    // A refused call reserved nothing: asking again gives the same answer, not a longer one.
-    expect(slot("a|user", "conversations.history", 1000)).toEqual(got[refused]!);
+    const got = Array.from({ length: 30 }, () => slot("a|user", "conversations.history", 1000));
+    // After the burst, waits of 1.3, 2.7, 4 and 5.3 s add to 13.3 s; the 6.7 s after that is cut to the 6.7 s left, and then nothing is left.
+    expect(got.every((g) => !g.refused)).toBe(true);
+    expect(got.slice(16, 20).map((g) => g.waitMs)).toEqual([1334, 2667, 4000, 5334]);
+    expect(got[20]?.waitMs).toBe(FETCH_WAIT_MS - 13_335);
+    expect(got.slice(21).map((g) => g.waitMs)).toEqual(Array(9).fill(0));
   });
-  expect(FETCH_WAIT_MS).toBe(20_000);
   forgetPace();
-  const outside = Array.from({ length: 19 }, () => slot("a|user", "conversations.history", 0)).map((s) => s.refused);
-  expect(outside.indexOf(true)).toBe(17);
-  expect(slot("a|user", "conversations.history", 0).waitMs).toBeGreaterThan(OTHER_WAIT_MS);
+  expect(Array.from({ length: 40 }, () => slot("a|user", "conversations.history", 0).waitMs).every((w) => w === 0)).toBe(true);
 });
 
 test("Retry-After closes the method to every caller until it passes", () => {
@@ -46,6 +41,8 @@ test("Retry-After closes the method to every caller until it passes", () => {
   forgetPace();
   hold("a|user", "conversations.history", 40_000, 0);
   expect(perFetch(() => slot("a|user", "conversations.history", 0))).toEqual({ waitMs: 40_000, refused: true });
+  // Outside a fetch a refusal Slack sent still refuses; nothing else does.
+  expect(slot("a|user", "conversations.history", 0)).toEqual({ waitMs: 40_000, refused: true });
 });
 
 const limited = (calls: { n: number }): Host => ({

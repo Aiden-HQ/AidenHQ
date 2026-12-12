@@ -15,10 +15,9 @@ const PER_MINUTE: Record<string, number> = {
 };
 // Calls a method takes back to back before pacing starts: a page's threads or a directory's lookups are a burst, which Slack allows.
 const BURST = 15;
-// What one fetch may spend waiting for slots, in all; past it the call is the pass's rate limit, and the pass commits what it read and retries.
+// What one fetch may spend waiting for slots, in all; past it a call goes without waiting (as it did before pacing) and Slack decides. Only a
+// refusal Slack sent (`Retry-After`) refuses a call, and a call outside a fetch (a live event's lookup, an agent's read) never waits.
 export const FETCH_WAIT_MS = 20_000;
-// A call outside a fetch (a live event's lookup, an agent's read) is answered soon or not at all.
-export const OTHER_WAIT_MS = 2_000;
 
 const spent = new AsyncLocalStorage<{ ms: number }>();
 /** Runs a fetch with its own waiting budget. */
@@ -27,18 +26,19 @@ export const perFetch = <T>(run: () => T): T => spent.run({ ms: 0 }, run);
 const open = new Map<string, number>();
 const closed = new Map<string, number>();
 
-/** The wait a call of `method` on `lane` (a credential of an account) has before it may start, or how long Slack's budget is out when that is over what this call may spend. Only a call that waits within budget takes the slot. */
+/** The wait a call of `method` on `lane` (a credential of an account) has before it may start, or `refused` with how long Slack's own refusal still holds, when that is longer than the call may wait. */
 export function slot(lane: string, method: string, now: number = Date.now()): { waitMs: number; refused: boolean } {
   const key = `${lane}|${method}`;
+  const store = spent.getStore();
+  const left = store ? FETCH_WAIT_MS - store.ms : 0;
+  const shut = Math.ceil((closed.get(key) ?? 0) - now);
+  if (shut > left) return { waitMs: shut, refused: true };
   const every = PER_MINUTE[method] ? 60_000 / (PER_MINUTE[method] ?? 1) : 0;
+  if (!store || every === 0) return { waitMs: Math.max(0, shut), refused: false };
   // `open` is when the budget is next whole; a call may start BURST slots before that.
   const taken = open.get(key) ?? 0;
-  const at = Math.max(now, taken - BURST * every, closed.get(key) ?? 0);
-  const waitMs = Math.ceil(at - now);
-  const store = spent.getStore();
-  const left = store ? FETCH_WAIT_MS - store.ms : OTHER_WAIT_MS;
-  if (waitMs > left) return { waitMs, refused: true };
-  if (store) store.ms += waitMs;
+  const waitMs = Math.min(left, Math.max(shut, Math.ceil(taken - BURST * every - now), 0));
+  store.ms += waitMs;
   open.set(key, Math.max(taken, now) + every);
   return { waitMs, refused: false };
 }
