@@ -447,6 +447,7 @@ export function kubeHost(o: KubeHostOpts): KubeHost {
     // This host cannot run the other release's image to compare: it counts as changed, so the dump is taken.
     moduleMigrationsChanged: async () => true,
     tidySecrets: async () => null,
+    secretsUnmoved: () => null,
     prune: async () => undefined,
     capBuildCache: async () => undefined,
     // The platform replaces the host's image: the manifest's own digest stands for this binary.

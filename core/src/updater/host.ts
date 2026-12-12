@@ -1100,6 +1100,24 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
       return a === null || b === null || a !== b;
     },
 
+    secretsUnmoved() {
+      let text: string;
+      try {
+        text = readFileSync(secretsCutoverFile(paths), "utf8");
+      } catch {
+        // No record: no move was ever tried here (every attempt records itself first), so the updater's start tries one before any update.
+        return "it has not been tried yet";
+      }
+      let r: ReturnType<typeof SecretsCutoverState.safeParse>;
+      try {
+        r = SecretsCutoverState.safeParse(JSON.parse(text));
+      } catch {
+        return "its record cannot be read";
+      }
+      if (!r.success) return "its record cannot be read";
+      return r.data.state === "complete" || r.data.state === "none" ? null : r.data.state === "running" ? "it stopped part-way" : r.data.detail;
+    },
+
     async tidySecrets(backup) {
       const record = (state: SecretsCutoverState["state"], detail: string) => {
         try {

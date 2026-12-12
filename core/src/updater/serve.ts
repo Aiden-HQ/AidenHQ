@@ -9,6 +9,7 @@ import { recoverExposure, syncFirewall } from "./exposure.ts";
 import { GRAFANA_TOKEN_MS, ensureGrafanaToken } from "./grafana-token.ts";
 import { HOST_METRICS_MS } from "./host-metrics.ts";
 import { checkPhases } from "./overdue.ts";
+import { runningOf } from "./decide.ts";
 import { EXIT_RESTART, Restart, resume, unfinished, withSettled } from "./run.ts";
 import { Busy, withLock } from "./state.ts";
 import { wire } from "./wire.ts";
@@ -36,11 +37,14 @@ function carryOn(w: ReturnType<typeof wire>): () => Promise<void> {
         if (e instanceof Busy) throw e;
         console.error("updater: syncing the firewall at the start failed", e);
       });
-      // A move of the secrets out of the old encrypted vault folder that a settled update could not finish is finished now.
+      // A move of the secrets out of the old encrypted vault folder that a settled update could not finish is finished now (whatever
+      // the last run's outcome: no further update installs until it is).
       await withSettled(w.dir, w.store, async () => {
         const s = await w.store.read();
-        if (s?.phase !== "good" || !s.settled) return;
-        const line = await w.host.tidySecrets(() => w.host.dump(s.to));
+        const running = s ? runningOf(s) : null;
+        // A hard failure waits for the installer's repair: its services may not be the running release's.
+        if (!running || s?.phase === "failed_hard") return;
+        const line = await w.host.tidySecrets(() => w.host.dump(running));
         if (line) console.error(`updater: ${line}`);
       }).catch((e: unknown) => console.error("updater: moving the secrets out of the old vault folder failed", e));
     }
