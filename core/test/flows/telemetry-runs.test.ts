@@ -104,7 +104,7 @@ test("runs, model calls and tool calls go as hourly bucket counts; only shipped 
   w.bodies.set(shipped, async () => ({ reply: "done" }));
   w.bodies.set(mine, async () => ({ unfinished: { why: "wrote a tool call as text instead of making it", code: "text_as_call" as const, cause: "failed" as const } }));
   const a = await seededRun(w, shipped, { model: "deepseek/deepseek-v4-flash", calls: [{ model: "deepseek/deepseek-v4-flash", outcome: "ok", status: 200, ms: 4200, usd: 0.01 }, { model: "~moonshotai/kimi-pro-latest", outcome: "ok", status: 200, ms: 900, usd: 0.02 }] });
-  const b = await seededRun(w, mine, { model: "mudit@10.1.2.3 secret-finetune", calls: [{ model: "mudit@10.1.2.3 secret-finetune", outcome: "transient", status: 502, ms: 800, usd: 0 }] });
+  const b = await seededRun(w, mine, { model: "acme/internal-finetune", calls: [{ model: "mudit@10.1.2.3 secret-finetune", outcome: "transient", status: 502, ms: 800, usd: 0 }] });
   await toolCall(w, a, 1, { connection: "github", tool: "list_prs", access: "read", ms: 300 });
   await toolCall(w, a, 2, { connection: "github", tool: "list_prs", access: "read", failure: "refused", ms: 2600 });
   // An error recorded before failure classes were: failed, with no class.

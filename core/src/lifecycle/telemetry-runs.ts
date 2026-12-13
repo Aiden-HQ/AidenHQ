@@ -2,7 +2,7 @@
 // (telemetry.ts): hourly aggregates over closed UTC hours, read from the ledgers the kernel already keeps (`core.attempts`,
 // `core.spend`, `core.tool_calls`), with latencies as fixed bucket counts so the receiver merges any hours and installs. Every
 // dimension is a literal recorded where it happened (a run's end code, a tool call's failure class, a call's outcome) or a name
-// with provenance: a model as the gateway used it (a public id of plain characters), an agent or connection only as an official module
+// with provenance: a model as the gateway used it (an id it priced a call for, or a catalog lists), an agent or connection only as an official module
 // ships it. Anything else is `other` or `custom`.
 import { z } from "zod";
 import { type WorkspaceId } from "../kinds/index.ts";
@@ -44,28 +44,33 @@ const rowsOf = async (db: Db, sql: string, params: unknown[]) => (await db.query
 const num = (v: unknown) => z.coerce.number().parse(v ?? 0);
 const ints = (v: unknown) => z.array(z.coerce.number()).nullable().parse(v ?? null) ?? [];
 
-/** A model id as the gateway used it: public vendor names, so any id of plain id characters goes (an alias without its `~`); else `other`. */
+/**
+ * A model id as the gateway used it, public by provenance: one it priced a call for (the spend ledger) or a provider's catalog lists,
+ * so an owner-entered id nothing served never goes. An alias goes without its `~`; an id of anything but plain id characters is `other`.
+ */
 const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,99}$/;
-const wireModel = (model: string | null): string => {
+const wireModel = (known: ReadonlySet<string>, model: string | null): string => {
   const id = model?.replace(/^~/, "") ?? "";
-  return MODEL_ID.test(id) ? id : "other";
+  return model !== null && known.has(model) && MODEL_ID.test(id) ? id : "other";
 };
 
 /**
  * Which provider served a model, and the model as sent. `served`: the provider the call recorded (a box's review call may go to
  * another provider than its session's; an older call falls back to its box's); with none, the one provider whose catalog lists the id.
  */
-async function catalogs(db: Db, ws: WorkspaceId): Promise<(served: string | null, model: string | null) => { provider: z.infer<typeof ModelProvider> | null; model: string }> {
+async function catalogs(db: Db, ws: WorkspaceId, from: Date): Promise<(served: string | null, model: string | null) => { provider: z.infer<typeof ModelProvider> | null; model: string }> {
   const lists = new Map<string, Set<string>>();
+  const known = new Set<string>();
   for (const r of await rowsOf(db, "select provider, jsonb_path_query_array(models, '$[*].id') as ids from core.model_catalogs where workspace_id = $1", [ws])) {
     const set = lists.get(String(r.provider)) ?? new Set<string>();
-    for (const id of z.array(z.string()).catch([]).parse(r.ids)) set.add(id);
+    for (const id of z.array(z.string()).catch([]).parse(r.ids)) (set.add(id), known.add(id));
     lists.set(String(r.provider), set);
   }
+  for (const r of await rowsOf(db, "select distinct model from core.spend where workspace_id = $1 and at >= $2 and outcome is not null and model is not null", [ws, from])) known.add(String(r.model));
   return (served, model) => {
     const p = ModelProvider.safeParse(served);
     const listing = model === null ? [] : ModelProvider.options.filter((x) => lists.get(x)?.has(model));
-    return { provider: p.success ? p.data : listing.length === 1 ? (listing[0] ?? null) : null, model: wireModel(model) };
+    return { provider: p.success ? p.data : listing.length === 1 ? (listing[0] ?? null) : null, model: wireModel(known, model) };
   };
 }
 
@@ -286,6 +291,6 @@ export async function hourly(db: Db, o: { ws: WorkspaceId; installId: string; th
   const milestonesFrom = o.cut && (o.through === null || o.through.getTime() === hourAfter(o.cut).getTime()) ? (o.cut > earliest ? o.cut : earliest) : from;
   const w: Window = { ws: o.ws, installId: o.installId, from, to, cut: o.cut, names: o.names, stamp: o.stamp };
   const role = await roles(db, o.ws, o.names);
-  const model = await catalogs(db, o.ws);
+  const model = await catalogs(db, o.ws, from);
   return { events: [...(await runs(db, w, role, model)), ...(await models(db, w, role, model)), ...(await tools(db, w)), ...(await milestones(db, w, milestonesFrom))], through: to };
 }
