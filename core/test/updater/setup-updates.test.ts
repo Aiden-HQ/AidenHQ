@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { wire } from "../../src/updater/index.ts";
 
-const pins = JSON.parse(readFileSync(join(import.meta.dir, "../../src/updater/host-pins.json"), "utf8")) as { keys: Record<string, string>; releases: Record<string, { distro: string; apt: Record<string, string>; base: Record<string, string> }> };
+const pins = JSON.parse(readFileSync(join(import.meta.dir, "../../src/updater/host-pins.json"), "utf8")) as { keys: Record<string, string>; repos: Record<string, string>; apt: Record<string, string>; releases: Record<string, { distro: string; apt: Record<string, string>; base: Record<string, string> }> };
 
 /** The host's package step as the install runs it: os-release in a temp /etc, a fake exec that answers like a host with the vendors' keys. */
 function host(o: { id?: string; codename?: string; aptUpdate?: { code: number; err: string } } = {}) {
@@ -55,6 +55,11 @@ test("the install's package step turns on unattended upgrades with no automatic 
   // The vendor sources and keys land under the host's roots, each key only after its pinned fingerprint matched.
   expect(readFileSync(join(h.roots.etc, "apt/sources.list.d/docker.list"), "utf8")).toContain("signed-by=/etc/apt/keyrings/docker.asc");
   expect(statSync(join(h.roots.usr, "share/keyrings/gvisor-archive-keyring.gpg")).isFile()).toBe(true);
+  expect(statSync(join(h.roots.etc, "apt/keyrings/nodesource.gpg")).isFile()).toBe(true);
+  expect(h.etc("apt/sources.list.d/nodesource.list")).toBe(`deb [arch=amd64 signed-by=/etc/apt/keyrings/nodesource.gpg] ${pins.repos.nodesource!}\n`);
+  // NodeSource's nodejs is installed at its pin and held, so a legacy host's 24.22.3 is moved.
+  expect(h.calls.find((c) => c.includes("apt-get") && c.includes(" install ") && c.includes("runsc=")) ?? "").toContain(`nodejs=${pins.apt.nodejs!}`);
+  expect(h.calls.find((c) => c.includes("apt-mark hold")) ?? "").toContain("nodejs");
 });
 
 test("the carried script refreshes, upgrades only the installed, unheld linux* packages, then prunes", async () => {

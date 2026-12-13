@@ -9,7 +9,7 @@ import { failure, reason, type Exec, type Result } from "./host.ts";
 import pins from "./host-pins.json" with { type: "json" };
 import kernelUpdatesScript from "./kernel-updates.sh" with { type: "text" };
 
-const PIN_KEYS = ["docker", "tailscale", "gvisor"] as const;
+const PIN_KEYS = ["docker", "tailscale", "gvisor", "nodesource"] as const;
 /** Where the setup writes: `etc` for /etc (tests point it at a temp dir). */
 export type Roots = { etc: string; usr: string };
 const ROOTS: Roots = { etc: "/etc", usr: "/usr" };
@@ -173,13 +173,15 @@ export function hostSetup(o: { run: Exec; paths?: Paths; log(line: string): void
       sourceList("/etc/apt/sources.list.d/docker.list", `deb [arch=${arch} signed-by=/etc/apt/keyrings/docker.asc] ${repo("docker")}\n`);
       await vendorKey("gvisor", "https://gvisor.dev/archive.key", "/usr/share/keyrings/gvisor-archive-keyring.gpg", true);
       sourceList("/etc/apt/sources.list.d/gvisor.list", `deb [arch=${arch} signed-by=/usr/share/keyrings/gvisor-archive-keyring.gpg] ${repo("gvisor")}\n`);
+      await vendorKey("nodesource", "https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key", "/etc/apt/keyrings/nodesource.gpg", true);
+      sourceList("/etc/apt/sources.list.d/nodesource.list", `deb [arch=${arch} signed-by=/etc/apt/keyrings/nodesource.gpg] ${pins.repos.nodesource}\n`);
       if (o.tailscale !== false) await tailscaleRepo(rel.distro, cn);
       await aptUpdate(o.run, (line) => o.log(line));
       // live-restore before the install that may restart dockerd, so a converged host keeps its containers.
       await this.dockerCaps();
-      const exact = [...Object.entries(rel.apt).map(([k, v]) => `${k}=${v}`), `runsc=${pins.apt.runsc}`, ...(o.tailscale !== false ? [`tailscale=${pins.apt.tailscale}`] : [])];
+      const exact = [...Object.entries(rel.apt).map(([k, v]) => `${k}=${v}`), `runsc=${pins.apt.runsc}`, `nodejs=${pins.apt.nodejs}`, ...(o.tailscale !== false ? [`tailscale=${pins.apt.tailscale}`] : [])];
       await apt("install", "--allow-downgrades", "--allow-change-held-packages", ...exact);
-      await ok(["apt-mark", "hold", ...Object.keys(rel.apt), "runsc", ...(o.tailscale !== false ? ["tailscale"] : [])], "holding the pinned packages");
+      await ok(["apt-mark", "hold", ...Object.keys(rel.apt), "runsc", "nodejs", ...(o.tailscale !== false ? ["tailscale"] : [])], "holding the pinned packages");
       await this.autoUpdates(rel.distro, cn);
       const which = await ok(["sh", "-c", "command -v runsc"], "finding runsc");
       return which.out.trim();
