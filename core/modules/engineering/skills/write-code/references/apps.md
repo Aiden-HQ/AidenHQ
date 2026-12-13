@@ -34,3 +34,13 @@ for one on its own.
   write passes an idempotency key derived from what it does (the same click retried sends the same key), handles
   `{ pending, record }` by showing it as waiting and reading `status(record)` later, and treats `unknown` as "may have run":
   it never retries that write blindly. Who clicked is stored in the app's own database.
+
+## App repositories
+
+- The repo's `code_review` entry in the instance settings holds its risk tier `rules`: a path rule naming `sensitive` makes
+  `code-review` look harder. Ask for the paths of a new app, and of code that reads owner data, handles sign-in or identity,
+  takes public input or payments, or sends messages out, to be added there. `REVIEW.md` holds the repo's house rules for the reviewer.
+- A data app (`database: warehouse`) migrates by adding: tables, nullable or defaulted columns, indexes. A replaced
+  column or table is dropped only by a later release, once the deployed one already runs without it, so a deploy can
+  roll back.
+- A security fix carries the trailer `No-Auto-Rollback: security fix`.
