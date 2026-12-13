@@ -399,7 +399,7 @@ export function scanFile(path: string, text: string): { pins: Pin[]; problems: s
 // An apt pin's sources are part of it: the same version from another repository is dated again.
 const key = (p: Pin) => JSON.stringify([p.kind, p.name, p.version, p.digest, p.sha, p.release, p.sources]);
 // A declared apt source is the distro's own only on these hosts: every other `# apt-source:` URL is a third-party registry.
-const DISTRO_APT_HOSTS = new Set(["archive.ubuntu.com", "old-releases.ubuntu.com", "deb.debian.org", "archive.debian.org"]);
+const DISTRO_APT_HOSTS = new Set(["archive.ubuntu.com", "security.ubuntu.com", "ports.ubuntu.com", "old-releases.ubuntu.com", "deb.debian.org", "security.debian.org", "archive.debian.org"]);
 const sourceHost = (source: string): string | undefined => {
   try { return new URL(source.split(/\s+/)[0]!).hostname.toLowerCase(); } catch { return undefined; }
 };

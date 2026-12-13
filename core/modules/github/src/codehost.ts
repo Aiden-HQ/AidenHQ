@@ -98,6 +98,7 @@ function openMark(task: string, repo: string, a: { head: string; base: string; t
 const OPEN_MARK = /<!-- (AidenHQ-Open: [0-9a-f]{32}) -->/g;
 
 const PrFile = z.array(z.looseObject({ filename: z.string(), status: z.string(), previous_filename: z.string().optional() }));
+type PrState = NonNullable<NonNullable<MergeState["repository"]>["pullRequest"]>;
 // GitHub lists at most 3,000 of a PR's files over REST; a longer list stays cut.
 const FILE_PAGES = 30;
 const REVIEW_PAGES = 50;
@@ -125,12 +126,25 @@ async function allContexts(gh: GitHub, at: { owner: string; name: string; number
   return { ...rollup, contexts };
 }
 
+/** A renamed file's source path: GraphQL names only the destination, so the REST list's `previous_filename` supplies it. A read
+ *  that fails leaves `previousPaths` unset, which the merge rule refuses rather than reading as no protected rename. */
+async function renameSources(gh: GitHub, at: { owner: string; name: string; number: number }, files: NonNullable<PrState["files"]>): Promise<void> {
+  if (!files.nodes.some((f) => f.changeType === "RENAMED")) return;
+  try {
+    const got = PrFile.parse(await gh.get(`/repos/${at.owner}/${at.name}/pulls/${at.number}/files`, { per_page: 100, page: 1 }));
+    files.previousPaths = got.flatMap((f) => (f.previous_filename ? [f.previous_filename] : []));
+  } catch {
+    files.previousPaths = undefined;
+  }
+}
+
 /** The merge state, a writer's opinions and the head's checks paged in full. `contexts: false` skips paging the check rollup for
  *  a reader that judges none of it (a hold reads state alone). */
 async function mergeStateOf(gh: GitHub, at: { owner: string; name: string; number: number; contexts?: boolean }): Promise<MergeState> {
   const { owner, name, number, contexts = true } = at;
   const state = MergeState.parse(await gh.graphql("merge_state", { owner, name, number }));
   const pr = state.repository?.pullRequest;
+  if (pr?.files) await renameSources(gh, { owner, name, number }, pr.files);
   // A writer's latest opinion past the first hundred: the same query, from its cursor (the rest of the state is read again, and unused).
   for (let page = 0; page < REVIEW_PAGES && pr?.latestOpinionatedReviews?.pageInfo?.hasNextPage; page++) {
     const more = MergeState.parse(await gh.graphql("merge_state", { owner, name, number, after: pr.latestOpinionatedReviews.pageInfo.endCursor })).repository?.pullRequest?.latestOpinionatedReviews;

@@ -93,6 +93,8 @@ test("pins: a new third-party apt pin needs its owner-approved source record on 
   // The distro's own pockets need no record, and neither does a pin unchanged from the base.
   assert.deepEqual(await checkAges({ pins: sh("ubuntu noble").pins, basePins: [], date, now }), []);
   assert.deepEqual(await checkAges({ pins: sh("debian bookworm").pins, basePins: [], date, now }), []);
+  assert.deepEqual(await checkAges({ pins: sh("https://security.ubuntu.com/ubuntu noble-security main").pins, basePins: [], date, now }), []);
+  assert.deepEqual(await checkAges({ pins: sh("https://security.debian.org/debian-security bookworm-security main").pins, basePins: [], date, now }), []);
   assert.deepEqual(await checkAges({ pins: third.pins, basePins: third.pins, date, now }), []);
 });
 

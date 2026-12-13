@@ -82,7 +82,14 @@ export const MergeState = z.looseObject({
           reviewThreads: z.looseObject({ pageInfo: z.looseObject({ hasNextPage: z.boolean() }).optional(), nodes: z.array(z.looseObject({ id: z.string(), isResolved: z.boolean(), viewerCanResolve: z.boolean().optional(), path: z.string().nullish(), comments: z.looseObject({ nodes: z.array(z.looseObject({ fullDatabaseId: z.string().nullish(), author: z.looseObject({ login: z.string() }).nullish() })) }).optional() })) }).nullish(),
           labels: z.looseObject({ pageInfo: z.looseObject({ hasNextPage: z.boolean() }).optional(), nodes: z.array(z.looseObject({ name: z.string() })) }).nullish(),
           // The changed paths: the source-exceptions file must change no other, and a cut list is refused rather than read as one.
-          files: z.looseObject({ pageInfo: z.looseObject({ hasNextPage: z.boolean() }).optional(), nodes: z.array(z.looseObject({ path: z.string() })) }).nullish(),
+          // A rename's source is not in `nodes` (GraphQL gives only the destination), so `previousPaths` fills it from REST.
+          files: z
+            .looseObject({
+              pageInfo: z.looseObject({ hasNextPage: z.boolean() }).optional(),
+              nodes: z.array(z.looseObject({ path: z.string(), changeType: z.string().nullish() })),
+              previousPaths: z.array(z.string()).optional(),
+            })
+            .nullish(),
           // A writer's latest opinionated review: its head is the commit it judged, and a Bot is never the person who approves.
           latestOpinionatedReviews: z
             .looseObject({
@@ -220,7 +227,9 @@ export function decide(s: MergeState, head: string, review: Review, path: Path =
   const files = pr.files;
   if (!files) return { do: "fail", why: "its changed files could not be read, so a supply-chain exception change can't be ruled out" };
   if (files.pageInfo?.hasNextPage) return { do: "fail", why: "more than 100 files changed on it, so a supply-chain exception change can't be ruled out" };
-  const paths = files.nodes.map((f) => f.path);
+  // A rename away hides the protected path: read its source, and refuse rather than guess when that read failed.
+  if (files.nodes.some((f) => f.changeType === "RENAMED") && !files.previousPaths) return { do: "fail", why: "its renamed files could not be read, so a supply-chain exception change can't be ruled out" };
+  const paths = [...files.nodes.map((f) => f.path), ...(files.previousPaths ?? [])];
   const source = paths.includes(SOURCE_EXCEPTIONS);
   const exceptions = paths.includes(EXCEPTIONS);
   if (source || exceptions) {

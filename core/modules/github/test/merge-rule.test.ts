@@ -88,6 +88,10 @@ const ROWS: Row[] = [
   { name: "the security-exceptions file with a head approval merges bundled with its pin", state: asked({ files: [EXCEPTIONS, "core/Dockerfile"], reviews: [{ state: "APPROVED", login: "maya" }] }), is: { do: "merge" } },
   { name: "a cut file list fails closed", state: asked({ filesCut: true }), is: { do: "fail" }, why: "more than 100 files" },
   { name: "a cut review list fails closed", state: asked({ files: [SOURCE] }, { latestOpinionatedReviews: { pageInfo: { hasNextPage: true, endCursor: null }, nodes: [] } }), is: { do: "fail" }, why: "more than 100 reviews" },
+  // A rename's destination is its `path`, so the source path comes from the REST read and is still a change to the protected file.
+  { name: "a source-exceptions file renamed away and bundled with another path fails", state: asked({}, { files: { pageInfo: { hasNextPage: false }, nodes: [{ path: "docs/old.yaml", changeType: "RENAMED" }, { path: "core/Dockerfile", changeType: "MODIFIED" }], previousPaths: [SOURCE] } }), is: { do: "fail" }, why: "must go alone" },
+  { name: "a rename whose source could not be read fails closed", state: asked({}, { files: { pageInfo: { hasNextPage: false }, nodes: [{ path: "docs/old.yaml", changeType: "RENAMED" }] } }), is: { do: "fail" }, why: "renamed files could not be read" },
+  { name: "a security-exceptions file renamed away still needs the head approval", state: asked({}, { files: { pageInfo: { hasNextPage: false }, nodes: [{ path: "docs/old.yaml", changeType: "RENAMED" }], previousPaths: [EXCEPTIONS] } }), is: { do: "wait", approval: true, appApprove: false }, why: "needs a person's approving review on its head" },
 ];
 
 test.each(ROWS)("the merge rule: $name", ({ state, review, path, stop, is, why, not }) => {
