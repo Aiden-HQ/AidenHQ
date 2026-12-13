@@ -6,11 +6,12 @@ import { until } from "../../../test/until.ts";
 
 // `healthy`: Prometheus scrapes every target, evaluates every rule group and reads fresh textfiles; false, a target is down.
 // `alerts`: what Prometheus's `/api/v1/alerts` lists, as it writes them.
-export type Fakes = { alerts: unknown[]; asked: string[]; healthy: boolean; alertsDown: boolean };
+// `failNext`: how many service calls reach a closed port first, as on a restart before the service resolves.
+export type Fakes = { alerts: unknown[]; asked: string[]; healthy: boolean; alertsDown: boolean; failNext: number };
 export type MonitoringWorld = HostWorld & { fakes: Fakes; stop(): void };
 
 export async function monitoringWorld(): Promise<MonitoringWorld> {
-  const fakes: Fakes = { alerts: [], asked: [], healthy: true, alertsDown: false };
+  const fakes: Fakes = { alerts: [], asked: [], healthy: true, alertsDown: false, failNext: 0 };
   const server = Bun.serve({
     port: 0,
     fetch(req) {
@@ -31,7 +32,17 @@ export async function monitoringWorld(): Promise<MonitoringWorld> {
   });
   let h: HostWorld;
   try {
-    h = await moduleWorld({ module: "monitoring", stubs: { "chief-of-staff": CHIEF_OF_STAFF }, serviceUrl: () => `http://127.0.0.1:${server.port}` });
+    h = await moduleWorld({
+      module: "monitoring",
+      stubs: { "chief-of-staff": CHIEF_OF_STAFF },
+      serviceUrl: () => {
+        if (fakes.failNext > 0) {
+          fakes.failNext -= 1;
+          return "http://127.0.0.1:9/";
+        }
+        return `http://127.0.0.1:${server.port}`;
+      },
+    });
   } catch (e) {
     server.stop(true);
     throw e;
