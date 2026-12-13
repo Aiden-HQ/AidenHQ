@@ -3,11 +3,12 @@
 // follows the unit's log and exits with the update's result. The worker queues behind any running update, does nothing when the
 // host already runs the target, runs `runUpgrade`, and prints the phase timings.
 import { createHash } from "node:crypto";
+import { renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { CORE_NAME, type CoreManifest, type UpdaterState, interruption, isDev, phaseSeconds, runningOf, settled } from "./decide.ts";
-import { buildDev, devOnto, forward, holdsRelease, reached, replacedUpdater, skippedStop, updaterCheck } from "./dev-build.ts";
+import { buildDev, devOnto, forward, holdsRelease, reached, replacedUpdater, skippedStop, updaterSource } from "./dev-build.ts";
 import { Refused, readChannel } from "./manifest.ts";
-import { Restart, archKey, runUpgrade, type Host, type ServerSteps } from "./run.ts";
+import { Restart, archKey, devUpdaterFile, runUpgrade, type Host, type ServerSteps } from "./run.ts";
 import { Busy, withLock, type StateStore } from "./state.ts";
 import { exec, type Exec } from "./host.ts";
 import { reserveBytes, errText } from "../kinds/index.ts";
@@ -60,13 +61,16 @@ export async function launch(args: string[], run: Exec = exec): Promise<number> 
 type WorkerDeps = {
   store: StateStore;
   dir: string;
+  /** Where dev builds write their manifests and compiled updaters. */
+  devBuilds: string;
   /** A server's own: the root command runs only there. */
   host: Host & ServerSteps;
   /** A published release, verified end to end (it may replace the updater for a newer format first). */
   verified(release: string): Promise<{ manifest: CoreManifest; sha256: string; reached?: string }>;
-  build(sha: string, running: CoreManifest, recorded?: CoreManifest): Promise<{ manifest: CoreManifest; sha256: string }>;
-  /** What the installed updater was built from, refusing if it lacks the target's updater source (dev-build.ts `updaterCheck`). */
-  updater(running: CoreManifest, target: string, recorded?: CoreManifest): Promise<string>;
+  /** `updater`: the updater the build compiled from its commit, when the installed one lacks its source. */
+  build(sha: string, running: CoreManifest, recorded?: CoreManifest): Promise<{ manifest: CoreManifest; sha256: string; updater?: string }>;
+  /** What the installed updater was built from when it can run the target; null when the target needs its own (dev-build.ts `updaterSource`). */
+  updater(running: CoreManifest, target: string, recorded?: CoreManifest): Promise<string | null>;
   /** The forward-only check against the product's history (dev-build.ts `forward`). */
   forward(running: CoreManifest | null, target: CoreManifest): Promise<void>;
   /** The release line's required stops (the distro's stable channel). */
@@ -83,6 +87,7 @@ export function workerDeps(w: ReturnType<typeof wire>, host: WorkerDeps["host"] 
   return {
     store: w.store,
     dir: w.dir,
+    devBuilds: join(w.paths.data, "dev-builds"),
     host,
     sleep: w.sleep,
     verified: (release) => w.forwardVerified(release, true),
@@ -107,7 +112,7 @@ export function workerDeps(w: ReturnType<typeof wire>, host: WorkerDeps["host"] 
       await w.host.capBuildCache().catch((e: unknown) => console.log(`capping the build cache failed: ${errText(e)}`));
       return built;
     },
-    updater: async (running, target, recorded) => updaterCheck(w.fetch, running, target, await host.selfDigest(), archKey(), recorded),
+    updater: async (running, target, recorded) => updaterSource(w.fetch, running, target, await host.selfDigest(), archKey(), recorded),
     forward: (running, target) => forward(w.fetch, running, target),
     stops: async () => (await readChannel(w.source)).stops,
     holds: (sha, release) => holdsRelease(w.fetch, sha, release, w.source),
@@ -180,7 +185,7 @@ function report(s: UpdaterState): number {
 
 /** The unit's work: build (a dev build, outside the lock), then queue, decide, run and report. */
 export async function updateWorker(d: WorkerDeps, req: UpdateRequest): Promise<number> {
-  let built: { manifest: CoreManifest; sha256: string } | null = null;
+  let built: { manifest: CoreManifest; sha256: string; updater?: string } | null = null;
   if (req.build) {
     const s = await d.store.read();
     const running = s ? runningOf(s) : null;
@@ -206,8 +211,18 @@ export async function updateWorker(d: WorkerDeps, req: UpdateRequest): Promise<n
         // The run is bound to the binary this process runs; refuse it if another update replaced that binary while it waited.
         const self = await d.host.selfDigest();
         replacedUpdater(self, await d.host.installedDigest(), picked.kernel);
-        const inherited = devOnto(picked, running, self, archKey());
-        manifest = { ...inherited, updater_kernel: await d.updater(running, inherited.kernel, lastTarget(s, running)) };
+        if (!what && built?.updater) {
+          // The updater compiled from the commit itself (its `updater_kernel`): bound to this run under the lock, where the run's
+          // self-update reads (and then removes) it.
+          manifest = devOnto(picked, running, picked.updater[archKey()] ?? "", archKey());
+          renameSync(built.updater, devUpdaterFile(d.devBuilds, picked.release, archKey()));
+        } else {
+          const inherited = devOnto(picked, running, self, archKey());
+          const from = await d.updater(running, inherited.kernel, lastTarget(s, running));
+          // A re-run unpacks no source, so it compiles nothing: it runs only with an updater that has its commit's source.
+          if (!from) throw new Refused(what ? `the installed updater lacks ${picked.release}'s updater source, and a re-run compiles none: \`aidenhq-updater update --build <sha>\` builds a commit with its own updater` : "what runs here changed while this update was built: run the command again");
+          manifest = { ...inherited, updater_kernel: from };
+        }
       } else {
         manifest = picked;
       }
@@ -245,5 +260,8 @@ export async function updateWorker(d: WorkerDeps, req: UpdateRequest): Promise<n
       console.log(`${target}: ${ok ? "good" : "failed"} (a queued update has started since; \`aidenhq-updater status\` and \`journalctl -u aidenhq-updater\` have this one's phases)`);
       return ok ? 0 : 1;
     }
+  } finally {
+    // Never bound to a run (a refusal under the lock, a no-op): a later build compiles its own.
+    if (built?.updater) rmSync(built.updater, { force: true });
   }
 }

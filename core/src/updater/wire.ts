@@ -179,7 +179,7 @@ export function wire(o: { telemetry?: TelemetryOpts; paths?: Paths; source?: Rel
       if (requires.code === 0 && requires.out.split(/\s+/).includes("docker.service")) throw new Error("the updater unit still requires docker.service: the package step would be stopped when Docker restarts");
       await setup.packages({ base: false });
     },
-    selfReplace: (release, sha256) => replaceBinary({ source, release, sha256, bin, stateDir: dir }),
+    selfReplace: (release, sha256) => replaceBinary({ source, release, sha256, bin, stateDir: dir, devBuilds: join(paths.data, "dev-builds") }),
     // The update's drain reads the kernel's work only: a CI runner's job (the idle reboot counts those) outlives the update.
     drain: (timeoutMs) => kernelDrain(timeoutMs),
     busy: (timeoutMs) => kernelBusy(timeoutMs),
@@ -276,7 +276,7 @@ export function wire(o: { telemetry?: TelemetryOpts; paths?: Paths; source?: Rel
     arch: archKey(),
     // The caller runs the same command again, by the binary that can read this release, once its own lock is released.
     selfUpdate: async (release, sha256) => {
-      await replaceBinary({ source, release, sha256, bin, stateDir: dir });
+      await replaceBinary({ source, release, sha256, bin, stateDir: dir, devBuilds: join(paths.data, "dev-builds") });
       throw new SelfUpdated(`the updater replaced itself for ${release}`);
     },
   });
@@ -639,9 +639,11 @@ export function wire(o: { telemetry?: TelemetryOpts; paths?: Paths; source?: Rel
       const digest = await host.selfDigest();
       // After a rollback the installed binary can be the failed target's, which the channel may no longer list.
       const recorded = run && s && s.to.release !== run.release ? s.to : undefined;
-      return run && isDev(picked.manifest.release)
-        ? { ...picked, manifest: { ...devOnto(picked.manifest, run, digest, archKey()), updater_kernel: await installedUpdater(doFetch, run, digest, archKey(), recorded) } }
-        : picked;
+      if (!run || !isDev(picked.manifest.release)) return picked;
+      // The re-run takes the installed updater, which compiles nothing: its source must be known to be recorded.
+      const from = await installedUpdater(doFetch, run, digest, archKey(), recorded);
+      if (!from) throw new Refused(`cannot tell which product commit the installed updater was built from (${digest}): \`aidenhq-updater update --build <sha>\` installs the updater built from that commit`);
+      return { ...picked, manifest: { ...devOnto(picked.manifest, run, digest, archKey()), updater_kernel: from } };
     },
     setup: { packages: () => hostSetup({ run: exec, paths, ...(o.roots ? { roots: o.roots } : {}), log: say, tailscale: f.tailscale !== false }).packages(), dirs: setup.dirs, unit: (start) => setup.unit(bin, start), removeUnit: setup.removeUnit },
     daemon: async (runsc) => void (await host.applyDaemonConfig(runsc)),

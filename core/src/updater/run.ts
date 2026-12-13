@@ -4,7 +4,7 @@
 import { createHash } from "node:crypto";
 import { DRAIN_MS, errText } from "../kinds/index.ts";
 import { closeSync, fsyncSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
 import { NIGHT_RETRIES, type CoreManifest, type Phase, type Retry, type StepResult, type UpdaterState, compareCore, dumpDue, interruption, isDev, next, phaseRow, phaseSeconds, preflight, pullOnlyFailure, resumeAction, runningOf, settled } from "./decide.ts";
 import { Refused, type ReleaseSource } from "./manifest.ts";
 import { ROUTE_CAUSE, routeOpen } from "./overdue.ts";
@@ -96,7 +96,7 @@ export interface ServerSteps {
    * already installed). Throws on any apt failure; with sandbox work live the restart would stop it, so it records the
    * convergence as pending and returns, and a later idle pass runs it. */
   packages(): Promise<void>;
-  /** Replace the updater binary with the release's (replaceBinary). */
+  /** Replace the updater binary with the release's (replaceBinary): a dev build's is the one it compiled. */
   selfReplace(release: string, sha256: string): Promise<void>;
 }
 
@@ -116,6 +116,9 @@ const BUSY_POLL_MS = 250;
 const WATCH_MS = 500;
 
 export const archKey = (): "linux-amd64" | "linux-arm64" => (process.arch === "arm64" ? "linux-arm64" : "linux-amd64");
+/** Where a dev build keeps the updater it compiled, beside its manifest, until the run's self-update installs it (`replaceBinary`
+ *  reads it under the release asset's own name). */
+export const devUpdaterFile = (dir: string, release: string, arch: ReturnType<typeof archKey>): string => join(dir, `${release}-aidenhq-updater-${arch}`);
 const images = (m: CoreManifest) => Object.values(m.images);
 /** An alert id: once per attempt (a resumed step never tells twice; a retry of the same release tells again). */
 const said = (s: UpdaterState, what: string) => `${s.to.release}:${s.attempt}:${what}`;
@@ -294,8 +297,6 @@ async function step(host: Host, store: StateStore, s: UpdaterState, run: Run): P
         // A platform's host is the release the platform rolled out: a run for another release never goes on.
         const server = host.server;
         if (!server) return { ok: false, why: `the platform runs another release than ${s.to.release}: it replaces this host's image, never the host itself` };
-        // Nothing publishes an updater for a dev build: it runs the installed one (update-cli.ts binds it).
-        if (isDev(s.to.release)) return { ok: false, why: `${s.to.release} runs the installed updater, not ${want}` };
         if (s.replaced) return { ok: false, why: `the updater replaced itself but is still not ${s.to.release}'s binary` };
         await server.selfReplace(s.to.release, want);
         return { ok: true, restart: true };
@@ -574,12 +575,14 @@ function durable(path: string, bytes: Uint8Array) {
   }
 }
 
-/** The self-update: download the release's updater binary, check its sha256, run its selftest, keep the old one as .prev and
- * rename the new one over it. The caller exits with EXIT_RESTART. */
-export async function replaceBinary(o: { source: ReleaseSource; release: string; sha256: string; bin: string; stateDir: string }): Promise<void> {
-  const bytes = await o.source.asset(o.release, `aidenhq-updater-${archKey()}`);
+/** The self-update: take the release's updater binary (downloaded; a dev build's, the one it compiled into `devBuilds`, removed
+ * once installed), check its sha256, run its selftest, keep the old one as .prev and rename the new one over it. The caller exits with
+ * EXIT_RESTART. */
+export async function replaceBinary(o: { source: ReleaseSource; release: string; sha256: string; bin: string; stateDir: string; devBuilds: string }): Promise<void> {
+  const local = isDev(o.release) ? devUpdaterFile(o.devBuilds, o.release, archKey()) : null;
+  const bytes = local ? readFileSync(local) : await o.source.asset(o.release, `aidenhq-updater-${archKey()}`);
   const got = `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
-  if (got !== o.sha256) throw new Error(`the downloaded updater is ${got}, not ${o.sha256}`);
+  if (got !== o.sha256) throw new Error(`the new updater is ${got}, not ${o.sha256}`);
   const fresh = `${o.bin}.new`;
   durable(fresh, bytes);
   const test = Bun.spawnSync([fresh, "selftest", "--dir", o.stateDir], { timeout: 30_000, stdout: "pipe", stderr: "pipe" });
@@ -590,4 +593,5 @@ export async function replaceBinary(o: { source: ReleaseSource; release: string;
   durable(`${o.bin}.prev`, readFileSync(o.bin));
   nodeFs.rename(fresh, o.bin);
   nodeFs.fsyncDir(dirname(o.bin));
+  if (local) rmSync(local, { force: true });
 }

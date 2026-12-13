@@ -31,8 +31,9 @@ once it is whole (see [restore](restore.md)).
 A dev build ([design](../design/dev-deploy.md)) needs Docker's containerd image store and a host on a release with this
 command. Only an update forward along product main is taken. While a dev build runs, nothing automatic updates the server:
 the next `update <release>` (a manual release: `install --release <release>`), for a release cut at or after that commit,
-returns it to the release line. The updater binary
-stays the installed one.
+returns it to the release line. A commit that changes the updater's own source brings its own updater: the build compiles it
+from the commit (in the pinned Bun image, with Docker) and the update installs it before anything else, so any green main
+commit can be built.
 
 ## A stuck update
 

@@ -311,8 +311,8 @@ an old schema stays on version 1 (Kubernetes rollback); `key-wraps.json` is boun
 takes a fresh rollback dump instead of adopting the backup's, and keeps the app boxes stopped until the re-wrap. Of its
 should-fixes, route 3 now passes only a wrap, never the raw key, and the unwrap itself runs in the kernel image, so the
 updater never holds either key. Not taken: an integrity tag on each stored wrap (a damaged
-row is caught by the GCM tag at restore; database corruption is out of scope); dev builds keep the installed updater, so a
-backup needs an updater from N19 on to carry `key-wraps.json`, and one without it restores with `master.key` (routes 1-2).
+row is caught by the GCM tag at restore; database corruption is out of scope); a backup needs an updater from N19 on to carry
+`key-wraps.json` (a dev build at or after N19 installs one), and one without it restores with `master.key` (routes 1-2).
 
 **Round 6 (the build).** Astra reviewed the code of #4567 and #4570 against this note. Fixed in #4570: `restore-dump` refuses a
 dump whose record names another master key, before anything stops; `restored()` (which lets the app boxes start) moves past the

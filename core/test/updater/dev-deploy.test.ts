@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createApi, fileStore, ownerVerb, resume, runUpgrade, runningOf, wire, type CoreManifest, type Paths, type UpdaterState } from "../../src/updater/index.ts";
-import { fakeHost, h, manifest, PREVIOUS, source, state } from "./world.ts";
+import { fakeHost, h, manifest, PREVIOUS, sha256, source, state } from "./world.ts";
 
 type Opts = NonNullable<Parameters<typeof ownerVerb>[2]>;
 type Exec = NonNullable<Opts["exec"]>;
@@ -24,6 +24,10 @@ const ORDER = [C1, DEV_A, DEV_B, DEV_C, LATER];
 const RELEASE = manifest({ release: "core-2026.12.21", kernel: LATER, schema: 19, min_from: PREVIOUS.release });
 const OLD = manifest({ release: "core-2026.12.14", kernel: C1, schema: 19 });
 const STOP = manifest({ release: "core-2026.12.15", kernel: DEV_B, schema: 19 });
+const ARCH = process.arch === "arm64" ? "linux-arm64" : "linux-amd64";
+const BUN = `oven/bun:1.4.5@sha256:${h("b")}`;
+/** The updater a compile in the pinned Bun image writes: it passes the self-update's selftest. */
+const COMPILED = "#!/bin/sh\nexit 0\n";
 
 type TreeEntry = { path: string; type: string; sha: string };
 /** The updater's compiled source at a commit: `updater` is one compiled file's blob sha, `inventory` release-images.json's. */
@@ -85,7 +89,7 @@ function fakeDocker(o: Docker = {}) {
       const src = argv[argv.indexOf("-C") + 1] ?? "";
       for (const f of ["core/Dockerfile", "core/modules/monitoring/prometheus/Dockerfile"]) {
         mkdirSync(join(src, f, ".."), { recursive: true });
-        writeFileSync(join(src, f), "FROM x\n");
+        writeFileSync(join(src, f), f === "core/Dockerfile" ? `FROM ${BUN} AS base\nFROM base\n` : "FROM x\n");
       }
       const pins = { images: { postgres: PREVIOUS.images.postgres, caddy: PREVIOUS.images.caddy }, foreign: o.foreign ?? { monitoring: { services: { prometheus: { image: "monitoring-prometheus" } } } } };
       writeFileSync(join(src, "core/release-pins.json"), JSON.stringify(pins));
@@ -110,13 +114,25 @@ function fakeDocker(o: Docker = {}) {
     if (argv[1] === "run") return o.noSchema ? { code: 125, out: "", err: "no such entrypoint" } : ok("19\n");
     return ok("");
   };
-  const stream = async (argv: string[]) => {
+  const compiled: string[][] = [];
+  /** Every streamed step in order: an image's tag, or `compile`. */
+  const steps: string[] = [];
+  const stream = async (argv: string[], cwd = "") => {
+    if (argv[1] === "run") {
+      // The updater compiled in the pinned Bun image, into the mounted source.
+      compiled.push(argv);
+      steps.push("compile");
+      const out = /--outfile \/src\/(\S+)/.exec(argv.at(-1) ?? "")?.[1] ?? "";
+      writeFileSync(join(cwd, out), COMPILED);
+      return 0;
+    }
     const tag = argv[argv.indexOf("--tag") + 1] ?? "";
     built.push(tag);
+    steps.push(tag);
     ids.set(tag, `sha256:${h(String(ids.size + 1))}`);
     return 0;
   };
-  return { run, stream, built, calls };
+  return { run, stream, built, calls, compiled, steps };
 }
 
 function world(at: UpdaterState | null, o: Docker & Github & { digest?: string; installedDigest?: string; stops?: string[]; releases?: CoreManifest[]; sleep?: () => Promise<void> } = {}) {
@@ -131,6 +147,17 @@ function world(at: UpdaterState | null, o: Docker & Github & { digest?: string; 
   const log: string[] = [];
   const host = fakeHost(log, { ...(o.digest ? { digest: o.digest } : {}), ...(o.installedDigest ? { installedDigest: o.installedDigest } : {}) });
   const docker = fakeDocker(o);
+  // A dev build's self-update is the wired one (digest check, selftest, rename) over the file the build compiled.
+  const bin = join(root, "aidenhq-updater");
+  writeFileSync(bin, "the installed updater", { mode: 0o755 });
+  const devBuilds = join(paths.data, "dev-builds");
+  const release = host.selfReplace;
+  host.selfReplace = async (r, sum) => {
+    if (!r.startsWith("dev-")) return release(r, sum);
+    log.push("selfReplace");
+    await wire({ ...opts(), bin }).host.selfReplace(r, sum);
+    host.digest = host.binary = sum;
+  };
   const manifests = Object.fromEntries([RELEASE, OLD, STOP, ...(o.releases ?? [])].map((m) => [m.release, m]));
   const stops: string[] = o.stops ?? [];
   const opts = (): Opts => ({
@@ -155,7 +182,7 @@ function world(at: UpdaterState | null, o: Docker & Github & { digest?: string; 
       [console.log, console.error] = [log0, error0];
     }
   };
-  return { root, dir, store, host, log, docker, run, stops, opts, paths };
+  return { root, dir, store, host, log, docker, run, stops, opts, paths, bin, devBuilds };
 }
 
 const ON_PREVIOUS = state("good", { to: PREVIOUS, from: null, settled: true, origin: "install" });
@@ -173,6 +200,9 @@ test("a dev build runs the release's phases, holds the host from automatic updat
   expect(s.to.images.aidenhq).toMatch(/^ghcr\.io\/aiden-hq\/aidenhq@sha256:[0-9a-f]{64}$/);
   expect(s.to.images.postgres).toBe(PREVIOUS.images.postgres);
   expect(w.docker.built).toEqual([`ghcr.io/aiden-hq/aidenhq:${devName(DEV_A)}`, `ghcr.io/aiden-hq/monitoring-prometheus:${devName(DEV_A)}`]);
+  // Its updater source is the installed binary's: nothing is compiled or replaced.
+  expect(w.docker.compiled).toEqual([]);
+  expect(w.log).not.toContain("selfReplace");
   expect(JSON.parse(readFileSync(join(w.paths.data, "dev-builds", `${devName(DEV_A)}.json`), "utf8")).release).toBe(s.to.release);
   // The release phases ran, in order: dump, migration, held start, reopen.
   expect(w.log.filter((l) => /^(dump|migrate|up|prepared|heldChecks|open)/.test(l))).toEqual(["dump", "migrate", `up ${s.to.release}`, "prepared", `heldChecks ${s.to.release}`, `open ${s.to.release}`, `up ${s.to.release}`]);
@@ -197,25 +227,62 @@ test("a dev build runs the release's phases, holds the host from automatic updat
   expect(await w.store.retries()).toEqual({});
 });
 
-test("a dev build refuses a target whose updater source the installed binary lacks, before unpacking or building", async () => {
+test("a dev build whose commit changes the updater's source compiles that updater, installs it by the self-update, and completes", async () => {
   const w = world(ON_PREVIOUS);
   const out = await w.run("--build", DEV_C);
+  expect(out.code).toBe(0);
+  expect(out.lines.at(-1)).toBe(`${devName(DEV_C)}: good`);
+  // Compiled once, for this host's architecture, in the Bun image the commit's own core/Dockerfile pins.
+  expect(w.docker.compiled).toHaveLength(1);
+  expect(w.docker.compiled[0]).toContain(BUN);
+  expect(w.docker.compiled[0]?.at(-1)).toContain(`--target=${ARCH === "linux-arm64" ? "bun-linux-arm64" : "bun-linux-x64"}`);
+  // After every image: its `bun install` never lands in an image's build context.
+  expect(w.docker.steps).toEqual([...w.docker.built, "compile"]);
+  // The manifest names the compiled binary's digest and its own commit; the run's self-update installed it and carried on.
+  const digest = `sha256:${sha256(COMPILED)}`;
+  expect(await w.store.read()).toMatchObject({ phase: "good", to: { release: devName(DEV_C), updater_kernel: DEV_C, updater: { [ARCH]: digest } } });
+  expect(w.log).toContain("selfReplace");
+  expect(out.lines).toContain("the updater replaced itself; its service carries the update on");
+  expect(readFileSync(w.bin, "utf8")).toBe(COMPILED);
+  expect(readFileSync(`${w.bin}.prev`, "utf8")).toBe("the installed updater");
+  // The compiled file is gone once installed; the manifest stays.
+  expect(existsSync(join(w.devBuilds, `${devName(DEV_C)}-aidenhq-updater-${ARCH}`))).toBe(false);
+  expect(existsSync(join(w.devBuilds, `${devName(DEV_C)}.json`))).toBe(true);
+});
+
+test("a compiled updater whose bytes no longer match the manifest's digest is refused: nothing is switched", async () => {
+  const w = world(ON_PREVIOUS);
+  const replace = w.host.selfReplace;
+  w.host.selfReplace = async (r, sum) => {
+    writeFileSync(join(w.devBuilds, `${r}-aidenhq-updater-${ARCH}`), "#!/bin/sh\necho tampered\n");
+    return replace(r, sum);
+  };
+  const out = await w.run("--build", DEV_C);
   expect(out.code).toBe(1);
-  expect(out.err).toContain(C1.slice(0, 12));
-  expect(out.err).toContain(DEV_C.slice(0, 12));
-  expect(out.err).toContain("never rebuilds it");
-  expect(out.err).toContain(`--build ${DEV_C} --force`);
-  expect(w.docker.calls.filter((c) => c[0] === "tar" || c[1] === "build")).toEqual([]);
+  const s = (await w.store.read()) as UpdaterState;
+  expect(s).toMatchObject({ phase: "failed", to: { release: devName(DEV_C) } });
+  expect(s.why).toContain("the new updater is sha256:");
+  expect(runningOf(s)?.release).toBe(PREVIOUS.release);
+  expect(readFileSync(w.bin, "utf8")).toBe("the installed updater");
+  expect(w.log.filter((l) => /^(dump|migrate|up )/.test(l))).toEqual([]);
+});
+
+test("an installed updater no manifest names (installed by hand) is replaced by the one compiled from the commit", async () => {
+  const w = world(ON_PREVIOUS, { digest: `sha256:${h("f")}` });
+  const out = await w.run("--build", DEV_A);
+  expect(out.code).toBe(0);
+  expect(w.docker.compiled).toHaveLength(1);
+  expect(await w.store.read()).toMatchObject({ phase: "good", to: { release: devName(DEV_A), updater_kernel: DEV_A, updater: { [ARCH]: `sha256:${sha256(COMPILED)}` } } });
+  expect(readFileSync(w.bin, "utf8")).toBe(COMPILED);
 });
 
 test("a dev build resolves its installed binary from its base release, not its own dev commit", async () => {
+  // DEV_A's tree matches DEV_C's updater source, C1's does not: a binary resolved from DEV_A would compile nothing.
   const devA = manifest({ release: devName(DEV_A), kernel: DEV_A, schema: 19, base: PREVIOUS.release });
   const w = world(state("good", { to: devA, from: PREVIOUS, settled: true }), { trees: { ...TREES, [DEV_A]: sourceTree(h("6", 40)) } });
-  const out = await w.run("--build", DEV_C);
-  expect(out.code).toBe(1);
-  expect(out.err).toContain(C1.slice(0, 12));
-  expect(out.err).toContain(DEV_C.slice(0, 12));
-  expect(w.docker.calls.filter((c) => c[0] === "tar" || c[1] === "build")).toEqual([]);
+  expect((await w.run("--build", DEV_C)).code).toBe(0);
+  expect(w.docker.compiled).toHaveLength(1);
+  expect(await w.store.read()).toMatchObject({ to: { release: devName(DEV_C), updater_kernel: DEV_C } });
 });
 
 test("a newer updater installed without a release change can build an older commit (the restore path)", async () => {
@@ -225,6 +292,7 @@ test("a newer updater installed without a release change can build an older comm
   const out = await w.run("--build", DEV_C);
   expect(out.code).toBe(0);
   expect(await w.store.read()).toMatchObject({ to: { release: devName(DEV_C), updater_kernel: LATER } });
+  expect(w.docker.compiled).toEqual([]);
 });
 
 test("a dev build refuses before building when its installed updater was already replaced", async () => {
