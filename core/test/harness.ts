@@ -50,7 +50,12 @@ const dropDb = (name: string) => admin((c) => c.query(`drop database if exists $
 // `store` runs as the app role on the migrated copy; `owner` keeps the login role for fixtures that need DDL.
 export async function withDb(): Promise<TestDb> {
   const name = `core_t_${randomBytes(6).toString("hex")}`;
-  await admin(async (c) => c.query(`create database ${name} template ${await template(c)}`));
+  // A copy starts with CONNECT for everyone (the template's own revoke, in the baseline, is not copied): revoked again, as the
+  // migrated database has it, so a kernel query that needs CONNECT fails here as it does on a server.
+  await admin(async (c) => {
+    await c.query(`create database ${name} template ${await template(c)}`);
+    await c.query(`revoke connect on database ${name} from public`);
+  });
   const url = urlFor(name);
   const cfg = url;
   const store = openStore(cfg);

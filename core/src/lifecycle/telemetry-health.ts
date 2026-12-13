@@ -316,7 +316,8 @@ export function startHealthTelemetry(d: Deps) {
   }
 
   async function sizes(db: Db) {
-    const size = (await db.query("select pg_database_size(current_database())::float8 as b")).rows[0]?.b;
+    // The kernel's role may not call pg_database_size itself (no CONNECT); core.database_bytes() does, for it.
+    const size = (await db.query("select core.database_bytes()::float8 as b")).rows[0]?.b;
     const top = (await db.query(
       `select n.nspname as schema, c.relname as name, pg_total_relation_size(c.oid)::float8 as b from pg_class c join pg_namespace n on n.oid = c.relnamespace
        where c.relkind in ('r', 'p', 'm') and n.nspname not in ('pg_catalog', 'information_schema') and n.nspname not like 'pg_toast%' order by 3 desc limit 3`,
