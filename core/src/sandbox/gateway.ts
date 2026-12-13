@@ -505,14 +505,15 @@ export async function forwardModel(call: { confirm?: boolean; env: SpendRef; mod
       const kind = whole && !res.ok ? judged(r.kind, status, generation !== undefined) : "ambiguous";
       // A shape our own request carried, corrected once and remembered: not a failure, so the try records no outcome (it is no model
       // call in the ledger, as telemetry counts them) and the call goes on below.
-      const why = res.ok || quiet ? undefined : await pausedBy(status, text);
-      const deferralRefused = !why && res.status === 403 && body["deferred_tools"] !== undefined && DEFERRAL_REFUSED.test(text);
-      const modelRefusesDeferral = !why && res.status === 400 && body["deferred_tools"] !== undefined && MODEL_REFUSES_DEFERRAL.test(text);
+      const pausing = call.paused !== undefined && !res.ok && !quiet && (r.kind === "quota" || r.kind === "auth");
+      const deferralRefused = !pausing && res.status === 403 && body["deferred_tools"] !== undefined && DEFERRAL_REFUSED.test(text);
+      const modelRefusesDeferral = !pausing && res.status === 400 && body["deferred_tools"] !== undefined && MODEL_REFUSES_DEFERRAL.test(text);
       const record = deferralRefused || modelRefusesDeferral ? undefined : rec(kind, status);
       // Only a whole error answer naming no generation, or a whole refusal (a 4xx other than a timeout) whatever it named,
       // proves nothing ran; any other is over but unpriced, left for the reconciler.
       if (whole && status >= 400 && ranNothing(status, generation !== undefined)) await d.store.tx((tx) => releaseUnstarted(tx, c, record));
       else await leaveUnpriced(d.store, c, record);
+      const why = res.ok || quiet ? undefined : await pausedBy(status, text);
       if (why) return { res: error(400, why.kind === "quota" ? "provider_paused" : "provider_signed_out", `model calls are paused: ${why.message}`) };
       if (deferralRefused) {
         memory.set(scope("deferral"), "*", "the account refuses the deferred-tool protocol");

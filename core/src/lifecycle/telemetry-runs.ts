@@ -291,6 +291,6 @@ export async function hourly(db: Db, o: { ws: WorkspaceId; installId: string; th
   const milestonesFrom = o.cut && (o.through === null || o.through.getTime() === hourAfter(o.cut).getTime()) ? (o.cut > earliest ? o.cut : earliest) : from;
   const w: Window = { ws: o.ws, installId: o.installId, from, to, cut: o.cut, names: o.names, stamp: o.stamp };
   const role = await roles(db, o.ws, o.names);
-  const model = await catalogs(db, o.ws, from);
+  const model = await catalogs(db, o.ws, earliest);
   return { events: [...(await runs(db, w, role, model)), ...(await models(db, w, role, model)), ...(await tools(db, w)), ...(await milestones(db, w, milestonesFrom))], through: to };
 }
