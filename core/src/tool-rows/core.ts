@@ -168,8 +168,8 @@ export const CORE_DECLS = {
   },
   memory_note: {
     access: "write", fenced: false,
-    text: "Remember one fact or lesson as a plain statement (at most 500 characters), with its source (a task id or an https link) and `ends`, when it stops holding: `never` for a lesson or how something works; a task (`#12`) for a state that ends when that task is done or cancelled (a hold, a freeze, an incident, a pending fix: name the task that tracks it); or a UTC instant (`2026-12-10T09:00Z`) when it ends at a time. A `never` fact whose text names a task (`#12`, `T-12`) ends with that task, and one naming a closed task is refused. Once it ends the fact leaves your memory by itself. A note about how a tool or person behaves has as its source the run or tool result that showed it. It is in your context from your next run. Memory holds facts; a standing rule goes in your handbook. When memory is full, compact it with memory_rewrite.",
-    schema: z.object({ fact: z.string().min(1), src: z.string().min(1), ends: z.string().min(1) }),
+    text: "Remember one fact or lesson as a plain statement (at most 500 characters), with its source `src` (a task id or an https link; several separated by commas) and `ends`, when it stops holding: `never` for a lesson or how something works; a task (`#12`) for a state that ends when that task is done or cancelled (a hold, a freeze, an incident, a pending fix: name the task that tracks it); or a UTC instant (`2026-12-10T09:00Z`) when it ends at a time. A `never` fact whose text names a task (`#12`, `T-12`) ends with that task, and one naming a closed task is refused. Once it ends the fact leaves your memory by itself. A note about how a tool or person behaves has as its source the run or tool result that showed it. It is in your context from your next run. Memory holds facts; a standing rule goes in your handbook. When memory is full, the refusal lists your lines with their sizes: call again with `drop`, the facts to forget (each quoted from a listed line), to free room in the same call.",
+    schema: z.object({ fact: z.string().min(1), src: z.string().min(1).optional(), source: z.string().min(1).optional(), ends: z.string().min(1), drop: z.array(z.string().min(3)).max(10).optional() }),
   },
   memory_forget: {
     access: "write", fenced: false,
@@ -184,7 +184,7 @@ export const CORE_DECLS = {
   memory_rewrite: {
     access: "write", fenced: false,
     text: "Replace your memory with `facts` (each {date, src, fact, ends}, as memory_read gives them) to compact it: merge, fix or drop lines, given the `digest` from memory_read (a refusal that it changed means read again). A line you keep unchanged stays as it is; a new or changed one passes a note's checks and counts as your newest. Lines you drop are forgotten, and a fact no line carries any more isn't learned again.",
-    schema: z.object({ facts: z.array(z.object({ date: z.string(), src: z.string(), fact: z.string(), ends: z.string().min(1) })).max(200), digest: z.string().min(1) }),
+    schema: z.object({ facts: z.array(z.object({ date: z.string(), src: z.string().optional(), source: z.string().optional(), fact: z.string(), ends: z.string().min(1) })).max(200), digest: z.string().min(1) }),
   },
   skill_read: {
     access: "read", fenced: false, guidance: true,

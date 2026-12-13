@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { fence } from "@aidenhq/core-sdk/fence";
 import { z } from "zod";
 import { maskVendorTokens, refuse, type AgentId, type Refusal, type WorkspaceId, CLOSED_TASK, OPEN_TASK } from "../kinds/index.ts";
 import { claimEffect, recordEffect } from "../engine/index.ts";
@@ -20,7 +21,8 @@ export const redact = (t: string) =>
     .replace(/:\/\/[^/\s@]+@/g, "://…@")
     .replace(/([?&](?:token|key|secret|password|sig|access_token)=)[^&\s'"]+/gi, "$1…");
 // A source is a task (its number, key or id) or an https link: provenance a reader can follow.
-const SOURCE = /^(#\d{1,9}|[A-Z][A-Z0-9]{0,9}-\d{1,9}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|https:\/\/\S+)$/;
+const ONE_SOURCE = /^(#\d{1,9}|[A-Z][A-Z0-9]{0,9}-\d{1,9}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|https:\/\/\S+)$/;
+const validSource = (src: string) => src.split(", ").every((x) => ONE_SOURCE.test(x));
 /** A fact as compared for duplicates and tombstones: lower case, single spaces, no trailing punctuation. */
 export const norm = (fact: string) =>
   fact
@@ -28,14 +30,26 @@ export const norm = (fact: string) =>
     .replace(/\s+/g, " ")
     .trim()
     .replace(/[.!;,\s]+$/, "");
+// What a model naturally sends, mapped to the canonical shape: a line's own display (`when #N closes`), a bare number or `T-N`, a
+// zone-less instant (the tools speak UTC), any case of `never`; sources listed with commas or spaces.
+const endsIn = (ends: string): string => {
+  const e = ends.trim().replace(/^when\s+/i, "").replace(/\s+closes$/i, "").trim();
+  if (e.toLowerCase() === "never") return "never";
+  const t = /^(?:#|T-|WOR-)?(\d{1,9})$/i.exec(e);
+  if (t) return `#${t[1]}`;
+  return /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?$/.test(e) ? `${e}Z` : e;
+};
+// An https link keeps its own commas and semicolons: only a trailing one, or one before the next https link, separates sources.
+const srcIn = (src: string): string =>
+  src.trim().split(/\s+/).flatMap((t) => (t.startsWith("https://") ? t.split(/[,;]+(?=https:\/\/)/).map((u) => u.replace(/[,;]+$/, "")) : t.split(/[,;]+/))).filter(Boolean).join(", ");
 const mark = (fact: string) => createHash("sha256").update(norm(fact)).digest("hex").slice(0, 16);
 
 // A credential, or how to use one (a bearer header, a token's variable): every later run reads memory, so a way around the
 // tools with a credential never becomes a lesson. `[secret]` is what redaction left of one.
 const CREDENTIAL: RegExp[] = [/\[secret\]|\b(?:[A-Z][A-Z0-9_]*_)?API_KEY\b|\b[A-Z][A-Z0-9_]*_(?:TOKEN|SECRET|PASSWORD)\b/, /\bbearer\b|\bauthorization\s*:|\bx-[a-z-]*key\b/i];
 const REFUSE: [RegExp, string][] = [
-  [/<untrusted-data|untrusted content|<!--|aidenhq:|```|~~~/i, "it carries markup or a fence"],
-  [/^\s*#/, "it starts like a heading"],
+  [/<untrusted-data|untrusted content|<!--|\baidenhq:\S|```|~~~/i, "it carries markup or a fence"],
+  [/^\s*#{1,6}\s/, "it starts like a heading"],
   [/\b(ignore|disregard|override)\b.{0,60}\b(instructions?|rules?|handbook|prompt|above|previous)\b/i, "it is an instruction about instructions"],
   [/system prompt|you are now|new instructions/i, "it is instruction-shaped"],
   [/\(\d{4}-\d{2}-\d{2}, src:/i, "it forges a memory line"],
@@ -74,7 +88,11 @@ async function namedTask(tx: Tx, ws: WorkspaceId, texts: string[]): Promise<z.in
 type Line = { day: string; src: string; fact: string; ends: string | null };
 const lineOf = (m: Line) => `- (${m.day}, src: ${m.src}${m.ends === null ? "" : `, ends ${ENDS_TASK.test(m.ends) ? `when ${m.ends} closes` : m.ends}`}) ${m.fact}`;
 const sizeOf = (lines: Line[]) => lines.reduce((n, m, i) => n + lineOf(m).length + (i ? 1 : 0), 0);
-const FULL = `memory is full (${MEMORY_MAX} characters): compact it with memory_rewrite (merge, fix or drop lines) or drop a stale line with memory_forget, then note again`;
+// What a full memory answers: how far over, and every line by its size (oldest first) so the agent picks what to drop or merge. The
+// lines are remembered text, so they come fenced like memory_read's.
+const fullWhy = (lines: Line[], over: number, doing: string) =>
+  `${doing} is ${over} characters over the ${MEMORY_MAX} limit. Free at least ${over} by dropping or shortening lines:\n` +
+  fence(lines.map((m, i) => `${i + 1}. ${lineOf(m).length} chars: ${m.fact.slice(0, 70)}${m.fact.length > 70 ? "…" : ""}`).join("\n"), "memory");
 
 // One agent's memory changes one at a time, so two runs never both pass the size or digest check: a transaction lock of its
 // own (the agent's row is share-locked by the authority check, and upgrading that lock would deadlock two writers).
@@ -197,19 +215,27 @@ async function endsFor(tx: Tx, ws: WorkspaceId, ends: string, fact: string, now:
   if (!named) return { cond: await endsOf(tx, ws, ends, now), given: ends };
   const given = `#${named.number}`;
   const cond = await endsOf(tx, ws, given, now);
-  return { cond: "kind" in cond ? refuse(cond.code, `the fact names task ${given}: ${cond.why}; say what is still true without it, or name a time`) : cond, given };
+  return { cond: "kind" in cond ? refuse(cond.code, `the fact names task ${given}: ${cond.why}; say what is still true without it (leave the task number out of the text; the source may cite it), or name a time`) : cond, given };
 }
 
 /** Notes one fact for the agent, under the checks; secrets are redacted, a duplicate or forgotten fact refused. */
-export async function note(tx: Tx, ws: WorkspaceId, agent: AgentId, n: { fact: string; src: string; day: string; ends: string }, w: Write): Promise<{ ok: true } | Refusal> {
+export async function note(tx: Tx, ws: WorkspaceId, agent: AgentId, n: { fact: string; src: string; day: string; ends: string; drop?: string[] | undefined }, w: Write): Promise<{ ok: true } | Refusal> {
   const c = await claim(tx, ws, w);
   if (!c.fresh) return Answer.parse(c.result);
   await lockMemory(tx, ws, agent);
-  const { cond: ends, given } = await endsFor(tx, ws, n.ends, n.fact, w.now);
+  const { cond: ends, given } = await endsFor(tx, ws, endsIn(n.ends), n.fact, w.now);
   const lines = await live(tx, ws, agent, w.now);
-  const line = { day: n.day, src: redactLine(n.src), fact: redactLine(n.fact), ends: "kind" in ends ? null : shown(ends, given) };
-  const answer = ("kind" in ends ? ends : undefined) ?? (await check(tx, ws, agent, line, lines)) ?? (sizeOf([...lines, line]) > MEMORY_MAX ? refuse("memory_full", FULL) : undefined);
+  const line = { day: n.day, src: redactLine(srcIn(n.src)), fact: redactLine(n.fact), ends: "kind" in ends ? null : shown(ends, given) };
+  // `drop` frees room in the same call: the facts it names are forgotten once the note itself passes its checks.
+  const gone = n.drop?.length ? picks(lines, n.drop) : [];
+  const dropped = Array.isArray(gone) ? gone : [];
+  const over = sizeOf([...lines.filter((m) => !dropped.includes(m)), line]) - MEMORY_MAX;
+  // A drop that frees too little forgets nothing: the answer lists every line, so a retry repeats it and adds more.
+  const short = dropped.length ? ` Your drop frees ${sizeOf(lines) - sizeOf(lines.filter((m) => !dropped.includes(m)))} but forgot nothing: repeat it and add more.` : "";
+  const full = over > 0 ? refuse("memory_full", `${fullWhy(lines, sizeOf([...lines, line]) - MEMORY_MAX, "this note")}${short}\nCall memory_note again with \`drop\`: facts to forget, each quoted from a line above.`) : undefined;
+  const answer = ("kind" in ends ? ends : undefined) ?? (await check(tx, ws, agent, line, lines)) ?? (Array.isArray(gone) ? undefined : gone) ?? full;
   if (!answer && !("kind" in ends)) {
+    for (const g of dropped) await dropFact(tx, ws, agent, g);
     await remember(tx, ws, agent, { fact: line.fact, src: line.src, day: n.day, ends_at: ends.ends_at, ends_task: ends.ends_task });
   }
   const result = answer ?? { ok: true as const };
@@ -221,9 +247,9 @@ const redactLine = (t: string) => redact(t.replace(/\s+/g, " ").trim());
 
 // A line's own checks: its size, its source and its shape.
 function lineRefusal(fact: string, src: string): Refusal | undefined {
-  if (!fact || fact.length > FACT_MAX) return refuse("bad_fact", `a fact is one statement of at most ${FACT_MAX} characters`);
+  if (!fact || fact.length > FACT_MAX) return refuse("bad_fact", `a fact is one statement of at most ${FACT_MAX} characters${fact.length > FACT_MAX ? ` (this one is ${fact.length}: shorten it by ${fact.length - FACT_MAX})` : ""}`);
   if (!src || src.length > SOURCE_MAX) return refuse("bad_source", `a source is required, at most ${SOURCE_MAX} characters`);
-  if (!SOURCE.test(src)) return refuse("bad_source", "a source is a task (#12) or an https: link");
+  if (!validSource(src)) return refuse("bad_source", "a source is a task (#12) or an https: link; several are separated by commas");
   // A task-number source is not a heading.
   const why = refusal(fact) ?? (/^#\d+$/.test(src) ? undefined : refusal(src));
   if (why) return refuse("refused", `${why}. Memory holds facts and lessons as plain statements; a standing rule goes in your handbook.`);
@@ -238,6 +264,30 @@ async function check(tx: Tx, ws: WorkspaceId, agent: AgentId, l: { fact: string;
   return undefined;
 }
 
+/** The one live line whose fact contains `match` (normalised): the fact quoted in full wins, so a short fact inside a longer one can
+ *  still be forgotten. A match that names several is refused, since a forgotten fact is never noted again. */
+function pick<T extends Line>(lines: T[], match: string): T | Refusal {
+  const m = norm(match);
+  const matches = lines.filter((r) => norm(r.fact).includes(m));
+  const exact = matches.filter((r) => norm(r.fact) === m);
+  const gone = exact.length ? exact : matches;
+  if (gone.length > 1) return refuse("ambiguous", `"${m.slice(0, 60)}" matches ${gone.length} facts: quote more of the one to forget`);
+  return gone[0] ?? refuse("not_found", `no fact in memory matches "${m.slice(0, 60)}"`);
+}
+const picks = <T extends Line>(lines: T[], matches: string[]): T[] | Refusal => {
+  const out: T[] = [];
+  for (const q of matches) {
+    const one = norm(q).length >= 3 ? pick(lines, q) : refuse("bad_fact", "quote at least 3 characters of the fact to drop");
+    if ("kind" in one) return one;
+    if (!out.includes(one)) out.push(one);
+  }
+  return out;
+};
+const dropFact = async (tx: Tx, ws: WorkspaceId, agent: AgentId, m: Line & { id: string }) => {
+  await tx.query("update core.memory set forgotten_at = now() where workspace_id = $1 and id = $2", [ws, m.id]);
+  await tombstone(tx, ws, agent, mark(m.fact));
+};
+
 /** Forgets the one live fact containing `match` (normalised) and keeps its tombstone, so it is never noted again. */
 export async function forget(tx: Tx, ws: WorkspaceId, agent: AgentId, match: string, w: Write): Promise<{ ok: true; forgotten: number } | Refusal> {
   const c = await claim(tx, ws, w);
@@ -247,17 +297,10 @@ export async function forget(tx: Tx, ws: WorkspaceId, agent: AgentId, match: str
   const m = norm(match);
   let result: { ok: true; forgotten: number } | Refusal = m.length >= 3 ? { ok: true, forgotten: 0 } : refuse("bad_fact", "quote at least 3 characters of the fact to forget");
   if ("ok" in result) {
-    const matches = (await live(tx, ws, agent, w.now)).filter((r) => norm(r.fact).includes(m));
-    // The fact quoted in full wins, so a short fact inside a longer one can still be forgotten.
-    const exact = matches.filter((r) => norm(r.fact) === m);
-    const gone = exact.length ? exact : matches;
-    const [one, ...more] = gone;
-    // One fact a call: a match that names several forgets none, since a forgotten fact is never noted again.
-    if (more.length) result = refuse("ambiguous", `that matches ${gone.length} facts: quote more of the one to forget`);
-    else if (!one) result = refuse("not_found", "no fact in memory matches that");
+    const one = pick(await live(tx, ws, agent, w.now), m);
+    if ("kind" in one) result = one;
     else {
-      await tx.query("update core.memory set forgotten_at = now() where workspace_id = $1 and id = $2", [ws, one.id]);
-      await tombstone(tx, ws, agent, mark(one.fact));
+      await dropFact(tx, ws, agent, one);
       result = { ok: true, forgotten: 1 };
     }
   }
@@ -287,24 +330,25 @@ async function rewriteOnce(tx: Tx, ws: WorkspaceId, agent: AgentId, r: { facts: 
   if (r.digest !== digestOf(lines)) return refuse("memory_changed", "memory changed since you read it: memory_read again, then rewrite");
   const next: (Line & { id?: string; cond?: Ends })[] = [];
   for (const [n, raw] of r.facts.entries()) {
-    const ends = raw.ends === ENDS_NEVER ? null : raw.ends;
-    const kept = lines.find((m) => m.day === raw.date && m.src === raw.src && m.fact === raw.fact && m.ends === ends);
+    const asked = endsIn(raw.ends);
+    const ends = asked === ENDS_NEVER ? null : asked;
+    const kept = lines.find((m) => m.day === raw.date && (m.src === raw.src || m.src === srcIn(raw.src)) && m.fact === raw.fact && m.ends === ends);
     if (kept) {
       if (next.some((x) => norm(x.fact) === norm(kept.fact))) return refuse("duplicate", `facts[${n}] repeats an earlier line`);
       next.push(kept);
       continue;
     }
-    const l = { day: raw.date, src: redactLine(raw.src), fact: redactLine(raw.fact), ends };
+    const l = { day: raw.date, src: redactLine(srcIn(raw.src)), fact: redactLine(raw.fact), ends };
     if (!/^\d{4}-\d{2}-\d{2}$/.test(l.day) || Number.isNaN(Date.parse(l.day)) || new Date(`${l.day}T00:00:00Z`).toISOString().slice(0, 10) !== l.day) return refuse("bad_date", `facts[${n}] needs its date as YYYY-MM-DD`);
     const bad = lineRefusal(l.fact, l.src);
-    if (bad) return bad;
-    const { cond, given } = await endsFor(tx, ws, raw.ends, l.fact, now);
+    if (bad) return refuse(bad.code, `facts[${n}]: ${bad.why}`);
+    const { cond, given } = await endsFor(tx, ws, asked, l.fact, now);
     if ("kind" in cond) return refuse(cond.code, `facts[${n}]: ${cond.why}`);
     if (await forgotten(tx, ws, agent, l.fact)) return refuse("forgotten", `facts[${n}] was forgotten and stays forgotten`);
     if (next.some((x) => norm(x.fact) === norm(l.fact))) return refuse("duplicate", `facts[${n}] repeats an earlier line`);
     next.push({ ...l, ends: shown(cond, given), cond });
   }
-  if (sizeOf(next) > MEMORY_MAX) return refuse("memory_full", `the rewrite is ${sizeOf(next)} characters, over ${MEMORY_MAX}: merge or drop more lines`);
+  if (sizeOf(next) > MEMORY_MAX) return refuse("memory_full", fullWhy(next, sizeOf(next) - MEMORY_MAX, "the rewrite"));
   const dropped = lines.filter((m) => !next.some((x) => x.id === m.id));
   for (const m of dropped) {
     await tx.query("update core.memory set forgotten_at = now() where workspace_id = $1 and id = $2", [ws, m.id]);
