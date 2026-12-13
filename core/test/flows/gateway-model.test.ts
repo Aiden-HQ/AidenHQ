@@ -292,7 +292,12 @@ const rows: Row[] = [
       // Another model still asks.
       { body: { model: MODEL, input: "c", stream: true, tools: [{ type: "function", name: "exec_command" }] } },
     ],
-    then: async (w) => expect(w.or.requests.map((r) => r.body["deferred_tools"] !== undefined)).toEqual([true, false, false, true]),
+    then: async (w) => {
+      expect(w.or.requests.map((r) => r.body["deferred_tools"] !== undefined)).toEqual([true, false, false, true]);
+      // The refused try was our own shape, corrected: no call outcome is recorded for it (it is no model failure).
+      const { rows } = await w.db.owner.tx((tx) => tx.query("select outcome, http_status from core.spend where workspace_id = $1 and outcome is not null", [w.ws]));
+      expect(rows.some((r) => r.outcome === "request")).toBe(false);
+    },
   },
   {
     title: "a revoked web.search grant turns an agent box's hosted search off on its next call",

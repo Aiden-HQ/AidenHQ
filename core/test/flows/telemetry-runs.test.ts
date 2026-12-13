@@ -64,7 +64,7 @@ const bucketOf = (bounds: readonly number[], v: number) => {
 const only = (bounds: readonly number[], v: number) => bounds.concat([0]).map((_, i) => (i === bucketOf(bounds, v) ? 1 : 0));
 
 /** A run the agent's body ended, moved into the seeded hour, with its box (through its spend envelope) and its model calls. */
-async function seededRun(w: World, agent: Awaited<ReturnType<World["agent"]>>, o: { model: string; calls: { model: string; outcome: string; status: number; ms: number; usd: number; provider?: string }[] }) {
+async function seededRun(w: World, agent: Awaited<ReturnType<World["agent"]>>, o: { model: string; calls: { model: string; outcome: string; status: number; ms: number; usd: number; provider?: string; plan?: true }[] }) {
   const task = await w.task(agent);
   await w.settled(task);
   const [a] = await w.q("select id, work_item from core.attempts where task_id = $1", [task]);
@@ -75,9 +75,9 @@ async function seededRun(w: World, agent: Awaited<ReturnType<World["agent"]>>, o
   await w.q("insert into core.sandboxes (workspace_id, id, kind, work_item, launched_by, agent_id, task_id, spec, envelope, provider) values ($1, $2, 'session', $3, $4, $5, $6, $7, $8, 'openrouter')", [w.ws, sandbox, a?.work_item, a?.id, agent, task, JSON.stringify({ harness: "codex", model: o.model }), env]);
   for (const c of o.calls) {
     await w.q(
-      `insert into core.spend (workspace_id, attempt_id, effect_key, step, status, cost_usd, model, parent_id, tokens, latency_ms, first_token_ms, outcome, http_status, provider, at)
-       values ($1, $2, $3, 'turn', 'settled', $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
-      [w.ws, a?.id, `call:${randomUUID()}`, c.usd, c.model, env, JSON.stringify({ input: 1000, cached: 800, output: 50 }), c.ms, Math.round(c.ms / 4), c.outcome, c.status, c.provider ?? "openrouter", at(7)],
+      `insert into core.spend (workspace_id, attempt_id, effect_key, step, status, cost_usd, model, parent_id, tokens, latency_ms, first_token_ms, outcome, http_status, provider, at, generation_id)
+       values ($1, $2, $3, 'turn', 'settled', $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
+      [w.ws, a?.id, `call:${randomUUID()}`, c.usd, c.model, env, JSON.stringify({ input: 1000, cached: 800, output: 50 }), c.ms, Math.round(c.ms / 4), c.outcome, c.status, c.provider ?? "openrouter", at(7), c.plan ? null : `gen-${randomUUID()}`],
     );
   }
   return { sandbox, work: String(a?.work_item) };
@@ -103,8 +103,8 @@ test("runs, model calls and tool calls go as hourly bucket counts; only shipped 
   const mine = await w.agent("mudit-private-helper");
   w.bodies.set(shipped, async () => ({ reply: "done" }));
   w.bodies.set(mine, async () => ({ unfinished: { why: "wrote a tool call as text instead of making it", code: "text_as_call" as const, cause: "failed" as const } }));
-  const a = await seededRun(w, shipped, { model: "deepseek/deepseek-v4-flash", calls: [{ model: "deepseek/deepseek-v4-flash", outcome: "ok", status: 200, ms: 4200, usd: 0.01 }] });
-  const b = await seededRun(w, mine, { model: "mudit/secret-finetune", calls: [{ model: "mudit/secret-finetune", outcome: "transient", status: 502, ms: 800, usd: 0 }] });
+  const a = await seededRun(w, shipped, { model: "deepseek/deepseek-v4-flash", calls: [{ model: "deepseek/deepseek-v4-flash", outcome: "ok", status: 200, ms: 4200, usd: 0.01 }, { model: "~moonshotai/kimi-pro-latest", outcome: "ok", status: 200, ms: 900, usd: 0.02 }] });
+  const b = await seededRun(w, mine, { model: "acme/internal-finetune", calls: [{ model: "mudit@10.1.2.3 secret-finetune", outcome: "transient", status: 502, ms: 800, usd: 0 }, { model: "acme/plan-private", outcome: "ok", status: 200, ms: 800, usd: 0, plan: true }] });
   await toolCall(w, a, 1, { connection: "github", tool: "list_prs", access: "read", ms: 300 });
   await toolCall(w, a, 2, { connection: "github", tool: "list_prs", access: "read", failure: "refused", ms: 2600 });
   // An error recorded before failure classes were: failed, with no class.
@@ -127,6 +127,10 @@ test("runs, model calls and tool calls go as hourly bucket counts; only shipped 
   expect(models.map((e) => e.kind === "model.hourly" && { agent: e.agent, model: e.model, outcome: e.outcome, http_status: e.http_status, calls: e.calls, latency_ms: e.latency_ms, tokens_cached: e.tokens_cached, cost_usd: e.cost_usd })).toEqual(
     expect.arrayContaining([
       { agent: "reviewer", model: "deepseek/deepseek-v4-flash", outcome: "ok", http_status: 200, calls: 1, latency_ms: only(MS_BUCKETS, 4200), tokens_cached: 800, cost_usd: 0.01 },
+      // An alias goes as the id the gateway used, without its `~`, though no catalog lists it.
+      { agent: "reviewer", model: "moonshotai/kimi-pro-latest", outcome: "ok", http_status: 200, calls: 1, latency_ms: only(MS_BUCKETS, 900), tokens_cached: 800, cost_usd: 0.02 },
+      // A plan's record of its configured model (no vendor generation behind it) is no public provenance.
+      { agent: "custom", model: "other", outcome: "ok", http_status: 200, calls: 1, latency_ms: only(MS_BUCKETS, 800), tokens_cached: 800, cost_usd: 0 },
       { agent: "custom", model: "other", outcome: "transient", http_status: 502, calls: 1, latency_ms: only(MS_BUCKETS, 800), tokens_cached: 800, cost_usd: 0 },
     ]),
   );
