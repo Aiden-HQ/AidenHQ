@@ -222,6 +222,7 @@ export function upgradeProblems(d: ProblemDeps) {
   // pass saw broken; a release change starts over, so a state carried in from an earlier release's day is never counted as
   // this release's confirmation. The sets are kept on core.upgrade_baseline too, so a kernel restart between passes keeps the
   // confirmation the day's last pass was owed.
+  const Pending = z.object({ release: z.string(), fingerprints: z.array(z.string()), connections: z.array(z.string()) });
   let seenRelease: string | undefined;
   let seenFingerprints = new Set<string>();
   let seenConnections = new Set<string>();
@@ -229,12 +230,10 @@ export function upgradeProblems(d: ProblemDeps) {
     const opened = (await q("select at from core_meta.reopened where release = $1", [release]))[0]?.at;
     if (!(opened instanceof Date)) return;
     if (seenRelease !== release) {
-      const kept = (await q("select pending from core.upgrade_baseline where workspace_id = $1", [d.ws]))[0]?.pending as
-        | { release?: string; fingerprints?: string[]; connections?: string[] }
-        | undefined;
+      const kept = Pending.optional().parse((await q("select pending from core.upgrade_baseline where workspace_id = $1", [d.ws]))[0]?.pending);
       const same = kept?.release === release ? kept : undefined;
-      seenFingerprints = new Set(Array.isArray(same?.fingerprints) ? same.fingerprints : []);
-      seenConnections = new Set(Array.isArray(same?.connections) ? same.connections : []);
+      seenFingerprints = new Set(same?.fingerprints ?? []);
+      seenConnections = new Set(same?.connections ?? []);
       // Only after the read: a query that throws must leave the next pass reloading the kept set rather than running empty.
       seenRelease = release;
     }
