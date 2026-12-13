@@ -465,6 +465,35 @@ test("pinned: a routine whose last 3 runs failed is listed in failing_routines; 
   expect([s.failing_routines.items, s.paused_routines.items.map((r) => r.routine)]).toEqual([[], ["m.brief"]]);
 }, 60_000);
 
+// Pinned: runs the machinery ended (a lost box, a memory kill: code `lost`) keep their rows and why, but are no failure
+// of the agent's: no failing agent, no failing routine and no health flag; the same runs failing through the agent raise all three.
+test("pinned: runs the machinery ended raise no failing agent, failing routine or health flag; the agent's own failures do", async () => {
+  w = await world();
+  const steward = await w.agent("steward", true);
+  const b = await w.agent("b");
+  const sched = (await w.q("insert into core.schedules (workspace_id, agent_id, task_template, cron, tz, next_at, module, key) values ($1, $2, '{\"title\":\"r\"}', '0 * * * *', 'UTC', now() + interval '1 hour', 'm', 'm.sweep') returning id", [w.ws, b]))[0].id;
+  const t = await quiet(w, b, "sweep");
+  const reviewer = await quiet(w, steward, "Agent Coach: review");
+  await w.q("update core.tasks set schedule_id = $2 where id = $1", [t, sched]);
+  await w.q("update core.attempts set started_at = '2026-01-01T00:00:00Z' where task_id = any($1)", [[t, reviewer]]);
+  const attempt = String((await w.q("select id from core.attempts where task_id = $1 limit 1", [reviewer]))[0].id);
+  await w.tx((x) => recordReview(x.tx, x.ws, { agent: steward, attempt }, { agent_key: "b", outcome: "reviewed", findings: 0, filed: [], note: "fine" }));
+  await w.q("update core.agent_reviews set at = now() - interval '2 hours'");
+  const why = "the run's computer ran out of memory: oom";
+  for (const m of [30, 20, 10]) await run(w, b, t, { state: "failed", started: m + 1, ended: m, why });
+  const coded = (code: string) => w!.q("update core.attempts set outcome = jsonb_build_object('kind', 'failed', 'why', why, 'code', $2::text) where task_id = $1 and state = 'failed'", [t, code]);
+  const read = async () => {
+    const s = await w!.tx((x) => fleetStatus(x.tx, x.ws, new Date()));
+    const due = await w!.tx((x) => coachDue(x.tx, x.ws, steward, new Date()));
+    return { agents: s.failing_agents.items.map((a) => a.name), routines: s.failing_routines.items.map((r) => r.routine), flagged: due.due.find((d) => d.agent_key === "b")?.reasons ?? [] };
+  };
+  await coded("lost");
+  expect(await read()).toEqual({ agents: [], routines: [], flagged: [] });
+  expect(await w.q("select count(*)::int as n from core.attempts where task_id = $1 and state = 'failed' and why = $2", [t, why])).toEqual([{ n: 3 }]);
+  await coded("harness_failed");
+  expect(await read()).toEqual({ agents: ["b"], routines: ["m.sweep"], flagged: [`health flag changed since the last review: failing, repeat:#${await num(w, t)}`] });
+}, 60_000);
+
 test("fleet_status {agent} reads the handbook a page at a time, with the whole memory", async () => {
   w = await world();
   await w.agent("b");

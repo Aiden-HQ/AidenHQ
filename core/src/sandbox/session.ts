@@ -1,3 +1,5 @@
+import { Routine } from "@aidenhq/core-sdk";
+import { z } from "zod";
 import { append } from "../events/index.ts";
 import { effectKey } from "../engine/index.ts";
 import { CODE, SandboxId, refuse, type Actor, type Refusal, type TaskId, type WorkspaceId } from "../kinds/index.ts";
@@ -38,6 +40,8 @@ const PROPOSE_SCHEMA = {
   },
   additionalProperties: false,
 };
+// A routine_def's routine, from the manifest's own routine schema, so a strict client keeps every field it may send; its agent is the caller.
+const { $schema: _routineDraft, ...ROUTINE_SCHEMA } = z.toJSONSchema(Routine.omit({ agent: true }), { io: "input", unrepresentable: "any" });
 const LIBRARY_SCHEMA = {
   type: "object",
   required: ["changes", "why"],
@@ -57,7 +61,7 @@ const LIBRARY_SCHEMA = {
           add: { type: "array", items: { type: "string" }, description: "skills: skill ids (<module>.<name>) to give yourself" },
           remove: { type: "array", items: { type: "string" }, description: "skills: skill ids to take off your list" },
           key: { type: "string", description: "routine_def: the routine's key; it is saved as <your key>-<key>" },
-          routine: { type: "object", description: "routine_def: the routine's manifest entry (title, description, schedules, …); its agent is you" },
+          routine: { ...ROUTINE_SCHEMA, description: "routine_def: the routine's manifest entry; its agent is you" },
           delete: { type: "boolean", description: "routine_def: true removes your routine" },
         },
       },

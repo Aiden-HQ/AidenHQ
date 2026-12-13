@@ -36,7 +36,7 @@ const Exited = z.object({ exited: z.literal(true) });
 const Launched = z.union([z.object({ id: SandboxId, deadline: z.string() }), z.object({ kind: z.literal("refused"), code: z.string(), why: z.string() })]);
 const Late = z.boolean();
 const End = z.union([
-  z.object({ exit: z.enum(["done", "timeout", "stopped", "harness_failed", "lost"]), final: z.string(), why: z.string().nullable(), stopReason: z.string().nullable(), runState: z.unknown(), steps: z.number().default(0) }),
+  z.object({ exit: z.enum(["done", "timeout", "stopped", "harness_failed", "lost"]), final: z.string(), why: z.string().nullable(), stopReason: z.string().nullable(), runState: z.unknown(), steps: z.number().default(0), oom: z.literal(true).optional() }),
   z.object({ kind: z.literal("refused"), code: z.string(), why: z.string() }),
 ]);
 const Prompt = z.object({ prompt: z.string(), fullPrompt: z.string(), name: z.string() });
@@ -275,14 +275,17 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
         }
         const out = codexOutcome(end, state, scheduled(a.inputs));
         const code = out.code ?? "failed";
-        // Lost to the machinery: the item runs again by itself, so this run answers nothing (a tool's own note still stands).
+        // A run that closed its task before it stopped: its record (its report, else its close note) is its reply, as the close stands.
+        const record = out.failed && out.close ? (state.reported ?? state.closeNote) : undefined;
+        // Lost to the machinery: the item runs again by itself, so this run answers nothing (a tool's own note, or a close's record, still stands).
         if (out.failed && out.cause === "interrupted") {
-          const closing = out.close ? { close: out.close } : {};
+          const closing = out.close ? { close: out.close, ...(record ? { reply: record } : {}) } : {};
           // A second no-progress stop of the item in a row, with no change made in between, is a failure that repeats (owner,
-          // 2026-12-10): the notice goes out and the item parks. The first resumes after the backoff.
-          const repeated = end.stopReason === "progress" && !state.wrote && !state.created && (await stalledBefore(a, T(turn)));
+          // 2026-12-10), and so is a second memory kill in a row: the notice goes out and the item parks. The first resumes after the backoff.
+          const stalled = end.stopReason === "progress" && !state.wrote && !state.created;
+          const repeated = (stalled || end.oom === true) && (await endedBefore(a, T(turn), stalled ? "progress" : "oom"));
           if (repeated) return await stopWith({ said: out.notice ?? stalledWhy(state), key: `outcome:${T(turn)}`, close: out.close, unfinished: { why: out.failed, code, cause: "failed" } });
-          if (state.reported) await a.notice(`${T(turn)}:note`, state.reported);
+          if (state.reported && !record) await a.notice(`${T(turn)}:note`, state.reported);
           return { ...closing, unfinished: { why: out.failed, code, cause: "interrupted" as const } };
         }
         // The provider's own answer ended the run: a transient or ambiguous one resumes the item unsaid, any other parks it and its
@@ -316,10 +319,11 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
           const note = replyNotPosted(r);
           if (note) await a.replyMissed(`${T(turn)}:reply`, note);
         }
-        // A finished run's note goes with its outcome (finish posts it and tells a requesting agent); a failure notice goes now.
+        // A finished run's note goes with its outcome (finish posts it and tells a requesting agent); a failure notice goes now,
+        // unless the run already closed its task: the close stands with its record, and how its computer ended after is no news there.
         const note = out.notice && !out.failed ? out.notice : undefined;
-        if (out.notice && !note) await a.notice(`outcome:${T(turn)}`, out.notice);
-        return { ...(out.reply ? { reply: out.reply } : {}), ...(note ? { note } : {}), ...(out.close ? { close: out.close } : {}), ...(out.failed ? { unfinished: { why: out.failed, code, cause: "failed" as const } } : {}), ...(answered ? { answered: true as const } : {}) };
+        if (out.notice && !note && !out.close) await a.notice(`outcome:${T(turn)}`, out.notice);
+        return { ...(out.reply ? { reply: out.reply } : record ? { reply: record } : {}), ...(note ? { note } : {}), ...(out.close ? { close: out.close } : {}), ...(out.failed ? { unfinished: { why: out.failed, code, cause: "failed" as const } } : {}), ...(answered ? { answered: true as const } : {}) };
       }
     } catch (e) {
       // Waiting on the box unwinds the body; the acknowledgement stays armed across that wait.
@@ -334,15 +338,15 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
     }
   };
 
-  // Whether the item's box before this one was stopped for making no progress too.
-  async function stalledBefore(a: AttemptCtx, name: string): Promise<boolean> {
-    const seen = await a.step(`${name}:stalled-before`, async () => {
+  // Whether the item's box before this one ended the same way: stopped for making no progress, or killed for memory.
+  async function endedBefore(a: AttemptCtx, name: string, how: "progress" | "oom"): Promise<boolean> {
+    const seen = await a.step(`${name}:${how === "progress" ? "stalled" : "oom"}-before`, async () => {
       const { rows } = await store.pool.query(
-        `select stop_reason from core.sandboxes where workspace_id = $1 and work_item = $2 and id <> $3 and kind = 'session' and spec->>'mode' = 'agent' and state in ('exited', 'collected')
+        `select stop_reason, coalesce((result->>'oom')::boolean, false) as oom from core.sandboxes where workspace_id = $1 and work_item = $2 and id <> $3 and kind = 'session' and spec->>'mode' = 'agent' and state in ('exited', 'collected')
          order by coalesce(ended_at, created_at) desc, created_at desc limit 1`,
         [a.ws, a.item, sandboxIdOf(a.item, name)],
       );
-      return rows[0]?.stop_reason === "progress";
+      return how === "progress" ? rows[0]?.stop_reason === "progress" : rows[0]?.oom === true;
     });
     return z.boolean().parse(seen);
   }

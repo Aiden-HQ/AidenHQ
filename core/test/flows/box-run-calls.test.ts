@@ -105,14 +105,18 @@ test("a box's calls run the loop's tools as the attempt, detach writes, and keep
   expect(wrote.isError).toBe(false);
   expect(sent.map((s) => s.tool)).toEqual(["pr_comment"]);
 
-  // A core tool acts as the attempt; a close of its own task is kept for the finish, with its note.
-  expect((await ac.call(caller(), "core__task_comment", { body: "progress so far" })).isError).toBe(false);
-  expect((await l.comments(task as TaskId)).map((c) => c.body)).toContain("progress so far");
+  // A core tool acts as the attempt; a close of its own task is kept for the finish, with its note. A comment on its own task is
+  // part of the run's one reply, kept for the finish too; a note is posted now.
+  const own = await ac.call(caller(), "core__task_comment", { body: "progress so far" });
+  expect([own.isError, own.text]).toEqual([false, expect.stringContaining("part of your one reply")]);
+  expect((await l.comments(task as TaskId)).map((c) => c.body)).not.toContain("progress so far");
+  expect((await ac.call(caller(), "core__task_comment", { body: "a line for the record", note: true })).isError).toBe(false);
+  expect((await l.comments(task as TaskId)).map((c) => c.body)).toContain("a line for the record");
   const closed = await ac.call(caller(), "core__task_close", { status: "done", note: "All done." });
   expect(closed.text).toContain("closes as done");
   // The question asked above is armed: its answer wakes the task.
   // What it read and that it changed something are kept too, for a scheduled run's close note.
-  expect(await state()).toMatchObject({ close: "done", closeNote: "All done.", worked: true, armed: true, created: 0, advice: 0, reads: ["gh.pr_read"], wrote: true });
+  expect(await state()).toMatchObject({ close: "done", closeNote: "All done.", reported: "progress so far", worked: true, armed: true, created: 0, advice: 0, reads: ["gh.pr_read"], wrote: true });
   // The advisor cap counts the whole run, across its calls: a run that used its five is refused the sixth.
   await l.q("update core.sandboxes set run_state = jsonb_set(coalesce(run_state, '{}'::jsonb), '{advice}', '5') where id = $1", [SBX]);
   const advice = await ac.call(caller(), "core__advisor_ask", { question: "Which way?", context: "x".repeat(400) });
@@ -136,7 +140,7 @@ test("the same call answered the same way four times in a row is not run a fifth
   expect(await state()).toMatchObject({ calls: REPEAT_MAX, failing: 1, looped: `the same tool call got the same answer ${REPEAT_MAX - 1} times in a row and was made again` });
   // Not run again: a write repeated past the limit is not made a fifth time.
   let sent = 0;
-  for (let i = 0; i < REPEAT_MAX; i++) if (!(await ac.call(caller(), "core__task_comment", { body: "same words" })).isError) sent++;
+  for (let i = 0; i < REPEAT_MAX; i++) if (!(await ac.call(caller(), "core__task_comment", { body: "same words", note: true })).isError) sent++;
   expect(sent).toBe(REPEAT_MAX - 1);
   expect((await l.comments(task as TaskId)).filter((c) => c.body === "same words")).toHaveLength(REPEAT_MAX - 1);
   // Another call answers as usual and ends the streak of failures; failing calls in a row are counted for the finish.
@@ -195,27 +199,27 @@ test("answers are journaled as rows: the newest 16 are readable, the last 200 st
   const { ac, caller, state, task, onBox } = await waiting(l);
   await onBox();
   const said = () => l.comments(task as TaskId).then((cs) => cs.filter((c) => c.body.startsWith("n")).length);
-  for (let i = 0; i < 20; i++) await ac.call(caller(), "core__task_comment", { body: `n${i}` }, `a${i}`);
+  for (let i = 0; i < 20; i++) await ac.call(caller(), "core__task_comment", { body: `n${i}`, note: true }, `a${i}`);
   expect(await said()).toBe(20);
   // The run's state carries no journal; the rows keep the newest 16 answers and every step.
   expect(await state()).toMatchObject({ calls: 20 });
   expect((await state()).answers).toBeUndefined();
   expect(await l.q("select count(*)::int as n from core.sandbox_answers where sandbox = $1", [SBX])).toEqual([{ n: 20 }]);
   // Past a block of 50 steps the text outside the window is dropped, the steps stay.
-  for (let i = 20; i < 50; i++) await ac.call(caller(), "core__task_comment", { body: `n${i}` }, `a${i}`);
+  for (let i = 20; i < 50; i++) await ac.call(caller(), "core__task_comment", { body: `n${i}`, note: true }, `a${i}`);
   expect(await l.q("select count(*)::int as n, count(text)::int as kept from core.sandbox_answers where sandbox = $1", [SBX])).toEqual([{ n: 50, kept: 16 }]);
   // A retry of the newest replays its answer; one past the window is still applied, so it does not run twice.
-  await ac.call(caller(), "core__task_comment", { body: "n49" }, "a49");
-  await ac.call(caller(), "core__task_comment", { body: "n0" }, "a0");
+  await ac.call(caller(), "core__task_comment", { body: "n49", note: true }, "a49");
+  await ac.call(caller(), "core__task_comment", { body: "n0", note: true }, "a0");
   expect(await said()).toBe(50);
   expect(await l.q("select count(*)::int as n from core.sandbox_answers where sandbox = $1", [SBX])).toEqual([{ n: 50 }]);
 
   // A box that journaled in its run state before the rows existed still replays and never applies a step twice.
-  await ac.call(caller(), "core__task_comment", { body: "n20" }, "old");
+  await ac.call(caller(), "core__task_comment", { body: "n20", note: true }, "old");
   const [row] = await l.q("select step, text, is_error from core.sandbox_answers where sandbox = $1 and step like '%:old:%'", [SBX]);
   await l.q("delete from core.sandbox_answers where sandbox = $1 and step = $2", [SBX, row?.step]);
   await l.q("update core.sandboxes set run_state = run_state || $2::jsonb where id = $1", [SBX, JSON.stringify({ applied: [row?.step], answers: { [String(row?.step)]: { text: row?.text, isError: row?.is_error } } })]);
-  expect((await ac.call(caller(), "core__task_comment", { body: "n20" }, "old")).text).toBe(row?.text);
+  expect((await ac.call(caller(), "core__task_comment", { body: "n20", note: true }, "old")).text).toBe(row?.text);
   expect(await said()).toBe(51);
 }, 30_000);
 
@@ -225,11 +229,11 @@ test("a retried MCP request is the same step: it files and says nothing a second
   const { ac, caller, task, onBox } = await waiting(l);
   await onBox();
   const said = () => l.comments(task as TaskId).then((cs) => cs.filter((c) => c.body === "once").length);
-  expect((await ac.call(caller(), "core__task_comment", { body: "once" }, "7")).isError).toBe(false);
-  expect((await ac.call(caller(), "core__task_comment", { body: "once" }, "7")).isError).toBe(false);
+  expect((await ac.call(caller(), "core__task_comment", { body: "once", note: true }, "7")).isError).toBe(false);
+  expect((await ac.call(caller(), "core__task_comment", { body: "once", note: true }, "7")).isError).toBe(false);
   expect(await said()).toBe(1);
   // Another request, even with the same words, is another call.
-  await ac.call(caller(), "core__task_comment", { body: "once" }, "8");
+  await ac.call(caller(), "core__task_comment", { body: "once", note: true }, "8");
   expect(await said()).toBe(2);
 }, 30_000);
 
@@ -263,6 +267,23 @@ test("an untrusted run gets only the core's tools, and a run that lost its task 
   expect(c.isError).toBe(true);
   expect((await l.comments(task as TaskId)).map((x) => x.body)).not.toContain("late words");
   void agent;
+}, 30_000);
+
+// A strict MCP client keeps only what a tool's schema declares, so library_change declares a routine's fields, from the
+// manifest's own routine schema (its agent is the caller's, so it is not one of them).
+test("library_change's listed schema declares a routine_def's routine fields, strictly", async () => {
+  w = await loopWorld({ manualBoxes: true });
+  const l = w;
+  const { ac, caller, onBox } = await waiting(l, async (agent) => void (await l.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'code', 'library_change')", [l.ws, agent])));
+  await onBox();
+  const listed = (await ac.tools(caller()))?.find((t) => t.name === "code__library_change");
+  const Obj = z.looseObject({ properties: z.record(z.string(), z.unknown()) });
+  const change = z.object({ properties: z.object({ changes: z.object({ items: Obj }) }) }).parse(listed?.inputSchema).properties.changes.items;
+  const routine = Obj.parse(change.properties.routine);
+  expect(routine).toMatchObject({ type: "object", required: ["title", "description"], additionalProperties: false });
+  expect(Object.keys(routine.properties)).toEqual(expect.arrayContaining(["title", "description", "schedules", "event", "concurrency", "model", "status", "needs"]));
+  expect(Object.keys(routine.properties)).not.toContain("agent");
+  expect(Obj.parse(z.object({ items: z.unknown() }).parse(routine.properties.schedules).items).properties).toHaveProperty("schedule");
 }, 30_000);
 
 test("a handoff that gives the owner's task back is acknowledged, not refused", async () => {

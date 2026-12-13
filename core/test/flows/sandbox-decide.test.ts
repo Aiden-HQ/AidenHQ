@@ -163,11 +163,20 @@ for (const c of observed) {
   });
 }
 
-test("a memory kill's sampled processes reach the task that was waiting on the box", async () => {
+test("a memory kill's sampled processes reach the task once a second kill in a row parks it", async () => {
   const b = await startBox();
   await running(b);
   stub.views.set(b.id, { gen: 1, state: "exited", exitCode: 137, oom: true, top: TOP });
   await exited(b);
+  // The first kill is the machinery's: the item resumes by itself, in a new box.
+  await until("the item is due again", async () => ((await b.l.q("select 1 from core.pending where task_id = $1 and live_run is null and due_at > now()", [b.task])).length ? true : undefined));
+  await b.l.q("update core.pending set due_at = now() where task_id = $1", [b.task]);
+  await b.l.core.pass();
+  const next = SandboxId.parse((await until("a second box", async () => (await b.l.q("select id from core.sandboxes where task_id = $1 and id <> $2 and spec->>'mode' = 'agent'", [b.task, b.id]))[0]))?.id);
+  const b2 = { ...b, id: next, row: async () => (await b.l.q("select state, gen, relaunches, stop_reason, result, spec from core.sandboxes where id = $1", [next]))[0], putsOf: () => stub.puts.filter((p) => p.id === next) };
+  await running(b2);
+  stub.views.set(next, { gen: 1, state: "exited", exitCode: 137, oom: true, top: TOP });
+  await exited(b2);
   const said = await until("the run's end is said on the task", async () => (await b.l.comments(b.task)).map((c) => c.body).find((t) => t.includes("killed for memory")));
   expect(said).toContain(TOP.join(" | "));
 });

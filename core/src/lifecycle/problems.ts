@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { append, pagedSince } from "../events/index.ts";
-import { onceEvery, type WorkspaceId, log } from "../kinds/index.ts";
+import { AGENT_FAILED, onceEvery, type WorkspaceId, log } from "../kinds/index.ts";
 import { CAP_REFUSAL } from "../policy/index.ts";
 import { singleFlight } from "../proc/index.ts";
 import type { Store } from "../store/index.ts";
@@ -141,12 +141,12 @@ async function stuckSchedules(q: Q, ws: WorkspaceId, now: Date): Promise<Problem
   }));
 }
 
-/** Five or more failed or refused runs of one kind in one module since the release opened. */
+/** Five or more failed or refused runs of one kind in one module since the release opened; an end the machinery made is no run's failure. */
 async function failedRuns(q: Q, ws: WorkspaceId, opened: Date): Promise<Problem[]> {
   const rows = await q(
     `select a.module, m.tier, t.state, t.why, count(*)::int as n from core.attempts t join core.agents a on a.workspace_id = t.workspace_id and a.id = t.agent_id
        left join core.modules m on m.workspace_id = t.workspace_id and m.name = a.module
-      where t.workspace_id = $1 and t.state in ('failed', 'refused') and t.started_at >= $2 group by 1, 2, 3, 4`,
+      where t.workspace_id = $1 and (t.state = 'refused' or ${AGENT_FAILED("t")}) and t.started_at >= $2 group by 1, 2, 3, 4`,
     [ws, opened],
   );
   const counts = new Map<string, { module: string; official: boolean; code: string; n: number }>();

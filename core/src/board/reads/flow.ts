@@ -4,7 +4,7 @@ import type { WorkspaceId } from "../../kinds/index.ts";
 import type { Tx } from "../../store/index.ts";
 import type { Churn, Flow, Lifecycle } from "../contract.ts";
 import { Day, iso, Num, taskRef } from "./common.ts";
-import { OPEN_TASK } from "../../kinds/index.ts";
+import { AGENT_FAILED, OPEN_TASK } from "../../kinds/index.ts";
 
 const Row = z.object({
   id: z.string(),
@@ -201,7 +201,7 @@ export async function flow(tx: Tx, ws: WorkspaceId, o: { since: Date; limit: num
     `select t.id, t.number, t.title, t.status, g.key, g.name, min(l.at) as first, max(l.at) as last,
        (array_agg(json_build_object('at', l.at, 'kind', l.kind) order by l.position desc))[1:12] as events,
        (select count(*) from core.attempts a where a.workspace_id = t.workspace_id and a.task_id = t.id and a.started_at >= $2) as attempts,
-       (select count(*) from core.attempts a where a.workspace_id = t.workspace_id and a.task_id = t.id and a.ended_at >= $2 and a.state = 'failed') as failed
+       (select count(*) from core.attempts a where a.workspace_id = t.workspace_id and a.task_id = t.id and a.ended_at >= $2 and ${AGENT_FAILED("a")}) as failed
      from events.log l join core.tasks t on t.workspace_id = l.workspace_id and t.id = l.task_id left join core.agents g on g.workspace_id = t.workspace_id and g.id = t.assignee_agent_id
      where l.workspace_id = $1 and l.at >= $2 group by t.id, t.number, t.title, t.status, g.key, g.name, t.workspace_id order by max(l.position) desc limit $3`,
     [ws, o.since, o.limit],
@@ -210,7 +210,7 @@ export async function flow(tx: Tx, ws: WorkspaceId, o: { since: Date; limit: num
     `select (select count(distinct l.task_id) from events.log l where l.workspace_id = $1 and l.at >= $2 and l.kind = 'task.created') as started,
        (select count(distinct l.task_id) from events.log l where l.workspace_id = $1 and l.at >= $2 and l.kind = 'task.done') as finished,
        (select count(*) from core.tasks t where t.workspace_id = $1 and ${OPEN_TASK("t")} and exists (select 1 from events.log l where l.workspace_id = t.workspace_id and l.task_id = t.id and l.at >= $2)) as open,
-       (select count(*) from core.attempts a where a.workspace_id = $1 and a.ended_at >= $2 and a.state = 'failed') as failed`,
+       (select count(*) from core.attempts a where a.workspace_id = $1 and a.ended_at >= $2 and ${AGENT_FAILED("a")}) as failed`,
     [ws, o.since],
   );
   const totals = z.object({ started: z.coerce.number(), finished: z.coerce.number(), open: z.coerce.number(), failed: z.coerce.number() }).parse(counted.rows[0]);

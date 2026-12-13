@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { AgentId, type UserId, type WorkspaceId, CLOSED_TASK, FAILED, OWED } from "../../kinds/index.ts";
+import { AgentId, type UserId, type WorkspaceId, AGENT_FAILED, CLOSED_TASK, FAILED, OWED } from "../../kinds/index.ts";
 import type { Facts, Registry } from "../../modhost/index.ts";
 import { COUNTED, isEnvelope } from "../../policy/index.ts";
 import { trialRuns, unarmedSql } from "../../work/index.ts";
@@ -412,7 +412,7 @@ export async function scorecard(tx: Tx, ws: WorkspaceId, agent: AgentId, o: { no
       [ws, agent, prior],
     )
   ).rows.map((x) => z.object({ state: z.string(), day: z.string() }).parse(x));
-  const failed = Num.parse((await tx.query("select count(*) as n from core.attempts where workspace_id = $1 and agent_id = $2 and state = 'failed' and started_at::date >= $3::date", [ws, agent, week])).rows[0]?.n);
+  const failed = Num.parse((await tx.query(`select count(*) as n from core.attempts where workspace_id = $1 and agent_id = $2 and ${AGENT_FAILED()} and started_at::date >= $3::date`, [ws, agent, week])).rows[0]?.n);
   const spend = (
     await tx.query(
       `select s.at::date::text as day, coalesce(sum(${COUNTED}), 0) as usd, bool_and(s.status = 'settled' and (s.reserved_usd = 0 or s.cost_usd <> s.reserved_usd)) as billed from core.spend s join core.attempts a on a.workspace_id = s.workspace_id and a.id = s.attempt_id
