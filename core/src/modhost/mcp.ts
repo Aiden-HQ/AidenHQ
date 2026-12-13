@@ -8,7 +8,7 @@ import { credentialFor, fairTimeout, healthOf, renewOn401 } from "./outbound.ts"
 import type { Health } from "./status.ts";
 import type { NetPolicy } from "./netpolicy.ts";
 import { redactText, redactValue, secretsOf } from "./redact.ts";
-import { hasSettingRef } from "./connection.ts";
+import { CONNECTIONS_PAGE, hasSettingRef } from "./connection.ts";
 import { errText } from "../kinds/index.ts";
 
 // The kernel's one MCP client: the SDK's `Client` over Streamable HTTP, one session per (connection, account), created
@@ -257,7 +257,7 @@ export function createMcp(d: { target(connection: string): McpTarget | undefined
       // The credential this call sends (its concrete account and value), which a 401 renews.
       let cred: Sent | undefined;
       // A tenant address still a `${settings.x}` placeholder is not an address yet: nothing is sent.
-      if (!URL.canParse(target.url) || hasSettingRef(target.url) || Object.values(target.headers).some(hasSettingRef)) return { kind: "not_sent", why: `${connection} has a setting still to fill in: set it in Settings → Connections` };
+      if (!URL.canParse(target.url) || hasSettingRef(target.url) || Object.values(target.headers).some(hasSettingRef)) return { kind: "not_sent", why: `${connection} has a setting still to fill in: set it on ${CONNECTIONS_PAGE}` };
       if (target.credential) {
         // A credential goes only over https (tests' net policy may allow plain http).
         if (new URL(target.url).protocol !== "https:" && !d.net.allowHttp && !target.own) return { kind: "not_sent", why: `${connection}'s server is not https, so its credential is not sent` };
@@ -266,7 +266,7 @@ export function createMcp(d: { target(connection: string): McpTarget | undefined
         let settled = false;
         const h = await bounded(credentialFor(d.credentials, { connection, account }).finally(() => (settled = true)));
         if (h === undefined && !settled) return { kind: "not_sent", why: `${connection} did not answer its credential lookup in time: the vendor may be down, so try again before reconnecting` };
-        if (!h || "missing" in h) return { kind: "not_sent", why: `${connection} has no credential for account ${account}: connect it in Settings → Connections`, unauthorized: true };
+        if (!h || "missing" in h) return { kind: "not_sent", why: `${connection} has no credential for account ${account}: connect it on ${CONNECTIONS_PAGE}`, unauthorized: true };
         if ("outage" in h) return { kind: "not_sent", why: h.outage };
         auth = h.headers;
         cred = h;

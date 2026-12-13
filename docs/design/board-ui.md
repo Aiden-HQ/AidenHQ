@@ -34,7 +34,7 @@ Also `#/help`, `#/sign-in` and `#/consent` (no door).
   (`#/fleet/library`, `#/settings/connections[/add]`, `#/setup/<module>` and `#/c/<task>`: a source's reconnect link, a chat link in a
   message). Nothing builds them any more; the rows stay, because a link already sent cannot be rewritten. `#/t/`, `#/approvals/` and `#/r/` never move. A
   change that moves an address repoints everything that builds it and adds a row for the links already stored; the older board's addresses are retired.
-- Settings › Skills is the list of skills every agent gets (the setting `agent_skills_all`; the Library adds more); Settings › Modules is the Modules page.
+- Settings › Skills is the list of skills every agent gets (the setting `agent_skills_all`; the Library adds more); Modules (turn on, set up) is under the Agents door, in "Add to your team".
 
 ## Talking to the kernel
 

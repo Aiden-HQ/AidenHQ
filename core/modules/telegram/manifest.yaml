@@ -106,7 +106,7 @@ setup_flows:
         kind: wait
         title: Link your account
         text: |
-          1. Press **Connect** on the Telegram connection (Settings, Connections). In Telegram open **Settings, Devices, Link Desktop Device** and scan the QR code.
+          1. Press **Connect** on the Telegram connection (Connections). In Telegram open **Settings, Devices, Link Desktop Device** and scan the QR code.
           2. If your account has a two-step password, enter it when asked.
           3. AidenHQ now shows in Telegram's Devices list, where you can end it any time. **Disconnect** here signs it out too.
 # The warehouse source: its code reads the connection's feed and history walk, and an agent holding one of `reads` may read its events.

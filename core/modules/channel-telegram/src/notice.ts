@@ -16,7 +16,7 @@ async function ownerChat(ctx: HostApi): Promise<string> {
   return chat;
 }
 
-export const UNPAIRED = "This bot is private: it answers only its owner. If it's yours, pair it from the Board (Settings, Connections, Telegram).";
+export const UNPAIRED = "This bot is private: it answers only its owner. If it's yours, pair it from the Board (Connections, Telegram).";
 const post = (method: string, body: Record<string, unknown>): PlanResult => ({ requests: [{ method: "POST", path: `/bot<token>/${method}`, headers: { "content-type": "application/json" }, body }] });
 
 // "typing…" in the owner's chat while an answer is being written (Telegram shows it for about 5 seconds).

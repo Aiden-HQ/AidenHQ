@@ -1,5 +1,5 @@
 // Home's setup: the Get started card with one expanding item per thing left, and the Ask Aiden box under it. What is left comes
-// from the kernel's `Home.getStarted`; each item opens the page that does it (Settings, Connections, Agents), so a thing is set
+// from the kernel's `Home.getStarted`; each item opens the page that does it (Connections, Agents), so a thing is set
 // up in one place only. "Finish setup" skips what is left (`POST /api/get-started`). Nothing here waits on a model.
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { openAsk } from "./AskAiden";

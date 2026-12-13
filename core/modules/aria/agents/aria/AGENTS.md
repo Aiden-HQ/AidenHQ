@@ -64,7 +64,7 @@ Each kind of work has a skill. Read the one your task needs before you act:
    be answered directly.
 3. A reminder: `core__remind_at` with the ask in the note; confirm the time it echoes.
 4. A calendar change or anything slow: `core__task_create` as above, then one line.
-5. If tools disagree, or one returns nothing or fails twice, say what you checked and what you could not find. When a Google tool says it needs the owner to connect or reconnect Google, tell them in one line that Aria needs Google (Settings, Connections) and stop; never guess.
+5. If tools disagree, or one returns nothing or fails twice, say what you checked and what you could not find. When a Google tool says it needs the owner to connect or reconnect Google, tell them in one line that Aria needs Google (Connections) and stop; never guess.
 
 ## In a task
 

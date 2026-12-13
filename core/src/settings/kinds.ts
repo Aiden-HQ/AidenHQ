@@ -22,6 +22,8 @@ export type SettingsPorts = {
   // The tools of `tools` (`<connection>.<tool>`) the agent may hold: a third-party module's agent keeps fewer (3a `ceilingOf`).
   ceilingOf(tx: Tx, ws: WorkspaceId, agent: AgentId, tools: string[]): Promise<string[]>;
   // The module's own check (`hook:validate`): setting values, or a secret's name and operation, never its value.
+  // The fetch a module's declared secret probe goes through (the global one when unset).
+  fetch?: typeof fetch;
   validate?(ws: WorkspaceId, module: string, input: { settings: Record<string, unknown> } | { secret: { name: string; key?: string; op: "set" | "clear" } }): Promise<{ ok: true } | { ok: false; errors: { field: string; message: string }[] }>;
 };
 export type KindCtx = { catalog: Catalog; ports: SettingsPorts; now: Date };

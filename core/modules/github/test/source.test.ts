@@ -302,6 +302,13 @@ test("every repo of the fleet org gets a feed with no entry of its own (code rev
     expect((await s.source.scopes("acct")).map((x) => x.scope)).toEqual(["feed:fleet/listed", "feed:fleet/api"]);
   }));
 
+test("a repo of the local code host is never a feed scope, however a feature came to name it", () =>
+  run({ repos: ["local/aidenhq-instance", "Local/other", "o/r"] }, async (s) => {
+    s.gh.quietRepo("o/r");
+    s.gh.head("o/r", "a".repeat(40), 0);
+    expect((await s.source.scopes("acct")).map((x) => x.scope)).toEqual(["feed:o/r"]);
+  }));
+
 test("a repo named in the warehouse coverage is read even when it is a fork or archived, and never a disabled one", () =>
   run({ coverage: ["o/forked", "o/old", "o/off"] }, async (s) => {
     s.gh.set("/repos/o/forked", { full_name: "o/forked", fork: true, default_branch: "main" });

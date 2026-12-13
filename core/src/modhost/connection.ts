@@ -26,6 +26,8 @@ export type ResolvedConnection = {
 
 // A tool call's bound unless its connection sets `timeout_s`: the manifest's own ceiling, so a slow vendor tool is not cut early.
 export const TOOL_MS = 300_000;
+/** Where the owner connects a system: the Connections door of the board, named in the errors that send them there. */
+export const CONNECTIONS_PAGE = "the Connections page";
 
 export function authOf(c: Connection): ConnectionAuth {
   const t = c.transport;

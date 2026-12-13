@@ -51,7 +51,7 @@ function reasonOf(body: string): string[] {
 
 function problem(status: number, body: string, headers: Record<string, string> = {}): GoogleApiError {
   // Google's own words for the most common account problems, so the agent can say what the owner should change.
-  const hint = status === 401 ? " The Google sign-in lapsed: reconnect the account in Settings → Connections." : status === 403 ? " Google refused: the account may lack the scope, or the API is off in its Cloud project." : "";
+  const hint = status === 401 ? " The Google sign-in lapsed: reconnect the account on the Connections page." : status === 403 ? " Google refused: the account may lack the scope, or the API is off in its Cloud project." : "";
   return new GoogleApiError(`Google API ${status}: ${body.slice(0, 300)}${hint}`, status, reasonOf(body), retryAfterMs(headers));
 }
 
