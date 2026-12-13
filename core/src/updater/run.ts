@@ -575,10 +575,12 @@ function durable(path: string, bytes: Uint8Array) {
   }
 }
 
-/** The self-update: take the release's updater binary (downloaded; a dev build's, the one it compiled into `devBuilds`), check its
- * sha256, run its selftest, keep the old one as .prev and rename the new one over it. The caller exits with EXIT_RESTART. */
+/** The self-update: take the release's updater binary (downloaded; a dev build's, the one it compiled into `devBuilds`, removed
+ * once installed), check its sha256, run its selftest, keep the old one as .prev and rename the new one over it. The caller exits with
+ * EXIT_RESTART. */
 export async function replaceBinary(o: { source: ReleaseSource; release: string; sha256: string; bin: string; stateDir: string; devBuilds: string }): Promise<void> {
-  const bytes = isDev(o.release) ? readFileSync(devUpdaterFile(o.devBuilds, o.release, archKey())) : await o.source.asset(o.release, `aidenhq-updater-${archKey()}`);
+  const local = isDev(o.release) ? devUpdaterFile(o.devBuilds, o.release, archKey()) : null;
+  const bytes = local ? readFileSync(local) : await o.source.asset(o.release, `aidenhq-updater-${archKey()}`);
   const got = `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
   if (got !== o.sha256) throw new Error(`the new updater is ${got}, not ${o.sha256}`);
   const fresh = `${o.bin}.new`;
@@ -591,4 +593,5 @@ export async function replaceBinary(o: { source: ReleaseSource; release: string;
   durable(`${o.bin}.prev`, readFileSync(o.bin));
   nodeFs.rename(fresh, o.bin);
   nodeFs.fsyncDir(dirname(o.bin));
+  if (local) rmSync(local, { force: true });
 }

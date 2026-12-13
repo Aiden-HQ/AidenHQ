@@ -122,7 +122,9 @@ export async function updaterSource(get: typeof fetch, running: CoreManifest, sh
 }
 
 /** The updater compiled from the unpacked commit as release-core compiles it (aidenhq-distro release-core.yml), for this host's
- *  architecture, in the pinned Bun image the commit's own core/Dockerfile builds from (a host has Docker, not Bun). Returns its digest. */
+ *  architecture, in the pinned Bun image the commit's own core/Dockerfile builds from (a host has Docker, not Bun). It runs after the
+ *  images, whose contexts its `bun install` would fill. The file is this worker's own (builds run outside the lock) until the
+ *  worker binds its run (update-cli.ts moves it to `devUpdaterFile`). Returns it and its digest. */
 async function compileUpdater(d: DevDeps, src: string, release: string): Promise<{ file: string; digest: string }> {
   const image = /^FROM\s+(oven\/bun:\S+@sha256:[0-9a-f]{64})/m.exec(readFileSync(join(src, "core/Dockerfile"), "utf8"))?.[1];
   if (!image) throw new Error(`${release}'s core/Dockerfile names no pinned oven/bun image to compile the updater in`);
@@ -131,7 +133,7 @@ async function compileUpdater(d: DevDeps, src: string, release: string): Promise
   d.say(`compiling the updater from ${release} (${target}): its source differs from the installed one's`);
   const code = await d.stream(["docker", "run", "--rm", "--volume", `${src}:/src`, "--workdir", "/src/core", image, "sh", "-c", `bun install --frozen-lockfile && bun build --compile --target=${target} --outfile /src/${out} bin/updater.ts`], src);
   if (code !== 0) throw new Error(`compiling the updater from ${release} failed (exit ${code})`);
-  const file = devUpdaterFile(d.dir, release, d.arch);
+  const file = `${devUpdaterFile(d.dir, release, d.arch)}.${process.pid}`;
   renameSync(join(src, out), file);
   return { file, digest: `sha256:${createHash("sha256").update(readFileSync(file)).digest("hex")}` };
 }
@@ -237,7 +239,6 @@ export async function buildDev(d: DevDeps, sha: string, running: CoreManifest, r
     rmSync(tarball, { force: true });
     if (untar.code !== 0) throw new Error(`unpacking ${PRODUCT}@${sha.slice(0, 12)}: ${untar.err.trim().slice(0, 300)}`);
     const pins = z.object({ images: z.record(z.string(), z.string()).default({}), foreign: z.record(z.string(), z.unknown()).default({}) }).parse(JSON.parse(readFileSync(join(src, "core/release-pins.json"), "utf8")));
-    if (installed === null) own = await compileUpdater(d, src, name);
     const listed = join(src, INVENTORY);
     const inventory = ReleaseImages.parse(existsSync(listed) ? JSON.parse(readFileSync(listed, "utf8")) : bundledImages);
     const built: Record<string, string> = {};
@@ -260,6 +261,7 @@ export async function buildDev(d: DevDeps, sha: string, running: CoreManifest, r
       }
       built[img.key] = ref;
     }
+    if (installed === null) own = await compileUpdater(d, src, name);
     const aidenhq = built.aidenhq;
     if (!aidenhq) throw new Error("core/Dockerfile is missing: nothing to run");
     const probe = await d.run(["docker", "run", "--rm", "--network", "none", aidenhq, "schema", "--packaged"], { timeoutMs: 120_000 });

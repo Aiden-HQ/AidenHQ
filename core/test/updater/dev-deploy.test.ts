@@ -6,7 +6,7 @@ import { afterAll, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createApi, fileStore, ownerVerb, replaceBinary, resume, runUpgrade, runningOf, wire, type CoreManifest, type Paths, type UpdaterState } from "../../src/updater/index.ts";
+import { createApi, fileStore, ownerVerb, resume, runUpgrade, runningOf, wire, type CoreManifest, type Paths, type UpdaterState } from "../../src/updater/index.ts";
 import { fakeHost, h, manifest, PREVIOUS, sha256, source, state } from "./world.ts";
 
 type Opts = NonNullable<Parameters<typeof ownerVerb>[2]>;
@@ -115,20 +115,24 @@ function fakeDocker(o: Docker = {}) {
     return ok("");
   };
   const compiled: string[][] = [];
+  /** Every streamed step in order: an image's tag, or `compile`. */
+  const steps: string[] = [];
   const stream = async (argv: string[], cwd = "") => {
     if (argv[1] === "run") {
       // The updater compiled in the pinned Bun image, into the mounted source.
       compiled.push(argv);
+      steps.push("compile");
       const out = /--outfile \/src\/(\S+)/.exec(argv.at(-1) ?? "")?.[1] ?? "";
       writeFileSync(join(cwd, out), COMPILED);
       return 0;
     }
     const tag = argv[argv.indexOf("--tag") + 1] ?? "";
     built.push(tag);
+    steps.push(tag);
     ids.set(tag, `sha256:${h(String(ids.size + 1))}`);
     return 0;
   };
-  return { run, stream, built, calls, compiled };
+  return { run, stream, built, calls, compiled, steps };
 }
 
 function world(at: UpdaterState | null, o: Docker & Github & { digest?: string; installedDigest?: string; stops?: string[]; releases?: CoreManifest[]; sleep?: () => Promise<void> } = {}) {
@@ -143,7 +147,7 @@ function world(at: UpdaterState | null, o: Docker & Github & { digest?: string; 
   const log: string[] = [];
   const host = fakeHost(log, { ...(o.digest ? { digest: o.digest } : {}), ...(o.installedDigest ? { installedDigest: o.installedDigest } : {}) });
   const docker = fakeDocker(o);
-  // A dev build's self-update is the real one (digest check, selftest, rename) over the file the build compiled.
+  // A dev build's self-update is the wired one (digest check, selftest, rename) over the file the build compiled.
   const bin = join(root, "aidenhq-updater");
   writeFileSync(bin, "the installed updater", { mode: 0o755 });
   const devBuilds = join(paths.data, "dev-builds");
@@ -151,7 +155,7 @@ function world(at: UpdaterState | null, o: Docker & Github & { digest?: string; 
   host.selfReplace = async (r, sum) => {
     if (!r.startsWith("dev-")) return release(r, sum);
     log.push("selfReplace");
-    await replaceBinary({ source: source(), release: r, sha256: sum, bin, stateDir: dir, devBuilds });
+    await wire({ ...opts(), bin }).host.selfReplace(r, sum);
     host.digest = host.binary = sum;
   };
   const manifests = Object.fromEntries([RELEASE, OLD, STOP, ...(o.releases ?? [])].map((m) => [m.release, m]));
@@ -232,6 +236,8 @@ test("a dev build whose commit changes the updater's source compiles that update
   expect(w.docker.compiled).toHaveLength(1);
   expect(w.docker.compiled[0]).toContain(BUN);
   expect(w.docker.compiled[0]?.at(-1)).toContain(`--target=${ARCH === "linux-arm64" ? "bun-linux-arm64" : "bun-linux-x64"}`);
+  // After every image: its `bun install` never lands in an image's build context.
+  expect(w.docker.steps).toEqual([...w.docker.built, "compile"]);
   // The manifest names the compiled binary's digest and its own commit; the run's self-update installed it and carried on.
   const digest = `sha256:${sha256(COMPILED)}`;
   expect(await w.store.read()).toMatchObject({ phase: "good", to: { release: devName(DEV_C), updater_kernel: DEV_C, updater: { [ARCH]: digest } } });
@@ -262,7 +268,7 @@ test("a compiled updater whose bytes no longer match the manifest's digest is re
 });
 
 test("an installed updater no manifest names (installed by hand) is replaced by the one compiled from the commit", async () => {
-  const w = world(ON_PREVIOUS, { digest: `sha256:${h("d")}` });
+  const w = world(ON_PREVIOUS, { digest: `sha256:${h("f")}` });
   const out = await w.run("--build", DEV_A);
   expect(out.code).toBe(0);
   expect(w.docker.compiled).toHaveLength(1);

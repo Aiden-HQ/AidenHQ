@@ -33,8 +33,9 @@ release takes. Operator steps: [updates](../operations/updates.md).
    commit with the newer updater), the build runs the installed updater. When they differ and the target is newer, or no manifest
    names the binary's digest (an updater installed by hand), the build compiles the target's own updater from its unpacked source
    as release-core does (`bun build --compile core/bin/updater.ts`), for this host's architecture only, inside the pinned
-   `oven/bun` image the commit's own `core/Dockerfile` builds from (a host has Docker, not Bun). It is kept beside the manifest
-   as `dev-builds/dev-<sha12>-aidenhq-updater-<arch>` until the run ends.
+   `oven/bun` image the commit's own `core/Dockerfile` builds from (a host has Docker, not Bun). It compiles after the images
+   (its `bun install` would otherwise land in their build contexts). The file stays the worker's own until it binds its run under
+   the lock, which moves it to `dev-builds/dev-<sha12>-aidenhq-updater-<arch>`; the self-update removes it once installed.
 3. **Source.** The commit's tarball from GitHub, unpacked under `/var/lib/aidenhq/dev-builds/` and removed after.
 4. **Images.** Every image release-core builds (Caddy's front-door image included), from the same Dockerfiles and contexts, for this host's architecture only
    (`core/src/updater/release-images.json` at the commit, the file release-core.yml builds from). Each is tagged in its official repository (`<repo>:dev-<sha12>`) and named

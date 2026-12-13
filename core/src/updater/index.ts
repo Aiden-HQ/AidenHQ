@@ -3,7 +3,7 @@
 export { CoreManifest, untrustedImage, FORMAT, Retries, UpdaterState, compareCore, runningOf, retryAfter, settled } from "./decide.ts";
 export { InFlight } from "./decide.ts"; // test seam: the telemetry contract's in-flight phases are pinned equal to the updater's
 export { Refused } from "./manifest.ts";
-export { Restart, archKey, repair, replaceBinary, resume, runUpgrade, type Host } from "./run.ts";
+export { Restart, archKey, repair, resume, runUpgrade, type Host } from "./run.ts";
 export { Alert, Busy, STATE_DIR, fileStore, withLock, type Incident, type StateStore } from "./state.ts";
 export { Paths, masterKeyFile, provisionPlan } from "./compose.ts";
 export { renderCompose, type Exposure } from "./compose.ts"; // test seam: the real-Docker worker-boundary test needs a custom compose project and launcher: false, which wire() does not offer
