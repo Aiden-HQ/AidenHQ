@@ -330,6 +330,8 @@ export function createMcp(d: { target(connection: string): McpTarget | undefined
       const once = async (): Promise<McpOutcome> => {
         const s = await session();
         unopened = "why" in s ? s : undefined;
+        // A rate-limited opening is the vendor answering: a failure of the call, not of the connection.
+        if ("why" in s && s.status === 429) return { kind: "http", status: 429, body: s.why };
         if ("why" in s) return { kind: "not_sent", why: s.why, ...(s.status === 401 ? { unauthorized: true as const } : {}) };
         if (ended()) return { kind: "not_sent", why: "the call ended before its request was sent" };
         const sessionId = s.transport.sessionId;
@@ -352,7 +354,7 @@ export function createMcp(d: { target(connection: string): McpTarget | undefined
         const why = a.error === undefined ? "the server answered without a reply to the request" : errText(a.error);
         return w.sent ? { kind: "lost", why } : { kind: "not_sent", why };
       };
-      // What the outcome says of the vendor: any answer is health, a 5xx or rate limit is not, and no answer is the vendor's
+      // What the outcome says of the vendor: any answer is health, a 5xx is not, and no answer is the vendor's
       // unless the caller ended the call or its own deadline cut the connection's time short. A 401 is the credential's.
       const fair = fairTimeout(o.timeoutMs ?? target.timeoutMs, target.timeoutMs);
       const byStatus = (status: number): Health | undefined => {

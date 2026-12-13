@@ -157,7 +157,7 @@ export async function markSignedOut(tx: Tx, ws: WorkspaceId, id: string, callSta
   await reportStatus(tx, ws, id, { status: "needs_connect", observedAt: callStartedAt });
 }
 
-/** What one exchange with a vendor showed: it answered (`ok`), or it did not (`unavailable`: no answer, a timeout, a 5xx or a rate limit). */
+/** What one exchange with a vendor showed: it answered (`ok`), or it did not (`unavailable`: no answer, a timeout or a 5xx). */
 export type Health = "ok" | "unavailable";
 /** How long a vendor may be unavailable before the owner hears of it, once a day from then on. */
 export const OUTAGE_NOTICE_MS = 24 * 3_600_000;

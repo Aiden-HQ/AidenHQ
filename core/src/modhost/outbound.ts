@@ -24,9 +24,10 @@ export type Credentials = {
   observe?(connection: string, health: Health, observedAt: number, why: string, account?: string): Promise<void>;
 };
 
-/** A vendor's HTTP answer as health: no answer worth the name (a 5xx, a rate limit, a request timeout) is `unavailable`; a
- *  401 is the credential's question (`renewOn401`); any other answer, refusals included, is the vendor answering. */
-export const healthOf = (status: number): Health | "rejected" => (status >= 500 || status === 429 || status === 408 ? "unavailable" : status === 401 ? "rejected" : "ok");
+/** A vendor's HTTP answer as health: no answer worth the name (a 5xx, a request timeout) is `unavailable`; a 401 is the
+ *  credential's question (`renewOn401`); any other answer, refusals and a 429 included, is the vendor answering. A rate
+ *  limit is the vendor working and asking for pace (the sources' scheduler honours its Retry-After), never an outage. */
+export const healthOf = (status: number): Health | "rejected" => (status >= 500 || status === 408 ? "unavailable" : status === 401 ? "rejected" : "ok");
 
 /** Whether running out of time says the vendor is slow: only when the request had the connection's whole timeout, not a
  *  remainder a caller's own deadline cut short. */
