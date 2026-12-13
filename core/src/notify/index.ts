@@ -232,8 +232,10 @@ export function createNotices(d: Deps) {
     const tick = async (n: number): Promise<void> => {
       typing.delete(attempt);
       if (closed || n > ticks) return;
-      const live = await d.store.pool.query("select 1 from core.attempts where workspace_id = $1 and id = $2 and state = 'running' and waiting is null", [d.ws, attempt]).catch(() => undefined);
+      const live = await d.store.pool.query("select waiting is not null as waiting from core.attempts where workspace_id = $1 and id = $2 and state = 'running'", [d.ws, attempt]).catch(() => undefined);
       if (!live?.rowCount || closed) return;
+      // Waiting on the owner or a timer shows nothing, but the run may resume: keep checking.
+      if (live.rows[0]?.waiting) return later(n + 1);
       const run = `${c.run}:${n}`;
       const r = await d.systemWrite(d.ws, { connection: c.connection, tool: c.tool, args: c.args, run, name: "send", claim: run }).catch(() => undefined);
       if (r?.kind !== "ok") return log("error", "notify", `${c.connection} ${c.tool} (${run}) did not go`);
@@ -422,7 +424,7 @@ async function stillWaiting(tx: Tx, ws: WorkspaceId, at: Date): Promise<string |
 
   // A notice that waited out its moment (an outage held it) is settled by what is true now, one rule for every kind: a decision
   // or a question goes only while it is still open; an alert goes unless the same re-check as a held notice's says it no
-  // longer stands (its text rebuilt if it changed); news (a report, a reply, an info) goes into the next digest instead of a
+  // longer stands (its text rebuilt if it changed); news (a report, a done, an info) goes into the next digest instead of a
   // burst. Returns true when it was settled here (dropped or held), false when it goes now.
   async function stale(n: z.infer<typeof Row>): Promise<boolean> {
     const settle = async (state: "duplicate" | "digest") => {
@@ -431,7 +433,8 @@ async function stillWaiting(tx: Tx, ws: WorkspaceId, at: Date): Promise<string |
     };
     // A notice with one-tap answers asks something whatever its kind: it goes only while still open.
     if (n.kind === "decision" || n.questions) return (await stillOpen(n)) ? false : settle("duplicate");
-    if (n.source.startsWith("digest:")) return false;
+    // A digest is the catch-up itself (one message a day), and a reply is the answer to what the owner asked: both go.
+    if (n.source.startsWith("digest:") || n.kind === "reply") return false;
     if (n.kind !== "alert") return settle("digest");
     const v = await d.review?.({ subject: n.subject, source: n.source, text: n.text });
     if (!v) return false;
@@ -441,7 +444,8 @@ async function stillWaiting(tx: Tx, ws: WorkspaceId, at: Date): Promise<string |
     return false;
   }
 
-  // Is what a decision notice asks still open: its decision pending, its question still what the task waits on, its task still open.
+  // Is what a decision notice asks still open: its decision pending, its question still what the task waits on, its owner-wait
+  // still blocking agent work. A question tied to none of these is never judged closed.
   async function stillOpen(n: z.infer<typeof Row>): Promise<boolean> {
     const q = async (sql: string, args: unknown[]) => (await d.store.pool.query(sql, [d.ws, ...args])).rowCount !== 0;
     if (n.decision_id) return q("select 1 from core.decisions where workspace_id = $1 and id = $2 and state = 'pending' and expires_at > now()", [n.decision_id]);
@@ -449,7 +453,8 @@ async function stillWaiting(tx: Tx, ws: WorkspaceId, at: Date): Promise<string |
     if (n.source.startsWith(REQUESTER)) return q("select 1 from core.tasks where workspace_id = $1 and id = $2 and status = 'waiting_owner' and waiting_on->>'wait' = $3", [n.task_id, n.source.slice(REQUESTER.length)]);
     // The owner's task an agent's work was blocked on: still theirs, open and blocking.
     if (n.source.startsWith(OWNER_WAIT)) return q(`select 1 from core.tasks t where t.workspace_id = $1 and t.id = $2 and t.assignee_user_id in (select id from core.users where workspace_id = $1 and role = 'owner') and ${OPEN_TASK("t")} and ${blocksAgentWork("t")}`, [n.task_id]);
-    return q(`select 1 from core.tasks t where workspace_id = $1 and id = $2 and ${OPEN_TASK("t")}`, [n.task_id]);
+    // Any other question isn't tied to its task's state (the agent may have finished): it goes.
+    return true;
   }
 
   // One notice: from its current channel on. A try already filed (a pass that died) is settled as it stands first,

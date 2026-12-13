@@ -209,26 +209,28 @@ test("a queued notice is delivered once a channel recovers", async () => {
   expect(recent.map((r) => [r.text, r.state])).toEqual([["Backups are failing.", "delivered"]]);
 });
 
-test("a notice held past an outage is re-checked: a decision still open goes, a closed one and old news do not", async () => {
+test("a notice held past an outage is re-checked: a question still open goes, a settled one and old news do not", async () => {
   const { x, v } = await world();
   const agent = await x.agent("outage-sender");
   const [open, closed] = [await x.task(agent), await x.task(agent)];
+  const ask = (task: TaskId, wait: string, text: string) => x.db.store.tx((tx) => recordNotice(tx, x.ws, { source: "core", key: `requester:${wait}`, actor: { kind: "system" }, task, notice: { kind: "decision", text } }));
   v.state.answer = () => ({ status: 403, body: {} });
-  await notice(x, { kind: "decision", text: "Still open?" }, open);
-  await notice(x, { kind: "decision", text: "Already settled?" }, closed);
+  await x.q("update core.tasks set status = 'waiting_owner', waiting_on = jsonb_build_object('kind', 'reply', 'wait', 'w-open') where workspace_id = $1 and id = $2", [x.ws, open]);
+  await ask(open, "w-open", "Still open?");
+  await ask(closed, "w-gone", "Already settled?");
   await notice(x, { kind: "report", text: "Last night's report." });
+  await notice(x, { kind: "reply", text: "The answer." });
   await pass(x);
-  expect((await notices(x)).map((r) => r.state)).toEqual(["queued", "queued", "queued"]);
-  await x.q("update core.tasks set status = 'done' where workspace_id = $1 and id = $2", [x.ws, closed]);
-  // The channels are back a day later.
+  expect((await notices(x)).map((r) => r.state)).toEqual(["queued", "queued", "queued", "queued"]);
+  // The channels are back a day later; the second question was answered meanwhile (its task no longer waits on it).
   v.state.answer = () => ({ status: 200, body: {} });
   v.seen.length = 0;
   x.clock.offsetMs = 26 * 3_600_000;
   await x.q("update core.notices set next_at = now() - interval '1 second' where workspace_id = $1", [x.ws]);
   await pass(x);
   const rows = await notices(x);
-  expect(rows.map((r) => [r.text, r.state])).toEqual([["Still open?", "delivered"], ["Already settled?", "duplicate"], ["Last night's report.", "digest"]]);
-  expect(v.seen.map((r) => String(JSON.parse(r.body.toString("utf8")).text))).toEqual(["Still open?"]);
+  expect(rows.map((r) => [r.text, r.state])).toEqual([["Still open?", "delivered"], ["Already settled?", "duplicate"], ["Last night's report.", "digest"], ["The answer.", "delivered"]]);
+  expect(v.seen.map((r) => String(JSON.parse(r.body.toString("utf8")).text)).sort()).toEqual(["Still open?", "The answer."]);
 });
 
 test("typing is sent again while the chat run is live, and stops when it ends", async () => {
