@@ -206,7 +206,7 @@ export async function feedPass(gh: Gh, repo: string, saved: RepoState | undefine
   };
 
   // Who an author is (owner, 2026-12-11: uncertain text never gets owner authority): agent when the author is the install's own
-  // App (its bot login, which the sign-in's `/user` never names), or when signed text is, by the kernel's write receipts, the
+  // App (its bot login, which the sign-in's `/user` never names), or when the sign-in's text is, by the kernel's write receipts, the
   // fleet's own write at that very node with that very text. Any other signed text is outside: the fleet may have posted it
   // through the owner's sign-in, or anyone may have typed it, and nothing tells which. Else owner when GitHub says the author
   // belongs to the repo (its association, the sign-in itself, or write access), else outside.
@@ -256,11 +256,19 @@ export async function feedPass(gh: Gh, repo: string, saved: RepoState | undefine
     const appBot = await appBotOf(who);
     if (appBot === true) return { kind: "agent", sure: true };
     if (appBot === "unknown") return { kind: "outside", sure: false, pending: true };
+    const mine = who !== "" && who.toLowerCase() === (await self());
     if (isSigned) {
       // The fleet's echo is written through the sign-in itself: a receipt never makes someone else's PR, issue or comment the agent's.
-      if (who.toLowerCase() !== (await self())) return { kind: "outside", sure: true };
+      if (!mine) return { kind: "outside", sure: true };
       const r = await receipt();
       return r === "pending" ? { kind: "outside", sure: false, pending: true } : { kind: r === "own" ? "agent" : "outside", sure: true };
+    }
+    // Unsigned text from the sign-in itself is the fleet's where a receipt matches it: a repo the owner listed (github_human_repos)
+    // takes agent writes as his sign-in, unsigned.
+    if (mine) {
+      const r = await receipt();
+      if (r === "pending") return { kind: "outside", sure: false, pending: true };
+      if (r === "own") return { kind: "agent", sure: true };
     }
     const m = await membership(who, association);
     return { kind: m.member ? "owner" : "outside", sure: m.sure };

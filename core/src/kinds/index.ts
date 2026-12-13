@@ -107,6 +107,12 @@ const REPO = /^[\w.-]{1,100}\/[\w.-]{1,100}$/;
 /** A repository as `owner/name`: each part up to 100 letters, digits, `_`, `.` or `-`. */
 export const Repo = z.string().regex(REPO, "owner/name");
 export const isRepo = (v: string): boolean => REPO.test(v);
+/** The github module's setting listing the repos whose agent commits, branches and pull requests go out as the owner's sign-in, unsigned (docs/design/github-identity.md). */
+export const OWNER_REPOS_SETTING = "github_human_repos";
+/** The repos a saved `OWNER_REPOS_SETTING` value lists. */
+export const ownerRepoList = (v: unknown): string[] => (Array.isArray(v) ? v.filter((r): r is string => typeof r === "string" && isRepo(r)) : []);
+/** Whether `repo` is one of `repos` (compared case-insensitively). */
+export const ownerListed = (repos: readonly string[], repo: string): boolean => repos.some((r) => r.toLowerCase() === repo.toLowerCase());
 /** What a caught value says: an Error's message, anything else as text. */
 export const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 

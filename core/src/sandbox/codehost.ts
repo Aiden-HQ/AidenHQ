@@ -21,7 +21,15 @@ export type CodeHost = {
   as(repo: string, access: Access, o?: { owner?: boolean }): Promise<{ token: string; as: "app" | "owner" | "anonymous" }>;
   /** Whether the install can reach `repo` as itself: the App is installed, or the owner's sign-in sees it (with `write`, may push to it). */
   reachable(repo: string, o?: { fresh?: boolean; write?: boolean }): Promise<boolean>;
+  /**
+   * One commit GitHub makes and signs on `branch` as the owner's own sign-in, never the App (`createCommitOnBranch`, which takes
+   * no author: the token's account is it): `files` written and `deletions` removed on `expected`, the branch's tip. `create`: the
+   * branch does not exist yet and is first made at `expected`. No sign-in refuses before anything is sent; `unanswered`: no
+   * definite answer. Only a host that can sign as the owner has it.
+   */
+  ownerCommit?(repo: string, c: OwnerCommit): Promise<{ sha: string } | { refused: string } | { unanswered: string }>;
 };
+type OwnerCommit = { branch: string; expected: string; create: boolean; message: string; files: Record<string, Buffer>; deletions: string[] };
 // The one way a caller asks for a credential: an access kind, mapped here to the installation token's `permissions` (the
 // local arm needs none). A new caller (the GitHub module's issue, PR and actions writes) adds its kind to this map; there
 // is no second token path. `workflows`: a push that changes `.github/workflows/` (GitHub refuses it with contents alone);
@@ -46,6 +54,8 @@ export function repoParts(repo: string): [string, string] {
 }
 
 const API = "https://api.github.com";
+const OWNER_COMMIT = "mutation($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { oid } } }";
+const OwnerCommitAnswer = z.looseObject({ data: z.looseObject({ createCommitOnBranch: z.looseObject({ commit: z.looseObject({ oid: z.string() }).nullish() }).nullish() }).nullish(), errors: z.array(z.looseObject({ message: z.string().optional() })).optional() });
 const LOOKUP_MS = 10 * 60_000;
 // A "not there" answer (no installation, or a sign-in that can't see or push) is kept only this long: an owner who installs the App or
 // gets access is served within it.
@@ -308,6 +318,41 @@ export function githubCodeHost(secret: (name: string) => string | undefined, o: 
     },
     as,
     token,
+    async ownerCommit(repo, c) {
+      const token = await signedIn();
+      if (!token) return { refused: "GitHub is not signed in, so nothing was sent" };
+      const [owner, name] = repoParts(repo);
+      const said = (r: { status: number; json: unknown }) => z.looseObject({ message: z.string().optional() }).safeParse(r.json).data?.message ?? `HTTP ${r.status}`;
+      if (c.create) {
+        const r = await call("POST", `/repos/${owner}/${name}/git/refs`, token, { ref: `refs/heads/${c.branch}`, sha: c.expected }).catch((e: unknown) => ({ status: 0, json: { message: String(e) } }));
+        // A branch made with nothing on it yet changes no work: any failure here is a refusal.
+        if (r.status !== 201) return { refused: `GitHub did not create \`${c.branch}\` (${said(r).slice(0, 200)})` };
+      }
+      const lines = c.message.split("\n");
+      const input = {
+        branch: { repositoryNameWithOwner: `${owner}/${name}`, branchName: c.branch },
+        expectedHeadOid: c.expected,
+        message: { headline: (lines[0] ?? "").trim().slice(0, 250) || "Update", body: lines.slice(1).join("\n").trim() },
+        fileChanges: {
+          additions: Object.entries(c.files).sort(([a], [b]) => (a < b ? -1 : 1)).map(([path, bytes]) => ({ path, contents: bytes.toString("base64") })),
+          deletions: [...c.deletions].sort().map((path) => ({ path })),
+        },
+      };
+      let r: { status: number; json: unknown };
+      try {
+        r = await call("POST", "/graphql", token, { query: OWNER_COMMIT, variables: { input } });
+      } catch (e) {
+        return { unanswered: String(e).slice(0, 200) };
+      }
+      const got = OwnerCommitAnswer.safeParse(r.json);
+      const made = got.success ? got.data.data?.createCommitOnBranch?.commit?.oid : undefined;
+      const errors = got.success ? (got.data.errors ?? []) : [];
+      if (r.status < 300 && made && !errors.length) return { sha: made };
+      const why = errors.map((e) => e.message ?? "").filter(Boolean).join("; ") || said(r);
+      // A 5xx, a rate limit, or an answer with neither a commit nor an error says nothing about what GitHub did.
+      if (r.status >= 500 || r.status === 429 || /rate limit/i.test(why) || (r.status < 300 && !errors.length)) return { unanswered: why.slice(0, 200) };
+      return { refused: why.slice(0, 300) };
+    },
     async defaultBranch(repo) {
       const [owner, name] = repoParts(repo);
       const r = await call("GET", `/repos/${owner}/${name}`, (await as(repo, "read")).token || undefined);
@@ -378,6 +423,10 @@ export function codeHostFor(o: { local: CodeHost; github?: CodeHost }): CodeHost
     reachable: async (repo, ro) => (repoParts(repo)[0] === "local" || o.github ? pick(repo).reachable(repo, ro) : false),
     remote: (repo) => pick(repo).remote(repo),
     openPulls: (repo, branch) => pick(repo).openPulls(repo, branch),
+    ownerCommit: async (repo, c) => {
+      const h = pick(repo);
+      return h.ownerCommit ? h.ownerCommit(repo, c) : { refused: `${repo}'s code host can't make a commit as the owner` };
+    },
   };
 }
 

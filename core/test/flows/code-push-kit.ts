@@ -56,7 +56,7 @@ export const closeLive = async () => {
 };
 
 export type Box = Awaited<ReturnType<typeof boxRig>>;
-type BoxOpts = { kernelWiring?: boolean; facts?: PublishFacts; codeHost?: (local: CodeHost) => CodeHost; securityPrs?: (repo: string) => boolean | undefined; productRepo?: string; agentsOrgs?: string[]; platform?: boolean; review?: "approve" | "reject"; holders?: string[] };
+type BoxOpts = { kernelWiring?: boolean; facts?: PublishFacts; codeHost?: (local: CodeHost) => CodeHost; securityPrs?: (repo: string) => boolean | undefined; productRepo?: string; agentsOrgs?: string[]; platform?: boolean; review?: "approve" | "reject"; holders?: string[]; ownerRepos?: string[] };
 export async function boxRig(o: BoxOpts = {}) {
   const { dir, remotes, work, base } = await remotesAt("publish-");
   const local = localCodeHost(remotes);
@@ -65,7 +65,7 @@ export async function boxRig(o: BoxOpts = {}) {
   const reviewed: unknown[] = [];
   const unlisted = new Set<string>();
   const scope = { listed: (repo: string) => repo.startsWith("local/") && !unlisted.has(repo), agentsOrgs: () => o.agentsOrgs ?? [] };
-  const publish = { instanceRepo: () => "local/instance", productRepo: () => o.productRepo, platform: () => o.platform ?? false, securityPrs: o.securityPrs ?? (() => undefined), holderTools: () => o.holders ?? ["security.finding_verdict"] };
+  const publish = { instanceRepo: () => "local/instance", productRepo: () => o.productRepo, platform: () => o.platform ?? false, securityPrs: o.securityPrs ?? (() => undefined), holderTools: () => o.holders ?? ["security.finding_verdict"], ...(o.ownerRepos ? { ownerRepos: () => o.ownerRepos ?? [] } : {}) };
   // The release kernel's own wiring: the options `runKernel` builds from its environment (the launcher's address and key file, the
   // local code host under the data dir, the publish facts), instead of the literal ones.
   const keyFile = join(dir, "launcher-key");
@@ -99,14 +99,14 @@ export async function engineer(r: Box) {
   const caller = { ws: WorkspaceId.parse(r.x.ws), sandbox: sbx, gen: 1, kind: "session" as const, ref: owner.ref, item, untrusted: false, envelope: null };
   const number = z.coerce.number().parse((await r.x.q("select number from core.tasks where id = $1", [task]))[0].number);
   const heads = new Map<string, string>();
-  const upload = async (u: { repo?: string; branch: string; files?: Record<string, string>; from?: string; merge?: string }) => {
+  const upload = async (u: { repo?: string; branch: string; files?: Record<string, string>; from?: string; merge?: string; message?: string }) => {
     await git(r.work, "checkout", "-q", "-B", u.branch, u.from ?? r.base);
     if (u.merge) await git(r.work, "merge", "-q", "--no-edit", u.merge);
     for (const [f, text] of Object.entries(u.files ?? { VERSION: `${u.branch}\n` })) {
       await mkdir(dirname(join(r.work, f)), { recursive: true });
       await Bun.write(join(r.work, f), text);
       await git(r.work, "add", "-A");
-      await git(r.work, "commit", "-q", "-m", `${u.branch} ${f}`);
+      await git(r.work, "commit", "-q", "-m", u.message ?? `${u.branch} ${f}`);
     }
     const head = await git(r.work, "rev-parse", "HEAD");
     await git(r.work, "update-ref", `refs/aidenhq/publish/${head}`, head);

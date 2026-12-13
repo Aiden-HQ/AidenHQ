@@ -41,6 +41,8 @@ description: "Publishes a branch with `aidenhq publish` and its PR with pr_open 
    branch that requires signed commits, the publish is one commit GitHub makes and signs with your content, so that
    head is GitHub's. There GitHub writes regular files: leave a new executable, a symlink, a submodule or a mode change
    to a person, said on the task. To take in a newer base there, rebase or merge onto the base's tip and publish.
+   On a repository the owner listed in `github_human_repos`, each publish is one commit GitHub makes and signs as his own
+   sign-in with your content (regular files only, as above); your next publish of the branch builds on your own last head.
    A `publish-refused:` answer (a repository rule) ends the wake: post its reason on the task in one line.
 6. **Your reply** is context for the AI reviewer, never part of the request: it states the change, its evidence, what
    you left out and why, and any "Non-blocking code-review findings". The task alone sets the change's scope and

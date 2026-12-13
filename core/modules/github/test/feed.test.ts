@@ -724,6 +724,22 @@ test("authorship: signed text is the agent's when a write receipt names its node
   expect(edits.map((e) => [e.data?.number, e.data?.author_kind, e.data?.author_kind_before])).toEqual([[1, "outside", "agent"]]);
 });
 
+test("authorship: the sign-in's unsigned text is the agent's when a write receipt matches it (a repo listed in github_human_repos), else the owner's", async () => {
+  const s = authorship();
+  s.gh.quietRepo("o/r");
+  s.gh.head("o/r", "a".repeat(40), 0);
+  await s.scope.pass();
+  const mine = (n: number, body: string) => ({ ...pr(n, { user: "owner", head: String(n).repeat(40) }), node_id: `PR_kw${n}`, author_association: "OWNER", body });
+  const pulls = [mine(1, "Adds the export."), mine(2, "Adds the export."), mine(3, "Adds the import.")];
+  // PR 1 is the fleet's write as sent through the owner's sign-in, unsigned; PR 2 the owner's own words; PR 3's write is still being sent.
+  s.receipts.delivered.set("PR_kw1", "Adds the export.");
+  s.receipts.sending.add("Adds the import.");
+  s.clock.now += 60_000;
+  s.gh.quietRepo("o/r", { pulls });
+  for (const p of pulls) s.gh.head("o/r", p.head.sha, p.number);
+  expect(kindsByNumber(await s.scope.pass(), "pull_request.opened")).toEqual({ 1: "agent", 2: "owner" });
+});
+
 test("authorship: a PR opened and closed unseen while its write is still being sent is announced once the receipt settles", async () => {
   const s = authorship();
   s.gh.quietRepo("o/r");
