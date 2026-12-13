@@ -5,6 +5,8 @@ import { mergeState } from "./merge-state.ts";
 // The merge rule, judged from GitHub's view of a PR at the head the caller bound: one row per situation, each the rule's own answer.
 // (The tool around it, binding a merge to its head and proving a lost answer, is codehost.test.ts's.)
 const HEAD = "a".repeat(40);
+const SOURCE = ".github/supply-chain-source-exceptions.yaml";
+const EXCEPTIONS = ".github/supply-chain-exceptions.yaml";
 const PASS: Review = { verdict: "pass" };
 type Check = { name: string; conclusion: string | null; required?: boolean };
 type Opts = Parameters<typeof mergeState>[0];
@@ -75,6 +77,17 @@ const ROWS: Row[] = [
   { name: "a merge-queue branch with a code-owner request still enters the queue, since its BLOCKED is the queue's", state: asked({ merge: "BLOCKED", queue: true }, codeOwner), path: { queue: true }, is: { do: "merge", via: "queue" } },
   { name: "BLOCKED with every required check green and a review missing is a review hold, not a missing check", state: asked({ merge: "BLOCKED", checks: [{ name: "ci-required", conclusion: "SUCCESS", required: true }] }, { reviewDecision: "REVIEW_REQUIRED" }), path: { queue: false, required: ["ci-required"] }, is: { do: "wait", approval: true }, why: "approving review", not: ["settling"] },
   { name: "BLOCKED on a merge-queue branch with every required check green is the queue's hold: it enters the queue", state: asked({ merge: "BLOCKED", queue: true, checks: [{ name: "ci-required", conclusion: "SUCCESS", required: true }] }), path: { queue: true, required: ["ci-required"] }, is: { do: "merge", via: "queue" } },
+  // A supply-chain exception file is approved by a person's review on its head, and the source file alone so no change records its own approval.
+  { name: "a source-exceptions change with no head approval waits for a person, never the App's approval", state: asked({ files: [SOURCE] }), is: { do: "wait", approval: true, appApprove: false }, why: "needs a person's approving review on its head", not: ["settling"] },
+  { name: "a writer's approval on the source change's head merges", state: asked({ files: [SOURCE], reviews: [{ state: "APPROVED", login: "maya" }] }), is: { do: "merge" } },
+  { name: "an approval on an earlier head does not count", state: asked({ files: [SOURCE], reviews: [{ state: "APPROVED", login: "maya", oid: "b".repeat(40) }] }), is: { do: "wait", approval: true, appApprove: false }, why: "approving review on its head" },
+  { name: "a Bot's approval does not count", state: asked({ files: [SOURCE], reviews: [{ state: "APPROVED", login: "aidenhq-alpha", bot: true }] }), is: { do: "wait", approval: true, appApprove: false } },
+  { name: "a [bot] login's approval does not count", state: asked({ files: [SOURCE], reviews: [{ state: "APPROVED", login: "aidenhq-alpha[bot]" }] }), is: { do: "wait", approval: true, appApprove: false } },
+  { name: "a source-exceptions change bundled with another path fails and names it", state: asked({ files: [SOURCE, "core/Dockerfile"] }), is: { do: "fail" }, why: "must go alone, and this also changes core/Dockerfile" },
+  { name: "the security-exceptions file may be bundled with the pin it covers, but still needs the head approval", state: asked({ files: [EXCEPTIONS, "core/Dockerfile"] }), is: { do: "wait", approval: true, appApprove: false }, why: "needs a person's approving review on its head" },
+  { name: "the security-exceptions file with a head approval merges bundled with its pin", state: asked({ files: [EXCEPTIONS, "core/Dockerfile"], reviews: [{ state: "APPROVED", login: "maya" }] }), is: { do: "merge" } },
+  { name: "a cut file list fails closed", state: asked({ filesCut: true }), is: { do: "fail" }, why: "more than 100 files" },
+  { name: "a cut review list fails closed", state: asked({ files: [SOURCE] }, { latestOpinionatedReviews: { pageInfo: { hasNextPage: true, endCursor: null }, nodes: [] } }), is: { do: "fail" }, why: "more than 100 reviews" },
 ];
 
 test.each(ROWS)("the merge rule: $name", ({ state, review, path, stop, is, why, not }) => {

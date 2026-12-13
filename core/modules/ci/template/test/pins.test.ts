@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
+import { readExceptions } from "../.github/supply-chain/best-version.ts";
 import { checkAges, dateApt, scanFile, scanRef, wanted, type Pin } from "../.github/supply-chain/pins.ts";
 
 // Debian publishes its -updates/-security indexes as Packages.xz only, decoded by the system `xz` (no dependency). The
@@ -73,6 +74,26 @@ test("pins: unpinned images, actions, installs and undeclared apt pins fail; new
   assert.equal((await checkAges({ pins: [img], exceptions: advisory({ digest: `sha256:${"e".repeat(64)}` }), date: fresh, now })).length, 1);
   // An exception with neither digest nor sha keeps covering every rebuild of its tag.
   assert.deepEqual(await checkAges({ pins: [img], exceptions: advisory({ digest: undefined }), date: fresh, now }), []);
+});
+
+test("pins: a new third-party apt pin needs its owner-approved source record on the base branch", async () => {
+  const date = async () => ({ published: day(30), via: "test" });
+  const sh = (source: string) => scanFile("ops/setup.sh", `# apt-source: ${source}\napt-get install -y tool=1.2.3\n`);
+  const third = sh("https://repo.example/apt noble main");
+  const noRecord = await checkAges({ pins: third.pins, basePins: [], date, now });
+  assert.equal(noRecord.length, 1);
+  assert.match(noRecord[0] ?? "", /ecosystem: apt, package: tool, to: "https:\/\/repo\.example\/apt noble main", approved_by: owner/);
+  const record = readExceptions('- { ecosystem: apt, package: tool, to: "https://repo.example/apt noble main", approved_by: owner, reference: "the owner said so" }');
+  assert.deepEqual(await checkAges({ pins: third.pins, basePins: [], sourceExceptions: record, date, now }), []);
+  // Another source or package, or a record not approved by the owner, covers nothing.
+  for (const to of ["https://repo.example/apt stable main", "https://other.example/apt noble main"]) {
+    assert.equal((await checkAges({ pins: third.pins, basePins: [], sourceExceptions: readExceptions(`- { ecosystem: apt, package: tool, to: "${to}", approved_by: owner }`), date, now })).length, 1);
+  }
+  assert.equal((await checkAges({ pins: third.pins, basePins: [], sourceExceptions: readExceptions('- { ecosystem: apt, package: tool, to: "https://repo.example/apt noble main", approved_by: maintainer }'), date, now })).length, 1);
+  // The distro's own pockets need no record, and neither does a pin unchanged from the base.
+  assert.deepEqual(await checkAges({ pins: sh("ubuntu noble").pins, basePins: [], date, now }), []);
+  assert.deepEqual(await checkAges({ pins: sh("debian bookworm").pins, basePins: [], date, now }), []);
+  assert.deepEqual(await checkAges({ pins: third.pins, basePins: third.pins, date, now }), []);
 });
 
 test("pins: best-version recommends a tag only at the digest its exception scopes", async () => {

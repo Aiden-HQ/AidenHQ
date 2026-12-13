@@ -398,6 +398,16 @@ export function scanFile(path: string, text: string): { pins: Pin[]; problems: s
 }
 // An apt pin's sources are part of it: the same version from another repository is dated again.
 const key = (p: Pin) => JSON.stringify([p.kind, p.name, p.version, p.digest, p.sha, p.release, p.sources]);
+// A declared apt source is the distro's own only on these hosts: every other `# apt-source:` URL is a third-party registry.
+const DISTRO_APT_HOSTS = new Set(["archive.ubuntu.com", "old-releases.ubuntu.com", "deb.debian.org", "archive.debian.org"]);
+const sourceHost = (source: string): string | undefined => {
+  try { return new URL(source.split(/\s+/)[0]!).hostname.toLowerCase(); } catch { return undefined; }
+};
+/** The declared sources of an apt pin that are not the distro's own: those need an owner-approved record on the base branch. */
+const thirdPartySources = (p: Pin): string[] => (p.sources ?? []).filter((s) => { const host = sourceHost(s); return host !== undefined && !DISTRO_APT_HOSTS.has(host); });
+/** A source-exceptions record approval of exactly this package and declared source. */
+const sourceApproved = (p: Pin, source: string, exceptions: Exception[]): boolean =>
+  exceptions.some((e) => e.ecosystem === "apt" && e.package === p.package && e.to === source && e.approved_by === "owner");
 // An advisory exception covers the pin's ecosystem/package/version and advisory; its digest or sha, when given, scopes it
 // to that exact image build.
 const exceptionFor = (p: Pin, exceptions: Exception[]) => exceptions.find((e) => e.ecosystem === p.kind && e.package === p.package && e.version === p.version && e.advisory
@@ -408,13 +418,21 @@ const ownerApproved = (p: Pin, exceptions: Exception[], now: number) => exceptio
   && now < Date.parse(e.expires!) && Date.parse(e.expires!) - now <= 14 * DAY && e.digest === p.digest && e.sha === p.sha);
 
 /** Date each new or changed pin; the problems, one line each. `date(pin)` returns {published, via} or throws (then `warn`s). */
-export async function checkAges({ pins, basePins = [], exceptions = [], date = datePin, now = Date.now(), warn = console.warn }: { pins: Pin[]; basePins?: Pin[]; exceptions?: Exception[]; date?: (p: Pin) => Promise<{ published: string; via: string }>; now?: number; warn?: (line: string) => void }): Promise<string[]> {
+export async function checkAges({ pins, basePins = [], exceptions = [], sourceExceptions = [], date = datePin, now = Date.now(), warn = console.warn }: { pins: Pin[]; basePins?: Pin[]; exceptions?: Exception[]; sourceExceptions?: Exception[]; date?: (p: Pin) => Promise<{ published: string; via: string }>; now?: number; warn?: (line: string) => void }): Promise<string[]> {
   const old = new Set(basePins.map(key));
   const seen = new Set<string>();
   const problems: string[] = [];
   for (const p of pins) {
     if (old.has(key(p)) || seen.has(key(p))) continue;
     seen.add(key(p));
+    // A new or changed apt pin from a third-party repository is a source change: its record must already be on the base branch, never this PR's.
+    if (p.kind === "apt") {
+      for (const source of thirdPartySources(p)) {
+        if (!sourceApproved(p, source, sourceExceptions)) {
+          problems.push(`${p.at}: ${p.name}${p.version ? ` ${p.version}` : ""} is a new or changed pin from a third-party apt source (${source}): add \`- { ecosystem: apt, package: ${p.name}, to: "${source}", approved_by: owner }\` to .github/supply-chain-source-exceptions.yaml on the base branch first`);
+        }
+      }
+    }
     const label = `${p.at}: ${p.name}${p.version && p.kind !== "docker" ? ` ${p.version}` : ""}${p.digest ? `@${p.digest.slice(0, 19)}…` : ""}${p.release ? ` (${p.release})` : ""}`;
     try {
       const { published, via } = await date(p);
@@ -490,7 +508,10 @@ async function main() {
   const now = scanRef(head);
   let exText = "";
   try { exText = git("show", `${head}:.github/supply-chain-exceptions.yaml`); } catch { /* ignore: none yet */ }
-  const ages = await checkAges({ pins: now.pins, basePins: scanRef(base).pins, exceptions: readExceptions(exText) });
+  // Source records are read from the base: a PR may only use an approval that landed before it, never record its own.
+  let srcText = "";
+  try { srcText = git("show", `${base}:.github/supply-chain-source-exceptions.yaml`); } catch { /* ignore: none yet */ }
+  const ages = await checkAges({ pins: now.pins, basePins: scanRef(base).pins, exceptions: readExceptions(exText), sourceExceptions: readExceptions(srcText) });
   const problems = [...now.problems, ...ages];
   console.log(`${now.pins.length} pins; ${now.problems.length} unpinned; ${ages.length} too new`);
   if (problems.length) { console.error(problems.join("\n")); process.exit(1); }

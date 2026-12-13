@@ -20,6 +20,9 @@ const APPROVAL_CHECK = "aidenhq/approval-holds";
 const APPROVAL_OBSERVE = "aidenhq/approval-holds (observe)";
 /** The label `pr_hold` puts on a PR to hold it from every automatic merge. */
 export const HOLD_LABEL = "ship:stop";
+/** The supply-chain exception files: a change to either is approved by a person reviewing the change itself. */
+const SOURCE_EXCEPTIONS = ".github/supply-chain-source-exceptions.yaml";
+const EXCEPTIONS = ".github/supply-chain-exceptions.yaml";
 /** GitHub treats label names as one whatever their case: `Ship:Stop` is the hold. A calling module may name a stop label of its own (`extra`): it holds too, and never lifts the default. */
 export const isHold = (name: string, extra?: string): boolean => holdLabel(name, extra) !== undefined;
 /** The stop label `name` is, spelled as the rule names it. */
@@ -78,7 +81,15 @@ export const MergeState = z.looseObject({
           // The open threads: the first hundred, and whether more follow (then the full read is made).
           reviewThreads: z.looseObject({ pageInfo: z.looseObject({ hasNextPage: z.boolean() }).optional(), nodes: z.array(z.looseObject({ id: z.string(), isResolved: z.boolean(), viewerCanResolve: z.boolean().optional(), path: z.string().nullish(), comments: z.looseObject({ nodes: z.array(z.looseObject({ fullDatabaseId: z.string().nullish(), author: z.looseObject({ login: z.string() }).nullish() })) }).optional() })) }).nullish(),
           labels: z.looseObject({ pageInfo: z.looseObject({ hasNextPage: z.boolean() }).optional(), nodes: z.array(z.looseObject({ name: z.string() })) }).nullish(),
-          latestOpinionatedReviews: z.looseObject({ pageInfo: z.looseObject({ hasNextPage: z.boolean(), endCursor: z.string().nullish() }).optional(), nodes: z.array(z.looseObject({ state: z.string(), author: z.looseObject({ login: z.string() }).nullish() })) }).nullish(),
+          // The changed paths: the source-exceptions file must change no other, and a cut list is refused rather than read as one.
+          files: z.looseObject({ pageInfo: z.looseObject({ hasNextPage: z.boolean() }).optional(), nodes: z.array(z.looseObject({ path: z.string() })) }).nullish(),
+          // A writer's latest opinionated review: its head is the commit it judged, and a Bot is never the person who approves.
+          latestOpinionatedReviews: z
+            .looseObject({
+              pageInfo: z.looseObject({ hasNextPage: z.boolean(), endCursor: z.string().nullish() }).optional(),
+              nodes: z.array(z.looseObject({ state: z.string(), commit: z.looseObject({ oid: z.string().nullish() }).nullish(), author: z.looseObject({ login: z.string(), __typename: z.string().nullish() }).nullish() })),
+            })
+            .nullish(),
           commits: z.looseObject({ nodes: z.array(z.looseObject({ commit: z.looseObject({ oid: z.string().nullish(), statusCheckRollup: Rollup }) })) }).nullish(),
         })
         .nullish(),
@@ -103,6 +114,10 @@ const time = (v: string | null | undefined) => {
 const rankOf = (n: Node): number | undefined => (kindOf(n) === "status" ? time(n.createdAt) : (n.databaseId ?? time(n.startedAt) ?? time(n.completedAt)));
 
 const rollupOf = (pr: Pr): Rollup => pr.commits?.nodes[0]?.commit.statusCheckRollup;
+
+/** A review's author is a person only when GitHub calls it a User (an App or bot account is a Bot) and its login carries no bot suffix. */
+const person = (review: NonNullable<Pr["latestOpinionatedReviews"]>["nodes"][number]): boolean =>
+  !!review.author && review.author.__typename !== "Bot" && !/\[bot\]$/i.test(review.author.login);
 
 /** Every context in a rollup as a named check; `ok` counts neutral and skipped as passed, `success` only success. */
 function contextChecks(rollup: Rollup): Check[] {
@@ -200,6 +215,23 @@ export function decide(s: MergeState, head: string, review: Review, path: Path =
   if (pr.labels?.pageInfo?.hasNextPage) return { do: "fail", why: "more than 100 labels on it, so a hold can't be ruled out" };
   const hold = (pr.labels?.nodes ?? []).map((l) => holdLabel(l.name, stopLabel)).find((l) => l !== undefined);
   if (hold) return { do: "wait", why: `it carries the \`${hold}\` label: merged once the label is removed` };
+  // A supply-chain exception file is approved by the owner reviewing the change: a person's approving review on its head, and
+  // the source file alone so no change can record its own approval. This runs before the queue decision so no queue skips it.
+  const files = pr.files;
+  if (!files) return { do: "fail", why: "its changed files could not be read, so a supply-chain exception change can't be ruled out" };
+  if (files.pageInfo?.hasNextPage) return { do: "fail", why: "more than 100 files changed on it, so a supply-chain exception change can't be ruled out" };
+  const paths = files.nodes.map((f) => f.path);
+  const source = paths.includes(SOURCE_EXCEPTIONS);
+  const exceptions = paths.includes(EXCEPTIONS);
+  if (source || exceptions) {
+    if (source) {
+      const others = paths.filter((p) => p !== SOURCE_EXCEPTIONS);
+      if (others.length) return { do: "fail", why: `a change to ${SOURCE_EXCEPTIONS} must go alone, and this also changes ${others.join(", ")}` };
+    }
+    const file = source ? SOURCE_EXCEPTIONS : EXCEPTIONS;
+    const approved = (pr.latestOpinionatedReviews?.nodes ?? []).some((r) => r.state === "APPROVED" && r.commit?.oid === pr.headRefOid && person(r));
+    if (!approved) return { do: "wait", why: `a change to ${file} needs a person's approving review on its head`, approval: true, appApprove: false };
+  }
   const rollup = rollupOf(pr);
   if (rollup?.contexts.pageInfo?.hasNextPage) return { do: "fail", why: "more than 100 checks on its head, so not all of them can be read" };
   // The observe twin of the approval check never gates (neutral, or in progress while the module judges); the required one gates when it failed.
