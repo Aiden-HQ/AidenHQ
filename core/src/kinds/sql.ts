@@ -35,9 +35,9 @@ export const ELIGIBLE_SQL = (p: string | undefined, now: string): string => `${c
 export const SLOTS = (agent: string, other?: string): string =>
   `(select count(*) from core.pending q join core.engine_runs er on er.run = q.live_run where q.workspace_id = ${agent}.workspace_id and q.agent_id = ${agent}.id and er.holds_slot${other ? ` and ${other}` : ""})`;
 
-/** The ends the machinery made, never the agent (`core.attempts.outcome->>'code'`): the run's computer was lost, or killed for memory.
- *  Such an attempt keeps its row, its code and its reason, but is no failure of the agent's. */
-const INFRA_ENDS: readonly RunEndCode[] = ["lost"];
+/** The ends the machinery made, never the agent (`core.attempts.outcome->>'code'`): the run's computer was lost or killed for memory,
+ *  or the kernel proved it could not go on. Such an attempt keeps its row, its code and its reason, but is no failure of the agent's. */
+const INFRA_ENDS: readonly RunEndCode[] = ["lost", "fault"];
 /** An attempt (a `core.attempts` alias) that failed through the agent's own run, not through the machinery (`INFRA_ENDS`). */
 export const AGENT_FAILED = (x?: string): string => `(${col(x, "state")} = 'failed' and coalesce(${col(x, "outcome")}->>'code', '') not in (${INFRA_ENDS.map((c) => `'${c}'`).join(", ")}))`;
 /** An attempt that ended through the agent's own run: done, or failed through the agent (`AGENT_FAILED`). */

@@ -291,13 +291,13 @@ test("a handoff that gives the owner's task back is acknowledged, not refused", 
   const l = w;
   const { ac, caller, task, onBox } = await waiting(l);
   await onBox();
-  // What the run said on its own task before goes with the hand-back, which moves the task off the run before it ends.
+  // What the run said on its own task is posted before the hand-back, which moves the task off the run before it ends.
   await ac.call(caller(), "core__task_comment", { body: "Checked both venues." });
   const r = await ac.call(caller(), "core__task_handoff", { comment: "Two options; pick one.", questions: [{ question: "Which?", options: ["A", "B"] }] });
   expect(r.isError).toBe(false);
   expect(r.text).toContain("back with the owner");
   expect(await l.q("select assignee_user_id from core.tasks where id = $1", [task])).toEqual([{ assignee_user_id: l.ownerId }]);
-  expect((await l.comments(task as TaskId)).map((c) => c.body)).toEqual([expect.stringMatching(/^Checked both venues\.\n\nTwo options; pick one\./)]);
+  expect((await l.comments(task as TaskId)).map((c) => c.body)).toEqual(["Checked both venues.", expect.stringMatching(/^Two options; pick one\./)]);
 }, 30_000);
 
 test("an input that joins the item while the box runs lowers what its calls may do, as the attempt handler lowers it", async () => {

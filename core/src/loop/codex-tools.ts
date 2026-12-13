@@ -136,6 +136,8 @@ const listedTools = (tools: readonly ToolView[]): ToolView[] => {
 };
 /** The MCP tool names a run registers: what its harness lists under the trust it serves. */
 export const catalogTools = (tools: readonly ToolView[], untrusted: boolean): string[] => listedTools(codexTools(tools, untrusted)).map((t) => t.name);
+// The core tools that move a task to someone else.
+const MOVES = new Set(["task_handoff", "task_assign"]);
 const asMcp = (t: ToolView): AgentTool => ({ name: t.name, description: t.description, inputSchema: t.parameters, ack: t.connection === "core" && t.access !== "read" });
 
 type CodexCallsDeps = EnvDeps & {
@@ -345,13 +347,15 @@ export function codexCalls(d: CodexCallsDeps): AgentCalls {
       const { rows: turns } = await store.pool.query("select coalesce(max((run_state->>'advice')::int), 0) as n from core.sandboxes where workspace_id = $1 and launched_by = $2", [caller.ws, a.attempt]);
       env.counters.advice = Math.max(before.advice, z.number().parse(turns[0]?.n));
     }
-    // A hand-back of the run's own task moves it off this run before it ends: the run's own-task words (`reported`) go with its comment.
-    const carried = await handoffCarry(tool, parsed.data, before, a);
+    // A call that may move the run's own task off it (a hand-back, a reassignment) would leave the run's own-task words (`reported`)
+    // unposted when it ends: they are posted first, while the run still holds the task.
+    const flush = await movesOwnTask(tool, parsed.data, before, a);
     // Each call is its own step: a second call is a second action.
     let r: Awaited<ReturnType<typeof runCall>>;
     const started = performance.now();
     try {
-      r = isAsk(tool) ? await askLater(a, step, AskArgs.parse(parsed.data)) : await runCall(env, { beating: (fn) => fn(), waiting: (fn) => fn() }, { name: step, tool, args: carried ?? parsed.data, detach: true, epoch: `${caller.sandbox}:${caller.gen}` });
+      if (flush) await a.comment(`${step}:said`, flush);
+      r = isAsk(tool) ? await askLater(a, step, AskArgs.parse(parsed.data)) : await runCall(env, { beating: (fn) => fn(), waiting: (fn) => fn() }, { name: step, tool, args: parsed.data, detach: true, epoch: `${caller.sandbox}:${caller.gen}` });
     } catch (e) {
       // The attempt lost the task (fenced, reassigned, closed) or a step failed: the call is answered, never left hanging.
       const why = errText(e);
@@ -377,7 +381,7 @@ export function codexCalls(d: CodexCallsDeps): AgentCalls {
         if (r.closeNote === undefined) delete s.closeNote;
         else s.closeNote = r.closeNote;
       }
-      if (carried && r.moved) delete s.reported;
+      if (flush) delete s.reported;
       if (r.reply) s.reported = s.reported ? `${s.reported}\n\n${r.reply}` : r.reply;
       if (r.moved && !(tool.connection === "core" && coreToolOf(tool.tool)?.status)) s.worked = true;
       if (r.moved) {
@@ -399,17 +403,11 @@ export function codexCalls(d: CodexCallsDeps): AgentCalls {
     return { text: r.output, isError: !r.moved, ...(r.images?.length ? { images: r.images } : {}), counted: counted ? "counted" : "applied" };
   }
 
-  async function handoffCarry(tool: ToolView, args: unknown, before: RunState, a: AttemptCtx): Promise<Record<string, unknown> | undefined> {
-    if (!(tool.connection === "core" && tool.tool === "task_handoff" && before.reported)) return undefined;
-    const p = z.looseObject({ task: z.number().optional(), comment: z.string() }).safeParse(args);
-    if (!p.success) return undefined;
-    if (p.data.task !== undefined) {
-      const own = (await store.pool.query("select number from core.tasks where workspace_id = $1 and id = $2", [a.ws, a.task])).rows[0]?.number;
-      if (Number(own) !== p.data.task) return undefined;
-    }
-    // Within the comment's own bound (20,000): the agent's hand-back words are kept whole, its earlier words cut to the room left.
-    const room = 20_000 - p.data.comment.length - 2;
-    return room > 0 ? { ...p.data, comment: `${before.reported.slice(0, room)}\n\n${p.data.comment}` } : undefined;
+  async function movesOwnTask(tool: ToolView, args: unknown, before: RunState, a: AttemptCtx): Promise<string | undefined> {
+    if (!(tool.connection === "core" && MOVES.has(tool.tool) && before.reported)) return undefined;
+    const task = z.looseObject({ task: z.number().optional() }).safeParse(args).data?.task;
+    if (task !== undefined && Number((await store.pool.query("select number from core.tasks where workspace_id = $1 and id = $2", [a.ws, a.task])).rows[0]?.number) !== task) return undefined;
+    return before.reported;
   }
 
   // The question goes to whoever decides this task, with its one-tap choices; the task waits on the answer, which wakes it.
