@@ -426,13 +426,20 @@ const ownerApproved = (p: Pin, exceptions: Exception[], now: number) => exceptio
 export async function checkAges({ pins, basePins = [], exceptions = [], sourceExceptions = [], date = datePin, now = Date.now(), warn = console.warn }: { pins: Pin[]; basePins?: Pin[]; exceptions?: Exception[]; sourceExceptions?: Exception[]; date?: (p: Pin) => Promise<{ published: string; via: string }>; now?: number; warn?: (line: string) => void }): Promise<string[]> {
   const old = new Set(basePins.map(key));
   const seen = new Set<string>();
-  // A pin unchanged at the same location is the base's own install. The global `old` key is only the dating deduplication:
-  // the same pin elsewhere on the base is a different install, so moving or adding one still needs the source record.
-  const unchanged = (p: Pin) => basePins.some((b) => b.at === p.at && key(b) === key(p));
+  // A pin occurrence is the base's own while its file has no more instances of that pin than the base does: lines inserted
+  // above it change only the line in `at`, while an added install of the same pin raises the count and is checked.
+  const fileOf = (p: Pin) => p.at.replace(/:\d+$/, "");
+  const group = (p: Pin) => `${fileOf(p)}\n${key(p)}`;
+  const baseCount = new Map<string, number>();
+  for (const b of basePins) baseCount.set(group(b), (baseCount.get(group(b)) ?? 0) + 1);
+  const headCount = new Map<string, number>();
   const problems: string[] = [];
   for (const p of pins) {
+    const g = group(p);
+    const occurrence = (headCount.get(g) ?? 0) + 1;
+    headCount.set(g, occurrence);
     // A new or changed apt pin from a third-party repository is a source change: its record must already be on the base branch, never this PR's.
-    if (p.kind === "apt" && !unchanged(p)) {
+    if (p.kind === "apt" && occurrence > (baseCount.get(g) ?? 0)) {
       for (const source of p.sources ?? []) {
         const problem = sourceProblem(p, source, sourceExceptions);
         if (problem) problems.push(problem);

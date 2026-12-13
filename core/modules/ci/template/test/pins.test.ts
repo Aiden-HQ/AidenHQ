@@ -96,9 +96,15 @@ test("pins: a new third-party apt pin needs its owner-approved source record on 
   assert.deepEqual(await checkAges({ pins: sh("https://security.ubuntu.com/ubuntu noble-security main").pins, basePins: [], date, now }), []);
   assert.deepEqual(await checkAges({ pins: sh("https://security.debian.org/debian-security bookworm-security main").pins, basePins: [], date, now }), []);
   assert.deepEqual(await checkAges({ pins: third.pins, basePins: third.pins, date, now }), []);
-  // An identical pin at another location on the base is a different install: the new occurrence still needs the record.
+  // An identical pin elsewhere on the base is a different install: the new occurrence still needs the record.
   const moved = scanFile("ops/other.sh", `# apt-source: https://repo.example/apt noble main\napt-get install -y tool=1.2.3\n`);
   assert.equal((await checkAges({ pins: moved.pins, basePins: third.pins, date, now })).length, 1);
+  // A second install of that pin in the same file is new too, however the base's line numbers have shifted.
+  const twice = scanFile("ops/setup.sh", `# apt-source: https://repo.example/apt noble main\napt-get install -y tool=1.2.3\n# apt-source: https://repo.example/apt noble main\napt-get install -y tool=1.2.3\n`);
+  assert.equal((await checkAges({ pins: twice.pins, basePins: third.pins, date, now })).length, 1);
+  // Lines inserted above an unchanged pin move its `at` but not its source: it stays the base's own install.
+  const shifted = scanFile("ops/setup.sh", `\n\n# apt-source: https://repo.example/apt noble main\napt-get install -y tool=1.2.3\n`);
+  assert.deepEqual(await checkAges({ pins: shifted.pins, basePins: third.pins, date, now }), []);
   // A source URL that cannot be parsed is reported, never silently treated as the distro's own and left undated.
   const bad = sh("https://repo.example:bad/apt noble main");
   assert.match((await checkAges({ pins: bad.pins, basePins: [], date, now }))[0] ?? "", /not a valid repository URL/);
