@@ -239,7 +239,7 @@ export function upgradeProblems(d: ProblemDeps) {
       seenRelease = release;
     }
     const now = d.now();
-    const before = await baseline(release, opened);
+    const { before, connected: connectedNow } = await baseline(release, opened);
     // After the first day nothing new is looked for; a problem found at its end is still told, and a connection the day's
     // last pass saw broken gets the one confirmation pass it was owed.
     const late = now.getTime() - opened.getTime() > DAY_MS;
@@ -276,10 +276,11 @@ export function upgradeProblems(d: ProblemDeps) {
     }
     seenFingerprints = nextFingerprints;
     seenConnections = nextConnections;
-    await q("update core.upgrade_baseline set pending = $2 where workspace_id = $1", [
-      d.ws,
-      JSON.stringify({ release, fingerprints: [...seenFingerprints], connections: [...seenConnections] }),
-    ]);
+    await q(
+      `insert into core.upgrade_baseline (workspace_id, release, connected, before, pending) values ($1, $2, $3, $4, $5)
+       on conflict (workspace_id) do update set pending = excluded.pending`,
+      [d.ws, release, connectedNow, before, JSON.stringify({ release, fingerprints: [...seenFingerprints], connections: [...seenConnections] })],
+    );
     if (late) return tell(release, now);
     if (now.getTime() - opened.getTime() >= SETTLE_MS) await lostSignIns(release, before, now);
     await tell(release, now);
@@ -331,7 +332,7 @@ export function upgradeProblems(d: ProblemDeps) {
     const prior = await priorBaseline();
     return !prior ? firstConnected(opened) : prior.release === release ? prior.before : prior.connected;
   }
-  async function baseline(release: string, opened: Date): Promise<string[]> {
+  async function baseline(release: string, opened: Date): Promise<{ before: string[]; connected: string[] }> {
     const connected = (await q("select name from core.connections where workspace_id = $1 and status = 'connected' order by name", [d.ws])).map((r) => String(r.name));
     const b = await before(release, opened);
     await q(
@@ -339,7 +340,7 @@ export function upgradeProblems(d: ProblemDeps) {
        on conflict (workspace_id) do update set release = excluded.release, connected = excluded.connected, before = excluded.before, at = now()`,
       [d.ws, release, connected, b],
     );
-    return b;
+    return { before: b, connected };
   }
   /** The baseline the release's own problems were recorded with, as name digests; `undefined` for a notice older than this. */
   async function recordedBaseline(release: string): Promise<string[] | undefined> {
