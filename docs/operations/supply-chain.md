@@ -27,10 +27,14 @@ or apt/git source: any other host is that other vendor's registry whatever it ca
 under that name, and the same repository copied onto such a host is still a new source. When they approve one for one package and one source, record it in
 `.github/supply-chain-source-exceptions.yaml`, in the same flow style, in a PR of its own:
 `- { ecosystem: apt, package: gh, from: "Debian sid main", to: "https://cli.github.com/packages stable main", version: 2.104.0, approved_by: owner, reference: "where the owner said so", reason: "CVE-…" }`.
-The AI reviewer reads that file from the base branch, and a change to the file itself goes alone (the platform check refuses
-it bundled with other files), so no PR can record or edit its own approval. The reviewer
-treats a record that names the diff's package and its new source as satisfying its new-source rule; without one, a new
-source is still rejected. The record approves that one package and source, nothing else.
+Both exception files are changes the owner approves by reviewing them. The merge rule
+(`core/modules/github/src/merge-rule.ts`) requires an approving review from a person (a non-bot writer) on the PR's current
+head for any change to either file, and never lets the App's own approval stand in for it. A change to
+`.github/supply-chain-source-exceptions.yaml` must also go alone: the merge rule refuses it bundled with any other path, so
+no PR can record or edit its own approval. CI's `pins.ts` reads the source file from the base commit: a new or changed apt
+pin from a third-party repository must already have a matching record there (`ecosystem: apt`, the same `package`, `to` the
+exact `<url> <suite> <component>`, and `approved_by: owner`), and a record added in the same PR does not count. The record
+approves that one package and source, nothing else.
 
 **Weekly report.** `node scripts/lint/deps-advisory.ts` (advisory, never fails) lists known vulnerabilities (OSV) in every
 Bun lockfile and each pin whose newest release at least 7 days old differs, for Dockerfiles, shell scripts, PyPI `==` pins and
