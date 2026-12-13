@@ -24,7 +24,7 @@ import type { ToolCall, ToolResult } from "../writes/index.ts";
 // 9:00 digest instead; the channel the owner last wrote from goes first.
 
 type NoticeKind = (typeof NOTICE_KINDS)[number];
-type Notice = OwnerNotice & { source: string; task?: TaskId };
+type Notice = OwnerNotice & { source: string; task?: TaskId; at: Date };
 /** A held notice re-checked as the digest promotes it: its rebuilt text, `drop` when it no longer stands, undefined when it is not its kind. */
 export type HeldReview = (notice: { subject: string | null; source: string; text: string }) => Promise<{ text: string } | { drop: true } | undefined>;
 /** A channel module's notice transport: its connection's declared `channel.send` tool, and its optional `typing` and
@@ -55,6 +55,7 @@ type Deps = {
 
 // An ask's notice is the question the task waits on: its source names that wait.
 const REQUESTER = "core:requester:";
+const OWNER_WAIT = "core:owner-wait:";
 const DEDUPE_MS = 10 * 60_000;
 const HOUR_MS = 3_600_000;
 const MINUTE_MS = 60_000;
@@ -178,8 +179,8 @@ export function createNotices(d: Deps) {
     const prefer = (n.via ? d.moduleOf(n.via) : undefined) ?? null;
     const order = promote(channelOrder(d.setting("channels"), all, n.kind, last).map((c) => c.module), prefer, all);
     await tx.query(
-      `insert into core.notices (workspace_id, source, task_id, kind, text, questions, dedupe_key, state, channels, prefer, decision_id, to_channel, to_thread, to_entry, subject) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15) on conflict (workspace_id, source) do nothing`,
-      [d.ws, n.source, n.task ?? null, n.kind, n.text, n.questions ? JSON.stringify(n.questions) : null, key, state, order, prefer, n.decision ?? null, n.channel ?? null, n.thread ?? null, n.entry ?? null, n.subject ?? null],
+      `insert into core.notices (workspace_id, source, task_id, kind, text, questions, dedupe_key, state, channels, prefer, decision_id, to_channel, to_thread, to_entry, subject, created_at) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16) on conflict (workspace_id, source) do nothing`,
+      [d.ws, n.source, n.task ?? null, n.kind, n.text, n.questions ? JSON.stringify(n.questions) : null, key, state, order, prefer, n.decision ?? null, n.channel ?? null, n.thread ?? null, n.entry ?? null, n.subject ?? null, n.at],
     );
   }
 
@@ -279,7 +280,7 @@ export function createNotices(d: Deps) {
         else {
           // Only the kernel's own notice names a decision to answer: from anything else the field is dropped.
           const { decision, ...said } = b.data;
-          await record(tx, { ...said, ...(decision && e.source === "core" ? { decision } : {}), source: `${e.source}:${e.sourceId}`, ...(e.taskId ? { task: e.taskId } : {}) }, last, all);
+          await record(tx, { ...said, ...(decision && e.source === "core" ? { decision } : {}), source: `${e.source}:${e.sourceId}`, at: e.at, ...(e.taskId ? { task: e.taskId } : {}) }, last, all);
         }
       }
       const end = rows.at(-1)?.position;
@@ -428,7 +429,8 @@ async function stillWaiting(tx: Tx, ws: WorkspaceId, at: Date): Promise<string |
       await d.store.pool.query("update core.notices set state = $3 where workspace_id = $1 and id = $2 and state = 'queued'", [d.ws, n.id, state]);
       return true;
     };
-    if (n.kind === "decision") return (await stillOpen(n)) ? false : settle("duplicate");
+    // A notice with one-tap answers asks something whatever its kind: it goes only while still open.
+    if (n.kind === "decision" || n.questions) return (await stillOpen(n)) ? false : settle("duplicate");
     if (n.source.startsWith("digest:")) return false;
     if (n.kind !== "alert") return settle("digest");
     const v = await d.review?.({ subject: n.subject, source: n.source, text: n.text });
@@ -445,6 +447,8 @@ async function stillWaiting(tx: Tx, ws: WorkspaceId, at: Date): Promise<string |
     if (n.decision_id) return q("select 1 from core.decisions where workspace_id = $1 and id = $2 and state = 'pending' and expires_at > now()", [n.decision_id]);
     if (!n.task_id) return true;
     if (n.source.startsWith(REQUESTER)) return q("select 1 from core.tasks where workspace_id = $1 and id = $2 and status = 'waiting_owner' and waiting_on->>'wait' = $3", [n.task_id, n.source.slice(REQUESTER.length)]);
+    // The owner's task an agent's work was blocked on: still theirs, open and blocking.
+    if (n.source.startsWith(OWNER_WAIT)) return q(`select 1 from core.tasks t where t.workspace_id = $1 and t.id = $2 and t.assignee_user_id in (select id from core.users where workspace_id = $1 and role = 'owner') and ${OPEN_TASK("t")} and ${blocksAgentWork("t")}`, [n.task_id]);
     return q(`select 1 from core.tasks t where workspace_id = $1 and id = $2 and ${OPEN_TASK("t")}`, [n.task_id]);
   }
 
