@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { fence } from "@aidenhq/core-sdk/fence";
 import { z } from "zod";
 import { maskVendorTokens, refuse, type AgentId, type Refusal, type WorkspaceId, CLOSED_TASK, OPEN_TASK } from "../kinds/index.ts";
 import { claimEffect, recordEffect } from "../engine/index.ts";
@@ -31,14 +32,16 @@ export const norm = (fact: string) =>
     .replace(/[.!;,\s]+$/, "");
 // What a model naturally sends, mapped to the canonical shape: a line's own display (`when #12 closes`), a bare number or `T-12`, a
 // zone-less instant (the tools speak UTC), any case of `never`; sources listed with commas or spaces.
-export const endsIn = (ends: string): string => {
+const endsIn = (ends: string): string => {
   const e = ends.trim().replace(/^when\s+/i, "").replace(/\s+closes$/i, "").trim();
   if (e.toLowerCase() === "never") return "never";
   const t = /^(?:#|T-|WOR-)?(\d{1,9})$/i.exec(e);
   if (t) return `#${t[1]}`;
   return /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?$/.test(e) ? `${e}Z` : e;
 };
-export const srcIn = (src: string): string => src.trim().split(/[\s,;]+/).filter(Boolean).join(", ");
+// An https link keeps its own commas and semicolons: only a trailing one (the list's separator) goes.
+const srcIn = (src: string): string =>
+  src.trim().split(/\s+/).flatMap((t) => (t.startsWith("https://") ? [t.replace(/[,;]+$/, "")] : t.split(/[,;]+/))).filter(Boolean).join(", ");
 const mark = (fact: string) => createHash("sha256").update(norm(fact)).digest("hex").slice(0, 16);
 
 // A credential, or how to use one (a bearer header, a token's variable): every later run reads memory, so a way around the
@@ -85,10 +88,11 @@ async function namedTask(tx: Tx, ws: WorkspaceId, texts: string[]): Promise<z.in
 type Line = { day: string; src: string; fact: string; ends: string | null };
 const lineOf = (m: Line) => `- (${m.day}, src: ${m.src}${m.ends === null ? "" : `, ends ${ENDS_TASK.test(m.ends) ? `when ${m.ends} closes` : m.ends}`}) ${m.fact}`;
 const sizeOf = (lines: Line[]) => lines.reduce((n, m, i) => n + lineOf(m).length + (i ? 1 : 0), 0);
-// What a full memory answers: how far over, and every line by its size (oldest first) so the agent picks what to drop or merge.
+// What a full memory answers: how far over, and every line by its size (oldest first) so the agent picks what to drop or merge. The
+// lines are remembered text, so they come fenced like memory_read's.
 const fullWhy = (lines: Line[], over: number, doing: string) =>
-  `${doing} is ${over} characters over the ${MEMORY_MAX} limit. Free at least ${over} by dropping or shortening lines, from (oldest first):\n` +
-  lines.map((m, i) => `${i + 1}. ${lineOf(m).length} chars: ${m.fact.slice(0, 70)}${m.fact.length > 70 ? "…" : ""}`).join("\n");
+  `${doing} is ${over} characters over the ${MEMORY_MAX} limit. Free at least ${over} by dropping or shortening lines:\n` +
+  fence(lines.map((m, i) => `${i + 1}. ${lineOf(m).length} chars: ${m.fact.slice(0, 70)}${m.fact.length > 70 ? "…" : ""}`).join("\n"), "memory");
 
 // One agent's memory changes one at a time, so two runs never both pass the size or digest check: a transaction lock of its
 // own (the agent's row is share-locked by the authority check, and upgrading that lock would deadlock two writers).
@@ -225,9 +229,10 @@ export async function note(tx: Tx, ws: WorkspaceId, agent: AgentId, n: { fact: s
   // `drop` frees room in the same call: the facts it names are forgotten once the note itself passes its checks.
   const gone = n.drop?.length ? picks(lines, n.drop) : [];
   const dropped = Array.isArray(gone) ? gone : [];
-  const left = lines.filter((m) => !dropped.includes(m));
-  const over = sizeOf([...left, line]) - MEMORY_MAX;
-  const full = over > 0 ? refuse("memory_full", `${fullWhy(left, over, "this note")}\nCall memory_note again with \`drop\`: facts to forget, each quoted from the lines above.`) : undefined;
+  const over = sizeOf([...lines.filter((m) => !dropped.includes(m)), line]) - MEMORY_MAX;
+  // A drop that frees too little forgets nothing: the answer lists every line, so a retry repeats it and adds more.
+  const short = dropped.length ? ` Your drop frees ${sizeOf(lines) - sizeOf(lines.filter((m) => !dropped.includes(m)))} but forgot nothing: repeat it and add more.` : "";
+  const full = over > 0 ? refuse("memory_full", `${fullWhy(lines, sizeOf([...lines, line]) - MEMORY_MAX, "this note")}${short}\nCall memory_note again with \`drop\`: facts to forget, each quoted from a line above.`) : undefined;
   const answer = ("kind" in ends ? ends : undefined) ?? (await check(tx, ws, agent, line, lines)) ?? (Array.isArray(gone) ? undefined : gone) ?? full;
   if (!answer && !("kind" in ends)) {
     for (const g of dropped) await dropFact(tx, ws, agent, g);

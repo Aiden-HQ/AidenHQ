@@ -286,7 +286,7 @@ test("a full memory names its lines by size, and a note's `drop` frees room in t
   const full = await noted(`Fact 9: ${"detail ".repeat(60)}`);
   expect(full).toMatchObject({ code: "memory_full", why: expect.stringMatching(/over the 4096 limit[\s\S]*1\. \d+ chars: Fact 0/) });
   // A drop that frees too little changes nothing; a quote that matches nothing or several is refused.
-  expect(await noted("x".repeat(500), ["Fact 0:"])).toMatchObject({ code: "memory_full" });
+  expect(await noted("x".repeat(500), ["Fact 0:"])).toMatchObject({ code: "memory_full", why: expect.stringContaining("forgot nothing") });
   expect(await noted(`Fact 9: ${"detail ".repeat(60)}`, ["Fact"])).toMatchObject({ code: "ambiguous" });
   expect(await noted(`Fact 9: ${"detail ".repeat(60)}`, ["nothing like it"])).toMatchObject({ code: "not_found" });
   expect(await noted(`Fact 9: ${"detail ".repeat(60)}`, ["Fact 0:", "Fact 1:"])).toEqual({ ok: true });
@@ -310,12 +310,14 @@ test("memory takes the shapes a model naturally sends", async () => {
   expect(await noted("Three.", "never", "#12, #13")).toEqual({ ok: true });
   expect(await noted("#12 lifts the hold on merges.", "never")).toEqual({ ok: true });
   expect(await noted("AidenHQ: merges wait for review.", "never")).toEqual({ ok: true });
+  expect(await noted("Url.", "never", "https://x.test/r?a=1,2;b https://x.test/c;")).toEqual({ ok: true });
   expect(await noted("Four.", "never", "not a source")).toMatchObject({ code: "bad_source" });
   expect(await noted("# Heading", "never")).toMatchObject({ code: "refused" });
   const m = await w.tx((x) => read(x.tx, ws, agent, now));
   if ("kind" in m) throw new Error(m.why);
   expect(m.facts.find((f) => f.fact === "Two.")?.ends).toBe("2026-12-20T09:00Z");
   expect(m.facts.find((f) => f.fact === "Three.")?.src).toBe("#12, #13");
+  expect(m.facts.find((f) => f.fact === "Url.")?.src).toBe("https://x.test/r?a=1,2;b, https://x.test/c");
   // A rewrite names the fact it refuses.
   expect(await w.tx((x) => rewrite(x.tx, ws, agent, { facts: [{ date: "2026-12-06", src: "WOR-1", fact: "y".repeat(501), ends: "when #12 closes" }], digest: m.digest }, key(now)))).toMatchObject({ code: "bad_fact", why: expect.stringContaining("facts[0]: ") });
 });
