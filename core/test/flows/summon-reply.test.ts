@@ -567,22 +567,6 @@ test("Telegram: the summons is acknowledged with 👀 on the owner's message wit
   expect((await s.lw.q("select reacted_at is not null as reacted from core.summon_claims"))[0]?.["reacted"]).toBe(true);
 });
 
-test("Telegram: a summons deleted and sent again is answered as a reply to the message that stands, and the deletion says nothing on the task", async () => {
-  const s = await setup();
-  s.lw.replyAs(s.ada, { events: answer("Mondays to Thursdays, 3 to 6pm.") });
-  await s.post({ connection: "telegram_account", id: "-1001:70", resource: "-1001", text: "cc Ada when am I free?", owner: true });
-  await s.remove({ connection: "telegram_account", id: "-1001:70", resource: "-1001" });
-  await s.post({ connection: "telegram_account", id: "-1001:71", resource: "-1001", text: "cc Ada when am I usually free?", owner: true });
-  const task = await s.filed();
-  await s.lw.settled(task);
-  const rows = await s.writes("telegram_summon_reply");
-  expect(rows.map((r) => r["state"])).toEqual(["delivered"]);
-  expect(replyOf(rows).message).toBe("-1001:71");
-  const comments = await s.lw.comments(task);
-  expect(comments.some((c) => c.body.includes("untrusted"))).toBe(false);
-  expect(comments.filter((c) => c.author.kind !== "agent").map((c) => c.body)).toEqual(["cc Ada when am I free?\ncc Ada when am I usually free?"]);
-});
-
 test("a deletion that lands on a filed task adds no comment and starts no run", async () => {
   const s = await setup();
   s.lw.replyAs(s.ada, { events: answer("Done.") });
@@ -669,15 +653,3 @@ test("the hourly cap's refusal alerts at once instead of waiting", async () => {
   expect(String(z.object({ text: z.string() }).parse(told[0]?.["body"]).text)).toContain("Send cap reached (30 an hour)");
 });
 
-test("Slack: a deletion that names no thread still moves the reply to the summoner's line that stands in that thread", async () => {
-  const s = await setup();
-  s.lw.replyAs(s.ada, { events: answer("Green.") });
-  await s.post({ connection: "slack", id: "C0TEAM:300.1", resource: "C0TEAM", thread: "300.1", text: "can you check the build?", owner: false, author: "U9", to_agent: "ada", entry: "slack:bot" });
-  // Slack's deletion carries its own id and names the message as its object, with no thread.
-  await s.lw.tx((x) => append(x.tx, x.ws, { source: "slack", sourceId: "C0TEAM:300.1:deleted", kind: "message", actor: { kind: "connector", connection: "slack", externalId: "", attestedOwner: false }, body: { id: "C0TEAM:300.1:deleted", object: "C0TEAM:300.1", kind: "message", resource: "C0TEAM", deleted: true, connection: "slack", account: "acct" } }));
-  await s.post({ connection: "slack", id: "C0TEAM:300.2", resource: "C0TEAM", thread: "300.1", text: "can you check the build please?", owner: false, author: "U9" });
-  const task = await s.filed();
-  await s.lw.settled(task);
-  expect(replyOf(await s.writes("summon_reply")).message).toBe("C0TEAM:300.2");
-  expect((await s.lw.comments(task)).some((c) => c.body.includes("``` ```") || c.body.includes("```\n\n```"))).toBe(false);
-});

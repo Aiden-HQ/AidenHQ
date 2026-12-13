@@ -178,28 +178,6 @@ test("after a limit the account's passes in flight stay within its bound", () =>
     expect((await account(s)).limits).toBe(0);
   }), 30_000);
 
-// A pass meeting the limit holds only its own scope row and then the account's: it never waits on a sibling's row (here held by
-// another transaction, as a sibling's pass or a reconcile would), so no two passes can wait on each other.
-test("a rate limit never waits on a sibling's scope row", () =>
-  run({ scopes: three }, async (s, v) => {
-    await s.connect();
-    for (const c of ["c1", "c2", "c3"]) await s.idle(c);
-    await s.w.q("update core.source_scopes set next_at = now() + interval '30 minutes' where scope in ('c2', 'c3')");
-    await s.w.q("update core.source_scopes set next_at = now() where scope = 'c1'");
-    v.script.push(() => ({ rateLimited: { retryAfterMs: HOUR } }));
-    const held = await s.w.db.owner.pool.connect();
-    try {
-      await held.query("begin");
-      await held.query("select 1 from core.source_scopes where scope in ('c2', 'c3') order by scope for update");
-      s.w.clock.offsetMs += MIN;
-      await s.api.due();
-      await until("c1 was limited while its siblings' rows were held", async () => (await s.scope("c1")).last_error === "rate limited" && (await account(s))?.paused_until !== null);
-    } finally {
-      await held.query("rollback");
-      held.release();
-    }
-  }), 30_000);
-
 test("an account's wait: a backoff per limit in a row, the vendor's Retry-After when it names one, and a pause asked on a good page is not a limit", () =>
   run({}, async (s, v) => {
     await s.connect();

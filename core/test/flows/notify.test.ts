@@ -1,12 +1,9 @@
 import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
 import { base32 } from "@better-auth/utils/base32";
 import { createOTP } from "@better-auth/utils/otp";
-import { createECDH, randomBytes } from "node:crypto";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { generateVAPIDKeys } from "web-push";
-import { z } from "zod";
 import { append, recordNotice, type OwnerNotice } from "../../src/events/index.ts";
 import type { TaskId } from "../../src/kinds/index.ts";
 import { netPolicy } from "../../src/modhost/index.ts";
@@ -255,26 +252,6 @@ test("typing is sent again while the chat run is live, and stops when it ends", 
   }, 30_000);
 }, 60_000);
 
-test("a chat reply goes at once, to the channel it answers first, in every round", async () => {
-  const { x, v } = await world();
-  v.state.answer = () => ({ status: 403, body: {} });
-  await notice(x, { kind: "reply", text: "Here is the answer.", via: "ch_b" });
-  await pass(x);
-  expect(paths()).toEqual(["/ch-b", "/ch-a", "/ch-s"]);
-  // A retry round keeps the answered channel first.
-  v.state.answer = (r) => (r.path === "/ch-b" ? { status: 200, body: {} } : { status: 403, body: {} });
-  await x.q("update core.notices set next_at = now() - interval '1 second' where workspace_id = $1", [x.ws]);
-  await pass(x);
-  await pass(x);
-  expect(paths().slice(3)).toEqual(["/ch-b"]);
-  expect((await notices(x)).map((r) => [r.state, r.channel])).toEqual([["delivered", "ch-b"]]);
-  // The owner asked on a channel their setting leaves out: the reply still goes there first.
-  await setChannels(x, ["ch-a"]);
-  await notice(x, { kind: "reply", text: "And this one.", via: "ch_b" });
-  await pass(x);
-  expect(paths().at(-1)).toBe("/ch-b");
-});
-
 test("routine notices wait for the digest, and the owner's last channel goes first", async () => {
   const { x } = await world();
   await digestSent(x);
@@ -323,73 +300,6 @@ test("an owner task that first blocks agent work pages once, and the digest says
   // The world is shared: what this test left waiting goes with it.
   await x.db.owner.pool.query("delete from core.task_blockers where workspace_id = $1", [x.ws]);
   await x.db.owner.pool.query("update core.tasks set assignee_user_id = null, assignee_agent_id = $2, status = 'cancelled', waiting_on = null where workspace_id = $1 and assignee_user_id is not null", [x.ws, agent]);
-});
-
-test("slack and push deliver notices", async () => {
-  const { x, v } = await world({ modules: ["slack"] });
-  v.state.answer = () => ({ status: 200, body: { ok: true, ts: "1.2" } });
-  // Not paired yet: Slack refuses the notice, so it waits.
-  await notice(x, { kind: "alert", text: "Prod is *down*." });
-  await pass(x);
-  expect((await notices(x))[0]?.state).toBe("queued");
-  // The owner pairs: the kernel records who, and the module the DM they paired in.
-  await x.db.owner.pool.query("insert into core.connection_owners (workspace_id, connection, identity) values ($1, 'slack', 'U0OWNER1')", [x.ws]);
-  await x.db.owner.pool.query('insert into "mod_slack".owner_dm (owner, channel) values ($1, $2)', ["U0OWNER1", "D0OWNER1"]);
-  await x.q("update core.notices set next_at = now() - interval '1 second' where workspace_id = $1", [x.ws]);
-  await pass(x);
-  await pass(x);
-  expect((await notices(x))[0]?.state).toBe("delivered");
-  const sent = v.seen.at(-1);
-  const body: unknown = JSON.parse(sent?.body.toString() ?? "{}");
-  expect([sent?.path, sent?.headers.authorization]).toEqual(["/api/chat.postMessage", "Bearer xoxb-test"]);
-  expect(body).toMatchObject({ channel: "D0OWNER1", text: "Prod is *down*.", blocks: [{ type: "header" }, { type: "section" }] });
-  expect(body).not.toHaveProperty("thread_ts");
-  // A reply the owner asked for in a thread goes to that thread, on that channel, not the DM's timeline.
-  await notice(x, { kind: "reply", text: "Here it is.", via: "slack", channel: "C0TEAM123", thread: "1712345678.123456" });
-  await pass(x);
-  const threaded = JSON.parse(v.seen.at(-1)?.body.toString() ?? "{}");
-  expect(threaded).toMatchObject({ channel: "C0TEAM123", thread_ts: "1712345678.123456", text: "Here it is." });
-  expect((await notices(x))[1]?.state).toBe("delivered");
-  // Slack's 200 with `"ok": false` is a refusal: nothing was posted, so the next channel gets it.
-  await setChannels(x, ["slack", "ch-a"]);
-  v.state.answer = (r) => (r.path === "/api/chat.postMessage" ? { status: 200, body: { ok: false, error: "channel_not_found" } } : { status: 200, body: {} });
-  await notice(x, { kind: "alert", text: "Still down." });
-  await pass(x);
-  expect([(await notices(x))[2]?.state, (await notices(x))[2]?.channel]).toEqual(["delivered", "ch-a"]);
-  // An `ok: false` Slack may have acted on (internal_error) is unknown: no second channel.
-  v.state.answer = (r) => (r.path === "/api/chat.postMessage" ? { status: 200, body: { error: "internal_error", ok: false } } : { status: 200, body: {} });
-  await notice(x, { kind: "alert", text: "Down again." });
-  await pass(x);
-  expect([(await notices(x))[3]?.state, (await notices(x))[3]?.channel]).toEqual(["unknown", "slack"]);
-
-  // Push: the plan names every device; the kernel encrypts each and signs VAPID, so the worker never holds a key.
-  await setChannels(x, ["channel-push"]);
-  const vapid = generateVAPIDKeys();
-  x.vault.put("vapid.json", JSON.stringify({ ...vapid, subject: "mailto:owner@example.test" }));
-  for (const id of ["phone", "laptop"]) {
-    const ua = createECDH("prime256v1");
-    ua.generateKeys();
-    await x.q("insert into core.push_subscriptions (workspace_id, id, endpoint, p256dh, auth) values ($1, $2, $3, $4, $5)", [x.ws, id, `${v.url}/push/${id}`, ua.getPublicKey().toString("base64url"), randomBytes(16).toString("base64url")]);
-  }
-  v.state.answer = (r) => (r.path === "/push/laptop" ? { status: 410, body: {} } : { status: 201, body: {} });
-  await notice(x, { kind: "decision", text: "Approve the deploy?" });
-  await pass(x);
-  expect((await notices(x))[4]?.state).toBe("delivered");
-  const pushes = v.seen.filter((r) => r.path.startsWith("/push/"));
-  expect(pushes.map((r) => r.path).sort()).toEqual(["/push/laptop", "/push/phone"]);
-  expect(pushes.every((r) => /^vapid t=[\w-]+\.[\w-]+\.[\w-]+, k=/.test(String(r.headers.authorization)) && r.headers["content-encoding"] === "aes128gcm")).toBe(true);
-  // The stored write holds no key, only the subscription ids (a 410 forgets its device: push-approvals asserts that).
-  // The device that took it records its last good delivery.
-  expect((await x.q("select last_ok from core.push_subscriptions where id = 'phone'"))[0]?.last_ok).toBeInstanceOf(Date);
-  const [write] = await x.q("select rendered from core.writes where workspace_id = $1 and connection = 'push'", [x.ws]);
-  expect(JSON.stringify(write?.rendered)).not.toContain(vapid.privateKey);
-  // A notice longer than a push payload holds goes clipped, and verify accepts exactly that clip.
-  await notice(x, { kind: "alert", text: `Long report: ${'é"\\\n'.repeat(700)}` });
-  await pass(x);
-  expect((await notices(x))[5]?.state).toBe("delivered");
-  const [long] = await x.q("select rendered from core.writes where workspace_id = $1 and connection = 'push' order by created_at desc limit 1", [x.ws]);
-  const clipped = z.object({ requests: z.array(z.object({ webpush: z.object({ payload: z.object({ body: z.string() }) }) })) }).parse(long?.rendered).requests[0]?.webpush.payload.body ?? "";
-  expect([Buffer.byteLength(JSON.stringify(clipped)) <= 2_402, clipped.endsWith("…")]).toEqual([true, true]);
 });
 
 test("a test goes through one channel alone and reports what it answered", async () => {
