@@ -118,7 +118,22 @@ test("with no filer the owner gets each problem once as a link, and nothing publ
   const declErrors = () => [{ module: "chat", why: "chat_mode is declared by both acme-ledger and chat", others: ["acme-ledger"] }, { module: "acme-ledger", why: "acme_private_key looks like a secret" }];
   const check = upgradeProblems({ store: w.core.store, ws: w.ws, owner: ownerNotice(w.core.store, w.ws, "info"), declErrors, repo: () => "Aiden-HQ/AidenHQ", now: () => now });
   await check.run(RELEASE, PRODUCT);
-  const problems = (await w.q("select body from events.log where kind = 'upgrade.problem' order by source_id")).map((r) => r.body as { fingerprint: string });
+  const recorded = async () => (await w.q("select body from events.log where kind = 'upgrade.problem' order by source_id")).map((r) => r.body as { fingerprint: string });
+  // The first settled pass only primes a connection problem: it waits for the next pass to confirm it.
+  expect((await recorded()).map((p) => p.fingerprint).sort()).toEqual([
+    "product-bug:upgrade-module-kit",
+    "product-bug:upgrade-settings-chat",
+    "product-bug:upgrade-settings-local",
+  ]);
+  // The local module's refusal, and the official name a third-party folder claims, are the install's own: told by module-compat.ts,
+  // never filed and never an owner notice here. The lost chat sign-in is paged at once. Within the wait no
+  // link is sent; past it, the notices hold every link, each ending with its fingerprint; then never again.
+  const info = "select body from events.log where kind = 'notice.owner' and body->>'kind' = 'info' order by position";
+  expect((await w.q("select body->>'subject' as s from events.log where kind = 'notice.owner' and body->>'kind' = 'alert'")).map((r) => r.s)).toEqual(["connection:chat"]);
+  expect(await w.q(info)).toHaveLength(0);
+  now = new Date(now.getTime() + 11 * MIN);
+  await check.run(RELEASE, PRODUCT);
+  const problems = await recorded();
   expect(problems.map((p) => p.fingerprint).sort()).toEqual([
     "product-bug:upgrade-connection-chat",
     "product-bug:upgrade-module-kit",
@@ -126,12 +141,6 @@ test("with no filer the owner gets each problem once as a link, and nothing publ
     "product-bug:upgrade-settings-local",
   ]);
   for (const s of secret) expect(JSON.stringify(problems)).not.toContain(s);
-  // The local module's refusal, and the official name a third-party folder claims, are the install's own: told by module-compat.ts,
-  // never filed and never an owner notice here. The lost chat sign-in is paged at once. Within the wait no
-  // link is sent; past it, the notices hold every link, each ending with its fingerprint; then never again.
-  const info = "select body from events.log where kind = 'notice.owner' and body->>'kind' = 'info' order by position";
-  expect((await w.q("select body->>'subject' as s from events.log where kind = 'notice.owner' and body->>'kind' = 'alert'")).map((r) => r.s)).toEqual(["connection:chat"]);
-  expect(await w.q(info)).toHaveLength(0);
   now = new Date(now.getTime() + 11 * MIN);
   await check.run(RELEASE, PRODUCT);
   const notices = await w.q(info);
@@ -147,6 +156,77 @@ test("with no filer the owner gets each problem once as a link, and nothing publ
   await check.run(RELEASE, PRODUCT);
   expect(await w.q(info)).toHaveLength(notices.length);
 }, 60_000);
+
+// A connection's status can flap for one pass (an adapter placing, a vendor check): one observing pass is not a break.
+test("a connection problem seen by one pass and connected by the next is not recorded", async () => {
+  const w = await world();
+  close = w.close;
+  const owner: Q = async (sql, p = []) => (await w.db.owner.pool.query(sql, p)).rows;
+  await w.core.store.tx((tx) => append(tx, w.ws, { source: "connections", sourceId: "chat:x", kind: "connection.status", actor: { kind: "system" }, body: { connection: "chat", module: "chat", status: "connected" } }));
+  await owner("update events.log set at = now() - interval '2 hours' where source_id = 'chat:x'");
+  await opened(owner);
+  await owner("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'chat', 'official', 'd', 'loaded')", [w.ws]);
+  await owner("insert into core.connections (workspace_id, name, module, transport, status, problem) values ($1, 'chat', 'chat', '{}', 'problem', 'the vendor check failed')", [w.ws]);
+  let now = new Date();
+  const check = upgradeProblems({ store: w.core.store, ws: w.ws, owner: ownerNotice(w.core.store, w.ws, "info"), repo: () => "Aiden-HQ/AidenHQ", now: () => now });
+  await check.run(RELEASE, PRODUCT);
+  now = new Date(now.getTime() + 11 * MIN);
+  await owner("update core.connections set status = 'connected' where workspace_id = $1 and name = 'chat'", [w.ws]);
+  await check.run(RELEASE, PRODUCT);
+  expect(await w.q("select 1 from core.upgrade_problems")).toHaveLength(0);
+  expect(await w.q("select 1 from events.log where kind = 'upgrade.problem'")).toHaveLength(0);
+}, 30_000);
+
+// A break that both passes see is recorded once, on the second.
+test("a connection problem seen by two passes in a row is recorded once", async () => {
+  const w = await world();
+  close = w.close;
+  const owner: Q = async (sql, p = []) => (await w.db.owner.pool.query(sql, p)).rows;
+  await w.core.store.tx((tx) => append(tx, w.ws, { source: "connections", sourceId: "chat:x", kind: "connection.status", actor: { kind: "system" }, body: { connection: "chat", module: "chat", status: "connected" } }));
+  await owner("update events.log set at = now() - interval '2 hours' where source_id = 'chat:x'");
+  await opened(owner);
+  await owner("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'chat', 'official', 'd', 'loaded')", [w.ws]);
+  await owner("insert into core.connections (workspace_id, name, module, transport, status, problem) values ($1, 'chat', 'chat', '{}', 'problem', 'the vendor check failed')", [w.ws]);
+  let now = new Date();
+  const check = upgradeProblems({ store: w.core.store, ws: w.ws, owner: ownerNotice(w.core.store, w.ws, "info"), repo: () => "Aiden-HQ/AidenHQ", now: () => now });
+  await check.run(RELEASE, PRODUCT);
+  expect(await w.q("select 1 from core.upgrade_problems")).toHaveLength(0);
+  now = new Date(now.getTime() + 11 * MIN);
+  await check.run(RELEASE, PRODUCT);
+  expect((await w.q("select fingerprint from core.upgrade_problems")).map((r) => r.fingerprint)).toEqual(["product-bug:upgrade-connection-chat"]);
+  expect(await w.q("select 1 from events.log where kind = 'upgrade.problem'")).toHaveLength(1);
+  now = new Date(now.getTime() + 11 * MIN);
+  await check.run(RELEASE, PRODUCT);
+  expect(await w.q("select 1 from core.upgrade_problems")).toHaveLength(1);
+  expect(await w.q("select 1 from events.log where kind = 'upgrade.problem'")).toHaveLength(1);
+}, 30_000);
+
+// A problem carried in from release A's last pass must not be confirmed by release B's first.
+test("a connection problem from the previous release's day is not recorded on the next release's first pass", async () => {
+  const w = await world();
+  close = w.close;
+  const owner: Q = async (sql, p = []) => (await w.db.owner.pool.query(sql, p)).rows;
+  await w.core.store.tx((tx) => append(tx, w.ws, { source: "connections", sourceId: "chat:x", kind: "connection.status", actor: { kind: "system" }, body: { connection: "chat", module: "chat", status: "connected" } }));
+  await owner("update events.log set at = now() - interval '2 hours' where source_id = 'chat:x'");
+  await opened(owner);
+  await owner("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'chat', 'official', 'd', 'loaded')", [w.ws]);
+  await owner("insert into core.connections (workspace_id, name, module, transport, status, problem) values ($1, 'chat', 'chat', '{}', 'problem', 'the vendor check failed')", [w.ws]);
+  let now = new Date();
+  const check = upgradeProblems({ store: w.core.store, ws: w.ws, owner: ownerNotice(w.core.store, w.ws, "info"), repo: () => "Aiden-HQ/AidenHQ", now: () => now });
+  await check.run(RELEASE, PRODUCT);
+  expect(await w.q("select 1 from core.upgrade_problems")).toHaveLength(0);
+  // Release A's day leaves chat in its previous pass's set and in the baseline the next release compares.
+  await owner("update core.upgrade_baseline set connected = array['chat'], before = array['chat'] where workspace_id = $1", [w.ws]);
+  const next = "core-2026.12.10.1";
+  await owner("insert into core_meta.reopened (release, at) values ($1, now() - interval '1 hour')", [next]);
+  now = new Date(now.getTime() + 11 * MIN);
+  await check.run(next, PRODUCT);
+  expect(await w.q("select 1 from core.upgrade_problems where scope = $1", [next])).toHaveLength(0);
+  // A sustained break in the new release is still confirmed by its second pass.
+  now = new Date(now.getTime() + 11 * MIN);
+  await check.run(next, PRODUCT);
+  expect((await w.q("select fingerprint from core.upgrade_problems where scope = $1", [next])).map((r) => r.fingerprint)).toEqual(["product-bug:upgrade-connection-chat"]);
+}, 30_000);
 
 // 2026-12-09: Slack, connected under the release before, lost its sign-in half an hour into the next one (its 12-hour token ran
 // out and the vendor would not renew it). The token file stayed; only the owner could sign in again. The check pages them once,
@@ -186,12 +266,16 @@ test("a sign-in lost after an update pages the owner once, as its lender, unless
   const check = upgradeProblems({ store: w.core.store, ws: w.ws, owner: ownerNotice(w.core.store, w.ws, "info"), repo: () => "Aiden-HQ/AidenHQ", now: () => now });
   const alerts = async () => (await w.q("select body from events.log where kind = 'notice.owner' and source = 'core' and body->>'kind' = 'alert'")).map((r) => r.body);
   await check.run(RELEASE, PRODUCT);
-  // Every lost connection is still a problem to file; the owner is paged once, for the sign-in they must redo.
-  const fingerprints = (await w.q("select body->>'fingerprint' as f from events.log where kind = 'upgrade.problem' order by 1")).map((r) => r.f);
-  expect(fingerprints).toEqual(["product-bug:upgrade-connection-sgn-borrow", "product-bug:upgrade-connection-sgn-dyn", "product-bug:upgrade-connection-sgn-lend", "product-bug:upgrade-connection-sgn-public", "product-bug:upgrade-connection-sgn-use"]);
+  // The owner is paged once, for the sign-in they must redo; the connection problems wait for the next pass to be confirmed.
   expect(await alerts()).toEqual([
     { kind: "alert", subject: "connection:sgn-public", text: `sgn-public stopped working after the update to ${RELEASE}: it was connected before and needs connecting again now. Only you can sign in: Connections → sgn-public → Connect.` },
   ]);
+  expect(await w.q("select 1 from events.log where kind = 'upgrade.problem'")).toHaveLength(0);
+  now = new Date(now.getTime() + 11 * MIN);
+  await check.run(RELEASE, PRODUCT);
+  // Every lost connection is still a problem to file.
+  const fingerprints = (await w.q("select body->>'fingerprint' as f from events.log where kind = 'upgrade.problem' order by 1")).map((r) => r.f);
+  expect(fingerprints).toEqual(["product-bug:upgrade-connection-sgn-borrow", "product-bug:upgrade-connection-sgn-dyn", "product-bug:upgrade-connection-sgn-lend", "product-bug:upgrade-connection-sgn-public", "product-bug:upgrade-connection-sgn-use"]);
   now = new Date(now.getTime() + 11 * MIN);
   await check.run(RELEASE, PRODUCT);
   expect(await alerts()).toHaveLength(1);
@@ -373,6 +457,10 @@ test("a held notice keeps the baseline its release recorded after a later releas
   }
   await owner("update events.log set at = now() - interval '2 hours' where source_id in ('conn-a:x', 'conn-b:x')");
   await owner("insert into core.connections (workspace_id, name, module, transport, status) values ($1, 'conn-a', 'acme', '{}', 'needs_connect'), ($1, 'conn-b', 'acme', '{}', 'connected')", [w.ws]);
+  await check.run(RELEASE, PRODUCT);
+  // The first settled pass only primes the connection problem.
+  expect(await w.q("select 1 from events.log where kind = 'upgrade.problem'")).toHaveLength(0);
+  w.clock.offsetMs += 11 * MIN;
   await check.run(RELEASE, PRODUCT);
   expect((await w.q("select body->>'fingerprint' as f from events.log where kind = 'upgrade.problem' order by 1")).map((r) => r.f)).toEqual(["product-bug:upgrade-connection-local"]);
   w.clock.offsetMs += 11 * MIN;

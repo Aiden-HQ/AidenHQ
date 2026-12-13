@@ -18,6 +18,7 @@ import type { OwnerNotice } from "./review.ts";
 // fleet's incident or the owner's news (module-compat.ts), never filed. A local or third-party agent or routine is counted,
 // never named. Nobody filed a problem within a few minutes (GitHub not connected, no product repo set, the github module off):
 // the owner is told once, with a prefilled new-issue link for each.
+// A connection problem waits for two passes in a row before it is recorded: one pass can catch a transient status blip.
 // A sign-in that was connected under the release before and needs connecting now is also the owner's alone to fix, whatever
 // broke it: they are paged once per sign-in, on the subject an agent's access page uses, unless one already reached them.
 
@@ -213,20 +214,31 @@ type ProblemDeps = { store: Store; ws: WorkspaceId; owner: OwnerNotice; repo(): 
 export function upgradeProblems(d: ProblemDeps) {
   const due = onceEvery(PASS_MS, () => d.now().getTime());
   const q = async (sql: string, params: unknown[]) => (await d.store.pool.query(sql, params)).rows;
+  // The connection fingerprints the previous pass saw broken; a release change starts over, so a state carried in from an
+  // earlier release's day is never counted as this release's confirmation.
+  let seenRelease: string | undefined;
+  let seenConnections = new Set<string>();
   async function pass(release: string, product: string): Promise<void> {
     const opened = (await q("select at from core_meta.reopened where release = $1", [release]))[0]?.at;
     if (!(opened instanceof Date)) return;
+    if (seenRelease !== release) {
+      seenRelease = release;
+      seenConnections = new Set();
+    }
     const now = d.now();
     const before = await baseline(release, opened);
     // After the first day nothing new is looked for; a problem found at its end is still told.
     if (now.getTime() - opened.getTime() > DAY_MS) return tell(release, now);
     const found = await collectProblems(d.store, d.ws, { opened, now, before, declErrors: d.declErrors?.() ?? [] });
-    if (found.length) {
+    const connections = new Set(found.filter((p) => p.tel.check === "connection").map((p) => p.fingerprint));
+    const confirmed = found.filter((p) => p.tel.check !== "connection" || seenConnections.has(p.fingerprint));
+    seenConnections = connections;
+    if (confirmed.length) {
       // The baseline and the module inventory travel with each problem: a held notice is rebuilt from what this release saw,
       // never from a later release's baseline or the modules loaded when the digest happens to send.
       const ctx = { ...(await context(release, product)), baseline: before.map(nameKey) };
       await d.store.tx(async (tx) => {
-        for (const problem of found) {
+        for (const problem of confirmed) {
           const scope = release;
           const body = compose(problem, ctx);
           const fresh = await tx.query("insert into core.upgrade_problems (workspace_id, scope, fingerprint, body, at) values ($1, $2, $3, $4, $5) on conflict do nothing", [d.ws, scope, problem.fingerprint, JSON.stringify(body), now]);
