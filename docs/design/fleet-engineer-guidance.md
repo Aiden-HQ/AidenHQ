@@ -64,7 +64,8 @@ The owner chose guidance over gates (2026-12-13): "We trust our models and agent
 
 ## When the advisor is asked (Claude's call, per the owner's "decide at which stages")
 
-1. **Plan, before any code.** For any change beyond a one-place fix:
+1. **Plan, after reading the code and before editing.** For any change beyond an obvious local fix (a one-file change
+   can still change a shared contract):
    - send the brief, the plan, the existing helpers and callers found with `rg` (`path:line`), and the rule ids that
      apply;
    - ask for the simplest design that reuses what exists.
@@ -77,7 +78,8 @@ The owner chose guidance over gates (2026-12-13): "We trust our models and agent
 
    This catches pasted logic, an ignored helper, special cases and bundled extras: the most common defects in the
    grading, which a plan review can't see.
-3. **When review findings point at the design:** ask how to simplify the code, instead of patching around the finding.
+3. **When review findings point at the design** (a step in `publish`): send the finding and the relevant patch, and ask
+   what design change would resolve it.
 4. **When the same approach has failed twice:** already in `advisor_ask`'s description.
 
 A typical change uses two calls. `ADVISOR_CALLS` (5 a run) leaves room for stages 3 and 4, so it stays as it is. The
@@ -97,17 +99,37 @@ advisor sees only what the Engineer sends, so each step names exactly what to se
 The draft build steps for `write-code`, which replace today's "Build" list:
 
 > ## Build
-> 1. Read the brief and the code it touches. Find the helpers, types and callers you will reuse (`rg -n`).
-> 2. **Plan.** Unless the fix is in one place, ask the advisor (`advisor_ask`) for the simplest design: send the brief,
->    your plan, the helpers you found (`path:line`) and the rule ids that apply. Build from its answer when it holds
->    against the code.
-> 3. **Write the least code that meets the need.** Reuse what exists; one helper, never a copy; generic, never a vendor
->    or a case by name; only what the brief asks.
-> 4. **Test at the seam:** a flow through the real entry point; a fix adds the test that fails without it.
-> 5. **Simplify.** Ask the advisor again with your diff (`git diff origin/<base>...HEAD`) and your plan: what can be
->    deleted, merged, made generic or replaced by existing code? Apply what holds and rerun the tests.
-> 6. **Self-review and publish** (skill `publish`). When findings point at the design, ask the advisor how to simplify
->    instead of patching.
+> 1. Read the brief and the repo's instructions. Find the helpers, types and callers you will reuse (`rg -n`).
+> 2. **Plan.** Unless the fix is local and obvious, ask the advisor (`advisor_ask`) for the simplest design: send the
+>    brief, your plan, the code you found (`path:line` with excerpts) and the rule ids that apply. Build from its answer
+>    when it holds against the code.
+> 3. **Build the smallest change that meets the brief.** Reuse existing code; one helper, never a copy; generic, never a
+>    vendor or case by name. Test at the seam ([R:code.seam-tests]), run the repo's checks, commit.
+> 4. **Simplify** (whenever step 2 applied): send the advisor your plan and the diff (`git diff origin/<base>...HEAD`) and
+>    ask what to delete, merge or reuse. Apply what fits, rerun the checks, commit.
+> 5. Load `publish` for self-review and the PR.
+
+`publish` gains one step: when review findings point at the design, send the advisor the finding and the relevant
+patch, and ask what design change would resolve it, instead of patching around it.
+
+### What gets cut (from Codex's read of the three files)
+
+- **`agents/engineer/AGENTS.md`:**
+  - Keep: the mission, the skill triggers, and the rule that the scope widens only on explicit approval from the brief's
+    author or the owner.
+  - Cut: the tool catalogue and the delegation mechanics.
+  - Move into `publish`: closing on **Done**, refused credentials, and expired approvals.
+- **`write-code`:**
+  - **Start:** shortened to refresh the branch, fast-forward, and stop on failure.
+  - **Build:** replaced with the steps above, citing the shared rules once.
+  - The large-change and app checks stay as reference links.
+  - Product CI exceptions move to `aidenhq-product`, and **App repositories** moves into the app reference.
+  - Pre-commit checks stay. Review handling moves to `publish`.
+- **`publish`:**
+  - **Closing a duplicate PR** and manual merges move to on-demand references.
+  - **Merging** is cut to: Ship owns it, wait, close.
+  - The wrong-target hold and the stop after a second rejection stay.
+  - The **Decisions** line quota goes; the reply keeps only the decisions the next wake needs.
 
 ## Out of scope (separate changes)
 
