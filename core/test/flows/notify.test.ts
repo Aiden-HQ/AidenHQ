@@ -197,7 +197,7 @@ test("a queued notice is delivered once a channel recovers", async () => {
   expect([queued?.state, queued?.attempts]).toEqual(["queued", 1]);
   // The backoff has passed and ch-b is back.
   v.state.answer = (r) => (r.path === "/ch-b" ? { status: 200, body: {} } : { status: 403, body: {} });
-  await x.q("update core.notices set next_at = now() where workspace_id = $1", [x.ws]);
+  await x.q("update core.notices set next_at = now() - interval '1 second' where workspace_id = $1", [x.ws]);
   await pass(x);
   await pass(x);
   const [done] = await notices(x);
@@ -215,7 +215,8 @@ test("a chat reply goes at once, to the channel it answers first, in every round
   expect(paths()).toEqual(["/ch-b", "/ch-a", "/ch-s"]);
   // A retry round keeps the answered channel first.
   v.state.answer = (r) => (r.path === "/ch-b" ? { status: 200, body: {} } : { status: 403, body: {} });
-  await x.q("update core.notices set next_at = now() where workspace_id = $1", [x.ws]);
+  await x.q("update core.notices set next_at = now() - interval '1 second' where workspace_id = $1", [x.ws]);
+  await pass(x);
   await pass(x);
   expect(paths().slice(3)).toEqual(["/ch-b"]);
   expect((await notices(x)).map((r) => [r.state, r.channel])).toEqual([["delivered", "ch-b"]]);
@@ -286,7 +287,8 @@ test("slack and push deliver notices", async () => {
   // The owner pairs: the kernel records who, and the module the DM they paired in.
   await x.db.owner.pool.query("insert into core.connection_owners (workspace_id, connection, identity) values ($1, 'slack', 'U0OWNER1')", [x.ws]);
   await x.db.owner.pool.query('insert into "mod_slack".owner_dm (owner, channel) values ($1, $2)', ["U0OWNER1", "D0OWNER1"]);
-  await x.q("update core.notices set next_at = now() where workspace_id = $1", [x.ws]);
+  await x.q("update core.notices set next_at = now() - interval '1 second' where workspace_id = $1", [x.ws]);
+  await pass(x);
   await pass(x);
   expect((await notices(x))[0]?.state).toBe("delivered");
   const sent = v.seen.at(-1);
