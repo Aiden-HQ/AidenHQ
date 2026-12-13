@@ -96,6 +96,12 @@ test("pins: a new third-party apt pin needs its owner-approved source record on 
   assert.deepEqual(await checkAges({ pins: sh("https://security.ubuntu.com/ubuntu noble-security main").pins, basePins: [], date, now }), []);
   assert.deepEqual(await checkAges({ pins: sh("https://security.debian.org/debian-security bookworm-security main").pins, basePins: [], date, now }), []);
   assert.deepEqual(await checkAges({ pins: third.pins, basePins: third.pins, date, now }), []);
+  // An identical pin at another location on the base is a different install: the new occurrence still needs the record.
+  const moved = scanFile("ops/other.sh", `# apt-source: https://repo.example/apt noble main\napt-get install -y tool=1.2.3\n`);
+  assert.equal((await checkAges({ pins: moved.pins, basePins: third.pins, date, now })).length, 1);
+  // A source URL that cannot be parsed is reported, never silently treated as the distro's own and left undated.
+  const bad = sh("https://repo.example:bad/apt noble main");
+  assert.match((await checkAges({ pins: bad.pins, basePins: [], date, now }))[0] ?? "", /not a valid repository URL/);
 });
 
 test("pins: best-version recommends a tag only at the digest its exception scopes", async () => {
