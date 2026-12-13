@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { SessionRow } from "../../launcher/protocol.ts";
 import { append } from "../events/index.ts";
-import { errText, refuse, SandboxId, TaskId, WorkspaceId, type AttemptRef, type Refusal } from "../kinds/index.ts";
+import { errText, OWNER_REPOS_SETTING, ownerListed, refuse, SandboxId, TaskId, WorkspaceId, type AttemptRef, type Refusal } from "../kinds/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { writeDigest } from "@aidenhq/core-sdk";
 import type { Executor, ToolCall } from "../writes/index.ts";
@@ -31,12 +31,24 @@ const BoxPublishArgs = z.object({ repo: z.string().min(1).max(200), branch: z.st
 // A reviewed push carries the diff it publishes, so the reviewer reads the code itself; `cut` marks one past DIFF_MAX.
 // `bases`: what the change was measured against (the default branch's merge base, null for the empty tree, and the
 // branch's tip), bound so a moved base re-decides rather than sends what nobody reviewed.
-const Prepared = z.object({ session: SandboxId, repo: z.string(), branch: z.string(), head: z.string(), remoteBefore: z.string().nullable(), bases: z.array(z.string().nullable()), workflows: z.boolean(), reviewed: z.boolean(), diff: z.string().optional() }).strict();
+// `owner`: the repo is one the owner listed (`OWNER_REPOS_SETTING`), so the push is one commit GitHub makes as his sign-in.
+const Prepared = z.object({ session: SandboxId, repo: z.string(), branch: z.string(), head: z.string(), remoteBefore: z.string().nullable(), bases: z.array(z.string().nullable()), workflows: z.boolean(), reviewed: z.boolean(), diff: z.string().optional(), owner: z.literal(true).optional() }).strict();
 const WriteRow = z.object({ task_id: z.string().nullable(), agent_id: z.string().nullable(), connection: z.string(), tool: z.string(), account: z.string().nullable(), args: z.unknown(), rendered: z.unknown().nullable(), digest: z.string() });
 const Row = z.object({ task_id: z.string().nullable(), agent_id: z.string().nullable(), untrusted: z.boolean(), spec: z.unknown(), number: z.coerce.number() });
 const WORKFLOWS = /(^|\/)\.github\/workflows\//;
 // The most diff a reviewed push carries; a larger one is refused rather than reviewed in part.
 const DIFF_MAX = 150_000;
+// The most one file may be in a commit made through GitHub's API (its request carries every file whole).
+const OWNER_FILE_MAX = 10_000_000;
+const OWNER_SETTING = `the GitHub module's "Repos where agent work goes out as you" (${OWNER_REPOS_SETTING}) at #/agents/modules/github`;
+// The modes GitHub's API commit can write: regular files, an executable one only as it already was.
+const PLAIN = new Set(["100644", "100755", "000000"]);
+
+/** A commit message as the owner sends it: no AI attribution (co-author trailers, generated-by or AidenHQ lines). */
+function ownerMessage(message: string): string {
+  const kept = message.split("\n").filter((l) => !/^\s*co-authored-by:/i.test(l) && !/aidenhq\.ai/i.test(l) && !/^\s*(?:🤖\s*)?generated (?:with|by)\b/i.test(l));
+  return kept.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+}
 
 type Stored = z.infer<typeof WriteRow>;
 type Write = Parameters<Executor["execute"]>[0];
@@ -140,7 +152,8 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
   // Everything the push decision reads, fresh: the repo still in scope, the staged head, the branch's tip, and the
   // publish rules over what the push changes, against the default branch and the branch's tip.
   // `rules`: the same rules over fresh ownership facts, for the last look inside the push queue.
-  type Plan = { remoteBefore: string | null; bases: (string | null)[]; files: string[]; diff: string; cut: boolean; parts: Part[]; rules(facts: Awaited<ReturnType<PublishFacts["facts"]>>): Part[] };
+  // `owner`: the repo is listed to take agent work as the owner's sign-in; `from`: the commit its API commit lands on (the tip, else the merge base).
+  type Plan = { remoteBefore: string | null; bases: (string | null)[]; files: string[]; diff: string; cut: boolean; parts: Part[]; owner: boolean; from: string | null; rules(facts: Awaited<ReturnType<PublishFacts["facts"]>>): Part[] };
   async function plan(s: Source, agent: string): Promise<Plan | Refusal> {
     const { repo, branch, head } = s;
     const out = await scopeRefusal(repo, { codeHost: d.codeHost, listed: d.scope.listed }, { write: true });
@@ -148,7 +161,10 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
     const bad = await s.load();
     if (bad) return bad;
     const remoteBefore = (await git.resolve(repo, `refs/heads/${branch}`)) ?? null;
-    if (remoteBefore && !(await git.descends(repo, remoteBefore, head))) return refuse("branch_moved", `${branch} moved to ${remoteBefore.slice(0, 12)}, which the uploaded head does not contain: merge the remote branch in and publish again`);
+    const owner = ownerListed(d.scope.ownerRepos?.() ?? [], repo);
+    // On a repo the owner listed, the branch's tip is GitHub's own remake of the last head published (same tree, another commit).
+    const contained = async (tip: string) => (await git.descends(repo, tip, head)) || (owner && (await git.holdsTree(repo, head, tip)));
+    if (remoteBefore && !(await contained(remoteBefore))) return refuse("branch_moved", `${branch} moved to ${remoteBefore.slice(0, 12)}, which the uploaded head does not contain: merge the remote branch in and publish again`);
     const facts = await d.facts.facts(repo, branch, s.task);
     const fork = headElsewhere(facts, repo, branch);
     if (fork) return fork;
@@ -172,7 +188,17 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
       namespace: String(s.number),
     };
     const rules = (f: typeof facts): Part[] => publishParts({ repo, branch, files: changes.files, defaultBranch, empty: defaultTip === undefined, ...f }, state);
-    return { remoteBefore, bases, ...changes, parts: rules(facts), rules };
+    return { remoteBefore, bases, ...changes, parts: rules(facts), rules, owner, from: remoteBefore ?? mb };
+  }
+
+  // A push as the owner's sign-in: his GitHub sign-in connected, and only changes GitHub's API commit writes as git has them.
+  async function ownerRefusal(repo: string, from: string | null, head: string): Promise<Refusal | undefined> {
+    const signedIn = await d.codeHost.as(repo, "read", { owner: true }).then((t) => t.as === "owner", () => false);
+    if (!signedIn) return refuse("owner_signin_needed", `${repo} is listed in ${OWNER_SETTING}, so it is published as the owner's own GitHub sign-in, and GitHub is not signed in: the owner connects GitHub, or takes the repo off that list. Nothing was published`);
+    if (!from) return refuse("no_shared_history", `${repo}'s branch shares no history with its default branch, which a commit made as the owner's sign-in needs: nothing was published`);
+    const odd = (await git.changes(repo, from, head)).find((c) => !PLAIN.has(c.before) || !PLAIN.has(c.after) || (c.before === "000000" ? c.after === "100755" : c.after !== "000000" && c.after !== c.before));
+    if (odd) return refuse("owner_commit_unsupported", `${odd.path} is a new executable, a link, a submodule or a mode change, which a commit made as the owner's sign-in on ${repo} can't carry (GitHub writes regular files): leave that change to a person and publish the rest. Nothing was published`);
+    return undefined;
   }
 
   // The upload as it may be pushed now, and the security rule over its task: read again at the send boundary.
@@ -242,8 +268,12 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
     if (reviewed && p.cut) return refuse("too_large_to_review", `this push's diff is over ${DIFF_MAX} characters, more than its review reads whole: publish it in smaller parts`);
     // The reviewer reads text: a binary file's encoded patch is not content it can judge.
     if (reviewed && /^GIT binary patch$/m.test(p.diff)) return refuse("binary_in_review", "this push needs review and changes a binary file, which the review can't read: push the binary change separately, outside .github/ and the default branch");
+    if (p.owner) {
+      const no = await ownerRefusal(repo, p.from, head).catch((e: unknown) => refuse("push_unavailable", `the push could not be checked, so nothing was pushed: ${errText(e).slice(0, 300)}`));
+      if (no) return no;
+    }
     const workflows = p.files.some((f) => WORKFLOWS.test(f));
-    return { args: Prepared.parse({ session: id, repo, branch, head, remoteBefore: p.remoteBefore, bases: p.bases, workflows, reviewed, ...(reviewed ? { diff: p.diff } : {}) }) };
+    return { args: Prepared.parse({ session: id, repo, branch, head, remoteBefore: p.remoteBefore, bases: p.bases, workflows, reviewed, ...(reviewed ? { diff: p.diff } : {}), ...(p.owner ? { owner: true } : {}) }) };
   };
 
   // Only the remote branch at the pushed head proves delivery: a tip still where it was cannot show the push never
@@ -257,7 +287,7 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
       const task = row.task_id, agent = row.agent_id;
       if (!task || !agent) return MISMATCH;
       // Until git.push runs nothing can have reached the remote, so any refusal or error before it is a definite failure.
-      let ready: { p: z.infer<typeof Prepared>; task: string; token: string; owner: { task: string; agent: string }; rules: Plan["rules"] };
+      let ready: { p: z.infer<typeof Prepared>; task: string; token: string; owner: { task: string; agent: string }; rules: Plan["rules"]; from: string | null };
       try {
         const { session: id, repo, branch, head, remoteBefore } = prepared;
         const owner = { task, agent };
@@ -272,10 +302,17 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
         if (again.parts.some((x) => x.tier === 1) !== prepared.reviewed) return { outcome: "failed", error: "the push's review tier changed since it was prepared: push again" };
         if (again.remoteBefore !== remoteBefore) return { outcome: "failed", error: `branch moved: ${branch} is at ${again.remoteBefore ?? "nothing"}, not ${remoteBefore ?? "nothing"}: merge the remote branch in and publish again` };
         if (JSON.stringify(again.bases) !== JSON.stringify(prepared.bases)) return { outcome: "failed", error: "what the push changes moved since it was prepared (the default branch moved): push again" };
-        // The App where installed, else the owner's sign-in; never a box's.
-        const { token } = await d.codeHost.as(repo, prepared.workflows ? "workflows" : "write");
+        if (again.owner !== Boolean(prepared.owner)) return { outcome: "failed", error: `whether ${repo} is published as the owner's sign-in (${OWNER_REPOS_SETTING}) changed since this push was prepared: publish again` };
+        let token = "";
+        if (again.owner) {
+          const no = await ownerRefusal(repo, again.from, head);
+          if (no) return { outcome: "failed", error: no.why };
+        } else {
+          // The App where installed, else the owner's sign-in; never a box's.
+          ({ token } = await d.codeHost.as(repo, prepared.workflows ? "workflows" : "write"));
+        }
         if (Date.now() > notAfter) return { outcome: "failed", error: "the checks before sending took too long, so nothing was pushed: push again" };
-        ready = { p: prepared, task, token, owner, rules: again.rules };
+        ready = { p: prepared, task, token, owner, rules: again.rules, from: again.from };
       } catch (e) {
         return { outcome: "failed", error: `nothing was pushed: ${errText(e).slice(0, 300)}` };
       }
@@ -294,6 +331,7 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
         if (refused) return `the push is no longer allowed: ${refused.reason}`;
         return parts.some((x) => x.tier === 1) !== ready.p.reviewed ? "the push's review tier changed since it was prepared: push again" : undefined;
       };
+      if (ready.p.owner && ready.from) return ownerSend(w, ready.p, ready.task, ready.from, notAfter, gate);
       const out = await git.push(repo, head, branch, ready.token, remoteBefore, notAfter, gate);
       if (out !== "pushed") {
         if ("refused" in out) return { outcome: "failed", error: out.refused };
@@ -311,12 +349,59 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
     },
     async status(w, p, row) {
       if (!row.task_id) return "unknown";
+      if (p.owner) {
+        const made = await remade(p);
+        if (!made) return "unknown";
+        await pushed(w.ws, w.effectKey, row.task_id, { repo: p.repo, branch: p.branch, head: made, session: p.session });
+        return { state: "delivered", result: { repo: p.repo, branch: p.branch, head: made } };
+      }
       const tip = await git.remoteTip(p.repo, p.branch).catch(() => undefined);
       if (tip !== p.head) return "unknown";
       await pushed(w.ws, w.effectKey, row.task_id, { repo: p.repo, branch: p.branch, head: p.head, session: p.session });
       return { state: "delivered", result: { repo: p.repo, branch: p.branch, head: p.head } };
     },
   };
+
+  // The branch's tip when it is GitHub's commit of exactly the uploaded head's content, made since the push was prepared.
+  async function remade(p: z.infer<typeof Prepared>): Promise<string | undefined> {
+    const tip = await git.remoteTip(p.repo, p.branch).catch(() => undefined);
+    if (!tip || tip === p.remoteBefore) return undefined;
+    await git.fetch(p.repo, tip).catch(() => undefined);
+    const tree = await git.treeOf(p.repo, tip);
+    return tree && tree === (await git.treeOf(p.repo, p.head)) ? tip : undefined;
+  }
+
+  // A repo the owner listed: the uploaded content as one commit GitHub makes and signs as his sign-in, on the tip checked (or on
+  // the merge base, as a new branch), its message without AI attribution. The upload stays staged: the next upload builds on it.
+  async function ownerSend(w: Write, p: z.infer<typeof Prepared>, task: string, from: string, notAfter: number, gate: () => Promise<string | undefined>): ReturnType<Executor["execute"]> {
+    const { repo, branch, head, session } = p;
+    let made: Awaited<ReturnType<NonNullable<CodeHost["ownerCommit"]>>>;
+    try {
+      const why = await gate();
+      if (why) return { outcome: "failed", error: why };
+      if (Date.now() > notAfter) return { outcome: "failed", error: "the checks before sending took too long, so nothing was pushed: push again" };
+      const changes = await git.changes(repo, from, head);
+      const files: Record<string, Buffer> = {};
+      for (const c of changes) {
+        if (c.after === "000000") continue;
+        const bytes = await git.blob(repo, head, c.path, OWNER_FILE_MAX);
+        if (bytes === "absent") throw new Error(`${c.path} is missing at ${head.slice(0, 12)}`);
+        files[c.path] = bytes;
+      }
+      const deletions = changes.filter((c) => c.after === "000000").map((c) => c.path);
+      const message = ownerMessage((await git.message(repo, head)) ?? "") || `Update ${branch}`;
+      if (!d.codeHost.ownerCommit) return { outcome: "failed", error: `${repo}'s code host can't make a commit as the owner: nothing was pushed` };
+      made = await d.codeHost.ownerCommit(repo, { branch, expected: from, create: p.remoteBefore === null, message, files, deletions });
+    } catch (e) {
+      return { outcome: "failed", error: `nothing was pushed: ${errText(e).slice(0, 300)}` };
+    }
+    if ("refused" in made) return { outcome: "failed", error: `the push was refused, so nothing landed: ${made.refused}` };
+    const sha = "sha" in made ? made.sha : await remade(p);
+    if (!sha) return { outcome: "unknown", why: `GitHub's answer to the commit was lost (${"unanswered" in made ? made.unanswered : ""})` };
+    await git.fetch(repo, sha).catch(() => undefined);
+    await pushed(w.ws, w.effectKey, task, { repo, branch, head: sha, session });
+    return { outcome: "delivered", result: { repo, branch, head: sha } };
+  }
 
   const pin = d.pin;
   const proposals = proposalHandlers({ store, git, codeHost: d.codeHost, instanceRepo: d.scope.instanceRepo, proposalRefusal, ...(pin ? { pinAt: (ws: WorkspaceId, p: { name: string; sha: string; from: string | null }) => pinAt({ store, pin }, ws, p) } : {}) });

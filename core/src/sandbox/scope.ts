@@ -17,6 +17,8 @@ export type PushScope = {
   // The tools (`connection.tool`) the loaded modules' `publish_scope` names as holding scoped work (the security module's
   // `security.finding_verdict`); none declared, no work is scoped.
   holderTools(): string[];
+  // The repos whose agent work goes out as the owner's own GitHub sign-in (`OWNER_REPOS_SETTING`); unset, none.
+  ownerRepos?(): string[];
 };
 
 const MAX_DEPTH = 25;

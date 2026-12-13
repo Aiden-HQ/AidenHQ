@@ -339,10 +339,18 @@ export function createWrites(d: WriteDeps) {
   async function request(ws: WorkspaceId, ref: AttemptRef | undefined, call: ToolCall, signs: string | null, signer: string): Promise<Request | Refusal> {
     const prepared = await ports.prepare(ref, { ...call, ws });
     if ("kind" in prepared) return prepared;
-    const s = signed(prepared.args, signs, d.signature(ws), signer);
+    let s = signed(prepared.args, signs, d.signature(ws), signer);
     if (s.kind === "refused") return s;
-    const rendered = ports.render ? await ports.render(ref, { connection: call.connection, tool: call.tool, args: s.args, ...(prepared.account ? { account: prepared.account } : {}) }) : undefined;
+    const renderOf = (args: unknown) => (ports.render ? ports.render(ref, { connection: call.connection, tool: call.tool, args, ...(prepared.account ? { account: prepared.account } : {}) }) : Promise.resolve(undefined));
+    let rendered = await renderOf(s.args);
     if (rendered && "kind" in rendered) return rendered;
+    // A target the owner listed to take agent work as his own sign-in: the words go out as written, recorded as signed with no
+    // signature (the write still names the agent that made it), and rendered again from them.
+    if (rendered?.unsigned && s.signed) {
+      s = { kind: "signed", args: prepared.args, signed: { field: s.signed.field, signature: "" } };
+      rendered = await renderOf(s.args);
+      if (rendered && "kind" in rendered) return rendered;
+    }
     const account = rendered?.account ?? prepared.account;
     // Hashed in the form it is stored and sent, so the digest names exactly the request that executes.
     const args: unknown = JSON.parse(JSON.stringify(s.args));

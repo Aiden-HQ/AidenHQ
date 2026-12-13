@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { signedPaths, toolsOf, type Connection } from "@aidenhq/core-sdk";
 import { z } from "zod";
-import { type AttemptRef, errText, GOAL_ARG, inputValidator, isMap, type Refusal, refuse, TOOL_RESULT_MAX, toolUnavailable, wantsGoalArg, type WorkspaceId, log } from "../kinds/index.ts";
+import { type AttemptRef, errText, GOAL_ARG, inputValidator, isMap, OWNER_REPOS_SETTING, ownerListed, type Refusal, refuse, TOOL_RESULT_MAX, toolUnavailable, wantsGoalArg, type WorkspaceId, log } from "../kinds/index.ts";
 import { keyedSerial } from "../proc/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { ToolPorts, ToolResult } from "../writes/index.ts";
@@ -58,7 +58,7 @@ type ToolHost = {
   refreshStrict(module: string): Promise<void>;
   stop(): Promise<void>;
 };
-type Deps = { store: Store; ws: WorkspaceId; registry: Registry; workers: Workers; mcp: Mcp; net: NetPolicy; credentials: Credentials; creds: CredentialStore; mints?: AppMints; adapterAccount?: (connection: string) => Promise<string | undefined>; adapterRead?: (connection: string, tool: string, args: unknown, timeoutMs?: number) => Promise<{ ok: true; result: unknown } | { ok: false; error: string }> };
+type Deps = { store: Store; ws: WorkspaceId; registry: Registry; workers: Workers; mcp: Mcp; net: NetPolicy; credentials: Credentials; creds: CredentialStore; mints?: AppMints; ownerRepos?: () => string[]; adapterAccount?: (connection: string) => Promise<string | undefined>; adapterRead?: (connection: string, tool: string, args: unknown, timeoutMs?: number) => Promise<{ ok: true; result: unknown } | { ok: false; error: string }> };
 
 const sizeOf = (v: unknown) => Buffer.byteLength(typeof v === "string" ? v : JSON.stringify(v ?? null));
 /** A result an agent is handed, at most MAX_RESULT bytes: over it, the notice that the call ran. */
@@ -426,7 +426,7 @@ export function createToolHost(d: Deps): ToolHost {
   // An http connection's write, after phase 1 has signed it: the worker's `plan:` turns the signed logical args into
   // requests, and the kernel checks them against the signed args and the tool's declared `verify` before they are
   // stored, so what is reviewed, hashed and sent is what was signed. Other transports send the signed args themselves.
-  const render = async (ref: AttemptRef | undefined, c: ToolCall & { account?: string }): Promise<{ rendered: Rendered | undefined; account?: string } | Refusal> => {
+  const render = async (ref: AttemptRef | undefined, c: ToolCall & { account?: string }): Promise<{ rendered: Rendered | undefined; account?: string; unsigned?: true } | Refusal> => {
     const o = owner(c.connection);
     if (!o || o.c.transport.kind !== "http") return { rendered: undefined };
     const { rows } = await d.store.pool.query("select signs, sends from core.tools where workspace_id = $1 and connection = $2 and tool = $3", [d.ws, c.connection, c.tool]);
@@ -459,6 +459,12 @@ export function createToolHost(d: Deps): ToolHost {
       const mint = need ? d.mints?.[need.identity] : undefined;
       // An App-only connection has no sign-in to file as: a write its App can't send is refused.
       const only = o.c.app?.only === true;
+      // A repository the owner listed to take agent work as his own: filed as his sign-in and sent unsigned (the write record
+      // still names the agent that made it), never as the App.
+      if (need && !only && ownerListed(d.ownerRepos?.() ?? [], need.target)) {
+        if (c.account === undefined) return refuse("owner_signin_needed", `${need.target} is listed in the GitHub module's "Repos where agent work goes out as you" (${OWNER_REPOS_SETTING}), so this write goes as the owner's own GitHub sign-in, and ${c.connection} is not signed in: the owner connects it, or takes the repo off that list. Nothing was filed`);
+        return { rendered: { requests, ...report }, unsigned: true };
+      }
       if (only && !need) return refuse("app_required", `${c.connection} is its App's alone, and this write is not a repository request that App can send`);
       if (!need || !mint) return only ? refuse("app_required", `${c.connection}'s ${need?.identity ?? "install"} App is not set up, so nothing was filed`) : { rendered: { requests, ...report } };
       // GitHub already refused this App this permission on this target: the owner sends it instead, or an App-only

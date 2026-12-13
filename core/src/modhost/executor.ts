@@ -124,6 +124,8 @@ function unsound(r: Row): string | undefined {
   // Left out, the field is not sent, so it carries no signature; set, each text in it must end with the one recorded at intent.
   const at = signedFieldsIn(r.args, field);
   if (!at.length && !r.signed) return undefined;
+  // Recorded with no signature: filed as the owner's own sign-in on a repository he listed (never as an App), its words as written.
+  if (r.signed?.field === field && r.signed.signature === "" && !appOf(r.account)) return undefined;
   const bad = at.find((p) => { const text = fieldAt(r.args, p); return typeof text !== "string" || !r.signed || !endsSigned(r.signed.signature, text); });
   if (!r.signed || r.signed.field !== field || !at.length || bad !== undefined) return `${bad ?? field} does not end with the signature it was signed with`;
   return undefined;

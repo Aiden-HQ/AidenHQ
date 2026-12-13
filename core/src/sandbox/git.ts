@@ -64,6 +64,10 @@ export type GitCache = {
   sweepStaged(alive: (sandbox: string) => Promise<boolean>): Promise<void>;
   // Whether `head` descends from `base` (both full shas).
   descends(repo: string, base: string, head: string): Promise<boolean>;
+  // Whether `head` or one of its ancestors holds exactly `sha`'s tree: a commit GitHub remade from that content (its own signed commit).
+  holdsTree(repo: string, head: string, sha: string): Promise<boolean>;
+  // Each path `head` changes against `from` (no renames), with its mode before and after (`000000`: absent there).
+  changes(repo: string, from: string, head: string): Promise<{ path: string; before: string; after: string }[]>;
   // The merge base of `head` and the cached branch `onto`, or null when the branch does not exist or shares nothing.
   mergeBase(repo: string, head: string, onto: string): Promise<string | null>;
   // The merge base of two commits (each fetched by its sha if missing), or null when they share nothing.
@@ -402,6 +406,24 @@ export function gitCache(dir: string, codeHost: CodeHost): GitCache {
     },
     async descends(repo, base, head) {
       return SHA.test(base) && SHA.test(head) && (await git(repo, ["merge-base", "--is-ancestor", base, head])).code === 0;
+    },
+    async holdsTree(repo, head, sha) {
+      if (!SHA.test(sha) || !SHA.test(head)) return false;
+      const r = await git(repo, ["rev-parse", "--verify", "-q", `${sha}^{tree}`]);
+      const tree = r.out.toString("utf8").trim();
+      // The branch's recent history is enough: the remade commit is the branch's last publish.
+      return r.code === 0 && SHA.test(tree) && (await ok(repo, ["log", "--max-count=2000", "--format=%T", head])).split("\n").includes(tree);
+    },
+    async changes(repo, from, head) {
+      if (!SHA.test(from) || !SHA.test(head)) throw new Error("not a commit");
+      // `--raw -z`: `:<mode before> <mode after> <oid> <oid> <status>` then the path, each NUL-ended.
+      const parts = (await ok(repo, ["diff", "--no-ext-diff", "--no-renames", "--raw", "-z", from, head])).split("\0");
+      const out: { path: string; before: string; after: string }[] = [];
+      for (let i = 0; i + 1 < parts.length; i += 2) {
+        const [before = "", after = ""] = (parts[i] ?? "").slice(1).split(" ");
+        out.push({ path: parts[i + 1] ?? "", before, after });
+      }
+      return out;
     },
     async commonBase(repo, a, b) {
       if (!SHA.test(a) || !SHA.test(b)) return null;

@@ -95,6 +95,8 @@ export type ModuleHostOpts = {
   credentials?: Credentials;
   // The install's Apps (the kernel's mints: the code host's own, and the checker's): a connection that declares `app` writes and reads as its identity's App where it covers the target.
   mints?: AppMints;
+  // The repos whose writes go out as the owner's own sign-in, unsigned, on a connection that declares `app` (github-identity.md).
+  ownerRepos?: () => string[];
   // The board's https address, if it has one: where a sign-in's vendor may return (route.ts).
   board?: string;
   net?: NetPolicy;
@@ -736,7 +738,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   });
   // A tool is callable only while a loaded module of this workspace serves its connection: a module removed or refused
   // since its rows were written serves nothing.
-  const toolHost = createToolHost({ store, ws: o.ws, registry, workers, mcp, net, credentials, creds, ...(o.mints ? { mints: o.mints } : {}), ...(o.adapter?.account ? { adapterAccount: o.adapter.account } : {}), ...(o.adapter?.read ? { adapterRead: o.adapter.read } : {}) });
+  const toolHost = createToolHost({ store, ws: o.ws, registry, workers, mcp, net, credentials, creds, ...(o.mints ? { mints: o.mints } : {}), ...(o.ownerRepos ? { ownerRepos: o.ownerRepos } : {}), ...(o.adapter?.account ? { adapterAccount: o.adapter.account } : {}), ...(o.adapter?.read ? { adapterRead: o.adapter.read } : {}) });
   const settingsChanged = async () => {
     registry.resolve();
     mcp.reset();
