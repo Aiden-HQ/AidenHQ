@@ -23,30 +23,36 @@ release takes. Operator steps: [updates](../operations/updates.md).
    the distro's `.github/core/cut.ts`), over GitHub's public API. It must contain the running kernel (below), and the host
    must have reached every required stop of the release line that the commit contains (a dev build never jumps one; a stop
    cut after the commit is not jumped by it). A host on a dev build has reached its base and every stop its running commit
-   contains (`reached`): that commit packages the stop's migrations and settles and ran them as it started. The target's updater sources (`core/bin/updater.ts`, `core/src/updater/**` except
-   `release-images.json`, `core/src/kinds/**`, and `core/launcher/computer-net.sh` which the binary embeds) must match the commit
-   the installed updater binary was built from. That source is resolved from the binary's digest: a release's kernel, a dev
-   manifest's `updater_kernel`, or the last failed run's target recorded in state (a rollback whose updater was installed still
-   resolves when the channel no longer lists it). When they differ and the target contains that commit, the build is refused up
-   front, naming both 12-character shas: a dev build runs the installed updater and never rebuilds it. The recovery is to install
-   an updater built at or after the target ([restore](../operations/restore.md) step 3 replaces the binary without changing the
-   running release), then `sudo aidenhq-updater update --build <sha>` (`--force` when that build is already running). A target
-   older than the installed binary (the restore path) is rendered by the newer updater and proceeds.
-2. **Source.** The commit's tarball from GitHub, unpacked under `/var/lib/aidenhq/dev-builds/` and removed after.
-3. **Images.** Every image release-core builds (Caddy's front-door image included), from the same Dockerfiles and contexts, for this host's architecture only
+   contains (`reached`): that commit packages the stop's migrations and settles and ran them as it started.
+2. **Updater.** The target's updater sources (`core/bin/updater.ts`, `core/src/updater/**` except `release-images.json`,
+   `core/src/kinds/**`, `core/launcher/computer-net.sh` which the binary embeds, and the dependencies `core/package.json` and
+   `core/bun.lock` pin) are compared with the commit the installed
+   updater binary was built from. That source is resolved from the binary's digest: a release's kernel, a dev manifest's
+   `updater_kernel`, or the last failed run's target recorded in state (a rollback whose updater was installed still resolves when
+   the channel no longer lists it). When they match, or the target is older than that commit (the restore path renders an older
+   commit with the newer updater), the build runs the installed updater. When they differ and the target is newer, or no manifest
+   names the binary's digest (an updater installed by hand), the build compiles the target's own updater from its unpacked source
+   as release-core does (`bun build --compile core/bin/updater.ts`), for this host's architecture only, inside the pinned
+   `oven/bun` image the commit's own `core/Dockerfile` builds from (a host has Docker, not Bun). It is kept beside the manifest
+   as `dev-builds/dev-<sha12>-aidenhq-updater-<arch>` until the run ends.
+3. **Source.** The commit's tarball from GitHub, unpacked under `/var/lib/aidenhq/dev-builds/` and removed after.
+4. **Images.** Every image release-core builds (Caddy's front-door image included), from the same Dockerfiles and contexts, for this host's architecture only
    (`core/src/updater/release-images.json` at the commit, the file release-core.yml builds from). Each is tagged in its official repository (`<repo>:dev-<sha12>`) and named
    in the manifest as `<repo>@<image id>`. On Docker's containerd image store a local build's id is its manifest digest, so
    the name resolves, compose starts it and the pull step finds it here, with no registry. The prune keeps it as a release
    image like any other. A store that cannot resolve it (the classic one) is refused with the reason. The build first checks
    the room on Docker's own filesystem.
-4. **Manifest.** The release format: `release: dev-<sha12>`, `kernel: <sha>`, images = `core/release-pins.json` at the sha
+5. **Manifest.** The release format: `release: dev-<sha12>`, `kernel: <sha>`, images = `core/release-pins.json` at the sha
    plus the built ones (release-core's merge rule), `foreign` from the same file, `schema` from the built image, `min_from:
    null`, `base` (the last core release the host ran, which stands for the dev build in a later release's `min_from`, as
    does a newer stop the commit contains),
-   `updater_kernel` (the product commit the installed updater was built from; a dev manifest written before that field falls back
-   to its base release's kernel), and the running updater's digest in this host's `updater` slot (both bound again under the
-   lock, and on a re-run). A worker whose installed binary another update replaced while it built refuses before the run is
-   bound, naming the command to re-run. A dev build does not rebuild the updater; updater changes ride a release. A module
+   `updater_kernel` (the product commit the updater it runs was built from; a dev manifest written before that field falls back
+   to its base release's kernel), and that updater's digest in this host's `updater` slot. For the installed updater both are
+   bound again under the lock, and on a re-run; a compiled one names its own digest and the target sha. The run's self-update
+   (`verified`) installs a compiled updater as it installs a release's: the digest checked, its selftest run, the old binary
+   kept as `.prev`, then the updater's service carries the run on. A re-run (`--force`, an installer rerun) unpacks no source,
+   so it compiles nothing: it refuses when the installed updater lacks the build's updater source. A worker whose installed
+   binary another update replaced while it built refuses before the run is bound, naming the command to re-run. A module
    image the commit neither builds nor pins fails the build. The manifest is checked with the release
    schema and image rule, written to `dev-builds/dev-<sha12>.json`, and run with `runUpgrade` like any release: preflight,
    dump, migrations, held start, reopen, rollback and failed-forward handling are the release's own.
