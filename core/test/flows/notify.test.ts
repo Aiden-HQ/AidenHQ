@@ -1,9 +1,11 @@
 import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
 import { base32 } from "@better-auth/utils/base32";
 import { createOTP } from "@better-auth/utils/otp";
+import { createECDH, randomBytes } from "node:crypto";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { generateVAPIDKeys } from "web-push";
 import { append, recordNotice, type OwnerNotice } from "../../src/events/index.ts";
 import type { TaskId } from "../../src/kinds/index.ts";
 import { netPolicy } from "../../src/modhost/index.ts";
@@ -300,6 +302,22 @@ test("an owner task that first blocks agent work pages once, and the digest says
   // The world is shared: what this test left waiting goes with it.
   await x.db.owner.pool.query("delete from core.task_blockers where workspace_id = $1", [x.ws]);
   await x.db.owner.pool.query("update core.tasks set assignee_user_id = null, assignee_agent_id = $2, status = 'cancelled', waiting_on = null where workspace_id = $1 and assignee_user_id is not null", [x.ws, agent]);
+});
+
+test("a push notice's stored write holds no VAPID key", async () => {
+  const { x, v } = await world({ modules: ["slack"] });
+  await setChannels(x, ["channel-push"]);
+  const vapid = generateVAPIDKeys();
+  x.vault.put("vapid.json", JSON.stringify({ ...vapid, subject: "mailto:owner@example.test" }));
+  const ua = createECDH("prime256v1");
+  ua.generateKeys();
+  await x.q("insert into core.push_subscriptions (workspace_id, id, endpoint, p256dh, auth) values ($1, 'phone', $2, $3, $4)", [x.ws, `${v.url}/push/phone`, ua.getPublicKey().toString("base64url"), randomBytes(16).toString("base64url")]);
+  v.state.answer = () => ({ status: 201, body: {} });
+  await notice(x, { kind: "decision", text: "Approve the deploy?" });
+  await pass(x);
+  expect((await notices(x))[0]?.state).toBe("delivered");
+  const [write] = await x.q("select rendered from core.writes where workspace_id = $1 and connection = 'push'", [x.ws]);
+  expect(JSON.stringify(write?.rendered)).not.toContain(vapid.privateKey);
 });
 
 test("a test goes through one channel alone and reports what it answered", async () => {
