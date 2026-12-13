@@ -104,7 +104,8 @@ test("a call missing an argument its tool needs is refused by the tool's schema,
   expect(made[0]?.isError).toBe(true);
   expect(made[0]?.text).toMatch(/^error: schema: .*body/s);
   expect(made[1]?.isError).toBe(false);
-  expect((await w.comments(task)).map((c) => c.body)).toEqual(["now with words", "done"]);
+  // A comment on its own task is part of the run's one post.
+  expect((await w.comments(task)).map((c) => c.body)).toEqual(["now with words\n\ndone"]);
 });
 
 // What a run's last words post, with or without a close note: a reply posts once, NO_REPLY posts nothing, and words ending in a
