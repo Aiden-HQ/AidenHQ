@@ -15,7 +15,7 @@ const RELEASE = "core-2026.12.13.1";
 const INSTALL = "7d1d1c55-8a0b-4a8e-9a43-3f5e0a2b9c11";
 const ENV = { os: "ubuntu", os_major: 24, arch: "amd64", docker_major: 28, host_kind: "server", exposure: "public", install_age_days: 3, tz_offset_min: 240 } as const;
 const HOUR = 3_600_000;
-const T0 = Date.parse(`${new Date().toISOString().slice(0, 10)}T06:10:00Z`);
+const T0 = Date.parse(`${new Date(Date.now() - 86_400_000).toISOString().slice(0, 10)}T06:10:00Z`);
 const PRIVATE = ["Fire Bob", "bob@acme.com", "secret-token-123", "acme_secret_crm", "disk full at /home/alex"];
 const buckets = (at: number) => Array.from({ length: LATENCY_MS.length + 1 }, (_, i) => (i === at ? 1 : 0));
 
