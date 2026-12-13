@@ -12,6 +12,7 @@ import { telemetryConsent, type SettingsView } from "../settings/index.ts";
 import { BOARD_HEALTH, BoardHealthBody } from "./telemetry-board.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { HOUR_KIND, hourEvents } from "./telemetry-health.ts";
+import { dayRollups } from "./telemetry-work.ts";
 
 /** How many log rows one page reads, and how many pages one pass sends at most. */
 const PAGE = 500;
@@ -44,6 +45,8 @@ type Deps = {
   now?(): number;
   /** Where the first pass and the jitter fall (tests pass 0). */
   random?(): number;
+  /** Whether a loaded module is a recipe (its manifest declares `recipe:`), for activation counts. */
+  recipe?(module: string): boolean;
 };
 
 // `usage_through` is read as its calendar text: a SQL date decoded into a JS Date lands at local midnight and moves the day.
@@ -287,7 +290,8 @@ export function startTelemetry(d: Deps) {
   }
 
   /** One day of usage per closed UTC day after `through`, the last week at most: counts only, the inventory read once. */
-  async function usage(db: Db, installId: string, through: string, batchRelease: string | null): Promise<{ events: unknown[]; through: string }> {
+  async function usage(db: Db, installId: string, u: { through: string; cut: Date | null }, batchRelease: string | null): Promise<{ events: unknown[]; through: string }> {
+    const through = u.through;
     const yesterday = addDays(utcDay(now()), -1);
     const days: string[] = [];
     for (let day = addDays(through, 1); day <= yesterday; day = addDays(day, 1)) days.push(day);
@@ -321,13 +325,27 @@ export function startTelemetry(d: Deps) {
          union all select to_char(day, 'YYYY-MM-DD'), usd from core.spend_days where workspace_id = $1 and day >= $2::date and day < $3::date) x group by 1`,
     );
     const num = (v: unknown) => z.coerce.number().parse(v ?? 0);
-    const events = sent.map((day) => {
+    const events: unknown[] = [];
+    for (const day of sent) {
       const to = new Date(`${addDays(day, 1)}T00:00:00Z`);
       // The release that ran at the day's end, so a backlog sent after an update is not counted against the new one.
       const own = releaseAt(new Date(to.getTime() - 1));
       const r = runs.get(day);
       const t = tasks.get(day);
-      return {
+      // Owner interactions, work quality and apps for the day (lifecycle/telemetry-work.ts); the newest day carries the snapshot.
+      // Under a savepoint: a rollup that fails (its deadline, a bad row) loses only its own events, never the day's usage or the pass.
+      await db.query("savepoint rollups");
+      const roll = await dayRollups(db, { ws: d.ws, now: now(), cut: u.cut, recipe: d.recipe ?? (() => false) }, day, day === sent.at(-1)).then(
+        async (r) => (await db.query("release savepoint rollups"), r),
+        async (err: unknown) => {
+          await db.query("rollback to savepoint rollups");
+          kernelLog("error", "telemetry", `the rollups of ${day} failed; that day's are not sent`, err);
+          return null;
+        },
+      );
+      const head = (kind: string) => ({ id: eventId([kind, installId, day]), at: to.toISOString(), ...(own && own !== batchRelease ? { release: own } : {}), kind, day });
+      if (roll) events.push({ ...head("owner.daily"), ...roll.owner }, { ...head("work.daily"), ...roll.work }, ...(roll.apps ? [{ ...head("apps.daily"), ...roll.apps }] : []));
+      events.push({
         id: eventId(["usage.daily", installId, day]),
         at: to.toISOString(),
         ...(own && own !== batchRelease ? { release: own } : {}),
@@ -340,8 +358,9 @@ export function startTelemetry(d: Deps) {
         tasks_by_owner: num(t?.owner),
         tasks_by_agent: num(t?.agent),
         spend_band: spendBand(num(spend.get(day)?.usd)),
-      };
-    });
+        ...(roll ? { modules_on: roll.modulesOn } : {}),
+      });
+    }
     return { events, through: yesterday };
   }
 
@@ -358,7 +377,7 @@ export function startTelemetry(d: Deps) {
       const more = page.rows.length === PAGE;
       const through = more ? (page.rows.at(-1)?.position ?? top) : top;
       const { out: projected, lost: hoursLost } = await project(tx, page.rows, batchRelease, row.cut_at);
-      const days = !withUsage ? null : (row.usage_pending ?? (await usage(tx, host.install_id, row.usage_through, batchRelease)));
+      const days = !withUsage ? null : (row.usage_pending ?? (await usage(tx, host.install_id, { through: row.usage_through, cut: row.cut_at }, batchRelease)));
       // What is known lost (a rejected batch, an invalid projection) and a log pruned past the cursor: one gap event, the same on
       // every retry (its id holds while the cursor does; its time is kept from when it was first seen).
       const gapAt = row.lost > 0 || page.gap ? (row.gap_at ?? new Date(now())) : null;

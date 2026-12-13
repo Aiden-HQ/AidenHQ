@@ -385,7 +385,7 @@ async function applyTaskEffect(w: W, task: TaskId, fx: TaskEffect, actor?: Actor
       // a reassignment also names its new assignee (an agent's key, or the owner) and the task's markers.
       const end = fx.event === "task.done" || fx.event === "task.cancelled";
       if (fx.event === "task.reopened") return void (await emit(w, fx.event, { task, ...(actor ? { actor } : {}), body: await filingFacts(w, task) }));
-      if (!end && fx.event !== "task.assigned") return void (await emit(w, fx.event, { task, ...(actor ? { actor } : {}) }));
+      if (!end && fx.event !== "task.assigned") return void (await emit(w, fx.event, { task, ...(actor ? { actor } : {}), ...(fx.body ? { body: fx.body } : {}) }));
       const { rows } = await w.tx.query(
         `select t.number, a.key as agent, array(select m.marker from core.task_markers m where m.workspace_id = t.workspace_id and m.task_id = t.id order by m.marker) as markers
          from core.tasks t left join core.agents a on a.workspace_id = t.workspace_id and a.id = t.assignee_agent_id where t.workspace_id = $1 and t.id = $2`,
@@ -719,7 +719,7 @@ export async function createTask(
   if ((routed?.placed || routed?.blocked) && "agent" in assignee) await w.tx.query("insert into core.team_routes (workspace_id, task_id, member, blocked) values ($1, $2, $3, $4)", [w.ws, id, assignee.agent, routed.blocked === true]);
   // No member can take it: it stays on the address, quiet, and whoever asked is told.
   if (routed?.blocked) await tellBlocked(w, id, routed.decision ?? "");
-  if (b.waiting) await emit(w, "task.waiting_owner", { actor: b.by, task: id });
+  if (b.waiting) await emit(w, "task.waiting_owner", { actor: b.by, task: id, body: { on: b.waiting.kind } });
   else if ("agent" in assignee && !b.quiet && !routed?.blocked) {
     const input = { sender: b.by, authority: b.authority, body: b.input?.body ?? { kind: "assigned" } };
     // A person's or an agent's task with no request in it starts nothing; its asker is told once (greetEmpty).

@@ -372,7 +372,7 @@ export async function runKernel(env: Env): Promise<void> {
   startedCore = core;
   if (updater) {
     const host = async () => (await updater.state()).telemetry;
-    telemetry = startTelemetry({ store: core.store, ws, view: core.view, host, release, fetch });
+    telemetry = startTelemetry({ store: core.store, ws, view: core.view, host, release, fetch, recipe: (m) => core.modules?.registry.modules.get(m)?.manifest.recipe !== undefined });
     const exporter = telemetry;
     boardHealth = startBoardHealth({ store: core.store, ws, view: core.view, sending: () => exporter.sending() });
     reports = reportProblems({ store: core.store, ws, view: core.view, host, updater: () => updater.state(), release, fetch });

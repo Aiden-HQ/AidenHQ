@@ -111,7 +111,10 @@ const UsageDaily = z.strictObject({
   tasks_by_owner: Count,
   tasks_by_agent: Count,
   apps_enabled: Count,
-  spend_band: SpendBand,
+  // Superseded by the spend ledger's model rollup (`model.hourly`); accepted while older releases still send it.
+  spend_band: SpendBand.optional(),
+  // Activation: modules turned on this day by their tier, and how many of them are recipes.
+  modules_on: z.strictObject({ official: Count, local: Count, third_party: Count, recipes: Count }).optional(),
 });
 const Gap = z.strictObject({
   ...base,
@@ -241,7 +244,103 @@ const BoardHealth = z.strictObject({
   live: BoardLive,
 });
 
-export const Event = z.discriminatedUnion("kind", [UpdateOutcome, HostDaily, ConnectionTransition, UpgradeProblem, UsageDaily, Gap, ErrorFingerprint, KernelLiveness, HostHealth, BoardHealth]);
+// Owner interactions, work quality and apps: one event per kind per closed UTC day, computed on the install from its own rows and
+// log, carrying fixed codes, counts and bucketed times only. An episode counts in the day it settled (answered, recovered), so a
+// closed day's numbers never change; `stranded` and `estimates` are a snapshot taken when the newest day is sent.
+/**
+ * Fixed bucket bounds (upper, inclusive; one more bucket holds everything above the last): an event carries counts per bucket,
+ * never a percentile, so the receiver merges any set of days and installs into one distribution.
+ */
+const CountBuckets = (bounds: readonly number[]) => z.array(Count).length(bounds.length + 1);
+/** Seconds the owner took to answer, or an agent to reply: 1 min, 5 min, 15 min, 30 min, 1 h, 4 h, 12 h, 1 day. */
+export const WAIT_BUCKETS = [60, 300, 900, 1_800, 3_600, 14_400, 43_200, 86_400] as const;
+/** How old something left open is, in seconds: 1 h, 6 h, 1 day, 3 days, 7 days, 30 days. */
+export const AGE_BUCKETS = [3_600, 21_600, 86_400, 259_200, 604_800, 2_592_000] as const;
+/** Where the owner spoke or answered: the Board (and the owner's MCP), Slack, Telegram, or another channel. */
+export const OwnerChannel = z.enum(["board", "slack", "telegram", "other"]);
+/** Why a routine's slots passed without a task (core/src/work/scheduler.ts picks one where it decides). */
+export const RoutineSkip = z.enum(["still_active", "no_open_work", "check_empty", "paused", "agent_disabled", "needs_connection", "other"]);
+export type SkipCode = Exclude<z.infer<typeof RoutineSkip>, "other">;
+export const NoticeKind = z.enum(["decision", "done", "info", "alert", "report", "reply"]);
+export const NoticeState = z.enum(["queued", "delivered", "unknown", "muted", "duplicate", "digest", "digested"]);
+const WriteEnd = z.enum(["delivered", "failed", "unknown", "refused", "cancelled"]);
+const ByWhom = z.enum(["owner", "agent", "system"]);
+/** How an app's deploy or run failed, as the apps platform names it; `other` for any kind it adds later. */
+const AppFailure = z.enum(["deploy_failed", "rollback_failed", "build_failed", "unhealthy", "exited", "other"]);
+const Asks = z.strictObject({
+  opened: Count,
+  // Opened episodes with no answer 15 minutes in (counted in the day the 15 minutes ran out).
+  unanswered_15m: Count,
+  answered: Count,
+  // Per WAIT_BUCKETS: how long the answered ones waited.
+  wait_s: CountBuckets(WAIT_BUCKETS),
+  via: z.partialRecord(OwnerChannel, Count),
+});
+const Approvals = z.strictObject({
+  opened: Count,
+  unanswered_15m: Count,
+  approved: Count,
+  rejected: Count,
+  // Rejects that cleared a stale or duplicate card: never the owner's veto, and not in `wait_s`.
+  stale: Count,
+  expired: Count,
+  cancelled: Count,
+  wait_s: CountBuckets(WAIT_BUCKETS),
+  via: z.partialRecord(z.enum(["board", "mcp", "device", "channel"]), Count),
+});
+const Replies = z.strictObject({
+  // The owner's messages in a chat, and the ones an agent answered (a reply recorded).
+  messages: Count,
+  replied: Count,
+  unanswered_15m: Count,
+  reply_s: CountBuckets(WAIT_BUCKETS),
+  // Of the replies on Slack or Telegram: the channel confirmed delivery, or could not say.
+  delivered: Count,
+  delivery_unknown: Count,
+});
+const OwnerDaily = z.strictObject({
+  ...base,
+  kind: z.literal("owner.daily"),
+  day: Day,
+  asks: Asks,
+  approvals: Approvals,
+  // Notices made the day before `day`, by kind and how their delivery settled (a day on, every retry has ended).
+  notices: z.partialRecord(NoticeKind, z.partialRecord(NoticeState, Count)),
+  replies: z.partialRecord(OwnerChannel, Replies),
+});
+const WorkDaily = z.strictObject({
+  ...base,
+  kind: z.literal("work.daily"),
+  day: Day,
+  reopened: z.partialRecord(ByWhom, Count),
+  writes: z.partialRecord(WriteEnd, Count),
+  // Writes held for the owner's decision, and the first legs of a routed send that couldn't reach (the route went on to its next).
+  held: Count,
+  routed_unreached: Count,
+  // The AI reviewer refused a write, or escalated it to the owner, who then approved (`overridden`) or rejected (`upheld`) it.
+  review: z.strictObject({ blocked: Count, escalated: Count, overridden: Count, upheld: Count }),
+  routines: z.strictObject({ filed: Count, late: Count, late_s: CountBuckets(WAIT_BUCKETS), skipped: z.partialRecord(RoutineSkip, Count) }),
+  // Open tasks an enabled agent holds with nothing armed (no run, wake or reachable dependency), by age; blocker rings.
+  stranded: z.strictObject({ open: Count, age: CountBuckets(AGE_BUCKETS), cycles: Count }).nullable(),
+  // Model calls the spend ledger hasn't priced yet, by age, and the ones it zeroed in the last 7 days when no price could be had.
+  estimates: z.strictObject({ open: Count, age: CountBuckets(AGE_BUCKETS), zeroed_7d: Count }).nullable(),
+});
+const AppsDaily = z.strictObject({
+  ...base,
+  kind: z.literal("apps.daily"),
+  day: Day,
+  deploys: Count,
+  healthy: Count,
+  // New apps serving healthy for the first time: the end of the build funnel.
+  first_serves: Count,
+  failures: z.partialRecord(AppFailure, Count),
+  // Serving apps that went down, the outages that ended, and per WAIT_BUCKETS how long those were down.
+  outages: Count,
+  recoveries: Count,
+  recovery_s: CountBuckets(WAIT_BUCKETS),
+});
+
+export const Event = z.discriminatedUnion("kind", [UpdateOutcome, HostDaily, ConnectionTransition, UpgradeProblem, UsageDaily, Gap, ErrorFingerprint, KernelLiveness, HostHealth, BoardHealth, OwnerDaily, WorkDaily, AppsDaily]);
 export type TelemetryEvent = z.infer<typeof Event>;
 type EventKind = TelemetryEvent["kind"];
 
@@ -257,6 +356,9 @@ const PRODUCERS: Record<EventKind, readonly z.infer<typeof Producer>[]> = {
   "kernel.liveness": ["kernel"],
   "host.health": ["updater"],
   "board.health": ["kernel"],
+  "owner.daily": ["kernel"],
+  "work.daily": ["kernel"],
+  "apps.daily": ["kernel"],
 };
 
 const isKind = (k: string): k is EventKind => Object.hasOwn(PRODUCERS, k);

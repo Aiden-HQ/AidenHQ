@@ -424,7 +424,7 @@ test("an estimate the provider can price settles at its cost, one it never bille
   expect(await settleEstimates(x.db.store, lookup)).toBe(4);
   const rows = Object.fromEntries((await x.q("select effect_key, status, cost_usd::float8 as cost, tokens from core.spend order by effect_key")).map((r) => [r.effect_key, r]));
   expect(rows["priced"]).toMatchObject({ status: "interrupted", cost: 0.0057 });
-  expect(rows["never-billed"]).toMatchObject({ status: "settled", cost: 0, tokens: { reconciled: expect.stringContaining("no record") } });
+  expect(rows["never-billed"]).toMatchObject({ status: "settled", cost: 0, tokens: { reconciled: expect.stringContaining("no record"), reconciled_at: expect.any(String) } });
   expect(rows["unnamed-old"]).toMatchObject({ status: "settled", cost: 0, tokens: { reconciled: expect.stringContaining("no usage") } });
   expect(rows["lookup-down-old"]).toMatchObject({ status: "settled", cost: 0, tokens: { reconciled: expect.stringContaining("7 days") } });
   // Too young to judge, still unpriceable, or carrying usage: left as they are.

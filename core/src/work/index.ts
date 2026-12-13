@@ -2,7 +2,7 @@ export { BUCKETS, edit, PRIORITIES, markRead, merge, order, plan, seen, skipStep
 export { annotateClosedTasks } from "./stale-refs.ts";
 export { askNotice, attemptHandler, ONE_RUN, boxAttempt, itemOwner, type AttemptBody, type AttemptCtx, type ReplyTarget, type Unfinished } from "./attempt.ts";
 export { agentReview, connectionGrants, fleetCatalog, fleetCosts, fleetStatus } from "./fleet.ts";
-export { type WorklistPorts } from "./fleet-detector.ts";
+export { type WorklistPorts, blockedCycles } from "./fleet-detector.ts";
 export { coachDue, fleetDue, linkedAsks, linkedSaid, ownerCards, ownerRecheck, readLinked, recheckRows, RecheckSlice, recordReview, unstampRecheck, reviewHistory } from "./fleet-steward.ts";
 export { block } from "./blockers.ts";
 export { armFactWait, endFactWaits, taskWaits } from "./fact-waits.ts";

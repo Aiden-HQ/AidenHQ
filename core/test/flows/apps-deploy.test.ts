@@ -52,6 +52,8 @@ test("an app declared by a local module deploys with the spec the kernel assembl
   // The gate reaches the generation that proved healthy.
   expect(await a.q("select address, gen from core.apps where workspace_id = $1 and name = 'dash'", [a.ws])).toEqual([{ address: "10.232.0.2:8080", gen: 1 }]);
   expect(await a.events("app.deployed")).toHaveLength(1);
+  // Its first healthy serve, said once (the build funnel's end); a later restart or deploy is not first.
+  expect((await a.events("app.deployed"))[0]?.body).toMatchObject({ first: true });
   expect(await a.read("app_status", { name: "dash" })).toMatchObject({ name: "dash", status: { gen: 1, healthy: true }, deploys: [{ gen: 1, image: digest(1), kind: "deploy", state: "healthy" }] });
   expect(await a.read("app_list", {})).toMatchObject([{ name: "dash", module: "dash", owner: "dash-bot", status: { gen: 1 } }, { name: "pad", owner: "pad-bot", status: null }]);
   expect(await a.read("app_logs", { name: "dash" })).toEqual({ log: "dash log" });

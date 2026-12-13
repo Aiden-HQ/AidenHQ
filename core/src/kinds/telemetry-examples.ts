@@ -26,6 +26,21 @@ export function telemetryExamples(day: string): Record<Producer, TelemetryEvent[
       { kind: "error.fingerprint", id: id(10), at, hour, origin: "board", component: "board", name: "TypeError", code: null, frames: ["assets/index-Bx9_k2.js:1:48211"], fingerprint: "fedcba9876543210", count: 2 },
       { kind: "board.health", id: id(13), at: hour, actions: [{ action: "home.load", outcomes: { ok: 40, failed: 1 }, ms: [30, 6, 3, 1, 1, 0, 0, 0] }, { action: "other", outcomes: { refused: 2 }, ms: [2, 0, 0, 0, 0, 0, 0, 0] }], live: { visible_s: 3_000, polling_s: 60, resets: 0, drops: 1 } },
       { kind: "kernel.liveness", id: id(11), at, hour, uptime_s: 86_000, wake_wait_s: 2, steps: { count: 21_000, overran: 1, max_ms: 5_200, buckets: buckets(20_996) }, loop_lag: { max_ms: 900, buckets: buckets(7_196) }, dead_events: { poison: 1 }, feeds: [{ source: "slack", scopes: 4, poll_age_s: 300, finished: 40, failed: { rate_limited: 2 }, gaps: 0 }, { source: "custom", scopes: 1, poll_age_s: null, finished: 3, failed: {}, gaps: 0 }], db_bytes: 4_200_000_000, largest_tables: [{ table: "events.log", bytes: 1_100_000_000 }, { table: "src", bytes: 900_000_000 }] },
+      {
+        kind: "owner.daily", id: id(101), at, day,
+        asks: { opened: 4, unanswered_15m: 1, answered: 3, wait_s: [1, 1, 0, 1, 0, 0, 0, 0, 0], via: { board: 2, slack: 1 } },
+        approvals: { opened: 11, unanswered_15m: 2, approved: 8, rejected: 1, stale: 1, expired: 0, cancelled: 1, wait_s: [3, 4, 1, 1, 0, 0, 0, 0, 0], via: { board: 6, channel: 3 } },
+        notices: { decision: { delivered: 10, unknown: 1 }, reply: { delivered: 5 } },
+        replies: { slack: { messages: 3, replied: 2, unanswered_15m: 1, reply_s: [1, 0, 1, 0, 0, 0, 0, 0, 0], delivered: 2, delivery_unknown: 0 } },
+      },
+      {
+        kind: "work.daily", id: id(102), at, day,
+        reopened: { owner: 1, agent: 2 }, writes: { delivered: 30, failed: 2, refused: 1 }, held: 11, routed_unreached: 1,
+        review: { blocked: 1, escalated: 3, overridden: 2, upheld: 1 },
+        routines: { filed: 24, late: 1, late_s: [0, 0, 1, 0, 0, 0, 0, 0, 0], skipped: { paused: 3, needs_connection: 2 } },
+        stranded: { open: 2, age: [0, 1, 0, 1, 0, 0, 0], cycles: 0 }, estimates: { open: 1, age: [1, 0, 0, 0, 0, 0, 0], zeroed_7d: 0 },
+      },
+      { kind: "apps.daily", id: id(103), at, day, deploys: 3, healthy: 2, first_serves: 1, failures: { deploy_failed: 1, unhealthy: 1 }, outages: 1, recoveries: 1, recovery_s: [0, 0, 1, 0, 0, 0, 0, 0, 0] },
     ],
     updater: [
       { kind: "update.outcome", id: id(6), at, from: "core-2026.12.10", to: "core-2026.12.11", trigger: "night", outcome: "good", failed_step: null, error_class: null, rolled_back: false, phase_s: { verified: 3, pulled: 40, good: 5 }, dark_s: 18, killed_at_grace: false, dumped: true, migrated: true },

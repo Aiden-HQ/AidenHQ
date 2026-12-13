@@ -44,7 +44,8 @@ export type TaskEffect =
   | { kind: "signal"; wait: string; payload: unknown }
   | { kind: "supersede"; run: string }
   | { kind: "retire_pending"; agent: AgentId }
-  | { kind: "event"; event: string }
+  // `body`: typed facts for the log (never text), e.g. which kind of wait a task now waits on.
+  | { kind: "event"; event: string; body?: Record<string, string> }
   // The owner answered a task it holds: the filer runs on its own part, which carries the words as input.
   | { kind: "filer_part"; agent: AgentId; input: Input; comment?: string }
   // A module filed it: a workspace event its subscriber may read.
@@ -102,7 +103,7 @@ export function taskStep(t: TaskState, e: TaskEvent): { state: TaskState; effect
     }
     case "wait": {
       const toOwner = e.on.kind === "delivery" || (e.on.kind === "reply" && e.on.requester.kind === "owner");
-      return { state: { ...t, status: "waiting_owner", waiting: e.on }, effects: [{ kind: "event", event: toOwner ? "task.waiting_owner" : "task.waiting" }] };
+      return { state: { ...t, status: "waiting_owner", waiting: e.on }, effects: [{ kind: "event", event: toOwner ? "task.waiting_owner" : "task.waiting", body: { on: e.on.kind } }] };
     }
     case "decided": {
       if (t.waiting?.kind !== "decision") return { state: t, effects: [] };
