@@ -331,6 +331,62 @@ test("a second no-progress stop of an item in a row parks it with one report; a 
   expect(await l.comments(t2)).toEqual([]);
 }, 40_000);
 
+// One post per run, in code: a run's comments on its own task are part of its reply, not posts of their own.
+test("a run's comments on its own task and its final words are one post; a note goes at once", async () => {
+  const l = await codexWorld();
+  const agent = await l.agent("designer");
+  const task = await l.task(agent, { title: "Heartbeat" });
+  const b = await box(l, task, 1);
+  const row = (await l.q("select gen, work_item from core.sandboxes where id = $1", [b.id]))[0];
+  const item = String(row?.work_item);
+  const owner = await l.core.store.tx((tx) => itemOwner(tx, WorkspaceId.parse(l.ws), item));
+  const ac = l.core.agentCalls;
+  if (!ac || !owner.ref) throw new Error("no attempt or no agent calls");
+  const caller = { ws: WorkspaceId.parse(l.ws), sandbox: SandboxId.parse(b.id), gen: Number(row?.gen), kind: "session" as const, ref: owner.ref, item, untrusted: false, envelope: null };
+  await ac.call(caller, "core__task_comment", { body: "Progress: no open work." }, "c1");
+  await ac.call(caller, "core__task_comment", { body: "Logged the stale source to recheck." }, "c2");
+  await ac.call(caller, "core__task_comment", { body: "checked: warehouse, sources", note: true }, "c3");
+  expect((await l.comments(task)).map((c) => c.body)).toEqual(["checked: warehouse, sources"]);
+  const left = (await l.q("select run_state from core.sandboxes where id = $1", [b.id]))[0]?.run_state;
+  await ends(l, b, { exit: "done", final: "Heartbeat done.", harnessSession: "t" }, left);
+  await l.settled(task);
+  expect((await l.comments(task)).map((c) => c.body)).toEqual(["checked: warehouse, sources", "Progress: no open work.\n\nLogged the stale source to recheck.\n\nHeartbeat done."]);
+}, 30_000);
+
+// A box killed for memory is the machinery's end, never the agent's failure.
+test("a box killed for memory after its run closed the task: the task closes with its note, and the attempt is the machinery's", async () => {
+  const l = await codexWorld();
+  const agent = await l.agent("designer");
+  const task = await l.task(agent, { title: "Weekly sweep" });
+  const b = await box(l, task, 1);
+  await ends(l, b, { exit: "harness_failed", why: "oom", oom: true, harnessSession: null }, { calls: 2, close: "done", closeNote: "Swept: nothing stale.", worked: false, created: 0 });
+  await l.settled(task);
+  expect((await l.q("select status from core.tasks where id = $1", [task]))[0]?.status).toBe("done");
+  expect((await l.comments(task)).map((c) => c.body)).toEqual(["Swept: nothing stale."]);
+  expect(await l.q("select state, why, outcome->>'code' as code from core.attempts where task_id = $1", [task])).toEqual([{ state: "failed", why: "the run's computer ran out of memory: oom", code: "lost" }]);
+}, 30_000);
+
+test("a box killed for memory before any step resumes once by itself; a second kill in a row parks the item saying it ran out of memory", async () => {
+  const l = await codexWorld();
+  const agent = await l.agent("designer");
+  const task = await l.task(agent, { title: "Check in on open work" });
+  const killed = async (n: number) => {
+    const b = await box(l, task, n);
+    await ends(l, b, { exit: "harness_failed", why: "oom", oom: true, harnessSession: null }, { calls: 0, worked: false, created: 0 });
+    await l.settled(task, n);
+    return l.pending(agent, task);
+  };
+  const first = await killed(1);
+  expect([first?.failed_rev, first?.item !== null, new Date(first?.due_at).getTime() > Date.now()]).toEqual([null, true, true]);
+  expect(await l.comments(task)).toEqual([]);
+  await l.q("update core.pending set due_at = now() where task_id = $1", [task]);
+  await l.core.pass();
+  const parked = await killed(2);
+  expect(parked?.failed_rev).not.toBeNull();
+  expect((await l.comments(task)).map((c) => c.body)).toEqual([expect.stringContaining("**Stopped:** the run's computer ran out of memory")]);
+  expect((await l.q("select outcome->>'code' as code from core.attempts where task_id = $1 order by started_at", [task])).map((r) => r.code)).toEqual(["lost", "lost"]);
+}, 40_000);
+
 test("a chat whose run fails is told so in the chat, and an untrusted task's computer asks for no hosted search", async () => {
   const l = await codexWorld();
   const agent = await l.agent("aiden");
@@ -402,6 +458,7 @@ const outcomes: { title: string; end: Record<string, unknown>; run?: Record<stri
   { title: "a close's note is the reply of a run that says nothing else", end: { exit: "done", final: "NO_REPLY" }, run: { close: "done", closeNote: "Closed: merged.", calls: 1 }, said: ["Closed: merged."], status: "done" },
   { title: "a run that ended with no words says it stopped", end: { exit: "done", final: "" }, said: [/^\*\*Stopped before finishing:\*\*/], failed: "ended without a reply" },
   { title: "a harness failure says its first line and how to go on", end: { exit: "harness_failed", final: "", why: "codex app-server exited (1)\nmore" }, said: ["**Failed**: codex app-server exited (1) Say **continue** to pick up where it stopped."], failed: "the harness failed: codex app-server exited (1)" },
+  { title: "a harness failure after the run closed its task: the close stands with its note, and no failure notice", end: { exit: "harness_failed", final: "", why: "codex app-server exited (137)" }, run: { close: "done", closeNote: "Closed: merged." }, said: ["Closed: merged."], failed: "the harness failed: codex app-server exited (137)", status: "done" },
   { title: "a stop another actor made says nothing, but keeps the note a tool made", end: { exit: "stopped", final: "" }, stop: "stopped", run: { reported: "needs both" }, said: ["needs both"] },
   { title: "a stop another actor made says nothing at all without a note", end: { exit: "stopped", final: "" }, stop: "stopped", said: [] },
   { title: "a run that ended on failing tool calls failed whatever its words say", end: { exit: "done", final: "Blocked: the tool drops my arguments." }, run: { calls: 9, failing: 3 }, said: [/^\*\*Failed:\*\* its last 3 tool calls failed\. The agent said: Blocked: the tool drops my arguments\./], failed: "its last 3 tool calls failed" },

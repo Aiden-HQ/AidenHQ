@@ -4,7 +4,7 @@ import type { Tx } from "../store/index.ts";
 import { DAY, HOUR } from "./fleet-detector.ts";
 import { fleetStatus, STEWARD_SKIPS } from "./fleet.ts";
 import type { ModuleGate } from "./subscribe/deliver.ts";
-import { errText, CLOSED_TASK, OPEN_TASK } from "../kinds/index.ts";
+import { errText, AGENT_ENDED, AGENT_FAILED, CLOSED_TASK, OPEN_TASK } from "../kinds/index.ts";
 
 // The settler's own reads beyond `fleet_status`: the cards that reached the owner, the review due list and record, and the owner-task recheck.
 // Code decides who is due and what to recheck; judging stays with the agent.
@@ -150,12 +150,12 @@ const Recent = z.object({ agent_key: z.string(), at: z.date(), outcome: z.string
 async function healthFlags(tx: Tx, ws: string, since: Date): Promise<{ agentId: string; at: string; key: string }[]> {
   const { rows } = await tx.query(
     `select a.id as agent_id, 'failing' as key, max(x.ended_at) as at from core.agents a
-       join lateral (select state, ended_at from core.attempts x where x.workspace_id = a.workspace_id and x.agent_id = a.id and x.state in ('done', 'failed') order by x.ended_at desc limit 3) x on true
+       join lateral (select state, ended_at from core.attempts x where x.workspace_id = a.workspace_id and x.agent_id = a.id and ${AGENT_ENDED("x")} order by x.ended_at desc limit 3) x on true
        where a.workspace_id = $1 and a.enabled group by a.id having count(*) = 3 and bool_and(x.state = 'failed') and max(x.ended_at) > $2
      union all
      select x.agent_id, 'repeat:#' || t.number, max(x.ended_at) from core.attempts x join core.tasks t on t.workspace_id = x.workspace_id and t.id = x.task_id
-       where x.workspace_id = $1 and x.state = 'failed' and x.ended_at > $2
-         and exists (select 1 from core.attempts y where y.workspace_id = x.workspace_id and y.task_id = x.task_id and y.state = 'failed' and y.why is not distinct from x.why
+       where x.workspace_id = $1 and ${AGENT_FAILED("x")} and x.ended_at > $2
+         and exists (select 1 from core.attempts y where y.workspace_id = x.workspace_id and y.task_id = x.task_id and ${AGENT_FAILED("y")} and y.why is not distinct from x.why
                        and y.ended_at between x.ended_at - interval '30 minutes' and x.ended_at
                      having count(*) >= 3)
        group by x.agent_id, t.number`,

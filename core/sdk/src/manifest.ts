@@ -718,7 +718,8 @@ export const OnlyIf = z.union([
 export type OnlyIf = z.infer<typeof OnlyIf>;
 
 const SettingsRef = z.string().regex(/^\$\{settings\.timezone\}$/, "a routine's timezone is an IANA name or ${settings.timezone}");
-const Routine = z.strictObject({
+/** A routine's manifest entry (`routines.<key>`): also the schema `code.library_change` advertises for a routine_def. */
+export const Routine = z.strictObject({
   title: text,
   agent: name,
   description: text,

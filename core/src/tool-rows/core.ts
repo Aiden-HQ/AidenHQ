@@ -82,7 +82,7 @@ export const CORE_DECLS = {
   },
   task_comment: {
     access: "write", fenced: false, status: true,
-    text: "Comment on a task (by number; this task when omitted): its agent reads it as new input. To take up a closed task you asked for, comment on it with `reopen: true`: it opens again and its agent is woken with your comment, rather than a new task for the same work. The answer says when it starts no work there (only the task's asker, the owner or a fleet overseer start work). `note: true` posts a line for the record that wakes no one (a log line on a task of your own, a fact for whoever reads the task next): without it, a comment from a scheduled run on your own task wakes you again. task_get reads a task's comments.",
+    text: "Comment on a task (by number; this task when omitted): its agent reads it as new input. On the task you are running on (not a chat), a comment is part of your one reply, posted when your run ends. To take up a closed task you asked for, comment on it with `reopen: true`: it opens again and its agent is woken with your comment, rather than a new task for the same work. The answer says when it starts no work there (only the task's asker, the owner or a fleet overseer start work). `note: true` posts a line for the record that wakes no one (a log line on a task of your own, a fact for whoever reads the task next): without it, a comment from a scheduled run on your own task wakes you again. task_get reads a task's comments.",
     schema: z.object({ task: Num.optional(), body: z.string().min(1).max(20_000), reopen: z.boolean().optional(), note: z.boolean().optional() }).refine((p) => !(p.note && p.reopen), "a note wakes no one, so it cannot reopen a task"),
   },
   report: {

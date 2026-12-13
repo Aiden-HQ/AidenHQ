@@ -50,8 +50,9 @@ export function madeNoCall(end: Pick<AgentRunEnd, "exit" | "final" | "steps">, s
 // `failed`: why the run did not finish (the attempt's recorded reason); the notice says so, and in a chat it is the reply (the
 // lane's failure reply), never a silent note. `code`: the same, as the literal the attempt records with it.
 // `scheduled`: a schedule started the run, so its record, when it closed its task and changed nothing else, lists the reads behind it.
-// `cause: "interrupted"`: the machinery lost the run (no progress, the box lost or never started): it resumes by itself, unsaid.
-export function codexOutcome(end: Pick<AgentRunEnd, "exit" | "final" | "why" | "stopReason">, state: RunState, scheduled = false): { reply?: string; notice?: string; failed?: string; code?: RunEndCode; cause?: Unfinished["cause"]; disposition?: Disposition; close?: "done" | "cancelled" } {
+// `cause: "interrupted"`: the machinery lost the run (no progress, the box lost or killed for memory): it resumes by itself, unsaid.
+// `close`: a close the run already asked for goes with every end but a quiet stop: finish honours it while nothing unread arrived.
+export function codexOutcome(end: Pick<AgentRunEnd, "exit" | "final" | "why" | "stopReason" | "oom">, state: RunState, scheduled = false): { reply?: string; notice?: string; failed?: string; code?: RunEndCode; cause?: Unfinished["cause"]; disposition?: Disposition; close?: "done" | "cancelled" } {
   const close = state.close ? { close: state.close } : {};
   // A quiet stop posts no notice, but a tool's own note (a `task_block` comment, a report) was meant to be said: keep it.
   if (end.stopReason && QUIET_STOPS.has(end.stopReason)) return state.reported ? { notice: state.reported } : {};
@@ -80,24 +81,26 @@ export function codexOutcome(end: Pick<AgentRunEnd, "exit" | "final" | "why" | "
     return { ...(reply ? { reply } : {}), ...(notice ? { notice } : {}), ...close };
   }
   // The progress judge: the run was stopped for making none, and the notice says what it last did.
-  // A close the run already asked for goes with how it stopped: finish honours it while nothing unread arrived.
   // The notice is said only when the body parks it (a repeated stop); before that it resumes unsaid.
   if (end.stopReason === "progress" && end.exit !== "done") return { notice: `**Stopped:** ${state.stalled ?? "the run made no progress"}.${withNote} Rethink the approach, or ${AGAIN.charAt(0).toLowerCase()}${AGAIN.slice(1)}`, failed: stalledWhy(state), code: "no_progress", cause: "interrupted", ...close };
   // The kernel proved the box could never work (its session record no longer parses): a defect, never the agent's approach. It parks.
-  if (end.stopReason === "fault" && end.exit !== "done") return { notice: `**Stopped:** ${state.stalled ?? "the run's computer could not go on"}.${withNote}`, failed: `the run's computer could not go on${state.stalled ? `: ${head(state.stalled, 300)}` : ""}`, code: "fault" };
+  if (end.stopReason === "fault" && end.exit !== "done") return { notice: `**Stopped:** ${state.stalled ?? "the run's computer could not go on"}.${withNote}`, failed: `the run's computer could not go on${state.stalled ? `: ${head(state.stalled, 300)}` : ""}`, code: "fault", ...close };
   if (end.exit === "timeout" || end.stopReason === "deadline") return { notice: `**Timed out.**${withNote} ${AGAIN}`, failed: "timed out", code: "timeout", ...close };
   const failure = end.why === null ? undefined : head(end.why.split("\n")[0] ?? "", 300);
+  // The box was killed for memory: the machinery's end (code `lost`, never the agent's failure), so it resumes like a lost box.
+  // The notice is said only when the body parks it (a second memory kill of the item in a row).
+  if (end.oom && end.exit !== "done") return { notice: `**Stopped:** the run's computer ran out of memory${failure ? ` (${failure})` : ""}.${withNote} ${AGAIN}`, failed: `the run's computer ran out of memory${failure ? `: ${failure}` : ""}`, code: "lost", cause: "interrupted", ...close };
   // The provider answered the run's call with an outcome that ended it (the box gateway recorded it): its kind says whether the item resumes or parks.
   if (end.exit !== "done" && state.provider) return { notice: `**Failed:** the model provider said: ${head(state.provider.message, 300)}.${withNote} ${AGAIN}`, failed: `the model provider: ${head(state.provider.message, 300)}`, code: "provider", cause: "provider", disposition: disposition(state.provider.kind), ...close };
-  if (end.exit === "harness_failed") return { notice: `**Failed**${failure ? `: ${failure}` : "."}${withNote} ${AGAIN}`, failed: `the harness failed${failure ? `: ${failure}` : ""}`, code: "harness_failed" };
+  if (end.exit === "harness_failed") return { notice: `**Failed**${failure ? `: ${failure}` : "."}${withNote} ${AGAIN}`, failed: `the harness failed${failure ? `: ${failure}` : ""}`, code: "harness_failed", ...close };
   // The launcher refused it: the refusal may hold, so the item parks and its requester hears.
-  if (end.exit === "lost" && end.why === "no_computer") return { notice: `**Couldn't start:** no computer could be started for this run.${withNote} ${AGAIN}`, failed: "no computer could be started", code: "no_computer" };
-  if (end.exit === "lost" && end.why === "claude_signed_out") return { notice: `**Couldn't start:** Claude isn't signed in on this server: sign in again on the model step.${withNote} ${AGAIN}`, failed: "Claude isn't signed in", code: "signed_out" };
-  if (end.exit === "lost" && end.why === "untrusted") return { notice: `**Couldn't start:** this task holds code from outside its repositories, and the Claude plan's login never goes to such a computer.${withNote}`, failed: "untrusted code on the Claude plan", code: "untrusted" };
+  if (end.exit === "lost" && end.why === "no_computer") return { notice: `**Couldn't start:** no computer could be started for this run.${withNote} ${AGAIN}`, failed: "no computer could be started", code: "no_computer", ...close };
+  if (end.exit === "lost" && end.why === "claude_signed_out") return { notice: `**Couldn't start:** Claude isn't signed in on this server: sign in again on the model step.${withNote} ${AGAIN}`, failed: "Claude isn't signed in", code: "signed_out", ...close };
+  if (end.exit === "lost" && end.why === "untrusted") return { notice: `**Couldn't start:** this task holds code from outside its repositories, and the Claude plan's login never goes to such a computer.${withNote}`, failed: "untrusted code on the Claude plan", code: "untrusted", ...close };
   // The launcher lost the box (unobserved, no snapshot) with no stop of its own: the machinery's, so it resumes. A box a proven
   // fault stopped is never resumed by itself (it would only meet the fault again).
   if (end.exit === "lost" && end.stopReason === null) return { failed: `the computer was lost${end.why ? `: ${head(end.why, 300)}` : ""}`, code: "lost", cause: "interrupted", ...close };
-  return { notice: `**Stopped before finishing:** the agent ended without a reply.${withNote} ${AGAIN}`, failed: end.exit === "done" ? "ended without a reply" : `ended ${end.exit}${end.why ? `: ${head(end.why, 300)}` : ""}`, code: endCode(end.exit) };
+  return { notice: `**Stopped before finishing:** the agent ended without a reply.${withNote} ${AGAIN}`, failed: end.exit === "done" ? "ended without a reply" : `ended ${end.exit}${end.why ? `: ${head(end.why, 300)}` : ""}`, code: endCode(end.exit), ...close };
 }
 
 export type Carried = Pick<RunState, "close" | "closeNote" | "reported" | "worked" | "reads" | "wrote" | "calls" | "failing" | "looped" | "created"> & { steps: number };

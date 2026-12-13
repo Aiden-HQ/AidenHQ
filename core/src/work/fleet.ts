@@ -5,7 +5,7 @@ import { list, setBySql, type List, type Tx } from "../store/index.ts";
 import { detectorLists, HOUR, TITLE, type DetectorLists } from "./fleet-detector.ts";
 import type { ModuleGate } from "./subscribe/deliver.ts";
 import { unarmedSql } from "./unarmed-sql.ts";
-import { OPEN_TASK, OWED, PARKED } from "../kinds/index.ts";
+import { AGENT_ENDED, OPEN_TASK, OWED, PARKED } from "../kinds/index.ts";
 
 // The fleet read the settler (the agent of the module providing `fleet_ops`) works from: what the core's leases, journal and
 // wait expiry leave for a judgement. Each list names the task or routine and the fact that put it there; nothing here acts.
@@ -125,14 +125,14 @@ export async function fleetStatus(tx: Tx, ws: string, now: Date, ownerAfter = 0,
        order by t.number`,
       [ws, before(OWNER_STALE_MS), ownerAfter, now],
     ),
-    // An enabled agent whose last runs all failed (ended runs only: a superseded or refused run is the core's own doing), and an
+    // An enabled agent whose last runs all failed (ended runs only: a superseded or refused run, or one the machinery ended, is the core's own doing), and an
     // agent that cannot run at all (off, with work waiting for it, or its module refused at load), with why.
     failing_agents: await list(
       tx,
       Failing,
       `select name, last_why from (
          select a.key as name, left((array_agg(x.why order by x.ended_at desc))[1], 300) as last_why from core.agents a
-         join lateral (select state, why, ended_at from core.attempts x where x.workspace_id = a.workspace_id and x.agent_id = a.id and x.state in ('done', 'failed') order by x.ended_at desc limit ${FAILS}) x on true
+         join lateral (select state, why, ended_at from core.attempts x where x.workspace_id = a.workspace_id and x.agent_id = a.id and ${AGENT_ENDED("x")} order by x.ended_at desc limit ${FAILS}) x on true
          where a.workspace_id = $1 and a.enabled group by a.key having count(*) = ${FAILS} and bool_and(x.state = 'failed')
          union all
          select a.key, left('cannot run: ' || case when m.state = 'refused' then 'its module ' || m.name || ' was refused at load: ' || coalesce(m.why, 'no reason recorded')
@@ -150,7 +150,7 @@ export async function fleetStatus(tx: Tx, ws: string, now: Date, ownerAfter = 0,
       FailingRoutine,
       `select ${ROUTINE_COLS}, left((array_agg(x.why order by x.ended_at desc))[1], 300) as last_why from core.schedules s join core.agents a on a.workspace_id = s.workspace_id and a.id = s.agent_id
        join lateral (select x.state, x.why, x.ended_at from core.attempts x join core.tasks t on t.workspace_id = x.workspace_id and t.id = x.task_id
-                     where x.workspace_id = s.workspace_id and t.schedule_id = s.id and x.state in ('done', 'failed') order by x.ended_at desc limit ${FAILS}) x on true
+                     where x.workspace_id = s.workspace_id and t.schedule_id = s.id and ${AGENT_ENDED("x")} order by x.ended_at desc limit ${FAILS}) x on true
        where s.workspace_id = $1 and s.key is not null and not s.paused group by s.workspace_id, s.id, s.key, a.key having count(*) = ${FAILS} and bool_and(x.state = 'failed') order by s.key`,
       [ws],
     ),

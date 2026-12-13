@@ -2,6 +2,8 @@
 // (none for a bare column), so a predicate is written once and every query that asks it agrees. Here, in `kinds`, because
 // `policy` reads the pending states and does not import `work`.
 
+import type { RunEndCode } from "./telemetry.ts";
+
 const col = (alias: string | undefined, name: string): string => (alias ? `${alias}.${name}` : name);
 
 /** An open task: open, or waiting on the owner (every status that is not closed). */
@@ -32,3 +34,11 @@ export const ELIGIBLE_SQL = (p: string | undefined, now: string): string => `${c
  *  `other` narrows the pending rows counted (the caller's own task left out). */
 export const SLOTS = (agent: string, other?: string): string =>
   `(select count(*) from core.pending q join core.engine_runs er on er.run = q.live_run where q.workspace_id = ${agent}.workspace_id and q.agent_id = ${agent}.id and er.holds_slot${other ? ` and ${other}` : ""})`;
+
+/** The ends the machinery made, never the agent (`core.attempts.outcome->>'code'`): the run's computer was lost or killed for memory,
+ *  or the kernel proved it could not go on. Such an attempt keeps its row, its code and its reason, but is no failure of the agent's. */
+const INFRA_ENDS: readonly RunEndCode[] = ["lost", "fault"];
+/** An attempt (a `core.attempts` alias) that failed through the agent's own run, not through the machinery (`INFRA_ENDS`). */
+export const AGENT_FAILED = (x?: string): string => `(${col(x, "state")} = 'failed' and coalesce(${col(x, "outcome")}->>'code', '') not in (${INFRA_ENDS.map((c) => `'${c}'`).join(", ")}))`;
+/** An attempt that ended through the agent's own run: done, or failed through the agent (`AGENT_FAILED`). */
+export const AGENT_ENDED = (x?: string): string => `(${col(x, "state")} = 'done' or ${AGENT_FAILED(x)})`;

@@ -121,9 +121,16 @@ export const TASK_HANDLERS = {
     if (e.chat && p.standing !== true) await a.remind(`${name}:check`, { due: new Date(e.now().getTime() + CHECK_AFTER_MS), note: `check task #${n}`, body: checkBody(n), check: id });
     return ok(`created task #${n}`);
   },
-  task_comment: async ({ a, store, ws, name }, p) => {
+  task_comment: async ({ e, a, store, ws, name }, p) => {
     const t = p.task === undefined ? { id: a.task, number: 0, status: "open" } : await store.tx((tx) => infoByNumber(tx, ws, p.task ?? 0));
     if (!t) return error("unknown_task", `no task #${p.task}`);
+    // A run's comment on its own task is part of the run's one post, which lands when the run ends: one post per run, in code.
+    // A chat's reply goes out to its conversation, so a chat's comment stays a comment on the task.
+    if (t.id === a.task && !e.chat && !p.note && !p.reopen) {
+      // Under the attempt's fence, as the comment would be: a run that lost its task is answered as one.
+      await a.act(name, async () => "part of the reply");
+      return { text: "this is the task you are running on: these words are part of your one reply here, posted when your run ends, so don't repeat them in your final message (`note: true` posts a line for the record now)", reply: p.body };
+    }
     // One keyed action, the status read under the task's lock, so a retry replays its first answer. `reopen`: a closed task the caller asked for opens again, the comment its new request; only the owner's word
     // reopens a task otherwise.
     const said = await a.act(name, async (w, by) => {

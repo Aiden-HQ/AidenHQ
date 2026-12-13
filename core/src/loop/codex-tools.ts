@@ -136,6 +136,8 @@ const listedTools = (tools: readonly ToolView[]): ToolView[] => {
 };
 /** The MCP tool names a run registers: what its harness lists under the trust it serves. */
 export const catalogTools = (tools: readonly ToolView[], untrusted: boolean): string[] => listedTools(codexTools(tools, untrusted)).map((t) => t.name);
+// The core tools that move a task to someone else.
+const MOVES = new Set(["task_handoff", "task_assign"]);
 const asMcp = (t: ToolView): AgentTool => ({ name: t.name, description: t.description, inputSchema: t.parameters, ack: t.connection === "core" && t.access !== "read" });
 
 type CodexCallsDeps = EnvDeps & {
@@ -345,10 +347,14 @@ export function codexCalls(d: CodexCallsDeps): AgentCalls {
       const { rows: turns } = await store.pool.query("select coalesce(max((run_state->>'advice')::int), 0) as n from core.sandboxes where workspace_id = $1 and launched_by = $2", [caller.ws, a.attempt]);
       env.counters.advice = Math.max(before.advice, z.number().parse(turns[0]?.n));
     }
+    // A call that may move the run's own task off it (a hand-back, a reassignment) would leave the run's own-task words (`reported`)
+    // unposted when it ends: they are posted first, while the run still holds the task.
+    const flush = await movesOwnTask(tool, parsed.data, before, a);
     // Each call is its own step: a second call is a second action.
     let r: Awaited<ReturnType<typeof runCall>>;
     const started = performance.now();
     try {
+      if (flush) await a.comment(`${step}:said`, flush);
       r = isAsk(tool) ? await askLater(a, step, AskArgs.parse(parsed.data)) : await runCall(env, { beating: (fn) => fn(), waiting: (fn) => fn() }, { name: step, tool, args: parsed.data, detach: true, epoch: `${caller.sandbox}:${caller.gen}` });
     } catch (e) {
       // The attempt lost the task (fenced, reassigned, closed) or a step failed: the call is answered, never left hanging.
@@ -375,6 +381,7 @@ export function codexCalls(d: CodexCallsDeps): AgentCalls {
         if (r.closeNote === undefined) delete s.closeNote;
         else s.closeNote = r.closeNote;
       }
+      if (flush) delete s.reported;
       if (r.reply) s.reported = s.reported ? `${s.reported}\n\n${r.reply}` : r.reply;
       if (r.moved && !(tool.connection === "core" && coreToolOf(tool.tool)?.status)) s.worked = true;
       if (r.moved) {
@@ -394,6 +401,13 @@ export function codexCalls(d: CodexCallsDeps): AgentCalls {
     if (counted) await store.tx((tx) => countUse(tx, caller.ws, a.agent, tool, d.now()));
     // Images a tool returned reach Codex beside the text, which already says they are data.
     return { text: r.output, isError: !r.moved, ...(r.images?.length ? { images: r.images } : {}), counted: counted ? "counted" : "applied" };
+  }
+
+  async function movesOwnTask(tool: ToolView, args: unknown, before: RunState, a: AttemptCtx): Promise<string | undefined> {
+    if (!(tool.connection === "core" && MOVES.has(tool.tool) && before.reported)) return undefined;
+    const task = z.looseObject({ task: z.number().optional() }).safeParse(args).data?.task;
+    if (task !== undefined && Number((await store.pool.query("select number from core.tasks where workspace_id = $1 and id = $2", [a.ws, a.task])).rows[0]?.number) !== task) return undefined;
+    return before.reported;
   }
 
   // The question goes to whoever decides this task, with its one-tap choices; the task waits on the answer, which wakes it.
