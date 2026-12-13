@@ -407,7 +407,9 @@ export function codexCalls(d: CodexCallsDeps): AgentCalls {
       const own = (await store.pool.query("select number from core.tasks where workspace_id = $1 and id = $2", [a.ws, a.task])).rows[0]?.number;
       if (Number(own) !== p.data.task) return undefined;
     }
-    return { ...p.data, comment: `${before.reported}\n\n${p.data.comment}` };
+    // Within the comment's own bound (20,000): the agent's hand-back words are kept whole, its earlier words cut to the room left.
+    const room = 20_000 - p.data.comment.length - 2;
+    return room > 0 ? { ...p.data, comment: `${before.reported.slice(0, room)}\n\n${p.data.comment}` } : undefined;
   }
 
   // The question goes to whoever decides this task, with its one-tap choices; the task waits on the answer, which wakes it.
