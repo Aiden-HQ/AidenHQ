@@ -588,7 +588,7 @@ export async function settleEstimates(store: Store, lookup: GenerationLookup | u
   const zero = async (r: z.infer<typeof Estimated>, why: string) => {
     await store.tx((tx) =>
       tx.query(
-        "update core.spend set status = 'settled', cost_usd = 0, tokens = coalesce(tokens, '{}'::jsonb) || jsonb_build_object('reconciled', $3::text) where workspace_id = $1 and id = $2 and status = 'estimated'",
+        "update core.spend set status = 'settled', cost_usd = 0, tokens = coalesce(tokens, '{}'::jsonb) || jsonb_build_object('reconciled', $3::text, 'reconciled_at', now()) where workspace_id = $1 and id = $2 and status = 'estimated'",
         [r.workspace_id, r.id, why],
       ),
     );

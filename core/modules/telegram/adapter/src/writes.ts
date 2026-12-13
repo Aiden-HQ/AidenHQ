@@ -27,6 +27,7 @@ export const WRITES: Record<string, Write> = {
   telegram_edit_own: { description: `Edit one of the owner's own messages.${WITH_TEXT}`, decl: { signs: "text" }, input: z.strictObject({ chat_id: chatId, message_id: msgId, text: messageText }), destructive: true },
   telegram_delete_own: { description: `Delete one of the owner's own messages for everyone.${FILED}`, decl: { none: "a delete carries no message text" }, input: z.strictObject({ chat_id: chatId, message_id: msgId }), destructive: true },
   telegram_delete_incoming: { description: `Delete someone else's message in a chat for everyone.${FILED}`, decl: { none: "a delete carries no message text" }, input: z.strictObject({ chat_id: chatId, message_id: msgId }), destructive: true },
+  telegram_delete_chat: { description: `Delete a private conversation and its messages for both sides, removing it from your chat list. Private chats only.${FILED}`, decl: { none: "a chat deletion carries no message text" }, input: z.strictObject({ chat_id: chatId }), destructive: true },
   telegram_block_user: { description: `Block a sender (a private chat's other party) on the owner's Telegram.${FILED}`, decl: { none: "a block carries no message text" }, input: z.strictObject({ chat_id: chatId }), destructive: true },
   telegram_summon_reply: {
     description: SUMMONED,

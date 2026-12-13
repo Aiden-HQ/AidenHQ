@@ -226,7 +226,7 @@ test("usage counts the day; an upgrade problem carries its literals and its own 
   const es = x.r.events();
   expect(preview.preview?.events.map((e) => e.id)).toEqual(es.map((e) => e.id));
   const u = kinds(es, "usage.daily")[0];
-  expect(u?.kind === "usage.daily" && { day: u.day, agents: u.agents_enabled, tasks: u.tasks_created, owner: u.tasks_by_owner, spend: u.spend_band }).toEqual({ day: yesterday, agents: 1, tasks: 2, owner: 2, spend: "1-10" });
+  expect(u?.kind === "usage.daily" && { day: u.day, agents: u.agents_enabled, tasks: u.tasks_created, owner: u.tasks_by_owner, spend: u.spend_band }).toEqual({ day: yesterday, agents: 1, tasks: 2, owner: 2, spend: undefined });
   expect(kinds(es, "upgrade.problem")).toEqual([expect.objectContaining({ check: "runs", module: "github", subject: "github", run_end: "failed", release: "core-2026.12.12.4" })]);
   expect(x.r.bodies.join("")).not.toContain("secret title");
   expect((await x.t.privacy()).last).toMatchObject({ ok: true });

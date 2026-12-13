@@ -9,10 +9,17 @@ producer (the updater or the kernel).
 
 - **The updater** (`core/src/updater/telemetry.ts`) owns the random install id (`/var/lib/aidenhq/updater/telemetry.json`, re-rolled
   when the machine id changes, so a cloned host is a new install and drops what it copied). It journals `update.outcome` at each
-  run's settlement and at the installer's failures, plus one `host.daily`, and sends them itself outside the update lock. It lists
+  run's settlement and at the installer's failures, plus one `host.daily` and one `host.health` an hour (`telemetry-host.ts`: disk
+  free and its 24 h forecast from the disk job, its own kernel `/live` probe, an update in flight and whether it is overdue,
+  AidenHQ's containers by role, host OOM kills), and sends them itself outside the update lock. It lists
   the `telemetry` capability and `telemetry` (id, opt-out, host facts) on `GET /status`.
 - **The kernel** (`core/src/lifecycle/telemetry.ts`) pages the event log (`connection.status` transitions and `upgrade.problem`)
-  with one acknowledged cursor (`core.telemetry`) and adds `usage.daily` for each closed UTC day. It sends only while the
+  with one acknowledged cursor (`core.telemetry`) and adds `usage.daily` for each closed UTC day. Each UTC hour the kernel also logs one
+  `telemetry.hour` row (`telemetry-health.ts`, and a partial one when it stops), sent from the same page as `error.fingerprint`
+  (kernel errors from `log("error")` and the Board's browser errors via `POST /api/telemetry/board-error`: a known class name, a
+  fixed-list code and frames of files this release shipped, never a message) and `kernel.liveness` (scheduler steps and event-loop lag
+  as latency buckets, the longest due wake, dead events, feeds by source, database and largest table sizes). An hour that began before a
+  consent boundary is never sent. The updater's `host.health` never stands in for the kernel's own liveness. It sends only while the
   updater's `telemetry` says on and the `telemetry` setting is not `off`; an install with no updater sends nothing.
 - **Runs, model calls, tool calls and setup** (`core/src/lifecycle/telemetry-runs.ts`, on the page with the daily counts): per
   closed UTC hour (sent two hours after it closes, so model calls are settled and priced; the last 48 hours at most),
@@ -25,6 +32,14 @@ producer (the updater or the kernel).
   connection, first finished run) with the seconds from the install's first start; an install already past one when it updated
   never sends it. A consent boundary skips the whole hour it fell in, and a run that began before it. A model call records the
   provider that served it.
+- **Daily rollups** (`core/src/lifecycle/telemetry-work.ts`), sent with `usage.daily` for each closed UTC day: `owner.daily`
+  (asks and approval cards with wait-time buckets, how they were answered and the share unanswered after 15 minutes; notice
+  delivery by kind; chat turns to first reply by channel, with the reply's delivery), `work.daily` (reopens by who, write
+  outcomes, reviewer blocks and owner overrides, held and routed writes, routine slots filed late or skipped by a fixed code,
+  and with the newest day a snapshot of stranded work and unpriced model calls) and `apps.daily` (with the apps platform: the
+  deploy funnel to first healthy serve, failures by kind, outages and time to recovery). `usage.daily` also counts the modules
+  turned on that day by tier, and the recipes among them; it no longer carries `spend_band` (spend is `model.hourly`), which the contract still accepts from older releases. Each episode counts in the day it settled; joins are made on the
+  install, and only codes, counts and bucketed times leave.
 - **Off**: the setting (Settings › Privacy), or `DO_NOT_TRACK=1` / `AIDENHQ_TELEMETRY=off` on the server. An environment opt-out
   seen by any updater process (the `update` command records it before its unit starts) is recorded in `telemetry.json` and stays
   until `AIDENHQ_TELEMETRY=on`. The setting's value is the owner's latest saved word, whatever became of its host apply (a failed

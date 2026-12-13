@@ -202,7 +202,7 @@ async function sweep(q: Query, ctx: HostApi, position: string, cfg: Cfg, halt: H
         break;
       }
       const fit = Math.min(page.branches.length, left);
-      for (const b of page.branches.slice(0, fit)) out.push(call(position, DELETE_BRANCH, { repo, branch: b.branch, tip: b.tip }));
+      for (const b of page.branches.slice(0, fit)) out.push(call(position, DELETE_BRANCH, { repo, branch: b.branch, tip: b.tip, pr: b.pr }));
       left -= fit;
       if (page.branches.length > fit) {
         // A page only partly taken is read again next pass (deleting a branch again is harmless): its cursor would lose the rest.

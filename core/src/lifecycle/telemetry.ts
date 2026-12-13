@@ -12,6 +12,8 @@ import { hourAfter, hourly, recordMilestones } from "./telemetry-runs.ts";
 import { telemetryConsent, type SettingsView } from "../settings/index.ts";
 import { BOARD_HEALTH, BoardHealthBody } from "./telemetry-board.ts";
 import type { Store, Tx } from "../store/index.ts";
+import { HOUR_KIND, hourEvents } from "./telemetry-health.ts";
+import { dayRollups } from "./telemetry-work.ts";
 
 /** How many log rows one page reads, and how many pages one pass sends at most. */
 const PAGE = 500;
@@ -44,6 +46,8 @@ type Deps = {
   now?(): number;
   /** Where the first pass and the jitter fall (tests pass 0). */
   random?(): number;
+  /** Whether a loaded module is a recipe (its manifest declares `recipe:`), for activation counts. */
+  recipe?(module: string): boolean;
 };
 
 // `usage_through` is read as its calendar text: a SQL date decoded into a JS Date lands at local midnight and moves the day.
@@ -76,14 +80,13 @@ const ProblemBody = z.object({
 const REASONS = new Set<string>(["unauthorized", "unavailable", "timeout", "http_5xx", "http_429", "refresh_refused", "no_refresh_token", "parse_error", "owner", "app_changed", "module_refused", "unknown"]);
 const isReason = (r: unknown): r is Reason => typeof r === "string" && REASONS.has(r);
 /** The writer each projected kind must come from: a module may append a declared kind of its own, never as these. */
-const WRITERS: Record<string, string> = { "connection.status": "connections", "upgrade.problem": "core", [BOARD_HEALTH]: "core" };
+const WRITERS: Record<string, string> = { "connection.status": "connections", "upgrade.problem": "core", [BOARD_HEALTH]: "core", [HOUR_KIND]: "core" };
 const fromWriter = (e: Logged) => WRITERS[e.kind] === e.source && e.actor.kind === "system";
 
 const utcDay = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 const addDays = (day: string, n: number) => utcDay(Date.parse(`${day}T00:00:00Z`) + n * DAY_MS);
 const laterDay = (a: string, b: string) => (a > b ? a : b);
 const seconds = (ms: number) => Math.min(MAX_SECONDS, Math.max(0, Math.round(ms / 1000)));
-const spendBand = (usd: number) => (usd <= 0 ? "0" : usd < 1 ? "lt1" : usd < 10 ? "1-10" : usd < 50 ? "10-50" : usd < 200 ? "50-200" : "gt200");
 const Exposure = z.enum(["public", "tailscale", "local", "gateway"]);
 const rowsOf = async (db: Db, sql: string, params: unknown[]) => (await db.query(sql, params)).rows;
 
@@ -237,7 +240,8 @@ export function startTelemetry(d: Deps) {
     return out;
   }
 
-  async function project(db: Db, rows: Logged[], batchRelease: string | null, cut: Date | null): Promise<unknown[]> {
+  /** The page's rows as contract events, and the health hours known lost (telemetry-health.ts could not write them). */
+  async function project(db: Db, rows: Logged[], batchRelease: string | null, cut: Date | null): Promise<{ out: unknown[]; lost: number }> {
     const n = await officialNames(db, d.ws);
     const releaseAt = await releases(db);
     const own = rows.filter(fromWriter);
@@ -247,6 +251,7 @@ export function startTelemetry(d: Deps) {
     });
     const down = await downtimes(db, recovered, cut);
     const out: unknown[] = [];
+    let lost = 0;
     for (const e of own) {
       const base = { id: eventId(["log", e.source, e.sourceId]), at: e.at.toISOString() };
       const at = releaseAt(e.at);
@@ -278,13 +283,19 @@ export function startTelemetry(d: Deps) {
         const subject = t.subject === null ? null : t.subject === "local" ? "local" : wireName(t.subject);
         const problemRelease = wireRelease(b.data.release);
         out.push({ ...base, ...(problemRelease && problemRelease !== batchRelease ? { release: problemRelease } : {}), kind: "upgrade.problem", check: t.check, module: module === "custom" ? "kernel" : module, subject: subject === "custom" ? "local" : subject, run_end: t.run_end });
+      } else if (e.kind === HOUR_KIND) {
+        // One hour of error fingerprints and the kernel's liveness (telemetry-health.ts), under the release that ran as it ended.
+        const h = hourEvents({ sourceId: e.sourceId, body: e.body }, eventId, cut);
+        for (const x of h.events) out.push({ ...x, ...release });
+        lost += h.lost;
       }
     }
-    return out;
+    return { out, lost };
   }
 
   /** One day of usage per closed UTC day after `through`, the last week at most: counts only, the inventory read once. */
-  async function usage(db: Db, installId: string, through: string, batchRelease: string | null): Promise<{ events: unknown[]; through: string }> {
+  async function usage(db: Db, installId: string, u: { through: string; cut: Date | null }, batchRelease: string | null): Promise<{ events: unknown[]; through: string }> {
+    const through = u.through;
     const yesterday = addDays(utcDay(now()), -1);
     const days: string[] = [];
     for (let day = addDays(through, 1); day <= yesterday; day = addDays(day, 1)) days.push(day);
@@ -306,25 +317,34 @@ export function startTelemetry(d: Deps) {
       custom_connected: named.filter((x) => x === "custom").length,
       apps_enabled: await count("select count(*) as n from core.apps where workspace_id = $1 and enabled", [d.ws]),
     };
-    // Days are UTC, spend included: one day reads the same on every install whatever the owner's timezone. Counted per day by the
+    // Days are UTC: one day reads the same on every install whatever the owner's timezone. Counted per day by the
     // database, one statement each, over the window only.
     const range = [d.ws, new Date(`${first}T00:00:00Z`), new Date(`${addDays(yesterday, 1)}T00:00:00Z`)];
     const byDay = async (sql: string) => new Map((await rowsOf(db, sql, range)).map((r) => [String(r.day), r]));
     const runs = await byDay("select to_char(started_at at time zone 'UTC', 'YYYY-MM-DD') as day, count(*) as n, count(*) filter (where state = 'failed') as failed from core.attempts where workspace_id = $1 and started_at >= $2 and started_at < $3 group by 1");
     const tasks = await byDay("select to_char(created_at at time zone 'UTC', 'YYYY-MM-DD') as day, count(*) as n, count(*) filter (where created_by->>'kind' = 'user') as owner, count(*) filter (where created_by->>'kind' = 'agent') as agent from core.tasks where workspace_id = $1 and created_at >= $2 and created_at < $3 group by 1");
-    const spend = await byDay(
-      `select day, sum(usd) as usd from (
-         select to_char(at at time zone 'UTC', 'YYYY-MM-DD') as day, case when status = 'estimated' then 0 else coalesce(cost_usd, 0) end as usd from core.spend where workspace_id = $1 and status <> 'reserved' and at >= $2 and at < $3
-         union all select to_char(day, 'YYYY-MM-DD'), usd from core.spend_days where workspace_id = $1 and day >= $2::date and day < $3::date) x group by 1`,
-    );
     const num = (v: unknown) => z.coerce.number().parse(v ?? 0);
-    const events = sent.map((day) => {
+    const events: unknown[] = [];
+    for (const day of sent) {
       const to = new Date(`${addDays(day, 1)}T00:00:00Z`);
       // The release that ran at the day's end, so a backlog sent after an update is not counted against the new one.
       const own = releaseAt(new Date(to.getTime() - 1));
       const r = runs.get(day);
       const t = tasks.get(day);
-      return {
+      // Owner interactions, work quality and apps for the day (lifecycle/telemetry-work.ts); the newest day carries the snapshot.
+      // Under a savepoint: a rollup that fails (its deadline, a bad row) loses only its own events, never the day's usage or the pass.
+      await db.query("savepoint rollups");
+      const roll = await dayRollups(db, { ws: d.ws, now: now(), cut: u.cut, recipe: d.recipe ?? (() => false) }, day, day === sent.at(-1)).then(
+        async (r) => (await db.query("release savepoint rollups"), r),
+        async (err: unknown) => {
+          await db.query("rollback to savepoint rollups");
+          kernelLog("error", "telemetry", `the rollups of ${day} failed; that day's are not sent`, err);
+          return null;
+        },
+      );
+      const head = (kind: string) => ({ id: eventId([kind, installId, day]), at: to.toISOString(), ...(own && own !== batchRelease ? { release: own } : {}), kind, day });
+      if (roll) events.push({ ...head("owner.daily"), ...roll.owner }, { ...head("work.daily"), ...roll.work }, ...(roll.apps ? [{ ...head("apps.daily"), ...roll.apps }] : []));
+      events.push({
         id: eventId(["usage.daily", installId, day]),
         at: to.toISOString(),
         ...(own && own !== batchRelease ? { release: own } : {}),
@@ -336,9 +356,9 @@ export function startTelemetry(d: Deps) {
         tasks_created: num(t?.n),
         tasks_by_owner: num(t?.owner),
         tasks_by_agent: num(t?.agent),
-        spend_band: spendBand(num(spend.get(day)?.usd)),
-      };
-    });
+        ...(roll ? { modules_on: roll.modulesOn } : {}),
+      });
+    }
     return { events, through: yesterday };
   }
 
@@ -348,7 +368,7 @@ export function startTelemetry(d: Deps) {
    */
   /** The daily counts and the hourly kinds (runs, model and tool calls, setup milestones: telemetry-runs.ts), built once per send. */
   async function counts(tx: Db, row: Row, host: Host, batchRelease: string | null): Promise<Pending> {
-    const days = await usage(tx, host.install_id, row.usage_through, batchRelease);
+    const days = await usage(tx, host.install_id, { through: row.usage_through, cut: row.cut_at }, batchRelease);
     const releaseAt = await releases(tx);
     const stamp = (at: Date) => {
       const own = releaseAt(at);
@@ -363,10 +383,10 @@ export function startTelemetry(d: Deps) {
     return d.store.tx(async (tx) => {
       await tx.query(`set local statement_timeout = ${QUERY_MS}`);
       const top = await head(tx);
-      const page = await read(tx, d.ws, row.position, { kinds: ["connection.status", "upgrade.problem", BOARD_HEALTH], limit: PAGE, through: top });
+      const page = await read(tx, d.ws, row.position, { kinds: ["connection.status", "upgrade.problem", BOARD_HEALTH, HOUR_KIND], limit: PAGE, through: top });
       const more = page.rows.length === PAGE;
       const through = more ? (page.rows.at(-1)?.position ?? top) : top;
-      const projected = await project(tx, page.rows, batchRelease, row.cut_at);
+      const { out: projected, lost: hoursLost } = await project(tx, page.rows, batchRelease, row.cut_at);
       const days: Pending | null = !withUsage ? null : (row.usage_pending ?? (await counts(tx, row, host, batchRelease)));
       // What is known lost (a rejected batch, an invalid projection) and a log pruned past the cursor: one gap event, the same on
       // every retry (its id holds while the cursor does; its time is kept from when it was first seen).
@@ -374,7 +394,7 @@ export function startTelemetry(d: Deps) {
       const gap = gapAt ? [{ id: eventId(["gap", host.install_id, row.position.toString(), page.prunedThrough.toString()]), at: gapAt.toISOString(), kind: "telemetry.gap", lost: row.lost, pruned: page.gap }] : [];
       const { events, invalid } = validEvents([...gap, ...projected, ...(days?.events ?? [])]);
       const hoursThrough = days && days.hours !== undefined ? (days.hours === null ? null : new Date(days.hours)) : row.hours_through;
-      return { events, through, usageThrough: days?.through ?? row.usage_through, hoursThrough, usage: days && days.events.length ? days : null, gapLost: gap.length ? row.lost : 0, gapAt, invalid, more };
+      return { events, through, usageThrough: days?.through ?? row.usage_through, hoursThrough, usage: days && days.events.length ? days : null, gapLost: gap.length ? row.lost : 0, gapAt, invalid: invalid + hoursLost, more };
     });
   }
 

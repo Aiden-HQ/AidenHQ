@@ -147,9 +147,23 @@ export async function within<T, L>(p: Promise<T>, ms: number, onLate?: () => L):
 // Steps of one loop, each under its own deadline. A step whose work outlived its deadline stays here until it settles: the
 // next run skips that name rather than stacking another copy of the same abandoned work. Abandoned or failed work is logged
 // with the step's duration and the caller goes on: a stall must name itself, and a later step never waits for it.
+type StepObserver = (loop: string, ms: number, outcome: "ok" | "overran" | "failed") => void;
+let stepObserver: StepObserver | undefined;
+/** Product telemetry's liveness sampler (lifecycle/telemetry-health.ts) sees each step's loop, duration and outcome; one at a time. */
+export function observeSteps(fn: StepObserver | undefined): void {
+  stepObserver = fn;
+}
+
 export function steps(loop: string) {
   const inflight = new Map<string, Promise<unknown>>();
-  const log = (step: string, ms: number, outcome: string, more: Record<string, unknown> = {}) => JSON.stringify({ msg: `${loop} step`, step, ms, outcome, ...more });
+  const log = (step: string, ms: number, outcome: "ok" | "overran" | "failed" | "skipped", more: Record<string, unknown> = {}) => {
+    try {
+      if (outcome !== "skipped") stepObserver?.(loop, ms, outcome);
+    } catch {
+      // ignore: a sample that fails to count never changes the step's outcome.
+    }
+    return JSON.stringify({ msg: `${loop} step`, step, ms, outcome, ...more });
+  };
   return async <T>(name: string, budgetMs: number, run: (signal: AbortSignal) => Promise<T>): Promise<T | undefined> => {
     if (inflight.has(name)) {
       console.warn(log(name, 0, "skipped", { why: "an earlier run is still in flight" }));

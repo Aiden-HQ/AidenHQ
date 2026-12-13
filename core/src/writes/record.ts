@@ -143,6 +143,8 @@ const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
 export const appEffectKey = (app: string, request: string) => sha256(`app:${app}:${request}`);
 /** A module write's effect key (moduleWrite) under its own key. */
 export const moduleEffectKey = (module: string, key: string) => sha256(`module:${module}:${key}`);
+/** Who opened an owner decision on a write: the AI reviewer escalating it, or the install's autonomy holding it for the owner. */
+type OpenedBy = "reviewer" | "autonomy";
 const event = (tx: Tx, ws: WorkspaceId, kind: string, id: string, actor: Actor, task: TaskId | null, body: unknown = {}) =>
   append(tx, ws, { source: "core", sourceId: `${kind}:${id}`, kind, actor, ...(task ? { taskId: task } : {}), body });
 
@@ -189,7 +191,8 @@ async function loadWrite(tx: Tx, ws: WorkspaceId, id: string): Promise<WriteRow>
 }
 
 // One write transition: the reducer says where it may go, the conditional UPDATE makes sure nobody moved it first.
-async function move(tx: Tx, ws: WorkspaceId, w: { id: string; state: WriteState; task_id: TaskId | null }, e: WriteEvent, actor: Actor, outcome?: unknown): Promise<void> {
+// `body`: typed facts on the transition's event (never text): `by: "reviewer"` on a write the AI reviewer refused.
+async function move(tx: Tx, ws: WorkspaceId, w: { id: string; state: WriteState; task_id: TaskId | null }, e: WriteEvent, actor: Actor, outcome?: unknown, body?: { by: "reviewer" }): Promise<void> {
   const t = writeStep(w.state, e);
   if (t.kind === "refused") throw new Error(`write ${w.id}: ${t.why}`);
   const r = await tx.query(
@@ -198,7 +201,7 @@ async function move(tx: Tx, ws: WorkspaceId, w: { id: string; state: WriteState;
   );
   if (!r.rowCount) throw new Error(`write ${w.id} moved away from ${t.from} concurrently`);
   // Events carry the state only: the vendor's result stays on the write row, behind the write's own access.
-  if (t.event) await event(tx, ws, t.event, w.id, actor, w.task_id);
+  if (t.event) await event(tx, ws, t.event, w.id, actor, w.task_id, body);
 }
 
 /**
@@ -302,7 +305,7 @@ export function createWrites(d: WriteDeps) {
     tx: Tx,
     ws: WorkspaceId,
     w: WriteRow,
-    o: { decision: string; task: TaskId; origKey: string; actor: Actor; waits: { kind: "run"; run: string } | { kind: "hold" } | { kind: "detached" }; row: { kind: "new"; reason: string } | { kind: "reopened" } },
+    o: { decision: string; task: TaskId; origKey: string; actor: Actor; waits: { kind: "run"; run: string } | { kind: "hold" } | { kind: "detached" }; row: { kind: "new"; reason: string; by: OpenedBy } | { kind: "reopened" } },
   ): Promise<void> {
     const wait = waitName(o.origKey, "decision", o.decision);
     if (o.row.kind === "new") {
@@ -315,7 +318,7 @@ export function createWrites(d: WriteDeps) {
     await move(tx, ws, w, { kind: "escalate" }, o.actor);
     if (o.waits.kind === "run") await d.taskWaits.wait(tx, ws, o.task, { kind: "decision", run: o.waits.run, wait, decision: o.decision });
     if (o.waits.kind === "hold") await d.taskWaits.hold(tx, ws, o.task, { kind: "decision", wait, decision: o.decision, write: w.id });
-    if (o.row.kind === "new") await event(tx, ws, "decision.opened", o.decision, o.actor, o.task, { write: w.id, reason: o.row.reason });
+    if (o.row.kind === "new") await event(tx, ws, "decision.opened", o.decision, o.actor, o.task, { write: w.id, reason: o.row.reason, by: o.row.by });
     await announce(tx, ws, { decision: o.decision, actor: o.actor, task: o.task });
   }
 
@@ -575,18 +578,18 @@ export function createWrites(d: WriteDeps) {
           // The task may have been closed or reassigned while the reviewer ran: a stale run opens no decision.
           if (!(await holds(tx, ref))) return refuse("stale_authority", "this attempt no longer holds the task");
           if (verdict.decision === "reject") {
-            await move(tx, a.ws, now, { kind: "refuse" }, agent, verdict.reason);
+            await move(tx, a.ws, now, { kind: "refuse" }, agent, verdict.reason, { by: "reviewer" });
             return { kind: "refused", code: "rejected", why: verdict.reason };
           }
-          return { kind: "decision", id: await openDecision(tx, now, verdict.reason, detach) };
+          return { kind: "decision", id: await openDecision(tx, now, verdict.reason, detach, said.decision === "approve" ? "autonomy" : "reviewer") };
         });
       });
 
     // An owner decision on the write, in the caller's transaction. The run waits on it on its own task, or, detached, a
     // self-task under that task holds it and no run waits.
-    async function openDecision(tx: Tx, w: WriteRow, reason: string, detach: boolean): Promise<string> {
+    async function openDecision(tx: Tx, w: WriteRow, reason: string, detach: boolean, by: OpenedBy): Promise<string> {
       const decision = randomUUID();
-      const asking = { decision, origKey: a.origKey, actor: agent, row: { kind: "new" as const, reason } };
+      const asking = { decision, origKey: a.origKey, actor: agent, row: { kind: "new" as const, reason, by } };
       if (!detach) {
         await ask(tx, a.ws, w, { ...asking, task: a.task, waits: { kind: "run", run: a.runId } });
         return decision;
@@ -639,7 +642,7 @@ export function createWrites(d: WriteDeps) {
       if (!sameRules(v, f)) return changed();
       if (!d.gate) return undefined;
       if (approved || (await d.gate(tx, a.ws, recordOf(w))) === "proceed") return undefined;
-      return { kind: "decision", id: await openDecision(tx, w, "the install's autonomy setting holds this write for the owner", detach) };
+      return { kind: "decision", id: await openDecision(tx, w, "the install's autonomy setting holds this write for the owner", detach, "autonomy") };
     };
 
     // A write whose delivery is unknown: the owning module's proof is read now, and an outcome it proves settles the write. Anything

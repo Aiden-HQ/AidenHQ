@@ -9,6 +9,7 @@ export { CheckDeferred, createUpdateLoop, httpCall, PLATFORM_MANAGED, PRODUCT_RE
 export { createUpdateReviewer, githubDiff } from "./update-reviewer.ts";
 export { ownerNotice, ownerUpdates, refusedUpdate, startUpdates, updateRefusals } from "./updates.ts";
 export { upgradeProblems } from "./problems.ts";
+export { HOUR_KIND, errorRow, hourEvents, startHealthTelemetry, tableName } from "./telemetry-health.ts";
 export { startTelemetry, type PrivacyState } from "./telemetry.ts";
 export { startBoardHealth } from "./telemetry-board.ts";
 export { reportProblems } from "./telemetry-report.ts";

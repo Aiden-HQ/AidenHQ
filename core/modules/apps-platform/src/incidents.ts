@@ -73,10 +73,19 @@ export async function close(ctx: HostApi, app: string, kinds?: string[], seen?: 
   const { rows } = await ctx.db.query(
     `update incidents set closed_at = now() where app = $1 and closed_at is null and ($2::text[] is null or kind = any($2))
        and ($3::int is null or ((select max(gen) from deploys where app = $1) = $3 and not exists (select 1 from ops where app = $1 and since > now() - make_interval(secs => $4))))
-     returning id`,
+     returning id, kind, opened_at, round(extract(epoch from closed_at - opened_at)) as down_s`,
     [app, kinds ?? null, seen ?? null, CLAIM_STALE_S],
   );
-  return rows[0] ? Number(rows[0].id) : null;
+  const row = rows[0];
+  if (!row) return null;
+  // A serving outage ended, however it closed (a healthy look, deploy, restart or rollback): said once with how long it was down
+  // and when it began, for product telemetry's time to recovery. The recovered look's own event has this same key.
+  // A fact for telemetry only: failing to say it never fails the deploy, restart or rollback that closed the outage.
+  if (row.kind === "unhealthy" || row.kind === "exited")
+    await ctx.events
+      .append({ kind: "app.recovered", sourceId: `recovered:${app}:${Number(row.id)}`, body: { app, down_s: Number(row.down_s), opened_at: new Date(String(row.opened_at)).toISOString() } })
+      .catch((err: unknown) => console.error(`apps: saying ${app}'s recovery failed`, err));
+  return Number(row.id);
 }
 
 // A claim whose holder stopped renewing it this long ago is gone (a restart or a retired worker ended its call): the holder renews

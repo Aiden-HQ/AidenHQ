@@ -262,7 +262,7 @@ async function runPass(deps: SourcesDeps, input: PassInput, ctx: PassCtx): Promi
   // A history walk resumes from its committed cursor, so the budget ending it leaves the walk unfinished rather than
   // failed; every other scope reports the overrun as the failure it is.
   const overrunEvent = (s: ScopeState | undefined, error: string): ScopeEvent =>
-    s?.state === "history" ? { kind: "ended", run: ctx.runId, unfinished: true } : { kind: "failed", run: ctx.runId, error };
+    s?.state === "history" ? { kind: "ended", run: ctx.runId, unfinished: true } : { kind: "failed", run: ctx.runId, error, overran: true };
   // The finish row and the release are one conditional transition: whichever terminal path gets the scope first wins.
   const recordOverrun = async (): Promise<boolean> => {
     const error = overrunError(label, began, deps.now());

@@ -111,7 +111,10 @@ const UsageDaily = z.strictObject({
   tasks_by_owner: Count,
   tasks_by_agent: Count,
   apps_enabled: Count,
-  spend_band: SpendBand,
+  // Superseded by the spend ledger's model rollup (`model.hourly`); accepted while older releases still send it.
+  spend_band: SpendBand.optional(),
+  // Activation: modules turned on this day by their tier, and how many of them are recipes.
+  modules_on: z.strictObject({ official: Count, local: Count, third_party: Count, recipes: Count }).optional(),
 });
 const Gap = z.strictObject({
   ...base,
@@ -121,10 +124,224 @@ const Gap = z.strictObject({
   pruned: z.boolean(),
 });
 
+// Phase 2: error fingerprints and kernel liveness, each counted over one UTC hour; host health, one reading taken in each hour (at `at`).
+/** The start of a UTC hour. */
+export const Hour = z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:00:00\.000Z$/);
+const Ms = z.number().int().min(0).max(86_400_000);
+const Bytes = z.number().int().min(0).max(1e15);
+/** Each kernel component that logs an error (the literal at its `log("error", …)` call sites; a test pins the list); any other is `other`. */
+export const Component = z.enum([
+  "agent mcp", "app request", "apps", "board", "board sse", "box call", "connections", "consumer", "credentials", "delivery health", "engine", "executor", "host", "http", "identity", "jobs", "kernel", "kube", "launcher", "lifecycle", "loop", "metrics", "modhost", "modules", "notify", "ops", "owner MCP", "policy", "runners", "runtime", "sandbox", "sandbox gateway", "scheduler", "search", "settings", "setup", "signin", "sources", "spend", "store", "tasks", "telemetry", "unarmed", "update loop", "updater", "upgrade check", "work", "writes", "other",
+]);
+/** The thrown value's class, from the runtime's and our libraries' own names; anything else is `other`, and `none` for an error line that carried no thrown value. */
+export const ErrorName = z.enum(["none", "Error", "TypeError", "RangeError", "SyntaxError", "ReferenceError", "AggregateError", "AbortError", "TimeoutError", "DOMException", "ZodError", "DatabaseError", "other"]);
+/** System and network error codes the runtime sets (a fixed list), or a Postgres SQLSTATE; never a code a vendor or module chose. */
+export const Errno = z.enum([
+  "ECONNREFUSED", "ECONNRESET", "ECONNABORTED", "ETIMEDOUT", "ENOTFOUND", "EAI_AGAIN", "EHOSTUNREACH", "ENETUNREACH", "EPIPE", "EADDRINUSE", "ENOENT", "EACCES", "EPERM", "EEXIST", "EISDIR", "ENOTDIR", "ENOTEMPTY", "EBUSY", "EROFS", "ENOSPC", "EMFILE", "ENFILE", "ENOMEM", "EINVAL",
+  "ABORT_ERR", "ConnectionRefused", "ConnectionClosed", "FailedToOpenSocket", "UND_ERR_CONNECT_TIMEOUT", "UND_ERR_SOCKET", "CERT_HAS_EXPIRED", "UNABLE_TO_VERIFY_LEAF_SIGNATURE", "DEPTH_ZERO_SELF_SIGNED_CERT", "ERR_TLS_CERT_ALTNAME_INVALID",
+]);
+export const SqlState = z.string().regex(/^[0-9A-Z]{5}$/);
+/**
+ * One stack frame of shipped code: a kernel file relative to the release's `core/` folder with its line, or a Board bundle file with
+ * its line and column (the bundle is minified, so the column is what tells two frames apart). Never a host path or a URL.
+ */
+export const Frame = z.string().regex(/^(core\/(src|bin|modules|launcher|sdk)(\/[A-Za-z0-9_][A-Za-z0-9_.-]{0,79}){1,8}\.(ts|tsx|js|mjs):\d{1,7}|assets\/[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}\.js:\d{1,7}:\d{1,7})$/);
+/** Why a source's ingest pass failed, as the pass decided it (sources/decide.ts), never read from its error text. */
+export const IngestFailure = z.enum(["error", "rate_limited", "auth", "walk", "overran"]);
+export type IngestFailure = z.infer<typeof IngestFailure>;
+/** Events no reader acts on, by their disposition (the fleet's `dead_events`). */
+const DeadOutcome = z.enum(["poison", "window_expired", "refused", "invalid_item", "too_large"]);
+/** The kernel tables that grow, by name (a literal list); a source's table is `src`, anything else `other`. */
+export const TableName = z.enum([
+  "events.log", "events.keys", "core.attempts", "core.tasks", "core.comments", "core.inputs", "core.spend", "core.tool_calls", "core.tool_use", "core.model_outputs", "core.memory", "core.dispositions", "core.effects", "core.writes", "core.write_ops", "core.task_search", "core.app_access_log", "core.sandboxes", "core.sandbox_inputs", "core.notices", "core.attachments", "core.staged_files", "core.contexts", "core.revisions", "core.revision_changes", "src_meta.ingest_run", "src", "other",
+]);
+/** Upper bounds (ms) of the latency buckets, the last open-ended: counts per bucket sum across installs into fleet percentiles. */
+export const LATENCY_BUCKETS_MS = [10, 50, 100, 250, 500, 1_000, 2_500, 5_000, 10_000, 30_000, 60_000] as const;
+const LivenessBuckets = z.array(Count).length(LATENCY_BUCKETS_MS.length + 1);
+/** An AidenHQ container by its role: the release's own services by name, a module's or an app's only as that. */
+export const ContainerRole = z.enum(["postgres", "kernel", "caddy", "launcher", "gate", "front", "module", "app"]);
+
+const ErrorFingerprint = z.strictObject({
+  ...base,
+  kind: z.literal("error.fingerprint"),
+  hour: Hour,
+  origin: z.enum(["server", "board"]),
+  component: Component,
+  name: ErrorName,
+  code: z.union([Errno, SqlState]).nullable(),
+  frames: z.array(Frame).max(5),
+  // sha256 of origin, component, name, code and frames: the same failure on any install has the same one.
+  fingerprint: z.string().regex(/^[0-9a-f]{16}$/),
+  count: Count,
+});
+/** A source an official module declares, by its shipped name (the SDK's source grammar). */
+const SourceName = z.string().regex(/^[a-z][a-z0-9_]{0,39}$/);
+const Feed = z.strictObject({
+  source: z.union([SourceName, z.literal("custom")]),
+  scopes: Count,
+  // The longest any live scope has gone without a poll, at the hour's end.
+  poll_age_s: Seconds.nullable(),
+  finished: Count,
+  failed: z.partialRecord(IngestFailure, Count),
+  gaps: Count,
+});
+const KernelLiveness = z.strictObject({
+  ...base,
+  kind: z.literal("kernel.liveness"),
+  hour: Hour,
+  uptime_s: Seconds,
+  // The longest a due timed wake waited to fire, sampled each minute (null: none was due).
+  wake_wait_s: Seconds.nullable(),
+  // The scheduler's steps and the event loop's lag (a timer's drift, sampled twice a second), as bucket counts and the worst.
+  steps: z.strictObject({ count: Count, overran: Count, max_ms: Ms, buckets: LivenessBuckets }),
+  loop_lag: z.strictObject({ max_ms: Ms, buckets: LivenessBuckets }),
+  dead_events: z.partialRecord(DeadOutcome, Count),
+  feeds: z.array(Feed).max(100),
+  db_bytes: Bytes.nullable(),
+  largest_tables: z.array(z.strictObject({ table: TableName, bytes: Bytes })).max(3),
+});
+const HostHealth = z.strictObject({
+  ...base,
+  kind: z.literal("host.health"),
+  hour: Hour,
+  disk_free_pct: z.number().int().min(0).max(100),
+  disk_free_gb: z.number().int().min(0).max(1_000_000),
+  // Free space 24 h from now on the last 6 h's trend (negative: full before then); null until 6 h of samples.
+  disk_forecast_gb: z.number().int().min(-1_000_000).max(1_000_000).nullable(),
+  // The updater's own probe of the kernel's /live: a kernel that answers it still sends its own liveness.
+  kernel_live: z.boolean(),
+  // An update in flight: its phase, how long it has been there, and whether that is past the phase's deadline (a stalled update).
+  update: z.strictObject({ phase: z.union([InFlightPhase, z.literal("good")]), phase_s: Seconds, overdue: z.boolean() }).nullable(),
+  containers: z.array(z.strictObject({ role: ContainerRole, running: z.boolean(), restarts: Count, exit_code: z.number().int().min(0).max(255).nullable(), oom_killed: z.boolean() })).max(100),
+  // The host kernel's out-of-memory kills since boot (/proc/vmstat), null where unreadable.
+  oom_kills: Count.nullable(),
+});
+
+// The Board's own health over one UTC hour (`at` is the hour's start): a fixed catalogue of meaningful actions, each as outcome
+// counts and latency buckets that add up across installs, and how the live-update stream fared while the Board was visible.
+/** The Board actions timed: the browser names one from this list (web/src/board-health.ts), the kernel maps any other to `other`. */
+export const BOARD_ACTIONS = ["home.load", "task.load", "search", "task.create", "task.comment", "task.close", "chat.send", "approval.decide", "connection.connect", "setting.save", "other"] as const;
+export const BoardAction = z.enum(BOARD_ACTIONS);
+export type BoardAction = z.infer<typeof BoardAction>;
+/** How an action ended: answered, refused (any 4xx), failed (a 5xx or an unreadable answer), or no answer (dropped or timed out). */
+export const BoardOutcome = z.enum(["ok", "refused", "failed", "no_answer"]);
+/** Latency bucket upper bounds in ms; the last bucket is everything slower. */
+export const LATENCY_MS = [100, 250, 500, 1000, 2500, 5000, 10_000] as const;
+const Buckets = z.array(Count).length(LATENCY_MS.length + 1);
+export const BoardLive = z.strictObject({
+  // Seconds the Board was visible, and of those, how many it ran on the 60 s polling fallback (no live stream heard).
+  visible_s: Seconds,
+  polling_s: Seconds,
+  // Stream resets (the log moved past what it could replay) and drops (the browser saw the stream fail).
+  resets: Count,
+  drops: Count,
+});
+export const BoardActionCounts = z.strictObject({ action: BoardAction, outcomes: z.partialRecord(BoardOutcome, Count), ms: Buckets });
+const BoardHealth = z.strictObject({
+  ...base,
+  kind: z.literal("board.health"),
+  actions: z.array(BoardActionCounts).max(BOARD_ACTIONS.length),
+  live: BoardLive,
+});
+
+// Owner interactions, work quality and apps: one event per kind per closed UTC day, computed on the install from its own rows and
+// log, carrying fixed codes, counts and bucketed times only. An episode counts in the day it settled (answered, recovered), so a
+// closed day's numbers never change; `stranded` and `estimates` are a snapshot taken when the newest day is sent.
+/**
+ * Fixed bucket bounds (upper, inclusive; one more bucket holds everything above the last): an event carries counts per bucket,
+ * never a percentile, so the receiver merges any set of days and installs into one distribution.
+ */
+const CountBuckets = (bounds: readonly number[]) => z.array(Count).length(bounds.length + 1);
+/** Seconds the owner took to answer, or an agent to reply: 1 min, 5 min, 15 min, 30 min, 1 h, 4 h, 12 h, 1 day. */
+export const WAIT_BUCKETS = [60, 300, 900, 1_800, 3_600, 14_400, 43_200, 86_400] as const;
+/** How old something left open is, in seconds: 1 h, 6 h, 1 day, 3 days, 7 days, 30 days. */
+export const AGE_BUCKETS = [3_600, 21_600, 86_400, 259_200, 604_800, 2_592_000] as const;
+/** Where the owner spoke or answered: the Board (and the owner's MCP), Slack, Telegram, or another channel. */
+export const OwnerChannel = z.enum(["board", "slack", "telegram", "other"]);
+/** Why a routine's slots passed without a task (core/src/work/scheduler.ts picks one where it decides). */
+export const RoutineSkip = z.enum(["still_active", "no_open_work", "check_empty", "paused", "agent_disabled", "needs_connection", "other"]);
+export type SkipCode = Exclude<z.infer<typeof RoutineSkip>, "other">;
+export const NoticeKind = z.enum(["decision", "done", "info", "alert", "report", "reply"]);
+export const NoticeState = z.enum(["queued", "delivered", "unknown", "muted", "duplicate", "digest", "digested"]);
+const WriteEnd = z.enum(["delivered", "failed", "unknown", "refused", "cancelled"]);
+const ByWhom = z.enum(["owner", "agent", "system"]);
+/** How an app's deploy or run failed, as the apps platform names it; `other` for any kind it adds later. */
+const AppFailure = z.enum(["deploy_failed", "rollback_failed", "build_failed", "unhealthy", "exited", "other"]);
+const Asks = z.strictObject({
+  opened: Count,
+  // Opened episodes with no answer 15 minutes in (counted in the day the 15 minutes ran out).
+  unanswered_15m: Count,
+  answered: Count,
+  // Per WAIT_BUCKETS: how long the answered ones waited.
+  wait_s: CountBuckets(WAIT_BUCKETS),
+  via: z.partialRecord(OwnerChannel, Count),
+});
+const Approvals = z.strictObject({
+  opened: Count,
+  unanswered_15m: Count,
+  approved: Count,
+  rejected: Count,
+  // Rejects that cleared a stale or duplicate card: never the owner's veto, and not in `wait_s`.
+  stale: Count,
+  expired: Count,
+  cancelled: Count,
+  wait_s: CountBuckets(WAIT_BUCKETS),
+  via: z.partialRecord(z.enum(["board", "mcp", "device", "channel"]), Count),
+});
+const Replies = z.strictObject({
+  // The owner's messages in a chat, and the ones an agent answered (a reply recorded).
+  messages: Count,
+  replied: Count,
+  unanswered_15m: Count,
+  reply_s: CountBuckets(WAIT_BUCKETS),
+  // Of the replies on Slack or Telegram: the channel confirmed delivery, or could not say.
+  delivered: Count,
+  delivery_unknown: Count,
+});
+const OwnerDaily = z.strictObject({
+  ...base,
+  kind: z.literal("owner.daily"),
+  day: Day,
+  asks: Asks,
+  approvals: Approvals,
+  // Notices made the day before `day`, by kind and how their delivery settled (a day on, every retry has ended).
+  notices: z.partialRecord(NoticeKind, z.partialRecord(NoticeState, Count)),
+  replies: z.partialRecord(OwnerChannel, Replies),
+});
+const WorkDaily = z.strictObject({
+  ...base,
+  kind: z.literal("work.daily"),
+  day: Day,
+  reopened: z.partialRecord(ByWhom, Count),
+  writes: z.partialRecord(WriteEnd, Count),
+  // Writes held for the owner's decision, and the first legs of a routed send that couldn't reach (the route went on to its next).
+  held: Count,
+  routed_unreached: Count,
+  // The AI reviewer refused a write, or escalated it to the owner, who then approved (`overridden`) or rejected (`upheld`) it.
+  review: z.strictObject({ blocked: Count, escalated: Count, overridden: Count, upheld: Count }),
+  routines: z.strictObject({ filed: Count, late: Count, late_s: CountBuckets(WAIT_BUCKETS), skipped: z.partialRecord(RoutineSkip, Count) }),
+  // Open tasks an enabled agent holds with nothing armed (no run, wake or reachable dependency), by age; blocker rings.
+  stranded: z.strictObject({ open: Count, age: CountBuckets(AGE_BUCKETS), cycles: Count }).nullable(),
+  // Model calls the spend ledger hasn't priced yet, by age, and the ones it zeroed in the last 7 days when no price could be had.
+  estimates: z.strictObject({ open: Count, age: CountBuckets(AGE_BUCKETS), zeroed_7d: Count }).nullable(),
+});
+const AppsDaily = z.strictObject({
+  ...base,
+  kind: z.literal("apps.daily"),
+  day: Day,
+  deploys: Count,
+  healthy: Count,
+  // New apps serving healthy for the first time: the end of the build funnel.
+  first_serves: Count,
+  failures: z.partialRecord(AppFailure, Count),
+  // Serving apps that went down, the outages that ended, and per WAIT_BUCKETS how long those were down.
+  outages: Count,
+  recoveries: Count,
+  recovery_s: CountBuckets(WAIT_BUCKETS),
+});
+
 // Runs, model calls, tool calls and the setup funnel (the kernel's): hourly aggregates over closed UTC hours, never one event per
 // call, and a once-only setup milestone. Every dimension is a literal the kernel records at the call site.
-/** The start of a closed UTC hour. */
-const Hour = z.iso.datetime().regex(/T\d{2}:00:00(\.000)?Z$/);
 const Tokens = z.number().int().min(0).max(1e12);
 /**
  * Fixed bucket bounds (upper, inclusive; one more bucket holds everything above the last): an hourly event carries counts per
@@ -133,7 +350,6 @@ const Tokens = z.number().int().min(0).max(1e12);
 export const MS_BUCKETS = [100, 250, 500, 1_000, 2_500, 5_000, 10_000, 30_000, 60_000, 120_000] as const;
 export const S_BUCKETS = [10, 30, 60, 120, 300, 600, 1_200, 1_800, 3_600] as const;
 export const STEP_BUCKETS = [1, 2, 5, 10, 20, 50, 100] as const;
-const BucketCounts = (bounds: readonly number[]) => z.array(Count).length(bounds.length + 1);
 /** The model providers (core/src/models/types.ts `PROVIDER_IDS`; pinned equal in the kernel's tests). */
 export const ModelProvider = z.enum(["openrouter", "chatgpt", "claude"]);
 /** A model id as its provider's own catalog lists it (the producer checks the catalog before it names one); `other` otherwise. */
@@ -165,8 +381,8 @@ const RunHourly = z.strictObject({
   end: RunEndCode,
   runs: Count,
   // Per S_BUCKETS: how long the runs took; per STEP_BUCKETS: how many model calls each made.
-  dur_s: BucketCounts(S_BUCKETS),
-  steps: BucketCounts(STEP_BUCKETS),
+  dur_s: CountBuckets(S_BUCKETS),
+  steps: CountBuckets(STEP_BUCKETS),
 });
 // The spend ledger's one rollup: calls, tokens, cost and latency per provider, public model, agent role and outcome.
 const ModelHourly = z.strictObject({
@@ -180,8 +396,8 @@ const ModelHourly = z.strictObject({
   http_status: z.number().int().min(100).max(599).nullable(),
   calls: Count,
   // Per MS_BUCKETS: the calls that recorded a time, and the ones that recorded a first output.
-  latency_ms: BucketCounts(MS_BUCKETS),
-  first_token_ms: BucketCounts(MS_BUCKETS),
+  latency_ms: CountBuckets(MS_BUCKETS),
+  first_token_ms: CountBuckets(MS_BUCKETS),
   tokens_in: Tokens,
   tokens_cached: Tokens,
   tokens_out: Tokens,
@@ -198,7 +414,7 @@ const ToolHourly = z.strictObject({
   failed: Count,
   failures: z.partialRecord(ToolFailure, Count),
   // Per MS_BUCKETS: the dispatched calls' times.
-  ms: BucketCounts(MS_BUCKETS),
+  ms: CountBuckets(MS_BUCKETS),
 });
 const SetupMilestone = z.strictObject({
   ...base,
@@ -208,34 +424,7 @@ const SetupMilestone = z.strictObject({
   after_s: Seconds,
 });
 
-// The Board's own health over one UTC hour (`at` is the hour's start): a fixed catalogue of meaningful actions, each as outcome
-// counts and latency buckets that add up across installs, and how the live-update stream fared while the Board was visible.
-/** The Board actions timed: the browser names one from this list (web/src/board-health.ts), the kernel maps any other to `other`. */
-export const BOARD_ACTIONS = ["home.load", "task.load", "search", "task.create", "task.comment", "task.close", "chat.send", "approval.decide", "connection.connect", "setting.save", "other"] as const;
-export const BoardAction = z.enum(BOARD_ACTIONS);
-export type BoardAction = z.infer<typeof BoardAction>;
-/** How an action ended: answered, refused (any 4xx), failed (a 5xx or an unreadable answer), or no answer (dropped or timed out). */
-export const BoardOutcome = z.enum(["ok", "refused", "failed", "no_answer"]);
-/** Latency bucket upper bounds in ms; the last bucket is everything slower. */
-export const LATENCY_MS = [100, 250, 500, 1000, 2500, 5000, 10_000] as const;
-const Buckets = z.array(Count).length(LATENCY_MS.length + 1);
-export const BoardLive = z.strictObject({
-  // Seconds the Board was visible, and of those, how many it ran on the 60 s polling fallback (no live stream heard).
-  visible_s: Seconds,
-  polling_s: Seconds,
-  // Stream resets (the log moved past what it could replay) and drops (the browser saw the stream fail).
-  resets: Count,
-  drops: Count,
-});
-export const BoardActionCounts = z.strictObject({ action: BoardAction, outcomes: z.partialRecord(BoardOutcome, Count), ms: Buckets });
-const BoardHealth = z.strictObject({
-  ...base,
-  kind: z.literal("board.health"),
-  actions: z.array(BoardActionCounts).max(BOARD_ACTIONS.length),
-  live: BoardLive,
-});
-
-export const Event = z.discriminatedUnion("kind", [UpdateOutcome, HostDaily, ConnectionTransition, UpgradeProblem, UsageDaily, Gap, BoardHealth, RunHourly, ModelHourly, ToolHourly, SetupMilestone]);
+export const Event = z.discriminatedUnion("kind", [UpdateOutcome, HostDaily, ConnectionTransition, UpgradeProblem, UsageDaily, Gap, ErrorFingerprint, KernelLiveness, HostHealth, BoardHealth, OwnerDaily, WorkDaily, AppsDaily, RunHourly, ModelHourly, ToolHourly, SetupMilestone]);
 export type TelemetryEvent = z.infer<typeof Event>;
 type EventKind = TelemetryEvent["kind"];
 
@@ -247,7 +436,13 @@ const PRODUCERS: Record<EventKind, readonly z.infer<typeof Producer>[]> = {
   "upgrade.problem": ["kernel"],
   "usage.daily": ["kernel"],
   "telemetry.gap": ["kernel", "updater"],
+  "error.fingerprint": ["kernel"],
+  "kernel.liveness": ["kernel"],
+  "host.health": ["updater"],
   "board.health": ["kernel"],
+  "owner.daily": ["kernel"],
+  "work.daily": ["kernel"],
+  "apps.daily": ["kernel"],
   "run.hourly": ["kernel"],
   "model.hourly": ["kernel"],
   "tool.hourly": ["kernel"],
