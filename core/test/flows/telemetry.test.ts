@@ -211,9 +211,12 @@ test("usage counts the day; an upgrade problem carries its literals and its own 
   const agent = await w.agent("counter");
   const t1 = await w.task(agent);
   const t2 = await w.task(agent);
-  // Let both runs settle first: run.hourly is built from their rows, and a pass must not see one the preview could not.
   await w.settled(t1);
   await w.settled(t2);
+  // run.hourly is built from the attempts' own end times while the exporter's clock is pinned at T0: put both in an hour
+  // that has closed before the preview, so the preview and the pass two hours on build the same event.
+  const endedAt = new Date(T0 - 4 * 3_600_000);
+  await w.q("update core.attempts set started_at = $2::timestamptz - interval '1 second', ended_at = $2 where workspace_id = $1", [w.ws, endedAt]);
   const yesterday = YESTERDAY;
   await w.q("update core.tasks set created_at = $2::date + interval '1 hour' where workspace_id = $1", [w.ws, yesterday]);
   await w.q("insert into core.spend_days (workspace_id, day, usd) values ($1, $2, 4.2)", [w.ws, yesterday]);
