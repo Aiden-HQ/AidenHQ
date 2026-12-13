@@ -229,13 +229,14 @@ export function upgradeProblems(d: ProblemDeps) {
     const opened = (await q("select at from core_meta.reopened where release = $1", [release]))[0]?.at;
     if (!(opened instanceof Date)) return;
     if (seenRelease !== release) {
-      seenRelease = release;
       const kept = (await q("select pending from core.upgrade_baseline where workspace_id = $1", [d.ws]))[0]?.pending as
         | { release?: string; fingerprints?: string[]; connections?: string[] }
         | undefined;
       const same = kept?.release === release ? kept : undefined;
       seenFingerprints = new Set(Array.isArray(same?.fingerprints) ? same.fingerprints : []);
       seenConnections = new Set(Array.isArray(same?.connections) ? same.connections : []);
+      // Only after the read: a query that throws must leave the next pass reloading the kept set rather than running empty.
+      seenRelease = release;
     }
     const now = d.now();
     const before = await baseline(release, opened);
@@ -253,7 +254,8 @@ export function upgradeProblems(d: ProblemDeps) {
       // connection that broke for the first time now must wait for its own next pass, not ride along on another's break.
       const kept = (p.connectionLines ?? []).filter((c) => seenConnections.has(c.name));
       if (!kept.length) return [];
-      return [{ ...p, connections: kept.map((c) => c.name), lines: [...new Set(kept.map((c) => c.line))] }];
+      const lines = [...new Set(kept.map((c) => c.line))];
+      return [{ ...p, connections: kept.map((c) => c.name), lines: lines.length > LINES ? [...lines.slice(0, LINES), `and ${lines.length - LINES} more`] : lines }];
     });
     const nextFingerprints = late ? new Set<string>() : new Set(broken.map((p) => p.fingerprint));
     const nextConnections = late ? new Set<string>() : connections;
