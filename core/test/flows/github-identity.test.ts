@@ -360,7 +360,14 @@ test("a direct merge asks for workflows only when its PR changes one: an install
     const p = path(r);
     if (p === "/repos/acme/api/installation") return { status: 200, body: { id: 7, permissions: installed["acme/api"] } };
     if (p === "/app/installations/7/access_tokens") return { status: 201, body: { token: "app-token", expires_at: new Date(Date.now() + 3_600_000).toISOString() } };
-    if (p === "/graphql") return { status: 200, body: state };
+    // The changed files ride the merge state: GraphQL names a rename's destination, and the REST list below its source.
+    if (p === "/graphql") {
+      const pullRequest = {
+        ...state.data.repository.pullRequest,
+        files: { pageInfo: { hasNextPage: false }, nodes: files.map((f) => ({ path: f.filename, changeType: f.status.toUpperCase() })) },
+      };
+      return { status: 200, body: { ...state, data: { ...state.data, repository: { ...state.data.repository, pullRequest } } } };
+    }
     if (r.method === "GET" && p === "/repos/acme/api/pulls/7/files") return { status: 200, body: files };
     if (r.method === "PUT" && p === "/repos/acme/api/pulls/7/merge") return { status: 200, body: { merged: true, sha: SHA } };
     return { status: 404, body: {} };
