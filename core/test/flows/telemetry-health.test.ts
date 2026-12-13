@@ -116,6 +116,10 @@ test("the kernel counts an hour in memory and writes it to the event log once, o
     const counts = out.events.flatMap((e) => (Event.parse(e).kind === "error.fingerprint" ? [(e as { origin: string; count: number }).origin + ":" + (e as { count: number }).count] : []));
     expect(counts.sort()).toEqual(["board:1", "server:2"]);
     expect(JSON.stringify(row!.body)).not.toMatch(/acme/);
+    // The database part is read as the kernel's own role: a size and the largest tables, not the left-out null.
+    const live = (row!.body as { liveness: { db_bytes: number | null; largest_tables: unknown[] } }).liveness;
+    expect(live.db_bytes).toBeGreaterThan(0);
+    expect(live.largest_tables.length).toBeGreaterThan(0);
     // Counted, then off and on again before a tick: what was counted before the off period is dropped.
     log("error", "scheduler", "before the off period", new RangeError("dropped"));
     settings.telemetry = "off";
