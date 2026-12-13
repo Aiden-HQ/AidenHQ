@@ -18,6 +18,7 @@ import type { OwnerNotice } from "./review.ts";
 // fleet's incident or the owner's news (module-compat.ts), never filed. A local or third-party agent or routine is counted,
 // never named. Nobody filed a problem within a few minutes (GitHub not connected, no product repo set, the github module off):
 // the owner is told once, with a prefilled new-issue link for each.
+// A connection problem waits for two passes in a row before it is recorded: one pass can catch a transient status blip.
 // A sign-in that was connected under the release before and needs connecting now is also the owner's alone to fix, whatever
 // broke it: they are paged once per sign-in, on the subject an agent's access page uses, unless one already reached them.
 
@@ -41,7 +42,7 @@ const NOT_A_DEFECT = new Set(["superseded", "spend_limit", "task_limit", "paused
 
 /** What product telemetry sends of a problem (lifecycle/telemetry.ts): literals and official names set where the problem is built, never read back from its text. */
 type ProblemTel = { check: "module" | "settings" | "connection" | "schedule" | "runs"; module: string; subject: string | null; run_end: "failed" | "harness_failed" | "refused" | null };
-type Problem = { fingerprint: string; module: string; title: string; check: string; lines: string[]; tel: ProblemTel };
+type Problem = { fingerprint: string; module: string; title: string; check: string; lines: string[]; tel: ProblemTel; /** The connections a connection problem stands for; a tier's fingerprint groups several. */ connections?: string[]; /** The line each of those connections contributes, so a confirmed group reports only the connections both passes saw. */ connectionLines?: { name: string; line: string }[] };
 /** The event's body: everything a filer needs, already public-safe. */
 type ProblemBody = { fingerprint: string; module: string; title: string; text: string; reproduction: string; log: string; release: string; product: string; modules: string[]; local: number; thirdParty: number; baseline: string[]; tel: ProblemTel };
 // `baseline` (the release's own pre-update connections, as name digests) and the module inventory are kept from the pass that
@@ -71,11 +72,15 @@ const Tiers = z.enum(["official", "local", "third-party"]);
 const loadError = (why: string) => cut(why.replace(/"[^"]*"|`[^`]*`|'[^']*'/g, "…"));
 
 /** A problem per subject, its lines merged: the same fingerprint seen twice (two rows of one module) is one report. */
-function group(items: { key: string; module: string; title: string; check: string; line: string; tel: ProblemTel }[]): Problem[] {
+function group(items: { key: string; module: string; title: string; check: string; line: string; tel: ProblemTel; connection?: string }[]): Problem[] {
   const out = new Map<string, Problem>();
   for (const i of items) {
     const p = out.get(i.key) ?? { fingerprint: i.key, module: i.module, title: i.title, check: i.check, lines: [], tel: i.tel };
     if (!p.lines.includes(i.line)) p.lines.push(i.line);
+    if (i.connection !== undefined) {
+      if (!p.connections?.includes(i.connection)) (p.connections ??= []).push(i.connection);
+      (p.connectionLines ??= []).push({ name: i.connection, line: i.line });
+    }
     out.set(i.key, p);
   }
   return [...out.values()].map((p) => ({ ...p, lines: p.lines.length > LINES ? [...p.lines.slice(0, LINES), `and ${p.lines.length - LINES} more`] : p.lines }));
@@ -120,7 +125,7 @@ async function brokenConnections(q: Q, ws: WorkspaceId, before: string[]): Promi
   return group(rows.map((r) => {
     const official = r.tier === "official";
     const name = official ? String(r.name) : String(r.tier);
-    return { key: fp("connection", name), module: official ? String(r.module) : "kernel", title: `Upgrade: the ${official ? `${name} connection` : `a ${name} module's connection`} stopped working`, check: "the connections connected under the release before (core.upgrade_baseline) against their status now", line: `${official ? name : "a connection"}: connected before the update, ${String(r.status).replace("_", " ")} after it`, tel: { check: "connection", module: official ? String(r.module) : "kernel", subject: official && r.added !== true ? name : "local", run_end: null } };
+    return { key: fp("connection", name), module: official ? String(r.module) : "kernel", title: `Upgrade: the ${official ? `${name} connection` : `a ${name} module's connection`} stopped working`, check: "the connections connected under the release before (core.upgrade_baseline) against their status now", line: `${official ? name : "a connection"}: connected before the update, ${String(r.status).replace("_", " ")} after it`, tel: { check: "connection", module: official ? String(r.module) : "kernel", subject: official && r.added !== true ? name : "local", run_end: null }, connection: String(r.name) };
   }));
 }
 
@@ -206,6 +211,9 @@ function issueLink(repo: string, b: Pick<ProblemBody, "fingerprint" | "title" | 
 type DeclError = { module: string; why: string; others?: string[] };
 type ProblemDeps = { store: Store; ws: WorkspaceId; owner: OwnerNotice; repo(): string; now(): Date; /** Module settings the catalog left out (settings `catalogErrors`). */ declErrors?(): DeclError[] };
 
+/** The connection fingerprints (and connection names) the previous pass saw broken, kept on core.upgrade_baseline. */
+const Pending = z.object({ release: z.string(), fingerprints: z.array(z.string()), connections: z.array(z.string()) });
+
 /**
  * The check, run from the update loop while a release is healthy. Single-flight; any error is logged and the next tick tries
  * again, so it never holds or fails the update.
@@ -213,20 +221,53 @@ type ProblemDeps = { store: Store; ws: WorkspaceId; owner: OwnerNotice; repo(): 
 export function upgradeProblems(d: ProblemDeps) {
   const due = onceEvery(PASS_MS, () => d.now().getTime());
   const q = async (sql: string, params: unknown[]) => (await d.store.pool.query(sql, params)).rows;
+  // The connection fingerprints (and the connections themselves, because a tier's fingerprint groups several) the previous
+  // pass saw broken; a release change starts over, so a state carried in from an earlier release's day is never counted as
+  // this release's confirmation. The sets are kept on core.upgrade_baseline too, so a kernel restart between passes keeps the
+  // confirmation the day's last pass was owed.
+  let seenRelease: string | undefined;
+  let seenFingerprints = new Set<string>();
+  let seenConnections = new Set<string>();
   async function pass(release: string, product: string): Promise<void> {
     const opened = (await q("select at from core_meta.reopened where release = $1", [release]))[0]?.at;
     if (!(opened instanceof Date)) return;
+    if (seenRelease !== release) {
+      // Tolerate the bad data an existing row can carry: `pending` is SQL NULL until the first pass writes it, and a partial
+      // value must not abort every pass either. Falling back to no kept set just starts confirmation fresh.
+      const kept = Pending.nullable().optional().safeParse((await q("select pending from core.upgrade_baseline where workspace_id = $1", [d.ws]))[0]?.pending);
+      const same = kept.success && kept.data?.release === release ? kept.data : undefined;
+      seenFingerprints = new Set(same?.fingerprints ?? []);
+      seenConnections = new Set(same?.connections ?? []);
+      // Only after the read: a query that throws must leave the next pass reloading the kept set rather than running empty.
+      seenRelease = release;
+    }
     const now = d.now();
-    const before = await baseline(release, opened);
-    // After the first day nothing new is looked for; a problem found at its end is still told.
-    if (now.getTime() - opened.getTime() > DAY_MS) return tell(release, now);
+    const { before, connected: connectedNow } = await baseline(release, opened);
+    // After the first day nothing new is looked for; a problem found at its end is still told, and a connection the day's
+    // last pass saw broken gets the one confirmation pass it was owed.
+    const late = now.getTime() - opened.getTime() > DAY_MS;
+    if (late && !seenConnections.size) return tell(release, now);
     const found = await collectProblems(d.store, d.ws, { opened, now, before, declErrors: d.declErrors?.() ?? [] });
-    if (found.length) {
+    const broken = found.filter((p) => p.tel.check === "connection");
+    const connections = new Set(broken.flatMap((p) => p.connections ?? []));
+    const confirmed = found.flatMap((p) => {
+      if (p.tel.check !== "connection") return late ? [] : [p];
+      if (!seenFingerprints.has(p.fingerprint)) return [];
+      // A tier's fingerprint groups several connections: report only the ones this pass and the one before both saw broken. A
+      // connection that broke for the first time now must wait for its own next pass, not ride along on another's break.
+      const kept = (p.connectionLines ?? []).filter((c) => seenConnections.has(c.name));
+      if (!kept.length) return [];
+      const lines = [...new Set(kept.map((c) => c.line))];
+      return [{ ...p, connections: [...new Set(kept.map((c) => c.name))], lines: lines.length > LINES ? [...lines.slice(0, LINES), `and ${lines.length - LINES} more`] : lines }];
+    });
+    const nextFingerprints = late ? new Set<string>() : new Set(broken.map((p) => p.fingerprint));
+    const nextConnections = late ? new Set<string>() : connections;
+    if (confirmed.length) {
       // The baseline and the module inventory travel with each problem: a held notice is rebuilt from what this release saw,
       // never from a later release's baseline or the modules loaded when the digest happens to send.
       const ctx = { ...(await context(release, product)), baseline: before.map(nameKey) };
       await d.store.tx(async (tx) => {
-        for (const problem of found) {
+        for (const problem of confirmed) {
           const scope = release;
           const body = compose(problem, ctx);
           const fresh = await tx.query("insert into core.upgrade_problems (workspace_id, scope, fingerprint, body, at) values ($1, $2, $3, $4, $5) on conflict do nothing", [d.ws, scope, problem.fingerprint, JSON.stringify(body), now]);
@@ -236,6 +277,14 @@ export function upgradeProblems(d: ProblemDeps) {
         }
       });
     }
+    seenFingerprints = nextFingerprints;
+    seenConnections = nextConnections;
+    await q(
+      `insert into core.upgrade_baseline (workspace_id, release, connected, before, pending) values ($1, $2, $3, $4, $5)
+       on conflict (workspace_id) do update set pending = excluded.pending`,
+      [d.ws, release, connectedNow, before, JSON.stringify({ release, fingerprints: [...seenFingerprints], connections: [...seenConnections] })],
+    );
+    if (late) return tell(release, now);
     if (now.getTime() - opened.getTime() >= SETTLE_MS) await lostSignIns(release, before, now);
     await tell(release, now);
   }
@@ -286,7 +335,7 @@ export function upgradeProblems(d: ProblemDeps) {
     const prior = await priorBaseline();
     return !prior ? firstConnected(opened) : prior.release === release ? prior.before : prior.connected;
   }
-  async function baseline(release: string, opened: Date): Promise<string[]> {
+  async function baseline(release: string, opened: Date): Promise<{ before: string[]; connected: string[] }> {
     const connected = (await q("select name from core.connections where workspace_id = $1 and status = 'connected' order by name", [d.ws])).map((r) => String(r.name));
     const b = await before(release, opened);
     await q(
@@ -294,7 +343,7 @@ export function upgradeProblems(d: ProblemDeps) {
        on conflict (workspace_id) do update set release = excluded.release, connected = excluded.connected, before = excluded.before, at = now()`,
       [d.ws, release, connected, b],
     );
-    return b;
+    return { before: b, connected };
   }
   /** The baseline the release's own problems were recorded with, as name digests; `undefined` for a notice older than this. */
   async function recordedBaseline(release: string): Promise<string[] | undefined> {
