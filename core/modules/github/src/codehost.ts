@@ -158,13 +158,13 @@ async function changedPaths(gh: GitHub, at: { owner: string; name: string; numbe
   }
 }
 
-/** The merge state, a writer's opinions and the head's checks paged in full. `contexts: false` skips paging the check rollup for
- *  a reader that judges none of it (a hold reads state alone). */
+/** The merge state, a writer's opinions, the head's checks and the changed files paged in full. `contexts: false` skips paging
+ *  the check rollup and the file list for a reader that judges neither (a hold reads state alone). */
 async function mergeStateOf(gh: GitHub, at: { owner: string; name: string; number: number; contexts?: boolean }): Promise<MergeState> {
   const { owner, name, number, contexts = true } = at;
   const state = MergeState.parse(await gh.graphql("merge_state", { owner, name, number }));
   const pr = state.repository?.pullRequest;
-  if (pr?.files) await changedPaths(gh, { owner, name, number }, pr.files);
+  if (contexts && pr?.files) await changedPaths(gh, { owner, name, number }, pr.files);
   // A writer's latest opinion past the first hundred: the same query, from its cursor (the rest of the state is read again, and unused).
   for (let page = 0; page < REVIEW_PAGES && pr?.latestOpinionatedReviews?.pageInfo?.hasNextPage; page++) {
     const more = MergeState.parse(await gh.graphql("merge_state", { owner, name, number, after: pr.latestOpinionatedReviews.pageInfo.endCursor })).repository?.pullRequest?.latestOpinionatedReviews;
