@@ -105,8 +105,8 @@ const Secret = z.strictObject({ header: text, prefix: z.string().optional(), hos
 
 // A kernel-side check of a pasted secret with its vendor, before it is stored: the kernel POSTs `form` (`${value}` stands for the
 // pasted value) to `url`, a host this module's `http.hosts` covers, and refuses the save when the JSON answer's `field` is `equals`.
-// Any other answer, and a network failure, lets the value save. The value never reaches the module's worker. Only an official
-// module's probe runs (the kernel's own request, outside the module network policy).
+// Any other answer, and a network failure, lets the value save. The value never reaches the module's worker. Official
+// modules only (PRODUCT_ONLY): the request is the kernel's own, outside the module network policy.
 const SecretProbe = z.strictObject({
   url: z.string().regex(/^https:\/\//, "an https address"),
   form: z.record(z.string(), z.string()),
@@ -1256,7 +1256,7 @@ export function withLegacyLocalHeader(raw: unknown): unknown {
 
 const connections = (m: Manifest) => Object.entries(m.connections ?? {});
 const onConnection = (field: string, holds: (c: Connection) => boolean) => (m: Manifest) => connections(m).flatMap(([c, def]) => (holds(def) ? [`connections.${c}.${field}`] : []));
-const declared = (key: "provides" | "publish_scope" | "adapter_env" | "app_seed") => (m: Manifest) => (m[key] === undefined ? [] : [key]);
+const declared = (key: "provides" | "publish_scope" | "adapter_env" | "app_seed" | "secret_probes") => (m: Manifest) => (m[key] === undefined ? [] : [key]);
 const reaching = (k: "prompts" | "default_grants") => (m: Manifest) => {
   const entries: { id?: string | undefined; when?: { fields?: Record<string, unknown> | undefined } | undefined }[] = m[k] ?? [];
   return entries.flatMap((e, i) => (e.when?.fields?.module === m.name ? [] : [`${k}.${e.id ?? i}: reaches other modules' agents`]));
@@ -1274,6 +1274,7 @@ export const PRODUCT_ONLY = [
   "provides",
   "publish_scope",
   "powers",
+  "secret_probes",
   "app_seed",
   "adapter_env",
   "checks.<name>.images: true",
@@ -1292,6 +1293,7 @@ const productOnlyUses: Record<(typeof PRODUCT_ONLY)[number], (m: Manifest) => st
   provides: declared("provides"),
   publish_scope: declared("publish_scope"),
   powers: (m) => (m.powers ?? []).map((p) => `powers: ${p}`),
+  secret_probes: declared("secret_probes"),
   app_seed: declared("app_seed"),
   adapter_env: declared("adapter_env"),
   "checks.<name>.images: true": (m) => Object.entries(m.checks ?? {}).flatMap(([id, c]) => (c.images ? [`checks.${id}.images: true`] : [])),
