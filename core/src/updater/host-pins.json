@@ -2,16 +2,19 @@
   "keys": {
     "docker": "9DC858229FC7DD38854AE2D88D81803C0EBFCD88",
     "tailscale": "2596A99EAAB33821893C0A79458CA832957F5868",
-    "gvisor": "6F1DF85E3A71C24918E727D56FC6D554E32BD943"
+    "gvisor": "6F1DF85E3A71C24918E727D56FC6D554E32BD943",
+    "nodesource": "6F71F525282841EEDAF851B42F59B5F99B1BE0B4"
   },
   "repos": {
     "docker": "https://download.docker.com/linux/{distro} {codename} stable",
     "tailscale": "https://pkgs.tailscale.com/stable/{distro} {codename} main",
-    "gvisor": "https://storage.googleapis.com/gvisor/releases 20261102 main"
+    "gvisor": "https://storage.googleapis.com/gvisor/releases 20261102 main",
+    "nodesource": "https://deb.nodesource.com/node_24.x nodistro main"
   },
   "apt": {
     "runsc": "20261102.0",
-    "tailscale": "1.106.4"
+    "tailscale": "1.106.4",
+    "nodejs": "24.24.0-1nodesource1"
   },
   "releases": {
     "noble": {
