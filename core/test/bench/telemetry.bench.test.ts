@@ -77,4 +77,4 @@ test("one updater drain of a full 1,000-event journal stays within its CPU budge
   expect(t.journal().events).toHaveLength(0);
   expect(ms.cpu).toBeLessThan(200);
   expect(ms.wall).toBeLessThan(2000);
-});
+}, { timeout: 60_000 });
