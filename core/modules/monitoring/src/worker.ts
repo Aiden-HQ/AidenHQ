@@ -76,8 +76,8 @@ const scalar = async (ctx: HostApi, q: string, deadline: number): Promise<number
  * recently, every rule group healthy and evaluated recently, and the host textfiles fresh. Undefined when it
  * can; otherwise what fails. A dead or stale exporter, or a Prometheus that cannot evaluate, makes an alert vanish without clearing.
  */
-async function unvouched(ctx: HostApi, now: number, deadline: number): Promise<string | undefined> {
-  const recent = (at: unknown) => typeof at === "string" && now - Date.parse(at) < FRESH_S * 1000;
+async function unvouched(ctx: HostApi, deadline: number): Promise<string | undefined> {
+  const recent = (at: unknown) => typeof at === "string" && Date.now() - Date.parse(at) < FRESH_S * 1000;
   const targets = await prometheus(ctx, "/api/v1/targets?state=active", deadline);
   const list = isMap(targets) && Array.isArray(targets.activeTargets) ? targets.activeTargets.filter(isMap) : [];
   if (!list.length) return "Prometheus has no scrape target";
@@ -113,7 +113,7 @@ async function settle(ctx: HostApi): Promise<ParsedAlerts | Error> {
   const open: Open[] = z.object({ open: z.array(z.object({ cause: z.string(), episode: z.string(), facts: z.record(z.string(), z.string()) })) }).parse(await ctx.host("incident.open", {})).open;
   const isOpen = new Set(open.map((o) => o.cause));
   const failure = (e: unknown) => (e instanceof Error ? e : new Error(String(e)));
-  const unvouchedBy = await unvouched(ctx, now, deadline).catch((e: unknown) => failure(e).message);
+  const unvouchedBy = await unvouched(ctx, deadline).catch((e: unknown) => failure(e).message);
   // After the health checks: a list read before Prometheus first evaluated its rules says nothing about what is firing.
   const read = await active(ctx, deadline).catch(failure);
   for (const a of read instanceof Error ? [] : read.firing) {

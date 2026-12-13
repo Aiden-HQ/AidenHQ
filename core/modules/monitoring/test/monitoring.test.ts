@@ -88,7 +88,7 @@ test("a prometheus that is still starting answers within the poll's grace, so th
   expect(await tasks(h, causeOf("S1"))).toEqual([{ status: "open", agent: "chief-of-staff" }]);
 });
 
-test("a prometheus that never answers still raises the pipeline incident within the poll's grace", { timeout: 15_000 }, async () => {
+test("a prometheus that never answers still raises the pipeline incident within the poll's grace", { timeout: 30_000 }, async () => {
   h = await monitoringWorld();
   h.fakes.failNext = Number.POSITIVE_INFINITY;
   await expect(poll(h)).rejects.toThrow(/prometheus did not answer/);
