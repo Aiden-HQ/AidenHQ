@@ -2,7 +2,7 @@
 // (telemetry.ts): hourly aggregates over closed UTC hours, read from the ledgers the kernel already keeps (`core.attempts`,
 // `core.spend`, `core.tool_calls`), with latencies as fixed bucket counts so the receiver merges any hours and installs. Every
 // dimension is a literal recorded where it happened (a run's end code, a tool call's failure class, a call's outcome) or a name
-// with provenance: a model as the gateway used it (an id it priced a call for, or a catalog lists), an agent or connection only as an official module
+// with provenance: a model as the gateway used it (an id the vendor billed a generation for, or a catalog lists), an agent or connection only as an official module
 // ships it. Anything else is `other` or `custom`.
 import { z } from "zod";
 import { type WorkspaceId } from "../kinds/index.ts";
@@ -45,7 +45,7 @@ const num = (v: unknown) => z.coerce.number().parse(v ?? 0);
 const ints = (v: unknown) => z.array(z.coerce.number()).nullable().parse(v ?? null) ?? [];
 
 /**
- * A model id as the gateway used it, public by provenance: one it priced a call for (the spend ledger) or a provider's catalog lists,
+ * A model id as the gateway used it, public by provenance: one a vendor generation was billed for (the spend ledger; a plan's own record names its configured model and has none) or a provider's catalog lists,
  * so an owner-entered id nothing served never goes. An alias goes without its `~`; an id of anything but plain id characters is `other`.
  */
 const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,99}$/;
@@ -66,7 +66,7 @@ async function catalogs(db: Db, ws: WorkspaceId, from: Date): Promise<(served: s
     for (const id of z.array(z.string()).catch([]).parse(r.ids)) (set.add(id), known.add(id));
     lists.set(String(r.provider), set);
   }
-  for (const r of await rowsOf(db, "select distinct model from core.spend where workspace_id = $1 and at >= $2 and outcome is not null and model is not null", [ws, from])) known.add(String(r.model));
+  for (const r of await rowsOf(db, "select distinct model from core.spend where workspace_id = $1 and at >= $2 and generation_id is not null and model is not null", [ws, from])) known.add(String(r.model));
   return (served, model) => {
     const p = ModelProvider.safeParse(served);
     const listing = model === null ? [] : ModelProvider.options.filter((x) => lists.get(x)?.has(model));
