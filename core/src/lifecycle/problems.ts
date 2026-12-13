@@ -227,12 +227,14 @@ export function upgradeProblems(d: ProblemDeps) {
     }
     const now = d.now();
     const before = await baseline(release, opened);
-    // After the first day nothing new is looked for; a problem found at its end is still told.
-    if (now.getTime() - opened.getTime() > DAY_MS) return tell(release, now);
+    // After the first day nothing new is looked for; a problem found at its end is still told, and a connection the day's
+    // last pass saw broken gets the one confirmation pass it was owed.
+    const late = now.getTime() - opened.getTime() > DAY_MS;
+    if (late && !seenConnections.size) return tell(release, now);
     const found = await collectProblems(d.store, d.ws, { opened, now, before, declErrors: d.declErrors?.() ?? [] });
     const connections = new Set(found.filter((p) => p.tel.check === "connection").map((p) => p.fingerprint));
-    const confirmed = found.filter((p) => p.tel.check !== "connection" || seenConnections.has(p.fingerprint));
-    seenConnections = connections;
+    const confirmed = found.filter((p) => (p.tel.check === "connection" ? seenConnections.has(p.fingerprint) : !late));
+    seenConnections = late ? new Set() : connections;
     if (confirmed.length) {
       // The baseline and the module inventory travel with each problem: a held notice is rebuilt from what this release saw,
       // never from a later release's baseline or the modules loaded when the digest happens to send.
@@ -248,6 +250,7 @@ export function upgradeProblems(d: ProblemDeps) {
         }
       });
     }
+    if (late) return tell(release, now);
     if (now.getTime() - opened.getTime() >= SETTLE_MS) await lostSignIns(release, before, now);
     await tell(release, now);
   }

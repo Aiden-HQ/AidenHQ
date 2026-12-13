@@ -201,6 +201,29 @@ test("a connection problem seen by two passes in a row is recorded once", async 
   expect(await w.q("select 1 from events.log where kind = 'upgrade.problem'")).toHaveLength(1);
 }, 30_000);
 
+// A connection first seen on the day's last pass still gets its confirmation pass after the day cuts off.
+test("a connection problem first seen on the day's last pass is confirmed once after the cutoff", async () => {
+  const w = await world();
+  close = w.close;
+  const owner: Q = async (sql, p = []) => (await w.db.owner.pool.query(sql, p)).rows;
+  await w.core.store.tx((tx) => append(tx, w.ws, { source: "connections", sourceId: "chat:x", kind: "connection.status", actor: { kind: "system" }, body: { connection: "chat", module: "chat", status: "connected" } }));
+  await owner("update events.log set at = now() - interval '25 hours' where source_id = 'chat:x'");
+  await owner("insert into core_meta.reopened (release, at) values ($1, now() - interval '23 hours 55 minutes')", [RELEASE]);
+  await owner("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'chat', 'official', 'd', 'loaded')", [w.ws]);
+  await owner("insert into core.connections (workspace_id, name, module, transport, status, problem) values ($1, 'chat', 'chat', '{}', 'problem', 'the vendor check failed')", [w.ws]);
+  let now = new Date();
+  const check = upgradeProblems({ store: w.core.store, ws: w.ws, owner: ownerNotice(w.core.store, w.ws, "info"), repo: () => "Aiden-HQ/AidenHQ", now: () => now });
+  await check.run(RELEASE, PRODUCT);
+  expect(await w.q("select 1 from core.upgrade_problems")).toHaveLength(0);
+  now = new Date(now.getTime() + 11 * MIN);
+  await check.run(RELEASE, PRODUCT);
+  expect((await w.q("select fingerprint from core.upgrade_problems")).map((r) => r.fingerprint)).toEqual(["product-bug:upgrade-connection-chat"]);
+  expect(await w.q("select 1 from events.log where kind = 'upgrade.problem'")).toHaveLength(1);
+  now = new Date(now.getTime() + 11 * MIN);
+  await check.run(RELEASE, PRODUCT);
+  expect(await w.q("select 1 from core.upgrade_problems")).toHaveLength(1);
+}, 30_000);
+
 // A problem carried in from release A's last pass must not be confirmed by release B's first.
 test("a connection problem from the previous release's day is not recorded on the next release's first pass", async () => {
   const w = await world();
