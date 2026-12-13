@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { errText, isMap, literalCredential, refuse, secretIn, type AttemptRef, type Refusal, type WorkspaceId } from "../kinds/index.ts";
 import { parseManifest, withLegacyLocalHeader } from "@aidenhq/core-sdk";
-import type { Store } from "../store/index.ts";
+import { lockDeclarations, type Store } from "../store/index.ts";
 import type { Executor, ToolCall } from "../writes/index.ts";
 import type { CodeHost } from "./codehost.ts";
 import { AIDENHQ_COMMITTER, PREFLIGHT_MS, stagedRef, type GitCache } from "./git.ts";
@@ -386,7 +386,17 @@ export function proposalHandlers(k: ProposalKit) {
       const held = await heldAgentKey(store, w.ws, ruleKeys(p.deletions));
       return held ? `agent_in_use: ${held} is now an agent in this workspace, so its instance rule is not retired: apply again` : undefined;
     };
-    const out = await git.push(p.repo, p.expected, p.branch, token, p.base, notAfter, gate);
+    // A retirement holds the declarations lock a settings save takes before it creates an agent, across the final check
+    // and the push: no agent row can appear between the two and keep the rule it claims.
+    const out = deletionsOnly(p)
+      ? await store.tx(async (tx) => {
+          await lockDeclarations(tx, w.ws);
+          const keys = ruleKeys(p.deletions);
+          const rows = (await tx.query("select key from core.agents where workspace_id = $1 and key = any($2::text[])", [w.ws, keys])).rows;
+          const held = rows.length ? (isMap(rows[0]) && typeof rows[0].key === "string" ? rows[0].key : keys[0]) : undefined;
+          return held ? { refused: `agent_in_use: ${held} is now an agent in this workspace, so its instance rule is not retired: apply again` } : await git.push(p.repo, p.expected, p.branch, token, p.base, notAfter, gate);
+        })
+      : await git.push(p.repo, p.expected, p.branch, token, p.base, notAfter, gate);
     if (out !== "pushed") {
       if ("refused" in out) return { outcome: "failed", error: out.refused };
       if ("rejected" in out) return { outcome: "failed", error: `the instance repository refused the commit, so nothing landed (${out.rejected.slice(0, 200)}): if its main moved, propose again on the new base` };
