@@ -289,7 +289,7 @@ test("the tick nudges a quiet person's PR in fixed words, closes it bound to its
   await h.db.owner.pool.query("update mod_ship.watched set activity = now() - interval '8 days'");
   const first = await tick(h);
   expect(calls(first, "pr_note")).toEqual([{ repo: REPO, number: 12, marker: "aidenhq-ship-quiet", body: "This pull request has been quiet for 8 days. It will be closed in 7 more days unless there is new activity from @zed." }]);
-  expect(calls(first, "branch_delete")).toEqual([{ repo: REPO, branch: "agent/1/done", tip: "d".repeat(40) }]);
+  expect(calls(first, "branch_delete")).toEqual([{ repo: REPO, branch: "agent/1/done", tip: "d".repeat(40), pr: 1 }]);
   // The daily duties ran: a second tick the same day does neither.
   expect(await tick(h)).toEqual([]);
   // Author activity clears the nudge; quiet again after one, the close names its head and the last activity.

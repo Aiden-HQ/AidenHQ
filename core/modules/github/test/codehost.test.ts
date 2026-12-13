@@ -242,6 +242,43 @@ test("a branch is deleted only at the tip it was decided on, never the default b
   expect(await del("agent/3/fix", TIP)).toMatchObject({ kind: "failed", error: expect.stringContaining("refused") });
 }, 90_000);
 
+test("the sweep's matched PR proves a branch past GitHub's 20-PR association cap, and a mismatched PR is refused", async () => {
+  g = await world("main", MAIN);
+  const w = g;
+  const TIP = "e".repeat(40);
+  const BRANCH = "agent/7/done";
+  // Twenty-one closed PRs from one branch in the sweep's first hundred; the one at the tip is outside the twenty newest.
+  const closed = Array.from({ length: 20 }, (_, i) => ({ number: i + 1, headRefOid: `${String(i).padStart(2, "0")}`.repeat(20), isCrossRepository: false }));
+  const ref = { name: BRANCH, target: { oid: TIP }, associatedPullRequests: { nodes: [...closed, { number: 21, headRefOid: TIP, isCrossRepository: false }] } };
+  let pull = { state: "closed", merged: true, head: { sha: TIP, ref: BRANCH, repo: { full_name: "acme/api" } } };
+  w.vendor.state.answer = (r) => {
+    const p = path(r);
+    if (p === "/repos/acme/api") return { status: 200, body: { default_branch: "main" } };
+    if (p === "/repos/acme/api/pulls") return { status: 200, body: [] };
+    if (p === "/repos/acme/api/pulls/21" && r.method === "GET") return { status: 200, body: pull };
+    if (p === "/graphql") {
+      const q = String(json(r).query);
+      if (q.includes("deleteBranchOnMerge")) {
+        return { status: 200, body: { data: { repository: { deleteBranchOnMerge: true, defaultBranchRef: { name: "main" }, refs: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [ref] }, pullRequests: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] } } } } };
+      }
+      // branch_prs: the twenty newest closed PRs, none at the tip, exactly the capped list that made the delete refuse.
+      if (q.includes("closed: associatedPullRequests")) return branchPrs(r, () => [], TIP, "1".repeat(40));
+      return { status: 200, body: { data: { updateRefs: { clientMutationId: null } } } };
+    }
+    return { status: 404 };
+  };
+  expect(await w.call("branch_sweep", { repo: "acme/api" })).toMatchObject({ kind: "ok", result: { branches: [{ branch: BRANCH, tip: TIP, pr: 21 }] } });
+  expect(await w.call("branch_delete", { repo: "acme/api", branch: BRANCH, tip: TIP, pr: 21 })).toMatchObject({ kind: "ok" });
+  expect(sent(w).filter((r) => String(json(r).query ?? "").includes("updateRefs")).map((r) => json(r).variables)).toEqual([{ repo: "R_1", ref: `refs/heads/${BRANCH}`, before: TIP }]);
+  // A PR whose head is not the tip it is deleting is refused, and nothing more is sent.
+  pull = { state: "closed", merged: true, head: { sha: "f".repeat(40), ref: BRANCH, repo: { full_name: "acme/api" } } };
+  expect(await w.call("branch_delete", { repo: "acme/api", branch: BRANCH, tip: TIP, pr: 21 })).toMatchObject({ kind: "refused", why: expect.stringContaining("not that pull request's head") });
+  // A PR at the tip but opened from another branch is not proof for this branch either.
+  pull = { state: "closed", merged: true, head: { sha: TIP, ref: "agent/7/other", repo: { full_name: "acme/api" } } };
+  expect(await w.call("branch_delete", { repo: "acme/api", branch: BRANCH, tip: TIP, pr: 21 })).toMatchObject({ kind: "refused", why: expect.stringContaining("not that branch's pull request") });
+  expect(sent(w).filter((r) => String(json(r).query ?? "").includes("updateRefs"))).toHaveLength(1);
+}, 90_000);
+
 test("a task updates only a PR it opened", async () => {
   g = await world("main", MAIN);
   const w = g;
