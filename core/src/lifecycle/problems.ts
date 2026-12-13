@@ -42,7 +42,7 @@ const NOT_A_DEFECT = new Set(["superseded", "spend_limit", "task_limit", "paused
 
 /** What product telemetry sends of a problem (lifecycle/telemetry.ts): literals and official names set where the problem is built, never read back from its text. */
 type ProblemTel = { check: "module" | "settings" | "connection" | "schedule" | "runs"; module: string; subject: string | null; run_end: "failed" | "harness_failed" | "refused" | null };
-type Problem = { fingerprint: string; module: string; title: string; check: string; lines: string[]; tel: ProblemTel };
+type Problem = { fingerprint: string; module: string; title: string; check: string; lines: string[]; tel: ProblemTel; /** The connections a connection problem stands for; a tier's fingerprint groups several. */ connections?: string[] };
 /** The event's body: everything a filer needs, already public-safe. */
 type ProblemBody = { fingerprint: string; module: string; title: string; text: string; reproduction: string; log: string; release: string; product: string; modules: string[]; local: number; thirdParty: number; baseline: string[]; tel: ProblemTel };
 // `baseline` (the release's own pre-update connections, as name digests) and the module inventory are kept from the pass that
@@ -72,11 +72,12 @@ const Tiers = z.enum(["official", "local", "third-party"]);
 const loadError = (why: string) => cut(why.replace(/"[^"]*"|`[^`]*`|'[^']*'/g, "…"));
 
 /** A problem per subject, its lines merged: the same fingerprint seen twice (two rows of one module) is one report. */
-function group(items: { key: string; module: string; title: string; check: string; line: string; tel: ProblemTel }[]): Problem[] {
+function group(items: { key: string; module: string; title: string; check: string; line: string; tel: ProblemTel; connection?: string }[]): Problem[] {
   const out = new Map<string, Problem>();
   for (const i of items) {
     const p = out.get(i.key) ?? { fingerprint: i.key, module: i.module, title: i.title, check: i.check, lines: [], tel: i.tel };
     if (!p.lines.includes(i.line)) p.lines.push(i.line);
+    if (i.connection !== undefined && !p.connections?.includes(i.connection)) (p.connections ??= []).push(i.connection);
     out.set(i.key, p);
   }
   return [...out.values()].map((p) => ({ ...p, lines: p.lines.length > LINES ? [...p.lines.slice(0, LINES), `and ${p.lines.length - LINES} more`] : p.lines }));
@@ -121,7 +122,7 @@ async function brokenConnections(q: Q, ws: WorkspaceId, before: string[]): Promi
   return group(rows.map((r) => {
     const official = r.tier === "official";
     const name = official ? String(r.name) : String(r.tier);
-    return { key: fp("connection", name), module: official ? String(r.module) : "kernel", title: `Upgrade: the ${official ? `${name} connection` : `a ${name} module's connection`} stopped working`, check: "the connections connected under the release before (core.upgrade_baseline) against their status now", line: `${official ? name : "a connection"}: connected before the update, ${String(r.status).replace("_", " ")} after it`, tel: { check: "connection", module: official ? String(r.module) : "kernel", subject: official && r.added !== true ? name : "local", run_end: null } };
+    return { key: fp("connection", name), module: official ? String(r.module) : "kernel", title: `Upgrade: the ${official ? `${name} connection` : `a ${name} module's connection`} stopped working`, check: "the connections connected under the release before (core.upgrade_baseline) against their status now", line: `${official ? name : "a connection"}: connected before the update, ${String(r.status).replace("_", " ")} after it`, tel: { check: "connection", module: official ? String(r.module) : "kernel", subject: official && r.added !== true ? name : "local", run_end: null }, connection: String(r.name) };
   }));
 }
 
@@ -214,15 +215,18 @@ type ProblemDeps = { store: Store; ws: WorkspaceId; owner: OwnerNotice; repo(): 
 export function upgradeProblems(d: ProblemDeps) {
   const due = onceEvery(PASS_MS, () => d.now().getTime());
   const q = async (sql: string, params: unknown[]) => (await d.store.pool.query(sql, params)).rows;
-  // The connection fingerprints the previous pass saw broken; a release change starts over, so a state carried in from an
-  // earlier release's day is never counted as this release's confirmation.
+  // The connection fingerprints (and the connections themselves, because a tier's fingerprint groups several) the previous
+  // pass saw broken; a release change starts over, so a state carried in from an earlier release's day is never counted as
+  // this release's confirmation.
   let seenRelease: string | undefined;
+  let seenFingerprints = new Set<string>();
   let seenConnections = new Set<string>();
   async function pass(release: string, product: string): Promise<void> {
     const opened = (await q("select at from core_meta.reopened where release = $1", [release]))[0]?.at;
     if (!(opened instanceof Date)) return;
     if (seenRelease !== release) {
       seenRelease = release;
+      seenFingerprints = new Set();
       seenConnections = new Set();
     }
     const now = d.now();
@@ -232,9 +236,11 @@ export function upgradeProblems(d: ProblemDeps) {
     const late = now.getTime() - opened.getTime() > DAY_MS;
     if (late && !seenConnections.size) return tell(release, now);
     const found = await collectProblems(d.store, d.ws, { opened, now, before, declErrors: d.declErrors?.() ?? [] });
-    const connections = new Set(found.filter((p) => p.tel.check === "connection").map((p) => p.fingerprint));
-    const confirmed = found.filter((p) => (p.tel.check === "connection" ? seenConnections.has(p.fingerprint) : !late));
-    seenConnections = late ? new Set() : connections;
+    const broken = found.filter((p) => p.tel.check === "connection");
+    const connections = new Set(broken.flatMap((p) => p.connections ?? []));
+    const confirmed = found.filter((p) => (p.tel.check === "connection" ? seenFingerprints.has(p.fingerprint) && (p.connections ?? []).some((name) => seenConnections.has(name)) : !late));
+    const nextFingerprints = late ? new Set<string>() : new Set(broken.map((p) => p.fingerprint));
+    const nextConnections = late ? new Set<string>() : connections;
     if (confirmed.length) {
       // The baseline and the module inventory travel with each problem: a held notice is rebuilt from what this release saw,
       // never from a later release's baseline or the modules loaded when the digest happens to send.
@@ -250,6 +256,8 @@ export function upgradeProblems(d: ProblemDeps) {
         }
       });
     }
+    seenFingerprints = nextFingerprints;
+    seenConnections = nextConnections;
     if (late) return tell(release, now);
     if (now.getTime() - opened.getTime() >= SETTLE_MS) await lostSignIns(release, before, now);
     await tell(release, now);

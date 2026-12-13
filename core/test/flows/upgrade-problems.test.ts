@@ -201,6 +201,33 @@ test("a connection problem seen by two passes in a row is recorded once", async 
   expect(await w.q("select 1 from events.log where kind = 'upgrade.problem'")).toHaveLength(1);
 }, 30_000);
 
+// Local connections share one fingerprint; a break in a different one on the next pass is not that first break confirmed.
+test("a local connection is not confirmed by a different local connection's earlier break", async () => {
+  const w = await world();
+  close = w.close;
+  const owner: Q = async (sql, p = []) => (await w.db.owner.pool.query(sql, p)).rows;
+  for (const name of ["conn-a", "conn-b"]) {
+    await w.core.store.tx((tx) => append(tx, w.ws, { source: "connections", sourceId: `${name}:x`, kind: "connection.status", actor: { kind: "system" }, body: { connection: name, module: "acme", status: "connected" } }));
+  }
+  await owner("update events.log set at = now() - interval '2 hours' where source_id in ('conn-a:x', 'conn-b:x')");
+  await opened(owner);
+  await owner("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'acme', 'local', 'd', 'loaded')", [w.ws]);
+  await owner("insert into core.connections (workspace_id, name, module, transport, status, problem) values ($1, 'conn-a', 'acme', '{}', 'problem', 'the vendor check failed'), ($1, 'conn-b', 'acme', '{}', 'connected', null)", [w.ws]);
+  let now = new Date();
+  const check = upgradeProblems({ store: w.core.store, ws: w.ws, owner: ownerNotice(w.core.store, w.ws, "info"), repo: () => "Aiden-HQ/AidenHQ", now: () => now });
+  await check.run(RELEASE, PRODUCT);
+  expect(await w.q("select 1 from core.upgrade_problems")).toHaveLength(0);
+  now = new Date(now.getTime() + 11 * MIN);
+  await owner("update core.connections set status = 'connected', problem = null where workspace_id = $1 and name = 'conn-a'", [w.ws]);
+  await owner("update core.connections set status = 'problem', problem = 'the vendor check failed' where workspace_id = $1 and name = 'conn-b'", [w.ws]);
+  await check.run(RELEASE, PRODUCT);
+  expect(await w.q("select 1 from core.upgrade_problems")).toHaveLength(0);
+  now = new Date(now.getTime() + 11 * MIN);
+  await check.run(RELEASE, PRODUCT);
+  expect((await w.q("select fingerprint from core.upgrade_problems")).map((r) => r.fingerprint)).toEqual(["product-bug:upgrade-connection-local"]);
+  expect(await w.q("select 1 from events.log where kind = 'upgrade.problem'")).toHaveLength(1);
+}, 30_000);
+
 // A connection first seen on the day's last pass still gets its confirmation pass after the day cuts off.
 test("a connection problem first seen on the day's last pass is confirmed once after the cutoff", async () => {
   const w = await world();
