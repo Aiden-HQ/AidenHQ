@@ -15,7 +15,7 @@ import type { AdapterPairing } from "./adapter-client.ts";
 import type { Vault } from "./moddb.ts";
 import type { NetPolicy } from "./netpolicy.ts";
 import { authorize, deviceStart, devicePoll, discover, exchange, register, revoke, sameIssuer, SignInError, SignInUnavailable, type Client, type Pair, type StoredToken } from "./oauth.ts";
-import { hasSettingRef } from "./connection.ts";
+import { CONNECTIONS_PAGE, hasSettingRef } from "./connection.ts";
 import type { LoadedModule, Registry } from "./registry.ts";
 import { hostMatches } from "../../sdk/src/setting-checks.ts";
 import { redirectOf, resolveRoute, type Route } from "./route.ts";
@@ -375,7 +375,7 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
       }
       if (!cred) {
         await d.creds.setStatus(connection, "needs_connect", undefined, { observedAt, reason: "unauthorized", ...only });
-        return { ok: false, problem: `${connection} is not connected`, fix: "connect it in Settings → Connections" };
+        return { ok: false, problem: `${connection} is not connected`, fix: `connect it on ${CONNECTIONS_PAGE}` };
       }
     }
     // The proof the vendor answers: its probe (a tool-level error is an answer), or an unprobed MCP server's tool list. What the
@@ -391,7 +391,7 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
     if (probed !== true) {
       const { rows } = await d.store.pool.query("select status, problem, outage_since from core.connections where workspace_id = $1 and name = $2", [d.ws, connection]);
       const row = rows[0];
-      if (row?.status === "needs_connect") return { ok: false, problem: typeof row.problem === "string" ? row.problem : `${connection} is not connected`, fix: "reconnect it in Settings → Connections" };
+      if (row?.status === "needs_connect") return { ok: false, problem: typeof row.problem === "string" ? row.problem : `${connection} is not connected`, fix: `reconnect it on ${CONNECTIONS_PAGE}` };
       // A vendor not answering, or a row whose outage no probe can disprove: a saved credential is never proof it is back.
       if (row?.outage_since) return { ok: false, problem: typeof row.problem === "string" ? row.problem : `${connection} is not answering`, fix: RETRYING, outage: true };
       if (probed === false) return { ok: false, problem: `${connection} did not list its tools`, fix: "it is checked again by itself" };

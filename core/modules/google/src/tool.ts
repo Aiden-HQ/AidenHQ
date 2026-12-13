@@ -4,7 +4,7 @@ import type { Google } from "./client.ts";
 // What every tool file builds on; module.ts assembles the tools.
 
 /** Every tool takes `account`: the kernel binds that account's credential (the default one when it is left out). */
-export const account = z.string().max(64).optional().describe("Which connected Google account to use, by the name it has in Settings → Connections; the default account when left out. A search left without one runs in every connected account and labels each answer with its account.");
+export const account = z.string().max(64).optional().describe("Which connected Google account to use, by the name it has on the Connections page; the default account when left out. A search left without one runs in every connected account and labels each answer with its account.");
 
 export type Ctx = {
   g: Google;

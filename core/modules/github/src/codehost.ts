@@ -26,7 +26,7 @@ const PATH_PAGE_BYTES = 7_000;
 const CHECK_PAGE_BYTES = 7_000;
 const TREE_KEEP_MS = 60_000;
 let treeRead: { key: string; at: number; paths: string[]; truncated: boolean } | undefined;
-const MARK = /^AidenHQ-Merge: [0-9a-f-]{36}$/;
+const MARK = /^Merge-Mark: [0-9a-f-]{36}$/;
 const repoArg = RepoInput.describe("owner/repo, or the repository's GitHub address");
 // A repository exactly as GitHub names it (no trailing slash or extra segment): what a creation or setting change is checked and sent for.
 const plainRepo = RepoInput.describe("owner/repo, or the repository's GitHub address");
@@ -88,14 +88,14 @@ export async function publishable(ctx: HostApi, repo: string, branch?: string): 
 /** One mark per task and PR head: a replayed step gets the same arguments back, and no other actor's merge carries it. */
 function markOf(task: string, repo: string, number: number, head: string): string {
   const h = createHash("sha256").update(`${task}:${repo.toLowerCase()}#${number}@${head}`).digest("hex");
-  return `AidenHQ-Merge: ${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20, 32)}`;
+  return `Merge-Mark: ${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20, 32)}`;
 }
 
 // An open's mark: plain hex, which the product repo's scrub passes (a uuid shape is owner data there).
 function openMark(task: string, repo: string, a: { head: string; base: string; title: string }): string {
-  return `AidenHQ-Open: ${createHash("sha256").update(JSON.stringify([task, repo.toLowerCase(), a.head, a.base, a.title])).digest("hex").slice(0, 32)}`;
+  return `Open-Mark: ${createHash("sha256").update(JSON.stringify([task, repo.toLowerCase(), a.head, a.base, a.title])).digest("hex").slice(0, 32)}`;
 }
-const OPEN_MARK = /<!-- (AidenHQ-Open: [0-9a-f]{32}) -->/g;
+const OPEN_MARK = /<!-- (Open-Mark: [0-9a-f]{32}) -->/g;
 
 const PrFile = z.array(z.looseObject({ filename: z.string(), status: z.string(), previous_filename: z.string().optional() }));
 type PrState = NonNullable<NonNullable<MergeState["repository"]>["pullRequest"]>;
@@ -126,25 +126,45 @@ async function allContexts(gh: GitHub, at: { owner: string; name: string; number
   return { ...rollup, contexts };
 }
 
-/** A renamed file's source path: GraphQL names only the destination, so the REST list's `previous_filename` supplies it. A read
- *  that fails leaves `previousPaths` unset, which the merge rule refuses rather than reading as no protected rename. */
-async function renameSources(gh: GitHub, at: { owner: string; name: string; number: number }, files: NonNullable<PrState["files"]>): Promise<void> {
-  if (!files.nodes.some((f) => f.changeType === "RENAMED")) return;
+/** A PR's changed files over REST, read to their end (GitHub lists at most 3,000: `cut` says the list went on past them). */
+async function prFiles(gh: GitHub, at: { owner: string; name: string; number: number }, stopAt?: (f: z.infer<typeof PrFile>[number]) => boolean): Promise<{ files: z.infer<typeof PrFile>; cut: boolean }> {
+  const files: z.infer<typeof PrFile> = [];
+  for (let page = 1; page <= FILE_PAGES; page++) {
+    const got = PrFile.parse(await gh.get(`/repos/${at.owner}/${at.name}/pulls/${at.number}/files`, { per_page: 100, page }));
+    files.push(...got);
+    if (got.some((f) => stopAt?.(f)) || got.length < 100) return { files, cut: false };
+  }
+  return { files, cut: true };
+}
+
+/** The changed paths the merge rule judges. GraphQL lists a PR's first hundred files and names only a rename's destination, so a
+ *  PR with a rename or more than a hundred files reads its list over REST: every path (a protected file may sit on any page), and a
+ *  rename's source from `previous_filename`. A read that fails (or a list past GitHub's 3,000) leaves the list cut or
+ *  `previousPaths` unset, which the merge rule refuses rather than reading as no protected change. */
+async function changedPaths(gh: GitHub, at: { owner: string; name: string; number: number }, files: NonNullable<PrState["files"]>): Promise<void> {
+  const cut = files.pageInfo?.hasNextPage === true;
+  if (!cut && !files.nodes.some((f) => f.changeType === "RENAMED")) return;
   try {
-    const got = PrFile.parse(await gh.get(`/repos/${at.owner}/${at.name}/pulls/${at.number}/files`, { per_page: 100, page: 1 }));
-    files.previousPaths = got.flatMap((f) => (f.previous_filename ? [f.previous_filename] : []));
+    const all = await prFiles(gh, at);
+    // A rename without its source leaves a protected path unread: refuse (the catch) rather than clear the list.
+    if (all.files.some((f) => f.status === "renamed" && !f.previous_filename)) throw new Error("a renamed file has no source path");
+    files.previousPaths = all.files.flatMap((f) => (f.previous_filename ? [f.previous_filename] : []));
+    if (cut) {
+      files.nodes = all.files.map((f) => ({ path: f.filename, changeType: f.status === "renamed" ? "RENAMED" : null }));
+      files.pageInfo = { hasNextPage: all.cut };
+    }
   } catch {
     files.previousPaths = undefined;
   }
 }
 
-/** The merge state, a writer's opinions and the head's checks paged in full. `contexts: false` skips paging the check rollup for
- *  a reader that judges none of it (a hold reads state alone). */
+/** The merge state, a writer's opinions, the head's checks and the changed files paged in full. `contexts: false` skips paging
+ *  the check rollup and the file list for a reader that judges neither (a hold reads state alone). */
 async function mergeStateOf(gh: GitHub, at: { owner: string; name: string; number: number; contexts?: boolean }): Promise<MergeState> {
   const { owner, name, number, contexts = true } = at;
   const state = MergeState.parse(await gh.graphql("merge_state", { owner, name, number }));
   const pr = state.repository?.pullRequest;
-  if (pr?.files) await renameSources(gh, { owner, name, number }, pr.files);
+  if (contexts && pr?.files) await changedPaths(gh, { owner, name, number }, pr.files);
   // A writer's latest opinion past the first hundred: the same query, from its cursor (the rest of the state is read again, and unused).
   for (let page = 0; page < REVIEW_PAGES && pr?.latestOpinionatedReviews?.pageInfo?.hasNextPage; page++) {
     const more = MergeState.parse(await gh.graphql("merge_state", { owner, name, number, after: pr.latestOpinionatedReviews.pageInfo.endCursor })).repository?.pullRequest?.latestOpinionatedReviews;
@@ -188,15 +208,12 @@ const WORKFLOW_FILE = /(^|\/)\.github\/workflows\//;
  *  plan asks again later rather than guess an identity from an outage. */
 async function changesWorkflows(gh: GitHub, owner: string, name: string, number: number): Promise<boolean | undefined> {
   try {
-    for (let page = 1; page <= FILE_PAGES; page++) {
-      const got = PrFile.parse(await gh.get(`/repos/${owner}/${name}/pulls/${number}/files`, { per_page: 100, page }));
-      if (got.some((f) => WORKFLOW_FILE.test(f.filename) || WORKFLOW_FILE.test(f.previous_filename ?? ""))) return true;
-      if (got.length < 100) return false;
-    }
+    const workflow = (f: { filename: string; previous_filename?: string | undefined }) => WORKFLOW_FILE.test(f.filename) || WORKFLOW_FILE.test(f.previous_filename ?? "");
+    const got = await prFiles(gh, { owner, name, number }, workflow);
+    return got.cut || got.files.some(workflow);
   } catch {
     return undefined;
   }
-  return true;
 }
 
 type OpenThread = { id: string; comment: number; path: string; author: string; can_resolve: boolean };

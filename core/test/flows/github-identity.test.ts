@@ -220,7 +220,7 @@ test("a cached permission refusal with no owner credential names the connection'
   answers(g, { installed, write: () => ({ status: 403, body: { message: "Resource not accessible by integration" } }) });
   expect(await g.call("github_issue_comment", { url: "acme/api#7", body: "one" })).toMatchObject({ kind: "failed", error: expect.stringContaining("asked for issues write and pull_requests write on acme/api") });
   const sent = mutations(g).length;
-  expect(await g.call("github_issue_comment", { url: "acme/api#7", body: "two" })).toMatchObject({ kind: "failed", error: expect.stringContaining("has no credential for account default: connect it in Settings → Connections") });
+  expect(await g.call("github_issue_comment", { url: "acme/api#7", body: "two" })).toMatchObject({ kind: "failed", error: expect.stringContaining("has no credential for account default: connect it on the Connections page") });
   expect(mutations(g).length).toBe(sent);
 }, 60_000);
 
@@ -406,4 +406,20 @@ test("a direct merge asks for workflows only when its PR changes one: an install
   g.vendor.state.answer = (r, n) => (r.method === "GET" && path(r) === "/repos/acme/api/pulls/7/files" ? { status: 503, body: { message: "Server Error" } } : healthy(r, n));
   expect(await g.call("pr_merge", { repo: "acme/api", number: 7, head: SHA })).toMatchObject({ kind: "refused", code: "plan_failed", why: expect.stringContaining("could not read acme/api#7's changed files") });
   expect(mutations(g).filter((r) => path(r) === "/repos/acme/api/pulls/7/merge")).toHaveLength(merged);
+}, 60_000);
+
+test("a repo the owner listed in github_human_repos takes writes as his sign-in, unsigned, though the App is installed; others stay the App's, signed", async () => {
+  const installed = { "acme/api": { issues: "write", pull_requests: "write" }, "acme/web": { issues: "write", pull_requests: "write" } };
+  g = await world({ app: app({ installed }) });
+  answers(g, { installed });
+  await g.setting("github_human_repos", ["Acme/API"]);
+  expect(await g.call("github_issue_comment", { url: "acme/api#7", body: "Looks fixed." })).toMatchObject({ kind: "ok" });
+  expect(await g.call("github_issue_comment", { url: "acme/web#7", body: "Looks fixed." })).toMatchObject({ kind: "ok" });
+  const [listed, other] = mutations(g).slice(-2);
+  expect([path(listed!), listed?.headers.authorization, JSON.parse(listed?.body.toString() ?? "{}").body]).toEqual(["/repos/acme/api/issues/7/comments", OWNER, "Looks fixed."]);
+  expect([path(other!), other?.headers.authorization, JSON.parse(other?.body.toString() ?? "{}").body]).toEqual(["/repos/acme/web/issues/7/comments", APP, `Looks fixed.\n\n${SIGNATURE}`]);
+  // The write record still names the agent that made it; the listed one is recorded as signed with no signature.
+  const rows = await g.h.q(`select account, agent_id is not null as agent, signed from core.writes order by created_at offset ${earlier}`);
+  expect(rows.map((r) => [r.account, r.agent, r.signed?.signature])).toEqual([["default", true, ""], ["app:12345", true, SIGNATURE]]);
+  await g.setting("github_human_repos", []);
 }, 60_000);

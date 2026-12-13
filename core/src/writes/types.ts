@@ -76,7 +76,8 @@ export type Executor = {
 export type ToolPorts = {
   prepare(ref: AttemptRef | undefined, c: ToolCall & { ws: WorkspaceId }): Promise<{ args: unknown; account?: string } | Refusal>;
   // `account`: the account the rendered request goes as, when the render binds another than prepare fixed (a connection's App).
-  render?(ref: AttemptRef | undefined, c: ToolCall & { account?: string }): Promise<{ rendered: unknown; account?: string } | Refusal>;
+  // `unsigned`: the target is one the owner listed to take agent work as his own sign-in, so its text goes out unsigned.
+  render?(ref: AttemptRef | undefined, c: ToolCall & { account?: string }): Promise<{ rendered: unknown; account?: string; unsigned?: true } | Refusal>;
   read(ref: AttemptRef, c: ToolCall): Promise<ToolResult>;
 };
 export const defaultPorts: ToolPorts = {

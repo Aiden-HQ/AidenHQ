@@ -95,6 +95,8 @@ export type ModuleHostOpts = {
   credentials?: Credentials;
   // The install's Apps (the kernel's mints: the code host's own, and the checker's): a connection that declares `app` writes and reads as its identity's App where it covers the target.
   mints?: AppMints;
+  // The repos whose writes go out as the owner's own sign-in, unsigned, on a connection that declares `app` (github-identity.md).
+  ownerRepos?: () => string[];
   // The board's https address, if it has one: where a sign-in's vendor may return (route.ts).
   board?: string;
   net?: NetPolicy;
@@ -736,7 +738,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   });
   // A tool is callable only while a loaded module of this workspace serves its connection: a module removed or refused
   // since its rows were written serves nothing.
-  const toolHost = createToolHost({ store, ws: o.ws, registry, workers, mcp, net, credentials, creds, ...(o.mints ? { mints: o.mints } : {}), ...(o.adapter?.account ? { adapterAccount: o.adapter.account } : {}), ...(o.adapter?.read ? { adapterRead: o.adapter.read } : {}) });
+  const toolHost = createToolHost({ store, ws: o.ws, registry, workers, mcp, net, credentials, creds, ...(o.mints ? { mints: o.mints } : {}), ...(o.ownerRepos ? { ownerRepos: o.ownerRepos } : {}), ...(o.adapter?.account ? { adapterAccount: o.adapter.account } : {}), ...(o.adapter?.read ? { adapterRead: o.adapter.read } : {}) });
   const settingsChanged = async () => {
     registry.resolve();
     mcp.reset();
@@ -744,7 +746,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     await reconcileBindings();
   };
   const secrets = moduleSecrets({ vault: o.vault, registry, creds, check: o.checkSecret, rebind: reconcileBindings, changed: settingsChanged });
-  const executor = createExecutor({ store, ws: o.ws, registry, workers, mcp, net, credentials, creds, ...(o.mints ? { mints: o.mints } : {}), vault: o.vault, ...(o.board ? { board: httpsBoard(o.board).origin } : {}), ...(o.adapter ? { adapter: o.adapter } : {}), saveSecret: (module, name, value) => secrets.ownerSave(module, name, value) });
+  const executor = createExecutor({ store, ws: o.ws, registry, workers, mcp, net, credentials, creds, ...(o.mints ? { mints: o.mints } : {}), vault: o.vault, ...(o.board ? { board: httpsBoard(o.board).origin } : {}), ...(o.adapter ? { adapter: o.adapter } : {}), saveSecret: (module, name, value) => secrets.ownerSave(module, name, value, { issued: true }) });
   // The start admits every module the load read as a live pass admits a revision, against the whole read set.
   // A start that fails leaves no module code, tool refresh or pool behind.
   try {
@@ -828,7 +830,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     probe: (connection, tool, args, bounds) => toolHost.readFor(undefined, { connection, tool, args }, undefined, undefined, bounds),
     ping: (connection, bounds) => mcp.request(connection, "default", "tools/list", {}, { write: false, ...bounds }).then((r) => r.kind === "ok" || r.kind === "rpc_error"),
     setting: (module, key) => declaredSetting.get(module, key),
-    saveSecret: (module, name, value) => secrets.ownerSave(module, name, value),
+    saveSecret: (module, name, value) => secrets.ownerSave(module, name, value, { issued: true }),
     shared: (module, idSecret) => sharedApp({ store, ws: o.ws, vault: o.vault, orgs: () => readOrganisations(join(o.dirs.official, "organisations.json"), registry.modules.values()) }, module, idSecret),
   });
 

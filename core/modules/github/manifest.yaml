@@ -300,7 +300,7 @@ connections:
             /sha: ["[0-9a-f]{40}"]
             /merge_action: [merge_queue]
             /merge_method: [squash, merge, rebase]
-            /commit_message: ["AidenHQ-Merge: [0-9a-f-]{36}"]
+            /commit_message: ["Merge-Mark: [0-9a-f-]{36}"]
             /query: ["mutation\\(\\$pr: ID!, \\$head: GitObjectID!\\) \\{ enqueuePullRequest\\(input: \\{ pullRequestId: \\$pr, expectedHeadOid: \\$head \\}\\) \\{ mergeQueueEntry \\{ id \\} \\} \\}"]
             /variables/head: ["[0-9a-f]{40}"]
       pr_apply_repair:
@@ -931,6 +931,17 @@ settings:
     default: []
     pattern: ^[\w.-]+/[\w.-]+$
     repo: true
+  # Repos whose agent commits, branches and pull requests go out as the owner's own GitHub sign-in, unsigned
+  # (docs/design/github-identity.md). The kernel reads it by name (core/src/kinds OWNER_REPOS_SETTING).
+  github_human_repos:
+    title: Repos where agent work goes out as you
+    doc: "Repositories where your agents' work is published as your own GitHub account: each publish is one commit GitHub makes and signs as you (Verified, authored by you), and pull requests, comments and other writes there go as your sign-in, with no AI co-author line or agent signature. Use it for a repository that requires commits signed by a person, or where you don't want to show which tools you use. Your agents still clone and read it with the GitHub App, and AidenHQ still records which agent made each change. Needs your GitHub sign-in connected: without it, a publish there is refused before anything is sent."
+    type: array
+    default: []
+    pattern: ^[\w.-]+/[\w.-]+$
+    repo: true
+    writers:
+      - owner
   github_oauth_client_id:
     title: OAuth App client ID
     default: Ov23liJ0rnoi7nCmm4FZ

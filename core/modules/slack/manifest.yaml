@@ -1,6 +1,6 @@
 protocol: 2
 version: 1.0.0
-core: ^3.1.0
+core: ^3.2.0
 name: slack
 title: Slack
 description: Agents read Slack as you (search, read, drafts, reviewed sends) in every workspace you connect. With your own Slack app they can also reply in Slack, message you there and take tasks from channels.
@@ -846,6 +846,16 @@ contributes:
       setting: slack_agent_apps
       secret_map: slack_agent_apps
       status_view: reach_status
+# A pasted Client ID is asked of Slack before it is saved: oauth.v2.exchange checks the id before the token, so an id Slack doesn't
+# know answers invalid_client_id whatever the dummy secret (oauth.v2.access answers invalid_code first, whatever the id).
+secret_probes:
+  slack_client_id:
+    url: https://slack.com/api/oauth.v2.exchange
+    form: { client_id: "${value}", client_secret: aidenhq-probe, token: aidenhq-probe }
+    refuse:
+      field: error
+      equals: invalid_client_id
+      message: Slack doesn't know this Client ID. Copy it again from your app's Basic Information page.
 secrets:
   slack_agent_apps:
     header: authorization

@@ -1,6 +1,6 @@
 // Your organisation (core/modules/organisations.json): members of an organisation that runs internal apps sign in with
 // its apps, so they never make their own. Choosing one fills those connections' client IDs; each then connects as usual. Shown
-// on Settings > Connections and as onboarding's first screen; nothing when the catalog lists none.
+// on Connections and as onboarding's first screen; nothing when the catalog lists none.
 import { useEffect, useState } from "react";
 import { connectionsApi } from "./kernel-connections";
 import { displayName } from "./connection-groups";

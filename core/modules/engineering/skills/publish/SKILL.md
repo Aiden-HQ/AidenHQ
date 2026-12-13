@@ -37,7 +37,8 @@ description: "Publishes a branch with `aidenhq publish` and its PR with pr_open 
 6. **What lands:** the publish's answer names the PR's head (`at <sha>`), the head `pr_merge` takes. On a branch that
    requires signed commits GitHub makes the one commit, and writes regular files only: leave a new executable, a symlink,
    a submodule or a mode change to a person, said on the task; to take in a newer base, rebase or merge onto its tip and
-   publish. A `publish-refused:` answer ends the wake: post its reason on the task in one line.
+   publish. On a repository listed in `github_human_repos`, GitHub signs each publish as the owner's own sign-in (regular
+   files only); your next publish of the branch builds on your own last head. A `publish-refused:` answer ends the wake: post its reason on the task in one line.
 7. **Review findings that point at the design:** send the advisor the finding and the relevant excerpt (no credentials or bulk private data) and ask what design
    change resolves it, instead of patching around it. Answering findings and AI-reviewer rejections (and the stop after a
    second one): `references/reviews-and-rejections.md`.

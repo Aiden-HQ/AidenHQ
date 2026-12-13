@@ -656,7 +656,7 @@ function boardTools(): OwnerTool[] {
       input: z.object({ module: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,62}$/).optional() }),
       access: "read",
       async run(c, a) {
-        // Each connection's link opens its own Connect on Settings › Connections; the add link opens the Add connection form.
+        // Each connection's link opens its own Connect on Connections; the add link opens the Add connection form.
         const tiles = await connectionTiles(c);
         if (fail(tiles)) return tiles;
         const rows = tiles.filter((t) => !a.module || t.holder === a.module).map((t) => ({ module: t.holder, connection: t.name, title: t.title, status: t.status, state: t.view.state, label: t.view.label, ...(t.view.why ? { problem: t.view.why } : {}), ...(t.lastOkAt ? { since: t.lastOkAt } : {}), link: `${c.origin}/#/connections?connect=${encodeURIComponent(t.name)}` }));

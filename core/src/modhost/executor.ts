@@ -14,7 +14,7 @@ import { SignInUnavailable } from "./oauth.ts";
 import { appToken, credentialFor, writeAnswered, type Credentials, type Sent } from "./outbound.ts";
 import { redactText, redactValue, secretsOf } from "./redact.ts";
 import { pointerGet, pushRequest, REF, Rendered, targetOf, type PlanRequest } from "./plan-check.ts";
-import { TOOL_MS, type ResolvedConnection } from "./connection.ts";
+import { CONNECTIONS_PAGE, TOOL_MS, type ResolvedConnection } from "./connection.ts";
 import type { LoadedModule, Registry } from "./registry.ts";
 import { ownerOnly } from "./setup.ts";
 import { capBytes, mcpText, servedBy } from "./tools.ts";
@@ -124,6 +124,8 @@ function unsound(r: Row): string | undefined {
   // Left out, the field is not sent, so it carries no signature; set, each text in it must end with the one recorded at intent.
   const at = signedFieldsIn(r.args, field);
   if (!at.length && !r.signed) return undefined;
+  // Recorded with no signature: filed as the owner's own sign-in on a repository he listed (never as an App), its words as written.
+  if (r.signed?.field === field && r.signed.signature === "" && !appOf(r.account)) return undefined;
   const bad = at.find((p) => { const text = fieldAt(r.args, p); return typeof text !== "string" || !r.signed || !endsSigned(r.signed.signature, text); });
   if (!r.signed || r.signed.field !== field || !at.length || bad !== undefined) return `${bad ?? field} does not end with the signature it was signed with`;
   return undefined;
@@ -392,11 +394,11 @@ export function createExecutor(d: Deps): Executor {
           const label = signin.auth.scopes.labels?.[need.group];
           const has = label ? `${label}; ${group.join(", ")}` : group.join(", ");
           const link = d.board ? `${d.board}/#/connections?connect=${encodeURIComponent(signin.name)}` : undefined;
-          return failed(`${signin.name}'s grant for account ${account} does not include the optional ${need.group} scope group (${has}), so nothing was sent: ${need.detail}. ${link ? `Connect ${signin.name}: ${link}` : `Connect ${signin.name} in Settings → Connections`}`);
+          return failed(`${signin.name}'s grant for account ${account} does not include the optional ${need.group} scope group (${has}), so nothing was sent: ${need.detail}. ${link ? `Connect ${signin.name}: ${link}` : `Connect ${signin.name} on ${CONNECTIONS_PAGE}`}`);
         }
       }
       // An outage reads as the vendor's sentence; only a missing sign-in sends the owner to reconnect.
-      const missing = `${r.connection} has no credential for account ${r.account ?? "default"}: connect it in Settings → Connections`;
+      const missing = `${r.connection} has no credential for account ${r.account ?? "default"}: connect it on ${CONNECTIONS_PAGE}`;
       if (auth.kind === "path_token") {
         // Only a lookup that answered with no credential proves its absence; a store that failed proves nothing.
         let answered = true;

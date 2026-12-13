@@ -1,18 +1,18 @@
 import { createHash } from "node:crypto";
 import { signedPaths, toolsOf, type Connection } from "@aidenhq/core-sdk";
 import { z } from "zod";
-import { type AttemptRef, errText, GOAL_ARG, inputValidator, isMap, type Refusal, refuse, TOOL_RESULT_MAX, toolUnavailable, wantsGoalArg, type WorkspaceId, log } from "../kinds/index.ts";
+import { type AttemptRef, errText, GOAL_ARG, inputValidator, isMap, OWNER_REPOS_SETTING, ownerListed, type Refusal, refuse, TOOL_RESULT_MAX, toolUnavailable, wantsGoalArg, type WorkspaceId, log } from "../kinds/index.ts";
 import { keyedSerial } from "../proc/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { ToolPorts, ToolResult } from "../writes/index.ts";
-import { appAccount, lacks, planNeed, type AppMints } from "./app-account.ts";
+import { appAccount, appNeed, lacks, planNeed, type AppMints } from "./app-account.ts";
 import type { CredentialStore } from "./credentials.ts";
 import type { Credentials } from "./outbound.ts";
 import type { Mcp } from "./mcp.ts";
 import type { NetPolicy } from "./netpolicy.ts";
 import { appToken, credentialFor, fairTimeout, healthOf, renewOn401 } from "./outbound.ts";
 import { RAW_TOOLS, rawGet, rawPlan } from "./raw-http.ts";
-import { TOOL_MS, type ResolvedConnection } from "./connection.ts";
+import { CONNECTIONS_PAGE, TOOL_MS, type ResolvedConnection } from "./connection.ts";
 import { bindRequest, checkPlan, Plan, Verify, type Rendered } from "./plan-check.ts";
 import type { LoadedModule, Registry } from "./registry.ts";
 import { ownerOnly } from "./setup.ts";
@@ -58,7 +58,7 @@ type ToolHost = {
   refreshStrict(module: string): Promise<void>;
   stop(): Promise<void>;
 };
-type Deps = { store: Store; ws: WorkspaceId; registry: Registry; workers: Workers; mcp: Mcp; net: NetPolicy; credentials: Credentials; creds: CredentialStore; mints?: AppMints; adapterAccount?: (connection: string) => Promise<string | undefined>; adapterRead?: (connection: string, tool: string, args: unknown, timeoutMs?: number) => Promise<{ ok: true; result: unknown } | { ok: false; error: string }> };
+type Deps = { store: Store; ws: WorkspaceId; registry: Registry; workers: Workers; mcp: Mcp; net: NetPolicy; credentials: Credentials; creds: CredentialStore; mints?: AppMints; ownerRepos?: () => string[]; adapterAccount?: (connection: string) => Promise<string | undefined>; adapterRead?: (connection: string, tool: string, args: unknown, timeoutMs?: number) => Promise<{ ok: true; result: unknown } | { ok: false; error: string }> };
 
 const sizeOf = (v: unknown) => Buffer.byteLength(typeof v === "string" ? v : JSON.stringify(v ?? null));
 /** A result an agent is handed, at most MAX_RESULT bytes: over it, the notice that the call ran. */
@@ -167,6 +167,9 @@ function drift(c: Connection, t: { tool: string; access: string; signs: string |
 }
 
 const SELECTOR = { type: "string", description: "Which connected account to use; the default account when left out.", "x-aidenhq": "account" };
+/** The repository one planned request targets by its connection's `app.target`, or undefined (a GraphQL step, another host). */
+const targetOf = (c: Parameters<typeof appNeed>[0], q: unknown): string | undefined =>
+  isMap(q) && typeof q.method === "string" && typeof q.path === "string" && URL.canParse(q.path) ? appNeed(c, q.method, new URL(q.path))?.target : undefined;
 const isSelector = (schema: unknown) => isMap(schema) && isMap(schema.properties) && isMap(schema.properties.account) && schema.properties.account["x-aidenhq"] === "account";
 
 // A deadline and a signal for one call and every stage of it: a module's own call bounds a read it makes, and ending
@@ -217,7 +220,7 @@ export function createToolHost(d: Deps): ToolHost {
     // An agent never presses the owner's setup action; the executor holds the same line for every other origin.
     if (ref && ownerOnly(o.m, c.connection, c.tool)) return refuse("owner_only", `${c.connection}.${c.tool} is the owner's own setup action`);
     if (typeof rows[0].drift === "string") return refuse("tool_disabled", rows[0].drift);
-    if (rows[0].status === "needs_connect") return refuse("not_connected", `${c.connection} is not connected: connect it in Settings → Connections`);
+    if (rows[0].status === "needs_connect") return refuse("not_connected", `${c.connection} is not connected: connect it on ${CONNECTIONS_PAGE}`);
     let args = c.args;
     let account: string | undefined;
     // A connection that sends a secret map's entries has its account pinned by the module's own hook from who is asking: an
@@ -378,7 +381,7 @@ export function createToolHost(d: Deps): ToolHost {
           if (c.tool !== "get") return refuse("unknown_tool", `${c.connection}.${c.tool} is not a read`);
           const cred = o.r.auth.kind === "none" ? { headers: {} } : await credentialFor(d.credentials, bound);
           if ("outage" in cred) return refuse("unavailable", cred.outage);
-          if ("missing" in cred) return { kind: "failed", error: `${c.connection} has no credential for ${bound.account}: connect it in Settings → Connections`, unauthorized: true };
+          if ("missing" in cred) return { kind: "failed", error: `${c.connection} has no credential for ${bound.account}: connect it on ${CONNECTIONS_PAGE}`, unauthorized: true };
           out = await rawRead(c.connection, o.c, p.args, cred, b);
           break;
         }
@@ -426,7 +429,7 @@ export function createToolHost(d: Deps): ToolHost {
   // An http connection's write, after phase 1 has signed it: the worker's `plan:` turns the signed logical args into
   // requests, and the kernel checks them against the signed args and the tool's declared `verify` before they are
   // stored, so what is reviewed, hashed and sent is what was signed. Other transports send the signed args themselves.
-  const render = async (ref: AttemptRef | undefined, c: ToolCall & { account?: string }): Promise<{ rendered: Rendered | undefined; account?: string } | Refusal> => {
+  const render = async (ref: AttemptRef | undefined, c: ToolCall & { account?: string }): Promise<{ rendered: Rendered | undefined; account?: string; unsigned?: true } | Refusal> => {
     const o = owner(c.connection);
     if (!o || o.c.transport.kind !== "http") return { rendered: undefined };
     const { rows } = await d.store.pool.query("select signs, sends from core.tools where workspace_id = $1 and connection = $2 and tool = $3", [d.ws, c.connection, c.tool]);
@@ -459,6 +462,13 @@ export function createToolHost(d: Deps): ToolHost {
       const mint = need ? d.mints?.[need.identity] : undefined;
       // An App-only connection has no sign-in to file as: a write its App can't send is refused.
       const only = o.c.app?.only === true;
+      // A repository the owner listed to take agent work as his own: filed as his sign-in and sent unsigned (the write record
+      // still names the agent that made it), never as the App. Any request on it counts (an issue with its project's GraphQL steps).
+      const listed = only || !o.c.app ? undefined : requests.map((q) => targetOf(o.c, q)).find((t) => t !== undefined && ownerListed(d.ownerRepos?.() ?? [], t));
+      if (listed) {
+        if (c.account === undefined) return refuse("owner_signin_needed", `${listed} is listed in the GitHub module's "Repos where agent work goes out as you" (${OWNER_REPOS_SETTING}), so this write goes as the owner's own GitHub sign-in, and ${c.connection} is not signed in: the owner connects it, or takes the repo off that list. Nothing was filed`);
+        return { rendered: { requests, ...report }, unsigned: true };
+      }
       if (only && !need) return refuse("app_required", `${c.connection} is its App's alone, and this write is not a repository request that App can send`);
       if (!need || !mint) return only ? refuse("app_required", `${c.connection}'s ${need?.identity ?? "install"} App is not set up, so nothing was filed`) : { rendered: { requests, ...report } };
       // GitHub already refused this App this permission on this target: the owner sends it instead, or an App-only

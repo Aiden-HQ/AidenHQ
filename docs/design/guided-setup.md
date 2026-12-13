@@ -93,7 +93,7 @@ are kept across a failure; a retry never starts over.
 **Where.** The card at the top of Home (`core/web/src/GettingStarted.tsx`, `getStarted` in `core/src/board/reads/home.ts`),
 for the owner, while anything is left; there is no onboarding page, gate or step bar. Home renders without a model. What is
 left is **derived** from the instance's own state; only the owner's choices are stored (`core.get_started`: skips and the
-tips; `POST /api/get-started` finishes setup). Three items, each opening the page that does it (Settings, Connections,
+tips; `POST /api/get-started` finishes setup). Three items, each opening the page that does it (Connections,
 Agents), so a thing is set up in one place only; all but the first can be skipped and come back:
 1. **Connect a model** (required). Until one is connected a chat or Ask Aiden send is answered "Connect a model first", before
    any task exists, and the draft stays.
@@ -123,7 +123,7 @@ step carries short markdown instructions with links. The Board renders every flo
   link and QR code where the app supports one); the step ends when the pairing lands. The paired account is the owner's, and
   the paired chat decides approvals.
 
-**A plain sign-in is not a flow.** A connection connects with one Connect from wherever it is listed (Settings, Connections;
+**A plain sign-in is not a flow.** A connection connects with one Connect from wherever it is listed (Connections;
 its module's page; its banner): the vendor's sign-in opens in a new tab. Where the vendor takes the board's own https address
 the tab returns to the board and the dialog turns Connected by itself. Where it can't, the tab ends on a loopback address that
 doesn't load and the owner pastes it into the same dialog ("Use the paste way"). Fixed or discoverable values are module

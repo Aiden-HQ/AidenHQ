@@ -23,7 +23,7 @@ const moduleName = z.string().regex(MODULE_NAME, "a module name is lowercase let
  * The module API this SDK provides (SemVer, `core/sdk/package.json`'s version): the manifest schema, `HostApi`, the
  * helpers and the zod major the SDK re-exports. A manifest's `core:` range must cover it.
  */
-export const MODULE_API = "3.1.0";
+export const MODULE_API = "3.2.0";
 /** The header a manifest the kernel writes for a new module starts with: `core` stays at the base API a new module uses, so any kernel of this major can load it. */
 export const MANIFEST_HEADER = { protocol: 2, version: "1.0.0", core: "^3.0.0" } as const;
 // semver.org's grammar.
@@ -102,6 +102,17 @@ export type SecretShape = z.infer<typeof Shape>;
 // `service`: a map the owner supplied for one of the module's own containers (SSH keys), which the module's worker may have the kernel
 // send that service as a request body (`services.call` `body_secret`) without the worker ever reading it.
 const Secret = z.strictObject({ header: text, prefix: z.string().optional(), hosts: z.array(Host).min(1), shape: Shape.optional(), box: z.literal(true).optional(), service: name.optional() });
+
+// A kernel-side check of a pasted secret with its vendor, before it is stored: the kernel POSTs `form` (`${value}` stands for the
+// pasted value) to `url`, a host this module's `http.hosts` covers, and refuses the save when the JSON answer's `field` is `equals`.
+// Any other answer, and a network failure, lets the value save. The value never reaches the module's worker. Official
+// modules only (PRODUCT_ONLY): the request is the kernel's own, outside the module network policy.
+const SecretProbe = z.strictObject({
+  url: z.string().regex(/^https:\/\//, "an https address"),
+  form: z.record(z.string(), z.string()),
+  refuse: z.strictObject({ field: text, equals: text, message: text }),
+});
+export type SecretProbe = z.infer<typeof SecretProbe>;
 
 const HeaderPrefix = z.string().regex(/ $/, "a prefix ends with a space, like \"Bearer \"");
 const Auth = z.discriminatedUnion("kind", [
@@ -1002,6 +1013,8 @@ export const Manifest = z.strictObject({
   requires: z.array(text).optional(),
   connections: z.record(name, Connection).optional(),
   secrets: z.record(z.string(), Secret).optional(),
+  // A secret name (declared, or a sign-in client's or a paste step's) to the vendor check run when the owner pastes it.
+  secret_probes: z.record(z.string(), SecretProbe).optional(),
   settings: z.record(z.string(), SettingDecl).optional(),
   signins: z.array(Signin).optional(),
   setup_flows: z.array(SetupFlow).optional(),
@@ -1052,6 +1065,10 @@ export const Manifest = z.strictObject({
   const fail = (path: (string | number)[], message: string) => ctx.addIssue({ code: "custom", path, message });
   if (m.worklist?.length && m.migrations !== true) fail(["worklist"], "a worklist names a table of the module's own schema: it needs migrations: true");
   if (m.retention?.length && m.migrations !== true) fail(["retention"], "a retention names a table of the module's own schema: it needs migrations: true");
+  for (const [k, p] of Object.entries(m.secret_probes ?? {})) {
+    const u = URL.canParse(p.url) ? new URL(p.url) : undefined;
+    if (!u || !(m.http?.hosts ?? []).some((h) => hostMatches(h, u.hostname, u.port))) fail(["secret_probes", k, "url"], "the probe's host must be one of this module's http.hosts");
+  }
   const pausedBy = m.calls?.paused_by;
   if (pausedBy !== undefined && typeof m.settings?.[pausedBy]?.default !== "boolean") fail(["calls", "paused_by"], `${pausedBy} must be one of this module's own settings, with a boolean default`);
   for (const [i, s] of (m.signins ?? []).entries()) {
@@ -1239,7 +1256,7 @@ export function withLegacyLocalHeader(raw: unknown): unknown {
 
 const connections = (m: Manifest) => Object.entries(m.connections ?? {});
 const onConnection = (field: string, holds: (c: Connection) => boolean) => (m: Manifest) => connections(m).flatMap(([c, def]) => (holds(def) ? [`connections.${c}.${field}`] : []));
-const declared = (key: "provides" | "publish_scope" | "adapter_env" | "app_seed") => (m: Manifest) => (m[key] === undefined ? [] : [key]);
+const declared = (key: "provides" | "publish_scope" | "adapter_env" | "app_seed" | "secret_probes") => (m: Manifest) => (m[key] === undefined ? [] : [key]);
 const reaching = (k: "prompts" | "default_grants") => (m: Manifest) => {
   const entries: { id?: string | undefined; when?: { fields?: Record<string, unknown> | undefined } | undefined }[] = m[k] ?? [];
   return entries.flatMap((e, i) => (e.when?.fields?.module === m.name ? [] : [`${k}.${e.id ?? i}: reaches other modules' agents`]));
@@ -1257,6 +1274,7 @@ export const PRODUCT_ONLY = [
   "provides",
   "publish_scope",
   "powers",
+  "secret_probes",
   "app_seed",
   "adapter_env",
   "checks.<name>.images: true",
@@ -1275,6 +1293,7 @@ const productOnlyUses: Record<(typeof PRODUCT_ONLY)[number], (m: Manifest) => st
   provides: declared("provides"),
   publish_scope: declared("publish_scope"),
   powers: (m) => (m.powers ?? []).map((p) => `powers: ${p}`),
+  secret_probes: declared("secret_probes"),
   app_seed: declared("app_seed"),
   adapter_env: declared("adapter_env"),
   "checks.<name>.images: true": (m) => Object.entries(m.checks ?? {}).flatMap(([id, c]) => (c.images ? [`checks.${id}.images: true`] : [])),
