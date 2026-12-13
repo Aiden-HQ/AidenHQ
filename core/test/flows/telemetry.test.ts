@@ -209,8 +209,11 @@ test("a cloned host's new id starts at the head; only a polygon.technology owner
 test("usage counts the day; an upgrade problem carries its literals and its own release; the preview is the next batch", async () => {
   const w = await fresh();
   const agent = await w.agent("counter");
-  await w.task(agent);
-  await w.task(agent);
+  const t1 = await w.task(agent);
+  const t2 = await w.task(agent);
+  // Let both runs settle first: run.hourly is built from their rows, and a pass must not see one the preview could not.
+  await w.settled(t1);
+  await w.settled(t2);
   const yesterday = YESTERDAY;
   await w.q("update core.tasks set created_at = $2::date + interval '1 hour' where workspace_id = $1", [w.ws, yesterday]);
   await w.q("insert into core.spend_days (workspace_id, day, usd) values ($1, $2, 4.2)", [w.ws, yesterday]);
