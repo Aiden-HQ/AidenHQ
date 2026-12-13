@@ -71,3 +71,5 @@ product text (a module handbook, skill or shared section); new agents go to the 
 - An app's entry (its sources, its connection calls and actions, its owner settings) is a local module's file: it lands with
   `aidenhq apply` like any local module (above). An app's owner settings change only when the owner asked for that exact change.
 - Every agent searches and reads the web (`web.search`, `web.fetch`) unless its definition says `web_search: disabled`, which an agent reading untrusted outside text keeps.
+
+A write refused for sign-in or permission gets one attempt, then a report: `publish`, "After publishing".
