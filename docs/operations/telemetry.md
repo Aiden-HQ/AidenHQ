@@ -27,7 +27,7 @@ producer (the updater or the kernel).
   outcome and HTTP status; `tool.hourly` by connection and access with failures by class. Latencies, durations and steps are
   counts in fixed buckets (`MS_BUCKETS`, `S_BUCKETS`, `STEP_BUCKETS`), so the receiver merges any hours and installs. A run's end
   code and a tool call's failure class are literals recorded where they happened (`core.attempts.outcome.code`,
-  `core.tool_calls.failure`). A model is named only as its provider's catalog lists it (else `other`); an agent only by the key an
+  `core.tool_calls.failure`). A model goes as the gateway used it, an alias without its `~` (`other` only for an id of anything but plain id characters); an agent only by the key an
   official module ships (else `custom`). `setup.milestone` goes once per milestone (onboarded, first model call, first
   connection, first finished run) with the seconds from the install's first start; an install already past one when it updated
   never sends it. A consent boundary skips the whole hour it fell in, and a run that began before it. A model call records the

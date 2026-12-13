@@ -352,7 +352,7 @@ export const S_BUCKETS = [10, 30, 60, 120, 300, 600, 1_200, 1_800, 3_600] as con
 export const STEP_BUCKETS = [1, 2, 5, 10, 20, 50, 100] as const;
 /** The model providers (core/src/models/types.ts `PROVIDER_IDS`; pinned equal in the kernel's tests). */
 export const ModelProvider = z.enum(["openrouter", "chatgpt", "claude"]);
-/** A model id as its provider's own catalog lists it (the producer checks the catalog before it names one); `other` otherwise. */
+/** A model id as the gateway used it (a public vendor name; an alias without its `~`); `other` for an id of anything but plain id characters. */
 const ModelId = z.union([z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,99}$/), z.literal("other")]);
 /** Whose work it was: an agent an official module ships (its key), `custom` (any other agent) or `kernel` (no agent's run). */
 const AgentRole = z.union([OfficialName, z.literal("custom"), z.literal("kernel")]);

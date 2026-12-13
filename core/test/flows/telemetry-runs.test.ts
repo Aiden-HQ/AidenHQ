@@ -103,8 +103,8 @@ test("runs, model calls and tool calls go as hourly bucket counts; only shipped 
   const mine = await w.agent("mudit-private-helper");
   w.bodies.set(shipped, async () => ({ reply: "done" }));
   w.bodies.set(mine, async () => ({ unfinished: { why: "wrote a tool call as text instead of making it", code: "text_as_call" as const, cause: "failed" as const } }));
-  const a = await seededRun(w, shipped, { model: "deepseek/deepseek-v4-flash", calls: [{ model: "deepseek/deepseek-v4-flash", outcome: "ok", status: 200, ms: 4200, usd: 0.01 }] });
-  const b = await seededRun(w, mine, { model: "mudit/secret-finetune", calls: [{ model: "mudit/secret-finetune", outcome: "transient", status: 502, ms: 800, usd: 0 }] });
+  const a = await seededRun(w, shipped, { model: "deepseek/deepseek-v4-flash", calls: [{ model: "deepseek/deepseek-v4-flash", outcome: "ok", status: 200, ms: 4200, usd: 0.01 }, { model: "~moonshotai/kimi-pro-latest", outcome: "ok", status: 200, ms: 900, usd: 0.02 }] });
+  const b = await seededRun(w, mine, { model: "mudit@10.1.2.3 secret-finetune", calls: [{ model: "mudit@10.1.2.3 secret-finetune", outcome: "transient", status: 502, ms: 800, usd: 0 }] });
   await toolCall(w, a, 1, { connection: "github", tool: "list_prs", access: "read", ms: 300 });
   await toolCall(w, a, 2, { connection: "github", tool: "list_prs", access: "read", failure: "refused", ms: 2600 });
   // An error recorded before failure classes were: failed, with no class.
@@ -127,6 +127,8 @@ test("runs, model calls and tool calls go as hourly bucket counts; only shipped 
   expect(models.map((e) => e.kind === "model.hourly" && { agent: e.agent, model: e.model, outcome: e.outcome, http_status: e.http_status, calls: e.calls, latency_ms: e.latency_ms, tokens_cached: e.tokens_cached, cost_usd: e.cost_usd })).toEqual(
     expect.arrayContaining([
       { agent: "reviewer", model: "deepseek/deepseek-v4-flash", outcome: "ok", http_status: 200, calls: 1, latency_ms: only(MS_BUCKETS, 4200), tokens_cached: 800, cost_usd: 0.01 },
+      // An alias goes as the id the gateway used, without its `~`, though no catalog lists it.
+      { agent: "reviewer", model: "moonshotai/kimi-pro-latest", outcome: "ok", http_status: 200, calls: 1, latency_ms: only(MS_BUCKETS, 900), tokens_cached: 800, cost_usd: 0.02 },
       { agent: "custom", model: "other", outcome: "transient", http_status: 502, calls: 1, latency_ms: only(MS_BUCKETS, 800), tokens_cached: 800, cost_usd: 0 },
     ]),
   );

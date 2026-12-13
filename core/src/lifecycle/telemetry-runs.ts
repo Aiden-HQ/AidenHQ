@@ -2,11 +2,11 @@
 // (telemetry.ts): hourly aggregates over closed UTC hours, read from the ledgers the kernel already keeps (`core.attempts`,
 // `core.spend`, `core.tool_calls`), with latencies as fixed bucket counts so the receiver merges any hours and installs. Every
 // dimension is a literal recorded where it happened (a run's end code, a tool call's failure class, a call's outcome) or a name
-// with provenance: a model only as its provider's own catalog lists it, an agent or connection only as an official module
+// with provenance: a model as the gateway used it (a public id of plain characters), an agent or connection only as an official module
 // ships it. Anything else is `other` or `custom`.
 import { z } from "zod";
 import { type WorkspaceId } from "../kinds/index.ts";
-import { EMBEDDING_MODEL, PROVIDER_CONNECTIONS } from "../models/index.ts";
+import { PROVIDER_CONNECTIONS } from "../models/index.ts";
 import { MS_BUCKETS, ModelOutcome, ModelProvider, RunEndCode, STEP_BUCKETS, S_BUCKETS, ToolFailure, eventId, wireName } from "../kinds/telemetry.ts";
 import type { Tx } from "../store/index.ts";
 
@@ -44,9 +44,16 @@ const rowsOf = async (db: Db, sql: string, params: unknown[]) => (await db.query
 const num = (v: unknown) => z.coerce.number().parse(v ?? 0);
 const ints = (v: unknown) => z.array(z.coerce.number()).nullable().parse(v ?? null) ?? [];
 
+/** A model id as the gateway used it: public vendor names, so any id of plain id characters goes (an alias without its `~`); else `other`. */
+const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,99}$/;
+const wireModel = (model: string | null): string => {
+  const id = model?.replace(/^~/, "") ?? "";
+  return MODEL_ID.test(id) ? id : "other";
+};
+
 /**
- * Which provider served a model, and the model as sent: named only as that provider's own catalog lists it. `served`: the provider
- * the call recorded (a box's review call may go to another provider than its session's; an older call falls back to its box's).
+ * Which provider served a model, and the model as sent. `served`: the provider the call recorded (a box's review call may go to
+ * another provider than its session's; an older call falls back to its box's); with none, the one provider whose catalog lists the id.
  */
 async function catalogs(db: Db, ws: WorkspaceId): Promise<(served: string | null, model: string | null) => { provider: z.infer<typeof ModelProvider> | null; model: string }> {
   const lists = new Map<string, Set<string>>();
@@ -58,10 +65,7 @@ async function catalogs(db: Db, ws: WorkspaceId): Promise<(served: string | null
   return (served, model) => {
     const p = ModelProvider.safeParse(served);
     const listing = model === null ? [] : ModelProvider.options.filter((x) => lists.get(x)?.has(model));
-    const own = p.success ? p.data : listing.length === 1 ? (listing[0] ?? null) : null;
-    // The kernel's own embedding model is a public id it ships, whether or not a chat catalog lists it.
-    const named = model !== null && own !== null && (lists.get(own)?.has(model) === true || model === EMBEDDING_MODEL) && /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,99}$/.test(model);
-    return { provider: own, model: named ? model : "other" };
+    return { provider: p.success ? p.data : listing.length === 1 ? (listing[0] ?? null) : null, model: wireModel(model) };
   };
 }
 
