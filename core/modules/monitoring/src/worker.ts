@@ -14,8 +14,9 @@ const TEXTFILE_S = 180;
 const PIPELINE = "monitoring:pipeline";
 /** A poll's prometheus may still be starting: its calls share this grace rather than each waiting it out. */
 const GRACE_MS = 10_000;
-/** Waits after a transient connect failure: four attempts in about seven seconds. */
+/** Backoff after a transient connect failure: once spent, retries continue each second until the poll's grace ends. */
 const RETRY_MS = [1_000, 2_000, 4_000];
+const RETRY_EVERY_MS = 1_000;
 
 const DECL = {
   name: SOURCE,
@@ -42,7 +43,7 @@ async function active(ctx: HostApi, deadline?: number): Promise<ParsedAlerts> {
 const row = (a: Alert) => ({ source: SCOPE, fingerprint: a.fingerprint, starts_at: a.starts_at, ends_at: a.ends_at, status: a.status, alertname: a.alertname, severity: a.severity, summary: a.summary, labels: a.labels });
 
 /** A refused or unresolved address means the service is still starting, not answering wrongly: any other error is final. */
-const starting = (e: unknown) => e instanceof Error && (e.message.includes("EAI_AGAIN") || e.message.includes("ECONNREFUSED"));
+const starting = (e: unknown) => e instanceof Error && ["EAI_AGAIN", "ECONNREFUSED", "ENOTFOUND"].some((code) => e.message.includes(code));
 
 async function callPrometheus(ctx: HostApi, path: string, deadline: number) {
   const at = path.split("?")[0];
@@ -50,8 +51,9 @@ async function callPrometheus(ctx: HostApi, path: string, deadline: number) {
     try {
       return await ctx.services.call("prometheus", { path });
     } catch (e) {
-      const wait = RETRY_MS[attempt - 1];
-      if (wait === undefined || !starting(e) || Date.now() + wait >= deadline) throw e;
+      const remaining = deadline - Date.now();
+      if (!starting(e) || remaining <= 0) throw e;
+      const wait = Math.min(RETRY_MS[attempt - 1] ?? RETRY_EVERY_MS, remaining);
       console.warn(`monitoring: prometheus ${at} attempt ${attempt} failed: ${e instanceof Error ? e.message : String(e)}; retrying in ${wait} ms`);
       await Bun.sleep(wait);
     }
