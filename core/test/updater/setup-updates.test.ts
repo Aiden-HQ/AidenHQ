@@ -11,7 +11,7 @@ import { wire } from "../../src/updater/index.ts";
 const pins = JSON.parse(readFileSync(join(import.meta.dir, "../../src/updater/host-pins.json"), "utf8")) as { keys: Record<string, string>; repos: Record<string, string>; apt: Record<string, string>; releases: Record<string, { distro: string; apt: Record<string, string>; base: Record<string, string> }> };
 
 /** The host's package step as the install runs it: os-release in a temp /etc, a fake exec that answers like a host with the vendors' keys. */
-function host(o: { id?: string; codename?: string; aptUpdate?: { code: number; err: string } } = {}) {
+function host(o: { id?: string; codename?: string; aptUpdate?: { code: number; err: string }; nodejs?: string } = {}) {
   const tmp = mkdtempSync(join(tmpdir(), "setup-updates-"));
   const paths = { opt: join(tmp, "opt"), data: join(tmp, "data"), secrets: join(tmp, "data/secrets"), dumps: join(tmp, "data/dumps"), run: join(tmp, "run") };
   const roots = { etc: join(tmp, "etc"), usr: join(tmp, "usr") };
@@ -23,7 +23,9 @@ function host(o: { id?: string; codename?: string; aptUpdate?: { code: number; e
   const exec = async (argv: string[]) => {
     calls.push(argv.join(" "));
     const ok = (out = "") => ({ code: 0, out, err: "" });
+    if (argv[0] === "dpkg" && argv[1] === "--compare-versions") return { code: argv[2]! > argv[4]! ? 0 : 1, out: "", err: "" };
     if (argv[0] === "dpkg") return ok("amd64\n");
+    if (argv[0] === "dpkg-query") return o.nodejs ? ok(o.nodejs) : { code: 1, out: "", err: "no packages found matching nodejs" };
     if (argv[0] === "curl") return (writeFileSync(argv[argv.length - 1]!, "key"), ok());
     if (argv[0] === "gpg" && argv.includes("--show-keys")) {
       const name = argv[argv.length - 1]!.split(".key-")[1] as string;
@@ -64,6 +66,21 @@ test("the install's package step turns on unattended upgrades with no automatic 
   // NodeSource's nodejs is installed at its pin and held, so a legacy host's 24.22.3 is moved.
   expect(h.calls.find((c) => c.includes("apt-get") && c.includes(" install ") && c.includes("runsc=")) ?? "").toContain(`nodejs=${pins.apt.nodejs!}`);
   expect(h.calls.find((c) => c.includes("apt-mark hold")) ?? "").toContain("nodejs");
+});
+
+test("the install moves a legacy NodeSource nodejs to the pin", async () => {
+  const h = host({ nodejs: "24.22.3-1nodesource1" });
+  await h.packages();
+  expect(h.calls.find((c) => c.includes("apt-get") && c.includes(" install ") && c.includes("runsc=")) ?? "").toContain(`nodejs=${pins.apt.nodejs!}`);
+  expect(h.calls.find((c) => c.includes("apt-mark hold")) ?? "").toContain("nodejs");
+});
+
+test("the install leaves a host's newer, independently managed nodejs alone rather than downgrading and holding it", async () => {
+  const h = host({ nodejs: "25.1.0-1nodesource1" });
+  await h.packages();
+  expect(h.calls.find((c) => c.includes("apt-get") && c.includes(" install ") && c.includes("runsc=")) ?? "").not.toContain("nodejs=");
+  expect(h.calls.find((c) => c.includes("apt-mark hold")) ?? "").not.toContain("nodejs");
+  expect(h.logs.join("\n")).toContain("leaving the host's own Node alone");
 });
 
 test("the carried script refreshes, upgrades only the installed, unheld linux* packages, then prunes", async () => {

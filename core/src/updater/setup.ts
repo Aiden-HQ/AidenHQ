@@ -181,9 +181,15 @@ export function hostSetup(o: { run: Exec; paths?: Paths; log(line: string): void
       await aptUpdate(o.run, (line) => o.log(line));
       // live-restore before the install that may restart dockerd, so a converged host keeps its containers.
       await this.dockerCaps();
-      const exact = [...Object.entries(rel.apt).map(([k, v]) => `${k}=${v}`), `runsc=${pins.apt.runsc}`, `nodejs=${pins.apt.nodejs}`, ...(o.tailscale !== false ? [`tailscale=${pins.apt.tailscale}`] : [])];
+      // A host may carry its own newer Node (an independently managed install); the pin never downgrades it. A missing, older or
+      // legacy NodeSource nodejs converges, dpkg's ordering deciding as reboot.ts does for kernels.
+      const node = await o.run(["dpkg-query", "-W", "-f=${Version}", "nodejs"]);
+      const installedNode = node.code === 0 ? node.out.trim() : "";
+      const newerNode = installedNode !== "" && (await o.run(["dpkg", "--compare-versions", installedNode, "gt", pins.apt.nodejs])).code === 0;
+      if (newerNode) o.log(`host nodejs ${installedNode} is newer than the pin ${pins.apt.nodejs}: leaving the host's own Node alone`);
+      const exact = [...Object.entries(rel.apt).map(([k, v]) => `${k}=${v}`), `runsc=${pins.apt.runsc}`, ...(newerNode ? [] : [`nodejs=${pins.apt.nodejs}`]), ...(o.tailscale !== false ? [`tailscale=${pins.apt.tailscale}`] : [])];
       await apt("install", "--allow-downgrades", "--allow-change-held-packages", ...exact);
-      await ok(["apt-mark", "hold", ...Object.keys(rel.apt), "runsc", "nodejs", ...(o.tailscale !== false ? ["tailscale"] : [])], "holding the pinned packages");
+      await ok(["apt-mark", "hold", ...Object.keys(rel.apt), "runsc", ...(newerNode ? [] : ["nodejs"]), ...(o.tailscale !== false ? ["tailscale"] : [])], "holding the pinned packages");
       await this.autoUpdates(rel.distro, cn);
       const which = await ok(["sh", "-c", "command -v runsc"], "finding runsc");
       return which.out.trim();
