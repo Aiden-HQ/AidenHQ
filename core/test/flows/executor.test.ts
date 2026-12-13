@@ -334,7 +334,7 @@ test("not signed in still lists tools, each answering how to connect", async () 
   const listed = await w.q("select t.tool from core.grants g join core.tools t using (workspace_id, connection, tool) where g.agent_id = $1 and g.connection = 'exmail' order by t.tool", [agent]);
   expect(listed.map((r) => r.tool)).toContain("send_message");
   const { result } = await call(w, agent, { connection: "exmail", tool: "search", args: { query: "x" } });
-  expect(result).toEqual({ kind: "refused", code: "not_connected", why: "exmail is not connected: connect it in Settings → Connections" });
+  expect(result).toEqual({ kind: "refused", code: "not_connected", why: "exmail is not connected: connect it on the Connections page" });
   expect(v.calls).toEqual([]);
 }, 30_000);
 

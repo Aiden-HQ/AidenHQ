@@ -744,7 +744,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     await reconcileBindings();
   };
   const secrets = moduleSecrets({ vault: o.vault, registry, creds, check: o.checkSecret, rebind: reconcileBindings, changed: settingsChanged });
-  const executor = createExecutor({ store, ws: o.ws, registry, workers, mcp, net, credentials, creds, ...(o.mints ? { mints: o.mints } : {}), vault: o.vault, ...(o.board ? { board: httpsBoard(o.board).origin } : {}), ...(o.adapter ? { adapter: o.adapter } : {}), saveSecret: (module, name, value) => secrets.ownerSave(module, name, value) });
+  const executor = createExecutor({ store, ws: o.ws, registry, workers, mcp, net, credentials, creds, ...(o.mints ? { mints: o.mints } : {}), vault: o.vault, ...(o.board ? { board: httpsBoard(o.board).origin } : {}), ...(o.adapter ? { adapter: o.adapter } : {}), saveSecret: (module, name, value) => secrets.ownerSave(module, name, value, { issued: true }) });
   // The start admits every module the load read as a live pass admits a revision, against the whole read set.
   // A start that fails leaves no module code, tool refresh or pool behind.
   try {
@@ -828,7 +828,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     probe: (connection, tool, args, bounds) => toolHost.readFor(undefined, { connection, tool, args }, undefined, undefined, bounds),
     ping: (connection, bounds) => mcp.request(connection, "default", "tools/list", {}, { write: false, ...bounds }).then((r) => r.kind === "ok" || r.kind === "rpc_error"),
     setting: (module, key) => declaredSetting.get(module, key),
-    saveSecret: (module, name, value) => secrets.ownerSave(module, name, value),
+    saveSecret: (module, name, value) => secrets.ownerSave(module, name, value, { issued: true }),
     shared: (module, idSecret) => sharedApp({ store, ws: o.ws, vault: o.vault, orgs: () => readOrganisations(join(o.dirs.official, "organisations.json"), registry.modules.values()) }, module, idSecret),
   });
 

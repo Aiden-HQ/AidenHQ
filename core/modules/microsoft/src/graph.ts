@@ -43,7 +43,7 @@ function problem(status: number, body: string, headers: Record<string, string>, 
     // A body that is not JSON is reported as text.
   }
   // Graph's own words for the common account problems, so the agent can say what the owner should change.
-  const hint = status === 401 ? " The Microsoft 365 sign-in lapsed: reconnect it in Settings → Connections." : status === 403 ? " Microsoft refused: the sign-in may lack the scope (reconnect and allow it), or an admin must approve it." : "";
+  const hint = status === 401 ? " The Microsoft 365 sign-in lapsed: reconnect it on the Connections page." : status === 403 ? " Microsoft refused: the sign-in may lack the scope (reconnect and allow it), or an admin must approve it." : "";
   return new GraphError(status, `Microsoft Graph ${status}: ${said.slice(0, 300)}${hint}`, code, retryAfterMs(headers, now));
 }
 

@@ -260,7 +260,7 @@ export function upgradeProblems(d: ProblemDeps) {
       // The check and the record are one transaction on the sign-in's lock, shared with an agent's access page: whichever gets
       // there first is the one page. The id carries this pass's instant, so a later pass can record again after an unknown send.
       const subjects = await signinSubjects(d.store.pool, d.ws, signin);
-      const text = `${signin} stopped working after the update to ${release}: it was connected before and needs connecting again now. Only you can sign in: Settings → Connections → ${signin} → Connect.`;
+      const text = `${signin} stopped working after the update to ${release}: it was connected before and needs connecting again now. Only you can sign in: Connections → ${signin} → Connect.`;
       await d.owner.once(`connection-lost:${release}:${signin}:${now.toISOString()}`, text, "alert", subject, {
         lock: signinPageKey(d.ws, signin),
         want: async (tx) => !(await pagedSince(tx, d.ws, subjects, since)),

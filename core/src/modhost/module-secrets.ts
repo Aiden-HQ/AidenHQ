@@ -60,7 +60,7 @@ export function entryKeys(raw: string | undefined, field: string): string[] {
 const MAP_KEY = /^[a-z0-9][a-z0-9_-]{0,62}$/;
 
 /** The settings' check of a pasted or cleared secret (its declared shape, then the module's own hook), given at composition. */
-export type SecretCheck = (s: { module: string; name: string; key?: string; op: "set" | "clear"; value?: unknown }) => Promise<Refusal | undefined>;
+export type SecretCheck = (s: { module: string; name: string; key?: string; op: "set" | "clear"; value?: unknown; issued?: true }) => Promise<Refusal | undefined>;
 type Saved = Promise<{ ok: true } | Refusal>;
 
 export type ModuleSecrets = {
@@ -71,7 +71,8 @@ export type ModuleSecrets = {
   keys(module: string, secret: string): string[];
   // The owner's own value (pasted, or issued by the vendor to the owner's own press), checked first; empty clears it. A
   // connection signing with it holds it as its credential too. An organisation's later return to own apps keeps it.
-  ownerSave(module: string, name: string, value: string): Saved;
+  // `issued`: the vendor gave the value (a sign-in or a create), so the module's declared vendor probe of a pasted value is skipped.
+  ownerSave(module: string, name: string, value: string, o?: { issued?: true }): Saved;
   // A value the owner saved before, carried whole (a map secret's every entry included): the kernel's own
   // checks only (declared, a credential's length, a declared pattern), never the module's hook, which judges one press.
   put(module: string, name: string, value: string): Saved;
@@ -127,9 +128,9 @@ export function moduleSecrets(d: {
     get,
     saved: (module, name) => (get(module, name) ?? "") !== "",
     keys: (module, secret) => Object.keys(readMap(module, secret)).filter((k) => MAP_KEY.test(k)),
-    async ownerSave(module, name, value) {
+    async ownerSave(module, name, value, o) {
       // Declared is read after the module's hook answers: a module turned off meanwhile keeps nothing.
-      const bad = (await d.check(value ? { module, name, op: "set", value } : { module, name, op: "clear" })) ?? undeclared(module, name) ?? shortCredential(module, name, value);
+      const bad = (await d.check(value ? { module, name, op: "set", value, ...(o?.issued ? { issued: true as const } : {}) } : { module, name, op: "clear" })) ?? undeclared(module, name) ?? shortCredential(module, name, value);
       if (bad) return bad;
       await d.vault.remove(asideName(module, name));
       return write(module, name, value);

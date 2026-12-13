@@ -1,5 +1,5 @@
 import type { Manifest } from "@aidenhq/core-sdk";
-import type { SecretShape } from "../../sdk/src/manifest.ts";
+import type { SecretProbe, SecretShape } from "../../sdk/src/manifest.ts";
 import { CORE_SETTINGS } from "./core-settings.ts";
 import { SettingDecl, type Tier } from "./decide.ts";
 
@@ -36,7 +36,7 @@ export type ModuleFacts = {
   adapterEnv?: Record<string, string>;
   // Declares `hook:validate`, the module's own check of its settings and secrets.
   validates: boolean;
-  secrets: Record<string, { shape?: SecretShape }>;
+  secrets: Record<string, { shape?: SecretShape; probe?: SecretProbe }>;
 };
 
 export type Declared = { module: string; decl: SettingDecl };

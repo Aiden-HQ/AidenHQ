@@ -22,6 +22,8 @@ const FEED_REQUIRED_BY = ["code-review", "ship", "maintainer", "approval-carry",
 const FEED_EVERY_MS = 30_000;
 const NAME = /^[A-Za-z0-9_.-]{1,100}$/;
 const REPO = /^[\w.-]+\/[\w.-]+$/;
+// `local` is the install's own code host (core/src/code): its repos have no GitHub API path, so no feed or branch scope names them.
+const onGitHub = (repo: string) => REPO.test(repo) && !repo.toLowerCase().startsWith("local/");
 // A branch name git allows (no space, control character or ~^:?*[\\); the URL path encodes it.
 const BRANCH = /^[^\s\x00-\x1f\x7f~^:?*[\\]{1,200}$/;
 const VELOCITY_DAYS = 365;
@@ -53,7 +55,7 @@ export function githubSource(deps: Deps, tuning: Tuning = {}) {
       // An app's own branch is read whatever else is watched (a repo the feed also reads announces a default-branch move twice;
       // the apps platform takes a commit once). A lookup that fails costs only these scopes this time (`keep` holds their tips).
       try {
-        for (const b of (await deps.config.deployBranches?.()) ?? []) if (REPO.test(b.repo) && BRANCH.test(b.branch)) out.push({ scope: `branch:${b.repo.toLowerCase()}@${b.branch}`, retire: "keep", historyDays: 0, everyMs: FEED_EVERY_MS, requiredBy: ["apps-platform"] });
+        for (const b of (await deps.config.deployBranches?.()) ?? []) if (onGitHub(b.repo) && BRANCH.test(b.branch)) out.push({ scope: `branch:${b.repo.toLowerCase()}@${b.branch}`, retire: "keep", historyDays: 0, everyMs: FEED_EVERY_MS, requiredBy: ["apps-platform"] });
       } catch (err) {
         deps.warn?.(`github: no app branch scopes this time: ${err instanceof Error ? err.message : String(err)}`);
       }
@@ -238,7 +240,7 @@ async function coveredRepos(gh: Gh, owner: string, coverage: string[]): Promise<
  */
 export async function watchedRepos(gh: Gh, config: Config, warn: ((m: string) => void) | undefined, only?: string): Promise<string[]> {
   const out = new Map<string, string>();
-  for (const repo of await config.repos()) if (REPO.test(repo)) out.set(repo.toLowerCase(), repo);
+  for (const repo of await config.repos()) if (onGitHub(repo)) out.set(repo.toLowerCase(), repo);
   const owner = only?.split("/")[0]?.toLowerCase();
   for (const org of (await config.watchedOrgs?.()) ?? []) {
     if (!NAME.test(org) || (owner !== undefined && org.toLowerCase() !== owner) || (only !== undefined && out.has(only.toLowerCase()))) continue;

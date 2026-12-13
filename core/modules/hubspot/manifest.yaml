@@ -124,6 +124,6 @@ setup_flows:
         secret: hubspot_client_secret
         title: Client secret
         text: |
-          Copy the connector's **Client secret** and paste it below. Then press **Connect** on the HubSpot connection (Settings, Connections) and allow access: {callback_note}
+          Copy the connector's **Client secret** and paste it below. Then press **Connect** on the HubSpot connection (Connections) and allow access: {callback_note}
 
           Agents read as you, so they see only what you can see in HubSpot.

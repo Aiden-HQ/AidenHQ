@@ -70,7 +70,7 @@ connections:
           only:
             body: [chat_id, text]
           fixed:
-            /text: "This bot is private: it answers only its owner. If it's yours, pair it from the Board (Settings, Connections, Telegram)."
+            /text: "This bot is private: it answers only its owner. If it's yours, pair it from the Board (Connections, Telegram)."
     channel:
       send: send_notice
       order: 20

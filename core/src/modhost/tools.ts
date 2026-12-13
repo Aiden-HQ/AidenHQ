@@ -12,7 +12,7 @@ import type { Mcp } from "./mcp.ts";
 import type { NetPolicy } from "./netpolicy.ts";
 import { appToken, credentialFor, fairTimeout, healthOf, renewOn401 } from "./outbound.ts";
 import { RAW_TOOLS, rawGet, rawPlan } from "./raw-http.ts";
-import { TOOL_MS, type ResolvedConnection } from "./connection.ts";
+import { CONNECTIONS_PAGE, TOOL_MS, type ResolvedConnection } from "./connection.ts";
 import { bindRequest, checkPlan, Plan, Verify, type Rendered } from "./plan-check.ts";
 import type { LoadedModule, Registry } from "./registry.ts";
 import { ownerOnly } from "./setup.ts";
@@ -217,7 +217,7 @@ export function createToolHost(d: Deps): ToolHost {
     // An agent never presses the owner's setup action; the executor holds the same line for every other origin.
     if (ref && ownerOnly(o.m, c.connection, c.tool)) return refuse("owner_only", `${c.connection}.${c.tool} is the owner's own setup action`);
     if (typeof rows[0].drift === "string") return refuse("tool_disabled", rows[0].drift);
-    if (rows[0].status === "needs_connect") return refuse("not_connected", `${c.connection} is not connected: connect it in Settings → Connections`);
+    if (rows[0].status === "needs_connect") return refuse("not_connected", `${c.connection} is not connected: connect it on ${CONNECTIONS_PAGE}`);
     let args = c.args;
     let account: string | undefined;
     // A connection that sends a secret map's entries has its account pinned by the module's own hook from who is asking: an
@@ -378,7 +378,7 @@ export function createToolHost(d: Deps): ToolHost {
           if (c.tool !== "get") return refuse("unknown_tool", `${c.connection}.${c.tool} is not a read`);
           const cred = o.r.auth.kind === "none" ? { headers: {} } : await credentialFor(d.credentials, bound);
           if ("outage" in cred) return refuse("unavailable", cred.outage);
-          if ("missing" in cred) return { kind: "failed", error: `${c.connection} has no credential for ${bound.account}: connect it in Settings → Connections`, unauthorized: true };
+          if ("missing" in cred) return { kind: "failed", error: `${c.connection} has no credential for ${bound.account}: connect it on ${CONNECTIONS_PAGE}`, unauthorized: true };
           out = await rawRead(c.connection, o.c, p.args, cred, b);
           break;
         }

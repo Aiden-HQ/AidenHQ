@@ -14,7 +14,7 @@ import { SignInUnavailable } from "./oauth.ts";
 import { appToken, credentialFor, writeAnswered, type Credentials, type Sent } from "./outbound.ts";
 import { redactText, redactValue, secretsOf } from "./redact.ts";
 import { pointerGet, pushRequest, REF, Rendered, targetOf, type PlanRequest } from "./plan-check.ts";
-import { TOOL_MS, type ResolvedConnection } from "./connection.ts";
+import { CONNECTIONS_PAGE, TOOL_MS, type ResolvedConnection } from "./connection.ts";
 import type { LoadedModule, Registry } from "./registry.ts";
 import { ownerOnly } from "./setup.ts";
 import { capBytes, mcpText, servedBy } from "./tools.ts";
@@ -392,11 +392,11 @@ export function createExecutor(d: Deps): Executor {
           const label = signin.auth.scopes.labels?.[need.group];
           const has = label ? `${label}; ${group.join(", ")}` : group.join(", ");
           const link = d.board ? `${d.board}/#/connections?connect=${encodeURIComponent(signin.name)}` : undefined;
-          return failed(`${signin.name}'s grant for account ${account} does not include the optional ${need.group} scope group (${has}), so nothing was sent: ${need.detail}. ${link ? `Connect ${signin.name}: ${link}` : `Connect ${signin.name} in Settings → Connections`}`);
+          return failed(`${signin.name}'s grant for account ${account} does not include the optional ${need.group} scope group (${has}), so nothing was sent: ${need.detail}. ${link ? `Connect ${signin.name}: ${link}` : `Connect ${signin.name} on ${CONNECTIONS_PAGE}`}`);
         }
       }
       // An outage reads as the vendor's sentence; only a missing sign-in sends the owner to reconnect.
-      const missing = `${r.connection} has no credential for account ${r.account ?? "default"}: connect it in Settings → Connections`;
+      const missing = `${r.connection} has no credential for account ${r.account ?? "default"}: connect it on ${CONNECTIONS_PAGE}`;
       if (auth.kind === "path_token") {
         // Only a lookup that answered with no credential proves its absence; a store that failed proves nothing.
         let answered = true;
