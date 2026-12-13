@@ -289,7 +289,8 @@ test("an owner task that first blocks agent work pages once, and the digest says
   expect(await pages()).toHaveLength(0);
   // The agent's task blocks on it: that is when the wait starts, and the owner is paged once, however often it is blocked again.
   await x.tx((t) => block(t, parent, [ask], { actor: by, authority: "owner" }));
-  expect(await pages()).toHaveLength(1);
+  // The page is a delivered event, not part of the block's transaction: wait for it.
+  await until("the owner is paged", async () => (await pages()).length === 1 || undefined);
   await x.tx((t) => block(t, parent, [ask], { actor: by, authority: "owner" }));
   expect(await pages()).toHaveLength(1);
   // An agent's own reply wait is not the owner's.
