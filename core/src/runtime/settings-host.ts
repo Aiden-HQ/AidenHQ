@@ -29,7 +29,7 @@ function factsOf(m: LoadedModule): ModuleFacts {
     ...(m.manifest.adapter_env ? { adapterEnv: m.manifest.adapter_env } : {}),
     validates: m.bundle !== undefined,
     // Every secret the owner may paste: shapes come from the host-bound declarations.
-    secrets: Object.fromEntries(pasteableSecrets(m).map((k) => [k, { ...(m.manifest.secrets?.[k]?.shape ? { shape: m.manifest.secrets[k].shape } : {}), ...(m.manifest.secret_probes?.[k] ? { probe: m.manifest.secret_probes[k] } : {}) }])),
+    secrets: Object.fromEntries(pasteableSecrets(m).map((k) => [k, { ...(m.manifest.secrets?.[k]?.shape ? { shape: m.manifest.secrets[k].shape } : {}), ...(m.tier === "official" && m.manifest.secret_probes?.[k] ? { probe: m.manifest.secret_probes[k] } : {}) }])),
   };
 }
 

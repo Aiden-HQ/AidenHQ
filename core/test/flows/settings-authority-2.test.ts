@@ -129,6 +129,9 @@ test("a declared secret probe refuses only the vendor's named answer and fails o
   const check = (value: string) => x.s.checkSecret(x.ws, { module: "kit", name: "client_id", op: "set", value });
   expect(await check("bad.id")).toMatchObject({ code: "invalid", errors: [{ field: "client_id", message: "The vendor doesn't know this id." }] });
   expect(sent).toEqual([{ url: "https://vendor.example/api/check", body: "client_id=bad.id&code=x" }]);
+  // A value the vendor itself issued is not asked back.
+  expect(await x.s.checkSecret(x.ws, { module: "kit", name: "client_id", op: "set", value: "bad.id", issued: true })).toBeUndefined();
+  expect(sent).toHaveLength(1);
   answer = () => Response.json({ ok: false, error: "bad_client_secret" });
   expect(await check("good.id")).toBeUndefined();
   answer = () => new Response("<html>", { status: 502 });

@@ -23,7 +23,7 @@ const moduleName = z.string().regex(MODULE_NAME, "a module name is lowercase let
  * The module API this SDK provides (SemVer, `core/sdk/package.json`'s version): the manifest schema, `HostApi`, the
  * helpers and the zod major the SDK re-exports. A manifest's `core:` range must cover it.
  */
-export const MODULE_API = "3.1.0";
+export const MODULE_API = "3.2.0";
 /** The header a manifest the kernel writes for a new module starts with: `core` stays at the base API a new module uses, so any kernel of this major can load it. */
 export const MANIFEST_HEADER = { protocol: 2, version: "1.0.0", core: "^3.0.0" } as const;
 // semver.org's grammar.
@@ -105,7 +105,8 @@ const Secret = z.strictObject({ header: text, prefix: z.string().optional(), hos
 
 // A kernel-side check of a pasted secret with its vendor, before it is stored: the kernel POSTs `form` (`${value}` stands for the
 // pasted value) to `url`, a host this module's `http.hosts` covers, and refuses the save when the JSON answer's `field` is `equals`.
-// Any other answer, and a network failure, lets the value save. The value never reaches the module's worker.
+// Any other answer, and a network failure, lets the value save. The value never reaches the module's worker. Only an official
+// module's probe runs (the kernel's own request, outside the module network policy).
 const SecretProbe = z.strictObject({
   url: z.string().regex(/^https:\/\//, "an https address"),
   form: z.record(z.string(), z.string()),

@@ -189,14 +189,14 @@ async function probeSecret(probe: SecretProbe, name: string, value: unknown, doF
  * kernel, and the module's own check given only the name and the operation. The value never reaches the worker. An
  * unreachable hook refuses a clear (the key may be in use) and lets a set through.
  */
-export async function checkSecret(ws: WorkspaceId, s: { module: string; name: string; key?: string; op: "set" | "clear"; value?: unknown }, ports: SettingsPorts): Promise<SaveRefusal | undefined> {
+export async function checkSecret(ws: WorkspaceId, s: { module: string; name: string; key?: string; op: "set" | "clear"; value?: unknown; issued?: true }, ports: SettingsPorts): Promise<SaveRefusal | undefined> {
   const m = ports.modules(ws).find((x) => x.name === s.module);
   const decl = m?.secrets[s.name];
   if (!m || !decl) return refuse("not_found", `${s.module} declares no secret ${s.name}`);
   if (s.op === "set") {
     const bad = shapeProblem(s.name, decl.shape, s.value);
     if (bad) return bad;
-    const refused = decl.probe && (await probeSecret(decl.probe, s.name, s.value, ports.fetch ?? fetch));
+    const refused = decl.probe && !s.issued && (await probeSecret(decl.probe, s.name, s.value, ports.fetch ?? fetch));
     if (refused) return refused;
   }
   if (!m.validates) return undefined;
