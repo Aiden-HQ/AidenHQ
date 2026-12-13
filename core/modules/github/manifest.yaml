@@ -300,7 +300,7 @@ connections:
             /sha: ["[0-9a-f]{40}"]
             /merge_action: [merge_queue]
             /merge_method: [squash, merge, rebase]
-            /commit_message: ["AidenHQ-Merge: [0-9a-f-]{36}"]
+            /commit_message: ["Merge-Mark: [0-9a-f-]{36}"]
             /query: ["mutation\\(\\$pr: ID!, \\$head: GitObjectID!\\) \\{ enqueuePullRequest\\(input: \\{ pullRequestId: \\$pr, expectedHeadOid: \\$head \\}\\) \\{ mergeQueueEntry \\{ id \\} \\} \\}"]
             /variables/head: ["[0-9a-f]{40}"]
       pr_apply_repair:

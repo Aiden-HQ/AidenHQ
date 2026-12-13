@@ -71,7 +71,7 @@ test("a PR opens from the task's own branch, signed, and records its task once; 
   expect(first.result).toMatchObject({ kind: "ok", result: { number: 7 } });
   const [open] = sent(g);
   expect(path(open!)).toBe("/repos/acme/api/pulls");
-  expect(json(open)).toMatchObject({ title: "Fix", base: "main", body: expect.stringMatching(new RegExp(`^Fixes the thing\\.\\n\\n<!-- AidenHQ-Open: [0-9a-f]{32} -->\\n\\n${SIGNATURE.replace(/[[\]().]/g, "\\$&")}$`)) });
+  expect(json(open)).toMatchObject({ title: "Fix", base: "main", body: expect.stringMatching(new RegExp(`^Fixes the thing\\.\\n\\n<!-- Open-Mark: [0-9a-f]{32} -->\\n\\n${SIGNATURE.replace(/[[\]().]/g, "\\$&")}$`)) });
   // Recorded once GitHub confirmed it, with its number.
   const rows = await until("the PR to be recorded", async () => (await g!.h.db.owner.pool.query("select repo, number, branch, task_id from mod_github.pr_tasks")).rows[0] && (await g!.h.db.owner.pool.query("select repo, number, branch, task_id from mod_github.pr_tasks")));
   expect(rows.rows).toEqual([{ repo: "acme/api", number: 7, branch: expect.stringMatching(/^agent\/\d+\/fix$/), task_id: first.task }]);
@@ -471,7 +471,7 @@ test("merge waits and fails by the merge rule and code review's verdict, then me
   expect(await merge()).toMatchObject({ kind: "ok", result: { merged: true } });
   const puts = sent(w);
   expect(puts).toHaveLength(1);
-  expect(json(puts[0])).toEqual({ sha: HEAD, merge_method: "squash", commit_message: expect.stringMatching(/^AidenHQ-Merge: [0-9a-f-]{36}$/) });
+  expect(json(puts[0])).toEqual({ sha: HEAD, merge_method: "squash", commit_message: expect.stringMatching(/^Merge-Mark: [0-9a-f-]{36}$/) });
 }, 90_000);
 
 test("pr_merge sends nothing while GitHub holds the merge and merges once it reads CLEAN; pr_state shows the checks as the rule judged them", async () => {
@@ -760,7 +760,7 @@ test("a merge whose answer was lost is proved only by its own mark: an open PR o
   const row = await until("the merge to be lost", async () => (await w.h.q("select effect_key, state from core.writes where tool = 'pr_merge' and state = 'unknown'"))[0]);
   const status = () => w.h.host.executor.status?.({ ws: w.h.ws, connection: CONN, effectKey: String(row?.effect_key) });
   expect(await status()).toBe("unknown");
-  merged = { message: "Fix (#7)\n\nAidenHQ-Merge: 00000000-0000-4000-8000-000000000000" };
+  merged = { message: "Fix (#7)\n\nMerge-Mark: 00000000-0000-4000-8000-000000000000" };
   expect(await status()).toBe("unknown");
   merged = { message: `Fix (#7)\n\n${mark}` };
   expect(await status()).toMatchObject({ state: "delivered", result: { merged: true, sha: "d".repeat(40) } });

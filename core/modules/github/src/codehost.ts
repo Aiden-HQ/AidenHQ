@@ -26,7 +26,7 @@ const PATH_PAGE_BYTES = 7_000;
 const CHECK_PAGE_BYTES = 7_000;
 const TREE_KEEP_MS = 60_000;
 let treeRead: { key: string; at: number; paths: string[]; truncated: boolean } | undefined;
-const MARK = /^AidenHQ-Merge: [0-9a-f-]{36}$/;
+const MARK = /^Merge-Mark: [0-9a-f-]{36}$/;
 const repoArg = RepoInput.describe("owner/repo, or the repository's GitHub address");
 // A repository exactly as GitHub names it (no trailing slash or extra segment): what a creation or setting change is checked and sent for.
 const plainRepo = RepoInput.describe("owner/repo, or the repository's GitHub address");
@@ -88,14 +88,14 @@ export async function publishable(ctx: HostApi, repo: string, branch?: string): 
 /** One mark per task and PR head: a replayed step gets the same arguments back, and no other actor's merge carries it. */
 function markOf(task: string, repo: string, number: number, head: string): string {
   const h = createHash("sha256").update(`${task}:${repo.toLowerCase()}#${number}@${head}`).digest("hex");
-  return `AidenHQ-Merge: ${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20, 32)}`;
+  return `Merge-Mark: ${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20, 32)}`;
 }
 
 // An open's mark: plain hex, which the product repo's scrub passes (a uuid shape is owner data there).
 function openMark(task: string, repo: string, a: { head: string; base: string; title: string }): string {
-  return `AidenHQ-Open: ${createHash("sha256").update(JSON.stringify([task, repo.toLowerCase(), a.head, a.base, a.title])).digest("hex").slice(0, 32)}`;
+  return `Open-Mark: ${createHash("sha256").update(JSON.stringify([task, repo.toLowerCase(), a.head, a.base, a.title])).digest("hex").slice(0, 32)}`;
 }
-const OPEN_MARK = /<!-- (AidenHQ-Open: [0-9a-f]{32}) -->/g;
+const OPEN_MARK = /<!-- (Open-Mark: [0-9a-f]{32}) -->/g;
 
 const PrFile = z.array(z.looseObject({ filename: z.string(), status: z.string(), previous_filename: z.string().optional() }));
 type PrState = NonNullable<NonNullable<MergeState["repository"]>["pullRequest"]>;

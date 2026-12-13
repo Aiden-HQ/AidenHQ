@@ -346,7 +346,9 @@ export function createWrites(d: WriteDeps) {
     if (rendered && "kind" in rendered) return rendered;
     // A target the owner listed to take agent work as his own sign-in: the words go out as written, recorded as signed with no
     // signature (the write still names the agent that made it), and rendered again from them.
-    if (rendered?.unsigned && s.signed) {
+ if (rendered?.unsigned && s.signed) {
+      // Several texts (a review's line comments) come back without a receipt for each, so unsigned they would read as the owner's.
+      if (signedFieldsIn(prepared.args, s.signed.field).length > 1) return refuse("owner_one_text", `this write goes out unsigned as the owner's sign-in (a repository listed in github_human_repos), so it carries one text: put line comments in the review's body`);
       s = { kind: "signed", args: prepared.args, signed: { field: s.signed.field, signature: "" } };
       rendered = await renderOf(s.args);
       if (rendered && "kind" in rendered) return rendered;

@@ -362,13 +362,15 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
     },
   };
 
-  // The branch's tip when it is GitHub's commit of exactly the uploaded head's content, made since the push was prepared.
+  // The branch's tip when it is GitHub's commit of exactly the uploaded head's content on the commit the push landed on (the tip
+  // checked, else the merge base): one commit on that parent holding that tree.
   async function remade(p: z.infer<typeof Prepared>): Promise<string | undefined> {
     const tip = await git.remoteTip(p.repo, p.branch).catch(() => undefined);
-    if (!tip || tip === p.remoteBefore) return undefined;
+    const on = p.remoteBefore ?? p.bases[0];
+    if (!tip || !on || tip === p.remoteBefore) return undefined;
     await git.fetch(p.repo, tip).catch(() => undefined);
-    const tree = await git.treeOf(p.repo, tip);
-    return tree && tree === (await git.treeOf(p.repo, p.head)) ? tip : undefined;
+    const [tree, parent] = await Promise.all([git.treeOf(p.repo, tip), git.resolve(p.repo, `${tip}^`)]);
+    return tree && parent === on && tree === (await git.treeOf(p.repo, p.head)) ? tip : undefined;
   }
 
   // A repo the owner listed: the uploaded content as one commit GitHub makes and signs as his sign-in, on the tip checked (or on
@@ -381,7 +383,8 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
       if (why) return { outcome: "failed", error: why };
       if (Date.now() > notAfter) return { outcome: "failed", error: "the checks before sending took too long, so nothing was pushed: push again" };
       const changes = await git.changes(repo, from, head);
-      const files: Record<string, Buffer> = {};
+      // No prototype: a file named `__proto__` is a path like any other.
+      const files: Record<string, Buffer> = Object.create(null);
       for (const c of changes) {
         if (c.after === "000000") continue;
         const bytes = await git.blob(repo, head, c.path, OWNER_FILE_MAX);

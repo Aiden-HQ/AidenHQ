@@ -80,12 +80,15 @@ and reads there.
   attribution (`Co-authored-by:` trailers, "Generated with/by" lines, lines linking aidenhq.ai). GitHub writes regular files:
   a new executable, a link, a submodule or a mode change is refused before anything is sent. The branch's tip is then
   GitHub's commit, not the upload: the next publish lands on a tip whose tree some commit of the upload's history holds, and
-  delivery is proved by the tip holding the uploaded head's tree. The write's arguments record `owner: true`; a setting
+  delivery is proved by the tip being one commit on the commit it landed on, holding the uploaded head's tree. The write's arguments record `owner: true`; a setting
   changed between prepare and send fails the push.
 - **Writes.** A write whose requests all target a listed repository is filed as the owner's account even where the App is
   installed, and its text goes out as written: `render` (`core/src/modhost/tools.ts`) says so, and the write is rendered
   again from the unsigned words and recorded as signed with an empty signature, which the executor accepts only for an
-  account that is not an App's. Pull requests, comments, labels and reviews there all go this way.
+  account that is not an App's. Pull requests, comments, labels and reviews there all go this way; any request of a plan on
+  a listed repository counts (an issue with its project's GraphQL steps). A write with several texts (a review's line
+  comments) is refused there, since no receipt matches each one. The pull request's open mark and the merge commit's mark
+  are neutral (`Open-Mark:`, `Merge-Mark:`), naming no product.
 - **No sign-in.** A publish to a listed repository with no GitHub sign-in connected is refused when prepared
   (`owner_signin_needed`, naming the setting), before anything is uploaded to GitHub; a write is refused when filed.
 - **Authorship stays provable.** The write record still names the agent and task. The change feed treats the sign-in's
