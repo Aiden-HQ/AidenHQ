@@ -11,7 +11,7 @@ import { coreToolOf, runCore } from "./tools/index.ts";
 import { refOf, type Status, type ToolEnv } from "./core-kit.ts";
 import { WEB } from "../tool-rows/index.ts";
 import { runWeb } from "./web.ts";
-import { TOOL_RESULT_MAX, log } from "../kinds/index.ts";
+import { TOOL_RESULT_MAX, log, type ToolFailure } from "../kinds/index.ts";
 
 
 // One granted tool call, as a Codex box's MCP call runs it: grants, fencing, the write record's gates and the signature apply
@@ -29,6 +29,8 @@ type CallOutcome = {
   images?: string[];
   // The call armed a wake of this task: a reminder, a blocker, a Codex turn's question, or a tool whose answer says `armed: true` (a module's wait).
   armed?: true;
+  // How an error answer failed when the dispatch knows (a tool that ran and failed); an error with none is the tool's own refusal.
+  failure?: ToolFailure;
 };
 
 const Armed = z.looseObject({ armed: z.literal(true) });
@@ -116,5 +118,5 @@ export async function runCall(env: ToolEnv, d: DispatchDeps, c: { name: string; 
   // An install limit refuses the call before it runs, and the answer alone never ends the attempt: page the owner here,
   // where the refusal surfaces, as an attempt ending at the limit would.
   if ("kind" in r && r.kind === "refused" && r.code === "spend_limit") await pageSpendLimitFor(env.store, a);
-  return { output: resultText(r, tool), moved: r.kind === "ok" || r.kind === "unknown", ...(r.kind === "ok" && armedBy(r.result) ? { armed: true as const } : {}) };
+  return { output: resultText(r, tool), moved: r.kind === "ok" || r.kind === "unknown", ...(r.kind === "ok" && armedBy(r.result) ? { armed: true as const } : {}), ...(r.kind === "failed" ? { failure: "failed" as const } : {}) };
 }

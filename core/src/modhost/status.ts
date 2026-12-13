@@ -91,8 +91,9 @@ export async function reportStatus(tx: Tx, ws: WorkspaceId, connection: string, 
   if (s.forget) signedOutAt.set(`${ws}/${connection}`, Date.now());
   const next = {
     status: s.status,
-    // A sign-in that no longer fits says why; only a failed check carries a default one.
-    problem: s.problem === undefined ? (s.status === "problem" ? "it failed its last check" : null) : s.problem ? s.problem.slice(0, 500) : null,
+    // A sign-in that no longer fits says why. A `problem` row always carries words (`connections_problem`): a reporter with none
+    // (an error whose message came back empty) reads as a failed check.
+    problem: s.problem ? s.problem.slice(0, 500) : s.status === "problem" ? "it failed its last check" : null,
     account: s.account === undefined ? was.account : s.account,
     lines: s.lines === undefined ? was.lines : s.lines,
   };
