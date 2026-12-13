@@ -851,7 +851,7 @@ contributes:
 secret_probes:
   slack_client_id:
     url: https://slack.com/api/oauth.v2.exchange
-    form: { client_id: "${value}", client_secret: aidenhq-probe, token: xoxe.xoxp-1-aidenhq-probe }
+    form: { client_id: "${value}", client_secret: aidenhq-probe, token: aidenhq-probe }
     refuse:
       field: error
       equals: invalid_client_id
