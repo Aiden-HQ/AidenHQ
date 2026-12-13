@@ -174,6 +174,8 @@ export function hostSetup(o: { run: Exec; paths?: Paths; log(line: string): void
       await vendorKey("gvisor", "https://gvisor.dev/archive.key", "/usr/share/keyrings/gvisor-archive-keyring.gpg", true);
       sourceList("/etc/apt/sources.list.d/gvisor.list", `deb [arch=${arch} signed-by=/usr/share/keyrings/gvisor-archive-keyring.gpg] ${repo("gvisor")}\n`);
       await vendorKey("nodesource", "https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key", "/etc/apt/keyrings/nodesource.gpg", true);
+      // NodeSource's own setup script writes a deb822 source with another keyring; apt refuses two Signed-By values for one URI.
+      rmSync(rooted("/etc/apt/sources.list.d/nodesource.sources"), { force: true });
       sourceList("/etc/apt/sources.list.d/nodesource.list", `deb [arch=${arch} signed-by=/etc/apt/keyrings/nodesource.gpg] ${pins.repos.nodesource}\n`);
       if (o.tailscale !== false) await tailscaleRepo(rel.distro, cn);
       await aptUpdate(o.run, (line) => o.log(line));

@@ -3,7 +3,7 @@
 // package step runs through the real wiring over a fake exec and temp roots, so no root and no package change is needed.
 import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { wire } from "../../src/updater/index.ts";
@@ -40,6 +40,9 @@ function host(o: { id?: string; codename?: string; aptUpdate?: { code: number; e
 
 test("the install's package step turns on unattended upgrades with no automatic reboot and the daily kernel timer", async () => {
   const h = host();
+  const stale = join(h.roots.etc, "apt/sources.list.d/nodesource.sources");
+  mkdirSync(join(h.roots.etc, "apt/sources.list.d"), { recursive: true });
+  writeFileSync(stale, "Types: deb\nURIs: https://deb.nodesource.com/node_24.x\n");
   await h.packages();
   expect(h.etc("apt/apt.conf.d/20auto-upgrades")).toContain('APT::Periodic::Unattended-Upgrade "1";');
   expect(h.etc("apt/apt.conf.d/52aidenhq-unattended")).toBe('Unattended-Upgrade::Automatic-Reboot "false";\n');
@@ -56,6 +59,7 @@ test("the install's package step turns on unattended upgrades with no automatic 
   expect(readFileSync(join(h.roots.etc, "apt/sources.list.d/docker.list"), "utf8")).toContain("signed-by=/etc/apt/keyrings/docker.asc");
   expect(statSync(join(h.roots.usr, "share/keyrings/gvisor-archive-keyring.gpg")).isFile()).toBe(true);
   expect(statSync(join(h.roots.etc, "apt/keyrings/nodesource.gpg")).isFile()).toBe(true);
+  expect(existsSync(stale)).toBe(false);
   expect(h.etc("apt/sources.list.d/nodesource.list")).toBe(`deb [arch=amd64 signed-by=/etc/apt/keyrings/nodesource.gpg] ${pins.repos.nodesource!}\n`);
   // NodeSource's nodejs is installed at its pin and held, so a legacy host's 24.22.3 is moved.
   expect(h.calls.find((c) => c.includes("apt-get") && c.includes(" install ") && c.includes("runsc=")) ?? "").toContain(`nodejs=${pins.apt.nodejs!}`);
