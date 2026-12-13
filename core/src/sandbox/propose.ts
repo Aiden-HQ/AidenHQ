@@ -33,7 +33,17 @@ const ProposeArgs = z.object({ name: z.string(), base: z.string(), files: z.reco
 const ProposePrepared = z.object({ name: z.string(), base: z.string(), files: z.record(z.string(), z.string()), plan: z.string(), repo: z.string(), branch: z.string(), expected: z.string(), from: z.string().nullable().optional(), change: z.string().optional(), deletions: z.array(z.string()).optional() }).strict();
 type ProposePrepared = z.infer<typeof ProposePrepared>;
 /** A prepared write from apply's deletions-only form: no module, no files, at least one rule to retire. */
-const deletionsOnly = (p: ProposePrepared) => p.deletions !== undefined && p.deletions.length > 0 && p.name === "" && Object.keys(p.files).length === 0;
+const deletionsOnly = (p: ProposePrepared): p is ProposePrepared & { deletions: string[] } => p.deletions !== undefined && p.deletions.length > 0 && p.name === "" && Object.keys(p.files).length === 0;
+
+/** The keys of these rule paths (all validated as agent rules by the caller). */
+const ruleKeys = (paths: string[]) => [...new Set(paths.flatMap((path) => { const key = AGENT_RULE.exec(path)?.[1]; return key ? [key] : []; }))];
+
+/** The first of these keys that still has an agent row in this workspace, or undefined when none is claimed. */
+async function heldAgentKey(store: Store, ws: WorkspaceId, keys: string[]): Promise<string | undefined> {
+  if (!keys.length) return undefined;
+  const held = (await store.pool.query("select key from core.agents where workspace_id = $1 and key = any($2::text[])", [ws, keys])).rows;
+  return held.length ? (isMap(held[0]) && typeof held[0].key === "string" ? held[0].key : keys[0]) : undefined;
+}
 // `head`: the commit the caller uploaded; a later upload of the branch in between refuses the call rather than apply that one.
 const ApplyArgs = z.object({ repo: z.string().min(1).max(200), branch: z.string().min(1).max(200), head: z.string().regex(/^[0-9a-f]{40}$/) }).strict();
 type ProposeDeps = { store: Store; git: GitCache; codeHost: CodeHost; instanceRepo(): string | undefined };
@@ -229,12 +239,9 @@ export function proposeModule(d: ProposeDeps) {
         if (atHead !== "absent") return refuse("not_a_deletion", `${path.slice(0, 120)} is still at the branch's head: a retired rule is deleted, not edited or added`);
       }
     }
-    const keys = [...new Set(deletions.map((path) => AGENT_RULE.exec(path)?.[1] ?? path))];
-    const held = (await d.store.pool.query("select key from core.agents where workspace_id = $1 and key = any($2::text[])", [ws, keys])).rows;
-    if (held.length) {
-      const key = isMap(held[0]) && typeof held[0].key === "string" ? held[0].key : keys[0];
-      return refuse("agent_in_use", `${String(key)} still has an agent row in this workspace: an agent's instance rule is retired only after its agent is gone`);
-    }
+    const keys = ruleKeys(deletions);
+    const held = await heldAgentKey(d.store, ws, keys);
+    if (held) return refuse("agent_in_use", `${held} still has an agent row in this workspace: an agent's instance rule is retired only after its agent is gone`);
     const modules = await d.git.tree(repo, base, "modules", 0);
     for (const entry of modules ?? []) {
       const m = /^([^/]+)\/manifest\.yaml$/.exec(entry.path);
@@ -371,7 +378,14 @@ export function proposalHandlers(k: ProposalKit) {
     } catch (e) {
       return { outcome: "failed", error: `nothing was written: ${errText(e).slice(0, 300)}` };
     }
-    const gate = async () => (task ? (await k.proposalRefusal(w.ws, task))?.why : undefined);
+    const gate = async () => {
+      const stop = task ? (await k.proposalRefusal(w.ws, task))?.why : undefined;
+      if (stop) return stop;
+      // An agent row can be created while this write waits: check again at the push boundary, where the main's own lease holds.
+      if (!deletionsOnly(p)) return undefined;
+      const held = await heldAgentKey(store, w.ws, ruleKeys(p.deletions));
+      return held ? `agent_in_use: ${held} is now an agent in this workspace, so its instance rule is not retired: apply again` : undefined;
+    };
     const out = await git.push(p.repo, p.expected, p.branch, token, p.base, notAfter, gate);
     if (out !== "pushed") {
       if ("refused" in out) return { outcome: "failed", error: out.refused };
