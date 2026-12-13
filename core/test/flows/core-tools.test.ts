@@ -273,6 +273,52 @@ test("a full memory refuses a note, and a rewrite against the read digest compac
   expect(await noted(String(rest.at(-1)?.fact))).toMatchObject({ code: "forgotten" });
   expect(await noted("A new fact fits now.")).toEqual({ ok: true });
 });
+test("a full memory names its lines by size, and a note's `drop` frees room in the same call", async () => {
+  w = await fresh();
+  const agent = await w.agent("a");
+  const ws = w.ws;
+  let n = 0;
+  const key = (now: Date) => ({ attempt: `x${n}`, effectKey: `k${n++}`, item: "item", now });
+  const now = new Date("2026-12-06T12:00:00Z");
+  const noted = (fact: string, drop?: string[]) => w?.tx((x) => note(x.tx, ws, agent, { fact, src: "WOR-1", day: "2026-12-06", ends: "never", drop }, key(now)));
+  for (let i = 0; i < 8; i++) expect(await noted(`Fact ${i}: ${"detail ".repeat(60)}`)).toEqual({ ok: true });
+  expect(await noted(`Fact 8: ${"detail ".repeat(60)}`)).toEqual({ ok: true });
+  const full = await noted(`Fact 9: ${"detail ".repeat(60)}`);
+  expect(full).toMatchObject({ code: "memory_full", why: expect.stringMatching(/over the 4096 limit[\s\S]*1\. \d+ chars: Fact 0/) });
+  // A drop that frees too little changes nothing; a quote that matches nothing or several is refused.
+  expect(await noted("x".repeat(500), ["Fact 0:"])).toMatchObject({ code: "memory_full" });
+  expect(await noted(`Fact 9: ${"detail ".repeat(60)}`, ["Fact"])).toMatchObject({ code: "ambiguous" });
+  expect(await noted(`Fact 9: ${"detail ".repeat(60)}`, ["nothing like it"])).toMatchObject({ code: "not_found" });
+  expect(await noted(`Fact 9: ${"detail ".repeat(60)}`, ["Fact 0:", "Fact 1:"])).toEqual({ ok: true });
+  const after = await w.tx((x) => read(x.tx, ws, agent, now));
+  if ("kind" in after) throw new Error(after.why);
+  expect(after.facts.map((f) => f.fact.slice(0, 6))).toEqual(["Fact 2", "Fact 3", "Fact 4", "Fact 5", "Fact 6", "Fact 7", "Fact 8", "Fact 9"]);
+  // A dropped fact stays forgotten.
+  expect(await noted(`Fact 0: ${"detail ".repeat(60)}`)).toMatchObject({ code: "forgotten" });
+});
+test("memory takes the shapes a model naturally sends", async () => {
+  w = await fresh();
+  const agent = await w.agent("a");
+  const ws = w.ws;
+  let n = 0;
+  const key = (now: Date) => ({ attempt: `x${n}`, effectKey: `k${n++}`, item: "item", now });
+  const now = new Date("2026-12-06T12:00:00Z");
+  const noted = (fact: string, ends: string, src = "WOR-1") => w?.tx((x) => note(x.tx, ws, agent, { fact, src, day: "2026-12-06", ends }, key(now)));
+  // `ends` as memory shows it, or in another case or zone-less; sources listed together; a task number or AidenHQ: is no heading or fence.
+  expect(await noted("One.", "Never")).toEqual({ ok: true });
+  expect(await noted("Two.", "2026-12-20T09:00")).toEqual({ ok: true });
+  expect(await noted("Three.", "never", "#12, #13")).toEqual({ ok: true });
+  expect(await noted("#12 lifts the hold on merges.", "never")).toEqual({ ok: true });
+  expect(await noted("AidenHQ: merges wait for review.", "never")).toEqual({ ok: true });
+  expect(await noted("Four.", "never", "not a source")).toMatchObject({ code: "bad_source" });
+  expect(await noted("# Heading", "never")).toMatchObject({ code: "refused" });
+  const m = await w.tx((x) => read(x.tx, ws, agent, now));
+  if ("kind" in m) throw new Error(m.why);
+  expect(m.facts.find((f) => f.fact === "Two.")?.ends).toBe("2026-12-20T09:00Z");
+  expect(m.facts.find((f) => f.fact === "Three.")?.src).toBe("#12, #13");
+  // A rewrite names the fact it refuses.
+  expect(await w.tx((x) => rewrite(x.tx, ws, agent, { facts: [{ date: "2026-12-06", src: "WOR-1", fact: "y".repeat(501), ends: "when #12 closes" }], digest: m.digest }, key(now)))).toMatchObject({ code: "bad_fact", why: expect.stringContaining("facts[0]: ") });
+});
 
 test("a recipe run's core tools are its uses", async () => {
   w = await fresh();

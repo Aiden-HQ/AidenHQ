@@ -11,12 +11,17 @@ import { error, ok, refOf, stale, type Handlers } from "../core-kit.ts";
 // A page of `memory_read` stays inside one fenced tool result.
 const MEMORY_PAGE = 12_000;
 
+// A source is `src`; `source` is the same word, and either is taken.
+const NO_SOURCE = "a source `src` is required: the task (#12) or https link that showed the fact";
+
 export const MEMORY_HANDLERS = {
   memory_note: async ({ e, a, ws, name, read }, p) => {
+    const src = p.src ?? p.source;
+    if (src === undefined) return error("bad_source", NO_SOURCE);
     const day = dayIn(e.facts().timezone, e.now());
     const r = await read(async (tx) => {
       if (!(await holds(tx, refOf(a)))) throw stale();
-      return note(tx, ws, a.agent, { fact: p.fact, src: p.src, day, ends: p.ends }, { attempt: a.attempt, effectKey: a.effectKey(name), item: a.item, now: e.now() });
+      return note(tx, ws, a.agent, { fact: p.fact, src, day, ends: p.ends, drop: p.drop }, { attempt: a.attempt, effectKey: a.effectKey(name), item: a.item, now: e.now() });
     });
     return "ok" in r ? ok("noted") : error(r.code, r.why);
   },
@@ -35,9 +40,12 @@ export const MEMORY_HANDLERS = {
     return "kind" in m ? error(m.code, m.why) : ok(JSON.stringify(m));
   },
   memory_rewrite: async ({ e, a, ws, name, read }, p) => {
+    const bare = p.facts.findIndex((f) => (f.src ?? f.source) === undefined);
+    if (bare >= 0) return error("bad_source", `facts[${bare}]: ${NO_SOURCE}`);
+    const facts = p.facts.map(({ source, src, ...f }) => ({ ...f, src: src ?? source ?? "" }));
     const r = await read(async (tx) => {
       if (!(await holds(tx, refOf(a)))) throw stale();
-      return rewrite(tx, ws, a.agent, p, { attempt: a.attempt, effectKey: a.effectKey(name), item: a.item, now: e.now() });
+      return rewrite(tx, ws, a.agent, { facts, digest: p.digest }, { attempt: a.attempt, effectKey: a.effectKey(name), item: a.item, now: e.now() });
     });
     return "ok" in r ? ok(r.lines === undefined ? `memory rewritten: ${r.size} characters` : `memory rewritten: ${r.lines} line(s) now (${r.before} before), ${r.size} characters`) : error(r.code, r.why);
   },
