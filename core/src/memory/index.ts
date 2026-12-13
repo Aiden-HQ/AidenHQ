@@ -30,7 +30,7 @@ export const norm = (fact: string) =>
     .replace(/\s+/g, " ")
     .trim()
     .replace(/[.!;,\s]+$/, "");
-// What a model naturally sends, mapped to the canonical shape: a line's own display (`when #12 closes`), a bare number or `T-12`, a
+// What a model naturally sends, mapped to the canonical shape: a line's own display (`when #N closes`), a bare number or `T-N`, a
 // zone-less instant (the tools speak UTC), any case of `never`; sources listed with commas or spaces.
 const endsIn = (ends: string): string => {
   const e = ends.trim().replace(/^when\s+/i, "").replace(/\s+closes$/i, "").trim();
