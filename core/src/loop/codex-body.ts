@@ -283,7 +283,8 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
           // A second no-progress stop of the item in a row, with no change made in between, is a failure that repeats (owner,
           // 2026-12-10), and so is a second memory kill in a row: the notice goes out and the item parks. The first resumes after the backoff.
           const stalled = end.stopReason === "progress" && !state.wrote && !state.created;
-          const repeated = (stalled || end.oom === true) && (await endedBefore(a, T(turn), stalled ? "progress" : "oom"));
+          // A run that closed its task is not parked: its close stands with its record.
+          const repeated = !out.close && (stalled || end.oom === true) && (await endedBefore(a, T(turn), stalled ? "progress" : "oom"));
           if (repeated) return await stopWith({ said: out.notice ?? stalledWhy(state), key: `outcome:${T(turn)}`, close: out.close, unfinished: { why: out.failed, code, cause: "failed" } });
           if (state.reported && !record) await a.notice(`${T(turn)}:note`, state.reported);
           return { ...closing, unfinished: { why: out.failed, code, cause: "interrupted" as const } };

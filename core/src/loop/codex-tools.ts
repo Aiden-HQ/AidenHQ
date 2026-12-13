@@ -345,11 +345,13 @@ export function codexCalls(d: CodexCallsDeps): AgentCalls {
       const { rows: turns } = await store.pool.query("select coalesce(max((run_state->>'advice')::int), 0) as n from core.sandboxes where workspace_id = $1 and launched_by = $2", [caller.ws, a.attempt]);
       env.counters.advice = Math.max(before.advice, z.number().parse(turns[0]?.n));
     }
+    // A hand-back of the run's own task moves it off this run before it ends: the run's own-task words (`reported`) go with its comment.
+    const carried = await handoffCarry(tool, parsed.data, before, a);
     // Each call is its own step: a second call is a second action.
     let r: Awaited<ReturnType<typeof runCall>>;
     const started = performance.now();
     try {
-      r = isAsk(tool) ? await askLater(a, step, AskArgs.parse(parsed.data)) : await runCall(env, { beating: (fn) => fn(), waiting: (fn) => fn() }, { name: step, tool, args: parsed.data, detach: true, epoch: `${caller.sandbox}:${caller.gen}` });
+      r = isAsk(tool) ? await askLater(a, step, AskArgs.parse(parsed.data)) : await runCall(env, { beating: (fn) => fn(), waiting: (fn) => fn() }, { name: step, tool, args: carried ?? parsed.data, detach: true, epoch: `${caller.sandbox}:${caller.gen}` });
     } catch (e) {
       // The attempt lost the task (fenced, reassigned, closed) or a step failed: the call is answered, never left hanging.
       const why = errText(e);
@@ -375,6 +377,7 @@ export function codexCalls(d: CodexCallsDeps): AgentCalls {
         if (r.closeNote === undefined) delete s.closeNote;
         else s.closeNote = r.closeNote;
       }
+      if (carried && r.moved) delete s.reported;
       if (r.reply) s.reported = s.reported ? `${s.reported}\n\n${r.reply}` : r.reply;
       if (r.moved && !(tool.connection === "core" && coreToolOf(tool.tool)?.status)) s.worked = true;
       if (r.moved) {
@@ -394,6 +397,17 @@ export function codexCalls(d: CodexCallsDeps): AgentCalls {
     if (counted) await store.tx((tx) => countUse(tx, caller.ws, a.agent, tool, d.now()));
     // Images a tool returned reach Codex beside the text, which already says they are data.
     return { text: r.output, isError: !r.moved, ...(r.images?.length ? { images: r.images } : {}), counted: counted ? "counted" : "applied" };
+  }
+
+  async function handoffCarry(tool: ToolView, args: unknown, before: RunState, a: AttemptCtx): Promise<Record<string, unknown> | undefined> {
+    if (!(tool.connection === "core" && tool.tool === "task_handoff" && before.reported)) return undefined;
+    const p = z.looseObject({ task: z.number().optional(), comment: z.string() }).safeParse(args);
+    if (!p.success) return undefined;
+    if (p.data.task !== undefined) {
+      const own = (await store.pool.query("select number from core.tasks where workspace_id = $1 and id = $2", [a.ws, a.task])).rows[0]?.number;
+      if (Number(own) !== p.data.task) return undefined;
+    }
+    return { ...p.data, comment: `${before.reported}\n\n${p.data.comment}` };
   }
 
   // The question goes to whoever decides this task, with its one-tap choices; the task waits on the answer, which wakes it.
