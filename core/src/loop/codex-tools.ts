@@ -374,7 +374,7 @@ export function codexCalls(d: CodexCallsDeps): AgentCalls {
       // An answer carrying images is not kept: a retried one runs again, and its journaled step keeps its effect from landing twice.
       if (id !== undefined && !(await journal(tx, caller, s, step, r.images?.length ? undefined : { text: r.output, isError: !r.moved }))) return false;
       // Counted and recorded with its journal entry: a retry after a crash finds both or neither.
-      await counts(tx, caller, s, { call: c.call, out: { text: r.output, isError: !r.moved, ...(r.images?.length ? { images: r.images } : {}) }, rec: { ...c.rec, ms } });
+      await counts(tx, caller, s, { call: c.call, out: { text: r.output, isError: !r.moved, ...(r.images?.length ? { images: r.images } : {}) }, rec: { ...c.rec, ms, ...(r.failure ? { failure: r.failure } : {}) } });
       // The latest close stands whole: a later one with no note drops an earlier note.
       if (r.close) {
         s.close = r.close;

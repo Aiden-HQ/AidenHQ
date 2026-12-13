@@ -330,6 +330,16 @@ test("a successful check that began before a newer failure does not hide it", as
   expect(await c.row("glean")).toMatchObject({ status: "problem", problem: "its health probe failed" });
 });
 
+test("a problem with no words, such as an error with an empty message, still lands as a problem", async () => {
+  const c = await setup();
+  await c.report("glean", { status: "connected" });
+  expect(await c.report("glean", { status: "problem", problem: "", outage: true })).toMatchObject({ changed: true });
+  expect(await c.row("glean")).toMatchObject({ status: "problem", problem: "it failed its last check" });
+  await c.report("glean", { status: "connected" });
+  await c.report("glean", { status: "problem", problem: null });
+  expect(await c.row("glean")).toMatchObject({ status: "problem", problem: "it failed its last check" });
+});
+
 test("a connected report from an older observation leaves last_ok_at alone", async () => {
   const c = await setup();
   const newer = new Date("2026-12-11T10:00:00.000Z");

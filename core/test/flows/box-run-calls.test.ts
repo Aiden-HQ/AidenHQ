@@ -176,6 +176,8 @@ test("an error that merely says no longer holds is not a lost task", async () =>
   expect(r.isError).toBe(true);
   expect(r.text).toContain("error: failed:");
   expect(r.text).not.toContain("stale_authority");
+  // A tool that ran and failed is recorded as failed, not as the tool's own refusal.
+  expect(await l.q("select failure from core.tool_calls where tool = 'pr_read'")).toEqual([{ failure: "failed" }]);
 }, 30_000);
 
 test("the advisor cap holds across the turns of one run", async () => {
