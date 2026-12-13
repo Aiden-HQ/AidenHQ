@@ -39,9 +39,9 @@ const endsIn = (ends: string): string => {
   if (t) return `#${t[1]}`;
   return /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?$/.test(e) ? `${e}Z` : e;
 };
-// An https link keeps its own commas and semicolons: only a trailing one (the list's separator) goes.
+// An https link keeps its own commas and semicolons: only a trailing one, or one before the next https link, separates sources.
 const srcIn = (src: string): string =>
-  src.trim().split(/\s+/).flatMap((t) => (t.startsWith("https://") ? [t.replace(/[,;]+$/, "")] : t.split(/[,;]+/))).filter(Boolean).join(", ");
+  src.trim().split(/\s+/).flatMap((t) => (t.startsWith("https://") ? t.split(/[,;]+(?=https:\/\/)/).map((u) => u.replace(/[,;]+$/, "")) : t.split(/[,;]+/))).filter(Boolean).join(", ");
 const mark = (fact: string) => createHash("sha256").update(norm(fact)).digest("hex").slice(0, 16);
 
 // A credential, or how to use one (a bearer header, a token's variable): every later run reads memory, so a way around the
