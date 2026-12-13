@@ -495,8 +495,8 @@ async function rig(o: { facts?: PublishFacts } = {}) {
     sandbox: {
       codeHost,
       dataDir: dir,
-      // local/other is reachable but outside the install's repositories.
-      scope: { listed: (repo) => repo === "local/demo", agentsOrgs: () => ["local"] },
+      // local/other is reachable but outside the install's repositories; the instance is in scope, yet only apply writes it.
+      scope: { listed: (repo) => repo === "local/demo" || repo === "local/instance", agentsOrgs: () => ["local"] },
       publish: { instanceRepo: () => "local/instance", productRepo: () => undefined, platform: () => false, securityPrs: () => undefined, holderTools: () => [] },
       ...(o.facts ? { facts: o.facts } : {}),
     },
@@ -510,12 +510,13 @@ async function rig(o: { facts?: PublishFacts } = {}) {
   const cache = gitCache(dir, codeHost);
   // `aidenhq publish`: a commit on `branch` in the clone, bundled as the box command bundles it and staged as the upload route stages it.
   const uploaded = new Map<string, string>();
-  const upload = async (branch: string, o: { repo?: string; file?: string; from?: string; files?: Record<string, string> } = {}) => {
+  const upload = async (branch: string, o: { repo?: string; file?: string; from?: string; files?: Record<string, string>; delete?: string[] } = {}) => {
     await sh(clone, "git", "checkout", "-q", "-B", branch, o.from ?? base);
     for (const [f, text] of Object.entries(o.files ?? { [o.file ?? "VERSION"]: `${branch} ${Date.now()}\n` })) {
       await mkdir(dirname(join(clone, f)), { recursive: true });
       await Bun.write(join(clone, f), text);
     }
+    for (const f of o.delete ?? []) rmSync(join(clone, f), { recursive: true, force: true });
     await sh(clone, "git", "add", "-A");
     await sh(clone, "git", "commit", "-q", "-m", `change on ${branch}`);
     const sha = await sh(clone, "git", "rev-parse", "HEAD");
@@ -642,6 +643,68 @@ test("code.apply lands one local module's folder from a branch on the instance's
   await r.l.q("insert into core.code_untrusted (workspace_id, task_id, why) values ($1, $2, 'test') on conflict do nothing", [r.l.ws, r.task]);
   expect(await refusedWith(await apply("a/next"))).toContain("untrusted_session");
   expect(await main()).toBe(landed);
+}, 60_000);
+
+test("code.apply retires dead top-level agents rules as one reviewed deletions-only commit", async () => {
+  const r = await rig();
+  const instance = "local/instance";
+  const inInstance = (...cmd: string[]) => sh(r.dir, "git", "--git-dir", join(r.remotes, "instance.git"), ...cmd);
+  const main = async () => (await inInstance("rev-parse", "main")).trim();
+  const apply = (branch: string) => r.publish(branch, { repo: instance, tool: "apply" });
+  const refusedWith = async (res: Awaited<ReturnType<typeof apply>>) => JSON.stringify(res);
+
+  // The instance's main holds two dead rules, one a local module declares, and one file that is not a rule.
+  const seeded = await r.upload("seed", {
+    repo: instance,
+    files: {
+      "agents/retired-a.md": "# Retired A\n",
+      "agents/retired-b.md": "# Retired B\n",
+      "agents/declared-c.md": "# Declared C\n",
+      "agents/NotARule.md": "# Not a rule\n",
+      "modules/keeper/manifest.yaml": "protocol: 2\nversion: 1.0.0\ncore: ^3.0.0\nname: keeper\ntitle: Keeper\ndescription: Keeps declared-c.\nagents:\n  declared-c: { name: Declared C, description: c }\n",
+    },
+  });
+  await sh(join(r.dir, "clone"), "git", "push", "-q", join(r.remotes, "instance.git"), `${seeded}:refs/heads/main`);
+  expect(await main()).toBe(seeded);
+
+  // A key with an agent row is not dead.
+  await r.l.q("insert into core.agents (workspace_id, key, name, model) values ($1, 'retired-a', 'Retired A', 'm')", [r.l.ws]);
+  await r.upload("a/in-use", { repo: instance, from: seeded, files: {}, delete: ["agents/retired-a.md"] });
+  // The instance repo still changes only through apply.
+  expect((await r.publish("a/in-use", { repo: instance })).text).toContain("instance-repo");
+  expect(await refusedWith(await apply("a/in-use"))).toContain("agent_in_use");
+  await r.l.q("delete from core.agents where workspace_id = $1 and key = 'retired-a'", [r.l.ws]);
+  // A local module's declaration keeps its agent's rule.
+  await r.upload("a/declared", { repo: instance, from: seeded, files: {}, delete: ["agents/declared-c.md"] });
+  expect(await refusedWith(await apply("a/declared"))).toContain("agent_declared");
+  // Only a top-level agents/<key>.md is retired.
+  await r.upload("a/not-rule", { repo: instance, from: seeded, files: {}, delete: ["agents/NotARule.md"] });
+  expect(await refusedWith(await apply("a/not-rule"))).toContain("agent_rule_only");
+  // A branch that also changes a module, or adds or edits a rule, is not deletions-only.
+  await r.upload("a/mixed", { repo: instance, from: seeded, files: { "modules/keeper/NOTES.md": "# moved\n" }, delete: ["agents/retired-a.md"] });
+  expect(await refusedWith(await apply("a/mixed"))).toContain("agent_rule_only");
+  await r.upload("a/add", { repo: instance, from: seeded, files: { "agents/new.md": "# New\n" } });
+  expect(await refusedWith(await apply("a/add"))).toContain("not_on_main");
+  await r.upload("a/edit", { repo: instance, from: seeded, files: { "agents/retired-a.md": "# Edited\n" } });
+  expect(await refusedWith(await apply("a/edit"))).toContain("not_a_deletion");
+  expect(await main()).toBe(seeded);
+
+  // Both dead rules land as one commit on the main, after the AI reviewer read the removals whole.
+  const head = await r.upload("a/retire", { repo: instance, from: seeded, files: {}, delete: ["agents/retired-a.md", "agents/retired-b.md"] });
+  const out = await apply("a/retire");
+  expect(out.isError).toBe(false);
+  expect(r.reviewed).toContain("apply");
+  const landed = await main();
+  expect(await inInstance("rev-parse", `${landed}^`)).toBe(seeded);
+  expect((await inInstance("diff", "--name-only", seeded, landed)).split("\n").sort()).toEqual(["agents/retired-a.md", "agents/retired-b.md"]);
+  expect(await inInstance("log", "-1", "--format=%s", landed)).toBe("chore(agents): retire dead instance rules");
+  expect(out.text).toContain(landed);
+  expect(head).not.toBe(landed);
+  const [write] = await r.l.q("select args from core.writes where connection = 'code' and tool = 'apply' order by created_at desc limit 1");
+  expect(write.args.deletions).toEqual(["agents/retired-a.md", "agents/retired-b.md"]);
+  expect(write.args.plan).toContain("no module");
+  expect(write.args.change).toContain("-# Retired A");
+  expect(write.args.change).toContain("-# Retired B");
 }, 60_000);
 
 test("every call a box made is recorded with what it was answered, a lost task marks the record not whole, and the record goes with the run's outputs", async () => {
