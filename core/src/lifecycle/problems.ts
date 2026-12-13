@@ -255,7 +255,7 @@ export function upgradeProblems(d: ProblemDeps) {
       const kept = (p.connectionLines ?? []).filter((c) => seenConnections.has(c.name));
       if (!kept.length) return [];
       const lines = [...new Set(kept.map((c) => c.line))];
-      return [{ ...p, connections: kept.map((c) => c.name), lines: lines.length > LINES ? [...lines.slice(0, LINES), `and ${lines.length - LINES} more`] : lines }];
+      return [{ ...p, connections: [...new Set(kept.map((c) => c.name))], lines: lines.length > LINES ? [...lines.slice(0, LINES), `and ${lines.length - LINES} more`] : lines }];
     });
     const nextFingerprints = late ? new Set<string>() : new Set(broken.map((p) => p.fingerprint));
     const nextConnections = late ? new Set<string>() : connections;
