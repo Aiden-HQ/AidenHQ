@@ -48,7 +48,7 @@ bot is never shared (a bot token is the app's one install in a workspace), so ad
    whose tile asks to fix the app's settings. Any other answer (another 4xx, a 429, an answer that can't be read) is the vendor
    being unavailable, and a new refresh token in an unreadable answer is still kept.
 8. **Health comes from real use.** Every vendor exchange (an agent's read, a write's send, a module's credentialed
-   `http.fetch`, a probe) tells the connection's health in `outbound.ts`'s terms: any answer is healthy, a 5xx, 429, 408 or no
+   `http.fetch`, a probe) tells the connection's health in `outbound.ts`'s terms: any answer (a 429 rate limit included) is healthy, a 5xx, 408 or no
    answer within the connection's own time is unavailable, and a caller's end is no evidence. A 401 renews the exact credential
    sent, once, under its account lock: a read goes again with the replacement, a write never does. An unavailable vendor reads
    "Not answering, retrying" (no Reconnect); the minute pass rechecks it four at a time, 30 s each, backing off 1 to 30 minutes.
