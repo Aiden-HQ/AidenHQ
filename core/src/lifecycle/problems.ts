@@ -42,7 +42,7 @@ const NOT_A_DEFECT = new Set(["superseded", "spend_limit", "task_limit", "paused
 
 /** What product telemetry sends of a problem (lifecycle/telemetry.ts): literals and official names set where the problem is built, never read back from its text. */
 type ProblemTel = { check: "module" | "settings" | "connection" | "schedule" | "runs"; module: string; subject: string | null; run_end: "failed" | "harness_failed" | "refused" | null };
-type Problem = { fingerprint: string; module: string; title: string; check: string; lines: string[]; tel: ProblemTel; /** The connections a connection problem stands for; a tier's fingerprint groups several. */ connections?: string[] };
+type Problem = { fingerprint: string; module: string; title: string; check: string; lines: string[]; tel: ProblemTel; /** The connections a connection problem stands for; a tier's fingerprint groups several. */ connections?: string[]; /** The line each of those connections contributes, so a confirmed group reports only the connections both passes saw. */ connectionLines?: { name: string; line: string }[] };
 /** The event's body: everything a filer needs, already public-safe. */
 type ProblemBody = { fingerprint: string; module: string; title: string; text: string; reproduction: string; log: string; release: string; product: string; modules: string[]; local: number; thirdParty: number; baseline: string[]; tel: ProblemTel };
 // `baseline` (the release's own pre-update connections, as name digests) and the module inventory are kept from the pass that
@@ -77,7 +77,10 @@ function group(items: { key: string; module: string; title: string; check: strin
   for (const i of items) {
     const p = out.get(i.key) ?? { fingerprint: i.key, module: i.module, title: i.title, check: i.check, lines: [], tel: i.tel };
     if (!p.lines.includes(i.line)) p.lines.push(i.line);
-    if (i.connection !== undefined && !p.connections?.includes(i.connection)) (p.connections ??= []).push(i.connection);
+    if (i.connection !== undefined) {
+      if (!p.connections?.includes(i.connection)) (p.connections ??= []).push(i.connection);
+      (p.connectionLines ??= []).push({ name: i.connection, line: i.line });
+    }
     out.set(i.key, p);
   }
   return [...out.values()].map((p) => ({ ...p, lines: p.lines.length > LINES ? [...p.lines.slice(0, LINES), `and ${p.lines.length - LINES} more`] : p.lines }));
@@ -217,7 +220,8 @@ export function upgradeProblems(d: ProblemDeps) {
   const q = async (sql: string, params: unknown[]) => (await d.store.pool.query(sql, params)).rows;
   // The connection fingerprints (and the connections themselves, because a tier's fingerprint groups several) the previous
   // pass saw broken; a release change starts over, so a state carried in from an earlier release's day is never counted as
-  // this release's confirmation.
+  // this release's confirmation. The sets are kept on core.upgrade_baseline too, so a kernel restart between passes keeps the
+  // confirmation the day's last pass was owed.
   let seenRelease: string | undefined;
   let seenFingerprints = new Set<string>();
   let seenConnections = new Set<string>();
@@ -226,8 +230,12 @@ export function upgradeProblems(d: ProblemDeps) {
     if (!(opened instanceof Date)) return;
     if (seenRelease !== release) {
       seenRelease = release;
-      seenFingerprints = new Set();
-      seenConnections = new Set();
+      const kept = (await q("select pending from core.upgrade_baseline where workspace_id = $1", [d.ws]))[0]?.pending as
+        | { release?: string; fingerprints?: string[]; connections?: string[] }
+        | undefined;
+      const same = kept?.release === release ? kept : undefined;
+      seenFingerprints = new Set(Array.isArray(same?.fingerprints) ? same.fingerprints : []);
+      seenConnections = new Set(Array.isArray(same?.connections) ? same.connections : []);
     }
     const now = d.now();
     const before = await baseline(release, opened);
@@ -238,7 +246,15 @@ export function upgradeProblems(d: ProblemDeps) {
     const found = await collectProblems(d.store, d.ws, { opened, now, before, declErrors: d.declErrors?.() ?? [] });
     const broken = found.filter((p) => p.tel.check === "connection");
     const connections = new Set(broken.flatMap((p) => p.connections ?? []));
-    const confirmed = found.filter((p) => (p.tel.check === "connection" ? seenFingerprints.has(p.fingerprint) && (p.connections ?? []).some((name) => seenConnections.has(name)) : !late));
+    const confirmed = found.flatMap((p) => {
+      if (p.tel.check !== "connection") return late ? [] : [p];
+      if (!seenFingerprints.has(p.fingerprint)) return [];
+      // A tier's fingerprint groups several connections: report only the ones this pass and the one before both saw broken. A
+      // connection that broke for the first time now must wait for its own next pass, not ride along on another's break.
+      const kept = (p.connectionLines ?? []).filter((c) => seenConnections.has(c.name));
+      if (!kept.length) return [];
+      return [{ ...p, connections: kept.map((c) => c.name), lines: [...new Set(kept.map((c) => c.line))] }];
+    });
     const nextFingerprints = late ? new Set<string>() : new Set(broken.map((p) => p.fingerprint));
     const nextConnections = late ? new Set<string>() : connections;
     if (confirmed.length) {
@@ -258,6 +274,10 @@ export function upgradeProblems(d: ProblemDeps) {
     }
     seenFingerprints = nextFingerprints;
     seenConnections = nextConnections;
+    await q("update core.upgrade_baseline set pending = $2 where workspace_id = $1", [
+      d.ws,
+      JSON.stringify({ release, fingerprints: [...seenFingerprints], connections: [...seenConnections] }),
+    ]);
     if (late) return tell(release, now);
     if (now.getTime() - opened.getTime() >= SETTLE_MS) await lostSignIns(release, before, now);
     await tell(release, now);
