@@ -846,6 +846,15 @@ contributes:
       setting: slack_agent_apps
       secret_map: slack_agent_apps
       status_view: reach_status
+# A pasted Client ID is asked of Slack before it is saved: oauth.v2.access names an id it doesn't know, whatever the dummy secret and code.
+secret_probes:
+  slack_client_id:
+    url: https://slack.com/api/oauth.v2.access
+    form: { client_id: "${value}", client_secret: aidenhq-probe, code: aidenhq-probe }
+    refuse:
+      field: error
+      equals: invalid_client_id
+      message: Slack doesn't know this Client ID. Copy it again from your app's Basic Information page.
 secrets:
   slack_agent_apps:
     header: authorization

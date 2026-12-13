@@ -1,4 +1,6 @@
 import { z } from "zod";
+import type { SecretProbe } from "../../sdk/src/manifest.ts";
+import { isMap } from "../../sdk/src/util.ts";
 import { Actor, Authority, refuse, type AgentId, type AttemptRef, type Refusal, type UserId, type WorkspaceId, ownerSaid } from "../kinds/index.ts";
 import { holds, lowest } from "../policy/index.ts";
 import type { Tx } from "../store/index.ts";
@@ -167,6 +169,22 @@ export async function validateSettings(ws: WorkspaceId, changes: Change[], ctx: 
 }
 
 /**
+ * The module's declared vendor check of a pasted value (`secret_probes`), made here so the value never reaches the worker: only
+ * the vendor's named refusal stops the save; any other answer, and a network failure, let it through.
+ */
+async function probeSecret(probe: SecretProbe, name: string, value: unknown, doFetch: typeof fetch): Promise<SaveRefusal | undefined> {
+  if (typeof value !== "string") return undefined;
+  try {
+    const res = await doFetch(probe.url, { method: "POST", body: new URLSearchParams(Object.entries(probe.form).map(([k, v]) => [k, v.replaceAll("${value}", () => value)])), signal: AbortSignal.timeout(5_000), redirect: "error" });
+    const answer: unknown = await res.json();
+    if (isMap(answer) && answer[probe.refuse.field] === probe.refuse.equals) return { ...refuse("invalid", probe.refuse.message), errors: [{ field: name, message: probe.refuse.message }] };
+  } catch {
+    // The vendor was unreachable or answered no JSON: the check says nothing, so the value saves.
+  }
+  return undefined;
+}
+
+/**
  * A pasted or cleared module secret, checked before it is stored: the value against its declared `shape`, here in the
  * kernel, and the module's own check given only the name and the operation. The value never reaches the worker. An
  * unreachable hook refuses a clear (the key may be in use) and lets a set through.
@@ -178,6 +196,8 @@ export async function checkSecret(ws: WorkspaceId, s: { module: string; name: st
   if (s.op === "set") {
     const bad = shapeProblem(s.name, decl.shape, s.value);
     if (bad) return bad;
+    const refused = decl.probe && (await probeSecret(decl.probe, s.name, s.value, ports.fetch ?? fetch));
+    if (refused) return refused;
   }
   if (!m.validates) return undefined;
   if (!ports.validate) return s.op === "clear" ? { ...refuse("invalid", `couldn't ask ${s.module} whether ${s.name} is in use: try again`), errors: [{ field: s.name, message: "its module isn't running" }] } : undefined;

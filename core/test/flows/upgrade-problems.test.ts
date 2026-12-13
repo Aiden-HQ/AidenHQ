@@ -190,7 +190,7 @@ test("a sign-in lost after an update pages the owner once, as its lender, unless
   const fingerprints = (await w.q("select body->>'fingerprint' as f from events.log where kind = 'upgrade.problem' order by 1")).map((r) => r.f);
   expect(fingerprints).toEqual(["product-bug:upgrade-connection-sgn-borrow", "product-bug:upgrade-connection-sgn-dyn", "product-bug:upgrade-connection-sgn-lend", "product-bug:upgrade-connection-sgn-public", "product-bug:upgrade-connection-sgn-use"]);
   expect(await alerts()).toEqual([
-    { kind: "alert", subject: "connection:sgn-public", text: `sgn-public stopped working after the update to ${RELEASE}: it was connected before and needs connecting again now. Only you can sign in: Settings → Connections → sgn-public → Connect.` },
+    { kind: "alert", subject: "connection:sgn-public", text: `sgn-public stopped working after the update to ${RELEASE}: it was connected before and needs connecting again now. Only you can sign in: Connections → sgn-public → Connect.` },
   ]);
   now = new Date(now.getTime() + 11 * MIN);
   await check.run(RELEASE, PRODUCT);

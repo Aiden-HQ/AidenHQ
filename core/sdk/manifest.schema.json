@@ -1729,6 +1729,59 @@
         "additionalProperties": false
       }
     },
+    "secret_probes": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": "string",
+            "pattern": "^https:\\/\\/"
+          },
+          "form": {
+            "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "refuse": {
+            "type": "object",
+            "properties": {
+              "field": {
+                "type": "string",
+                "minLength": 1
+              },
+              "equals": {
+                "type": "string",
+                "minLength": 1
+              },
+              "message": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "field",
+              "equals",
+              "message"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "url",
+          "form",
+          "refuse"
+        ],
+        "additionalProperties": false
+      }
+    },
     "settings": {
       "type": "object",
       "propertyNames": {

@@ -242,16 +242,16 @@ const unknownSet = (detail: string): ReactionAnswer => ({ refuse: `The reaction 
 export async function serveReactionSearch(plan: Exclude<ReactionPlan, { kind: "pass" }>, slack: SlackGet): Promise<ReactionAnswer> {
   if (plan.kind === "unsupported") return unknownSet(plan.reason);
   const me = await getJson(slack, "auth.test", {});
-  if (!me.ok) return unknownSet(AUTH_ERROR.test(me.detail) ? `Slack refused the sign-in (${me.detail}); reconnect Slack in Settings → Connections` : me.detail);
+  if (!me.ok) return unknownSet(AUTH_ERROR.test(me.detail) ? `Slack refused the sign-in (${me.detail}); reconnect Slack on the Connections page` : me.detail);
   const userId = typeof me.json.user_id === "string" && me.json.user_id ? me.json.user_id : undefined;
   if (!userId) return unknownSet("Slack's sign-in names no user, so reactions.list can't be read");
   // The tool's own scope split: a public-only search shows public channels (needs search:read.public); the all-channels one only the kinds the sign-in granted a search scope for. Without the granted scopes there is no honest answer.
   const header = me.headers["x-oauth-scopes"];
-  if (typeof header !== "string") return unknownSet("Slack didn't say which scopes the sign-in has (reconnect Slack in Settings → Connections)");
+  if (typeof header !== "string") return unknownSet("Slack didn't say which scopes the sign-in has (reconnect Slack on the Connections page)");
   const scopes = new Set(header.split(/[,\s]+/).filter(Boolean));
-  if (plan.publicOnly && !scopes.has(SEARCH_SCOPE.public)) return unknownSet("the sign-in has no search:read.public scope, so public search isn't granted (reconnect Slack in Settings → Connections and allow it)");
+  if (plan.publicOnly && !scopes.has(SEARCH_SCOPE.public)) return unknownSet("the sign-in has no search:read.public scope, so public search isn't granted (reconnect Slack on the Connections page and allow it)");
   // With none of those scopes granted every match would be dropped: a missing permission, not a completed search with no matches.
-  if (!plan.publicOnly && !Object.values(SEARCH_SCOPE).some((s) => scopes.has(s))) return unknownSet("the sign-in has no search scope for any conversation kind (public, private, im, mpim), so the all-channels search isn't granted (reconnect Slack in Settings → Connections and allow one)");
+  if (!plan.publicOnly && !Object.values(SEARCH_SCOPE).some((s) => scopes.has(s))) return unknownSet("the sign-in has no search scope for any conversation kind (public, private, im, mpim), so the all-channels search isn't granted (reconnect Slack on the Connections page and allow one)");
   const scan = await scanMyReactions({ ...plan, scopes }, { slack, userId });
   if (scan.ok) return { result: { messages: scan.messages, next_cursor: scan.nextCursor } };
   if (scan.error === "missing_scope") {
@@ -259,9 +259,9 @@ export async function serveReactionSearch(plan: Exclude<ReactionPlan, { kind: "p
     // Name the call Slack refused the permission for: a channel lookup that lacks a scope is not reactions.list.
     const method = scan.method ?? "reactions.list";
     const what = method === "reactions.list" ? "reactions.list can't be read" : `Slack couldn't check a conversation's visibility (${method})`;
-    return unknownSet(`the Slack sign-in is missing the ${scope} permission, so ${what} (reconnect Slack in Settings → Connections and allow it)`);
+    return unknownSet(`the Slack sign-in is missing the ${scope} permission, so ${what} (reconnect Slack on the Connections page and allow it)`);
   }
-  if (AUTH_ERROR.test(scan.detail)) return unknownSet(`Slack refused the sign-in (${scan.detail}); reconnect Slack in Settings → Connections`);
+  if (AUTH_ERROR.test(scan.detail)) return unknownSet(`Slack refused the sign-in (${scan.detail}); reconnect Slack on the Connections page`);
   return unknownSet(scan.detail);
 }
 

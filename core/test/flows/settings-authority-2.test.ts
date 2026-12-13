@@ -119,6 +119,26 @@ test("a pasted secret never reaches the worker", async () => {
   expect(x.validateCalls.map((c) => c.input)).toEqual([{ secret: { name: "login", op: "set" } }, { secret: { name: "login", op: "clear" } }]);
 });
 
+test("a declared secret probe refuses only the vendor's named answer and fails open", async () => {
+  const probe = { url: "https://vendor.example/api/check", form: { client_id: "${value}", code: "x" }, refuse: { field: "error", equals: "invalid_client_id", message: "The vendor doesn't know this id." } };
+  let answer: () => Response = () => Response.json({ ok: false, error: "invalid_client_id" });
+  const sent: { url: string; body: string }[] = [];
+  const stub = (async (url: string, init: RequestInit) => (sent.push({ url, body: String(init.body) }), answer())) as unknown as typeof fetch;
+  const { x } = await open({ ports: { fetch: stub } });
+  await x.addModule(moduleFacts("kit", { secrets: { client_id: { probe } } }), true);
+  const check = (value: string) => x.s.checkSecret(x.ws, { module: "kit", name: "client_id", op: "set", value });
+  expect(await check("bad.id")).toMatchObject({ code: "invalid", errors: [{ field: "client_id", message: "The vendor doesn't know this id." }] });
+  expect(sent).toEqual([{ url: "https://vendor.example/api/check", body: "client_id=bad.id&code=x" }]);
+  answer = () => Response.json({ ok: false, error: "bad_client_secret" });
+  expect(await check("good.id")).toBeUndefined();
+  answer = () => new Response("<html>", { status: 502 });
+  expect(await check("good.id")).toBeUndefined();
+  answer = () => {
+    throw new Error("network down");
+  };
+  expect(await check("good.id")).toBeUndefined();
+});
+
 test("a third-party pin names an https repository or a local path and a folder inside it", () => {
   const ok = { marketplace: "x", url: "https://github.com/acme/x.git", path: "m/sub", sha: "a".repeat(40) };
   expect(MarketplacePin.safeParse(ok).success).toBe(true);
