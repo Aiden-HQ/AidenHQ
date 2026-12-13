@@ -25,11 +25,32 @@ function masked(v: unknown, depth = DEPTH): unknown {
   return v;
 }
 
+/** An error to count: a kernel error line (its component, fields and call site), or one the Board's browser caught. */
+export type ErrorReport = { origin: "server"; component: string; fields: unknown; site: Error } | { origin: "board"; name: string; frames: string[] };
+type ErrorSink = (r: ErrorReport) => void;
+let errorSink: ErrorSink | undefined;
+/** Product telemetry's error counter (lifecycle/telemetry-health.ts) sees every error report; one sink at a time. */
+export function onErrorReport(sink: ErrorSink | undefined): void {
+  errorSink = sink;
+}
+/** The Board's route hands a browser error here; nothing is counted unless the counter runs. */
+export function reportBoardError(name: string, frames: string[]): void {
+  errorSink?.({ origin: "board", name, frames });
+}
+
 /**
  * The kernel's one log call: `component: message`, then the fields (a thrown error, or the values the line is about), masked.
  * The only `console` in core/src outside the updater, proc and the standalone bundler, which print their own process output.
  */
 export function log(level: LogLevel, component: string, message: string, fields?: unknown): void {
+  // The call site, taken here so an error logged without an Error still has a place in shipped code to be counted by.
+  if (level === "error" && errorSink) {
+    try {
+      errorSink({ origin: "server", component, fields, site: new Error("log site") });
+    } catch {
+      // ignore: counting an error never stops it being logged.
+    }
+  }
   const line = `${component}: ${maskLog(message)}`;
   if (fields === undefined) console[level](line);
   else console[level](line, masked(fields));

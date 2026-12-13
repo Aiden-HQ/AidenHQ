@@ -29,6 +29,7 @@ export { SelfUpdated } from "./run.ts";
 import { hostSetup, type Roots } from "./setup.ts";
 import { Busy, STATE_DIR, cutoverStore, fileStore, type StateStore } from "./state.ts";
 import { productTelemetry } from "./telemetry.ts";
+import { hostHealth } from "./telemetry-host.ts";
 import { legacyHost } from "./legacy-host.ts";
 import { reclaimLegacy } from "./legacy-reclaim.ts";
 import { hostProbe, verifyRoute } from "./route.ts";
@@ -96,6 +97,8 @@ export function wire(o: { telemetry?: TelemetryOpts; paths?: Paths; source?: Rel
     state: () => store.read(),
     retryPending: async () => Object.keys(await store.retries()).length > 0,
     available: () => available?.release ?? null,
+    // The health jobs' own last disk reading and /live probe: nothing is measured twice.
+    hostHealth: () => hostHealth({ now, disk: () => health.diskNow(), live: () => healthDeps.live(), state: () => store.read(), run: exec, readFile: o.telemetry?.readFile ?? readHostFile }),
   });
   const compose = ["docker", "compose", "-p", PROJECT, "-f", join(paths.opt, "compose.yaml")];
   // The host facts a route check reads (`ss`, `tailscale`, `ufw`) are bounded: a hung one fails the check, never holds the health tick.
@@ -546,7 +549,7 @@ export function wire(o: { telemetry?: TelemetryOpts; paths?: Paths; source?: Rel
     }).catch((e: unknown) => console.error("updater: removing legacy's leftover data:", errText(e)));
   };
 
-  const health = createHealth({
+  const healthDeps = {
     store,
     now,
     disk: apiDeps.disk,
@@ -573,7 +576,8 @@ export function wire(o: { telemetry?: TelemetryOpts; paths?: Paths; source?: Rel
       return composeServices(r.out, configured.out.split("\n").map((l) => l.trim()).filter(Boolean));
     },
     ping: publicPing({ lookup: o.lookup ?? (async (h) => (await lookup(h, { family: 4, all: true })).map((a) => a.address)), get: (url, init) => doFetch(url, init) }),
-  });
+  };
+  const health = createHealth(healthDeps);
   // Every minute: services placed without runsc are placed again once the host has it, and a kernel the compose file recreated
   // (a new release, an exposure switch) joins its module networks again. Under the lock: a busy one skips the round.
   const networks = () =>

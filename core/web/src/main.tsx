@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { App } from "./App";
 import { FirstRun } from "./FirstRun";
 import { ErrorBoundary } from "./ErrorBoundary";
+import { watchErrors } from "./error-report";
 import { watchBoardHealth } from "./board-health";
 import { live } from "./events";
 import { preloadBoot } from "./queries";
@@ -12,6 +13,8 @@ import { useHash } from "./route";
 import "./ui/tokens.css";
 import "./ui/ui.css";
 import "./styles.css";
+
+watchErrors();
 
 // A tab still running the build from before a deploy can't load that build's page chunks any more: reload into the new one
 // (once a minute at most, so a genuinely missing chunk can't loop).

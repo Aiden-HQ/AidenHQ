@@ -40,8 +40,8 @@ const NONE = new Set([
 function sources(dir: string): string[] {
   return readdirSync(dir).flatMap((n) => {
     const p = join(dir, n);
-    // Product telemetry's contract, its examples and its producers name the contract's event kinds, which never go to the event log.
-    return statSync(p).isDirectory() ? sources(p) : p.endsWith(".ts") && !/\/telemetry(-examples)?\.ts$/.test(p) ? [p] : [];
+    // Product telemetry's contract, its examples and its producers (telemetry.ts, telemetry-*.ts) name the contract's event kinds, which never go to the event log.
+    return statSync(p).isDirectory() ? sources(p) : p.endsWith(".ts") && !/\/telemetry(-[a-z]+)?\.ts$/.test(p) ? [p] : [];
   });
 }
 

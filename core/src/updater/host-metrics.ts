@@ -6,7 +6,8 @@
 import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
-import { PROJECT } from "./compose.ts";
+import { ContainerRole } from "../kinds/telemetry.ts";
+import { PROJECT, RESERVED } from "./compose.ts";
 import { writeWhole, type Result } from "./host.ts";
 import { moduleVolume } from "./module-services.ts";
 import { maskLogText } from "./log-mask.ts";
@@ -194,6 +195,26 @@ async function renderContainers(inspected: unknown, run: Run, exits: ContainerEx
     lines.push(`aidenhq_container_last_exit{${l},exit_code="${exitCode}",signal="${signal}",oom_killed="${oomKilled}",finished="${labelValue(finished)}"${tailLabel}} 1`);
   }
   return `${lines.join("\n")}\n`;
+}
+
+/**
+ * AidenHQ's containers as product telemetry carries them (updater/telemetry-host.ts): the release's compose project and the launcher's
+ * apps, nothing else on the host. The release's own services by name, a module's and an app's only as that, each with its running
+ * state, Docker's restart count and its last exit (seen while it is stopped or restarting: Docker resets both once it runs again).
+ * Never a container's name, image, labels or logs.
+ */
+export function containerHealth(inspected: unknown): { role: z.infer<typeof ContainerRole>; running: boolean; restarts: number; exit_code: number | null; oom_killed: boolean }[] {
+  return Inspect.parse(inspected).flatMap((r) => {
+    const labels = r.Config.Labels ?? {};
+    const service = labels["com.docker.compose.service"] ?? "";
+    const ours = labels["com.docker.compose.project"] === PROJECT;
+    const app = labels["aidenhq.kind"] === "app";
+    if (!ours && !app) return [];
+    const own = ContainerRole.safeParse(service);
+    const role = ours && RESERVED.has(service) && own.success ? own.data : app ? "app" : "module";
+    const exited = hasExit(r.State.FinishedAt) && exitObserved(r);
+    return [{ role, running: r.State.Running, restarts: Math.max(0, r.RestartCount), exit_code: exited && r.State.ExitCode >= 0 && r.State.ExitCode <= 255 ? r.State.ExitCode : null, oom_killed: exited && r.State.OOMKilled }];
+  });
 }
 
 /** `docker.prom`: whether the Docker daemon answered this round's listing, rewritten every round so a daemon that stops answering

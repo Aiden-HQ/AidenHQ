@@ -13,6 +13,8 @@ export const exampleEnv: Batch["env"] = { os: "ubuntu", os_major: 24, arch: "amd
 /** Each producer's example events on one UTC day (`day`, YYYY-MM-DD, at noon). */
 export function telemetryExamples(day: string): Record<Producer, TelemetryEvent[]> {
   const at = `${day}T12:00:00.000Z`;
+  const hour = `${day}T11:00:00.000Z`;
+  const buckets = (first: number) => [first, 3, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0];
   return {
     kernel: [
       { kind: "connection.transition", id: id(1), at, connection: "github", module: "github", scope: "connection", from: "connected", to: "problem", reason: "http_5xx", down_s: null },
@@ -20,11 +22,16 @@ export function telemetryExamples(day: string): Record<Producer, TelemetryEvent[
       { kind: "upgrade.problem", id: id(3), at, check: "runs", module: "github", subject: "github", run_end: "harness_failed" },
       { kind: "usage.daily", id: id(4), at, day, agents_enabled: 7, official_modules: ["github", "slack"], local_modules: 1, third_party_modules: 0, connections_connected: ["github"], custom_connected: 1, runs: 40, runs_failed: 3, tasks_created: 12, tasks_by_owner: 5, tasks_by_agent: 7, apps_enabled: 2, spend_band: "1-10" },
       { kind: "telemetry.gap", id: id(5), at, lost: 2, pruned: false },
+      { kind: "error.fingerprint", id: id(9), at, hour, origin: "server", component: "sources", name: "TypeError", code: "ECONNRESET", frames: ["core/src/sources/pass.ts:412"], fingerprint: "0123456789abcdef", count: 14 },
+      { kind: "error.fingerprint", id: id(10), at, hour, origin: "board", component: "board", name: "TypeError", code: null, frames: ["assets/index-Bx9_k2.js:1:48211"], fingerprint: "fedcba9876543210", count: 2 },
+      { kind: "board.health", id: id(13), at: hour, actions: [{ action: "home.load", outcomes: { ok: 40, failed: 1 }, ms: [30, 6, 3, 1, 1, 0, 0, 0] }, { action: "other", outcomes: { refused: 2 }, ms: [2, 0, 0, 0, 0, 0, 0, 0] }], live: { visible_s: 3_000, polling_s: 60, resets: 0, drops: 1 } },
+      { kind: "kernel.liveness", id: id(11), at, hour, uptime_s: 86_000, wake_wait_s: 2, steps: { count: 21_000, overran: 1, max_ms: 5_200, buckets: buckets(20_996) }, loop_lag: { max_ms: 900, buckets: buckets(7_196) }, dead_events: { poison: 1 }, feeds: [{ source: "slack", scopes: 4, poll_age_s: 300, finished: 40, failed: { rate_limited: 2 }, gaps: 0 }, { source: "custom", scopes: 1, poll_age_s: null, finished: 3, failed: {}, gaps: 0 }], db_bytes: 4_200_000_000, largest_tables: [{ table: "events.log", bytes: 1_100_000_000 }, { table: "src", bytes: 900_000_000 }] },
     ],
     updater: [
       { kind: "update.outcome", id: id(6), at, from: "core-2026.12.10", to: "core-2026.12.11", trigger: "night", outcome: "good", failed_step: null, error_class: null, rolled_back: false, phase_s: { verified: 3, pulled: 40, good: 5 }, dark_s: 18, killed_at_grace: false, dumped: true, migrated: true },
       { kind: "host.daily", id: id(7), at, day, running: "core-2026.12.11", latest_seen: "core-2026.12.11", auto_update: true, phase: "good", retry_pending: false },
       { kind: "telemetry.gap", id: id(8), at, lost: 1, pruned: false },
+      { kind: "host.health", id: id(12), at: `${day}T11:40:00.000Z`, hour, disk_free_pct: 38, disk_free_gb: 180, disk_forecast_gb: 172, kernel_live: true, update: { phase: "migrated", phase_s: 120, overdue: false }, containers: [{ role: "kernel", running: true, restarts: 1, exit_code: null, oom_killed: false }, { role: "module", running: false, restarts: 4, exit_code: 137, oom_killed: true }], oom_kills: 1 },
     ],
   };
 }

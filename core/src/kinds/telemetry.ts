@@ -121,6 +121,99 @@ const Gap = z.strictObject({
   pruned: z.boolean(),
 });
 
+// Phase 2: error fingerprints and kernel liveness, each counted over one UTC hour; host health, one reading taken in each hour (at `at`).
+/** The start of a UTC hour. */
+export const Hour = z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:00:00\.000Z$/);
+const Ms = z.number().int().min(0).max(86_400_000);
+const Bytes = z.number().int().min(0).max(1e15);
+/** Each kernel component that logs an error (the literal at its `log("error", …)` call sites; a test pins the list); any other is `other`. */
+export const Component = z.enum([
+  "agent mcp", "app request", "apps", "board", "board sse", "box call", "connections", "consumer", "credentials", "delivery health", "engine", "executor", "host", "http", "identity", "jobs", "kernel", "kube", "launcher", "lifecycle", "loop", "metrics", "modhost", "modules", "notify", "ops", "owner MCP", "policy", "runners", "runtime", "sandbox", "sandbox gateway", "scheduler", "search", "settings", "setup", "signin", "sources", "spend", "store", "tasks", "telemetry", "unarmed", "update loop", "updater", "upgrade check", "work", "writes", "other",
+]);
+/** The thrown value's class, from the runtime's and our libraries' own names; anything else is `other`, and `none` for an error line that carried no thrown value. */
+export const ErrorName = z.enum(["none", "Error", "TypeError", "RangeError", "SyntaxError", "ReferenceError", "AggregateError", "AbortError", "TimeoutError", "DOMException", "ZodError", "DatabaseError", "other"]);
+/** System and network error codes the runtime sets (a fixed list), or a Postgres SQLSTATE; never a code a vendor or module chose. */
+export const Errno = z.enum([
+  "ECONNREFUSED", "ECONNRESET", "ECONNABORTED", "ETIMEDOUT", "ENOTFOUND", "EAI_AGAIN", "EHOSTUNREACH", "ENETUNREACH", "EPIPE", "EADDRINUSE", "ENOENT", "EACCES", "EPERM", "EEXIST", "EISDIR", "ENOTDIR", "ENOTEMPTY", "EBUSY", "EROFS", "ENOSPC", "EMFILE", "ENFILE", "ENOMEM", "EINVAL",
+  "ABORT_ERR", "ConnectionRefused", "ConnectionClosed", "FailedToOpenSocket", "UND_ERR_CONNECT_TIMEOUT", "UND_ERR_SOCKET", "CERT_HAS_EXPIRED", "UNABLE_TO_VERIFY_LEAF_SIGNATURE", "DEPTH_ZERO_SELF_SIGNED_CERT", "ERR_TLS_CERT_ALTNAME_INVALID",
+]);
+export const SqlState = z.string().regex(/^[0-9A-Z]{5}$/);
+/**
+ * One stack frame of shipped code: a kernel file relative to the release's `core/` folder with its line, or a Board bundle file with
+ * its line and column (the bundle is minified, so the column is what tells two frames apart). Never a host path or a URL.
+ */
+export const Frame = z.string().regex(/^(core\/(src|bin|modules|launcher|sdk)(\/[A-Za-z0-9_][A-Za-z0-9_.-]{0,79}){1,8}\.(ts|tsx|js|mjs):\d{1,7}|assets\/[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}\.js:\d{1,7}:\d{1,7})$/);
+/** Why a source's ingest pass failed, as the pass decided it (sources/decide.ts), never read from its error text. */
+export const IngestFailure = z.enum(["error", "rate_limited", "auth", "walk", "overran"]);
+export type IngestFailure = z.infer<typeof IngestFailure>;
+/** Events no reader acts on, by their disposition (the fleet's `dead_events`). */
+const DeadOutcome = z.enum(["poison", "window_expired", "refused", "invalid_item", "too_large"]);
+/** The kernel tables that grow, by name (a literal list); a source's table is `src`, anything else `other`. */
+export const TableName = z.enum([
+  "events.log", "events.keys", "core.attempts", "core.tasks", "core.comments", "core.inputs", "core.spend", "core.tool_calls", "core.tool_use", "core.model_outputs", "core.memory", "core.dispositions", "core.effects", "core.writes", "core.write_ops", "core.task_search", "core.app_access_log", "core.sandboxes", "core.sandbox_inputs", "core.notices", "core.attachments", "core.staged_files", "core.contexts", "core.revisions", "core.revision_changes", "src_meta.ingest_run", "src", "other",
+]);
+/** Upper bounds (ms) of the latency buckets, the last open-ended: counts per bucket sum across installs into fleet percentiles. */
+export const LATENCY_BUCKETS_MS = [10, 50, 100, 250, 500, 1_000, 2_500, 5_000, 10_000, 30_000, 60_000] as const;
+const LivenessBuckets = z.array(Count).length(LATENCY_BUCKETS_MS.length + 1);
+/** An AidenHQ container by its role: the release's own services by name, a module's or an app's only as that. */
+export const ContainerRole = z.enum(["postgres", "kernel", "caddy", "launcher", "gate", "front", "module", "app"]);
+
+const ErrorFingerprint = z.strictObject({
+  ...base,
+  kind: z.literal("error.fingerprint"),
+  hour: Hour,
+  origin: z.enum(["server", "board"]),
+  component: Component,
+  name: ErrorName,
+  code: z.union([Errno, SqlState]).nullable(),
+  frames: z.array(Frame).max(5),
+  // sha256 of origin, component, name, code and frames: the same failure on any install has the same one.
+  fingerprint: z.string().regex(/^[0-9a-f]{16}$/),
+  count: Count,
+});
+/** A source an official module declares, by its shipped name (the SDK's source grammar). */
+const SourceName = z.string().regex(/^[a-z][a-z0-9_]{0,39}$/);
+const Feed = z.strictObject({
+  source: z.union([SourceName, z.literal("custom")]),
+  scopes: Count,
+  // The longest any live scope has gone without a poll, at the hour's end.
+  poll_age_s: Seconds.nullable(),
+  finished: Count,
+  failed: z.partialRecord(IngestFailure, Count),
+  gaps: Count,
+});
+const KernelLiveness = z.strictObject({
+  ...base,
+  kind: z.literal("kernel.liveness"),
+  hour: Hour,
+  uptime_s: Seconds,
+  // The longest a due timed wake waited to fire, sampled each minute (null: none was due).
+  wake_wait_s: Seconds.nullable(),
+  // The scheduler's steps and the event loop's lag (a timer's drift, sampled twice a second), as bucket counts and the worst.
+  steps: z.strictObject({ count: Count, overran: Count, max_ms: Ms, buckets: LivenessBuckets }),
+  loop_lag: z.strictObject({ max_ms: Ms, buckets: LivenessBuckets }),
+  dead_events: z.partialRecord(DeadOutcome, Count),
+  feeds: z.array(Feed).max(100),
+  db_bytes: Bytes.nullable(),
+  largest_tables: z.array(z.strictObject({ table: TableName, bytes: Bytes })).max(3),
+});
+const HostHealth = z.strictObject({
+  ...base,
+  kind: z.literal("host.health"),
+  hour: Hour,
+  disk_free_pct: z.number().int().min(0).max(100),
+  disk_free_gb: z.number().int().min(0).max(1_000_000),
+  // Free space 24 h from now on the last 6 h's trend (negative: full before then); null until 6 h of samples.
+  disk_forecast_gb: z.number().int().min(-1_000_000).max(1_000_000).nullable(),
+  // The updater's own probe of the kernel's /live: a kernel that answers it still sends its own liveness.
+  kernel_live: z.boolean(),
+  // An update in flight: its phase, how long it has been there, and whether that is past the phase's deadline (a stalled update).
+  update: z.strictObject({ phase: z.union([InFlightPhase, z.literal("good")]), phase_s: Seconds, overdue: z.boolean() }).nullable(),
+  containers: z.array(z.strictObject({ role: ContainerRole, running: z.boolean(), restarts: Count, exit_code: z.number().int().min(0).max(255).nullable(), oom_killed: z.boolean() })).max(100),
+  // The host kernel's out-of-memory kills since boot (/proc/vmstat), null where unreadable.
+  oom_kills: Count.nullable(),
+});
+
 // The Board's own health over one UTC hour (`at` is the hour's start): a fixed catalogue of meaningful actions, each as outcome
 // counts and latency buckets that add up across installs, and how the live-update stream fared while the Board was visible.
 /** The Board actions timed: the browser names one from this list (web/src/board-health.ts), the kernel maps any other to `other`. */
@@ -148,7 +241,7 @@ const BoardHealth = z.strictObject({
   live: BoardLive,
 });
 
-export const Event = z.discriminatedUnion("kind", [UpdateOutcome, HostDaily, ConnectionTransition, UpgradeProblem, UsageDaily, Gap, BoardHealth]);
+export const Event = z.discriminatedUnion("kind", [UpdateOutcome, HostDaily, ConnectionTransition, UpgradeProblem, UsageDaily, Gap, ErrorFingerprint, KernelLiveness, HostHealth, BoardHealth]);
 export type TelemetryEvent = z.infer<typeof Event>;
 type EventKind = TelemetryEvent["kind"];
 
@@ -160,6 +253,9 @@ const PRODUCERS: Record<EventKind, readonly z.infer<typeof Producer>[]> = {
   "upgrade.problem": ["kernel"],
   "usage.daily": ["kernel"],
   "telemetry.gap": ["kernel", "updater"],
+  "error.fingerprint": ["kernel"],
+  "kernel.liveness": ["kernel"],
+  "host.health": ["updater"],
   "board.health": ["kernel"],
 };
 

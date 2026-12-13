@@ -839,6 +839,8 @@ export type RefusedUpdate = z.infer<typeof RefusedUpdate>;
 const UpdateRetry = z.object({ manifestSha256: z.string().regex(/^[0-9a-f]{64}$/) });
 /** What the update loop answered to Retry (started, or why not). */
 const UpdateRetried = z.object({ said: z.string() });
+/** An error the Board's browser caught: the error's class name and its bundle frames (`assets/<file>.js:<line>:<col>`), never its message. */
+const BoardErrorInput = z.strictObject({ name: z.string().max(60), frames: z.array(z.string().max(200)).max(10) });
 /** Settings › Privacy: whether this server sends product telemetry, why not, its last send, and the kernel's next batch exactly as it would go. */
 export const PrivacyState = z.object({
   on: z.boolean(),
@@ -1510,6 +1512,8 @@ export const ROUTES = {
   "GET /api/settings/updates/refused": { auth: "session", input: NoInput, output: RefusedUpdate },
   "GET /api/skills": { auth: "session", input: NoInput, output: SkillList },
   "GET /api/settings/updates/status": { auth: "session", input: NoInput, output: UpdateStatus },
+  // Product telemetry's count of the Board's own errors (lifecycle/telemetry-health.ts re-checks every field against the contract).
+  "POST /api/telemetry/board-error": { auth: "session", input: BoardErrorInput, output: Ok, boardOnly: true },
   "GET /api/settings/telemetry": { auth: "session", input: NoInput, output: PrivacyState },
   // Report a problem: the bundle built and held for review, then that held bundle sent.
   "POST /api/settings/telemetry/report/preview": { auth: "session", input: ReportPreviewInput, output: PreparedReport, boardOnly: true, seconds: 30 },

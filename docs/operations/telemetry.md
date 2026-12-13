@@ -9,10 +9,17 @@ producer (the updater or the kernel).
 
 - **The updater** (`core/src/updater/telemetry.ts`) owns the random install id (`/var/lib/aidenhq/updater/telemetry.json`, re-rolled
   when the machine id changes, so a cloned host is a new install and drops what it copied). It journals `update.outcome` at each
-  run's settlement and at the installer's failures, plus one `host.daily`, and sends them itself outside the update lock. It lists
+  run's settlement and at the installer's failures, plus one `host.daily` and one `host.health` an hour (`telemetry-host.ts`: disk
+  free and its 24 h forecast from the disk job, its own kernel `/live` probe, an update in flight and whether it is overdue,
+  AidenHQ's containers by role, host OOM kills), and sends them itself outside the update lock. It lists
   the `telemetry` capability and `telemetry` (id, opt-out, host facts) on `GET /status`.
 - **The kernel** (`core/src/lifecycle/telemetry.ts`) pages the event log (`connection.status` transitions and `upgrade.problem`)
-  with one acknowledged cursor (`core.telemetry`) and adds `usage.daily` for each closed UTC day. It sends only while the
+  with one acknowledged cursor (`core.telemetry`) and adds `usage.daily` for each closed UTC day. Each UTC hour the kernel also logs one
+  `telemetry.hour` row (`telemetry-health.ts`, and a partial one when it stops), sent from the same page as `error.fingerprint`
+  (kernel errors from `log("error")` and the Board's browser errors via `POST /api/telemetry/board-error`: a known class name, a
+  fixed-list code and frames of files this release shipped, never a message) and `kernel.liveness` (scheduler steps and event-loop lag
+  as latency buckets, the longest due wake, dead events, feeds by source, database and largest table sizes). An hour that began before a
+  consent boundary is never sent. The updater's `host.health` never stands in for the kernel's own liveness. It sends only while the
   updater's `telemetry` says on and the `telemetry` setting is not `off`; an install with no updater sends nothing.
 - **Off**: the setting (Settings › Privacy), or `DO_NOT_TRACK=1` / `AIDENHQ_TELEMETRY=off` on the server. An environment opt-out
   seen by any updater process (the `update` command records it before its unit starts) is recorded in `telemetry.json` and stays
