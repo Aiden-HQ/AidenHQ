@@ -235,3 +235,10 @@ test("a second account's trouble leaves the connection's health to its default a
   expect((await c.client().request("sgn-dyn", "work", "tools/call", { name: "ping", arguments: {} }, { write: false })).kind).toBe("http");
   expect(await c.row()).toMatchObject({ status: "connected", outage_since: null });
 });
+
+test("a rate-limited MCP opening leaves the connection's health alone", async () => {
+  const c = await connected();
+  c.s.v.cfg.mcp = () => ({ status: 429 });
+  expect(await c.read()).toMatchObject({ kind: "failed" });
+  expect(await c.row()).toMatchObject({ status: "connected", problem: null, outage_since: null });
+});

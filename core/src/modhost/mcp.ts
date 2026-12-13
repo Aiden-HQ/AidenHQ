@@ -330,6 +330,8 @@ export function createMcp(d: { target(connection: string): McpTarget | undefined
       const once = async (): Promise<McpOutcome> => {
         const s = await session();
         unopened = "why" in s ? s : undefined;
+        // A rate-limited opening is the vendor answering: a failure of the call, not of the connection.
+        if ("why" in s && s.status === 429) return { kind: "http", status: 429, body: s.why };
         if ("why" in s) return { kind: "not_sent", why: s.why, ...(s.status === 401 ? { unauthorized: true as const } : {}) };
         if (ended()) return { kind: "not_sent", why: "the call ended before its request was sent" };
         const sessionId = s.transport.sessionId;
