@@ -298,6 +298,27 @@ test("a pending connection confirmation survives a kernel restart", async () => 
   expect((await w.q("select fingerprint from core.upgrade_problems")).map((r) => r.fingerprint)).toEqual(["product-bug:upgrade-connection-chat"]);
 }, 30_000);
 
+// A core.upgrade_baseline row written before this release carries SQL NULL in the `pending` column; reading it must not throw.
+test("an existing baseline row with a NULL pending set does not abort the check", async () => {
+  const w = await world();
+  close = w.close;
+  const owner: Q = async (sql, p = []) => (await w.db.owner.pool.query(sql, p)).rows;
+  await w.core.store.tx((tx) => append(tx, w.ws, { source: "connections", sourceId: "chat:x", kind: "connection.status", actor: { kind: "system" }, body: { connection: "chat", module: "chat", status: "connected" } }));
+  await owner("update events.log set at = now() - interval '25 hours' where source_id = 'chat:x'");
+  await owner("insert into core_meta.reopened (release, at) values ($1, now() - interval '23 hours 55 minutes')", [RELEASE]);
+  await owner("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'chat', 'official', 'd', 'loaded')", [w.ws]);
+  await owner("insert into core.connections (workspace_id, name, module, transport, status, problem) values ($1, 'chat', 'chat', '{}', 'problem', 'the vendor check failed')", [w.ws]);
+  // The row predates the first pass that writes `pending`, so the column is NULL rather than a kept set.
+  await owner("insert into core.upgrade_baseline (workspace_id, release, connected, before) values ($1, 'core-2026.12.8.1', array['chat'], array['chat'])", [w.ws]);
+  let now = new Date();
+  const check = upgradeProblems({ store: w.core.store, ws: w.ws, owner: ownerNotice(w.core.store, w.ws, "info"), repo: () => "Aiden-HQ/AidenHQ", now: () => now });
+  await check.run(RELEASE, PRODUCT);
+  expect(await w.q("select 1 from core.upgrade_problems")).toHaveLength(0);
+  now = new Date(now.getTime() + 11 * MIN);
+  await check.run(RELEASE, PRODUCT);
+  expect((await w.q("select fingerprint from core.upgrade_problems")).map((r) => r.fingerprint)).toEqual(["product-bug:upgrade-connection-chat"]);
+}, 30_000);
+
 // A problem carried in from release A's last pass must not be confirmed by release B's first.
 test("a connection problem from the previous release's day is not recorded on the next release's first pass", async () => {
   const w = await world();
