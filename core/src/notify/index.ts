@@ -65,6 +65,13 @@ const LEASE_MS = 12 * 60_000;
 const BACKOFF_MS = { firstMs: 60_000, maxMs: 30 * 60_000 };
 const RECENT_DAYS = 14;
 const IN_FLIGHT_MS = 15_000;
+// Channels clear "typing…" after about 5 s.
+const TYPING_MS = 4_500;
+// A run that outlives this shows no more "typing…".
+const TYPING_CAP_MS = 2 * 3_600_000;
+// A notice still queued after this has outlived the moment it was written for (a channel or the board was down): it is
+// re-checked before it is sent.
+const STALE_MS = 2 * 3_600_000;
 const BATCH = 100;
 // The digest: once a day at this owner-local hour, a line per notice, in messages that each fit the smallest channel
 // whole (a push payload: DIGEST_BYTES as a JSON string, under the push channel's clip), so no line is ever cut off.
@@ -75,7 +82,7 @@ const LINE_MAX = 300;
 const ROUTINE: readonly NoticeKind[] = ["done", "info"];
 
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
-const Row = z.object({ id: z.string(), source: z.string(), kind: z.enum(NOTICE_KINDS), prefer: z.string().nullable(), text: z.string(), task_id: z.string().nullable(), questions: z.array(z.string()).nullable(), channels: z.array(z.string()), channel: z.string().nullable(), to_channel: z.string().nullable(), to_thread: z.string().nullable(), to_entry: z.string().nullable(), at: z.number(), attempts: z.number(), decision_id: z.string().nullable() });
+const Row = z.object({ id: z.string(), source: z.string(), kind: z.enum(NOTICE_KINDS), prefer: z.string().nullable(), text: z.string(), task_id: z.string().nullable(), questions: z.array(z.string()).nullable(), channels: z.array(z.string()), channel: z.string().nullable(), to_channel: z.string().nullable(), to_thread: z.string().nullable(), to_entry: z.string().nullable(), at: z.number(), attempts: z.number(), decision_id: z.string().nullable(), subject: z.string().nullable(), created_at: z.date() });
 const Viewed = z.object({ write_id: z.string(), digest: z.string(), open: z.boolean(), connection: z.string(), tool: z.string(), args: z.unknown(), rendered: z.unknown(), account: z.string().nullable(), reason: z.string().nullable() });
 
 const Cursor = z.coerce.bigint();
@@ -180,13 +187,13 @@ export function createNotices(d: Deps) {
   // the owner's word from that connection, and the private line for a chat that isn't the owner's. They go one at a
   // time on their own path after the intake commits, never holding up the notice queue; a failure is logged and never
   // retried (both are cosmetic).
-  type Chore = { connection: string; tool: string; args: Record<string, unknown>; run: string; chat?: string };
+  type Chore = { connection: string; tool: string; args: Record<string, unknown>; run: string; chat?: string; attempt?: string };
   function choresOf(rows: { kind: string; source: string; sourceId: string; actor: { kind: string; connection?: string }; body: unknown }[], all: Channel[]): Chore[] {
-    return rows.flatMap((e) => {
+    return rows.flatMap((e): Chore[] => {
       const body = isMap(e.body) ? e.body : {};
       if (e.kind === "chat.working" && e.source === "core") {
         const c = all.find((x) => x.connection === body.connection && x.typing);
-        return c?.typing ? [{ connection: c.connection, tool: c.typing, args: {}, run: `typing:${e.sourceId}` }] : [];
+        return c?.typing ? [{ connection: c.connection, tool: c.typing, args: {}, run: `typing:${e.sourceId}`, attempt: e.sourceId.slice("chat.working:".length) }] : [];
       }
       if (e.kind === "unpaired" && e.actor.kind === "connector" && typeof body.resource === "string") {
         const c = all.find((x) => x.connection === e.actor.connection && x.unpaired);
@@ -206,12 +213,40 @@ export function createNotices(d: Deps) {
     recent.set(connection, [...last, at]);
     return true;
   };
+  // "typing…" is shown by the channel for a few seconds: while the chat run's attempt is live and not waiting on the owner,
+  // it is sent again on a timer of its own (a send is never on the intake's path), until the run ends or the cap. A send
+  // that fails ends it (cosmetic, not retried).
+  const typing = new Map<string, ReturnType<typeof setTimeout>>();
+  let closed = false;
+  const keepTyping = (c: Chore) => {
+    const attempt = c.attempt;
+    if (!attempt || typing.has(attempt)) return;
+    const every = TYPING_MS;
+    const ticks = Math.floor(TYPING_CAP_MS / every);
+    const later = (n: number) => {
+      const t = setTimeout(() => void tick(n), every);
+      t.unref();
+      typing.set(attempt, t);
+    };
+    const tick = async (n: number): Promise<void> => {
+      typing.delete(attempt);
+      if (closed || n > ticks) return;
+      const live = await d.store.pool.query("select 1 from core.attempts where workspace_id = $1 and id = $2 and state = 'running' and waiting is null", [d.ws, attempt]).catch(() => undefined);
+      if (!live?.rowCount || closed) return;
+      const run = `${c.run}:${n}`;
+      const r = await d.systemWrite(d.ws, { connection: c.connection, tool: c.tool, args: c.args, run, name: "send", claim: run }).catch(() => undefined);
+      if (r?.kind !== "ok") return log("error", "notify", `${c.connection} ${c.tool} (${run}) did not go`);
+      if (!closed) later(n + 1);
+    };
+    later(1);
+  };
   let chores: Promise<void> = Promise.resolve();
   const sendChores = (list: Chore[]) => {
     chores = chores.then(async () => {
       for (const c of list) {
         const r = await d.systemWrite(d.ws, { connection: c.connection, tool: c.tool, args: c.args, run: c.run, name: "send", claim: c.run }).catch((err: unknown) => ({ kind: "failed" as const, error: String(err) }));
         if (r.kind !== "ok") log("error", "notify", `${c.connection} ${c.tool} (${c.run}) did not go: ${JSON.stringify(r).slice(0, 300)}`);
+        else keepTyping(c);
       }
     });
   };
@@ -384,6 +419,35 @@ async function stillWaiting(tx: Tx, ws: WorkspaceId, at: Date): Promise<string |
     });
   }
 
+  // A notice that waited out its moment (an outage held it) is settled by what is true now, one rule for every kind: a decision
+  // or a question goes only while it is still open; an alert goes unless the same re-check as a held notice's says it no
+  // longer stands (its text rebuilt if it changed); news (a report, a reply, an info) goes into the next digest instead of a
+  // burst. Returns true when it was settled here (dropped or held), false when it goes now.
+  async function stale(n: z.infer<typeof Row>): Promise<boolean> {
+    const settle = async (state: "duplicate" | "digest") => {
+      await d.store.pool.query("update core.notices set state = $3 where workspace_id = $1 and id = $2 and state = 'queued'", [d.ws, n.id, state]);
+      return true;
+    };
+    if (n.kind === "decision") return (await stillOpen(n)) ? false : settle("duplicate");
+    if (n.source.startsWith("digest:")) return false;
+    if (n.kind !== "alert") return settle("digest");
+    const v = await d.review?.({ subject: n.subject, source: n.source, text: n.text });
+    if (!v) return false;
+    if ("drop" in v) return settle("duplicate");
+    n.text = v.text;
+    await setNotice(n.id, { text: v.text });
+    return false;
+  }
+
+  // Is what a decision notice asks still open: its decision pending, its question still what the task waits on, its task still open.
+  async function stillOpen(n: z.infer<typeof Row>): Promise<boolean> {
+    const q = async (sql: string, args: unknown[]) => (await d.store.pool.query(sql, [d.ws, ...args])).rowCount !== 0;
+    if (n.decision_id) return q("select 1 from core.decisions where workspace_id = $1 and id = $2 and state = 'pending' and expires_at > now()", [n.decision_id]);
+    if (!n.task_id) return true;
+    if (n.source.startsWith(REQUESTER)) return q("select 1 from core.tasks where workspace_id = $1 and id = $2 and status = 'waiting_owner' and waiting_on->>'wait' = $3", [n.task_id, n.source.slice(REQUESTER.length)]);
+    return q(`select 1 from core.tasks t where workspace_id = $1 and id = $2 and ${OPEN_TASK("t")}`, [n.task_id]);
+  }
+
   // One notice: from its current channel on. A try already filed (a pass that died) is settled as it stands first,
   // before anything about the channel is looked at again, so it is never rendered or sent a second time.
   async function attempt(row: z.infer<typeof Row>): Promise<void> {
@@ -397,6 +461,8 @@ async function stillWaiting(tx: Tx, ws: WorkspaceId, at: Date): Promise<string |
       await setNotice(n.id, { channels });
       n = { ...n, channels };
     }
+    // A notice whose round has not started and that waited past STALE_MS is re-checked first, once per round start.
+    if (n.at === 0 && n.channel === null && now().getTime() - n.created_at.getTime() > STALE_MS && (await stale(n))) return;
     for (let i = n.at; i < n.channels.length; i++) {
       const module = n.channels[i] ?? "";
       const run = `notice:${n.id}:${module}:${n.attempts}`;
@@ -445,7 +511,7 @@ async function stillWaiting(tx: Tx, ws: WorkspaceId, at: Date): Promise<string |
       if (!due.rowCount) return;
       const claimed = await d.store.tx(async (tx) => {
         const { rows } = await tx.query(
-          `select id, source, kind, prefer, text, task_id, questions, channels, channel, to_channel, to_thread, to_entry, at, attempts, decision_id from core.notices where workspace_id = $1 and state = 'queued' and next_at <= $2 order by next_at limit 1 for update skip locked`,
+          `select id, source, kind, prefer, text, task_id, questions, channels, channel, to_channel, to_thread, to_entry, at, attempts, decision_id, subject, created_at from core.notices where workspace_id = $1 and state = 'queued' and next_at <= $2 order by next_at limit 1 for update skip locked`,
           [d.ws, now()],
         );
         if (!rows[0]) return undefined;
@@ -491,6 +557,9 @@ async function stillWaiting(tx: Tx, ws: WorkspaceId, at: Date): Promise<string |
       listening = d.store.listen("events", { notify: l.kick, reconnected: l.kick });
     },
     async stop() {
+      closed = true;
+      for (const t of typing.values()) clearTimeout(t);
+      typing.clear();
       if (listening) await (await listening).close();
       await loop?.close();
       loop = undefined;
