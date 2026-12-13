@@ -53,6 +53,7 @@ test("a signed send is delivered with the final message id", async () => {
 const READS = ["telegram_owner", "telegram_list_chats", "telegram_read_chat", "telegram_search", "telegram_get_message", "telegram_chat_info", "telegram_notices", STATUS_TOOL, "aidenhq_account"];
 const WRITES: Record<string, Record<string, unknown>> = {
   telegram_block_user: { chat_id: "-1" },
+  telegram_delete_chat: { chat_id: "-1" },
   telegram_delete_incoming: { chat_id: "-1", message_id: "2" },
   telegram_delete_own: { chat_id: "-1", message_id: "2" },
   telegram_edit_own: { chat_id: "-1", message_id: "2", text: "x" },

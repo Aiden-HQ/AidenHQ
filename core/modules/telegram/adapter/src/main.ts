@@ -60,7 +60,17 @@ auth.onReady((td) => {
 if (!credentials()) log.info({}, "not configured: waiting for api_id and api_hash");
 // Telegram limited the owner's account on 2026-12-06: the pace of an account's actions is kept (30 an hour, one per chat per 10 s).
 const pacer = sendPacer(join(dataDir, "pacing.sqlite"), { capPerHour: 30, gapMs: 10_000 });
-const send = sender({ td: auth.td, me: auth.me, excluded, confirmations: done, pacer, sends: store.sends, drafts: { get: (c) => store.getKv(`draft:${c}`) || undefined, set: (c, t) => store.setKv(`draft:${c}`, t) } });
+const send = sender({
+  td: auth.td, me: auth.me, excluded, confirmations: done, pacer, sends: store.sends, drafts: { get: (c) => store.getKv(`draft:${c}`) || undefined, set: (c, t) => store.setKv(`draft:${c}`, t) },
+  // The delete reached Telegram: a purge failure leaves the stored text behind, but must not turn a delivered delete into an unknown one.
+  onChatDeleted: async (chatId, chat) => {
+    try {
+      await ingest?.purged(chatId, chat);
+    } catch (err) {
+      log.warn({ chat: chatId, err: String(err).slice(0, 300) }, "deleted chat not purged from the source");
+    }
+  },
+});
 
 // TDLib flushes its database on close: serveAdapter waits for authorizationStateClosed, but never past compose's stop timeout.
 serveAdapter({

@@ -32,6 +32,8 @@ const Journal = z.object({
   boundary: z.string().nullable().default(null),
   /** The UTC day the last `host.daily` was queued. */
   daily: z.string().nullable().default(null),
+  /** The UTC hour the last `host.health` described. */
+  health: z.string().nullable().default(null),
   /** The owner's setting as the last settings push carried it: the gate's one source (config.json's value only until a push records one). */
   consent: z.boolean().nullable().default(null),
   /** The owner's last consent change the kernel named (an opaque token): a new one is a boundary even when the value is the same. */
@@ -66,6 +68,8 @@ type TelemetryDeps = {
   state: () => Promise<UpdaterState | null>;
   retryPending: () => Promise<boolean>;
   available: () => string | null;
+  /** The hour that just closed as `host.health` (telemetry-host.ts), or null before the disk job's first reading. */
+  hostHealth?: () => Promise<Omit<Extract<TelemetryEvent, { kind: "host.health" }>, "id"> | null>;
 };
 
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
@@ -446,10 +450,15 @@ export function productTelemetry(d: TelemetryDeps) {
       return { install_id: id.install_id, off: g.off, off_reason: g.reason, since: j.boundary, env: hostEnv(id) };
     },
     drain,
-    /** The serve job: the identity, today's `host.daily` once, then the drain. */
+    /** The serve job: the identity, today's `host.daily` once, the last closed hour's `host.health` once, then the drain. */
     async tick() {
       await refreshDocker();
       const day = iso().slice(0, 10);
+      const thisHour = new Date(Math.floor(d.now() / 3_600_000) * 3_600_000).toISOString();
+      // Probed once an hour, and only while telemetry is on (judged again when the reading is journaled).
+      const before = readJournal();
+      const known = readIdentity();
+      const pendingHealth = d.hostHealth && known && !gate(known, before).off && before.health !== thisHour ? await d.hostHealth().catch((e: unknown) => (console.error("updater: reading host health failed:", e), null)) : null;
       const s = await d.state();
       const daily = { auto_update: d.settings().auto_update, retry_pending: await d.retryPending(), latest_seen: wireRelease(d.available()) };
       await locked(() => {
@@ -459,6 +468,10 @@ export function productTelemetry(d: TelemetryDeps) {
         else if (j.daily !== day) {
           add(j, id, { kind: "host.daily", id: eventId(["host.daily", id.install_id, day]), at: iso(), day, running: wireRelease(s ? runningOf(s)?.release : null), phase: s?.phase ?? "none", ...daily });
           j.daily = day;
+        }
+        if (!gate(id, j).off && pendingHealth && j.health !== pendingHealth.hour) {
+          add(j, id, { ...pendingHealth, id: eventId(["host.health", id.install_id, pendingHealth.hour]) });
+          j.health = pendingHealth.hour;
         }
         save(jPath, j);
       });

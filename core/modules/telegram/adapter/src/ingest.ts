@@ -52,6 +52,7 @@ export function createIngest(o: { td: TdClient; store: Store; feed: Feed; me: ()
     setEditFrom: store.db.prepare("update msg set edit_date = ? where chat_id = ? and message_id = ? and edit_date = ?"),
     setReactFrom: store.db.prepare("update msg set react_hash = ? where chat_id = ? and message_id = ? and react_hash = ?"),
     setGone: store.db.prepare("update msg set gone = 1 where chat_id = ? and message_id = ?"),
+    allGone: store.db.prepare("update msg set gone = 1 where chat_id = ?"),
     span: store.db.prepare("select message_id from msg where chat_id = ? and message_id > ? and message_id < ? and gone = 0"),
     any: store.db.prepare("select 1 as x from msg where chat_id = ? and gone = 0 limit 1"),
   };
@@ -205,7 +206,7 @@ export function createIngest(o: { td: TdClient; store: Store; feed: Feed; me: ()
       }
       case "updateDeleteMessages": {
         const d = x as unknown as Td.updateDeleteMessages; // as: the case names the update's TDLib type
-        const ids = stored(await chatOf(d.chat_id)) ? d.message_ids.filter((id) => known(d.chat_id, id)) : [];
+        const ids = stored(await chatOf(d.chat_id)) ? d.message_ids.filter((id) => known(d.chat_id, id)?.gone === 0) : [];
         if (d.is_permanent && !d.from_cache && ids.length) {
           const chat = await facts(await chatOf(d.chat_id));
           store.tx(() => (ids.forEach((id) => q.setGone.run(d.chat_id, id)), feed.push({ kind: "delete", chat, message_ids: ids.map(String) })));
@@ -287,6 +288,17 @@ export function createIngest(o: { td: TdClient; store: Store; feed: Feed; me: ()
     /** A chat's facts as the source's storage policy reads them (kind and mute). */
     async chatFacts(id: number): Promise<Chat> {
       return facts(await chatOf(id));
+    },
+    /**
+     * A conversation this adapter deleted for both sides: TDLib reports deletes only for the messages it still holds, and its message database is off
+     * here, so the source is told to tombstone every message it stored for the chat. `before` is the chat as TDLib answered it before
+     * `deleteChatHistory(remove_from_chat_list)`: asking again after the delete can no longer find it, so the purge never depends on that.
+     */
+    async purged(chatId: number, before?: Td.chat): Promise<void> {
+      const c = before ? fromTd(before) : await chatOf(chatId);
+      if (!stored(c)) return;
+      const chat = await facts(c);
+      store.tx(() => (q.allGone.run(chatId), feed.push({ kind: "purge", chat })));
     },
     /** The adapter signed in (or restarted): whatever came in while it was away is owed. */
     gap,

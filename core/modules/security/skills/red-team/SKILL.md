@@ -30,7 +30,10 @@ Every app and agent gets a depth each day, based on what changed since its last 
 4. At most three full tests per run, the newest change first; the rest wait for the next run, logged as
    `depth:none (queued: <why>)`.
 5. Nothing changed anywhere: check open fix tasks for an owner-only blocker and send the alert "Reporting a finding" calls
-   for before you close; then post the log comment and close your task with "nothing new".
+   for before you close; then continue to the final step, logging "nothing new".
+6. Post the run's one log comment and close your run task with `task_close`: each target with its exact tested sha and depth,
+   findings by severity and their fix-task ids (or "no findings"), and the TEST tasks you opened and closed. A run that
+   changed nothing logs "nothing new" and closes the same way.
 
 The chief of staff may also delegate a target to you directly; treat it the same way.
 
@@ -89,6 +92,5 @@ Findings that already have a fix task go on that task, never to the owner; but w
 blocked on such a credential or decision, that alert is required. Collect those blockers as you go (including from open fix
 tasks, and on a run that changed nothing) and send at most one `notify` (`kind: alert`) per run after the last target,
 naming every new or changed blocker still open when you send it (re-read live state first). Write each finding's fix-task id
-in your log comment instead of alerting it. Post the run's one log
-comment and close your run task with `task_close`: each target with its exact tested sha and depth, findings by severity
-and their fix-task ids, and the TEST tasks you opened and closed.
+in your log comment instead of alerting it. End the run with one log comment and a `task_close` call: the Daily pass's step 6
+gives the contents, and a weekly or requested run closes the same way.

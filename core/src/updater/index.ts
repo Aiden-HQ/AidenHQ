@@ -17,3 +17,6 @@ export { SelfUpdated, wire } from "./wire.ts";
 export { volumeOwners } from "./module-services.ts";
 export { planCompose, type ComposeDoc, type Service } from "./compose.ts";
 export { ownerVerb } from "./verbs.ts";
+export { hostHealth } from "./telemetry-host.ts"; // test seam: host health tests drive the hourly probe with fake Docker and disk readings
+export { containerHealth } from "./host-metrics.ts"; // test seam: host health tests read Docker's inspect output directly
+export { inFlight } from "./overdue.ts"; // test seam: host health tests judge a stalled phase directly

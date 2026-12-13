@@ -1,5 +1,6 @@
 import { HISTORY_ALL_DAYS, type AuthNeed, type Cursor, type FetchFrom, type Item, type Json, type Row, type SourceEvent, type Table } from "../../sdk/src/source.ts";
 import { backoff as doubling } from "../../sdk/src/backoff.ts";
+import type { IngestFailure } from "../kinds/telemetry.ts";
 
 // The source runner's pure rules: news or history, derived events, which cursor a pass reads and from where, backoff,
 // which streams bulk-off keeps, and the scope lifecycle (S1-S11). The shells load rows, call these and apply the result.
@@ -185,7 +186,8 @@ export type Disposition = { outcome: "window_expired" | "repaired" | "retired" |
 export type ScopeEffect =
   | { kind: "disposition"; d: Disposition }
   | { kind: "event"; event: "source.resync_needed" | "source.resynced"; body: Record<string, Json> }
-  | { kind: "ingest_run"; status: "gap" | "retired" | null; detail?: string; error?: string; finished?: boolean }
+  // `failure`: why a pass failed, as decided here (product telemetry counts it; the error text stays local).
+  | { kind: "ingest_run"; status: "gap" | "retired" | null; detail?: string; error?: string; failure?: IngestFailure; finished?: boolean }
   | { kind: "purge" }
   // Resolves the scope's open `window_expired` rows inside `from`..`to` that overlap none of `except` (what the walk could not serve).
   | { kind: "resolve_window"; from: string; to: string; except: { from: string; to: string }[] };
@@ -211,7 +213,7 @@ export type ScopeEvent =
   | { kind: "walkFailed"; run: string; error: string; retryAfterMs?: number | undefined }
   // S5: an error, a rate limit or a deadline. A rate limit is the vendor's pacing, not a fault: it waits exactly what the vendor asked
   // and is not a failure in a row (`fails`), so a first backfill over thousands of scopes is not backed off for hours by its own pace.
-  | { kind: "failed"; run: string; error: string; retryAfterMs?: number; rateLimited?: true }
+  | { kind: "failed"; run: string; error: string; retryAfterMs?: number; rateLimited?: true; overran?: true }
   // S5b: the vendor refused for authorization only; `url` is where the owner fixes it (the provider's page, or the board's
   // connect page the kernel fills in when the provider names none), and `walk` which read it refused.
   | { kind: "auth"; run: string; need: AuthNeed & { url: string }; walk: Walk }
@@ -356,12 +358,12 @@ export function scopeStep(s: ScopeState | undefined, e: ScopeEvent, now: Date): 
       if (!mine || s.state !== "history" || !s.resync) return { refused: "superseded" };
       const fails = (s.resync.fails ?? 0) + 1;
       const retryAt = new Date(now.getTime() + backoff(fails, s.everyMs, e.retryAfterMs)).toISOString();
-      return { state: { ...s, resync: { ...s.resync, fails, retryAt }, lastError: e.error.slice(0, 500) }, effects: [{ kind: "ingest_run", status: null, error: `history walk: ${e.error.slice(0, 480)}` }] };
+      return { state: { ...s, resync: { ...s.resync, fails, retryAt }, lastError: e.error.slice(0, 500) }, effects: [{ kind: "ingest_run", status: null, error: `history walk: ${e.error.slice(0, 480)}`, failure: "walk" }] };
     }
     case "failed": {
       if (!mine || !running(s)) return { refused: "superseded" };
       const fails = e.rateLimited ? s.fails : s.fails + 1;
-      const effects: ScopeEffect[] = [{ kind: "ingest_run", status: null, error: e.error.slice(0, 500) }];
+      const effects: ScopeEffect[] = [{ kind: "ingest_run", status: null, error: e.error.slice(0, 500), failure: e.rateLimited ? "rate_limited" : e.overran ? "overran" : "error" }];
       // A transient failure (a timeout, a 5xx, a rate limit) never starts or deepens an authorization backoff: a scope already
       // waiting for the owner keeps that state and its next try, and one that is healthy backs off as it always has.
       const retry = new Date(now.getTime() + (e.rateLimited ? Math.max(e.retryAfterMs ?? 0, RATE_LIMIT_MIN_MS) : backoff(fails, s.everyMs, e.retryAfterMs)));
@@ -387,7 +389,7 @@ export function scopeStep(s: ScopeState | undefined, e: ScopeEvent, now: Date): 
       const state = wait > 0 && s.state !== "starting" ? (s.history !== null ? "history" : "needs_authorization") : s.state;
       return {
         state: { ...s, state, liveRun: null, fails: s.fails + 1, lastError: message, auth: { ...e.need, message, fails, walk: e.walk }, nextAt: new Date(now.getTime() + (wait || s.everyMs)) },
-        effects: [{ kind: "ingest_run", status: null, error: message }],
+        effects: [{ kind: "ingest_run", status: null, error: message, failure: "auth" }],
       };
     }
     case "resume": {
