@@ -78,6 +78,33 @@ test("an alerts list that cannot be read files the pipeline incident, closes not
   expect(await tasks(h, causeOf("D1"))).toEqual([{ status: "open", agent: "chief-of-staff" }]);
 });
 
+test("a prometheus that is still starting answers within the poll's grace, so the first poll raises no pipeline incident", async () => {
+  h = await monitoringWorld();
+  h.fakes.alerts = [pAlert("S1", "warning")];
+  // The first service call is refused, as on a restart before prometheus resolves; the next is answered.
+  h.fakes.failNext = 1;
+  await poll(h);
+  expect(await tasks(h, "monitoring:pipeline")).toEqual([]);
+  expect(await tasks(h, causeOf("S1"))).toEqual([{ status: "open", agent: "chief-of-staff" }]);
+});
+
+test("a prometheus that answers only after the backoff still counts, so the first poll raises no pipeline incident", { timeout: 30_000 }, async () => {
+  h = await monitoringWorld();
+  h.fakes.alerts = [pAlert("S2", "warning")];
+  // The health check's four backoff attempts are refused, as when prometheus starts late in the grace; the next is answered.
+  h.fakes.failNext = 4;
+  await poll(h);
+  expect(await tasks(h, "monitoring:pipeline")).toEqual([]);
+  expect(await tasks(h, causeOf("S2"))).toEqual([{ status: "open", agent: "chief-of-staff" }]);
+});
+
+test("a prometheus that never answers still raises the pipeline incident within the poll's grace", { timeout: 30_000 }, async () => {
+  h = await monitoringWorld();
+  h.fakes.failNext = Number.POSITIVE_INFINITY;
+  await expect(poll(h)).rejects.toThrow(/prometheus did not answer/);
+  expect(await tasks(h, "monitoring:pipeline")).toEqual([{ status: "open", agent: "chief-of-staff" }]);
+});
+
 test("an alert that dropped back to pending stays open; a list with a malformed entry closes nothing", async () => {
   h = await monitoringWorld();
   h.fakes.alerts = [pAlert("Q1", "warning"), pAlert("Q2", "warning")];

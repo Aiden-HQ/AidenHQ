@@ -12,6 +12,11 @@ const FRESH_S = 120;
 /** A node-exporter textfile older than this is stale (the updater rewrites them every 30 s): what reads it says nothing. */
 const TEXTFILE_S = 180;
 const PIPELINE = "monitoring:pipeline";
+/** A poll's prometheus may still be starting: its calls share this grace rather than each waiting it out. */
+const GRACE_MS = 10_000;
+/** Backoff after a transient connect failure: once spent, retries continue each second until the poll's grace ends. */
+const RETRY_MS = [1_000, 2_000, 4_000];
+const RETRY_EVERY_MS = 1_000;
 
 const DECL = {
   name: SOURCE,
@@ -31,21 +36,39 @@ const DECL = {
 };
 
 type ParsedAlerts = ReturnType<typeof parseAlerts>;
-async function active(ctx: HostApi): Promise<ParsedAlerts> {
-  return parseAlerts(await prometheus(ctx, "/api/v1/alerts"));
+async function active(ctx: HostApi, deadline?: number): Promise<ParsedAlerts> {
+  return parseAlerts(await prometheus(ctx, "/api/v1/alerts", deadline));
 }
 
 const row = (a: Alert) => ({ source: SCOPE, fingerprint: a.fingerprint, starts_at: a.starts_at, ends_at: a.ends_at, status: a.status, alertname: a.alertname, severity: a.severity, summary: a.summary, labels: a.labels });
 
-async function prometheus(ctx: HostApi, path: string): Promise<unknown> {
-  const res = await ctx.services.call("prometheus", { path });
+/** A refused or unresolved address means the service is still starting, not answering wrongly: any other error is final. */
+const starting = (e: unknown) => e instanceof Error && ["EAI_AGAIN", "ECONNREFUSED", "ENOTFOUND"].some((code) => e.message.includes(code));
+
+async function callPrometheus(ctx: HostApi, path: string, deadline: number) {
+  const at = path.split("?")[0];
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await ctx.services.call("prometheus", { path });
+    } catch (e) {
+      const remaining = deadline - Date.now();
+      if (!starting(e) || remaining <= 0) throw e;
+      const wait = Math.min(RETRY_MS[attempt - 1] ?? RETRY_EVERY_MS, remaining);
+      console.warn(`monitoring: prometheus ${at} attempt ${attempt} failed: ${e instanceof Error ? e.message : String(e)}; retrying in ${wait} ms`);
+      await Bun.sleep(wait);
+    }
+  }
+}
+
+async function prometheus(ctx: HostApi, path: string, deadline = Date.now() + GRACE_MS): Promise<unknown> {
+  const res = await callPrometheus(ctx, path, deadline);
   if (res.status !== 200) throw new Error(`prometheus answered ${res.status} on ${path.split("?")[0]}`);
   const body: unknown = JSON.parse(res.body);
   if (!isMap(body) || body.status !== "success") throw new Error(`prometheus did not answer ${path.split("?")[0]}`);
   return body.data;
 }
-const scalar = async (ctx: HostApi, q: string): Promise<number | undefined> => {
-  const d = await prometheus(ctx, `/api/v1/query?query=${encodeURIComponent(q)}`);
+const scalar = async (ctx: HostApi, q: string, deadline: number): Promise<number | undefined> => {
+  const d = await prometheus(ctx, `/api/v1/query?query=${encodeURIComponent(q)}`, deadline);
   const v = isMap(d) && Array.isArray(d.result) && isMap(d.result[0]) && Array.isArray(d.result[0].value) ? Number(d.result[0].value[1]) : NaN;
   return Number.isFinite(v) ? v : undefined;
 };
@@ -55,21 +78,21 @@ const scalar = async (ctx: HostApi, q: string): Promise<number | undefined> => {
  * recently, every rule group healthy and evaluated recently, and the host textfiles fresh. Undefined when it
  * can; otherwise what fails. A dead or stale exporter, or a Prometheus that cannot evaluate, makes an alert vanish without clearing.
  */
-async function unvouched(ctx: HostApi, now: number): Promise<string | undefined> {
-  const recent = (at: unknown) => typeof at === "string" && now - Date.parse(at) < FRESH_S * 1000;
-  const targets = await prometheus(ctx, "/api/v1/targets?state=active");
+async function unvouched(ctx: HostApi, deadline: number): Promise<string | undefined> {
+  const recent = (at: unknown) => typeof at === "string" && Date.now() - Date.parse(at) < FRESH_S * 1000;
+  const targets = await prometheus(ctx, "/api/v1/targets?state=active", deadline);
   const list = isMap(targets) && Array.isArray(targets.activeTargets) ? targets.activeTargets.filter(isMap) : [];
   if (!list.length) return "Prometheus has no scrape target";
   const down = list.filter((t) => t.health !== "up" || !recent(t.lastScrape)).map((t) => (isMap(t.labels) ? str(t.labels.job) : undefined) ?? "a target");
   if (down.length) return `scrape targets down or stale: ${[...new Set(down)].join(", ")}`;
-  const rules = await prometheus(ctx, "/api/v1/rules?type=alert");
+  const rules = await prometheus(ctx, "/api/v1/rules?type=alert", deadline);
   const groups = isMap(rules) && Array.isArray(rules.groups) ? rules.groups.filter(isMap) : [];
   if (!groups.length) return "Prometheus has no alerting rules loaded";
   const stale = groups.filter((g) => !recent(g.lastEvaluation) || (Array.isArray(g.rules) && g.rules.some((r) => isMap(r) && r.health !== "ok"))).map((g) => str(g.name) ?? "a group");
   if (stale.length) return `rule groups not evaluating: ${stale.join(", ")}`;
   // Both of the updater's textfiles, each present and fresh: a rule reading the missing one would fall silent.
   for (const file of ["units", "containers"]) {
-    const age = await scalar(ctx, `time() - max(node_textfile_mtime_seconds{file=~".*/${file}\\\\.prom"})`);
+    const age = await scalar(ctx, `time() - max(node_textfile_mtime_seconds{file=~".*/${file}\\\\.prom"})`, deadline);
     if (age === undefined || age > TEXTFILE_S) return `the host's ${file}.prom is missing or stale (what it reports is unknown)`;
   }
   return undefined;
@@ -88,12 +111,13 @@ const resolve = (ctx: HostApi, r: { cause: string; episode: string; evidence: st
  */
 async function settle(ctx: HostApi): Promise<ParsedAlerts | Error> {
   const now = Date.now();
+  const deadline = now + GRACE_MS;
   const open: Open[] = z.object({ open: z.array(z.object({ cause: z.string(), episode: z.string(), facts: z.record(z.string(), z.string()) })) }).parse(await ctx.host("incident.open", {})).open;
   const isOpen = new Set(open.map((o) => o.cause));
   const failure = (e: unknown) => (e instanceof Error ? e : new Error(String(e)));
-  const unvouchedBy = await unvouched(ctx, now).catch((e: unknown) => failure(e).message);
+  const unvouchedBy = await unvouched(ctx, deadline).catch((e: unknown) => failure(e).message);
   // After the health checks: a list read before Prometheus first evaluated its rules says nothing about what is firing.
-  const read = await active(ctx).catch(failure);
+  const read = await active(ctx, deadline).catch(failure);
   for (const a of read instanceof Error ? [] : read.firing) {
     if (isOpen.has(cause(a.fingerprint))) continue;
     const t = taskFor(a);
