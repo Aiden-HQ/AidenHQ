@@ -22,7 +22,8 @@ release takes. Operator steps: [updates](../operations/updates.md).
 1. **Checks.** A full sha on Aiden-HQ/AidenHQ `main` with `ci-required` green: the release cut's own check (`kernelOk` in
    the distro's `.github/core/cut.ts`), over GitHub's public API. It must contain the running kernel (below), and the host
    must have reached every required stop of the release line that the commit contains (a dev build never jumps one; a stop
-   cut after the commit is not jumped by it). The target's updater sources (`core/bin/updater.ts`, `core/src/updater/**` except
+   cut after the commit is not jumped by it). A host on a dev build has reached its base and every stop its running commit
+   contains (`reached`): that commit packages the stop's migrations and settles and ran them as it started. The target's updater sources (`core/bin/updater.ts`, `core/src/updater/**` except
    `release-images.json`, `core/src/kinds/**`, and `core/launcher/computer-net.sh` which the binary embeds) must match the commit
    the installed updater binary was built from. That source is resolved from the binary's digest: a release's kernel, a dev
    manifest's `updater_kernel`, or the last failed run's target recorded in state (a rollback whose updater was installed still
@@ -40,7 +41,8 @@ release takes. Operator steps: [updates](../operations/updates.md).
    the room on Docker's own filesystem.
 4. **Manifest.** The release format: `release: dev-<sha12>`, `kernel: <sha>`, images = `core/release-pins.json` at the sha
    plus the built ones (release-core's merge rule), `foreign` from the same file, `schema` from the built image, `min_from:
-   null`, `base` (the last core release the host ran, which stands for the dev build in a later release's `min_from`),
+   null`, `base` (the last core release the host ran, which stands for the dev build in a later release's `min_from`, as
+   does a newer stop the commit contains),
    `updater_kernel` (the product commit the installed updater was built from; a dev manifest written before that field falls back
    to its base release's kernel), and the running updater's digest in this host's `updater` slot (both bound again under the
    lock, and on a re-run). A worker whose installed binary another update replaced while it built refuses before the run is
@@ -55,7 +57,8 @@ The host only moves forward along product main: a dev build must contain the run
 build must contain the dev commit (GitHub's compare). So every migration the database has is in the target, and no release
 or dev build is ever started again after a later one opened (its reopen record would skip the held start). A release that
 does not contain the dev commit is refused; restore the pre-upgrade dump first (`restore-dump`, which then names the command
-that starts the release the dump belongs to).
+that starts the release the dump belongs to). A required stop the dev commit contains is not taken again: the host moves on
+to any later release that contains the dev commit, and takes each later stop the same way.
 
 ## A host on a dev build
 

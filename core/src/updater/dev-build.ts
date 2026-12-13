@@ -162,11 +162,20 @@ export function devOnto(m: CoreManifest, running: CoreManifest, digest: string, 
   return CoreManifest.parse({ ...m, base: isDev(running.release) ? running.base : running.release, updater: { ...running.updater, [arch]: digest }, ...(builtFrom ? { updater_kernel: builtFrom } : {}) });
 }
 
-/** A required stop of the release line past the release the host has reached that `target` would jump: every one for a dev build,
- *  those before it for a release. */
-export function skippedStop(running: CoreManifest, stops: string[], target: string): string | null {
-  const base = isDev(running.release) ? running.base : running.release;
-  return stops.filter((s) => base && compareCore(s, base) > 0 && (isDev(target) || compareCore(s, target) < 0)).sort(compareCore)[0] ?? null;
+/** The newest core release the host has passed: the running release, or for a dev build the newest required stop its commit
+ *  contains, else its base. That commit packages the stop's migrations and settles and ran them as it started, which is what the
+ *  stop guarantees ([R:core.release-stops]); a ledger a squash cannot replace is refused by `migrate` itself. */
+export async function reached(running: CoreManifest, stops: string[], holds: (sha: string, release: string) => Promise<boolean>): Promise<string | undefined> {
+  if (!isDev(running.release)) return running.release;
+  const base = running.base;
+  for (const stop of stops.filter((s) => base && compareCore(s, base) > 0).sort(compareCore).reverse()) if (await holds(running.kernel, stop)) return stop;
+  return base;
+}
+
+/** A required stop of the release line past the release the host has `reached` that `target` would jump: every one for a dev
+ *  build, those before it for a release. */
+export function skippedStop(at: string | undefined, stops: string[], target: string): string | null {
+  return stops.filter((s) => at && compareCore(s, at) > 0 && (isDev(target) || compareCore(s, target) < 0)).sort(compareCore)[0] ?? null;
 }
 
 /** Every image key a foreign service names (`foreign.<m>.image`, `foreign.<m>.services.<s>.image`). */

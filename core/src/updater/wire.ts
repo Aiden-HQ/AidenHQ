@@ -7,8 +7,8 @@ import { hostname } from "node:os";
 import { join } from "node:path";
 import { errText, reserveBytes, type ModuleServiceSpec } from "../kinds/index.ts";
 import { type Exposure, type Front, PROJECT, Paths, UID, keyFingerprint, masterKeyFile } from "./compose.ts";
-import { CoreManifest, isDev, runningOf, settled } from "./decide.ts";
-import { devOnto, forward, installedUpdater, skippedStop } from "./dev-build.ts";
+import { CoreManifest, compareCore, isDev, runningOf, settled } from "./decide.ts";
+import { devOnto, forward, holdsRelease, installedUpdater, reached, skippedStop } from "./dev-build.ts";
 import { applyConfig, applyHost, configStore, hostStore, recoverHost, type Applied, type HostDeps } from "./config.ts";
 import { trustedOf } from "./trusted-web.ts";
 import { ancestorSshSession, chooseDefault, exposureStore, frontAnswers, joinWithVaultKey, sshTunnel, syncFirewall, tailscaleUp, withKeptPort, type ExposureOps, type HostFacts } from "./exposure.ts";
@@ -278,16 +278,22 @@ export function wire(o: { telemetry?: TelemetryOpts; paths?: Paths; source?: Rel
     },
   });
 
-  /** A named release for a host on a dev build: it must contain the dev commit (dev-build.ts `forward`), checked from the published
-   *  manifest's kernel before verifying it may replace the updater. */
-  const forwardVerified = async (release: string, selfUpdate: boolean) => {
+  /** A named release for a host on a dev build: it must contain the dev commit (dev-build.ts `forward`) and jump no stop the dev
+   *  commit lacks, checked from the published manifest's kernel before verifying it may replace the updater. `reached` is what
+   *  stands for the dev build in the release's `min_from` (runUpgrade). */
+  const forwardVerified = async (release: string, selfUpdate: boolean): Promise<{ manifest: CoreManifest; sha256: string; reached?: string }> => {
     const run = await running();
     if (!run || !isDev(run.release)) return verified(release, selfUpdate);
-    return verified(release, selfUpdate, async (kernel) => {
+    let at: string | undefined;
+    const got = await verified(release, selfUpdate, async (kernel) => {
       await forward(doFetch, run, { release, kernel });
-      const stop = skippedStop(run, (await readChannel(source)).stops, release);
-      if (stop) throw new Refused(`the release line's required stop ${stop} comes before ${release}: take it first (a stop older than the dev build is taken from its base: \`aidenhq-updater restore-dump\` first)`);
+      const { stops } = await readChannel(source);
+      // Only a stop before the release can be jumped or be its `min_from`: a later one is never looked up.
+      at = await reached(run, stops.filter((s) => compareCore(s, release) < 0), (sha, r) => holdsRelease(doFetch, sha, r, source));
+      const stop = skippedStop(at, stops, release);
+      if (stop) throw new Refused(`the release line's required stop ${stop} comes before ${release}, and ${run.release} does not contain it: \`aidenhq-updater update ${stop}\` first`);
     });
+    return at ? { ...got, reached: at } : got;
   };
 
   let available: Available | null = null;

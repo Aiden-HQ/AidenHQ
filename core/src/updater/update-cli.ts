@@ -5,7 +5,7 @@
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { CORE_NAME, type CoreManifest, type UpdaterState, interruption, isDev, phaseSeconds, runningOf, settled } from "./decide.ts";
-import { buildDev, devOnto, forward, holdsRelease, replacedUpdater, skippedStop, updaterCheck } from "./dev-build.ts";
+import { buildDev, devOnto, forward, holdsRelease, reached, replacedUpdater, skippedStop, updaterCheck } from "./dev-build.ts";
 import { Refused, readChannel } from "./manifest.ts";
 import { Restart, archKey, runUpgrade, type Host, type ServerSteps } from "./run.ts";
 import { Busy, withLock, type StateStore } from "./state.ts";
@@ -63,7 +63,7 @@ type WorkerDeps = {
   /** A server's own: the root command runs only there. */
   host: Host & ServerSteps;
   /** A published release, verified end to end (it may replace the updater for a newer format first). */
-  verified(release: string): Promise<{ manifest: CoreManifest; sha256: string }>;
+  verified(release: string): Promise<{ manifest: CoreManifest; sha256: string; reached?: string }>;
   build(sha: string, running: CoreManifest, recorded?: CoreManifest): Promise<{ manifest: CoreManifest; sha256: string }>;
   /** What the installed updater was built from, refusing if it lacks the target's updater source (dev-build.ts `updaterCheck`). */
   updater(running: CoreManifest, target: string, recorded?: CoreManifest): Promise<string>;
@@ -158,7 +158,8 @@ function decide(s: UpdaterState | null, req: UpdateRequest): { noop: string } | 
 }
 
 async function noSkippedStop(d: WorkerDeps, running: CoreManifest, target: { release: string; kernel: string }): Promise<void> {
-  const stop = skippedStop(running, await d.stops(), target.release);
+  const stops = await d.stops();
+  const stop = skippedStop(await reached(running, stops, d.holds), stops, target.release);
   // A stop cut after the dev commit is not jumped by it (nor any later one): the commit holds none of their changes. A clean server
   // rebuilding an older backup's dev build on its base meets this.
   if (!stop || !(await d.holds(target.kernel, stop))) return;
@@ -219,7 +220,7 @@ export async function updateWorker(d: WorkerDeps, req: UpdateRequest): Promise<n
       // A published release keeps the digest of the bytes it was verified from; a local manifest is hashed as built.
       const next = { manifest, sha256: published?.sha256 ?? createHash("sha256").update(JSON.stringify(manifest)).digest("hex") };
       // `--force` on a release re-runs the running one (after `restore-dump` stopped it, it has no newer version to update to).
-      return runUpgrade(d.host, d.store, next.manifest, { origin: "cli", manifestSha256: next.sha256, force: what !== null || (!req.build && req.force) });
+      return runUpgrade(d.host, d.store, next.manifest, { origin: "cli", manifestSha256: next.sha256, force: what !== null || (!req.build && req.force), ...(published?.reached ? { reached: published.reached } : {}) });
     });
     if (typeof end === "string") {
       console.log(end);

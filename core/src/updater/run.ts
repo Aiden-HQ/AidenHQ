@@ -496,7 +496,16 @@ export async function withSettled<T>(dir: string, store: StateStore, fn: () => P
   });
 }
 
-type RunOpts = { origin: UpdaterState["origin"]; manifestSha256: string; force?: boolean; nightly?: boolean; now?: () => Date; sleep?: (ms: number) => Promise<void> };
+type RunOpts = {
+  origin: UpdaterState["origin"];
+  manifestSha256: string;
+  force?: boolean;
+  nightly?: boolean;
+  /** For a host on a dev build: the newest release its commit contains (dev-build.ts `reached`), which stands for it in `min_from`. */
+  reached?: string;
+  now?: () => Date;
+  sleep?: (ms: number) => Promise<void>;
+};
 
 /** Starts an upgrade to a verified release and runs it to a settled state. */
 export async function runUpgrade(host: Host, store: StateStore, target: CoreManifest, o: RunOpts): Promise<UpdaterState> {
@@ -513,8 +522,8 @@ export async function runUpgrade(host: Host, store: StateStore, target: CoreMani
   // Outside the root `update --build`, a dev build is only ever re-run (an installer repair), never newly installed.
   if (isDev(target.release) && o.origin !== "cli" && target.release !== from?.release) throw new Refused(`${target.release} is a dev build: only the root \`aidenhq-updater update --build\` installs it`);
   if (target.upgrade === "manual" && o.origin !== "install") throw new Refused(`${target.release} is a manual upgrade: run the installer to perform it`);
-  // A dev build stands for its base release in a later release's prerequisite.
-  const ran = from && (onDev ? from.base : from.release);
+  // A dev build stands for its base release in a later release's prerequisite, or for the newest stop its commit contains.
+  const ran = from && (onDev ? (o.reached ?? from.base) : from.release);
   if (ran && target.min_from && compareCore(ran, target.min_from) < 0) throw new Refused(`${target.release} needs ${target.min_from} installed first`);
   if (force && from?.release !== target.release) throw new Refused(`force re-runs only the running release, not ${target.release}`);
   if (!force && from && (onDev || isDev(target.release) ? target.release === from.release : compareCore(target.release, from.release) <= 0)) throw new Refused(`${target.release} is not newer than the running ${from.release}`);
