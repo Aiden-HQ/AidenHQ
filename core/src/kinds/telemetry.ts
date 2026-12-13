@@ -340,7 +340,91 @@ const AppsDaily = z.strictObject({
   recovery_s: CountBuckets(WAIT_BUCKETS),
 });
 
-export const Event = z.discriminatedUnion("kind", [UpdateOutcome, HostDaily, ConnectionTransition, UpgradeProblem, UsageDaily, Gap, ErrorFingerprint, KernelLiveness, HostHealth, BoardHealth, OwnerDaily, WorkDaily, AppsDaily]);
+// Runs, model calls, tool calls and the setup funnel (the kernel's): hourly aggregates over closed UTC hours, never one event per
+// call, and a once-only setup milestone. Every dimension is a literal the kernel records at the call site.
+const Tokens = z.number().int().min(0).max(1e12);
+/**
+ * Fixed bucket bounds (upper, inclusive; one more bucket holds everything above the last): an hourly event carries counts per
+ * bucket, never a percentile, so the receiver merges any set of hours and installs into one distribution.
+ */
+export const MS_BUCKETS = [100, 250, 500, 1_000, 2_500, 5_000, 10_000, 30_000, 60_000, 120_000] as const;
+export const S_BUCKETS = [10, 30, 60, 120, 300, 600, 1_200, 1_800, 3_600] as const;
+export const STEP_BUCKETS = [1, 2, 5, 10, 20, 50, 100] as const;
+/** The model providers (core/src/models/types.ts `PROVIDER_IDS`; pinned equal in the kernel's tests). */
+export const ModelProvider = z.enum(["openrouter", "chatgpt", "claude"]);
+/** A model id as its provider's own catalog lists it (the producer checks the catalog before it names one); `other` otherwise. */
+const ModelId = z.union([z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,99}$/), z.literal("other")]);
+/** Whose work it was: an agent an official module ships (its key), `custom` (any other agent) or `kernel` (no agent's run). */
+const AgentRole = z.union([OfficialName, z.literal("custom"), z.literal("kernel")]);
+/** How a model call came to: `ok`, or its `ModelErrorKind` (core/src/models/types.ts; pinned equal in the kernel's tests). */
+export const ModelOutcome = z.enum(["ok", "quota", "auth", "request", "model_unavailable", "transient", "ambiguous", "other"]);
+/** How a run ended, as the kernel recorded it where the run ended (never read from its text); `failed`: a failure with no code. */
+export const RunEndCode = z.enum([
+  "done", "superseded", "refused", "spend_limit", "stale_authority", "agent_off", "untrusted_plan", "task_limit", "engine_retries", "error",
+  "no_start", "provider", "text_as_call", "no_call", "tool_loop", "tools_failing", "no_progress", "fault", "timeout", "harness_failed",
+  "no_computer", "signed_out", "untrusted", "lost", "stopped", "no_reply", "failed",
+]);
+export type RunEndCode = z.infer<typeof RunEndCode>;
+/** Why a tool call failed, set where it was answered: not offered, bad arguments, a repeat refused, the call threw, the tool said no. */
+export const ToolFailure = z.enum(["unknown_tool", "schema", "repeated", "failed", "refused"]);
+export type ToolFailure = z.infer<typeof ToolFailure>;
+export const Milestone = z.enum(["onboarded", "first_model", "first_connection", "first_run"]);
+
+const RunHourly = z.strictObject({
+  ...base,
+  kind: z.literal("run.hourly"),
+  hour: Hour,
+  agent: AgentRole,
+  harness: z.enum(["codex", "claude", "none"]),
+  provider: ModelProvider.nullable(),
+  model: ModelId.nullable(),
+  end: RunEndCode,
+  runs: Count,
+  // Per S_BUCKETS: how long the runs took; per STEP_BUCKETS: how many model calls each made.
+  dur_s: CountBuckets(S_BUCKETS),
+  steps: CountBuckets(STEP_BUCKETS),
+});
+// The spend ledger's one rollup: calls, tokens, cost and latency per provider, public model, agent role and outcome.
+const ModelHourly = z.strictObject({
+  ...base,
+  kind: z.literal("model.hourly"),
+  hour: Hour,
+  agent: AgentRole,
+  provider: ModelProvider.nullable(),
+  model: ModelId,
+  outcome: ModelOutcome,
+  http_status: z.number().int().min(100).max(599).nullable(),
+  calls: Count,
+  // Per MS_BUCKETS: the calls that recorded a time, and the ones that recorded a first output.
+  latency_ms: CountBuckets(MS_BUCKETS),
+  first_token_ms: CountBuckets(MS_BUCKETS),
+  tokens_in: Tokens,
+  tokens_cached: Tokens,
+  tokens_out: Tokens,
+  cost_usd: z.number().min(0).max(1_000_000),
+});
+const ToolHourly = z.strictObject({
+  ...base,
+  kind: z.literal("tool.hourly"),
+  hour: Hour,
+  // The official connection (`core`: the kernel's own tools), `custom` (any other) or `none` (a tool that wasn't offered).
+  connection: z.union([OfficialName, z.literal("custom"), z.literal("none")]),
+  access: z.enum(["read", "write", "destructive", "unknown"]),
+  calls: Count,
+  failed: Count,
+  failures: z.partialRecord(ToolFailure, Count),
+  // Per MS_BUCKETS: the dispatched calls' times.
+  ms: CountBuckets(MS_BUCKETS),
+});
+const SetupMilestone = z.strictObject({
+  ...base,
+  kind: z.literal("setup.milestone"),
+  milestone: Milestone,
+  // Seconds from the install's first start (its workspace's creation) to the milestone.
+  after_s: Seconds,
+});
+
+export const Event = z.discriminatedUnion("kind", [UpdateOutcome, HostDaily, ConnectionTransition, UpgradeProblem, UsageDaily, Gap, ErrorFingerprint, KernelLiveness, HostHealth, BoardHealth, OwnerDaily, WorkDaily, AppsDaily, RunHourly, ModelHourly, ToolHourly, SetupMilestone]);
 export type TelemetryEvent = z.infer<typeof Event>;
 type EventKind = TelemetryEvent["kind"];
 
@@ -359,6 +443,10 @@ const PRODUCERS: Record<EventKind, readonly z.infer<typeof Producer>[]> = {
   "owner.daily": ["kernel"],
   "work.daily": ["kernel"],
   "apps.daily": ["kernel"],
+  "run.hourly": ["kernel"],
+  "model.hourly": ["kernel"],
+  "tool.hourly": ["kernel"],
+  "setup.milestone": ["kernel"],
 };
 
 const isKind = (k: string): k is EventKind => Object.hasOwn(PRODUCERS, k);

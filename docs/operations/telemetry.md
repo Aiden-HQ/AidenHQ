@@ -21,13 +21,24 @@ producer (the updater or the kernel).
   as latency buckets, the longest due wake, dead events, feeds by source, database and largest table sizes). An hour that began before a
   consent boundary is never sent. The updater's `host.health` never stands in for the kernel's own liveness. It sends only while the
   updater's `telemetry` says on and the `telemetry` setting is not `off`; an install with no updater sends nothing.
+- **Runs, model calls, tool calls and setup** (`core/src/lifecycle/telemetry-runs.ts`, on the page with the daily counts): per
+  closed UTC hour (sent two hours after it closes, so model calls are settled and priced; the last 48 hours at most),
+  `run.hourly` by agent role, harness, provider, model and end code; `model.hourly`, the spend ledger's one rollup (calls, tokens, cached tokens, cost) by agent role, provider, model,
+  outcome and HTTP status; `tool.hourly` by connection and access with failures by class. Latencies, durations and steps are
+  counts in fixed buckets (`MS_BUCKETS`, `S_BUCKETS`, `STEP_BUCKETS`), so the receiver merges any hours and installs. A run's end
+  code and a tool call's failure class are literals recorded where they happened (`core.attempts.outcome.code`,
+  `core.tool_calls.failure`). A model is named only as its provider's catalog lists it (else `other`); an agent only by the key an
+  official module ships (else `custom`). `setup.milestone` goes once per milestone (onboarded, first model call, first
+  connection, first finished run) with the seconds from the install's first start; an install already past one when it updated
+  never sends it. A consent boundary skips the whole hour it fell in, and a run that began before it. A model call records the
+  provider that served it.
 - **Daily rollups** (`core/src/lifecycle/telemetry-work.ts`), sent with `usage.daily` for each closed UTC day: `owner.daily`
   (asks and approval cards with wait-time buckets, how they were answered and the share unanswered after 15 minutes; notice
   delivery by kind; chat turns to first reply by channel, with the reply's delivery), `work.daily` (reopens by who, write
   outcomes, reviewer blocks and owner overrides, held and routed writes, routine slots filed late or skipped by a fixed code,
   and with the newest day a snapshot of stranded work and unpriced model calls) and `apps.daily` (with the apps platform: the
   deploy funnel to first healthy serve, failures by kind, outages and time to recovery). `usage.daily` also counts the modules
-  turned on that day by tier, and the recipes among them. Each episode counts in the day it settled; joins are made on the
+  turned on that day by tier, and the recipes among them; it no longer carries `spend_band` (spend is `model.hourly`), which the contract still accepts from older releases. Each episode counts in the day it settled; joins are made on the
   install, and only codes, counts and bucketed times leave.
 - **Off**: the setting (Settings › Privacy), or `DO_NOT_TRACK=1` / `AIDENHQ_TELEMETRY=off` on the server. An environment opt-out
   seen by any updater process (the `update` command records it before its unit starts) is recorded in `telemetry.json` and stays

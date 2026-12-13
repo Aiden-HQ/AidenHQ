@@ -158,10 +158,11 @@ test("the embedder bills the ledger, and an unchanged text keeps its vector thro
   const s = await setup();
   const t = await s.task("Invoice reconciliation");
   await s.indexer.pass();
-  const spend = await w.q("select effect_key, component, status, cost_usd::float as cost, attempt_id, model from core.spend");
+  const spend = await w.q("select effect_key, component, status, cost_usd::float as cost, attempt_id, model, outcome, http_status, provider from core.spend");
   expect(spend).toHaveLength(1);
   const hash = (await w.q("select doc_hash from core.task_search"))[0].doc_hash;
-  expect(spend[0]).toEqual({ effect_key: `embed:${t}:${EMBEDDING_MODEL}:${hash}`, component: "search", status: "settled", cost: 0.00001, attempt_id: null, model: EMBEDDING_MODEL });
+  // A model call like any other: its outcome, HTTP status and the provider that served it are on its row.
+  expect(spend[0]).toEqual({ effect_key: `embed:${t}:${EMBEDDING_MODEL}:${hash}`, component: "search", status: "settled", cost: 0.00001, attempt_id: null, model: EMBEDDING_MODEL, outcome: "ok", http_status: 200, provider: "openrouter" });
   expect((await w.q("select embedding is not null as has, model from core.task_search"))[0]).toEqual({ has: true, model: EMBEDDING_MODEL });
   // "an unchanged text keeps its vector, and a status change asks for no new one" (same setup): a close asks for nothing more.
   await w.tx((x) => close(x, t, "done", w.owner));
@@ -201,15 +202,15 @@ test("a retried embed key bills once", async () => {
 
 test("an embedding whose cost is unknown keeps its estimate; one never sent costs nothing", async () => {
   const s = await setup();
-  const spend = async (like: string) => (await w.q("select status, cost_usd::float as cost, reserved_usd::float as reserved from core.spend where effect_key like $1", [like]))[0];
+  const spend = async (like: string) => (await w.q("select status, cost_usd::float as cost, reserved_usd::float as reserved, outcome from core.spend where effect_key like $1", [like]))[0];
   s.fake.state.refused = true;
   expect(await s.embedded("invoice", "unsent")).toBe(false);
-  expect(await spend("embed:q:unsent")).toMatchObject({ status: "settled", cost: 0 });
+  expect(await spend("embed:q:unsent")).toMatchObject({ status: "settled", cost: 0, outcome: "request" });
   s.fake.state.refused = false;
   // A 5xx with no generation id may have been processed: its estimate stands.
   s.fake.state.fail = true;
   expect(await s.embedded("invoice", "ambiguous")).toBe(false);
-  expect(await spend("embed:q:ambiguous")).toMatchObject({ status: "reserved", cost: null });
+  expect(await spend("embed:q:ambiguous")).toMatchObject({ status: "reserved", cost: null, outcome: expect.any(String) });
   s.fake.state.fail = false;
   s.fake.state.charged = true;
   expect(await s.embedded("invoice", "charged")).toBe(false);

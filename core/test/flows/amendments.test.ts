@@ -227,7 +227,7 @@ test("finish commits reply, notice and close together", async () => {
     return {};
   });
   const gate = latch();
-  const replies: Record<string, { reply?: string; close?: "done"; unfinished?: { why: string; cause: "failed" } }> = { "child work": { reply: "answer", close: "done" }, second: { reply: "late", close: "done" } };
+  const replies: Record<string, { reply?: string; close?: "done"; unfinished?: { why: string; code: "failed"; cause: "failed" } }> = { "child work": { reply: "answer", close: "done" }, second: { reply: "late", close: "done" } };
   w.bodies.set(child, async (ctx) => {
     const title = z.string().parse((await w?.q("select title from core.tasks where id = $1", [ctx.task]))?.[0]?.title);
     if (title === "second") await gate.promise;
@@ -257,7 +257,7 @@ test("finish commits reply, notice and close together", async () => {
   expect((await inputsOf(parent, ptask)).filter((r) => r.body.kind === "child.done")).toHaveLength(1);
 
   // A child that stops without finishing tells its requester it failed, even when it posted nothing.
-  replies.fourth = { unfinished: { why: "its box timed out", cause: "failed" } };
+  replies.fourth = { unfinished: { why: "its box timed out", code: "failed" as const, cause: "failed" } };
   const kid4 = await w.tx((x) => createTask(x, { title: "fourth", assignee: { agent: child }, parent: ptask, by: { kind: "agent", agent: parent, attempt: AttemptId.parse("x") }, authority: "owner" }));
   await w.settled(kid4);
   const failed = (await inputsOf(parent, ptask)).filter((r) => r.body.kind === "child.failed");
@@ -300,7 +300,7 @@ const childRows: ChildRow[] = [
       let runs = 0;
       w?.bodies.set(first, async () => {
         if (++runs === 1) return { reply: "the answer so far" };
-        if (runs === 2) return { unfinished: { why: "its box timed out", cause: "failed" as const } };
+        if (runs === 2) return { unfinished: { why: "its box timed out", code: "failed" as const, cause: "failed" as const } };
         throw new Error("boom");
       });
     },

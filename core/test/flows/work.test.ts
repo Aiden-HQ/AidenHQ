@@ -307,7 +307,7 @@ test("a run the machinery lost resumes the same item on a fresh execution, and i
       await w.mark("sent");
       return "ok";
     });
-    if (ctx.gen === 0) return { unfinished: { why: "the computer was lost", cause: "interrupted" } };
+    if (ctx.gen === 0) return { unfinished: { why: "the computer was lost", code: "lost" as const, cause: "interrupted" } };
     return { reply: "sent it" };
   });
   const task = await w.task(a);
@@ -330,7 +330,7 @@ test("a run the machinery lost resumes the same item on a fresh execution, and i
 test("a provider failure resumes when its outcome says so (transient, ambiguous) and parks with one report otherwise (model_unavailable)", async () => {
   w = await shared({ attempts: 1 });
   const gens: number[] = [];
-  const provider = (kind: Parameters<typeof disposition>[0]) => ({ unfinished: { why: `the model provider: ${kind}`, cause: "provider" as const, disposition: disposition(kind) } });
+  const provider = (kind: Parameters<typeof disposition>[0]) => ({ unfinished: { why: `the model provider: ${kind}`, code: "provider" as const, cause: "provider" as const, disposition: disposition(kind) } });
   let n = 0;
   // The kids' runs hold until their ids are known, so which one resumes never depends on timing.
   const known = latch();

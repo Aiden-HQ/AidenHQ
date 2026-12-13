@@ -442,7 +442,7 @@ export async function forwardModel(call: { confirm?: boolean; env: SpendRef; mod
     const sent = provider === "openrouter" ? { ...body, provider: { ...ZDR_ROUTING, ...(ignored.length ? { ignore: ignored } : {}) } } : body;
     const t0 = Date.now();
     let firstAt: number | undefined;
-    const rec = (outcome: string, status?: number): CallRecord => ({ latencyMs: Date.now() - t0, ...(firstAt === undefined ? {} : { firstTokenMs: firstAt - t0 }), outcome, ...(status === undefined ? {} : { httpStatus: status }) });
+    const rec = (outcome: string, status?: number): CallRecord => ({ latencyMs: Date.now() - t0, ...(firstAt === undefined ? {} : { firstTokenMs: firstAt - t0 }), outcome, ...(status === undefined ? {} : { httpStatus: status }), provider });
     const note = (r: CallRecord) => d.store.tx((tx) => noteCall(tx, c.ws, c.id, r));
     // A fallback's refusal is the retry's, not the run's: it is billed and replayed over, never remembered for the account.
     const terminal = async (kind: ModelErrorKind, message: string, extra: Record<string, unknown> = {}): Promise<Response> => (quiet ? typed(kind, message, extra) : refuse(kind, message, extra));

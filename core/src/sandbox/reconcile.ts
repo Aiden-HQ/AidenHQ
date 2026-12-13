@@ -411,7 +411,7 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
       // An agent run that met the plan's limit or a lost sign-in waits it out, as a gateway refusal pauses a Codex run (its run state).
       const pause = plan?.exit === "harness_failed" && plan.harnessError ? planPause(redactTokens(plan.harnessError), plan.resetAt) : undefined;
       if (pause) await tx.query("update core.sandboxes set run_state = coalesce(run_state, '{}'::jsonb) || jsonb_build_object('paused', $4::jsonb) where workspace_id = $1 and id = $2 and gen = $3", [r.workspace_id, r.id, r.gen, JSON.stringify(pause)]);
-      if (r.envelope && plan) await recordPlanCost(tx, { ws: r.workspace_id, id: r.envelope }, planCost(r, plan.costUsd ?? 0, plan.resumed !== false), z.looseObject({ model: z.string() }).safeParse(r.spec).data?.model ?? "claude", { outcome: plan.exit === "done" ? "ok" : plan.exit === "harness_failed" && plan.harnessError ? claudeErrorKind(redactTokens(plan.harnessError)) : "ambiguous" });
+      if (r.envelope && plan) await recordPlanCost(tx, { ws: r.workspace_id, id: r.envelope }, planCost(r, plan.costUsd ?? 0, plan.resumed !== false), z.looseObject({ model: z.string() }).safeParse(r.spec).data?.model ?? "claude", { outcome: plan.exit === "done" ? "ok" : plan.exit === "harness_failed" && plan.harnessError ? claudeErrorKind(redactTokens(plan.harnessError)) : "ambiguous", provider: "claude" });
       if (r.envelope) await closeEnvelope(tx, { ws: r.workspace_id, id: r.envelope }, d.trueUp ? { trueUp: d.trueUp } : {});
       const verdict = r.kind === "check" ? { verdict: receipt?.verdict ?? "error" } : {};
       await event(tx, r, r.kind === "check" ? "check.finished" : "sandbox.exited", { gen: r.gen, ...verdict });

@@ -397,6 +397,10 @@ test("past the direct cap a run lists its most used tools and reaches the rest b
   expect((await ac.call(caller(), "core__tool_schema", { connection: "gh", tool: "t58" })).text).toContain("arguments:");
   // A call naming a tool the run does not have says so, and is no missing-tool signal.
   expect((await ac.call(caller(), "core__tool_call", { connection: "fleet_steward", tool: "fleet_detector" })).text).toContain("unknown_tool");
+  // Each is recorded as the core's own tail tool it is, read-only, with the class of any failure.
+  const tails = await l.q("select connection, tool, access, failure from core.tool_calls where tool in ('tool_find', 'tool_schema', 'tool_call') order by seq");
+  expect(new Set(tails.map((r) => `${r.connection}:${r.access}`))).toEqual(new Set(["core:read"]));
+  expect(tails.map((r) => r.failure).filter(Boolean)).toContain("unknown_tool");
   const review = await l.core.store.tx((tx) => agentReview(tx, l.ws, "aiden", { memory: async () => "" }));
   expect(review?.tool_signals).toEqual({
     tail_calls: [
@@ -651,12 +655,14 @@ test("every call a box made is recorded with what it was answered, a lost task m
   await ac.call(caller(), "core__task_comment", { body: "progress" });
   // A retried request answered from its journal is the same call: recorded once.
   await ac.call(caller(), "gh__pr_read", { q: "x" }, "r1");
-  const rows = await l.q("select seq, gen, work_item, connection, tool, args, text, digest, is_error from core.tool_calls where sandbox = $1 order by seq", [SBX]);
-  expect(rows.map((r) => [r.seq, r.connection, r.tool, r.args, r.is_error])).toEqual([
-    [1, "gh", "pr_read", { q: "x" }, false],
-    [2, "gh", "pr_read", { q: 5 }, true],
-    [3, null, "gh__nope", {}, true],
-    [4, "core", "task_comment", { body: "progress" }, false],
+  const rows = await l.q("select seq, gen, work_item, connection, tool, args, text, digest, is_error, failure, ms, access from core.tool_calls where sandbox = $1 order by seq", [SBX]);
+  // How each failed, named where it was answered, how long the dispatched ones took (none for one answered before dispatch),
+  // and the offered tool's access.
+  expect(rows.map((r) => [r.seq, r.connection, r.tool, r.args, r.is_error, r.failure, typeof r.ms, r.access])).toEqual([
+    [1, "gh", "pr_read", { q: "x" }, false, null, "number", "read"],
+    [2, "gh", "pr_read", { q: 5 }, true, "schema", "object", "read"],
+    [3, null, "gh__nope", {}, true, "unknown_tool", "object", null],
+    [4, "core", "task_comment", { body: "progress" }, false, null, "number", "write"],
   ]);
   // What the box was answered, word for word.
   expect(rows.slice(0, 3).map((r) => r.text)).toEqual([read.text, bad.text, none.text]);

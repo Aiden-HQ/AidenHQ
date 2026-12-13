@@ -260,7 +260,7 @@ export function createModels(o: ModelsOptions): Models {
   async function turn(r: TurnRequest, x: TurnPorts): Promise<{ value: Turn; receipt: Receipt }> {
     const startedAt = Date.now();
     const { p, prices } = current();
-    const rec = (outcome: string, status?: number): CallRecord => ({ latencyMs: Date.now() - startedAt, ...(firstAt === undefined ? {} : { firstTokenMs: firstAt - startedAt }), outcome, ...(status === undefined ? {} : { httpStatus: status }) });
+    const rec = (outcome: string, status?: number): CallRecord => ({ latencyMs: Date.now() - startedAt, ...(firstAt === undefined ? {} : { firstTokenMs: firstAt - startedAt }), outcome, ...(status === undefined ? {} : { httpStatus: status }), provider: p.id });
     let firstAt: number | undefined;
     const why = await o.ready?.(p.id);
     if (why) {
@@ -430,6 +430,7 @@ export function createModels(o: ModelsOptions): Models {
       const p = o.providers.find((q) => q.embed);
       if (!p?.embed) throw new ModelError("request", "no installed provider serves embeddings", { unsent: true });
       const signal = AbortSignal.any([AbortSignal.timeout(EMBED_TIMEOUT_MS), ...(x.signal ? [x.signal] : [])]);
+      const startedAt = Date.now();
       try {
         let res: Response;
         try {
@@ -450,7 +451,8 @@ export function createModels(o: ModelsOptions): Models {
         // No usage reported means the cost is unknown: the reservation's estimate stands, never a zero.
         const costUsd = body.usage?.cost ?? (tokens === undefined ? undefined : (tokens * EMBEDDING_USD_PER_M) / 1e6);
         const vectors = [...body.data].sort((a, b) => (a.index ?? 0) - (b.index ?? 0)).map((d) => d.embedding);
-        return { vectors, receipt: { model: body.model ?? EMBEDDING_MODEL, tokens: { input: tokens ?? 0, cached: 0, output: 0 }, ...(costUsd === undefined ? {} : { costUsd }), ...(body.id ? { generationId: body.id } : {}) } };
+        const call = { latencyMs: Date.now() - startedAt, outcome: "ok", httpStatus: res.status, provider: p.id };
+        return { vectors, receipt: { model: body.model ?? EMBEDDING_MODEL, tokens: { input: tokens ?? 0, cached: 0, output: 0 }, ...(costUsd === undefined ? {} : { costUsd }), ...(body.id ? { generationId: body.id } : {}), call } };
       } catch (e) {
         o.log("embedding call failed", { effectKey: x.effectKey, err: errText(e).slice(0, 200) });
         if (e instanceof ModelError) throw e;

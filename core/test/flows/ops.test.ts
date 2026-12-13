@@ -94,7 +94,7 @@ test("pause {agent} stops that agent and resume restores only what the pause cha
   const beta = await w.agent("beta");
   await w.db.owner.tx((tx) => tx.query("update core.agents set name = $2 where id = $1", [beta, `${PLANT} beta`]));
   w.bodies.set(alpha, async () => (await gate.promise, {}));
-  w.bodies.set(beta, async () => ({ unfinished: { why: `boom ${PLANT}`, cause: "failed" as const } }));
+  w.bodies.set(beta, async () => ({ unfinished: { why: `boom ${PLANT}`, code: "failed" as const, cause: "failed" as const } }));
   const task = await w.task(alpha, { title: PLANT, body: PLANT });
   const failing = await w.task(beta, { title: PLANT, body: PLANT });
   await w.settled(failing);
