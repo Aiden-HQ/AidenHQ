@@ -48,11 +48,11 @@ beforeEach(async () => {
 
 const MODULES = new URL("../../modules/", import.meta.url).pathname;
 const CHANNEL_WORKER = `import { defineModule } from "@aidenhq/core-sdk";
-export default defineModule({ plans: { CONN: { send_notice: (a) => ({ requests: [{ method: "POST", path: "/CONN", body: { text: a.text } }] }) } } });
+export default defineModule({ plans: { CONN: { send_notice: (a) => ({ requests: [{ method: "POST", path: "/CONN", body: { text: a.text } }] }), send_typing: () => ({ requests: [{ method: "POST", path: "/CONN-typing", body: {} }] }) } } });
 `;
 
 // A channel module of the test's own: one http connection whose notice posts its text to /<name> on the fake.
-function channelModule(root: string, name: string, base: string, silent = false, order?: number) {
+function channelModule(root: string, name: string, base: string, silent = false, order?: number, typing = false) {
   const dir = join(root, name);
   mkdirSync(join(dir, "src"), { recursive: true });
   const conn = name.replace(/-/g, "_");
@@ -68,10 +68,11 @@ worker: { entry: src/main.ts }
 connections:
   ${conn}:
     transport: { kind: http, base: "${base}", auth: { kind: none } }
-    tools: { write: [send_notice] }
+    tools: { write: [send_notice${typing ? ", send_typing" : ""}] }
     sends:
-      send_notice: { none: "notices to the owner's own test channel", verify: { format: json, content: { arg: text, at: /text } } }
-    channel: { send: send_notice, silent: ${silent}${order === undefined ? "" : `, order: ${order}`} }
+      send_notice: { none: "notices to the owner's own test channel", verify: { format: json, content: { arg: text, at: /text } } }${typing ? `
+      send_typing: { none: "typing in the owner's own test channel", verify: { format: json, routes: ["POST /${name}-typing"] } }` : ""}
+    channel: { send: send_notice, silent: ${silent}${order === undefined ? "" : `, order: ${order}`}${typing ? ", typing: send_typing" : ""} }
 `,
   );
   writeFileSync(join(dir, "src", "main.ts"), CHANNEL_WORKER.replaceAll("/CONN", `/${name}`).replaceAll("CONN", conn));
@@ -94,6 +95,7 @@ async function boot(o: { http?: boolean; review?: boolean; origin?: string } = {
   channelModule(root, "ch-a", vendor.url, false, 2);
   channelModule(root, "ch-b", vendor.url, false, 1);
   channelModule(root, "ch-s", vendor.url, true, 3);
+  channelModule(root, "ch-t", vendor.url, false, 4, true);
   const x = await hostWorld({
     dirs: { official: root },
     livenessMs: 10_000,
@@ -206,6 +208,52 @@ test("a queued notice is delivered once a channel recovers", async () => {
   const recent = await x.db.store.tx(async (tx) => (await import("../../src/notify/index.ts")).recentNotices(tx, x.ws, new Date(), 50).then((rs) => rs.map((r) => r.notice)));
   expect(recent.map((r) => [r.text, r.state])).toEqual([["Backups are failing.", "delivered"]]);
 });
+
+test("a notice held past an outage is re-checked: a question still open goes, a settled one and old news do not", async () => {
+  const { x, v } = await world();
+  const agent = await x.agent("outage-sender");
+  const [open, closed] = [await x.task(agent), await x.task(agent)];
+  const ask = (task: TaskId, wait: string, text: string) => x.db.store.tx((tx) => recordNotice(tx, x.ws, { source: "core", key: `requester:${wait}`, actor: { kind: "system" }, task, notice: { kind: "decision", text } }));
+  v.state.answer = () => ({ status: 403, body: {} });
+  await x.q("update core.tasks set status = 'waiting_owner', waiting_on = jsonb_build_object('kind', 'reply', 'wait', 'w-open') where workspace_id = $1 and id = $2", [x.ws, open]);
+  await ask(open, "w-open", "Still open?");
+  await ask(closed, "w-gone", "Already settled?");
+  await notice(x, { kind: "report", text: "Last night's report." });
+  await notice(x, { kind: "reply", text: "The answer." });
+  await pass(x);
+  expect((await notices(x)).map((r) => r.state)).toEqual(["queued", "queued", "queued", "queued"]);
+  // The channels are back a day later; the second question was answered meanwhile (its task no longer waits on it).
+  v.state.answer = () => ({ status: 200, body: {} });
+  v.seen.length = 0;
+  x.clock.offsetMs = 26 * 3_600_000;
+  await x.q("update core.notices set next_at = now() - interval '1 second' where workspace_id = $1", [x.ws]);
+  await pass(x);
+  const rows = await notices(x);
+  expect(rows.map((r) => [r.text, r.state])).toEqual([["Still open?", "delivered"], ["Already settled?", "duplicate"], ["Last night's report.", "digest"], ["The answer.", "delivered"]]);
+  expect(v.seen.map((r) => String(JSON.parse(r.body.toString("utf8")).text)).sort()).toEqual(["Still open?", "The answer."]);
+});
+
+test("typing is sent again while the chat run is live, and stops when it ends", async () => {
+  const { x, v } = await world({ modules: ["ch-t"] });
+  const agent = await x.agent("typist");
+  const task = await x.task(agent);
+  const id = `typing-${++n}`;
+  await x.q("insert into core.work_items (workspace_id, id, agent_id, task_id, from_rev, to_rev, origin_key) values ($1, $2, $3, $4, 0, 1, $2)", [x.ws, id, agent, task]);
+  await x.q("insert into core.attempts (workspace_id, id, agent_id, task_id, spawn_key, work_item, authority) select $1, $2, $3, $4, $2, $2, 'owner'", [x.ws, id, agent, task]);
+  await x.db.store.tx((tx) => append(tx, x.ws, { source: "core", sourceId: `chat.working:${id}`, kind: "chat.working", actor: { kind: "system" }, taskId: task, body: { connection: "ch_t" } }));
+  const typing = () => paths().filter((p) => p === "/ch-t-typing").length;
+  await until("the first typing", async () => (await pass(x), typing() >= 1), 10_000);
+  await until("typing again while the run is live", async () => typing() >= 3, 15_000);
+  // The run ends: no more.
+  await x.q("update core.attempts set state = 'done', ended_at = now() where workspace_id = $1 and id = $2", [x.ws, id]);
+  // The sends in flight at the end land; after that the count holds for longer than one interval.
+  let last = typing();
+  let since = Date.now();
+  await until("typing has stopped", async () => {
+    if (typing() !== last) [last, since] = [typing(), Date.now()];
+    return Date.now() - since > 6_000;
+  }, 30_000);
+}, 60_000);
 
 test("a chat reply goes at once, to the channel it answers first, in every round", async () => {
   const { x, v } = await world();
