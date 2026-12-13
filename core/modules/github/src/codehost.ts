@@ -382,6 +382,7 @@ const branchInput = z.object({
   repo: repoArg,
   branch: branchArg,
   tip: z.string().regex(SHA).optional().describe("The commit the branch must still be at (branch_sweep's `tip`): it is deleted only from there"),
+  pr: number.optional().describe("The closed or merged pull request the sweep matched: its head at `tip` is checked by number instead of a capped association list"),
   ref: z.string().optional().describe("Set by the code host"),
   repo_id: z.string().optional().describe("Set by the code host"),
 });
@@ -982,7 +983,7 @@ export const codehostWrites: Record<string, Write> = {
     },
   ),
   branch_delete: write(
-    "Delete a branch of a repository whose pull request merged or closed at its tip, never its default branch, at the tip you name (branch_sweep's `tip`; the branch's current tip when left out): GitHub deletes it only while it is still there, so a later push keeps it. Do it once its PR merged or closed.",
+    "Delete a branch of a repository whose pull request merged or closed at its tip, never its default branch, at the tip you name (branch_sweep's `tip`; the branch's current tip when left out), checking the PR by `pr` when given: GitHub deletes it only while it is still there, so a later push keeps it. Do it once its PR merged or closed.",
     branchInput,
     async (a) => {
       if (!a.tip || !a.ref || !a.repo_id) throw new Refused("the deletion was not checked: ask for it again");
@@ -999,7 +1000,23 @@ export const codehostWrites: Record<string, Write> = {
       if (ref.target.oid !== tip) throw new Refused(`\`${a.branch}\` is at \`${ref.target.oid.slice(0, 12)}\`, not \`${tip.slice(0, 12)}\`: it moved, so it is not deleted`);
       // Only a closed or merged PR's head of this repository: its commits stay at refs/pull/<n>/head, so nothing is lost.
       const repoName = `${owner}/${name}`.toLowerCase();
-      if (!(ref.closed?.nodes ?? []).some((p) => p.headRefOid === tip && p.baseRepository?.nameWithOwner.toLowerCase() === repoName)) throw new Refused(`\`${a.branch}\` at \`${tip.slice(0, 12)}\` is no closed or merged pull request's head here: its commits would be lost, so it is not deleted`);
+      if (a.pr === undefined) {
+        if (!(ref.closed?.nodes ?? []).some((p) => p.headRefOid === tip && p.baseRepository?.nameWithOwner.toLowerCase() === repoName)) throw new Refused(`\`${a.branch}\` at \`${tip.slice(0, 12)}\` is no closed or merged pull request's head here: its commits would be lost, so it is not deleted`);
+      } else {
+        // The PR the sweep matched is checked by its own number: GitHub caps the association list at 20 by update time.
+        const pr = z
+          .looseObject({
+            state: z.string(),
+            merged: z.boolean().optional(),
+            head: z.looseObject({ sha: z.string(), ref: z.string(), repo: z.looseObject({ full_name: z.string() }).nullish() }),
+          })
+          .parse(await gh.get(`/repos/${owner}/${name}/pulls/${a.pr}`));
+        const closed = pr.state.toLowerCase() === "closed" || pr.state.toLowerCase() === "merged" || pr.merged === true;
+        if (!closed) throw new Refused(`${owner}/${name}#${a.pr} is ${pr.state.toLowerCase()}: only a closed or merged pull request's head is deleted`);
+        if (pr.head.sha !== tip) throw new Refused(`${owner}/${name}#${a.pr} is at \`${pr.head.sha.slice(0, 12)}\`, not \`${tip.slice(0, 12)}\`: \`${a.branch}\` is not that pull request's head, so it is not deleted`);
+        if (pr.head.ref !== a.branch) throw new Refused(`${owner}/${name}#${a.pr} is from \`${pr.head.ref}\`, not \`${a.branch}\`: it is not that branch's pull request, so the branch is not deleted`);
+        if (pr.head.repo?.full_name.toLowerCase() !== repoName) throw new Refused(`${owner}/${name}#${a.pr} was opened from \`${pr.head.repo?.full_name ?? "a deleted repository"}\`, not ${owner}/${name}: a fork's branch is not deleted here`);
+      }
       const from = ref.associatedPullRequests.nodes[0];
       if (from) throw new Refused(`#${from.number} (${from.baseRepository.nameWithOwner}) is open from \`${a.branch}\`: it is not deleted`);
       if (await baseInUse(gh, owner, name, a.branch)) throw new Refused(`an open pull request is based on \`${a.branch}\`: it is not deleted`);

@@ -230,10 +230,10 @@ export async function readFacts(ctx: HostApi, repo: string, number: number, comm
   return factsOf(State.parse(await read(ctx, STATE.connection, STATE.tool, args)));
 }
 
-/** A branch-sweep page: the branches the code host says may go, each at the tip to delete it from. */
-export async function sweepPage(ctx: HostApi, repo: string, after?: string): Promise<{ branches: { branch: string; tip: string }[]; next?: string }> {
-  const r = z.object({ branches: z.array(z.object({ branch: z.string(), tip: z.string() }).loose()), next: z.string().optional() }).parse(await read(ctx, SWEEP.connection, SWEEP.tool, { repo, ...(after ? { after } : {}) }));
-  return { branches: r.branches.map((b) => ({ branch: b.branch, tip: b.tip })), ...(r.next ? { next: r.next } : {}) };
+/** A branch-sweep page: the branches the code host says may go, each at the tip to delete it from and the PR that matched it. */
+export async function sweepPage(ctx: HostApi, repo: string, after?: string): Promise<{ branches: { branch: string; tip: string; pr: number }[]; next?: string }> {
+  const r = z.object({ branches: z.array(z.object({ branch: z.string(), tip: z.string(), pr: z.number().int() }).loose()), next: z.string().optional() }).parse(await read(ctx, SWEEP.connection, SWEEP.tool, { repo, ...(after ? { after } : {}) }));
+  return { branches: r.branches.map((b) => ({ branch: b.branch, tip: b.tip, pr: b.pr })), ...(r.next ? { next: r.next } : {}) };
 }
 
 /** Whether `login` may hand a PR to Ship: write access or more in the repository, never a bot. */
