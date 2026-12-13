@@ -474,6 +474,34 @@ test("merge waits and fails by the merge rule and code review's verdict, then me
   expect(json(puts[0])).toEqual({ sha: HEAD, merge_method: "squash", commit_message: expect.stringMatching(/^AidenHQ-Merge: [0-9a-f-]{36}$/) });
 }, 90_000);
 
+test("a PR over a hundred files merges unless any page of its files, or a rename's source, is a supply-chain exception file", async () => {
+  g = await world("main", MAIN);
+  const w = g;
+  const many = Array.from({ length: 100 }, (_, i) => ({ filename: `src/f${i}.ts`, status: "modified" }));
+  let pages: Record<string, unknown>[][] = [many, [{ filename: "src/last.ts", status: "added" }]];
+  let state = mergeState({ filesCut: true });
+  w.vendor.state.answer = (r) => {
+    const p = path(r);
+    if (r.method === "GET" && p === "/repos/acme/api/pulls/7/files") return { status: 200, body: pages[Number(new URL(r.path, "http://x").searchParams.get("page")) - 1] ?? [] };
+    if (p === "/graphql") return { status: 200, body: state };
+    if (p === "/repos/acme/api/pulls/7/merge" && r.method === "PUT") return { status: 200, body: { merged: true, sha: "c".repeat(40) } };
+    return { status: 404 };
+  };
+  const merge = () => w.call("pr_merge", { repo: "acme/api", number: 7, head: HEAD });
+  expect(await merge()).toMatchObject({ kind: "ok", result: { merged: true } });
+  // An exception file on page two needs a person's approval; the same file renamed away does too.
+  pages = [many, [{ filename: ".github/supply-chain-exceptions.yaml", status: "modified" }]];
+  expect(await merge()).toMatchObject({ kind: "refused", why: expect.stringContaining("needs a person's approving review") });
+  pages = [many, [{ filename: "docs/old.yaml", status: "renamed", previous_filename: ".github/supply-chain-exceptions.yaml" }]];
+  expect(await merge()).toMatchObject({ kind: "refused", why: expect.stringContaining("needs a person's approving review") });
+  // A rename within the first hundred files is read the same way.
+  state = mergeState({});
+  Object.assign(state.data.repository.pullRequest, { files: { pageInfo: { hasNextPage: false }, nodes: [{ path: "docs/old.yaml", changeType: "RENAMED" }] } });
+  pages = [[{ filename: "docs/old.yaml", status: "renamed", previous_filename: ".github/supply-chain-exceptions.yaml" }]];
+  expect(await merge()).toMatchObject({ kind: "refused", why: expect.stringContaining("needs a person's approving review") });
+  expect(sent(w).filter((r) => r.method === "PUT")).toHaveLength(1);
+}, 90_000);
+
 test("pr_merge sends nothing while GitHub holds the merge and merges once it reads CLEAN; pr_state shows the checks as the rule judged them", async () => {
   g = await world("main", MAIN);
   const w = g;
