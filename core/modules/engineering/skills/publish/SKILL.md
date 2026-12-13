@@ -38,7 +38,7 @@ description: "Publishes a branch with `aidenhq publish` and its PR with pr_open 
    requires signed commits GitHub makes the one commit, and writes regular files only: leave a new executable, a symlink,
    a submodule or a mode change to a person, said on the task; to take in a newer base, rebase or merge onto its tip and
    publish. A `publish-refused:` answer ends the wake: post its reason on the task in one line.
-7. **Review findings that point at the design:** send the advisor the finding and the relevant patch and ask what design
+7. **Review findings that point at the design:** send the advisor the finding and the relevant excerpt (no credentials or bulk private data) and ask what design
    change resolves it, instead of patching around it. Answering findings and AI-reviewer rejections (and the stop after a
    second one): `references/reviews-and-rejections.md`.
 8. **Reply:** context for the AI reviewer, never part of the request: the change, its evidence, what you left out and
@@ -54,7 +54,7 @@ rule is met; your task `github_wait`s on the PR, ends the run, and acts on the c
 rubric check reads it against the task); a comment saying it closed without merging leaves the task open. `pr_state` says
 where a PR stands. Merging by hand (Dependabot, a task whose PR Ship did not adopt): `references/duplicates-and-merging.md`.
 
-A write that answers a sign-in or permission refusal (`needs_owner`, an `expired` connection, `403 Resource not accessible
+Any write, including `change_settings`, `change_authority` and `aidenhq apply`: one that answers a sign-in or permission refusal (`needs_owner`, an `expired` connection, `403 Resource not accessible
 by integration`) gets one attempt: report the exact text and what it blocks, and wait. An approval card that expired
 (`expired: not decided and run within 7 days`) is not a refusal: check the PR's real state and, only while it is open,
 refile it. If `task_close` is refused, report what the tool answered.

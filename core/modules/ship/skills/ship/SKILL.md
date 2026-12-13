@@ -13,7 +13,7 @@ from the target branch only: its nearest `AGENTS.md` and its CI config.
 **How a fix lands.** Work in your computer on the PR's own head branch. `aidenhq clone` brings only the default branch, so
 take the head the task names with `aidenhq ship checkout <PR link> <head sha>` (it lands on `ship-pr-<n>`), then
 `git checkout -B <head branch> ship-pr-<n>` (a resumed task whose workspace already has `<head branch>` containing that
-head keeps it, with its unpublished commits), make the job's change, commit, and `aidenhq publish <org/repo> <head branch>`
+head keeps it, with its unpublished commits), for a finding that points at the design, first ask the advisor as `publish` step 7 says; make the job's change, commit, and `aidenhq publish <org/repo> <head branch>`
 (skill `publish`).
 Never open a new PR and never publish another branch: the push gate takes only this task's push onto this PR's branch. A
 publish refused with `branch_moved` (the PR's head moved): take the new head with `aidenhq ship checkout <PR link> <new head
