@@ -50,6 +50,19 @@ test("a vendor that answers 502 reads Not answering, retrying, and its next answ
   expect(await c.row()).toMatchObject({ status: "connected", problem: null, outage_since: null });
 });
 
+test("a rate limit is the vendor answering: it opens no outage and clears one", async () => {
+  const c = await connected();
+  c.s.v.cfg.mcp = (r) => (r.method === "tools/call" ? { status: 429 } : undefined);
+  await c.read();
+  expect(await c.row()).toMatchObject({ status: "connected", problem: null, outage_since: null });
+  c.s.v.cfg.mcp = (r) => (r.method === "tools/call" ? { status: 502 } : undefined);
+  await c.read();
+  expect(await c.row()).toMatchObject({ status: "problem" });
+  c.s.v.cfg.mcp = (r) => (r.method === "tools/call" ? { status: 429 } : undefined);
+  await c.read();
+  expect(await c.row()).toMatchObject({ status: "connected", outage_since: null });
+});
+
 test("a tool-level error is the vendor answering, and clears an outage", async () => {
   const c = await connected();
   c.s.v.cfg.mcp = (r) => (r.method === "tools/call" ? { status: 503 } : undefined);

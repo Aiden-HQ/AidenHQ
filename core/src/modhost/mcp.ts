@@ -352,7 +352,7 @@ export function createMcp(d: { target(connection: string): McpTarget | undefined
         const why = a.error === undefined ? "the server answered without a reply to the request" : errText(a.error);
         return w.sent ? { kind: "lost", why } : { kind: "not_sent", why };
       };
-      // What the outcome says of the vendor: any answer is health, a 5xx or rate limit is not, and no answer is the vendor's
+      // What the outcome says of the vendor: any answer is health, a 5xx is not, and no answer is the vendor's
       // unless the caller ended the call or its own deadline cut the connection's time short. A 401 is the credential's.
       const fair = fairTimeout(o.timeoutMs ?? target.timeoutMs, target.timeoutMs);
       const byStatus = (status: number): Health | undefined => {
