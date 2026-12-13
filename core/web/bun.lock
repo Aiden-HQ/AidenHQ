@@ -5,9 +5,9 @@
     "": {
       "name": "@aidenhq/core-web",
       "dependencies": {
-        "@tanstack/query-sync-storage-persister": "5.108.5",
-        "@tanstack/react-query": "5.108.5",
-        "@tanstack/react-query-persist-client": "5.108.5",
+        "@tanstack/query-sync-storage-persister": "5.108.6",
+        "@tanstack/react-query": "5.108.6",
+        "@tanstack/react-query-persist-client": "5.108.6",
         "react-is": "19.3.1",
         "recharts": "3.11.3",
       },
@@ -90,15 +90,15 @@
 
     "@standard-schema/utils": ["@standard-schema/utils@0.3.0", "", {}, "sha512-e7Mew686owMaPJVNNLs55PUvgz371nKgwsc4vxE49zsODpJEnxgxRo2y/OKrqueavXgZNMDVj3DdHFlaSAeU8g=="],
 
-    "@tanstack/query-core": ["@tanstack/query-core@5.108.5", "", {}, "sha512-jdRxvdXnM+BnmwRtKUjeSeML/Tqi/Nwe4tzMe9OtnQAZNGDe3fi2W2OeC3Tj1v77o5BtOEJQgjMKXVz+OOxKFQ=="],
+    "@tanstack/query-core": ["@tanstack/query-core@5.108.6", "", {}, "sha512-HvF8gQzWHTd3rSQcY/0wa11qeeCXSd5AOiqzJGiE6tSnA81Y61/aEgt9j94FcBPscMNof+ViDnWPBCOOrxW2fw=="],
 
-    "@tanstack/query-persist-client-core": ["@tanstack/query-persist-client-core@5.108.5", "", { "dependencies": { "@tanstack/query-core": "5.108.5" } }, "sha512-9XxjTpgZJRlE2+eeW3OX9c7Dq51bW0Ak2KXGvVjj20q1V6juSJzwloW4E6g4hz8NInwf1CD5caXPDxI3/H/Cjw=="],
+    "@tanstack/query-persist-client-core": ["@tanstack/query-persist-client-core@5.108.6", "", { "dependencies": { "@tanstack/query-core": "5.108.6" } }, "sha512-/HRznn8iZ/l+s02yMoW7cWDVDtyRE5B5NUgmB0yyAG5xduULnF7qWTu5A7Fur3KAZOKbJhm6RZhQqShPnDH3+A=="],
 
-    "@tanstack/query-sync-storage-persister": ["@tanstack/query-sync-storage-persister@5.108.5", "", { "dependencies": { "@tanstack/query-core": "5.108.5", "@tanstack/query-persist-client-core": "5.108.5" } }, "sha512-YnokOtvOU5k/c7aHt9zXNymcq7s7o1AQOZYOt6lyV7kK14z6vN0OaqDOICF6vIYiglSi4kiHULM432/k8tntkA=="],
+    "@tanstack/query-sync-storage-persister": ["@tanstack/query-sync-storage-persister@5.108.6", "", { "dependencies": { "@tanstack/query-core": "5.108.6", "@tanstack/query-persist-client-core": "5.108.6" } }, "sha512-iBt+whGyaujlGF6JkoisP/8A0stwL20WjgQWdVRc0vFEpAoWkXtPVo3cOT2xNguRcdM21a9wv3i6nAXwLQtarw=="],
 
-    "@tanstack/react-query": ["@tanstack/react-query@5.108.5", "", { "dependencies": { "@tanstack/query-core": "5.108.5" }, "peerDependencies": { "@types/react": "^18 || ^19", "react": "^18 || ^19" }, "optionalPeers": ["@types/react"] }, "sha512-LdEDnALG7eaWKJ0qkkdU9RsT7DCsy4p4yepOsGbXETfiwI/mXQej3kwuFBQNDN5iJSC8gpmJB+JBI7nhCPooeg=="],
+    "@tanstack/react-query": ["@tanstack/react-query@5.108.6", "", { "dependencies": { "@tanstack/query-core": "5.108.6" }, "peerDependencies": { "@types/react": "^18 || ^19", "react": "^18 || ^19" }, "optionalPeers": ["@types/react"] }, "sha512-kPEd8Vx2KoF80G7PhIdTJ3FHGGLtg9lUgIH4E92HlxCCIit8sa3GuKejEo4V2jezU7ebv3rmRuKMinAYXz+jPA=="],
 
-    "@tanstack/react-query-persist-client": ["@tanstack/react-query-persist-client@5.108.5", "", { "dependencies": { "@tanstack/query-persist-client-core": "5.108.5" }, "peerDependencies": { "@tanstack/react-query": "^5.108.5", "@types/react": "^18 || ^19", "react": "^18 || ^19" }, "optionalPeers": ["@types/react"] }, "sha512-6H6JTqKD0H8nSV7aSOgXHM/72ce5JA8farMjrJSTmWM2S895ocubD6tI8mL7+ZMR22OxZTH/Zy41ol1Zl1FhbA=="],
+    "@tanstack/react-query-persist-client": ["@tanstack/react-query-persist-client@5.108.6", "", { "dependencies": { "@tanstack/query-persist-client-core": "5.108.6" }, "peerDependencies": { "@tanstack/react-query": "^5.108.6", "@types/react": "^18 || ^19", "react": "^18 || ^19" }, "optionalPeers": ["@types/react"] }, "sha512-jIERUEVYPGr5uvi2NzRc8+hG0FLrBBG+iTe9YfHxnTnlXsvMi5H/T1sttf7ei+E48nFHdC1FCabbVqZvioDURQ=="],
 
     "@types/bun": ["@types/bun@1.4.5", "", { "dependencies": { "bun-types": "1.4.5" } }, "sha512-DpgwNI9z0L1S0gtb45QLCWgwCUcMLnsHYMJHQvpNj7erGiCGBvpggltAIeARrtobNMKMuy0UP7i56tKKgwFs/Q=="],
 
