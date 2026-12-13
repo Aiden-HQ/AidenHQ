@@ -146,6 +146,8 @@ async function changedPaths(gh: GitHub, at: { owner: string; name: string; numbe
   if (!cut && !files.nodes.some((f) => f.changeType === "RENAMED")) return;
   try {
     const all = await prFiles(gh, at);
+    // A rename without its source leaves a protected path unread: refuse (the catch) rather than clear the list.
+    if (all.files.some((f) => f.status === "renamed" && !f.previous_filename)) throw new Error("a renamed file has no source path");
     files.previousPaths = all.files.flatMap((f) => (f.previous_filename ? [f.previous_filename] : []));
     if (cut) {
       files.nodes = all.files.map((f) => ({ path: f.filename, changeType: f.status === "renamed" ? "RENAMED" : null }));
