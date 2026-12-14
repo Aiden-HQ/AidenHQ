@@ -1,6 +1,6 @@
 // What a PR head's tier owes: the coverage decision (coverage.ts `need`, which the gate reads too) acted on as queued, retried and
 // skipped review runs, and the asks of a member that queue a fresh one.
-import { isMap, repoNumberArgs, text, type HostApi, passRead } from "@aidenhq/core-sdk";
+import { isMap, isPassCut, repoNumberArgs, text, type HostApi, passRead } from "@aidenhq/core-sdk";
 import { TOO_MANY_RULE } from "../recipe/tiers.ts";
 import { entryOf, label, reviewsItself, sameCombo, tierOf, type Combo, type Entry, type Moment, type TierCfg } from "./config.ts";
 import { POST_CONFIRM_MS, need, retryAfterMs } from "./coverage.ts";
@@ -86,7 +86,12 @@ export async function probeRunning(ctx: HostApi, tx: Tx, p: { repo: string; numb
   const { rows } = await tx.query("select check_id, started_at < now() - interval '30 minutes' as old from runs where repo = $1 and number = $2 and status = 'running' and check_id is not null", [p.repo, p.number]);
   for (const r of rows) {
     if (r.old !== true) continue;
-    const view = await passRead(ctx, "probing a review", () => ctx.host("checks.result", { id: text(r.check_id) }));
+    // A check the kernel can't answer for (pruned, say) is left for its next look: it never holds up the PR's own reconcile.
+    const view = await passRead(ctx, "probing a review", () => ctx.host("checks.result", { id: text(r.check_id) })).catch((e: unknown) => {
+      if (isPassCut(e)) throw e;
+      console.warn(`code-review: check ${text(r.check_id)} could not be probed: ${e instanceof Error ? e.message.slice(0, 200) : String(e)}`);
+      return undefined;
+    });
     if (isMap(view) && view.state === "exited") await tx.query("insert into finished (check_id) values ($1) on conflict do nothing", [r.check_id]);
   }
   if (rows.length) await markDue(tx, p, new Date(Date.now() + PROBE_MS));
