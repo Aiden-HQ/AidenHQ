@@ -1,5 +1,6 @@
 import type { HostApi } from "@aidenhq/core-sdk";
 import { z } from "@aidenhq/core-sdk";
+import { Changed, reconcileBuilds } from "./builds.ts";
 import { pendingDeploys } from "./pending.ts";
 import { DUE, due, type DueEffect } from "./util.ts";
 
@@ -13,7 +14,7 @@ import { DUE, due, type DueEffect } from "./util.ts";
 //   on_previews   the module's tick or `apps-platform.due` (a pass), and the kernel's word on a note (one GitHub didn't take is said again next pass)
 
 type Query = HostApi["db"]["query"];
-export type Effect = { position: string; kind: "call"; connection: string; tool: string; args: Record<string, unknown>; ref?: string | undefined; of?: string[] | undefined } | DueEffect;
+export type Effect = { position: string; kind: "call"; connection: string; tool: string; args: Record<string, unknown>; ref?: string | undefined; of?: string[] | undefined } | DueEffect | z.infer<typeof Changed>;
 
 const PER_APP = 3;
 const SHA = /^[0-9a-f]{40}$/;
@@ -32,6 +33,7 @@ const Outcome = z.object({ ref: z.string(), outcome: z.string() }).loose();
 const Stored = z.array(z.union([
   z.object({ position: z.string(), kind: z.literal("call"), connection: z.string(), tool: z.string(), args: z.record(z.string(), z.unknown()), ref: z.string().optional(), of: z.array(z.string()).optional() }),
   z.object({ position: z.string(), kind: z.literal("emit"), event: z.literal(DUE), body: z.record(z.string(), z.never()) }),
+  Changed,
 ]));
 
 /** The note a preview's PR gets: its address, why it didn't come up, or that it is gone. */
@@ -195,6 +197,12 @@ export const onPreviews = (input: unknown, ctx: HostApi) =>
     if (!asked) return [];
     // The notes an event delivery owes (stored before event deliveries were database only) go out with this pass, once: their rows go in this transaction.
     const owed = (await q("delete from preview_owed returning position, seq, effect")).rows.sort((a, b) => Number(BigInt(String(a.position)) - BigInt(String(b.position))) || Number(a.seq) - Number(b.seq));
-    const sent = owed.flatMap((r) => Stored.parse([r.effect]).map((c) => ({ ...c, position: asked.position, of: [String(r.position)] })));
-    return [...sent, ...(await pass(q, ctx, asked.position))];
+    const sent: Effect[] = [];
+    for (const r of owed) {
+      const c = Stored.parse([r.effect])[0];
+      if (!c) continue;
+      sent.push(c.kind === "call" ? { ...c, position: asked.position, of: [String(r.position)] } : { ...c, position: asked.position });
+    }
+    const cleaned = await reconcileBuilds(q, ctx, asked.position);
+    return [...sent, ...cleaned, ...(await pass(q, ctx, asked.position))];
   });

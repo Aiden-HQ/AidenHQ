@@ -1,6 +1,7 @@
 // The worker entry: the module's tools (main.ts) plus its cutover import op and its subscribers, which live apart so the tools
 // file stays the tools' alone.
 import { defineModule, z, type HostApi } from "@aidenhq/core-sdk";
+import { onCore } from "./builds.ts";
 import { healthTick } from "./health.ts";
 import { proposeIdentities } from "./people.ts";
 import { onGithub, onPreviews } from "./previews.ts";
@@ -26,6 +27,8 @@ const subscribers: Record<string, (input: unknown, ctx: HostApi) => Promise<unkn
   },
   // The local code host's merges.
   on_push: async (input, ctx) => onPush(Events.parse(input).events, ctx),
+  // A cancelled task's unfinished build records go.
+  on_core: onCore,
   on_previews: async (input, ctx) => {
     const ticks = (name: string) =>
       Events.parse(input).events.flatMap((e) => {

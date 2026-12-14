@@ -84,6 +84,11 @@ subscribes:
     filter:
       kind: [push]
       resource: "*"
+  # A cancelled task's unfinished build record goes (it will never reach live): the work pass reconciles builds against task state.
+  core:
+    handler: on_core
+    filter:
+      kind: [task.cancelled]
   apps-platform:
     handler: on_previews
     filter:

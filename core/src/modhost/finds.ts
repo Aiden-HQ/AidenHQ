@@ -118,7 +118,7 @@ export function findFns(d: { store: Store; ws: WorkspaceId; registry: Pick<Regis
       },
     },
     // Tasks by their markers and filings (C4), newest first, a page at a time: by filing `keys`, by plain `markers` (a
-    // conversation), by `task` id, by `label` (open only), or by an obligation's `counterparty` address (open only). Each comes with
+    // conversation), by `task` id, by `number`, by `label` (open only), or by an obligation's `counterparty` address (open only). Each comes with
     // its status, assignee (an agent's key, or "owner"), labels and filings; a filing's evidence (origin, counterparty, due) is
     // told only to an official or local module, and a third-party module finds only tasks it filed.
     "tasks.find": {
@@ -144,11 +144,12 @@ export function findFns(d: { store: Store; ws: WorkspaceId; registry: Pick<Regis
                when $2::text[] is not null then exists (select 1 from core.task_markers m where m.workspace_id = t.workspace_id and m.task_id = t.id and m.marker = any($2) and m.filer is not null)
                when $3::text[] is not null then exists (select 1 from core.task_markers m where m.workspace_id = t.workspace_id and m.task_id = t.id and m.marker = any($3))
                when $4::uuid is not null then t.id = $4
+               when $10::bigint is not null then t.number = $10
                when $5::text is not null then $5 = any(t.labels) and ${OPEN_TASK("t")}
                else ${OPEN_TASK("t")} and exists (select 1 from core.task_markers m where m.workspace_id = t.workspace_id and m.task_id = t.id and m.filer is not null and m.evidence->'counterparty'->>'address' = $6)
              end
            order by t.number desc limit ${PAGE + 1}`,
-          [d.ws, a.keys ?? null, a.markers ?? null, a.task ?? null, a.label ?? null, a.counterparty ?? null, after, evidence, only],
+          [d.ws, a.keys ?? null, a.markers ?? null, a.task ?? null, a.label ?? null, a.counterparty ?? null, after, evidence, only, a.number === undefined ? null : String(a.number)],
         );
         const page = rows.slice(0, PAGE).map((r): FoundTask => ({
           task: String(r.id),
