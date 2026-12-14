@@ -31,23 +31,24 @@ const OPEN_PER_APP = 50;
  * The kernel's call when the gate forwards a request (`tool:apps.request_new`, never an agent's tool): stores it unless the
  * person or the app is over its limit and, for an access request or the app's own intake, tells the app builder with an event.
  */
-export async function requestNew(input: unknown, ctx: HostApi): Promise<{ id: string; status: string } | { limited: string }> {
+export async function requestNew(input: unknown, ctx: HostApi): Promise<{ id: string; status: string; thread?: string } | { limited: string }> {
   const r = parse(NewRequest, input, "request_new");
   if (r.kind === "feedback") return feedbackSignal(r, ctx);
   // The count and the insert are one transaction under one lock per app, so concurrent submissions at the limit are counted together.
   return ctx.db.tx(async ({ query }) => {
     await query("select pg_advisory_xact_lock(hashtext($1))", [`requests:${r.app}`]);
     // Sent again under its key: the stored request, already counted, is the answer.
-    const had = (await query("select status from requests where id = $1 and app = $2 and email = $3", [r.id, r.app, r.email])).rows[0];
+    const had = (await query("select status, thread from requests where id = $1 and app = $2 and email = $3", [r.id, r.app, r.email])).rows[0];
     if (!had) {
       const n = (await query("select count(*) filter (where email = $2 and at > now() - interval '1 hour')::int as mine, count(*) filter (where status = 'open' and kind <> 'feedback')::int as open from requests where app = $1", [r.app, r.email])).rows[0];
       if (Number(n?.mine) >= PER_PERSON_HOUR) return { limited: `at most ${PER_PERSON_HOUR} requests an hour from one person: try again later` };
       if (Number(n?.open) >= OPEN_PER_APP) return { limited: `${r.app} already has ${OPEN_PER_APP} open requests: try again once they are answered` };
     }
-    // A resend wakes the thread the kernel posts to now (the first one may have closed, or the app changed owners).
+    // A resend stays bound to its thread: the kernel posts there (at most once), or, that thread closed, takes it back.
     if (had) {
-      if (r.thread) await query("update requests set thread = $2 where id = $1 and status = 'open'", [r.id, r.thread]);
-      return { id: r.id, status: str(had.status) };
+      const thread = had.thread ? str(had.thread) : r.thread;
+      if (!had.thread && thread) await query("update requests set thread = $2 where id = $1", [r.id, thread]);
+      return { id: r.id, status: str(had.status), ...(thread ? { thread } : {}) };
     }
     // An access request's wake is in the log before its row commits, under a key of this storing: a failed append stores nothing,
     // and a storing that did not commit leaves at most a wake that finds nothing (its resend stores and wakes again).

@@ -695,6 +695,13 @@ test("a request the page sends again under its key is the same request: its stor
   expect(await send("k@x.test", { text: "Where is my export?", key: "key-lost-0001" })).toEqual({ status: 200, body: { id: lost, status: "open" } });
   expect(await a.mod("select count(*)::int as n from <m>.requests where email = 'k@x.test'")).toEqual([{ n: 1 }]);
   expect((await comments()).filter((c) => String(c.body).includes(lost))).toHaveLength(1);
+  // Delivered, then its thread closed: a resend is answered as delivered, and the request stays on the thread that has its message.
+  const [thread] = await a.mod("select thread from <m>.requests where id = $1", [lost]);
+  expect(thread?.thread).toEqual(expect.any(String));
+  await a.q("update core.tasks set status = 'done' where id = $1", [thread?.thread]);
+  expect(await send("k@x.test", { text: "Where is my export?", key: "key-lost-0001" })).toEqual({ status: 200, body: { id: lost, status: "open" } });
+  expect(await a.mod("select thread from <m>.requests where id = $1", [lost])).toEqual([thread]);
+  await a.q("update core.tasks set status = 'open' where id = $1", [thread?.thread]);
   // A new submission is a new request.
   const other = await send("k@x.test", { text: "And my invoice?", key: "key-new-00002" });
   expect(other.body.id).toBe(idOf("k@x.test", "key-new-00002"));
