@@ -31,21 +31,25 @@ export type Route =
 const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 // The teammates a message summons, by key: `cc <Name>`, `cc: <Name>`, `@<Name>` (each optionally `@AidenHQ` after the
-// name) or a bare `<Name>@AidenHQ`, case-insensitive and word-bounded. With `vocative` (the owner's own words only), a message
+// name) or a bare `<Name>@AidenHQ`, case-insensitive and word-bounded (a letter or digit of any script is part of a word). With `vocative` (the owner's own words only), a message
 // that opens by calling the teammate by name also summons it: `<Name>, …` or `<Name>: …` (after an optional "hey" or "hi").
-// A plain mention of a name never summons.
+// A plain mention of a name never summons. At one mention the longest exact name wins: `@Ada Bell` summons Ada Bell, not Ada.
 export function matchSummons(text: string, roster: readonly Pick<Teammate, "key" | "name">[], o: { vocative?: boolean } = {}): string[] {
-  const out: string[] = [];
+  const word = "[\\p{L}\\p{N}_]";
+  const hits: { key: string; at: number; len: number }[] = [];
+  const called: string[] = [];
   for (const t of roster) {
     const names = [...new Set([t.name.trim(), t.name.replace(/\s+/g, "")])].filter(Boolean).map((n) => esc(n).replace(/ +/g, "\\s+"));
     if (!names.length) continue;
     const n = `(?:${names.join("|")})`;
-    const end = "(?![\\w@-]|\\.\\w)";
-    const re = new RegExp(`(?:^|[^\\w@.])(?:cc(?:\\s*:\\s*|\\s+)@?${n}(?:@aidenhq)?|@${n}(?:@aidenhq)?|${n}@aidenhq)${end}`, "iu");
-    const called = o.vocative === true && new RegExp(`^\\s*(?:(?:hey|hi)\\s+)?${n}\\s*[,:]`, "iu").test(text);
-    if ((called || re.test(text)) && !out.includes(t.key)) out.push(t.key);
+    const end = `(?!${word}|[@-]|\\.${word})`;
+    const re = new RegExp(`(?:^|[^\\p{L}\\p{N}_@.])(?:cc(?:\\s*:\\s*|\\s+)@?${n}(?:@aidenhq)?|@${n}(?:@aidenhq)?|${n}@aidenhq)${end}`, "giu");
+    for (const m of text.matchAll(re)) hits.push({ key: t.key, at: m.index, len: m[0].length });
+    if (o.vocative === true && new RegExp(`^\\s*(?:(?:hey|hi)\\s+)?${n}\\s*[,:]`, "iu").test(text)) called.push(t.key);
   }
-  return out;
+  const out = new Set(called);
+  for (const h of hits) if (!hits.some((x) => x.key !== h.key && x.at === h.at && x.len > h.len)) out.add(h.key);
+  return roster.map((t) => t.key).filter((k) => out.has(k));
 }
 
 export function route(i: RouteInput): Route {

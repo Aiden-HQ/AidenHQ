@@ -328,9 +328,16 @@ function boardTools(): OwnerTool[] {
         if (fail(sent)) return sent;
         const { task, comment } = sent;
         const deadline = Date.now() + a.wait_seconds * 1000;
+        // The message is posted: a read that then fails still hands back where it went, so a retry reads the thread and never sends it twice.
+        const posted = (why: string): ToolOut => ({ text: `Sent to chat ${task}, but reading it failed (${why}). Read the reply with get_task; do not send it again.`, data: { chat: task, comment, replied: false, reply: null } });
         for (;;) {
-          const t = await c.call("GET /api/tasks/:id", { params: { id: task } });
-          if (fail(t)) return t;
+          let t;
+          try {
+            t = await c.call("GET /api/tasks/:id", { params: { id: task } });
+          } catch (err) {
+            return posted(errText(err));
+          }
+          if (fail(t)) return posted(t.why);
           const mine = t.comments.findIndex((m) => m.id === comment);
           // An agent's notice (the "I'll follow up here" acknowledgement) is no reply: keep waiting for its comment.
           const isReply = (m: (typeof t.comments)[number]) => m.author.kind === "agent" && m.kind === "comment";

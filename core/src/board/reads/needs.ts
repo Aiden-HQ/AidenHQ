@@ -18,12 +18,14 @@ const NEEDS_BODY = `with n as (
     select 'answer' as kind, t.id::text as id, t.updated_at as since, t.id as task_id, t.number, t.title, g.key as agent_key, g.name as agent_name, q.body as extra,
       t.waiting_on->>'wait' as wait
     from core.tasks t left join core.agents g on g.workspace_id = t.workspace_id and g.id = t.assignee_agent_id
-      -- The question is the comment the open ask posted (its effect's ref), not whatever an agent said since; an imported wait has no ask,
+      -- The question is the comment the open ask posted (its effect's ref, by the task the ask's own work item ran on, or the handoff the wait names: a merge moves
+      -- comments, not asks), not whatever an agent said since; an imported wait has no ask,
       -- so its question is the last outside comment. A live ask's effect is pruned with its run after 62 days, but the comment stays, so
       -- fall back to the assignee's own last comment. A wait with no question at all is not an ask.
       join lateral (select body from (
-          (select c.body, 0 as rank, e.at from core.effects e join core.comments c on c.workspace_id = e.workspace_id and c.id::text = e.ref_id
-            where e.workspace_id = t.workspace_id and e.kind = 'ask' and c.task_id = t.id order by e.at desc limit 1)
+          (select c.body, 0 as rank, e.at from core.effects e join core.work_items wi on wi.workspace_id = e.workspace_id and wi.id = e.work_item
+            join core.comments c on c.workspace_id = e.workspace_id and c.id::text = e.ref_id
+            where e.workspace_id = t.workspace_id and e.kind = 'ask' and (wi.task_id = t.id or (t.waiting_on->>'wait' like 'handoff:%' and e.effect_key = substr(t.waiting_on->>'wait', 9) || ':question')) order by e.at desc limit 1)
           union all
           (select c.body, 1, c.at from core.comments c where c.workspace_id = t.workspace_id and c.task_id = t.id and c.authority = 'external' and t.waiting_on->>'wait' like 'import:reply:%' order by c.at desc limit 1)
           union all
