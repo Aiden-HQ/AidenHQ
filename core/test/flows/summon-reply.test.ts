@@ -2,6 +2,7 @@ import { expect, setDefaultTimeout, test } from "bun:test";
 import { z } from "zod";
 import { append } from "../../src/events/index.ts";
 import type { AgentId, TaskId } from "../../src/kinds/index.ts";
+import { recordAsk } from "../../src/policy/index.ts";
 import { close, comment } from "../../src/work/index.ts";
 import { isSummonReply, summonReplyTo } from "../../src/conversation/index.ts";
 import type { SourceCalls } from "../../src/sources/index.ts";
@@ -95,7 +96,30 @@ async function setup(o: Opts = {}) {
     return z.string().parse(rows.at(-1)?.["task_id"]) as TaskId;
   };
   const writes = (tool: string) => lw.q("select connection, tool, account, args, state, agent_id, rules from core.writes where tool = $1 order by created_at", [tool]);
-  return { lw, ada, sent, post, remove, filed, writes, reviewed };
+  // The task the summons filed, answering `ask` (as the router binds a summons to its canonical ask), before its first run starts.
+  const filedFor = async (ask: string, n = 1): Promise<TaskId> => {
+    const rows = await until(`${n} filed claim(s)`, async () => {
+      await lw.core.pass();
+      const r = await lw.q("select task_id from core.summon_claims where state = 'filed' order by opened_at");
+      return r.length >= n ? r : undefined;
+    });
+    const task = z.string().parse(rows.at(-1)?.["task_id"]) as TaskId;
+    await lw.q("update core.inputs set ask_id = $2 where task_id = $1", [task, ask]);
+    await lw.q("update core.work_items set ask_id = $2 where task_id = $1", [task, ask]);
+    await lw.q("update core.attempts set ask_id = $2 where task_id = $1", [task, ask]);
+    lw.clock.offsetMs += 6_000;
+    await lw.core.pass();
+    return task;
+  };
+  // One ask of a logged line (its canonical key and position), as the router records it.
+  const askOf = async (line: Promise<{ position: bigint } | { duplicate: true }>, key: string) => {
+    const at = await line;
+    if (!("position" in at)) throw new Error("duplicate line");
+    const principal = { subject: { issuer: "slack:T1", id: "U9" }, represents: null, org: null, email: null, team: false, verifiedAt: null, delegation: null };
+    return (await lw.tx((x) => recordAsk(x.tx, x.ws, { key, position: at.position, principal, conversation: "c", message: key, at: new Date() }))).id;
+  };
+  const askState = async (ask: string) => (await lw.q("select reply_state, reply_effect from core.asks where id = $1", [ask]))[0];
+  return { lw, ada, sent, post, remove, filed, filedFor, askOf, askState, writes, reviewed };
 }
 
 const signed = (text: string) => `${text}\n\nSent by Ada from [AidenHQ](https://aidenhq.ai)`;
@@ -844,3 +868,50 @@ test("Slack: a thread chat under a bot DM's summons holds its notice while hande
   await s.lw.settled(thread, 2);
   expect(await notices(s.lw)).toHaveLength(2);
 });
+
+test("one reply per ask: two agents answering the same ask post once", async () => {
+  const s = await setup();
+  const bob = await s.lw.agent("bob");
+  await s.lw.q("update core.agents set name = 'Bob' where id = $1", [bob]);
+  s.lw.replyAs(s.ada, { events: answer("Ada says: green.") });
+  s.lw.replyAs(bob, { events: answer("Bob says: green.") });
+  // One ask that reached both agents (through two doors): each task answers it.
+  const ask = await s.askOf(s.post({ connection: "slack", id: "C0TEAM:510.1", resource: "C0TEAM", thread: "510.1", text: "is the build green?", owner: false, author: "U9", to_agent: "ada", entry: "slack:bot" }), "slack|C0TEAM:510.1");
+  const first = await s.filedFor(ask);
+  await s.lw.settled(first);
+  // The same ask through another door (its copy elsewhere), summoning Bob.
+  await s.post({ connection: "slack", id: "C0DOOR:510.2", resource: "C0DOOR", thread: "510.2", text: "is the build green?", owner: false, author: "U9", to_agent: "bob", entry: "slack:bot" });
+  const second = await s.filedFor(ask, 2);
+  await s.lw.settled(second);
+  const rows = await s.writes("summon_reply");
+  expect(rows.map((r) => `${String(r["agent_id"] === bob ? "bob" : "ada")}:${String(r["state"])}`)).toEqual(["ada:delivered"]);
+  expect(s.sent.filter((x) => x.tool === "summon_reply")).toHaveLength(1);
+  expect(await s.askState(ask)).toMatchObject({ reply_state: "sent" });
+  // The second agent drops quietly: no note on its task beyond its own words, and nothing reaches the owner.
+  expect((await s.lw.comments(second)).filter((c) => c.kind === "notice")).toEqual([]);
+  expect(await s.lw.q("select 1 from events.log where kind = 'notice.owner'")).toEqual([]);
+}, 60_000);
+
+test("one reply per ask: the app turned away hands the reservation to the owner's account leg", async () => {
+  const s = await setup({ botFirst: true, botRefuses });
+  s.lw.replyAs(s.ada, { events: answer("Through the owner.") });
+  const ask = await s.askOf(s.post({ connection: "slack", id: "D0OWNER:520.1", resource: "D0OWNER", text: "cc Ada look", owner: true }), "slack|D0OWNER:520.1");
+  const task = await s.filedFor(ask);
+  await s.lw.settled(task);
+  expect(await slackWrites(s)).toEqual(["slack_bot:failed", "slack_user:delivered"]);
+  const owner = await s.lw.q("select effect_key from core.writes where tool = 'summon_reply' and connection = 'slack_user'");
+  expect(await s.askState(ask)).toEqual({ reply_state: "sent", reply_effect: owner[0]?.["effect_key"] });
+}, 60_000);
+
+test("one reply per ask: a reply whose delivery is unknown is never sent again", async () => {
+  const s = await setup({ fails: () => undefined });
+  const ask = await s.askOf(s.post({ connection: "slack", id: "C0TEAM:530.1", resource: "C0TEAM", thread: "530.1", text: "status?", owner: false, author: "U9", to_agent: "ada", entry: "slack:bot" }), "slack|C0TEAM:530.1");
+  // The ask's reply is already out with an unknown outcome (another agent's send): this one stays out.
+  await s.lw.q("update core.asks set reply_state = 'unknown', reply_effect = 'elsewhere', reserved_at = now() where id = $1", [ask]);
+  s.lw.replyAs(s.ada, { events: answer("Green.") });
+  const task = await s.filedFor(ask);
+  await s.lw.settled(task);
+  // Refused before any write is recorded: nothing goes out, and nothing waits on it.
+  expect(s.sent.filter((x) => x.tool === "summon_reply")).toEqual([]);
+  expect(await s.writes("summon_reply")).toEqual([]);
+}, 60_000);

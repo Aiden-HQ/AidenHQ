@@ -1,0 +1,224 @@
+import { afterAll, beforeAll, expect, test } from "bun:test";
+import { append } from "../../src/events/index.ts";
+import { WorkspaceId, type AgentId, type AnswerVerdict, type Principal } from "../../src/kinds/index.ts";
+import { recordAsk, recordPolicy } from "../../src/policy/index.ts";
+import { askReview, askSeams, gateAnswer, itemOwner } from "../../src/work/index.ts";
+import { loopWorld, type LoopWorld } from "../loop-world.ts";
+import { until } from "../until.ts";
+
+// One reply per ask, owned by the write that makes it, and the usefulness gate on a representative's words: a reply goes only
+// when it is a confident, new answer resting on what the run was given and nobody else answered first; otherwise the task gets a
+// note and the owner one digest line, which goes once someone answers.
+
+let l: LoopWorld;
+beforeAll(async () => {
+  l = await loopWorld({ manualBoxes: true, executor: { execute: async () => ({ outcome: "delivered", result: "ok" }) }, review: async () => ({ decision: "approve", reason: "fine" }) });
+}, 60_000);
+afterAll(async () => {
+  await l?.close();
+}, 30_000);
+
+const ASKER = "U-asker";
+const asker: Principal = { subject: { issuer: "slack:T1", id: ASKER }, represents: null, org: "T1", email: null, team: true, verifiedAt: new Date().toISOString(), delegation: null };
+const good: AnswerVerdict = { kind: "answer", confidence: "high", evidence: ["rel:r1"], new: true, text: "The release ships Friday." };
+const ws = () => WorkspaceId.parse(l.ws);
+
+// A line in a chat source's conversation, as the event log holds it.
+let n = 0;
+const post = async (m: { resource?: string; thread?: string; author?: string; bot?: boolean; direct?: boolean } = {}) => {
+  const id = `m${++n}`;
+  const body = { id, kind: "message", resource: m.resource ?? "C1", text: "words", author: m.author ?? ASKER, account: "acct", ...(m.thread ? { thread: m.thread } : {}), ...(m.bot ? { bot: true } : {}), ...(m.direct ? { addressing: { conversation: "direct" } } : {}) };
+  const r = await l.tx((w) => append(w.tx, w.ws, { source: "chat", sourceId: id, kind: "message", actor: { kind: "connector", connection: "chat", externalId: body.author, attestedOwner: false }, body }));
+  if (!("position" in r)) throw new Error("duplicate event");
+  return { id, position: r.position };
+};
+const askOf = async (line: { id: string; position: bigint }, policy?: string) =>
+  (await l.tx((w) => recordAsk(w.tx, w.ws, { key: `chat|${line.id}`, position: line.position, principal: asker, conversation: "chat|acct|C1|", message: line.id, at: new Date(), ...(policy ? { policy } : {}) }))).id;
+
+// An agent's attempt waiting on its box, bound to a represent policy (gate useful) and an ask, as admission (L8) will bind it.
+async function represented(key: string, o: { gate?: "useful" | "none" } = {}) {
+  const agent: AgentId = await l.agent(key);
+  const task = await l.task(agent, { title: "Answer the colleague" });
+  const row = await until("the run waits on its box", async () => (await l.q("select s.id, s.work_item from core.sandboxes s join core.attempts a on a.task_id = s.task_id and a.waiting->>'name' = s.wait where s.task_id = $1 and s.spec->>'mode' = 'agent'", [task]))[0]);
+  const owner = await l.core.store.tx((tx) => itemOwner(tx, ws(), String(row.work_item)));
+  if (!owner.ref) throw new Error("no attempt");
+  const policy = await l.tx((w) => recordPolicy(w.tx, w.ws, { kind: "represent", provenance: "claim", principal: asker, agent, offer: { name: "represent", version: 1 }, uses: [], gate: o.gate ?? "useful", context: "conversation", conversation: `chat|acct|C1|${key}`, budget: { sender: `slack:T1:${ASKER}`, conversation: null } }));
+  const line = await post();
+  const ask = await askOf(line, policy.id);
+  await l.q("update core.attempts set policy_id = $2, ask_id = $3 where id = $1", [owner.ref.attempt, policy.id, ask]);
+  const release = (id: string, p = policy.id) => l.q("insert into core.request_releases (workspace_id, id, policy_id, capability, version, resource, tier) values ($1, $2, $3, 'core.request_status', 1, 'r', 'team')", [l.ws, id, p]);
+  const gate = (v: AnswerVerdict) => l.core.store.tx((tx) => gateAnswer(tx, ws(), { attempt: owner.ref!.attempt, task, agent }, v));
+  return { agent, task, policy, line, ask, release, gate, attempt: owner.ref.attempt };
+}
+
+test("each failing field of the gate holds the reply back, and a deferral citing only the question is never posted", async () => {
+  const r = await represented("rep-fields");
+  await r.release("f1");
+  const g = { ...good, evidence: ["rel:f1"] };
+  expect(await r.gate(g)).toEqual({ pass: true });
+  expect(await r.gate({ ...g, kind: "progress" })).toEqual({ pass: true });
+  const field = async (v: Partial<AnswerVerdict>) => {
+    const out = await r.gate({ ...g, ...v });
+    return out.pass ? null : out.field;
+  };
+  expect(await field({ kind: "none" })).toBe("kind");
+  expect(await field({ confidence: "medium" })).toBe("confidence");
+  expect(await field({ confidence: "low" })).toBe("confidence");
+  expect(await field({ new: false })).toBe("new");
+  expect(await field({ text: "  " })).toBe("text");
+  expect(await field({ evidence: [] })).toBe("evidence");
+  expect(await field({ evidence: ["rel:f1", "https://example.com"] })).toBe("evidence");
+  // "I've asked the owner" dressed as a confident answer rests on nothing but the ask itself.
+  expect(await field({ kind: "progress", evidence: [`msg:${r.line.id}`], text: "I've asked the owner and will get back to you." })).toBe("evidence");
+  // A conversation that can no longer be read again is not a quiet one.
+  await l.q("update core.asks set first_position = 999999999 where id = $1", [r.ask]);
+  expect(await field({})).toBe("thread");
+}, 60_000);
+
+test("the gate reads its evidence and the thread from the host", async () => {
+  const r = await represented("rep-evidence");
+  await r.release("r1");
+  expect(await r.gate(good)).toEqual({ pass: true });
+  // A made-up release, and a real one of another conversation's policy, both fail.
+  expect(await r.gate({ ...good, evidence: ["rel:nope"] })).toMatchObject({ pass: false, field: "evidence" });
+  const other = await l.tx((w) => recordPolicy(w.tx, w.ws, { ...r.policy, conversation: "chat|acct|C9|", principal: asker }));
+  await r.release("r-other", other.id);
+  expect(await r.gate({ ...good, evidence: ["rel:r-other"] })).toMatchObject({ pass: false, field: "evidence" });
+  // An earlier admitted line of the same policy is evidence; another policy's line is not.
+  const earlier = await post();
+  await askOf(earlier, r.policy.id);
+  expect(await r.gate({ ...good, evidence: [`msg:${earlier.id}`] })).toEqual({ pass: true });
+  const stranger = await post({ author: "U-other" });
+  await askOf(stranger);
+  expect(await r.gate({ ...good, evidence: [`msg:${stranger.id}`] })).toMatchObject({ pass: false, field: "evidence" });
+  // Each refusal is a gate decision.
+  expect((await l.q("select count(*)::int as n from core.request_decisions where ask_id = $1 and stage = 'gate' and outcome = 'refused'", [r.ask]))[0]?.n).toBe(3);
+  // Unbound, or a service with no gate, has no `core.answer`.
+  await l.q("update core.attempts set policy_id = null where id = $1", [r.attempt]);
+  expect(await r.gate(good)).toMatchObject({ pass: false, field: "unavailable" });
+}, 60_000);
+
+test("a person answering in the thread first holds the reply and settles the ask", async () => {
+  const r = await represented("rep-thread");
+  await r.release("t1");
+  // The asker's own follow-up and a bot are not an answer; another person in its thread is.
+  await post({ thread: r.line.id });
+  await post({ thread: r.line.id, author: "B1", bot: true });
+  await post({ resource: "C2", author: "U-other", thread: r.line.id });
+  expect(await r.gate({ ...good, evidence: ["rel:t1"] })).toEqual({ pass: true });
+  await post({ thread: r.line.id, author: "U-owner" });
+  expect(await r.gate({ ...good, evidence: ["rel:t1"] })).toMatchObject({ pass: false, field: "thread" });
+  expect((await l.q("select reply_state from core.asks where id = $1", [r.ask]))[0]?.reply_state).toBe("dropped");
+  // No later run answers a settled ask.
+  expect(await l.tx((w) => askSeams.reserveReply(w.tx, w.ws, r.ask, "late-reply"))).toBe("lost");
+}, 60_000);
+
+test("in a direct conversation any later line from another person is an answer", async () => {
+  const line = await post({ resource: "D1", direct: true });
+  const ask = await askOf(line);
+  const review = askReview(l.core.store, ws());
+  const held = { subject: null, source: `core:ask:${ask}`, text: "Aiden held back a reply on task #3: its confidence was medium." };
+  expect(await review(held)).toEqual({ text: held.text });
+  await post({ resource: "D1", author: "U-owner" });
+  expect(await review(held)).toEqual({ drop: true });
+}, 60_000);
+
+test("the digest line of a held reply goes once the ask has an answer", async () => {
+  const r = await represented("rep-digest");
+  const review = askReview(l.core.store, ws());
+  const held = { subject: null, source: `core:ask:${r.ask}`, text: "line" };
+  expect(await review(held)).toEqual({ text: "line" });
+  // Another source is not the ask review's.
+  expect(await review({ ...held, source: "core:notice:x" })).toBeUndefined();
+  // A reply that went (another agent's, or this one's later) drops it.
+  await l.q("update core.asks set reply_state = 'sent', reply_effect = 'other:reply', reserved_at = now() where id = $1", [r.ask]);
+  expect(await review(held)).toEqual({ drop: true });
+}, 60_000);
+
+// The seams the write record calls, on the ask's row: a write's effect key owns the reply.
+const reserve = (ask: string, effect: string) => l.tx((w) => askSeams.reserveReply(w.tx, w.ws, ask, effect));
+const write = async (ask: string, effect: string, state: string) =>
+  (await l.q(`insert into core.writes (workspace_id, connection, tool, args, digest, effect_key, authority, state, origin, ask_id) values ($1, 'chat', 'reply', '{}', 'd', $2, 'external', $3, '{"kind":"system"}', $4) returning id`, [l.ws, effect, state, ask]))[0]?.id as string;
+const settle = (id: string, state: string) => l.tx((w) => askSeams.settleAskOfWrite(w.tx, w.ws, { id, state }));
+const stateOf = async (ask: string) => (await l.q("select reply_state, reply_effect from core.asks where id = $1", [ask]))[0];
+
+test("two agents racing on one ask post once", async () => {
+  const ask = await askOf(await post());
+  const raced = await Promise.all([reserve(ask, "ada:reply"), reserve(ask, "bob:reply")]);
+  expect([...raced].sort()).toEqual(["lost", "owned"]);
+  const winner = raced[0] === "owned" ? "ada:reply" : "bob:reply";
+  expect(await stateOf(ask)).toEqual({ reply_state: "reserved", reply_effect: winner });
+  // The winner delivers; the loser stays out for good.
+  const w = await write(ask, winner, "delivered");
+  await settle(w, "delivered");
+  expect(await stateOf(ask)).toMatchObject({ reply_state: "sent" });
+  expect(await reserve(ask, "carl:reply")).toBe("lost");
+}, 60_000);
+
+test("a replayed reply reuses its reservation", async () => {
+  const ask = await askOf(await post());
+  expect(await reserve(ask, "k1")).toBe("owned");
+  expect(await reserve(ask, "k1")).toBe("owned");
+  const w = await write(ask, "k1", "delivered");
+  await settle(w, "delivered");
+  // Its own replay after delivery records nothing new and is not refused.
+  expect(await reserve(ask, "k1")).toBe("owned");
+  expect(await stateOf(ask)).toEqual({ reply_state: "sent", reply_effect: "k1" });
+}, 60_000);
+
+test("a leg that failed with no effect frees the reply for the next leg, and its replay is not refused", async () => {
+  const ask = await askOf(await post());
+  expect(await reserve(ask, "reply")).toBe("owned");
+  const first = await write(ask, "reply", "failed");
+  await settle(first, "failed");
+  expect(await stateOf(ask)).toEqual({ reply_state: "open", reply_effect: null });
+  expect(await reserve(ask, "reply:owner")).toBe("owned");
+  // A replay of the failed first leg finds its own ended write and takes nothing back.
+  expect(await reserve(ask, "reply")).toBe("owned");
+  expect(await stateOf(ask)).toMatchObject({ reply_state: "reserved", reply_effect: "reply:owner" });
+  // A competing sender between the next leg's intent and its claim is refused.
+  expect(await reserve(ask, "other")).toBe("lost");
+}, 60_000);
+
+test("a crash before the write frees it after the lease", async () => {
+  const ask = await askOf(await post());
+  expect(await reserve(ask, "crashed")).toBe("owned");
+  // No write was ever recorded under the key: within the lease another sender waits, after it takes over.
+  expect(await reserve(ask, "next")).toBe("lost");
+  // The lease is 15 minutes.
+  await l.q("update core.asks set reserved_at = now() - interval '14 minutes' where id = $1", [ask]);
+  expect(await reserve(ask, "next")).toBe("lost");
+  await l.q("update core.asks set reserved_at = now() - interval '15 minutes 1 second' where id = $1", [ask]);
+  expect(await reserve(ask, "next")).toBe("owned");
+  expect(await stateOf(ask)).toEqual({ reply_state: "reserved", reply_effect: "next" });
+  // A reservation whose write is still live is never taken over, however old.
+  await write(ask, "next", "sending");
+  await l.q("update core.asks set reserved_at = now() - interval '1 day' where id = $1", [ask]);
+  expect(await reserve(ask, "third")).toBe("lost");
+}, 60_000);
+
+test("an unknown delivery is never resent", async () => {
+  const ask = await askOf(await post());
+  expect(await reserve(ask, "u1")).toBe("owned");
+  const w = await write(ask, "u1", "unknown");
+  await settle(w, "unknown");
+  expect(await stateOf(ask)).toEqual({ reply_state: "unknown", reply_effect: "u1" });
+  expect(await reserve(ask, "u2")).toBe("lost");
+  // Proven later: delivered settles it as sent.
+  await settle(w, "delivered");
+  expect(await stateOf(ask)).toMatchObject({ reply_state: "sent" });
+}, 60_000);
+
+test("one consequential action per ask: a replay reuses it, other arguments or another key are refused", async () => {
+  const ask = await askOf(await post());
+  const act = (effect: string, digest: string) => l.tx((w) => askSeams.reserveAction(w.tx, w.ws, ask, effect, { capability: "svc.book", version: 2, resource: "cal:1", transition: "book", argsDigest: digest }));
+  expect(await act("b1", "d1")).toBe("owned");
+  expect(await act("b1", "d1")).toBe("owned");
+  expect(await act("b1", "d2")).toBe("lost");
+  expect(await act("b2", "d1")).toBe("lost");
+  const w = await write(ask, "b1", "delivered");
+  await settle(w, "delivered");
+  expect((await l.q("select state from core.request_actions where ask_id = $1", [ask]))[0]?.state).toBe("done");
+  // The action's write never touches the reply.
+  expect(await stateOf(ask)).toEqual({ reply_state: "open", reply_effect: null });
+}, 60_000);

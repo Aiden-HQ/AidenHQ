@@ -27,7 +27,7 @@ import { applySchema, recordConnection, accountsHandler, connectAccount, disconn
 import type { AgentCalls, AgentInbox, AgentRuns, GatewayDeps, GitCache } from "../sandbox/index.ts";
 import { migrate, openStore, workspaces, type Store, type Tx } from "../store/index.ts";
 import { appEffectKey, createWrites, DEFAULT_SIGNATURE, type Executor, type ReviewHook, type SendGate, type ToolPorts, type Writes } from "../writes/index.ts";
-import { askSeams, attemptHandler, boxAttempt, incidentPort, resumeCapped, startConsumer, startDeliveryHealth, startScheduler, taskWaits, type AttemptBody, type IncidentPort, type AttemptCtx, type ConsumerPorts, type WorkDeps } from "../work/index.ts";
+import { askReview, askSeams, attemptHandler, boxAttempt, incidentPort, resumeCapped, startConsumer, startDeliveryHealth, startScheduler, taskWaits, type AttemptBody, type IncidentPort, type AttemptCtx, type ConsumerPorts, type WorkDeps } from "../work/index.ts";
 import { consumerGate, consumerPorts, reactionAllowed, syncSubscribers } from "./routing.ts";
 import type { Checks, CodePart, SandboxOpts } from "../code/index.ts";
 import { bindSourceHostFns, connectBuiltinSources, hostSources, loadedSource, registerSourceOps, workerSourceCalls } from "./sources.ts";
@@ -590,6 +590,9 @@ export async function startCore(
     const ws = host.registry.ws;
     const wr = writes;
     const upgradeReview = deps.upgradeReview?.({ store, ws, settings, now: base.now });
+    // The one held-notice re-check, by source: an unanswered ask's digest line (`core:ask:`), else the upgrade problems'.
+    const asked = askReview(store, ws);
+    const review: HeldReview = (n) => (n.source.startsWith("core:ask:") ? asked(n) : (upgradeReview?.(n) ?? Promise.resolve(undefined)));
     notices = createNotices({
       store,
       ws,
@@ -606,7 +609,7 @@ export async function startCore(
       systemWrite: (w, call) => wr.systemWrite(w, call),
       systemResume: (w, call) => wr.systemResume(w, call),
       now: base.now,
-      ...(upgradeReview ? { review: upgradeReview } : {}),
+      review,
     });
   }
   const work: WorkDeps = { ...base, engine: started.engine };
