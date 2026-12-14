@@ -114,7 +114,11 @@ test("a failed run's cause comes from its end code and the gateway's last call, 
   expect(runCause("provider", "failed", call("quota", 200))).toBe("model_credit");
   expect(runCause("failed", "failed", call("transient", 429))).toBe("model_rate");
   expect(runCause("provider", "failed", call("transient", 503))).toBe("model_error");
-  expect(runCause("harness_failed", "failed", call("ambiguous", 0))).toBe("model_error");
+  // An ambiguous last call (also the synthetic row of a stopped session) leaves the end code to decide.
+  expect(runCause("harness_failed", "failed", call("ambiguous", 0))).toBe("harness_exit");
+  expect(runCause("no_progress", "failed", call("ambiguous", 0))).toBe("stalled");
+  // A 402 the gateway classed as a too-large request is not exhausted credit.
+  expect(runCause("provider", "failed", call("request", 402))).toBe("model_error");
   // No failing call: the end code's own class.
   expect(runCause("provider", "failed", null)).toBe("model_error");
   expect(runCause("no_progress", "failed", call("ok", 200))).toBe("stalled");

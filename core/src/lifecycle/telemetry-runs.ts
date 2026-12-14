@@ -109,9 +109,11 @@ function modelCause(call: { outcome: unknown; status: unknown; provider?: unknow
   if (call.outcome === "auth") return "model_auth";
   // A quota on a paid key (OpenRouter) is out of credit unless the provider said 429; on a plan (ChatGPT, Claude) it is a usage limit being hit.
   if (call.outcome === "quota") return status !== 429 && (status === 402 || call.provider === "openrouter") ? "model_credit" : "model_rate";
-  if (status === 402) return "model_credit";
-  if (status === 429) return "model_rate";
-  return "model_error";
+  // `ambiguous` (a call that may or may not have run, or a synthetic row for a stopped session) establishes no model failure: the end code decides.
+  if (call.outcome === "ambiguous") return null;
+  // Any other recorded classification is honoured (a 402 the gateway read as a too-large `request` is not an empty balance).
+  if (call.outcome === "request" || call.outcome === "model_unavailable") return "model_error";
+  return status === 429 ? "model_rate" : "model_error";
 }
 
 /**
@@ -148,7 +150,7 @@ async function runs(db: Db, w: Window, role: (a: unknown) => string, model: Awai
     `select date_trunc('hour', a.ended_at, 'UTC') as hour, a.agent_id, a.state, a.outcome->>'kind' as kind, a.outcome->>'code' as code,
             extract(epoch from a.ended_at - a.started_at)::float8 as dur,
             (select count(*) from core.spend s where s.workspace_id = a.workspace_id and s.attempt_id = a.id and s.outcome is not null) as steps,
-            b.harness, b.provider, b.model, lc.outcome as last_outcome, lc.http_status as last_status, lc.provider as last_provider
+            b.harness, b.provider, b.model, lc.outcome as last_outcome, lc.http_status as last_status, coalesce(lc.provider, b.provider) as last_provider
        from core.attempts a
        left join lateral (select s.outcome, s.http_status, s.provider from core.spend s where s.workspace_id = a.workspace_id and s.attempt_id = a.id and s.outcome is not null
                            order by s.at desc limit 1) lc on true
