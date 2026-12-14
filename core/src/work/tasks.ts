@@ -465,7 +465,8 @@ const EndFacts = z.object({ holds_write: z.boolean(), reported: z.boolean(), las
 /**
  * What a task's end says of how it went, as facts a subscriber's selector can match (`data`): whether it is a self-task holding
  * a write (a delivery or a decision, not work), whether its agent left any comment on it, and how that agent's latest run on it
- * ended (`none` when it never ran), with why when it failed.
+ * ended (`none` when it never ran), with why when it failed. A run superseded by the close is passed over in favor of the agent's latest
+ * attempt that was not superseded, falling back to the latest superseded one when every attempt was.
  */
 async function endFacts(w: W, task: TaskId): Promise<z.infer<typeof EndFacts>> {
   const { rows } = await w.tx.query(
@@ -474,7 +475,7 @@ async function endFacts(w: W, task: TaskId): Promise<z.infer<typeof EndFacts>> {
        coalesce(r.state, 'none') as last_run, r.why as last_why
      from core.tasks t
      left join lateral (select a.state, a.why from core.attempts a where a.workspace_id = t.workspace_id and a.task_id = t.id and a.agent_id = t.assignee_agent_id
-                        order by a.started_at desc, a.id desc limit 1) r on true
+                        order by (a.state <> 'superseded') desc, a.started_at desc, a.id desc limit 1) r on true
      where t.workspace_id = $1 and t.id = $2`,
     [w.ws, task],
   );
