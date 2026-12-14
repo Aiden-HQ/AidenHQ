@@ -14,3 +14,4 @@ Every agent here uses these words with one meaning:
 - **Rule**: a bullet in `docs/conventions-*.md` with a stable id such as `[R:code.no-any]`. Other files cite the id and never
   copy the text; `bun run lint` fails on an unknown id.
 - **ADR**: a numbered decision record in `docs/adr/`, written once as the decision was made; the live docs say how things work now.
+- **Offer**: a service an agent gives people outside the owner's team, declared by its module (`agents.<key>.offers`) with a widest audience (Team or Anyone) per capability; the owner can switch it off or narrow it on the agent's Services card (setting `agent_offers`), never widen past the module.

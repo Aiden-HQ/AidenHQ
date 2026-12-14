@@ -1,11 +1,11 @@
 import { z } from "zod";
 import { AgentId, type UserId, type WorkspaceId, AGENT_FAILED, CLOSED_TASK, FAILED, OWED } from "../../kinds/index.ts";
 import type { Facts, Registry } from "../../modhost/index.ts";
-import { COUNTED, isEnvelope } from "../../policy/index.ts";
+import { COUNTED, isEnvelope, minCell, offerStates, savedOffers } from "../../policy/index.ts";
 import { trialRuns, unarmedSql } from "../../work/index.ts";
 import { zoneOr } from "../../schedule/index.ts";
 import type { Tx } from "../../store/index.ts";
-import type { AgentPage, AgentRun, Attention, BehindRow, ChatRow, GrantConnection, RosterAgent, Scorecard, TeammateCard, TeammateRow, Teammates, TeammateTrial } from "../contract.ts";
+import type { AgentPage, AgentRun, AgentServices, Attention, BehindRow, ChatRow, GrantConnection, RosterAgent, Scorecard, TeammateCard, TeammateRow, Teammates, TeammateTrial } from "../contract.ts";
 import { agentRef, identifier, iso, isoOrNull, Num, revsOf, revsSql, taskRef } from "./common.ts";
 import { needs } from "./needs.ts";
 
@@ -272,6 +272,41 @@ export async function agentPageRest(tx: Tx, ws: WorkspaceId, key: string, user: 
     needs: await agentNeeds(tx, { ws, user, now }, key),
     behind: await behindRows(tx, ws, key),
     chatTask: a.chat_task,
+    services: await servicesOf(tx, ws, profile.id),
+  };
+}
+
+const words = (name: string) => (name.charAt(0).toUpperCase() + name.slice(1)).replace(/_/g, " ");
+/** The first sentence of a brief: what the service does, in a line (never more than 160 characters). */
+const firstLine = (brief: string) => {
+  const one = brief.split(/\n/)[0]?.trim() ?? "";
+  const end = one.search(/[.!?](\s|$)/);
+  return (end > 0 ? one.slice(0, end + 1) : one).slice(0, 160);
+};
+/** The agent's Services card (null: it offers nothing, or it is a team's member, whose template carries the offers). */
+async function servicesOf(tx: Tx, ws: WorkspaceId, agent: string): Promise<AgentServices | null> {
+  const own = await tx.query("select 1 from core.agents where workspace_id = $1 and id = $2 and template is null", [ws, agent]);
+  if (!own.rowCount) return null;
+  // The revision first: the rows after it are at least as new, so a save on it can only fail stale, never overwrite what the owner didn't see.
+  const rev = (await tx.query("select rev from core.subject_revs where workspace_id = $1 and subject_key = 'setting:agent_offers'", [ws])).rows[0]?.rev;
+  const saved = await savedOffers(tx, ws);
+  const states = await offerStates(tx, ws, AgentId.parse(agent));
+  if (!states.length) return null;
+  return {
+    rev: Number(rev ?? 0),
+    saved,
+    rows: states.map((s) => ({
+      offer: s.name,
+      title: words(s.name),
+      what: firstLine(s.brief),
+      ceiling: s.ceiling.to,
+      on: s.now.on,
+      to: s.now.to,
+      caps: Object.entries(s.ceiling.uses).flatMap(([tool, cell]) => {
+        const c = s.caps.get(tool);
+        return c ? [{ tool, label: c.releases, ceiling: minCell(cell, c.max), cell: s.now.uses[tool] ?? "off" }] : [];
+      }),
+    })),
   };
 }
 
