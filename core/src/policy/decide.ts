@@ -1,5 +1,5 @@
 import { ownerSaid, refuse, type Actor, type AgentId, type AttemptId, type Authority, type Refusal, type RequestCode, type RequestFacts, type RequestRefusal, type UserId } from "../kinds/index.ts";
-import { backgroundRule } from "./decide-background.ts";
+import { backgroundRule, discloses } from "./decide-background.ts";
 import { boundRule } from "./decide-bound.ts";
 
 /** What AUTH(run) decides on; `attempt` and `task` are absent only for a module's own call made outside any attempt (its `calls.as` agent). */
@@ -67,8 +67,9 @@ export type PolicyInput = Run & {
   authority: Authority;
   spend: { spentDay: number; spentMonth: number; limitDay: number; limitMonth: number };
 } & Omit<RequestFacts, "access">;
+// `discloses`: an allowed background write that must pass the disclosure review whatever the autonomy says.
 export type Verdict =
-  | { kind: "allow"; review: "none" | "destructive" }
+  | { kind: "allow"; review: "none" | "destructive"; discloses?: true }
   | { kind: "refused"; code: "stale_authority" | "not_granted" | "tool_refuses" | "needs_owner_authority" | "spend_limit" | RequestCode; why: string };
 
 const STALE = { ended: "this attempt was superseded or has ended", reassigned: "the task is no longer this agent's open work", closed: "the task is no longer this agent's open work", off: "the agent is disabled" };
@@ -94,5 +95,5 @@ export function check(c: PolicyInput): Verdict {
   if (c.spend.spentDay >= c.spend.limitDay || c.spend.spentMonth >= c.spend.limitMonth) {
     return { kind: "refused", code: "spend_limit", why: "the install's spend limit is reached" };
   }
-  return { kind: "allow", review: c.tool.access === "destructive" ? "destructive" : "none" };
+  return { kind: "allow", review: c.tool.access === "destructive" ? "destructive" : "none", ...(c.policy?.kind === "background" && discloses({ ...c, access: c.tool.access }) ? { discloses: true as const } : {}) };
 }

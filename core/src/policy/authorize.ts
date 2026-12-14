@@ -2,7 +2,8 @@ import { z } from "zod";
 import { AgentId, Authority, isBound, ToolOutside, Visibility, type AttemptRef, type PolicyCall, type RequestPolicy, type WorkspaceId } from "../kinds/index.ts";
 import type { Tx } from "../store/index.ts";
 import { check, lowest, type Access, type Verdict } from "./decide.ts";
-import { deliverable } from "./audience.ts";
+import { audienceFacts, deliverable } from "./audience.ts";
+import { currentPrincipal } from "./principal.ts";
 import { held } from "./held.ts";
 import { reserveCall } from "./limits.ts";
 import { policyFor, policyOfPositions } from "./request.ts";
@@ -12,7 +13,8 @@ import { spent, type Limits } from "./spend.ts";
 type Refused = Extract<Verdict, { kind: "refused" }>;
 // `rule` is the destructive tool's declared review ('ai', 'owner' or 'none'), part of the rules a write is claimed under.
 // `via`: the routed tool whose grant authorized this leg (`ToolCall.via`).
-export type Authorized = Exclude<Verdict, { kind: "refused" }> & { access: Access; signs: string | null; rule: string; authority: Authority; via?: string };
+// `boundReply`: the call is the summoned task's own reply (computed only for a run answering an ask or under a bound policy).
+export type Authorized = Exclude<Verdict, { kind: "refused" }> & { access: Access; signs: string | null; rule: string; authority: Authority; via?: string; boundReply?: true };
 
 const Route = z.object({ first: z.string(), then: z.string() });
 const Tool = z.object({ access: z.enum(["read", "write", "destructive"]), signs: z.string().nullable(), needs_owner: z.boolean(), review: z.string(), sends: z.object({ refuse: z.string().optional(), route: Route.optional() }).nullable(), drift: z.string().nullable(), visibility: Visibility.nullable(), egress: z.boolean(), outside: ToolOutside.nullable() });
@@ -46,7 +48,7 @@ async function toolFacts(tx: Tx, ws: WorkspaceId, agent: AgentId, call: { connec
 // that conversation and message.
 // `write`: the stored write a claim rechecks (its policy, ask and effect key, never the run's word); `destination` the prepared
 // request's target where the caller has one; `gated` a reply `core.answer` recorded after its gate.
-type BoundCall = { connection: string; tool: string; args?: unknown; via?: string; account?: string; destination?: string | null; gated?: boolean; effect?: string; write?: { policy: string | null; ask: string | null } };
+type BoundCall = { connection: string; tool: string; args?: unknown; via?: string; account?: string; destination?: string | null; gated?: boolean; effect?: string; write?: { policy: string | null; ask: string | null; capabilityVersion: number | null } };
 export type Bound = (tx: Tx, ref: AttemptRef, call: BoundCall) => Promise<boolean>;
 export async function authorize(tx: Tx, ref: AttemptRef, call: BoundCall, limits: Limits, bound?: Bound): Promise<Authorized | Refused> {
   const r = await held(tx, ref);
@@ -68,8 +70,9 @@ export async function authorize(tx: Tx, ref: AttemptRef, call: BoundCall, limits
   // A reply can only lower an attempt's authority, so the lower of the stored and the carried value is the one that holds.
   const authority = lowest([ref.authority, r.authority]);
   const policy = await policyFor(tx, { ws: ref.ws, policy: call.write ? call.write.policy : r.policy_id });
-  const boundReply = isBound(policy) && Boolean(tool?.signs) && bound !== undefined && (await bound(tx, ref, call));
-  const pc = policyCall(call, { ask: call.write ? call.write.ask : r.ask_id, boundReply, scope: { ownTask: false, agentChild: false } });
+  const ask = call.write ? call.write.ask : r.ask_id;
+  const boundReply = (isBound(policy) || ask !== null) && Boolean(tool?.signs) && bound !== undefined && (await bound(tx, ref, call));
+  const pc = policyCall(call, { ask, boundReply, capabilityVersion: call.write ? call.write.capabilityVersion : (tool?.outside?.version ?? null), scope: { ownTask: false, agentChild: false } });
   const v = check({
     attempt: { state: r.state, fence: ref.fence, storedFence: r.fence },
     task: { status: r.status, assignee: r.assignee_agent_id },
@@ -80,11 +83,11 @@ export async function authorize(tx: Tx, ref: AttemptRef, call: BoundCall, limits
     tool: toolInput(tool),
     authority,
     spend: await spent(tx, limits),
-    ...(await requestFacts(tx, ref.ws, policy, pc, tool, call.effect)),
+    ...(await requestFacts(tx, ref.ws, policy, pc, tool, call.effect, ref.attempt)),
   });
   if (v.kind === "refused") return v;
   if (tool?.drift) return disabledTool(tool.drift);
-  return { ...v, access: tool?.access ?? "destructive", signs: tool?.signs ?? null, rule: tool?.review ?? "owner", authority, ...(call.via !== undefined ? { via: call.via } : {}) };
+  return { ...v, access: tool?.access ?? "destructive", signs: tool?.signs ?? null, rule: tool?.review ?? "owner", authority, ...(call.via !== undefined ? { via: call.via } : {}), ...(boundReply ? { boundReply: true as const } : {}) };
 }
 
 // A route's second leg (another identity, such as the owner's own account) goes only where its first could not: never on a grant of its own.
@@ -127,14 +130,14 @@ export async function authorizeAgent(tx: Tx, ws: WorkspaceId, by: { module: stri
     tool: toolInput(tool),
     authority,
     spend: await spent(tx, limits),
-    ...(await requestFacts(tx, ws, policy, policyCall(call, { ask: prov.ask, boundReply: false, scope: { ownTask: false, agentChild: false } }), tool, call.effect)),
+    ...(await requestFacts(tx, ws, policy, policyCall(call, { ask: prov.ask, boundReply: false, capabilityVersion: tool?.outside?.version ?? null, scope: { ownTask: false, agentChild: false } }), tool, call.effect, null)),
   });
   if (v.kind === "refused") return v;
   if (tool?.drift) return disabledTool(tool.drift);
   return { ...v, access: tool?.access ?? "destructive", signs: tool?.signs ?? null, rule: tool?.review ?? "owner", authority, agent };
 }
 
-const policyCall = (call: BoundCall, o: Pick<PolicyCall, "ask" | "boundReply" | "scope">): PolicyCall => ({
+const policyCall = (call: BoundCall, o: Pick<PolicyCall, "ask" | "boundReply" | "capabilityVersion" | "scope">): PolicyCall => ({
   connection: call.connection,
   tool: call.tool,
   ...(call.via !== undefined ? { via: call.via } : {}),
@@ -146,15 +149,17 @@ const policyCall = (call: BoundCall, o: Pick<PolicyCall, "ask" | "boundReply" | 
 });
 // The request step's facts beside the run's: the tool's declarations, the policy's reserved calls and, for a bound reply,
 // whether its actual recipients may see what the run was given.
-async function requestFacts(tx: Tx, ws: WorkspaceId, policy: RequestPolicy | null, call: PolicyCall, tool: z.infer<typeof Tool> | undefined, effect: string | undefined) {
+async function requestFacts(tx: Tx, ws: WorkspaceId, policy: RequestPolicy | null, call: PolicyCall, tool: z.infer<typeof Tool> | undefined, effect: string | undefined, attempt: string | null) {
   const bound = isBound(policy);
   return {
-    policy,
+    // A team principal whose verification lapsed is looked up again before the call is decided.
+    policy: bound ? { ...policy, principal: await currentPrincipal(tx, ws, policy) } : policy,
     call,
+    audience: bound ? await audienceFacts(tx, ws, policy) : null,
     visibility: tool?.visibility ?? null,
     egress: tool?.egress ?? false,
     outside: tool?.outside ?? null,
-    callsReserved: bound && effect !== undefined ? await reserveCall(tx, ws, policy, effect) : 0,
+    callsReserved: bound && effect !== undefined ? await reserveCall(tx, ws, policy, { effect, attempt }) : 0,
     delivery: bound && call.boundReply ? await deliverable(tx, ws, policy, call) : { ok: true as const },
   };
 }

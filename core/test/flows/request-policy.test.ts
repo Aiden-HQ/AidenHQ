@@ -3,6 +3,7 @@ import { writeDigest } from "@aidenhq/core-sdk";
 import { WriteId, type AgentId } from "../../src/kinds/index.ts";
 import { admitClaim, admitLine, admitLimits, audienceOf, eligibleOffers, principalOf, resolveOffers } from "../../src/policy/index.ts";
 import { loadOutsiderContext } from "../../src/loop/index.ts";
+import { createTask } from "../../src/work/index.ts";
 import { servicesWorld, type ServicesWorld } from "../services-world.ts";
 
 // The request policy's contracts: the schema's invariants, and the seams every later lane fills.
@@ -61,21 +62,22 @@ test("depth is 0 or 1", async () => {
   expect((await s.policy(agent, { conversation: "depth|1" })).id).toBe(root.id);
 });
 
-test("two principals' claims on one conversation and agent can both be open", async () => {
-  const claim = (principal: string | null) =>
+test("a claim's principal is part of its open-claim key, beside today's one claim per agent", async () => {
+  const claim = (conversation: string, principal: string | null) =>
     s.q(
-      `insert into core.summon_claims (workspace_id, connection, conversation, message, agent_id, state, principal) values ($1, 'slack', 'slack|T1|C9|1.0', 'm', $2, 'pending', $3)
+      `insert into core.summon_claims (workspace_id, connection, conversation, message, agent_id, state, principal) values ($1, 'slack', $2, 'm', $3, 'pending', $4)
        on conflict (workspace_id, connection, conversation, agent_id, (coalesce(principal, ''))) where state in ('pending', 'filed') do nothing returning id`,
-      [s.ws, agent, principal],
+      [s.ws, conversation, agent, principal],
     );
-  expect(await claim("slack:T1:U1")).toHaveLength(1);
-  expect(await claim("slack:T1:U2")).toHaveLength(1);
-  // The same principal's second claim, and today's unbound claim twice, still meet the open claim.
-  expect(await claim("slack:T1:U1")).toHaveLength(0);
-  expect(await claim(null)).toHaveLength(1);
-  expect(await claim(null)).toHaveLength(0);
-  await s.q("update core.summon_claims set state = 'denied' where workspace_id = $1 and conversation = 'slack|T1|C9|1.0' and principal = 'slack:T1:U1'", [s.ws]);
-  expect(await claim("slack:T1:U1")).toHaveLength(1);
+  // Today's unbound claims and a principal's second claim meet the open one; a denied claim frees its key.
+  expect(await claim("slack|T1|C9|1.0", null)).toHaveLength(1);
+  expect(await claim("slack|T1|C9|1.0", null)).toHaveLength(0);
+  expect(await claim("slack|T1|C8|1.0", "slack:T1:U1")).toHaveLength(1);
+  expect(await claim("slack|T1|C8|1.0", "slack:T1:U1")).toHaveLength(0);
+  await s.q("update core.summon_claims set state = 'denied' where workspace_id = $1 and conversation = 'slack|T1|C8|1.0'", [s.ws]);
+  expect(await claim("slack|T1|C8|1.0", "slack:T1:U1")).toHaveLength(1);
+  // The one-per-agent index an older kernel infers stays until the release that admits two people's claims drops it.
+  await violates(claim("slack|T1|C8|1.0", "slack:T1:U2"), /summon_claims_open/);
 });
 
 test("every new table is workspace-scoped", async () => {
@@ -138,6 +140,33 @@ test("the services' tool rows load from the manifest", async () => {
     { connection: "svc", tool: "slots", visibility: null, egress: false, v: "1", release: "conversation" },
     { connection: "svchttp", tool: "lookup", visibility: null, egress: false, v: "1", release: "requester_only" },
   ]);
+});
+
+test("an input's policy and ask reach its work item and attempt, an ask with no policy too", async () => {
+  const p = await s.policy(agent, { conversation: "prov|1" });
+  const a = await s.ask("slack|T1:prov:1.0", { policy: p.id });
+  const bound = await s.boundTask(agent, p, a.id);
+  // A summons before admission answers its ask with no policy.
+  const loose = await s.ask("slack|T1:prov:2.0");
+  const asked = await s.tx((w) => createTask(w, { title: "A summons", assignee: { agent }, by: { kind: "system" }, authority: "external", provenance: { policy: null, ask: loose.id } }));
+  await s.settled(bound);
+  await s.settled(asked);
+  const of = async (task: string) => (await s.q("select t.policy_id as task, i.policy_id, i.ask_id, wi.policy_id as item_policy, wi.ask_id as item_ask, at.policy_id as run_policy, at.ask_id as run_ask from core.tasks t join core.inputs i on i.task_id = t.id join core.work_items wi on wi.task_id = t.id join core.attempts at on at.task_id = t.id where t.id = $1", [task]))[0];
+  expect(await of(bound)).toEqual({ task: p.id, policy_id: p.id, ask_id: a.id, item_policy: p.id, item_ask: a.id, run_policy: p.id, run_ask: a.id });
+  expect(await of(asked)).toEqual({ task: null, policy_id: null, ask_id: loose.id, item_policy: null, item_ask: loose.id, run_policy: null, run_ask: loose.id });
+}, 30_000);
+
+test("the kernel's capabilities and the web carry their declarations", async () => {
+  const rows = await s.q("select connection || '.' || tool as t, egress, outside->>'release' as release from core.tools where workspace_id = $1 and (connection = 'web' or tool in ('answer', 'leave_message', 'request_status')) order by 1", [s.ws]);
+  expect(rows).toEqual([
+    { t: "core.answer", egress: false, release: null },
+    { t: "core.leave_message", egress: false, release: "conversation" },
+    { t: "core.request_status", egress: false, release: "requester_only" },
+    { t: "web.fetch", egress: true, release: "conversation" },
+    { t: "web.search", egress: true, release: "conversation" },
+  ]);
+  // No agent holds a service's kernel tools until an offer grants them.
+  expect(await s.q("select 1 from core.grants where workspace_id = $1 and connection = 'core' and tool in ('answer', 'leave_message', 'request_status')", [s.ws])).toEqual([]);
 });
 
 test("the admission, offer, identity, audience, limit and context stubs answer today's behaviour", async () => {

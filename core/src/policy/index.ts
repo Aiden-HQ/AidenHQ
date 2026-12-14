@@ -7,6 +7,7 @@ export { spendMeter } from "./meter.ts";
 export { outsideOf, policyFor, policyOfActor, policyOfFiling, policyOfPositions, provenanceOfWrite, requestStep, revokePolicies } from "./request.ts";
 export { boundStart } from "./limits.ts";
 export { releaseResult } from "./release.ts";
+export { actionOf, normalizedArgs } from "./decide-bound.ts";
 // The request policy's contracts whose callers land with their lanes (admission, offers, identity, audience, limits); the
 // services fixture drives them today.
 export { recordAsk, recordDecision, recordPolicy, type NewPolicy } from "./request.ts"; // test seam: Lane 0 contract; admission (L8) records asks and policies

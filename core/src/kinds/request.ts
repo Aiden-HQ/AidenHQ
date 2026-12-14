@@ -66,7 +66,8 @@ export type AnswerVerdict = z.infer<typeof AnswerVerdict>;
 
 /**
  * One call as the request step sees it, every field host-derived: `args` and `destination` the prepared request, `ask` the work
- * item's stored ask, `boundReply` the summoned task's own reply, `gated` a reply `core.answer` recorded after its gate passed.
+ * item's stored ask, `boundReply` the summoned task's own reply, `gated` a reply `core.answer` recorded after its gate passed,
+ * `capabilityVersion` the `outside` version the call is made against (a write's: the one stored at intent).
  */
 export type PolicyCall = {
   connection: string;
@@ -78,6 +79,7 @@ export type PolicyCall = {
   ask: string | null;
   boundReply: boolean;
   gated: boolean;
+  capabilityVersion: number | null;
   scope: { ownTask: boolean; agentChild: boolean };
 };
 
@@ -105,10 +107,15 @@ export type ToolOutside = z.infer<typeof ToolOutside>;
 /** Whether the bound reply may reach its actual recipients (`deliverable`); only a bound reply's claim checks it. */
 export type Delivery = { ok: true } | { ok: false; why: string };
 
-/** What the request step decides a call on, beside the run's own facts. */
+/**
+ * What the request step decides a call on, beside the run's own facts. Under a bound policy its principal is current (a lapsed
+ * team member looked up again) and `audience` is the conversation's: the lowest tier among its members, and whether it is a
+ * verified one-to-one with the principal.
+ */
 export type RequestFacts = {
   policy: RequestPolicy | null;
   call: PolicyCall;
+  audience: { floor: Tier; oneToOne: boolean } | null;
   access: "read" | "write" | "destructive";
   visibility: Visibility | null;
   egress: boolean;

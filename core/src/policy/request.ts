@@ -3,7 +3,9 @@ import { z } from "zod";
 import { Capability, isBound, Principal, RequestPolicy, ToolOutside, UNBOUND, Visibility, type Actor, type AgentId, type AttemptRef, type PolicyCall, type Provenance, type RequestCode, type WorkspaceId } from "../kinds/index.ts";
 import type { Tx } from "../store/index.ts";
 import { requestRule } from "./decide.ts";
+import { audienceFacts } from "./audience.ts";
 import { reserveCall } from "./limits.ts";
+import { currentPrincipal } from "./principal.ts";
 
 // The request policy's records: asks, policies and decisions, read fresh by every check. Nothing creates a policy until
 // admission (L8) and the background filing (L1) do; every row today is unbound.
@@ -52,7 +54,8 @@ const SELECT = `select p.*, (p.revoked_at is not null or r.revoked_at is not nul
 /** The policy a row names (an attempt's, a write's, a wake's), read fresh in the caller's transaction; null when unbound. */
 export async function policyFor(tx: Tx, ref: { ws: WorkspaceId; policy: string | null }): Promise<RequestPolicy | null> {
   if (ref.policy === null) return null;
-  const { rows } = await tx.query(`${SELECT} where p.workspace_id = $1 and p.id = $2 for share of p`, [ref.ws, ref.policy]);
+  // The root too: a child is revoked with it, so a revocation of either waits for the caller or is seen.
+  const { rows } = await tx.query(`${SELECT} where p.workspace_id = $1 and p.id = $2 for share of p, r`, [ref.ws, ref.policy]);
   if (!rows[0]) throw new Error(`request policy ${ref.policy} is missing`);
   return toPolicy(PolicyRow.parse(rows[0]));
 }
@@ -157,19 +160,22 @@ const ToolFacts = z.object({ visibility: Visibility.nullable(), egress: z.boolea
 export async function requestStep(
   tx: Tx,
   ref: AttemptRef,
-  call: { connection: string; tool: string; args: unknown; access: "read" | "write" | "destructive"; scope?: PolicyCall["scope"]; effect: string },
+  // `scope`: resolved only under a policy, so the owner's own runs pay nothing for it.
+  call: { connection: string; tool: string; args: unknown; access: "read" | "write" | "destructive"; scope?: () => Promise<PolicyCall["scope"]>; effect: string },
 ): Promise<{ kind: "refused"; code: RequestCode; why: string } | { kind: "allow"; policy: RequestPolicy | null }> {
   const at = z.object({ policy_id: z.uuid().nullable(), ask_id: z.uuid().nullable() }).optional().parse((await tx.query("select policy_id, ask_id from core.attempts where workspace_id = $1 and id = $2", [ref.ws, ref.attempt])).rows[0]);
   const policy = await policyFor(tx, { ws: ref.ws, policy: at?.policy_id ?? null });
   if (policy === null) return { kind: "allow", policy };
   const row = await tx.query("select visibility, egress, outside from core.tools where workspace_id = $1 and connection = $2 and tool = $3", [ref.ws, call.connection, call.tool]);
   const facts = ToolFacts.parse(row.rows[0] ?? { visibility: null, egress: false, outside: null });
+  const bound = isBound(policy);
   const refused = requestRule({
-    policy,
-    call: { connection: call.connection, tool: call.tool, account: "default", args: call.args, destination: null, ask: at?.ask_id ?? null, boundReply: false, gated: false, scope: call.scope ?? { ownTask: false, agentChild: false } },
+    policy: bound ? { ...policy, principal: await currentPrincipal(tx, ref.ws, policy) } : policy,
+    call: { connection: call.connection, tool: call.tool, account: "default", args: call.args, destination: null, ask: at?.ask_id ?? null, boundReply: false, gated: false, capabilityVersion: facts.outside?.version ?? null, scope: call.scope ? await call.scope() : { ownTask: false, agentChild: false } },
+    audience: bound ? await audienceFacts(tx, ref.ws, policy) : null,
     access: call.access,
     ...facts,
-    callsReserved: isBound(policy) ? await reserveCall(tx, ref.ws, policy, call.effect) : 0,
+    callsReserved: bound ? await reserveCall(tx, ref.ws, policy, { effect: call.effect, attempt: ref.attempt }) : 0,
     delivery: { ok: true },
   });
   return refused ? { kind: "refused", ...refused } : { kind: "allow", policy };

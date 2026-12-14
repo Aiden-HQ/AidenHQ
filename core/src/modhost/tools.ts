@@ -43,7 +43,7 @@ const DRIFT_PREFIX = "drift-";
 // `uncapped`: a source's own read, which gets the whole answer (or a machine-readable size failure), never the agent-facing cap notice.
 // `ownTimeout`: the read runs on its connection's own timeout, still cancelled when its parent call ends (a source run's
 // compute read: the listening call's lease deadline moves on renewal, and a snapshot of it would cut a long read short).
-type ToolCall = { connection: string; tool: string; args: unknown; account?: string; uncapped?: true; ownTimeout?: true };
+type ToolCall = { connection: string; tool: string; args: unknown; account?: string; uncapped?: true; ownTimeout?: true; effect?: string };
 type Prepared = { args: unknown; account?: string };
 type ToolHost = {
   ports: ToolPorts;
@@ -369,9 +369,10 @@ export function createToolHost(d: Deps): ToolHost {
   const readOne = async (ref: AttemptRef | undefined, c: ToolCall, b?: Bounds, by?: CallBy): Promise<ToolResult> => {
     const facts = ref && ref.ws === d.ws ? await d.store.tx((tx) => outsideOf(tx, ref, c)) : null;
     const out = await readRaw(ref, c, b, by, facts?.outside);
-    if (!facts || !ref || out.kind !== "ok") return out;
-    const effect = `read:${ref.attempt}:${c.connection}.${c.tool}:${createHash("sha256").update(canonicalJson(c.args ?? null)).digest("hex")}`;
-    const r = await d.store.tx((tx) => releaseResult(tx, d.ws, { policy: facts.policy, attempt: ref.attempt, capability: facts.outside.capability, effect }, out.result));
+    // A refusal is the kernel's own words; a vendor's failure and its answer both go through the release.
+    if (!facts || !ref || (out.kind !== "ok" && out.kind !== "failed")) return out;
+    const effect = c.effect ?? `read:${ref.attempt}:${c.connection}.${c.tool}:${createHash("sha256").update(canonicalJson(c.args ?? null)).digest("hex")}`;
+    const r = await d.store.tx((tx) => releaseResult(tx, d.ws, { policy: facts.policy, attempt: ref.attempt, capability: facts.outside.capability, effect }, out.kind === "ok" ? { ok: true, result: out.result } : { ok: false, error: out.error }));
     return r.ok ? { kind: "ok", result: r.result } : refuse(r.code, r.why);
   };
   // The transport call, then the module's `hook:result`, then the cap.

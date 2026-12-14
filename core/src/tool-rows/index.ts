@@ -14,8 +14,11 @@ export { ADVISOR_BRIEF_MIN, ADVISOR_CALLS, CORE_DECLS, isCoreTool, LIST_LIMIT_MA
 /** The granted local core tools' rows (written at each start), so a module grants them like any connection's tools. */
 export function localToolRows(): ToolRow[] {
   const decls: Record<string, CoreDecl> = CORE_DECLS;
-  return Object.entries(decls).filter(([, t]) => t.granted).map(([n, t]) => ({ connection: "core", tool: n, access: t.access, needsOwner: false, description: t.text, schema: inputSchema(t.schema), fenced: t.fenced, review: "none" }));
+  return Object.entries(decls).filter(([, t]) => t.granted).map(([n, t]) => ({ connection: "core", tool: n, access: t.access, needsOwner: false, description: t.text, schema: inputSchema(t.schema), fenced: t.fenced, review: "none", ...(t.outside ? { outside: t.outside } : {}) }));
 }
+/** The core tools only an offer grants: a broad `core: read` or `core: write` leaves them out. */
+const DECLS: Record<string, CoreDecl> = CORE_DECLS;
+export const OFFER_ONLY: readonly string[] = Object.entries(DECLS).filter(([, t]) => t.offered).map(([n]) => n);
 
 export const WEB = "web";
 export const WEB_TOOLS = {
@@ -34,5 +37,6 @@ export const isWebTool = (n: string): n is WebTool => Object.hasOwn(WEB_TOOLS, n
 
 /** The web tools' rows for every workspace (written at each start), so a default grant or a recipe names them like any connection's. */
 export function webToolRows(): ToolRow[] {
-  return Object.entries(WEB_TOOLS).map(([n, t]) => ({ connection: WEB, tool: n, access: "read", needsOwner: false, description: t.text, schema: inputSchema(t.schema), fenced: true, review: "none" }));
+  // Both fetch arbitrary addresses (egress), and a research offer may use them, released into its conversation.
+  return Object.entries(WEB_TOOLS).map(([n, t]) => ({ connection: WEB, tool: n, access: "read", needsOwner: false, description: t.text, schema: inputSchema(t.schema), fenced: true, review: "none", egress: true, outside: { version: 1, max: "team", credential: "service", release: "conversation", consequential: false, transitions: [], args: { type: "object" }, releases: "What the public web says, with its links.", result: { type: "object" } } }));
 }

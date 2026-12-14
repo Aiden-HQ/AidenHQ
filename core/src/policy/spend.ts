@@ -534,9 +534,9 @@ export async function recordPlanCost(tx: Tx, env: SpendRef, costUsd: number, mod
   // A zero or unreported cost still leaves its outcome row (one per CLI invocation); a call with neither says nothing.
   if (!Number.isFinite(costUsd) || costUsd < 0 || (costUsd === 0 && !call)) return;
   await tx.query(
-    `insert into core.spend (workspace_id, attempt_id, effect_key, step, try, status, reserved_usd, cost_usd, model, parent_id, component, tokens, latency_ms, first_token_ms, outcome, http_status, provider)
+    `insert into core.spend (workspace_id, attempt_id, effect_key, step, try, status, reserved_usd, cost_usd, model, parent_id, component, tokens, latency_ms, first_token_ms, outcome, http_status, provider, policy_id)
      select e.workspace_id, e.attempt_id, e.effect_key || ':plan', e.step, (select count(*) + 1 from core.spend where workspace_id = $1 and parent_id = $2),
-            'settled', $3, $3, $4, e.id, 'sandbox', '{}', $5, $6, $7, $8, $9
+            'settled', $3, $3, $4, e.id, 'sandbox', '{}', $5, $6, $7, $8, $9, e.policy_id
      from core.spend e where e.workspace_id = $1 and e.id = $2 and e.parent_id is null and e.status = 'reserved'`,
     [env.ws, env.id, costUsd, model, ...recordArgs(call)],
   );

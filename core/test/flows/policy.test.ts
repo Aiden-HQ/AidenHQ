@@ -137,7 +137,7 @@ test("with no policy every check decides as before", async () => {
   const db = await withDb();
   try {
     const f = await fixture(db.store);
-    const authorized = (call: { connection: string; tool: string; write?: { policy: string | null; ask: string | null } } = send) => db.store.tx((tx) => authorize(tx, f.ref, call, limits));
+    const authorized = (call: { connection: string; tool: string; write?: { policy: string | null; ask: string | null; capabilityVersion: number | null } } = send) => db.store.tx((tx) => authorize(tx, f.ref, call, limits));
     expect(await authorized()).toMatchObject({ kind: "allow", review: "none", access: "write" });
     expect(await db.store.tx((tx) => authorizeAgent(tx, f.ws, { module: "m", agent: "a", of: ["1"] }, send, "owner", limits))).toMatchObject({ code: "not_granted" });
     // Background work keeps today's rules (Lane 0); a bound run is offered nothing but its reply.
@@ -146,11 +146,11 @@ test("with no policy every check decides as before", async () => {
     const bound = await withPolicy(db.store, f, "service");
     expect(await authorized()).toMatchObject({ kind: "refused", code: "not_offered" });
     // A write's claim reads the policy stored with the write: one recorded under background work still holds.
-    expect(await authorized({ ...send, write: { policy: bg.id, ask: null } })).toMatchObject({ kind: "allow" });
-    expect(await authorized({ ...send, write: { policy: null, ask: null } })).toMatchObject({ kind: "allow" });
+    expect(await authorized({ ...send, write: { policy: bg.id, ask: null, capabilityVersion: null } })).toMatchObject({ kind: "allow" });
+    expect(await authorized({ ...send, write: { policy: null, ask: null, capabilityVersion: null } })).toMatchObject({ kind: "allow" });
     // Revoked between intent and claim: the claim refuses.
     await db.store.tx((tx) => revokePolicies(tx, f.ws, { agent: f.agent }));
-    expect(await authorized({ ...send, write: { policy: bound.id, ask: null } })).toMatchObject({ kind: "refused", code: "request_revoked" });
+    expect(await authorized({ ...send, write: { policy: bound.id, ask: null, capabilityVersion: null } })).toMatchObject({ kind: "refused", code: "request_revoked" });
   } finally {
     await db.drop();
   }

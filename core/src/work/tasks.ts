@@ -114,9 +114,10 @@ async function loadPending(w: W, agent: AgentId, task: TaskId): Promise<PendingS
 }
 
 // Applies one pending-work row (P1-P6) under the row lock; a spawn joins this transaction.
-// A work item answers under the request policy (and ask) of its newest bound input: $1 workspace, $3 agent, $4 task, $5..$6 its range.
+// A work item answers under the request policy and ask of its newest input carrying either (an ask may come with no policy: a
+// summons before admission): $1 workspace, $3 agent, $4 task, $5..$6 its range.
 const ITEM_POLICY = `select n.policy_id, n.ask_id from core.inputs n where n.workspace_id = $1 and n.agent_id = $3 and n.task_id = $4
-  and n.revision > $5 and n.revision <= $6 and n.policy_id is not null order by n.revision desc limit 1`;
+  and n.revision > $5 and n.revision <= $6 and (n.policy_id is not null or n.ask_id is not null) order by n.revision desc limit 1`;
 export async function applyPending(w: W, row: { agent: AgentId; task: TaskId }, e: PendingEvent, o: { loaded?: PendingState; actor?: Actor } = {}): Promise<PendingState> {
   const { agent, task } = row;
   const loaded = o.loaded ?? (await loadPending(w, agent, task));
@@ -131,9 +132,10 @@ export async function applyPending(w: W, row: { agent: AgentId; task: TaskId }, 
       );
     } else if (fx.kind === "extend_item") {
       await w.tx.query(
-        `update core.work_items wi set to_rev = $3, exec_gen = $4, policy_id = coalesce(p.policy_id, wi.policy_id), ask_id = coalesce(p.ask_id, wi.ask_id)
-         from (values (1)) v left join lateral (select n.policy_id, n.ask_id from core.inputs n where n.workspace_id = $1 and n.agent_id = $5 and n.task_id = $6
-           and n.revision > (select from_rev from core.work_items where workspace_id = $1 and id = $2) and n.revision <= $3 and n.policy_id is not null order by n.revision desc limit 1) p on true
+        `update core.work_items wi set to_rev = $3, exec_gen = $4,
+           policy_id = case when p.found then p.policy_id else wi.policy_id end, ask_id = case when p.found then p.ask_id else wi.ask_id end
+         from (values (1)) v left join lateral (select true as found, n.policy_id, n.ask_id from core.inputs n where n.workspace_id = $1 and n.agent_id = $5 and n.task_id = $6
+           and n.revision > (select from_rev from core.work_items where workspace_id = $1 and id = $2) and n.revision <= $3 and (n.policy_id is not null or n.ask_id is not null) order by n.revision desc limit 1) p on true
          where wi.workspace_id = $1 and wi.id = $2`,
         [w.ws, fx.item.id, fx.item.toRev.toString(), fx.item.gen, agent, task],
       );

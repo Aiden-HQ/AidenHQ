@@ -32,7 +32,7 @@ create table core.request_policies (
   check ((offer is null) = (offer_version is null)),
   check (kind = 'background' or offer is not null)
 );
-create unique index request_policies_bound on core.request_policies (workspace_id, conversation, agent_id, (principal->'subject'), offer)
+create unique index request_policies_bound on core.request_policies (workspace_id, conversation, agent_id, (principal->'subject'), offer) nulls not distinct
   where depth = 0 and kind <> 'background' and revoked_at is null;
 create index request_policies_agent on core.request_policies (workspace_id, agent_id) where revoked_at is null;
 
@@ -165,15 +165,15 @@ alter table core.spend add column policy_id uuid, add foreign key (workspace_id,
 -- The outsider spend share sums attributed rows by day.
 create index spend_policy on core.spend (workspace_id, at) where policy_id is not null;
 
--- A claim is a summons (case 3) or the representative's (case 1); one open claim per principal, so two people's claims on one
--- conversation and agent can both be open. `denied` is terminal.
+-- A claim is a summons (case 3) or the representative's (case 1), and names whose it is; `denied` is terminal. The open-claim
+-- index per principal is added beside today's one-per-agent index, which an older kernel (a rollback) still infers: the
+-- release that first opens two people's claims on one conversation and agent drops the older index.
 alter table core.summon_claims add column kind text not null default 'summon' check (kind in ('summon', 'represent')),
   add column principal text, add column policy_id uuid,
   add foreign key (workspace_id, policy_id) references core.request_policies(workspace_id, id);
 alter table core.summon_claims drop constraint summon_claims_state_check,
   add constraint summon_claims_state_check check (state in ('pending', 'filed', 'released', 'closed', 'denied'));
-drop index core.summon_claims_open;
-create unique index summon_claims_open on core.summon_claims (workspace_id, connection, conversation, agent_id, (coalesce(principal, '')))
+create unique index summon_claims_open_principal on core.summon_claims (workspace_id, connection, conversation, agent_id, (coalesce(principal, '')))
   where state in ('pending', 'filed');
 
 -- From the manifest: a tool's outside capability, where its writes can be seen, and whether a read fetches arbitrary addresses.

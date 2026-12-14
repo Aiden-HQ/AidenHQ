@@ -11,12 +11,16 @@ export type WriteRecord = {
   digest: string;
   effectKey: string;
   authority: Authority;
+  // The request policy the write was recorded under (null for the owner's own work): the reviewer reads it as a host fact.
+  policy: string | null;
 };
 // `account`: the account the kernel binds a call it composes to (a summoned reply goes as the account the summons came in on); a
 // model's call never names one here.
 // `via`: the routed tool (`<connection>.<tool>`) this call is a leg of (`sends.route`): its grant and scope authorize the leg. Set
 // only by the attempt's router, never from a model's or a box's call.
-export type ToolCall = { connection: string; tool: string; args: unknown; account?: string; via?: string };
+// `effect`: the call's effect key (its work item and step), set by the write record for the request step and a read's release.
+// `gatedReply`: a reply `core.answer` recorded after its usefulness gate passed; set only by the kernel, never from a model's call.
+export type ToolCall = { connection: string; tool: string; args: unknown; account?: string; via?: string; effect?: string; gatedReply?: true };
 // `unauthorized`: a read that failed because the connection holds no usable credential for the account (or the vendor answered 401):
 // the owner must connect again, so a source reading it is waiting on authorization, not failing.
 // `retryAt`: the module threw `RetryAt`: the read cannot succeed before then (epoch ms; a spent vendor budget with a known reset).

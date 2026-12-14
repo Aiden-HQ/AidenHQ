@@ -7,3 +7,7 @@ import type { RequestFacts, RequestRefusal } from "../kinds/index.ts";
 export function backgroundRule(_c: RequestFacts): RequestRefusal | undefined {
   return undefined;
 }
+/** Whether an allowed call under a `background` policy must pass the disclosure review before it goes out. Lane 0 stub: never. */
+export function discloses(_c: RequestFacts): boolean {
+  return false;
+}

@@ -1,8 +1,8 @@
 import { z } from "zod";
 import { pacedUntil } from "@aidenhq/core-sdk/adapter";
 import { effectKey, handler, isEngineControl, waitName, type Handler, type StepCtx } from "../engine/index.ts";
-import { Actor, AgentId, askForm, AttemptId, type AttemptRef, Authority, errText, Input, isBound, type Refusal, TaskId, type WorkspaceId, ownerSaid, OWNER_AUTHOR_SQL, OPEN_TASK } from "../kinds/index.ts";
-import { admit, boundStart, boxHolds, holds, holdsUnderTaskLock, lowest, policyFor, PolicyRefused, type ModelAttempt, type ModelStep } from "../policy/index.ts";
+import { Actor, AgentId, askForm, AttemptId, type AttemptRef, Authority, errText, Input, isBound, type Refusal, type RequestPolicy, TaskId, type WorkspaceId, ownerSaid, OWNER_AUTHOR_SQL, OPEN_TASK } from "../kinds/index.ts";
+import { admit, boundStart, boxHolds, holds, holdsUnderTaskLock, lowest, policyFor, PolicyRefused, releaseResult, type ModelAttempt, type ModelStep } from "../policy/index.ts";
 import { lockNumbering, type Store, type Tx } from "../store/index.ts";
 import { plan, type Priority } from "./board.ts";
 import type { Recovery } from "./decide.ts";
@@ -82,7 +82,8 @@ export type AttemptCtx = {
   // `answered`: the words went into an owner chat's own conversation (or may have, or a self-task holds them for the owner's word).
   // `held`: nothing went out, as work the task handed out is still open (`replyHeld`); `closing`: this run asked to close its task,
   // so no later run would answer, and its words go out now.
-  conversationReply(name: string, text: string, o?: { closing?: boolean }): Promise<(ToolResult & { answered?: true }) | "held" | undefined>;
+  // `gatedReply`: the reply `core.answer` posts after its usefulness gate passed, which the reply's write records.
+  conversationReply(name: string, text: string, o?: { closing?: boolean; gatedReply?: true }): Promise<(ToolResult & { answered?: true }) | "held" | undefined>;
   // Whether this run's answer on a summoned task waits for the work it handed out (`replyHeld`): a report `finish` would relay asks too.
   replyHeld(name: string, o?: { closing?: boolean }): Promise<boolean>;
   // A summoned answer that did not go out: the note on the task, and the owner told once per task (the people who summoned saw nothing).
@@ -500,18 +501,32 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
   // The second leg's account (`=<account>`), `none` (it signs in and has none: that leg sends nothing) or `free` (it signs nobody in).
   const pin = (step: string, connection: string, named?: unknown) =>
     ctx.step(step, async () => (typeof named === "string" ? `=${named}` : await deps.accountOf?.(connection).then((a) => (a === null ? "none" : a === undefined ? "free" : `=${a}`)) ?? "free")).then((v) => z.string().parse(v));
+  // A bound run reads a connection's answer only as its release gives it (a vendor's failure too); the run's policy is fixed when it starts.
+  let runPolicy: Promise<RequestPolicy | null> | undefined;
   const tool: ToolStep = async (name, call) => {
+    const out = await legs(name, call);
+    if (out.kind !== "ok" && out.kind !== "failed") return out;
+    const policy = await (runPolicy ??= tx(async (w) => policyFor(w.tx, { ws: w.ws, policy: z.uuid().nullable().parse((await w.tx.query("select policy_id from core.attempts where workspace_id = $1 and id = $2", [w.ws, ref.attempt])).rows[0]?.policy_id ?? null) })));
+    if (!isBound(policy) || "resume" in call) return out;
+    // A read was released where the host answered it, with its capability; a write's answer is released here.
+    const row = z.object({ access: z.string(), version: z.number().nullable() }).optional().parse((await tx((w) => w.tx.query("select access, (outside->>'version')::int as version from core.tools where workspace_id = $1 and connection = $2 and tool = $3", [w.ws, call.connection, call.tool]))).rows[0]);
+    if (row?.access === "read") return out;
+    const capability = row?.version ? { name: `${call.connection}.${call.tool}`, version: row.version } : null;
+    const r = await tx((w) => releaseResult(w.tx, w.ws, { policy, attempt: ref.attempt, capability, effect: effectKey(i.item, name) }, out.kind === "ok" ? { ok: true, result: out.result } : { ok: false, error: out.error }));
+    return r.ok ? { kind: "ok", result: r.result } : { kind: "refused", code: r.code, why: r.why };
+  };
+  const legs: ToolStep = async (name, call) => {
     if ("resume" in call) {
       // A first leg the owner approved, then refused for reach: the route goes on to its second leg, as it would have at once.
       const sent = await raw(name, call);
       if (!unreached(sent)) return sent;
-      const w = z.object({ connection: z.string(), tool: z.string(), args: z.unknown(), via: z.string().nullable(), pin: z.string().nullable() }).parse((await tx((x) => x.tx.query("select connection, tool, args, rules->>'via' as via, rules->>'pin' as pin from core.writes where workspace_id = $1 and id = $2", [x.ws, call.resume]))).rows[0]);
+      const w = z.object({ connection: z.string(), tool: z.string(), args: z.unknown(), via: z.string().nullable(), pin: z.string().nullable(), gated: z.boolean() }).parse((await tx((x) => x.tx.query("select connection, tool, args, rules->>'via' as via, rules->>'pin' as pin, coalesce((rules->>'gated')::boolean, false) as gated from core.writes where workspace_id = $1 and id = $2", [x.ws, call.resume]))).rows[0]);
       const route = w.via ? await routeOf(legOf(w.via)) : null;
       if (!w.via || route?.first !== `${w.connection}.${w.tool}`) return sent;
       // The account pinned when the call was made, recorded with its first leg; none recorded sends nothing.
       if (w.pin === null || w.pin === "none") return sent;
       // The stored arguments carry the signature already; signing them again leaves them as they are.
-      return raw(`${name}:owner`, { ...legOf(route.then), args: w.args, via: w.via, ...(w.pin.startsWith("=") ? { account: w.pin.slice(1) } : {}), detachDecision: true });
+      return raw(`${name}:owner`, { ...legOf(route.then), args: w.args, via: w.via, ...(w.pin.startsWith("=") ? { account: w.pin.slice(1) } : {}), detachDecision: true, ...(w.gated ? { gatedReply: true as const } : {}) });
     }
     if (call.via !== undefined) return raw(name, call);
     const route = await routeOf(call);
@@ -523,7 +538,7 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
     const pinned = await pin(`${name}:account`, then.connection, named);
     const bind = pinned.startsWith("=") ? { account: pinned.slice(1) } : {};
     const leg = (step: string, at: { connection: string; tool: string }, o: { account?: string; reuse?: true; pin?: string; op?: string } = {}) =>
-      raw(step, { ...at, args, via: `${call.connection}.${call.tool}`, ...o, ...(call.detachDecision ? { detachDecision: true } : {}), ...(call.epoch ? { epoch: call.epoch } : {}) });
+      raw(step, { ...at, args, via: `${call.connection}.${call.tool}`, ...o, ...(call.detachDecision ? { detachDecision: true } : {}), ...(call.epoch ? { epoch: call.epoch } : {}), ...(call.gatedReply ? { gatedReply: true as const } : {}) });
     // The first leg records the pin, so a resume after the owner's approval sends its second leg as this same account.
     const first = (step: string, reuse?: true) => leg(reuse ? `${step}:history` : step, legOf(route.first), { pin: pinned, ...(reuse ? { reuse, op: step } : {}) });
     const second = (step: string, p = pinned) => (p === "none" ? Promise.resolve<ToolResult>({ kind: "refused", code: "no_account", why: `${then.connection} had no account to send as when this call was made` }) : leg(step, then, p.startsWith("=") ? { account: p.slice(1) } : {}));
@@ -589,7 +604,7 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
       const text = bound ? said : await tx((w) => annotateClosedTasks(w.tx, w.ws, said));
       // The kernel names the conversation and the message answered; the agent gives only the words.
       // A chat never suspends on the write's approval or delivery: a self-task holds the wait.
-      const send = (step: string, at: { connection: string; tool: string }, on: ReplyTarget = to) => tool(step, { connection: at.connection, tool: at.tool, args: { conversation: on.conversation, message: on.message, text, ...(bound ? { preview: false } : {}) }, account: on.account, ...(on.chat ? { detachDecision: true } : {}) });
+      const send = (step: string, at: { connection: string; tool: string }, on: ReplyTarget = to) => tool(step, { connection: at.connection, tool: at.tool, args: { conversation: on.conversation, message: on.message, text, ...(bound ? { preview: false } : {}) }, account: on.account, ...(on.chat ? { detachDecision: true } : {}), ...(o?.gatedReply ? { gatedReply: true as const } : {}) });
       // The source's app answers where it can post; where it could not reach the conversation (`unreached`), the owner's own account does.
       let sent = to.first ? await send(name, to.first) : undefined;
       let last = name;

@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { AgentNotice } from "../events/index.ts";
 import { NOTICE_CURSOR, NOTIFY_LIMIT } from "../notify/index.ts";
-import { AnswerVerdict, CATALOG_SECTIONS, REF_ID } from "../kinds/index.ts";
+import { AnswerVerdict, CATALOG_SECTIONS, REF_ID, type ToolOutside } from "../kinds/index.ts";
 import { BUCKETS, OWNER_CALL_DOC, OwnerCall, PRIORITIES } from "../work/index.ts";
 
 // Every core tool (connection `core`) as it is offered: its words, its arguments and what the loop knows about it beyond its
@@ -27,7 +27,13 @@ export type CoreDecl = {
   guidance?: true;
   /** The run's question to whoever decides its task: a Codex turn files it and ends, and the answer wakes the task. */
   asks?: true;
+  /** Granted only by an agent's offer, never by a broad `core: read` or `core: write` grant. */
+  offered?: true;
+  /** The tool as a capability an offer may use (`connections.<c>.outside`'s shape). */
+  outside?: ToolOutside;
 };
+// A kernel capability's declaration: what the offer's run may receive, in the shapes the release checks.
+const kernelCapability = (o: Pick<ToolOutside, "max" | "credential" | "release" | "releases">): ToolOutside => ({ version: 1, consequential: false, transitions: [], args: { type: "object" }, result: { type: "object" }, ...o });
 
 export const Num = z.number().int().positive();
 const CommentId = z.uuid();
@@ -341,17 +347,19 @@ export const CORE_DECLS = {
   },
   // The services' own tools: granted only by an offer (no module grants them today), so no run is offered them yet.
   answer: {
-    access: "write", fenced: false, granted: true,
+    access: "write", fenced: false, granted: true, offered: true,
     text: "Your reply to the person who asked, with your judgement of it: `kind` (answer, progress or none), `confidence`, the evidence it rests on (`rel:<release id>` or `msg:<message id>` refs from what you were given), whether it says something `new` to them, and the `text`. Code posts the text only when every field passes.",
     schema: AnswerVerdict,
   },
   leave_message: {
-    access: "write", fenced: false, granted: true,
+    access: "write", fenced: false, granted: true, offered: true,
+    outside: kernelCapability({ max: "anyone", credential: "owner", release: "conversation", releases: "A receipt that the message was passed on." }),
     text: "Pass the person's request on to the owner as one message, in your words. The reply you post is their receipt.",
     schema: z.object({ text: z.string().trim().min(1).max(2_000) }),
   },
   request_status: {
-    access: "read", fenced: true, granted: true,
+    access: "read", fenced: true, granted: true, offered: true,
+    outside: kernelCapability({ max: "team", credential: "owner", release: "requester_only", releases: "Each request the asker made in this conversation: its task's status and last update." }),
     text: "The status of the work the person asking has requested in this conversation: each request, its task's status and its last update. Only for a verified one-to-one conversation with them.",
     schema: z.object({}),
   },

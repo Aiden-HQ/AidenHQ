@@ -11,8 +11,8 @@ const OK: LimitVerdict = { ok: true };
 export async function admitLimits(_tx: Tx, _ws: WorkspaceId, _who: { sender: string; conversation: string | null }): Promise<LimitVerdict> {
   return OK;
 }
-/** Reserves one `call` usage row for a bound call's effect (once per effect key) and answers how many the policy holds. */
-export async function reserveCall(_tx: Tx, _ws: WorkspaceId, _policy: RequestPolicy, _effect: string): Promise<number> {
+/** Reserves one `call` usage row for a bound call's effect (once per effect key) and answers how many its attempt holds. */
+export async function reserveCall(_tx: Tx, _ws: WorkspaceId, _policy: RequestPolicy, _call: { effect: string; attempt: string | null }): Promise<number> {
   return 0;
 }
 /** The shared outsider spend share, under `lockOutsideSpend`, for a reservation of `usd` attributed to `policy`. */
