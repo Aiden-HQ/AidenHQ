@@ -55,6 +55,8 @@ function badShape(e: z.ZodError): Refusal {
 }
 
 const STALE_VALUE_CHARS = 400;
+// Headings the compiler appends or legacy copies carry after stored rules; copying them freezes stale Owner decisions and memory.
+const COMPILER_HEADING = /^#{1,6}[ \t]+(?:How the owner works|Owner decisions|What you['’]ve learned|Memory)[ \t]*\r?$/im;
 
 /**
  * A change whose base is not the subject's revision now, in the words the caller can act on: the current revision to send
@@ -234,7 +236,7 @@ const CORE_TOOLS = [
     // An agent's own rules come from its own work and the owner's words, never from the call's sender: nothing here widens authority.
     needsOwner: false,
     description:
-      "Change yourself: `changes` is [{ kind: \"rules\", text }], your own rules, whole (an agent from a module: the instance rules added to its module handbook, at most 20,000 characters; an agent of your own making: its whole handbook, at most 120,000), and `why` one line naming the evidence. It applies at once with Undo. A change to another agent is not a change this tool takes; skills, skill lists and routines are code.library_change.",
+      "Change yourself: `changes` is [{ kind: \"rules\", text }], the whole file of your own stored rules only (an agent from a module: its instance rules only, not its module handbook or shared sections, at most 20,000 characters; an agent of your own making: its whole stored handbook, at most 120,000), and `why` one line naming the evidence. Send from the start up to, but not including, compiler-appended sections (shared sections, Owner decisions and memory): never copy those into the payload. It applies at once with Undo. A change to another agent is not a change this tool takes; skills, skill lists and routines are code.library_change.",
     inputSchema: {
       type: "object",
       required: ["changes", "why"],
@@ -306,6 +308,7 @@ export function coreTools(store: Store, ports: SettingsPorts, now: () => Date) {
     if (/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(text)) return refuse("bad_args", "text must be without control characters");
     if (field === "handbook" && (!text.trim() || /^---\s*\n/.test(text))) return refuse("bad_args", "a handbook is plain Markdown with no frontmatter, and not empty");
     if (field === "rules" && text.length > 20_000) return refuse("bad_args", "text must be at most 20,000 characters");
+    if (COMPILER_HEADING.test(text)) return refuse("bad_args", "send your own stored rules only; the compiler appends the shared sections, Owner decisions and memory");
     const subject = { kind: "agent" as const, agent: ref.agent, field };
     const [row] = await read(tx, ref.ws, [subject], ctxOf(ref.ws, ports, now()));
     // The change is the whole file: a fragment would silently drop the rest of it (the safeguards included). A module agent's blank text is the explicit clear of its instance rules (a clear, not a fragment).

@@ -85,6 +85,63 @@ test("a rules self-change is the whole file: under half the current text is refu
   expect((await x.q("select rules from core.agents where id = $1", [mine]))[0]?.rules).toBeNull();
 });
 
+test("a rules self-change refuses compiler-appended sections and accepts a clean own-rules file", async () => {
+  const { x } = await open();
+  const mine = await x.agent("scout");
+  const made = await x.agent("made");
+  await x.q("update core.agents set module = 'engineering' where id = $1", [mine]);
+  await x.grantTools(mine, "core", ["self_change"]);
+  await x.grantTools(made, "core", ["self_change"]);
+  const send = async (who: typeof mine, text: string) => {
+    const r = await call(x, who, "self_change", { changes: [{ kind: "rules", text }], why: "evidence" });
+    await x.settled(r.task);
+    return r.results[0];
+  };
+  const own = "Route routine mail to the inbox owner.\nCite the task ids for every approval.";
+  const clean = `${own}\nUse plain language.`;
+  const compiled = [
+    own,
+    "",
+    "## Owner decisions",
+    "",
+    "The owner's standing decisions: rules you follow, and the first place you look before asking anyone.",
+    "",
+    "- Ship on green CI. (2026-12-01)",
+    "- Prefer calls for incidents. (2026-12-02)",
+    "",
+    "## What you've learned",
+    "",
+    "Your memory: facts and lessons from earlier work.",
+    "",
+    "## Memory",
+    "",
+    "```memory",
+    "- Frozen memory from 2026-12-04.",
+    "```",
+  ].join("\n");
+  expect(await send(mine, own)).toMatchObject({ kind: "ok" });
+  expect(await send(made, own)).toMatchObject({ kind: "ok" });
+  const revisions = (await x.q("select count(*)::int as n from core.revisions"))[0]?.n;
+  const refused = { kind: "refused", code: "bad_args", why: expect.stringContaining("send your own stored rules only") };
+  // A whole compiled copy is refused for a module agent's rules and an owner-made agent's handbook, leaving storage untouched.
+  expect(await send(mine, compiled)).toMatchObject(refused);
+  expect((await x.q("select rules from core.agents where id = $1", [mine]))[0]?.rules).toBe(own);
+  expect(await send(made, compiled)).toMatchObject(refused);
+  expect((await x.q("select handbook from core.agents where id = $1", [made]))[0]?.handbook).toBe(own);
+  expect((await x.q("select count(*)::int as n from core.revisions"))[0]?.n).toBe(revisions);
+  // Every compiler-appended heading is refused, at any heading level and in any case.
+  for (const heading of ["# How the owner works", "### OWNER DECISIONS", "## What you've learned", "#### memory"]) {
+    expect(await send(mine, `${own}\n\n${heading}\n\nFrozen prose.`)).toMatchObject(refused);
+  }
+  // A clean full own-rules payload with one changed line is accepted for both agents.
+  expect(await send(mine, clean)).toMatchObject({ kind: "ok" });
+  expect((await x.q("select rules from core.agents where id = $1", [mine]))[0]?.rules).toBe(clean);
+  expect(await send(made, clean)).toMatchObject({ kind: "ok" });
+  expect((await x.q("select handbook from core.agents where id = $1", [made]))[0]?.handbook).toBe(clean);
+  // Only the exact heading is reserved, not a heading that starts with one of its words.
+  expect(await send(mine, `${clean}\n\n## Memory management\nKeep notes short.`)).toMatchObject({ kind: "ok" });
+});
+
 test("agent grant widening goes to the AI reviewer, not the owner", async () => {
   const { x, box } = await open();
   const agent = await agentWith(x);
