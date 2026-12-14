@@ -165,9 +165,18 @@ export function hostSetup(o: { run: Exec; paths?: Paths; log(line: string): void
       mkdirSync(paths.opt, { recursive: true });
       noRestarts();
       await aptUpdate(o.run, (line) => o.log(line));
-      // The base tools at the exact versions the archive offered when they were pinned (host-pins.json), like Docker and runsc below.
+      // The base tools are the distro's own packages, which its -updates and -security pockets keep moving past any pin: a fresh image
+      // already ships the newer gnupg, and an exact `=pin` on it is a downgrade apt refuses (held broken packages, its siblings gpg,
+      // gpg-agent ... sit at the newer version). So the pin is a floor: a package the host already has at or above it is left alone
+      // (held or not; unattended-upgrades keeps it current), and only a missing or older one is installed, at the reviewed exact version.
       if (x.base !== false && rel.base) {
-        await apt("install", "--allow-downgrades", ...Object.entries(rel.base).map(([k, v]) => `${k}=${v}`));
+        const adopt: string[] = [];
+        for (const [name, floor] of Object.entries(rel.base)) {
+          const q = await o.run(["dpkg-query", "-W", "-f=${Version}", name]);
+          const have = q.code === 0 ? q.out.trim() : "";
+          if (have === "" || (await o.run(["dpkg", "--compare-versions", have, "ge", floor])).code !== 0) adopt.push(`${name}=${floor}`);
+        }
+        if (adopt.length > 0) await apt("install", "--allow-downgrades", ...adopt);
       }
       await vendorKey("docker", `https://download.docker.com/linux/${rel.distro}/gpg`, "/etc/apt/keyrings/docker.asc", false);
       sourceList("/etc/apt/sources.list.d/docker.list", `deb [arch=${arch} signed-by=/etc/apt/keyrings/docker.asc] ${repo("docker")}\n`);
