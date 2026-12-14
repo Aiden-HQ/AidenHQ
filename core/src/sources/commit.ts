@@ -285,9 +285,9 @@ export async function commitPage(tx: Tx, ws: WorkspaceId, key: SourceKey, page: 
       // An item's own `requiredBy` decides its row and its events alike (bulk ingest off keeps only what features need).
       if (item.requiredBy !== undefined && !ctx.writes(item.table ?? "", item.requiredBy)) return { up, appended };
       if (table && item.row && ctx.writes(table.name, item.requiredBy)) {
-        const { baseline } = classify(item, "new", liveSince, { silent, owed, activation });
+        const { baseline, recovered: isRecovered } = classify(item, "new", liveSince, { silent, owed, activation });
         const born = classify(item, "new", liveSince, { silent, owed, late, activation }).baseline;
-        ({ up, row: stored } = await upsertIn(tx, ws, schemaOf(key.source), table, item.row, { baseline, born, history, tombstone: item.tombstone === true, present: item.present === true }));
+        ({ up, row: stored } = await upsertIn(tx, ws, schemaOf(key.source), table, item.row, { baseline, born, history, tombstone: item.tombstone === true, present: item.present === true, recovered: isRecovered }));
       }
       // A history walk reads an older snapshot: it never removes rows the live feed may have added since.
       const r = item.replace;
@@ -393,7 +393,7 @@ const asText = (v: unknown): string | null => (v == null ? null : typeof v === "
 // differences are logged unless the write is a baseline. A deleted row comes back only with a newer edit, and a polled
 // write never overwrites a newer edit. A tombstone logs no text and blanks the row's earlier text revisions, so deleted
 // text stays readable nowhere.
-async function upsertIn(tx: Tx, ws: WorkspaceId, schema: string, t: Table, given: Row, o: { baseline: boolean; born: boolean; history: boolean; tombstone: boolean; present: boolean }): Promise<{ up: Upserted; row: Row }> {
+async function upsertIn(tx: Tx, ws: WorkspaceId, schema: string, t: Table, given: Row, o: { baseline: boolean; born: boolean; history: boolean; tombstone: boolean; present: boolean; recovered: boolean }): Promise<{ up: Upserted; row: Row }> {
   const s = ident(schema);
   const textual = (k: string) => t.cols[k] === "text";
   // A tombstone blanks every tracked or searched text column, whether or not the module sent it.
@@ -440,9 +440,8 @@ async function upsertIn(tx: Tx, ws: WorkspaceId, schema: string, t: Table, given
   if (o.history && o.baseline && !deleting && cur.x_baseline === false && !newer) return { up: "same", row };
   const changed = nonKey.filter((k) => cur[`d_${k}`]);
   if (!changed.length) {
-    // A news write that finds an existing baseline row promotes it: its news watermark moves even when no column changed,
-    // so source_new returns it after the caller's cursor.
-    if (!o.baseline && cur.x_baseline === true) {
+    // Only an owed recovery promotes an unchanged baseline row: a live re-read of a silent rebuild must stay silent.
+    if (o.recovered && !o.baseline && cur.x_baseline === true) {
       const where = t.key.map((k, i) => `${ident(k)} = $${i + 2}::${t.cols[k]}`).join(" AND ");
       await tx.query(`UPDATE ${s}.${name} SET baseline = false, ingested_at = now(), seq = nextval('src_meta.seq') WHERE workspace_id = $1 AND ${where}`, [ws, ...t.key.map((k) => toParam(t, k, row[k]))]);
     }

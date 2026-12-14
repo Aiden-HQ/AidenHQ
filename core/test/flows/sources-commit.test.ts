@@ -188,6 +188,15 @@ test("an owed recovery walk keeps historical rows baseline but announces them, a
     expect((await s.q("select ts from src_test.messages where seq > 0 and not baseline order by seq")).map((r) => String(r.ts))).toEqual(["post", "new", "shared"]);
   }));
 
+test("a live read of a silently rebuilt baseline row does not promote it as news", () =>
+  run({ history: true }, async (s) => {
+    await s.commit([msg("rebuilt", at(1 * HOUR), "text")], { walk: "history", page: { silent: true } });
+    const [before] = await s.q("select seq, ingested_at, baseline from src_test.message where ts = 'rebuilt'");
+    expect(before.baseline).toBe(true);
+    await s.commit([msg("rebuilt", at(1 * HOUR), "text")]);
+    expect(await s.q("select seq, ingested_at, baseline from src_test.message where ts = 'rebuilt'")).toEqual([before]);
+  }));
+
 test("a pushed first message in a new DM is news", () =>
   run({ liveSince: new Date(Date.now() - HOUR) }, async (s) => {
     const now = new Date().toISOString();
