@@ -118,10 +118,8 @@ function codeOf(e: unknown, depth = 2): string | null {
 /** The HTTP status the error (or a cause under it) carries as a number in the valid range; never any text from it. */
 function statusOf(e: unknown, depth = 2): number | null {
   if (!(e instanceof Error) || depth < 0) return null;
-  for (const k of ["status", "statusCode"] as const) {
-    const v = (e as unknown as Record<string, unknown>)[k];
-    if (typeof v === "number" && Number.isInteger(v) && v >= 100 && v <= 599) return v;
-  }
+  const own = ["status" in e ? e.status : undefined, "statusCode" in e ? e.statusCode : undefined].find((v): v is number => typeof v === "number" && Number.isInteger(v) && v >= 100 && v <= 599);
+  if (own !== undefined) return own;
   return statusOf(e.cause, depth - 1);
 }
 

@@ -7,7 +7,7 @@ import { log, reportBoardError } from "../../src/kinds/index.ts";
 import { Component, Event, parseEvent } from "../../src/kinds/telemetry.ts";
 import { append } from "../../src/events/index.ts";
 import { Batch } from "../../src/kinds/telemetry.ts";
-import { HOUR_KIND, errorRow, hourEvents, startHealthTelemetry, startTelemetry, tableName } from "../../src/lifecycle/index.ts";
+import { HOUR_KIND, errorRow, hourEvents, startHealthTelemetry, startTelemetry, tableName, updaterClient } from "../../src/lifecycle/index.ts";
 import { hostHealth } from "../../src/updater/index.ts";
 import { world } from "../fixture.ts";
 import { sharedWorld } from "../shared-world.ts";
@@ -56,7 +56,7 @@ test("a server error is its class, a fixed code and shipped frames; nothing it s
   expect(errorRow({ origin: "server", component: "store", fields: pg, site }, { root: ROOT, files: FILES, assets: new Set() })).toMatchObject({ name: "DatabaseError", code: "23505" });
 });
 
-test("an HTTP status on the error or its cause is carried as a number; no message text with it", () => {
+test("an HTTP status on the error or its cause is carried as a number; no message text with it", async () => {
   const site = Object.assign(new Error("log site"), { stack: ["Error: log site", `    at run (${ROOT}src/work/scheduler.ts:300:7)`].join("\n") });
   const opts = { root: ROOT, files: FILES, assets: new Set<string>() };
   const direct = errorRow({ origin: "server", component: "update loop", fields: Object.assign(new Error("secret body of acme"), { status: 500 }), site }, opts);
@@ -68,6 +68,9 @@ test("an HTTP status on the error or its cause is carried as a number; no messag
   expect(errorRow({ origin: "server", component: "update loop", fields: Object.assign(new Error("x"), { status: 99999 }), site }, opts).status).toBeNull();
   expect(errorRow({ origin: "server", component: "update loop", fields: Object.assign(new Error("x"), { status: "500" }), site }, opts).fingerprint).toBe(plain.fingerprint);
   expect(direct.fingerprint).not.toBe(plain.fingerprint);
+  // The update loop's own error: the updater client's 5xx carries its status as a number.
+  const loop = await updaterClient(async () => ({ status: 500, body: { error: "boom: jane@acme.example.com" } })).state().catch((x: unknown) => x);
+  expect(errorRow({ origin: "server", component: "update loop", fields: { err: loop }, site }, opts)).toMatchObject({ component: "update loop", status: 500 });
   // A contract with or without the new field parses (batches from older releases carry none).
   const ev = { id: "a".repeat(32), at: "2026-12-14T10:00:00.000Z", kind: "error.fingerprint", hour: "2026-12-14T09:00:00.000Z", origin: "server", component: "update loop", name: "Error", code: null, frames: [], fingerprint: direct.fingerprint, count: 1 };
   expect(parseEvent("kernel", ev).ok).toBe(true);

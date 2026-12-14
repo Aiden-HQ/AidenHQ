@@ -105,11 +105,12 @@ const NOT_A_FAILURE = new Set(["done", "superseded"]);
 function modelCause(call: { outcome: unknown; status: unknown } | null): RunCause | null {
   if (!call || call.outcome === null || call.outcome === undefined || call.outcome === "ok") return null;
   const status = Number(call.status);
+  // The gateway's own reading of the call: a bare 403 it did not call `auth` is not proof of a refused key (a firewall, a plan without the model).
   if (call.outcome === "auth") return "model_auth";
-  if (call.outcome === "quota") return status === 429 ? "model_rate" : "model_credit";
+  // A quota is out of credit only where the provider said payment is due (402); any other (a 429, or a plan's usage limit inside a 200 stream) is a limit being hit.
+  if (call.outcome === "quota") return status === 402 ? "model_credit" : "model_rate";
   if (status === 402) return "model_credit";
   if (status === 429) return "model_rate";
-  if (status === 401 || status === 403) return "model_auth";
   return "model_error";
 }
 
@@ -120,7 +121,7 @@ function modelCause(call: { outcome: unknown; status: unknown } | null): RunCaus
  */
 export function runCause(code: string | null, state: string, lastCall: { outcome: unknown; status: unknown } | null): RunCause | null {
   if (state === "done" || state === "superseded") return null;
-  const end = state === "refused" ? "refused" : (code ?? "failed");
+  const end = code ?? (state === "refused" ? "refused" : "failed");
   if (NOT_A_FAILURE.has(end)) return null;
   const own = OWN_CAUSE[end];
   if (own) return own;
@@ -163,7 +164,7 @@ async function runs(db: Db, w: Window, role: (a: unknown) => string, model: Awai
     const end = r.state === "done" ? "done" : r.state === "superseded" ? "superseded" : RunEndCode.catch(r.state === "refused" ? "refused" : "failed").parse(r.state === "refused" ? r.code ?? r.kind : r.code);
     const harness = r.harness === "codex" || r.harness === "claude" ? r.harness : "none";
     const m = harness === "none" ? { provider: null, model: null } : model(r.provider === null ? null : String(r.provider), r.model === null ? null : String(r.model));
-    const cause = runCause(r.state === "refused" ? "refused" : r.code === null ? null : String(r.code), String(r.state), { outcome: r.last_outcome, status: r.last_status });
+    const cause = runCause(r.code === null ? null : String(r.code), String(r.state), { outcome: r.last_outcome, status: r.last_status });
     const dims = { agent: role(r.agent_id), harness, provider: m.provider, model: m.model, end, cause };
     const k = JSON.stringify([hour.toISOString(), dims]);
     const fresh: G = { hour, dims, durs: [], steps: [] };

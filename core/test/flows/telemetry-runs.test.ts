@@ -102,8 +102,12 @@ test("a failed run's cause comes from its end code and the gateway's last call, 
   // The gateway's last call explains a vague stop.
   expect(runCause("provider", "failed", call("auth", 401))).toBe("model_auth");
   expect(runCause("no_progress", "failed", call("auth", 403))).toBe("model_auth");
+  // A bare 403 the gateway did not call auth is not proof of a refused key.
+  expect(runCause("provider", "failed", call("request", 403))).toBe("model_error");
   expect(runCause("provider", "failed", call("quota", 402))).toBe("model_credit");
   expect(runCause("provider", "failed", call("quota", 429))).toBe("model_rate");
+  // A plan's usage limit inside a 200 stream is a limit, not exhausted credit.
+  expect(runCause("provider", "failed", call("quota", 200))).toBe("model_rate");
   expect(runCause("failed", "failed", call("transient", 429))).toBe("model_rate");
   expect(runCause("provider", "failed", call("transient", 503))).toBe("model_error");
   expect(runCause("harness_failed", "failed", call("ambiguous", 0))).toBe("model_error");
@@ -121,6 +125,9 @@ test("a failed run's cause comes from its end code and the gateway's last call, 
   expect(runCause("timeout", "failed", call("transient", 500))).toBe("timeout");
   expect(runCause("signed_out", "failed", null)).toBe("model_auth");
   expect(runCause("agent_off", "refused", null)).toBe("other");
+  // A refused attempt keeps the code it recorded: the spend cap's refusal is the spend limit.
+  expect(runCause("spend_limit", "refused", null)).toBe("spend_limit");
+  expect(runCause(null, "refused", null)).toBe("other");
 });
 
 test("run.hourly carries each failed run's cause; one that finished has none", async () => {

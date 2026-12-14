@@ -9,6 +9,8 @@ type Producer = Batch["producer"];
 const id = (n: number) => n.toString(16).padStart(32, "0");
 
 export const exampleEnv: Batch["env"] = { os: "ubuntu", os_major: 24, arch: "amd64", docker_major: 27, host_kind: "server", exposure: "public", install_age_days: 12, tz_offset_min: 240 };
+/** A release-graduation install's host: the dry run sends the updater's examples under it, so a receiver that predates `test` fails the gate. */
+const graduationEnv: Batch["env"] = { ...exampleEnv, host_kind: "test" };
 
 /** Each producer's example events on one UTC day (`day`, YYYY-MM-DD, at noon). */
 export function telemetryExamples(day: string): Record<Producer, TelemetryEvent[]> {
@@ -60,5 +62,5 @@ export function telemetryExamples(day: string): Record<Producer, TelemetryEvent[
 /** One batch per producer, as that producer would send its examples. */
 export function exampleBatches(install: string, day: string, sentAt: string): Batch[] {
   const ex = telemetryExamples(day);
-  return (["kernel", "updater"] as const).map((producer) => ({ v: 1, install_id: install, producer, release: "core-2026.12.11", sent_at: sentAt, env: exampleEnv, events: ex[producer] }));
+  return (["kernel", "updater"] as const).map((producer) => ({ v: 1, install_id: install, producer, release: "core-2026.12.11", sent_at: sentAt, env: producer === "updater" ? graduationEnv : exampleEnv, events: ex[producer] }));
 }
