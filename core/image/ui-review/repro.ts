@@ -1,5 +1,5 @@
 // Reproduction: the only way a bug reaches the report. Each `bug` of clicks.json is replayed twice, each in a fresh context (signed in from --session), with pictures before and after its last step; one judge call per replay says whether the after picture shows the defect. Verified only when both show it. `friction` items are replayed once without a judge for pictures and go to friction.json (the design consolidation reads them as ease candidates). Nothing else writes `bugs`.
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import type { BrowserContext, Page as PwPage } from "playwright-core";
@@ -65,7 +65,7 @@ async function replay(newContext: () => Promise<BrowserContext>, base: string, c
     page.on("requestfailed", (r) => { if ((acting || before) && /BLOCKED_BY_CLIENT/.test(r.failure()?.errorText ?? "")) refused++; });
     let sockets0 = 0;
     for (const [i, s] of steps.entries()) {
-      if (i === last) { socketsBefore = sockets().length; before = `repro/${tag}-before.png`; await page.screenshot({ path: join(out, before) }); textBefore = await text(); urlBefore = page.url(); }
+      if (i === last) { socketsBefore = sockets().length; before = `repro-${tag}-before.png`; await page.screenshot({ path: join(out, before) }); textBefore = await text(); urlBefore = page.url(); }
       acting = "click" in s || "fill" in s || "press" in s;
       if (acting) sockets0 = sockets().length;
       await runStep(page, base, s);
@@ -74,7 +74,7 @@ async function replay(newContext: () => Promise<BrowserContext>, base: string, c
     }
     if (new URL(page.url()).origin !== new URL(base).origin) throw new Error(`the last step left the app under review (${new URL(page.url()).origin})`);
     if (session && (await signedOut(page, session))) throw new Error("the session ended (the replay landed signed out)");
-    const after = `repro/${tag}-after.png`;
+    const after = `repro-${tag}-after.png`;
     await page.screenshot({ path: join(out, after) });
     const changed = { text: (await text()) !== textBefore, url: page.url() !== urlBefore };
     // Read after the evidence so a socket opened late counts (matched by page label: an overlapping replay of the same page can only drop a bug as untestable, never verify one).
@@ -118,8 +118,7 @@ export async function repro(base: string, clicksFile: string, o: ReproOptions): 
     if (!ok) dropped.push(`${c.title ?? "(untitled)"}: no usable steps`);
     return ok;
   });
-  const batch = Date.now().toString(36); // own folder per run: never overwrites an earlier bug's evidence
-  mkdirSync(join(o.out, "repro", batch), { recursive: true });
+  const batch = Date.now().toString(36); // names every file of this run: never overwrites an earlier bug's evidence, and the flat names upload as they are cited
   spend.usd = 0; spend.calls = 0;
   const over = () => o.maxUsd !== undefined && spend.usd >= o.maxUsd;
   // The guard signs every fresh context in with the session (guard.ts seed), as it does for capture.
@@ -145,7 +144,7 @@ export async function repro(base: string, clicksFile: string, o: ReproOptions): 
         const runs: Extract<Replay, { ok: true }>[] = [];
         let verified = true;
         for (const k of c.kind === "bug" ? [1, 2] : [1]) {
-          const r = await replay(fresh(c), base, c, o.out, `${batch}/${id}-r${k}`, () => l.blocked().filter((b) => b.method === "WS"), signedIn?.meta ?? null);
+          const r = await replay(fresh(c), base, c, o.out, `${batch}-${id}-r${k}`, () => l.blocked().filter((b) => b.method === "WS"), signedIn?.meta ?? null);
           if (!r.ok) { dropped.push(`${c.title}: replay ${k} failed: ${r.why}`); verified = false; break; }
           runs.push(r);
           if (c.kind === "bug" && r.refused) { dropped.push(`${c.title}: not testable in ${o.mode} mode (the live-app guard refused a request its steps made)`); verified = false; break; }

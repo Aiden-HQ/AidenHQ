@@ -9,12 +9,13 @@ import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { after, before, describe, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import type { Capture, Report } from "../types.ts";
 import { batches } from "../evidence.ts";
+import { NAME } from "../evidence-limits.ts";
 import { issueBodies } from "../issue.ts";
 import * as guard from "../guard.ts";
 import { type Fixture, ROUTES, SIGN_IN, startFixture } from "./fixtures/ui-app/server.ts";
@@ -85,6 +86,17 @@ describe("capture", chrome, () => {
     const p = startCapture(fixtureUrl, o); await waitForDone(out, 100); p.kill("SIGKILL");
     const r = await runCapture(fixtureUrl, { out, resume: true });
     assert.equal(r.coverage.done, r.coverage.total); assert.equal(new Set(r.captures.map(key)).size, r.captures.length);
+  });
+  test("a resume with nothing left to capture keeps the finished report, its review and its spend", async () => {
+    const o = { pages: ["/#/clock"], widths: [1512], themes: ["light"] };
+    const first = await runCapture(fixtureUrl, o);
+    const file = join(first.out, "report.json");
+    const reviewed = { ...JSON.parse(readFileSync(file, "utf8")), model: "m", cost_usd: 1.25, bugs: [{ page: "/#/clock", width: 1512, theme: "light", title: "Kept", evidence: "x", captures: [], verified: true, repro: ["click #x"], kind: "bug", saw: "y", expected: "z" }] };
+    writeFileSync(file, JSON.stringify(reviewed));
+    await runCapture(fixtureUrl, { ...o, out: first.out, resume: true });
+    const again = JSON.parse(readFileSync(file, "utf8")) as Report;
+    assert.equal(again.cost_usd, 1.25);
+    assert.deepEqual(again.bugs.map((b) => b.title), ["Kept"]);
   });
   test("two runs with one baseline show identical relative times", async () => {
     const before = await runCapture(fixtureUrl, { pages: ["/#/clock", "/#/planted"], widths: [1512], themes: ["light"] });
@@ -603,6 +615,24 @@ describe("repro", chrome, () => {
     } finally { await fake.close(); }
   });
 
+  test("replay evidence is cited by flat, batch-qualified names that upload as they are", async () => {
+    const out = runDir();
+    const { repro } = await import("../repro.ts");
+    const fake = await fakeModel(() => ({ shows: true, clear: true, why: "decided from the pictures" }));
+    try {
+      const names: string[] = [];
+      for (let k = 0; k < 2; k++) {
+        const r = await repro(fixture.url, clicksWith([archive, rough]), { out, model: "fake/judge", base: fake.url, mode: "any" });
+        const cited = [...r.bugs.flatMap((b) => b.captures), ...JSON.parse(readFileSync(join(out, "friction.json"), "utf8")).flatMap((f: { captures: string[] }) => f.captures)];
+        assert.equal(cited.length, 6, "both replays' pictures for the bug, one replay's for the friction");
+        assert.ok(cited.every((f) => f === basename(f) && NAME.test(f) && existsSync(join(out, f))), "what the report cites is what an upload would name");
+        names.push(...cited);
+        await sleep(20);
+      }
+      assert.equal(new Set(names).size, names.length, "a later batch never reuses an earlier name");
+    } finally { await fake.close(); }
+  });
+
   test("repro refuses candidates.json, which has no steps to replay", async () => {
     const { repro } = await import("../repro.ts");
     const f = join(tmp(), "candidates.json");
@@ -711,6 +741,19 @@ describe("issues", () => {
     assert.ok(bugs.every((b) => /^<!-- aidenhq-ui:bug:acme:[0-9a-f]{12} -->/.test(b.body)));
     // Without the board's address the body names the page and the run, and links nothing.
     assert.match(issueBodies(report([]), { app: "acme", run: "r1" }).design.body, /UI testing page \(Fleet, UI testing\), run `r1`/);
+  });
+
+  test("the design issue lists the blocking findings, introduced and inherited apart", async () => {
+    const dir = report([]);
+    const r = JSON.parse(readFileSync(join(dir, "report.json"), "utf8"));
+    r.improvements = [];
+    r.blocking = ["/#/orders at 390px: the table overflows the page"];
+    r.preexisting = ["/#/old: a control has no name"];
+    writeFileSync(join(dir, "report.json"), JSON.stringify(r));
+    const body = issueBodies(dir, o).design.body;
+    assert.match(body, /\*\*Blocking \(1\)\*\*\n\n- .+table overflows/);
+    assert.match(body, /\*\*Already on this base, not this change's \(1\)\*\*\n\n- .+control has no name/);
+    assert.ok(body.indexOf("table overflows") < body.indexOf("control has no name"));
   });
 
   test("two titles for the same bug give one marker", async () => {
