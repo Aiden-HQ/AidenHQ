@@ -32,9 +32,10 @@ test("the first connect's history window is announced as Day 0 news, never poste
     expect(rows.filter((r) => ["1", "2", "5"].includes(String(r.message_id))).length).toBe(3);
     const events = await w.w.q("select body from events.log where source = 'telegram_account' and body->>'kind' = 'message' and body->>'object' is null order by position");
     const byId = new Map(events.map((e) => [String(e.body.id), e.body]));
-    // The history window (messages 1 and 2) is recovered news: announced once, with recovered and day0 set, stored not baseline.
+    // The history window (messages 1 and 2) is recovered news: announced once, with recovered and day0 set, stored baseline so
+    // source_new does not present pre-activation history as news.
     for (const id of ["7:1", "7:2"]) expect(byId.get(id)).toMatchObject({ recovered: true, day0: true });
-    expect((await w.w.q("select message_id, baseline from src_telegram.message where message_id in ('1', '2') order by message_id")).map((r) => r.baseline)).toEqual([false, false]);
+    expect((await w.w.q("select message_id, baseline from src_telegram.message where message_id in ('1', '2') order by message_id")).map((r) => r.baseline)).toEqual([true, true]);
     // What was already queued at connect (5) is baseline and a message without text (3) is stored: neither is announced.
     expect([...byId.keys()].filter((id) => ["7:5", "8:3"].includes(id))).toEqual([]);
     // A live message is announced once, as plain live news; no event is a duplicate and nothing is sent by the module.

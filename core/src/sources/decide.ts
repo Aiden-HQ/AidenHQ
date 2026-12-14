@@ -20,17 +20,20 @@ export const historyStart = (historyDays: number, since: Date): Date => (history
 export type Owed = { from: Date; to: Date };
 
 // A silent page (a re-baseline walk) announces nothing and writes baseline. Otherwise an item is news iff its vendor time is
-// at or after `liveSince`, or it lies in the owed range a recovery walk reads. News announces its explicit transitions always
-// (two of them can map to identical row columns), a derived event only when its row moved, and inside an owed range every
-// item: the receipt (`events.keys`) decides, so whichever walk commits an item first, it is announced once.
+// at or after `liveSince`; an owed recovery walk announces every item in its range, but a historical item it re-reads stays
+// baseline so `source_new` does not present history as news. A recovered item's news is dated from the account's activation
+// (`activation`), because a scope discovered later owes items from its creation, which can predate the scope's `liveSince`
+// and are still news. News announces its explicit transitions always (two of them can map to identical row columns), a
+// derived event only when its row moved, and inside an owed range every item: the receipt (`events.keys`) decides, so
+// whichever walk commits an item first, it is announced once.
 // `late`: the item is a feature-required row on a live read (not a first backfill or a replay): a row first seen then is
 // news even when its vendor time is before `liveSince` (a thread reply whose thread became relevant after it was posted).
-export function classify(item: Pick<Item, "at" | "events">, up: Up, liveSince: Date, o: { silent: boolean; owed?: Owed | undefined; late?: boolean }): { baseline: boolean; announce: boolean; recovered: boolean } {
+export function classify(item: Pick<Item, "at" | "events">, up: Up, liveSince: Date, o: { silent: boolean; owed?: Owed | undefined; late?: boolean; activation?: Date | undefined }): { baseline: boolean; announce: boolean; recovered: boolean } {
   if (o.silent) return { baseline: true, announce: false, recovered: false };
   const at = Date.parse(item.at);
   const recovered = o.owed !== undefined && at >= o.owed.from.getTime() && at <= o.owed.to.getTime();
-  const news = recovered || at >= liveSince.getTime() || (o.late === true && up === "new");
-  return { baseline: !news, announce: news && (recovered || (item.events?.length ?? 0) > 0 || up === "new" || up === "changed"), recovered };
+  const news = at >= (recovered && o.activation !== undefined ? o.activation.getTime() : liveSince.getTime()) || (o.late === true && up === "new");
+  return { baseline: !news, announce: recovered || (news && ((item.events?.length ?? 0) > 0 || up === "new" || up === "changed")), recovered };
 }
 
 // One event per news row of a table that declares `announce`: a new row by its id, a changed one by its id and the item's

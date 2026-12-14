@@ -150,6 +150,53 @@ test("a history replay repairs a live row with a newer edit", () =>
     expect(await s.events()).toHaveLength(1);
   }));
 
+// An owed recovery walk announces every item it reads, but its rows are news only when they happened after the account's
+// activation: a historical row stays baseline (its news watermark never moves), and a genuinely new row is never hidden, even
+// when it predates a scope discovered later.
+test("an owed recovery walk keeps historical rows baseline but announces them, and never hides a genuinely new row", () =>
+  run({ history: true }, async (s) => {
+    // The account activated 10 hours before this scope started, so an item in between is new to the account but before the scope.
+    await s.q("update core.source_accounts set live_since = $1", [at(-10 * HOUR)]);
+    await s.commit([msg("old", at(-12 * HOUR), "v1"), msg("shared", at(-5 * HOUR), "same")], { walk: "history", page: { silent: true } });
+    const [beforeOld] = await s.q("select seq, ingested_at, baseline from src_test.message where ts = 'old'");
+    const [beforeShared] = await s.q("select seq, baseline from src_test.message where ts = 'shared'");
+    expect(beforeOld.baseline).toBe(true);
+    expect(beforeShared.baseline).toBe(true);
+    await s.q("update core.source_scopes set resync = $2 where workspace_id = $1 and scope = 'c1'", [s.w.ws, JSON.stringify({ from: at(-13 * HOUR), to: at(3 * HOUR), id: "w1", owed: true })]);
+    await s.commit([msg("old", at(-12 * HOUR), "v2"), msg("post", at(-5 * HOUR), "account news"), msg("new", at(2 * HOUR), "fresh"), msg("shared", at(-5 * HOUR), "same")], { walk: "history" });
+    // All items are owed an announcement, so subscribers still receive recovered events; only items before activation are day0.
+    expect(await s.q("select body->>'id' as id, body->>'recovered' as recovered, body->>'day0' as day0 from events.log where kind = 'message' order by position")).toEqual([
+      { id: "message:c1/old", recovered: "true", day0: "true" },
+      { id: "message:c1/post", recovered: "true", day0: null },
+      { id: "message:c1/new", recovered: "true", day0: null },
+      { id: "message:c1/shared", recovered: "true", day0: null },
+    ]);
+    // The historical row is rewritten in place as history: baseline stays true and its news watermark never moves.
+    expect(await s.q("select text, seq, ingested_at, baseline from src_test.message where ts = 'old'")).toEqual([{ text: "v2", ...beforeOld }]);
+    // An unchanged baseline row recovered after activation is promoted to news so source_new returns it after the cursor.
+    const [shared] = await s.q("select baseline, seq from src_test.message where ts = 'shared'");
+    expect(shared.baseline).toBe(false);
+    expect(BigInt(shared.seq)).toBeGreaterThan(BigInt(beforeShared.seq));
+    // Items after account activation are news, even before the later scope's own live_since, and the source_new predicate
+    // returns them without any historical row.
+    expect(await s.q("select ts, baseline from src_test.message order by ts")).toEqual([
+      { ts: "new", baseline: false },
+      { ts: "old", baseline: true },
+      { ts: "post", baseline: false },
+      { ts: "shared", baseline: false },
+    ]);
+    expect((await s.q("select ts from src_test.messages where seq > 0 and not baseline order by seq")).map((r) => String(r.ts))).toEqual(["post", "new", "shared"]);
+  }));
+
+test("a live read of a silently rebuilt baseline row does not promote it as news", () =>
+  run({ history: true }, async (s) => {
+    await s.commit([msg("rebuilt", at(1 * HOUR), "text")], { walk: "history", page: { silent: true } });
+    const [before] = await s.q("select seq, ingested_at, baseline from src_test.message where ts = 'rebuilt'");
+    expect(before.baseline).toBe(true);
+    await s.commit([msg("rebuilt", at(1 * HOUR), "text")]);
+    expect(await s.q("select seq, ingested_at, baseline from src_test.message where ts = 'rebuilt'")).toEqual([before]);
+  }));
+
 test("a pushed first message in a new DM is news", () =>
   run({ liveSince: new Date(Date.now() - HOUR) }, async (s) => {
     const now = new Date().toISOString();

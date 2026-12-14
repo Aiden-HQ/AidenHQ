@@ -263,6 +263,12 @@ export async function replayCapture(cap: Capture, o: { faults: Faults; mid?: boo
       if (c === undefined) throw new Error(`source ${source} has no scope`);
       return c;
     };
+    const activation = new Map((await w.q("select source, live_since from core.source_accounts")).map((r) => [String(r.source), z.date().parse(r.live_since).getTime()]));
+    const activationOf = (source: string) => {
+      const a = activation.get(source);
+      if (a === undefined) throw new Error(`source ${source} has no account`);
+      return a;
+    };
 
     // Late items are held back and listed only after the first walk; the faults sit at random fetches.
     const injected = { deadCursor: 0, deadline: 0, late: 0, pushed: 0 };
@@ -317,9 +323,10 @@ export async function replayCapture(cap: Capture, o: { faults: Faults; mid?: boo
 
     // Passes run until nothing more lands: each round moves the clock past the next pass (and a short backoff) and waits
     // for every pass it made due. A round is short, so a pass's 10-minute budget is not spent by the clock jumping.
-    // The oracle's sets: every captured event from its scope's Day 0 window (`live_since` less the history days) exactly
-    // once, nothing else; every row once, baseline exactly when it is older than that window, with the captured data.
-    const windowOf = (source: string) => cutoffOf(source) - historyDays * DAY_MS;
+    // The oracle's sets: every captured event from its scope's Day 0 window (account activation less the history days)
+    // exactly once, nothing else; every row once, baseline exactly when it is older than the account's activation, with the
+    // captured data.
+    const windowOf = (source: string) => activationOf(source) - historyDays * DAY_MS;
     const want = new Set(cap.events.filter((e) => e.at >= windowOf(sourceName(e.connection))).map((e) => e.key));
     const rowsWant = new Map(cap.rows.map((r) => [r.key, r]));
     const heldWant = [...held].reduce((n, [name, list]) => n + (name === ROWS ? list.length : list.filter((i) => i.at >= windowOf(name)).length), 0);
@@ -356,7 +363,7 @@ export async function replayCapture(cap: Capture, o: { faults: Faults; mid?: boo
       got.set(`${String(r.source)}:${String(r.id)}`, Number(r.n));
       day0.set(`${String(r.source)}:${String(r.id)}`, r.day0 === true);
     }
-    const beforeLive = new Map(cap.events.map((e) => [e.key, e.at < cutoffOf(sourceName(e.connection))]));
+    const beforeLive = new Map(cap.events.map((e) => [e.key, e.at < activationOf(sourceName(e.connection))]));
     const rowsGot = new Map<string, { baseline: boolean; data: unknown }>();
     for (const r of await w.q(`select key, baseline, data from src_${ROWS}.row`)) rowsGot.set(String(r.key), { baseline: r.baseline === true, data: r.data });
     const scopes = (await w.q("select s.source, s.state, s.last_error, coalesce(array_agg(d.outcome || ': ' || d.why) filter (where d.outcome is not null), '{}') as d from core.source_scopes s left join core.dispositions d on d.subject = s.source || '/' || s.account || '/' || s.scope group by 1, 2, 3 order by 1")).map((r) => ({
@@ -376,7 +383,7 @@ export async function replayCapture(cap: Capture, o: { faults: Faults; mid?: boo
       rows: {
         missing: [...rowsWant.keys()].filter((k) => !rowsGot.has(k)).sort(),
         extra: [...rowsGot.keys()].filter((k) => !rowsWant.has(k)).sort(),
-        baselineWrong: [...rowsWant].filter(([k, r]) => rowsGot.has(k) && rowsGot.get(k)?.baseline !== r.at < windowOf(ROWS)).map(([k]) => k).sort(),
+        baselineWrong: [...rowsWant].filter(([k, r]) => rowsGot.has(k) && rowsGot.get(k)?.baseline !== r.at < activationOf(ROWS)).map(([k]) => k).sort(),
         dataWrong: [...rowsWant].filter(([k, r]) => rowsGot.has(k) && !isDeepStrictEqual(rowsGot.get(k)?.data, r.row)).map(([k]) => k).sort(),
       },
       day0Wrong: [...day0].filter(([k, d]) => beforeLive.has(k) && beforeLive.get(k) !== d).map(([k]) => k).sort(),
