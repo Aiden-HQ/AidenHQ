@@ -172,15 +172,22 @@ test("a conversation that cannot be read keeps the loop owed, backs off for a da
   const waiting = await obligation(x, "test:e");
   expect(waiting.claim).toBe(claim);
   expect(waiting.fails).toBe(failed.fails);
-  // Once the conversation can be read, the retry clears the failure and a normal judgment resumes.
-  await rows(x, "update mod_open_loops.obligations set resource = 'C1', claim = null, claim_until = null where key = $1", ["test:e"]);
-  const retry = await handOff(x, "test:e", "5c");
-  const [again] = await asAgent(x, [{ tool: "loops_due", args: { claim: retry } }]);
-  const readable = (again?.loops as Dict[])[0] as Dict;
+  // A successful reread under the same claim clears the failure and restores the normal retry schedule.
+  await rows(x, "update mod_open_loops.obligations set resource = 'C1' where key = $1", ["test:e"]);
+  const [recovered] = await asAgent(x, [{ tool: "loops_due", args: { claim } }]);
+  const readable = (recovered?.loops as Dict[])[0] as Dict;
   expect(readable.read_failed).toBeUndefined();
   expect(JSON.stringify(readable.thread)).toContain("(C1:1700000000.000100)");
-  expect((await obligation(x, "test:e")).read_failed).toBeNull();
-  const [accepted] = await asAgent(x, [{ tool: "loop_decide", args: { claim: retry, rev: readable.rev, key: "test:e", outcome: "waiting" } }]);
+  const recoveredRow = await obligation(x, "test:e");
+  expect(recoveredRow.read_failed).toBeNull();
+  expect(Date.parse(String(recoveredRow.next_at))).toBeLessThanOrEqual(Date.now() + 60_000);
+  // A fresh claim after the lease then lets a normal judgment settle the loop and resume its schedule.
+  await rows(x, "update mod_open_loops.obligations set claim = null, claim_until = null where key = $1", ["test:e"]);
+  const retry = await handOff(x, "test:e", "5c");
+  const [again] = await asAgent(x, [{ tool: "loops_due", args: { claim: retry } }]);
+  const reread = (again?.loops as Dict[])[0] as Dict;
+  expect(reread.read_failed).toBeUndefined();
+  const [accepted] = await asAgent(x, [{ tool: "loop_decide", args: { claim: retry, rev: reread.rev, key: "test:e", outcome: "waiting" } }]);
   expect(accepted?.settled).toBe(true);
   const resumed = await obligation(x, "test:e");
   expect(resumed.claim).toBeNull();
