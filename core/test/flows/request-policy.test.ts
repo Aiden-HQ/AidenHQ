@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { writeDigest } from "@aidenhq/core-sdk";
-import { WriteId, type AgentId } from "../../src/kinds/index.ts";
+import { AskAudience, PrincipalFacts, WriteId, type AgentId } from "../../src/kinds/index.ts";
 import { admitClaim, admitLine, admitLimits, audienceOf, eligibleOffers, principalOf, resolveOffers } from "../../src/policy/index.ts";
 import { loadOutsiderContext } from "../../src/loop/index.ts";
 import { createTask } from "../../src/work/index.ts";
@@ -42,6 +42,24 @@ test("a release id is unique", async () => {
   await violates(s.release(p, "rel-1"), /request_releases_pkey/);
 });
 
+test("an admission's audience holds one row per member of an ask", async () => {
+  const p = await s.policy(agent, { conversation: "aud|1" });
+  const a = await s.ask("slack|T1:C9:1.0", { policy: p.id });
+  const member = (subject: string) => s.q("insert into core.ask_audiences (workspace_id, policy_id, ask_id, issuer, subject) values ($1, $2, $3, 'slack:T1', $4)", [s.ws, p.id, a.id, subject]);
+  await member("U1");
+  await violates(member("U1"), /ask_audiences_pkey/);
+  const [row] = await s.q('select policy_id as policy, ask_id as ask, issuer, subject, is_agent as "isAgent", fetched_at as "fetchedAt" from core.ask_audiences where workspace_id = $1 and ask_id = $2', [s.ws, a.id]);
+  expect(AskAudience.parse(row)).toMatchObject({ policy: p.id, ask: a.id, subject: "U1", isAgent: false });
+});
+
+test("a person's verified facts are one row per issuer and subject", async () => {
+  const fact = () => s.q("insert into core.principal_facts (workspace_id, issuer, subject, member, verified_at) values ($1, 'slack:T1', 'U7', true, now())", [s.ws]);
+  await fact();
+  await violates(fact(), /principal_facts_pkey/);
+  const [row] = await s.q('select issuer, subject, member, guest, org, email, verified_at as "verifiedAt" from core.principal_facts where workspace_id = $1 and subject = $2', [s.ws, "U7"]);
+  expect(PrincipalFacts.parse(row)).toMatchObject({ member: true, guest: false, org: null, email: null });
+});
+
 test("a call usage row is unique per policy and effect key", async () => {
   const p = await s.policy(agent, { conversation: "use|1" });
   const call = (effect: string) => s.q("insert into core.request_usage (workspace_id, sender, policy_id, kind, effect_key) values ($1, 's', $2, 'call', $3)", [s.ws, p.id, effect]);
@@ -81,7 +99,7 @@ test("a claim's principal is part of its open-claim key, beside today's one clai
 });
 
 test("every new table is workspace-scoped", async () => {
-  const tables = ["asks", "request_actions", "request_policies", "request_releases", "request_decisions", "request_usage", "offers"];
+  const tables = ["asks", "request_actions", "request_policies", "request_releases", "request_decisions", "request_usage", "offers", "ask_audiences", "principal_facts"];
   const rows = await s.q("select table_name from information_schema.columns where table_schema = 'core' and column_name = 'workspace_id' and is_nullable = 'NO' and table_name = any($1)", [tables]);
   expect(rows.map((r) => r.table_name).sort()).toEqual([...tables].sort());
   const fks = await s.q(
@@ -177,7 +195,7 @@ test("the admission, offer, identity, audience, limit and context stubs answer t
     expect(await admitClaim(w.tx, w.ws, claim)).toEqual({ kind: "legacy" });
     expect(await admitClaim(w.tx, w.ws, { ...claim, kind: "represent" })).toEqual({ kind: "close" });
     expect(await admitLine(w.tx, w.ws, claim, "a")).toEqual({ kind: "legacy" });
-    expect(await principalOf(w.tx, w.ws, { issuer: "slack:T1", id: "U1" })).toMatchObject({ team: false, verifiedAt: null });
+    expect(await principalOf(w.tx, w.ws, { issuer: "slack:T1", id: "U1" })).toMatchObject({ email: null, team: false, verifiedAt: null });
     expect(await audienceOf(w.tx, w.ws, "slack|T1|C1|1.0")).toEqual([]);
     expect(await resolveOffers(w.tx, w.ws, agent)).toEqual([]);
     expect(await eligibleOffers(w.tx, w.ws, agent, p.principal, [])).toEqual([]);

@@ -25,7 +25,7 @@ const Subject = z.object({ issuer: z.string().min(1), id: z.string().min(1) });
 // A call made for someone other than the owner, under a request policy: who asks, through which offer and capability, and how
 // its result may be released. The host derives it from the attempt's or write's policy; a module never sets it.
 export const Outside = z.object({
-  principal: z.object({ subject: Subject, represents: Subject.nullable(), org: z.string().nullable(), team: z.boolean() }).loose(),
+  principal: z.object({ subject: Subject, represents: Subject.nullable(), org: z.string().nullable(), email: z.string().nullable(), team: z.boolean() }).loose(),
   offer: z.object({ name: z.string().min(1), version: z.number().int().positive() }).nullable(),
   capability: z.object({ name: z.string().min(1), version: z.number().int().positive() }),
   policy: z.uuid(),

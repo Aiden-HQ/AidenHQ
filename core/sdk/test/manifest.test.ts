@@ -486,7 +486,7 @@ describe("the public module contract", () => {
   });
 });
 
-describe("request-policy contracts (module API 3.5)", () => {
+describe("request-policy contracts (module API 3.6)", () => {
   const offer = (over: Record<string, unknown> = {}) => ({ version: 1, to: "team", brief: "offers/x.md", ...over });
   const capability = (over: Record<string, unknown> = {}) => ({ version: 1, max: "team", credential: "owner", release: "conversation", args: { type: "object" }, releases: "A confirmation.", result: { type: "object" }, ...over });
   const withOutside = (outside: Record<string, unknown>, over: Record<string, unknown> = {}) => base({ connections: { demo: conn({ outside, ...over }) } });
@@ -507,6 +507,7 @@ describe("request-policy contracts (module API 3.5)", () => {
     expect(errorsOf(m, "official")).toEqual([]);
     expect(errorsOf(m, "local")).toEqual([]);
     expect(errorsOf(m, "third-party").join()).toContain("connections.demo.outside is not open to third-party modules");
+    expect(errorsOf(withOutside({ lsit: capability() })).join()).toContain("outside.lsit must name a tool of this connection");
   });
   test("a consequential capability must be a write or destructive tool with transitions", () => {
     expect(errorsOf(withOutside({ post: capability({ consequential: true, transitions: ["book"] }) }))).toEqual([]);
@@ -545,10 +546,10 @@ describe("request-policy contracts (module API 3.5)", () => {
     expect(r.manifest.connections?.demo?.tools.egress).toBeUndefined();
     expect(r.manifest.connections?.demo?.sends.post).toEqual({ signs: "text" });
   });
-  test("MODULE_API is 3.5.0 and a ^3.0.0 module loads", () => {
-    expect(MODULE_API).toBe("3.5.0");
+  test("MODULE_API is 3.6.0 and a ^3.0.0 module loads", () => {
+    expect(MODULE_API).toBe("3.6.0");
     expect(errorsOf(base({ core: "^3.0.0" }))).toEqual([]);
-    expect(errorsOf(base({ core: "^3.5.0" }))).toEqual([]);
-    expect(errorsOf(base({ core: "^3.6.0" })).join()).toContain("core:");
+    expect(errorsOf(base({ core: "^3.6.0" }))).toEqual([]);
+    expect(errorsOf(base({ core: "^3.7.0" })).join()).toContain("core:");
   });
 });

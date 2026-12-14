@@ -12,7 +12,7 @@ import { hostWorld } from "./modhost-world.ts";
 const OBJECT = "{ type: object }";
 const MANIFEST = `protocol: 2
 version: 1.0.0
-core: ^3.5.0
+core: ^3.6.0
 name: svc
 title: Services
 description: A module whose agent offers a service to people other than the owner.
@@ -70,7 +70,7 @@ export async function servicesWorld(o: Parameters<typeof hostWorld>[0] = {}) {
   await h.q("update core.connections set status = 'connected' where workspace_id = $1 and name in ('svc', 'svchttp')", [h.ws]);
   await h.host.refresh();
   const ws = h.ws;
-  const principal = (id: string, team = false): Principal => ({ subject: { issuer: "slack:T1", id }, represents: null, org: team ? "T1" : null, team, verifiedAt: team ? new Date().toISOString() : null, delegation: null });
+  const principal = (id: string, team = false): Principal => ({ subject: { issuer: "slack:T1", id }, represents: null, org: team ? "T1" : null, email: null, team, verifiedAt: team ? new Date().toISOString() : null, delegation: null });
   /** A policy for `agent` (a `service` root by default, under the module's offer), or with `parent` its derived child. */
   const policy = (agent: AgentId, p: Partial<NewPolicy> = {}, parent?: RequestPolicy) =>
     h.tx((w) =>

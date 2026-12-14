@@ -64,7 +64,7 @@ const Row = z.object({
   offered: z.boolean(),
   drift: z.string().nullable(),
   signs: z.string().nullable(),
-  outside: Outside.nullable(),
+  outside: Outside.nullish(),
 });
 type Row = z.infer<typeof Row>;
 

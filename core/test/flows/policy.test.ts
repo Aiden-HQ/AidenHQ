@@ -127,7 +127,7 @@ test("authority to act is read fresh: fence, assignee, grant and unknown tools",
 // stub), a revoked one refuses, and a write's claim decides on the policy stored with the write, never the run's.
 async function withPolicy(store: Store, f: Awaited<ReturnType<typeof fixture>>, kind: NewPolicy["kind"]) {
   return store.tx(async (tx) => {
-    const p = await recordPolicy(tx, f.ws, { kind, provenance: kind === "background" ? "filing" : "claim", principal: { subject: { issuer: "slack:T1", id: "U9" }, represents: null, org: null, team: false, verifiedAt: null, delegation: null }, agent: f.agent, offer: kind === "background" ? null : { name: "help", version: 1 }, uses: [], gate: "none", context: "conversation", conversation: `c:${kind}`, budget: { sender: "slack:T1:U9", conversation: `c:${kind}` } });
+    const p = await recordPolicy(tx, f.ws, { kind, provenance: kind === "background" ? "filing" : "claim", principal: { subject: { issuer: "slack:T1", id: "U9" }, represents: null, org: null, email: null, team: false, verifiedAt: null, delegation: null }, agent: f.agent, offer: kind === "background" ? null : { name: "help", version: 1 }, uses: [], gate: "none", context: "conversation", conversation: `c:${kind}`, budget: { sender: "slack:T1:U9", conversation: `c:${kind}` } });
     await tx.query("update core.attempts set policy_id = $2 where workspace_id = $1 and id = $3", [f.ws, p.id, f.attempt]);
     return p;
   });

@@ -92,6 +92,34 @@ create table core.request_releases (
 );
 create index request_releases_policy on core.request_releases (workspace_id, policy_id);
 
+-- The conversation's members as fetched when an ask was admitted, one row per member, for the audience check.
+create table core.ask_audiences (
+  workspace_id uuid not null references core.workspaces(id),
+  policy_id uuid not null,
+  ask_id uuid not null,
+  issuer text not null,
+  subject text not null,
+  is_agent boolean not null default false,
+  fetched_at timestamptz not null default now(),
+  primary key (workspace_id, ask_id, issuer, subject),
+  foreign key (workspace_id, policy_id) references core.request_policies(workspace_id, id),
+  foreign key (workspace_id, ask_id) references core.asks(workspace_id, id)
+);
+create index ask_audiences_policy on core.ask_audiences (workspace_id, policy_id, fetched_at desc);
+
+-- What the verified identity source last said about a person: member or guest, org and email. Team status joins on it.
+create table core.principal_facts (
+  workspace_id uuid not null references core.workspaces(id),
+  issuer text not null,
+  subject text not null,
+  member boolean not null default false,
+  guest boolean not null default false,
+  org text,
+  email text,
+  verified_at timestamptz not null,
+  primary key (workspace_id, issuer, subject)
+);
+
 -- Every admission, call, delivery, gate and limit decision (each refusal is one).
 create table core.request_decisions (
   workspace_id uuid not null references core.workspaces(id),

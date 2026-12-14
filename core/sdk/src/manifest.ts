@@ -24,7 +24,7 @@ const moduleName = z.string().regex(MODULE_NAME, "a module name is lowercase let
  * The module API this SDK provides (SemVer, `core/sdk/package.json`'s version): the manifest schema, `HostApi`, the
  * helpers and the zod major the SDK re-exports. A manifest's `core:` range must cover it.
  */
-export const MODULE_API = "3.5.0";
+export const MODULE_API = "3.6.0";
 /** The header a manifest the kernel writes for a new module starts with: `core` stays at the base API a new module uses, so any kernel of this major can load it. */
 export const MANIFEST_HEADER = { protocol: 2, version: "1.0.0", core: "^3.0.0" } as const;
 // semver.org's grammar.
@@ -460,6 +460,10 @@ const Connection = z
     for (const t of c.tools.egress ?? []) if (!read.includes(t)) fail(["tools", "egress"], `egress tool ${t} must be a read tool`);
     if (c.identity !== undefined && !read.includes(c.identity)) fail(["identity"], `identity ${c.identity} must be a read tool`);
     for (const [t, cap] of Object.entries(c.outside ?? {})) {
+      if (!read.includes(t) && !write.includes(t) && !destructive.includes(t)) {
+        fail(["outside", t], `outside.${t} must name a tool of this connection`);
+        continue;
+      }
       if (!cap.consequential) continue;
       if (!write.includes(t) && !destructive.includes(t)) fail(["outside", t, "consequential"], `outside.${t} is consequential: it must name a write or destructive tool of this connection`);
       if (cap.transitions.length === 0) fail(["outside", t, "transitions"], `outside.${t} is consequential: name the connector transitions it makes`);

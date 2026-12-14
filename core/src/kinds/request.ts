@@ -17,6 +17,8 @@ export const Principal = z.object({
   subject: Subject,
   represents: Subject.nullable(),
   org: z.string().nullable(),
+  // From the verified identity source only; null until one is connected.
+  email: z.string().nullable(),
   team: z.boolean(),
   verifiedAt: z.iso.datetime({ offset: true }).nullable(),
   delegation: z.object({ grant: z.string(), actor: Subject, scope: z.array(z.string()), expires: z.string(), revokedAt: z.string().nullable() }).nullable(),
@@ -123,4 +125,12 @@ export type RequestFacts = {
   callsReserved: number;
   delivery: Delivery;
 };
+/** One `core.ask_audiences` row: a conversation member as fetched when the request was admitted. */
+export const AskAudience = z.object({ policy: z.uuid(), ask: z.uuid(), issuer: z.string().min(1), subject: z.string().min(1), isAgent: z.boolean(), fetchedAt: z.date() });
+export type AskAudience = z.infer<typeof AskAudience>;
+
+/** One `core.principal_facts` row: what the verified identity source last said about a person. */
+export const PrincipalFacts = z.object({ issuer: z.string().min(1), subject: z.string().min(1), member: z.boolean(), guest: z.boolean(), org: z.string().nullable(), email: z.string().nullable(), verifiedAt: z.date() });
+export type PrincipalFacts = z.infer<typeof PrincipalFacts>;
+
 export type RequestRefusal = { code: RequestCode; why: string };

@@ -21,7 +21,7 @@ afterAll(async () => {
   await l?.close();
 }, 30_000);
 
-const asker: Principal = { subject: { issuer: "slack:T1", id: "U9" }, represents: null, org: null, team: false, verifiedAt: null, delegation: null };
+const asker: Principal = { subject: { issuer: "slack:T1", id: "U9" }, represents: null, org: null, email: null, team: false, verifiedAt: null, delegation: null };
 const policy = (agent: AgentId, kind: NewPolicy["kind"], uses: NewPolicy["uses"] = []) =>
   l.tx((w) =>
     recordPolicy(w.tx, w.ws, { kind, provenance: kind === "background" ? "filing" : "claim", principal: asker, agent, offer: kind === "background" ? null : { name: "help", version: 1 }, uses, gate: "none", context: "conversation", conversation: `c:${crypto.randomUUID()}`, budget: { sender: "slack:T1:U9", conversation: null } }),
