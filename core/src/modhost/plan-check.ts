@@ -426,7 +426,7 @@ function checkMime(v: Verify, m: Awaited<ReturnType<typeof PostalMime.parse>>, a
   // One text/plain part: a multipart message could show its reader an alternative the check never compared. Where attachments are
   // allowed, a multipart/mixed message is that part followed by files, and its text is the one compared.
   const type = headerOf("content-type") ?? "text/plain";
-  if (!(m.attachments?.length ? /^multipart\/mixed\b/i : /^text\/plain\b/i).test(type)) return m.attachments?.length ? "a message with attachments is multipart/mixed" : "a mime message is a single text/plain part";
+  if (!(sent.length ? /^multipart\/mixed\b/i : /^text\/plain\b/i).test(type)) return sent.length ? "a message with attachments is multipart/mixed" : "a mime message is a single text/plain part";
   // Where replies go is part of who the message reaches: only a pinned Reply-To may be set.
   if (count("reply-to") > 0 && !Object.keys(v.fixed ?? {}).some((k) => k.toLowerCase() === "reply-to")) return "the message has a Reply-To the tool does not declare";
   for (const h of [...RECIPIENTS, "from", "subject", "reply-to", "content-type", "content-transfer-encoding"]) if (count(h) > 1) return `the message has the ${h} header more than once`;

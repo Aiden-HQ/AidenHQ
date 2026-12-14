@@ -230,7 +230,10 @@ It is validated strictly when the module loads.
 An app's intake is one store (the apps platform's `requests` table) and one gate route, for every app the gate fronts (a shared
 app or a door; never a preview). The app's own page posts `POST /.aidenhq/ask` on its own host, same origin; the gate attaches the
 verified visitor and the kernel re-resolves the role (a blocked visitor is refused). Limits: 20 items an hour per person per
-app and 50 open per app (feedback signals never count). Each item has a kind:
+app and 50 open per app (feedback signals never count). An `ask`, `action` or `access` post may carry `key` (8 to 200 characters, one per
+submission; a feedback signal ignores it): the same key from the same visitor on the same app is the same request (same id, counted once, its comment posted once), so a
+resend after a 5xx or a dropped connection files nothing new; the starter's `ask()` and `act()` make one and resend it. Each
+item has a kind:
 
 - **`ask`** (`{text}`, up to 4000 characters) and **`action`** (`{action, inputs}`: a name the app declares in its `actions`,
   with its declared inputs) go to the viewer's own thread: a child task of the app's durable task, one per viewer, so viewers

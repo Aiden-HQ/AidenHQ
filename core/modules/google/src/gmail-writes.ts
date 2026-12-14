@@ -50,7 +50,10 @@ const Mail = z.object({
   account,
 });
 type Mail = z.infer<typeof Mail>;
-const SendMail = Mail.extend({ attachments: z.array(z.object({ name: z.string().max(500), size: z.number().int().min(0), sha256: z.string().length(64) })).max(100).optional().describe("Set by the code host from the draft's own files (name, size, hash): never given") });
+/** What a reviewer is shown of the files a draft carries (and what the verifier binds the message to): name, size and a hash of the bytes. */
+const FileFact = z.object({ name: z.string().max(500), size: z.number().int().min(0), sha256: z.string().length(64) });
+type FileFact = z.infer<typeof FileFact>;
+const SendMail = Mail.extend({ attachments: z.array(FileFact).max(100).optional().describe("Set by the code host from the draft's own files (name, size, hash): never given") });
 
 const FOLD = "\r\n ";
 /** Refused if it could end the header (CR or LF). */
@@ -141,10 +144,6 @@ async function draftAttachments(g: Google, draftId: string, messageId: string, r
   }));
 }
 
-
-/** What a reviewer is shown of the files a draft carries (and what the verifier binds the message to): name, size and a hash of the bytes. */
-const FileFact = z.object({ name: z.string().max(500), size: z.number().int().min(0), sha256: z.string().length(64) });
-type FileFact = z.infer<typeof FileFact>;
 const factsOf = (files: Attachment[]): FileFact[] => files.map((f) => ({ name: f.name, size: f.data.length, sha256: createHash("sha256").update(f.data).digest("hex") }));
 const sameFiles = (a: readonly FileFact[], b: readonly FileFact[]) => a.length === b.length && a.every((f, i) => f.name === b[i]!.name && f.sha256 === b[i]!.sha256);
 

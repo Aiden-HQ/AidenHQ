@@ -131,7 +131,8 @@ export function mountAppRequests(http: Http, d: AppRequests): void {
     let task: TaskId | undefined;
     try {
       // A resent request whose comment was posted already keeps its thread: nothing is posted again.
-      const delivered = (await d.gate.store.pool.query("select 1 from core.effects where workspace_id = $1 and effect_key = $2", [ws, `app-request:${id}`])).rowCount !== 0;
+      const posted = () => d.gate.store.pool.query("select 1 from core.effects where workspace_id = $1 and effect_key = $2", [ws, `app-request:${id}`]).then((r) => r.rowCount !== 0);
+      const delivered = await posted();
       if ((kind === "ask" || kind === "action") && !delivered) task = await thread(app, String(row.owner), viewer);
       // The request is stored (and counted against the person's and the app's limits) before anything wakes the owning agent; a
       // request sent again under its key is the stored one, and its comment is posted at most once (its effect key).
@@ -146,8 +147,8 @@ export function mountAppRequests(http: Http, d: AppRequests): void {
         } catch (e) {
           // Nobody was told: the request goes too, so a retry does not leave a second one nobody will answer. A resend of it that
           // posted meanwhile keeps it.
-          const posted = await d.gate.store.pool.query("select 1 from core.effects where workspace_id = $1 and effect_key = $2", [ws, `app-request:${id}`]).then((r) => r.rowCount !== 0, (err: unknown) => (log("error", "apps", "reading whether an app request was posted failed", err), false));
-          if (!posted) await worker("request_drop", { id }).catch((err: unknown) => log("error", "apps", "app request drop failed", err));
+          const kept = await posted().catch((err: unknown) => (log("error", "apps", "reading whether an app request was posted failed", err), false));
+          if (!kept) await worker("request_drop", { id }).catch((err: unknown) => log("error", "apps", "app request drop failed", err));
           throw e;
         }
       }

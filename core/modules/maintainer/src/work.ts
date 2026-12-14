@@ -39,7 +39,6 @@ export async function fixInFlight(ctx: HostApi, repo: string, number: number): P
   return { closed: fixes.state !== "open", task, prs: fixes.open_prs ?? [] };
 }
 
-/** The fix in flight on an issue, if any. */
 async function activeFix(ctx: HostApi, repo: string, number: number): Promise<{ task: boolean; prs: number[] } | undefined> {
   const { task, prs } = await fixInFlight(ctx, repo, number);
   return task || prs.length ? { task, prs } : undefined;
