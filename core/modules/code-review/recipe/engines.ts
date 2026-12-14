@@ -3,8 +3,9 @@
 //   codex:       `codex exec review --base <base>` (Codex's review mode; its structured review is the session's ExitedReviewMode).
 //                Priority P0-P2 is important, P3 a nit.
 //   claude-code: Claude Code's built-in `/code-review <effort> <base>..HEAD` skill. Its forked reviewer's last message is the skill's own
-//                output contract: a JSON array of { file, line, summary, failure_scenario, severity } (medium and up), or one line per
-//                finding `path:line — important|pre_existing|nit — text` (low), or `(none)` (alone or first, then prose) / `[]`. Anything else is no review.
+//                output contract: a JSON array of { file, line, summary, failure_scenario, severity } (medium and up), one line per
+//                finding `path:line — important|pre_existing|nit — text`, or `path:line — severity` with the text below it, or a table
+//                row (`| path:line | severity | text |`) (low), or `(none)` (alone or first, then prose) / `[]`. Anything else is no review.
 //   codegenie:   `codegenie review --base <base> --head <head> --format json` (its own planning and verification): critical, high and
 //                medium are important, low a nit. Its working tree is the trusted base (it reads codegenie.toml from there).
 // Every engine runs in its own throwaway clone of the box's history (snapshot), with no credential but the run's capped model token
@@ -189,31 +190,103 @@ async function codex({ model, effort, root, base, head, minutes, scratch }: Engi
 
 // ---- claude-code ----
 
-/** `path:line — severity — text` (the skill's line at low effort; the dashes may be any dash). */
-const LINE = /^\s*(?:[-*]\s+|\d+\.\s+)?`?([^\s`:][^`:]*?):(\d+)(?:-\d+)?`?\s+[—–-]+\s+(important|pre_existing|nit)\s+[—–-]+\s+(.+)$/i;
-/** A line that starts like a finding (`path:line`): one LINE can't read makes the answer unreadable, never a shorter list. */
-const LOCATED = /^\s*(?:[-*]\s+|\d+\.\s+)?`?[^\s`:][^`:\s]*:\d+/;
+/** A heading, bullet, numbered item or plain line that starts with `path:line`; its text is everything after the location. */
+const LOCATED = /^\s*(?:#{1,6}\s+|[-*]\s+|\d+\.\s+)?`?([^\s`:][^`:]*?):(\d+)(?:-\d+)?`?(.*)$/;
+/** The severity words the skill uses, and a table cell holding only one of them. */
+const SEVERITY = /^(important|pre_existing|nit)$/i;
+/** The skill's single-line form: `path:line — severity — text` (the dashes may be any dash). */
+const ONE_LINE = /^\s*[—–-]+\s*(important|pre_existing|nit)\s+[—–-]+\s+(.+)$/i;
+/** `path:line — severity`, with the finding's text on the following lines until the next heading or finding. */
+const SEVERITY_ONLY = /^\s*[—–-]+\s*(important|pre_existing|nit)\s*$/i;
+/** A markdown table row and a cell holding only `path:line`. */
+const TABLE_ROW = /^\s*\|(.+)\|\s*$/;
+const LOCATION_CELL = /^`?([^\s`:][^`:]*?):(\d+)(?:-\d+)?`?$/;
+const HEADING = /^\s*#{1,6}\s+/;
+const FENCE = /^\s*(?:```|~~~)/;
 const titleOf = (text: string) => (/^(.+?[.!?])(\s|$)/.exec(text)?.[1] ?? text).slice(0, 120);
+
+/** The lines that are a code fence or inside one, so an example never reads as a heading, table or finding. */
+function fenceMask(lines: string[]): boolean[] {
+  let fenced = false;
+  return lines.map((l) => {
+    const marker = FENCE.test(l);
+    const inside = fenced || marker;
+    if (marker) fenced = !fenced;
+    return inside;
+  });
+}
+
+/** A line that starts with a located finding and the severity beside it; the text may be on the line or below it. */
+function locatedLine(line: string): { location: { path: string; line: number }; severity: string; text?: string | undefined } | undefined {
+  const m = LOCATED.exec(line);
+  if (!m) return undefined;
+  const rest = m[3]!;
+  const one = ONE_LINE.exec(rest);
+  if (one) return { location: { path: m[1]!, line: Number(m[2]) }, severity: one[1]!.toLowerCase(), text: one[2]! };
+  const only = SEVERITY_ONLY.exec(rest);
+  return only ? { location: { path: m[1]!, line: Number(m[2]) }, severity: only[1]!.toLowerCase() } : undefined;
+}
+
+/** A table row carrying `path:line`, a severity and the finding's text. */
+function tableLine(line: string, rel: (p: string) => string): RawFinding | undefined {
+  const row = TABLE_ROW.exec(line);
+  if (!row) return undefined;
+  const cells = row[1]!.split(/(?<!\\)\|/).map((c) => c.trim().replace(/\\\|/g, "|"));
+  const at = cells.findIndex((c) => LOCATION_CELL.test(c));
+  if (at < 0) return undefined;
+  const sevAt = cells.findIndex((c, i) => i !== at && SEVERITY.test(c));
+  if (sevAt < 0) return undefined;
+  const why = cells.filter((c, i) => i !== at && i !== sevAt && c).join(" — ");
+  if (!why) return undefined;
+  const m = LOCATION_CELL.exec(cells[at]!)!;
+  return { severity: cells[sevAt]!.toLowerCase(), path: rel(m[1]!), line: Number(m[2]), title: titleOf(why), why };
+}
 
 /** The /code-review skill's own answer as our findings, or undefined when it isn't one of its output shapes. */
 export function skillFindings(message: string, rel: (p: string) => string): RawFinding[] | undefined {
   const text = message.trim();
   if (/^\(none\)$/i.test(text)) return [];
-  const fenced = /```(?:json)?\s*\n([\s\S]*?)\n```/.exec(text)?.[1] ?? (text.startsWith("[") ? text : undefined);
-  if (fenced !== undefined) {
-    let list: unknown;
-    try { list = JSON.parse(fenced); } catch { return undefined; }
-    if (!Array.isArray(list)) return undefined;
-    return list.map((f) => {
-      // as: an untyped JSON value read for the fields this code uses; each is checked where it is used (clean)
-      const x = (f ?? {}) as { file?: unknown; line?: unknown; summary?: unknown; failure_scenario?: unknown; severity?: unknown };
-      const summary = String(x.summary ?? "");
-      return { severity: String(x.severity ?? "").toLowerCase(), path: rel(String(x.file ?? "")), line: Number(x.line), title: titleOf(summary), why: x.failure_scenario ? `${summary}\n\nFailure scenario: ${String(x.failure_scenario)}` : summary };
-    });
-  }
   const lines = text.split("\n");
-  if (lines.some((l) => LOCATED.test(l) && !LINE.test(l))) return undefined;
-  const found = lines.flatMap((l) => { const m = LINE.exec(l); return m ? [{ severity: m[3]!.toLowerCase(), path: rel(m[1]!), line: Number(m[2]), title: titleOf(m[4]!), why: m[4]! }] : []; });
+  const inFence = fenceMask(lines);
+  const found: RawFinding[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (inFence[i]) continue;
+    const table = tableLine(lines[i]!, rel);
+    if (table) { found.push(table); continue; }
+    const located = locatedLine(lines[i]!);
+    if (!located) continue;
+    let why = located.text;
+    if (why === undefined) {
+      // The explanation below a `path:line — severity` line, ending at the next heading, table or finding outside a code fence.
+      const below: string[] = [];
+      for (let j = i + 1; j < lines.length; j++) {
+        const l = lines[j]!;
+        if (!inFence[j] && (HEADING.test(l) || TABLE_ROW.test(l) || locatedLine(l))) break;
+        // Keep an example's indentation; prose loses the list's own indent.
+        if (inFence[j]) below.push(l);
+        else if (l.trim()) below.push(l.trim());
+      }
+      why = below.join("\n");
+    }
+    // A finding with no text has no title, and `findings.ts` drops it: not a readable finding.
+    if (!why) continue;
+    found.push({ severity: located.severity, path: rel(located.location.path), line: located.location.line, title: titleOf(why), why });
+  }
+  // A JSON answer is read only when no line or table finding was: a finding's own fenced example must not replace it.
+  if (!found.length) {
+    const encoded = /```(?:json)?\s*\n([\s\S]*?)\n```/.exec(text)?.[1] ?? (text.startsWith("[") ? text : undefined);
+    if (encoded !== undefined) {
+      let list: unknown;
+      try { list = JSON.parse(encoded); } catch { return undefined; }
+      if (!Array.isArray(list)) return undefined;
+      return list.map((f) => {
+        // as: an untyped JSON value read for the fields this code uses; each is checked where it is used (clean)
+        const x = (f ?? {}) as { file?: unknown; line?: unknown; summary?: unknown; failure_scenario?: unknown; severity?: unknown };
+        const summary = String(x.summary ?? "");
+        return { severity: String(x.severity ?? "").toLowerCase(), path: rel(String(x.file ?? "")), line: Number(x.line), title: titleOf(summary), why: x.failure_scenario ? `${summary}\n\nFailure scenario: ${String(x.failure_scenario)}` : summary };
+      });
+    }
+  }
   // `(none)` as the first line then prose (the reviewer says what it read): no findings, only once no finding shape was found above.
   return found.length ? found : /^\(none\)\s*\n/i.test(text) && !/^\s*[[{]/m.test(text) ? [] : undefined;
 }
