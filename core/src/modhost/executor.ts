@@ -2,6 +2,7 @@ import { endsSigned, fieldAt, Outside, signedFieldsIn, writeDigest, type Connect
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { AgentId, AttemptId, type AttemptRef, Authority, errText, isMap, type Refusal, TaskId, type WorkspaceId, log } from "../kinds/index.ts";
+import { principalNow } from "../policy/index.ts";
 import type { Store } from "../store/index.ts";
 import type { Executor } from "../writes/index.ts";
 import { appOf, LACKED, lacks, planNeed, type AppMints } from "./app-account.ts";
@@ -197,7 +198,11 @@ export function createExecutor(d: Deps): Executor {
        where w.workspace_id = $1 and w.id = $2`,
       [d.ws, id],
     );
-    return rows[0] ? Row.parse(rows[0]) : undefined;
+    if (!rows[0]) return undefined;
+    const r = Row.parse(rows[0]);
+    // Who asks, as of this send: never the principal stored when the policy was admitted.
+    const o = r.outside;
+    return o ? { ...r, outside: { ...o, principal: await d.store.tx((tx) => principalNow(tx, d.ws, o.policy)) } } : r;
   };
 
   // The credential store answers for the account the write was filed under, not for whichever is the default now: a

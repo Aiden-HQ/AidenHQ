@@ -72,14 +72,46 @@ export function argsRefusal(o: ToolOutside, args: unknown): string | undefined {
   return undefined;
 }
 
-// A capability's `args` or `result` as zod reads it; null when it is not a JSON Schema the core reads (nothing passes it).
+/** A schema outside the subset the kernel enforces: nothing passes it. */
+export const UNENFORCEABLE: unique symbol = Symbol("unenforceable");
+
+// The JSON Schema subset a capability's `args` and `result` may use, so validation and projection agree on which fields exist:
+// no references, compositions, tuples or schema-valued `additionalProperties`. `default` is dropped (zod would fill it in).
+const KEYWORDS = new Set(["type", "properties", "required", "items", "additionalProperties", "enum", "const", "description", "title", "examples", "format", "pattern", "minLength", "maxLength", "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf", "minItems", "maxItems", "uniqueItems", "minProperties", "maxProperties", "$schema", "default"]);
+/** The schema as the kernel enforces it (its `default`s dropped), or null when it uses anything outside the subset. */
+export function enforced(schema: unknown): Record<string, unknown> | null {
+  if (!isMap(schema) || Object.keys(schema).some((k) => !KEYWORDS.has(k))) return null;
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(schema)) {
+    if (k === "default") continue;
+    if (k === "properties") {
+      if (!isMap(v)) return null;
+      const props: Record<string, unknown> = {};
+      for (const [name, sub] of Object.entries(v)) {
+        const e = enforced(sub);
+        if (!e) return null;
+        props[name] = e;
+      }
+      out[k] = props;
+    } else if (k === "items") {
+      const e = enforced(v);
+      if (!e) return null;
+      out[k] = e;
+    } else if (k === "additionalProperties" && typeof v !== "boolean") return null;
+    else out[k] = v;
+  }
+  return out;
+}
+
+// A capability's `args` or `result` as zod reads it; null when it is outside the subset or zod cannot read it.
 const SCHEMAS = new Map<string, z.ZodType | null>();
 export function schemaOf(schema: Record<string, unknown>): z.ZodType | null {
   const key = JSON.stringify(schema);
   let s = SCHEMAS.get(key);
   if (s === undefined) {
+    const e = enforced(schema);
     try {
-      s = z.fromJSONSchema(z.record(z.string(), z.unknown()).parse(noDefaults(schema)));
+      s = e ? z.fromJSONSchema(e) : null;
     } catch {
       s = null;
     }
@@ -89,36 +121,23 @@ export function schemaOf(schema: Record<string, unknown>): z.ZodType | null {
   return s;
 }
 
-// A `default` would let a value missing a required field pass (zod fills it in, and every caller checks the original).
-const noDefaults = (v: unknown): unknown => (Array.isArray(v) ? v.map(noDefaults) : isMap(v) ? Object.fromEntries(Object.entries(v).filter(([k]) => k !== "default").map(([k, x]) => [k, noDefaults(x)])) : v);
 const canonical = (v: unknown): string => JSON.stringify(sorted(v));
 const sorted = (v: unknown): unknown => (Array.isArray(v) ? v.map(sorted) : isMap(v) ? Object.fromEntries(Object.keys(v).sort().filter((k) => v[k] !== undefined).map((k) => [k, sorted(v[k])])) : v);
-
-/** A schema the projection cannot follow (a reference or a composition decides which fields exist): nothing passes it. */
-export const UNENFORCEABLE: unique symbol = Symbol("unenforceable");
-const COMPOSED = ["$ref", "$dynamicRef", "allOf", "anyOf", "oneOf", "not", "if", "then", "else", "patternProperties", "dependentSchemas", "unevaluatedProperties"];
 
 /**
  * A value as the schema names it: an object keeps only the properties the schema declares (all of them when it declares
  * none), an array each item as `items` names it. What the action digest binds, and all a result releases.
  */
 export function project(schema: unknown, v: unknown): unknown {
-  if (!isMap(schema)) return v;
-  if (COMPOSED.some((k) => k in schema)) return UNENFORCEABLE;
-  if (Array.isArray(v)) {
-    const items = v.map((x) => project(schema.items, x));
-    return items.includes(UNENFORCEABLE) ? UNENFORCEABLE : items;
-  }
-  if (!isMap(v)) return v;
-  const props = isMap(schema.properties) ? schema.properties : null;
-  if (props === null) return v;
+  const e = enforced(schema);
+  return e ? pick(e, v) : UNENFORCEABLE;
+}
+function pick(schema: Record<string, unknown>, v: unknown): unknown {
+  if (Array.isArray(v)) return isMap(schema.items) ? v.map((x) => pick(schema.items as Record<string, unknown>, x)) : v; // as: enforced() made every `items` a schema map
+  if (!isMap(v) || !isMap(schema.properties)) return v;
+  const props = schema.properties;
   const out: Record<string, unknown> = {};
-  for (const k of Object.keys(props).sort()) {
-    if (!Object.hasOwn(v, k) || v[k] === undefined) continue;
-    const x = project(props[k], v[k]);
-    if (x === UNENFORCEABLE) return UNENFORCEABLE;
-    out[k] = x;
-  }
+  for (const k of Object.keys(props).sort()) if (Object.hasOwn(v, k) && v[k] !== undefined) out[k] = pick(props[k] as Record<string, unknown>, v[k]); // as: enforced() made every property a schema map
   return out;
 }
 const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);

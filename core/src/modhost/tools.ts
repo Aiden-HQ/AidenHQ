@@ -206,6 +206,8 @@ export function createToolHost(d: Deps): ToolHost {
   const over = (b: Bounds | undefined) => Boolean(b && (b.signal.aborted || Date.now() >= b.deadline));
   const cancelled = (): Refusal => refuse("cancelled", "the calling module's call ended");
 
+  // A capability call refused in the module's own words: a bound run reads only the kernel's.
+  const moduleRefused = (outside: Outside): Refusal => refuse("capability_refused", `${outside.capability.name} refused the call`);
   // A bound run's capability call: its host-derived `outside` facts, or none (unbound, or no capability).
   const outsideFor = async (ref: AttemptRef | undefined, c: { connection: string; tool: string }): Promise<Outside | undefined> => (ref && ref.ws === d.ws ? (await d.store.tx((tx) => outsideOf(tx, ref, c)))?.outside : undefined);
   // `outside`: given by a caller that already derived it (null: none); else derived here, so the module's argument hook sees it.
@@ -290,7 +292,7 @@ export function createToolHost(d: Deps): ToolHost {
       });
       if ("ok" in r) {
         // The hook pins or refuses; an answer with neither keeps the arguments as they are.
-        if (isMap(r.value) && typeof r.value.refuse === "string") return refuse("hook_refused", r.value.refuse);
+        if (isMap(r.value) && typeof r.value.refuse === "string") return outside ? moduleRefused(outside) : refuse("hook_refused", r.value.refuse);
         if (isMap(r.value) && "args" in r.value) args = r.value.args;
         // It may also pin the account the write goes as, on a connection with several (an agent's own Slack app: the account is
         // the agent's entry in the secret map, never one a caller names). It must be one the kernel holds a credential for.
@@ -300,7 +302,7 @@ export function createToolHost(d: Deps): ToolHost {
           if ("outage" in h) return refuse("unavailable", h.outage);
           if ("missing" in h) return refuse("unknown_account", `${c.connection} has no account ${account}`);
         }
-      } else if (r.error !== "no_handler") return refuse("hook_failed", `${c.connection}'s hook:args: ${r.why}`);
+      } else if (r.error !== "no_handler") return outside ? moduleRefused(outside) : refuse("hook_failed", `${c.connection}'s hook:args: ${r.why}`);
     }
     // Its account is the hook's to name: with none, nothing is sent (an entry that happens to be called `default` is not the default).
     if (mapped && account === undefined) return refuse("no_account", `${c.connection}'s account is named by its module from who is asking, and it named none`);
@@ -325,6 +327,8 @@ export function createToolHost(d: Deps): ToolHost {
       const { rows } = await d.store.pool.query("select input_schema from core.tools where workspace_id = $1 and connection = $2 and tool = $3", [d.ws, c.connection, c.tool]);
       if (!isSelector(rows[0]?.input_schema)) return readOne(ref, c, b, by);
     }
+    // A capability's answer is released whole and in its declared shape, so a bound run never sweeps (the merge names accounts).
+    if (await outsideFor(ref, c)) return readOne(ref, c, b, by);
     const accounts = await d.creds.accounts(c.connection).catch(() => []);
     if (accounts.length < 2) return readOne(ref, c, b, by);
     const end = new AbortController();
@@ -400,7 +404,7 @@ export function createToolHost(d: Deps): ToolHost {
     const signal = b ? { signal: b.signal } : {};
     // A read the module answers itself, before the vendor is asked: its answer is the result (no `hook:result` after it).
     if (o.m.bundle && o.c.tools.answer?.includes(c.tool)) {
-      const r = await d.workers.invoke(o.m.name, "hook:answer", { connection: c.connection, tool: c.tool, args: p.args, account: bound.account }, left(b, c.connection), { ...(ref ? { ref } : {}), bound, ...signal });
+      const r = await d.workers.invoke(o.m.name, "hook:answer", { connection: c.connection, tool: c.tool, args: p.args, account: bound.account }, left(b, c.connection), { ...(ref ? { ref } : {}), bound, ...(outside ? { outside } : {}), ...signal });
       if ("ok" in r && isMap(r.value) && typeof r.value.refuse === "string") return refuse("hook_refused", capBytes(r.value.refuse, c));
       if ("ok" in r && isMap(r.value) && "result" in r.value) return { kind: "ok", result: c.uncapped ? r.value.result : capBytes(r.value.result, c) };
       if (!("ok" in r) && r.error !== "no_handler") return { kind: "failed", error: capBytes(`${c.connection}'s hook:answer: ${r.why}`, c) };
@@ -451,7 +455,7 @@ export function createToolHost(d: Deps): ToolHost {
     let result = out.result;
     if (o.m.bundle) {
       if (over(b)) return cancelled();
-      const r = await d.workers.invoke(o.m.name, "hook:result", { connection: c.connection, tool: c.tool, args: p.args, result }, left(b, c.connection), { ...(ref ? { ref } : {}), bound, ...signal });
+      const r = await d.workers.invoke(o.m.name, "hook:result", { connection: c.connection, tool: c.tool, args: p.args, result }, left(b, c.connection), { ...(ref ? { ref } : {}), bound, ...(outside ? { outside } : {}), ...signal });
       if ("ok" in r && isMap(r.value) && "result" in r.value) result = r.value.result;
       else if (!("ok" in r) && r.error !== "no_handler") return { kind: "failed", error: `${c.connection}'s hook:result: ${r.why}` };
     }
@@ -476,7 +480,7 @@ export function createToolHost(d: Deps): ToolHost {
     } else {
       const outside = await outsideFor(ref, c);
       const r = await d.workers.invoke(o.m.name, `plan:${c.connection}.${c.tool}`, c.args, timeoutOf(c.connection), { ...(ref ? { ref } : {}), bound: { connection: c.connection, account: c.account ?? "default" }, ...(outside ? { outside } : {}) });
-      if (!("ok" in r)) return refuse(r.error === "no_handler" ? "no_plan" : "plan_failed", `${c.connection}.${c.tool} has no plan that renders its request: ${r.why}`);
+      if (!("ok" in r)) return outside && r.error !== "no_handler" ? moduleRefused(outside) : refuse(r.error === "no_handler" ? "no_plan" : "plan_failed", `${c.connection}.${c.tool} has no plan that renders its request: ${r.why}`);
       planned = r.value;
     }
     const plan = Plan.safeParse(planned);

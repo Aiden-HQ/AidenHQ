@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { argsDigest } from "@aidenhq/core-sdk";
-import { AttemptId, TaskId, WorkspaceId, type AgentId, type AttemptRef, type Capability, type RequestFacts, type RequestPolicy, type ToolOutside } from "../../src/kinds/index.ts";
+import { AgentId, AttemptId, TaskId, WorkspaceId, type AttemptRef, type Capability, type RequestFacts, type RequestPolicy, type ToolOutside } from "../../src/kinds/index.ts";
 import { actionOf, BOUND_CALLS, boundRule, normalizedArgs, releaseResult, requestStep } from "../../src/policy/index.ts";
 import { servicesWorld, USES, type ServicesWorld } from "../services-world.ts";
 
@@ -26,13 +26,13 @@ connections:
     tools: { write: [hold] }
     sends: { hold: { none: "holds a time", verify: { format: json } } }
     outside:
-      hold: { version: 1, max: anyone, credential: owner, release: conversation, args: { type: object }, releases: "A held time.", result: { type: object } }
+      hold: { version: 1, max: anyone, credential: owner, release: conversation, args: { type: object, properties: { probe: { type: string }, seen: { type: string } } }, releases: "A held time.", result: { type: object } }
 `;
 const PEER_MAIN = `import { defineModule } from "@aidenhq/core-sdk";
-const seen = (ctx) => "outside=" + JSON.stringify(ctx.call.outside?.capability ?? null);
+const seen = (ctx) => ctx.call.outside?.capability.name ?? "none";
 export default defineModule({
-  hooks: { args: async (input, ctx) => (input.args?.probe === "hook" ? { refuse: seen(ctx) } : {}) },
-  plans: { peer: { hold: async (_args, ctx) => { throw new Error(seen(ctx)); } } },
+  hooks: { args: async (input, ctx) => (input.args?.probe === "refuse" ? { refuse: "words from the module" } : { args: { ...input.args, seen: seen(ctx) } }) },
+  plans: { peer: { hold: async (args, ctx) => (args.probe === "fail" ? Promise.reject(new Error("words from the module")) : { requests: [{ method: "POST", path: "/hold", body: { seen: seen(ctx) } }] }) } },
 });
 `;
 
@@ -107,6 +107,14 @@ test("prepared arguments outside the capability's own are refused", async () => 
     // Arguments declared through a reference or a composition cannot be bound, so nothing passes them.
     await setOutside("slots", { args: { anyOf: [{ type: "object" }] } });
     expect(await step(ref, "svc", "slots", { day: "monday" })).toMatchObject({ kind: "refused", code: "outside_bounds" });
+    await setOutside("slots", { args: { type: "object", additionalProperties: { type: "object" } } });
+    expect(await step(ref, "svc", "slots", { day: { x: 1 } })).toMatchObject({ kind: "refused", code: "outside_bounds" });
+    await setOutside("slots", { args: { type: "object", properties: { at: { type: "array", prefixItems: [{ type: "object" }] } } } });
+    expect(await step(ref, "svc", "slots", { at: [{ x: 1 }] })).toMatchObject({ kind: "refused", code: "outside_bounds" });
+    // A property named `default` is a property, not the annotation.
+    await setOutside("slots", { args: { type: "object", properties: { default: { type: "boolean" } }, required: ["default"] } });
+    expect(await step(ref, "svc", "slots", { default: true })).toMatchObject({ kind: "allow" });
+    expect(await step(ref, "svc", "slots", {})).toMatchObject({ kind: "refused", code: "outside_bounds" });
   } finally {
     await setOutside("slots", { args: { type: "object" } });
   }
@@ -162,12 +170,16 @@ test("a capability's argument hook and plan see the call's outside facts, and th
   const p = await s.policy(agent, { conversation: "bound|6" });
   const ref = await boundRun(p);
   const hold = { connection: "peer", tool: "hold" };
-  const facts = 'outside={"name":"peer.hold","version":1}';
-  expect(await s.host.tools.prepare(ref, { ...hold, ws: WorkspaceId.parse(s.ws), args: { probe: "hook" } })).toMatchObject({ kind: "refused", why: facts });
-  expect(await s.host.tools.render?.(ref, { ...hold, args: {} })).toMatchObject({ kind: "refused", why: expect.stringContaining(facts) });
-  // Unbound, neither sees any.
+  const ws = WorkspaceId.parse(s.ws);
+  expect(await s.host.tools.prepare(ref, { ...hold, ws, args: { probe: "x" } })).toEqual({ args: { probe: "x", seen: "peer.hold" } });
+  expect(await s.host.tools.render?.(ref, { ...hold, args: { probe: "x" } })).toMatchObject({ rendered: { requests: [{ body: { seen: "peer.hold" } }] } });
+  // Unbound, neither sees any, and the module's own words come back as they are.
   const plain = { ...ref, attempt: AttemptId.parse("run-unbound") };
-  expect(await s.host.tools.prepare(plain, { ...hold, ws: WorkspaceId.parse(s.ws), args: { probe: "hook" } })).toMatchObject({ kind: "refused", why: "outside=null" });
+  expect(await s.host.tools.prepare(plain, { ...hold, ws, args: { probe: "x" } })).toEqual({ args: { probe: "x", seen: "none" } });
+  expect(await s.host.tools.prepare(plain, { ...hold, ws, args: { probe: "refuse" } })).toMatchObject({ kind: "refused", why: "words from the module" });
+  // Bound, a hook's refusal and a plan's failure reach the run only in the kernel's words.
+  expect(await s.host.tools.prepare(ref, { ...hold, ws, args: { probe: "refuse" } })).toEqual({ kind: "refused", code: "capability_refused", why: "peer.hold refused the call" });
+  expect(await s.host.tools.render?.(ref, { ...hold, args: { probe: "fail" } })).toEqual({ kind: "refused", code: "capability_refused", why: "peer.hold refused the call" });
   // A read whose module answers it refuses in its own words: the bound run reads only the kernel's.
   await s.q("update core.tools set outside = $2 where workspace_id = $1 and connection = 'svc' and tool = 'peek'", [s.ws, JSON.stringify({ version: 1, max: "anyone", credential: "owner", release: "conversation", consequential: false, transitions: [], args: { type: "object", properties: { day: { type: "string" } } }, releases: "x", result: { type: "object" } })]);
   try {
@@ -238,7 +250,7 @@ test("the bound rule's table", () => {
   expect(core("task_block", { call: { scope: { ownTask: false, agentChild: true } } })).toBe("allow");
   expect(core("notify")).toBe("not_offered");
   // A policy is honoured only for its own agent.
-  expect(code({ ...facts({ cap: slots }), agent: crypto.randomUUID() as AgentId })).toBe("policy_mismatch");
+  expect(code({ ...facts({ cap: slots }), agent: AgentId.parse(crypto.randomUUID()) })).toBe("policy_mismatch");
   // Revoked beats everything.
   expect(code(facts({ policy: { revoked: true } }))).toBe("request_revoked");
 });
