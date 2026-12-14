@@ -2,9 +2,7 @@ import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { LoadedModule } from "../../src/modhost/index.ts";
-import { checkOffers } from "../../src/modhost/declarations.ts";
-import { effective, narrowest, pinFor, resolveOffers, wideningProblem } from "../../src/policy/index.ts";
+import { effective, narrowest, pinFor, resolveOffers, thirdPartyProblem, wideningProblem } from "../../src/policy/index.ts";
 import { hostWorld, loadOnce, type HostWorld } from "../modhost-world.ts";
 import { servicesWorld, type ServicesWorld } from "../services-world.ts";
 
@@ -128,16 +126,10 @@ test("a second owner_addressed offer is refused across modules", async () => {
   expect(states.find((s) => s.state === "refused")?.why).toContain("one agent speaks for the owner");
 });
 
-test("a third-party offer outside its ceiling is refused", async () => {
-  const root = dirOf();
-  module(root, "tp", { offers: offer("scheduling", { to: "anyone", uses: "core.leave_message: anyone" }), outside: [] });
-  const dir = join(root, "tp");
-  const m = { name: "tp", tier: "third-party", dir } as unknown as LoadedModule;
-  const decl = (to: string, uses: Record<string, string>) => ({ name: "x", offers: { scheduling: { version: 1, when: "addressed", to, brief: "offers/scheduling.md", gate: "none", context: "conversation", uses } } }) as never;
-  const c = { admitted: new Map([["tp", { ...m, manifest: { connections: { tpc: {} } } } as unknown as LoadedModule]]) } as never;
-  expect(() => checkOffers(c, m, "helper", decl("anyone", {}))).toThrow("reach your team at most");
-  expect(() => checkOffers(c, m, "helper", decl("team", { "tpc.slots": "team" }))).toThrow("core's and the web's tools only");
-  expect(checkOffers(c, m, "helper", decl("team", { "core.leave_message": "team" })).size).toBe(1);
+test("a third-party offer outside its ceiling is refused", () => {
+  expect(thirdPartyProblem({ to: "anyone", uses: {} })).toContain("reach your team at most");
+  expect(thirdPartyProblem({ to: "team", uses: { "tpc.slots": "team" } })).toContain("core's and the web's tools only");
+  expect(thirdPartyProblem({ to: "team", uses: { "core.leave_message": "team", "web.search": "team" } })).toBeUndefined();
 });
 
 // ---- Reading.
@@ -196,6 +188,11 @@ test("the setting refuses a value wider than the module and accepts a narrower o
   expect(await save({ helper: { scheduling: { uses: { "svc.book": "anyone" } } } })).toMatchObject({ kind: "refused", code: "invalid" });
   expect(await save({ nobody: { x: {} } })).toMatchObject({ kind: "refused", code: "invalid" });
   expect(await save({ helper: { scheduling: { to: "team" } } })).toHaveProperty("revision");
+  // An entry gone stale in an upgrade (its offer is no longer declared) never blocks another edit that leaves it as it was.
+  await set({ helper: { scheduling: { to: "team" }, gone: { on: false } } });
+  const cur = (await s.core.settings.read(s.ws, [{ kind: "setting", key: "agent_offers" }]))[0];
+  expect(await s.core.settings.ownerSave(s.ws, s.ownerId, [{ subject: { kind: "setting", key: "agent_offers" }, value: { helper: { scheduling: { to: "team", on: false }, gone: { on: false } } }, base: cur?.rev ?? 0 }], "board")).toHaveProperty("revision");
+  await s.q("delete from core.settings where workspace_id = $1 and key = 'agent_offers'", [s.ws]);
 });
 
 test("narrowing revokes live policies, and only that offer's", async () => {

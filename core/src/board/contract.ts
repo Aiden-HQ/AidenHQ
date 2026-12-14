@@ -549,7 +549,7 @@ export const AgentRun = z.object({
 });
 export type AgentRun = z.infer<typeof AgentRun>;
 /** One capability of a service: what it releases to the person asking (`label`), its module's widest cell and the cell in force. */
-export const ServiceCap = z.object({ tool: z.string(), label: z.string(), ceiling: z.enum(["off", "team", "anyone"]), cell: z.enum(["off", "team", "anyone"]) });
+const ServiceCap = z.object({ tool: z.string(), label: z.string(), ceiling: z.enum(["off", "team", "anyone"]), cell: z.enum(["off", "team", "anyone"]) });
 /** One service an agent offers people outside the team: what it is, the audience its module allows (`ceiling`), whether it is on, and who it reaches now (`to`). */
 export const ServiceRow = z.object({ offer: z.string(), title: z.string(), what: z.string(), ceiling: z.enum(["team", "anyone"]), on: z.boolean(), to: z.enum(["team", "anyone"]), caps: z.array(ServiceCap) });
 export type ServiceRow = z.infer<typeof ServiceRow>;

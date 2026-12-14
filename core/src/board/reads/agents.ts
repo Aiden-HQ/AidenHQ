@@ -287,12 +287,14 @@ const firstLine = (brief: string) => {
 async function servicesOf(tx: Tx, ws: WorkspaceId, agent: string): Promise<AgentServices | null> {
   const own = await tx.query("select 1 from core.agents where workspace_id = $1 and id = $2 and template is null", [ws, agent]);
   if (!own.rowCount) return null;
+  // The revision first: the rows after it are at least as new, so a save on it can only fail stale, never overwrite what the owner didn't see.
+  const rev = (await tx.query("select rev from core.subject_revs where workspace_id = $1 and subject_key = 'setting:agent_offers'", [ws])).rows[0]?.rev;
+  const saved = await savedOffers(tx, ws);
   const states = await offerStates(tx, ws, AgentId.parse(agent));
   if (!states.length) return null;
-  const rev = (await tx.query("select rev from core.subject_revs where workspace_id = $1 and subject_key = 'setting:agent_offers'", [ws])).rows[0]?.rev;
   return {
     rev: Number(rev ?? 0),
-    saved: await savedOffers(tx, ws),
+    saved,
     rows: states.map((s) => ({
       offer: s.name,
       title: words(s.name),

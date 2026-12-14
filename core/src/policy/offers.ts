@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { Cell, Tier, ToolOutside, type AgentId, type Capability, type EligibleOffer, type Principal, type WorkspaceId } from "../kinds/index.ts";
+import { AgentId as AgentIdSchema, Cell, Tier, ToolOutside, type AgentId, type Capability, type EligibleOffer, type Principal, type WorkspaceId } from "../kinds/index.ts";
 import type { Tx } from "../store/index.ts";
 import type { Member } from "./audience.ts";
 import { revokePolicies } from "./request.ts";
@@ -16,11 +16,11 @@ export const wider = (a: Cell, b: Cell): boolean => RANK[a] > RANK[b];
 const tierOf = (c: Cell): Tier => (c === "anyone" ? "anyone" : "team");
 
 /** What the owner set on one offer: off, a narrower audience, narrower cells (a capability's). Absent: the module's value. */
-export const OwnerOffer = z.strictObject({ on: z.boolean().optional(), to: Tier.optional(), uses: z.record(z.string(), Cell).optional() });
-export type OwnerOffer = z.infer<typeof OwnerOffer>;
+const OwnerOffer = z.strictObject({ on: z.boolean().optional(), to: Tier.optional(), uses: z.record(z.string(), Cell).optional() });
+type OwnerOffer = z.infer<typeof OwnerOffer>;
 /** The `agent_offers` setting: agent key, then offer name. */
-export const AgentOffers = z.record(z.string(), z.record(z.string(), OwnerOffer));
-export type AgentOffers = z.infer<typeof AgentOffers>;
+const AgentOffers = z.record(z.string(), z.record(z.string(), OwnerOffer));
+type AgentOffers = z.infer<typeof AgentOffers>;
 
 /** An offer's ceilings as its module declared them. */
 export type Declared = { to: Tier; uses: Record<string, Cell> };
@@ -97,7 +97,7 @@ export async function savedOffers(tx: Tx, ws: WorkspaceId): Promise<AgentOffers>
 
 /** The capabilities every tool row declares, by `<connection>.<tool>`. */
 async function outsideOf(tx: Tx, ws: WorkspaceId): Promise<Map<string, ToolOutside>> {
-  const { rows } = await tx.query("select connection, tool, outside from core.tools where workspace_id = $1 and outside is not null", [ws]);
+  const { rows } = await tx.query("select connection, tool, outside from core.tools where workspace_id = $1 and outside is not null and drift is null", [ws]);
   const out = new Map<string, ToolOutside>();
   for (const r of rows) {
     const o = ToolOutside.safeParse(r.outside);
@@ -189,7 +189,11 @@ export async function offersProblem(tx: Tx, ws: WorkspaceId, value: unknown): Pr
   if (value === null) return undefined;
   const v = AgentOffers.safeParse(value);
   if (!v.success) return `agent_offers is { <agent>: { <offer>: { on?, to?, uses?: { <connection.tool>: off | team | anyone } } } } (${v.error.issues[0]?.path.join(".") || "value"}: ${v.error.issues[0]?.message ?? "invalid"})`;
-  return wideningProblem(await ceilingsOf(tx, ws), v.data);
+  // An entry the save leaves as it was may have gone stale in an upgrade (its offer removed, a ceiling lowered): it never blocks another edit.
+  const saved = await savedOffers(tx, ws);
+  const changed: AgentOffers = {};
+  for (const [agent, offers] of Object.entries(v.data)) for (const [offer, o] of Object.entries(offers)) if (JSON.stringify(saved[agent]?.[offer]) !== JSON.stringify(o)) (changed[agent] ??= {})[offer] = o;
+  return wideningProblem(await ceilingsOf(tx, ws), changed);
 }
 
 /** After a save: every offer whose setting changed ends the policies it granted (a team's members' too), in the save's transaction. */
@@ -201,12 +205,17 @@ export async function offersSaved(tx: Tx, ws: WorkspaceId, before: unknown, afte
   for (const agent of new Set([...Object.keys(was), ...Object.keys(now)])) {
     const changed = [...new Set([...Object.keys(was[agent] ?? {}), ...Object.keys(now[agent] ?? {})])].filter((o) => JSON.stringify(was[agent]?.[o]) !== JSON.stringify(now[agent]?.[o]));
     if (!changed.length) continue;
-    const { rows } = await tx.query(
-      "select m.id from core.agents m where m.workspace_id = $1 and (m.key = $2 or (m.template = $2 and m.module = (select module from core.agents where workspace_id = $1 and key = $2 and template is null)))",
-      [ws, agent],
-    );
-    for (const r of rows) for (const offer of changed) await revokePolicies(tx, ws, { agent: z.uuid().parse(r.id) as AgentId, offer });
+    for (const offer of changed) await revokeOffer(tx, ws, agent, offer);
   }
+}
+
+/** Ends the live policies of one offer of the agent with this key (a team template's members too). */
+export async function revokeOffer(tx: Tx, ws: WorkspaceId, agentKey: string, offer: string): Promise<void> {
+  const { rows } = await tx.query(
+    "select m.id from core.agents m where m.workspace_id = $1 and (m.key = $2 or (m.template = $2 and m.module = (select module from core.agents where workspace_id = $1 and key = $2 and template is null)))",
+    [ws, agentKey],
+  );
+  for (const r of rows) await revokePolicies(tx, ws, { agent: AgentIdSchema.parse(r.id), offer });
 }
 
 /** Holds an offer's narrowing at least as narrow as `pin` (a module widened it; the owner's cells never widen on upgrade). */
@@ -215,6 +224,8 @@ export async function pinOffer(tx: Tx, ws: WorkspaceId, agentKey: string, offer:
   const saved = await savedOffers(tx, ws);
   const next: AgentOffers = { ...saved, [agentKey]: { ...saved[agentKey], [offer]: narrowest(saved[agentKey]?.[offer], pin) } };
   await tx.query("insert into core.settings (workspace_id, key, value) values ($1, 'agent_offers', $2) on conflict (workspace_id, key) do update set value = excluded.value", [ws, JSON.stringify(next)]);
+  // The setting's revision moves with the pin, so a card opened before it (or an Undo of an earlier edit) is stale and can't erase it.
+  await tx.query("insert into core.subject_revs (workspace_id, subject_key, rev, overridden) values ($1, 'setting:agent_offers', 1, true) on conflict (workspace_id, subject_key) do update set rev = core.subject_revs.rev + 1, overridden = true", [ws]);
 }
 
 const MARKER = "services_introduced";
@@ -224,4 +235,11 @@ export async function introduced(tx: Tx, ws: WorkspaceId): Promise<boolean> {
 }
 export async function markIntroduced(tx: Tx, ws: WorkspaceId): Promise<void> {
   await tx.query("insert into core.settings (workspace_id, key, value) values ($1, $2, to_jsonb(now()::text)) on conflict do nothing", [ws, MARKER]);
+}
+
+/** Why a third-party module may not make this offer (it reaches your team at most, with the core's and the web's tools), or undefined. */
+export function thirdPartyProblem(offer: { to: Tier; uses: Record<string, Cell> }): string | undefined {
+  if (offer.to !== "team") return `it is open to ${offer.to}: a third-party module's offers reach your team at most`;
+  const bad = Object.keys(offer.uses).find((u) => !/^(core|web)\./.test(u));
+  return bad ? `it uses ${bad}: a third-party module's offers use the core's and the web's tools only` : undefined;
 }
