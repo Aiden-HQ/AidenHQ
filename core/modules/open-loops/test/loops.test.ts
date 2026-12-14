@@ -332,3 +332,16 @@ test("a workspace-qualified Slack channel in the origin's conversation keeps its
   const [due] = await asAgent(x, [{ tool: "loops_due", args: { claim } }]);
   expect(JSON.stringify((due?.loops as Dict[])[0]?.thread)).toContain("(C9:1700000000.000100)");
 }, 180_000);
+
+test("a date-only due date is that day on the owner's clock, an explicit offset keeps its instant", async () => {
+  h = await loopsWorld();
+  const x = h;
+  await x.q("insert into core.settings (workspace_id, key, value) values ($1, 'timezone', to_jsonb($2::text)) on conflict (workspace_id, key) do update set value = excluded.value", [x.ws, "America/Los_Angeles"]);
+  const origin = { ...ORIGIN, at: "2026-12-01T09:00:00Z" };
+  await waitingOn(x, "dated", { origin, counterparty: { name: "Sam", address: "u-sam" }, due: "2026-12-02" });
+  await waitingOn(x, "stamped", { origin, counterparty: { name: "Sam", address: "u-sam" }, due: "2026-12-02T09:00:00+04:00" });
+  await settled(x, "both are rows", async () => Boolean((await obligation(x, "test:dated")) && (await obligation(x, "test:stamped"))));
+  // Midnight of 2 December in Los Angeles is 08:00 UTC, not 00:00 UTC (the evening of the 1st there).
+  expect(new Date((await obligation(x, "test:dated")).due_at).toISOString()).toBe("2026-12-02T08:00:00.000Z");
+  expect(new Date((await obligation(x, "test:stamped")).due_at).toISOString()).toBe("2026-12-02T05:00:00.000Z");
+}, 60_000);

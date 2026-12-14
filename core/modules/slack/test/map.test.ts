@@ -83,3 +83,7 @@ test("inline code inside a link label or destination leaves no placeholder behin
   expect(toSlackMrkdwn("[Run `make`](https://example.com/a)")).toBe("Run `make` (<https://example.com/a>)");
   expect(toSlackMrkdwn("[x](https://example.com/`a`)")).not.toContain("\u0000");
 });
+
+test("an empty table cell keeps its position under its heading", () => {
+  expect(toSlackMrkdwn("| Region | Planned | Actual |\n|---|---|---|\n| East | | 8 |")).toBe("Region · Planned · Actual\nEast · — · 8");
+});

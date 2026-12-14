@@ -280,3 +280,40 @@ test("with only the apps platform enabled, owners are kept and no record is", ()
     expect(await w.rows("contact")).toEqual([]);
     expect(await w.rows("deal_stage")).toEqual([]);
   }, { bulk: false }), 120_000);
+
+// A silent resync repairs a CRM record the live feed held when HubSpot's own modified time is newer, and never writes an older copy over it.
+test("a silent resync updates a changed record the live feed wrote, without news, and leaves a newer live value alone", async () => {
+  const { commitPage, loadScope } = await import("../../../src/sources/index.ts");
+  const { sourcesDb } = await import("../../../test/fixtures/source-world.ts");
+  const { decl } = await import("../src/source.ts");
+  const w = await sourcesDb();
+  try {
+    const parsed = await w.apply(decl, "hubspot");
+    const key = { source: "hubspot", connection: "hubspot", account: "acct", scope: "contacts" };
+    const liveSince = new Date(T0.getTime() - 60 * MIN);
+    await w.db.store.tx(async (tx) => {
+      await tx.query("insert into core.source_accounts (workspace_id, source, account, live_since) values ($1, 'hubspot', 'acct', $2)", [w.ws, liveSince]);
+      await tx.query(
+        `insert into core.source_scopes (workspace_id, source, account, scope, state, retire, live_since, live, history, history_days, every_ms, live_run)
+         values ($1, 'hubspot', 'acct', 'contacts', 'history', 'keep', $2, $3, $4, 365, 60000, 'r1')`,
+        [w.ws, liveSince, JSON.stringify({ kind: "time", high: liveSince.toISOString() }), JSON.stringify({ kind: "time", high: liveSince.toISOString() })],
+      );
+    });
+    const ctx = { decl: parsed, attests: false, writes: () => true, now: new Date() };
+    const at = (ms: number) => new Date(T0.getTime() + ms).toISOString();
+    const item = (stage: string, edited: string) => ({ at: edited, table: "contact", row: { contact_id: "1", email: "a@x.com", lifecycle_stage: stage, source_updated_at: edited } });
+    const commit = async (walk: "live" | "history", items: unknown[], silent: boolean) => {
+      const s = await w.db.store.tx((tx) => loadScope(tx, w.ws, key, { lock: false }));
+      return w.db.store.tx((tx) => commitPage(tx, w.ws, key, { items, done: false, silent }, { kind: "pass", run: "r1", walk, readCursor: (walk === "live" ? s?.live : s?.history) ?? null }, ctx));
+    };
+    const stage = async () => (await w.db.owner.pool.query("select lifecycle_stage, baseline from src_hubspot.contact")).rows[0];
+    await commit("live", [item("lead", at(10 * MIN))], false);
+    expect(await stage()).toEqual({ lifecycle_stage: "lead", baseline: false });
+    await commit("history", [item("customer", at(20 * MIN))], true);
+    expect(await stage()).toMatchObject({ lifecycle_stage: "customer" });
+    await commit("history", [item("lead", at(5 * MIN))], true);
+    expect(await stage()).toMatchObject({ lifecycle_stage: "customer" });
+  } finally {
+    await w.close();
+  }
+}, 60_000);

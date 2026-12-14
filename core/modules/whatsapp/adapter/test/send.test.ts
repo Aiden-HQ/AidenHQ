@@ -10,7 +10,7 @@ const GROUP = "120363-1@g.us";
 function world(o: { exclude?: string[]; answers?: Parameters<typeof scriptedWa>[0] } = {}) {
   const s = setup(o);
   let n = 0;
-  const send = sender({ onSent: s.handle.sent, wa: () => s.wa.client, store: s.store, aliases: s.names, excluded: s.excluded, me: () => ME, id: () => `ID${++n}` });
+  const send = sender({ onSent: s.handle.sent, onEdited: s.handle.edited, onRevoked: s.handle.revoke, wa: () => s.wa.client, store: s.store, aliases: s.names, excluded: s.excluded, me: () => ME, id: () => `ID${++n}` });
   return { ...s, send };
 }
 
@@ -98,4 +98,17 @@ test("a sent message is stored and queued together: if the queue write fails, th
   const send = sender({ onSent: () => { throw new Error("crash"); }, wa: () => s.wa.client, store: s.store, aliases: s.names, excluded: s.excluded, me: () => ME, id: () => "ID9" });
   await send.dispatch("send", { chat_id: CHAT, text: "x" });
   expect(s.store.db.prepare("SELECT COUNT(*) AS n FROM message WHERE id = 'ID9'").get()).toEqual({ n: 0 });
+});
+
+test("an outgoing edit and revoke reach the feed and the retained history like the same change made on the phone", async () => {
+  const w = world();
+  w.handle(message(CHAT, { id: "M1", from_me: true, sender: ME.jid, text: "old" }));
+  const queued = () => (w.store.db.prepare("select body from updates order by seq").all() as { body: string }[]).map((r) => JSON.parse(r.body) as { kind: string; text?: string });
+  const before = queued().length;
+  expect((await w.send.dispatch("edit", { chat_id: CHAT, message_id: "M1", text: "new" })).outcome).toBe("delivered");
+  expect(queued().slice(before)).toMatchObject([{ kind: "edit", text: "new" }]);
+  expect(JSON.parse((w.store.db.prepare("select update_body from message where id = 'M1'").get() as { update_body: string }).update_body).text).toBe("new");
+  expect((await w.send.dispatch("delete", { chat_id: CHAT, message_id: "M1" })).outcome).toBe("delivered");
+  expect(queued().slice(before + 1)).toMatchObject([{ kind: "revoke" }]);
+  expect(w.store.db.prepare("select text, update_body, deleted from message where id = 'M1'").get()).toEqual({ text: null, update_body: null, deleted: 1 });
 });

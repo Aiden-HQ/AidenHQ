@@ -3,7 +3,7 @@
 // `open-loops.due` and the tick) repairs the rows against the open `waiting-on` tasks (adoption, a missed event), closes what
 // was judged delivered, notes what cannot be chased, prunes old closed rows and hands the agent the rows that are due,
 // claimed so a dead run's claim expires and the row comes due again.
-import { backoff, isMap, type HostApi } from "@aidenhq/core-sdk";
+import { backoff, isMap, wallOn, type HostApi } from "@aidenhq/core-sdk";
 import { addWorkdays, chaseEntries, convOf, partsOf, safe, type Chase } from "./chase.ts";
 
 type Query = HostApi["db"]["query"];
@@ -82,9 +82,11 @@ async function adopt(q: Query, host: HostApi["host"], t: Found, chase: Chase[]):
   const parts = { ...fromConv, ...named };
   // Matching uses the key as Intake stores it, built from the raw parts; the raw parts stay for the read's arguments.
   const conv = (entry && parts.thread !== undefined ? convOf(entry, parts) : null) ?? (raw ? safe(raw) : undefined);
-  const due = str(ev.due) ? Date.parse(String(ev.due)) : NaN;
   const asked = str(origin.at) ? Date.parse(String(origin.at)) : NaN;
   const { days, timezone } = await quiet(host);
+  // A date with no time is a day on the owner's clock, not UTC's: its instant is that day's start where the owner is.
+  const dueText = str(ev.due);
+  const due = !dueText ? NaN : /^\d{4}-\d{2}-\d{2}$/.test(dueText) ? (wallOn(dueText, 0, timezone) ?? Date.parse(dueText)) : Date.parse(dueText);
   // The ask's own time; a filing without one (Intake's) is as old as its task, so adopting later loses no age and no earlier reply.
   const created = t.created_at ? Date.parse(t.created_at) : NaN;
   const askedAt = Number.isFinite(asked) ? new Date(asked) : Number.isFinite(created) ? new Date(created) : new Date();

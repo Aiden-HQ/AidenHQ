@@ -1237,6 +1237,23 @@
                         }
                       ]
                     },
+                    "attachments": {
+                      "type": "object",
+                      "properties": {
+                        "route": {
+                          "type": "string"
+                        },
+                        "arg": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      },
+                      "required": [
+                        "route",
+                        "arg"
+                      ],
+                      "additionalProperties": false
+                    },
                     "routes": {
                       "minItems": 1,
                       "type": "array",
@@ -4255,5 +4272,5 @@
     "description"
   ],
   "additionalProperties": false,
-  "title": "AidenHQ module manifest (module API 3.4.0)"
+  "title": "AidenHQ module manifest (module API 3.5.0)"
 }

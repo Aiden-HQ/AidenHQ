@@ -17,7 +17,7 @@ const CONTACT: Table = {
     contact_id: "text", email: "text", first_name: "text", last_name: "text", job_title: "text", lifecycle_stage: "text", lead_status: "text",
     owner_id: "text", company_ids: "text[]", created_at_src: "timestamptz", source_updated_at: "timestamptz", url: "text",
   },
-  tracked: ["email", "job_title", "lifecycle_stage", "lead_status", "owner_id", "company_ids"], scope: "lifecycle_stage", url: "url", search: ["email", "first_name", "last_name", "job_title"],
+  tracked: ["email", "job_title", "lifecycle_stage", "lead_status", "owner_id", "company_ids"], scope: "lifecycle_stage", url: "url", search: ["email", "first_name", "last_name", "job_title"], edited: "source_updated_at",
 };
 const COMPANY: Table = {
   name: "company", key: ["company_id"],
@@ -25,7 +25,7 @@ const COMPANY: Table = {
     company_id: "text", name: "text", domain: "text", industry: "text", lifecycle_stage: "text", owner_id: "text", employees: "integer",
     annual_revenue: "numeric", created_at_src: "timestamptz", source_updated_at: "timestamptz", url: "text",
   },
-  tracked: ["name", "domain", "lifecycle_stage", "owner_id"], scope: "industry", url: "url", search: ["name", "domain", "industry"],
+  tracked: ["name", "domain", "lifecycle_stage", "owner_id"], scope: "industry", url: "url", search: ["name", "domain", "industry"], edited: "source_updated_at",
 };
 const DEAL: Table = {
   name: "deal", key: ["deal_id"],
@@ -33,7 +33,7 @@ const DEAL: Table = {
     deal_id: "text", name: "text", pipeline: "text", stage: "text", amount: "numeric", currency: "text", close_date: "timestamptz", owner_id: "text",
     company_ids: "text[]", contact_ids: "text[]", created_at_src: "timestamptz", source_updated_at: "timestamptz", url: "text",
   },
-  tracked: ["name", "pipeline", "stage", "amount", "close_date", "owner_id"], scope: "pipeline", url: "url", search: ["name"],
+  tracked: ["name", "pipeline", "stage", "amount", "close_date", "owner_id"], scope: "pipeline", url: "url", search: ["name"], edited: "source_updated_at",
 };
 const ACTIVITY: Table = {
   name: "activity", key: ["activity_id"],
@@ -41,7 +41,7 @@ const ACTIVITY: Table = {
     activity_id: "text", type: "text", subject: "text", body: "text", body_truncated: "boolean", direction: "text", status: "text", owner_id: "text",
     occurred_at: "timestamptz", contact_ids: "text[]", company_ids: "text[]", deal_ids: "text[]", created_at_src: "timestamptz", source_updated_at: "timestamptz", url: "text",
   },
-  tracked: ["status"], scope: "type", url: "url", search: ["subject", "body"],
+  tracked: ["status"], scope: "type", url: "url", search: ["subject", "body"], edited: "source_updated_at",
 };
 const DEAL_STAGE: Table = {
   name: "deal_stage", key: ["stage_id"],

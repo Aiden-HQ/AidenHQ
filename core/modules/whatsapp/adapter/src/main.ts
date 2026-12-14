@@ -50,7 +50,7 @@ const handle = createEvents({ store, feed, aliases: names, excluded, me: auth.me
 void auth.resume();
 // An account's actions keep a pace (30 an hour, one per chat per 10 s): a chat service limits an account that sends too fast.
 const pacer = sendPacer(join(dataDir, "pacing.sqlite"), { capPerHour: 30, gapMs: 10_000 });
-const send = sender({ onSent: handle.sent, wa: auth.wa, store, aliases: names, excluded, me: auth.me, pacer });
+const send = sender({ onSent: handle.sent, onEdited: handle.edited, onRevoked: handle.revoke, wa: auth.wa, store, aliases: names, excluded, me: auth.me, pacer });
 
 // wa disconnects cleanly on SIGTERM: serveAdapter waits for it, but never past compose's stop timeout.
 serveAdapter({

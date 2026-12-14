@@ -492,7 +492,7 @@ connections:
     sends:
       update_app:
         none: brings the owner's own Slack app up to the shipped manifest; it messages no one
-        keep: [ok, app_id]
+        keep: [ok, app_id, permissions_updated]
         verify:
           format: json
           routes:

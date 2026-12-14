@@ -1032,6 +1032,22 @@ const held = (state: { set?: Record<string, Json> | undefined; del?: string[] | 
   return next;
 };
 
+test("a pin on a stored reply names the reply's thread, live and in a listing, so it joins the thread's own task", async () => {
+  const REPLY = "1701000400.000100";
+  const ROOT = "1701000300.000100";
+  const read: Push["read"] = async (name) => (name === "thread_of" ? [{ thread_ts: ROOT }] : []);
+  const live = await webhook(pushOf({ read }), socketEnvelope("events_api_pin"));
+  if (!("items" in live)) throw new Error("refused");
+  expect(live.items[0]?.events?.[0]).toMatchObject({ kind: "reaction_added", thread: ROOT, data: { target: { channel: "C1", ts: REPLY } } });
+  const listed = await fetchScope({ ...pinsEnv([pin("C1", REPLY)]), read }, "reactions:T1", from("reactions:T1"), {});
+  if (!("page" in listed)) throw new Error("no page");
+  expect(listed.page.items[0]?.events?.[0]).toMatchObject({ kind: "reaction_added", thread: ROOT });
+  // A message that starts no thread is its own.
+  const own = await webhook(pushOf({ read: async (name) => (name === "thread_of" ? [{ thread_ts: null }] : []) }), socketEnvelope("events_api_pin"));
+  if (!("items" in own)) throw new Error("refused");
+  expect(own.items[0]?.events?.[0]).toMatchObject({ thread: REPLY });
+});
+
 test("pins: each observed transition is one event keyed by itself; the first listing is silent for pins older than the account, and a live pin is not announced again", async () => {
   const OLD = "1600000000.000100";
   const NEW = "1701000400.000100";
@@ -1193,6 +1209,24 @@ test("a live pin's state is committed with its event, through the push path, and
     expect(await state()).toEqual({});
   }));
 
+test("a pushed original redelivered after its edit never overwrites the edited text", () =>
+  committed(async (s) => {
+    const commit = async (r: Awaited<ReturnType<typeof webhook>>) => {
+      if (!("items" in r)) throw new Error("refused");
+      const out = await s.w.db.store.tx((tx) => commitPage(tx, s.w.ws, key(r.scope), { items: r.items, done: true }, { kind: "webhook" }, { decl: s.parsed, attests: true, writes: () => true, now: new Date(NOW) }));
+      if ("kind" in out) throw new Error(`refused: ${out.why}`);
+    };
+    const dm = socketEnvelope("events_api_dm");
+    const edit = JSON.parse(JSON.stringify(socketEnvelope("events_api_edit")));
+    Object.assign(edit.payload.event, { channel: "D1", channel_type: "im" });
+    Object.assign(edit.payload.event.message, { ts: "1701000300.000100", user: "U2" });
+    await commit(await webhook(pushOf(), dm));
+    await commit(await webhook(pushOf(), edit));
+    expect((await s.rows())[0]?.text).toBe("edited text");
+    await commit(await webhook(pushOf(), dm));
+    expect((await s.rows())[0]?.text).toBe("edited text");
+  }));
+
 test("a pairing-code-shaped message in a DM nobody can say who is in, or in a group DM, is never text", async () => {
   forgetAll();
   const code = "A".repeat(22);
@@ -1203,4 +1237,30 @@ test("a pairing-code-shaped message in a DM nobody can say who is in, or in a gr
   expect(await live("D9", "im")).not.toContain(code);
   expect(await live("G9", "mpim")).not.toContain(code);
   expect(await live("C9", "channel")).toContain(code);
+});
+
+test("a thread read resumed after a long rate limit leaves the history position where its own history read stopped, so an unseen top-level post stays reachable", async () => {
+  const began = Date.parse("2027-01-01T00:00:00Z");
+  let now = began;
+  const ts = (at: number) => String(at / 1000);
+  const root = { ts: ts(began - 60000), user: "U2", text: "root", reply_count: 1, latest_reply: ts(began - 30000) };
+  const unseen = { ts: ts(began + 60000), user: "U3", text: "unseen root" };
+  const reply = { ts: ts(began + 3 * 3600000), user: "U2", text: "new reply", thread_ts: root.ts };
+  const api: Env["api"] = async (method, p = {}) => {
+    if (method === "conversations.history") return { messages: [root, ...(now > began ? [unseen] : [])].filter((m) => Number(m.ts) > Number(p.oldest)), response_metadata: { next_cursor: "" } };
+    if (method === "conversations.replies") {
+      if (now === began) throw new RateLimited(3 * 3600000);
+      return { messages: [root, reply] };
+    }
+    return { ok: true, members: [], channel: { id: "C9", num_members: 3 } };
+  };
+  const env: Env = { api, botApi: api, entryApi: async () => { throw new Error("unexpected entry"); }, read: async () => [], identity: async () => ({ team: "T1", domain: "test.slack.com", user: "U1" }), owner: async () => ({ user: "U1" }), home: async () => "T0", now: () => now };
+  const since = new Date(began - 2 * 3600000).toISOString();
+  const first = await fetchScope(env, "C9", { since }, { type: ["public"] });
+  if (!("page" in first)) throw new Error("expected a paused page");
+  now += 3 * 3600000 + 1000;
+  const resumed = await fetchScope(env, "C9", { since, page: "threads" }, first.page.state?.set ?? {});
+  if (!("page" in resumed) || resumed.page.next?.kind !== "time") throw new Error("expected a completed time page");
+  // The next poll reads from the high mark less the two-hour overlap: it must still begin before the unseen post.
+  expect(Date.parse(resumed.page.next.high) - 2 * 3600000).toBeLessThan(Number(unseen.ts) * 1000);
 });

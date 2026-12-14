@@ -118,6 +118,15 @@ const pages: { name: string; mode: "live" | "history"; from: Record<string, unkn
     },
   },
   {
+    name: "a purge tombstones a message the same page stored before it, beside the ones the warehouse holds",
+    mode: "live", from: { token: "0" },
+    result: { updates: [post, { seq: 2, kind: "purge", chat: base.chat }], next: "2" },
+    rows: [{ message_id: "1" }],
+    check: (p) => {
+      expect(p.items.filter((i) => i.tombstone).map((i) => i.row?.message_id).sort()).toEqual(["1", "5"]);
+    },
+  },
+  {
     name: "a record that is not the shape the source reads is reported as invalid, and the records behind it still land",
     mode: "live", from: { token: "0" },
     result: { updates: [{ seq: 1, kind: "reaction", ...base, reactions: [{ reaction: "x", count: "many", mine: false }] }, user], next: "2" },
