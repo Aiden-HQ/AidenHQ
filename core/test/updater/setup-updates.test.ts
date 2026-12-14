@@ -11,7 +11,7 @@ import { wire } from "../../src/updater/index.ts";
 const pins = JSON.parse(readFileSync(join(import.meta.dir, "../../src/updater/host-pins.json"), "utf8")) as { keys: Record<string, string>; repos: Record<string, string>; apt: Record<string, string>; releases: Record<string, { distro: string; apt: Record<string, string>; base: Record<string, string> }> };
 
 /** The host's package step as the install runs it: os-release in a temp /etc, a fake exec that answers like a host with the vendors' keys. */
-function host(o: { id?: string; codename?: string; aptUpdate?: { code: number; err: string }; nodejs?: string } = {}) {
+function host(o: { id?: string; codename?: string; aptUpdate?: { code: number; err: string }; nodejs?: string; installed?: Record<string, string> } = {}) {
   const tmp = mkdtempSync(join(tmpdir(), "setup-updates-"));
   const paths = { opt: join(tmp, "opt"), data: join(tmp, "data"), secrets: join(tmp, "data/secrets"), dumps: join(tmp, "data/dumps"), run: join(tmp, "run") };
   const roots = { etc: join(tmp, "etc"), usr: join(tmp, "usr") };
@@ -23,8 +23,13 @@ function host(o: { id?: string; codename?: string; aptUpdate?: { code: number; e
   const exec = async (argv: string[]) => {
     calls.push(argv.join(" "));
     const ok = (out = "") => ({ code: 0, out, err: "" });
-    if (argv[0] === "dpkg" && argv[1] === "--compare-versions") return { code: argv[2]! > argv[4]! ? 0 : 1, out: "", err: "" };
+    if (argv[0] === "dpkg" && argv[1] === "--compare-versions") return { code: argv[3] === "ge" ? (argv[2]! >= argv[4]! ? 0 : 1) : argv[2]! > argv[4]! ? 0 : 1, out: "", err: "" };
     if (argv[0] === "dpkg") return ok("amd64\n");
+    if (argv[0] === "dpkg-query" && argv[argv.length - 1] !== "nodejs") {
+      const name = argv[argv.length - 1]!;
+      const v = o.installed?.[name] ?? (pins.releases[codename]!.base[name] as string);
+      return v === "" ? { code: 1, out: "", err: "no packages found" } : v.startsWith("rc:") ? ok(`${v.slice(3) && "rc "}|${v.slice(3)}`) : ok(`ii |${v}`);
+    }
     if (argv[0] === "dpkg-query") return o.nodejs ? ok(o.nodejs) : { code: 1, out: "", err: "no packages found matching nodejs" };
     if (argv[0] === "curl") return (writeFileSync(argv[argv.length - 1]!, "key"), ok());
     if (argv[0] === "gpg" && argv.includes("--show-keys")) {
@@ -81,6 +86,30 @@ test("the install leaves a host's newer, independently managed nodejs alone rath
   expect(h.calls.find((c) => c.includes("apt-get") && c.includes(" install ") && c.includes("runsc=")) ?? "").not.toContain("nodejs=");
   expect(h.calls.find((c) => c.includes("apt-mark hold")) ?? "").not.toContain("nodejs");
   expect(h.logs.join("\n")).toContain("leaving the host's own Node alone");
+});
+
+test("a base tool the host already has past its pin (a newer -updates gnupg) is left alone, never downgraded", async () => {
+  const h = host({ installed: { gnupg: "2.4.4-2ubuntu17.7" } });
+  await h.packages();
+  const installs = h.calls.filter((c) => c.includes("apt-get") && c.includes(" install ")).join("\n");
+  expect(installs).not.toContain("gnupg=");
+  expect(installs).not.toContain("curl=");
+  expect(h.calls.find((c) => c.startsWith("apt-mark manual")) ?? "").toContain("gnupg");
+});
+
+test("a removed base package whose config files remain is reinstalled, not skipped", async () => {
+  const h = host({ installed: { ufw: "rc:0.36.2-6" } });
+  await h.packages();
+  expect(h.calls.find((c) => c.includes("apt-get") && c.includes(" install ") && c.includes("ufw=")) ?? "").toContain("ufw=");
+});
+
+test("a base tool that is missing or below its pin is installed at the pinned version", async () => {
+  const h = host({ installed: { gnupg: "2.4.4-2ubuntu17.1", jq: "" } });
+  await h.packages();
+  const base = h.calls.find((c) => c.includes("apt-get") && c.includes(" install ") && c.includes("gnupg=")) ?? "";
+  expect(base).toContain(`gnupg=${pins.releases.noble!.base.gnupg!}`);
+  expect(base).toContain(`jq=${pins.releases.noble!.base.jq!}`);
+  expect(base).not.toContain("curl=");
 });
 
 test("the carried script refreshes, upgrades only the installed, unheld linux* packages, then prunes", async () => {
