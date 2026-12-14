@@ -5,7 +5,7 @@ import { act, createElement } from "react";
 import { ApprovalCard } from "../src/ApprovalCard";
 import type { DecisionRow } from "../src/kernel-home";
 import { stubGlobal } from "./stubs";
-import { mountNode } from "./render";
+import { mountNode, settle } from "./render";
 
 const d: DecisionRow = { id: "w1", decision: { id: "d1", state: "pending", digest: "sha256:9f2c", expiresAt: "2026-12-09T00:00:00Z", stale: false }, task: { id: "t1", identifier: "T-1", title: "Apply a change to the fleet's configuration (commit f9b55c2b5461)" }, agent: { key: "max", name: "Max" }, connection: "gmail", tool: "delete_thread", state: "awaiting_decision", decidedBy: null, via: null, reason: null, outcome: null, createdAt: "2026-12-07T06:00:00Z" };
 const summary = { why: "You must decide this change to your mail settings.", what: "It removes one conversation from your mailbox.", needed: "The message is no longer needed." };
@@ -95,4 +95,28 @@ it("folds an expired card to one muted line, a tap shows it whole, and a card li
   await act(async () => line.click());
   expect(el.querySelector(".approval-folded")).toBeNull();
   expect(el.querySelector<HTMLAnchorElement>("a.approval-id")?.getAttribute("href")).toBe("#/approvals/w1");
+});
+
+it("reads a card alone again when the kernel says it already ended, and drops its buttons", async () => {
+  const { CardAlone } = await import("../src/HomeDrawer");
+  const ended = { ...d, state: "cancelled" as const, decision: { ...d.decision!, state: "expired" as const } };
+  let reads = 0;
+  const posts: string[] = [];
+  stubGlobal("fetch", vi.fn(async (path: string, init?: { method?: string }) => {
+    if (init?.method === "POST") {
+      posts.push(path);
+      return { ok: false, status: 422, text: async () => JSON.stringify({ code: "not_pending", why: "this decision already ended" }) };
+    }
+    reads++;
+    return { ok: true, status: 200, text: async () => JSON.stringify({ ...explanation(false), row: reads === 1 ? d : ended }) };
+  }));
+  const el = await mountNode(createElement(CardAlone, { write: "w1", onClose: () => {} }));
+  await settle(2, 10);
+  await act(async () => el.querySelector<HTMLElement>("details.approval-more summary")!.click());
+  const approve = () => [...el.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Approve");
+  await act(async () => approve()!.click());
+  await settle(2, 10);
+  expect(posts).toHaveLength(1);
+  expect(reads).toBe(2);
+  expect(approve()).toBeUndefined();
 });

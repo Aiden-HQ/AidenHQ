@@ -3,7 +3,6 @@
 // Pause. Rows are the board read's `schedules`; saves are live revisions of the schedule's fields.
 import { useState } from "react";
 import { HttpStatusError } from "./kernel";
-import { uuid } from "./kernel-chat";
 import { opsApi, type ScheduledRow } from "./kernel-ops";
 import { scheduleChange, settingsApi } from "./kernel-settings";
 import { QUERIES } from "./queries";
@@ -11,7 +10,7 @@ import { useQuery } from "./cache";
 import { QueryPage } from "./QueryPage";
 import { SkeletonLines } from "./Skeleton";
 import { cronText } from "./settings-format";
-import { agoLabel, runTime, errText } from "./util";
+import { agoLabel, errText, inZone } from "./util";
 import { EmptyState, PageHeader, Tag } from "./ui";
 import { ScheduleField, readSchedule } from "./ScheduleField";
 import { cap } from "./format";
@@ -20,14 +19,6 @@ import "./settings.css";
 import "./modules.css";
 import "./library.css";
 
-/** The run's time in the schedule's own zone; a zone this browser doesn't know shows as UTC, labelled. */
-const inZone = (iso: string, tz: string) => {
-  try {
-    return runTime(iso, tz);
-  } catch {
-    return `${runTime(iso, "UTC")} UTC`;
-  }
-};
 const message = (e: unknown) =>
   e instanceof HttpStatusError && e.code === "stale_base" ? "This schedule changed elsewhere. It now shows the latest." : errText(e);
 
@@ -58,8 +49,6 @@ function ScheduleRow({ r, stale, reload }: { r: ScheduledRow; stale: boolean; re
   const [text, setText] = useState("");
   // The cron revision the row showed when editing began: a change saved elsewhere since refreshes the row but not this base.
   const [base, setBase] = useState(0);
-  // One id per Run now press, kept until it succeeds, so a retry after a dropped answer starts the same single task.
-  const [request, setRequest] = useState<string | null>(null);
   const act = async (f: () => Promise<string | void>) => {
     setBusy(true);
     setProblem("");
@@ -79,10 +68,7 @@ function ScheduleRow({ r, stale, reload }: { r: ScheduledRow; stale: boolean; re
   };
   const run = () =>
     act(async () => {
-      const id = request ?? uuid();
-      setRequest(id);
-      await opsApi.runNow(r.id, id);
-      setRequest(null);
+      await opsApi.runNow(r.id);
       return "Started. The result arrives as a message.";
     });
   const save = (field: "paused" | "cron", value: unknown, base: number) => settingsApi.save([scheduleChange(r.id, field, value, base)]);

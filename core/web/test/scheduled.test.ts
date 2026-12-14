@@ -5,7 +5,7 @@ import { act, createElement } from "react";
 import { ScheduledView } from "../src/Scheduled";
 import type { ScheduledRow } from "../src/kernel-ops";
 import { stubGlobal } from "./stubs";
-import { fakeEvents, mountNode, settle, typeInto } from "./render";
+import { fakeEvents, mountNode, settle, typeInto, unmount } from "./render";
 
 const row: ScheduledRow = {
   id: "11111111-1111-4111-8111-111111111111",
@@ -59,6 +59,22 @@ describe("Scheduled", () => {
     expect(ids).toHaveLength(3);
     expect(ids[1]).toBe(ids[0]);
     expect(ids[2]).not.toBe(ids[0]);
+  });
+
+  it("keeps the unconfirmed Run now request id when the view is left and opened again", async () => {
+    let fail = true;
+    const { el, posts } = await mount(() => (fail ? reply(502, {}) : reply(200, { task: "t1" })));
+    await act(async () => button(el, "Run now").click());
+    await settle();
+    unmount();
+    fail = false;
+    const again = await mountNode(createElement(ScheduledView, {}));
+    await settle();
+    await act(async () => button(again, "Run now").click());
+    await settle();
+    const ids = posts.filter((p) => p.path.endsWith("/run")).map((p) => requestOf(p.body));
+    expect(ids).toHaveLength(2);
+    expect(ids[1]).toBe(ids[0]);
   });
 
   it("a schedule whose connection is missing says which, with the link to connect it", async () => {

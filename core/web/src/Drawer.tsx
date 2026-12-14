@@ -113,7 +113,7 @@ export function TaskPage({ refId, t, onClose }: { refId: string; t: TasksState; 
               {issue.decisions.length > 0 && (
                 <section className="tk-area">
                   <h3>Waiting on your decision</h3>
-                  <ul className="approval-list">{issue.decisions.map((d) => <ApprovalCard key={d.id} d={d} open={(task) => (location.hash = `#/t/${task}`)} inline unfold />)}</ul>
+                  <ul className="approval-list">{issue.decisions.map((d) => <ApprovalCard key={d.id} d={d} open={(task) => (location.hash = `#/t/${task}`)} inline unfold refresh={() => void load()} />)}</ul>
                 </section>
               )}
               {issue.assignee && board && <Repeats issue={issue} board={board} busy={busy} run={run} />}

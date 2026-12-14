@@ -30,7 +30,7 @@ type Row = z.infer<typeof Row>;
 
 // A write's task is its decision's when it has one: a detached decision waits on its own self-task, not the write's.
 const SELECT = `select w.id, w.state, w.connection, w.tool, w.created_at, w.outcome, w.rules, t.id as task_id, t.number, t.title, g.key as agent_key, g.name as agent_name,
-    d.id as d_id, d.state as d_state, d.digest as d_digest, d.expires_at as d_expires, d.via as d_via, d.reason as d_reason, d.stale as d_stale
+    d.id as d_id, case when d.state = 'pending' and d.expires_at <= now() then 'expired' else d.state end as d_state, d.digest as d_digest, d.expires_at as d_expires, d.via as d_via, d.reason as d_reason, d.stale as d_stale
   from core.writes w
   left join core.decisions d on d.workspace_id = w.workspace_id and d.write_id = w.id
   left join core.tasks t on t.workspace_id = w.workspace_id and t.id = coalesce(d.task_id, w.task_id)
@@ -115,6 +115,7 @@ export async function explain(tx: Tx, ws: WorkspaceId, id: string, full = false)
   const refusedWhy = r.state === "refused" && !r.d_state ? z.string().optional().catch(undefined).parse(r.outcome) : undefined;
   if (r.state === "refused" && !r.d_state) path.push("It was refused before it ran");
   if (r.d_state === "pending") path.push("It waits for you");
+  if (r.d_state === "expired") path.push("It expired before anyone decided it");
   if (r.d_stale) path.push(`It was cleared as a stale or duplicate card, not refused${r.d_via ? ` (${r.d_via})` : ""}`);
   else if (r.d_state === "approved" || r.d_state === "rejected") path.push(`You ${r.d_state === "approved" ? "approved" : "rejected"} it${r.d_via ? ` (${r.d_via})` : ""}`);
   if (row.outcome) path.push(row.outcome);

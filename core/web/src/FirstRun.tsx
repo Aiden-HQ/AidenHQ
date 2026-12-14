@@ -58,7 +58,9 @@ function SetupKey({ uri }: { uri: string }) {
 }
 
 export function FirstRun({ token }: { token: string }) {
-  const [step, setStep] = useState<Step | "loading" | "gone">("loading");
+  const [step, setStep] = useState<Step | "loading" | "gone" | "unreachable">("loading");
+  // Bumped by Retry: the state is read again for a link that was never wrong.
+  const [attempt, setAttempt] = useState(0);
   const [email, setEmail] = useState("");
   const [bound, setBound] = useState(false);
   const [name, setName] = useState("");
@@ -85,7 +87,9 @@ export function FirstRun({ token }: { token: string }) {
             await new Promise((r) => setTimeout(r, 1_000));
             return ask(tries - 1);
           }
-          if (!ok) return setStep("gone");
+          // The kernel answers a used, expired or unknown link 410: anything else is a failed read, and the link may be fine.
+          if (status === 410) return setStep("gone");
+          if (!ok) return setStep("unreachable");
           if (body.email) {
             setEmail(body.email);
             setBound(true);
@@ -94,8 +98,8 @@ export function FirstRun({ token }: { token: string }) {
           if (body.name) setName(body.name);
           setStep(body.step === "account" ? 0 : store.reached(token) ? 2 : 1);
         });
-    void ask(5).catch(() => setStep("gone"));
-  }, [token]);
+    void ask(5).catch(() => setStep("unreachable"));
+  }, [token, attempt]);
 
   const run = (f: () => Promise<void>) => async (e: FormEvent) => {
     e.preventDefault();
@@ -104,6 +108,8 @@ export function FirstRun({ token }: { token: string }) {
     setError("");
     try {
       await f();
+    } catch {
+      setError("Couldn't reach the server. Check your connection and try again: what you entered is kept.");
     } finally {
       setBusy(false);
     }
@@ -145,6 +151,15 @@ export function FirstRun({ token }: { token: string }) {
   });
 
   if (step === "loading") return <main className="auth-screen" aria-busy="true" />;
+  if (step === "unreachable")
+    return (
+      <main className="auth-screen">
+        <img src="/icon.png" alt="" />
+        <h1>Couldn't check this setup link</h1>
+        <p className="muted">The server didn't answer. Your link may still be valid.</p>
+        <Button variant="primary" onClick={() => (setStep("loading"), setAttempt((n) => n + 1))}>Try again</Button>
+      </main>
+    );
   if (step === "gone")
     return (
       <main className="auth-screen">

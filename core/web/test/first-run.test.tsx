@@ -122,3 +122,34 @@ it("a wrong code keeps the finish step with an empty code field and the reason, 
   expect(el.textContent).toContain("6-digit code");
   expect(el.textContent).not.toContain("no longer valid");
 });
+
+it("offers a retry when the status read fails, and a valid link then resumes", async () => {
+  let down = true;
+  stubGlobal("fetch", async (url: string) => {
+    if (String(url).startsWith("/v1/firstrun/state")) return down ? new Response("{}", { status: 503 }) : new Response(JSON.stringify({ step: "account", email: null }), { status: 200 });
+    return new Response("{}", { status: 404 });
+  });
+  await mount();
+  expect(el.textContent).toContain("Couldn't check this setup link");
+  expect(el.textContent).not.toContain("no longer valid");
+  down = false;
+  await act(async () => [...el.querySelectorAll("button")].find((b) => b.textContent === "Try again")!.click());
+  await settle(1, 5);
+  expect(el.textContent).toContain("Step 1 of 4 · Your account");
+});
+
+it("says a dropped setup request failed, keeping what was typed", async () => {
+  server();
+  const answered = globalThis.fetch;
+  stubGlobal("fetch", async (url: string, init?: { method?: string; body?: string }) => {
+    if (String(url) === "/v1/firstrun/account") throw new TypeError("network down");
+    return answered(url as never, init as never);
+  });
+  await mount();
+  await type("Email", "me@example.com");
+  await type("Your name", "Me");
+  await type("Password", "correct horse battery");
+  await submit();
+  expect(el.textContent).toContain("Couldn't reach the server");
+  expect([...el.querySelectorAll("label")].find((l) => l.textContent === "Password")?.control).toHaveProperty("value", "correct horse battery");
+});

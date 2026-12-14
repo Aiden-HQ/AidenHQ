@@ -350,6 +350,30 @@ describe("assigning a task", () => {
   });
 });
 
+describe("a task that repeats", () => {
+  it("shows its next run in the schedule's own zone, and Run now shares the schedule's request id", async () => {
+    const sid = "11111111-1111-4111-8111-111111111111";
+    const recurring = { schedule: sid, cron: "0 9 * * *", tz: "Asia/Dubai", paused: false, nextRunAt: "2026-12-08T05:00:00Z", definition: true };
+    const sched = { id: sid, agent: { key: "iris", name: "Iris" }, title: "Daily", cron: "0 9 * * *", tz: "Asia/Dubai", nextRunAt: "2026-12-08T05:00:00Z", lastRunAt: null, last: null, paused: false, waiting: [], task: uuid(1), model: null, modelDefault: null, revs: { paused: 1, cron: 1, tz: 1, model: 1 } };
+    const issue = { ...card(1, "Triage the inbox"), description: "", bucket: "triage", lane: null, failed: false, files: [], parentRef: null, children: [], waiting: null, decisions: [], attempts: [], mergedInto: null, chat: null, aside: null, asideOf: null, lines: [], comments: [], recurring };
+    let fail = true;
+    const { el, sent } = await mount("task", (path, method) => {
+      if (path === "/api/board") return answer({ ...board(), schedules: [sched] });
+      if (method === "GET" && path === `/api/tasks/${uuid(1)}`) return answer(issue);
+      if (method === "POST" && path === `/api/schedules/${sid}/run`) return fail ? answer({ code: "bad_gateway", why: "gateway" }, 502) : answer({ task: "t1" });
+      return undefined;
+    });
+    expect(el.textContent).toContain("next Tue, Dec 8 at 9:00 AM");
+    const run = () => click([...el.querySelectorAll("button")].find((b) => b.textContent === "Run now"));
+    await run();
+    fail = false;
+    await run();
+    const ids = sent.filter((s) => s.path === `/api/schedules/${sid}/run`).map((s) => (s.body as { request: string }).request);
+    expect(ids).toHaveLength(2);
+    expect(ids[1]).toBe(ids[0]!);
+  });
+});
+
 describe("assigning a task that began running", () => {
   it("asks before stopping a run that started while the picker was open", async () => {
     const state = { running: false };

@@ -170,6 +170,7 @@ export function CardAlone({ write, onClose }: { write: string; onClose: () => vo
   const [resolved, setResolved] = useState<"delivered" | "failed" | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [reads, setReads] = useState(0);
   const resolve = async (outcome: "delivered" | "failed") => {
     if (!row) return;
     setBusy(true);
@@ -186,7 +187,7 @@ export function CardAlone({ write, onClose }: { write: string; onClose: () => vo
   return (
     <RowDrawer rowId={`card:${write}`} onClose={onClose} head={<span className="home-drawer-who"><b>{row?.state !== "unknown" ? "Approval" : resolved ? "Delivery" : "Unknown outcome"}</b></span>} foot={<a className="home-drawer-open" href="#/agents/decisions">All decisions <span aria-hidden>→</span></a>}>
       <div className="home-detail">
-        {row && <div className="home-detail-actions"><Decide d={row} shown={shown} onDecided={onClose} /></div>}
+        {row && <div className="home-detail-actions"><Decide d={row} shown={shown} onDecided={onClose} onRefused={() => setReads((n) => n + 1)} /></div>}
         {row?.state === "unknown" && (
           resolved ? (
             <p className="home-muted">{resolved === "delivered" ? "Recorded: it arrived." : "Recorded: it did not arrive."}</p>
@@ -198,7 +199,7 @@ export function CardAlone({ write, onClose }: { write: string; onClose: () => vo
           )
         )}
         {error && <p className="decide-error" role="alert">{error}</p>}
-        <ExplainPanel write={write} onShown={setShown} onRow={setRow} />
+        <ExplainPanel write={write} reread={reads} onShown={setShown} onRow={setRow} />
       </div>
     </RowDrawer>
   );

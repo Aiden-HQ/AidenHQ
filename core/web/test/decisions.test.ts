@@ -2,7 +2,7 @@
 // (not in "Being reviewed"), and the list asks the kernel for as many writes as it serves.
 import { describe, expect, it } from "bun:test";
 import { createElement } from "react";
-import { DecisionsView, groupsIn, groupTries } from "../src/Decisions";
+import { DecisionsView } from "../src/Decisions";
 import type { DecisionRow } from "../src/kernel-ops";
 import { answer, fakeEvents, renderView } from "./render";
 
@@ -34,11 +34,20 @@ describe("Decisions", () => {
   });
 });
 
-describe("try groups and filters", () => {
-  it("a retry that delivered is not listed as failed: the group is filtered by its newest try", () => {
-    const d = { ...decision("approved"), id: "33333333-3333-4333-8333-333333333333" };
-    const groups = groupTries([row("a", { decision: d, state: "delivered" }), row("b", { decision: d, state: "failed" })]);
-    expect(groupsIn(groups, "failed")).toHaveLength(0);
-    expect(groupsIn(groups, "all")).toHaveLength(1);
+describe("filters", () => {
+  const tab = (el: Element, name: string) => [...el.querySelectorAll<HTMLButtonElement>("[role=tab]")].find((t) => t.textContent?.startsWith(name))!;
+  const d = { ...decision("approved"), id: "33333333-3333-4333-8333-333333333333" };
+
+  it("keeps an older failure in Failed when a later independent write with the same request delivered", async () => {
+    const { el } = await mount([row("a", { decision: d, state: "delivered" }), row("b", { decision: d, state: "failed", outcome: "refused" })]);
+    expect(el.querySelectorAll(".history li")).toHaveLength(2);
+    expect(tab(el, "Failed").textContent).toContain("1");
+    expect(el.textContent).not.toContain("tries");
+  });
+
+  it("lists only finished writes under Done: not one still sending or approved and not yet sent", async () => {
+    const { el } = await mount([row("a", { state: "delivered", decidedBy: "reviewer" }), row("b", { state: "sending", decision: d, decidedBy: "owner" }), row("c", { state: "intent", decision: d, decidedBy: "owner" })]);
+    expect(tab(el, "Done").textContent).toContain("1");
+    expect(tab(el, "All").textContent).toContain("3");
   });
 });
